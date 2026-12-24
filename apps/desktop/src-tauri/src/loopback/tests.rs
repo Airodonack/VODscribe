@@ -64,6 +64,24 @@ fn holds_one_port_on_both_loopbacks() {
     }
 }
 
+/// A port of which another account on the computer has the IPv6 side is left
+/// for the next one, also where Windows says "access denied" for it and not
+/// "in use", as it does when that account listens on every address
+/// (loopback.rs `bind_both`: "otherwise another account on the computer
+/// could listen on the other one and get the app's commands").
+#[cfg(windows)]
+#[test]
+fn leaves_a_port_another_account_listens_on() {
+    let first = std::cell::Cell::new(true);
+    let (listeners, _) = bind_with(|port| match first.replace(false) {
+        // WSAEACCES
+        true => Err(std::io::Error::from_raw_os_error(10013)),
+        false => TcpListener::bind((Ipv6Addr::LOCALHOST, port)),
+    })
+    .unwrap();
+    assert!(!first.get() && listeners.len() == 2, "127.0.0.1 alone: {listeners:?}");
+}
+
 /// Only a GET or HEAD naming exactly the server's own host is answered
 /// (loopback.rs `check`: "it must be a GET or HEAD (else 405), naming
 /// exactly this server's `host` (else 403), so a page that reaches the

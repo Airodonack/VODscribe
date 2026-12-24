@@ -17,13 +17,20 @@ use anyhow::{Result, bail};
 // Only release builds serve the app over HTTP (app_server.rs).
 #[cfg_attr(dev, allow(dead_code))]
 pub(crate) fn bind_both() -> Result<(Vec<TcpListener>, u16)> {
+    bind_with(|port| TcpListener::bind((Ipv6Addr::LOCALHOST, port)))
+}
+
+/// `bind_both`, with `v6` to listen at a port of ::1.
+fn bind_with(v6: impl Fn(u16) -> std::io::Result<TcpListener>) -> Result<(Vec<TcpListener>, u16)> {
     for _ in 0..20 {
         let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = v4.local_addr()?.port();
-        match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+        match v6(port) {
             Ok(v6) => return Ok((vec![v4, v6], port)),
             // Taken on ::1, perhaps on purpose: try another port.
             Err(e) if e.kind() == ErrorKind::AddrInUse => continue,
+            // How Windows says it where another account listens on every address.
+            Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => continue,
             // No IPv6 here, so `localhost` can only mean 127.0.0.1.
             Err(_) => return Ok((vec![v4], port)),
         }
