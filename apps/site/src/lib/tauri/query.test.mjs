@@ -152,6 +152,13 @@ test("a query with nothing in it has no tree", () => {
   assert.deepEqual(alternatives(""), []);
 });
 
+test("what is no word is left out and noted", () => {
+  for (const text of ["!!", "😂", '"😂"', "-😂", '-"!!"', "from:bob ??"]) assert.ok(parse(text).wordless, text);
+  for (const text of ["", " ", "-", '""', "OR", "()", "from:", "lol 😂", "nice !!", "from:bob -", "🦅"])
+    assert.ok(!parse(text).wordless, text);
+  assert.deepEqual(tree('"nice", 😂 "clutch"'), and([strict("nice"), strict("clutch")]));
+});
+
 test("anything else is words", () => {
   assert.deepEqual(tree("re:zero"), typing("re:zero"), "an unknown key");
   assert.deepEqual(tree("cats or dogs"), typing("cats or dogs"), "or in lower case");

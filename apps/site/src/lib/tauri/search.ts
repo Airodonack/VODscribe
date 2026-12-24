@@ -570,6 +570,9 @@ export function searchLibrary(vods: LibraryVod[], query: string, filter: Filter,
     if (e instanceof QueryError) return none({ ...info, error: e.message });
     throw e;
   }
+  // What was typed can't be looked for: not all that the filters pass, as if it weren't there.
+  if (parsed.wordless && alternatives.every((c) => c.pieces.length === 0))
+    return none({ ...info, error: "Search can't find punctuation or most emoji: add a word, or take them out." });
   const within = parsed.within ?? filter.within ?? DEFAULT_WITHIN;
   // The filter's names, as `from:` takes them: "a, b" is either.
   const from = names(filter.from ?? "");

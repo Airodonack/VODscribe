@@ -562,6 +562,26 @@ test("errors, and nothing to look for", () => {
   assert.equal(db.find("zyzzyva clutch").hits.length, 0, "a word in no line");
 });
 
+test("what search cannot find says so rather than listing everything", () => {
+  const db = library();
+  const v = db.vod("s");
+  db.chat(v, 1, "bob", "😂 😂");
+  db.chat(v, 2, "bob", "lol 😂 !!");
+  const bob = { from: "bob" };
+  for (const q of ["😂", "!!", '"😂"', "-😂", "from:bob 😂", "in:chat -😂", "😂 OR !!"])
+    for (const filter of [{}, bob]) {
+      const r = db.find(q, filter);
+      assert.equal(r.hits.length, 0, q);
+      assert.match(r.query.error ?? "", /can't find punctuation or most emoji/, q);
+    }
+  for (const q of ["lol 😂", '"lol" 😂', "lol !!"]) {
+    const r = db.find(q, bob);
+    assert.deepEqual([r.hits.length, r.query.error], [1, null], q);
+  }
+  // Nothing looked for yet: what the name alone lists.
+  for (const q of ["", " ", "-", '""', "()"]) assert.equal(db.find(q, bob).hits.length, 2, q);
+});
+
 test("whatever is typed is searched for or refused with a message", () => {
   // Texts put together at random from the language's own pieces, whole and
   // half typed, as the app's own test makes them; the app's page too, whose

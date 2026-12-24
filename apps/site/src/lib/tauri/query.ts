@@ -62,6 +62,9 @@ export interface Query {
   tree: Node | null;
   /** The window, if typed: the last `within:` anywhere in the query. */
   within: number | null;
+  /** Something typed is no word to the index (`terms`), as punctuation and
+   *  most emoji aren't: it's left out of the tree. */
+  wordless: boolean;
 }
 
 /** What the typed text set (desktop api.ts `SearchQuery`). */
@@ -448,6 +451,8 @@ class Parser {
   at = 0;
   /** How many brackets are open where it's reading. */
   depth = 0;
+  /** `Query.wordless`, of what's read so far. */
+  wordless = false;
   readonly tokens: Token[];
   constructor(tokens: Token[]) {
     this.tokens = tokens;
@@ -459,6 +464,13 @@ class Parser {
 
   is(t: Token["t"]): boolean {
     return this.peek()?.t === t;
+  }
+
+  /** Whether `text` has a word to find; noted if it's something else. */
+  hasWords(text: string): boolean {
+    const has = terms(text).length > 0;
+    if (!has && trim(text) !== "") this.wordless = true;
+    return has;
   }
 
   /** An OR or AND with nothing on one side (while typing `a OR`) is left out. */
@@ -517,18 +529,17 @@ class Parser {
           this.at++;
         }
         const text = words.join(" ");
-        const t = terms(text);
         // The phrase the query ends with is the one being typed.
-        const prefix = this.at === this.tokens.length && lastIsPrefix(t);
-        return t.length > 0 ? { kind: "phrase", text, strict: false, prefix } : null;
+        const prefix = this.at === this.tokens.length && lastIsPrefix(terms(text));
+        return this.hasWords(text) ? { kind: "phrase", text, strict: false, prefix } : null;
       }
       case "quoted":
-        return terms(token.text).length > 0
+        return this.hasWords(token.text)
           ? { kind: "phrase", text: trim(token.text), strict: true, prefix: false }
           : null;
       case "notWord":
       case "notQuoted":
-        if (terms(token.text).length === 0) return null;
+        if (!this.hasWords(token.text)) return null;
         return {
           kind: "not",
           item:
@@ -569,7 +580,7 @@ export function parse(text: string): Query {
   const parser = new Parser(tokens(text));
   const tree = parser.sequence();
   if (parser.is("close")) throw new QueryError("A bracket is closed that wasn't opened: take out a ).");
-  const query: Query = { tree, within: null };
+  const query: Query = { tree, within: null, wordless: parser.wordless };
   // Each filter's value checked, and the window read: the last `within:` typed.
   let error: string | null = null;
   const visit = (node: Node) => {

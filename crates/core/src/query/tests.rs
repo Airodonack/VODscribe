@@ -168,6 +168,20 @@ fn a_query_with_nothing_in_it_has_no_tree() {
     assert!(parse("").unwrap().conjunctions().unwrap().is_empty());
 }
 
+/// "Something typed is no word to the index …: it's left out of the tree"
+/// (query.rs `Query::wordless`), and noted for the search, which has nothing
+/// to find it by. What's only half typed yet, a dash or an empty quote, isn't.
+#[test]
+fn what_is_no_word_is_left_out_and_noted() {
+    for text in ["!!", "😂", "\"😂\"", "-😂", "-\"!!\"", "from:bob ??"] {
+        assert!(parse(text).unwrap().wordless, "{text}");
+    }
+    for text in ["", " ", "-", "\"\"", "OR", "()", "from:", "lol 😂", "nice !!", "from:bob -", "🦅"] {
+        assert!(!parse(text).unwrap().wordless, "{text}");
+    }
+    assert_eq!(tree("\"nice\", 😂 \"clutch\""), and(vec![strict("nice"), strict("clutch")]));
+}
+
 /// "Anything else is words." (query.rs, the module's doc); e2e
 /// chat-search.mjs: "`@Ada` is words to find (a mention), not a filter".
 #[test]

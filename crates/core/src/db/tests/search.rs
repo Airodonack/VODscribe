@@ -871,6 +871,34 @@ fn errors_and_nothing_to_look_for() {
     assert!(find(&db, "zyzzyva clutch").hits.is_empty(), "a word in no line");
 }
 
+/// What the index keeps no word for, punctuation and most emoji, finds
+/// nothing and says so (search.rs `Db::search`). It isn't left out as if it
+/// weren't typed: with a name in From whom, or beside a filter, that listed
+/// everything the filters pass. Beside words, the words are searched for.
+#[test]
+fn what_search_cannot_find_says_so_rather_than_listing_everything() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    chat(&mut db, v, 1.0, "bob", "😂 😂");
+    chat(&mut db, v, 2.0, "bob", "lol 😂 !!");
+    let bob = SearchFilter { from: Some("bob".into()), ..Default::default() };
+    for q in ["😂", "!!", "\"😂\"", "-😂", "from:bob 😂", "in:chat -😂", "😂 OR !!"] {
+        for filter in [&SearchFilter::default(), &bob] {
+            let r = db.search(q, filter, 500).unwrap();
+            let error = r.query.error.unwrap_or_default();
+            assert!(r.hits.is_empty() && error.contains("can't find punctuation or most emoji"), "{q}: {error:?}");
+        }
+    }
+    for q in ["lol 😂", "\"lol\" 😂", "lol !!"] {
+        let r = db.search(q, &bob, 500).unwrap();
+        assert_eq!((r.hits.len(), r.query.error), (1, None), "{q}");
+    }
+    // Nothing looked for yet: what the name alone lists.
+    for q in ["", " ", "-", "\"\"", "()"] {
+        assert_eq!(db.search(q, &bob, 500).unwrap().hits.len(), 2, "{q}");
+    }
+}
+
 /// Whatever is typed, and whatever is in From whom, is searched for or
 /// refused with a message: never an error of the index's, nor a panic, on
 /// which the app ends (Cargo.toml, the release profile's `panic`). Thousands

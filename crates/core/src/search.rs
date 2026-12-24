@@ -117,6 +117,11 @@ impl Db {
             Ok(c) => c,
             Err(e) => return Ok(none(QueryInfo { error: Some(e), ..info })),
         };
+        // What was typed can't be looked for: not all that the filters pass, as if it weren't there.
+        if parsed.wordless && conjunctions.iter().all(|c| c.pieces.is_empty()) {
+            let error = Some("Search can't find punctuation or most emoji: add a word, or take them out.".into());
+            return Ok(none(QueryInfo { error, ..info }));
+        }
         let within = parsed.within.or(filter.within).unwrap_or(DEFAULT_WITHIN);
         // The filter's names, as `from:` takes them: "a, b" is either.
         let from = crate::query::names(filter.from.as_deref().unwrap_or(""));

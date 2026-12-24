@@ -176,6 +176,9 @@ pub struct Query {
     pub tree: Option<Node>,
     /// The window, if typed: the last `within:` anywhere in the query.
     pub within: Option<f64>,
+    /// Something typed is no word to the index (`terms`), as punctuation and
+    /// most emoji aren't: it's left out of the tree.
+    pub wordless: bool,
 }
 
 impl Query {
@@ -542,11 +545,20 @@ struct Parser {
     at: usize,
     /// How many brackets are open where it's reading.
     depth: usize,
+    /// `Query::wordless`, of what's read so far.
+    wordless: bool,
 }
 
 impl Parser {
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.at)
+    }
+
+    /// Whether `text` has a word to find; noted if it's something else.
+    fn has_words(&mut self, text: &str) -> bool {
+        let has = !terms(text).is_empty();
+        self.wordless |= !has && !text.trim().is_empty();
+        has
     }
 
     /// An OR or AND with nothing on one side (while typing `a OR`) is left out.
@@ -608,17 +620,16 @@ impl Parser {
                     self.at += 1;
                 }
                 let text = words.join(" ");
-                let t = terms(&text);
                 // The phrase the query ends with is the one being typed.
-                let prefix = self.at == self.tokens.len() && last_is_prefix(&t);
-                (!t.is_empty()).then_some(Node::Phrase { text, strict: false, prefix })
+                let prefix = self.at == self.tokens.len() && last_is_prefix(&terms(&text));
+                self.has_words(&text).then_some(Node::Phrase { text, strict: false, prefix })
             }
-            Token::Quoted(text) => (!terms(&text).is_empty()).then(|| Node::Phrase {
+            Token::Quoted(text) => self.has_words(&text).then(|| Node::Phrase {
                 text: text.trim().to_string(),
                 strict: true,
                 prefix: false,
             }),
-            Token::NotWord(text) | Token::NotQuoted(text) if terms(&text).is_empty() => None,
+            Token::NotWord(text) | Token::NotQuoted(text) if !self.has_words(&text) => None,
             Token::NotWord(text) => {
                 Some(Node::Not { item: Box::new(Node::Phrase { text, strict: false, prefix: false }) })
             }
@@ -676,12 +687,12 @@ fn group(items: Vec<Node>, same: impl Fn(Node) -> Result<Vec<Node>, Node>) -> Op
 /// The query typed into the search box, parsed; an unbalanced quote or
 /// bracket, or a filter's value that isn't one, is the message to show.
 pub fn parse(text: &str) -> Result<Query, String> {
-    let mut parser = Parser { tokens: tokens(text)?, at: 0, depth: 0 };
+    let mut parser = Parser { tokens: tokens(text)?, at: 0, depth: 0, wordless: false };
     let tree = parser.sequence()?;
     if parser.peek() == Some(&Token::Close) {
         return Err("A bracket is closed that wasn't opened: take out a ).".into());
     }
-    let mut query = Query { tree, within: None };
+    let mut query = Query { tree, within: None, wordless: parser.wordless };
     // Each filter's value checked, and the window read: the last `within:` typed.
     let mut error = None;
     if let Some(tree) = &query.tree {
