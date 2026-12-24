@@ -19,6 +19,9 @@
 //!   clips folder the library doesn't say is its own to delete.
 //! - A library set aside as it wouldn't open can't be asked: its videos,
 //!   clips and work files stay.
+//! - What's in a newer version's folders (`Paths::newer_folders`), left when
+//!   its library was replaced by one from before it, stays: this version
+//!   can't tell a video or clip of the user's there from the app's.
 //! - 0.7.1's clip folder (`Paths::old_clips`) isn't the app's own.
 //!
 //! Each is asked again just before its file is deleted (`Guard`). What
@@ -741,7 +744,8 @@ impl Finder {
     }
 
     /// What stays of the library `paths` lays out (`aside`, if it's one set
-    /// aside): all that's in its folders and doesn't go.
+    /// aside): all that's in its folders and doesn't go. A newer version's
+    /// folders have one for each VOD, so each of them is said as a whole.
     fn rest(&mut self, paths: &Paths, aside: Option<&Paths>) {
         let folders = [
             paths.media(),
@@ -757,7 +761,12 @@ impl Finder {
             paths.bin(),
         ];
         for folder in folders.iter().chain(&addon_folders(paths)) {
-            self.stays(folder, &paths.clips(), aside);
+            self.stays(folder, &paths.clips(), aside.map(|aside| (Why::Aside, aside.local.as_path())));
+        }
+        for folder in paths.newer_folders() {
+            let whole = aside.map_or((Why::Other, folder.as_path()), |aside| (Why::Aside, aside.local.as_path()));
+            self.stays(&folder, &paths.clips(), Some(whole));
+            self.found.folders.push(folder);
         }
     }
 
@@ -787,10 +796,12 @@ impl Finder {
     }
 
     /// `path`, in folder `clips` or another of the app's, and all under it.
-    fn stays(&mut self, path: &Path, clips: &Path, aside: Option<&Paths>) {
+    /// A file with no reason of its own to stay is said with the rest of
+    /// `whole`, for its reason, or else with the others directly in its folder.
+    fn stays(&mut self, path: &Path, clips: &Path, whole: Option<(Why, &Path)>) {
         let Ok(meta) = std::fs::symlink_metadata(path) else { return };
         if meta.is_dir() {
-            return entries(path).iter().for_each(|p| self.stays(p, clips, aside));
+            return entries(path).iter().for_each(|p| self.stays(p, clips, whole));
         }
         if self.seen.contains(path) || name(path).is_some_and(|n| FILE_MANAGERS.contains(&n)) {
             return;
@@ -801,10 +812,8 @@ impl Finder {
             (Why::Added, path)
         } else if path.starts_with(clips) && is_clips(path) {
             (Why::Given, clips)
-        } else if let Some(aside) = aside {
-            (Why::Aside, aside.local.as_path())
         } else {
-            (Why::Other, path.parent().unwrap_or(path))
+            whole.unwrap_or_else(|| (Why::Other, path.parent().unwrap_or(path)))
         };
         let file = meta.is_file();
         self.found.stays.push(Kept {

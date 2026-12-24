@@ -506,6 +506,34 @@ fn a_new_library_starts_without_the_old_ones_folders() {
     assert_eq!(std::fs::read(old.db()).unwrap(), b"not a database");
 }
 
+/// A newer version's folders "go with their library when it's set aside"
+/// (lib.rs, `newer_folders`), whole, so the videos in them stay with the one
+/// library that knows them. Not what it can fetch again.
+#[test]
+fn a_library_set_aside_takes_a_newer_versions_folders_along() {
+    let dir = TempDir::new("newer-aside");
+    let paths = Paths::split(dir.join("roaming"), dir.join("local"));
+    paths.ensure().unwrap();
+    std::fs::write(paths.db(), b"not a database").unwrap();
+    let write = |name: &str| {
+        let file = paths.local.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, name).unwrap();
+    };
+    let library = ["sources/twitch.tv/v2901646294/1.mp4", "edits/12/clips/3.mp4", "trash/2/2.mp4"];
+    let fetched = "cache/emotes/0123456789abcdef0123456789abcdef.webp";
+    library.into_iter().chain([fetched]).for_each(write);
+
+    let aside = crate::db::set_aside(&paths).unwrap();
+    let old = paths.aside(&aside.file_name().unwrap().to_string_lossy());
+    for name in library {
+        assert_eq!(std::fs::read_to_string(old.local.join(name)).unwrap(), name);
+        let folder = name.split('/').next().unwrap();
+        assert!(!paths.local.join(folder).exists(), "{folder} isn't in the new library");
+    }
+    assert!(paths.local.join(fetched).exists(), "what's fetched again, which no row names, stays");
+}
+
 /// The library is private to this user: other accounts can't list or read
 /// it (lib.rs, `ensure`: "The library is private to this user", 0700).
 #[cfg(unix)]

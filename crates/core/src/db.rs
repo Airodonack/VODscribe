@@ -1354,9 +1354,10 @@ fn tidy_copies(path: &Path, max_age: std::time::Duration) {
 /// sending with a bug report. Its file goes, with its WAL and shared memory
 /// files and its copies from before upgrades (`keep_before_upgrade`), and
 /// so do its own folders and files (`Paths::library_files`): its videos,
-/// clips and the rest, as a new library's ids start again at 1. Left in
-/// place, the next start's tidies would delete them as no VOD's (and the
-/// copies as old), and its first VODs and clips would write over them.
+/// clips and the rest, a newer version's too, as a new library's ids start
+/// again at 1. Left in place, the next start's tidies would delete them as
+/// no VOD's (and the copies as old), and its first VODs and clips would
+/// write over them.
 /// All or nothing: if one can't be moved, what was goes back, and the
 /// error names a file another app has open (`in_use`), the one reason
 /// Windows refuses, or, if something couldn't go back, what's left set

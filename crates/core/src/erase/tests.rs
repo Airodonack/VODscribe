@@ -808,6 +808,33 @@ fn of_a_library_set_aside_what_may_be_the_users_stays() {
     assert!(given.iter().chain(&videos).chain([&users]).all(|f| f.is_file()));
 }
 
+/// "What's in a newer version's folders [...] stays: this version can't tell
+/// a video or clip of the user's there from the app's" (erase.rs;
+/// `Paths::newer_folders`). They're named, each folder in one line however
+/// many are in it, or with the library set aside that they went with. Empty
+/// ones go.
+#[test]
+fn whats_in_a_newer_versions_folders_stays() {
+    let lib = library();
+    let aside = lib.paths.aside("library-broken-2026-12-24");
+    write(&aside.db(), "not a database");
+    let [sources, edits, trash, cache] = lib.paths.newer_folders();
+    let [kept, .., emptied, _] = aside.newer_folders();
+    let mut files = Vec::new();
+    for folder in [&sources, &edits, &cache, &kept] {
+        files.extend(["1/1.mp4", "2/clips/2.mp4"].map(|name| folder.join(name)));
+    }
+    files.iter().for_each(|f| write(f, "perhaps the user's"));
+    [&trash, &emptied].into_iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+    let listed = list(&lib.paths, &lib.db).unwrap().others;
+    let outcome = erase(&lib.paths, lib.db);
+    let stay = [(Why::Aside, &aside.local), (Why::Other, &cache), (Why::Other, &edits), (Why::Other, &sources)];
+    assert_eq!(said(&outcome), stay.map(|(why, folder)| (why, shown(folder), 2)));
+    assert_eq!(outcome.stays, listed, "it's said before it's confirmed too");
+    assert!(files.iter().all(|f| f.is_file()), "a file went");
+    assert!(!trash.exists() && !emptied.exists() && !aside.db().exists());
+}
+
 /// A library set aside by a version before 0.7.3 goes: its file alone, beside
 /// the library's (`library-broken-<date>.sqlite`).
 #[test]

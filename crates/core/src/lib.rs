@@ -504,8 +504,10 @@ impl Paths {
     /// The library's own folders and files besides its database, named for
     /// its rows' ids or listing its files: a new library, whose ids start
     /// again at 1, starts without them (`db::set_aside`). Not emote images,
-    /// which no row names.
-    pub fn library_files(&self) -> [PathBuf; 10] {
+    /// which no row names. A newer version's go too: one that can't be read
+    /// can't say it's a newer version's.
+    pub fn library_files(&self) -> [PathBuf; 13] {
+        let [sources, edits, trash, _] = self.newer_folders();
         [
             self.media(),
             self.thumbs(),
@@ -513,11 +515,24 @@ impl Paths {
             self.storyboards(),
             self.source_footage(),
             self.clips(),
+            sources,
+            edits,
+            trash,
             self.leftovers(),
             self.replaced(),
             self.clip_thumbs(),
             self.work(),
         ]
+    }
+
+    /// The folders a newer version's library has besides these: its VODs'
+    /// files, its edits', those of VODs being deleted, and (the last) what
+    /// can be fetched again, which no row names. This version puts nothing
+    /// in them and doesn't know the names there, so it never deletes what
+    /// they hold: they go with their library when it's set aside
+    /// (`library_files`), and `erase` says what's in them.
+    pub fn newer_folders(&self) -> [PathBuf; 4] {
+        ["sources", "edits", "trash", "cache"].map(|name| self.local.join(name))
     }
 
     /// The layout of this library set aside as `name` (`db::set_aside`): a
