@@ -25,6 +25,15 @@ export interface Pending {
   started?: boolean;
 }
 
+/** The links in `text`, in order. Lines pasted into a one-line box come run
+ *  together: a link begins wherever `https://` does, but for one that's part
+ *  of another's address (after a `/`, or as what a `?`, `=`, `&` or `#`
+ *  gives), as a web archive's or a redirect's has. */
+export function linksIn(text: string): string[] {
+  const apart = text.replace(/([^\s/?=&#])(?=https?:\/\/)/gi, "$1 ");
+  return (apart.match(/https?:\/\/\S+/gi) ?? []).map((link) => link.replace(/[,;]+$/, ""));
+}
+
 export class Adder {
   /** What's waiting to be added or being added, newest first, as the library shows VODs. */
   pending = $state<Pending[]>([]);
@@ -121,6 +130,15 @@ export class Adder {
     return canceled ? null : id;
   }
 
+  /** Adds what was pasted, a link or several, and opens the first that's in.
+   *  Gives back what's left to add: the text, or of several links those that
+   *  failed. */
+  async pasted(text: string): Promise<string> {
+    const links = linksIn(text);
+    if (links.length > 1) return (await this.#all(links)).join(" ");
+    return (await this.link(text)) ? "" : text;
+  }
+
   /** Adds a pasted link, and opens it; true if it was added. */
   async link(url: string): Promise<boolean> {
     let id: number | null = null;
@@ -141,15 +159,20 @@ export class Adder {
     const files: string[] = [];
     const errors: string[] = [];
     for (const item of items.map((i) => i.trim()).filter(Boolean)) {
-      const link = item.match(/https?:\/\/\S+/i)?.[0];
-      if (link) links.push(link);
+      const found = linksIn(item);
+      if (found.length) links.push(...found);
       else if (allowFiles) files.push(item);
       else errors.push(`“${item.length > 80 ? item.slice(0, 80) + "…" : item}” isn't a link.`);
     }
-    if (!links.length && !files.length && !errors.length) return;
+    if (links.length || files.length || errors.length) void this.#all(links, files, errors);
+  }
+
+  /** Adds `links`, then `files`; `errors` are of what's neither. The links that failed. */
+  async #all(links: string[], files: string[] = [], errors: string[] = []): Promise<string[]> {
     const linkStandIns = links.map((link) => this.#standIn(link));
     const fileStandIns = files.map((file) => this.#standIn(file));
-    void this.#enqueue(async (failed) => {
+    const left: string[] = [];
+    await this.#enqueue(async (failed) => {
       // The first one added is opened, as soon as it's in.
       let opened = false;
       const added = (id: number | null | undefined) => {
@@ -157,7 +180,13 @@ export class Adder {
         opened = true;
         this.#onadded(id);
       };
-      for (const [i, link] of links.entries()) added(await this.#addLink(link, linkStandIns[i], failed));
+      for (const [i, link] of links.entries()) {
+        // Its own: another add's text that isn't a link is said in `failed` meanwhile.
+        const why: string[] = [];
+        added(await this.#addLink(link, linkStandIns[i], why));
+        failed.push(...why);
+        if (why.length) left.push(link);
+      }
       // A file at a time, so one canceled before its turn is skipped.
       for (const [i, file] of files.entries()) {
         const p = fileStandIns[i];
@@ -174,5 +203,6 @@ export class Adder {
         this.#done(p);
       }
     }, errors);
+    return left;
   }
 }

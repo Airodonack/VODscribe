@@ -127,7 +127,7 @@
 
   async function add(event: SubmitEvent) {
     event.preventDefault();
-    if (await adder.link(url)) url = "";
+    url = await adder.pasted(url);
   }
 
   async function pickFiles() {

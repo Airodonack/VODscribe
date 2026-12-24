@@ -166,6 +166,82 @@ test("a link is taken out of the text dropped, whatever spaces and words are rou
   assert.deepEqual(opened, [4]);
 });
 
+// adder.svelte.ts `Adder.items`: "Adds what was dropped or picked: the links in it".
+test("every link in the text dropped is added, several on a line too", async () => {
+  const s = shell();
+  const { a, opened } = await adder();
+  a.items(["part 1 https://a.example/1, part 2 https://b.example/2", "https://c.example/3"], false);
+  assert.deepEqual(labels(a), ["c.example/3", "b.example/2", "a.example/1"]);
+  await s.found("https://a.example/1", 1);
+  await s.found("https://b.example/2", 2);
+  await s.found("https://c.example/3", 3);
+  await idle();
+  assert.deepEqual(opened, [1]);
+  assert.equal(a.error, null);
+});
+
+// adder.svelte.ts `Adder.pasted`: "Adds what was pasted, a link or several, and opens the first that's in."
+test("several links pasted together are each added, however the box runs them together", async () => {
+  const [one, two] = ["https://www.youtube.com/watch?v=aaaaaaaaaaa", "https://www.twitch.tv/videos/2"];
+  for (const text of [`${one} ${two}`, `${one}${two}`, `${one},${two}`, ` ${one}; ${two} `]) {
+    const s = shell();
+    const { a, opened } = await adder();
+    const left = a.pasted(text);
+    await s.found(one, 1);
+    await s.found(two, 2);
+    assert.equal(await left, "", text);
+    assert.deepEqual(opened, [1], text);
+    assert.equal(s.asked.filter((r) => r.cmd === "add_vod").length, 2, text);
+  }
+});
+
+// adder.svelte.ts `Adder.pasted`: "Gives back what's left to add: the text, or of several links those that failed."
+test("of the links pasted, those that failed are left in the box", async () => {
+  const s = shell();
+  const { a } = await adder();
+  const left = a.pasted("https://a.example/1 https://b.example/2 https://c.example/3 https://d.example/4");
+  a.cancel(/** @type {any} */ (a.pending.find((p) => p.label === "d.example/4")).key);
+  await s.failed("https://a.example/1", "no");
+  await s.found("https://b.example/2", 2);
+  await s.failed("https://c.example/3", "nor this");
+  assert.equal(await left, "https://a.example/1 https://c.example/3", "not one canceled");
+  assert.equal(a.error, "no\nnor this");
+  const one = a.pasted("https://a.example/1");
+  await s.failed("https://a.example/1", "no");
+  assert.equal(await one, "https://a.example/1");
+  const words = a.pasted("no link");
+  await s.failed("no link", "That isn't a link.");
+  assert.equal(await words, "no link");
+});
+
+test("a link that was added isn't left in the box when something else dropped meanwhile isn't a link", async () => {
+  const s = shell();
+  const { a } = await adder();
+  const left = a.pasted("https://a.example/1 https://b.example/2");
+  await s.found("https://a.example/1", 1);
+  await idle();
+  a.items(["not a link"], false);
+  await s.found("https://b.example/2", 2);
+  assert.equal(await left, "");
+  await idle();
+  assert.equal(a.error, "“not a link” isn't a link.");
+});
+
+// adder.svelte.ts `linksIn`: "but for one that's part of another's address".
+test("a link within another's address stays part of it", async () => {
+  const s = shell();
+  const { a } = await adder();
+  for (const url of [
+    "https://web.archive.org/web/2020/https://www.youtube.com/watch?v=abc",
+    "https://a.example/out?to=https://b.example/2",
+    "https://a.example/out?https://b.example/2",
+  ]) {
+    const left = a.pasted(url);
+    await s.found(url, 1);
+    assert.equal(await left, "");
+  }
+});
+
 // adder.svelte.ts `Adder.items`: "(only from a real file drop or the file picker, `allowFiles`) the files."
 test("text that isn't a link isn't a file unless files were dropped or picked", async () => {
   const s = shell();
