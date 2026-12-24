@@ -32,6 +32,11 @@ pub(crate) const SLIVER: f64 = 0.04;
 /// frame (at 25 fps), as marks sit on frames and lines end where they end.
 const AT_END: f64 = 0.02;
 
+/// How near a join a time of a clip's timeline is at it, in seconds: a join
+/// is a sum of lengths, and a frame's time on it comes out a hair to either
+/// side (the page's `inEdit`, media.ts, has the same).
+const AT_JOIN: f64 = 1e-6;
+
 /// A listed clip other than a VOD's own, for the interface's list of edits.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Edit {
@@ -458,17 +463,21 @@ fn placed_end(spans: &[(f64, f64)], mut t: f64, end: f64) -> f64 {
 }
 
 /// The VOD, and its moment (seconds), playing at `time` of a clip of
-/// `pieces`' timeline; at its very end, a millisecond before (the end
-/// itself plays nothing, and a mark there wouldn't show).
+/// `pieces`' timeline: at a join (`AT_JOIN`), the start of the piece after
+/// it; at its very end, a millisecond before (the end itself plays nothing,
+/// and a mark there wouldn't show).
 pub fn source_at(pieces: &[EditPiece], time: f64) -> Option<(i64, f64)> {
+    if time < 0.0 {
+        return None;
+    }
     let mut last = None;
     for span in played(pieces) {
-        if time >= span.at && time < span.end() {
-            return Some((span.piece.vod_id, span.from + time - span.at));
+        if time < span.end() - AT_JOIN {
+            return Some((span.piece.vod_id, span.from + (time - span.at).max(0.0)));
         }
         last = Some(span);
     }
-    let last = last.filter(|span| (time - span.end()).abs() < 1e-6)?;
+    let last = last.filter(|span| (time - span.end()).abs() <= AT_JOIN)?;
     Some((last.piece.vod_id, (last.to - 0.001).max(last.from)))
 }
 

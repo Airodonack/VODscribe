@@ -423,6 +423,23 @@ fn an_edit_s_mark_goes_on_the_moment_of_the_vod_playing_there() {
     assert!(app.edit_marks(edit).is_empty());
 }
 
+/// A chapter put on a piece's first frame shows there, not at the end of the
+/// piece before, which plays nothing (app clips.rs `add_edit_mark`: "on the
+/// moment of the VOD playing there"). The frame's time is a hair under where
+/// the first piece's length ends.
+#[test]
+fn a_chapter_put_on_a_piece_s_first_frame_shows_there() {
+    let app = TestApp::new();
+    let first = app.add_video_file("Day 3.mp4", 60.0).id;
+    let second = app.add_video_file("Day 4.mp4", 60.0).id;
+    let edit = app.edit_of(&[(first, 1.0 / 30.0, 66.0 / 30.0), (second, 40.0, 50.0)]);
+    let time = 65.0 / 30.0;
+    let mark = app.invoke("add_edit_mark", json!({ "editId": edit, "time": time, "kind": "chapter" })).unwrap();
+    assert_eq!(mark["vod_id"].as_i64(), Some(second));
+    let marks = app.edit_marks(edit);
+    assert!(marks.len() == 1 && (marks[0].1 - time).abs() < 1e-6, "{marks:?}");
+}
+
 /// An edit's mark outside the edit is refused: "A mark has to be within the
 /// edit." (app clips.rs `add_edit_mark`).
 #[test]

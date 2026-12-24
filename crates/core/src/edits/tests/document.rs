@@ -1712,6 +1712,46 @@ fn a_stretch_past_an_edit_s_end_is_refused() {
     assert_eq!(stretches(&db, edit), [(100.0, 110.0)]);
 }
 
+/// A time on a join is the start of the piece after it, though the join, a
+/// sum of lengths, comes out a hair past the frame there (edits.rs
+/// `source_at`: "at a join (`AT_JOIN`), the start of the piece after it").
+#[test]
+fn a_frame_on_a_join_is_the_start_of_the_piece_after_it() {
+    let frame = |n: f64| n / 30.0;
+    let pieces = [piece(1, 1, frame(1.0), frame(66.0)), piece(2, 2, 40.0, 50.0)];
+    let join = played(&pieces).nth(1).unwrap().at;
+    assert!(frame(65.0) < join, "the frame is under the join, or this shows nothing");
+    assert_eq!(source_at(&pieces, frame(65.0)), Some((2, 40.0)));
+    assert_eq!(source_at(&pieces, join), Some((2, 40.0)));
+    // A frame before it is still the first piece's.
+    let (vod, at) = source_at(&pieces, frame(64.0)).unwrap();
+    assert!(vod == 1 && (at - frame(65.0)).abs() < 1e-9, "{vod} {at}");
+}
+
+/// A mark put on a join, on frames of 30 a second, shows there, however the
+/// lengths before it add up (CHANGELOG.md, 0.5.0: "Edits have chapters and
+/// highlights of their own"; edits.rs `source_at`, `place_marks`).
+#[test]
+fn a_mark_put_on_any_join_shows_there() {
+    for first in 1..60 {
+        for length in 2..60 {
+            let (from, to) = (f64::from(first) / 30.0, f64::from(first + length) / 30.0);
+            let pieces = [piece(1, 1, from, to), piece(2, 2, 40.0, 50.0), piece(3, 3, from, to), piece(4, 4, 7.0, 9.0)];
+            let joins = [length, length + 300, 2 * length + 300];
+            for (join, vod) in joins.into_iter().zip([2, 3, 4]) {
+                let time = f64::from(join) / 30.0;
+                let (vod_id, at) = source_at(&pieces, time).unwrap_or_else(|| panic!("{time} is refused"));
+                assert_eq!(vod_id, vod, "{time}: {pieces:?}");
+                let kind = "highlight".to_string();
+                let mark =
+                    MarkAt { vod_id, kind, at: Flicks::from_seconds(at), text: None, detail: Default::default() };
+                let shown = place_marks(&pieces, &[(1, mark)]);
+                assert!(shown.len() == 1 && (shown[0].start - time).abs() < 1e-6, "{time}: {shown:?}");
+            }
+        }
+    }
+}
+
 /// A mark at a piece's very end shows only where a piece plays that moment:
 /// the end itself plays nothing (edits.rs `place_marks`: "A highlight shows
 /// where its moment plays"; `source_at`: "the end itself plays nothing").

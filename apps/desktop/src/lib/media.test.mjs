@@ -263,6 +263,16 @@ test("a stretch of an edit's timeline starts where the piece it falls in plays i
   assert.equal(inEdit([], 0, 1), undefined);
 });
 
+/** A join, a sum of lengths, comes out a hair past the frame there: the frame is the next piece's (crates/core edits.rs `source_at`, the same numbers). */
+test("a frame on a join is the start of the piece after it", () => {
+  const pieces = [
+    { vod_id: 1, start: 1 / 30, end: 66 / 30 },
+    { vod_id: 2, start: 40, end: 50 },
+  ];
+  assert.ok(65 / 30 < 66 / 30 - 1 / 30, "the frame is under the join, or this shows nothing");
+  assert.deepEqual(inEdit(pieces, 65 / 30, 3), { vodId: 2, start: 40, end: 40 + 3 - 65 / 30 });
+});
+
 /** media.ts `playedSpans`' and `playedLength`'s doc: what plays of `start`..`end`. */
 test("an edit's piece plays from its start to its end", () => {
   assert.deepEqual(playedSpans(2, 9), [[2, 9]]);
