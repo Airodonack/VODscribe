@@ -261,3 +261,34 @@ test("YouTube, playing or about to: a seek without play leaves it playing", asyn
   assert.deepEqual(frame.said, ["seekTo 100 true", "pauseVideo"], "ended: back, not played again");
   player.destroy();
 });
+
+/** embed.ts `connect`: "after a timeout so commands still go through if the ready message never comes". */
+test("YouTube's frame loaded after more than ten seconds is heard all the same", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { made, frame, says } = await youtube(600, true);
+  t.mock.timers.tick(10_000);
+  const player = await made;
+  // Their player reports only to a page that has said it's listening, once its frame is there to hear it.
+  frame.said.length = 0;
+  t.mock.timers.tick(1000);
+  assert.ok(frame.said.includes("listening"), "nothing more said to it after ten seconds: it's never heard from");
+  says("initialDelivery", { playerState: 3, currentTime: 600 });
+  says("onReady");
+  says("infoDelivery", { playerState: 1, currentTime: 607 });
+  assert.ok(player.time() >= 607, `the time follows it: ${player.time()}`);
+  frame.said.length = 0;
+  t.mock.timers.tick(5000);
+  assert.deepEqual(frame.said, [], "heard: told no more");
+  player.destroy();
+});
+
+/** embed.ts `connect`: a frame that never loads isn't told for good that the page listens. */
+test("YouTube's frame closed before it ever loaded is told no more", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { made, frame } = await youtube(0, true);
+  t.mock.timers.tick(10_000);
+  (await made).destroy();
+  frame.said.length = 0;
+  t.mock.timers.tick(5000);
+  assert.deepEqual(frame.said, []);
+});

@@ -42,6 +42,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Deleted videos play black in edits. Where a piece's video was gone or still coming, the last picture stayed on the screen.
   - Unmuting brings back your volume. After the volume was dragged down to 0, it went to full, or took two presses.
   - Paused YouTube seeks stay paused. Moving the playhead of a YouTube VOD not played yet, or at its end, started it, with sound.
+  - Slow YouTube players keep their time. One that took over ten seconds to load played with the playhead, and cuts made then, at the start.
   - A row's links follow the playhead. For the VOD that's open, the right-click menu's Open on its site and Copy link went to the start.
   - Fetched video shows the right frame. Seeks, thumbnails, clips and edits in a downloaded stretch of a YouTube, Twitch or Kick VOD could be late.
   - H.265 seeks show the right frame. In many H.265 videos, some of the app's own clips among them, a seek or step could show a frame up to a few later, and a clip could miss its first ones.

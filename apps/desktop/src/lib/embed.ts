@@ -91,24 +91,21 @@ function sandboxedFrame(el: HTMLElement, src: string, plain = true): HTMLIFrameE
 
 /**
  * Listens for messages from `frame` (and only it), and resolves with `player`
- * once `isReady` sees a ready message, or after a timeout so commands still go
- * through if the ready message never comes.
+ * once `onMessage` says one was its ready message, or after a timeout so
+ * commands still go through if that never comes.
  */
 function connect(
   frame: HTMLIFrameElement,
   origin: string,
   onMessage: (data: unknown) => boolean,
   player: (cleanup: () => void) => EmbeddedPlayer,
-  onStart?: () => () => void,
 ): Promise<EmbeddedPlayer> {
   return new Promise((resolve) => {
     let done = false;
-    const stopStart = onStart?.();
     const finish = () => {
       if (done) return;
       done = true;
       clearTimeout(timeout);
-      stopStart?.();
       resolve(p);
     };
     const listener = (e: MessageEvent) => {
@@ -120,7 +117,6 @@ function connect(
     const p = player(() => {
       window.removeEventListener("message", listener);
       clearTimeout(timeout);
-      stopStart?.();
       frame.remove();
     });
   });
@@ -160,9 +156,7 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
           params.set("start", String(Math.floor(at)));
           params.set("autoplay", playing ? "1" : "0");
           reloadPlain(frame, embedUrl());
-          // It reports to a page that says it's listening, again.
-          const timer = setInterval(() => post({ event: "listening" }), 250);
-          setTimeout(() => clearInterval(timer), 10_000);
+          listening();
         },
         (at) => command("seekTo", [at, true]),
       )
@@ -173,6 +167,15 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
   const post = (message: object) =>
     frame.contentWindow?.postMessage(JSON.stringify({ ...message, id: 1, channel: "widget" }), YOUTUBE);
   const command = (func: string, args: unknown[] = []) => post({ event: "command", func, args });
+  // The player only reports to a page that has said it's listening, which is
+  // heard only once its frame has loaded: said till it answers, however long
+  // that takes.
+  let saying: ReturnType<typeof setInterval> | undefined;
+  const listening = () => {
+    clearInterval(saying);
+    saying = setInterval(() => post({ event: "listening" }), 250);
+  };
+  listening();
   // Whether it's to play: as last asked, or as it was last seen (playing,
   // paused, at its end). What it says as it loads or buffers is neither.
   let plays = play;
@@ -243,7 +246,9 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
         captionsLoaded = true;
         if (!plain || inStrip) theirsOff();
       }
-      return data.event === "onReady" || data.event === "initialDelivery";
+      const ready = data.event === "onReady" || data.event === "initialDelivery";
+      if (ready) clearInterval(saying);
+      return ready;
     },
     (cleanup) => ({
       ...clocked(
@@ -298,14 +303,10 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
       },
       destroy: () => {
         bridged?.stop();
+        clearInterval(saying);
         cleanup();
       },
     }),
-    // The player only reports to a page that has said it's listening.
-    () => {
-      const timer = setInterval(() => post({ event: "listening" }), 250);
-      return () => clearInterval(timer);
-    },
   );
 }
 
