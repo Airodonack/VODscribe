@@ -144,6 +144,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Clips titled with numbers stay apart. Upgrading from 0.7.1 could give a clip's file to an edit titled with that clip's number, or replace it with another clip's.
   - Upgrading keeps videos it can't reach. A video 0.7.1 kept in a folder that couldn't be read at the first start, as on a disk that's away, was forgotten for good.
   - Videos dropped from apps aren't lost. One that couldn't be added, with the library's disk full, say, was deleted and called unreadable; it's now kept and added at the next start.
+  - Starting no longer waits for drives. With videos added from a network or external drive that was away, the window could take long to open.
   - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.
   - A full disk keeps library pictures. A changed video's old picture stays until its new one is saved.

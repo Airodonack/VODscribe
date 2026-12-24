@@ -609,6 +609,28 @@ fn a_file_received_whole_waits_for_a_start_with_ffmpeg_to_be_added() {
     assert!(!arrived.exists(), "left where it arrived");
 }
 
+/// The start looks at a VOD's own file only where one that arrived has its
+/// name (receive.rs `take_up`: "the VODs' own files are looked at only for
+/// those that arrived"): another may be on a drive that's away, and the
+/// window waits for it. Shown by a VOD whose file, elsewhere and named
+/// otherwise, is a link to one that arrived: looked at, it would be taken for
+/// that VOD's and not added.
+#[cfg(unix)]
+#[test]
+fn at_start_a_vods_own_file_elsewhere_is_not_looked_at() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let arrived = app.paths().received_incoming().join("Day 6.mp4");
+    crate::receive::make_incoming(&app.paths()).unwrap();
+    Media::video(60.0).write(&arrived);
+    let elsewhere = vodscribe_core::testkit::TempDir::new("elsewhere");
+    let theirs = elsewhere.join("talk.mp4");
+    std::os::unix::fs::symlink(&arrived, &theirs).unwrap();
+    app.db().set_source_path(vod.id, &theirs.to_string_lossy()).unwrap();
+    let app = TestApp::on(app.quit());
+    assert!(titles(&app).contains(&"Day 6".to_string()), "every VOD's file was looked at");
+}
+
 /// A link where files are received is no file received there: the start
 /// neither adds it nor removes it as one that can't be added. "Only files:
 /// a link there isn't one received" (receive.rs `take_up`); each entry's

@@ -1180,6 +1180,38 @@ fn tidies_only_downloads_of_vods_not_in_the_library() {
     assert_eq!(left(&footage), others);
 }
 
+/// The start's tidying looks at a VOD's own file only where one about to go
+/// has its name: "another may be on a drive that's slow or away" (pipeline.rs
+/// `added_from`), and the window waits for it. Shown by VODs whose files,
+/// elsewhere and named otherwise, are links to those about to go: looked at,
+/// each would keep the one it leads to. (The app names no link in a row:
+/// `local::probe` follows them.)
+#[cfg(unix)]
+#[test]
+fn tidying_looks_at_no_vods_own_file_elsewhere() {
+    let lib = Library::new();
+    let elsewhere = crate::TempDir::new("elsewhere");
+    let left = [
+        lib.paths.media().join("29.mp4.part"),
+        lib.paths.work().join("71.m4a"),
+        lib.paths.source_footage().join("71-60000-120000.mkv"),
+    ];
+    for (n, file) in left.iter().enumerate() {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, b"x").unwrap();
+        let theirs = elsewhere.join(format!("talk {n}.mp4"));
+        std::os::unix::fs::symlink(file, &theirs).unwrap();
+        let vod = lib.add_site_vod("vimeo", &n.to_string(), "A talk", 60.0);
+        lib.db.set_source_path(vod.id, &theirs.to_string_lossy()).unwrap();
+    }
+    let vods = lib.db.vods().unwrap();
+    tidy_media(&lib.paths, &vods, 33);
+    tidy_downloads(&lib.paths, &vods);
+    for file in &left {
+        assert!(!file.exists(), "every VOD's file was looked at for {}", file.display());
+    }
+}
+
 /// A VOD's download so far is the biggest of its part files, and only a
 /// download begun and not finished is looked for (pipeline.rs
 /// `partial_download`, `file_on_disk`, `mark_partial`; CHANGELOG.md, 0.7.1

@@ -221,11 +221,6 @@ pub(crate) fn own_folder(dir: &std::path::Path) -> bool {
     }
 }
 
-/// The files `kept` names, as found on disk: the paths rows keep may be spelled otherwise.
-fn kept_files(kept: &[String]) -> std::collections::HashSet<std::path::PathBuf> {
-    kept.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect()
-}
-
 /// At start, once the app's state is in place: adds each file received
 /// whole that a quit (or a crash) stopped before it was added, or that
 /// couldn't be added then (left in `Paths::received_incoming` by `tidy`), as
@@ -234,21 +229,17 @@ fn kept_files(kept: &[String]) -> std::collections::HashSet<std::path::PathBuf> 
 /// the next start. Not while ffmpeg is missing, which reads it: they wait for
 /// a start with it. Only files: a link there isn't one received, and neither
 /// is what's in that folder if the app didn't make it, or it's reached
-/// through a link (`own_incoming`).
+/// through a link (`own_incoming`). The window waits for this, so the VODs'
+/// own files are looked at only for those that arrived (`added_from`).
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn take_up(app: &crate::AppHandle) {
     use tauri::Manager;
     let state = app.state::<crate::AppState>();
-    if vodscribe_core::tools::find_ffmpeg(&state.paths.bin()).is_none() {
-        return;
-    }
-    let Ok(vods) = state.db.lock().unwrap().vods() else { return };
-    let files: Vec<String> = vods.into_iter().filter_map(|v| v.source_path).collect();
-    let kept = kept_files(&files);
-    if !own_incoming(&state.paths) {
+    if !own_incoming(&state.paths) || vodscribe_core::tools::find_ffmpeg(&state.paths.bin()).is_none() {
         return;
     }
     let Ok(entries) = std::fs::read_dir(state.paths.received_incoming()) else { return };
+    let Ok(vods) = state.db.lock().unwrap().vods() else { return };
     // In the order they arrived (when each was last written), not the folder's.
     let mut entries: Vec<std::fs::DirEntry> = entries.flatten().collect();
     entries.sort_by_key(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.file_name()));
@@ -257,7 +248,7 @@ pub(crate) fn take_up(app: &crate::AppHandle) {
         // (An entry's type is its own: a link's isn't its target's.)
         let file = entry.file_type().is_ok_and(|t| t.is_file());
         let whole = !name.starts_with('.') && !name.ends_with(".part") && file;
-        if !whole || std::fs::canonicalize(&path).is_ok_and(|p| kept.contains(&p)) {
+        if !whole || vodscribe_core::pipeline::added_from(&path, &vods) {
             continue;
         }
         if let Err(e) = crate::vods::add_received(app, &path) {

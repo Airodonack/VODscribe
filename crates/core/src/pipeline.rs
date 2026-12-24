@@ -310,22 +310,32 @@ pub(crate) fn unfinished(name: &str) -> Option<i64> {
 /// deleted by its row, which is kept till its files are gone (the app's
 /// `erase_source`). So does a file with an id the library never gave a VOD.
 /// Nor does a link go, which no download leaves, nor a file a VOD was added
-/// from (none should be named as these are: adding one is refused).
+/// from (`added_from`; none should be named as these are: adding one is
+/// refused).
 pub fn tidy_media(paths: &Paths, vods: &[Vod], next: i64) {
     let Ok(entries) = fs::read_dir(paths.media()) else { return };
-    let sources = vods.iter().filter_map(|v| fs::canonicalize(v.source_path.as_ref()?).ok());
-    let sources: std::collections::HashSet<PathBuf> = sources.collect();
     for entry in entries.flatten() {
         let Some(id) = unfinished(&entry.file_name().to_string_lossy()) else { continue };
         // (An entry's type is its own, not its target's.)
         let removed = (1..next).contains(&id) && vods.iter().all(|v| v.id != id);
-        if removed
-            && entry.file_type().is_ok_and(|t| t.is_file())
-            && fs::canonicalize(entry.path()).is_ok_and(|path| !sources.contains(&path))
-        {
+        if removed && entry.file_type().is_ok_and(|t| t.is_file()) && !added_from(&entry.path(), vods) {
             let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+/// Whether one of `vods` was added from `file`, as both are found on disk
+/// (the paths rows keep may be spelled otherwise). Only sources named as it
+/// are looked at, as the start asks this before the window opens: another
+/// may be on a drive that's slow or away.
+pub fn added_from(file: &Path, vods: &[Vod]) -> bool {
+    let named = |path: &Path| path.file_name().map(|n| n.to_ascii_lowercase());
+    let sources = vods.iter().filter_map(|v| v.source_path.as_deref().map(Path::new));
+    let mut sources = sources.filter(|source| named(source) == named(file)).peekable();
+    // One that can't be found may be theirs.
+    sources.peek().is_some()
+        && fs::canonicalize(file)
+            .map_or(true, |file| sources.any(|source| fs::canonicalize(source).is_ok_and(|source| source == file)))
 }
 
 /// Fills in the channel's login and page of `vods` added before the library
@@ -388,7 +398,7 @@ fn downloaded_for(name: &str) -> Option<i64> {
 ///
 /// Only files named exactly as the app names them (`downloaded_for`,
 /// `footage::section_for`), never a link, which no download leaves, nor a file
-/// a VOD was added from.
+/// a VOD was added from (`added_from`).
 pub fn tidy_downloads(paths: &Paths, vods: &[Vod]) {
     tidy_downloads_in(&paths.work(), downloaded_for, vods);
     tidy_downloads_in(&paths.source_footage(), footage::section_for, vods);
@@ -397,15 +407,13 @@ pub fn tidy_downloads(paths: &Paths, vods: &[Vod]) {
 /// `tidy_downloads` in `dir`, where `vod_of` says which VOD a file is of by its
 /// name.
 fn tidy_downloads_in(dir: &Path, vod_of: fn(&str) -> Option<i64>, vods: &[Vod]) {
-    let added_from = |file: &Path| {
-        let Ok(file) = fs::canonicalize(file) else { return true };
-        vods.iter().filter_map(|v| fs::canonicalize(v.source_path.as_ref()?).ok()).any(|source| source == file)
-    };
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let Some(id) = vod_of(&entry.file_name().to_string_lossy()) else { continue };
         // (An entry's type is its own, not its target's.)
-        if vods.iter().all(|v| v.id != id) && entry.file_type().is_ok_and(|t| t.is_file()) && !added_from(&entry.path())
+        if vods.iter().all(|v| v.id != id)
+            && entry.file_type().is_ok_and(|t| t.is_file())
+            && !added_from(&entry.path(), vods)
         {
             let _ = fs::remove_file(entry.path());
         }
