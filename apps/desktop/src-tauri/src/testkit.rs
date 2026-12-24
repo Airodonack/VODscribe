@@ -343,8 +343,9 @@ impl TestApp {
         // For the fakes: the rest of its folders are the start's to make.
         std::fs::create_dir_all(paths.bin()).unwrap();
         // The app before it on this folder, if one was, stopped the library's
-        // writes as it quit.
+        // writes as it quit; and what files it saw, this one hasn't.
         library::set_stopped(&paths, false);
+        vodscribe_core::gone::forget(&folder.root());
         let files = folder.files();
         std::fs::create_dir_all(&files).unwrap();
         let ffmpeg = Ffmpeg::in_bin(&paths.bin());

@@ -908,6 +908,46 @@ fn an_edit_rendered_black_is_out_of_date_once_the_video_is_back() {
     assert_eq!(edit(&app, edit_id)["current"], true, "rendered with it");
 }
 
+/// An edit with a video on a drive that's away, which leaves the folder it's
+/// mounted on empty, isn't rendered black in its place: it says the video
+/// isn't there, and the edit's last video stays (footage.rs `lost`: "a drive
+/// that's away (unmounted, unplugged) loses nothing"). A file of the user's
+/// and a stretch kept in the library alike.
+#[test]
+fn an_edit_of_a_video_on_a_drive_that_is_away_keeps_the_video_it_has() {
+    for kept_stretch in [false, true] {
+        let app = TestApp::new();
+        let here = app.add_video_file("Day 3.mp4", 60.0);
+        let vod = match kept_stretch {
+            false => app.add_video_file("drive/Day 4.mp4", 60.0),
+            true => app.add_site_vod("youtube", "noa29qsTc4g", "Test video", 600.0),
+        };
+        let edit_id = app.edit_of(&[(here.id, 10.0, 20.0), (vod.id, 5.0, 8.0)]);
+        let folder = if kept_stretch {
+            let removing = json!({ "id": vod.id, "deleteVideo": true, "anyway": false });
+            assert_eq!(app.invoke("delete_vod", removing), Ok(Value::Null), "the delete refused");
+            app.erasures_done();
+            app.paths().media()
+        } else {
+            Path::new(vod.source_path.as_deref().unwrap()).parent().unwrap().to_path_buf()
+        };
+        let video = rendered_now(&app, edit_id);
+        let away = folder.with_file_name("away");
+        std::fs::rename(&folder, &away).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        render(&app, edit_id);
+        let after = rendered(&app, edit_id);
+        let why = after["error"].as_str().unwrap_or_default();
+        assert_eq!(after["status"], "error", "rendered black, a kept stretch: {kept_stretch}");
+        assert!(why.ends_with("isn't where it was on this computer."), "{why}");
+        assert!(video.is_file(), "its video deleted, a kept stretch: {kept_stretch}");
+        // Back, it renders again.
+        std::fs::remove_dir(&folder).unwrap();
+        std::fs::rename(&away, &folder).unwrap();
+        rendered_now(&app, edit_id);
+    }
+}
+
 /// A kept stretch (its VOD removed with its video) whose own file is gone
 /// from the library is a hole too, and nothing is fetched for it: its link
 /// is the whole VOD's, whose first seconds were rendered in its place (core

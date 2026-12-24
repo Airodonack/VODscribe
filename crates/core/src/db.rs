@@ -2833,6 +2833,10 @@ impl Db {
                  video_height = CASE WHEN ?2 IS NULL THEN video_height END WHERE id = ?1",
             params![id, ext, path],
         )?;
+        // Here now: gone later, it was deleted (`gone::is_gone`).
+        if let Some(path) = path {
+            crate::gone::note(Path::new(path));
+        }
         Ok(())
     }
 

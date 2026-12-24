@@ -723,21 +723,51 @@ fn a_clip_whose_file_was_deleted_outside_leaves_its_bar() {
     assert_eq!(app.heard("clip-removed"), [json!(gone.id)]);
 }
 
-/// Clips on a drive that's away stay (clips.rs `forget_gone_clips`: "Only where
-/// the file's folder is still there: a drive that's away (unmounted, unplugged)
-/// takes none of them").
+/// Clips on a drive that's away stay (clips.rs `forget_gone_clips`: "Only when
+/// that's sure (`gone::is_gone`): a drive that's away (unmounted, unplugged)
+/// takes none of them"), whether its folder goes with it or is left empty,
+/// as one the drive is mounted on is.
 #[test]
 fn clips_on_a_drive_that_is_away_stay() {
+    for left_empty in [false, true] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let clip = app.make_clip(vod.id, "0:10", "0:20");
+        // The clips folder's drive unplugged, and plugged back in after.
+        let (folder, away) = (app.paths().clips(), app.paths().clips().with_file_name("clips away"));
+        std::fs::rename(&folder, &away).unwrap();
+        if left_empty {
+            std::fs::create_dir(&folder).unwrap();
+        }
+        back_in_the_window(&app, json!({ "vodId": vod.id }));
+        if left_empty {
+            std::fs::remove_dir(&folder).unwrap();
+        }
+        std::fs::rename(&away, &folder).unwrap();
+        assert_eq!(pills(&app, vod.id), [clip.id], "its folder left empty: {left_empty}");
+        assert!(has_file(&app.clip(clip.id).unwrap()), "its file deleted, its folder left empty: {left_empty}");
+    }
+}
+
+/// A library that came without its clips' files (copied or restored alone,
+/// or roaming with a Windows profile) keeps the clips on their bars, though
+/// others made since are in the clips folder (clips.rs `forget_gone_clips`:
+/// "nor does a library that came without its clips' files"). Asked for again,
+/// one is made again (`again`: "if its file isn't there").
+#[test]
+fn clips_whose_files_did_not_come_with_the_library_stay_and_can_be_made_again() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
-    let clip = app.make_clip(vod.id, "0:10", "0:20");
-    // The clips folder's drive unplugged, and plugged back in after.
-    let (folder, away) = (app.paths().clips(), app.paths().clips().with_file_name("clips away"));
-    std::fs::rename(&folder, &away).unwrap();
+    let without = app.make_clip(vod.id, "0:10", "0:20");
+    let since = app.make_clip(vod.id, "0:30", "0:40");
+    let folder = app.quit();
+    std::fs::remove_file(file_of(&without)).unwrap();
+    let app = TestApp::on(folder);
     back_in_the_window(&app, json!({ "vodId": vod.id }));
-    std::fs::rename(&away, &folder).unwrap();
-    assert_eq!(pills(&app, vod.id), [clip.id]);
-    assert!(has_file(&app.clip(clip.id).unwrap()), "its file deleted");
+    assert_eq!(pills(&app, vod.id), [without.id, since.id]);
+    let again = app.make_clip(vod.id, "0:10", "0:20");
+    assert_eq!(again.id, without.id, "another clip of it");
+    assert!(has_file(&again), "not made again");
 }
 
 /// A clip whose file went outside the app is a step of its own: undone, it

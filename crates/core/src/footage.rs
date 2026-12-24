@@ -104,8 +104,8 @@ pub fn is_kept(vod: &Vod) -> bool {
 /// Whether VOD `vod_id`'s footage is gone for good: it was deleted without
 /// keeping what clips use (`Db::set_gone`), or it's a file on this computer
 /// that isn't where it was (deleted or moved outside the app), as a kept
-/// stretch's own can be (`is_kept`). Only where its folder is still
-/// there: a drive that's away (unmounted, unplugged) loses nothing.
+/// stretch's own can be (`is_kept`). Only when that's sure
+/// (`gone::is_gone`): a drive that's away (unmounted, unplugged) loses nothing.
 pub fn lost(db: &Db, vod_id: i64) -> bool {
     if db.is_gone(vod_id).unwrap_or(false) {
         return true;
@@ -120,10 +120,7 @@ pub fn lost(db: &Db, vod_id: i64) -> bool {
     } else {
         vod.source_path
     };
-    only.is_some_and(|path| {
-        let path = Path::new(&path);
-        !path.exists() && path.parent().is_some_and(Path::is_dir)
-    })
+    only.is_some_and(|path| crate::gone::is_gone(db.files(), Path::new(&path)))
 }
 
 /// Where VOD `vod_id`'s footage is here; none if the VOD is gone.

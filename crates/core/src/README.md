@@ -65,6 +65,8 @@ One module per subject.
 - `footage.rs`: where a stretch's picture and sound come from.
 - [`footage`](footage): its tests.
 - `fresh.rs`: writes a file where a link may be, never through it.
+- `gone.rs`: whether a file that isn't where it was is surely gone, not on a disk that's away.
+- [`gone`](gone): its tests.
 - `sources.rs`: the VODs clips are made of, kept while any clip uses them.
 - [`sources`](sources): its tests.
 - `kept.rs`: the stretches kept of VODs removed with their videos, found again for undo, redo and paste.

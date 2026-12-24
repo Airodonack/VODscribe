@@ -20,6 +20,7 @@ pub mod erase;
 pub mod fetch;
 pub mod footage;
 pub mod fresh;
+pub mod gone;
 pub mod gpu;
 pub mod kept;
 pub mod kick;

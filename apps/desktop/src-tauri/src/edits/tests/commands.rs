@@ -225,9 +225,9 @@ fn a_piece_whose_file_was_deleted_outside_vodscribe_is_a_hole() {
 }
 
 /// A piece of a file on a drive that's away (its folder gone with it) isn't a
-/// hole: nothing of it is lost (footage.rs `lost`: "Only where its folder is
-/// still there: a drive that's away (unmounted, unplugged) loses nothing";
-/// edits.rs `pieces`).
+/// hole: nothing of it is lost (footage.rs `lost`: "Only when that's sure
+/// (`gone::is_gone`): a drive that's away (unmounted, unplugged) loses
+/// nothing"; edits.rs `pieces`).
 #[test]
 fn a_piece_of_a_file_on_a_drive_that_is_away_is_not_a_hole() {
     let app = TestApp::new();

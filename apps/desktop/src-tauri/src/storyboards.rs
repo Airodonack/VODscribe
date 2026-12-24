@@ -8,14 +8,15 @@
 //! what's playing next in it: that's made first (`wait_turn`). A file's
 //! library picture is a frame of its storyboard.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::Manager;
-use vodscribe_core::{thumbs, tools};
+use vodscribe_core::db::Db;
+use vodscribe_core::{gone, thumbs, tools};
 use vodscribe_player::storyboard::{self, Fingerprint, Storyboard};
 use vodscribe_player::timeline::Timeline;
 
@@ -145,30 +146,34 @@ fn vod_of(name: &str) -> Option<i64> {
     id.parse().ok()
 }
 
-/// VOD `vod_id`'s files on this computer: its own (a file added, or a
-/// video kept), its clips' files and the sections of it fetched. They're
-/// looked at without the library held, for which the rest of the start and
-/// most commands wait: one may be on a drive that's slow or away.
-fn files_of(app: &AppHandle, vod_id: i64) -> Vec<PathBuf> {
-    let state = app.state::<AppState>();
-    let mut files: Vec<PathBuf> = Vec::new();
-    {
-        let db = state.db.lock().unwrap();
-        files.extend(db.playable_path(vod_id).ok().flatten().map(PathBuf::from));
-        for clip in db.clips(vod_id).unwrap_or_default() {
-            if clip.status == vodscribe_core::db::ClipStatus::Ready
-                && let Some(path) = clip.file_path
-            {
-                files.push(path.into());
-            }
+/// The files the library says VOD `vod_id` has, there or not: its own (a
+/// file added, or a video kept) and its clips'.
+fn recorded(db: &Db, vod_id: i64) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = db.playable_path(vod_id).ok().flatten().map(PathBuf::from).into_iter().collect();
+    for clip in db.clips(vod_id).unwrap_or_default() {
+        if clip.status == vodscribe_core::db::ClipStatus::Ready
+            && let Some(path) = clip.file_path
+        {
+            files.push(path.into());
         }
     }
+    files
+}
+
+/// VOD `vod_id`'s files on this computer: those `recorded`, and the
+/// sections of it fetched. Noted as seen (`gone::note`). They're looked at
+/// without the library held, for which the rest of the start and most
+/// commands wait: one may be on a drive that's slow or away.
+fn files_of(app: &AppHandle, vod_id: i64) -> Vec<PathBuf> {
+    let state = app.state::<AppState>();
+    let mut files = recorded(&state.db.lock().unwrap(), vod_id);
     let footage = state.paths.source_footage();
     files.extend(vodscribe_core::footage::sections(&footage, vod_id).into_iter().map(|(path, _, _)| path));
     // (A test holds it here, as a drive that's away would.)
     #[cfg(test)]
     crate::testkit::looks_at_files(app);
     files.retain(|f| f.is_file());
+    files.iter().for_each(|f| gone::note(f));
     files
 }
 
@@ -326,7 +331,7 @@ fn delete(dir: &Path, which: impl Fn(i64, Option<&Storyboard>) -> bool) {
 
 /// At startup: deletes the storyboards of VODs and files no longer here (a
 /// section tidied away, a clip's file deleted; not those on a drive that's
-/// away), and asks for those missing, of files changed since, or unfinished,
+/// away: `gone::is_gone`), and asks for those missing, of files changed since, or unfinished,
 /// those of files whose picture is still of the file as it was, and those of
 /// an older version (looked at once, and made again if their pictures were
 /// left on their side or given the wrong times).
@@ -337,10 +342,17 @@ pub(crate) fn sweep(app: &AppHandle) {
     // (A test holds it here, the library read and its files not yet gone through.)
     #[cfg(test)]
     crate::testkit::sweep_read(app);
+    let named: HashSet<PathBuf> = library.iter().flat_map(|&id| recorded(&state.db.lock().unwrap(), id)).collect();
     delete(&dir(app), |vod, board| {
         let gone = |b: &Storyboard| {
             let path = Path::new(&b.fingerprint.path);
-            !path.exists() && path.parent().is_some_and(Path::is_dir)
+            // One the library doesn't name any more (a section, the file a
+            // clip had before) is needed by nothing if it isn't there.
+            if named.contains(path) {
+                gone::is_gone(&state.paths, path)
+            } else {
+                !path.exists() && path.parent().is_some_and(Path::is_dir)
+            }
         };
         // A VOD not in the library as it was at the start may have been
         // added since: asked again now. Ids are never used again, so one

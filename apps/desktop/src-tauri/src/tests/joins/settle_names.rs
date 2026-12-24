@@ -218,10 +218,12 @@ fn a_clip_dragged_from_another_disk_then_made_again_takes_its_new_file_with_it()
 /// A clip whose file was deleted from 0.7.1's folder before the upgrade
 /// leaves its clip bar, as one deleted since does (core library.rs, its
 /// module doc: "a clip's or an edit's row is left as it was, so the app sees
-/// its file gone, as before 0.7.2 (`forget_gone_clips`)").
+/// its file gone, as before 0.7.2 (`forget_gone_clips`)"). Another file is
+/// still there: the folder empty, its drive might be away (core gone.rs).
 #[test]
 fn a_clip_deleted_from_071s_folder_before_the_upgrade_leaves_its_bar() {
     let (folder, old) = left_by_071();
+    std::fs::write(old.made.with_file_name("Another.mp4"), "another").unwrap();
     std::fs::remove_file(&old.made).unwrap();
     let app = TestApp::on(folder);
     assert_eq!(pills_back_in_the_window(&app, old.vod), Vec::<i64>::new());

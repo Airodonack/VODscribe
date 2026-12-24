@@ -26,7 +26,7 @@ use tauri::{Emitter, Manager, State};
 use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Clip, ClipBar, ClipStatus, Db, Mark, MarkDoc};
 use vodscribe_core::settings::{ClipEncoding, ClipFormat, ClipQuality, Settings};
-use vodscribe_core::{clips, tools};
+use vodscribe_core::{clips, gone, tools};
 
 use crate::AppHandle;
 use crate::drag_source::{Ending, ReleasedEarly};
@@ -935,6 +935,8 @@ pub(crate) fn record_made(
         if db.clip_file_handed_out(id)? {
             db.take_back_clip(id)?;
         }
+        // Here now: gone later, it was deleted (`forget_gone_clips`).
+        gone::note(out);
         Ok(true)
     })
 }
@@ -1123,7 +1125,8 @@ pub(crate) async fn add_edit_clips(app: AppHandle, edit_id: i64, ranges: Vec<(f6
 /// titled with what's said at its start, as one change (all of them, or none
 /// if one can't be made); then each is queued to be made. A range with a
 /// clip already (C pressed twice) gives that one, made again only if it
-/// failed or was made otherwise than clips are made now (`again`).
+/// failed, its file isn't there, or it was made otherwise than clips are made
+/// now (`again`).
 fn make_edit_clips(app: &AppHandle, edit_id: i64, ranges: Vec<(f64, f64)>, shown: bool) -> CmdResult<Vec<Clip>> {
     let state = app.state::<AppState>();
     let now = Settings::load(&state.paths.settings()).clip_encoding();
@@ -1167,11 +1170,11 @@ fn make_edit_clips_in(
 }
 
 /// Whether clip `had`, asked for again (C on its stretch), is made again:
-/// if it failed, or if it was made otherwise than clips are made now (`now`,
-/// `clips::made_as`); it's then waiting to be. One waiting or being made, or
-/// made as wanted, is given as it is.
+/// if it failed, if its file isn't there, or if it was made otherwise than
+/// clips are made now (`now`, `clips::made_as`); it's then waiting to be. One
+/// waiting or being made, or made as wanted, is given as it is.
 pub(crate) fn again(db: &Db, had: &Clip, now: ClipEncoding) -> Result<bool> {
-    let older = |file: &str| !clips::made_as(Path::new(file), had.encoding, now);
+    let older = |file: &str| !Path::new(file).is_file() || !clips::made_as(Path::new(file), had.encoding, now);
     let again = match had.status {
         ClipStatus::Error => true,
         ClipStatus::Ready => had.file_path.as_deref().is_some_and(older),
@@ -1623,9 +1626,9 @@ fn take_off_in(
 
 /// Takes off a clip bar (VOD `vod_id`'s, or edit `edit_id`'s) the clips
 /// whose file was deleted outside the app (in a file manager), as one change
-/// undo can take back. Only where
-/// the file's folder is still there: a drive that's away (unmounted,
-/// unplugged) takes none of them.
+/// undo can take back. Only when that's sure (`gone::is_gone`): a drive
+/// that's away (unmounted, unplugged) takes none of them, nor does a library
+/// that came without its clips' files.
 #[tauri::command]
 pub(crate) async fn forget_gone_clips(
     app: AppHandle,
@@ -1650,14 +1653,9 @@ pub(crate) async fn forget_gone_clips(
     };
     // Looked at without the library held: a sleeping disk or a network folder
     // can take a while to answer.
+    let paths = state.paths.clone();
     let gone = tauri::async_runtime::spawn_blocking(move || {
-        files
-            .into_iter()
-            .filter(|(_, path)| {
-                let path = Path::new(path);
-                !path.exists() && path.parent().is_some_and(Path::is_dir)
-            })
-            .collect::<Vec<_>>()
+        files.into_iter().filter(|(_, path)| gone::is_gone(&paths, Path::new(path))).collect::<Vec<_>>()
     })
     .await
     .map_err(err)?;

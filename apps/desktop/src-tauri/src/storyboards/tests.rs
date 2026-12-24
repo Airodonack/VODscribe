@@ -379,22 +379,29 @@ fn a_deleted_kept_video_takes_its_storyboard_and_the_others_stay() {
 }
 
 /// At the start, a storyboard of a file that's gone is deleted, but not one
-/// of a file on a drive that's away (storyboards.rs `sweep`: "deletes the
-/// storyboards of VODs and files no longer here (a section tidied away, a
-/// clip's file deleted; not those on a drive that's away)").
+/// of a file on a drive that's away, whether its folder went with it or is
+/// left empty (storyboards.rs `sweep`: "deletes the storyboards of VODs and
+/// files no longer here (a section tidied away, a clip's file deleted; not
+/// those on a drive that's away: `gone::is_gone`)").
 #[test]
 fn at_the_start_a_storyboard_of_a_file_gone_goes_but_not_one_on_a_drive_that_is_away() {
     let app = TestApp::new();
-    let (deleted, away) = (app.add_video_file("deleted/Day 1.mp4", 60.0), app.add_video_file("away/Day 2.mp4", 60.0));
-    let (deleted_board, away_board) = (made_board(&app, &deleted), made_board(&app, &away));
+    let [deleted, beside, away, emptied] =
+        ["deleted/Day 1.mp4", "deleted/Day 2.mp4", "away/Day 3.mp4", "emptied/Day 4.mp4"]
+            .map(|name| app.add_video_file(name, 60.0));
+    let [deleted_board, beside_board, away_board, emptied_board] =
+        [&deleted, &beside, &away, &emptied].map(|vod| made_board(&app, vod));
     let folder = app.quit();
     let source = |vod: &vodscribe_core::db::Vod| PathBuf::from(vod.source_path.clone().unwrap());
     std::fs::remove_file(source(&deleted)).unwrap();
     std::fs::remove_dir_all(source(&away).parent().unwrap()).unwrap();
+    std::fs::remove_file(source(&emptied)).unwrap();
     let app = TestApp::on(folder);
     app.state().storyboards.swept();
     assert!(!deleted_board.exists(), "the storyboard of a file that's gone was kept");
+    assert!(beside_board.exists(), "the storyboard of a file that's here was deleted");
     assert!(away_board.exists(), "the storyboard of a file on a drive that's away was deleted");
+    assert!(emptied_board.exists(), "the storyboard of a file whose folder is left empty was deleted");
     drop(app);
 }
 

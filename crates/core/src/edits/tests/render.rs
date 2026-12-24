@@ -94,6 +94,10 @@ fn a_file_with_black_for_a_lost_video_is_out_of_date_once_that_is_back() {
     let (db, vod, edit) = with_edit();
     let here = db.add_vod(&info("y")).unwrap().0.id;
     let file = dir.join("Day 4.mp4");
+    // Seen, and then deleted: never seen, its folder could be where a drive that's away is mounted (gone.rs).
+    std::fs::write(&file, "the video").unwrap();
+    crate::gone::note(&file);
+    std::fs::remove_file(&file).unwrap();
     db.set_source_path(vod, &file.to_string_lossy()).unwrap();
     db.add_piece(edit, vod, (10.0, 20.0), "black", None).unwrap();
     db.add_piece(edit, here, (1.0, 2.0), "here", None).unwrap();
