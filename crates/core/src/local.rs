@@ -483,6 +483,39 @@ pub fn sound_beside(ffmpeg: &Path, path: &Path) -> &'static [&'static str] {
     if copies(ffmpeg, path).sound { &SOUND_BESIDE } else { &[] }
 }
 
+/// How far into a file its picture is looked for (`picture_starts`), and the
+/// sound before it read from the file's start.
+pub const LATE_PICTURE: f64 = 10.0;
+
+/// What `picture_starts` found of each file, so that not each seek in one asks
+/// again.
+static STARTS: LazyLock<Mutex<HashMap<PathBuf, (Version, f64)>>> = LazyLock::new(Default::default);
+
+/// How many seconds into `path` its picture's first keyframe is; `LATE_PICTURE`
+/// where ffmpeg finds none by then, as in a file of sound alone, little of
+/// which is read to get that far. A copy cut out of a video without encoding it
+/// again can start with seconds of sound alone.
+pub fn picture_starts(ffmpeg: &Path, path: &Path) -> f64 {
+    let version = version(path);
+    let known = STARTS.lock().unwrap().get(path).copied();
+    if let Some((_, starts)) = known.filter(|(of, _)| *of == version) {
+        return starts;
+    }
+    let mut cmd = tools::command(ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-t", &LATE_PICTURE.to_string()]);
+    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
+        .arg("-i")
+        .arg(path)
+        .args(sound_beside(ffmpeg, path))
+        // (V: not a cover, which a file of sound can have.)
+        .args(["-map", "0:V:0", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "pipe:1"])
+        .stdin(Stdio::null());
+    let listed = tools::output(&mut cmd).map(|out| out.stdout).unwrap_or_default();
+    let starts = parse_packets(&String::from_utf8_lossy(&listed)).first().map_or(LATE_PICTURE, |first| first.shown);
+    STARTS.lock().unwrap().insert(path.to_path_buf(), (version, starts));
+    starts
+}
+
 /// Which of a file's picture and sound ffmpeg can copy.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Copies {

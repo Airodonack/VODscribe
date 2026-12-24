@@ -546,6 +546,59 @@ fn an_mpeg_ts_file_is_looked_into_once_till_it_changes() {
     assert!(sound_beside(pc.ffmpeg(), &ts).is_empty());
 }
 
+/// Near its start an ordinary file's sound is sought, not read from the start:
+/// ffmpeg is asked where its picture starts, once till the file changes (core
+/// local.rs, `STARTS`: "so that not each seek in one asks again"). From the
+/// start itself there's nothing to ask.
+#[test]
+fn where_a_files_picture_starts_is_asked_once_till_it_changes() {
+    let pc = Computer::new("local-picture-starts");
+    let file = pc.file("a.mp4", &Media::video(60.0));
+    let from = |at| crate::audio::from_the_start(pc.ffmpeg(), &file, at);
+    assert_eq!(from(0.0).as_deref(), Some(""));
+    assert_eq!(from(LATE_PICTURE), None);
+    assert_eq!(pc.ffmpeg.runs().len(), 0);
+    for at in [0.5, 5.0, 9.9] {
+        assert_eq!(from(at), None, "from {at}");
+    }
+    assert_eq!(pc.ffmpeg.runs().len(), 1);
+    pc.file("a.mp4", &Media::video(61.5));
+    assert_eq!(from(5.0), None);
+    assert_eq!(pc.ffmpeg.runs().len(), 2);
+}
+
+/// A file's picture starts at its first keyframe, "`LATE_PICTURE` where ffmpeg
+/// finds none by then, as in a file of sound alone" (core local.rs,
+/// `picture_starts`), its cover being no picture. Made with ffmpeg.
+#[test]
+fn a_picture_starts_at_its_first_keyframe() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-picture-late");
+    let starts = |name: &str, args: &[&str]| {
+        let path = dir.join(name);
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=14"])
+            .args(["-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=14"])
+            .args(args)
+            .arg(&path)
+            .status();
+        assert!(made.is_ok_and(|s| s.success()), "{name}");
+        picture_starts(&ffmpeg, &path)
+    };
+    let video = ["-c:v", "mpeg4", "-c:a", "aac", "-vf"];
+    let late = |at| [&video[..], &[at]].concat();
+    for name in ["late.mp4", "late.mkv", "late.ts"] {
+        let at = starts(name, &late("trim=start=3.5"));
+        assert!((at - 3.5).abs() < 0.05, "{name}: {at}");
+    }
+    assert!(starts("ordinary.mp4", &late("null")) < 0.05);
+    for name in ["later.mp4", "later.mkv", "later.ts"] {
+        assert_eq!(starts(name, &late("trim=start=12")), LATE_PICTURE, "{name}");
+    }
+    let cover = ["-map", "0:a", "-map", "1:v", "-frames:v", "1", "-c:v", "mjpeg", "-disposition:v", "attached_pic"];
+    assert_eq!(starts("cover.mp3", &cover), LATE_PICTURE);
+}
+
 // ----------------------------------------------------------------- codecs
 
 /// "The codecs of `path`'s first video and audio streams, as ffmpeg names

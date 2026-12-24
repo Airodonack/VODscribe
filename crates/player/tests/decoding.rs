@@ -112,13 +112,20 @@ fn the_sound_at_a_speed_is_the_files_at_that_speed_however_slow() {
 /// a tenth of a second long, the sound through ffmpeg's filter `sound`; None
 /// without ffmpeg.
 fn beeping(dir: &Path, name: &str, seconds: u32, sound: &str) -> Option<PathBuf> {
+    beeping_before(dir, name, seconds, sound, 0.0)
+}
+
+/// The same, its picture starting `late` seconds after its sound.
+fn beeping_before(dir: &Path, name: &str, seconds: u32, sound: &str, late: f64) -> Option<PathBuf> {
     let path = dir.join(name);
     let flashes = format!(
         "color=black:s=64x36:r=30:d={seconds},format=yuv420p,geq=lum='if(lt(mod(T,1),0.1),235,16)':cb=128:cr=128"
     );
     let beeps = format!("aevalsrc='if(lt(mod(t,1),0.1),0.5*sin(2*PI*440*t),0)':s=48000:d={seconds}");
+    let late = format!("trim=start={late}");
     let args = [
-        &["-f", "lavfi", "-i", flashes.as_str(), "-f", "lavfi", "-i", beeps.as_str(), "-af", sound][..],
+        &["-f", "lavfi", "-i", flashes.as_str(), "-f", "lavfi", "-i", beeps.as_str()][..],
+        &["-vf", late.as_str(), "-af", sound][..],
         &["-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p"][..],
         &["-c:a", "aac", path.to_str().unwrap()][..],
     ]
@@ -162,6 +169,24 @@ fn sound_that_starts_late_or_has_a_part_missing_is_heard_in_its_place() {
         let Some(file) = or_skip(beeping(&dir, name, 8, sound), name) else { return };
         for (from, speed) in [(0.0, 1.0), (0.2, 1.0), (3.5, 1.0), (0.0, 2.0)] {
             let wanted: Vec<f64> = (0..8).filter(|&n| n != missing).map(f64::from).filter(|&t| t >= from).collect();
+            let heard = beeps(&file, from, speed);
+            let right = heard.len() == wanted.len() && heard.iter().zip(&wanted).all(|(h, w)| (h - w).abs() < 0.09);
+            assert!(right, "{name} from {from} at {speed}: beeps at {heard:.2?}, not {wanted:?}");
+        }
+    }
+}
+
+/// Where a file's picture starts seconds after its sound, as in a copy cut
+/// out of a video, the sound before it is heard, from the file's start and
+/// from a seek (core audio.rs `from_the_start`: "from before its first keyframe
+/// it goes to that, and the sound till then is lost").
+#[test]
+fn sound_before_a_picture_that_starts_late_is_heard() {
+    let dir = TempDir::new("late-picture");
+    for name in ["late.mp4", "late.mkv", "late.ts"] {
+        let Some(file) = or_skip(beeping_before(&dir, name, 12, "anull", 3.5), name) else { return };
+        for (from, speed) in [(0.0, 1.0), (0.5, 1.0), (1.5, 2.0), (3.6, 1.0), (10.5, 1.0)] {
+            let wanted: Vec<f64> = (0..12).map(f64::from).filter(|&t| t >= from).collect();
             let heard = beeps(&file, from, speed);
             let right = heard.len() == wanted.len() && heard.iter().zip(&wanted).all(|(h, w)| (h - w).abs() < 0.09);
             assert!(right, "{name} from {from} at {speed}: beeps at {heard:.2?}, not {wanted:?}");

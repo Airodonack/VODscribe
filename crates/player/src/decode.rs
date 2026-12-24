@@ -202,15 +202,16 @@ impl<T> Drop for Stream<T> {
     }
 }
 
-/// ffmpeg reading `path` from `from` seconds, the stream `map`ped, writing
-/// to its stdout as `output` says; `read` turns what comes down the pipe
-/// into frames until it ends. A picture `turned` by a display matrix (a
-/// phone's upright video) comes out turned, before `output`'s filters. `read`
-/// has its stderr too, and is to read it: ffmpeg waits when that's full.
+/// ffmpeg reading `path` from `from` seconds (None: with no seek), the stream
+/// `map`ped, writing to its stdout as `output` says; `read` turns what comes
+/// down the pipe into frames until it ends. A picture `turned` by a display
+/// matrix (a phone's upright video) comes out turned, before `output`'s
+/// filters. `read` has its stderr too, and is to read it: ffmpeg waits when
+/// that's full.
 fn start<T: Send + 'static>(
     ffmpeg: &Path,
     path: &Path,
-    from: f64,
+    from: impl Into<Option<f64>>,
     turned: bool,
     map: &str,
     output: &[&str],
@@ -228,7 +229,7 @@ fn start<T: Send + 'static>(
         .args(["-hide_banner", "-nostdin"])
         // Turned only where the probe said so: the frame size is the probe's.
         .args((!turned).then_some("-noautorotate"))
-        .args(local::seek(path, from.max(0.0)))
+        .args(from.into().map(|from| local::seek(path, from.max(0.0))).into_iter().flatten())
         .arg("-i")
         .arg(path)
         .args(beside)
@@ -382,12 +383,14 @@ impl Audio {
     /// file has none (it starts late, a part is missing), silence.
     pub fn from(&self, from: f64, rate: u32, speed: f64) -> Result<Stream<Samples>> {
         let rate_ = rate.to_string();
-        let mut filters = audio::SAY_TIMES.to_string();
+        let trim = audio::from_the_start(&self.ffmpeg, &self.path, from);
+        let seek = trim.is_none().then_some(from);
+        let mut filters = trim.unwrap_or_default() + audio::SAY_TIMES;
         if speed != 1.0 {
             filters += &format!(",{}", tempo(speed));
         }
         let output = ["-f", "s16le", "-ac", "2", "-ar", &rate_, "-af", &filters];
-        start(&self.ffmpeg, &self.path, from, false, local::SOUND, &output, move |out, stderr, tx| {
+        start(&self.ffmpeg, &self.path, seek, false, local::SOUND, &output, move |out, stderr, tx| {
             let Some(stderr) = stderr else { return };
             let mut sound = audio::Sound::new(out, stderr, CHANNELS, rate as f64 / speed, CHUNK);
             let mut done = 0u64;

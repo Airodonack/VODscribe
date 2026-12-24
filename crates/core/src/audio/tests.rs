@@ -378,11 +378,17 @@ fn a_chunk_is_cut_in_the_middle_of_the_quietest_frame() {
 /// `seconds` of black at 30 fps, and a beep a tenth of a second long at each
 /// whole second, through ffmpeg's filter `sound`; None if it can't make it.
 fn beeping(ffmpeg: &Path, path: &Path, seconds: u32, sound: &str) -> Option<()> {
+    beeping_before(ffmpeg, path, seconds, sound, 0.0)
+}
+
+/// The same, its picture starting `late` seconds after its sound.
+fn beeping_before(ffmpeg: &Path, path: &Path, seconds: u32, sound: &str, late: f64) -> Option<()> {
     let made = std::process::Command::new(ffmpeg)
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=black:s=64x36:r=30:d={seconds}")])
         .args(["-f", "lavfi", "-i"])
         .arg(format!("aevalsrc='if(lt(mod(t,1),0.1),0.5*sin(2*PI*440*t),0)':s=48000:d={seconds}"))
-        .args(["-af", sound, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+        .args(["-vf", &format!("trim=start={late}"), "-af", sound])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
         .arg(path)
         .status()
         .is_ok_and(|s| s.success());
@@ -463,6 +469,26 @@ fn the_first_of_several_sound_tracks_is_read() {
         assert!(made, "ffmpeg couldn't make {name}");
         let hz = hz(&path);
         assert!((hz - 440.0).abs() < 5.0, "{name}: {hz} Hz, the second track's");
+    }
+}
+
+/// Where a file's picture starts seconds after its sound, as in a copy cut
+/// out of a video, a stretch from before the picture has its sound
+/// (`audio.rs` `from_the_start`: "from before its first keyframe it goes to
+/// that, and the sound till then is lost"). Made with ffmpeg.
+#[test]
+fn sound_before_a_picture_that_starts_late_is_read() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("audio-late-picture");
+    for name in ["late.mp4", "late.mkv", "late.ts", "late.flv"] {
+        let path = dir.join(name);
+        // FLV has sound at 44.1 kHz.
+        if beeping_before(&ffmpeg, &path, 14, "aresample=44100", 3.5).is_none() {
+            continue;
+        }
+        for stretch in [(0.0, None), (0.5, None), (1.5, Some(6.5)), (3.4, None), (3.6, None), (10.5, None)] {
+            beeps_at(&ffmpeg, &path, stretch, 0..14);
+        }
     }
 }
 

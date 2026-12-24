@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::{local, tools};
+use crate::{footage, local, tools};
 
 pub const SAMPLE_RATE: usize = 16_000;
 
@@ -29,6 +29,24 @@ pub const SAY_TIMES: &str = "asetpts='PTS+0*(print(T,16)+print(S/SR*1000000,8))'
 /// some terminals.
 pub fn say_times(cmd: &mut Command) {
     cmd.args(["-loglevel", "repeat+level+warning"]).env("AV_LOG_FORCE_NOCOLOR", "1");
+}
+
+/// For the sound of `path` from `from` seconds, where that's its start or
+/// before its picture: the filter to begin with, the file being read from its
+/// start, with no seek. None where it's sought. ffmpeg seeks by the picture:
+/// from before its first keyframe it goes to that, and the sound till then is
+/// lost ("-ss 0" too; and of FLV the first second or two, wherever its picture
+/// starts). (A VOD's section is always sought: its times count from where it
+/// was cut, `local::seek`, and it's used only from where it has its picture.)
+pub fn from_the_start(ffmpeg: &Path, path: &Path, from: f64) -> Option<String> {
+    if footage::is_footage(path) {
+        return None;
+    }
+    if from <= 0.0 {
+        return Some(String::new());
+    }
+    let before = from < local::LATE_PICTURE && from < local::picture_starts(ffmpeg, path);
+    before.then(|| format!("atrim=start={from:.6},asetpts=PTS-{from:.6}/TB,"))
 }
 
 /// Times this much off are taken as they come: ordinary files' sound starts a
@@ -309,15 +327,16 @@ pub fn decode(
     let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
     tools::ffmpeg_allow(&mut cmd, &decoders).args(["-nostdin", "-hide_banner"]);
     say_times(&mut cmd);
-    // A start only when carrying on partway: "-ss 0" makes ffmpeg drop the
-    // first second or two of some files (FLV, before its first keyframe).
-    if start > 0.0 {
+    let trim = from_the_start(ffmpeg, input, start);
+    if trim.is_none() && start > 0.0 {
         cmd.args(["-ss", &format!("{start:.3}")]);
     }
     // As long as the stretch asked for, read from the input.
     if let Some(ms) = length {
-        cmd.args(["-t", &format!("{:.3}", ms / 1000.0)]);
+        let before = if trim.is_some() { start } else { 0.0 };
+        cmd.args(["-t", &format!("{:.3}", before + ms / 1000.0)]);
     }
+    let filters = trim.unwrap_or_default() + SAY_TIMES;
     // Named, not left to ffmpeg to choose: it takes another track than the
     // player's (`local::SOUND`), and no sound at all if it hasn't found its
     // rate, as where that starts far into an MPEG-TS file.
@@ -325,7 +344,7 @@ pub fn decode(
         .arg(input)
         .args(local::picture_beside(ffmpeg, input))
         .args(["-map", local::SOUND])
-        .args(["-vn", "-af", SAY_TIMES, "-ac", "1", "-ar", &SAMPLE_RATE.to_string(), "-f", "s16le", "pipe:1"])
+        .args(["-vn", "-af", &filters, "-ac", "1", "-ar", &SAMPLE_RATE.to_string(), "-f", "s16le", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
