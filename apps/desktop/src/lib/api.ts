@@ -797,18 +797,19 @@ export const api = {
   /** Puts a copy of clip `clipId`'s stretch in edit `editId`. */
   addToEdit: (editId: number, clipId: number, index?: number) =>
     invoke<EditView>("add_to_edit", { editId, clipId, index }),
-  /** Puts `start`..`end` of VOD `vodId` in edit `editId`, named `title` (else for what's said). */
   /** Copies `items` (what's selected or picked) as they are now, for Ctrl+V; what to say and write of each. */
   copyItems: (items: Put[]) => invoke<CopiedSaid[]>("copy_items", { items }),
   /** What was written to the system's clipboard for the last copy: a paste goes ahead while it holds it. */
   copiedText: (text: string) => invoke<void>("copied_text", { text }),
-  /** Pastes the last copy into `target`: on its clip bar if `bar`, else in its timeline at `at` seconds (in place of
-   *  `replace`); null if nothing was pasted (nothing copied, or `text`, what the system's clipboard holds, isn't the copy's). */
+  /** Pastes the last copy into `target`: on its clip bar if `bar` (after its clip `after`, else last), else in its
+   *  timeline at `at` seconds; null if nothing was pasted (nothing copied, or `text`, what the system's clipboard
+   *  holds, isn't the copy's). */
   pasteItems: (target: Doc, bar: boolean, at: number | null, after: number | null, text: string) =>
     invoke<Pasted | null>("paste_items", { target, bar, at, after, text }),
   /** Puts `items` (several picked) in edit `editId`, in order, as one change: on its clip bar if `bar`, else on its timeline at `index` (or last). */
   putInEdit: (editId: number, items: Put[], bar: boolean, index?: number) =>
     invoke<EditView>("put_in_edit", { editId, items, bar, index }),
+  /** Puts `start`..`end` of VOD `vodId` in edit `editId`, named `title` (else for what's said). */
   addRangeToEdit: (editId: number, vodId: number, start: number, end: number, title?: string, index?: number) =>
     invoke<EditView>("add_range_to_edit", { editId, vodId, start, end, title, index }),
   /** Edit `id`'s picture (its first frame, or its VOD's thumbnail); empty if none. */
