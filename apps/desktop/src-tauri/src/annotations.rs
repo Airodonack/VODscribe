@@ -41,7 +41,8 @@ pub(crate) async fn import_annotations_file(app: AppHandle, path: String) -> Cmd
 
 /// Imports `annotations` (see `import_annotations`); with `onto`, only while
 /// that VOD is still in the library, checked under the same lock as the
-/// import: one taken out while its file was on its way stays out.
+/// import: one taken out while its file was on its way stays out. Without,
+/// one removed is added back as by its link (`vods::add_with`).
 async fn import(
     app: AppHandle,
     annotations: annotations::Annotations,
@@ -52,10 +53,14 @@ async fn import(
     let brings_chat = chat.is_some();
     let (vod, created) = tauri::async_runtime::spawn_blocking(move || {
         let state = task_app.state::<AppState>();
+        let Some(id) = onto else {
+            let source = &annotations.source;
+            return crate::vods::add_with(&task_app, &source.platform, &source.id, |db| {
+                db.import_annotations(&annotations, chat.as_deref())
+            });
+        };
         let db = state.db.lock().unwrap();
-        if let Some(id) = onto
-            && !db.vod(id)?.is_some_and(|vod| vod.listed)
-        {
+        if !db.vod(id)?.is_some_and(|vod| vod.listed) {
             anyhow::bail!("That VOD is gone.");
         }
         db.import_annotations(&annotations, chat.as_deref())
@@ -74,6 +79,10 @@ async fn import(
     } else if created && vod.chat == vodscribe_core::db::ChatStatus::Pending {
         // No chat came with it: fetched from the site, as for a VOD added by its link.
         state.chat.push(vod.id);
+    }
+    if created {
+        // And its picture, as for a VOD added by its link.
+        crate::thumbnails::ask(&app, vod.id);
     }
     emit_vod(&app, &state.db.lock().unwrap(), vod.id)?;
     // Whatever started the import (the offer, a file, a test), the page

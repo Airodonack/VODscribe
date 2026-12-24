@@ -1178,13 +1178,11 @@ fn a_vod_added_back_while_its_erasure_waits_is_transcribed_unpaused() {
     assert_eq!(app.lines(vod), lines(&[(10.0, "The Eagle has landed.")]));
 }
 
-/// A site VOD whose video is kept, removed with its video anyway (its work
-/// slow to stop) and added back before its erasure has begun, leaves no
-/// video behind that it doesn't know of, now or after a restart: what its
-/// erasure would have deleted goes as it's added back (vods.rs
-/// `add_to_library`).
-#[test]
-fn a_vod_added_back_before_its_erasure_keeps_no_video_it_does_not_know_of() {
+/// A VOD whose video is kept is removed with it anyway while an edit uses it
+/// (its work slow to stop), and `brought_back` before its erasure has begun:
+/// after a restart it's in the list, not gone, with no video behind that it
+/// doesn't know of.
+fn keeps_no_unknown_video(brought_back: impl FnOnce(&TestApp, &Vod)) {
     let app = TestApp::new();
     let ahead = app.add_site_vod("twitch", "2901646294", "Another talk", 60.0);
     app.says(ahead.id, 12.0, "First");
@@ -1202,7 +1200,7 @@ fn a_vod_added_back_before_its_erasure_keeps_no_video_it_does_not_know_of() {
     let removing = removing_anyway(&app, vod.id);
     wait_runs_out(&app, &waits, &Gate::opened());
     assert_eq!(removing.recv().unwrap(), Ok(None));
-    app.invoke("add_vod", json!({ "url": vod.info.url })).unwrap();
+    brought_back(&app, &vod);
     gate.open();
     app.erasures_done();
     let app = TestApp::on(app.quit());
@@ -1212,11 +1210,40 @@ fn a_vod_added_back_before_its_erasure_keeps_no_video_it_does_not_know_of() {
     assert!(row.media || !video.exists(), "its video file stays, the VOD not knowing it");
 }
 
+/// A site VOD whose video is kept, removed with its video anyway (its work
+/// slow to stop) and added back before its erasure has begun, leaves no
+/// video behind that it doesn't know of, now or after a restart: what its
+/// erasure would have deleted goes as it's added back (vods.rs
+/// `add_to_library`).
+#[test]
+fn a_vod_added_back_before_its_erasure_keeps_no_video_it_does_not_know_of() {
+    keeps_no_unknown_video(|app, vod| {
+        app.invoke("add_vod", json!({ "url": vod.info.url })).unwrap();
+    });
+}
+
+/// As `a_vod_added_back_before_its_erasure_keeps_no_video_it_does_not_know_of`,
+/// brought back by an import (vods.rs `add_with`).
+#[test]
+fn a_vod_brought_back_by_an_import_before_its_erasure_keeps_no_video_it_does_not_know_of() {
+    keeps_no_unknown_video(|app, vod| {
+        let dir = vodscribe_core::testkit::TempDir::new("removing-import");
+        let file = dir.join("talk.json");
+        let source = json!({ "platform": "youtube", "id": vod.info.platform_id, "title": "A talk", "duration": 60.0 });
+        let vodscription = json!({
+            "format": "vodscribe-annotations", "version": 1, "source": source, "transcript": { "segments": [] },
+            "chapters": [], "highlights": [], "cast": [], "activity": []
+        });
+        std::fs::write(&file, vodscription.to_string()).unwrap();
+        app.invoke("import_annotations_file", json!({ "path": file })).unwrap();
+    });
+}
+
 /// Removed with its video anyway while an edit uses it, its work slower to
 /// stop than Remove waits for it, and added back by its link while Remove
 /// waits, a VOD is one like any other again, now and after a restart:
 /// listed, not gone, the edit's piece of it playing (vods.rs
-/// `add_to_library`: "One removed with its video while clips use it has its
+/// `add_with`: "One removed with its video while clips use it has its
 /// files deleted first, and is listed again, not gone"; vods.rs
 /// `erase_unused`: "Added back meanwhile, it's left as it is").
 #[test]
@@ -1250,7 +1277,7 @@ fn a_vod_added_back_while_remove_waits_for_work_that_outlasts_the_wait_is_a_vod_
 /// Removed with its video anyway while an edit uses it, and added back by
 /// its link while Remove waits for its work, which then stops in time, a VOD
 /// is left as it is by the Remove: not gone, and what it's transcribed
-/// since is kept (vods.rs `add_to_library`: "is listed again, not gone, new
+/// since is kept (vods.rs `add_with`: "is listed again, not gone, new
 /// to the library as one added anew is"; vods.rs `erase_unused`: "Added back
 /// meanwhile, it's left as it is").
 #[test]

@@ -107,13 +107,7 @@ pub(crate) async fn add_vod(app: AppHandle, url: String, ticket: Option<u64>) ->
     if added.created {
         state.chat.push(added.vod.id);
         crate::annotations::look_up_added(&app, &added.vod);
-        let (handle, id) = (app.clone(), added.vod.id);
-        let thread = std::thread::spawn(move || thumbnails::cache_thumbnail(&handle, id));
-        // A test's app waits for it before it ends.
-        #[cfg(test)]
-        crate::testkit::started(&app, thread);
-        #[cfg(not(test))]
-        drop(thread);
+        thumbnails::ask(&app, added.vod.id);
     }
     Ok(added)
 }
@@ -201,13 +195,7 @@ fn announce_file(app: &AppHandle, vod: &Vod, created: bool) {
     if created {
         // A file has no chat; the queue records that.
         app.state::<AppState>().chat.push(vod.id);
-        let (handle, id) = (app.clone(), vod.id);
-        let thread = std::thread::spawn(move || thumbnails::cache_thumbnail(&handle, id));
-        // A test's app waits for it before it ends.
-        #[cfg(test)]
-        crate::testkit::started(app, thread);
-        #[cfg(not(test))]
-        drop(thread);
+        thumbnails::ask(app, vod.id);
     }
 }
 
@@ -267,6 +255,20 @@ fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vo
 
 /// Adds a VOD (a file at `source`, if given), in one transaction; one
 /// already there is left as it is. Nothing is transcribed till asked for.
+/// One removed is added back as `add_with` says.
+fn add_to_library(app: &AppHandle, info: &fetch::VodInfo, source: Option<&str>) -> anyhow::Result<(Vod, bool)> {
+    add_with(app, &info.platform, &info.platform_id, |db| {
+        let (vod, created) = db.add_vod(info)?;
+        if created && let Some(source) = source {
+            db.set_source_path(vod.id, source)?;
+        }
+        Ok((db.vod(vod.id)?.unwrap_or(vod), created))
+    })
+}
+
+/// Adds `platform`'s VOD `platform_id` with `add`, in one transaction (its
+/// answer: the VOD, and whether it's new to the library), after clearing
+/// away what's left of one removed.
 ///
 /// One removed and not yet erased, or being erased (nothing else uses it),
 /// is erased whole first, the sweep's job taken over (`Sweeper::hand_over`):
@@ -277,11 +279,16 @@ fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vo
 /// removed with its video while clips use it has its files deleted first,
 /// and is listed again, not gone, new to the library as one added anew is
 /// (`Db::clear_gone`): its chat, picture and VODscription are got again.
-fn add_to_library(app: &AppHandle, info: &fetch::VodInfo, source: Option<&str>) -> anyhow::Result<(Vod, bool)> {
+pub(crate) fn add_with(
+    app: &AppHandle,
+    platform: &str,
+    platform_id: &str,
+    add: impl FnOnce(&Db) -> anyhow::Result<(Vod, bool)>,
+) -> anyhow::Result<(Vod, bool)> {
     let state = app.state::<AppState>();
     let (erasing, gone) = {
         let db = state.db.lock().unwrap();
-        match db.find_vod(&info.platform, &info.platform_id)? {
+        match db.find_vod(platform, platform_id)? {
             Some(vod) if !vod.listed && db.uses(vod.id)? <= 0 => (Some(vod.id), None),
             Some(vod) if !vod.listed && db.is_gone(vod.id)? => (None, Some(vod.id)),
             _ => (None, None),
@@ -311,11 +318,7 @@ fn add_to_library(app: &AppHandle, info: &fetch::VodInfo, source: Option<&str>) 
             db.set_aside(id)?;
             left = Some(id);
         }
-        let (vod, created) = db.add_vod(info)?;
-        if created && let Some(source) = source {
-            db.set_source_path(vod.id, source)?;
-        }
-        Ok((db.vod(vod.id)?.unwrap_or(vod), created))
+        add(db)
     })?;
     if let Some(id) = left {
         state.sweeper.left(&db, id);
@@ -713,7 +716,7 @@ impl Sweeper {
     }
 
     /// VOD `id` was set aside by its add, its work still stopping
-    /// (`add_to_library`): it's erased, row and all, once that's stopped.
+    /// (`add_with`): it's erased, row and all, once that's stopped.
     pub(crate) fn left(&self, db: &Db, id: i64) {
         self.queue(db, Sweep { vod: id, kept: false, anyway: false });
     }
@@ -730,6 +733,12 @@ impl Sweeper {
     pub(crate) fn hand_over(&self, id: i64) {
         self.jobs.take_waiting(|j| j.vod == id);
         self.jobs.stop_and_wait(|j| j.vod == id, WORK_STOPPING);
+    }
+
+    /// Whether VOD `id` waits to be erased, or is being and isn't asked to stop.
+    #[cfg(test)]
+    pub(crate) fn erases(&self, id: i64) -> bool {
+        self.jobs.is_wanted(|j| j.vod == id)
     }
 
     /// The VOD being erased, if one is, and those waiting, in order.

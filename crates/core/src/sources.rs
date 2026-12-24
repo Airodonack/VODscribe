@@ -159,7 +159,7 @@ impl Db {
     /// published annotations to get again (`back_from_gone`); `add_vod`
     /// tells it's new. Its erasure may not have finished: what
     /// it left of the transcript, chat and stretches goes now (its files are
-    /// the app's to delete: vods.rs `add_to_library`).
+    /// the app's to delete: vods.rs `add_with`).
     pub fn clear_gone(&self, vod_id: i64) -> Result<()> {
         self.atomically(|db| {
             db.clear_chat(vod_id)?;

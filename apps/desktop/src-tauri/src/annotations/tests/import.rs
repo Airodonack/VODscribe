@@ -349,3 +349,67 @@ fn a_vod_removed_with_its_video_and_brought_back_by_an_import_has_its_chat_fetch
     assert!(listed(&app, vod.id));
     eventually("its chat fetched again", || chat(&app, vod.id).is_some_and(|c| c.len() == 3));
 }
+
+/// A VOD nothing uses, removed and then brought back by an import while it's being erased (its files not deleted
+/// yet), is new to the library and leaves none of its old files, as one added back by its link (vods.rs
+/// `add_with`: "One removed and not yet erased, or being erased (nothing else uses it), is erased whole first").
+/// One an edit uses: vods/tests/removing.rs
+/// `a_vod_brought_back_by_an_import_before_its_erasure_keeps_no_video_it_does_not_know_of`.
+#[test]
+fn a_vod_brought_back_by_an_import_while_it_is_erased_leaves_none_of_its_old_files() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "a1files0001", "A stream", 60.0);
+    app.says(vod.id, 12.0, "Said before");
+    let paths = app.paths();
+    let files = [paths.source_audio(vod.id, "m4a"), paths.source_info(vod.id), paths.source_video(vod.id, "mp4")];
+    for file in &files {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"made").unwrap();
+    }
+    let erasing = Gate::new();
+    app.holds_erasures(&erasing);
+    app.invoke("delete_vod", json!({ "id": vod.id })).unwrap();
+    erasing.reached();
+    let (_dir, path) = written(&vodscription("a1files0001", "Middle"), None);
+    let (handle, path) = (app.handle().clone(), path.display().to_string());
+    let importing = std::thread::spawn(move || {
+        tauri::async_runtime::block_on(crate::annotations::import_annotations_file(handle, path))
+    });
+    // An import that waits for the erasure under way has asked it to stop.
+    eventually("the import done, or waiting", || importing.is_finished() || !app.state().sweeper.erases(vod.id));
+    erasing.open();
+    let imported = importing.join().unwrap().map_err(|e| e.to_string()).unwrap();
+    app.erasures_done();
+    assert!(imported.created && listed(&app, imported.vod.id));
+    assert_eq!(lines(&app, imported.vod.id), ["hello there", "general kenobi"]);
+    let left: Vec<_> = files.iter().filter(|f| f.exists()).collect();
+    assert!(left.is_empty(), "its old files stay: {left:?}");
+}
+
+/// app annotations.rs `import` ("And its picture, as for a VOD added by its link"): a VOD removed with its video
+/// while an edit uses it, then brought back by an import, has its site's picture fetched again.
+#[test]
+fn a_vod_removed_with_its_video_and_brought_back_by_an_import_has_its_picture_again() {
+    let app = TestApp::new();
+    app.net.public("pictures.example");
+    app.net.serves("https://pictures.example/a1picture01.png", b"\x89PNG\r\n\x1a\n".to_vec());
+    let link = "https://www.youtube.com/watch?v=a1picture01";
+    let mut details = yt_dlp::details("youtube", "a1picture01", link, "A stream", 60.0);
+    details["thumbnail"] = "https://pictures.example/a1picture01.png".into();
+    app.yt_dlp.serves(details);
+    let id = app.invoke("add_vod", json!({ "url": link })).unwrap()["vod"]["id"].as_i64().unwrap();
+    app.threads_done();
+    let pictured = || {
+        let thumb = app.db().vod(id).unwrap().unwrap().thumb;
+        thumb.is_some_and(|name| app.paths().source_thumb(&name).is_file())
+    };
+    assert!(pictured(), "its picture fetched");
+    app.edit_of(&[(id, 10.0, 20.0)]);
+    let removed = app.invoke("delete_vod", json!({ "id": id, "deleteVideo": true, "anyway": true }));
+    assert_eq!(removed.unwrap(), Value::Null);
+    app.erasures_done();
+    assert!(!pictured(), "its picture kept by its erasure");
+    assert_eq!(imported(&app, &vodscription("a1picture01", "Middle"), None), id);
+    app.threads_done();
+    assert!(pictured(), "no picture");
+}

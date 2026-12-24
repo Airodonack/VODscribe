@@ -72,6 +72,17 @@ pub(crate) fn set(app: &AppHandle, id: i64, name: &str) -> bool {
     true
 }
 
+/// `cache_thumbnail` on a thread of its own, for a VOD just added.
+pub(crate) fn ask(app: &AppHandle, id: i64) {
+    let handle = app.clone();
+    let thread = std::thread::spawn(move || cache_thumbnail(&handle, id));
+    // A test's app waits for it before it ends.
+    #[cfg(test)]
+    crate::testkit::started(app, thread);
+    #[cfg(not(test))]
+    drop(thread);
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
