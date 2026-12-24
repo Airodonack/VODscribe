@@ -256,9 +256,19 @@ pub(crate) async fn emote(state: State<'_, AppState>, url: String) -> CmdResult<
 }
 
 /// The timeline's layers and event toggles (see `layers`), or the starting ones.
+/// An error if they can't be read just now: the page then saves nothing over
+/// them, and asks again (layers.svelte.ts `load`).
 #[tauri::command]
 pub(crate) async fn get_timeline(state: State<'_, AppState>) -> CmdResult<Timeline> {
-    Ok(layers::load(&state.paths.layers()))
+    layers::load(&state.paths.layers()).map_err(err)
+}
+
+/// The name of the layers' file set aside since this was last asked, as it
+/// couldn't be read (`layers::load`), for the page to say so once.
+#[tauri::command]
+pub(crate) async fn layers_set_aside(state: State<'_, AppState>) -> CmdResult<Option<String>> {
+    let aside = layers::taken_aside(&state.paths.layers());
+    Ok(aside.and_then(|aside| aside.file_name().map(|n| n.to_string_lossy().into_owned())))
 }
 
 #[tauri::command]

@@ -6,10 +6,12 @@
 //! and for whose chapters and highlights are shown (`MarkSources`).
 
 use std::fs;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::chat::Kind;
 
@@ -90,28 +92,88 @@ pub fn defaults() -> Vec<Layer> {
 }
 
 /// The saved timeline, or the default layers (and no events) if there's none
-/// yet or it can't be read. Reads the plain list of layers the file held before
-/// event toggles too.
-pub fn load(path: &Path) -> Timeline {
-    let fresh = || Timeline { layers: defaults(), events: Vec::new(), marks: MarkSources::default() };
-    let Ok(text) = fs::read_to_string(path) else { return fresh() };
-    serde_json::from_str(&text)
-        .or_else(|_| {
-            serde_json::from_str(&text).map(|layers| Timeline {
-                layers,
-                events: Vec::new(),
-                marks: MarkSources::default(),
-            })
-        })
-        .unwrap_or_else(|e| {
-            eprintln!("{}: unreadable, using the default layers: {e}", path.display());
-            fresh()
-        })
+/// yet. Reads the plain list of layers the file held before event toggles
+/// too, and leaves out the event kinds a later version added (`parse`).
+///
+/// A file that isn't layers (damaged, cut short) is set aside, as the
+/// settings file is (`settings::set_aside`), so the next change doesn't save
+/// the default layers over it; `taken_aside` says where it went. One that
+/// can't be read just now (locked by another program, a disk or network
+/// error), or set aside, may be whole: that's an error, never the default
+/// layers, which the page would then save over it.
+pub fn load(path: &Path) -> Result<Timeline> {
+    let bytes = match fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(of(defaults())),
+        read => read.context(UNREAD)?,
+    };
+    let why = match parse(&bytes) {
+        Ok((timeline, _)) => return Ok(timeline),
+        Err(e) => e.to_string(),
+    };
+    match crate::settings::set_aside(path, "layers", Some(&bytes), &why).context(UNREAD)? {
+        Some(_) => Ok(of(defaults())),
+        // Not what was read any more: another load set it aside, or a save
+        // replaced it.
+        None => load(path),
+    }
 }
 
+/// What the page says of layers it couldn't be given, before the reason.
+const UNREAD: &str = "Your timeline layers can't be read";
+
+/// The timeline in `bytes`, or the plain list of layers there; and the event
+/// kinds left out of it, as this version doesn't know them. That's how a
+/// later version's file is told from a damaged one: its layers read, and only
+/// a kind is new.
+fn parse(bytes: &[u8]) -> serde_json::Result<(Timeline, Vec<Value>)> {
+    let mut file: Value = serde_json::from_slice(bytes)?;
+    if file.is_array() {
+        return Ok((of(serde_json::from_value(file)?), Vec::new()));
+    }
+    let mut unknown = Vec::new();
+    if let Some(Value::Array(events)) = file.get_mut("events") {
+        events.retain(|kind| {
+            let known = Kind::deserialize(kind).is_ok();
+            if !known {
+                unknown.push(kind.clone());
+            }
+            known
+        });
+    }
+    Ok((serde_json::from_value(file)?, unknown))
+}
+
+/// A timeline of `layers`, the rest as it is at first.
+fn of(layers: Vec<Layer>) -> Timeline {
+    Timeline { layers, events: Vec::new(), marks: MarkSources::default() }
+}
+
+/// Where the layers' file at `path` was set aside as unreadable (`load`)
+/// since this was last asked, for the user to be told once.
+pub fn taken_aside(path: &Path) -> Option<PathBuf> {
+    crate::settings::taken_aside(path)
+}
+
+/// Writes `timeline` over the file at `path`, keeping the event kinds `load`
+/// left out of it for the version that wrote them. A file that can't be read
+/// isn't written over.
 pub fn save(path: &Path, timeline: &Timeline) -> Result<()> {
+    let _turn = crate::settings::turn();
+    let unknown = match fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        read => parse(&read.context(UNREAD)?).map(|(_, unknown)| unknown).unwrap_or_default(),
+    };
+    let text = if unknown.is_empty() {
+        serde_json::to_string_pretty(timeline)?
+    } else {
+        let mut file = serde_json::to_value(timeline)?;
+        if let Some(Value::Array(events)) = file.get_mut("events") {
+            events.extend(unknown);
+        }
+        serde_json::to_string_pretty(&file)?
+    };
     let tmp = path.with_extension("tmp");
-    crate::fresh::write(&tmp, serde_json::to_string_pretty(timeline)?)?;
+    crate::fresh::write(&tmp, text)?;
     fs::rename(tmp, path)?;
     Ok(())
 }

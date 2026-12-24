@@ -18,7 +18,7 @@ fn a_link_where_a_small_file_is_written_aside_is_not_written_through() {
     let saves: [(PathBuf, Save); 4] = [
         (paths.settings(), |at| settings::Settings::default().save(at).unwrap()),
         (paths.choices(), |at| choices::keep(at, &mut Default::default(), "vodscribe.volume", "0.4").unwrap()),
-        (paths.layers(), |at| layers::save(at, &layers::load(at)).unwrap()),
+        (paths.layers(), |at| layers::save(at, &layers::load(at).unwrap()).unwrap()),
         (paths.playable(), |at| playable::Playable::default().save(at).unwrap()),
     ];
     for (at, save) in saves {

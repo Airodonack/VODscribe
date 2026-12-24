@@ -693,6 +693,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         chats::retry_chat,
         chats::emote,
         chats::get_timeline,
+        chats::layers_set_aside,
         chats::set_timeline,
         chats::chat_matches,
         setup::update_yt_dlp,

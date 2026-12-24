@@ -6,8 +6,11 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { mock, test } from "node:test";
 
-// layers.svelte.ts's one import from the app is the fake below; markSources.ts is the .ts file it is.
-const fakes = { "./api": `export const api = globalThis.layersApp;` };
+// What layers.svelte.ts asks the app and says to the user are the fakes below; markSources.ts is the .ts file it is.
+const fakes = {
+  "./api": `export const api = globalThis.layersApp;`,
+  "./toasts.svelte": `export const toast = globalThis.layersToast;`,
+};
 const hooks = `
 import { stripTypeScriptTypes } from "node:module";
 import { readFile } from "node:fs/promises";
@@ -29,12 +32,26 @@ export async function load(url, context, next) {
 register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 
 /** The app: `getTimeline` answers when the test says, and every timeline saved is kept, in order.
- *  @type {{ asked: number, answer: (t: any) => void, fail: (e: unknown) => void, saved: any[], saveFails: boolean }} */
+ *  `aside`: the unreadable file set aside, told once, and `said`: the errors shown for it.
+ *  @type {{ asked: number, answer: (t: any) => void, fail: (e: unknown) => void, saved: any[], saveFails: boolean,
+ *           aside: string | null, said: { message: string, action: any }[], opened: number }} */
 let app;
 /** A fresh store on a fresh app, as a page starts with. */
 let copies = 0;
 async function start() {
-  app = { asked: 0, answer: () => {}, fail: () => {}, saved: [], saveFails: false };
+  app = {
+    asked: 0,
+    answer: () => {},
+    fail: () => {},
+    saved: [],
+    saveFails: false,
+    aside: null,
+    said: [],
+    opened: 0,
+  };
+  /** @type {any} */ (globalThis).layersToast = {
+    error: (/** @type {string} */ message, /** @type {any} */ action) => app.said.push({ message, action }),
+  };
   /** @type {any} */ (globalThis).layersApp = {
     getTimeline: () =>
       new Promise((resolve, reject) => {
@@ -44,6 +61,12 @@ async function start() {
       }),
     setTimeline: (/** @type {any} */ timeline) =>
       app.saveFails ? Promise.reject("disk full") : (app.saved.push(timeline), Promise.resolve()),
+    layersSetAside: async () => {
+      const name = app.aside;
+      app.aside = null;
+      return name;
+    },
+    openDataDir: async () => void app.opened++,
   };
   mock.timers.enable({ apis: ["setTimeout"] });
   return (await import(`./layers.svelte.ts?copy=${copies++}`)).layers;
@@ -145,6 +168,33 @@ test("layers that failed to load are not saved over, and asking again brings the
   layers.toggleEvent("gift");
   await wait();
   assert.equal(app.saved.length, 1);
+});
+
+// 0.7.4 Fixes: "Unreadable layers are kept, not overwritten." "VODscribe says so." (layers.svelte.ts,
+// `#sayIfSetAside`: "it's said once, as for settings".)
+test("layers that couldn't be read are said to be back to the defaults, once, with the folder they're kept in", async (t) => {
+  t.after(() => mock.timers.reset());
+  const layers = await start();
+  app.aside = "layers-broken-2026-12-01.json";
+  const loading = layers.load();
+  app.answer({ layers: [layer("laughter")], events: [], marks: { user: true, imported: true } });
+  await loading;
+  await settle();
+  await layers.load();
+  await settle();
+  assert.deepEqual(
+    app.said.map((s) => [s.message, s.action.label]),
+    [["Your timeline layers couldn't be read, so they're back to the defaults.", "Open folder"]],
+  );
+  app.said[0].action.run();
+  assert.equal(app.opened, 1);
+});
+
+test("layers read as saved say nothing", async (t) => {
+  t.after(() => mock.timers.reset());
+  await loaded([layer("a")]);
+  await settle();
+  assert.deepEqual(app.said, []);
 });
 
 // "saved shortly after each change" / "Saves a moment after the last change, so typing doesn't write on every key" (layers.svelte.ts, `save`).

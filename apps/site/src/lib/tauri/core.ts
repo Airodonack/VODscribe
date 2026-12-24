@@ -133,6 +133,7 @@ const commands: Record<string, (args: Args) => unknown> = {
   chat_matches: ({ vodId, terms }) => backend.chatMatches(vodId as number, terms as string[][]),
   // The layers a new library starts with (crates/core layers.rs `defaults`), changed for this visit only.
   get_timeline: () => timeline,
+  layers_set_aside: () => null,
   set_timeline: ({ timeline: next }) => void (timeline = next as typeof timeline),
   // Clips are made in the app only; marks on the timeline last this visit.
   list_clips: () => [],

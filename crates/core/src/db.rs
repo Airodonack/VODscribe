@@ -1478,7 +1478,7 @@ fn in_use(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// The name a file or folder of `what` (library, settings) unreadable
+/// The name a file or folder of `what` (library, settings, layers) unreadable
 /// today is set aside under, the first that `free` says is free:
 /// `<what>-broken-<date><ext>`, then `-2`, `-3`… before `ext`.
 pub(crate) fn broken_name(what: &str, ext: &str, free: impl Fn(&str) -> bool) -> Result<String> {

@@ -336,12 +336,8 @@ impl Settings {
         };
         #[cfg(any(test, feature = "testkit"))]
         crate::testkit::tools::held_at(crate::testkit::tools::At::SettingsRead, path);
-        match set_aside(path, read.as_deref().ok()) {
-            Ok(Some(aside)) => {
-                eprintln!("{}: unreadable ({unreadable}), set aside as {}", path.display(), aside.display())
-            }
-            Ok(None) => {}
-            Err(e) => eprintln!("{}: unreadable ({unreadable}), using the defaults: {e}", path.display()),
+        if let Err(e) = set_aside(path, "settings", read.as_deref().ok(), &unreadable) {
+            eprintln!("{}: unreadable ({unreadable}), using the defaults: {e}", path.display());
         }
         Self::default().normalized()
     }
@@ -349,7 +345,7 @@ impl Settings {
     /// Where the settings file at `path` was set aside as unreadable (`load`)
     /// since this was last asked, for the user to be told once.
     pub fn taken_aside(path: &Path) -> Option<PathBuf> {
-        lock(&ASIDE).remove(path)
+        taken_aside(path)
     }
 
     /// Writes the settings over the file at `path`, keeping what `load`
@@ -429,30 +425,43 @@ fn kept_from(path: &Path, settings: &Settings) -> Result<Option<Value>> {
 /// toggles in Settings) would write the same temporary file, which could keep
 /// the older one or leave unreadable JSON, and the next launch would fall
 /// back to defaults; and a file is set aside only while no save can replace it.
+/// The timeline's layers (`layers::save`) take it too.
 static SAVING: Mutex<()> = Mutex::new(());
 
-/// The settings files set aside (`set_aside`) and not yet told of
-/// (`Settings::taken_aside`), by the path they were read from.
+/// The files set aside (`set_aside`) and not yet told of (`taken_aside`), by
+/// the path they were read from.
 static ASIDE: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Moves the unreadable settings file at `path` out of the way, as an
-/// unreadable library is (`db::set_aside`): to `settings-broken-<date>.json`
-/// beside it (`-2`… if taken), never deleted, for recovering or sending with
-/// a bug report. Only if it still holds what was read (`read`, none if it
-/// couldn't be): a save made since, or another load that set it aside
-/// first, is left alone (`None`). Returns where it went.
-fn set_aside(path: &Path, read: Option<&[u8]>) -> Result<Option<PathBuf>> {
+/// A save's turn (`SAVING`), held till it's dropped.
+pub(crate) fn turn() -> std::sync::MutexGuard<'static, ()> {
+    lock(&SAVING)
+}
+
+/// Where the file at `path` was set aside as unreadable (`set_aside`)
+/// since this was last asked, for the user to be told once.
+pub(crate) fn taken_aside(path: &Path) -> Option<PathBuf> {
+    lock(&ASIDE).remove(path)
+}
+
+/// Moves the file of `what` (settings, layers) at `path`, unreadable for
+/// `why`, out of the way, as an unreadable library is (`db::set_aside`): to
+/// `<what>-broken-<date>.json` beside it (`-2`… if taken), never deleted, for
+/// recovering or sending with a bug report. Only if it still holds what was
+/// read (`read`, none if it couldn't be): a save made since, or another load
+/// that set it aside first, is left alone (`None`). Returns where it went,
+/// which the log says too, and `taken_aside` once.
+pub(crate) fn set_aside(path: &Path, what: &str, read: Option<&[u8]>, why: &str) -> Result<Option<PathBuf>> {
     let _turn = lock(&SAVING);
     if read.is_some_and(|read| fs::read(path).ok().as_deref() != Some(read)) || !path.exists() {
         return Ok(None);
     }
-    let aside =
-        path.with_file_name(crate::db::broken_name("settings", ".json", |name| !path.with_file_name(name).exists())?);
+    let aside = path.with_file_name(crate::db::broken_name(what, ".json", |name| !path.with_file_name(name).exists())?);
     fs::rename(path, &aside)?;
+    eprintln!("{}: unreadable ({why}), set aside as {}", path.display(), aside.display());
     lock(&ASIDE).insert(path.to_path_buf(), aside.clone());
     Ok(Some(aside))
 }

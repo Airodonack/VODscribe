@@ -62,19 +62,28 @@ fn deleting_every_layer_is_kept() {
     assert_eq!(app.invoke("get_timeline", json!({})).unwrap()["layers"], json!([]));
 }
 
-/// 0.3.0 Fixes: "Timeline layers that failed to load could be overwritten."
-/// A file the app can't read gives the starting layers, and asking for them
-/// doesn't write over it.
+/// A file the app can't read gives the starting layers, and is said once, by
+/// the name it was set aside as beside the library; what's saved next isn't
+/// saved over it (CHANGELOG.md, 0.7.4 Fixes: "Unreadable layers are kept, not
+/// overwritten."; chats.rs `layers_set_aside`: "for the page to say so once").
+/// With nothing set aside, nothing is said.
 #[test]
-fn a_file_that_cant_be_read_is_not_written_over_by_asking_for_it() {
+fn an_unreadable_layers_file_is_said_once_by_the_name_it_was_set_aside_as() {
     let folder = Folder::new();
     let file = folder.paths().layers();
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "{").unwrap();
+    std::fs::write(&file, "{ not layers").unwrap();
     let app = TestApp::on(folder);
+    // As the page asks (layers.svelte.ts `load`): the timeline, then what was set aside.
     let timeline = app.invoke("get_timeline", json!({})).unwrap();
     assert_eq!(timeline["layers"].as_array().unwrap().len(), 3, "not the starting layers");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+    let named = app.invoke("layers_set_aside", json!({})).unwrap();
+    let name = named.as_str().unwrap_or_else(|| panic!("nothing said: {named}"));
+    assert!(name.starts_with("layers-broken-") && name.ends_with(".json"), "{name}");
+    app.invoke("set_timeline", json!({ "timeline": mine() })).unwrap();
+    assert_eq!(app.invoke("get_timeline", json!({})).unwrap(), mine());
+    assert_eq!(std::fs::read_to_string(file.with_file_name(name)).unwrap(), "{ not layers");
+    assert_eq!(app.invoke("layers_set_aside", json!({})).unwrap(), Value::Null, "said again");
 }
 
 /// What the page sends that isn't a timeline is refused, and the saved
@@ -85,5 +94,23 @@ fn a_timeline_that_cant_be_read_is_refused_and_the_saved_one_stays() {
     app.invoke("set_timeline", json!({ "timeline": mine() })).unwrap();
     assert!(app.invoke("set_timeline", json!({ "timeline": { "events": ["sub"] } })).is_err());
     assert!(app.invoke("set_timeline", json!({ "timeline": { "layers": [{ "id": "x" }] } })).is_err());
+    assert_eq!(app.invoke("get_timeline", json!({})).unwrap(), mine());
+}
+
+/// Layers that can't be read just now (a folder in their place, for a lock or
+/// a disk error) are an error to the page, which saves nothing after one, and
+/// are there when it asks again (chats.rs `get_timeline`: "An error if they
+/// can't be read just now").
+#[test]
+fn layers_that_cant_be_read_just_now_are_an_error_until_they_can() {
+    let folder = Folder::new();
+    let file = folder.paths().layers();
+    std::fs::create_dir_all(&file).unwrap();
+    let app = TestApp::on(folder);
+    let error = app.invoke("get_timeline", json!({})).unwrap_err();
+    assert!(error.as_str().unwrap().starts_with("Your timeline layers can't be read: "), "{error}");
+    assert_eq!(app.invoke("layers_set_aside", json!({})).unwrap(), Value::Null);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, mine().to_string()).unwrap();
     assert_eq!(app.invoke("get_timeline", json!({})).unwrap(), mine());
 }

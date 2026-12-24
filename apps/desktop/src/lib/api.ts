@@ -1041,6 +1041,8 @@ export const api = {
   /** `providers`: the ids turned on, in priority order. */
   chatWordEmotes: (vodId: number, providers: string[]) => invoke<WordEmote[]>("chat_word_emotes", { vodId, providers }),
   getTimeline: () => invoke<TimelineSettings>("get_timeline"),
+  /** The name of the layers' file set aside since this was last asked, as it couldn't be read; told once. */
+  layersSetAside: () => invoke<string | null>("layers_set_aside"),
   setTimeline: (timeline: TimelineSettings) => invoke<void>("set_timeline", { timeline }),
   /** For each list of terms, the [id, time] of the VOD's chat messages with any of them as a whole word or phrase. */
   chatMatches: (vodId: number, terms: string[][]) => invoke<[number, number][][]>("chat_matches", { vodId, terms }),

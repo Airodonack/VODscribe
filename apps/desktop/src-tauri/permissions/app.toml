@@ -152,6 +152,7 @@ permissions = [
   "allow-retry-chat",
   "allow-emote",
   "allow-get-timeline",
+  "allow-layers-set-aside",
   "allow-set-timeline",
   "allow-chat-matches",
   "allow-update-yt-dlp",

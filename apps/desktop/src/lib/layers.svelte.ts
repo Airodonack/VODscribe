@@ -5,6 +5,7 @@
 import { api, type Layer, type Vod } from "./api";
 import type { EventKind } from "./events";
 import { BOTH, type MarkSources } from "./markSources";
+import { toast } from "./toasts.svelte";
 
 /** Term layers drawn at once, per VOD. */
 export const MAX_VISIBLE = 3;
@@ -34,6 +35,7 @@ class Layers {
         this.marks = { ...BOTH, ...t.marks };
         this.loaded = true;
         this.error = null;
+        this.#sayIfSetAside();
       },
       (e) => {
         this.#loading = null;
@@ -41,6 +43,20 @@ class Layers {
       },
     );
     return this.#loading;
+  }
+
+  /** Layers that couldn't be read start over, the file kept (crates/core
+   *  layers.rs `load`), and it's said once, as for settings (App.svelte). */
+  #sayIfSetAside() {
+    api.layersSetAside().then(
+      (name) =>
+        name &&
+        toast.error("Your timeline layers couldn't be read, so they're back to the defaults.", {
+          label: "Open folder",
+          run: () => void api.openDataDir().catch(() => {}),
+        }),
+      () => {},
+    );
   }
 
   /** Saves a moment after the last change, so typing doesn't write on every key. */
