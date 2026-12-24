@@ -321,7 +321,7 @@ exec '${real}' "$@"
         clearDropped(dest);
       };
       /** The file dropped, once whole: as long as its stretch, and when. */
-      const landed = async (label) => {
+      const landed = async (label, want = stretchFrom(0)) => {
         const [file, at] = await until(
           `${label}: the file whole in the folder`,
           () => {
@@ -335,7 +335,6 @@ exec '${real}' "$@"
         );
         // Whole: as long as the stretch (the app writes it beside, then renames).
         const length = probeDuration(file);
-        const want = stretchFrom(0);
         if (Math.abs(length - want) > SLACK)
           throw new Error(`${label}: the file dropped is ${length} s long, not ${want} s`);
         return { file, at, length };
@@ -550,10 +549,11 @@ exec '${real}' "$@"
       );
       await settle();
 
-      // 6. A pill still being made (made again), dragged alone: it lands.
+      // 6. A pill still being made, dragged alone: it lands. (Resized: set to
+      // the stretch it has, its file is still right and isn't made again.)
       await app.key("Escape");
       await until("none picked", () => app.js(`return !document.querySelector(".chip.chosen")`), 10_000);
-      await app.invoke("set_clip_range", { id: pair[0].id, start: 0, end: 60 });
+      await app.invoke("set_clip_range", { id: pair[0].id, start: 0, end: 59 });
       await until(
         "its pill being made",
         () => app.js(`return !!document.querySelector(arguments[0])`, `.chip[data-clip="${pair[0].id}"]:not(.ready)`),
@@ -561,7 +561,7 @@ exec '${real}' "$@"
         { every: 50 },
       );
       await carryOut([["letgo", drop.x + 16, drop.y + 8]], `.chip[data-clip="${pair[0].id}"] .length`);
-      const alone = await landed("a pill being made");
+      const alone = await landed("a pill being made", 59);
       if (!(await ended()).delivered) throw new Error("the page heard the pill being made went nowhere");
       if (!(await pill(pair[0].id))) throw new Error("the pill dragged out went from the clip bar");
       ctx.log(`a pill still being made, dragged alone: it landed (${alone.length.toFixed(2)} s long)`);
