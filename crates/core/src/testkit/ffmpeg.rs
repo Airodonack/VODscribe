@@ -62,6 +62,8 @@ struct Plan {
     decode_hold: Option<Gate>,
     /// Its https reader checks no certificates (`trusts_anyone`).
     trusts_anyone: bool,
+    /// A run reading footage still downloading waits at this gate.
+    served_hold: Option<Gate>,
 }
 
 impl Ffmpeg {
@@ -154,6 +156,13 @@ impl Ffmpeg {
         self.updated();
     }
 
+    /// Each run from now that reads footage still downloading, by its URL
+    /// (`tools::served`), waits, having asked for it, until `gate` opens, or
+    /// the app stops it. It fails after: this one reads no URL.
+    pub fn holds_served(&self, gate: &Gate) {
+        self.plan.lock().unwrap().served_hold = Some(gate.clone());
+    }
+
     /// From now it works as it should: no failure, refusal, hold or missing
     /// encoder.
     pub fn works(&self) {
@@ -233,6 +242,12 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
         i += 2;
     }
     let skip = seek;
+    if let Some(gate) = &plan.served_hold
+        && inputs.iter().any(|i| crate::tools::served(Path::new(&i.path)))
+        && !run.hold(gate)
+    {
+        return 255;
+    }
     let mut read = Vec::new();
     for input in &inputs {
         match Media::read(Path::new(&input.path)) {

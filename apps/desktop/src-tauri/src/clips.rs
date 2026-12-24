@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -25,6 +25,7 @@ use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Clip, ClipBar, ClipStatus, Db, Mark, MarkDoc};
+use vodscribe_core::footage::Source;
 use vodscribe_core::settings::{ClipEncoding, ClipFormat, ClipQuality, Settings};
 use vodscribe_core::{clips, gone, tools};
 
@@ -1007,7 +1008,8 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
         }
     };
     let mut unfetched = false;
-    let result = (|| {
+    let find = || crate::footage::find(app, &state.db.lock().unwrap(), vod.id, range.0, range.1);
+    let mut make = |source: Option<Source>| {
         // Its footage downloaded first, if it isn't here: the bulk of the time,
         // so most of the progress.
         let (source, cut_from) = match source {
@@ -1015,9 +1017,7 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
             None => {
                 crate::footage::ensure_once_in(app, vod.id, range.0, range.1, stop, &|p| report(p * 0.8))
                     .inspect_err(|_| unfetched = true)?;
-                let db = state.db.lock().unwrap();
-                let source = crate::footage::find(app, &db, vod.id, range.0, range.1);
-                (source.context("Its footage didn't download.")?, 0.8)
+                (find().context("Its footage didn't download.")?, 0.8)
             }
         };
         let within = (range.0 - source.offset, range.1 - source.offset);
@@ -1027,8 +1027,20 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
             #[cfg(feature = "e2e")]
             crate::e2e::hold_cut(p, stop);
         };
-        clips::cut(&ffmpeg, &source.path, &out, within, vod.audio_only, encoding, stop, report)
-    })();
+        let made = clips::cut(&ffmpeg, &source.path, &out, within, vod.audio_only, encoding, stop, report);
+        let went = !stop.load(Ordering::Relaxed) && crate::footage::went(app, vod.id, range.0, range.1, &source);
+        if went { Ok(false) } else { made.map(|()| true) }
+    };
+    // Cut from a download that went meanwhile, it's cut again: from what's
+    // here now, or a section of its own.
+    let mut source = source;
+    let result = loop {
+        match make(source) {
+            Ok(true) => break Ok(()),
+            Ok(false) => source = find(),
+            Err(e) => break Err(e),
+        }
+    };
     // (A test holds it here, its encode over and the clip not yet recorded.)
     #[cfg(test)]
     crate::testkit::cut_ended(&out);

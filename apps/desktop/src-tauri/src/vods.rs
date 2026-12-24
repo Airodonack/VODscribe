@@ -747,14 +747,21 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
         // On the disk too, before what it was cut from is deleted.
         let made = clips::cut(ffmpeg, &source.path, &out, within, vod.audio_only, encoding, stop, |_| {})
             .and_then(|()| vodscribe_core::db::flush_file(&out));
+        // Cut from a download that went meanwhile: made again.
+        let went =
+            !stop.load(std::sync::atomic::Ordering::Relaxed) && crate::footage::went(app, vod_id, start, end, &source);
         let db = state.db.lock().unwrap();
-        let moved = made.and_then(|()| {
-            db.set_media_path(new, Some(&out.to_string_lossy()))?;
-            match db.realize_piece(piece, new, base) {
-                Err(e) if e.downcast_ref::<vodscribe_core::edits::Stale>().is_some() => Ok(false),
-                moved => moved,
-            }
-        });
+        let moved = if went {
+            Ok(false)
+        } else {
+            made.and_then(|()| {
+                db.set_media_path(new, Some(&out.to_string_lossy()))?;
+                match db.realize_piece(piece, new, base) {
+                    Err(e) if e.downcast_ref::<vodscribe_core::edits::Stale>().is_some() => Ok(false),
+                    moved => moved,
+                }
+            })
+        };
         if !matches!(moved, Ok(true)) {
             // Not used: made again, or not at all. While its file can't be
             // deleted its row stays, to say whose it is: the next start

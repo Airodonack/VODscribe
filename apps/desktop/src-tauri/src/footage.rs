@@ -285,6 +285,15 @@ fn served(state: &AppState, source: Source) -> Source {
     }
 }
 
+/// Whether `source`, which `find` gave for `start`..`end` of VOD `vod_id`, was
+/// of the section downloading and has gone since: its download stopped or
+/// failed, or its video is kept and it isn't needed. Whatever ffmpeg made of
+/// it is to be made again: it can end well then, with nothing in its file.
+pub(crate) fn went(app: &AppHandle, vod_id: i64, start: f64, end: f64, source: &Source) -> bool {
+    let now = || find(app, &app.state::<AppState>().db.lock().unwrap(), vod_id, start, end);
+    tools::served(&source.path) && now().is_none_or(|now| now.section != source.section)
+}
+
 /// The file footage section `name` is in now (`footage::section_stem`): the
 /// part file while it downloads, then yt-dlp's finished file beside it, then
 /// that moved beside its place in the footage folder, then the one kept there.

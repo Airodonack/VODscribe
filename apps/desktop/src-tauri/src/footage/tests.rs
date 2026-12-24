@@ -704,6 +704,71 @@ fn a_clip_of_a_video_downloading_is_cut_once_its_stretch_is_in() {
     begun.open();
 }
 
+/// A clip being cut from a video still downloading is made though that
+/// download is stopped meanwhile, from a section of its own (footage.rs
+/// `went`: "Whatever ffmpeg made of it is to be made again").
+#[test]
+fn a_clip_of_a_video_whose_download_stops_as_its_cut_is_made() {
+    let app = TestApp::new();
+    let (vod, cutting) = a_cut_from_a_video_coming(&app, |vod| {
+        app.add_clip(vod, "1:40", "1:50").unwrap();
+    });
+    stopped_while_cutting(&app, vod.id, &cutting);
+    let clip = app.db().clips(vod.id).unwrap()[0].id;
+    let clip = app.made(clip);
+    assert_eq!((clip.status, clip.error.as_deref()), (ClipStatus::Ready, None));
+}
+
+/// Removed with its video, a VOD has what an edit uses of it kept though the
+/// download that's cut from stops meanwhile, here a clip's as it's canceled
+/// (vods.rs `realize`: "Cut from a download that went meanwhile: made again").
+#[test]
+fn what_an_edit_uses_is_kept_though_the_download_its_cut_from_stops() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("rumble", "r1", "A talk", 600.0);
+    app.edit_of(&[(vod.id, 110.0, 120.0)]);
+    let (begun, cutting) = (Gate::new(), Gate::new());
+    app.ffmpeg.holds_served(&cutting);
+    app.yt_dlp.holds(&begun);
+    let clip = app.add_clip(vod.id, "1:40", "3:20").unwrap();
+    begun.reached();
+    let part = work_files_of(&app, vod.id).into_iter().find(|name| name.to_string_lossy().ends_with(".part"));
+    let part = app.paths().work().join(part.expect("its part file"));
+    std::fs::write(&part, being_written(&[0, 50, 95])).unwrap();
+    let (handle, id) = (app.handle().clone(), vod.id);
+    let removal = std::thread::spawn(move || {
+        tauri::async_runtime::block_on(crate::vods::delete_vod(handle.clone(), handle.state(), id, Some(true), None))
+    });
+    cutting.reached();
+    // What's fetched after it isn't held.
+    app.yt_dlp.holds(&Gate::opened());
+    app.invoke("cancel_job", json!({ "kind": "clip", "id": clip.id })).unwrap();
+    eventually("what was in of it gone", || work_files_of(&app, vod.id).is_empty());
+    cutting.open();
+    assert_eq!(removal.join().unwrap(), Ok(None), "why it couldn't be removed");
+}
+
+/// A VOD's video coming as a section, held with three minutes of it in, and
+/// what `asks` of the VOD being cut from that: the VOD, and the gate its cut waits at.
+fn a_cut_from_a_video_coming(app: &TestApp, asks: impl FnOnce(i64)) -> (Vod, Gate) {
+    let cutting = Gate::new();
+    app.ffmpeg.holds_served(&cutting);
+    let (vod, part) = a_video_coming_as_a_section(app, &Gate::new());
+    std::fs::write(&part, being_written(&[0, 50, 105, 180])).unwrap();
+    asks(vod.id);
+    cutting.reached();
+    (vod, cutting)
+}
+
+/// VOD `id`'s video download stopped, with the cut from it at `cutting`,
+/// which goes on once what was in of it is gone. Later downloads aren't held.
+fn stopped_while_cutting(app: &TestApp, id: i64, cutting: &Gate) {
+    app.yt_dlp.holds(&Gate::opened());
+    app.invoke("stop_video", json!({ "id": id })).unwrap();
+    eventually("what was in of it gone", || work_files_of(app, id).is_empty());
+    cutting.open();
+}
+
 /// Removing a VOD stops its footage downloading and what of it waits, and
 /// that's no failure; what was downloaded of it goes (footage.rs
 /// `Footage::stop_vod`: "Stops fetching VOD `vod_id`'s footage (it's being
