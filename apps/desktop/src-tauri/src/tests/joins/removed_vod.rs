@@ -1,0 +1,275 @@
+//! A VOD removed (vods.rs `delete_vod`) under an edit that uses it: what the
+//! edit says, plays and renders after, and what undo in it finds.
+//!
+//! Stated elsewhere, cited here and not repeated: which stretches are kept,
+//! in what format, and the holes a VOD deleted anyway leaves
+//! (vods/tests/removing.rs); a piece undo brings back of a VOD erased since
+//! is a hole (there,
+//! `a_vod_just_removed_keeps_its_row_as_a_gone_source_so_undo_in_an_edit_finds_a_hole`);
+//! what a kept stretch has of its VOD's transcript and chat (core
+//! sources/kept.rs).
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use vodscribe_core::db::Vod;
+use vodscribe_core::testkit::{Gate, Media, eventually};
+
+use super::{edit_view, undo};
+use crate::testkit::{TestApp, frame_number, near};
+
+/// A minute of YouTube VOD, "A talk"; the fake site serves it.
+fn a_site_vod(app: &TestApp) -> Vod {
+    app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 60.0)
+}
+
+/// Remove on VOD `id`'s row, its video deleted too: what edits use of it is
+/// kept first.
+fn remove_with_video(app: &TestApp, id: i64) {
+    assert_eq!(app.invoke("delete_vod", json!({ "id": id, "deleteVideo": true })), Ok(Value::Null), "not removed");
+    app.erasures_done();
+}
+
+/// The same with nothing kept ("delete it anyway").
+fn remove_anyway(app: &TestApp, id: i64) {
+    let removed = app.invoke("delete_vod", json!({ "id": id, "deleteVideo": true, "anyway": true }));
+    assert_eq!(removed, Ok(Value::Null), "not removed");
+    app.erasures_done();
+}
+
+/// Edit `edit`'s pieces as its view shows them.
+fn pieces(app: &TestApp, edit: i64) -> Vec<Value> {
+    app.invoke("get_edit", json!({ "id": edit })).unwrap()["pieces"].as_array().unwrap().clone()
+}
+
+/// The source edit `edit`'s one piece is of, and the video kept for it.
+fn kept(app: &TestApp, edit: i64) -> (i64, PathBuf) {
+    let [piece] = &pieces(app, edit)[..] else { panic!("not one piece: {:?}", pieces(app, edit)) };
+    assert_eq!(piece["hole"], false, "a hole");
+    let id = piece["vod_id"].as_i64().unwrap();
+    let video = app.db().playable_path(id).unwrap().unwrap_or_else(|| panic!("no video kept for {id}"));
+    (id, PathBuf::from(video))
+}
+
+/// Edit `id` as the library's list has it.
+fn row(app: &TestApp, id: i64) -> Value {
+    let edits = app.invoke("list_edits", json!({})).unwrap();
+    edits.as_array().unwrap().iter().find(|e| e["id"] == id).cloned().unwrap_or_else(|| panic!("no edit {id}"))
+}
+
+/// Render (E) pressed on edit `id`.
+fn render(app: &TestApp, id: i64) {
+    app.invoke("render_edit_now", json!({ "id": id })).unwrap();
+}
+
+/// Edit `id`'s video, once its render is over.
+fn rendered(app: &TestApp, id: i64) -> PathBuf {
+    eventually(&format!("edit {id} rendered"), || {
+        let (running, waiting) = app.state().clips.listed();
+        running != Some(id) && !waiting.contains(&id) && row(app, id)["status"] != "cutting"
+    });
+    let done = row(app, id);
+    assert_eq!(done["status"], "ready", "not rendered: {}", done["error"]);
+    PathBuf::from(done["file_path"].as_str().expect("a rendered edit's video"))
+}
+
+/// What ffmpeg was asked for the last render.
+fn last_render(app: &TestApp) -> Vec<String> {
+    let render = |run: &Vec<String>| ["-filter_complex", "-progress"].iter().all(|a| run.iter().any(|b| b == a));
+    app.ffmpeg.runs().into_iter().rfind(render).expect("a render")
+}
+
+/// An edit says the same words at the same times after its VOD was removed
+/// with its video, in its transcript and its captions (core sources.rs, its
+/// module doc: "is made into a source of its own (a file in the data folder,
+/// with that stretch's transcript and chat, in its own time)"; edits.rs
+/// `edit_lines`: "its pieces' VODs' lines where they play").
+#[test]
+fn an_edit_says_the_same_words_after_its_vod_is_removed_with_its_video() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    app.says(vod.id, 12.0, "Not in it.");
+    app.says(vod.id, 42.0, "The Eagle has landed.");
+    app.says(vod.id, 46.0, "We copy you down.");
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    let said = |cmd: &str| -> Vec<(f64, f64, String)> {
+        let answer = app.invoke(cmd, json!({ "id": edit })).unwrap();
+        let line = |l: &Value| {
+            (l["start"].as_f64().unwrap(), l["end"].as_f64().unwrap(), l["text"].as_str().unwrap().to_string())
+        };
+        answer.as_array().unwrap().iter().map(line).collect()
+    };
+    let before = (said("edit_lines"), said("edit_captions"));
+    assert_eq!(before.0.len(), 2, "{:?}", before.0);
+    remove_with_video(&app, vod.id);
+    assert_ne!(kept(&app, edit).0, vod.id, "still of the VOD removed");
+    let after = (said("edit_lines"), said("edit_captions"));
+    for (before, after) in [(before.0, after.0), (before.1, after.1)] {
+        let same = |((a, b, text), (c, d, now)): (&(f64, f64, String), &(f64, f64, String))| {
+            near(*a, *c) && near(*b, *d) && text == now
+        };
+        assert!(before.len() == after.len() && before.iter().zip(&after).all(same), "{before:?}, then {after:?}");
+    }
+}
+
+/// An edit whose VOD was removed with its video renders from the stretch
+/// kept for it, with nothing more asked of the site (CHANGELOG.md, 0.5.0:
+/// "only the stretches the edits use are kept, as videos of their own").
+#[test]
+fn an_edit_renders_from_the_stretch_kept_of_a_vod_removed_with_its_video() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    remove_with_video(&app, vod.id);
+    let (_, video) = kept(&app, edit);
+    // Asked again, the site would refuse, and the render fail.
+    app.yt_dlp.refuses(&vod.info.url);
+    render(&app, edit);
+    let made = Media::read(&rendered(&app, edit)).expect("a video");
+    let (from, at) = made.cut_from.expect("cut from its footage");
+    // (A kept stretch is cut half a millisecond early: core clips.rs `cut`.)
+    assert!(from == vod.info.url && near(at, 40.0), "rendered from {from} at {at}");
+    assert!(last_render(&app).iter().any(|a| Path::new(a) == video), "not from the video kept");
+}
+
+/// A stretch kept for an edit is still there after VODscribe restarts, not in
+/// the library's list, though nothing lists it (core sources.rs, its module
+/// doc: "A source stays while any piece uses it").
+#[test]
+fn a_stretch_kept_for_an_edit_is_still_there_after_a_restart() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    remove_with_video(&app, vod.id);
+    let had = kept(&app, edit);
+    let app = TestApp::on(app.quit());
+    app.erasures_done();
+    assert_eq!(kept(&app, edit), had);
+    assert!(had.1.is_file(), "its video went");
+    assert_eq!(app.invoke("list_vods", json!({})), Ok(json!([])), "listed as a VOD");
+}
+
+/// A stretch kept for an edit goes, its video too, once that edit is deleted
+/// and VODscribe starts again (CHANGELOG.md, 0.5.0: what a removed VOD leaves
+/// stays "until no edit uses them", then is erased "when VODscribe quits (or
+/// else the next time it starts)"; core sources.rs: "A source stays while any
+/// piece uses it").
+#[test]
+fn a_stretch_kept_for_an_edit_goes_once_the_edit_is_deleted() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    remove_with_video(&app, vod.id);
+    let (id, video) = kept(&app, edit);
+    assert!(video.is_file());
+    app.invoke("delete_edit", json!({ "id": edit })).unwrap();
+    let app = TestApp::on(app.quit());
+    app.erasures_done();
+    assert!(app.db().vod(id).unwrap().is_none(), "still a source");
+    assert!(!video.exists(), "its video stayed");
+}
+
+/// An edit being rendered as its VOD is removed is rendered all the same,
+/// the footage it was downloading for it too (vods.rs `delete_vod`: "What
+/// other clips use of it stays, a source only, until nothing does";
+/// CHANGELOG.md, 0.5.0: "Removing a VOD that an edit uses leaves the edit's
+/// pieces of it where they are").
+#[test]
+fn an_edit_being_rendered_as_its_vod_is_removed_is_still_rendered() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    let downloading = Gate::new();
+    app.yt_dlp.holds(&downloading);
+    render(&app, edit);
+    downloading.reached();
+    assert_eq!(app.invoke("delete_vod", json!({ "id": vod.id })), Ok(Value::Null));
+    assert_eq!(app.invoke("list_vods", json!({})), Ok(json!([])));
+    downloading.open();
+    assert!(rendered(&app, edit).is_file());
+    assert_eq!(pieces(&app, edit)[0]["hole"], false);
+}
+
+/// An edit with a piece of a VOD deleted anyway renders, that piece black
+/// and silent for as long as it was, with nothing asked of the VOD's site
+/// (CHANGELOG.md, 0.5.0: "or delete it anyway, leaving gaps in the edits";
+/// core render.rs `Piece`: "with no file, a hole as long, black and silent";
+/// edits.rs `missing`: "Not holes': theirs can't be had").
+#[test]
+fn an_edit_renders_a_piece_of_a_vod_deleted_anyway_black_and_silent() {
+    let app = TestApp::new();
+    let stays = app.add_video_file("Day 3.mp4", 60.0);
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(stays.id, 10.0, 20.0), (vod.id, 40.0, 47.0)]);
+    remove_anyway(&app, vod.id);
+    // Asked, the site would refuse, and the render fail.
+    app.yt_dlp.refuses(&vod.info.url);
+    render(&app, edit);
+    assert!(rendered(&app, edit).is_file());
+    let asked = last_render(&app).join(" ");
+    for hole in ["color=c=black:s=1920x1080:r=30:d=7.000000", "anullsrc=r=48000:cl=stereo,atrim=duration=7.000000"] {
+        assert!(asked.contains(hole), "no {hole} in {asked}");
+    }
+}
+
+/// An edit with a piece of a VOD deleted anyway plays that piece black, and
+/// plays on into the next (player crate clock.rs `waits_for_footage`: "rather
+/// than passing it in black (an edit)"; vods.rs `delete_vod`: "the pieces
+/// other clips have of it are holes").
+#[test]
+fn an_edit_plays_a_piece_of_a_vod_deleted_anyway_black_and_goes_on() {
+    let app = TestApp::new();
+    app.with_screen();
+    // Small, so its frames are quick to make.
+    let mut small = Media::video(60.0);
+    let picture = small.video.as_mut().unwrap();
+    (picture.width, picture.height) = (64, 36);
+    let stays = app.add_file("Day 3.mp4", &small);
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(stays.id, 10.0, 20.0), (vod.id, 40.0, 41.0), (stays.id, 30.0, 40.0)]);
+    remove_anyway(&app, vod.id);
+    let opened = app.invoke("player_open_edit", json!({ "id": edit, "at": 0.0, "play": false })).unwrap();
+    assert_eq!(opened["duration"], 21.0, "the hole as long as the piece was");
+    assert_eq!(app.screen().frame_shown(), 300, "the first piece's start, 0:10");
+    app.invoke("player_seek", json!({ "time": 10.5, "play": false })).unwrap();
+    eventually("the screen black", || app.screen().showing().is_none());
+    app.invoke("player_play", json!({})).unwrap();
+    eventually("the piece after it plays", || app.screen().showing().is_some_and(|f| frame_number(&f) >= 900));
+}
+
+/// Undo of an edit's rename, after its VOD was removed with its video, gives
+/// back the name and leaves the piece, which plays the stretch kept for it
+/// (history.rs `restore`: "Puts back in `doc` what one change did to it ...
+/// Only that: what the change didn't touch stays as it is now").
+#[test]
+#[ignore = "disagreement: undo puts back the pieces as they were of the VOD removed, which is gone, so the edit loses the piece and its kept stretch"]
+fn undo_after_a_vod_was_removed_with_its_video_leaves_the_stretch_kept_in_the_edit() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    app.invoke("rename_edit", json!({ "id": edit, "title": "The landing" })).unwrap();
+    remove_with_video(&app, vod.id);
+    let had = kept(&app, edit);
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Edit renamed"));
+    assert_eq!(row(&app, edit)["title"], "Best of");
+    assert_eq!(pieces(&app, edit).len(), 1, "the piece went with the undo of the name");
+    assert_eq!(kept(&app, edit), had);
+}
+
+/// A rendered edit isn't changed since because its VOD was removed with its
+/// video: what's kept is exactly what it played (CHANGELOG.md, 0.5.0: "It
+/// shows as changed since it was rendered only when its video would be
+/// different"; core sources.rs: "the stretch, exactly, is made into a source
+/// of its own").
+#[test]
+#[ignore = "disagreement: what a file is made of names the VOD (made_of), so its piece moved to the kept stretch reads as a change"]
+fn a_rendered_edit_is_not_changed_since_when_its_vod_is_removed_with_its_video() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    render(&app, edit);
+    rendered(&app, edit);
+    assert_eq!(row(&app, edit)["current"], true);
+    remove_with_video(&app, vod.id);
+    assert_eq!(row(&app, edit)["current"], true, "shown as changed since it was rendered");
+}

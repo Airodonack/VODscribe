@@ -10,8 +10,10 @@ use vodscribe_core::testkit::said;
 
 use crate::testkit::TestApp;
 
+mod clipboard_files;
 mod import_undo;
 mod quit_and_queues;
+mod removed_vod;
 mod settle_names;
 mod transcription_and_search;
 mod undo_across;

@@ -2,8 +2,10 @@
 
 Integration tests across the app's parts, a file for each join: what one part leaves is what the next one finds.
 
+- `clipboard_files.rs`: what a copy or a cut keeps of a clip's file while the clip, its VOD or the app goes.
 - `import_undo.rs`: an imported VODscription's marks, the user's changes to them, and undo.
 - `quit_and_queues.rs`: one quit or crash with a job in every queue, a second quit as they carry on, and each queue's order when asked in turn.
+- `removed_vod.rs`: a VOD removed under an edit: the stretches kept for it, the holes it plays and renders, and undo in it after.
 - `settle_names.rs`: clips 0.7.1 made, settled at the start, and the files and names they're handed out by, made again and deleted.
 - `transcription_and_search.rs`: lines found as they come, each once when a stretch is transcribed again, a phrase across two stretches, and an empty search of a VOD transcribed in part.
 - `undo_across.rs`: one history over marks, clips, edits and pastes.
