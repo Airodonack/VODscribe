@@ -177,7 +177,7 @@
       </p>
     {/if}
     <p class="muted small">
-      For 64-bit Windows 10 and 11, macOS 12 and later (Apple Silicon and Intel) and Linux. On first run it downloads
+      For 64-bit Windows 10 and 11, macOS 12.3 and later (Apple Silicon and Intel) and Linux. On first run it downloads
       what it needs to transcribe (about 1 GB) and checks each file.
     </p>
   </section>

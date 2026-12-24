@@ -2,7 +2,10 @@
   "extends": "$app/tsconfig",
   "compilerOptions": {
     "sourceMap": true,
-    "strict": true
+    "strict": true,
+    // What the oldest web view has: Safari 15.4's, macOS 12.3's (minimumSystemVersion in src-tauri/tauri.conf.json).
+    // The build lowers newer syntax for it, but adds none of the newer functions.
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
   "include": ["src", "vite.config.js"]
 }

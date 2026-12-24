@@ -30,7 +30,7 @@ Try it in your browser first: the demo at [vodscribe.com](https://vodscribe.com)
 
 ## Install
 
-Download VODscribe from [vodscribe.com](https://vodscribe.com/#download). It runs on 64-bit Windows 10 and 11, macOS 12 and later on Apple silicon and Intel, and Linux as a .deb or .rpm package.
+Download VODscribe from [vodscribe.com](https://vodscribe.com/#download). It runs on 64-bit Windows 10 and 11, macOS 12.3 and later on Apple silicon and Intel, and Linux as a .deb or .rpm package.
 
 To open it the first time on Windows, choose More info, then Run anyway. On a Mac, drag VODscribe into Applications, open it, choose Done, then Open Anyway in System Settings › Privacy & Security and enter your password. On macOS 14 or earlier, Control-click it in Applications and choose Open.
 

@@ -111,7 +111,8 @@ const commands = {
   list_edits: () => [1, 2, 3, 4, 6].map(edit),
   get_edit: ({ id }) => ({ edit: edit(id), pieces: app[id] }),
   move_piece({ id, index }) {
-    app[4] = app[4].filter((p) => p.id !== id).toSpliced(index, 0, ...app[4].filter((p) => p.id === id));
+    const rest = app[4].filter((p) => p.id !== id);
+    app[4] = [...rest.slice(0, index), ...app[4].filter((p) => p.id === id), ...rest.slice(index)];
     return commands.get_edit({ id: 4 });
   },
   player_available: () => true,

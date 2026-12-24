@@ -192,7 +192,8 @@ jobs:
           if grep -qa VODSCRIBE_E2E_TOKEN "$bin"; then echo "$bin was built with the e2e feature"; exit 1; fi
 
       # No one has a Mac to try the app on, so check what can be checked here:
-      # the bundle's signature covers everything in it, it asks for macOS 12,
+      # the bundle's signature covers everything in it, it asks for macOS 12.3
+      # (the first whose web view has what the page uses, apps/desktop/tsconfig.json),
       # says why it may ask about the local network, and both programs in it
       # start on this chip.
       - name: Check the macOS app
@@ -202,7 +203,7 @@ jobs:
           set -euo pipefail
           app=$(ls -d target/${{ matrix.target }}/release/bundle/macos/*.app)
           codesign --verify --deep --strict --verbose=2 "$app"
-          test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = 12.0
+          test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = 12.3
           # src-tauri/Info.plist merged in: what the local network prompt says.
           plutil -extract NSLocalNetworkUsageDescription raw "$app/Contents/Info.plist"
           # Ad-hoc signed: Gatekeeper rejects it (users approve it once); shown for the log.
