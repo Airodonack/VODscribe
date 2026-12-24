@@ -86,9 +86,14 @@ impl YtDlp {
 }
 
 /// Prefers the managed yt-dlp; a system install is often too stale for YouTube.
+/// Never a snap (`is_snap`).
 pub fn find_yt_dlp(bin_dir: &Path) -> Option<YtDlp> {
     let managed = managed_yt_dlp(bin_dir);
-    let path = if managed.is_file() { managed } else { on_path(bin_dir, "yt-dlp")? };
+    let path = if managed.is_file() {
+        managed
+    } else {
+        all_on_path(bin_dir, "yt-dlp").into_iter().find(|path| !is_snap(path))?
+    };
     Some(YtDlp { path, js_runtime: find_js_runtime(bin_dir), cache: Some(yt_dlp_cache(bin_dir)) })
 }
 
@@ -101,27 +106,41 @@ pub fn find_js_runtime(bin_dir: &Path) -> Option<(&'static str, PathBuf)> {
     })
 }
 
-/// VODscribe's own ffmpeg in `bin_dir`, else the system's on PATH.
+/// VODscribe's own ffmpeg in `bin_dir`, else the system's on PATH. Never a
+/// snap (`is_snap`).
 pub fn find_ffmpeg(bin_dir: &Path) -> Option<PathBuf> {
     let local = crate::deps::managed_path(bin_dir, "ffmpeg");
     if local.is_file() {
         return Some(local);
     }
-    on_path(bin_dir, "ffmpeg")
+    all_on_path(bin_dir, "ffmpeg").into_iter().find(|path| !is_snap(path))
 }
 
-/// The system's program `name`, found on PATH, for the app whose own
-/// programs are in `bin_dir` (`Paths::bin`). In a test build, a test may
-/// give that folder a PATH of its own (`testkit::tools::path_for`): only
-/// that is looked in, so the tests' computer has no program it doesn't say.
+/// Whether `program` is a snap's (Ubuntu's own packages): its name there is a
+/// link to `snap`, which runs it shut in. It can't open anything in a hidden
+/// folder of the user's, where the library is.
+fn is_snap(program: &Path) -> bool {
+    cfg!(target_os = "linux")
+        && program.canonicalize().is_ok_and(|at| at.file_name().is_some_and(|name| name == "snap"))
+}
+
+/// The system's program `name`: the first of `all_on_path`.
 pub fn on_path(bin_dir: &Path, name: &str) -> Option<PathBuf> {
+    all_on_path(bin_dir, name).into_iter().next()
+}
+
+/// The system's programs called `name`, in the order PATH has them, for the
+/// app whose own programs are in `bin_dir` (`Paths::bin`). In a test build, a
+/// test may give that folder a PATH of its own (`testkit::tools::path_for`):
+/// only that is looked in, so the tests' computer has no program it doesn't say.
+fn all_on_path(bin_dir: &Path, name: &str) -> Vec<PathBuf> {
     #[cfg(any(test, feature = "testkit"))]
     if let Some(dirs) = crate::testkit::tools::path_of(bin_dir) {
-        let path = std::env::join_paths(dirs).ok().filter(|p| !p.is_empty())?;
-        return which::which_in(name, Some(path), bin_dir).ok();
+        let Some(path) = std::env::join_paths(dirs).ok().filter(|p| !p.is_empty()) else { return Vec::new() };
+        return which::which_in_all(name, Some(path), bin_dir).map(|found| found.collect()).unwrap_or_default();
     }
     let _ = bin_dir;
-    which::which(name).ok()
+    which::which_all(name).map(|found| found.collect()).unwrap_or_default()
 }
 
 /// Whether `ffmpeg` (as `find_ffmpeg` found it) is VODscribe's own, the one

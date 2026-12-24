@@ -312,6 +312,28 @@ fn its_own_ffmpeg_is_used_before_the_systems_and_said_to_be_its_own() {
     assert!(own_ffmpeg(&bin, &own));
 }
 
+/// An ffmpeg or yt-dlp installed as a snap doesn't count: it's shut out of
+/// the library's folder, so setup said it had one and nothing worked (tools.rs
+/// `is_snap`: "It can't open anything in a hidden folder of the user's").
+/// Another, further along the PATH, does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_snaps_ffmpeg_and_yt_dlp_are_passed_over() {
+    let dir = crate::TempDir::new("find-snap");
+    let (bin, snaps, system) = (dir.join("bin"), dir.join("snap/bin"), dir.join("usr/bin"));
+    let snap = program(&system, "snap");
+    fs::create_dir_all(&snaps).unwrap();
+    for name in ["ffmpeg", "yt-dlp"] {
+        std::os::unix::fs::symlink(&snap, snaps.join(name)).unwrap();
+    }
+    path_for(&bin, &[snaps, system.clone()]);
+    assert_eq!(find_ffmpeg(&bin), None);
+    assert!(find_yt_dlp(&bin).is_none());
+    let (ffmpeg, yt_dlp) = (program(&system, "ffmpeg"), program(&system, "yt-dlp"));
+    assert_eq!(find_ffmpeg(&bin), Some(ffmpeg));
+    assert_eq!(find_yt_dlp(&bin).unwrap().path, yt_dlp);
+}
+
 /// yt-dlp is given a JavaScript runtime for YouTube: Deno, else Node, else
 /// Bun, VODscribe's own before the system's (tools.rs `find_js_runtime`:
 /// "yt-dlp solves YouTube's JavaScript challenges with an external
