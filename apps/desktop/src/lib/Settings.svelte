@@ -122,6 +122,7 @@
   let footageBytes = $state<number | null>(null);
   const deleteFootage = new Attempt(async () => {
     await api.clearFootage();
+    asked++;
     footageBytes = await api.footageBytes();
   });
   let gpu = $state<GpuStatus | null>(null);
@@ -132,7 +133,8 @@
   let timer: ReturnType<typeof setInterval> | undefined;
 
   // Refreshes overlap (every 5 s, and on gpu-done): only the latest asked
-  // applies, so one asked before the add-on finished can't bring its bar back.
+  // applies, so one asked before the add-on finished can't bring its bar back,
+  // nor one asked before videos were deleted their size.
   let asked = 0;
   async function refresh() {
     const n = ++asked;
@@ -161,6 +163,7 @@
   const deleteVideos = new Attempt(async () => {
     videosNote = null;
     videosNote = videosLeft(await api.deleteAllVideos());
+    asked++;
     mediaBytes = await api.mediaSize();
   });
   async function deleteAllVideos() {
