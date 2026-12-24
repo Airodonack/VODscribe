@@ -548,6 +548,18 @@ fn a_picture_from_mpeg_ts_with_b_frames_is_the_frame_at_its_time() {
     }
 }
 
+/// A picture at a frame's own time is that frame, not the one after, where
+/// the time isn't a whole number of milliseconds: frame 2 at 30 fps is at
+/// 0.0667 s (core local.rs `frame`: "The frame showing at `time` seconds into
+/// `path`").
+#[test]
+fn a_picture_at_a_frames_own_time_is_that_frame() {
+    let Some(path) = file_or_skip(Kind::BFramesEditList) else { return };
+    for n in [0, 1, 2, 5, 8, 30, 89] {
+        pictured_at(&path, 30.0, n);
+    }
+}
+
 /// A variable-rate MP4 plays at the rate the probe reads, its average
 /// (decode.rs `Video::from`: "ffmpeg is told that rate: left to itself it
 /// makes a variable-rate file constant at the stream's nominal rate, which

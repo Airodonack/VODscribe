@@ -605,7 +605,7 @@ fn a_frame_of_a_video_is_a_jpeg() {
     assert_eq!(frame[frame.len() - 2..], [0xFF, 0xD9], "and its end");
     let run = app.ffmpeg.runs().into_iter().rev().find(|run| run.iter().any(|a| a == "image2pipe")).unwrap();
     let at = run.iter().position(|a| a == "-ss").map(|i| run[i + 1].clone());
-    assert_eq!(at.as_deref(), Some("12.500"), "the frame at the time asked");
+    assert_eq!(at.as_deref(), Some("12.499500"), "the frame at the time asked, half a millisecond early");
 }
 
 /// A VOD that doesn't play from a file here, or sound alone, has no frame:

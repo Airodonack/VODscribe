@@ -281,14 +281,17 @@ pub fn frame(ffmpeg: &Path, path: &Path, time: f64, width: u32) -> Result<Vec<u8
     // An MPEG-TS file is read from further back and the frames before `time`
     // dropped (a millisecond's leeway, for a time on a frame's own): see
     // `SEEK_BACK`.
-    let seek = if seeks_late(path) { (time - SEEK_BACK).max(0.0) } else { time };
+    let late = seeks_late(path);
+    // Any other from half a millisecond early, as a clip is cut
+    // (`clips::cut`): rounded past a frame's own time, it gave the next one.
+    let seek = (time - if late { SEEK_BACK } else { 0.0005 }).max(0.0);
     let mut filters = format!("scale={width}:-2");
-    if seek < time {
+    if late && seek < time {
         filters = format!("trim=start={:.6},setpts=PTS-STARTPTS,{filters}", (time - seek - 1e-3).max(0.0));
     }
     let mut cmd = tools::command(ffmpeg);
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", &format!("{seek:.3}"), "-i"])
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", &format!("{seek:.6}"), "-i"])
         .arg(path)
         .args(["-frames:v", "1", "-vf", &filters, "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
         .stdin(Stdio::null());
