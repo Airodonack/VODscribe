@@ -71,6 +71,16 @@ export const twitchId = (vod: Vod) => twitchNumber(vod.platform_id);
 /** A Twitch clip goes by its slug, where a VOD's id is a number (crates/core twitch.rs `is_clip`). */
 export const isTwitchClip = (vod: Vod) => vod.platform === "twitch" && !/^v?\d+$/.test(vod.platform_id);
 
+/** Whether the chat replay a site had none of when it was asked may be there
+ *  by now: `vod` was added within two days of its stream. YouTube takes a
+ *  while to put up a livestream's, and Twitch to say which broadcast a clip
+ *  of a stream still going is from. Not an uploaded video, which has none. */
+export function chatMayCome(vod: Vod): boolean {
+  const from = vod.platform === "youtube" ? vod.started_at : isTwitchClip(vod) ? vod.published : null;
+  const after = from ? vod.added_at - Date.parse(from) / 1000 : -1;
+  return after >= 0 && after < 2 * 24 * 60 * 60;
+}
+
 export const platformName: Record<string, string> = {
   youtube: "YouTube",
   twitch: "Twitch",

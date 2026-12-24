@@ -112,14 +112,17 @@ pub fn channel_page(page: &str, vod_url: &str) -> Option<String> {
 
 /// When the site says a VOD started, from yt-dlp's info: a Twitch VOD's
 /// `timestamp` (when Twitch made the video, about when the stream began),
-/// or a YouTube livestream's `release_timestamp` (when it went live). Not a
-/// clip's (when it was clipped), an uploaded video's or another site's:
-/// those say when it was put up, not recorded.
+/// or a YouTube livestream's `release_timestamp` (when it went live), also
+/// while YouTube still makes its video (`post_live`). Not a clip's (when it
+/// was clipped), an uploaded video's or another site's: those say when it was
+/// put up, not recorded.
 fn started_by_site(json: &Value, extractor: &str) -> Option<String> {
     let secs = |k: &str| json.get(k).and_then(Value::as_f64).filter(|t| t.is_finite() && *t > 0.0);
     let started = match extractor {
         "TwitchVod" => secs("timestamp"),
-        "Youtube" if json.get("live_status").and_then(Value::as_str) == Some("was_live") => secs("release_timestamp"),
+        "Youtube" if matches!(json.get("live_status").and_then(Value::as_str), Some("was_live" | "post_live")) => {
+            secs("release_timestamp")
+        }
         _ => None,
     };
     started.map(crate::db::utc_time)

@@ -22,7 +22,7 @@
   import { cuts } from "./cuts.svelte";
   import { displayName } from "./castNames";
   import Popover from "./Popover.svelte";
-  import { formatSpan } from "./platform";
+  import { chatMayCome, formatSpan } from "./platform";
   import type { EventKind } from "./events";
   import CastDisc from "./CastDisc.svelte";
   import Icon from "./Icon.svelte";
@@ -122,6 +122,11 @@
   const playhead = $derived(vod && cuts.vodId === vod.id ? cuts.now : null);
 </script>
 
+<!-- Asks the site for the chat of VOD `id` again. -->
+{#snippet again(id: number)}
+  <button class="link accent" onclick={() => api.retryChat(id).catch((e) => (chatError = String(e)))}>Try again</button>
+{/snippet}
+
 <div class="head" bind:offsetHeight={height}>
   <div class="lead">
     {#if tabs}
@@ -218,6 +223,7 @@
           {chatProgress !== null ? `${Math.round(chatProgress * 100)}%` : ""}
         {:else if vod?.chat === "none"}
           No chat replay
+          {#if chatMayCome(vod)}{@render again(vod.id)}{/if}
         {:else if vod?.chat === "failed"}
           <!-- What was fetched stays, and Try again carries on from where it stopped. -->
           <span
@@ -225,9 +231,7 @@
             title={`${vod.chat_error ?? "The chat fetch failed"}${chatCount > 0 ? `. ${chatCount.toLocaleString()} message${chatCount === 1 ? "" : "s"} fetched before it stopped; Try again fetches the rest.` : ""}`}
             >{chatCount > 0 ? "Chat stopped partway" : "Couldn't fetch chat"}{chatWhy ? `: ${chatWhy}` : ""}</span
           >
-          <button class="link accent" onclick={() => api.retryChat(vod.id).catch((e) => (chatError = String(e)))}
-            >Try again</button
-          >
+          {@render again(vod.id)}
         {:else if chatError}
           <span class="error-text">{chatError}</span>
         {:else if chatRead}

@@ -197,6 +197,7 @@ fn a_vods_start_is_the_sites_word_for_twitch_vods_and_youtube_livestreams_only()
             "timestamp": 1790640000, "release_timestamp": 1790631005, "live_status": live })
     };
     assert_eq!(started(youtube("was_live")).as_deref(), Some("2026-09-28T21:30:05Z"));
+    assert_eq!(started(youtube("post_live")).as_deref(), Some("2026-09-28T21:30:05Z"), "just ended");
     assert_eq!(started(youtube("not_live")), None, "when it was uploaded");
     for (extractor, url) in
         [("Kick", "https://kick.com/ada/videos/x9"), ("Dailymotion", "https://www.dailymotion.com/video/x9")]
