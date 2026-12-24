@@ -297,6 +297,8 @@ pub fn receive(
         });
     }
     let stage = stage.into();
+    // (A source is told where to save as an address, which a relative path has none of.)
+    let stage = std::path::absolute(&stage).unwrap_or(stage);
     if direct_save_name(context).is_some() {
         let archive = of_archive_manager(&formats(context));
         return direct_save(context, time, stage, finish, move |received| done(received.with_archive(archive)));
@@ -502,8 +504,8 @@ fn file_path(uri: &str) -> Option<PathBuf> {
         .map(|(p, _)| p)
 }
 
-/// The window drag `context` comes from, where X11 says (none on Wayland,
-/// nor from another app there).
+/// The window drag `context` comes from (on Wayland none, or a stand-in of
+/// GTK's with no properties to read).
 fn source_window(context: &gdk::DragContext) -> Option<gdk::Window> {
     // SAFETY: a plain getter; the window may be null, and is taken as such.
     unsafe {
@@ -560,9 +562,12 @@ fn direct_save(
         let window = source_window(context).ok_or_else(cant)?;
         let dir = fresh_folder(&stage).map_err(Error::Write)?;
         let file = dir.join(safe_file_name(&name));
-        let uri = glib::filename_to_uri(&file, None).map_err(|e| Error::Write(io::Error::other(e.to_string())))?;
+        let uri = glib::filename_to_uri(&file, None).map_err(|e| {
+            remove_saved(&dir);
+            Error::Write(io::Error::other(e.to_string()))
+        })?;
         if !suggest_place(&window, &uri) {
-            let _ = std::fs::remove_dir(&dir);
+            remove_saved(&dir);
             return Err(cant());
         }
         Ok((window, dir, file))

@@ -6,7 +6,7 @@ It reads data only. Your drop target stays yours: from its drop handler you pass
 
 With the `fake` feature, `fake::item` and `fake::fetch` play a drop without a system's drag, its bytes given by your tests.
 
-Windows, macOS (file promises) and Linux work. On Linux (GTK 3) it reads the files of sandboxed apps (the document portal's file transfer) as paths, and has archive managers save theirs for you (XdndDirectSave from File Roller and Engrampa, Ark's own way on KDE).
+Windows, macOS (file promises) and Linux work. On Linux (GTK 3) it reads the files of sandboxed apps (the document portal's file transfer) as paths, and has archive managers save theirs for you (XdndDirectSave from File Roller and Engrampa, on X11 only; Ark's own way on KDE).
 
 ```rust
 // Inside your IDropTarget::Drop, with the IDataObject it was given:

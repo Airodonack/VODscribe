@@ -37,7 +37,7 @@
 //! - **Linux** ([`linux`], GTK 3): give it the `GdkDragContext` of your
 //!   widget's drag signals. [`linux::paths`] reads text/uri-list (from your
 //!   `drag-data-received`), [`linux::items`] an XdndDirectSave offer (in
-//!   `drag-motion`). At the drop, [`linux::receive`] asks the source and
+//!   `drag-motion`, on X11 only). At the drop, [`linux::receive`] asks the source and
 //!   hears back on GTK's thread: the paths (text/uri-list, else the files of
 //!   `application/vnd.portal.filetransfer`, which the document portal gives
 //!   as files on disk), or the files an XDS source saved into a folder you
