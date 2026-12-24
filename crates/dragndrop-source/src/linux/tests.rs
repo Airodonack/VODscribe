@@ -114,3 +114,40 @@ fn a_toolkit_of_a_process_that_cannot_be_read_is_none() {
     assert_eq!(toolkit_of(u32::MAX), None);
     assert!(toolkit_of(std::process::id()).is_some(), "this process's own map wasn't read");
 }
+
+/// A window that closed as it took a drop says nothing of itself, and asking
+/// it doesn't end the program (`window_property`). Alone in its process: an X
+/// error uncaught ends it, and GTK runs on one thread.
+#[test]
+#[ignore = "needs an X display: xvfb-run cargo test -p dragndrop-source -- --ignored"]
+fn a_window_that_is_gone_says_nothing() {
+    use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
+    unsafe extern "C" {
+        fn gdk_x11_window_get_xid(window: *mut gtk::gdk::ffi::GdkWindow) -> std::ffi::c_ulong;
+        fn gdk_x11_window_foreign_new_for_display(
+            display: *mut gtk::gdk::ffi::GdkDisplay,
+            xid: std::ffi::c_ulong,
+        ) -> *mut gtk::gdk::ffi::GdkWindow;
+    }
+    gtk::gdk::set_allowed_backends("x11");
+    gtk::init().unwrap();
+    let ours = gtk::gdk::Display::default().unwrap();
+    // Another program's: a connection of its own.
+    let theirs = gtk::gdk::Display::open(&ours.name()).unwrap();
+    let attributes = gtk::gdk::WindowAttr { width: 10, height: 10, ..Default::default() };
+    let window = gtk::gdk::Window::new(Some(&theirs.default_screen().root_window().unwrap()), &attributes);
+    let (atom, kind) = (gtk::gdk::Atom::intern("WM_CLASS"), gtk::gdk::Atom::intern("STRING"));
+    let class = gtk::gdk::ChangeData::UChars(b"editor\0Editor\0");
+    gtk::gdk::property_change(&window, &atom, &kind, 8, gtk::gdk::PropMode::Replace, class);
+    theirs.sync();
+    // SAFETY: both are alive; the window asked for is there.
+    let seen = unsafe {
+        let xid = gdk_x11_window_get_xid(window.to_glib_none().0);
+        gtk::gdk::Window::from_glib_full(gdk_x11_window_foreign_new_for_display(ours.to_glib_none().0, xid))
+    };
+    assert_eq!(window_class(&seen).as_deref(), Some("Editor"));
+    window.destroy();
+    theirs.sync();
+    assert_eq!(window_class(&seen), None);
+    assert_eq!(window_pid(&seen), None);
+}

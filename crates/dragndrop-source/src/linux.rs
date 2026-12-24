@@ -519,10 +519,21 @@ fn kde_session() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("kde")))
 }
 
+/// What another app's window `window` says of itself in its property `name`,
+/// of type `kind`, `length` bytes of it at most; None if it says nothing, or
+/// is gone. A window may close as it takes a drop, and to ask one that's gone
+/// is an X error, at which GDK ends the program unless it's caught.
+fn window_property(window: &gtk::gdk::Window, name: &str, kind: &str, length: std::ffi::c_ulong) -> Option<Vec<u8>> {
+    let atom = gtk::gdk::Atom::intern;
+    gtk::gdk::error_trap_push();
+    let said = gtk::gdk::property_get(window, &atom(name), &atom(kind), 0, length, 0);
+    gtk::gdk::error_trap_pop_ignored();
+    said.map(|(_, _, bytes)| bytes)
+}
+
 /// The process another app's window `window` is of, as it says (_NET_WM_PID).
 fn window_pid(window: &gtk::gdk::Window) -> Option<u32> {
-    let atom = gtk::gdk::Atom::intern;
-    let (_, _, bytes) = gtk::gdk::property_get(window, &atom("_NET_WM_PID"), &atom("CARDINAL"), 0, 1, 0)?;
+    let bytes = window_property(window, "_NET_WM_PID", "CARDINAL", 1)?;
     // A 32-bit property comes as the machine's longs.
     match bytes.len() {
         8.. => u64::from_ne_bytes(bytes[..8].try_into().ok()?).try_into().ok(),
@@ -557,8 +568,7 @@ fn toolkit_in(maps: &str) -> Toolkit {
 /// Another app's window `window`'s class (WM_CLASS's second part: "dolphin",
 /// "org.gnome.Nautilus").
 fn window_class(window: &gtk::gdk::Window) -> Option<String> {
-    let atom = gtk::gdk::Atom::intern;
-    let (_, _, bytes) = gtk::gdk::property_get(window, &atom("WM_CLASS"), &atom("STRING"), 0, 1024, 0)?;
+    let bytes = window_property(window, "WM_CLASS", "STRING", 1024)?;
     let class = bytes.split(|&b| b == 0).nth(1).filter(|c| !c.is_empty())?;
     Some(String::from_utf8_lossy(class).into_owned())
 }
