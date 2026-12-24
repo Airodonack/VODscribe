@@ -270,19 +270,20 @@ test("→ opens, ← closes, and ← on a closed highlight goes to its chapter",
   /** @type {(id: string, k: string) => string | null} */
   const step = (id, k) => {
     const got = sideStep(rows, ids(rows).indexOf(id), k, isOpen, opens);
-    return got && ("toggle" in got ? `toggle ${key(got.toggle)}` : `focus ${ids(rows)[got.focus]}`);
+    if (got === null || got === "stay") return got;
+    return "toggle" in got ? `toggle ${key(got.toggle)}` : `focus ${ids(rows)[got.focus]}`;
   };
   assert.equal(step("c1", "ArrowLeft"), "toggle c1");
-  assert.equal(step("c1", "ArrowRight"), null, "already open");
+  assert.equal(step("c1", "ArrowRight"), "stay", "already open");
   assert.equal(step("h4", "ArrowLeft"), "toggle h4");
   assert.equal(step("h6", "ArrowRight"), "toggle h6", "a cast is something to show");
-  assert.equal(step("h5", "ArrowRight"), null, "nothing to show");
+  assert.equal(step("h5", "ArrowRight"), null, "nothing to show: the player's");
   assert.equal(step("h5", "ArrowLeft"), "focus c1");
   assert.equal(step("h7", "ArrowLeft"), "focus c2");
   assert.equal(step("c2", "Enter"), null);
   open.delete("c1");
   assert.equal(step("c1", "ArrowRight"), "toggle c1");
-  assert.equal(step("c1", "ArrowLeft"), null, "a closed chapter has nowhere to go");
+  assert.equal(step("c1", "ArrowLeft"), "stay", "a closed chapter has nowhere to go");
 });
 
 /** annotationRows.ts `pointAt` ("it only lets go of what it pointed at itself; the same as before comes back as it was"); CHANGELOG 0.7.0 "The column and timeline light together.". */
@@ -322,8 +323,8 @@ test("a highlight has detail to open when it has a why, a cast or a kind", () =>
   assert.equal(hasDetail(highlightRows([mark(5, "highlight", 1, { note: "  " })])[0]), false, "a blank why is none");
 });
 
-/** annotationRows.ts `sideStep` ("Null for anything else"): a row that isn't there, another key, and a closed chapter. */
-test("a side step is none for a row that isn't there, for another key, and from a closed chapter", () => {
+/** annotationRows.ts `sideStep` ("Null for anything else"): a row that isn't there, and another key. */
+test("a side step is none for a row that isn't there and for another key, and from a closed chapter it stays", () => {
   const rows = shownRows(groupsOf(nested), new Set());
   const closed = () => false;
   const opens = () => true;
@@ -333,7 +334,7 @@ test("a side step is none for a row that isn't there, for another key, and from 
   assert.equal(sideStep(rows, h5, "Enter", closed, opens), null, "another key on a closed highlight");
   assert.equal(sideStep(rows, h5, "ArrowDown", closed, opens), null);
   const c2 = ids(rows).indexOf("c2");
-  assert.equal(sideStep(rows, c2, "ArrowLeft", closed, opens), null, "a closed chapter has no earlier one to go to");
+  assert.equal(sideStep(rows, c2, "ArrowLeft", closed, opens), "stay", "a closed chapter has no earlier one to go to");
 });
 
 /** annotationRows.ts `lengthLabel` ("7 s" under a minute, "1:05" or "1:02:05" over; the empty text when none is after its start). */

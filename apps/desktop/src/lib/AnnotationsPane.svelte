@@ -265,6 +265,7 @@
     const side = sideStep(rows, i, e.key, isOpen, opens);
     if (!side) return;
     e.preventDefault();
+    if (side === "stay") return;
     if ("toggle" in side) toggle(side.toggle);
     else void focusRow(rows[side.focus]);
   }

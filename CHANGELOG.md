@@ -302,6 +302,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - An edit's chat stays put. Renaming the edit, or undoing a chapter or highlight in it, took the chat off its transcript for a moment and closed the rows opened.
   - VODscriptions replace a failed transcription. One was refused as if the VOD were still being transcribed, and so was one for a paused VOD, which now says to cancel first.
   - VODscriptions without lines keep your transcript. One with no lines to read deleted the transcript made on your computer, and the VOD showed as transcribed.
+  - Chapter rows keep the side arrows. Pressed on a chapter open already, → moved the video five seconds, as ← did on a closed one.
   - Files missing a format say so. A VODscription file with no format or version is refused saying it has none, not "undefined" or "null".
   - A dropped video is never overwritten. After a crash just as it was added, the next start could put another received video in its place when their names matched.
   - Moved libraries keep videos just received. A video dropped from another app was lost to its VOD if the library's folder was moved before the video was in its place.
