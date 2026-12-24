@@ -305,6 +305,8 @@ fn tidy_at_start(paths: &Paths, db: &Db) -> Vec<(i64, f64, f64)> {
         // page lack, from their info where it's still kept.
         vodscribe_core::pipeline::fill_channels(db, paths, &vods);
         vodscribe_core::peaks::tidy(&paths.peaks(), &library);
+        // Before a VOD can be added, which may be given a number they're named for.
+        vodscribe_core::pipeline::tidy_downloads(paths, &vods);
     }
     sections
 }

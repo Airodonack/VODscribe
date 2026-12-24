@@ -769,6 +769,89 @@ fn tidies_media_of_vods_gone() {
     assert_eq!(left, ["31.mp4", "77", "A title [4].mp4.part-Frag7.part", "Folder [32]", "Other [34].mp4", "notes.txt"]);
 }
 
+/// What was downloaded for VODs not in the library goes from the work and
+/// footage folders, and nothing else there: not a file named otherwise, a
+/// folder, a VOD's own, or one a VOD was added from (pipeline.rs
+/// `tidy_downloads`: "Only files named exactly as the app names them").
+#[test]
+fn tidies_only_downloads_of_vods_not_in_the_library() {
+    let lib = Library::new();
+    let (work, footage) = (lib.paths.work(), lib.paths.source_footage());
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&footage).unwrap();
+    let vod = lib.add_site_vod("vimeo", "one", "A talk", 60.0).id;
+    let theirs = crate::testkit::library::add_file(&lib.db, &work, "70.mp4", &Media::video(60.0));
+    assert_eq!((vod, theirs.id), (1, 2));
+    let gone = [
+        "71.info.json",
+        "video-71.info.json",
+        "71.m4a",
+        "71.m4a.part",
+        "71.temp.m4a",
+        "71.mp4.part-Frag65.part",
+        "71.mp4.part-Frag65",
+        "71.mp4.ytdl",
+        "71.s5.mkv",
+        "71.s5.webm.part",
+        "71.s5.temp.m4a",
+    ];
+    let stay = [
+        "1.info.json",
+        "1.m4a.part",
+        "video-1.info.json",
+        "71",
+        "71.txt",
+        "071.m4a",
+        "-71.m4a",
+        "71.notes.m4a",
+        "71.final.mp4",
+        "71.f1 race.mp4",
+        "71.final2.mp4",
+        "71.m4a.txt",
+        "71.m4a.part.txt",
+        "71.m4a.part.gone",
+        "71.s5.notes.m4a",
+        "71.s5.final.mkv",
+        "71.s05.mkv",
+        "71.mp4.part-Fragment",
+        "71.mp4.part-Frag65.txt",
+        "71.json",
+        "video-71.mp4",
+        "My talk [71].mp4",
+        "probe-71.json",
+    ];
+    for name in gone.iter().chain(&stay) {
+        fs::write(work.join(name), b"x").unwrap();
+    }
+    fs::create_dir_all(work.join("72.m4a")).unwrap();
+    let sections = ["71-60000-120000.mkv", "71-60000-120000.part.mkv", "71-0-60000.part.gone"];
+    let others = [
+        "1-60000-120000.mkv",
+        "2024-10-15.mkv",
+        "24-12-2024.mkv",
+        "3-0-2.mkv",
+        "71-060000-120000.mkv",
+        "71-60000-120000 copy.mkv",
+        "71-60000-120000.final.mkv",
+        "71-60000-120000.mkv.txt",
+        "71-60000-120000.part.gone.txt",
+    ];
+    for name in sections.iter().chain(&others) {
+        fs::write(footage.join(name), b"x").unwrap();
+    }
+    tidy_downloads(&lib.paths, &lib.db.vods().unwrap());
+    let left = |dir: &Path| {
+        let mut names: Vec<String> =
+            fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let mut kept: Vec<&str> = stay.iter().copied().chain(["70.mp4", "72.m4a"]).collect();
+    kept.sort();
+    assert_eq!(left(&work), kept);
+    assert_eq!(left(&footage), others);
+}
+
 /// A VOD's download so far is the biggest of its part files, and only a
 /// download begun and not finished is looked for (pipeline.rs
 /// `partial_download`, `file_on_disk`, `mark_partial`; CHANGELOG.md, 0.7.1

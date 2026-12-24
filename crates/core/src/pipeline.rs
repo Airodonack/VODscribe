@@ -11,6 +11,7 @@ use serde::Deserialize;
 use crate::Paths;
 use crate::db::{Db, Status, Vod};
 use crate::fetch;
+use crate::footage;
 use crate::stretches::Stretch;
 use crate::tools::{self, YtDlp};
 use crate::transcript::{Segment, Segmenter, Word};
@@ -287,6 +288,66 @@ pub fn fill_channels(db: &Db, paths: &Paths, vods: &[Vod]) {
             continue;
         }
         let _ = db.fill_channel(vod.id, info.channel_login.as_deref(), info.channel_url.as_deref());
+    }
+}
+
+/// The VOD that file `name` of `Paths::work` was downloaded for, if it's named
+/// exactly as the app has yt-dlp name one: what the site said of it
+/// (`Paths::source_info`, `source_video_info`), its audio (`source_audio`) or a
+/// section of that (`source_section`), either's `.temp` as ffmpeg puts it
+/// right, and what's unfinished of them (`.part`, `.part-Frag7`, `.ytdl`).
+/// yt-dlp is asked for one format (`fetch::audio_selector`), so it names no
+/// file for one of two (`.f251`).
+fn downloaded_for(name: &str) -> Option<i64> {
+    let video = name.strip_prefix("video-");
+    let (id, rest) = video.unwrap_or(name).split_once('.')?;
+    let vod = id.parse::<i64>().ok().filter(|n| *n > 0 && n.to_string() == id)?;
+    if video.is_some() || rest == "info.json" {
+        return (rest == "info.json").then_some(vod);
+    }
+    let number = |s: &str| s.parse::<u64>().is_ok_and(|n| n.to_string() == s);
+    let rest = match rest.split_once('.') {
+        Some((section, file)) if section.strip_prefix('s').is_some_and(number) => file,
+        _ => rest,
+    };
+    let rest = rest.strip_prefix("temp.").unwrap_or(rest);
+    let (ext, unfinished) = rest.split_once('.').map_or((rest, None), |(ext, left)| (ext, Some(left)));
+    let fragment =
+        |left: &str| left.strip_prefix("part-Frag").is_some_and(|n| number(n.strip_suffix(".part").unwrap_or(n)));
+    let named = crate::local::MEDIA_TYPES.iter().any(|(e, _)| *e == ext)
+        && unfinished.is_none_or(|left| left == "part" || left == "ytdl" || fragment(left));
+    named.then_some(vod)
+}
+
+/// Removes from `Paths::work` and `Paths::source_footage` what was downloaded
+/// for VODs not in the library, whose VODs are `vods`: left by a crash, or by
+/// a power cut that undid a VOD's add. The next VOD added is given that one's
+/// number, and would take these for its own: another VOD's sound for its
+/// transcript, say. So before any VOD can be added.
+///
+/// Only files named exactly as the app names them (`downloaded_for`,
+/// `footage::section_for`), never a link, which no download leaves, nor a file
+/// a VOD was added from.
+pub fn tidy_downloads(paths: &Paths, vods: &[Vod]) {
+    tidy_downloads_in(&paths.work(), downloaded_for, vods);
+    tidy_downloads_in(&paths.source_footage(), footage::section_for, vods);
+}
+
+/// `tidy_downloads` in `dir`, where `vod_of` says which VOD a file is of by its
+/// name.
+fn tidy_downloads_in(dir: &Path, vod_of: fn(&str) -> Option<i64>, vods: &[Vod]) {
+    let added_from = |file: &Path| {
+        let Ok(file) = fs::canonicalize(file) else { return true };
+        vods.iter().filter_map(|v| fs::canonicalize(v.source_path.as_ref()?).ok()).any(|source| source == file)
+    };
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let Some(id) = vod_of(&entry.file_name().to_string_lossy()) else { continue };
+        // (An entry's type is its own, not its target's.)
+        if vods.iter().all(|v| v.id != id) && entry.file_type().is_ok_and(|t| t.is_file()) && !added_from(&entry.path())
+        {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 

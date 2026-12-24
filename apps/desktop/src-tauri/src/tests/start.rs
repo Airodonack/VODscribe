@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use vodscribe_core::db::{ClipStatus, Db};
-use vodscribe_core::testkit::{Gate, eventually};
+use vodscribe_core::testkit::{Gate, PowerCut, eventually};
 
 use crate::testkit::{Folder, TestApp};
 
@@ -201,6 +201,42 @@ fn at_start_loudness_of_vods_no_longer_in_the_library_goes() {
     let _app = TestApp::on(folder);
     assert!(!gone.exists(), "a removed VOD's loudness was kept");
     assert!(kept.is_file(), "VOD {}'s loudness went", vod.id);
+}
+
+/// What was downloaded for a VOD whose add a power cut undid goes at the next
+/// start: the next VOD added gets that one's number, and would take the files
+/// for its own. Those of a VOD still there stay (lib.rs `tidy_at_start`; core
+/// pipeline.rs `tidy_downloads`).
+#[test]
+fn at_start_downloads_of_a_vod_a_power_cut_undid_go() {
+    let app = TestApp::new();
+    let kept = app.add_site_vod("twitch", "2901646294", "Day 3", 600.0).id;
+    let cut = PowerCut::coming(&app.paths());
+    let undone = app.add_site_vod("twitch", "2901646295", "Day 4", 600.0).id;
+    let paths = app.paths();
+    let folder = app.kill();
+    let downloaded = |id: i64| {
+        let section = vodscribe_core::footage::section_stem(id, 60.0, 120.0);
+        [
+            paths.source_info(id),
+            paths.source_video_info(id),
+            paths.source_audio(id, "m4a"),
+            paths.source_audio(id, "webm.part"),
+            paths.source_section(id, 1, "mkv"),
+            paths.source_footage().join(format!("{section}.mkv")),
+        ]
+    };
+    for id in [kept, undone] {
+        write(&downloaded(id).each_ref().map(PathBuf::as_path));
+    }
+    cut.strikes();
+    let next = TestApp::on(folder);
+    let left: Vec<_> = downloaded(undone).into_iter().filter(|file| file.exists()).collect();
+    assert!(left.is_empty(), "left for the next VOD: {left:?}");
+    let other = next.add_site_vod("twitch", "2901646296", "Day 5", 600.0).id;
+    assert_eq!(other, undone, "not given its number, so nothing was at stake");
+    let gone: Vec<_> = downloaded(kept).into_iter().filter(|file| !file.is_file()).collect();
+    assert!(gone.is_empty(), "VOD {kept}'s went: {gone:?}");
 }
 
 // The queues at a start.

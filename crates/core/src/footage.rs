@@ -220,6 +220,31 @@ pub fn section_of(path: &Path) -> Option<(i64, f64, f64)> {
     Some((vod_id, from as f64 / 1000.0, to as f64 / 1000.0))
 }
 
+/// Whether a file is named exactly as the app names a section's: a VOD and
+/// a stretch as `section_stem` writes them, which starts the VOD or has
+/// `MARGIN` before what was asked for. A date reads as a stretch of a few
+/// milliseconds (`2024-10-15.mp4`) or seconds (`24-12-2024.mp4`), from after
+/// the start.
+pub fn is_section(path: &Path) -> bool {
+    let stem = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next());
+    section_of(path).is_some_and(|(vod_id, from, to)| {
+        let long = to > from && (from == 0.0 || to - from >= MARGIN - EPSILON);
+        long && stem == Some(section_stem(vod_id, from, to).as_str())
+    })
+}
+
+/// The VOD that file `name` of the footage folder is a section of, if the app
+/// named all of it: as a section (`is_section`) of a second at least (`3-0-2`
+/// is a version), then only `.mkv`, `.part.mkv` (being moved into place) or
+/// what `tidy` puts there (`ASIDE`).
+pub fn section_for(name: &str) -> Option<i64> {
+    let (_, rest) = name.split_once('.')?;
+    let path = Path::new(name);
+    let (vod_id, from, to) = section_of(path).filter(|_| is_section(path))?;
+    let named = vod_id > 0 && to - from >= 1.0 && ["mkv", "part.mkv", ASIDE].contains(&rest);
+    named.then_some(vod_id)
+}
+
 /// VOD `vod_id`'s sections in `dir`: each file, and what it holds, from and to.
 pub fn sections(dir: &Path, vod_id: i64) -> Vec<(PathBuf, f64, f64)> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
