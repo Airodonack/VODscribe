@@ -8,6 +8,8 @@
     "core:default",
     "core:window:allow-show",
     "core:window:allow-set-theme",
+    "core:window:allow-set-background-color",
+    "core:webview:allow-set-webview-background-color",
     "core:window:allow-set-fullscreen",
     {
       "identifier": "opener:allow-open-url",

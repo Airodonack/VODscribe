@@ -5,6 +5,8 @@
 // turns off GTK's dark preference, which WebKitGTK's own light or dark (what
 // System follows) comes from, so a dark desktop would show light.
 
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ThemeChoice } from "./api";
 import { DEMO } from "./demo";
@@ -14,10 +16,12 @@ class Theme {
   /** Whether the app shows its dark colors now, for what draws its own (the minimap). */
   dark = $state(false);
   #choice: ThemeChoice = "system";
+  /** The color behind the page (`#paintBehind`); null as lib.rs chose it, by the system's theme. */
+  #behind: string | null = null;
   #system = typeof window === "undefined" ? null : window.matchMedia("(prefers-color-scheme: dark)");
 
   constructor() {
-    this.#system?.addEventListener("change", () => this.#update());
+    this.#system?.addEventListener("change", () => this.#changed());
     this.#update();
   }
 
@@ -31,11 +35,31 @@ class Theme {
       getCurrentWindow()
         .setTheme(choice === "system" ? null : choice)
         .catch(() => {});
+    this.#changed();
+  }
+
+  #changed() {
     this.#update();
+    if (!DEMO) this.#paintBehind().catch(() => {});
   }
 
   #update() {
     this.dark = this.#choice === "dark" || (this.#choice === "system" && !!this.#system?.matches);
+  }
+
+  /** Gives what's behind the page its color (--bg in app.css): it shows at
+   *  the window's edge as it's made larger, before the page is drawn there. */
+  async #paintBehind() {
+    const color = this.dark ? "#141413" : "#f4f4f2";
+    if (color === this.#behind) return;
+    this.#behind = color;
+    if (os === "linux") {
+      // Its web view has a color of its own, over the window's; clear where a
+      // site's player's picture may be under the page (lib.rs).
+      if (await invoke<boolean>("embed_takeover")) return;
+      await getCurrentWebview().setBackgroundColor(color);
+    }
+    await getCurrentWindow().setBackgroundColor(color);
   }
 }
 

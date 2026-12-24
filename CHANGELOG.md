@@ -398,6 +398,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Tab goes to lines in view. From the last button above the transcript, it went to a line far above and scrolled there.
   - Stopping a transcription no longer freezes VODscribe. It could freeze while another VOD was being removed.
   - Source builds say where updates are. Check for updates said a copy built from source didn't come from a package, even where one had installed it.
+  - Resizing keeps to your theme's colors. With Light or Dark chosen in Settings, the window's edge could flash the other one's as it grew.
   - Links that can't open say so. With no browser to open it in, a click on one did nothing; its address now shows.
   - Showing the library doesn't freeze VODscribe. When your library couldn't be opened, a slow file manager on Linux held up the window.
   - Settings says when updates are checked. VODscribe looks at every start as well as once a day, which Settings and the privacy page left out.

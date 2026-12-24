@@ -643,7 +643,8 @@ pub fn run() {
                 }
             });
             // Behind the page, the window's background is the theme's (--bg in
-            // app.css), not white; but clear where the window is see-through.
+            // app.css), not white; but clear where the window is see-through. The
+            // system's, till the page has the one chosen (theme.svelte.ts).
             if !see_through {
                 let bg = match main.theme() {
                     Ok(tauri::Theme::Dark) => tauri::window::Color(0x14, 0x14, 0x13, 0xff),
