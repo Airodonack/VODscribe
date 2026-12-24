@@ -170,3 +170,33 @@ fn footage_coming_in_while_it_waits_plays_on_from_where_it_stood() {
     std::thread::sleep(Duration::from_millis(300));
     assert!((player.time() - 6.0).abs() < 0.05, "it stands at the seek: {}", player.time());
 }
+
+/// That it waits for footage is told, played into or sought (clock.rs
+/// `Event::Waiting`), so that what follows the time stands with it; and it
+/// stops there from the last moment of what's here too, where no frame comes
+/// any more (`run`).
+#[test]
+fn waiting_for_footage_is_told() {
+    let dir = TempDir::new("waiting-told");
+    let Some(file) = or_skip(numbered(&dir), "a numbered video") else { return };
+    // The file is 4 s long: the last half second of what's said to be here
+    // has no picture.
+    let source = Source { path: file, offset: 0.0, section: None };
+    let timeline = Timeline::covering(10.0, vec![(0.0, 4.5, source)]);
+    let heard = Heard::new(Player::open(ffmpeg(), timeline).unwrap());
+    let player = &heard.player;
+    player.set_waits_for_footage(true);
+    let waits = |p: &Player| p.waiting_for_footage() && !p.running() && p.shown().is_none();
+    for from in [3.5, 4.4] {
+        player.seek(from);
+        player.play();
+        heard.until("it to say it's waiting", |p| waits(p) && (p.time() - 4.5).abs() < 0.05);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!((player.time() - 4.5).abs() < 0.05, "and it stands: {}", player.time());
+    }
+    player.pause();
+    player.seek(1.0);
+    assert_eq!(heard.number_at(1.0), 30);
+    player.seek(7.0);
+    heard.until("what waits there told", |p| p.shown().is_none());
+}

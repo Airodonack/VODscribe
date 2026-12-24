@@ -403,9 +403,10 @@ fn a_vod_still_downloading_plays_as_far_as_it_is_in_and_waits_there() {
     let opened = open(&app, vod.id, 28.0, true);
     assert_eq!(opened["duration"], 60.0, "all of it, as its site says");
     assert_eq!(opened["status"]["waiting"], false, "0:28 is in");
-    eventually("waiting at 0:30, where what's in ends", || {
-        let now = playing_status(&app);
-        now["waiting"] == true && now["time"] == 30.0
+    // Told by itself: nothing's asked of the player.
+    eventually("the page told that it waits at 0:30, where what's in ends", || {
+        let told = app.heard("player-time");
+        told.last().is_some_and(|now| now["waiting"] == true && now["running"] == false && now["time"] == 30.0)
     });
     let last = app.screen().frame_shown();
     assert!((840..900).contains(&last), "the picture holds the last frame in, not {last}");

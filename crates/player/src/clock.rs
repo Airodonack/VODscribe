@@ -47,6 +47,9 @@ pub enum Event {
     /// Paused, a seek has no frame to come (past the file's last, say), so
     /// there's no `Frame` to tell that it's done with (`Player::settling`).
     Settled,
+    /// The footage isn't here where it is, sought there or played into: the
+    /// time stands till it comes (`Player::set_waits_for_footage`).
+    Waiting,
 }
 
 /// The sound's clock: sample pairs played out since the time was set.
@@ -1064,6 +1067,7 @@ fn run(inner: &Inner) {
                 if walk.advance(inner).is_none() {
                     break;
                 }
+                first = false;
                 continue;
             };
             let readied = if skipped { None } else { walk.readied(next.take()).filter(|_| !first) };
@@ -1158,6 +1162,7 @@ fn run(inner: &Inner) {
             if walk.advance(inner).is_none() {
                 break;
             }
+            first = false;
         }
         end(inner, epoch);
     }
@@ -1199,10 +1204,13 @@ fn ahead(inner: &Inner, lead: f64) -> f64 {
 /// `walk`'s stretch has no footage here yet, and the time waits for it: it
 /// stands at the stretch's start (begun again there if it ran into it) till
 /// a timeline with the footage, or a seek, starts over. `first`: it began
-/// there, so it stands already.
+/// there, so it stands already, which is told (`Event::Waiting`).
 fn wait_for_footage(inner: &Inner, walk: &Walk, first: bool) {
     *inner.shown.lock().unwrap() = None;
     if first {
+        if let Some(f) = inner.on_frame.lock().unwrap().as_ref() {
+            f(Event::Waiting);
+        }
         wait_until(inner, walk.epoch, f64::INFINITY);
         return;
     }
