@@ -341,6 +341,21 @@ fn removing_the_others_keeps_the_models_asked_for() {
     assert!(root.join("others-cpu/file").exists(), "a kept model keeps its files");
 }
 
+/// A models folder that's a link to one other apps share keeps their
+/// models: only ours are removed, from a folder of our own (`model.rs`
+/// `remove_others`: "None when `models_root` is a link to another folder").
+#[cfg(unix)]
+#[test]
+fn removing_the_others_leaves_a_linked_folder_alone() {
+    let root = TempDir::new("model-linked");
+    let theirs = root.join("shared").join("someone-elses-model").join("weights.bin");
+    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    fs::write(&theirs, b"x").unwrap();
+    std::os::unix::fs::symlink(root.join("shared"), root.join("models")).unwrap();
+    remove_others(&root.join("models"), &[&CPU_MODEL]);
+    assert!(theirs.is_file(), "another app's model went");
+}
+
 /// With no models folder yet there is nothing to remove, and it's no
 /// error (`model.rs` `remove_others`).
 #[test]

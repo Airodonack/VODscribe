@@ -217,8 +217,13 @@ pub fn uninstall(models_root: &Path, spec: &ModelSpec) -> std::io::Result<()> {
 }
 
 /// Deletes model dirs that aren't in `keep`, such as the sherpa-onnx int8
-/// release earlier versions used, which drops stretches of speech.
+/// release earlier versions used, which drops stretches of speech. None
+/// when `models_root` is a link to another folder (a junction on Windows
+/// too): other apps may keep their models there.
 pub fn remove_others(models_root: &Path, keep: &[&ModelSpec]) {
+    if !fs::symlink_metadata(models_root).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(models_root) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
