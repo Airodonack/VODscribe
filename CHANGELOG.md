@@ -69,6 +69,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Marks on a join stay put. In an edit, a cut, chapter or highlight put on a piece's first frame could go to the piece before and not show, or be refused.
   - Undo doesn't change which piece trims. After an undo in an edit, the , and . keys could trim another piece than the one whose edge was selected.
   - Opening another edit pauses the first. One playing went on until the other was open, and for good if that couldn't be opened.
+  - Opened clips always have a player. A clip opened in the editor while the library was busy could stay black, with its keys and buttons dead.
   - Edits being opened aren't called empty. One said so until it was read, with the captions of the edit before on it.
   - An edit's waveform follows its pieces. With many it drifted off them, and a long video still being read left all of them without one.
   - Edits that can't play take keys. Where the player can't be shown, an edit's timeline keys did nothing, though its buttons worked.

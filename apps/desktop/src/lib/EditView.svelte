@@ -123,28 +123,29 @@
   const now = $derived(reading.now);
   const fps = $derived(reading.fps);
   const cue = $derived(prefs.captions ? cueAt(cues, now) : null);
+  /** Whether the app says edits play in this window; not till it has. */
+  let plays = $state(false);
   // The app's own player (editPlayer.ts), drawing on the window's screen;
   // where the screen couldn't be put in the window, the edit can't play here.
   onMount(() => {
-    let gone = false;
-    const show = (message: string | null) => (playError = message);
     api.playerAvailable().then(
       (native) => {
-        if (gone) return;
-        if (native) player = new EditPlayer(host!, show);
+        if (native) plays = true;
         else playError = "Edits can't play in this window. Render the edit to watch it.";
       },
       (e) => (edits.error = String(e)),
     );
-    return () => {
-      gone = true;
-    };
   });
-  // The frame is made again when the open edit goes for a moment (a clip of
-  // a clip bar opening is undefined till it's loaded): the screen follows it.
+  // Made in the frame once that's there: a clip of a clip bar opening is
+  // undefined till it's loaded, which can be after the app has said. The frame
+  // is made again when the open edit goes for a moment: the screen follows it.
   $effect(() => {
-    const [el, p] = [host, player];
-    if (el && p instanceof EditPlayer) untrack(() => p.moveTo(el));
+    const el = host;
+    if (!plays || !el) return;
+    untrack(() => {
+      if (player instanceof EditPlayer) player.moveTo(el);
+      else player = new EditPlayer(el, (message) => (playError = message));
+    });
   });
   // How many tens of seconds of the sections downloading are in: each ten
   // more, the edit is planned again, so the player plays further into them.

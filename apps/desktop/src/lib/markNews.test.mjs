@@ -13,7 +13,9 @@ const looks = {
     read: () => read, lines: () => lines.map((l) => l.text), chat: () => showChat,
     messages: () => [...windows.values()].map((w) => w.messages.length), more: () => expand(rows[0]) };
     root = { closest: () => null };`,
-  "/EditView.svelte": `{}`,
+  // With the frame its player goes in.
+  "/EditView.svelte": `{};
+    host = {};`,
 };
 const component = "export default function Part() {}";
 const fakes = {
@@ -68,6 +70,10 @@ const page = globalThis;
 page.requestAnimationFrame = () => 0;
 page.cancelAnimationFrame = () => {};
 page.window = { addEventListener() {}, removeEventListener() {} };
+page.ResizeObserver = class {
+  observe() {}
+  disconnect() {}
+};
 
 /** Edit 1 as the app has it, its pieces all of VOD 7, whose chat is a message a second. */
 const app = {

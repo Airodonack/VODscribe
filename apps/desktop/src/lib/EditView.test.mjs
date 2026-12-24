@@ -8,7 +8,9 @@ import { afterEach, test } from "node:test";
 
 /** What a spec looks at in it. */
 const look = `{ lane: () => lane, pending: () => pending, togglePlay, seekTo, moveCurrent, onKey,
-  sized: () => (hostSize = { width: 640, height: 360 }) }`;
+  sized: () => (hostSize = { width: 640, height: 360 }),
+  // The picture's frame, there once the edit is (its markup's \`{#if edit}\`).
+  drawn: () => void (host = edit ? {} : undefined) }`;
 const component = "export default function Part() {}";
 const fakes = {
   "@tauri-apps/api/core": `export const invoke = (...a) => globalThis.shell.invoke(...a);
@@ -29,7 +31,11 @@ export async function resolve(specifier, context, next) {
   if (fakes[specifier]) return code(fakes[specifier]);
   // The player's screen, with no page to put it on.
   if (specifier === "svelte" && context.parentURL?.endsWith("/editPlayer.ts"))
-    return code("export const mount = () => ({}), unmount = () => {};");
+    return code(\`export const unmount = () => {};
+      export const mount = (part, { target }) => {
+        if (!target) throw new TypeError("nowhere to put the screen");
+        return {};
+      };\`);
   // Svelte's own as in a window: its effects don't run in the one for a server.
   const at = { ...context, conditions: ["browser", ...context.conditions] };
   if (!/^\\.\\.?\\//.test(specifier) || !context.parentURL?.includes("/src/lib/")) return next(specifier, at);
@@ -60,6 +66,10 @@ const page = globalThis;
 page.requestAnimationFrame = () => 0;
 page.cancelAnimationFrame = () => {};
 page.window = { addEventListener() {}, removeEventListener() {} };
+page.ResizeObserver = class {
+  observe() {}
+  disconnect() {}
+};
 
 /** The edits as the app has them, their pieces all of VOD 7, a minute each. @type {Record<number, any[]>} */
 const app = {
@@ -67,8 +77,9 @@ const app = {
   2: [{ id: 21, vod_id: 7, start: 60, end: 120 }],
   3: [],
   4: [41, 42, 43].map((id, i) => ({ id, vod_id: 7, start: i * 60, end: i * 60 + 60 })),
+  5: [{ id: 51, vod_id: 7, start: 0, end: 60 }],
 };
-/** @param {number} id */
+/** 5 is a clip of VOD 7's clip bar. @param {number} id */
 const edit = (id) => ({
   id,
   title: `Edit ${id}`,
@@ -78,7 +89,7 @@ const edit = (id) => ({
   length: app[id].length * 60,
   vod_ids: [7],
   ranges: [],
-  snippet_of: null,
+  snippet_of: id === 5 ? { kind: "vod", id: 7 } : null,
 });
 /** Whether VOD 7's footage is here. */
 let here = true;
@@ -91,7 +102,7 @@ let seq = 0;
 const status = (time, playing) => ({ seq: ++seq, time, playing, running: playing, speed: 1, shown: time, fps: 30 });
 /** @type {Record<string, (args: any) => unknown>} */
 const commands = {
-  list_edits: () => Object.keys(app).map((id) => edit(Number(id))),
+  list_edits: () => [1, 2, 3, 4].map(edit),
   get_edit: ({ id }) => ({ edit: edit(id), pieces: app[id] }),
   move_piece({ id, index }) {
     app[4] = app[4].filter((p) => p.id !== id).toSpliced(index, 0, ...app[4].filter((p) => p.id === id));
@@ -140,6 +151,7 @@ async function open(id) {
   let shown;
   const props = { vods: new Map(), onopenvod() {} };
   end = effect_root(() => void (shown = /** @type {any} */ (EditView)(null, props)));
+  shown.look.drawn();
   await settle();
   return shown.look;
 }
@@ -247,4 +259,21 @@ test("where edits can't play in the window, the timeline's keys still work", asy
   look.onKey({ key: "ArrowRight", code: "ArrowRight", ctrlKey: true, preventDefault() {} });
   await settle();
   assert.deepEqual([look.lane()[0].id, look.lane()[1].id], [second, first]);
+});
+
+// Source: EditView.svelte: "a clip of a clip bar opening is undefined till it's loaded, which can be after the app
+// has said" (`get_edit` waits for the library, `player_available` doesn't).
+test("a clip of a clip bar has a player, however late its details are read", async () => {
+  const read = commands.get_edit;
+  let answer = () => {};
+  commands.get_edit = (args) => new Promise((resolve) => (answer = () => resolve(read(args))));
+  asked.length = 0;
+  const look = await open(5);
+  assert.deepEqual(asked, []);
+  answer();
+  commands.get_edit = read;
+  await settle();
+  look.drawn();
+  await settle();
+  assert.equal(asked[0], "open 5 at 0");
 });
