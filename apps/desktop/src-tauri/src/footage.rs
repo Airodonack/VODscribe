@@ -559,12 +559,13 @@ pub(crate) fn ensure_as(
         // What's whole of the file so far, read as it comes in: for the page, and to play.
         s.spawn(|| {
             let mut last: Option<(Option<f64>, f64)> = None;
+            let mut reading = mkv::Reading::default();
             loop {
                 // Once yt-dlp has renamed the part file it's whole: what was
                 // usable stays so (the player finds the file by section_file).
                 let usable = part_file(&work, &prefix)
                     .and_then(|path| {
-                        let whole = from + mkv::written(&path)?;
+                        let whole = from + reading.written(&path)?;
                         let growing = Growing { vod_id, from, to, path, whole };
                         let usable = growing.usable();
                         *state.footage.growing.lock().unwrap() = Some(growing);

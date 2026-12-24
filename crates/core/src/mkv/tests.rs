@@ -1,5 +1,5 @@
 //! The specs of `mkv::written`: how far a Matroska file, whole or still being
-//! written, can be read. The files are built
+//! written, can be read, at once or look after look (`Reading`). The files are built
 //! here byte by byte, as ffmpeg lays them out; one test checks a file ffmpeg
 //! itself writes, where it's installed.
 
@@ -210,6 +210,60 @@ fn a_malformed_cluster_keeps_what_came_before() {
     let bad = el(&[0x1F, 0x43, 0xB6, 0x75], &bad);
     let file = being_written(&[info(1_000_000), cluster(0, &[(1, 0)]), cluster(1000, &[(1, 0)]), bad]);
     assert_eq!(read(&file), Some(1.0));
+}
+
+/// Looked at again and again as it's written, a file reads on from the last
+/// whole cluster of the look before, as far as one look at all of it says:
+/// what was read isn't read again (mkv.rs `Reading`: "each look at how far
+/// it's whole (`written`) reads on from the last whole cluster of the look
+/// before"). Here the clusters read are gone from the file by the next look.
+#[test]
+fn a_file_being_written_is_read_on_from_the_look_before() {
+    let dir = crate::TempDir::new("mkv-looks");
+    let path = dir.join("section.mkv.part");
+    let mut reading = Reading::default();
+    // Its sound (2) a little behind, its ticks a tenth of a millisecond.
+    let first = cluster(0, &[(1, 0), (2, 0), (1, 5000), (2, 4000)]);
+    let second = cluster(10_000, &[(1, 0), (2, 0), (1, 5000), (2, 4000)]);
+    let third = cluster(20_000, &[(1, 0), (1, 5000)]);
+    let mut file = being_written(&[info(100_000), first.clone(), second]);
+    let (half, rest) = third.split_at(third.len() - 3);
+    file.extend(half);
+    std::fs::write(&path, &file).unwrap();
+    assert_eq!(reading.written(&path), Some(1.4), "to the sound's last frame, 10,000 + 4,000 ticks");
+    assert_eq!(reading.written(&path), Some(1.4), "nothing more in");
+
+    let was = being_written(&[info(100_000)]).len();
+    file[was..was + first.len()].fill(0);
+    file.extend(rest);
+    file.extend(cluster(30_000, &[(2, 0), (1, 0)]));
+    std::fs::write(&path, &file).unwrap();
+    assert_eq!(written(&path), None, "from its start, nothing can be read");
+    assert_eq!(reading.written(&path), Some(3.0), "it goes on from where it had got to");
+}
+
+/// A file begun again (a download the site refused partway, tried once
+/// more) is read from its start, whether it's shorter than what was read of
+/// the one before or past it already (mkv.rs `Reading::written`: "Without
+/// that cluster where it was, the file was begun again").
+#[test]
+fn a_file_begun_again_is_read_from_its_start() {
+    let dir = crate::TempDir::new("mkv-again");
+    let path = dir.join("section.mkv.part");
+    let mut reading = Reading::default();
+    let mut look = |children: &[Vec<u8>]| {
+        std::fs::write(&path, being_written(children)).unwrap();
+        reading.written(&path)
+    };
+    let clusters = |frames: &[(u8, i16)]| (0..5).map(|n| cluster(n * 1000, frames)).collect::<Vec<_>>();
+    assert_eq!(look(&clusters(&[(1, 0), (2, 0)])), Some(4.0));
+    assert_eq!(look(&[]), None, "just begun");
+    assert_eq!(look(&clusters(&[(1, 0), (2, 0)])), Some(4.0));
+    assert_eq!(look(&[info(100_000), cluster(0, &[(1, 0), (1, 5000)])]), Some(0.5), "shorter, its ticks its own");
+    // Longer than what was read: of one track, its clusters elsewhere.
+    assert_eq!(look(&clusters(&[(1, 0), (2, 0)])), Some(4.0));
+    let one_track: Vec<_> = (0..20).map(|n| cluster(n * 100, &[(1, 0)])).collect();
+    assert_eq!(look(&one_track), Some(1.9));
 }
 
 /// A file ffmpeg writes as footage sections are written reads to its end

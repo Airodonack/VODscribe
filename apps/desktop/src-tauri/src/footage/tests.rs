@@ -28,6 +28,7 @@
 
 use super::*;
 
+use std::io::{Seek, SeekFrom, Write};
 use std::time::SystemTime;
 
 use serde_json::{Value, json};
@@ -513,6 +514,58 @@ fn the_page_hears_how_far_a_fetch_is_as_it_downloads() {
     eventually("how far it is heard", || app.heard("footage-progress").iter().any(partway));
     halfway.open();
     eventually("its footage fetched", || !fetched(&app, vod.id).is_empty());
+}
+
+/// "Keep video" on a VOD of ten minutes from a site without its own player,
+/// whose video comes as one section that plays as it's in (videos.rs
+/// `stream_then_keep`), its download held at `begun`; the VOD, and its part file.
+fn a_video_coming_as_a_section(app: &TestApp, begun: &Gate) -> (Vod, PathBuf) {
+    let vod = app.add_site_vod("rumble", "r1", "A talk", 600.0);
+    app.yt_dlp.holds(begun);
+    app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+    begun.reached();
+    let part = part_file(&app.paths().work(), &format!("footage-{}", footage::section_stem(vod.id, 0.0, 600.0)));
+    (vod, part.expect("its part file"))
+}
+
+/// A cluster of a Matroska file, as ffmpeg writes one whole: a frame of
+/// track 1 at second `at`.
+fn cluster(at: u32) -> Vec<u8> {
+    let mut cluster = vec![0x1f, 0x43, 0xb6, 0x75, 0x8c, 0xe7, 0x84];
+    cluster.extend((at * 1000).to_be_bytes());
+    cluster.extend([0xa3, 0x84, 0x81, 0, 0, 0x80]);
+    cluster
+}
+
+/// A Matroska file still being written, a cluster in it at each of `seconds`.
+fn being_written(seconds: &[u32]) -> Vec<u8> {
+    let mut file = vec![0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x01];
+    file.extend([0xff; 7]);
+    file.extend(seconds.iter().flat_map(|&at| cluster(at)));
+    file
+}
+
+/// How far a section being downloaded can play is read on from the look
+/// before, not from the file's start again: a long VOD's file is many GB,
+/// looked at twice a second (core mkv.rs `Reading`: "each look at how far
+/// it's whole (`written`) reads on from the last whole cluster of the look
+/// before"). Here the first cluster is gone from the file once it's read.
+#[test]
+fn how_far_a_download_can_play_is_read_on_from_the_look_before() {
+    let app = TestApp::new();
+    let begun = Gate::new();
+    let (vod, part) = a_video_coming_as_a_section(&app, &begun);
+    std::fs::write(&part, being_written(&[0, 100, 200])).unwrap();
+    let plays_to = |to: f64| app.heard("footage-progress").iter().any(|p| p["vod_id"] == vod.id && p["usable"] == to);
+    eventually("what's in plays", || plays_to(199.0));
+    // In place, as a download writes: a file begun again is read from its start.
+    let mut file = std::fs::File::options().write(true).open(&part).unwrap();
+    file.seek(SeekFrom::Start(being_written(&[]).len() as u64)).unwrap();
+    file.write_all(&vec![0; cluster(0).len()]).unwrap();
+    file.seek(SeekFrom::End(0)).unwrap();
+    file.write_all(&cluster(300)).unwrap();
+    eventually("what came since plays", || plays_to(299.0));
+    begun.open();
 }
 
 /// Removing a VOD stops its footage downloading and what of it waits, and

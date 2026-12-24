@@ -22,40 +22,69 @@ const BLOCK: u32 = 0xA1;
 /// whole, the least of them: to the last frame of each in the clusters written
 /// whole. None if it isn't Matroska, or has no whole cluster yet.
 pub fn written(path: &Path) -> Option<f64> {
-    let file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let mut r = Reader { inner: BufReader::with_capacity(64 << 10, file), pos: 0, len };
-    let (id, size) = r.header()?;
-    if id != EBML {
-        return None;
-    }
-    r.skip(size?)?;
-    let (id, size) = r.header()?;
-    if id != SEGMENT {
-        return None;
-    }
-    // Its size is written once it's done, if ever.
-    let end = size.map_or(len, |s| (r.pos + s).min(len));
-    let mut scale = 1_000_000u64;
-    let mut last: HashMap<u64, i64> = HashMap::new();
-    while r.pos < end {
-        let Some((id, Some(size))) = r.header() else { break };
-        let child_end = r.pos + size;
-        if child_end > len {
-            break;
+    Reading::default().written(path)
+}
+
+/// What's been read of a Matroska file still being written: each look at how
+/// far it's whole (`written`) reads on from the last whole cluster of the
+/// look before. A long VOD's file is many GB, looked at twice a second for
+/// as long as it downloads.
+#[derive(Default)]
+pub struct Reading {
+    /// The last whole cluster read: where it is, and its size.
+    cluster: Option<(u64, u64)>,
+    /// The file's timestamp scale, if its info gave one.
+    scale: Option<u64>,
+    /// Each track's latest frame, in the file's ticks.
+    last: HashMap<u64, i64>,
+}
+
+impl Reading {
+    /// `written` of the file at `path`, as it is now.
+    pub fn written(&mut self, path: &Path) -> Option<f64> {
+        let file = File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        let mut r = Reader { inner: BufReader::with_capacity(64 << 10, file), pos: 0, len };
+        let (id, size) = r.header()?;
+        if id != EBML {
+            return None;
         }
-        // Something malformed in it: what came before still counts.
-        let read = match id {
-            INFO => r.info(child_end, &mut scale),
-            CLUSTER => r.cluster(child_end, &mut last),
-            _ => Some(()),
-        };
-        if read.and_then(|()| r.to(child_end)).is_none() {
-            break;
+        r.skip(size?)?;
+        let (id, size) = r.header()?;
+        if id != SEGMENT {
+            return None;
         }
+        // Its size is written once it's done, if ever.
+        let end = size.map_or(len, |s| (r.pos + s).min(len));
+        let start = r.pos;
+        // Without that cluster where it was, the file was begun again.
+        if !self.cluster.is_some_and(|(at, size)| r.past_cluster(at, size).is_some()) {
+            *self = Reading::default();
+            r.to(start)?;
+        }
+        while r.pos < end {
+            let at = r.pos;
+            let Some((id, Some(size))) = r.header() else { break };
+            let child_end = r.pos + size;
+            if child_end > len {
+                break;
+            }
+            // Something malformed in it: what came before still counts.
+            let read = match id {
+                INFO => r.info(child_end, &mut self.scale),
+                CLUSTER => r.cluster(child_end, &mut self.last),
+                _ => Some(()),
+            };
+            if read.and_then(|()| r.to(child_end)).is_none() {
+                break;
+            }
+            if id == CLUSTER {
+                self.cluster = Some((at, size));
+            }
+        }
+        let least = self.last.values().min()?;
+        Some(*least as f64 * self.scale.unwrap_or(1_000_000) as f64 / 1e9)
     }
-    let least = last.values().min()?;
-    Some(*least as f64 * scale as f64 / 1e9)
 }
 
 struct Reader {
@@ -119,13 +148,21 @@ impl Reader {
         Some(())
     }
 
+    /// Past the cluster of `size` bytes that begins at `at`; None if there's
+    /// none there.
+    fn past_cluster(&mut self, at: u64, size: u64) -> Option<()> {
+        self.to(at)?;
+        (self.header()? == (CLUSTER, Some(size))).then_some(())?;
+        self.skip(size)
+    }
+
     /// The segment's info, to `end`: its timestamp scale goes in `scale`.
-    fn info(&mut self, end: u64, scale: &mut u64) -> Option<()> {
+    fn info(&mut self, end: u64, scale: &mut Option<u64>) -> Option<()> {
         while self.pos < end {
             let (id, size) = self.header()?;
             let size = size?;
             if id == TIMESTAMP_SCALE {
-                *scale = self.uint(size)?;
+                *scale = Some(self.uint(size)?);
             } else {
                 self.skip(size)?;
             }
