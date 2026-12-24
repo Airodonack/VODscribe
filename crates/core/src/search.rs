@@ -783,8 +783,7 @@ impl Stream {
         };
         let mut rows = rows;
         while let Some(r) = rows.next()? {
-            // The words, the most of a line to read, only once it's needed: the
-            // rest is in the index the query goes by (db.rs `MIGRATE_V37`).
+            // The words, the most of a line to read, only once it's needed.
             self.lines.push(Line::new(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, None));
         }
         self.reached = self.reached.max(hi);

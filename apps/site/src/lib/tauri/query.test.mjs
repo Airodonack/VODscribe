@@ -566,6 +566,7 @@ test("shown as text, it parses the same", () => {
     'from:a,"Some One" hi',
     'from:"Last, First" hi',
     'from:"Last, First",b hi',
+    'from:"Bob(1)" hi',
   ]) {
     const parsed = tree(text);
     const shown = show(parsed);

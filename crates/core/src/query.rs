@@ -763,7 +763,7 @@ impl fmt::Display for Node {
             Node::Phrase { text, .. } => f.write_str(text),
             Node::Not { item } => write!(f, "-{item}"),
             // A list of names (`from_value`) has its own quotes.
-            Node::Filter { key, value } if value.contains(char::is_whitespace) && !value.contains('"') => {
+            Node::Filter { key, value } if value.contains(ends_word) && !value.contains('"') => {
                 write!(f, "{}:\"{value}\"", key.name())
             }
             Node::Filter { key, value } => write!(f, "{}:{value}", key.name()),

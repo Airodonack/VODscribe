@@ -635,7 +635,7 @@ export function show(node: Node): string {
       return `-${show(node.item)}`;
     case "filter":
       // A list of names (`fromValue`) has its own quotes.
-      return isSpace(node.value) && !node.value.includes('"')
+      return (isSpace(node.value) || /[()]/.test(node.value)) && !node.value.includes('"')
         ? `${node.key}:"${node.value}"`
         : `${node.key}:${node.value}`;
   }

@@ -740,6 +740,7 @@ fn shown_as_text_it_parses_the_same() {
         "from:a,\"Some One\" hi",
         "from:\"Last, First\" hi",
         "from:\"Last, First\",b hi",
+        "from:\"Bob(1)\" hi",
     ] {
         let parsed = tree(text);
         let shown = parsed.to_string();
