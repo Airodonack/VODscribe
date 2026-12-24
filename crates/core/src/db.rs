@@ -2786,6 +2786,21 @@ impl Db {
         Ok(())
     }
 
+    /// VOD `id` is `seconds` long, by a file of all of its video, if that's
+    /// longer than was known: a site gives a length in whole seconds, up to a
+    /// second or so short, and what's past it can't be marked or clipped.
+    /// Never shorter. Not for a VOD that's a file on this computer, whose
+    /// length is that file's, nor a kept stretch, which is as long as was
+    /// asked for (`add_realized`). Whether it changed.
+    pub fn lengthen(&self, id: i64, seconds: Option<f64>) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE vods SET duration = ?2
+             WHERE id = ?1 AND ?2 > coalesce(duration, 0) AND platform NOT IN ('local', 'realized')",
+            params![id, seconds],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// The whole video that's VOD `id`'s though it doesn't say it has it.
     pub fn video_left(&self, id: i64) -> Result<Option<VideoLeft>> {
         let sql = "SELECT video_left FROM vods WHERE id = ?1";

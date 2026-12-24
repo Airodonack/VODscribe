@@ -64,6 +64,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A row's links follow the playhead. For the VOD that's open, the right-click menu's Open on its site and Copy link went to the start.
   - Fetched video shows the right frame. Seeks, thumbnails, clips and edits in a downloaded stretch of a YouTube, Twitch or Kick VOD could be late.
   - H.265 seeks show the right frame. In many H.265 videos, some of the app's own clips among them, a seek or step could show a frame up to a few later, and a clip could miss its first ones.
+  - Downloaded videos keep their last moment. Sites give lengths in whole seconds, and a video from a site without its own player ended there; so did transcribing from the playhead to the end.
+  - Timelines reach a downloaded video's end. What it had past the length its site gives couldn't be marked or clipped.
   - Videos added at launch keep thumbnails. A video added in the first moments after VODscribe started could lose the thumbnails shown when scrubbing its timeline.
   - Newly fetched video gets its thumbnails. Video that came in while a VOD's other thumbnails were being made had none until you pointed at it again.
   - Thumbnails come first for what's playing. A VOD played while another's thumbnails waited for the playing to stop had none on its timeline until then.

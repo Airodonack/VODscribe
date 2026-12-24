@@ -84,7 +84,8 @@ pub fn remove_section(paths: &Paths, vod_id: i64, stretch_id: i64) {
 /// 2. the VOD's whole audio, already in the work dir for another request;
 /// 3. a section of the VOD for the stretch alone (yt-dlp's
 ///    `--download-sections`): sites serve audio over https or HLS, which
-///    ffmpeg fetches only the needed parts of;
+///    ffmpeg fetches only the needed parts of. One to the VOD's end runs to
+///    where its sound does, which can be past the length its site gives;
 /// 4. the VOD's whole audio, downloaded as for a request for all of it,
 ///    when the section fails for any reason but a stop or a site that can't
 ///    be reached. A request for all of it goes straight here.
@@ -126,7 +127,8 @@ pub fn audio_for(
     report(Status::Downloading, 0.0);
     let end = stretch.end.or(vod.info.duration.filter(|_| stretch.start > 0.0));
     if let Some(end) = end.filter(|_| !stretch.is_whole()) {
-        match download_section(vod, stretch.id, (stretch.start, end), tools, paths, cancel, &mut report) {
+        let to_end = stretch.end.is_none();
+        match download_section(vod, stretch.id, (stretch.start, end, to_end), tools, paths, cancel, &mut report) {
             Ok(path) => return Ok(Source::Section { path, start: stretch.start }),
             // Nor would all of it download, with its site out of reach.
             Err(e) if crate::is_canceled(&e) || fetch::is_offline(&e) => return Err(e),
@@ -161,11 +163,12 @@ fn fresh_info(yt_dlp: &YtDlp, vod: &Vod, paths: &Paths, cancel: &AtomicBool) -> 
 }
 
 /// Downloads `start`..`end` seconds of a VOD's audio alone, for request
-/// `stretch_id`, in Matroska, its 0 at `start`. Returns its path.
+/// `stretch_id`, in Matroska, its 0 at `start`; `to_end` if `end` is the
+/// VOD's (`fetch::Wanted::Section`). Returns its path.
 fn download_section(
     vod: &Vod,
     stretch_id: i64,
-    (start, end): (f64, f64),
+    (start, end, to_end): (f64, f64, bool),
     tools: &Tools,
     paths: &Paths,
     cancel: &AtomicBool,
@@ -175,8 +178,15 @@ fn download_section(
     let ffmpeg = crate::tools::ffmpeg_for_links(&paths.bin(), tools.ffmpeg, cancel)?;
     let info = fresh_info(yt_dlp, vod, paths, cancel)?;
     let selector = fetch::audio_selector();
-    let wanted =
-        fetch::Wanted::Section { selector: &selector, ffmpeg: &ffmpeg, start, end, matroska: true, sound_only: true };
+    let wanted = fetch::Wanted::Section {
+        selector: &selector,
+        ffmpeg: &ffmpeg,
+        start,
+        end,
+        to_end,
+        matroska: true,
+        sound_only: true,
+    };
     let out = paths.source_section_stem(vod.id, stretch_id);
     fetch::download_or_reprobe(yt_dlp, &vod.info.url, &info, &out, wanted, cancel, |f| report(Status::Downloading, f))
 }
@@ -218,7 +228,8 @@ fn download(
 }
 
 /// Records `file`, VOD `vod`'s video just downloaded among the kept ones, as
-/// its kept video. Its path, or where it was moved to if it isn't kept.
+/// its kept video, and the VOD's length by it (`Db::lengthen`). Its path, or
+/// where it was moved to if it isn't kept.
 fn keep_downloaded(
     db: &Db,
     vod: &Vod,
@@ -232,6 +243,7 @@ fn keep_downloaded(
     // with the rest of the work files after.
     let streams = crate::local::codecs(tools.ffmpeg, &file)?;
     if playable.plays(&streams) {
+        db.lengthen(vod.id, crate::local::length(tools.ffmpeg, &file))?;
         let file = place_video(db, paths, vod.id, &file)?;
         remove_parts(db, paths, vod.id, &file)?;
         db.set_media_path(vod.id, Some(&file.to_string_lossy()))?;

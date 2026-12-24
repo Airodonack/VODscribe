@@ -244,6 +244,11 @@ fn fields(line: &str) -> impl Iterator<Item = &str> {
     .map(str::trim)
 }
 
+/// How long `path` is, in seconds, if ffmpeg can tell.
+pub fn length(ffmpeg: &Path, path: &Path) -> Option<f64> {
+    media(ffmpeg, path).ok()?.duration
+}
+
 /// What's in `path` (`Media`), as ffmpeg reads it.
 pub fn media(ffmpeg: &Path, path: &Path) -> Result<Media> {
     let mut cmd = tools::command(ffmpeg);

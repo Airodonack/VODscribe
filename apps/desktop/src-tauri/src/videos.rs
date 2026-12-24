@@ -369,6 +369,7 @@ fn download_whole(
         let named = named.into_iter().flatten().collect::<Vec<_>>().join(", ");
         anyhow::bail!("This video came in a format that doesn't play here ({named}).");
     }
+    lengthen(&state.db, ffmpeg, id, &file)?;
     record(&state.db, &state.videos, paths, id, &file, stop)?;
     // A player waiting for it plays it now.
     refile_kept(app, id);
@@ -417,6 +418,7 @@ fn stream_then_keep(
     }
     let out = paths.source_video_part(vod.id, height, "mp4");
     vodscribe_core::clips::remux(&ffmpeg, &section.path, &out, duration, stop, |p| report(0.95 + p * 0.05))?;
+    lengthen(&state.db, &ffmpeg, vod.id, &out)?;
     record(&state.db, &state.videos, paths, vod.id, &out, stop)?;
     refile_kept(app, vod.id);
     // It's the kept video now.
@@ -464,6 +466,16 @@ fn refile_kept(app: &AppHandle, id: i64) {
     if let Some((path, duration)) = kept {
         crate::player::refile(app, id, Path::new(&path), duration);
     }
+}
+
+/// VOD `id` is as long as `file`, all of its video just downloaded, if its
+/// site said less (`Db::lengthen`). Before it's recorded, so that the player
+/// playing it as it downloaded plays all of it from then on (`refile_kept`).
+/// The file is read with the library let go.
+fn lengthen(db: &Mutex<Db>, ffmpeg: &Path, id: i64, file: &Path) -> Result<()> {
+    let length = local::length(ffmpeg, file);
+    db.lock().unwrap().lengthen(id, length)?;
+    Ok(())
 }
 
 /// Records `file`, just downloaded, as VOD `id`'s kept video, put in its

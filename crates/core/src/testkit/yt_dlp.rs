@@ -18,9 +18,10 @@
 //! started over), and a file already whole isn't downloaded again, as
 //! yt-dlp does. It fails as yt-dlp does for
 //! a link the site doesn't serve, and on request for one it refuses; or
-//! holds partway at a `Gate`. The network can go (`loses_network`), or one
-//! link be out of reach (`cant_reach`): then it says so of both a look-up
-//! and a download.
+//! holds partway at a `Gate`. A video can really run longer than its details
+//! say (`runs`), as sites' do, which give whole seconds. The network can go
+//! (`loses_network`), or one link be out of reach (`cant_reach`): then it says
+//! so of both a look-up and a download.
 //!
 //! A link served in pieces (HLS, `serves_pieces`) is written a line a piece,
 //! `piece 7`, so a test can tell what's missing. Pieces the site doesn't give
@@ -65,6 +66,8 @@ struct Site {
     /// What the next sections come in as: how long (0: with an error), what
     /// ffmpeg says.
     cuts: Arc<Mutex<VecDeque<(f64, String)>>>,
+    /// How long links' videos really are, where their details say otherwise.
+    runs: HashMap<String, f64>,
     /// Each download waits here once this far in (0 to 1), before it says so.
     hold: Option<(f64, Gate)>,
     /// Each look-up of a link's details (`-J`) waits here before it answers.
@@ -98,6 +101,7 @@ impl Default for Site {
             refuses: Vec::new(),
             pieces: HashMap::new(),
             cuts: Arc::default(),
+            runs: HashMap::new(),
             hold: None,
             chat_hold: None,
             chat_ends: None,
@@ -198,6 +202,11 @@ impl YtDlp {
     /// (`-rw_timeout`), and else waits for good.
     pub fn cuts_sections(&self, long: f64, says: &str) {
         self.site.lock().unwrap().cuts.lock().unwrap().push_back((long, says.into()));
+    }
+
+    /// The video at `url` really is `seconds` long, whatever its details say.
+    pub fn runs(&self, url: &str, seconds: f64) {
+        self.site.lock().unwrap().runs.insert(url.into(), seconds);
     }
 
     /// Each download from now waits at `gate` once it's begun, its first
@@ -350,7 +359,8 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
         return 1;
     };
     let url = info["webpage_url"].as_str().unwrap_or_default().to_string();
-    let duration = info["duration"].as_f64().unwrap_or(0.0);
+    let said = info["duration"].as_f64().unwrap_or(0.0);
+    let runs = site.runs.get(&url).copied();
     if site.refuses.contains(&url) && run.has("--download-sections") {
         // ffmpeg fetches a section: yt-dlp doesn't know why it failed.
         if speaks(&args) {
@@ -381,7 +391,12 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
     });
     let audio = run.has("--fixup") && run.after("--fixup").as_deref() == Some("never");
     let matroska = args.iter().any(|a| a.contains("-f matroska"));
-    let (from, to) = section.unwrap_or((0.0, duration));
+    let (from, mut to) = section.unwrap_or((0.0, runs.unwrap_or(said)));
+    if let Some(runs) = runs.filter(|_| section.is_some()) {
+        // yt-dlp ends a section where the details say the video ends; ffmpeg
+        // goes by the length it's told last (`-t`), and on to the video's end.
+        to = told_length(&args).map_or(to.min(said), |long| from + long).min(runs);
+    }
     let in_pieces = site.pieces.get(&url).filter(|_| section.is_none()).cloned();
     let mut media = if audio { Media::sound(to - from) } else { Media::video(to - from) };
     media.cut_from = Some((url, from));
@@ -470,6 +485,12 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
 /// wrong (yt-dlp has it say nothing otherwise).
 fn speaks(args: &[String]) -> bool {
     args.iter().any(|a| a.starts_with("ffmpeg_i:") && a.contains("-loglevel warning"))
+}
+
+/// The length the arguments for the ffmpeg fetching a section tell it.
+fn told_length(args: &[String]) -> Option<f64> {
+    let given = args.iter().find_map(|a| a.strip_prefix("ffmpeg_i:"))?;
+    given.rsplit_once(" -t ")?.1.split_whitespace().next()?.parse().ok()
 }
 
 /// The part file at `part`, `bytes` long: no media yet.

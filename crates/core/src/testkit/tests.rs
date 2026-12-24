@@ -385,6 +385,7 @@ fn a_fake_yt_dlp_serves_details_and_sections_of_a_vod() {
         ffmpeg: ffmpeg.path(),
         start,
         end,
+        to_end: false,
         matroska: true,
         sound_only: false,
     };
@@ -1168,6 +1169,7 @@ fn a_fake_yt_dlps_section_grows_as_its_bitrate_says() {
             ffmpeg: ffmpeg.path(),
             start: 120.0,
             end: 180.0,
+            to_end: false,
             matroska: true,
             sound_only: false,
         };

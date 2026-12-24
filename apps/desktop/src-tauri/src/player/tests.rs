@@ -309,6 +309,24 @@ fn a_vod_opened_plays_from_where_asked_playing_or_paused_as_asked() {
     assert!(app.screen().frame_shown() >= 600, "played on from 0:20");
 }
 
+/// A VOD whose video 0.7.3 kept, still only as long as its site said, is as
+/// long as that video once it's opened (core db.rs, `lengthen`), and the page
+/// is told.
+#[test]
+fn a_vod_opened_on_a_longer_video_kept_is_as_long_as_that() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "Day 3", 60.0);
+    let kept = app.paths().source_video(vod.id, "mp4");
+    std::fs::create_dir_all(app.paths().media()).unwrap();
+    Media::video(60.6).write(&kept);
+    app.db().set_media_path(vod.id, Some(&kept.to_string_lossy())).unwrap();
+    open(&app, vod.id, 10.0, false);
+    assert_eq!(app.db().vod(vod.id).unwrap().unwrap().info.duration, Some(60.6));
+    let told = app.heard("vod").into_iter().rfind(|v| v["id"] == vod.id).expect("the page told of it");
+    assert_eq!(told["duration"], 60.6);
+}
+
 /// The VOD open already, asked for again, is the same player moved there:
 /// it keeps the speed it was set to, where another VOD's opening starts a
 /// new one (player.rs `player_open`: "The one open for it already is kept,

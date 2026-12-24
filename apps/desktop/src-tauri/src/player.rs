@@ -188,7 +188,15 @@ pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) ->
         let coming = missing && state.videos.wanted(id);
         let file = if coming { None } else { crate::media::playable_file(&state.db.lock().unwrap(), id) };
         match file {
-            Some(file) => Player::open_file(&ffmpeg, file.as_ref()),
+            Some(file) => {
+                let player = Player::open_file(&ffmpeg, file.as_ref())?;
+                // A VOD whose video 0.7.3 kept is still as long as its site said.
+                let db = state.db.lock().unwrap();
+                if db.lengthen(id, Some(player.duration())).unwrap_or(false) {
+                    let _ = crate::emit_vod(app, &db, id);
+                }
+                Ok(player)
+            }
             None => streamed(app, &ffmpeg, id),
         }
     };
@@ -229,9 +237,10 @@ fn catch_up(native: &Native, db: &Mutex<Db>, id: i64) {
 /// video kept (`refile`).
 ///
 /// The risk: the length is the site's, not the file's (not known till it's
-/// all in); a video that turns out shorter ends early in the wait, and one
-/// longer is cut short till it's kept. What's in is read through a growing
-/// Matroska file, up to its last whole cluster less a second (`footage::Growing`).
+/// all in: `Db::lengthen`); a video that turns out shorter ends early in the
+/// wait, and one longer is cut short till it's kept. What's in is read
+/// through a growing Matroska file, up to its last whole cluster less a
+/// second (`footage::Growing`).
 fn streamed(app: &AppHandle, ffmpeg: &std::path::Path, id: i64) -> anyhow::Result<Player> {
     let state = app.state::<AppState>();
     let timeline = {

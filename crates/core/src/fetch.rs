@@ -224,12 +224,14 @@ pub enum Wanted<'a> {
     /// `matroska`, in Matroska, which can be read while it's written (`mkv`).
     /// `ffmpeg` reads it from the site: one from `tools::ffmpeg_for_links`.
     /// With `sound_only`, the picture isn't written (a stretch to transcribe,
-    /// from `audio_selector`).
+    /// from `audio_selector`). With `to_end`, `end` is where the site says the
+    /// video ends, and what there is past that is downloaded too (`PAST_END`).
     Section {
         selector: &'a str,
         ffmpeg: &'a Path,
         start: f64,
         end: f64,
+        to_end: bool,
         matroska: bool,
         sound_only: bool,
     },
@@ -244,6 +246,12 @@ impl Wanted<'_> {
         }
     }
 }
+
+/// How far past the end its site gives a video is downloaded, in seconds.
+/// Sites give lengths in whole seconds, up to a second or so short (by their
+/// videos: Twitch, Kick, YouTube and Dailymotion). No further: a stream still
+/// on has no end.
+const PAST_END: f64 = 10.0;
 
 /// The smallest stream that carries audio: audio-only when offered (YouTube,
 /// Twitch), otherwise the lowest quality muxed stream. Web streams only.
@@ -550,12 +558,20 @@ fn run(
         // Matroska keeps what ffmpeg's seek reads before `start` (from the
         // keyframe before it), where MP4 hides it, so the file's 0 wouldn't be
         // `start`: it's dropped (`-ss 0` on the output).
-        Wanted::Section { selector, ffmpeg, start, end, matroska, sound_only } => cmd
+        // yt-dlp ends every section where the site says the video does,
+        // whatever's asked for (`inf` too), so the last one's length is said
+        // to ffmpeg itself, after yt-dlp's own: of two `-t`, the later counts.
+        Wanted::Section { selector, ffmpeg, start, end, to_end, matroska, sound_only } => cmd
             .args(["-f", selector, "--merge-output-format", "mp4"])
             .arg("--download-sections")
             .arg(format!("*{start:.3}-{end:.3}"))
             .arg("--downloader-args")
-            .arg(format!("{} {}", ffmpeg_reading_links(proxy?.as_deref()), section::OPTIONS))
+            .arg(format!(
+                "{} {}{}",
+                ffmpeg_reading_links(proxy?.as_deref()),
+                section::OPTIONS,
+                if to_end { format!(" -t {:.3}", end - start + PAST_END) } else { String::new() }
+            ))
             // (From the VOD's start there's nothing before to drop, and the
             // copy, which can only start at a keyframe, would lose the first
             // one, a hair before 0, and the picture till the next.)

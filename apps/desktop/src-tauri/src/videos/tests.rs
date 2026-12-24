@@ -298,6 +298,52 @@ fn a_vod_a_clip_has_all_of_still_has_its_video_downloaded() {
     assert!(near(Media::read(Path::new(&file)).expect("its video").duration, 60.0));
 }
 
+/// A video that came as a section is kept to its end, past the length its
+/// site gives in whole seconds (videos.rs `stream_then_keep`: "an MP4 kept as
+/// its video"; core fetch.rs, `Wanted::Section`: "what there is past that is
+/// downloaded too").
+#[test]
+fn a_video_longer_than_its_site_says_is_kept_to_its_end() {
+    let app = TestApp::new();
+    let vod = a_rumble_vod(&app, "r1");
+    app.yt_dlp.runs(&vod.info.url, 60.6);
+    keep(&app, vod.id).unwrap();
+    assert_eq!(over(&app, vod.id)["error"], Value::Null);
+    let file = app.db().media_path(vod.id).unwrap().expect("its video recorded");
+    let long = Media::read(Path::new(&file)).expect("its video").duration;
+    assert!(near(long, 60.6), "{long} s of 60.6");
+}
+
+/// A VOD is as long as its video kept, once there is one, however it came,
+/// where its site said less (core db.rs, `lengthen`): the page is told, and a
+/// mark can go in its last moments.
+#[test]
+fn a_vod_is_as_long_as_its_video_kept() {
+    let app = TestApp::new();
+    for vod in [a_rumble_vod(&app, "r1"), a_youtube_vod(&app)] {
+        let site = &vod.info.platform;
+        app.yt_dlp.runs(&vod.info.url, 60.6);
+        keep(&app, vod.id).unwrap();
+        assert_eq!(over(&app, vod.id)["error"], Value::Null);
+        let told = app.heard("vod").into_iter().rfind(|v| v["id"] == vod.id).expect("the page told of it");
+        assert_eq!(told["duration"], 60.6, "{site}: its length");
+        app.invoke("add_mark", json!({ "vodId": vod.id, "time": 60.3, "kind": "highlight", "text": null })).unwrap();
+    }
+}
+
+/// A video that turns out shorter than its site says leaves its VOD as long
+/// as it was: marks and clips made by that length stay in it (core db.rs,
+/// `lengthen`: "Never shorter").
+#[test]
+fn a_video_shorter_than_its_site_says_leaves_the_vods_length() {
+    let app = TestApp::new();
+    let vod = a_rumble_vod(&app, "r1");
+    app.yt_dlp.runs(&vod.info.url, 59.5);
+    keep(&app, vod.id).unwrap();
+    assert_eq!(over(&app, vod.id)["error"], Value::Null);
+    assert_eq!(app.db().vod(vod.id).unwrap().unwrap().info.duration, Some(60.0));
+}
+
 /// Delete fetched video, pressed as a video that came as a section is copied
 /// into its kept file, leaves that section to it (videos.rs
 /// `stream_then_keep`: "The section stays till it's kept as the VOD's

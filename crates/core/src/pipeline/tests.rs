@@ -168,6 +168,23 @@ fn a_stretch_to_the_end_is_downloaded_as_a_section_to_the_vods_end() {
     assert_eq!(Media::read(&path).unwrap().duration, 300.0);
 }
 
+/// A stretch to the end has all there is to its VOD's end, where the length
+/// its site gave falls short of it, as the whole seconds sites give do
+/// (pipeline.rs `audio_for`: "One to the VOD's end runs to where its sound
+/// does"); one to a time before it ends there.
+#[test]
+fn a_stretch_to_the_end_has_all_a_vod_longer_than_its_site_says_has() {
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    site.fake.runs(&vod.info.url, 601.1);
+    for (end, long) in [(None, 301.1), (Some(330.0), 30.0)] {
+        let (found, _) = site.find(&vod, 300.0, end, None);
+        let Source::Section { path, .. } = found.unwrap() else { panic!("not a section") };
+        let has = Media::read(&path).unwrap().duration;
+        assert!((has - long).abs() < 1e-6, "to {end:?}: {has} s");
+    }
+}
+
 /// A request for all of a VOD downloads its whole audio straight away
 /// (pipeline.rs `audio_for`: "A request for all of it goes straight here.";
 /// fetch.rs `Wanted::Audio`).
@@ -521,6 +538,17 @@ fn all_of_a_vod_from_a_site_without_its_own_player_keeps_its_video() {
     assert_eq!(found.unwrap(), Source::Whole { path: path.clone(), downloaded: true });
     assert!(Media::read(&path).unwrap().video.is_some());
     assert_eq!(site.lib.db.media_path(vod.id).unwrap(), Some(path.to_string_lossy().into_owned()));
+}
+
+/// A VOD whose video is downloaded to transcribe all of it is as long as
+/// that video, where its site said less (db.rs `lengthen`).
+#[test]
+fn a_vod_is_as_long_as_the_video_kept_of_it() {
+    let mut site = Site::new();
+    let vod = site.vod("rumble", "v1");
+    site.fake.runs(&vod.info.url, 600.6);
+    site.find(&vod, 0.0, None, Some(&Playable::default())).0.unwrap();
+    assert_eq!(site.lib.db.vod(vod.id).unwrap().unwrap().info.duration, Some(600.6));
 }
 
 /// A video downloaded that doesn't play on this computer isn't kept: it's

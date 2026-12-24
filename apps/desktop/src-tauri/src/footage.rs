@@ -615,6 +615,8 @@ pub(crate) fn ensure_as(
         ffmpeg: &ffmpeg,
         start: from,
         end: to,
+        // All that's left of the VOD, as `section` ended it.
+        to_end: vod.info.duration.is_some_and(|d| end + footage::MARGIN >= d),
         matroska: true,
         sound_only: false,
     };

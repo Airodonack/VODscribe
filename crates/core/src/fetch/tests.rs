@@ -311,8 +311,15 @@ fn a_section_the_site_refused_is_tried_again_from_a_fresh_lookup() {
         let looked_up = yt_dlp::details("youtube", "noa29qsTc4g", &soured, "The test video", 70.0);
         fs::write(&site.info, looked_up.to_string()).unwrap();
         let (start, end) = (10.0, 40.0);
-        let wanted =
-            Wanted::Section { selector: "b", ffmpeg: ffmpeg.path(), start, end, matroska: true, sound_only: false };
+        let wanted = Wanted::Section {
+            selector: "b",
+            ffmpeg: ffmpeg.path(),
+            start,
+            end,
+            to_end: false,
+            matroska: true,
+            sound_only: false,
+        };
         let no = AtomicBool::new(false);
         download_or_reprobe(&site.yt_dlp, site.url, &site.info, &site.out, wanted, &no, |_| {})
     };
@@ -432,6 +439,7 @@ fn section(site: &Site) -> Result<PathBuf> {
         ffmpeg: ffmpeg.path(),
         start: 10.0,
         end: 40.0,
+        to_end: false,
         matroska: true,
         sound_only: false,
     };
@@ -616,6 +624,7 @@ fn a_section_is_not_downloaded_with_an_ffmpeg_that_checks_no_certificates() {
             ffmpeg: ffmpeg.path(),
             start: 10.0,
             end: 40.0,
+            to_end: false,
             matroska: true,
             sound_only: false,
         };
@@ -661,6 +670,7 @@ fn the_ffmpeg_yt_dlp_downloads_with_reads_only_https() {
         ffmpeg: ffmpeg.path(),
         start: 10.0,
         end: 40.0,
+        to_end: false,
         matroska: true,
         sound_only: false,
     };
