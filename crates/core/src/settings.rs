@@ -87,8 +87,8 @@ impl ClipCodec {
 }
 
 /// How much picture clips keep, for the size it costs (`clips::output_args`
-/// says what each is in each codec).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// says what each is in each codec), from the least to the most.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum ClipQuality {
     Proxy,

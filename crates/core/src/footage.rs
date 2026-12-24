@@ -2,14 +2,16 @@
 //! a VOD from a site and edits as they play (the app's own player), edits as
 //! they're rendered (`edits::render_pieces`), and clips cut from sites.
 //! First the VOD's own file, where it plays from one here (a file on this
-//! computer, or its video downloaded); then the file of any clip on its clip
-//! bar whose first piece covers the stretch; then a section downloaded for
-//! edits into the footage folder (`section`), a little longer than asked, so
-//! a piece grown a little needs no new download. Sections are named for the
-//! VOD and the stretch they hold. Those edits use of a downloaded video that's
-//! deleted are kept as sections too, copied from it (`keep`).
+//! computer, or its video downloaded); then a section downloaded for clips
+//! and edits into the footage folder (`section`), a little longer than asked,
+//! so a piece grown a little needs no new download; then the file of any clip
+//! on its clip bar whose first piece covers the stretch: last, as it's encoded
+//! already, maybe at a lower quality than what's made of it now. Sections are
+//! named for the VOD and the stretch they hold. Those edits use of a downloaded
+//! video that's deleted are kept as sections too, copied from it (`keep`).
 //! One still downloading (`Growing`) plays as far as it's in.
 
+use std::cmp::Reverse;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -93,8 +95,9 @@ fn picture_from(from: f64) -> f64 {
 enum Here {
     /// Its own file: a file's, or its kept video. It has all of it.
     Own(PathBuf),
-    /// Else each clip's file that begins with it, then each section: from
-    /// where it can play to where it ends (the VOD's time), and what it is.
+    /// Else each section, then each clip's file that begins with it, those of
+    /// the higher quality first: from where it can play to where it ends (the
+    /// VOD's time), and what it is.
     Files(Vec<(f64, f64, Source)>),
 }
 
@@ -143,20 +146,23 @@ fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
     if is_kept(&vod) {
         return Ok(Some(Here::Files(files)));
     }
-    for clip in clips_beginning_with(db, vod_id)? {
-        // Its first piece is what's at the file's 0, if long enough to play.
-        if let Some((from, to)) = spans(clip.start, clip.end).pop()
-            && let Some(path) = clip.file_path.map(PathBuf::from).filter(|p| p.is_file())
-        {
-            files.push((from, to, Source { path, offset: from, section: None }));
-        }
-    }
     for (path, from, to) in sections(dir, vod_id) {
         files.push((
             picture_from(from),
             to,
             Source { path, offset: from, section: Some(section_stem(vod_id, from, to)) },
         ));
+    }
+    let mut clips = clips_beginning_with(db, vod_id)?;
+    // (Before what a clip was made as was recorded, its quality isn't known.)
+    clips.sort_by_key(|clip| Reverse(clip.encoding.map(|e| e.quality)));
+    for clip in clips {
+        // Its first piece is what's at the file's 0, if long enough to play.
+        if let Some((from, to)) = spans(clip.start, clip.end).pop()
+            && let Some(path) = clip.file_path.map(PathBuf::from).filter(|p| p.is_file())
+        {
+            files.push((from, to, Source { path, offset: from, section: None }));
+        }
     }
     Ok(Some(Here::Files(files)))
 }
@@ -175,7 +181,8 @@ fn clips_beginning_with(db: &Db, vod_id: i64) -> Result<Vec<Clip>> {
     Ok(stmt.query_map([vod_id], |r| clip_from_row(r, db.files()))?.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The footage of `start`..`end` of VOD `vod_id`, if there is some here.
+/// The footage of `start`..`end` of VOD `vod_id`, if there is some here: the
+/// first file that has all of it, in `Here`'s order.
 pub fn find(db: &Db, dir: &Path, vod_id: i64, start: f64, end: f64) -> Result<Option<Source>> {
     let files = match here(db, dir, vod_id)? {
         None => return Ok(None),
@@ -193,8 +200,9 @@ pub fn find(db: &Db, dir: &Path, vod_id: i64, start: f64, end: f64) -> Result<Op
 
 /// Where the footage of `start`..`end` of VOD `vod_id` is here, in order:
 /// each stretch (from, to: the VOD's time) and the file it plays from, the
-/// one reaching furthest at each point (the VOD's own file, a clip's, a
-/// section, or `growing`, the section downloading, as far as it's in).
+/// one reaching furthest at each point (the VOD's own file, a section, a
+/// clip's, or `growing`, the section downloading, as far as it's in): of
+/// those reaching as far, the first of them.
 /// What none of them holds is left out: there the player waits.
 pub fn cover(
     db: &Db,
@@ -218,6 +226,7 @@ pub fn cover(
     while at < end - EPSILON {
         let here = files
             .iter()
+            .rev()
             .filter(|(from, to, _)| *from <= at + EPSILON && *to > at + EPSILON)
             .max_by(|a, b| a.1.total_cmp(&b.1));
         match here {

@@ -500,3 +500,23 @@ fn clipping_an_edit_s_stretch_whose_clip_was_made_in_an_older_encoding_makes_it_
     assert_eq!(picture_in(&app, &again), ("prores".into(), "mov".into()));
     assert_eq!(again.encoding, Some(made_with(PRORES, HIGH)));
 }
+
+/// A clip within the stretch of another made at a lower quality is cut from
+/// the VOD's footage, still here, and not from that clip's file: a High one of
+/// a Proxy file would look no better than that, and say it's High (core
+/// footage.rs's module doc: a clip's file comes "last, as it's encoded already,
+/// maybe at a lower quality than what's made of it now").
+#[test]
+fn a_clip_within_another_of_a_lower_quality_is_cut_from_the_vods_footage() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "Test video", 600.0);
+    clips_are(&app, H264, PROXY);
+    app.make_clip(vod.id, "0:10", "0:50");
+    clips_are(&app, H264, HIGH);
+    let within = app.make_clip(vod.id, "0:20", "0:30");
+    assert_eq!(within.encoding, Some(made_with(H264, HIGH)));
+    let runs = app.ffmpeg.runs();
+    let encode = runs.iter().rfind(|args| args.iter().any(|a| a == "-crf")).expect("an encode");
+    let input = encode.iter().skip_while(|a| *a != "-i").nth(1).expect("its input");
+    assert!(Path::new(input).starts_with(app.paths().source_footage()), "cut from {input}");
+}

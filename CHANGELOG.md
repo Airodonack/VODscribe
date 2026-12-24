@@ -208,6 +208,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A failed drag spares an earlier one. Files still being made for the first drag were lost if the second shared a stretch with it and couldn't be made.
   - Clips of deleted videos stay. Changing a clip whose video was deleted or moved could replace its file with black and silence; it now says the video is gone and keeps the clip from before.
   - Clips and edits survive missing drives. With the drive of their files away, or a library restored without them, clips left their bars, and an edit rendered again could turn black where a video was.
+  - Clips inside clips keep their quality. One within another's stretch was made from that clip's file, Proxy or not, though the VOD's own footage was still there.
   - Clips outlast VODs their site deletes. Dragged or clipped again after a change in Settings › Encoding, a clip whose VOD couldn't be downloaded any more became an error, though its file was there.
   - Clips no longer wait for nothing. One could show as waiting or being made with nothing making it, until VODscribe restarted; clipping its stretch again or dragging it now makes it.
   - A failed delete keeps the clip. One the library couldn't record, on a full disk say, brought the clip back without its file.

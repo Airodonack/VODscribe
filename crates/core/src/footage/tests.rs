@@ -9,37 +9,33 @@ use crate::db::ClipStatus;
 use crate::edits::tests::info;
 use crate::testkit::{Ffmpeg, Media};
 
-/// Footage is the VOD's own file first, then a clip's file covering the
-/// stretch, then a section downloaded for edits, never a part file
+/// Footage is the VOD's own file first, then a section downloaded for clips
+/// and edits, never a part file, then the file of a clip covering the stretch
 /// (footage.rs's module doc: "First the VOD's own file, where it plays from
-/// one here (a file on this computer, or its video downloaded); then the
-/// file of any clip on its clip bar whose first piece covers the stretch;
-/// then a section downloaded for edits").
+/// one here (a file on this computer, or its video downloaded); then a section
+/// downloaded for clips and edits …; then the file of any clip on its clip bar
+/// whose first piece covers the stretch: last, as it's encoded already").
 #[test]
-fn footage_is_the_vods_file_a_clips_or_a_section() {
+fn footage_is_the_vods_file_a_section_or_a_clips() {
     let dir = crate::TempDir::new("footage");
     let db = Db::open(&dir.join("library.sqlite")).unwrap();
     let vod = db.add_vod(&info("x")).unwrap().0.id;
     assert_eq!(find(&db, &dir, vod, 10.0, 20.0).unwrap(), None, "nothing yet");
 
-    // A section downloaded for edits: 5 s to 50 s.
+    // A clip's file: 8 s to 30 s.
+    let clip = db.add_clip(vod, 8.0, 30.0, "c", true).unwrap().id;
+    let file = made(&db, clip);
+    let clips = Source { path: file, offset: 8.0, section: None };
+    assert_eq!(find(&db, &dir, vod, 20.0, 30.0).unwrap(), Some(clips.clone()));
+
+    // A section downloaded: 5 s to 50 s.
     let section = dir.join(format!("{}.mkv", section_stem(vod, 5.0, 50.0)));
     fs::write(&section, b"x").unwrap();
     fs::write(dir.join(format!("{}.part.mkv", section_stem(vod, 0.0, 600.0))), b"x").unwrap();
-    assert_eq!(
-        find(&db, &dir, vod, 20.0, 30.0).unwrap(),
-        Some(Source { path: section.clone(), offset: 5.0, section: Some(section_stem(vod, 5.0, 50.0)) })
-    );
+    let fetched = Source { path: section, offset: 5.0, section: Some(section_stem(vod, 5.0, 50.0)) };
+    assert_eq!(find(&db, &dir, vod, 20.0, 30.0).unwrap(), Some(fetched), "encoded again from the clip's file");
     assert_eq!(find(&db, &dir, vod, 40.0, 60.0).unwrap(), None, "past its end (and not a part file)");
-    assert_eq!(find(&db, &dir, vod, 10.0, 20.0).unwrap(), None, "maybe before its first keyframe");
-
-    // A clip's file covering the stretch comes first.
-    let clip = db.add_clip(vod, 8.0, 30.0, "c", true).unwrap();
-    let file = db.files().clip_file(clip.id, "mp4");
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, b"x").unwrap();
-    db.set_clip_file(clip.id, 8.0, 30.0, ClipStatus::Ready, Some(&file.to_string_lossy()), None).unwrap();
-    assert_eq!(find(&db, &dir, vod, 20.0, 30.0).unwrap(), Some(Source { path: file, offset: 8.0, section: None }));
+    assert_eq!(find(&db, &dir, vod, 10.0, 20.0).unwrap(), Some(clips), "maybe before the section's first keyframe");
 
     // The VOD's own file, before both.
     let own = db.files().source_video(vod, "mp4");
@@ -47,6 +43,40 @@ fn footage_is_the_vods_file_a_clips_or_a_section() {
     fs::write(&own, b"x").unwrap();
     db.set_media_path(vod, Some(&own.to_string_lossy())).unwrap();
     assert_eq!(find(&db, &dir, vod, 20.0, 30.0).unwrap(), Some(Source { path: own, offset: 0.0, section: None }));
+}
+
+/// Of several clips' files that have a stretch, the one of the highest
+/// quality is its footage, wherever it is on the clip bar; one made before
+/// that was recorded is the last (footage.rs `Here`: "those of the higher
+/// quality first"). An edit plays and renders a stretch from the one reaching
+/// furthest (`cover`), and that same one of those reaching as far; or from
+/// the section, if it reaches as far, as one does at the VOD's end.
+#[test]
+fn of_clips_files_the_one_of_the_highest_quality_is_footage() {
+    use crate::settings::{ClipEncoding, ClipQuality};
+    let dir = crate::TempDir::new("footage-quality");
+    let db = Db::open(&dir.join("library.sqlite")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let of = |quality: Option<ClipQuality>| {
+        let clip = db.add_clip(vod, 10.0, 60.0, "c", true).unwrap().id;
+        let path = made(&db, clip);
+        db.set_made_as(clip, quality.map(|quality| ClipEncoding { quality, ..Default::default() })).unwrap();
+        Source { path, offset: 10.0, section: None }
+    };
+    let found = || find(&db, &dir, vod, 20.0, 30.0).unwrap();
+    let played = || cover(&db, &dir, vod, 20.0, 60.0, None).unwrap();
+    let unknown = of(None);
+    assert_eq!((found(), played()), (Some(unknown.clone()), vec![(20.0, 60.0, unknown)]));
+    for quality in [ClipQuality::Proxy, ClipQuality::High] {
+        let best = of(Some(quality));
+        assert_eq!((found(), played()), (Some(best.clone()), vec![(20.0, 60.0, best)]), "{quality:?}");
+    }
+    let high = found();
+    of(Some(ClipQuality::Standard));
+    assert_eq!(found(), high, "the one made last");
+    let section = dir.join(format!("{}.mkv", section_stem(vod, 0.0, 60.0)));
+    fs::write(&section, b"x").unwrap();
+    assert_eq!(played().into_iter().map(|(_, _, source)| source.path).collect::<Vec<_>>(), [section]);
 }
 
 /// Clip `clip`'s file, made of it as it is now.
