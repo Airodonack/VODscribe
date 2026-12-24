@@ -158,6 +158,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A held key is one undo. Moving a cut, chapter, highlight or piece's edge with , or . held pushed earlier changes out of undo's reach.
   - Undo leaves the right mark selected. Another could be selected in its place after Ctrl+Z (⌘Z), and Delete then took that one.
   - Delete after Ctrl+Z takes what's shown. Pressed right after undoing in an edit (⌘Z on a Mac), it could take out other footage.
+  - Undoing a trim deselects the piece. It stayed selected at its old length, so Delete could take the start of the next piece with it.
   - Cutting leaves what you select next. A clip picked, or a stretch selected with I and O, just after Ctrl+X (⌘X) was let go, and a stretch cut just before opening another VOD or edit stayed in its edit.
   - Delete after Ctrl+X takes nothing more. Pressed right after cutting in an edit (⌘X on a Mac), it also removed the piece at the playhead.
   - Quick cuts take the right footage. Ctrl+X (⌘X), Delete, Split or Clip pressed before a cut in an edit finished could act on the wrong stretch.

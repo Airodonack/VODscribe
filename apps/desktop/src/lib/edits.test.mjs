@@ -12,6 +12,7 @@ const fakes = {
   "./nav.svelte": `export const nav = { forget() {} };`,
   "./clips.svelte": `export const clips = { reload() {} };`,
   "./cuts.svelte": `export const cuts = globalThis.fake.cuts;`,
+  "./selection.svelte": `export const snippets = { keep() {} };`,
   "./toasts.svelte": `export const toast = { error: () => 0, drop() {} };`,
 };
 const hooks = `

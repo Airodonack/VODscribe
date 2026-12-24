@@ -158,6 +158,7 @@ const settle = async () => {
 const { cuts, markKey } = await import("./cuts.svelte.ts");
 const { clips } = await import("./clips.svelte.ts");
 const { edits } = await import("./edits.svelte.ts");
+const { snippets } = await import("./selection.svelte.ts");
 const { toast } = await import("./toasts.svelte.ts");
 const { readAgain, undoOf, undoRedo } = await import("./undo.ts");
 const { events } = await import("./api.ts");
@@ -259,6 +260,45 @@ test("Delete right after Ctrl+Z goes by the pieces the undo put back", async () 
   undoRedo(false, EDIT);
   const seen = await edits.inTurn(async () => edits.pieces.map((p) => p.start));
   assert.deepEqual(seen, [0]);
+});
+
+// edits.svelte.ts `reload`: "With its pieces changed, what's selected or picked on its timeline is let go".
+test("Ctrl+Z of a piece's trim lets go of the piece selected, whose time is another's now", async () => {
+  for (const take of [
+    () => cuts.edgeHandled(11, { start: 0, end: 30 }, "end"),
+    () => snippets.set([{ kind: "segment", start: 0, end: 30 }]),
+  ]) {
+    cuts.doc = EDIT;
+    await edits.trim(11, 0, 30);
+    take();
+    undoRedo(false, EDIT);
+    await settle();
+    // What Delete goes by.
+    assert.deepEqual([cuts.selection, cuts.selectedEdge, cuts.piece, snippets.items], [null, null, null, []]);
+  }
+});
+
+test("the VOD shown keeps its selection when undo takes a stretch back out of an edit open behind it", async () => {
+  step("Piece added", { pieces: [...library.pieces, { id: 12, vod_id: 1, start: 70, end: 80 }] });
+  await edits.reload(1);
+  cuts.selection = { start: 5, end: 10 };
+  const undo = changes.undo;
+  // What it changed is the edit, though it was added from the VOD.
+  changes.undo = () => undo({ view: EDIT });
+  undoRedo(false, { kind: "vod", id: 1 });
+  await settle();
+  changes.undo = undo;
+  assert.deepEqual(cuts.selection, { start: 5, end: 10 });
+  cuts.clearSelection();
+});
+
+test("Ctrl+Z of a change that leaves an edit's pieces alone leaves what's selected", async () => {
+  await clips.rename(8, "The landing");
+  cuts.selection = { start: 5, end: 10 };
+  undoRedo(false, EDIT);
+  await settle();
+  assert.deepEqual(cuts.selection, { start: 5, end: 10 });
+  cuts.clearSelection();
 });
 
 // undo.ts `readAgain`: "Once for the undo's answer and for the app's news of it ..., whichever comes first."

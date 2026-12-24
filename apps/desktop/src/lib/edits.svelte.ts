@@ -12,6 +12,7 @@ import { nav } from "./nav.svelte";
 import { api, events, type Edit, type EditPiece, type EditView, type Fetching, type Put } from "./api";
 import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
+import { snippets } from "./selection.svelte";
 import { toast } from "./toasts.svelte";
 import { inTurn } from "./writes";
 
@@ -33,6 +34,9 @@ export const putOf = (s: Stretch): Put =>
   s.highlight
     ? { kind: "highlight", vodId: s.vodId, start: s.start, end: s.end, title: s.title ?? "Highlight" }
     : { kind: "range", vodId: s.vodId, start: s.start, end: s.end, title: s.title };
+
+/** What `pieces` play, to tell whether the timeline has changed. */
+const playedBy = (pieces: EditPiece[]) => JSON.stringify(pieces.map((p) => [p.vod_id, p.start, p.end]));
 
 class Edits {
   list = $state.raw<Edit[]>([]);
@@ -236,10 +240,19 @@ class Edits {
   }
 
   /** Loads edit `id` again (undo or redo changed it), if it's in the list or
-   *  open; resolves once it's shown. */
+   *  open; resolves once it's shown. With its pieces changed, what's selected
+   *  or picked on its timeline is let go: the times are other footage's now.
+   *  (Over an open edit a search result can show a VOD, whose timeline it is.) */
   async reload(id: number): Promise<void> {
     cuts.justCut = false;
-    if (id === this.openId) return this.#load(id);
+    if (id === this.openId) {
+      const was = playedBy(this.pieces);
+      await this.#load(id);
+      if (id !== this.openId || playedBy(this.pieces) === was || !cuts.isOf({ kind: "edit", id })) return;
+      cuts.clearSelection();
+      snippets.keep((i) => i.kind !== "segment");
+      return;
+    }
     if (!this.list.some((e) => e.id === id)) return;
     const since = this.#serial;
     const view = await api.getEdit(id).catch(() => null);
