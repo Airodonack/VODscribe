@@ -105,8 +105,8 @@ export default {
       },
       10_000,
     );
-    await app.focus('input[aria-label="Search"]');
-    await until("the results, the box focused", async () => (await search()).rows > 0, 10_000);
+    await app.click('input[aria-label="Search"]');
+    await until("the results, the box clicked", async () => (await search()).rows > 0, 10_000);
     await app.js(`document.getElementById("e2e-room").remove()`);
     await app.type('input[aria-label="Search"]', "");
     await until("the results gone", async () => !(await search()).rows, 10_000);

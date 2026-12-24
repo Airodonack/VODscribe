@@ -131,8 +131,9 @@
   let results = $state.raw<(SearchResponse & { asked: typeof asking }) | null>(null);
   let searchError = $state<string | null>(null);
   // The results set aside for the VOD under them (a match double-clicked),
-  // the words kept in the box: back again when the box is focused or
-  // edited, a VOD is picked from the list, or Back takes them there.
+  // the words kept in the box: back again when the box is clicked or edited,
+  // Enter or the search key is pressed, a VOD is picked from the list, or Back
+  // takes them there. Not as Tab goes through the box.
   let aside = $state(false);
   const showResults = $derived(!aside && (results !== null || searchError !== null));
   /** A search of `q` in one text, to compare it by. */
@@ -1050,8 +1051,8 @@
             placeholder="Search for a phrase…"
             bind:value={query}
             bind:this={searchInput}
-            onfocus={() => (aside = false)}
             onclick={() => (aside = false)}
+            onkeydown={(e) => e.key === "Enter" && (aside = false)}
             oninput={() => (aside = false)}
             aria-label="Search"
             autocorrect="off"

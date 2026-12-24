@@ -119,6 +119,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Reordering the library reorders search results. They kept the old order until the next search.
   - Search results always show. The list could fail to appear when two matches began in the same transcript line.
   - A double-clicked search match lights up. The line or message found in the transcript or chat was meant to flash, and never did.
+  - Tab leaves the transcript showing. Going through the search box with it put the last search's results in the transcript's place.
   - A zero window finds nothing. A search with within:0 runs and finds nothing, instead of asking for a length of time.
   - Escape keeps the search's words. In the search box it emptied the box and left the results, and the words couldn't be cleared.
   - Stalled chats no longer block others. A chat whose site went quiet halfway, as when the computer slept, kept every other VOD's from coming until the next start.
