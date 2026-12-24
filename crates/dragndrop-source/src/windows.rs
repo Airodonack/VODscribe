@@ -45,7 +45,7 @@ use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -614,13 +614,20 @@ fn data_object(
     Ok((drag, data.into()))
 }
 
-/// Whether the left mouse button is down now. A drag begun with no button
+/// Whether the main mouse button is down now. A drag begun with no button
 /// held never ends as one (it's let go at once where the pointer is): the
 /// release may have come in the moment between the press and the drag's
 /// start. See [`crate::ReleasedEarly`].
 pub fn button_held() -> bool {
-    // SAFETY: a plain query.
-    unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) < 0 }
+    // SAFETY: plain queries.
+    unsafe { GetAsyncKeyState(main_button(GetSystemMetrics(SM_SWAPBUTTON) != 0).0.into()) < 0 }
+}
+
+/// The main button as GetAsyncKeyState knows it, which tells of the mouse's
+/// own buttons: the right one where the two are `swapped` in Windows'
+/// settings. (Messages, and the drag itself, call that one the left.)
+fn main_button(swapped: bool) -> VIRTUAL_KEY {
+    if swapped { VK_RBUTTON } else { VK_LBUTTON }
 }
 
 /// One drag's files, and what it carries for `DoDragDrop`.
@@ -872,5 +879,14 @@ mod tests {
         assert!(copied(true, None).delivered && copied(true, None).copied);
         assert!(!copied(false, None).delivered, "its own Cancel");
         assert_eq!(copied(true, Some("blocked".into())).failure, Some(Failure::Failed("blocked".into())));
+    }
+
+    /// Where the mouse's buttons are swapped, the button a drag is made with
+    /// is the mouse's right one: looked for as the left, it never was down,
+    /// and nothing could be dragged out.
+    #[test]
+    fn the_main_button_is_the_right_one_where_they_are_swapped() {
+        assert_eq!(main_button(false), VK_LBUTTON);
+        assert_eq!(main_button(true), VK_RBUTTON);
     }
 }

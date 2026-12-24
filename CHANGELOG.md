@@ -240,6 +240,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Files left to delete survive a move. A deleted clip's file that Windows had open stayed for good if VODscribe's folder was moved before it next started.
   - Failed copies in Dolphin leave nothing. A clip whose copy into a folder was cut short, by a full disk or by quitting, left a hidden file there.
   - Dropped clips no longer close VODscribe. On Linux with X11, an app whose window closed as it took the clip closed VODscribe too.
+  - Clips drag out with swapped buttons. On Windows, nothing could be dragged out while the mouse's buttons were swapped in Settings.
   - A crash no longer mislabels videos. A crash just as a clip or edit was finished could show it as changed since when it wasn't, or as up to date when it wasn't.
   - Paused requests show their whole waveform. A request paused or failed after its audio came showed levels only up to where it stopped.
   - Kept videos show their whole waveform. One transcribed in part before its video was kept had none elsewhere, and a file replaced by another kept the old one's.
