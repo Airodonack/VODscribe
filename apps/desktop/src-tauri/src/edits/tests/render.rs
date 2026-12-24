@@ -605,7 +605,6 @@ fn dragging_a_rendered_edit_out_gives_its_video_under_its_title() {
 /// `drag_name`: "an edit's … its title, a clip its VOD's date, title and
 /// range").
 #[test]
-#[ignore = "disagreement: an edit of one piece is handed out under its VOD's date, title and range, not its title"]
 fn an_edit_of_one_piece_is_handed_out_under_its_title_too() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);

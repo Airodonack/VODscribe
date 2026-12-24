@@ -1825,7 +1825,8 @@ pub(crate) fn drag_name(db: &Db, format: vodscribe_core::settings::ClipFormat, i
         let own = clip.file_path.as_deref().filter(|_| clip.status == ClipStatus::Ready);
         let made = own.and_then(|p| Path::new(p).extension()).map(|e| e.to_string_lossy().into_owned());
         let pieces = db.edit_pieces(id)?;
-        if !vodscribe_core::edits::cut_whole(&pieces) {
+        // (A listed edit of one piece is an edit all the same.)
+        if db.is_snippet(id)? == Some(false) || !vodscribe_core::edits::cut_whole(&pieces) {
             let audio_only = pieces.iter().all(|p| db.vod(p.vod_id).ok().flatten().is_some_and(|v| v.audio_only));
             let title = db.clip_title(id)?.unwrap_or_default();
             let ext = made.unwrap_or_else(|| clips::extension(audio_only, format).into());
