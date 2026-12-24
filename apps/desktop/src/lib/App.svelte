@@ -46,7 +46,7 @@
   import { cuts } from "./cuts.svelte";
   import { clips } from "./clips.svelte";
   import { toast } from "./toasts.svelte";
-  import { undoRedo as undoRedoIn } from "./undo";
+  import { readAgain, undoRedo as undoRedoIn } from "./undo";
   import Toast from "./Toast.svelte";
   import AnnotationsOffer from "./AnnotationsOffer.svelte";
   import ResolveNote from "./ResolveNote.svelte";
@@ -457,18 +457,7 @@
       .catch(() => {});
     unlisten.push(updates.start());
     // A document put back by undo or redo: what shows it loads it again.
-    unlisten.push(
-      await events.restored((doc) => {
-        if (doc.kind === "edit") {
-          edits.reload(doc.id);
-          cuts.reload(doc);
-          clips.reload(doc);
-        } else {
-          cuts.reload(doc);
-          clips.reload(doc);
-        }
-      }),
-    );
+    unlisten.push(await events.restored(readAgain));
     // What this computer plays, for videos kept from other sites; in the background.
     void savePlayable();
     if (!DEMO) {

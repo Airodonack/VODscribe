@@ -19,7 +19,6 @@ import { clearsMark, clearsStretch, snippets, stretchMade } from "./selection.sv
 import { changed, shownMarks, sourceOf, type MarkSources } from "./markSources";
 import { layers } from "./layers.svelte";
 import { toast } from "./toasts.svelte";
-import { saving } from "./writes";
 
 class Cuts {
   /** Whose marks these are: a VOD's or an edit's. */
@@ -181,23 +180,27 @@ class Cuts {
   }
 
   /** Loads `doc`'s marks again (undo or redo changed them, or an edit's
-   *  pieces moved), if it's the one open. */
-  reload(doc: Doc) {
-    if (this.doc && docKey(this.doc) === docKey(doc)) this.#reload();
+   *  pieces moved), if it's the one open; resolves once they're shown. */
+  async reload(doc: Doc): Promise<void> {
+    if (this.doc && docKey(this.doc) === docKey(doc)) await this.#reload();
   }
 
-  #reload() {
+  /** The marks' reading asked for last (`#reload`). */
+  #reading: Promise<void> = Promise.resolve();
+
+  /** Reads the marks; resolves once they're shown, or those asked for since in their place. */
+  #reload(): Promise<void> {
     const doc = this.doc;
-    if (doc === null) return;
+    if (doc === null) return Promise.resolve();
     const mine = ++this.#seq;
     const changes = this.#changes;
     const read = () => (doc.kind === "vod" ? api.listMarks(doc.id) : api.editMarks(doc.id));
     // Read without a change made on screen (a mark moved on, its key held),
     // they'd put it back: read once those made are saved, and again if one
     // was made meanwhile.
-    this.#saved.then(read).then(
+    return (this.#reading = this.#saved.then(read).then(
       (list) => {
-        if (mine !== this.#seq) return;
+        if (mine !== this.#seq) return this.#reading;
         if (changes !== this.#changes) return this.#reload();
         this.all = list;
         this.read = true;
@@ -208,11 +211,11 @@ class Cuts {
         if (!there(this.fresh)) this.fresh = null;
       },
       (e) => {
-        if (mine !== this.#seq) return;
+        if (mine !== this.#seq) return this.#reading;
         this.error = String(e);
         this.read = true;
       },
-    );
+    ));
   }
 
   /** How many changes were made on screen (`#save`, `#put`), and those sent all saved, or failed. */
@@ -224,7 +227,7 @@ class Cuts {
     this.acted();
     this.error = null;
     this.#changes++;
-    const done = saving(change).catch((e) => {
+    const done = change.catch((e) => {
       this.error = String(e);
       this.#reload();
     });
@@ -250,7 +253,7 @@ class Cuts {
 
   /** Adds a mark of `kind` to `doc` (a VOD's or an edit's) at `start`. */
   #addTo = (doc: Doc, start: number, kind: MarkKind) =>
-    saving(doc.kind === "vod" ? api.addMark(doc.id, start, kind) : api.addEditMark(doc.id, start, kind));
+    doc.kind === "vod" ? api.addMark(doc.id, start, kind) : api.addEditMark(doc.id, start, kind);
 
   /** Whether `doc`'s marks are the ones shown (it may have been left and opened again since). */
   #showing = (doc: Doc) => this.doc !== null && docKey(this.doc) === docKey(doc);

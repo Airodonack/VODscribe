@@ -73,7 +73,7 @@ globalThis.fake = {
       { edit: edit(stretch[0], "none"), pieces: [] }
     ),
     /** @param {number} id */
-    removeFromEdit: (id) => ((removedFrom = id), later("removeFromEdit")()),
+    removeFromEdit: (id) => inOrder(() => ((removedFrom = id), later("removeFromEdit")())),
   },
   events: {
     edit: on("edit"),
@@ -93,7 +93,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const edit = (id, status, title = "Edit") => ({ id, title, status, snippet_of: null, vod_ids: [] });
 
 const { edits } = await import("./edits.svelte.ts");
-const { saving } = await import("./writes.ts");
+const { inOrder, saving } = await import("./writes.ts");
 
 test("news of an edit that came before the list answers isn't undone by the list", async () => {
   edits.start();

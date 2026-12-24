@@ -13,7 +13,7 @@ import { api, events, type Edit, type EditPiece, type EditView, type Fetching, t
 import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
 import { toast } from "./toasts.svelte";
-import { inTurn, saving } from "./writes";
+import { inTurn } from "./writes";
 
 /** A stretch of a VOD dropped on an edit, and its name if it was a clip's;
  *  `clip` if it's a clip of the clip bar, which an edit takes as itself (a
@@ -270,26 +270,31 @@ class Edits {
     if (this.openId !== null) this.#load(this.openId);
   }
 
-  /** Loads edit `id` again (undo or redo changed it), if it's in the list or open. */
-  reload(id: number) {
+  /** Loads edit `id` again (undo or redo changed it), if it's in the list or
+   *  open; resolves once it's shown. */
+  async reload(id: number): Promise<void> {
     cuts.justCut = false;
-    if (id === this.openId) this.#load(id);
-    else if (this.list.some((e) => e.id === id)) {
-      const since = this.#serial;
-      api.getEdit(id).then(
-        (view) => this.#current(id, since) && this.#put(view.edit),
-        () => {},
-      );
-    }
+    if (id === this.openId) return this.#load(id);
+    if (!this.list.some((e) => e.id === id)) return;
+    const since = this.#serial;
+    const view = await api.getEdit(id).catch(() => null);
+    if (view && this.#current(id, since)) this.#put(view.edit);
   }
 
-  #load(id: number) {
+  /** The open edit's reading asked for last (`#load`). */
+  #loading: Promise<void> = Promise.resolve();
+
+  /** Loads edit `id`; resolves once it's shown, or one asked for since in its place. */
+  #load(id: number): Promise<void> {
     const mine = ++this.#seq;
     const since = this.#serial;
-    api.getEdit(id).then(
-      (view) => mine === this.#seq && this.#show(view, since),
-      (e) => mine === this.#seq && (this.error = String(e)),
-    );
+    return (this.#loading = api.getEdit(id).then(
+      (view) => (mine === this.#seq ? this.#show(view, since) : this.#loading),
+      (e) => {
+        if (mine !== this.#seq) return this.#loading;
+        this.error = String(e);
+      },
+    ));
   }
 
   /** Shows `view`, a command's answer to one sent when the news was at
@@ -320,7 +325,7 @@ class Edits {
     cuts.justCut = false;
     const since = this.#serial;
     try {
-      this.#show(await saving(action), since);
+      this.#show(await action, since);
       this.error = null;
       return true;
     } catch (e) {

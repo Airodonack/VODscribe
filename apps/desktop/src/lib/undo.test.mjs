@@ -7,9 +7,12 @@ import { test } from "node:test";
 
 // undo.ts?demo is a second copy of it, loaded as on the website's demo.
 const fakes = {
-  "./api": `export const api = globalThis.fake.api;`,
+  "./api": `export const api = globalThis.fake.api, docKey = (d) => d.kind + ":" + d.id;`,
   "./demo": `export const DEMO = false;`,
   "./toasts.svelte": `export const toast = globalThis.fake.toast;`,
+  "./cuts.svelte": `export const cuts = { reload: async () => {} };`,
+  "./clips.svelte": `export const clips = { reload: async () => {} };`,
+  "./edits.svelte": `export const edits = { reload: async () => {} };`,
 };
 const hooks = `
 const fakes = ${JSON.stringify(fakes)};
@@ -31,11 +34,13 @@ const asked = [];
 const answers = { undo: null, redo: null };
 /** The messages shown, each with its button. @type {{ message: string, action?: { label: string, run: () => void } }[]} */
 const shown = [];
-/** @param {"undo" | "redo"} what */
-const answer = (what) => async (/** @type {{ kind: string, id: number }} */ doc) => {
-  asked.push(`${what} ${doc.kind} ${doc.id}`);
-  return answers[what];
-};
+const { inOrder } = await import("./writes.ts");
+/** In line with the changes asked for, as api.ts sends them. @param {"undo" | "redo"} what */
+const answer = (what) => (/** @type {{ kind: string, id: number }} */ doc) =>
+  inOrder(async () => {
+    asked.push(`${what} ${doc.kind} ${doc.id}`);
+    return answers[what];
+  });
 globalThis.fake = {
   api: { undo: answer("undo"), redo: answer("redo") },
   toast: { show: (/** @type {string} */ message, /** @type {any} */ action) => shown.push({ message, action }) },
@@ -50,15 +55,14 @@ const fresh = () => {
 const said = () => shown.map((s) => [s.message, s.action?.label]);
 
 const { undoRedo, undoIn } = await import("./undo.ts");
-const { saving } = await import("./writes.ts");
 
-// undo.ts `undoRedo`: "after the changes still being saved (writes.ts), so
-// it's never one from before them"; 0.7.1 Fixes: "Undo undoes the latest change."
+// undo.ts `undoRedo`: "in line with the changes still being saved (writes.ts),
+// so it's never one from before them"; 0.7.1 Fixes: "Undo undoes the latest change."
 test("Ctrl+Z right after a change waits for the change to be saved", async () => {
   fresh();
   /** @type {() => void} */
   let saved = () => {};
-  saving(new Promise((resolve) => (saved = () => resolve(undefined))));
+  void inOrder(() => new Promise((resolve) => (saved = () => resolve(undefined))));
   undoRedo(false, { kind: "vod", id: 1 });
   await settle();
   // Asked now, the app could take the undo before the change and undo the one before it.
@@ -68,12 +72,12 @@ test("Ctrl+Z right after a change waits for the change to be saved", async () =>
   assert.deepEqual(asked, ["undo vod 1"]);
 });
 
-// writes.ts `saved`: "Resolves once every change sent so far has been answered, or failed."
+// writes.ts `last`: "The last change asked for, over once it's answered", or failed.
 test("a change that fails to save still lets the undo through", async () => {
   fresh();
   /** @type {(e: Error) => void} */
   let failed = () => {};
-  saving(new Promise((_, reject) => (failed = reject)));
+  inOrder(() => new Promise((_, reject) => (failed = reject))).catch(() => {});
   undoRedo(true, { kind: "vod", id: 1 });
   failed(new Error("gone"));
   await settle();

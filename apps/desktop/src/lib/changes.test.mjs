@@ -1,0 +1,238 @@
+// Changes made one after another, and undo among them: the real stores,
+// writes.ts, undo.ts and api.ts, with the shell faked as a busy app, which
+// may take the commands waiting for its library in any order (the newest first here).
+// node --test apps/desktop/src/lib/changes.test.mjs
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { beforeEach, test } from "node:test";
+
+const fakes = {
+  "@tauri-apps/api/core": `export const invoke = (...a) => globalThis.shell.invoke(...a);
+    export const convertFileSrc = (path) => path, isTauri = () => true;`,
+  "@tauri-apps/api/event": `export const listen = (...a) => globalThis.shell.listen(...a);`,
+};
+const hooks = `
+import { existsSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { readFile } from "node:fs/promises";
+import { compileModule } from ${JSON.stringify(import.meta.resolve("svelte/compiler"))};
+const fakes = ${JSON.stringify(fakes)};
+export async function resolve(specifier, context, next) {
+  if (fakes[specifier])
+    return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
+  if (!/^\\.\\.?\\//.test(specifier) || !context.parentURL?.includes("/src/lib/")) return next(specifier, context);
+  const url = new URL(specifier, context.parentURL);
+  return next(/\\.(ts|mjs)$/.test(specifier) || existsSync(url) ? specifier : specifier + ".ts", context);
+}
+export async function load(url, context, next) {
+  if (!url.includes("/src/lib/") || !url.endsWith(".ts")) return next(url, context);
+  const source = stripTypeScriptTypes(await readFile(new URL(url), "utf8"), { mode: "transform" });
+  const js = url.endsWith(".svelte.ts") ? compileModule(source, { filename: url, generate: "client" }).js.code : source;
+  return { format: "module", source: js, shortCircuit: true };
+}`;
+register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
+
+/** The page's window, as far as the stores use it. @type {any} */
+const page = globalThis;
+page.window = { addEventListener() {}, removeEventListener() {} };
+
+/** VOD 1's marks and clips and edit 1, as the app has them, and what its undo goes back through.
+ *  @typedef {{ marks: any[], clips: any[], title: string, pieces: any[] }} Library */
+/** @type {Library} */
+let library;
+/** @type {{ label: string, before: Library }[]} */
+let history = [];
+let revision = 1;
+/** Whether the app's news of an undo reaches the page before its answer. */
+let newsFirst = true;
+beforeEach(async () => {
+  library = {
+    marks: [{ id: 5, vod_id: 1, kind: "chapter", start: 3, text: "Intro", mine: true }],
+    clips: [{ id: 8, vod_id: 1, start: 0, end: 5, title: "Hello", shown: true, status: "ready", bar: null }],
+    title: "Best of",
+    pieces: [{ id: 11, vod_id: 1, start: 0, end: 60 }],
+  };
+  history = [];
+  cuts.doc = clips.doc = null;
+  cuts.open(1);
+  clips.open(1, false);
+  edits.openEdit(1);
+  await settle();
+  asked.length = 0;
+});
+
+const edit = () => ({
+  id: 1,
+  title: library.title,
+  status: "none",
+  revision,
+  pieces: library.pieces.length,
+  length: library.pieces.reduce((sum, p) => sum + p.end - p.start, 0),
+  vod_ids: [1],
+  ranges: [],
+  snippet_of: null,
+});
+const view = () => ({ edit: edit(), pieces: library.pieces });
+/** A step of undo: `label`, and what it makes of the library. @param {string} label @param {Partial<Library>} change */
+const step = (label, change) => {
+  history.push({ label, before: library });
+  library = { ...library, ...change };
+  revision++;
+};
+/** @param {any[]} list @param {number} id @param {object} change */
+const with_ = (list, id, change) => list.map((one) => (one.id === id ? { ...one, ...change } : one));
+/** @type {Record<string, (args: any) => unknown>} */
+const changes = {
+  move_mark: ({ id, time }) => step("Chapter moved", { marks: with_(library.marks, id, { start: time }) }),
+  add_clip: ({ start, end }) => {
+    const made = { id: 9, vod_id: 1, start, end, title: "New", shown: true, status: "ready", bar: null };
+    step("Clip added", { clips: [...library.clips, made] });
+    return made;
+  },
+  rename_clip: ({ id, title }) => {
+    step("Clip renamed", { clips: with_(library.clips, id, { title }) });
+    return library.clips.find((c) => c.id === id);
+  },
+  delete_clip: ({ id }) => step("Clip deleted", { clips: library.clips.filter((c) => c.id !== id) }),
+  trim_piece: ({ id, start, end }) => {
+    step("Piece resized", { pieces: with_(library.pieces, id, { start, end }) });
+    return view();
+  },
+  undo: ({ view: doc }) => {
+    const last = history.pop();
+    if (!last) return null;
+    library = last.before;
+    const news = { ...doc, revision: ++revision };
+    if (newsFirst) tell("restored", news);
+    else setTimeout(() => tell("restored", news), 5);
+    return { doc, label: last.label, revision };
+  },
+};
+/** @type {Record<string, () => unknown>} */
+const reads = {
+  list_marks: () => library.marks,
+  list_clips: () => library.clips,
+  list_edits: () => [edit()],
+  get_edit: view,
+  get_timeline: () => ({ layers: [], events: [], marks: { user: true, imported: true } }),
+};
+/** What was read, in order. @type {string[]} */
+const asked = [];
+/** The changes the app has been sent and not made yet. @type {(() => void)[]} */
+const waiting = [];
+/** The app's library let go: it's taken by the change sent last. */
+const next = () => waiting.pop()?.();
+/** @type {Map<string, Set<(e: { payload: unknown }) => void>>} */
+const listeners = new Map();
+page.shell = {
+  /** @param {string} name @param {any} args */
+  invoke(name, args) {
+    if (!changes[name]) {
+      asked.push(name);
+      return Promise.resolve(reads[name]?.() ?? null);
+    }
+    return new Promise((resolve) => {
+      waiting.push(() => resolve(changes[name](args)));
+      setTimeout(next, 1);
+    });
+  },
+  /** @param {string} name @param {(e: { payload: unknown }) => void} handler */
+  async listen(name, handler) {
+    listeners.set(name, (listeners.get(name) ?? new Set()).add(handler));
+    return () => listeners.get(name)?.delete(handler);
+  },
+};
+/** The app says `name` of `payload`. @param {string} name @param {unknown} payload */
+const tell = (name, payload) => listeners.get(name)?.forEach((handler) => handler({ payload }));
+/** Till the app has made what it was sent, one change after another, and told of it: on a busy computer that takes
+ *  longer than any one wait. */
+const settle = async () => {
+  let made;
+  do {
+    made = !waiting.length;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  } while (!made || waiting.length);
+};
+
+const { cuts } = await import("./cuts.svelte.ts");
+const { clips } = await import("./clips.svelte.ts");
+const { edits } = await import("./edits.svelte.ts");
+const { toast } = await import("./toasts.svelte.ts");
+const { readAgain, undoRedo } = await import("./undo.ts");
+const { events } = await import("./api.ts");
+// As App.svelte hears it.
+await events.restored((doc) => readAgain(doc));
+
+/** @type {import("./api").Doc} */
+const VOD = { kind: "vod", id: 1 };
+/** @type {import("./api").Doc} */
+const EDIT = { kind: "edit", id: 1 };
+
+// api.ts `api`: "Each that's a step of undo ... goes `inOrder`: the app does them in the order asked for."
+test("a chapter moved again and again by a held key stays where it was moved last", async () => {
+  for (const time of [4, 5, 6, 7]) cuts.move(5, time);
+  await settle();
+  assert.equal(library.marks[0].start, 7);
+  assert.equal(cuts.all[0].start, 7);
+});
+
+// writes.ts: "an undo right after a change ... could undo the change before it"; 0.7.1 Fixes: "Undo undoes the latest
+// change."
+for (const [what, label, change] of /** @type {[string, string, () => unknown][]} */ ([
+  ["a clip deleted", "Clip deleted", () => clips.remove(8)],
+  ["a clip renamed", "Clip renamed", () => clips.rename(8, "The landing")],
+  ["a clip made", "Clip added", () => clips.make(10, 20)],
+  ["a mark moved", "Chapter moved", () => cuts.move(5, 9)],
+  ["a piece trimmed", "Piece resized", () => edits.trim(11, 5, 60)],
+]))
+  test(`Ctrl+Z right after ${what} undoes that, not the change before it`, async () => {
+    cuts.move(5, 4);
+    await settle();
+    const before = library;
+    void change();
+    undoRedo(false, VOD);
+    await settle();
+    assert.equal(toast.shown?.message, `Undone: ${label}`);
+    assert.deepEqual(library, before);
+  });
+
+// writes.ts `inLine`: "it takes its place in line at once, before what's changed after it's asked for".
+test("a change made right after Ctrl+Z is made after it, and stays", async () => {
+  cuts.move(5, 4);
+  undoRedo(false, VOD);
+  void clips.rename(8, "The landing");
+  await settle();
+  assert.equal(library.marks[0].start, 3, "the move undone");
+  assert.equal(library.clips[0].title, "The landing");
+});
+
+// undo.ts `undoRedo`: "What's pressed next that goes by what the document holds (Delete at the playhead) waits till
+// it's shown as it is now."
+test("Delete right after Ctrl+Z goes by the pieces the undo put back", async () => {
+  await edits.trim(11, 30, 60);
+  assert.deepEqual(
+    edits.pieces.map((p) => p.start),
+    [30],
+  );
+  undoRedo(false, EDIT);
+  const seen = await edits.inTurn(async () => edits.pieces.map((p) => p.start));
+  assert.deepEqual(seen, [0]);
+});
+
+// undo.ts `readAgain`: "Once for the undo's answer and for the app's news of it ..., whichever comes first."
+for (const [first, news] of /** @type {[string, boolean][]} */ ([
+  ["news", true],
+  ["answer", false],
+]))
+  test(`an undone edit is read once, the app's ${first} of it first`, async () => {
+    newsFirst = news;
+    await edits.trim(11, 30, 60);
+    asked.length = 0;
+    undoRedo(false, EDIT);
+    await settle();
+    assert.deepEqual(
+      edits.pieces.map((p) => p.start),
+      [0],
+    );
+    assert.equal(asked.filter((name) => name === "get_edit").length, 1);
+  });

@@ -107,11 +107,12 @@ class Clips {
 
   #listOf = (doc: Doc) => (doc.kind === "vod" ? api.listClips(doc.id) : api.editClips(doc.id));
 
-  /** Loads `doc`'s clips again (undo or redo changed its clip bar), if it's the one shown. */
-  reload(doc: Doc) {
+  /** Loads `doc`'s clips again (undo or redo changed its clip bar), if it's
+   *  the one shown; resolves once they're read. */
+  async reload(doc: Doc): Promise<void> {
     if (!this.doc || docKey(doc) !== docKey(this.doc)) return;
     const mine = ++this.#seq;
-    this.#listing(doc).then(
+    await this.#listing(doc).then(
       (list) => mine === this.#seq && (this.list = list),
       (e) => mine === this.#seq && (this.error = String(e)),
     );

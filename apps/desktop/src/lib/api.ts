@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { fanned } from "./fanout";
 import { forget, kept, keptEach } from "./kept";
 import type { CopiedSaid } from "./clipboardText";
+import { inOrder } from "./writes";
 
 /** A request's status, or a VOD's (the request its row shows; with none,
  *  "done" if all of it is transcribed, else "none"). */
@@ -750,6 +751,8 @@ export interface EraseListing {
   others: EraseStaying[];
 }
 
+/** The app's commands. Each that's a step of undo, and undo and redo
+ *  themselves, goes `inOrder` (writes.ts): the app does them in the order asked for. */
 export const api = {
   /** Why the app isn't running on its library since it started (recovery.rs); null if it is. */
   libraryProblem: () => invoke<LibraryProblem | null>("library_problem"),
@@ -794,15 +797,17 @@ export const api = {
   /** Edit (any clip) `id`'s transcript, on its timeline: only what plays. */
   editLines: (id: number) => invoke<Line[]>("edit_lines", { id }),
   /** Takes `from`..`to` (seconds of its timeline) out of edit `id`, as one change. */
-  removeStretch: (id: number, from: number, to: number) => invoke<EditView>("remove_stretch", { id, from, to }),
+  removeStretch: (id: number, from: number, to: number) =>
+    inOrder(() => invoke<EditView>("remove_stretch", { id, from, to })),
   listClips: (vodId: number) => invoke<Clip[]>("list_clips", { vodId }),
   /** The clips on edit `id`'s clip bar. */
   editClips: (id: number) => invoke<Clip[]>("edit_clips", { id }),
   /** Makes `from`..`to` seconds of edit `editId`'s timeline a clip. */
   addEditClip: (editId: number, from: number, to: number, shown = true) =>
-    invoke<Clip>("add_edit_clip", { editId, from, to, shown }),
+    inOrder(() => invoke<Clip>("add_edit_clip", { editId, from, to, shown })),
   /** Makes each of `ranges` of edit `editId`'s timeline a clip, in order, as one change. */
-  addEditClips: (editId: number, ranges: [number, number][]) => invoke<Clip[]>("add_edit_clips", { editId, ranges }),
+  addEditClips: (editId: number, ranges: [number, number][]) =>
+    inOrder(() => invoke<Clip[]>("add_edit_clips", { editId, ranges })),
   listMarks: (vodId: number) => keptRead(vodId, "marks", () => invoke<Mark[]>("list_marks", { vodId })),
   /** Asks the file host again whether a VOD's annotations are published; `asked` is false when nothing was:
    *  the VOD can't have any (`can_have`: only Twitch's, YouTube's and Kick's can), or Settings turned asking off. */
@@ -831,16 +836,16 @@ export const api = {
   editMarks: (id: number) => invoke<Mark[]>("edit_marks", { id }),
   /** A mark (a cut, chapter or highlight) in edit `editId` at `time` seconds of its timeline. */
   addEditMark: (editId: number, time: number, kind: MarkKind = "cut", text: string | null = null) =>
-    invoke<Mark>("add_edit_mark", { editId, time, kind, text }),
+    inOrder(() => invoke<Mark>("add_edit_mark", { editId, time, kind, text })),
   addMark: (vodId: number, time: number, kind: MarkKind = "cut", text: string | null = null) =>
-    marking(invoke<Mark>("add_mark", { vodId, time, kind, text })),
-  setMarkText: (id: number, text: string | null) => marking(invoke<void>("set_mark_text", { id, text })),
+    inOrder(() => marking(invoke<Mark>("add_mark", { vodId, time, kind, text }))),
+  setMarkText: (id: number, text: string | null) => inOrder(() => marking(invoke<void>("set_mark_text", { id, text }))),
   /** The view open (an edit or a VOD's), for the history: what changes are made from. */
   setView: (view: Doc | null) => invoke<void>("set_view", { view }),
   /** Undoes the newest change in `view`'s history (or one made from it); null if there's none. */
-  undo: (view: Doc) => marking(invoke<Undone | null>("undo", { view })),
+  undo: (view: Doc) => inOrder(() => marking(invoke<Undone | null>("undo", { view }))),
   /** Redoes what was undone last in `view`'s history. */
-  redo: (view: Doc) => marking(invoke<Undone | null>("redo", { view })),
+  redo: (view: Doc) => inOrder(() => marking(invoke<Undone | null>("redo", { view }))),
   /** Whether the app's own player can play here (a native screen in the window). */
   playerAvailable: () => invoke<boolean>("player_available"),
   /** Opens VOD `id`'s file in the app's own player at `at` seconds, playing if `play`. */
@@ -885,11 +890,11 @@ export const api = {
   listEdits: () => invoke<Edit[]>("list_edits"),
   createEdit: () => invoke<Edit>("create_edit"),
   getEdit: (id: number) => invoke<EditView>("get_edit", { id }),
-  renameEdit: (id: number, title: string) => invoke<EditView>("rename_edit", { id, title }),
+  renameEdit: (id: number, title: string) => inOrder(() => invoke<EditView>("rename_edit", { id, title })),
   deleteEdit: (id: number) => invoke<void>("delete_edit", { id }),
   /** Puts a copy of clip `clipId`'s stretch in edit `editId`. */
   addToEdit: (editId: number, clipId: number, index?: number) =>
-    invoke<EditView>("add_to_edit", { editId, clipId, index }),
+    inOrder(() => invoke<EditView>("add_to_edit", { editId, clipId, index })),
   /** Copies `items` (what's selected or picked) as they are now, for Ctrl+V; what to say and write of each. */
   copyItems: (items: Put[]) => invoke<CopiedSaid[]>("copy_items", { items }),
   /** What was written to the system's clipboard for the last copy: a paste goes ahead while it holds it. */
@@ -898,13 +903,13 @@ export const api = {
    *  timeline at `at` seconds; null if nothing was pasted (nothing copied, or `text`, what the system's clipboard
    *  holds, isn't the copy's). */
   pasteItems: (target: Doc, bar: boolean, at: number | null, after: number | null, text: string) =>
-    invoke<Pasted | null>("paste_items", { target, bar, at, after, text }),
+    inOrder(() => invoke<Pasted | null>("paste_items", { target, bar, at, after, text })),
   /** Puts `items` (several picked) in edit `editId`, in order, as one change: on its clip bar if `bar`, else on its timeline at `index` (or last). */
   putInEdit: (editId: number, items: Put[], bar: boolean, index?: number) =>
-    invoke<EditView>("put_in_edit", { editId, items, bar, index }),
+    inOrder(() => invoke<EditView>("put_in_edit", { editId, items, bar, index })),
   /** Puts `start`..`end` of VOD `vodId` in edit `editId`, named `title` (else for what's said). */
   addRangeToEdit: (editId: number, vodId: number, start: number, end: number, title?: string, index?: number) =>
-    invoke<EditView>("add_range_to_edit", { editId, vodId, start, end, title, index }),
+    inOrder(() => invoke<EditView>("add_range_to_edit", { editId, vodId, start, end, title, index })),
   /** Edit `id`'s picture (its first frame, or its VOD's thumbnail); empty if none. */
   editThumb: (id: number) => invoke<ArrayBuffer>("edit_thumb", { id }).then((b) => new Uint8Array(b)),
   /** VOD `vodId`'s frame at `at` seconds, a JPEG `width` wide, from its footage here; empty if none of that moment is. */
@@ -918,13 +923,14 @@ export const api = {
       if (b.byteLength < 8) return null;
       return { time: new DataView(b, 0, 8).getFloat64(0, true), jpeg: new Uint8Array(b, 8) };
     }),
-  movePiece: (id: number, index: number) => invoke<EditView>("move_piece", { id, index }),
-  trimPiece: (id: number, start: number, end: number) => invoke<EditView>("trim_piece", { id, start, end }),
-  removePiece: (id: number) => invoke<EditView>("remove_piece", { id }),
+  movePiece: (id: number, index: number) => inOrder(() => invoke<EditView>("move_piece", { id, index })),
+  trimPiece: (id: number, start: number, end: number) =>
+    inOrder(() => invoke<EditView>("trim_piece", { id, start, end })),
+  removePiece: (id: number) => inOrder(() => invoke<EditView>("remove_piece", { id })),
   /** Takes `pieces`, `stretches` (of its timeline) and clips `clips` of its clip bar out of edit
    *  `id`, as one change; with `cut` (Ctrl+X, copied just before), the clips are held for its pastes. */
   removeFromEdit: (id: number, pieces: number[], stretches: [number, number][], clips: number[], cut = false) =>
-    invoke<EditView>("remove_from_edit", { id, pieces, stretches, clips, cut }),
+    inOrder(() => invoke<EditView>("remove_from_edit", { id, pieces, stretches, clips, cut })),
   renderEdit: (id: number) => invoke<void>("render_edit_now", { id }),
   stopRender: (id: number) => invoke<void>("stop_render", { id }),
   /** The jobs as they are now (then the `jobs` news). */
@@ -939,31 +945,34 @@ export const api = {
   /** Starts dragging edit `id`'s video out of the window; `drag`, the page's
    *  number for the drag, comes back with its end (`DragEnded`). */
   dragEdit: (id: number, drag: number) => invoke<boolean>("drag_edit", { id, drag }),
-  moveMark: (id: number, time: number) => marking(invoke<void>("move_mark", { id, time })),
-  deleteMark: (id: number) => marking(invoke<void>("delete_mark", { id })),
+  moveMark: (id: number, time: number) => inOrder(() => marking(invoke<void>("move_mark", { id, time }))),
+  deleteMark: (id: number) => inOrder(() => marking(invoke<void>("delete_mark", { id }))),
   /** Takes away a mark just added, as if never made (not undoable, nor its adding). */
-  cancelMark: (id: number) => marking(invoke<void>("cancel_mark", { id })),
+  cancelMark: (id: number) => inOrder(() => marking(invoke<void>("cancel_mark", { id }))),
   addClip: (vodId: number, start: number, end: number, shown = true) =>
-    invoke<Clip>("add_clip", { vodId, start, end, shown }),
+    inOrder(() => invoke<Clip>("add_clip", { vodId, start, end, shown })),
   /** A clip of a stretch dragged from a VOD (the one shown, or a piece of an
    *  edit): one made already only if it plays just that stretch (app clips.rs
    *  `add_piece_clip`). */
   addPieceClip: (vodId: number, start: number, end: number, shown = true) =>
-    invoke<Clip>("add_piece_clip", { vodId, start, end, shown }),
+    inOrder(() => invoke<Clip>("add_piece_clip", { vodId, start, end, shown })),
   /** `addClips` of stretches dragged from VOD `vodId` onto its clip bar, each as `addPieceClip` makes one. */
-  addPieceClips: (vodId: number, ranges: [number, number][]) => invoke<Clip[]>("add_piece_clips", { vodId, ranges }),
+  addPieceClips: (vodId: number, ranges: [number, number][]) =>
+    inOrder(() => invoke<Clip[]>("add_piece_clips", { vodId, ranges })),
   /** Makes each of `ranges` of VOD `vodId` a clip in its clip bar, in order, as one change. */
-  addClips: (vodId: number, ranges: [number, number][]) => invoke<Clip[]>("add_clips", { vodId, ranges }),
+  addClips: (vodId: number, ranges: [number, number][]) =>
+    inOrder(() => invoke<Clip[]>("add_clips", { vodId, ranges })),
   /** Puts clip `id` (one only dragged out) in the clip bar. */
-  keepClip: (id: number) => invoke<Clip>("keep_clip", { id }),
-  setClipRange: (id: number, start: number, end: number) => invoke<Clip>("set_clip_range", { id, start, end }),
-  renameClip: (id: number, title: string) => invoke<Clip>("rename_clip", { id, title }),
-  deleteClip: (id: number) => invoke<void>("delete_clip", { id }),
+  keepClip: (id: number) => inOrder(() => invoke<Clip>("keep_clip", { id })),
+  setClipRange: (id: number, start: number, end: number) =>
+    inOrder(() => invoke<Clip>("set_clip_range", { id, start, end })),
+  renameClip: (id: number, title: string) => inOrder(() => invoke<Clip>("rename_clip", { id, title })),
+  deleteClip: (id: number) => inOrder(() => invoke<void>("delete_clip", { id })),
   /** Deletes clips `ids`, as one change in each clip bar's history. */
-  deleteClips: (ids: number[]) => invoke<void>("delete_clips", { ids }),
+  deleteClips: (ids: number[]) => inOrder(() => invoke<void>("delete_clips", { ids })),
   /** Ctrl+X's taking off of clips `ids`, copied just before: as `deleteClips`, but each one made
    *  is held, with its file, for the cut's pastes until the next copy or cut, or quit. */
-  cutClips: (ids: number[]) => invoke<void>("cut_clips", { ids }),
+  cutClips: (ids: number[]) => inOrder(() => invoke<void>("cut_clips", { ids })),
   /** Takes clips whose file was deleted outside the app off `doc`'s clip bar (`clip-removed` for each). */
   forgetGoneClips: (doc: Doc) =>
     invoke<void>("forget_gone_clips", doc.kind === "vod" ? { vodId: doc.id } : { editId: doc.id }),
