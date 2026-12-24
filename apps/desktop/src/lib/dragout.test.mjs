@@ -226,6 +226,15 @@ const fake = {
     error: null,
   },
 };
+/** What the page's body is marked with, for app.css. */
+const bodyClasses = {
+  /** @type {Set<string>} */
+  on: new Set(),
+  /** @param {string} c */
+  add: (c) => void bodyClasses.on.add(c),
+  /** @param {string} c */
+  remove: (c) => void bodyClasses.on.delete(c),
+};
 Object.assign(globalThis, {
   fake,
   window: {
@@ -240,7 +249,7 @@ Object.assign(globalThis, {
   getComputedStyle: () => ({ getPropertyValue: () => "" }),
   document: {
     createElement: element,
-    body: { appendChild() {}, classList: { add() {}, remove() {} } },
+    body: { appendChild() {}, classList: bodyClasses },
     documentElement: {},
     elementFromPoint: () => under,
     querySelector: () => null,
@@ -319,6 +328,25 @@ test("let go where the page didn't see it, back with no button held: the carry i
   up(200, 200);
   await done;
   assert.deepEqual(fake.added, []);
+});
+
+test("a site's player leaves the pointer to a stretch carried off the timeline till it's let go", async () => {
+  reset();
+  const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
+  // The rule for embedded players, by what marks the body.
+  const rules = [...css.matchAll(/([^{}]*)\{\s*pointer-events: none;/g)].map((m) => m[1]).join();
+  const ignored = () => [...bodyClasses.on].some((c) => new RegExp(`body\\.${c} iframe\\b`).test(rules));
+  assert.ok(!ignored());
+  // As Scrubber.svelte does: its own drag, marked, becomes the carry, and its mark goes just after.
+  bodyClasses.add("timeline-drag");
+  assert.ok(ignored());
+  const done = carried(5);
+  bodyClasses.remove("timeline-drag");
+  move(120, 120);
+  assert.ok(ignored(), "the player takes the pointer from the carry");
+  up(120, 120);
+  await done;
+  assert.ok(!ignored(), "the player ignores the pointer after the carry");
 });
 
 test("a pointer cancelled mid-carry ends it, as a press ends", async () => {

@@ -485,15 +485,20 @@ body.dropping iframe {
   background: var(--surface);
 }
 
-/* While the timeline is dragged on (scrubbing, a cut, panning, a stretch
-   carried), embedded players don't take the pointer when it passes over them. */
-body.timeline-drag iframe {
+/* While the timeline is dragged on (scrubbing, a cut, panning), or something
+   is carried (dragout.ts), embedded players don't take the pointer when it
+   passes over them. Each has a class of its own: a carry can begin as the
+   timeline's drag ends, and has to outlast it. */
+body.timeline-drag iframe,
+body.carrying iframe {
   pointer-events: none;
 }
 
 /* Nor is text selected on the way. */
 body.timeline-drag,
-body.timeline-drag * {
+body.timeline-drag *,
+body.carrying,
+body.carrying * {
   user-select: none;
   -webkit-user-select: none;
 }

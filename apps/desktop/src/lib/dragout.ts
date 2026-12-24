@@ -768,7 +768,7 @@ function carryWith(p: Payload): Promise<void> {
   const ghost = p.ghost.el;
   const place = showGhost(ghost, p.from, p.x, p.y);
   p.lift();
-  document.body.classList.add("timeline-drag");
+  document.body.classList.add("carrying");
   // Text the press began selecting (a pill's name) isn't carried along.
   window.getSelection()?.removeAllRanges();
 
@@ -790,7 +790,7 @@ function carryWith(p: Payload): Promise<void> {
       clips.carrying = null;
       clips.carried = 0;
       showTarget(NOWHERE);
-      document.body.classList.remove("timeline-drag");
+      document.body.classList.remove("carrying");
       ghost.remove();
       for (const c of [p.ghost.front, ...p.ghost.behind]) c.done();
       resolve();
