@@ -42,7 +42,7 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 use vodscribe_core::db::Status;
 use vodscribe_core::fetch::VodInfo;
-use vodscribe_core::testkit::{Gate, Media, PowerCut, WAIT, eventually, library::said};
+use vodscribe_core::testkit::{Gate, Media, PowerCut, WAIT, eventually, library, library::said};
 
 use crate::testkit::{TestApp, checked_then, near};
 
@@ -119,6 +119,27 @@ fn keep_video_downloads_a_site_vods_whole_video_and_keeps_it() {
     assert_eq!(media.cut_from, Some((vod.info.url.clone(), 0.0)));
     assert!(app.db().vod(vod.id).unwrap().unwrap().media);
     assert!(parts(&app, vod.id).is_empty(), "a part file left");
+}
+
+/// A video asked for that the library refuses to record (its disk full) isn't
+/// downloaded: the page is told so, and nothing downloads behind that
+/// (videos.rs `keep_video`: "refused, the page is told so and nothing
+/// downloads").
+#[test]
+fn a_video_whose_ask_cant_be_recorded_isnt_downloaded() {
+    let app = TestApp::new();
+    let vod = a_youtube_vod(&app);
+    let downloading = Gate::new();
+    app.yt_dlp.holds(&downloading);
+    let refusing = library::refuses(&app.paths().db(), "UPDATE OF video_height ON vods");
+    let asked = keep(&app, vod.id);
+    let downloads = downloads(&app);
+    downloading.open();
+    assert!(asked.is_err(), "the page isn't told: {asked:?}");
+    assert_eq!(downloads, Vec::<i64>::new(), "downloads though it was refused");
+    refusing.takes();
+    keep(&app, vod.id).unwrap();
+    kept(&app, vod.id);
 }
 
 /// The page hears the VOD has its video before it hears the download is

@@ -534,7 +534,6 @@ pub(crate) async fn keep_video(
         Some(_) => return Err("That isn't one of the video qualities.".into()),
         None => Settings::load(&state.paths.settings()).video_height(),
     };
-    let queued = |(v, _): &(i64, u32)| *v == id;
     {
         // One hold of the library for the look and the ask: a VOD taken out
         // of the list is refused, or its removal finds the download to stop
@@ -544,16 +543,18 @@ pub(crate) async fn keep_video(
         if vod.source_path.is_some() || !lacks_video(&state.videos, &db, &vod) {
             return Ok(());
         }
-        // Recorded, for a start after a quit to carry it on at this height.
-        if !state.videos.0.push_new((id, height), queued) {
+        if state.videos.wanted(id) {
             return Ok(());
         }
+        // Recorded, for a start after a quit to carry it on at this height, and
+        // first: refused, the page is told so and nothing downloads.
         db.atomically(|db| {
             db.set_video_wanted(id, Some(height))?;
             db.keep_place(Queue::Video, id);
             Ok(())
         })
         .map_err(err)?;
+        state.videos.0.push_new((id, height), |(v, _)| *v == id);
         // Told with the library held, which each stop takes, and the download
         // as it begins: how either ends is told after this.
         #[cfg(test)]
