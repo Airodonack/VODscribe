@@ -19,11 +19,15 @@ pub struct Segment {
     pub words: Vec<Word>,
 }
 
+/// Punctuation that makes no sound of its own ("%" and "$" are said).
+const SILENT: &str = ".,?!:;…¡¿'-";
+
 /// Merges sub-word tokens into words. Parakeet marks the start of a word with
 /// a leading space, given as a token of its own before what it has no such
 /// token for: digits, currency signs, some capitals ("in 20" is " in", " ",
 /// "2", "0", and "M1" is " M", "1"). Punctuation tokens attach to the
-/// preceding word.
+/// preceding word, which ends where its last sound does: the model often
+/// gives a sentence's full stop only once someone speaks again.
 pub fn tokens_to_words(tokens: &[String], starts: &[f32], durations: Option<&[f32]>, offset: f64) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
     // When a space given alone came, till the token it's the space of.
@@ -44,7 +48,9 @@ pub fn tokens_to_words(tokens: &[String], starts: &[f32], durations: Option<&[f3
         match words.last_mut() {
             Some(w) if !starts_word => {
                 w.text.push_str(text);
-                w.end = end;
+                if !text.chars().all(|c| SILENT.contains(c)) {
+                    w.end = end;
+                }
             }
             _ => words.push(Word { text: text.to_string(), start, end }),
         }

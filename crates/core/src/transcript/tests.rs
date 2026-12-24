@@ -92,10 +92,10 @@ fn punctuation_goes_with_the_word_before_it() {
     assert_eq!(texts, ["not,", "what?"]);
 }
 
-/// A word is said from its first token's start to its last token's end, at
-/// the VOD's time its audio began (transcript.rs `tokens_to_words`: "Merges
-/// sub-word tokens into words"; asr.rs `words_of` passes the chunk's start as
-/// `offset`).
+/// A word is said from its first token's start to its last token's end, but
+/// for punctuation, at the VOD's time its audio began (transcript.rs
+/// `tokens_to_words`: "Merges sub-word tokens into words"; asr.rs `words_of`
+/// passes the chunk's start as `offset`).
 #[test]
 fn a_word_lasts_from_its_first_token_to_its_last_at_the_vods_time() {
     let tokens = s(&[" A", "sk", " not", ",", " what"]);
@@ -103,8 +103,30 @@ fn a_word_lasts_from_its_first_token_to_its_last_at_the_vods_time() {
     assert_eq!(words[0].start, 10.0);
     assert!((words[0].end - 10.4).abs() < 1e-6, "{}", words[0].end);
     assert!((words[1].start - 10.4).abs() < 1e-6, "{}", words[1].start);
-    assert!((words[1].end - 10.64).abs() < 1e-6, "{}", words[1].end);
+    assert!((words[1].end - 10.6).abs() < 1e-6, "{}", words[1].end);
     assert!((words[2].end - 10.8).abs() < 1e-6, "{}", words[2].end);
+}
+
+/// "the lazy dog. silence. Go", 5 seconds of silence after each sentence, as
+/// the model times such a silence in the project's test video: the full stop
+/// comes only once the silence is over.
+fn with_silences() -> Vec<Word> {
+    let tokens = s(&[" the", " la", "zy", " dog", ".", " sil", "ence", ".", " Go"]);
+    let starts = [13.84, 14.0, 14.24, 14.56, 19.6, 19.92, 20.24, 25.12, 25.44];
+    let durations = [0.16, 0.24, 0.32, 0.24, 0.32, 0.32, 0.32, 0.32, 0.16];
+    tokens_to_words(&tokens, &starts, Some(&durations), 0.0)
+}
+
+/// A sentence's last word ends as it's been said, not when the model gives
+/// the full stop (transcript.rs `tokens_to_words`: "which ends where its last
+/// sound does: the model often gives a sentence's full stop only once
+/// someone speaks again"). A percent sign is said, so its word lasts to it.
+#[test]
+fn a_sentences_last_word_ends_when_its_said() {
+    let words = with_silences();
+    assert_eq!(timed(&words)[2..], [("dog.", 1456, 1480), ("silence.", 1992, 2056), ("Go", 2544, 2560)]);
+    let percent = tokens_to_words(&s(&[" ten", "%", "."]), &[1.0, 1.2, 6.0], Some(&[0.2; 3]), 0.0);
+    assert_eq!(timed(&percent), [("ten%.", 100, 140)]);
 }
 
 // Words to lines.
@@ -130,6 +152,20 @@ fn segments_on_sentences_and_gaps() {
     let out = seg.push(words.map(|(i, t)| w(t, i as f64 * 0.35)).collect());
     let texts: Vec<_> = out.iter().map(|s| s.text.as_str()).collect();
     assert_eq!(texts, ["So the eagle has landed."], "one sentence, said without a pause");
+}
+
+/// A pause after a full stop ends the line, as any long pause does, even
+/// where the sentence is too short to end it (transcript.rs `MAX_GAP`: "A
+/// pause longer than this ends a line"), and the line ends as its last word
+/// has been said.
+#[test]
+fn a_pause_after_a_full_stop_ends_the_line() {
+    let mut seg = Segmenter::new();
+    let mut lines = seg.push(with_silences());
+    lines.extend(seg.finish());
+    let hundredths = |t: f64| (t * 100.0).round() as i64;
+    let lines: Vec<_> = lines.iter().map(|l| (l.text.as_str(), hundredths(l.end))).collect();
+    assert_eq!(lines, [("the lazy dog.", 1480), ("silence.", 2056), ("Go", 2560)]);
 }
 
 /// Words given a few at a time, as the worker sends them, make the lines
@@ -327,6 +363,16 @@ fn a_caption_ends_at_a_pause_of_over_a_second() {
     // "are" ends at 1.5: "you" a second later is the same caption, a moment more isn't.
     let cues = cues(&[line(vec![w("How", 0.8), w("are", 1.2), w("you", 2.5), w("then", 3.9)])]);
     assert_eq!(texts(&cues), ["How are you", "then"]);
+}
+
+/// A sentence's last word is in the caption with the rest of it, which goes
+/// a moment after it's said, though a silence follows (transcript.rs
+/// `cues`: "at a sentence's end"; `CUE_HOLD`; `tokens_to_words`).
+#[test]
+fn a_silence_after_a_sentence_leaves_no_caption_up() {
+    let cues = cues(&[line(with_silences())]);
+    assert_eq!(texts(&cues), ["the lazy dog.", "silence.", "Go"]);
+    assert!((cues[0].end - (14.8 + CUE_HOLD)).abs() < 1e-5, "{}", cues[0].end);
 }
 
 /// A caption holds two lines of the usual subtitle width, 84 characters,

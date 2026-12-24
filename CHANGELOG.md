@@ -78,6 +78,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Old edits' hidden jumps become splits. Lines struck out in 0.4 are taken out of the edit, its piece split there, so each part can be moved and trimmed.
   - Transcripts keep time past missing sound. In a video whose sound starts late or has a part missing, lines and the waveform came early from there on; Transcribe again puts the lines right.
   - Spoken numbers keep their space. A search for 2012 didn't find "in 2012", which came out as "in2012", as did words starting with a letter such as Ö or Ł; Transcribe again puts a transcript right.
+  - Captions no longer linger through pauses. The last word before a pause could stay up alone till someone spoke again, and a line of the transcript ran on across it.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.
   - Unfinished searches no longer close VODscribe. One with OR or AND right before a closing bracket did, as when the word between them was deleted to type another.
   - A lost disk keeps your transcript. When a file's drive went away partway, the VOD was marked transcribed and its old lines after that were deleted.
