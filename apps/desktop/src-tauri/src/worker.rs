@@ -104,11 +104,12 @@ impl Queue {
             (Err(e), None) if fetch::is_offline(e) => {
                 self.away.push(Away { site: site.into(), tried: now, wait: FIRST_AWAY, requests: vec![id] });
             }
-            // Stopped, it says nothing of the site.
-            (Err(e), _) if vodscribe_core::is_canceled(e) => {}
-            // It came, or the site said why it doesn't.
-            (_, Some(n)) => return self.away.swap_remove(n).requests,
-            (_, None) => {}
+            // Nothing that says the site's back: it was stopped, or the disk
+            // is full, or the site won't give this one. The next is tried now.
+            (Err(_), _) => {}
+            // It came from there.
+            (Ok(()), Some(n)) => return self.away.swap_remove(n).requests,
+            (Ok(()), None) => {}
         }
         Vec::new()
     }
@@ -431,6 +432,8 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
         // Gone already (a VOD removed with its video and added back is
         // listed again, not gone: `Db::add_vod`), it isn't erased under it.
         let was_gone = ctx.db.is_gone(vod.id).unwrap_or(true);
+        // Looked at before it has what it needs.
+        let asks_site = stage == Stage::Download && from_site(&ctx.db, &vod);
         let mut progress = 0.0;
         let result = match stage {
             Stage::Download => download(&mut ctx, &vod, &stretch, &flag, &mut progress),
@@ -438,7 +441,7 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
         };
         // The requests that waited for its site, now that it answered.
         let mut waited = Vec::new();
-        if stage == Stage::Download {
+        if asks_site {
             let now = crate::system::now(&ctx.app);
             waited = ctx.queue.lock().unwrap().heard(&vod.info.platform, stretch.id, &result, now);
         }

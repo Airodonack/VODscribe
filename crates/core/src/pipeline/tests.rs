@@ -267,7 +267,50 @@ fn a_stretch_whose_site_cant_be_reached_downloads_nothing_else() {
     site.fake.loses_network();
     let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
     assert_eq!(found.unwrap_err().to_string(), "Couldn't connect. Check your internet connection and try again.");
-    assert_eq!(site.fake.turned_away(), 1, "it was tried again as the whole audio");
+    // Its details, and once more to tell whether it's the site.
+    assert_eq!(site.fake.turned_away(), 2, "it was tried again as the whole audio");
+}
+
+/// A connection that drops as a stretch downloads, and is back a moment
+/// later, costs it nothing but a second try: not ten hours for a minute
+/// (pipeline.rs `audio_for`: "if it's there the section is tried once more, as
+/// the connection may only have dropped").
+#[test]
+fn a_stretch_whose_connection_drops_for_a_moment_is_still_a_section() {
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    site.fake.shuts_out_ffmpeg(1);
+    let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
+    let Source::Section { path, start } = found.unwrap() else { panic!("not a section") };
+    assert_eq!((start, Media::read(&path).unwrap().duration), (100.0, 30.0));
+}
+
+/// Where only ffmpeg is kept off the network (a firewall that asks for each
+/// program, a proxy only yt-dlp uses), a stretch doesn't wait for a site
+/// that's there all along: its VOD's whole audio comes in, through yt-dlp
+/// (pipeline.rs `audio_for`: "ffmpeg fetches it, which may be kept off the
+/// network where yt-dlp isn't").
+#[test]
+fn a_stretch_ffmpeg_alone_cant_connect_for_comes_from_the_whole_audio() {
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    site.fake.shuts_out_ffmpeg(u32::MAX);
+    let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
+    assert_eq!(found.unwrap(), Source::Whole { path: site.lib.paths.source_audio(vod.id, "m4a"), downloaded: true });
+}
+
+/// Nor where the system's ffmpeg is an old one and what's out of reach is
+/// where VODscribe's own comes from, as on a network that blocks GitHub
+/// (pipeline.rs `audio_for`: "VODscribe's own ffmpeg comes from elsewhere").
+#[test]
+fn a_stretch_whose_ffmpeg_cant_be_downloaded_comes_from_the_whole_audio() {
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    let net = crate::testkit::Net::new();
+    net.cant_reach(crate::deps::ffmpeg().unwrap().url);
+    site.ffmpeg.trusts_anyone();
+    let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
+    assert_eq!(found.unwrap(), Source::Whole { path: site.lib.paths.source_audio(vod.id, "m4a"), downloaded: true });
 }
 
 /// A stretch's section downloaded before its start moved (widened to a line

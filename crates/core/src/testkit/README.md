@@ -115,7 +115,7 @@ Each fake answers as its program does, failures included. A test changes how it 
 - `ffmpeg.trusts_anyone()`: a version before 9, which checks no certificates over https and says so, so no section may be downloaded with it.
 - `app.ffmpeg.updated()`: its file replaced, as an update does, so the app sees a new ffmpeg at the same path.
 - `app.yt_dlp.refuses(url)`: the site refuses the download.
-- `app.yt_dlp.loses_network()`: nothing it's asked reaches a site, till `finds_network()`; `cant_reach(url)`: that one link alone. `turned_away()` is how many times it was asked so. `drops_out()`: the network goes for a moment as a download begins, which it holds through only if it's told to wait between tries.
+- `app.yt_dlp.loses_network()`: nothing it's asked reaches a site, till `finds_network()`; `cant_reach(url)`: that one link alone. `turned_away()` is how many times it was asked so. `drops_out()`: the network goes for a moment as a download begins, which it holds through only if it's told to wait between tries. `shuts_out_ffmpeg(goes)`: only the ffmpeg fetching the next `goes` sections can't connect.
 - `app.yt_dlp.holds(&gate)`: each download waits at the gate once it's begun, before it says how far it is; `holds_at(0.5, &gate)` once half of it is in. A download is written a quarter at a time to a part file beside its file till it's whole, as yt-dlp's is: one stopped or held partway leaves it, and the next carries on from it. A section's progress is gauged from its part file too, against its bitrate (`tbr` in the details).
 - `app.yt_dlp.is_version("2025.11.12")`: what `--version` says.
 - `app.yt_dlp.holds_details(&gate)`: each look-up of a link's details (an add, a refresh) waits at the gate before it answers.
@@ -187,7 +187,7 @@ Fake media files hold what a file would (length, picture, sound) and what they w
 `Net::new()` is the network for as long as it's kept, and `app.net` is the app's:
 
 - `public("peertube.example")`: the name resolves to a public address, so a link to it is followed, and `local("router.example")` to the local network, so it's refused. Either host is the fake's: a request nothing answers gets 404. `sites()` makes every site's host public, and those setup and the GPU add-on download from; an app's network has them from its start. `fakes(url)` says whether a link is the fake's, to check before a test asks for one that must not be real.
-- `serves(prefix, body)` and `answers(prefix, 404)` answer the links starting with `prefix`, whatever is asked.
+- `serves(prefix, body)` and `answers(prefix, 404)` answer the links starting with `prefix`, whatever is asked. `cant_reach(prefix)`: they can't be connected to, unless a test answers them.
 - `replies(prefix, |request| …)` reads each request as the site does (`method`, `url`, `header(…)`, `json()`) and answers with a `Reply` (`Reply::json(&value)`, `Reply::status(429)`, `.with_header("ETag", …)`), or None for a request that isn't the test's, which the next answer is asked.
 - `holds(prefix, &gate)` holds each request to those links at the gate before it's answered.
 - `goes_quiet(prefix, |request| …)` gives the HTTP clients' requests it picks half their answer and then nothing, as when the network goes without a word. A client that ends a silence ends this one at once, without the wait; one that doesn't waits till the test lets go.

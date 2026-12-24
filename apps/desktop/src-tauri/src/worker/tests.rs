@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use vodscribe_core::stretches::Transcribed;
 use vodscribe_core::testkit::tools::{fake, path_for};
-use vodscribe_core::testkit::{Gate, eventually, said};
+use vodscribe_core::testkit::{Gate, Media, eventually, said};
 
 use super::*;
 use crate::testkit::{TestApp, on_the_path};
@@ -390,6 +390,45 @@ fn a_vod_that_alone_cant_be_reached_keeps_no_other_back() {
     later(&app, 30);
     assert_eq!(settled(&app, second).transcribed, Transcribed::All);
     waits_for_its_site(&app, first);
+}
+
+/// worker.rs `Queue::heard`: only what "came from there" says a site is back,
+/// not a VOD of that site whose video is here already. It's tried once more
+/// as something is asked for (`Worker::asked`), and not again. The file asked
+/// for last has its turn after all that could be tried.
+#[test]
+fn a_vod_here_already_does_not_say_its_site_is_back() {
+    let app = transcribing();
+    let (away, here) = (site_vod(&app, "noa29qsTc4g"), site_vod(&app, "another"));
+    let video = app.paths().source_video(here, "mp4");
+    Media::video(600.0).write(&video);
+    app.db().set_media_path(here, Some(&video.to_string_lossy())).unwrap();
+    app.yt_dlp.loses_network();
+    ask(&app, away, 0.0, None);
+    waits_for_its_site(&app, away);
+    let last = file(&app, "Two minutes.mp4", 2.0);
+    ask_all(&app, &[here, last]);
+    for id in [here, last] {
+        assert_eq!(settled(&app, id).transcribed, Transcribed::All);
+    }
+    assert_eq!(app.yt_dlp.turned_away(), 2, "tried again before its time");
+    waits_for_its_site(&app, away);
+}
+
+/// worker.rs `Queue::heard`: "or the site won't give this one. The next is
+/// tried now": the others don't wait on for it.
+#[test]
+fn a_vod_its_site_refuses_keeps_no_other_waiting() {
+    let app = transcribing();
+    let (first, second) = (site_vod(&app, "noa29qsTc4g"), site_vod(&app, "another"));
+    app.yt_dlp.loses_network();
+    ask_all(&app, &[first, second]);
+    waits_for_its_site(&app, first);
+    app.yt_dlp.finds_network();
+    app.yt_dlp.refuses(&vod(&app, second).info.url);
+    later(&app, 30);
+    assert_eq!(settled(&app, second).status, Status::Error);
+    assert_eq!(settled(&app, first).transcribed, Transcribed::All);
 }
 
 /// worker.rs `Worker::asked`: "for something the user asked for: a site that

@@ -91,6 +91,8 @@ enum What {
     Hold(String, Gate),
     /// Requests to links starting with the prefix get this answer.
     Answer(String, Answer),
+    /// Links starting with the prefix can't be connected to.
+    Away(String),
     /// GETs of links starting with the prefix (`net::get_from`) send the
     /// file up to this byte, then wait at the gate for the rest.
     Partway(String, u64, Gate),
@@ -270,6 +272,12 @@ impl Net {
         self.add(What::Answer(prefix.into(), Answer::Status(status)))
     }
 
+    /// Links starting with `prefix` can't be connected to, as on a network
+    /// that blocks their host, unless a test answers them.
+    pub fn cant_reach(&self, prefix: &str) -> &Self {
+        self.add(What::Away(prefix.into()))
+    }
+
     /// Requests to links starting with `prefix` are answered by `reply`,
     /// which reads each as the site does: its answer, or None for one that
     /// isn't this test's, which the next answer for the link is asked.
@@ -327,6 +335,7 @@ impl Rule {
             What::Host(..) => None,
             What::Hold(prefix, _)
             | What::Answer(prefix, _)
+            | What::Away(prefix)
             | What::Partway(prefix, ..)
             | What::Record(prefix, _)
             | What::Quiet(prefix, ..) => Some(prefix),
@@ -370,9 +379,16 @@ fn faked(url: &str) -> bool {
     let host = host_of(url);
     rules().iter().any(|r| match &r.what {
         What::Host(h, _) => *h == host,
-        What::Answer(prefix, _) => starts(url, prefix),
+        What::Answer(prefix, _) | What::Away(prefix) => starts(url, prefix),
         What::Hold(..) | What::Partway(..) | What::Record(..) | What::Quiet(..) => false,
     })
+}
+
+/// Whether `url` can't be connected to (`Net::cant_reach`).
+fn away(url: &str) -> bool {
+    let rules = rules();
+    let answered = rules.iter().any(|r| matches!(&r.what, What::Answer(prefix, _) if starts(url, prefix)));
+    !answered && rules.iter().any(|r| matches!(&r.what, What::Away(prefix) if starts(url, prefix)))
 }
 
 /// The gate `request`'s answer goes quiet at halfway, if a test says
@@ -475,6 +491,9 @@ pub(crate) fn answer(url: &str, headers: &[(String, String)]) -> Option<Result<A
     if !faked(url) {
         return None;
     }
+    if away(url) {
+        return Some(Err(ureq::Error::HostNotFound));
+    }
     let request = Request { method: "GET".into(), url: url.into(), headers: headers.to_vec(), body: Vec::new() };
     let reply = respond(&request)?;
     if !(200..=299).contains(&reply.status) {
@@ -539,6 +558,9 @@ impl ureq::unversioned::resolver::Resolver for Resolver {
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         if !faked(&uri.to_string()) {
             return self.0.resolve(uri, config, timeout);
+        }
+        if away(&uri.to_string()) {
+            return Err(ureq::Error::HostNotFound);
         }
         let mut addrs = self.empty();
         addrs.push(SocketAddr::new(PUBLIC, uri.port_u16().unwrap_or(443)));

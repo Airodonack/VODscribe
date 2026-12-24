@@ -21,7 +21,8 @@
 //! holds partway at a `Gate`. A video can really run longer than its details
 //! say (`runs`), as sites' do, which give whole seconds. The network can go
 //! (`loses_network`), or one link be out of reach (`cant_reach`): then it says
-//! so of both a look-up and a download.
+//! so of both a look-up and a download. Or the ffmpeg it hands sections to
+//! alone can't connect (`shuts_out_ffmpeg`).
 //!
 //! A link served in pieces (HLS, `serves_pieces`) is written a line a piece,
 //! `piece 7`, so a test can tell what's missing. Pieces the site doesn't give
@@ -83,6 +84,8 @@ struct Site {
     out_of_reach: Vec<String>,
     /// Connections fail for a few seconds in each download.
     drops_out: bool,
+    /// For how many sections more ffmpeg can't connect.
+    ffmpeg_shut_out: Arc<Mutex<u32>>,
     /// How often it found no way to a site.
     turned_away: Arc<AtomicUsize>,
 }
@@ -114,6 +117,7 @@ impl Default for Site {
             no_network: false,
             out_of_reach: Vec::new(),
             drops_out: false,
+            ffmpeg_shut_out: Arc::default(),
             turned_away: Arc::default(),
         }
     }
@@ -258,6 +262,13 @@ impl YtDlp {
         self.site.lock().unwrap().drops_out = true;
     }
 
+    /// The ffmpeg fetching the next `goes` sections can't connect, though
+    /// yt-dlp can: as when the network's gone for a moment, or, for all of
+    /// them (`u32::MAX`), when a firewall lets only yt-dlp through.
+    pub fn shuts_out_ffmpeg(&self, goes: u32) {
+        *self.site.lock().unwrap().ffmpeg_shut_out.lock().unwrap() = goes;
+    }
+
     /// How many look-ups and downloads found no way to their site.
     pub fn turned_away(&self) -> usize {
         self.site.lock().unwrap().turned_away.load(Ordering::Relaxed)
@@ -265,6 +276,14 @@ impl YtDlp {
 }
 
 impl Site {
+    /// Whether ffmpeg can't connect for this section (`YtDlp::shuts_out_ffmpeg`).
+    fn shuts_out(&self) -> bool {
+        let mut goes = self.ffmpeg_shut_out.lock().unwrap();
+        let shut_out = *goes > 0;
+        *goes = goes.saturating_sub(1);
+        shut_out
+    }
+
     /// Whether there's no way to `url`, said as yt-dlp does and counted.
     fn turns_away(&self, run: &mut Run, url: &str) -> bool {
         let away = self.no_network || self.out_of_reach.iter().any(|link| link == url);
@@ -383,6 +402,13 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
         return 1;
     }
     if site.turns_away(run, &url) {
+        return 1;
+    }
+    if run.has("--download-sections") && site.shuts_out() {
+        if speaks(&args) {
+            run.err("[tcp @ 0x55e8b99705c0] Failed to resolve hostname d1.example: Name or service not known\n");
+        }
+        run.err("ERROR: ffmpeg exited with code 1\n");
         return 1;
     }
     let waits = args.windows(2).any(|w| w[0] == "--retry-sleep" && w[1].starts_with("http:"));

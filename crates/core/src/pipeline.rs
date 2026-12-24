@@ -90,6 +90,12 @@ pub fn remove_section(paths: &Paths, vod_id: i64, stretch_id: i64) {
 ///    when the section fails for any reason but a stop or a site that can't
 ///    be reached. A request for all of it goes straight here.
 ///
+/// A section that couldn't connect doesn't say its site can't be reached:
+/// ffmpeg fetches it, which may be kept off the network where yt-dlp isn't,
+/// and VODscribe's own ffmpeg comes from elsewhere (`ffmpeg_for_links`). So
+/// yt-dlp asks the site, and if it's there the section is tried once more, as
+/// the connection may only have dropped, before 4.
+///
 /// Footage already here (sections downloaded for edits, `footage::find`)
 /// could serve too, ahead of 3; it's left for when the takeover's footage
 /// registers in the same lookup.
@@ -127,11 +133,21 @@ pub fn audio_for(
     report(Status::Downloading, 0.0);
     let end = stretch.end.or(vod.info.duration.filter(|_| stretch.start > 0.0));
     if let Some(end) = end.filter(|_| !stretch.is_whole()) {
-        let to_end = stretch.end.is_none();
-        match download_section(vod, stretch.id, (stretch.start, end, to_end), tools, paths, cancel, &mut report) {
+        let span = (stretch.start, end, stretch.end.is_none());
+        let mut section = || download_section(vod, stretch.id, span, tools, paths, cancel, &mut report);
+        let mut got = section();
+        if got.as_ref().is_err_and(fetch::is_offline)
+            && let Some(yt_dlp) = tools.yt_dlp
+        {
+            match fetch::probe(yt_dlp, &vod.info.url, &paths.source_info(vod.id), cancel) {
+                // Nor would all of it download, with its site out of reach.
+                Err(e) if crate::is_canceled(&e) || fetch::is_offline(&e) => return Err(e),
+                _ => got = section(),
+            }
+        }
+        match got {
             Ok(path) => return Ok(Source::Section { path, start: stretch.start }),
-            // Nor would all of it download, with its site out of reach.
-            Err(e) if crate::is_canceled(&e) || fetch::is_offline(&e) => return Err(e),
+            Err(e) if crate::is_canceled(&e) => return Err(e),
             Err(e) => {
                 eprintln!(
                     "VOD {}: its section {}-{end} didn't download, so all of it does: {e:#}",

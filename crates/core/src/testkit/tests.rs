@@ -1014,6 +1014,21 @@ fn a_site_gone_quiet_is_waited_on_only_by_a_client_without_a_limit() {
     });
 }
 
+/// A link that can't be connected to (`Net::cant_reach`) fails as one on a
+/// network that blocks its host, through `net::get` and the HTTP clients, and
+/// is answered where a test does.
+#[test]
+fn a_link_that_cant_be_reached_fails_to_connect() {
+    let net = Net::new();
+    net.cant_reach("https://kit-away.example/").serves("https://kit-away.example/here", "all of it");
+    let no = AtomicBool::new(false);
+    let error = net::get_bytes("https://kit-away.example/x", 100, &no).unwrap_err();
+    assert!(fetch::is_offline(&error), "{error:#}");
+    let asked = net::agent().get("https://kit-away.example/x").call();
+    assert!(matches!(asked, Err(ureq::Error::HostNotFound)), "{asked:?}");
+    assert_eq!(net::get_bytes("https://kit-away.example/here", 100, &no).unwrap(), b"all of it");
+}
+
 fn a_video(platform: &str, id: &str, url: &str, duration: f64) -> fetch::VodInfo {
     fetch::VodInfo {
         platform: platform.into(),
