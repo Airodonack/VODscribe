@@ -173,6 +173,9 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
   const post = (message: object) =>
     frame.contentWindow?.postMessage(JSON.stringify({ ...message, id: 1, channel: "widget" }), YOUTUBE);
   const command = (func: string, args: unknown[] = []) => post({ event: "command", func, args });
+  // Whether it's to play: as last asked, or as it was last seen (playing,
+  // paused, at its end). What it says as it loads or buffers is neither.
+  let plays = play;
   // Whether their captions module has loaded, and whether it was turned
   // off since (or since ours last came on).
   let captionsLoaded = false;
@@ -206,9 +209,12 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
       } catch {
         return false;
       }
-      // State 1 is "playing", 3 is "buffering" (moving soon, not yet).
+      // State 1 is "playing", 3 is "buffering" (moving soon, not yet), 2 is
+      // paused, 0 at its end.
       const state = data.info?.playerState;
       const moving = typeof state === "number" ? state === 1 : undefined;
+      if (state === 1) plays = true;
+      else if (state === 2 || state === 0) plays = false;
       heard(clock, data.info?.currentTime, moving, typeof state === "number" ? [1, 3].includes(state) : undefined);
       if (typeof data.info?.volume === "number") sound.volume = data.info.volume / 100;
       if (typeof data.info?.muted === "boolean") sound.muted = data.info.muted;
@@ -243,12 +249,20 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
       ...clocked(
         clock,
         {
-          seek: (seconds) => {
+          seek: (seconds, play) => {
             bridged?.asked();
             command("seekTo", [seconds, true]);
+            // Not played yet, or at its end, a seek starts it.
+            if (!play && !plays) command("pauseVideo");
           },
-          play: () => command("playVideo"),
-          pause: () => command("pauseVideo"),
+          play: () => {
+            plays = true;
+            command("playVideo");
+          },
+          pause: () => {
+            plays = false;
+            command("pauseVideo");
+          },
         },
         bridged,
       ),
@@ -315,17 +329,18 @@ function heard(clock: Clock, at: unknown, moving: boolean | undefined, playing: 
 }
 
 /** What a site's player answers from its clock, given how to tell it to
- *  seek, play and pause (it says where it is only now and then). Where the
- *  app's player draws its picture (`bridged`), the frame shown and the frame
- *  rate are that player's, exactly; else as near as the site's reports say. */
+ *  seek (`play`: to play there), play and pause (it says where it is only
+ *  now and then). Where the app's player draws its picture (`bridged`), the
+ *  frame shown and the frame rate are that player's, exactly; else as near
+ *  as the site's reports say. */
 function clocked(
   clock: Clock,
-  tell: { seek(seconds: number): void; play(): void; pause(): void },
+  tell: { seek(seconds: number, play: boolean): void; play(): void; pause(): void },
   bridged: ReturnType<typeof bridge> | null,
 ) {
   return {
     seek(seconds: number, play: boolean) {
-      tell.seek(seconds);
+      tell.seek(seconds, play);
       if (play) tell.play();
       clock.asked(seconds, play);
     },

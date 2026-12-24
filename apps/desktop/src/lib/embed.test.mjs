@@ -1,0 +1,263 @@
+// The sites' players (embed.ts `createPlayer`), with what's outside the page
+// faked: the app's commands, the document, hls.js, and each site's own player,
+// whose messages the test sends as the site's do.
+// node --test apps/desktop/src/lib/embed.test.mjs
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { test } from "node:test";
+
+const fakes = {
+  "@tauri-apps/api/core": `export const invoke = (...a) => globalThis.fake.invoke(...a);`,
+  "@tauri-apps/api/event": `export const listen = async () => () => {};`,
+  "hls.js": `export default globalThis.fake.Hls;`,
+};
+// A component (./Screen.svelte) is only mounted, which these tests don't
+// reach; a store (./ownPlayer.svelte) is the .svelte.ts file it is.
+const hooks = `
+import { stripTypeScriptTypes } from "node:module";
+import { readFile } from "node:fs/promises";
+import { compileModule } from ${JSON.stringify(import.meta.resolve("svelte/compiler"))};
+const fakes = ${JSON.stringify(fakes)};
+const js = (source) => ({ url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true });
+export async function resolve(specifier, context, next) {
+  if (fakes[specifier]) return js(fakes[specifier]);
+  if (/^\\.\\/[A-Z]\\w*\\.svelte$/.test(specifier)) return js("export default null;");
+  if (specifier.startsWith("./") && !/\\.(ts|js|mjs)$/.test(specifier) && !context.parentURL?.includes("node_modules"))
+    return next(specifier + ".ts", context);
+  return next(specifier, context);
+}
+export async function load(url, context, next) {
+  if (!url.endsWith(".svelte.ts")) return next(url, context);
+  const source = stripTypeScriptTypes(await readFile(new URL(url), "utf8"), { mode: "transform" });
+  const { js } = compileModule(source, { filename: url, generate: "client" });
+  return { format: "module", source: js.code, shortCircuit: true };
+}`;
+register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
+
+/** An element of the page, as far as embed.ts uses one. */
+class El extends EventTarget {
+  /** @type {Record<string, string>} */
+  style = {};
+  /** @type {El[]} */
+  children = [];
+  name = "";
+  src = "";
+  /** What was posted to it, a frame, as YouTube reads it: "seekTo 40", "listening". @type {string[]} */
+  said = [];
+  contentWindow = {
+    /** @param {string} m */
+    postMessage: (m) => {
+      const { event, func, args = [] } = JSON.parse(m);
+      this.said.push(event === "command" ? [func, ...args].join(" ") : event);
+    },
+  };
+  setAttribute() {}
+  /** @param {string} name */
+  removeAttribute(name) {
+    if (name === "src") this.src = "";
+  }
+  /** @param {El} el */
+  appendChild(el) {
+    this.children.push(el);
+  }
+  remove() {}
+}
+
+/** A <video> as the HTML spec has it: with nothing loaded, a time set is only where it'll start. */
+class Video extends El {
+  volume = 1;
+  playbackRate = 1;
+  duration = NaN;
+  readyState = 0;
+  seeking = false;
+  paused = true;
+  /** @type {{ code: number } | null} */
+  error = null;
+  /** The times it was asked to load its source, and at which `src`. @type {string[]} */
+  loads = [];
+  #time = 0;
+  get currentTime() {
+    return this.#time;
+  }
+  set currentTime(t) {
+    this.#time = t;
+    if (this.readyState > 0) this.seeking = true;
+  }
+  async play() {
+    this.paused = false;
+  }
+  pause() {
+    this.paused = true;
+  }
+  load() {
+    this.loads.push(this.src);
+    [this.error, this.readyState, this.#time] = [null, 0, 0];
+  }
+  /** @param {string} type */
+  send(type) {
+    this.dispatchEvent(new Event(type));
+  }
+  /** Its data is in, and a seek asked meanwhile through. */
+  loaded() {
+    this.readyState = 1;
+    this.send("loadedmetadata");
+    this.readyState = 4;
+    this.send("loadeddata");
+    this.landed();
+  }
+  landed() {
+    this.seeking = false;
+    this.send("seeked");
+  }
+}
+
+/** hls.js, as far as embed.ts uses it: `calls` is what was asked of it, and `fails` tells an error as it does. */
+class Hls {
+  static isSupported = () => true;
+  static Events = { ERROR: "hlsError" };
+  static ErrorTypes = { NETWORK_ERROR: "networkError", MEDIA_ERROR: "mediaError" };
+  /** The last one made. @type {Hls} */
+  static last;
+  /** @type {string[]} */
+  calls = [];
+  /** Its levels, once its playlist is in. @type {object[]} */
+  levels = [];
+  /** @type {((event: string, data: { type: string, fatal: boolean }) => void)[]} */
+  #heard = [];
+  constructor() {
+    Hls.last = this;
+  }
+  /** @param {string} event @param {(event: string, data: { type: string, fatal: boolean }) => void} listener */
+  on(event, listener) {
+    if (event === Hls.Events.ERROR) this.#heard.push(listener);
+  }
+  /** @param {string} type */
+  fails(type, fatal = true) {
+    for (const listener of this.#heard) listener(Hls.Events.ERROR, { type, fatal });
+  }
+  /** @param {string} url */
+  loadSource(url) {
+    this.calls.push(`loadSource ${url}`);
+  }
+  attachMedia() {}
+  startLoad() {
+    this.calls.push("startLoad");
+  }
+  recoverMediaError() {
+    this.calls.push("recoverMediaError");
+  }
+  destroy() {
+    this.calls.push("destroy");
+  }
+}
+
+const page = new EventTarget();
+Object.assign(globalThis, {
+  window: page,
+  document: { createElement: (/** @type {string} */ tag) => (tag === "video" ? new Video() : new El()) },
+  location: { origin: "tauri://localhost", hostname: "localhost", href: "tauri://localhost/" },
+  fake: {
+    Hls,
+    /** @param {string} cmd */
+    async invoke(cmd) {
+      if (cmd === "kick_stream") return [{ name: "720p", height: 720, url: "https://kick.test/720.m3u8" }];
+      if (cmd === "twitch_clip_video") return "https://twitch.test/clip.mp4";
+      // A release build: the site's player plays it alone.
+      if (cmd === "embed_takeover") return false;
+      return null;
+    },
+  },
+});
+
+const { createPlayer } = await import("./embed.ts");
+const { PlayerReading } = await import("./playerReading.svelte.ts");
+
+const YOUTUBE = "https://www.youtube-nocookie.com";
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await null;
+};
+
+/** A site's VOD opened at `time`: its player once it's made, what it's in, and each thing told in the panel.
+ *  @param {string} platform @param {string} id @param {number} time @param {boolean} play */
+function open(platform, id, time, play) {
+  const vod = { id: 1, platform, platform_id: id, url: `https://${platform}.test/${id}`, duration: 7200, media: null };
+  const host = new El();
+  /** @type {(string | null)[]} */
+  const told = [];
+  const made = createPlayer(/** @type {any} */ (host), /** @type {any} */ (vod), time, play, (e) => told.push(e));
+  assert.ok(made);
+  return { made, host, told };
+}
+
+/** A YouTube VOD opened: its frame, and `says` what their player reports. @param {number} time @param {boolean} play */
+async function youtube(time, play) {
+  const { made, host, told } = open("youtube", "noa29qsTc4g", time, play);
+  await settle();
+  const frame = host.children[0];
+  /** @param {string} event @param {object} [info] */
+  const says = (event, info) =>
+    page.dispatchEvent(
+      Object.assign(new Event("message"), {
+        source: frame.contentWindow,
+        origin: YOUTUBE,
+        data: JSON.stringify({ event, info }),
+      }),
+    );
+  return { made, frame, says, told };
+}
+
+/** A Kick VOD (a `clip`: a Twitch clip) opened: its player, <video>, hls.js. @param {number} time @param {boolean} play */
+async function video(time, play, clip = false) {
+  const { made, host, told } = clip ? open("twitch", "SlugOfAClip", time, play) : open("kick", "abc", time, play);
+  const player = await made;
+  return { player, el: /** @type {Video} */ (host.children[0]), hls: Hls.last, told };
+}
+
+/** embed.ts `EmbeddedPlayer.seek`: seconds, and whether to play there. The states as YouTube's frame said them (Chrome, the project's test video). */
+test("YouTube, not played yet: a seek without play stays paused, however many come", async () => {
+  const { made, frame, says } = await youtube(10, false);
+  says("initialDelivery", { playerState: 5, currentTime: 10 });
+  says("onReady");
+  const player = await made;
+  frame.said.length = 0;
+  player.seek(40, false);
+  assert.deepEqual(frame.said, ["seekTo 40 true", "pauseVideo"], "a seek alone starts it");
+  // It loads there, buffering for a moment, and stands: still not playing.
+  says("infoDelivery", { playerState: -1, currentTime: 40 });
+  says("infoDelivery", { playerState: 3, currentTime: 40 });
+  frame.said.length = 0;
+  player.seek(43, false);
+  assert.deepEqual(frame.said, ["seekTo 43 true", "pauseVideo"], "and the next, a drag's");
+  frame.said.length = 0;
+  player.seek(50, true);
+  assert.deepEqual(frame.said, ["seekTo 50 true", "playVideo"], "a jump that plays, plays");
+  player.destroy();
+});
+
+/** embed.ts `EmbeddedPlayer.seek`: a seek never changes whether it plays. */
+test("YouTube, playing or about to: a seek without play leaves it playing", async () => {
+  const { made, frame, says } = await youtube(58, true);
+  // Opened to play, as it said it loading: buffering, then not started, for a second.
+  says("initialDelivery", { playerState: 3, currentTime: 0 });
+  says("onReady");
+  const player = await made;
+  says("infoDelivery", { playerState: -1, currentTime: 58 });
+  frame.said.length = 0;
+  player.seek(30, false);
+  assert.deepEqual(frame.said, ["seekTo 30 true"], "still to start: not stopped by the seek");
+  says("infoDelivery", { playerState: 1, currentTime: 30 });
+  frame.said.length = 0;
+  player.seek(20, false);
+  assert.deepEqual(frame.said, ["seekTo 20 true"]);
+  // Paused, then at its end.
+  player.togglePlay();
+  frame.said.length = 0;
+  player.seek(25, false);
+  assert.deepEqual(frame.said, ["seekTo 25 true", "pauseVideo"], "paused on the bar");
+  says("infoDelivery", { playerState: 1, currentTime: 25 });
+  says("infoDelivery", { playerState: 0, currentTime: 7200 });
+  frame.said.length = 0;
+  player.seek(100, false);
+  assert.deepEqual(frame.said, ["seekTo 100 true", "pauseVideo"], "ended: back, not played again");
+  player.destroy();
+});
