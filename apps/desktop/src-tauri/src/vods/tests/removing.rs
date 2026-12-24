@@ -418,6 +418,24 @@ fn removing_with_its_video_keeps_a_stretch_two_edits_use_for_each() {
     assert!(app.db().vod(vod.id).unwrap().is_none(), "the rest of it is still there");
 }
 
+/// As each stretch an edit uses is kept of a VOD being removed with its
+/// video, the page hears of the edit, the VOD's others still to be kept: the
+/// piece's times are the kept stretch's from then on, and trimmed by the
+/// VOD's it would keep other moments (vods.rs `realize`: "which the page is
+/// told at once").
+#[test]
+fn the_page_hears_as_each_stretch_an_edit_uses_is_kept() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0), (vod.id, 40.0, 50.0)]);
+    assert_eq!(remove_with_video(&app, vod.id), Value::Null);
+    let of = |stretches: &[Value]| -> Vec<i64> { stretches.iter().map(|s| s["vod_id"].as_i64().unwrap()).collect() };
+    let kept = of(&pieces(&app, edit));
+    let told: Vec<Vec<i64>> = app.heard("edit").iter().map(|e| of(e["ranges"].as_array().unwrap())).collect();
+    assert!(told.contains(&vec![kept[0], vod.id]), "not at the first: {told:?}");
+    assert!(told.contains(&kept), "not at the last: {told:?}");
+}
+
 /// A stretch kept from a VOD removed with its video is made in the format
 /// chosen in Settings › Encoding when ffmpeg can't make H.264 (CHANGELOG.md,
 /// 0.7.3 Fixes: "Removing a VOD works without H.264. The stretch an edit

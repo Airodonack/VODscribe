@@ -111,6 +111,7 @@ class Edits {
       if (edit.status !== "cutting") this.progress.delete(edit.id);
       this.#heard(edit.id);
       this.#put(edit);
+      this.#readMoved(edit);
     });
     events.editProgress((id, p) => this.progress.set(id, p));
     events.editRemoved((id) => {
@@ -257,6 +258,19 @@ class Edits {
     const since = this.#serial;
     const view = await api.getEdit(id).catch(() => null);
     if (view && this.#current(id, since)) this.#put(view.edit);
+  }
+
+  /** Reads the pieces of `edit` again, if it's the one open and its news
+   *  names a VOD none of those shown is of: as a VOD is removed with its
+   *  video, each piece of it becomes one of the stretch kept, with times of
+   *  its own (vods.rs `realize`). Not for a change on its way, whose answer
+   *  brings the pieces. */
+  #readMoved({ id, vod_ids }: Edit) {
+    const moved = () => vod_ids.some((vod) => !this.pieces.some((p) => p.vod_id === vod));
+    if (id !== this.openId || !moved()) return;
+    void this.inTurn(async () => {
+      if (moved()) await this.#load(id);
+    });
   }
 
   /** The open edit's reading asked for last (`#load`). */

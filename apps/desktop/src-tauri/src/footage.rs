@@ -138,7 +138,8 @@ pub(crate) struct Using {
 
 impl Drop for Using {
     fn drop(&mut self) {
-        let state = self.app.state::<AppState>();
+        // Dropped as a panic unwinds too: another one here would end the process.
+        let Some(state) = self.app.try_state::<AppState>() else { return };
         let mut using = state.footage.using.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(at) = using.iter().position(|&v| v == self.vod_id) {
             using.swap_remove(at);

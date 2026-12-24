@@ -743,9 +743,13 @@
     drag = null;
     if (done?.kind === "resize") {
       onpiece?.resizing?.(done.id, done.side, null);
-      if (done.moved && (done.start !== done.from.start || done.end !== done.from.end))
-        onpiece?.resize(done.id, done.start, done.end, done.side);
-      else onpiece?.handled?.(done.id, done.side);
+      if (done.moved && (done.start !== done.from.start || done.end !== done.from.end)) {
+        // By as much in its times as they are now: its VOD removed since the
+        // press, it's of the stretch kept of it, which starts at 0.
+        const { start, end } = pieces?.find((p) => p.id === done.id)?.range ?? done.from;
+        const [from, to] = [done.start + (start - done.from.start), done.end + (end - done.from.end)];
+        onpiece?.resize(done.id, Math.max(0, from), to, done.side);
+      } else onpiece?.handled?.(done.id, done.side);
     }
     if (done?.kind === "piece") {
       // A click on a band goes to the piece, letting go of what's picked

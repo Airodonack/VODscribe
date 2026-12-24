@@ -184,6 +184,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - An unread library isn't called empty. When your VODs couldn't be read at start, VODscribe said there were none; it now says why, with Try again.
   - Rows say what VODs wait for. A file on this computer said Waiting to download, and a partly transcribed VOD began as Transcribed 0:00.
   - Removed VODs' pieces drag out too. A piece whose VOD was removed from the library couldn't be pulled off the editor's timeline.
+  - Trims stay right during a removal. While a VOD was being removed with its video, trimming an edit's piece of it could leave the wrong moments.
   - Clips from .ts files keep their picture. A clip or edit made from one could have no picture at first, or none at all.
   - Empty clips are no longer made. A clip or edit from a gap in a .ts recording says there's nothing there.
   - Clips of encrypted streams work. On sites that serve such streams, a clip or an edit of a VOD never got its video.

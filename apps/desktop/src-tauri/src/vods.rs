@@ -678,7 +678,9 @@ fn realize_all(app: &AppHandle, id: i64) -> anyhow::Result<()> {
 /// its own, exactly that stretch, cut from its footage (downloaded first if
 /// need be) into the kept videos' folder (in `clips::encoding_to_keep`,
 /// refused as a clip is if `ffmpeg` can't make it), and moves the piece to it
-/// (`Db::realize_piece`). Made from the clip at one revision and moved
+/// (`Db::realize_piece`), which the page is told at once: the piece's times
+/// are that source's from then on, and the VOD's other stretches can take
+/// minutes yet, or fail. Made from the clip at one revision and moved
 /// against it: if the clip changed meanwhile, made again.
 fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &AtomicBool) -> anyhow::Result<()> {
     let state = app.state::<AppState>();
@@ -728,6 +730,7 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
             }
         }
         if moved? {
+            crate::edits::emit(app, &db, row.clip_id);
             return Ok(());
         }
     }

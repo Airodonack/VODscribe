@@ -1,14 +1,16 @@
-// What's done with the open edit's pieces on its timeline: pulled off.
-// EditView.svelte as it is but for its markup, there being no page to draw it
-// on here, with the real stores and api.ts; the shell is faked, and the carry itself (dragout.ts).
+// What's done with the open edit's pieces on its timeline: pulled off, and
+// trimmed as their VOD is removed. EditView.svelte and Scrubber.svelte as they
+// are but for their markup, there being no page to draw it on here, with the
+// real stores and api.ts; the shell is faked, and the carry itself (dragout.ts).
 // node --test apps/desktop/src/lib/editPieces.test.mjs
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { afterEach, test } from "node:test";
 
-// The component's own script, and what a spec reaches in it (`look`).
+// Each component's own script, and what a spec reaches in it (`look`).
 const looks = {
   "/EditView.svelte": `{ onpiece, lane: () => lane }`,
+  "/Scrubber.svelte": `{ press: (d) => (drag = d), release: onUp }`,
 };
 const component = "export default function Part() {}";
 const fakes = {
@@ -85,7 +87,7 @@ page.shell = {
   /** @param {string} name @param {any} args */
   async invoke(name, args) {
     if (name === "list_edits") return [edit()];
-    if (name === "get_edit") {
+    if (["get_edit", "trim_piece"].includes(name)) {
       asked.push([name, args]);
       return view();
     }
@@ -107,6 +109,7 @@ page.carried = carried;
 const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
 const { edits } = await import("./edits.svelte.ts");
 const { default: EditView } = await import("./EditView.svelte");
+const { default: Scrubber } = await import("./Scrubber.svelte");
 edits.start();
 await settle();
 
@@ -154,4 +157,56 @@ test("a piece whose VOD was removed is pulled off the timeline as a stretch of t
   );
   look.onpiece.carry(1, 50, 90, {});
   assert.deepEqual([carried[1].vod.id, carried[1].start, carried[1].end], [7, 1, 11], "one in the library, as before");
+});
+
+// Source: CHANGELOG.md, 0.7.4 Fixes: "Trims stay right during a removal. …"; edits.svelte.ts `#readMoved`.
+test("a piece kept from a VOD being removed is trimmed in the times it has from then on", async () => {
+  const look = await opened([ten(1, { start: 100 }), ten(2, { start: 200 })]);
+  pieces = [{ ...pieces[0], vod_id: 9, start: 0, end: 10 }, pieces[1]];
+  tell("edit", edit());
+  await settle();
+  const ranges = look.lane().map((/** @type {{ range: object }} */ b) => b.range);
+  assert.deepEqual(ranges, [
+    { start: 0, end: 10, max: null },
+    { start: 200, end: 210, max: null },
+  ]);
+  asked.length = 0;
+  tell("edit", edit());
+  await settle();
+  assert.deepEqual(asked, [], "news of the edit as it's shown has nothing read");
+});
+
+// Source: Scrubber.svelte `onUp` ("By as much in its times as they are now").
+test("an edge let go after its piece was kept from a VOD removed moves as far as it was dragged", () => {
+  let range = { start: 100, end: 110, max: /** @type {number | null} */ (600) };
+  /** @type {unknown[][]} */
+  const resized = [];
+  const onpiece = { resize: (/** @type {unknown[]} */ ...to) => void resized.push(to) };
+  const look = shown(Scrubber, {
+    get pieces() {
+      return [{ id: 1, start: 0, end: 10, label: "", range }];
+    },
+    onpiece,
+    duration: 10,
+    time: 0,
+    fps: 30,
+    onseek() {},
+    onpause() {},
+  });
+  /** An edge of the piece dragged by `by`, `then` before it's let go.
+   *  @param {"start" | "end"} side @param {number} by @param {() => void} [then] */
+  const dragged = (side, by, then = () => {}) => {
+    const from = range;
+    look.press({ kind: "resize", id: 1, side, x: 0, from, ...from, [side]: from[side] + by, moved: true });
+    then();
+    look.release();
+    return resized.pop();
+  };
+  const kept = () => (range = { start: 0, end: 10, max: null });
+  assert.deepEqual(dragged("end", -4), [1, 100, 106, "end"]);
+  assert.deepEqual(dragged("end", -4, kept), [1, 0, 6, "end"]);
+  range = { start: 100, end: 110, max: 600 };
+  assert.deepEqual(dragged("start", 3, kept), [1, 3, 10, "start"]);
+  range = { start: 100, end: 110, max: 600 };
+  assert.deepEqual(dragged("start", -3, kept), [1, 0, 10, "start"], "no more of it was kept");
 });
