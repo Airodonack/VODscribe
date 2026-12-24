@@ -820,6 +820,27 @@ fn a_row_naming_another_folder_is_left_its_path_never_looked_at() {
     );
 }
 
+/// A library from someone else, a VOD's picture in it crafted to name a file
+/// outside the pictures' folder: read as none, while the names the app gives
+/// them (`thumbs.rs`), and "" for a VOD that has none, are read as they are.
+#[test]
+fn a_crafted_picture_name_is_read_as_no_picture() {
+    let (_root, paths) = new_library("crafted-thumb");
+    let db = settled(Db::open_in(&paths).unwrap());
+    let vod = vod_in(&db, "v");
+    let read = |name: &str| {
+        db.set_thumb(vod, name).unwrap();
+        db.vod(vod).unwrap().unwrap().thumb
+    };
+    for name in ["../victim.jpg", r"..\victim.jpg", "/victim.jpg", "7-1.jpg/../../victim.jpg", "7-1.txt", "victim.jpg"]
+    {
+        assert_eq!(read(name), None, "{name}");
+    }
+    for name in ["7-1700000000000.jpg", "7-5.png", "7.jpg", ""] {
+        assert_eq!(read(name).as_deref(), Some(name));
+    }
+}
+
 /// A library from someone else, its extension columns crafted to name
 /// a file outside it (`clips/<id>./../../../victim.txt`): read as no file,
 /// or as one where the library builds it, so deleting the clip or the

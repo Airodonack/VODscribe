@@ -952,7 +952,7 @@ pub(crate) fn vod_from_row(r: &Row, files: &crate::Paths) -> rusqlite::Result<Vo
     // What plays here, by its file type.
     let played = source_path.clone().or_else(|| video.as_ref().map(|ext| format!("video.{ext}")));
     let duration: Option<f64> = r.get("duration")?;
-    let thumb: Option<String> = r.get("thumb")?;
+    let thumb = thumb_of(r.get("thumb")?);
     // Sound alone in a video's file type, as browsers and calls record it. A
     // file whose length isn't known has no thumbnail either, picture or not.
     let no_picture = source_path.is_some() && duration.is_some() && thumb.as_deref() == Some("");
@@ -1897,6 +1897,14 @@ pub fn give_way() {
 pub(crate) fn ext_of(ext: Option<String>) -> Option<String> {
     ext.filter(|e| (1..=10).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric()))
         .map(|e| e.to_ascii_lowercase())
+}
+
+/// The name of a VOD's picture (`thumb`) as the library reads it: only one
+/// the app could have written (`thumbs::mime`), or "" (it has none). Anything
+/// else, a path to another file of the computer's from a library someone else
+/// made, is read as none, so nothing opens it and a picture is fetched.
+fn thumb_of(name: Option<String>) -> Option<String> {
+    name.filter(|name| name.is_empty() || crate::thumbs::mime(name).is_some())
 }
 
 /// The whole video among the kept ones that's a VOD's though its row

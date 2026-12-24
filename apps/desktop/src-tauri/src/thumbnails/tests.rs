@@ -234,6 +234,29 @@ fn at_the_start_a_vod_without_its_picture_gets_it_again() {
     assert_eq!(thumb(&app, never.id).as_deref(), Some(""), "no picture said: none");
 }
 
+/// In a library someone else made, a VOD's picture can name any file of the
+/// computer's. That file is never read as the picture of an edit of the VOD,
+/// and the VOD gets a picture of its own at the start (core db.rs `thumb_of`:
+/// "read as none, so nothing opens it and a picture is fetched").
+#[test]
+fn a_picture_named_outside_its_folder_is_never_read_and_the_vod_gets_its_own() {
+    let app = TestApp::new();
+    let url = image("crafted");
+    app.net.serves(&url, JPEG);
+    let vod = added(&app, "crafted", Some(&url));
+    let private = app.paths().thumbs().join("../private.txt");
+    std::fs::write(&private, b"the user's own").unwrap();
+    app.db().set_thumb(vod.id, "../private.txt").unwrap();
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    let pictured = app.invoke_bytes("edit_thumb", json!({ "id": edit })).unwrap();
+    assert_eq!(String::from_utf8_lossy(&pictured), "", "read as the edit's picture");
+    cache_missing_thumbnails(app.handle().clone());
+    app.threads_done();
+    let own = thumb(&app, vod.id).expect("a picture of its own");
+    assert_eq!(std::fs::read(app.paths().source_thumb(&own)).unwrap(), JPEG);
+    assert_eq!(std::fs::read(&private).unwrap(), b"the user's own");
+}
+
 /// A VOD removed whose row is still here (till the next start, or while a
 /// file of it can't be deleted) isn't asked its site for a picture at the
 /// start (thumbnails.rs `cache_missing_thumbnails`: "Not one removed whose
