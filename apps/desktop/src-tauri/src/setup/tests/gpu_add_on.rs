@@ -61,6 +61,7 @@ fn the_add_on_says_what_it_would_download() {
         "gpu": null,
         "min_free_mb": gpu::MIN_FREE_MB,
         "download_bytes": gpu::download_size(&app.paths().gpu_pack()) + GPU_MODEL.total_bytes(),
+        "downloaded_bytes": 0,
     });
     let mut status = status(&app);
     // Whether this build has the GPU worker beside it is the build's.
@@ -277,4 +278,41 @@ fn removing_the_add_on_takes_its_pack_and_model() {
     assert_eq!(status["installed"], json!(false));
     assert_eq!(status["download_bytes"], json!(gpu::download_size(&app.paths().gpu_pack()) + GPU_MODEL.total_bytes()));
     ask(&app, "remove_gpu_pack").unwrap();
+}
+
+/// With its pack installed and its model not, as a failed install leaves
+/// it, the add-on says what it has, the model's finished files with it, and
+/// would download only the rest (setup.rs `GpuStatus`: "the rest of a
+/// failed install"; "Bytes of the two it has already, which an install
+/// doesn't download again").
+#[test]
+fn a_part_of_the_add_on_says_what_it_has() {
+    let app = TestApp::new();
+    installed_pack(&app);
+    finished_before(&app.paths().models(), &GPU_MODEL, 2);
+    let finished: u64 = GPU_MODEL.files[..2].iter().map(|f| f.size).sum();
+    let status = status(&app);
+    assert_eq!(status["installed"], json!(false));
+    assert_eq!(status["downloaded_bytes"], json!(gpu::download_size(&app.paths().gpu_pack()) + finished));
+    assert_eq!(status["download_bytes"], json!(GPU_MODEL.total_bytes() - finished));
+}
+
+/// What a failed install left is removed while a transcription runs, which
+/// can't be using it: the pack here is whole, its model isn't (setup.rs
+/// `remove_gpu_pack`: "An add-on not installed whole is in no
+/// transcription's use").
+#[test]
+fn a_part_of_the_add_on_is_removed_while_a_transcription_runs() {
+    let app = TestApp::new();
+    installed_pack(&app);
+    let staging = finished_before(&app.paths().models(), &GPU_MODEL, 2);
+    let held = Gate::new();
+    app.worker().holds(&held);
+    let vod = app.add_video_file("Day 3.mp4", 600.0);
+    app.invoke("transcribe_stretch", json!({ "vodId": vod.id, "start": 0.0, "end": null })).unwrap();
+    held.reached();
+    ask(&app, "remove_gpu_pack").unwrap();
+    assert!(!app.paths().gpu_pack().exists() && !staging.exists(), "some of it was kept");
+    assert_eq!(status(&app)["downloaded_bytes"], json!(0));
+    held.open();
 }

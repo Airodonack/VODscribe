@@ -211,8 +211,10 @@ export interface GpuStatus {
   worker: boolean;
   gpu: { name: string; total_mb: number; free_mb: number } | null;
   min_free_mb: number;
-  /** Bytes the add-on downloads. */
+  /** Bytes the add-on still downloads. */
   download_bytes: number;
+  /** Bytes of it already here, which an install doesn't download again: all of it once installed. */
+  downloaded_bytes: number;
 }
 
 export interface SearchHit {

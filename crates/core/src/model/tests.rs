@@ -245,6 +245,30 @@ fn a_model_install_stopped_partway_carries_on_from_the_bytes_it_had() {
     );
 }
 
+/// What an install wouldn't download again is the files it has whole and
+/// the bytes it has of the next, then the whole model once installed; not a
+/// file longer than it should be, which it starts over (`model.rs`
+/// `downloaded`; net.rs `had_of`).
+#[test]
+fn what_is_downloaded_is_the_files_it_has_and_the_bytes_of_the_next() {
+    let root = TempDir::new("model-downloaded");
+    let spec = model("downloaded", &[("a.onnx", &[1; 300]), ("b.weights", &[2; 500]), ("tokens.txt", &[3; 20])]);
+    assert_eq!(downloaded(&root, spec), 0);
+    let staging = staging_dir(&root, spec);
+    fs::create_dir_all(&staging).unwrap();
+    fs::write(staging.join("a.onnx"), [1; 300]).unwrap();
+    fs::write(crate::net::part_of(&staging.join("b.weights")), [2; 120]).unwrap();
+    fs::write(crate::net::part_of(&staging.join("tokens.txt")), [3; 21]).unwrap();
+    assert_eq!(downloaded(&root, spec), 420);
+    fs::remove_dir_all(&staging).unwrap();
+    let dest = model_dir(&root, spec);
+    fs::create_dir_all(&dest).unwrap();
+    for file in spec.files {
+        fs::write(dest.join(file.name), vec![0; file.size as usize]).unwrap();
+    }
+    assert_eq!(downloaded(&root, spec), 820);
+}
+
 /// What an install had goes with Cancel's discard, and removing the model
 /// takes the installed files too (`model.rs` `discard`: "Deletes what an
 /// install of `spec` had downloaded so far (Cancel's)."; `uninstall`:

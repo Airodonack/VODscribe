@@ -498,6 +498,16 @@ pub fn part_of(dest: &Path) -> std::path::PathBuf {
     part.into()
 }
 
+/// Bytes of `dest`, a file of `size`, that `download_resumable` would carry
+/// on from: what's at `dest`, or else in its part; none of a file longer
+/// than it should be, or of a link, which it starts over. Not checked yet:
+/// they're hashed when the download goes on.
+pub(crate) fn had_of(dest: &Path, size: u64) -> u64 {
+    let had = [dest.to_path_buf(), part_of(dest)].into_iter().find(|p| plain_file(p));
+    let len = had.and_then(|p| fs::symlink_metadata(p).ok()).map_or(0, |m| m.len());
+    if len > size { 0 } else { len }
+}
+
 /// Whether `path` is a plain file of its own: not a link (to a file
 /// elsewhere), which a download would write through.
 fn plain_file(path: &Path) -> bool {

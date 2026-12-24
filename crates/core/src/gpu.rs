@@ -218,6 +218,24 @@ pub fn download_size(pack_dir: &Path) -> u64 {
     platform(pack_dir).map_or(0, |p| p.parts().map(|(_, w)| w.size).sum::<u64>())
 }
 
+/// Bytes of `download_size` that `install` wouldn't download again: all of
+/// them once installed; before that, each part unpacked in its staging
+/// folder (`unpacked_parts`), counted as the download it was, and what it
+/// has of the others. None of a staging folder it would start over.
+pub fn downloaded(pack_dir: &Path) -> u64 {
+    if is_installed(pack_dir) {
+        return download_size(pack_dir);
+    }
+    let Some(platform) = platform(pack_dir) else { return 0 };
+    let staging = staging_dir(pack_dir);
+    let Some(unpacked) = unpacked_parts(&staging) else { return 0 };
+    let has = |part: usize, size: u64| match unpacked.iter().any(|p| p.part == part) {
+        true => size,
+        false => net::had_of(&archive_of(&staging, part), size),
+    };
+    platform.parts().enumerate().map(|(i, (_, file))| has(i + 1, file.size)).sum()
+}
+
 /// How many files the GPU pack downloads.
 pub fn download_parts(pack_dir: &Path) -> usize {
     platform(pack_dir).map_or(0, |p| p.parts().count())
@@ -229,6 +247,11 @@ impl Platform {
     fn parts(&self) -> impl Iterator<Item = &(String, Pinned)> {
         std::iter::once(&self.sherpa).chain(&self.wheels)
     }
+}
+
+/// Where part `part` is downloaded to, until it's unpacked.
+fn archive_of(staging: &Path, part: usize) -> PathBuf {
+    staging.join(format!("part-{part}.download"))
 }
 
 /// A part unpacked into the staging folder: its number, from 1, and each
@@ -401,7 +424,7 @@ pub fn install(pack_dir: &Path, cancel: &AtomicBool, mut on_progress: impl FnMut
         };
         for (i, (label, Pinned { url, size, sha256 })) in platform.parts().enumerate() {
             let (part, size) = (i + 1, *size);
-            let archive = staging.join(format!("part-{part}.download"));
+            let archive = archive_of(&staging, part);
             if unpacked.iter().any(|p| p.part == part) {
                 // Its download, if a quit came between listing it and
                 // deleting that: never moved into the pack.
@@ -455,9 +478,17 @@ pub fn discard(pack_dir: &Path) -> io::Result<()> {
     crate::remove_folder(&staging_dir(pack_dir))
 }
 
-/// Removes the pack, and what an install of it had so far (`discard`).
+/// Removes the pack, and what an install of it had so far (`discard`). Its
+/// marker goes first: ended partway (a quit, a library in use), what's left
+/// doesn't count as installed. Of a folder that's a link only the link goes.
 pub fn uninstall(pack_dir: &Path) -> io::Result<()> {
     discard(pack_dir)?;
+    if !is_link(pack_dir)
+        && let Err(e) = fs::remove_file(marker(pack_dir))
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(e);
+    }
     crate::remove_folder(pack_dir)
 }
 
@@ -535,6 +566,9 @@ fn extract_wheel_libs(wheel: &Path, dest: &Path, exts: &[&str]) -> Result<Vec<St
     }
     Ok(names)
 }
+
+#[cfg(test)]
+mod downloaded;
 
 #[cfg(test)]
 mod install;

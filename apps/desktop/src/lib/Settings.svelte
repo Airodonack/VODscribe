@@ -274,8 +274,16 @@
     await refresh();
   }
 
+  // Bytes of the add-on already here while it isn't installed: what a failed
+  // install left, or what an update didn't change. An install goes on from them.
+  let partial = $derived(gpu && !gpu.installed ? gpu.downloaded_bytes : 0);
+
   async function remove() {
-    if (!(await ask("Remove the GPU add-on? VODs will be transcribed with the processor.", "Remove", "Keep"))) return;
+    const question = partial
+      ? `Remove the ${formatBytes(partial)} of the GPU add-on downloaded so far? VODs will be transcribed with the processor.`
+      : "Remove the GPU add-on? VODs will be transcribed with the processor.";
+    if (!(await ask(question, "Remove", "Keep"))) return;
+    error = null;
     if (device === "gpu") await choose("cpu");
     await api.removeGpuPack().catch((e) => (error = String(e)));
     await refresh();
@@ -287,6 +295,7 @@
     if (!gpu.supported) return "Not available on this kind of computer.";
     if (!gpu.worker) return "This version of VODscribe can't use graphics cards.";
     if (!gpu.gpu) return "No NVIDIA graphics card found.";
+    if (partial) return `Needs the rest of the GPU add-on, about ${formatBytes(gpu.download_bytes)}.`;
     if (!gpu.installed) return `Needs the GPU add-on, a one-time download of about ${formatBytes(gpu.download_bytes)}.`;
     return null;
   });
@@ -355,6 +364,12 @@
                 oncancel={() => api.cancelGpuInstall().catch((e) => (error = String(e)))}
               />
             </div>
+          {:else if partial && gpu}
+            <p class="hint muted">
+              {formatBytes(partial)} of {formatBytes(partial + gpu.download_bytes)} downloaded
+            </p>
+            <button onclick={install}><Icon name="download" size={14} /> Download the rest of the GPU add-on</button>
+            <button class="link" onclick={remove}>Remove what's downloaded</button>
           {:else if !gpu?.installed}
             <button onclick={install}
               ><Icon name="download" size={14} /> Download GPU add-on (about {formatBytes(

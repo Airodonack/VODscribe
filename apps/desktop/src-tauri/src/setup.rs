@@ -376,8 +376,18 @@ pub(crate) struct GpuStatus {
     worker: bool,
     gpu: Option<GpuInfo>,
     min_free_mb: u64,
-    /// Bytes the add-on downloads: the pack and the GPU speech model.
+    /// Bytes the add-on still downloads, of the pack and the GPU speech
+    /// model: only what's missing, such as just the pack after an update
+    /// changes it, or the rest of a failed install.
     download_bytes: u64,
+    /// Bytes of the two it has already, which an install doesn't download
+    /// again (`gpu::downloaded`, `model::downloaded`).
+    downloaded_bytes: u64,
+}
+
+/// Whether the GPU add-on is installed: its pack and its model.
+fn addon_installed(paths: &vodscribe_core::Paths) -> bool {
+    gpu::is_installed(&paths.gpu_pack()) && model::is_installed(&paths.gpu_model_dir(), &model::GPU_MODEL)
 }
 
 #[tauri::command]
@@ -385,21 +395,18 @@ pub(crate) async fn gpu_status(state: State<'_, AppState>) -> CmdResult<GpuStatu
     let pack = state.paths.gpu_pack();
     let bin = state.paths.bin();
     let gpu = tauri::async_runtime::spawn_blocking(move || gpu::detect(&bin)).await.map_err(err)?;
+    let whole = gpu::download_size(&pack) + model::GPU_MODEL.total_bytes();
+    let downloaded = gpu::downloaded(&pack) + model::downloaded(&state.paths.models(), &model::GPU_MODEL);
     Ok(GpuStatus {
         supported: gpu::supported(&pack),
-        installed: gpu::is_installed(&pack) && model::is_installed(&state.paths.gpu_model_dir(), &model::GPU_MODEL),
+        installed: addon_installed(&state.paths),
         installing: state.gpu.running(),
         progress: state.gpu.progress(),
         worker: tools::sidecar("vodscribe-worker-cuda").is_ok(),
         gpu,
         min_free_mb: gpu::MIN_FREE_MB,
-        // Only what's missing, such as just the pack after an update changes it.
-        download_bytes: if gpu::is_installed(&pack) { 0 } else { gpu::download_size(&pack) }
-            + if model::is_installed(&state.paths.gpu_model_dir(), &model::GPU_MODEL) {
-                0
-            } else {
-                model::GPU_MODEL.total_bytes()
-            },
+        download_bytes: whole - downloaded,
+        downloaded_bytes: downloaded,
     })
 }
 
@@ -521,6 +528,9 @@ pub(crate) async fn cancel_gpu_install(state: State<'_, AppState>) -> CmdResult<
     Ok(())
 }
 
+/// Removes the GPU add-on, or what an install that failed left of it. Not
+/// while it downloads: Cancel stops that and deletes what it had
+/// (`settle_addon`).
 #[tauri::command]
 pub(crate) async fn remove_gpu_pack(state: State<'_, AppState>) -> CmdResult<()> {
     // Held till it's gone, so an install can't start on it meanwhile.
@@ -529,15 +539,21 @@ pub(crate) async fn remove_gpu_pack(state: State<'_, AppState>) -> CmdResult<()>
     };
     // A transcription may have the pack's libraries loaded, including one the
     // transcribe stage has picked but not yet marked as transcribing. Nothing
-    // new starts until the pack is gone.
-    let (_held, running) = state.worker.hold_starts();
-    let db = state.db.lock().unwrap();
-    for id in running {
-        if matches!(db.stretch(id).map_err(err)?.map(|s| s.status), Some(Status::Ready | Status::Transcribing)) {
-            return Err("Wait for the current transcription to finish, or pause it, first.".into());
+    // new starts until the pack is gone. An add-on not installed whole is in
+    // no transcription's use (worker.rs `plan_transcription`), and doesn't
+    // become so while it's claimed.
+    let _held = if addon_installed(&state.paths) {
+        let (held, running) = state.worker.hold_starts();
+        let db = state.db.lock().unwrap();
+        for id in running {
+            if matches!(db.stretch(id).map_err(err)?.map(|s| s.status), Some(Status::Ready | Status::Transcribing)) {
+                return Err("Wait for the current transcription to finish, or pause it, first.".into());
+            }
         }
-    }
-    drop(db);
+        Some(held)
+    } else {
+        None
+    };
     gpu::uninstall(&state.paths.gpu_pack()).map_err(err)?;
     model::uninstall(&state.paths.models(), &model::GPU_MODEL).map_err(err)
 }

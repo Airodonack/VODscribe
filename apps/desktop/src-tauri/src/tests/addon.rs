@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use vodscribe_core::asked::Queue;
 use vodscribe_core::db::Db;
 use vodscribe_core::gpu;
+use vodscribe_core::model::GPU_MODEL;
 use vodscribe_core::testkit::{Gate, Recorded, eventually};
 
 use crate::testkit::{Folder, TestApp};
@@ -148,10 +149,12 @@ fn a_failed_addon_install_is_not_started_again_and_asking_again_carries_on() {
     assert_eq!(urls, rest, "the file that matched downloaded again");
 }
 
-/// Removing the add-on deletes what an install of it had too (setup.rs
-/// `remove_gpu_pack`; core model.rs `uninstall`: "Removes `spec`'s files,
-/// installed or on their way"), and a start after that has nothing to
-/// carry on.
+/// After an install that failed, Settings shows what the add-on has: the
+/// file that matched and the bytes of the one it was downloading, with the
+/// model already here (setup.rs `GpuStatus`: "Bytes of the two it has
+/// already"). Removing the add-on deletes what an install of it had too
+/// (setup.rs `remove_gpu_pack`; core model.rs `uninstall`: "Removes `spec`'s
+/// files, installed or on their way"), and then it has nothing.
 #[test]
 fn removing_the_addon_deletes_what_its_install_had() {
     let app = TestApp::new();
@@ -161,6 +164,8 @@ fn removing_the_addon_deletes_what_its_install_had() {
     app.net.holds_partway(&addon.files()[1].0, 500, &gate);
     app.invoke("install_gpu_pack", json!({})).unwrap();
     gate.reached();
+    let before = addon.files()[0].1.len() as u64 + 500;
+    eventually("what came before the gate written", || downloaded(&app) == Some(before));
     let folder = app.quit();
     // Started again with nothing served: it fails, and keeps what it had.
     let app = TestApp::on_with(folder, |fakes| {
@@ -169,6 +174,14 @@ fn removing_the_addon_deletes_what_its_install_had() {
     eventually("its end told", || !app.heard("gpu-done").is_empty());
     let staging = gpu::staging_dir(&app.paths().gpu_pack());
     assert!(staging.exists());
+    let sizes = || {
+        let status = app.invoke("gpu_status", json!({})).unwrap();
+        (status["downloaded_bytes"].as_u64().unwrap(), status["download_bytes"].as_u64().unwrap())
+    };
+    let whole = addon.files().iter().map(|(_, b)| b.len() as u64).sum::<u64>() + GPU_MODEL.total_bytes();
+    let had = before + GPU_MODEL.total_bytes();
+    assert_eq!(sizes(), (had, whole - had));
     app.invoke("remove_gpu_pack", json!({})).unwrap();
     assert!(!staging.exists(), "what its install had was kept");
+    assert_eq!(sizes(), (0, whole));
 }

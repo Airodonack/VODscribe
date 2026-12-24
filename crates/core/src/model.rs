@@ -184,6 +184,17 @@ fn install_from(
     Ok(dest)
 }
 
+/// Bytes of `spec`'s files that `install` wouldn't download again: all of
+/// them once installed; before that, the files its staging folder has whole
+/// and what it has of the others.
+pub fn downloaded(models_root: &Path, spec: &ModelSpec) -> u64 {
+    if is_installed(&model_dir(models_root, spec), spec) {
+        return spec.total_bytes();
+    }
+    let staging = staging_dir(models_root, spec);
+    spec.files.iter().map(|f| net::had_of(&staging.join(f.name), f.size)).sum()
+}
+
 /// Deletes what an install of `spec` had downloaded so far (Cancel's).
 pub fn discard(models_root: &Path, spec: &ModelSpec) -> std::io::Result<()> {
     crate::remove_folder(&staging_dir(models_root, spec))
