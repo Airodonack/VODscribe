@@ -515,7 +515,9 @@ impl Erasure {
         }
         finder.beside_library(paths);
         // The files the app was already deleting (`Paths::leftovers`) are
-        // left listed: the new library's start goes on trying them.
+        // left listed: the new library's start goes on trying them. So are
+        // the copies cut short in the user's folders (`Paths::copies_out`),
+        // which that start takes away, and the list then.
         finder.found
     }
 

@@ -33,6 +33,11 @@ let asked = drag.clone();
 widget.connect_drag_data_get(move |_, context, data, info, _| asked.data_get(context, data, info));
 // ...drag-failed, drag-end and drop-performed likewise, then:
 widget.drag_begin_with_coordinates(&drag.targets(), gdk::DragAction::COPY, 1, None, -1, -1);
+
+// Dolphin has your program write the copies: what its end cut short goes at the next start.
+std::thread::spawn(|| dragndrop_source::linux::keep_copies_in(your_folder.join("copies-out")));
+// ...and as it quits:
+dragndrop_source::linux::stop_copies();
 ```
 
 - [`src`](src): the code.

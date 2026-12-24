@@ -257,6 +257,13 @@ fn will_not_open(app: &AppHandle, paths: &Paths, e: &anyhow::Error) -> Option<Db
 /// Everything that runs on the library: the state the commands use, the
 /// queues and the background jobs.
 fn start_library(app: &mut tauri::App<Rt>, paths: Paths, db: Db) -> anyhow::Result<()> {
+    // The copies for Dolphin the last quit (or a crash) cut short, on a thread
+    // of its own: the folder one was going to may be slow to answer.
+    #[cfg(target_os = "linux")]
+    {
+        let copies = paths.copies_out();
+        std::thread::spawn(move || dragndrop_source::linux::keep_copies_in(copies));
+    }
     let chat_rx = open_library(app.handle(), paths, db)?;
     let handle = app.handle().clone();
     std::thread::spawn(move || thumbnails::cache_missing_thumbnails(handle));
@@ -772,6 +779,12 @@ fn quit(app: &AppHandle) {
     trace_exit("started processes stopped");
     files::delete_leftovers();
     trace_exit("leftover files deleted");
+    // The copies being written for Dolphin. (Not in a test: every app's.)
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        dragndrop_source::linux::stop_copies();
+        trace_exit("copies for Dolphin stopped");
+    }
 }
 
 /// Quits, as closing the window does (Ctrl+Q, ⌘Q): the event loop ends and

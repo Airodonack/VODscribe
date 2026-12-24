@@ -3,7 +3,8 @@
 //! targets: your name on the session bus, the object's path); let go on
 //! Dolphin, it asks the object to put the files in its folder
 //! (`extractSelectedFilesTo`), its drop done at once, and each file is
-//! copied there as it's made, one by one.
+//! copied there as it's made, one by one. What a copy cut short has written
+//! goes: `parts`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -13,6 +14,9 @@ use gtk::{gio, glib};
 
 use crate::linux::TICK;
 use crate::{Item, State, trace};
+use parts::{PARTS, Parts};
+
+mod parts;
 
 /// The drag's targets for it, by their `info`.
 pub(crate) const SERVICE: u32 = 1;
@@ -125,16 +129,28 @@ impl Offer {
     }
 }
 
+/// `linux::keep_copies_in`.
+pub(crate) fn keep_parts_in(list: PathBuf) {
+    PARTS.keep_in(list);
+}
+
+/// `linux::stop_copies`.
+pub(crate) fn stop() {
+    PARTS.stop();
+}
+
 /// Copies each of `items` into `folder` once it's made, in their order, each
-/// written beside and renamed, named as its file (another name if one's
-/// there); stops at one that can't be.
+/// written beside and renamed, under its own name ([`Item::name`], with the
+/// file's ending: `landing_name`; another if one's there); stops at one that
+/// can't be.
 fn copy_all(items: &[Box<dyn Item>], folder: &Path) -> Result<(), String> {
     let mut done = 0;
     loop {
         for item in items.iter().skip(done) {
             match item.state() {
                 State::Ready(path) => {
-                    copy_one(&path, folder).map_err(|e| format!("Couldn't put it in {}: {e}", folder.display()))?;
+                    copy_one(&PARTS, &path, &item.name(), folder)
+                        .map_err(|e| format!("Couldn't put it in {}: {e}", folder.display()))?;
                     done += 1;
                 }
                 State::Failed(why) => return Err(why),
@@ -148,26 +164,25 @@ fn copy_all(items: &[Box<dyn Item>], folder: &Path) -> Result<(), String> {
     }
 }
 
-fn copy_one(from: &Path, folder: &Path) -> std::io::Result<PathBuf> {
-    let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".into());
-    let part = folder.join(format!(".{name}.part"));
-    std::fs::copy(from, &part)?;
-    let to = unique_path(folder, &name);
-    std::fs::rename(&part, &to).inspect_err(|_| {
-        let _ = std::fs::remove_file(&part);
-    })?;
+/// Copies `from` into `folder` as `name`, whole or not at all.
+fn copy_one(parts: &Parts, from: &Path, name: &str, folder: &Path) -> std::io::Result<PathBuf> {
+    let part = parts.begin(folder)?;
+    std::fs::copy(from, &part.path)?;
+    let to = part.named(&landing_name(name, from))?;
     trace(&format!("Ark: {} put in the folder", to.display()));
     Ok(to)
 }
 
-/// `name` in `dir`, or with " (2)", " (3)"… before its extension if taken.
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let path = dir.join(name);
-    if !path.exists() {
-        return path;
+/// What a copy of `file` goes by, `name` said as the drag began: ending as
+/// `file` does, which may have come out in another format than was thought
+/// then. The name alone: one with a folder in it doesn't lead out of where
+/// the copy goes.
+fn landing_name(name: &str, file: &Path) -> String {
+    let name = Path::new(name).file_name().map_or_else(|| "file".into(), |name| name.to_string_lossy());
+    match (name.rsplit_once('.'), file.extension()) {
+        (Some((stem, _)), Some(ext)) => format!("{stem}.{}", ext.to_string_lossy()),
+        _ => name.to_string(),
     }
-    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
-    (2..).map(|n| dir.join(format!("{stem} ({n}).{ext}"))).find(|p| !p.exists()).expect("a free name")
 }
 
 #[cfg(test)]

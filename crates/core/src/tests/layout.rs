@@ -211,6 +211,7 @@ fn each_kind_of_file_has_its_place_built_from_its_rows_id() {
         ("a VOD's info, for its footage", local(p.source_footage_info(12)), "work/footage-12.info.json"),
         ("the leftovers list", local(p.leftovers()), "leftovers.json"),
         ("the list of files being replaced", local(p.replaced()), "replaced.json"),
+        ("the copies being written for Dolphin", local(p.copies_out()), "copies-out"),
         ("a footage section's download", local(p.source_footage_download("12-1000")), "work/footage-12-1000"),
         ("emote images matched to words", local(p.cache_word_emotes()), "emotes/words"),
         ("a link's look-up", local(p.temp_probe(5)), "work/probe-5.json"),

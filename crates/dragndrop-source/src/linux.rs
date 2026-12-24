@@ -25,7 +25,9 @@
 //!   `-path`), which Dolphin takes: it asks a D-Bus object of yours to put
 //!   the files in its folder, its drop done at once, and each is copied
 //!   there as it's made. Offered in every drag where there's a session bus:
-//!   apps that don't know it never ask for it.
+//!   apps that don't know it never ask for it. You are the one writing the
+//!   copies then, so what your program's end cuts short is yours to take
+//!   away: [`keep_copies_in`] as you start, [`stop_copies`] as you quit.
 //!
 //! # The hold
 //!
@@ -71,6 +73,20 @@ thread_local! {
 /// begun now would run inside it, so don't begin one.
 pub fn holding() -> bool {
     HOLDING.with(Cell::get) > 0
+}
+
+/// Lists the copies being written for Dolphin in the file `list`, one of your
+/// own, from now; and takes away the ones it lists from before, cut short as
+/// your program ended or was killed. Call it as you start, on a thread of its
+/// own: a folder they were going to may be slow to answer.
+pub fn keep_copies_in(list: PathBuf) {
+    crate::ark::keep_parts_in(list);
+}
+
+/// As your program quits: the copies being written for Dolphin go, and no
+/// other begins.
+pub fn stop_copies() {
+    crate::ark::stop();
 }
 
 /// Whether the first mouse button is down on `window`'s display (None if it

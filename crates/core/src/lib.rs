@@ -418,6 +418,13 @@ impl Paths {
         self.local.join("replaced.json")
     }
 
+    /// The copies the app is writing into folders of the user's, for Dolphin
+    /// (dragndrop-source's `linux::keep_copies_in`): what's listed at a start
+    /// was cut short, and goes.
+    pub fn copies_out(&self) -> PathBuf {
+        self.local.join("copies-out")
+    }
+
     /// Clips' first frames (`clip_thumb`).
     pub fn clip_thumbs(&self) -> PathBuf {
         self.local.join("clip-thumbs")
