@@ -135,12 +135,12 @@ fn a_pasted_clip_changed_after_its_copy_goes_by_the_format_it_is_made_in_next() 
     assert_eq!(promised, [file.file_name().unwrap().to_str().unwrap()]);
 }
 
-/// A clip dragged out before its making began goes by its own file's
-/// extension too, clips switched to another format before it did (clips.rs
-/// `drag_name`: "With its file's extension if it's made, else the one it will
-/// have").
+/// A clip dragged out before its making began is made as its drag named it,
+/// clips switched to another format before it did (clips.rs
+/// `Cutter::promise`: "Finder and Explorer name the file as the drag did");
+/// that drag over, it's made as clips are now.
 #[test]
-fn a_clip_dragged_before_its_making_began_goes_by_its_own_file_s_extension() {
+fn a_clip_dragged_before_its_making_began_is_made_as_the_drag_named_it() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let halfway = Gate::new();
@@ -149,16 +149,31 @@ fn a_clip_dragged_before_its_making_began_goes_by_its_own_file_s_extension() {
     halfway.reached();
     let waiting = app.add_clip(vod.id, "0:10", "0:20").unwrap();
     app.drag_out(&[waiting.id]).unwrap();
-    let drag = app.drags().last();
-    drag.let_go(LetGo::On(Receiver::taking_files("Kdenlive")));
+    switch_to_mov(&app);
+    is_dragged_and_given_as_mp4(&app, &halfway);
+    app.made(first.id);
+    let range = json!({ "id": waiting.id, "start": waiting.start, "end": waiting.end });
+    app.invoke("set_clip_range", range).unwrap();
+    assert_eq!(app.clip_media(&app.made(waiting.id)).container, "mov", "the drag over, not made as clips are now");
+}
+
+/// A drag called off before the clip's making began promises nothing: it's
+/// made as clips are by then.
+#[test]
+fn a_clip_whose_drag_was_called_off_before_its_making_began_is_made_as_clips_are_then() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    app.add_clip(vod.id, "0:30", "0:40").unwrap();
+    halfway.reached();
+    let waiting = app.add_clip(vod.id, "0:10", "0:20").unwrap();
+    app.drag_out(&[waiting.id]).unwrap();
+    app.drags().last().let_go(LetGo::CalledOff);
+    app.drag_ended();
     switch_to_mov(&app);
     halfway.open();
-    app.drag_ended();
-    app.made(first.id);
-    let given = drag.given();
-    let [file] = &given[..] else { panic!("given {given:?}") };
-    assert_eq!(container(file), "mov", "not made as Settings says when its making began");
-    assert_eq!(file.extension().and_then(|e| e.to_str()), Some("mov"), "a MOV handed out as {}", file.display());
+    assert_eq!(app.clip_media(&app.made(waiting.id)).container, "mov");
 }
 
 /// Drops on DaVinci Resolve, which only Linux asks of (resolve.rs: "Linux
@@ -335,6 +350,30 @@ mod on_resolve {
         let (clip, halfway) = being_made_as_mp4(&app);
         app.drag_out(&[clip.id]).unwrap();
         held_back_once_made(&app, &halfway);
+    }
+
+    /// Nor one dragged there as a MOV before its making began, clips switched
+    /// back to MP4 before it did: it's given the MOV.
+    #[test]
+    fn a_clip_dragged_to_resolve_as_a_mov_lands_there_as_one_after_a_switch_to_mp4() {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let before = app.invoke("get_settings", json!({})).unwrap();
+        switch_to_mov(&app);
+        let halfway = Gate::new();
+        app.ffmpeg.holds_at(0.5, &halfway);
+        app.add_clip(vod.id, "0:30", "0:40").unwrap();
+        halfway.reached();
+        let waiting = app.add_clip(vod.id, "0:10", "0:20").unwrap();
+        app.drag_out(&[waiting.id]).unwrap();
+        app.drags().last().let_go(LetGo::On(Receiver::taking_files("resolve")));
+        app.invoke("set_settings", json!({ "settings": before })).unwrap();
+        halfway.open();
+        let ended = app.drag_ended();
+        assert_eq!((&ended["delivered"], &ended["resolve"]), (&json!(true), &Value::Null), "{ended}");
+        let given = app.drags().last().given();
+        let [file] = &given[..] else { panic!("given {given:?}") };
+        is_mov(file);
     }
 
     /// Nor one pasted since, waiting to be given a copy of an MP4 (resolve.rs:

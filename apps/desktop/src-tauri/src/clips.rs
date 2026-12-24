@@ -65,6 +65,10 @@ pub(crate) struct Cutter {
     /// how many such drags: the names it gives may yet be taken by the app
     /// it's let go on (`DragOut::taken`), so a remake leaves them (`giving`).
     giving: Arc<Mutex<HashMap<i64, usize>>>,
+    /// What each clip a drag out of the window is handing out is made in, if
+    /// its making begins before that drag is over (`promise`). Taken after
+    /// `making`.
+    promised: Mutex<HashMap<i64, ClipEncoding>>,
     /// The clip (or edit) being made and the format it's made in, once that's
     /// settled (`encoding_to_make`, or the file a pasted one is given a copy
     /// of), whatever Settings › Encoding says since. Taken before `copies`.
@@ -86,6 +90,7 @@ impl Cutter {
             copies: Arc::default(),
             out: Mutex::default(),
             giving: Arc::default(),
+            promised: Mutex::default(),
             making: Arc::default(),
             pictures: Jobs::new(),
             pictured: Mutex::default(),
@@ -124,6 +129,29 @@ impl Cutter {
         Giving { giving: self.giving.clone(), ids: ids.to_vec() }
     }
 
+    /// As `giving`, for clips that may not be made yet, named as `now` has
+    /// them made (`format_of`): one whose making begins before the drag is
+    /// over is made so, whatever Settings › Encoding says by then. Finder and
+    /// Explorer name the file as the drag did, and DaVinci Resolve is given it
+    /// or not by that name.
+    fn promise(&self, ids: &[i64], now: ClipEncoding) -> Giving {
+        // Held, so that a make settles its encoding before this or after it.
+        let _making = self.making.lock().unwrap();
+        let mut promised = self.promised.lock().unwrap();
+        promised.retain(|&id, _| self.is_giving(id));
+        for &id in ids {
+            promised.entry(id).or_insert(now);
+        }
+        self.giving(ids)
+    }
+
+    /// What clip `id` is to be made in for the drag handing it out, if one is
+    /// (`promise`).
+    fn promised(&self, id: i64) -> Option<ClipEncoding> {
+        let promised = self.promised.lock().unwrap();
+        promised.get(&id).copied().filter(|_| self.is_giving(id))
+    }
+
     /// Whether a drag out of the window is handing out clip (or edit) `id`'s
     /// file (`giving`).
     pub(crate) fn is_giving(&self, id: i64) -> bool {
@@ -132,16 +160,18 @@ impl Cutter {
 
     /// The format clip `id`'s file will be in: the one it's being made in; if
     /// it isn't yet, that of the file it's to be given a copy of (`copies`),
-    /// while it has none of its own (`lacks_file`); or else `now`, Settings ›
-    /// Encoding's, read before this asks (a make's own read of it holds
-    /// `making`, so a drag that read a later choice finds the make's).
+    /// while it has none of its own (`lacks_file`); or else the one it's to be
+    /// made in for a drag (`promised`), or `now`, Settings › Encoding's, read
+    /// before this asks (a make's own read of it holds `making`, so a drag
+    /// that read a later choice finds the make's).
     fn format_of(&self, db: &Db, id: i64, now: ClipFormat) -> ClipFormat {
         let making = self.making.lock().unwrap();
         if let Some((_, format)) = making.filter(|&(making, _)| making == id) {
             return format;
         }
         let copies = self.copies.lock().unwrap();
-        copies.get(&id).filter(|_| lacks_file(db, id)).and_then(copied_format).unwrap_or(now)
+        let copied = copies.get(&id).filter(|_| lacks_file(db, id)).and_then(copied_format);
+        copied.or_else(|| self.promised(id).map(|encoding| encoding.format())).unwrap_or(now)
     }
 
     /// Whether a drag out of the window is handing out any (`giving`).
@@ -886,13 +916,15 @@ fn makeable(app: &AppHandle, ffmpeg: &Path, encoding: ClipEncoding, video: bool)
 }
 
 /// The encoding clip (or edit) `id`, being made, is made in (Settings ›
-/// Encoding, as it is now), noted for a drag out of it meanwhile
+/// Encoding, as it is now, or as it was for a drag handing it out:
+/// `Cutter::promise`), noted for a drag out of it meanwhile
 /// (`Cutter::format_of`); refused when `ffmpeg` can't make it (`makeable`).
 pub(crate) fn encoding_to_make(app: &AppHandle, id: i64, ffmpeg: &Path, video: bool) -> Result<ClipEncoding> {
     let state = app.state::<AppState>();
     let encoding = {
         let mut making = state.clips.making.lock().unwrap();
-        let encoding = Settings::load(&state.paths.settings()).clip_encoding();
+        let now = || Settings::load(&state.paths.settings()).clip_encoding();
+        let encoding = state.clips.promised(id).unwrap_or_else(now);
         *making = Some((id, encoding.format()));
         encoding
     };
@@ -2085,19 +2117,23 @@ pub(crate) async fn drag_clip(
     // PNG of reasonable size; else the first clip's first frame.
     let drawn = image.filter(|png| fits_a_drag(png));
     let image = drawn.or_else(|| std::fs::read(thumb_path(&app, ids[0])).ok().filter(|png| fits_a_drag(png)));
-    let (names, resolve) = {
+    let (names, resolve, promised) = {
         let state = app.state::<AppState>();
         let settings = Settings::load(&state.paths.settings());
         let format = settings.clip_encoding().format();
         let db = state.db.lock().unwrap();
+        // Before they're named, so that each is made as its name says.
+        let promised = state.clips.promise(&ids, settings.clip_encoding());
         let name = |id| drag_name(&db, state.clips.format_of(&db, id, format), id);
         let names: Vec<_> = ids.iter().map(|&id| Outgoing { name: name(id), job: Some(id) }).collect();
         let named: Vec<_> = names.iter().map(|o| o.name.as_str()).collect();
         let resolve = crate::resolve::Watch::new(crate::resolve::applies(&settings, &named));
-        (names, resolve)
+        (names, resolve, promised)
     };
     let listed: Vec<(i64, String)> = names.iter().zip(&ids).map(|(o, &id)| (id, o.name.clone())).collect();
     let handing = Arc::new(DragOut::new(app.clone(), listed));
+    // (Noted by the drag itself from here on.)
+    drop(promised);
     let files = {
         let handing = handing.clone();
         move || handing.files()
