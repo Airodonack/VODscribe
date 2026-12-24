@@ -112,6 +112,7 @@ Each fake answers as its program does, failures included. A test changes how it 
 - `app.ffmpeg.holds_stills(&gate)`: each still it makes (a clip's picture) waits at the gate, its input read, as ffmpeg has the file open while it decodes.
 - `app.ffmpeg.holds_details(&gate)`: each time it's asked a file's details (a probe, the player's open among them), it waits at the gate.
 - `ffmpeg.holds_decodes(&gate)`: each decode for the player (its playing, a preview's) waits at the gate before its first frame, or till the player stops it.
+- `ffmpeg.trusts_anyone()`: a version before 9, which checks no certificates over https and says so, so no section may be downloaded with it.
 - `app.ffmpeg.updated()`: its file replaced, as an update does, so the app sees a new ffmpeg at the same path.
 - `app.yt_dlp.refuses(url)`: the site refuses the download.
 - `app.yt_dlp.loses_network()`: nothing it's asked reaches a site, till `finds_network()`; `cant_reach(url)`: that one link alone. `turned_away()` is how many times it was asked so. `drops_out()`: the network goes for a moment as a download begins, which it holds through only if it's told to wait between tries.

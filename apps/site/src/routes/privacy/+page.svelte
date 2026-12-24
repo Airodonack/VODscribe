@@ -81,10 +81,10 @@
       → Privacy, and their initials show instead.
     </li>
     <li>
-      <strong>Download what it needs to run.</strong> On first run, and when you ask: the video downloader (yt-dlp, from GitHub),
-      the video reader (FFmpeg, from GitHub or ffmpeg.martin-riedl.de), the YouTube helper (Deno, from GitHub) and the speech
-      model (from dl.vodscribe.com). The optional GPU add-on comes from GitHub and NVIDIA's packages on PyPI. Every file is
-      checked against a known fingerprint before it's used.
+      <strong>Download what it needs to run.</strong> On first run, when you ask, and once it needs one it lacks: the video
+      downloader (yt-dlp, from GitHub), the video reader (FFmpeg, from GitHub or ffmpeg.martin-riedl.de), the YouTube helper
+      (Deno, from GitHub) and the speech model (from dl.vodscribe.com). The optional GPU add-on comes from GitHub and NVIDIA's
+      packages on PyPI. Every file is checked against a known fingerprint before it's used.
     </li>
     <li>
       <strong>Check for updates.</strong> At every start and once a day it fetches a small file from dl.vodscribe.com that

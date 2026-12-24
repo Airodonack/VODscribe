@@ -221,6 +221,7 @@ pub enum Wanted<'a> {
     },
     /// Only `start`..`end` seconds of a video (a clip), in an MP4; or, if
     /// `matroska`, in Matroska, which can be read while it's written (`mkv`).
+    /// `ffmpeg` reads it from the site: one from `tools::ffmpeg_for_links`.
     /// With `sound_only`, the picture isn't written (a stretch to transcribe,
     /// from `audio_selector`).
     Section {
@@ -345,6 +346,12 @@ fn download_with(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(f64),
 ) -> Result<PathBuf> {
+    // yt-dlp checks who it reads from; the ffmpeg it hands a section to may not.
+    if let Wanted::Section { ffmpeg, .. } = wanted
+        && !tools::may_read_links(yt_dlp.bin_dir(), ffmpeg)
+    {
+        bail!(tools::UNCHECKED);
+    }
     // How often each piece the site may lack couldn't be got.
     let mut lacking = HashMap::new();
     let mut count = None;

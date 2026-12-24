@@ -521,6 +521,35 @@ fn a_file_on_a_drive_that_is_away_is_looked_for_once_each_time_its_edit_is_opene
     assert!(heard[0]["error"].as_str().is_some_and(|e| e.contains(NOT_THERE)), "{heard:?}");
 }
 
+/// Footage isn't read from its site with an ffmpeg that checks no
+/// certificates, as a system's before version 9: VODscribe downloads its own
+/// for it, and where that can't be had the page hears why (footage.rs
+/// `ensure_as`; core tools.rs `ffmpeg_for_links`).
+#[test]
+fn footage_is_not_read_from_its_site_with_an_ffmpeg_that_checks_no_certificates() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    std::fs::remove_file(app.ffmpeg.path()).unwrap();
+    let system = app.paths().root.with_file_name("system");
+    let old = vodscribe_core::testkit::Ffmpeg::at(system.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX)));
+    old.trusts_anyone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(old.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    vodscribe_core::testkit::tools::path_for(&app.paths().bin(), std::slice::from_ref(&system));
+    // Its own isn't to be had: the test's network has none (404).
+    let asked = app.net.records(vodscribe_core::deps::ffmpeg().unwrap().url);
+    open_edit(&app, edit);
+    eventually("its fetch ended", || !fetched(&app, vod.id).is_empty());
+    let error = fetched(&app, vod.id)[0]["error"].clone();
+    assert!(error.as_str().is_some_and(|e| e.contains("Couldn't get the ffmpeg")), "{error}");
+    assert!(!asked.requests().is_empty(), "VODscribe's own wasn't asked for");
+}
+
 /// A VOD's frame at a moment comes from its footage here, a JPEG; none of
 /// that moment here (past a section's end, before its first keyframe) is
 /// no frame (footage.rs `vod_frame`: "The frame of VOD `vod_id` at `at`

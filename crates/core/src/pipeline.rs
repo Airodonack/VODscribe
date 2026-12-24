@@ -172,16 +172,11 @@ fn download_section(
     report: &mut impl FnMut(Status, f64),
 ) -> Result<PathBuf> {
     let yt_dlp = tools.yt_dlp.context(fetch::NO_YT_DLP)?;
+    let ffmpeg = crate::tools::ffmpeg_for_links(&paths.bin(), tools.ffmpeg, cancel)?;
     let info = fresh_info(yt_dlp, vod, paths, cancel)?;
     let selector = fetch::audio_selector();
-    let wanted = fetch::Wanted::Section {
-        selector: &selector,
-        ffmpeg: tools.ffmpeg,
-        start,
-        end,
-        matroska: true,
-        sound_only: true,
-    };
+    let wanted =
+        fetch::Wanted::Section { selector: &selector, ffmpeg: &ffmpeg, start, end, matroska: true, sound_only: true };
     let out = paths.source_section_stem(vod.id, stretch_id);
     fetch::download_or_reprobe(yt_dlp, &vod.info.url, &info, &out, wanted, cancel, |f| report(Status::Downloading, f))
 }

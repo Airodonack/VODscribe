@@ -11,7 +11,7 @@ The name ends in `-bin` because the AUR requires it of a package made from a pre
 ## What a user meets
 
 - **Updates.** They come from the AUR, through `makepkg` or an AUR helper. The package [turns the app's own off](../README.md#turning-the-apps-updates-off), and Settings › Updates says so.
-- **Setup.** With `ffmpeg` installed, setup uses it and downloads only the rest.
+- **Setup.** With `ffmpeg` installed, setup uses it and downloads only the rest. One older than version 9 reads files only: VODscribe downloads its own the first time it needs part of a video from a site.
 - **The GPU add-on.** It needs `nvidia-smi`, from `nvidia-utils`.
 - **Uninstalling.** `pacman -R vodscribe-bin` removes the program. The library stays in `~/.local/share/app.vodscribe`, with the speech model and videos: delete that folder to be rid of them.
 

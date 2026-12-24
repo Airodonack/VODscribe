@@ -160,6 +160,13 @@ export default {
         await app.click(`.vod[data-key="${id}"]`);
         await until("its poster", () => app.js(`return !!document.querySelector(".stage button.poster")`), MINUTE);
         await app.click(".stage button.poster");
+        // An ffmpeg here that doesn't check who it reads from isn't used for a
+        // site's video: the app downloads its own first, over 100 MB.
+        await until(
+          `${label}: the picture, or the app's own ffmpeg downloaded`,
+          async () => existsSync(path.join(bin, "ffmpeg")) || (await look(app)).time >= 2,
+          10 * MINUTE,
+        );
         await until(
           `${label}: the app's player open and playing`,
           async () => {

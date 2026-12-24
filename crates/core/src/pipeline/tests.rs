@@ -123,6 +123,22 @@ fn a_stretch_is_downloaded_as_a_section_of_its_own_its_0_at_its_start() {
     assert!(!site.lib.paths.source_audio(vod.id, "m4a").exists(), "not the whole audio");
 }
 
+/// A stretch isn't read from its site with an ffmpeg that checks no
+/// certificates, as versions before 9 do: VODscribe downloads its own for it,
+/// and where that can't be had, the whole audio comes in, through yt-dlp
+/// alone (tools.rs `ffmpeg_for_links`; pipeline.rs `audio_for`: "when the
+/// section fails for any reason but a stop").
+#[test]
+fn a_stretch_is_not_read_from_its_site_with_an_ffmpeg_that_checks_no_certificates() {
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    let net = crate::testkit::Net::new();
+    net.serves(crate::deps::ffmpeg().unwrap().url, b"not ffmpeg".to_vec());
+    site.ffmpeg.trusts_anyone();
+    let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
+    assert_eq!(found.unwrap(), Source::Whole { path: site.lib.paths.source_audio(vod.id, "m4a"), downloaded: true });
+}
+
 /// A stretch whose edge cuts through a line downloads from that line's
 /// start, as it's transcribed again whole (pipeline.rs `audio_for`: "Lines
 /// it would cut through are transcribed again whole.").
@@ -1531,7 +1547,8 @@ fn a_stretch_whose_section_fails_downloads_the_whole_audio_instead() {
     let (mut lib, vod, stretch) = asked_for_a_stretch("twitch");
     let dir = TempDir::new("no-sections");
     let yt_dlp = failing_sections(&dir);
-    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: Path::new("/nonexistent/ffmpeg") };
+    let ffmpeg = Ffmpeg::at(dir.join("ffmpeg"));
+    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: ffmpeg.path() };
     let no = AtomicBool::new(false);
     let found = audio_for(&mut lib.db, &vod, &stretch, &tools, &lib.paths, None, &no, |_, _| {}).unwrap();
     assert_eq!(found, Source::Whole { path: lib.paths.source_audio(vod.id, "m4a"), downloaded: true });
@@ -1547,7 +1564,8 @@ fn a_stretch_whose_section_fails_never_downloads_the_video() {
     let (mut lib, vod, stretch) = asked_for_a_stretch("rumble");
     let dir = TempDir::new("no-sections-video");
     let yt_dlp = failing_sections(&dir);
-    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: Path::new("/nonexistent/ffmpeg") };
+    let ffmpeg = Ffmpeg::at(dir.join("ffmpeg"));
+    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: ffmpeg.path() };
     let no = AtomicBool::new(false);
     let playable = Playable::default();
     let video = Some((&playable, 1080));

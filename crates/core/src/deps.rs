@@ -1,13 +1,15 @@
-//! Programs VODscribe downloads for the user during setup: ffmpeg (reads audio
-//! and video) and Deno (a JavaScript runtime yt-dlp needs for some YouTube
-//! VODs). Each download is pinned by size and SHA-256, so a replaced file is
-//! refused, and only the program itself is unpacked from its archive. It's put
-//! in place once it's whole and has run here, in one step.
+//! Programs VODscribe downloads for the user, during setup or once one's
+//! needed (`install_missing`): ffmpeg (reads audio and video) and Deno (a
+//! JavaScript runtime yt-dlp needs for some YouTube VODs). Each download is
+//! pinned by size and SHA-256, so a replaced file is refused, and only the
+//! program itself is unpacked from its archive. It's put in place once it's
+//! whole and has run here, in one step.
 
 use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use anyhow::{Context, Result, bail};
 
@@ -193,8 +195,38 @@ pub fn tidy(bin_dir: &Path) {
 }
 
 /// Downloads and checks `dep`, then unpacks just its program into `bin_dir`,
-/// if it runs here (`try_out`).
-pub fn install(
+/// if it runs here (`try_out`). One at a time (`its_turn`).
+pub fn install(dep: &Dep, bin_dir: &Path, cancel: &AtomicBool, on_progress: impl FnMut(Progress)) -> Result<PathBuf> {
+    let _turn = its_turn(cancel)?;
+    install_now(dep, bin_dir, cancel, on_progress)
+}
+
+/// `install` for a program that's needed now and may be here already: where
+/// it is, downloaded only if it isn't there once it's this one's turn.
+pub fn install_missing(dep: &Dep, bin_dir: &Path, cancel: &AtomicBool) -> Result<PathBuf> {
+    let _turn = its_turn(cancel)?;
+    let own = managed_path(bin_dir, dep.name);
+    if own.is_file() { Ok(own) } else { install_now(dep, bin_dir, cancel, |_| {}) }
+}
+
+/// Waits till no program is being installed, and keeps others waiting while
+/// what it returns is held: setup, a transcription and a clip can need the
+/// same one at once, and would write the same files. An error if `cancel` is
+/// set meanwhile.
+fn its_turn(cancel: &AtomicBool) -> Result<MutexGuard<'static, ()>> {
+    static ONE: Mutex<()> = Mutex::new(());
+    loop {
+        match ONE.try_lock() {
+            Ok(one) => return Ok(one),
+            Err(TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+            Err(TryLockError::WouldBlock) if cancel.load(Ordering::Relaxed) => return Err(crate::Canceled.into()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(tools::STOP_POLL),
+        }
+    }
+}
+
+/// `install`, once it's its turn.
+fn install_now(
     dep: &Dep,
     bin_dir: &Path,
     cancel: &AtomicBool,
@@ -217,7 +249,7 @@ pub fn install(
     let _ = fs::remove_file(&archive);
     let _ = fs::remove_file(&new);
     // A cancel during the unpack surfaces as a short read; report it as the cancel it was.
-    if result.is_err() && cancel.load(std::sync::atomic::Ordering::Relaxed) {
+    if result.is_err() && cancel.load(Ordering::Relaxed) {
         return Err(crate::Canceled.into());
     }
     result?;

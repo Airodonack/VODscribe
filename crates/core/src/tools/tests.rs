@@ -372,6 +372,44 @@ fn runtime(dir: &Path, name: &str, version: &'static str) -> Fake {
     })
 }
 
+/// Whether an ffmpeg checks who it reads https from is by its own word, as
+/// versions 9.0.1 and 7.1.6 give it, and one built without https (tools.rs
+/// `verifies_tls`).
+#[test]
+fn an_ffmpeg_says_itself_whether_it_checks_certificates() {
+    let help = |verify: &str| {
+        format!(
+            "tls AVOptions:\n  -ca_file           <string>     ED......... Certificate Authority database file\n\
+             {verify}  -listen            <int>        ED......... Listen for incoming connections (from 0 to 1) (default 0)\n"
+        )
+    };
+    let nine = "  -tls_verify        <boolean>    ED......... Verify the peer certificate (default true)\n";
+    let seven = "  -tls_verify        <int>        ED......... Verify the peer certificate (from 0 to 1) (default 0)\n";
+    assert!(verifies_tls(&help(nine)));
+    assert!(!verifies_tls(&help(seven)));
+    assert!(!verifies_tls(&help("")) && !verifies_tls("Unknown protocol 'tls'.\n"));
+}
+
+/// A site's streams are read by the system's ffmpeg only if it checks who it
+/// reads from, which versions before 9 don't; else by VODscribe's own,
+/// downloaded if it isn't here (tools.rs `ffmpeg_for_links`).
+#[test]
+fn a_sites_streams_are_read_by_an_ffmpeg_that_checks_certificates() {
+    let dir = crate::TempDir::new("ffmpeg-for-links");
+    let (bin, system) = computer(&dir);
+    let systems = crate::testkit::Ffmpeg::at(system.join(format!("ffmpeg{EXE}")));
+    let net = Net::new();
+    net.serves(crate::deps::ffmpeg().unwrap().url, b"not ffmpeg".to_vec());
+    let for_links = || ffmpeg_for_links(&bin, systems.path(), &AtomicBool::new(false));
+    assert_eq!(for_links().unwrap(), systems.path());
+    systems.trusts_anyone();
+    // Its own is asked for, and held to its pin.
+    let error = format!("{:#}", for_links().unwrap_err());
+    assert!(error.contains("A download was damaged or changed on the way"), "{error}");
+    let own = program(&bin, "ffmpeg");
+    assert_eq!(for_links().unwrap(), own);
+}
+
 /// yt-dlp is given a JavaScript runtime for YouTube: Deno, else Node, else
 /// Bun, VODscribe's own before the system's (tools.rs `find_js_runtime`:
 /// "yt-dlp solves YouTube's JavaScript challenges with an external

@@ -6,11 +6,13 @@
 //! that says it's 10 s on of that one. It fails as ffmpeg does where the
 //! app could meet it: a file that isn't there or isn't media, a stream map
 //! that matches nothing, an encoder this build lacks (and its list of
-//! encoders, `-encoders`, says so); and on request partway, or holds
-//! partway (a still once its input is read, a file's details) at a `Gate`. A file it makes is
-//! there from the run's start, as ffmpeg's is, but isn't media till the
-//! run's end; what it's made with (`-crf`, `-profile:v`, `-pix_fmt`,
-//! `-tag:v`) is kept in it. It keeps what each run was asked (`runs`).
+//! encoders, `-encoders`, says so). Its https reader checks certificates, by
+//! its own word, unless told otherwise (`trusts_anyone`). On request it fails
+//! partway, or holds partway (a still once its input is read, a file's
+//! details) at a `Gate`. A file it makes is there from the run's start, as
+//! ffmpeg's is, but isn't media till the run's end; what it's made with
+//! (`-crf`, `-profile:v`, `-pix_fmt`, `-tag:v`) is kept in it. It keeps what
+//! each run was asked (`runs`).
 //!
 //! It decodes too, as the player and the storyboards ask (crates/player
 //! decode.rs, storyboard.rs): raw frames of the size and rate asked from the
@@ -56,6 +58,8 @@ struct Plan {
     details_hold: Option<Gate>,
     /// A decode for the player waits at this gate before its first frame.
     decode_hold: Option<Gate>,
+    /// Its https reader checks no certificates (`trusts_anyone`).
+    trusts_anyone: bool,
 }
 
 impl Ffmpeg {
@@ -135,6 +139,13 @@ impl Ffmpeg {
         self.plan.lock().unwrap().decode_hold = Some(gate.clone());
     }
 
+    /// From now it's a version before 9, whose https reader takes any server
+    /// for the one it asked, and says so (`-h protocol=tls`).
+    pub fn trusts_anyone(&self) {
+        self.plan.lock().unwrap().trusts_anyone = true;
+        self.updated();
+    }
+
     /// From now it works as it should: no failure, hold or missing encoder.
     pub fn works(&self) {
         *self.plan.lock().unwrap() = Plan::default();
@@ -161,6 +172,16 @@ struct Input {
 
 /// ffmpeg's answer to `run`.
 fn answer(run: &mut Run, plan: &Plan) -> i32 {
+    if run.after("-h").as_deref() == Some("protocol=tls") {
+        run.out("tls AVOptions:\n  -ca_file           <string>     ED......... Certificate Authority database file\n");
+        run.out(match plan.trusts_anyone {
+            true => {
+                "  -tls_verify        <int>        ED......... Verify the peer certificate (from 0 to 1) (default 0)\n"
+            }
+            false => "  -tls_verify        <boolean>    ED......... Verify the peer certificate (default true)\n",
+        });
+        return 0;
+    }
     if run.has("-encoders") {
         if let Some(gate) = &plan.list_hold
             && !run.hold(gate)

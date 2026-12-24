@@ -264,7 +264,7 @@ fn its_progress_counts_its_exact_size_then_says_it_matches() {
 /// A canceled install leaves nothing, whether canceled as it downloads or
 /// as it unpacks, and ends as canceled, not failed (CHANGELOG.md, 0.1.3:
 /// "Setup and the GPU add-on downloads have a Cancel button."; deps.rs
-/// `install`: "A cancel during the unpack surfaces as a short read; report
+/// `install_now`: "A cancel during the unpack surfaces as a short read; report
 /// it as the cancel it was.").
 #[test]
 fn a_canceled_install_leaves_nothing() {
@@ -486,4 +486,33 @@ fn a_link_where_a_program_is_written_is_not_written_through() {
         assert!(!program.is_symlink());
         assert_eq!(fs::read(&program).unwrap(), b"the program");
     }
+}
+
+/// A program needed by several at once (setup, a transcription and a clip) is
+/// downloaded once, and one stopped as it waits for it ends (deps.rs
+/// `its_turn`; `install_missing`: "only if it isn't there once it's this
+/// one's turn").
+#[test]
+fn a_program_needed_twice_at_once_is_downloaded_once() {
+    let net = Net::new();
+    let bytes = zip_of(RELEASE);
+    let dep = dep("ffmpeg", Archive::Zip, "/bin/ffmpeg", &bytes, &net, &bytes);
+    let dir = crate::TempDir::new("deps-missing");
+    let bin = dir.join("bin");
+    let _it_runs = runs(&bin);
+    let (asked, coming) = (net.records(dep.url), crate::testkit::Gate::new());
+    net.holds(dep.url, &coming);
+    std::thread::scope(|s| {
+        let setup = s.spawn(|| install(&dep, &bin, &AtomicBool::new(false), |_| {}));
+        coming.reached();
+        let needed = || s.spawn(|| install_missing(&dep, &bin, &AtomicBool::new(false)));
+        let (transcription, clip) = (needed(), needed());
+        let stopped = install_missing(&dep, &bin, &AtomicBool::new(true)).unwrap_err();
+        assert!(crate::is_canceled(&stopped), "{stopped:#}");
+        coming.open();
+        for needed in [setup, transcription, clip] {
+            assert_eq!(needed.join().unwrap().unwrap(), managed_path(&bin, "ffmpeg"));
+        }
+    });
+    assert_eq!(asked.requests().len(), 1);
 }

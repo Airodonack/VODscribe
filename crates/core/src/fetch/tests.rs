@@ -4,7 +4,7 @@
 //! The tests after them are the rest of `fetch.rs`'s, as they were.
 
 use super::*;
-use crate::testkit::{Media, TempDir, eventually, yt_dlp};
+use crate::testkit::{Ffmpeg, Media, TempDir, eventually, yt_dlp};
 use serde_json::json;
 use std::fs;
 
@@ -306,12 +306,13 @@ fn a_section_the_site_refused_is_tried_again_from_a_fresh_lookup() {
     let site = Site::new("fetch-section-reprobe");
     let soured = format!("{}&session=soured", site.url);
     site.fake.refuses(&soured);
-    let ffmpeg = site.out.with_file_name("ffmpeg");
+    let ffmpeg = Ffmpeg::at(site.out.with_file_name("ffmpeg"));
     let ask = || {
         let looked_up = yt_dlp::details("youtube", "noa29qsTc4g", &soured, "The test video", 70.0);
         fs::write(&site.info, looked_up.to_string()).unwrap();
         let (start, end) = (10.0, 40.0);
-        let wanted = Wanted::Section { selector: "b", ffmpeg: &ffmpeg, start, end, matroska: true, sound_only: false };
+        let wanted =
+            Wanted::Section { selector: "b", ffmpeg: ffmpeg.path(), start, end, matroska: true, sound_only: false };
         let no = AtomicBool::new(false);
         download_or_reprobe(&site.yt_dlp, site.url, &site.info, &site.out, wanted, &no, |_| {})
     };
@@ -425,9 +426,15 @@ fn pieces_the_site_has_not_got_are_gone_past() {
 
 /// Seconds 10 to 40 of the test video, as an edit asks for a stretch.
 fn section(site: &Site) -> Result<PathBuf> {
-    let ffmpeg = site.out.with_file_name("ffmpeg");
-    let wanted =
-        Wanted::Section { selector: "b", ffmpeg: &ffmpeg, start: 10.0, end: 40.0, matroska: true, sound_only: false };
+    let ffmpeg = Ffmpeg::at(site.out.with_file_name("ffmpeg"));
+    let wanted = Wanted::Section {
+        selector: "b",
+        ffmpeg: ffmpeg.path(),
+        start: 10.0,
+        end: 40.0,
+        matroska: true,
+        sound_only: false,
+    };
     probe(&site.yt_dlp, site.url, &site.info, &AtomicBool::new(false))?;
     download(&site.yt_dlp, &site.info, &site.out, wanted, &AtomicBool::new(false), |_| {})
 }
@@ -600,6 +607,37 @@ fn a_section_is_read_through_a_proxy_only_where_there_is_one() {
     assert_eq!(section_protocols(Some("http://proxy.example:3128".as_ref())), "https,tls,tcp,httpproxy");
     assert_eq!(section_protocols(Some("".as_ref())), "https,tls,tcp");
     assert_eq!(section_protocols(None), "https,tls,tcp");
+}
+
+/// A section isn't downloaded with an ffmpeg that takes any server for the
+/// site it asked, as versions before 9 do, and why is said (fetch.rs
+/// `download`: "yt-dlp checks who it reads from; the ffmpeg it hands a
+/// section to may not"). VODscribe's own is taken unasked (tools.rs
+/// `may_read_links`: "VODscribe's own, which checks who it reads from, and
+/// isn't asked").
+#[test]
+fn a_section_is_not_downloaded_with_an_ffmpeg_that_checks_no_certificates() {
+    let site = Site::new("fetch-unchecked");
+    probe(&site.yt_dlp, site.url, &site.info, &AtomicBool::new(false)).unwrap();
+    let bin = site.out.parent().unwrap();
+    let ffmpeg = Ffmpeg::at(crate::deps::managed_path(bin, "ffmpeg"));
+    let download = |yt_dlp: &YtDlp| {
+        let wanted = Wanted::Section {
+            selector: "b",
+            ffmpeg: ffmpeg.path(),
+            start: 10.0,
+            end: 40.0,
+            matroska: true,
+            sound_only: false,
+        };
+        download(yt_dlp, &site.info, &site.out, wanted, &AtomicBool::new(false), |_| {})
+    };
+    assert_eq!(Media::read(&download(&site.yt_dlp).unwrap()).unwrap().duration, 30.0);
+    ffmpeg.trusts_anyone();
+    let error = download(&site.yt_dlp).unwrap_err().to_string();
+    assert!(error.contains("doesn't check that video comes from the site it asked"), "{error}");
+    let beside_it = YtDlp { cache: Some(tools::yt_dlp_cache(bin)), ..site.yt_dlp.clone() };
+    assert!(download(&beside_it).is_ok(), "VODscribe's own was asked");
 }
 
 /// A download failing for anything but a refusal is reported as it is,

@@ -52,6 +52,12 @@ pub struct YtDlp {
 }
 
 impl YtDlp {
+    /// The folder of the app's own programs it was found for (`find_yt_dlp`),
+    /// where its cache is; none for a test's stand-in.
+    pub fn bin_dir(&self) -> Option<&Path> {
+        self.cache.as_deref()?.parent()
+    }
+
     pub fn command(&self) -> Command {
         let mut cmd = self.command_any_extractor();
         // Only sites yt-dlp knows by name. The generic extractor reads any web
@@ -212,35 +218,96 @@ pub fn encoders(ffmpeg: &Path) -> Option<Encoders> {
 /// The names of an ffmpeg's encoders (`encoders`).
 pub type Encoders = std::sync::Arc<std::collections::BTreeSet<String>>;
 
-/// What one path's ffmpeg answered, for the ffmpeg that was there then.
-type Asked = std::sync::Arc<std::sync::Mutex<Option<(FileVersion, Encoders)>>>;
-
 fn encoders_within(ffmpeg: &Path, timeout: std::time::Duration) -> Option<Encoders> {
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-    static PATHS: Mutex<Option<HashMap<PathBuf, Asked>>> = Mutex::new(None);
-    let meta = fs::metadata(ffmpeg).ok()?;
-    let version = (meta.len(), meta.modified().ok());
-    // Each path's answer behind its own lock, held while that ffmpeg answers:
-    // two asking of one ffmpeg at once (Settings and a cut) run it once
-    // between them, and one that hangs holds up no other path.
-    let asked = PATHS.lock().unwrap().get_or_insert_default().entry(ffmpeg.to_path_buf()).or_default().clone();
-    let mut asked = asked.lock().unwrap();
-    if let Some((was, list)) = asked.as_ref()
-        && *was == version
-    {
-        return Some(list.clone());
-    }
-    let list = Encoders::new(encoder_names(&list_encoders(ffmpeg, timeout)?)?);
-    *asked = Some((version, list.clone()));
-    Some(list)
+    static ENCODERS: Answers<Encoders> = Answers::new();
+    ENCODERS.of(ffmpeg, || Some(Encoders::new(encoder_names(&say(ffmpeg, &["-encoders"], timeout)?)?)))
 }
 
-/// What `ffmpeg -encoders` writes, or None if it doesn't start, fails, or
-/// isn't done within `timeout` (then it's stopped).
-fn list_encoders(ffmpeg: &Path, timeout: Duration) -> Option<String> {
+/// How long ffmpeg has to say what its https reader does: a first run can
+/// wait for a virus scan, and no answer is taken for a no.
+const TLS_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Whether `ffmpeg` checks the certificate of each server it reads https
+/// from, so that what it's given is known to be the site's. From version 9
+/// on it does; before, it doesn't, and told to (`-tls_verify 1`) it still
+/// doesn't for the servers a playlist names. So its own word is what counts:
+/// what its https reader does unless told otherwise. Asked once per ffmpeg,
+/// as `encoders` is; one that can't say is taken not to.
+pub fn checks_certificates(ffmpeg: &Path) -> bool {
+    static CHECKS: Answers<bool> = Answers::new();
+    let ask = || Some(verifies_tls(&say(ffmpeg, &["-h", "protocol=tls"], TLS_TIMEOUT)?));
+    CHECKS.of(ffmpeg, ask).unwrap_or(false)
+}
+
+/// Whether `ffmpeg -h protocol=tls` has certificates checked by default. The
+/// option's line ends `(default true)`, or, as a number, `(default 1)`.
+fn verifies_tls(help: &str) -> bool {
+    let line = help.lines().find(|l| l.split_whitespace().next() == Some("-tls_verify"));
+    line.is_some_and(|l| ["(default true)", "(default 1)"].iter().any(|on| l.trim_end().ends_with(on)))
+}
+
+/// Whether `ffmpeg` may read a site's streams, for the app whose own programs
+/// are in `bin_dir`: VODscribe's own, which checks who it reads from, and
+/// isn't asked, since no answer (a virus scan of it, just downloaded) would be
+/// taken for a no; or another that says it does (`checks_certificates`).
+pub fn may_read_links(bin_dir: Option<&Path>, ffmpeg: &Path) -> bool {
+    bin_dir.is_some_and(|bin| own_ffmpeg(bin, ffmpeg)) || checks_certificates(ffmpeg)
+}
+
+/// The ffmpeg to read a site's streams with: `found` (by `find_ffmpeg`), if
+/// it may (`may_read_links`); else VODscribe's own, downloaded now if it isn't
+/// here yet. Files are read with either.
+pub fn ffmpeg_for_links(bin_dir: &Path, found: &Path, cancel: &AtomicBool) -> Result<PathBuf> {
+    if may_read_links(Some(bin_dir), found) {
+        return Ok(found.to_path_buf());
+    }
+    let dep = crate::deps::ffmpeg().context(UNCHECKED)?;
+    crate::deps::install_missing(&dep, bin_dir, cancel)
+        .context("Couldn't get the ffmpeg that VODscribe downloads video with")
+}
+
+/// The message when the only ffmpeg here doesn't check who it reads from.
+pub(crate) const UNCHECKED: &str = "The ffmpeg on this computer doesn't check that video comes from the site it \
+     asked, so VODscribe won't download with it. Update it to version 9 or later.";
+
+/// What the programs at each path answered to one question, each asked once
+/// for the file that's there: one replaced since is asked again.
+struct Answers<T>(std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Answer<T>>>>);
+
+/// One path's answer, for the program that was there then.
+type Answer<T> = std::sync::Arc<std::sync::Mutex<Option<(FileVersion, T)>>>;
+
+impl<T: Clone> Answers<T> {
+    const fn new() -> Self {
+        Answers(std::sync::Mutex::new(None))
+    }
+
+    /// `program`'s answer, by `ask` the first time. None, which isn't kept,
+    /// if it can't say.
+    fn of(&self, program: &Path, ask: impl FnOnce() -> Option<T>) -> Option<T> {
+        let meta = fs::metadata(program).ok()?;
+        let version = (meta.len(), meta.modified().ok());
+        // Each path's answer behind its own lock, held while that program
+        // answers: two asking of one ffmpeg at once (Settings and a cut) run
+        // it once between them, and one that hangs holds up no other path.
+        let asked = self.0.lock().unwrap().get_or_insert_default().entry(program.to_path_buf()).or_default().clone();
+        let mut asked = asked.lock().unwrap();
+        if let Some((was, answer)) = asked.as_ref()
+            && *was == version
+        {
+            return Some(answer.clone());
+        }
+        let answer = ask()?;
+        *asked = Some((version, answer.clone()));
+        Some(answer)
+    }
+}
+
+/// What `ffmpeg` writes when run with `args`, or None if it doesn't start,
+/// fails, or isn't done within `timeout` (then it's stopped).
+fn say(ffmpeg: &Path, args: &[&str], timeout: Duration) -> Option<String> {
     let mut cmd = command(ffmpeg);
-    let out = output_within(cmd.args(["-hide_banner", "-encoders"]), timeout, &AtomicBool::new(false)).ok()??;
+    let out = output_within(cmd.arg("-hide_banner").args(args), timeout, &AtomicBool::new(false)).ok()??;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 

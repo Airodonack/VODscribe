@@ -379,10 +379,10 @@ fn a_fake_yt_dlp_serves_details_and_sections_of_a_vod() {
     let info = fetch::probe(&yt_dlp, url, &info_path, &never()).unwrap();
     assert_eq!((info.platform.as_str(), info.platform_id.as_str()), ("youtube", "noa29qsTc4g"));
     assert_eq!((info.title.as_str(), info.duration), ("The test video", Some(600.0)));
-    let ffmpeg = dir.join("bin/ffmpeg");
+    let ffmpeg = Ffmpeg::at(dir.join("bin/ffmpeg"));
     let section = |start, end| fetch::Wanted::Section {
         selector: "b",
-        ffmpeg: &ffmpeg,
+        ffmpeg: ffmpeg.path(),
         start,
         end,
         matroska: true,
@@ -1161,11 +1161,11 @@ fn a_fake_yt_dlps_section_grows_as_its_bitrate_says() {
     let half = Gate::new();
     fake.holds_at(0.5, &half);
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (heard, ffmpeg, out) = (seen.clone(), dir.join("bin/ffmpeg"), dir.join("section"));
+    let (heard, ffmpeg, out) = (seen.clone(), Ffmpeg::at(dir.join("bin/ffmpeg")), dir.join("section"));
     let downloading = std::thread::spawn(move || {
         let wanted = fetch::Wanted::Section {
             selector: "b",
-            ffmpeg: &ffmpeg,
+            ffmpeg: ffmpeg.path(),
             start: 120.0,
             end: 180.0,
             matroska: true,
