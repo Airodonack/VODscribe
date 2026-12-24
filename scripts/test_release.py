@@ -278,6 +278,12 @@ class Prepared(unittest.TestCase):
         self.file("VODscribe-linux-x64.deb").write_bytes(b"another build")
         self.assertIn("linux-x64.deb: signature doesn't match the file", self.problems())
 
+    def test_an_older_version_does_not_replace_a_newer_one(self):
+        self.publish("9.9.9")
+        self.assertEqual(self.problems(), "")
+        self.publish("9.10.0")
+        self.assertIn("9.10.0 is out", self.problems())
+
     def test_a_key_the_installed_copies_do_not_know_is_refused(self):
         # The key pair changed in both places: the signatures fit the config.
         self.publish("9.9.8", b"\x08" * 32, b"\x02" * 8)

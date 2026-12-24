@@ -6,6 +6,8 @@ the app and the website see it.
 Run by the publish job on what release.py wrote into <dir>, before anything is
 uploaded. Fails (listing every problem) unless:
 
+  version      no newer one is out: an old tag's run, started again, would name
+               the old one in latest.json and releases/latest/
   key          the release that's out is signed with tauri.conf.json's updater
                key too: installed copies know no other
   updates      each update file's signature in latest.json verifies, as below
@@ -196,6 +198,8 @@ def prepared(out: Path, version: str) -> None:
         latest = published()
     except (OSError, HTTPException, ValueError) as e:
         sys.exit(f"Nothing was uploaded. Couldn't ask which version is out: {e}")
+    if latest and numbers(latest["version"]) > numbers(version):
+        problems.append(f"{latest['version']} is out: this would put the website and new installs back on {version}")
     if latest and (known := keys_of(latest)) and key_id(updater_key()) not in known:
         problems.append(f"{latest['version']} is signed with another key than tauri.conf.json's: its copies would refuse this one")
     if latest and numbers(latest["version"]) >= numbers(version):
