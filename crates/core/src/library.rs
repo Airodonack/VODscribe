@@ -22,9 +22,7 @@
 //! here reads the old columns but this.
 //!
 //! Where a file is put:
-//! - Inside this library's folder, it's renamed (the same disk). One still
-//!   where files received from another app's drop arrive waits there as long
-//!   as another file is in its place, which may be someone's own.
+//! - Inside this library's folder, it's renamed (the same disk).
 //! - In 0.7.1's clip folder (VODscribe in the Videos folder,
 //!   `Paths::old_clips`), it's linked (a hard link, the same file under a
 //!   second name: no space taken, and the original stays for whoever uses
@@ -35,9 +33,20 @@
 //!   looked for in this library's folder of its kind by its name (a library
 //!   copied or moved: the rows say the old folder). This library's own copy
 //!   is taken over the other's, so a copied library holds each file once.
+//!   Not one the row has in this library or in 0.7.1's clip folder: gone from
+//!   one of these folders, it isn't one of its name in another.
 //! - Nowhere, the row forgets it, as the app does a file gone missing; a
 //!   clip's or an edit's row is left as it was, so the app sees its file
 //!   gone, as before 0.7.2 (`forget_gone_clips`).
+//!
+//! Whose a file is, its row says, not its name: a name the library gives is
+//! that id's alone, so clip 5's `5.mp4` is never taken for an edit titled
+//! "5". And nothing is put over a file that isn't known to be the row's (its
+//! extension builds that path). A clip's or an edit's goes beside it, as its
+//! next make (`Paths::clip_make`): it may be another clip's, not moved yet.
+//! Any other, as one still where files received from another app's drop
+//! arrive, waits there as long as another file is in its place, which may be
+//! someone's own.
 //!
 //! Files are taken only from those folders. A row naming any other (a
 //! library from someone else, a network path) is left as it was, its path
@@ -61,10 +70,11 @@ enum Placed {
     There,
     /// It wasn't anywhere.
     Gone,
-    /// It stays where the row says: not a folder files are taken from, in
-    /// 0.7.1's clip folder on another disk, or a received file with another
-    /// in its place.
+    /// It stays where the row says: not a folder files are taken from, or
+    /// in 0.7.1's clip folder on another disk.
     Kept,
+    /// It stays where it is: the file where it goes isn't known to be its row's.
+    Taken,
 }
 
 /// A kind of file a row records: how its rows are read (id, its VOD's id,
@@ -194,10 +204,23 @@ pub fn settle(db: &Db) -> Result<()> {
                         db.conn.execute(kind.write, params![id, none, none])?;
                     }
                     Step::Move(old) => {
-                        let built = |ext: &str| (kind.built)(&files, id, vod_id, ext);
-                        match settle_file(&old, kind, &files, built)? {
-                            (Placed::There, ext) => {
-                                let path = ext.as_deref().map(|ext| crate::db::shown(&built(ext)));
+                        let own = crate::db::ext_of(row.3.clone());
+                        // Its VOD's id, or which make a clip's is (`KINDS`).
+                        let mut second = vod_id;
+                        let (placed, to) = loop {
+                            let built = |ext: &str| (kind.built)(&files, id, second, ext);
+                            let (placed, to) = settle_file(&old, kind, &files, own.as_deref(), built)?;
+                            if placed != Placed::Taken || kind.what != "file" {
+                                break (placed, to);
+                            }
+                            // Its next make. The row says so first: a crash once
+                            // the file is there, the next start finds it.
+                            second += 1;
+                            db.conn.execute("UPDATE renders SET make = ?2 WHERE clip_id = ?1", params![id, second])?;
+                        };
+                        match (placed, to) {
+                            (Placed::There, to) => {
+                                let (ext, path) = to.map(|(ext, to)| (ext, crate::db::shown(&to))).unzip();
                                 db.conn.execute(kind.write, params![id, ext, path])?;
                             }
                             // A clip's file read from where 0.7.1 left it, or
@@ -210,7 +233,7 @@ pub fn settle(db: &Db) -> Result<()> {
                             (Placed::Gone, _) => {
                                 db.conn.execute(kind.write, params![id, none, none])?;
                             }
-                            (Placed::Kept, _) => keep(&old)?,
+                            (Placed::Kept | Placed::Taken, _) => keep(&old)?,
                         }
                     }
                 }
@@ -255,13 +278,15 @@ fn select<T>(db: &Db, sql: &str, row: impl FnMut(&rusqlite::Row) -> rusqlite::Re
 
 /// Puts the file a row of `kind` recorded at `old` where `built` says a
 /// file of its extension goes (`place`), and returns what became of it,
-/// with that extension.
+/// with that extension and where that is. The one there already is the row's
+/// if it's of the extension `own`, the row's.
 fn settle_file(
     old: &str,
     kind: &Kind,
     files: &crate::Paths,
+    own: Option<&str>,
     built: impl Fn(&str) -> PathBuf,
-) -> Result<(Placed, Option<String>)> {
+) -> Result<(Placed, Option<(String, PathBuf)>)> {
     let old = Path::new(old);
     // In lower case, as the app names what it makes: a path recorded in
     // another case (Windows' and macOS's filesystems don't mind) is the same file.
@@ -270,31 +295,30 @@ fn settle_file(
     let to = built(&ext);
     // Clips and edits only: 0.7.1 made nothing else there.
     let clips = files.old_clips.as_deref().filter(|_| kind.what == "file");
-    // Moved over no other file: someone may have put one there (a file
-    // received is moved to its place only if nothing is, receive.rs
-    // `rename_new`), so this one goes on playing where it arrived.
-    if kind.what == "received file" && to.is_file() && arrived(old, files) && old.is_file() && !same_file(old, &to) {
-        return Ok((Placed::Kept, Some(ext)));
-    }
-    let placed = place(old, &(kind.folder)(files), &to, &files.local, clips)?;
+    let placed = place(old, &(kind.folder)(files), &to, own == Some(ext.as_str()), &files.local, clips)?;
     if kind.what == "received file" && matches!(placed, Placed::There) {
         one_name(old, &to, files)?;
     }
-    Ok((placed, Some(ext)))
+    Ok((placed, Some((ext, to))))
 }
 
 /// Puts the file recorded at `old` at `to`, as the module says: renamed if
 /// it's in `library` (the library's folder), linked if it's in `clips`
 /// (0.7.1's clip folder), left there if it can't be; looked for in `folder`
-/// by its name if it isn't at `old`, or `old` is in neither.
-fn place(old: &Path, folder: &Path, to: &Path, library: &Path, clips: Option<&Path>) -> Result<Placed> {
+/// by its name if `old` is in neither. Over a file at `to` only if that's the
+/// row's (`own`).
+fn place(old: &Path, folder: &Path, to: &Path, own: bool, library: &Path, clips: Option<&Path>) -> Result<Placed> {
     // Not even looked at elsewhere (a network path would be reached).
     let in_library = may_take(old, library);
     let in_clips = !in_library && clips.is_some_and(|dir| may_take(old, dir));
-    let here = old.file_name().map(|name| folder.join(name)).filter(|p| p != to && may_take(p, library));
-    // This library's own first: the row's, then the one by its name.
-    let from = [(in_library || in_clips).then(|| old.to_path_buf()), here].into_iter().flatten().find(|p| p.is_file());
-    let Some(from) = from else {
+    let from = if in_library || in_clips {
+        Some(old.to_path_buf())
+    } else {
+        // By its name, if that isn't one the library gives: this row's would be `to`.
+        let here = old.file_name().map(|name| folder.join(name));
+        here.filter(|p| p != to && !named_for_an_id(p) && may_take(p, library))
+    };
+    let Some(from) = from.filter(|p| p.is_file()) else {
         return Ok(if to.is_file() {
             // Moved before, the row not yet changed (a crash between the two).
             Placed::There
@@ -305,9 +329,15 @@ fn place(old: &Path, folder: &Path, to: &Path, library: &Path, clips: Option<&Pa
         });
     };
     // Linked before, the row not yet changed. A different file is one 0.7.1
-    // wrote after: what the row records now, so it replaces the one there.
-    if to.is_file() && same_file(&from, to) {
-        return Ok(Placed::There);
+    // wrote after: what the row records now, so it replaces the one there, if
+    // that was the row's.
+    if to.is_file() {
+        if same_file(&from, to) {
+            return Ok(Placed::There);
+        }
+        if !own {
+            return Ok(Placed::Taken);
+        }
     }
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir)?;
@@ -326,6 +356,12 @@ fn place(old: &Path, folder: &Path, to: &Path, library: &Path, clips: Option<&Pa
     }
     std::fs::rename(&part, to)?;
     Ok(Placed::There)
+}
+
+/// Whether `file` is named as the library names its files, for an id
+/// (`Paths`: `5.mp4`, or `5-1.mp4`, a clip's make).
+fn named_for_an_id(file: &Path) -> bool {
+    file.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| crate::erase::is_make(stem, i64::MAX))
 }
 
 /// Leaves a received file, there both where it arrived (`old`) and in its

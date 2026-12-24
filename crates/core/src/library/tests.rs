@@ -78,6 +78,22 @@ fn vod_in(db: &Db, name: &str) -> i64 {
     db.add_vod(&info(name)).unwrap().0.id
 }
 
+/// A VOD a drop added, its file recorded where it arrived, `path`.
+fn dropped_at(db: &Db, path: &Path) -> i64 {
+    let (platform, url) = (crate::local::PLATFORM.into(), path.to_string_lossy().into_owned());
+    db.add_received(&crate::fetch::VodInfo { platform, url, ..info("dropped") }).unwrap().id
+}
+
+/// Records each clip's (or edit's) file, made, as 0.7.1 did, in the library
+/// at `paths` as it left it (`as_071`).
+fn recorded_071(paths: &Paths, files: &[(i64, &PathBuf)]) {
+    let conn = rusqlite::Connection::open(paths.db()).unwrap();
+    for (id, file) in files {
+        let sql = "UPDATE renders SET file_path = ?2, status = 'ready' WHERE clip_id = ?1";
+        assert_eq!(conn.execute(sql, params![id, file.to_string_lossy()]).unwrap(), 1);
+    }
+}
+
 /// A kept video recorded where 0.7.1 put it, in the library's folder for
 /// them: renamed to where it's built, whatever case the path was written in.
 /// (0.7.2 Fixes: "A moved library finds its files."; `library.rs`'s module
@@ -166,6 +182,36 @@ fn a_received_file_still_where_it_arrived_goes_over_no_other_file() {
     }
 }
 
+/// A received file moved to its place, the app killed before its row said so,
+/// is still its VOD's, whatever the name it arrived by: that of another VOD's
+/// received file (a second "1.mp4" dropped, the first VOD 1's), or of a file
+/// of the user's beside them. Neither is touched (`library.rs`'s module doc:
+/// "gone from one of these folders, it isn't one of its name in another").
+#[test]
+fn a_received_file_moved_before_a_crash_is_known_and_the_one_of_its_name_is_not_taken() {
+    for users in [false, true] {
+        let (_root, paths) = new_library("settle-received-name");
+        let db = settled(Db::open_in(&paths).unwrap());
+        let first = vod_in(&db, "first");
+        let kept = paths.source_received(first, "mp4");
+        write(&kept, b"the first");
+        db.set_received(first, &crate::db::shown(&kept)).unwrap();
+        let mine = paths.received().join("Day 6.mp4");
+        write(&mine, b"the user's own");
+        let name = if users { "Day 6.mp4".to_string() } else { format!("{first}.mp4") };
+        let second = dropped_at(&db, &paths.received_incoming().join(name));
+        fs::create_dir_all(paths.received_incoming()).unwrap();
+        // Moved, then the crash.
+        let moved = paths.source_received(second, "mp4");
+        write(&moved, b"the second");
+        let db = settled(db);
+        let (first, second) = (db.vod(first).unwrap().unwrap(), db.vod(second).unwrap().unwrap());
+        assert_eq!(text(&moved), "the second", "written over (by the user's: {users})");
+        assert_eq!((second.source_path, second.received), (Some(crate::db::shown(&moved)), true));
+        assert_eq!((text(first.source_path.unwrap()), text(&mine)), ("the first".into(), "the user's own".into()));
+    }
+}
+
 /// A section of a VOD (a transcribed stretch's audio) recorded where 0.7.1
 /// put it, in the work folder (0.7.2 Fixes: "A moved library finds its
 /// files."; `library.rs`'s module doc).
@@ -217,6 +263,124 @@ fn a_clips_or_edits_file_recorded_before_072_goes_where_it_is_built() {
     let e = db.edit(edit, crate::edits::tests::at_first()).unwrap().unwrap();
     assert_eq!(e.file_path, Some(crate::db::shown(&paths.clip_file(edit, "m4a"))));
     assert_eq!(text(e.file_path.unwrap()), "edit");
+}
+
+/// An edit titled with a number, its file deleted from the Videos folder
+/// (this computer's, or the one the library came from), takes no other clip's
+/// file for its own, though that's named for the number: `5.mp4` is clip 5's
+/// (`library.rs`'s module doc: "a name the library gives is that id's alone").
+#[test]
+fn an_edit_titled_with_a_number_does_not_take_that_clips_file() {
+    for moved in [false, true] {
+        let (root, paths) = new_library("settle-numbered");
+        let (clip, edit) = as_071(&paths, |db| {
+            let vod = vod_in(db, "clipped");
+            (db.add_clip(vod, 1.0, 2.0, "c", true).unwrap().id, db.add_edit("a number").unwrap().id)
+        });
+        let made = root.join("Videos/VODscribe/Channel/c.mp4");
+        write(&made, b"clip");
+        fs::create_dir_all(root.join("Videos/VODscribe/Edits")).unwrap();
+        let videos = root.join(if moved { "old home/Videos" } else { "Videos" });
+        let gone = videos.join(format!("VODscribe/Edits/{clip}.mp4"));
+        recorded_071(&paths, &[(clip, &made), (edit, &gone)]);
+        let mut db = Db::open_in(&paths).unwrap();
+        // Its row is as it was, so at each start.
+        for _ in 0..2 {
+            db = settled(db);
+            let file = db.clip(clip).unwrap().unwrap().file_path.unwrap();
+            assert!(Path::new(&file).is_file(), "clip {clip}'s file taken (moved: {moved})");
+            assert_eq!(text(file), "clip");
+            assert!(!paths.clip_file(edit, "mp4").exists(), "the edit has another's (moved: {moved})");
+        }
+    }
+}
+
+/// Without a Videos folder 0.7.1 made clips in the library's own clips
+/// folder, named for their titles, and one titled "1" is where clip 1's file
+/// goes: that's written over no other clip's, but goes beside it, as clip 1's
+/// next make. So whichever comes first, and for two titled with each other's
+/// number (`library.rs`'s module doc: "nothing is put over a file that isn't
+/// known to be the row's").
+#[test]
+fn a_clip_whose_place_is_anothers_file_goes_beside_it() {
+    let root = crate::TempDir::new("settle-no-videos");
+    let paths = Paths::new(root.join("lib"));
+    paths.ensure().unwrap();
+    let ids = as_071(&paths, |db| {
+        let vod = vod_in(db, "clipped");
+        [1.0, 2.0, 3.0, 4.0].map(|at| db.add_clip(vod, at, at + 1.0, "c", true).unwrap().id)
+    });
+    let named = |name: String| paths.clips().join(name);
+    let files = [
+        named("Channel/first.mp4".into()),
+        named(format!("{}.mp4", ids[0])),
+        named(format!("{}.mp4", ids[3])),
+        named(format!("{}.mp4", ids[2])),
+    ];
+    // (Each its own length: two alike are taken for one file, `same_file`.)
+    let made = |id: i64| "clip".repeat(id as usize);
+    for (&id, file) in ids.iter().zip(&files) {
+        write(file, made(id).as_bytes());
+    }
+    recorded_071(&paths, &ids.into_iter().zip(&files).collect::<Vec<_>>());
+    let mut db = Db::open_in(&paths).unwrap();
+    for _ in 0..2 {
+        db = settled(db);
+        for id in ids {
+            let clip = db.clip(id).unwrap().unwrap();
+            assert_eq!(clip.status, ClipStatus::Ready);
+            assert_eq!(text(clip.file_path.unwrap()), made(id), "clip {id}'s");
+        }
+    }
+}
+
+/// The same, the app killed once clip 1's file was moved beside the other,
+/// its row not yet changed but for which make it is: found there.
+#[test]
+fn a_clip_put_beside_anothers_file_before_a_crash_is_found() {
+    let root = crate::TempDir::new("settle-beside-crash");
+    let paths = Paths::new(root.join("lib"));
+    paths.ensure().unwrap();
+    let (first, other) = as_071(&paths, |db| {
+        let vod = vod_in(db, "clipped");
+        (db.add_clip(vod, 1.0, 2.0, "c", true).unwrap().id, db.add_clip(vod, 3.0, 4.0, "d", true).unwrap().id)
+    });
+    let (moved_from, titled) = (paths.clips().join("Channel/first.mp4"), paths.clip_file(first, "mp4"));
+    fs::create_dir_all(moved_from.parent().unwrap()).unwrap();
+    write(&titled, b"the other's");
+    write(&paths.clip_make(first, 1, "mp4"), b"the first's");
+    recorded_071(&paths, &[(first, &moved_from), (other, &titled)]);
+    let db = Db::open_in(&paths).unwrap();
+    db.conn.execute("UPDATE renders SET make = 1 WHERE clip_id = ?1", [first]).unwrap();
+    let db = settled(db);
+    let file = |id| text(db.clip(id).unwrap().unwrap().file_path.unwrap());
+    assert_eq!((file(first), file(other)), ("the first's".into(), "the other's".into()));
+}
+
+/// A kept video 0.7.1 recorded goes over no file in its place that its row
+/// doesn't say is its own: both stay as they are, start after start, till the
+/// place is free (`library.rs`'s module doc: "nothing is put over a file that
+/// isn't known to be the row's").
+#[test]
+fn a_kept_video_goes_over_no_file_that_is_not_its_vods() {
+    let (_root, paths) = new_library("settle-video-taken");
+    let vod = as_071(&paths, |db| vod_in(db, "kept"));
+    let video = paths.media().join(format!("A talk [{vod:06}].mp4"));
+    let place = paths.source_video(vod, "mp4");
+    write(&video, b"video");
+    write(&place, b"someone's own");
+    let sql = "UPDATE vods SET media_path = ?2 WHERE id = ?1";
+    rusqlite::Connection::open(paths.db()).unwrap().execute(sql, params![vod, video.to_string_lossy()]).unwrap();
+    let mut db = Db::open_in(&paths).unwrap();
+    for _ in 0..2 {
+        db = settled(db);
+        assert_eq!((text(&place), text(&video)), ("someone's own".into(), "video".into()));
+        assert_eq!(db.media_path(vod).unwrap(), None, "someone's own taken for its video");
+    }
+    fs::remove_file(&place).unwrap();
+    let db = settled(db);
+    assert_eq!(db.media_path(vod).unwrap(), Some(crate::db::shown(&place)));
+    assert_eq!(text(&place), "video");
 }
 
 /// The old columns keep the full path of each file where it's built, so

@@ -1478,7 +1478,7 @@ fn unfinished_clip(name: &str, next: i64) -> bool {
 
 /// Whether `stem` is a clip's file's: `<clip>`, or `<clip>-<make>`
 /// (`Paths::clip_make`).
-fn is_make(stem: &str, next: i64) -> bool {
+pub(crate) fn is_make(stem: &str, next: i64) -> bool {
     stem.split_once('-').map_or_else(|| is_id(stem, next), |(clip, make)| is_id(clip, next) && number(make))
 }
 
