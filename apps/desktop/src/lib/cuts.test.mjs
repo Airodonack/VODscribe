@@ -290,6 +290,30 @@ test("a cut the app refuses isn't listed, says what went wrong, and Split can as
   assert.equal(cuts.error, null, "put right, the error goes");
 });
 
+/**
+ * cuts.svelte.ts `#placed`: a site's own player plays on past the length its
+ * site gives, in whole seconds; a mark made there goes at the end.
+ */
+test("a mark made past the length its site gives goes at its end", async () => {
+  // A site's player plays on: 62 s it said, and 62.6 s it is.
+  await fresh("vod");
+  cuts.length = 62;
+  await cuts.toggle(62.4, 30);
+  await cuts.add("highlight", 62.5, 30);
+  assert.deepEqual(sent, [
+    ["add", 62],
+    ["add", 62],
+  ]);
+  // The one there is the one meant: M opens its title, Split takes the cut away.
+  await cuts.add("highlight", 62.6, 30);
+  await cuts.toggle(62.6, 30);
+  assert.deepEqual([sent.length, cuts.list.length], [2, 0]);
+  // One whose length isn't known has marks anywhere.
+  await fresh("vod");
+  await cuts.toggle(62.4, 30);
+  assert.deepEqual(sent, [["add", 62.4]]);
+});
+
 /** cuts.svelte.ts `toggle`: "Another VOD or edit open by now: the mark is that one's, not to select here." */
 test("a cut made after another VOD was opened isn't listed or selected there", async () => {
   await fresh("vod");

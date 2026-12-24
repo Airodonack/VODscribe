@@ -235,9 +235,16 @@ class Cuts {
     return [...list].sort((a, b) => a.start - b.start || a.id - b.id);
   }
 
+  /** Where a mark made at `time` goes: on the frame showing there, or at the
+   *  end of the timeline if that's past it. A site gives a VOD's length in
+   *  whole seconds, and its player plays on, up to a second. */
+  #placed(time: number, fps: number): number {
+    return Math.min(frameStart(time, fps), this.length || Infinity);
+  }
+
   /** The mark on the frame showing at `time`, if any. */
   at(time: number, fps: number): Mark | undefined {
-    const start = frameStart(time, fps);
+    const start = this.#placed(time, fps);
     return this.list.find((m) => Math.abs(m.start - start) < 0.5 / fps);
   }
 
@@ -264,7 +271,7 @@ class Cuts {
     this.acted();
     const there = this.at(time, fps);
     if (there) return this.remove(there.id);
-    const start = frameStart(time, fps);
+    const start = this.#placed(time, fps);
     // B pressed again before the cut it asked for is made: that one cut, not
     // a second on the same frame (nothing in the app's store keeps them apart).
     const key = `${docKey(doc)}@${start}`;
@@ -288,7 +295,7 @@ class Cuts {
   async add(kind: Exclude<MarkKind, "cut">, time: number, fps: number) {
     const doc = this.doc;
     if (doc === null) return;
-    const start = frameStart(time, fps);
+    const start = this.#placed(time, fps);
     // One of its kind on that frame already: that one's title instead.
     const there = this.all.find((m) => m.kind === kind && Math.abs(m.start - start) < 0.5 / fps);
     try {
