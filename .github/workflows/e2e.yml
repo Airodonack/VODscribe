@@ -18,6 +18,11 @@ name: End-to-end tests
 # lane all of them. Each shard uploads its out folder (e2e-<target>-<i>), and
 # the last job merges their results.json into one summary and fails if a
 # scenario did, or if a shard never reported.
+#
+# The full lane also updates the last release to this build in containers, as
+# the app updates itself on Linux (the update job). It's downloaded as
+# "vodscribe-release-check", like scripts/verify-release.py's requests, to be
+# told apart in the site's analytics.
 on:
   workflow_call:
     inputs:
@@ -53,7 +58,31 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       shards: ${{ steps.plan.outputs.shards }}
+      previous: ${{ steps.plan.outputs.previous }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # By hand: only a build of this repository's main or a release tag. A
+      # fork's pull request runs build.yml too, and could upload artifacts of
+      # the same names from another workflow, to be installed here. Every
+      # other job waits for this one.
+      - name: Check the build run
+        if: inputs.build_run != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.build_run }}
+        run: |
+          set -euo pipefail
+          # A run id is a number; anything else could reach another API path.
+          [[ "$RUN" =~ ^[0-9]+$ ]] || { echo "build_run must be a run's number, not '$RUN'"; exit 1; }
+          read -r path repo event branch < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" \
+            --jq '[.path, .head_repository.full_name, .event, .head_branch] | @tsv')
+          echo "run $RUN: $path from $repo ($event, $branch)"
+          [[ "$path" == .github/workflows/build.yml && "$repo" == "$GITHUB_REPOSITORY" ]]
+          [[ "$event" == push || "$event" == workflow_dispatch || "$event" == schedule ]]
+          [[ "$branch" == main || "$branch" == v* ]]
+
       - id: plan
         env:
           LANE: ${{ inputs.lane }}
@@ -76,8 +105,12 @@ jobs:
             fast) all=$(jq -c 'map(select(.os == "ubuntu-22.04"))' <<<"$all") ;;
             *) echo "lane must be full or fast, not '$LANE'"; exit 1 ;;
           esac
-          echo "matrix=$(jq -c '{include: .}' <<<"$all")" >> "$GITHUB_OUTPUT"
-          echo "shards=$(jq length <<<"$all")" >> "$GITHUB_OUTPUT"
+          previous=$(python3 -I scripts/release.py --previous)
+          {
+            echo "matrix=$(jq -c '{include: .}' <<<"$all")"
+            echo "shards=$(jq length <<<"$all")"
+            echo "previous=$previous"
+          } >> "$GITHUB_OUTPUT"
 
   e2e:
     needs: plan
@@ -92,26 +125,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-
-      # By hand: only a build of this repository's main or a release tag. A
-      # fork's pull request runs build.yml too, and could upload artifacts of
-      # the same names from another workflow, to be installed here.
-      - name: Check the build run
-        if: inputs.build_run != ''
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN: ${{ inputs.build_run }}
-        run: |
-          set -euo pipefail
-          # A run id is a number; anything else could reach another API path.
-          [[ "$RUN" =~ ^[0-9]+$ ]] || { echo "build_run must be a run's number, not '$RUN'"; exit 1; }
-          read -r path repo event branch < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" \
-            --jq '[.path, .head_repository.full_name, .event, .head_branch] | @tsv')
-          echo "run $RUN: $path from $repo ($event, $branch)"
-          [[ "$path" == .github/workflows/build.yml && "$repo" == "$GITHUB_REPOSITORY" ]]
-          [[ "$event" == push || "$event" == workflow_dispatch || "$event" == schedule ]]
-          [[ "$branch" == main || "$branch" == v* ]]
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -200,6 +213,52 @@ jobs:
             !tests/e2e/out/**/core.*
           if-no-files-found: ignore
           retention-days: 14
+
+  # The last release, then this build's package over it as the app's updater
+  # installs one (tests/e2e/update-package.sh): full lane only.
+  update:
+    needs: plan
+    if: inputs.lane == 'full'
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: deb, image: "docker.io/library/ubuntu:24.04" }
+          - { package: rpm, image: "registry.fedoraproject.org/fedora:44" }
+    runs-on: ubuntu-22.04
+    env:
+      LAST: VODscribe-${{ needs.plan.outputs.previous }}-linux-x64.${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vodscribe-x86_64-unknown-linux-gnu
+          path: build
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      # (--retry alone doesn't try a download again that was cut short.)
+      - name: Fetch the last release
+        env:
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+        run: |
+          set -euo pipefail
+          mkdir last
+          curl -fsS --retry 3 --retry-all-errors -A vodscribe-release-check -o "last/$LAST" \
+            "https://dl.vodscribe.com/releases/$PREVIOUS/$LAST"
+
+      - name: Update it
+        env:
+          IMAGE: ${{ matrix.image }}
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          new=(build/"$PACKAGE"/*."$PACKAGE")
+          docker run --rm -v "$PWD/last:/last:ro" -v "$PWD/build:/build:ro" \
+            -v "$PWD/tests/e2e/update-package.sh:/update-package.sh:ro" \
+            "$IMAGE" bash /update-package.sh "/last/$LAST" "/${new[0]}"
 
   # One summary of all the shards (tests/e2e/merge-results.mjs). It fails when
   # a scenario did, and when a shard left no results.json (it crashed, or was

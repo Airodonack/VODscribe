@@ -31,6 +31,8 @@ or if CHANGELOG.md has no entry for the version, or one still marked unreleased.
                                               print the Cargo.toml version, the
                                               tree's or at that commit (the
                                               release tooling reads it so)
+    python3 scripts/release.py --previous     print the version released before the
+                                              Cargo.toml one, by the changelog
 """
 
 import datetime
@@ -132,6 +134,15 @@ def cargo_toml(commit: str | None = None) -> str:
     return done.stdout
 
 
+def previous(changelog: str, version: str) -> str:
+    """The version released before `version`: the newest dated entry that isn't its own."""
+    for heading in re.findall(r"^## (.+)", changelog, re.M):
+        number = heading.split()[0]
+        if number != version and "unreleased" not in heading.lower():
+            return number
+    sys.exit(f"CHANGELOG.md has no version released before {version}")
+
+
 def main(artifacts: Path, version: str, out: Path) -> None:
     # Before any file is written, so a missing entry fails at once.
     release_notes = notes(CHANGELOG.read_text(), version)
@@ -219,6 +230,8 @@ if __name__ == "__main__":
         sys.exit(out_of_step(CHANGELOG.read_text(), cargo_version(cargo_toml())))
     elif sys.argv[1:2] == ["--version"] and len(sys.argv) <= 3:
         print(cargo_version(cargo_toml(sys.argv[2] if len(sys.argv) == 3 else None)))
+    elif sys.argv[1:] == ["--previous"]:
+        print(previous(CHANGELOG.read_text(), cargo_version(cargo_toml()).split("+")[0]))
     elif len(sys.argv) == 3 and sys.argv[1] == "--notes":
         print(notes(CHANGELOG.read_text(), sys.argv[2]))
     elif len(sys.argv) == 4:

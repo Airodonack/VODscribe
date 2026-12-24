@@ -92,6 +92,19 @@ class Notes(unittest.TestCase):
             release.notes("## 2.0.0 — 2026-01-01\n\n## 1.0.0 — 2025-01-01\n\nOld\n", "2.0.0")
 
 
+class Previous(unittest.TestCase):
+    def test_in_development_it_is_the_last_release(self):
+        self.assertEqual(release.previous(CHANGELOG, "0.1.10"), "0.1.1")
+
+    def test_at_a_release_it_is_the_one_before(self):
+        dated = CHANGELOG.replace("0.1.10 (unreleased)", "0.1.10 — 2026-10-13")
+        self.assertEqual(release.previous(dated, "0.1.10"), "0.1.1")
+
+    def test_exits_before_the_first_release(self):
+        with self.assertRaises(SystemExit):
+            release.previous("## 0.1.0 (unreleased)\n\n- One.\n", "0.1.0")
+
+
 class Versioned(unittest.TestCase):
     def test_puts_the_version_after_the_name(self):
         self.assertEqual(release.versioned("VODscribe-windows-x64-setup.exe", "9.9.9"), "VODscribe-9.9.9-windows-x64-setup.exe")
