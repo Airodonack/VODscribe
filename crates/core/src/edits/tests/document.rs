@@ -324,6 +324,23 @@ fn a_vod_s_clip_of_a_stretch_is_the_one_listed_there_added_to_or_not() {
     assert_eq!(db.clip(into).unwrap().map(|c| (c.start, c.plain)), Some((60.0, false)), "in a group");
 }
 
+/// A clip's length is what all its pieces play, on a VOD's clip bar as on an
+/// edit's, given alone or listed (db.rs `Clip::length`): `start`..`end` are
+/// its first piece's only.
+#[test]
+fn a_vod_s_clip_is_as_long_as_all_its_pieces() {
+    let db = library();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let other = db.add_vod(&info("y")).unwrap().0.id;
+    let clip = db.add_clip(vod, 10.0, 20.0, "a", true).unwrap().id;
+    let lengths = || (db.clip(clip).unwrap().unwrap().length, db.clips(vod).unwrap()[0].length);
+    assert_eq!(lengths(), (10.0, 10.0), "as it came");
+    db.remove_edit_stretch(clip, 3.0, 5.0).unwrap();
+    assert_eq!(lengths(), (8.0, 8.0), "10 to 13 and 15 to 20");
+    db.add_piece(clip, other, (0.0, 4.0), "b", None).unwrap();
+    assert_eq!(lengths(), (12.0, 12.0), "and 4 s of another VOD");
+}
+
 // Revisions.
 
 /// Every change to a clip moves it to its next revision, one per change; a

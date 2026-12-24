@@ -393,8 +393,8 @@ export interface Clip {
   revision: number;
   /** The clip bar it's on: a VOD's, or an edit's. */
   bar?: Doc | null;
-  /** How long it plays (on an edit's clip bar it may hold several pieces;
-   *  `start`..`end` are its first one's). */
+  /** How long it plays: all its pieces, of which `start`..`end` are the
+   *  first one's. */
   length?: number;
   /** What its file was made with; null if it isn't made, or was made
    *  before this was recorded (crates/core `Clip::encoding`). */

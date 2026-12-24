@@ -1027,8 +1027,8 @@ pub struct Clip {
     pub revision: i64,
     /// The clip bar it's on: a VOD's, or an edit's.
     pub bar: Option<ClipBar>,
-    /// How long it plays: on an edit's clip bar, where it may hold several
-    /// pieces (`start`..`end` are its first one's); else `end - start`.
+    /// How long it plays: all its pieces, of which `start`..`end` are the
+    /// first one's.
     pub length: f64,
     /// What its file was made with (`set_made_as`); None if it isn't made, or
     /// was made before this was recorded.
@@ -2000,15 +2000,13 @@ impl Db {
             .transpose()
     }
 
-    /// `clip` with its length: its pieces' played stretches, for one on an
-    /// edit's clip bar.
+    /// `clip` with its length: what all its pieces play. One as it came
+    /// (`Clip::plain`) has just the piece it was read with, so its pieces
+    /// aren't read again.
     fn measured(&self, mut clip: Clip) -> Result<Clip> {
-        clip.length = match clip.bar {
-            Some(ClipBar::Edit { .. }) => {
-                self.edit_pieces(clip.id)?.iter().flat_map(|p| p.spans()).map(|(a, b)| b - a).sum()
-            }
-            _ => clip.end - clip.start,
-        };
+        if !clip.plain {
+            clip.length = self.edit_pieces(clip.id)?.iter().flat_map(|p| p.spans()).map(|(a, b)| b - a).sum();
+        }
         Ok(clip)
     }
 
@@ -2019,7 +2017,9 @@ impl Db {
              WHERE c.bar_of = (SELECT id FROM clips WHERE whole_of = ?1) ORDER BY c.bar_position, c.id"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        Ok(stmt.query_map([vod_id], |r| clip_from_row(r, &self.files))?.collect::<rusqlite::Result<_>>()?)
+        let clips: Vec<Clip> =
+            stmt.query_map([vod_id], |r| clip_from_row(r, &self.files))?.collect::<rusqlite::Result<_>>()?;
+        clips.into_iter().map(|c| self.measured(c)).collect()
     }
 
     /// The clips on listed clip `id`'s clip bar (an edit's), in their order.

@@ -28,6 +28,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - The editor sees a clip finish. Opened while it was being made, a clip still showed as rendering once it was done.
   - Edits asked again show as rendering. An edit asked to render again just as a render of it ended showed as done while it waited its turn.
   - One-piece edits go by their title. Dragged out or shown in its folder, such an edit's video was named for its VOD and range instead.
+  - Pills show a clip's whole length. A clip of several pieces in a VOD's clip bar showed the first one's only.
   - Clips deleted while finishing leave nothing. A clip deleted just as its file was finished kept that file in the library's folder for good.
   - Replaced files go after a crash. A crash just as a clip or edit was made again could leave its old file in the library's folder for good.
   - A crash no longer mislabels videos. A crash just as a clip or edit was finished could show it as changed since when it wasn't, or as up to date when it wasn't.
