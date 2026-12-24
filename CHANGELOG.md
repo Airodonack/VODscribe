@@ -309,6 +309,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Video downloads check who sends them. With an FFmpeg of your system's older than version 9, someone in control of the network could put their own footage in clips, edits and transcripts; VODscribe now downloads its own for these.
   - Encrypted streams reach no local addresses. A site's stream could send VODscribe to addresses on your computer or local network as its video was downloaded.
   - A transcript made here isn't replaced unasked. Refresh details did that when Settings › Privacy says Use it; now it asks first.
+  - Typing no longer accepts a VODscription. Its offer came with Use selected, so a Space or Enter meant for what you were typing pressed it.
   - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.
   - A full disk keeps library pictures. A changed video's old picture stays until its new one is saved.

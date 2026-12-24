@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Modal from "./Modal.svelte";
   import { offers } from "./offers.svelte";
 
@@ -28,23 +29,43 @@
   });
 
   const shown = $derived(offers.shown);
+  // Come by itself, or in place of a transcript made here (the file host
+  // takes a while to answer whoever asked), it has the focus on its text, so
+  // a Space or Enter meant for what was being typed doesn't press Use.
+  const onText = $derived(!!shown && (shown.afterAdd || shown.offer.local_transcript));
+  // So has one that turns out, as Use is pressed, to be in place of a
+  // transcript made here: an Enter held down doesn't press Use again.
+  let text = $state<HTMLElement>();
+  $effect(() => {
+    if (shown?.offer.local_transcript) untrack(() => text)?.focus();
+  });
 </script>
 
 <Modal bind:open label="VODscription found" small>
   {#if shown}
-    <div class="offer">
-      <p class="title">{shown.vod.title}</p>
-      {#if shown.offer.up_to_date && shown.unasked}
-        <p>When last checked, this VOD had the latest VODscription.</p>
-      {:else if shown.offer.up_to_date}
-        <p>This VOD has the latest VODscription already.</p>
-      {:else if shown.offer.newer}
-        <p>A newer VODscription is available for this VOD.</p>
-      {:else}
-        <p>A VODscription is available for this VOD: a transcript, chapters and highlights.</p>
-      {/if}
+    <div
+      class="offer"
+      role="group"
+      aria-labelledby="offer-title"
+      aria-describedby="offer-said offer-warning"
+      tabindex="-1"
+      data-autofocus={onText ? "" : undefined}
+      bind:this={text}
+    >
+      <p class="title" id="offer-title">{shown.vod.title}</p>
+      <p id="offer-said">
+        {#if shown.offer.up_to_date && shown.unasked}
+          When last checked, this VOD had the latest VODscription.
+        {:else if shown.offer.up_to_date}
+          This VOD has the latest VODscription already.
+        {:else if shown.offer.newer}
+          A newer VODscription is available for this VOD.
+        {:else}
+          A VODscription is available for this VOD: a transcript, chapters and highlights.
+        {/if}
+      </p>
       {#if shown.offer.local_transcript && !shown.offer.up_to_date}
-        <p class="warn-text" role="alert">This replaces the transcript made on this computer.</p>
+        <p class="warn-text" id="offer-warning" role="alert">This replaces the transcript made on this computer.</p>
       {/if}
       {#if shown.unasked}<p class="muted small">{shown.unasked}</p>{/if}
       <p class="muted small">
@@ -58,7 +79,12 @@
       {#if offers.error}<p class="error-text">{offers.error}</p>{/if}
       <div class="buttons">
         <button onclick={() => offers.close(hide)} disabled={offers.busy}>Not now</button>
-        <button class="primary" data-autofocus onclick={() => offers.use(hide)} disabled={offers.busy}>
+        <button
+          class="primary"
+          data-autofocus={onText ? undefined : ""}
+          onclick={() => offers.use(hide)}
+          disabled={offers.busy}
+        >
           {offers.busy ? "Getting it…" : shown.offer.up_to_date ? "Replace anyway" : "Use"}
         </button>
       </div>
@@ -72,6 +98,10 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+
+  .offer:focus {
+    outline: none;
   }
 
   p {

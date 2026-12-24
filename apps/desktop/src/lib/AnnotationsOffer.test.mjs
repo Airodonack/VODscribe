@@ -51,3 +51,27 @@ test("an offer in place of a transcript made here says so, and its answer isn't 
   assert.ok(!drawn(true, false).includes(REPLACES));
   assert.ok(drawn(true, false).includes("Don't ask again"));
 });
+
+test("only an offer asked for, with nothing made here to lose, has the focus on Use", () => {
+  /** What Modal.svelte puts the focus on as it opens. @param {string} html */
+  const focused = (html) => html.match(/<(\w+)[^>]*\sdata-autofocus/g)?.map((tag) => tag.match(/\w+/)?.[0]);
+  assert.deepEqual(focused(drawn(false, false)), ["button"]);
+  assert.deepEqual(focused(drawn(true, false)), ["div"], "it came by itself");
+  assert.deepEqual(focused(drawn(true, true)), ["div"]);
+  assert.deepEqual(focused(drawn(false, true)), ["div"], "it replaces a transcript made here");
+});
+
+test("the text the focus is on is named by the VOD and described by what's offered and what goes", () => {
+  const html = drawn(true, true);
+  /** What a screen reader says of the text the focus is on. @param {string} attribute */
+  const said = (attribute) =>
+    html
+      .match(new RegExp(`<div [^>]*role="group"[^>]*${attribute}="([^"]+)"[^>]*data-autofocus`))?.[1]
+      .split(" ")
+      .map((id) => html.match(new RegExp(`<p [^>]*id="${id}"[^>]*>([^<]*)</p>`))?.[1].trim());
+  assert.deepEqual(said("aria-labelledby"), ["A stream"]);
+  assert.deepEqual(said("aria-describedby"), [
+    "A VODscription is available for this VOD: a transcript, chapters and highlights.",
+    REPLACES,
+  ]);
+});
