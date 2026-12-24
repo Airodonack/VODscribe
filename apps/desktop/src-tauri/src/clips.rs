@@ -1710,6 +1710,7 @@ pub(crate) async fn add_edit_mark(
     let text = mark_text(text);
     let add = |db: &Db| db.add_clip_mark(edit_id, vod_id, &kind, at, text.as_deref());
     let id = history::change(&app, &db, Doc::Edit(edit_id), added(&kind), add).map_err(err)?;
+    tell_edit(&app, &db, Doc::Edit(edit_id));
     Ok(Mark { id, vod_id, kind, start: time, text, detail: Default::default() })
 }
 
@@ -1719,6 +1720,15 @@ fn mark_history(db: &Db, id: i64) -> CmdResult<Option<Doc>> {
         MarkDoc::Vod(vod) => Doc::Vod(vod),
         MarkDoc::Edit(edit) => Doc::Edit(edit),
     }))
+}
+
+/// News of `doc`, a mark in it changed, if it's an edit: a rendered one's
+/// video would have its chapters otherwise, which its row then says
+/// (`Edit::current`).
+fn tell_edit(app: &AppHandle, db: &Db, doc: Doc) {
+    if let Doc::Edit(id) = doc {
+        crate::edits::emit(app, db, id);
+    }
 }
 
 /// How undo names adding a mark of `kind`.
@@ -1781,7 +1791,9 @@ fn marking(
         true => Ok(()),
         false => anyhow::bail!("That mark is gone."),
     };
-    history::change(app, &db, doc, label, work).map_err(err)
+    history::change(app, &db, doc, label, work).map_err(err)?;
+    tell_edit(app, &db, doc);
+    Ok(())
 }
 
 /// Moves mark `id` to `time` seconds of its VOD (`clips::check_mark`), or of
@@ -1820,6 +1832,7 @@ pub(crate) async fn cancel_mark(app: AppHandle, state: State<'_, AppState>, id: 
     } else {
         history::record(&app, &db, doc, "Mark removed", before);
     }
+    tell_edit(&app, &db, doc);
     Ok(())
 }
 

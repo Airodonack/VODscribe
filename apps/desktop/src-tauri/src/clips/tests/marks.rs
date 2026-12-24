@@ -2,6 +2,7 @@ use super::*;
 
 use crate::testkit::TestApp;
 use serde_json::{Value, json};
+use vodscribe_core::testkit::eventually;
 
 /// A mark as the page hears it: its kind, moment and text.
 type Seen = (String, f64, Option<String>);
@@ -522,4 +523,91 @@ fn a_mark_s_text_change_is_one_step() {
     assert_eq!(app.steps(doc), before + 1);
     assert_eq!(app.undo(vod_doc(vod)).as_deref(), Some("Text changed"));
     assert_eq!(app.marks(vod)[0].2.as_deref(), Some("Old"));
+}
+
+/// Edit `edit` rendered as Render (E) asks, once the page has heard it's done.
+fn render(app: &TestApp, edit: i64) {
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    eventually("the edit rendered", || heard_of(app, edit)["status"] == "ready");
+}
+
+/// Edit `edit` as the page has last heard of it (null: never).
+fn heard_of(app: &TestApp, edit: i64) -> Value {
+    app.heard("edit").into_iter().rfind(|e| e["id"] == edit).unwrap_or_default()
+}
+
+/// Whether edit `edit`'s row says it's as rendered, not changed since
+/// (EditRow.svelte), by what the page last heard: the edit as the library
+/// has it by now.
+fn shown_as_rendered(app: &TestApp, edit: i64) -> bool {
+    let heard = heard_of(app, edit);
+    let edits = app.invoke("list_edits", json!({})).unwrap();
+    let now = edits.as_array().unwrap().iter().find(|e| e["id"] == edit).unwrap();
+    assert_eq!(heard, *now, "the page wasn't told of the change");
+    heard["current"] == true
+}
+
+/// A chapter put in a rendered edit shows on its row at once: its video would
+/// have it (CHANGELOG.md, 0.5.0: "It shows as changed since it was rendered
+/// only when its video would be different"; clips.rs `tell_edit`). A highlight
+/// isn't in the video.
+#[test]
+fn a_chapter_put_in_a_rendered_edit_shows_it_as_changed_since_at_once() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 30.0)]);
+    render(&app, edit);
+    let add = |kind: &str| app.invoke("add_edit_mark", json!({ "editId": edit, "time": 5.0, "kind": kind })).unwrap();
+    add("highlight");
+    assert!(shown_as_rendered(&app, edit), "a highlight");
+    add("chapter");
+    assert!(!shown_as_rendered(&app, edit), "a chapter");
+}
+
+/// A rendered edit's chapter renamed, moved or removed shows on its row at
+/// once, and so does the same put back by hand (CHANGELOG.md, 0.5.0: "It shows
+/// as changed since it was rendered only when its video would be different";
+/// clips.rs `tell_edit`).
+#[test]
+fn a_rendered_edit_s_chapter_changed_shows_it_as_changed_since_at_once() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 30.0)]);
+    let add = json!({ "editId": edit, "time": 5.0, "kind": "chapter", "text": "Start" });
+    let chapter = mark_id(&app.invoke("add_edit_mark", add).unwrap());
+    render(&app, edit);
+    let text = |text: &str| app.invoke("set_mark_text", json!({ "id": chapter, "text": text })).unwrap();
+    let to = |time: f64| app.invoke("move_mark", json!({ "id": chapter, "time": time })).unwrap();
+    text("Landing");
+    assert!(!shown_as_rendered(&app, edit), "renamed");
+    text("Start");
+    assert!(shown_as_rendered(&app, edit), "its title back as it was");
+    to(8.0);
+    assert!(!shown_as_rendered(&app, edit), "moved");
+    to(5.0);
+    assert!(shown_as_rendered(&app, edit), "back where it was");
+    app.invoke("delete_mark", json!({ "id": chapter })).unwrap();
+    assert!(!shown_as_rendered(&app, edit), "removed");
+}
+
+/// A chapter canceled as it was added leaves a rendered edit's row as it was
+/// before, at once (app clips.rs `cancel_mark`: "as if it had never been
+/// made"; `tell_edit`); one the video has shows as changed since.
+#[test]
+fn a_chapter_canceled_in_a_rendered_edit_shows_on_its_row_at_once() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 30.0)]);
+    let add = || {
+        let chapter = json!({ "editId": edit, "time": 5.0, "kind": "chapter" });
+        mark_id(&app.invoke("add_edit_mark", chapter).unwrap())
+    };
+    let cancel = |id: i64| app.invoke("cancel_mark", json!({ "id": id })).unwrap();
+    let rendered_with = add();
+    render(&app, edit);
+    cancel(rendered_with);
+    assert!(!shown_as_rendered(&app, edit), "the chapter in the video canceled");
+    render(&app, edit);
+    cancel(add());
+    assert!(shown_as_rendered(&app, edit), "as before it was added");
 }

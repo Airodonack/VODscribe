@@ -1,5 +1,5 @@
 // The open edit's captions, on its timeline, from its pieces' transcripts
-// (EditView.svelte): asked for again at each change to the edit, and to a
+// (EditView.svelte): asked for again at each change to its pieces, and to a
 // VOD it uses (a stretch of it transcribed).
 
 import { api, type Cue } from "./api";
@@ -10,11 +10,11 @@ export class EditCaptions {
 
   /** Reads them for as long as the component (or effect) it's made in lasts. */
   constructor() {
-    // The edit itself: the list it is in is another at any edit's news.
-    const edit = $derived(edits.open);
+    // Only its id: the edit is another at each news of it, a mark's too.
+    const open = $derived(edits.open?.id);
     $effect(() => {
-      const id = edit?.id;
-      void edit?.revision;
+      const id = open;
+      void edits.pieces;
       void edits.vodNews;
       if (id === undefined) return;
       // An answer that comes after a newer read was asked for is let go.

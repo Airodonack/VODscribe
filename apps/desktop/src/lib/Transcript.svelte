@@ -130,8 +130,11 @@
   // its events come), and how far, in twentieths: each step reads its lines.
   let running = $derived(vod?.status === "transcribing" ? vod.stretch : null);
   let step = $derived(running !== null ? Math.floor(vod!.progress * 20) : null);
-  // An edit's lines are asked for again at each change to it, and to a VOD it uses.
-  let revision = $derived(edit !== null && edits.open?.id === edit ? edits.open.revision : null);
+  // What places an edit's lines and chat: its pieces, as its last change left
+  // them, null until they're read. Its lines are asked for again with them, and
+  // at each change to a VOD it uses; not at its own news, which a chapter or a
+  // highlight put in it brings too.
+  let placed = $derived(edit !== null && (edits.pieces.length || edits.open?.pieces === 0) ? edits.pieces : null);
   let duration = $derived(edit !== null ? edits.length : (vod?.duration ?? 0));
   // One read at a time, the latest asked counting (transcriptReads.ts), so a
   // slow older read can't land over the lines a newer one brought.
@@ -153,8 +156,10 @@
   $effect(() => {
     const id = vodId;
     void asked;
-    void revision;
-    if (edit !== null) void edits.vodNews;
+    if (edit !== null) {
+      if (!placed) return;
+      void edits.vodNews;
+    }
     // Annotations imported bring a transcript of their own.
     void annotated.imports(vod?.id);
     const of = edit;
@@ -524,12 +529,13 @@
     if (read && !showChat) chatIn = true;
   });
 
-  // A different VOD, or a different chat status, starts afresh.
+  // A different VOD, or an edit playing something else, starts afresh.
   let chatOf: number | string | null = null;
   $effect(() => {
-    const id = vod ? vodId : `edit ${edit} ${revision}`;
+    const id = vod ? vodId : placed && JSON.stringify(placed.map((p) => [p.vod_id, p.start, p.end]));
     void chatStatus;
     void canHaveChat;
+    if (id === null) return;
     // Only those: what the loads read and change mustn't start this over.
     untrack(() => {
       chatGen++;
@@ -541,7 +547,9 @@
         limits.clear();
         overview = null;
       } else {
-        // Same VOD, now fetched in full (or failed): what's shown is refreshed in place.
+        // Same VOD, now fetched in full (or failed), or an edit read again as
+        // it plays already (a chapter in it undone, its name changed): what's
+        // shown is refreshed in place.
         for (const key of windows.keys()) stale.add(key);
       }
       loading.clear();

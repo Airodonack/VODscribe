@@ -2,7 +2,8 @@
 // edit opened, renamed, a cut put on it (B) and a delete beside it making it a real split (and undone), its piece split, the group opened (double-click)
 // and the second half moved first and back (Ctrl+← and →), a piece's end dragged showing a dashed guide at it, a line's slice taken out and brought back
 // (Ctrl+Z), its picture held and carried onto another edit's row, a clip
-// made with its Clip button, rendered to a file (E); all of it still there after a restart;
+// made with its Clip button, rendered to a file (E); a chapter added and moved since, its row saying so and
+// its transcript staying as it was scrolled and opened; all of it still there after a restart;
 // removing the VOD says its pieces stay in the edit (Keep: nothing goes;
 // Remove and delete the video: it leaves the library, and the stretches
 // the edit uses are kept as videos of their own, which it renders); then the edit
@@ -912,6 +913,167 @@ export default {
     await until("a chapter making it out of date", async () => !(await app.invoke("list_edits"))[0].current, 10_000);
     await app.invoke("delete_mark", { id: later.id });
     await until("current again with the chapter gone", async () => (await app.invoke("list_edits"))[0].current, 10_000);
+
+    // A chapter put on with its key, then moved a frame: the edit's row says
+    // it's changed since rendered, and its transcript, which reads the edit
+    // again at that news (Transcript.svelte), stays as the reader has it: where
+    // it's scrolled to, the chat beside it, a row's messages opened, the focus
+    // on the Chat button. Enough chat for that in the first line's row: 60
+    // messages more, from 0.2 s of the edit on.
+    const burst = new DatabaseSync(library);
+    const more = burst.prepare(
+      "INSERT INTO chat (vod_id, time, author, color, text, parts) VALUES (?, ?, 'crowd', NULL, ?, ?)",
+    );
+    for (let i = 0; i < 60; i++)
+      more.run(vod.id, 1.2 + i / 100, `cheer ${i}`, JSON.stringify([{ type: "text", text: `cheer ${i}` }]));
+    burst.close();
+    // Written behind the page's back: opened again, it shows them.
+    await app.click(`.vod[data-key="${vod.id}"] button.main`);
+    await until(
+      "the VOD open",
+      async () => !(await app.js(`return !!document.querySelector(arguments[0])`, title)),
+      MINUTE,
+    );
+    await app.click(`.vod.edit[data-key="-${made.id}"] button.main`);
+    await until("the edit open again", () => app.js(`return !!document.querySelector(arguments[0])`, title), MINUTE);
+    const openRow = ".transcript .chat .more";
+    await until(
+      "a row with more messages than it shows",
+      () => app.js(`return !!document.querySelector(arguments[0])`, openRow),
+      10_000,
+    );
+    await app.toStart();
+    await app.key("ArrowRight", { shift: true });
+    await until("1 s in, for the chapter", async () => (await app.shownTime()) === 1, 10_000);
+    // Only that row's messages are watched: the next row is laid out or not by
+    // where it's scrolled to.
+    const nth = await app.js(`return document.querySelector(arguments[0]).closest(".line").dataset.index`, openRow);
+    const itsMessages = `.transcript .line[data-index="${nth}"] .chat .message`;
+    await app.click(openRow);
+    const all = await until(
+      "the row's messages opened",
+      async () => {
+        const [count, closed] = await app.js(
+          `return [document.querySelectorAll(arguments[0]).length, !!document.querySelector(arguments[1])]`,
+          itsMessages,
+          openRow,
+        );
+        if (count > 60 && !closed) return count;
+        throw new Error(`${count} messages shown`);
+      },
+      10_000,
+    );
+    // Scrolled partway down them, as with the wheel (it stops following the
+    // playhead), once the frame the row grew in is drawn: scrolled within it,
+    // the row not measured yet, the page takes what it grew by for what's
+    // above the view and moves it on by that (Transcript.svelte `remeasure`).
+    // What's watched from here on is what the page shows after any change to
+    // it, so chat gone for a moment counts too.
+    const toggle = ".transcript-head .chat-toggle, .head .chat-toggle";
+    const reader = await app.js(
+      `for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+       const view = document.querySelector(".transcript").closest(".body");
+       view.dispatchEvent(new WheelEvent("wheel", { deltaY: 300, bubbles: true }));
+       view.scrollTop = 300;
+       await new Promise((r) => setTimeout(r, 500));
+       const top = view.getBoundingClientRect().top;
+       const seen = [...document.querySelectorAll(arguments[2])].find((m) => m.getBoundingClientRect().top > top + 60);
+       const button = document.querySelector(arguments[0]);
+       const shows = () => ({
+         chat: !!document.querySelector(".transcript.with-chat"),
+         messages: document.querySelectorAll(arguments[2]).length,
+         button: document.querySelector(arguments[0]) === button,
+       });
+       const place = () => {
+         const m = document.querySelector('.transcript .chat .message[data-id="' + seen.dataset.id + '"]');
+         return { scroll: Math.round(view.scrollTop), message: m && Math.round(m.getBoundingClientRect().top - top) };
+       };
+       const was = JSON.stringify(shows());
+       const watch = (window.__reader = { button, place, lost: [], news: 0 });
+       new MutationObserver(() => {
+         const now = JSON.stringify(shows());
+         if (now !== was && watch.lost.at(-1) !== now) watch.lost.push(now);
+       }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
+       const internals = window.__TAURI_INTERNALS__;
+       const handler = internals.transformCallback((e) => e.payload.id === arguments[1] && watch.news++);
+       await internals.invoke("plugin:event|listen", { event: "edit", target: { kind: "Any" }, handler });
+       return { was, place: place() };`,
+      toggle,
+      made.id,
+      itsMessages,
+    );
+    if (reader.place.scroll !== 300) throw new Error(`the transcript scrolled to ${reader.place.scroll} px, not 300`);
+    // The page told of a change, and what it reads then in: all as it was.
+    const asItWas = async (what, before) => {
+      await until(
+        `the page told of ${what}`,
+        async () => (await app.js(`return window.__reader.news`)) > before,
+        10_000,
+      );
+      await new Promise((r) => setTimeout(r, 1000));
+      const now = await app.js(
+        `const { lost, place, button } = window.__reader;
+         return { lost, place: place(), focused: document.activeElement === button };`,
+      );
+      if (now.lost.length)
+        throw new Error(`${what}: the transcript went from ${reader.was} to ${now.lost.join(", then ")}`);
+      if (JSON.stringify(now.place) !== JSON.stringify(reader.place))
+        throw new Error(`${what}: the transcript at ${JSON.stringify(now.place)}, was ${JSON.stringify(reader.place)}`);
+      return now;
+    };
+    const news = () => app.js(`return window.__reader.news`);
+    const rowSays = (state) =>
+      until(
+        `the edit's row to say "${state}"`,
+        async () => {
+          const says = await app.js(
+            `return document.querySelector(arguments[0])?.textContent.replace(/\\s+/g, " ").trim()`,
+            `.vod.edit[data-key="-${made.id}"]`,
+          );
+          if (says?.includes(`· ${state}`)) return true;
+          throw new Error(`it says "${says}"`);
+        },
+        10_000,
+      );
+    await rowSays("rendered");
+    let heard = await news();
+    await app.key("n");
+    await until(
+      "the new chapter's title box",
+      () => app.js(`return !!document.querySelector(arguments[0])`, titleBox),
+      10_000,
+    );
+    await rowSays("changed since rendered");
+    await asItWas("a chapter added", heard);
+    heard = await news();
+    await app.type(titleBox, "Contact");
+    await app.submit(titleBox);
+    await asItWas("its title", heard);
+    const contact = async () => (await editMarks()).find((m) => m.text === "Contact");
+    const { start: putAt } = await contact();
+    // The title box had the focus; on the Chat button now, a key that opens
+    // no box leaves it there.
+    await app.js(`document.querySelector(arguments[0]).focus({ preventScroll: true })`, toggle);
+    heard = await news();
+    await app.key(".");
+    const movedTo = await until(
+      "the chapter a frame later",
+      async () => {
+        const at = (await contact())?.start;
+        if (at > putAt + 0.005 && at < putAt + 0.1) return at;
+        throw new Error(`it's at ${at} s, was at ${putAt} s`);
+      },
+      10_000,
+    );
+    if (!(await asItWas("a chapter moved", heard)).focused)
+      throw new Error("a chapter moved: the Chat button lost the focus");
+    await rowSays("changed since rendered");
+    ctx.log(
+      `a chapter added and moved (${putAt} → ${movedTo.toFixed(3)} s): the row says so, the transcript at ${JSON.stringify(reader.place)} with the row's ${all} messages, the focus kept`,
+    );
+    // Gone, the edit is as it was rendered, and its row says that too.
+    await app.invoke("delete_mark", { id: (await contact()).id });
+    await rowSays("rendered");
 
     // Renamed and rendered again: a new file, the one before gone (its path is
     // built from its id and which render it is, `Paths::clip_make`: every make

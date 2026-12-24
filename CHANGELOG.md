@@ -46,6 +46,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Stop works on an open clip. Stopped in the editor, a clip kept showing as being made until it was changed or VODscribe restarted.
   - The editor sees a clip finish. Opened while it was being made, a clip still showed as rendering once it was done.
   - Edits asked again show as rendering. An edit asked to render again just as a render of it ended showed as done while it waited its turn.
+  - Rendered edits show changed chapters. With a chapter added, renamed, moved or removed, an edit still said rendered until something else in it changed or it was opened again.
   - One-piece edits go by their title. Dragged out or shown in its folder, such an edit's video was named for its VOD and range instead.
   - Pills show a clip's whole length. A clip of several pieces in a VOD's clip bar showed the first one's only.
   - Marks on a join stay put. In an edit, a cut, chapter or highlight put on a piece's first frame could go to the piece before and not show, or be refused.
@@ -77,6 +78,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Captions show a stretch just transcribed. Captions read just before a stretch finished no longer replace the newer ones.
   - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.
   - Open edits show new waveforms. A YouTube, Twitch or Kick VOD transcribed while an edit of it was open stayed without its waveform there.
+  - An edit's chat stays put. Renaming the edit, or undoing a chapter or highlight in it, took the chat off its transcript for a moment and closed the rows opened.
   - Files missing a format say so. A VODscription file with no format or version is refused saying it has none, not "undefined" or "null".
   - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.

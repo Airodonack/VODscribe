@@ -58,6 +58,8 @@
   } = $props();
 
   const edit = $derived(edits.open);
+  // Only its id: the edit itself is another at each news of it.
+  const editId = $derived(edit?.id);
   const pieces = $derived(edits.pieces);
   // Its footage all in files here: a clip of it dragged out is made from the press.
   $effect(() => {
@@ -162,9 +164,9 @@
     void reached;
     // Where it opens, the first time (it plays on from wherever it is after).
     const from = untrack(() => now);
-    for (const vodId of edit?.vod_ids ?? []) void edits.footage.get(vodId);
+    for (const piece of pieces) void edits.footage.get(piece.vod_id);
     const p = player;
-    const id = edit?.id;
+    const id = editId;
     if (!p || id === undefined) return;
     const mine = ++planSeq;
     p.plan(id, from).then(
@@ -187,8 +189,6 @@
   let bringTime: number | null = null;
   /** The edit the player's playhead is of: none while it still shows the one before. */
   let playsEdit: number | null = null;
-  // Only the edit's id: the edit itself is replaced each time it's loaded again.
-  const editId = $derived(edit?.id);
   $effect(() => {
     const id = editId;
     if (id === undefined) return;
