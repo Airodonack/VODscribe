@@ -172,7 +172,7 @@ Fake media files hold what a file would (length, picture, sound) and what they w
 
 `Net::new()` is the network for as long as it's kept, and `app.net` is the app's:
 
-- `public("peertube.example")`: the name resolves to a public address, so a link to it is followed, and `local("router.example")` to the local network, so it's refused. Either host is the fake's: a request nothing answers gets 404. `sites()` makes every site's host public.
+- `public("peertube.example")`: the name resolves to a public address, so a link to it is followed, and `local("router.example")` to the local network, so it's refused. Either host is the fake's: a request nothing answers gets 404. `sites()` makes every site's host public, and those setup and the GPU add-on download from; an app's network has them from its start. `fakes(url)` says whether a link is the fake's, to check before a test asks for one that must not be real.
 - `serves(prefix, body)` and `answers(prefix, 404)` answer the links starting with `prefix`, whatever is asked.
 - `replies(prefix, |request| …)` reads each request as the site does (`method`, `url`, `header(…)`, `json()`) and answers with a `Reply` (`Reply::json(&value)`, `Reply::status(429)`, `.with_header("ETag", …)`), or None for a request that isn't the test's, which the next answer is asked.
 - `holds(prefix, &gate)` holds each request to those links at the gate before it's answered.

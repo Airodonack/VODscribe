@@ -1155,6 +1155,32 @@ fn the_fake_network_sends_the_rest_of_a_file_from_the_byte_asked() {
     assert_eq!(asked, [Some("bytes=6-".into()), None, Some("bytes=2-".into()), Some("bytes=10-".into())]);
 }
 
+/// Every host setup, yt-dlp's update, the speech models and the GPU add-on
+/// download from, on any system, is among the sites a test's app has faked
+/// (`Net::sites`): read from the code's own links, so one added there is
+/// added here. Nothing is asked for.
+#[test]
+fn every_host_downloads_come_from_is_among_the_sites() {
+    let sources = [
+        include_str!("../deps.rs"),
+        include_str!("../gpu.rs"),
+        include_str!("../model.rs"),
+        include_str!("../tools.rs"),
+    ];
+    let mut hosts: Vec<&str> = sources
+        .iter()
+        .flat_map(|code| code.lines().filter(|line| !line.trim_start().starts_with("//")))
+        .flat_map(|line| line.split("\"https://").skip(1))
+        .filter_map(|link| link.split(['/', '"']).next())
+        .collect();
+    hosts.sort();
+    hosts.dedup();
+    assert_eq!(hosts, ["dl.vodscribe.com", "ffmpeg.martin-riedl.de", "files.pythonhosted.org", "github.com"]);
+    for host in hosts {
+        assert!(super::net::SITES.contains(&host), "{host} would be asked for real");
+    }
+}
+
 /// A file held partway (`Net::holds_partway`) sends its bytes up to the
 /// one held at, then waits at the gate; a cancel then ends the read, and
 /// opened, the rest comes. Asked from a byte past the hold, it isn't held.

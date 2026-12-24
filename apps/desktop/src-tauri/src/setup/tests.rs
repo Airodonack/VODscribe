@@ -1,6 +1,8 @@
 //! The specs of `setup.rs`: the files in `tests/` that hold them, and what
-//! they share: the downloads' hosts faked, what the page hears of an
-//! install, and the speech models as an install leaves them.
+//! they share: turns at the downloads' links, what the page hears of an
+//! install, and the speech models as an install leaves them. The hosts they
+//! download from are the fake's, as every site's is (core testkit/net.rs
+//! `Net::sites`): a download nothing answers is refused (404).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -16,17 +18,6 @@ mod first_run;
 mod gpu_add_on;
 mod settings;
 mod storage;
-
-/// The test's app, with the hosts setup and the GPU add-on download from
-/// the fake's too (GitHub for yt-dlp, ffmpeg, Deno and ONNX Runtime, PyPI
-/// for NVIDIA's libraries, and the macOS ffmpeg's host; the speech models'
-/// host is one of the sites' already): nothing reaches the real ones, and
-/// a download nothing answers is refused (404).
-fn app() -> TestApp {
-    let app = TestApp::new();
-    app.net.public("github.com").public("files.pythonhosted.org").public("ffmpeg.martin-riedl.de");
-    app
-}
 
 /// A turn at the downloads' links. Their links are the same for every
 /// test (a release's, a model's), and what a test serves or holds there

@@ -52,7 +52,7 @@ fn held_setup(app: &TestApp) -> (Gate, Heard<'_>, Heard<'_>) {
 /// JavaScript runtime on a computer without one (setup.rs `SetupStatus`).
 #[test]
 fn setup_says_what_the_computer_has_and_lacks() {
-    let app = app();
+    let app = TestApp::new();
     let status = ask(&app, "setup_status").unwrap();
     let expected = json!({
         "yt_dlp": true,
@@ -83,7 +83,7 @@ fn setup_says_what_the_computer_has_and_lacks() {
 /// `find_js_runtime`).
 #[test]
 fn the_computers_own_programs_count_but_not_as_vodscribes() {
-    let app = app();
+    let app = TestApp::new();
     app.lacks_yt_dlp();
     let system = app.paths().root.with_file_name("system");
     on_the_path(&system, "yt-dlp");
@@ -103,7 +103,7 @@ fn the_computers_own_programs_count_but_not_as_vodscribes() {
 /// or null)").
 #[test]
 fn setup_ends_well_without_deno() {
-    let app = app();
+    let app = TestApp::new();
     app.worker();
     let done = Heard::of(&app, "setup-done");
     ask(&app, "run_setup").unwrap();
@@ -118,7 +118,7 @@ fn setup_ends_well_without_deno() {
 /// earlier versions used"; setup.rs `run_setup`).
 #[test]
 fn setup_deletes_the_speech_models_earlier_versions_used() {
-    let app = app();
+    let app = TestApp::new();
     app.worker();
     let models = app.paths().models();
     let earlier = models.join("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8");
@@ -138,12 +138,45 @@ fn setup_deletes_the_speech_models_earlier_versions_used() {
 /// download.
 #[test]
 fn a_setup_that_cant_finish_says_why() {
-    let app = app();
+    let app = TestApp::new();
     let done = Heard::of(&app, "setup-done");
     ask(&app, "run_setup").unwrap();
     let error = done.first();
     assert!(error.as_str().is_some_and(|e| e.contains("download decoder.int8.onnx")), "{error}");
     assert_eq!(ask(&app, "setup_status").unwrap()["model"], json!(false));
+}
+
+/// A test that names no host has setup and the GPU add-on reach nothing
+/// real: every link they download is the test's network's (core
+/// testkit/net.rs `Net::sites`), which refuses it (404) as nothing answers.
+/// Each link is checked first, so none is ever asked for real.
+#[test]
+fn setup_in_a_test_that_names_no_host_reaches_nothing_real() {
+    let _turn = turn();
+    /// Command `cmd` on `app` asks for `link`, and ends as `ends` says.
+    fn asks(app: &TestApp, cmd: &str, done: &'static str, link: &str, ends: fn(&Value) -> bool) {
+        assert!(app.net.fakes(link), "{link} would be asked for real");
+        let (asked, done) = (app.net.records(link), Heard::of(app, done));
+        ask(app, cmd).unwrap();
+        assert!(ends(&done.first()), "{cmd}: {}", done.first());
+        assert!(!asked.requests().is_empty(), "{link} wasn't asked for");
+    }
+    let app = TestApp::new();
+    app.lacks_yt_dlp();
+    asks(&app, "run_setup", "setup-done", RELEASE, Value::is_string);
+    let app = TestApp::new();
+    std::fs::remove_file(app.ffmpeg.path()).unwrap();
+    asks(&app, "run_setup", "setup-done", deps::ffmpeg().unwrap().url, Value::is_string);
+    let app = TestApp::new();
+    asks(&app, "run_setup", "setup-done", "https://dl.vodscribe.com/models/", Value::is_string);
+    // Deno is optional: without it, setup ends well.
+    app.worker();
+    asks(&app, "run_setup", "setup-done", deps::deno().unwrap().url, Value::is_null);
+    // Not on a Mac, which has no GPU add-on.
+    if cfg!(not(target_os = "macos")) {
+        assert!(app.net.fakes("https://files.pythonhosted.org/packages/"));
+        asks(&app, "install_gpu_pack", "gpu-done", "https://github.com/k2-fsa/sherpa-onnx/", Value::is_string);
+    }
 }
 
 /// Setup's progress says which of the model's files is under way, counted
@@ -154,7 +187,7 @@ fn a_setup_that_cant_finish_says_why() {
 #[test]
 fn setup_says_which_file_is_under_way_out_of_how_many() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     let (asked, progress, done) = held_setup(&app);
     let heard = progress.all();
     assert!(heard.iter().all(|p| p["item"] == "model"), "{heard:?}");
@@ -183,7 +216,7 @@ fn setup_says_which_file_is_under_way_out_of_how_many() {
 #[test]
 fn setup_asked_again_while_it_runs_ends_with_it() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     let (asked, _, done) = held_setup(&app);
     assert_eq!(ask(&app, "setup_status").unwrap()["running"], json!(true));
     ask(&app, "run_setup").unwrap();
@@ -199,7 +232,7 @@ fn setup_asked_again_while_it_runs_ends_with_it() {
 #[test]
 fn yt_dlp_isnt_updated_while_setup_downloads() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     let (asked, _, done) = held_setup(&app);
     let refused = ask(&app, "update_yt_dlp").unwrap_err();
     assert_eq!(refused, json!("Setup is still downloading. Try again when it's done."));
@@ -214,7 +247,7 @@ fn yt_dlp_isnt_updated_while_setup_downloads() {
 #[test]
 fn a_canceled_setup_ends_without_an_error_keeping_the_files_it_finished() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     let (asked, _, done) = held_setup(&app);
     ask(&app, "cancel_setup").unwrap();
     asked.open();
@@ -232,7 +265,7 @@ fn a_canceled_setup_ends_without_an_error_keeping_the_files_it_finished() {
 #[test]
 fn a_cancel_with_no_setup_running_doesnt_stop_the_next() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     ask(&app, "cancel_setup").unwrap();
     let (asked, _, done) = held_setup(&app);
     asked.open();
@@ -247,7 +280,7 @@ fn a_cancel_with_no_setup_running_doesnt_stop_the_next() {
 #[test]
 fn setup_installs_no_yt_dlp_its_release_didnt_sign() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     app.lacks_yt_dlp();
     serves_release(&app, |sums| sums[0] ^= 1, b"a yt-dlp");
     let done = Heard::of(&app, "setup-done");
@@ -264,7 +297,7 @@ fn setup_installs_no_yt_dlp_its_release_didnt_sign() {
 #[test]
 fn setup_refuses_an_ffmpeg_unlike_its_pin() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     std::fs::remove_file(app.ffmpeg.path()).unwrap();
     let ffmpeg = vodscribe_core::deps::ffmpeg().unwrap();
     app.net.serves(ffmpeg.url, b"not ffmpeg".to_vec());
@@ -284,7 +317,7 @@ fn setup_refuses_an_ffmpeg_unlike_its_pin() {
 #[test]
 fn an_update_checks_the_signature_first_and_keeps_the_yt_dlp_it_had() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     serves_release(&app, |sums| sums[0] ^= 1, b"a yt-dlp");
     std::fs::write(app.yt_dlp.path(), b"the yt-dlp before").unwrap();
     let refused = ask(&app, "update_yt_dlp").unwrap_err();
@@ -300,7 +333,7 @@ fn an_update_checks_the_signature_first_and_keeps_the_yt_dlp_it_had() {
 #[test]
 fn an_update_unlike_its_signed_checksum_keeps_the_yt_dlp_it_had() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     serves_release(&app, |_| {}, b"not the yt-dlp that was signed");
     std::fs::write(app.yt_dlp.path(), b"the yt-dlp before").unwrap();
     let refused = ask(&app, "update_yt_dlp").unwrap_err();
@@ -319,7 +352,7 @@ fn an_update_unlike_its_signed_checksum_keeps_the_yt_dlp_it_had() {
 #[test]
 fn setup_waits_for_a_yt_dlp_update() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     serves_release(&app, |_| {}, b"a yt-dlp");
     let asked = Gate::new();
     app.net.holds(&format!("{RELEASE}/SHA2-256SUMS"), &asked);
@@ -347,6 +380,6 @@ fn setup_waits_for_a_yt_dlp_update() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_copy_not_installed_from_a_package_cant_update_itself() {
-    let app = app();
+    let app = TestApp::new();
     assert_eq!(ask(&app, "self_updatable").unwrap(), json!(false));
 }

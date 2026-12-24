@@ -141,7 +141,7 @@ const MODELS: &str = "https://dl.vodscribe.com/models";
 #[test]
 fn repair_waits_for_setups_download_to_finish() {
     let _turn = super::turn();
-    let app = super::app();
+    let app = TestApp::new();
     let held = Gate::new();
     app.net.holds(MODELS, &held);
     app.invoke("run_setup", json!({})).unwrap();
@@ -165,7 +165,7 @@ const GPU_PACK: &str = "https://github.com/k2-fsa/";
 #[test]
 fn repair_waits_for_the_gpu_add_ons_download_to_finish() {
     let _turn = super::turn();
-    let app = super::app();
+    let app = TestApp::new();
     let held = Gate::new();
     app.net.holds(GPU_PACK, &held);
     app.invoke("install_gpu_pack", json!({})).unwrap();

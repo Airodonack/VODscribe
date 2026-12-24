@@ -52,7 +52,7 @@ fn held_pack(app: &TestApp) -> (Gate, Heard<'_>) {
 /// download: the pack and the GPU speech model (setup.rs `GpuStatus`).
 #[test]
 fn the_add_on_says_what_it_would_download() {
-    let app = app();
+    let app = TestApp::new();
     let expected = json!({
         "supported": gpu::supported(&app.paths().gpu_pack()),
         "installed": false,
@@ -74,7 +74,7 @@ fn the_add_on_says_what_it_would_download() {
 /// CHANGELOG.md, 0.1.3: "It downloads again once after updating.").
 #[test]
 fn the_add_on_downloads_only_whats_missing() {
-    let app = app();
+    let app = TestApp::new();
     installed_pack(&app);
     assert_eq!(status(&app)["download_bytes"], json!(GPU_MODEL.total_bytes()));
     installed(&app.paths().models(), &GPU_MODEL);
@@ -94,7 +94,7 @@ fn the_add_on_downloads_only_whats_missing() {
 /// null)").
 #[test]
 fn an_installed_add_on_shows_no_progress() {
-    let app = app();
+    let app = TestApp::new();
     installed_pack(&app);
     finished_before(&app.paths().models(), &GPU_MODEL, GPU_MODEL.files.len());
     let (progress, done) = (Heard::of(&app, "gpu-progress"), Heard::of(&app, "gpu-done"));
@@ -121,7 +121,7 @@ fn an_installed_add_on_shows_no_progress() {
 #[test]
 fn settings_opened_mid_install_shows_its_progress() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     let (asked, progress, done) = held_model(&app);
     let status = status(&app);
     assert_eq!(status["installing"], json!(true));
@@ -144,7 +144,7 @@ fn settings_opened_mid_install_shows_its_progress() {
 #[test]
 fn the_pack_and_model_download_as_one() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     if !gpu::supported(&app.paths().gpu_pack()) {
         return;
     }
@@ -170,7 +170,7 @@ fn the_pack_and_model_download_as_one() {
 #[test]
 fn a_canceled_install_starts_its_pack_over() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     if !gpu::supported(&app.paths().gpu_pack()) {
         return;
     }
@@ -190,7 +190,7 @@ fn a_canceled_install_starts_its_pack_over() {
 #[test]
 fn a_canceled_install_throws_away_the_model_files_it_finished() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     let (asked, _, done) = held_model(&app);
     ask(&app, "cancel_gpu_install").unwrap();
     asked.open();
@@ -205,7 +205,7 @@ fn a_canceled_install_throws_away_the_model_files_it_finished() {
 #[test]
 fn an_install_asked_again_while_it_runs_ends_with_it() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     let (asked, _, done) = held_model(&app);
     ask(&app, "install_gpu_pack").unwrap();
     asked.open();
@@ -220,7 +220,7 @@ fn an_install_asked_again_while_it_runs_ends_with_it() {
 #[test]
 fn a_cancel_with_no_install_running_doesnt_stop_the_next() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     ask(&app, "cancel_gpu_install").unwrap();
     let (asked, _, done) = held_model(&app);
     asked.open();
@@ -234,7 +234,7 @@ fn a_cancel_with_no_install_running_doesnt_stop_the_next() {
 #[test]
 fn the_add_on_isnt_removed_while_it_downloads() {
     let _turn = turn();
-    let app = app();
+    let app = TestApp::new();
     let (asked, _, done) = held_model(&app);
     assert_eq!(ask(&app, "remove_gpu_pack").unwrap_err(), json!("The GPU add-on is still downloading."));
     assert!(gpu::is_installed(&app.paths().gpu_pack()));
@@ -249,7 +249,7 @@ fn the_add_on_isnt_removed_while_it_downloads() {
 /// current transcription to finish, or pause it, first.").
 #[test]
 fn the_add_on_isnt_removed_while_a_transcription_runs() {
-    let app = app();
+    let app = TestApp::new();
     installed_pack(&app);
     installed(&app.paths().models(), &GPU_MODEL);
     let held = Gate::new();
@@ -268,7 +268,7 @@ fn the_add_on_isnt_removed_while_a_transcription_runs() {
 /// `remove_gpu_pack`; gpu.rs `uninstall`).
 #[test]
 fn removing_the_add_on_takes_its_pack_and_model() {
-    let app = app();
+    let app = TestApp::new();
     installed_pack(&app);
     installed(&app.paths().models(), &GPU_MODEL);
     ask(&app, "remove_gpu_pack").unwrap();

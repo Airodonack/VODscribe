@@ -65,6 +65,10 @@ pub const SITES: &[&str] = &[
     "cdn.frankerfacez.com",
     "dl.vodscribe.com",
     "img.vodscribe.com",
+    // What setup, yt-dlp's update and the GPU add-on download.
+    "github.com",
+    "files.pythonhosted.org",
+    "ffmpeg.martin-riedl.de",
 ];
 
 static RULES: Mutex<Vec<Rule>> = Mutex::new(Vec::new());
@@ -211,6 +215,13 @@ impl Net {
             self.public(host);
         }
         self
+    }
+
+    /// Whether a request to `url` is a test's to answer, not the network's:
+    /// its host is one named, or its link one answered. For a test to check
+    /// before it has code ask for a link that must never be asked for real.
+    pub fn fakes(&self, url: &str) -> bool {
+        faked(url)
     }
 
     /// `host` resolves to an address on the local network (`LOCAL`), as a
