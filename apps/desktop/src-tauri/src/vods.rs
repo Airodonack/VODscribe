@@ -504,14 +504,22 @@ pub(crate) async fn delete_vod(
     if state.videos.wanted(id) {
         crate::videos::stop_unlisted(&app, &state, id);
     }
-    // Failing, it's out of the list all the same: no stage takes a request
-    // of a VOD out of it (`Db::next_stretch`), and the next start ends them
-    // (`end_unlisted_requests`).
-    if let Err(e) = cancel_requests(&state, id, |_| true) {
-        eprintln!("VOD {id}'s requests: {e:#}");
-    }
+    let listed = |db: &Db| -> CmdResult<bool> { Ok(db.vod(id).map_err(err)?.is_some_and(|v| v.listed)) };
     let (mut erased, mut added_back) = (false, false);
-    if delete_video {
+    {
+        // Added back since it was taken out, its requests are the VOD's
+        // listed now: looked at in the same hold of the library.
+        let db = state.db.lock().unwrap();
+        if listed(&db)? {
+            added_back = true;
+        } else if let Err(e) = cancel_requests_in(&state, &db, id, |_| true) {
+            // It's out of the list all the same: no stage takes a request of
+            // a VOD out of it (`Db::next_stretch`), and the next start ends
+            // them (`end_unlisted_requests`).
+            eprintln!("VOD {id}'s requests: {e:#}");
+        }
+    }
+    if delete_video && !added_back {
         // Each step looks first that it's still out of the list: added back
         // meanwhile, it's left as it is.
         let unlisted = move |db: &Db| -> anyhow::Result<bool> { Ok(db.vod(id)?.is_some_and(|v| !v.listed)) };
@@ -544,23 +552,23 @@ pub(crate) async fn delete_vod(
             Err(_) => added_back = !unlisted(&state.db.lock().unwrap()).map_err(err)?,
         }
     }
-    if !erased && !added_back {
-        let db = state.db.lock().unwrap();
-        if delete_video {
-            // Whatever uses it: with `anyway`, clips may still.
-            state.sweeper.removed_anyway(&db, id);
-        } else if db.uses(id).map_err(err)? <= 0 {
-            state.sweeper.removed(&db, id);
-        }
-    }
-    if added_back {
+    // The look and what the page is told in one hold of the library: added
+    // back after it, the page hears of that after.
+    let db = state.db.lock().unwrap();
+    if added_back || listed(&db)? {
         // The page keeps its row, as it is now (`removeVod` ends its
         // "removing" with the answer): told it was removed, it would drop it,
         // and close it if it's open.
-        emit_vod(&app, &state.db.lock().unwrap(), id)?;
-    } else {
-        crate::page::emit(&app, "vod-removed", id);
+        emit_vod(&app, &db, id)?;
+        return Ok(None);
     }
+    if delete_video && !erased {
+        // Whatever uses it: with `anyway`, clips may still.
+        state.sweeper.removed_anyway(&db, id);
+    } else if !delete_video && db.uses(id).map_err(err)? <= 0 {
+        state.sweeper.removed(&db, id);
+    }
+    crate::page::emit(&app, "vod-removed", id);
     Ok(None)
 }
 

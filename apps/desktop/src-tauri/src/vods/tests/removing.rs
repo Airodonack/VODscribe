@@ -622,6 +622,35 @@ fn a_removed_vods_chat_fetch_stops() {
     eventually("the next VOD's chat is fetched", || app.db().vod(next.id).unwrap().unwrap().chat == ChatStatus::Done);
 }
 
+/// A VOD an edit uses, removed with its video kept and added back by its
+/// link before the removal is done, stays as added back: the page isn't told
+/// it was removed, and what's asked of it since goes on (vods.rs
+/// `delete_vod`: "Added back since it was taken out, its requests are the
+/// VOD's listed now").
+#[test]
+fn a_vod_added_back_as_a_plain_remove_ends_stays_with_what_it_was_asked_since() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    an_edit(&app, vod.id, 10.0, 20.0);
+    let gate = Gate::new();
+    app.holds_removed(&gate);
+    let removing = removing_plainly(&app, vod.id);
+    gate.reached();
+    app.invoke("add_vod", json!({ "url": vod.info.url })).unwrap();
+    assert_eq!(listed(&app), [vod.id], "added back");
+    // Its download held, so the request is there to look for.
+    app.yt_dlp.holds(&Gate::new());
+    let request = app.asked(vod.id, 0.0, None);
+    let before = app.heard("vod").len();
+    gate.open();
+    assert_eq!(removing.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(None));
+    assert_eq!(app.heard("vod-removed"), Vec::<Value>::new(), "the page drops its row");
+    let since = app.heard("vod").split_off(before);
+    let shown = since.iter().rfind(|v| v["id"] == json!(vod.id));
+    assert_eq!(shown.map(|v| &v["listed"]), Some(&json!(true)), "the page isn't shown it again");
+    assert!(app.requests(vod.id).iter().any(|r| r.id == request), "its new request was canceled");
+}
+
 /// A removed VOD's video isn't downloaded: asked for just as the VOD is
 /// taken out of the list, its download is stopped with it, and asked for
 /// after that, it's refused, though an edit keeps the VOD a source (vods.rs
