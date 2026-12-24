@@ -66,6 +66,7 @@ assert_eq!(media.cut_from.unwrap().0, vod.source_path.unwrap());
 - `lacks_yt_dlp()`: the computer has no yt-dlp, as before setup. A link asked for after it waits. A test's app finds none of the computer's programs on the PATH.
 - `nvidia_smi().shows("NVIDIA GeForce RTX 4070", 12282, 11000)`: the computer has that graphics card, with that much memory free (MB); without it, none.
 - `addon()` is the GPU add-on's pack for the app's library, small and faked, its GPU model installed: `addon.served_by(&app.net)` serves it, `app.net.holds_partway(url, 1_000, &gate)` holds a file after its first thousand bytes, and `app.net.records(prefix)` keeps the requests, their `Range` among them. Hold on to it across a quit, and serve it to the next start in `on_with` (`fakes.net`).
+- `holds_addon_ends(&gate)` holds an install of the add-on once it's over, before what's left of it is settled. A quit opens the gate, the library's writes stopped by then.
 - `takes_no_hard_links()` puts the library on a disk without hard links, as exFAT is.
 - `holds_copies(&gate)` holds a pasted clip's copy of its file at the gate once it's written, as a slow disk would.
 - `PowerCut::coming(&app.paths())`, then `cut.strikes()` once the app was killed or has quit, before `TestApp::on(folder)`: a power cut, which undoes what the library was told since it was last flushed (`db::flush`) and leaves the files as they are. `cut.reaches(&file)`, before it strikes, empties a file made meanwhile, unless the app flushed it (`db::flush_file`).

@@ -272,7 +272,7 @@ pub(crate) async fn reorder_jobs(app: AppHandle, ids: Vec<i64>) -> CmdResult<()>
 /// stopped (`Cutter::cancel_job`); an erasure is stopped, what's left of the
 /// VOD erased at the next start (`Sweeper::cancel`); a file being received
 /// stops, and what came of it goes (`Receives::cancel`); the GPU add-on's
-/// download stops, and what it had goes (`setup::settle_addon`).
+/// download stops, and what it had goes (`setup::cancel_addon`).
 #[tauri::command]
 pub(crate) async fn cancel_job(app: AppHandle, kind: Kind, id: i64) -> CmdResult<()> {
     let state = app.state::<AppState>();
@@ -284,7 +284,7 @@ pub(crate) async fn cancel_job(app: AppHandle, kind: Kind, id: i64) -> CmdResult
                 changed(&app);
             }
         }
-        Kind::Addon => state.gpu.cancel(),
+        Kind::Addon => crate::setup::cancel_addon(&state),
     }
     Ok(())
 }

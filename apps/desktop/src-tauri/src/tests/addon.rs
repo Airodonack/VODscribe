@@ -188,3 +188,38 @@ fn removing_the_addon_deletes_what_its_install_had() {
     assert!(!staging.exists(), "what its install had was kept");
     assert_eq!(sizes(), (0, whole));
 }
+
+/// Canceled, then the app quit before the canceled install has ended (it was
+/// unpacking a large file, or what it had was still being deleted), the
+/// add-on isn't downloaded again at the next start: it's no longer asked for
+/// from the moment Cancel is pressed, in the list of jobs or in Settings
+/// (setup.rs `cancel_addon`: "its place in the library goes at once";
+/// CHANGELOG.md, 0.7.4: "It shows in the jobs list with Cancel.").
+#[test]
+fn an_addon_canceled_then_a_quit_before_it_ended_is_not_downloaded_again() {
+    for (cancel, args) in [("cancel_job", json!({ "kind": "addon", "id": 0 })), ("cancel_gpu_install", json!({}))] {
+        let app = TestApp::new();
+        let addon = app.addon();
+        addon.served_by(&app.net);
+        let (partway, ending) = (Gate::new(), Gate::new());
+        app.net.holds_partway(&addon.files()[2].0, 1_000, &partway);
+        app.holds_addon_ends(&ending);
+        app.invoke("install_gpu_pack", json!({})).unwrap();
+        partway.reached();
+        app.invoke(cancel, args).unwrap();
+        ending.reached();
+        // Let go of once the library's writes are stopped, as the process
+        // ends (`TestApp::holds_addon_ends`).
+        let folder = app.quit();
+        let recorded = Mutex::new(None);
+        let app = TestApp::on_with(folder, |fakes| {
+            *recorded.lock().unwrap() = Some(fakes.net.records(&host(&addon)));
+            addon.served_by(fakes.net);
+        });
+        assert!(!app.state().gpu.running(), "{cancel}: a canceled install started again");
+        assert!(addon_job(&app).is_none(), "{cancel}");
+        let recorded = recorded.lock().unwrap().take().unwrap();
+        assert!(asked(&recorded).is_empty(), "{cancel}: downloaded again");
+        assert!(!app.db().is_asked(Queue::Addon, 0).unwrap(), "{cancel}: still asked for");
+    }
+}

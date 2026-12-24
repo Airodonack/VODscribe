@@ -240,6 +240,7 @@ impl Drop for TestApp {
         if started {
             crate::player::close(self.handle());
             // The GPU add-on's download ends too, its thread joined.
+            lets_addon_end(&self.paths().clips());
             self.state().gpu.end();
         }
         self.ffmpeg.end();
@@ -490,6 +491,15 @@ impl TestApp {
     /// once each time it looks again, before it waits for more to do.
     pub(crate) fn holds_video_waits(&self, gate: &Gate) {
         self.holds(Held::VideoWaits, gate);
+    }
+
+    /// Each install of the GPU add-on from now, once it's over (done, failed
+    /// or canceled), waits at `gate` before what's left of it is settled
+    /// (`setup::settle_addon`), as one canceled while it unpacks a large file
+    /// takes a while to end. A quit opens it, the library's writes stopped
+    /// by then (`stop_tracked`).
+    pub(crate) fn holds_addon_ends(&self, gate: &Gate) {
+        self.holds(Held::AddonEnds, gate);
     }
 
     /// VOD `vod_id` has work running that doesn't stop when told, till
@@ -1005,6 +1015,7 @@ pub(crate) fn stop_tracked(app: &AppHandle) {
     // the process's end would end: stopped here, the library's writes
     // stopped already, as they are when the process ends.
     if let Some(state) = app.try_state::<AppState>() {
+        lets_addon_end(&state.paths.clips());
         state.gpu.end();
     }
 }
@@ -1199,6 +1210,9 @@ enum Held {
     /// A queue passing over a download of a VOD's kept video, the other
     /// writing it (`TestApp::holds_video_waits`).
     VideoWaits,
+    /// The GPU add-on's install over, not yet settled
+    /// (`TestApp::holds_addon_ends`).
+    AddonEnds,
     /// Work that doesn't stop when told (`TestApp::busy_till`): never waited
     /// at, only opened as the app ends.
     Busy,
@@ -1218,6 +1232,15 @@ fn hold(at: Held, file: &Path) {
     let gate = held().iter().find(|(h, dir, _)| *h == at && file.starts_with(dir)).map(|(_, _, gate)| gate.clone());
     if let Some(gate) = gate {
         gate.wait();
+    }
+}
+
+/// Opens the gate the GPU add-on's install waits at as it ends
+/// (`TestApp::holds_addon_ends`), if its test holds it there: its thread is
+/// about to be waited for.
+fn lets_addon_end(clips: &Path) {
+    for (_, _, gate) in held().iter().filter(|(h, dir, _)| *h == Held::AddonEnds && dir == clips) {
+        gate.open();
     }
 }
 
@@ -1268,6 +1291,12 @@ pub(crate) fn work_waits(app: &AppHandle) {
 /// (`TestApp::holds_video_waits`).
 pub(crate) fn video_waits(app: &AppHandle) {
     hold(Held::VideoWaits, &app.state::<AppState>().paths.clips());
+}
+
+/// The GPU add-on's install is over, not yet settled: it waits there if its
+/// test holds those ends (`TestApp::holds_addon_ends`).
+pub(crate) fn addon_settles(app: &AppHandle) {
+    hold(Held::AddonEnds, &app.state::<AppState>().paths.clips());
 }
 
 /// An edit's plan is worked out: it waits there if its test holds plans
