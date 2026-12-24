@@ -586,9 +586,12 @@ pub fn run() {
                 // drawsBackground off only then.
                 .background_color(tauri::window::Color(0, 0, 0, 0))
                 // Asked as each page starts to show, in the window itself, not its frames.
-                .on_page_load(move |window, page| {
-                    if page.event() == tauri::webview::PageLoadEvent::Started {
-                        leaving::shown(&window, page.url(), &home);
+                .on_page_load({
+                    let home = home.clone();
+                    move |window, page| {
+                        if page.event() == tauri::webview::PageLoadEvent::Started {
+                            leaving::shown(&window, page.url(), &home);
+                        }
                     }
                 });
             // Under Wayland the picture lies under the window's own surface, which
@@ -615,6 +618,10 @@ pub fn run() {
             #[cfg(windows)]
             let builder = builder.disable_drag_drop_handler();
             let main = builder.build()?;
+            #[cfg(target_os = "linux")]
+            if let Err(e) = leaving::refuse(&main, home) {
+                eprintln!("A site can take the page's place till it's put back: {e:#}");
+            }
             erase::clear_web(app.handle(), || main.clear_all_browsing_data());
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             if let Err(e) = receive::take_drops(&main) {

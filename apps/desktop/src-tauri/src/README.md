@@ -55,7 +55,7 @@ The commands the page calls, the queues that do the work, and the native parts o
 - `page.rs`: sends the page its events, from any thread.
 - `leaving.rs`: the window kept on the app's page, a site that would take its place opened in the browser.
 - [`leaving`](leaving): its tests.
-- `webview.rs`: the window's WebKitGTK view on Linux.
+- `webview.rs`: the window's WebKitGTK view on Linux, and what may take its page's place.
 - `receive.rs`: files dropped with no path, written into the library.
 - [`receive`](receive): its tests.
 - `e2e.rs`: the end-to-end tests' way in; the `e2e` feature only.

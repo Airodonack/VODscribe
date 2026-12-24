@@ -100,6 +100,9 @@ webview2-com = "0.39"
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 glib = "0.18"
+# What the window's page may be replaced by (webview.rs); the version and
+# features tauri builds.
+webkit2gtk = { version = "2", features = ["v2_40"] }
 # The drag's picture decoded here, not by gdk-pixbuf, whose loaders a system
 # may run in a sandbox that isn't there (clips.rs drag_picture).
 png = "0.18"

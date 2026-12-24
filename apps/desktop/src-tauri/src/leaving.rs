@@ -23,6 +23,21 @@ pub(crate) fn to_browser(app: &AppHandle, url: &Url) {
     }
 }
 
+/// On Linux a site is refused before it takes the page's place, so what's
+/// open in the app stays as it is.
+#[cfg(target_os = "linux")]
+pub(crate) fn refuse(window: &WebviewWindow, home: Url) -> anyhow::Result<()> {
+    let app = window.app_handle().clone();
+    crate::webview::ask_before(window, move |url| {
+        let Ok(url) = url.parse() else { return true };
+        let ours = ours(&url, &home);
+        if !ours {
+            to_browser(&app, &url);
+        }
+        ours
+    })
+}
+
 /// `window` shows the page at `url`: if it isn't the app's, the app's is put
 /// back, as at a start, and `url` goes to the browser.
 pub(crate) fn shown(window: &WebviewWindow, url: &Url, home: &Url) {
