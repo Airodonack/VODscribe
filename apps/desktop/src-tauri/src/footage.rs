@@ -49,6 +49,11 @@ pub(crate) struct Footage {
     askers: Mutex<Vec<(Ask, i64)>>,
     /// The edits with a failed fetch and others still to come (`over`).
     failed: Mutex<Vec<i64>>,
+    /// The stretches that couldn't be fetched, each with an edit it was asked
+    /// for: not asked for again by that edit (`ask_for`) till it's opened
+    /// again (`opened`). Its plan is made again at the news of each fetch, so
+    /// one that fails would otherwise be fetched over and over.
+    refused: Mutex<Vec<(Ask, i64)>>,
     wake: Condvar,
     /// Held while a section downloads, so the queue and a render don't fetch the same one.
     fetching: Mutex<()>,
@@ -349,11 +354,11 @@ impl Footage {
                 if let Some(e) = &error {
                     eprintln!("footage of {vod_id} at {start}: {e:#}");
                 }
-                // One that failed isn't asked again at each start, for good:
-                // it waits for its edit to ask (opened again), as a failed
-                // video download waits for "Keep video". A quit's stop isn't
-                // a failure. (Under the library's lock, as an edit asks:
-                // `ask_for`.)
+                // One that failed isn't asked again at each start, nor at each
+                // plan of its edit, for good: it waits for the edit to be
+                // opened again (`opened`), as a failed video download waits
+                // for "Keep video". A quit's stop isn't a failure. (Under the
+                // library's lock, as an edit asks: `ask_for`.)
                 {
                     let db = state.db.lock().unwrap();
                     if !db.writes_stopped() {
@@ -441,17 +446,23 @@ impl Footage {
     /// The fetch of stretch `ask` is over, and `failed` or not: the edits
     /// whose places go. An edit has one place for all it lacks, so it keeps
     /// it while another of its stretches waits, and loses it with the last
-    /// if any of them failed. None if `ask` waits again (asked meanwhile).
+    /// if any of them failed. None if `ask` waits again (asked meanwhile);
+    /// if it failed, it's no longer waited for by those who did.
     fn over(&self, ask: Ask, failed: bool) -> Vec<i64> {
-        let waiting = self.waiting.lock().unwrap();
+        let mut waiting = self.waiting.lock().unwrap();
         let mut askers = self.askers.lock().unwrap();
-        if waiting.contains(&ask) {
+        if failed {
+            waiting.retain(|a| *a != ask);
+        } else if waiting.contains(&ask) {
             return Vec::new();
         }
         let (theirs, others): (Vec<_>, Vec<_>) = askers.drain(..).partition(|(a, _)| *a == ask);
         *askers = others;
         let mut with_failed = self.failed.lock().unwrap();
         let mut done = Vec::new();
+        if failed {
+            self.refused.lock().unwrap().extend(&theirs);
+        }
         for (_, edit) in theirs {
             if failed && !with_failed.contains(&edit) {
                 with_failed.push(edit);
@@ -468,10 +479,21 @@ impl Footage {
     /// Fetches the footage of each of `stretches` that edit `edit` lacks,
     /// after what's asked already: the edit's place kept in `db` for a start
     /// after a quit (`Db::keep_place`), unless it asked for all of it already.
-    pub(crate) fn ask_for(&self, db: &Db, edit: i64, stretches: Vec<Ask>) {
+    /// Not what couldn't be fetched since it was opened (`refused`).
+    pub(crate) fn ask_for(&self, db: &Db, edit: i64, mut stretches: Vec<Ask>) {
+        {
+            let refused = self.refused.lock().unwrap();
+            stretches.retain(|&ask| !refused.contains(&(ask, edit)));
+        }
         if self.ask(stretches, edit) {
             db.keep_place(Queue::Footage, edit);
         }
+    }
+
+    /// Edit `edit` is being opened: what of its footage couldn't be fetched
+    /// before is asked for again.
+    pub(crate) fn opened(&self, edit: i64) {
+        self.refused.lock().unwrap().retain(|&(_, e)| e != edit);
     }
 }
 

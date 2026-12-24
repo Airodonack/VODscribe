@@ -1,0 +1,142 @@
+// The edit view's script (EditView.svelte) as it is but for its markup, there
+// being no page to draw it on here, with the real stores, api.ts and player's
+// page side (editPlayer.ts, nativeDriver.ts), and the shell faked.
+// node --test apps/desktop/src/lib/EditView.test.mjs
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { afterEach, test } from "node:test";
+
+/** What a spec looks at in it. */
+const look = `{ lane: () => lane }`;
+const component = "export default function Part() {}";
+const fakes = {
+  "@tauri-apps/api/core": `export const invoke = (...a) => globalThis.shell.invoke(...a);
+    export const convertFileSrc = (path) => path, isTauri = () => true;`,
+  "@tauri-apps/api/event": `export const listen = (...a) => globalThis.shell.listen(...a);`,
+};
+const hooks = `
+import { existsSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { readFile } from "node:fs/promises";
+import { compile, compileModule } from ${JSON.stringify(import.meta.resolve("svelte/compiler"))};
+const fakes = ${JSON.stringify(fakes)}, look = ${JSON.stringify(look)}, component = ${JSON.stringify(component)};
+const code = (source) => ({ url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true });
+export async function resolve(specifier, context, next) {
+  if (fakes[specifier]) return code(fakes[specifier]);
+  // The player's screen, with no page to put it on.
+  if (specifier === "svelte" && context.parentURL?.endsWith("/editPlayer.ts"))
+    return code("export const mount = () => ({}), unmount = () => {};");
+  // Svelte's own as in a window: its effects don't run in the one for a server.
+  const at = { ...context, conditions: ["browser", ...context.conditions] };
+  if (!/^\\.\\.?\\//.test(specifier) || !context.parentURL?.includes("/src/lib/")) return next(specifier, at);
+  const url = new URL(specifier, context.parentURL);
+  return next(/\\.(ts|mjs)$/.test(specifier) || existsSync(url) ? specifier : specifier + ".ts", at);
+}
+export async function load(url, context, next) {
+  if (!url.includes("/src/lib/")) return next(url, context);
+  const module = (source) => ({ format: "module", source, shortCircuit: true });
+  if (url.endsWith(".svelte")) {
+    const source = await readFile(new URL(url), "utf8");
+    const own = url.endsWith("/EditView.svelte");
+    const script = source.match(/<script lang="ts">([^]*?)<\\/script>/)[1];
+    const parts = (source.match(/<script (lang="ts" module|module lang="ts")>[^]*?<\\/script>/) ?? [""])[0];
+    if (!own && !parts) return module(component);
+    const text = parts + '<script lang="ts">' + (own ? script + "\\nexport const look = " + look : "") + "</script>";
+    return module(compile(text, { filename: url, generate: "client" }).js.code);
+  }
+  if (!url.endsWith(".ts")) return next(url, context);
+  const source = stripTypeScriptTypes(await readFile(new URL(url), "utf8"), { mode: "transform" });
+  return module(url.endsWith(".svelte.ts") ? compileModule(source, { filename: url, generate: "client" }).js.code : source);
+}`;
+register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+/** The page's window, as far as the script uses it: no frame is ever drawn. @type {any} */
+const page = globalThis;
+page.requestAnimationFrame = () => 0;
+page.cancelAnimationFrame = () => {};
+page.window = { addEventListener() {}, removeEventListener() {} };
+
+/** The edits as the app has them, their pieces all of VOD 7, a minute each. @type {Record<number, any[]>} */
+const app = {
+  1: [{ id: 11, vod_id: 7, start: 0, end: 60 }],
+  2: [{ id: 21, vod_id: 7, start: 60, end: 120 }],
+};
+/** @param {number} id */
+const edit = (id) => ({
+  id,
+  title: `Edit ${id}`,
+  status: "none",
+  revision: 1,
+  pieces: app[id].length,
+  length: app[id].length * 60,
+  vod_ids: [7],
+  ranges: [],
+  snippet_of: null,
+});
+/** Whether VOD 7's footage is here. */
+let here = true;
+/** @type {Record<string, (args: any) => unknown>} */
+const commands = {
+  list_edits: () => Object.keys(app).map((id) => edit(Number(id))),
+  get_edit: ({ id }) => ({ edit: edit(id), pieces: app[id] }),
+  player_available: () => true,
+  player_open_edit: () => ({ fps: 30, duration: 60, status: null }),
+  player_plan: ({ id }) => app[id].map((p, i) => ({ at: i * 60, length: 60, piece_id: p.id, footage: here })),
+  get_timeline: () => ({ layers: [], events: [], marks: { user: true, imported: true } }),
+};
+/** @type {Map<string, Set<(e: { payload: unknown }) => void>>} */
+const listeners = new Map();
+page.shell = {
+  /** @param {string} name @param {unknown} args */
+  invoke: async (name, args) => commands[name]?.(args) ?? [],
+  /** @param {string} name @param {(e: { payload: unknown }) => void} handler */
+  async listen(name, handler) {
+    listeners.set(name, (listeners.get(name) ?? new Set()).add(handler));
+    return () => listeners.get(name)?.delete(handler);
+  },
+};
+/** The app says `name` of `payload`. @param {string} name @param {unknown} payload */
+const tell = (name, payload) => listeners.get(name)?.forEach((handler) => handler({ payload }));
+
+const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
+const { edits } = await import("./edits.svelte.ts");
+const { default: EditView } = await import("./EditView.svelte");
+edits.start();
+await settle();
+
+/** The view shown, ended after the spec. @type {() => void} */
+let end = () => {};
+afterEach(() => end());
+/** Edit `id` open in the view: what's looked at in it, once all it asks for has come. @param {number} id */
+async function open(id) {
+  edits.openEdit(id);
+  /** @type {any} */
+  let shown;
+  const props = { vods: new Map(), onopenvod() {} };
+  end = effect_root(() => void (shown = /** @type {any} */ (EditView)(null, props)));
+  await settle();
+  return shown.look;
+}
+
+// Source: edits.svelte.ts `unfetched` ("till then none of it is on its way"); EditView.svelte's lane.
+test("a piece whose footage couldn't be downloaded stops saying it's downloading, till an edit is opened", async () => {
+  here = false;
+  const look = await open(1);
+  const loading = () => look.lane().map((/** @type {{ loading?: number }} */ band) => band.loading);
+  assert.deepEqual(loading(), [0], "waiting for it");
+  tell("footage", { vod_id: 7, error: "HTTP Error 403: Forbidden" });
+  await settle();
+  assert.deepEqual(loading(), [undefined], "it failed");
+  tell("footage-progress", { vod_id: 7, from: 0, to: 60, progress: 0.5, usable: 30 });
+  await settle();
+  assert.deepEqual(loading(), [0.5], "downloading after all, for something else");
+  tell("footage", { vod_id: 7, error: "HTTP Error 403: Forbidden" });
+  edits.openEdit(1);
+  await settle();
+  assert.deepEqual(loading(), [undefined], "its player still open, it isn't asked for again");
+  edits.openEdit(2);
+  await settle();
+  assert.deepEqual(loading(), [0], "opened, it's asked for");
+  here = true;
+});

@@ -193,6 +193,7 @@
     const id = editId;
     if (id === undefined) return;
     untrack(() => player?.playing() && player.togglePlay());
+    edits.unfetched.clear();
     playsEdit = null;
     const doc = { kind: "edit" as const, id };
     const left = untrack(() => nav.bringBack(doc));
@@ -545,7 +546,9 @@
         waiting.set(unit, { wanted: sum.wanted + w.end - w.start, done: sum.done + w.done });
       }
       const sum = waiting.get(unit);
-      const loading = sum && sum.wanted > 0 ? sum.done / sum.wanted : undefined;
+      // None once it couldn't be downloaded: the band stays dark there.
+      const coming = sum && sum.wanted > 0 && !edits.unfetched.has(piece.vod_id);
+      const loading = coming ? sum.done / sum.wanted : undefined;
       const lit = hoveredSource === piece.vod_id;
       const last = out[out.length - 1];
       if (piece.group && last?.id === unit) {

@@ -6,7 +6,7 @@
 // for what's picked there (AddToEdit.svelte). A piece is a copy: changing it
 // changes nothing else.
 
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { playedLength } from "./media";
 import { nav } from "./nav.svelte";
 import { api, events, type Edit, type EditPiece, type EditView, type Fetching, type Put } from "./api";
@@ -48,6 +48,10 @@ class Edits {
   /** Each VOD's section downloading (for edits, or all of it for a VOD played
    *  as its video downloads, videos.rs), and how far it is. */
   fetching = new SvelteMap<number, Fetching>();
+  /** The VODs whose footage last failed to download since the edit open was
+   *  opened in its player (EditView.svelte), which is when it's asked for
+   *  again (footage.rs `opened`): till then none of it is on its way. */
+  unfetched = new SvelteSet<number>();
   /** How far each edit being rendered is, 0..1. */
   progress = new SvelteMap<number, number>();
   /** What last went wrong, if anything: shown as a toast (toasts.svelte.ts)
@@ -117,10 +121,15 @@ class Edits {
     events.vod((vod) => {
       if (this.open?.vod_ids.includes(vod.id)) this.vodNews++;
     });
-    events.footageProgress((f) => this.fetching.set(f.vod_id, f));
+    events.footageProgress((f) => {
+      this.fetching.set(f.vod_id, f);
+      this.unfetched.delete(f.vod_id);
+    });
     events.footage(({ vod_id, error }) => {
       this.fetching.delete(vod_id);
       this.footage.set(vod_id, (this.footage.get(vod_id) ?? 0) + 1);
+      if (error) this.unfetched.add(vod_id);
+      else this.unfetched.delete(vod_id);
       if (error && this.open?.vod_ids.includes(vod_id)) this.error = `Couldn't download the footage: ${error}`;
     });
     events.vodRemoved(() => {

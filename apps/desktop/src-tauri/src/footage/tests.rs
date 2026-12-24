@@ -89,6 +89,11 @@ fn open_edit(app: &TestApp, id: i64) {
     app.invoke("player_open_edit", json!({ "id": id, "at": 0.0, "play": false })).unwrap();
 }
 
+/// The page's plan of edit `id`, the one open, asked for as its pieces or its footage change.
+fn plan_edit(app: &TestApp, id: i64) {
+    app.invoke("player_plan", json!({ "id": id })).unwrap();
+}
+
 /// The `footage` events the page heard for VOD `vod`.
 fn fetched(app: &TestApp, vod: i64) -> Vec<Value> {
     app.heard("footage").into_iter().filter(|f| f["vod_id"] == vod).collect()
@@ -466,6 +471,54 @@ fn a_fetch_that_fails_tells_the_page_why_and_that_none_of_it_plays() {
     assert!(error.as_str().is_some_and(|e| !e.is_empty()), "no reason given: {error}");
     let last = last_progress(&app, vod.id);
     assert_eq!((last["progress"].as_f64(), last["usable"].clone()), (Some(0.0), Value::Null), "{last}");
+}
+
+/// Footage a site doesn't give is asked of it once each time its edit is
+/// opened: not again for the plans the page asks for meanwhile, nor for the
+/// one at the news that it failed (footage.rs `Footage::refused`: "not asked
+/// for again by that edit (`ask_for`) till it's opened again").
+#[test]
+fn footage_that_fails_is_tried_once_each_time_its_edit_is_opened() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    let other = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    app.yt_dlp.refuses(&vod.info.url);
+    let trying = Gate::new();
+    app.yt_dlp.holds_details(&trying);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    open_edit(&app, edit);
+    trying.reached();
+    plan_edit(&app, edit);
+    trying.open();
+    eventually("its fetch ended", || !fetched(&app, vod.id).is_empty());
+    plan_edit(&app, edit);
+    queue_through(&app, other.id);
+    let heard = fetched(&app, vod.id);
+    assert_eq!(heard.len(), 1, "tried again while it was open: {heard:?}");
+    assert!(heard[0]["error"].is_string(), "it didn't fail: {heard:?}");
+    open_edit(&app, edit);
+    eventually("tried again as it's opened again", || fetched(&app, vod.id).len() == 2);
+}
+
+/// A file on a drive that's away is looked for once each time an edit with
+/// it is opened, not over and over (as above: it fails at once, with nothing
+/// to wait for).
+#[test]
+fn a_file_on_a_drive_that_is_away_is_looked_for_once_each_time_its_edit_is_opened() {
+    let app = TestApp::new();
+    app.with_screen();
+    let away = app.add_video_file("Away.mp4", 60.0);
+    let other = a_site_vod(&app);
+    let edit = app.edit_of(&[(away.id, 0.0, 10.0)]);
+    std::fs::remove_dir_all(PathBuf::from(away.source_path.unwrap()).parent().unwrap()).unwrap();
+    open_edit(&app, edit);
+    eventually("it's looked for", || !fetched(&app, away.id).is_empty());
+    plan_edit(&app, edit);
+    queue_through(&app, other.id);
+    let heard = fetched(&app, away.id);
+    assert_eq!(heard.len(), 1, "looked for again while it was open: {heard:?}");
+    assert!(heard[0]["error"].as_str().is_some_and(|e| e.contains(NOT_THERE)), "{heard:?}");
 }
 
 /// A VOD's frame at a moment comes from its footage here, a JPEG; none of

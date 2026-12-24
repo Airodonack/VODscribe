@@ -300,12 +300,14 @@ fn refile_open(native: &Native, vod_id: i64, path: &std::path::Path, duration: f
 
 /// Opens edit `id`, its pieces end to end from their footage, at `at`
 /// seconds, playing if `play`. Footage not here yet is fetched, and the
-/// page asks for a plan again (`player_plan`) as it comes in.
+/// page asks for a plan again (`player_plan`) as it comes in. What couldn't
+/// be fetched the last time it was open is tried again.
 #[tauri::command]
 pub(crate) async fn player_open_edit(app: AppHandle, id: i64, at: f64, play: bool) -> CmdResult<Opened> {
     let make = move |app: &AppHandle| {
         let state = app.state::<AppState>();
         let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
+        state.footage.opened(id);
         let (timeline, _) = edit_timeline(app, id)?;
         Player::open(&ffmpeg, timeline)
     };
