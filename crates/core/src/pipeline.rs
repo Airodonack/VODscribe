@@ -483,6 +483,20 @@ fn tidy_downloads_in(dir: &Path, vod_of: fn(&str) -> Option<i64>, vods: &[Vod]) 
     }
 }
 
+/// Removes from `Paths::work` the links' look-ups (`Paths::temp_probe`) that a
+/// quit or a crash left: as the app starts, nothing is being looked up. Only
+/// files named as those are.
+pub fn tidy_look_ups(paths: &Paths) {
+    let Ok(entries) = fs::read_dir(paths.work()) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let number = name.strip_prefix("probe-").and_then(|n| n.strip_suffix(".json"));
+        if number.is_some_and(|n| n.parse::<u128>().is_ok()) && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// A site's VOD's "Refresh details" (its row's menu): asks VOD `vod_id`'s
 /// site about it again and keeps what the site now names of its channel,
 /// its login and page (`Db::refresh_channel`). The site's own API answers

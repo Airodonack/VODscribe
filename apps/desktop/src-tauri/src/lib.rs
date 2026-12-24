@@ -334,6 +334,7 @@ fn tidy_at_start(paths: &Paths, db: &Db) -> Vec<(i64, f64, f64)> {
     if receive::own_folder(&kept) {
         vodscribe_core::footage::delete_left_moving(&kept);
     }
+    vodscribe_core::pipeline::tidy_look_ups(paths);
     storyboards::tidy(&paths.storyboards());
     // Only tidying from here, so a library that can't be read isn't a
     // reason not to start.

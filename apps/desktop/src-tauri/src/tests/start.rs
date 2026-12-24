@@ -591,6 +591,22 @@ fn at_start_downloads_of_a_vod_a_power_cut_undid_go() {
     assert!(gone.is_empty(), "VOD {kept}'s went: {gone:?}");
 }
 
+/// What a link's look-up wrote goes at the next start, where the app quit
+/// before the VOD was in; a file named otherwise stays (lib.rs
+/// `tidy_at_start`; core pipeline.rs `tidy_look_ups`: "Only files named as
+/// those are").
+#[test]
+fn at_start_a_look_up_a_quit_left_goes() {
+    let app = TestApp::new();
+    let paths = app.paths();
+    let folder = app.quit();
+    let (left, other) = (paths.temp_probe(1_766_592_000_000_000_000), paths.work().join("probe-notes.json"));
+    write(&[&left, &other]);
+    let _app = TestApp::on(folder);
+    assert!(!left.exists(), "a look-up's file stays for good");
+    assert!(other.is_file(), "a file that isn't one went");
+}
+
 // The queues at a start.
 
 /// The queues begin with what was left unfinished (lib.rs `open_library`:
