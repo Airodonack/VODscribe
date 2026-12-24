@@ -3,9 +3,9 @@
 //! zip folder in Explorer), file promises on macOS, and on Linux the files an
 //! archive manager saves for the app (File Roller, Engrampa, Ark), first into
 //! a hidden folder of `received`. Each is written into the kept videos'
-//! folder, under `received/incoming` (`incoming`), as `<name>.part`, renamed
-//! once whole and added as a file (`vods::add_received`), which moves it to
-//! `received/<its VOD's id>`; meanwhile it's listed with the jobs
+//! folder, under `received/arriving` (`make_incoming`), as `<name>.part`,
+//! renamed once whole and added as a file (`vods::add_received`), which
+//! moves it to `received/<its VOD's id>`; meanwhile it's listed with the jobs
 //! ("Receiving", how far, and Cancel). Canceled or failed, nothing is left.
 //! The page hears ("received") the first file of each drop to be added, which
 //! it opens, as it opens the first file of a drop with paths; and each file
@@ -126,23 +126,81 @@ fn part_of(path: &std::path::Path) -> std::path::PathBuf {
     part.into()
 }
 
-/// Removes from `received` (the kept videos' folder's) and `incoming` (`Paths::received_incoming`)
-/// what a crash or a quit left being received: part files, the folders an
-/// archive manager saved into first (Linux), and, when the library's files
-/// are known (`kept`, every VOD's file), a file in `received` that no VOD
-/// has (a crash as its VOD was erased). One received whole in `incoming`
-/// that no VOD has (a quit or a crash before it was added) is left for
-/// `take_up`. Called at start, after `library::settle` has moved 0.7.1's
-/// received files, and before any drop. Either folder a link to another
-/// (`own_folder`), nothing in it goes: they'd be the user's files.
-pub(crate) fn tidy(received: &std::path::Path, incoming: &std::path::Path, kept: Option<&[String]>) {
-    if !own_folder(received) {
+/// Makes the folder files are received into (`Paths::received_incoming`),
+/// if it isn't there, and notes in it that the app made it
+/// (`Paths::received_incoming_note`): the start removes files there, or adds
+/// them, only then, as someone may have put a folder of their own there. One
+/// that's there and empty is as good as made, unless it's a link to someone
+/// else's: nothing in it is anyone's.
+#[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
+pub(crate) fn make_incoming(paths: &vodscribe_core::Paths) -> std::io::Result<()> {
+    let incoming = paths.received_incoming();
+    std::fs::create_dir_all(paths.received())?;
+    let ours = match std::fs::create_dir(&incoming) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            own_folder(&incoming) && std::fs::read_dir(&incoming).is_ok_and(|mut entries| entries.next().is_none())
+        }
+        Err(e) => return Err(e),
+    };
+    if ours && let Err(e) = std::fs::write(paths.received_incoming_note(), b"") {
+        eprintln!("noting that {} is the app's: {e}", vodscribe_core::tools::shown(&incoming));
+    }
+    Ok(())
+}
+
+/// Whether what's in the folder files are received into is the app's: it
+/// made it (`make_incoming`), and it's no link, nor is the folder it's in
+/// (`own_folder`).
+fn own_incoming(paths: &vodscribe_core::Paths) -> bool {
+    own_folder(&paths.received()) && own_folder(&paths.received_incoming()) && paths.received_incoming_note().is_file()
+}
+
+/// Removes what a crash or a quit left being received, and only what the
+/// app is known to have left: part files where files are received, if the
+/// app made that folder (`own_incoming`), and the folders an archive
+/// manager saved into first (Linux). Any other file where received files
+/// are kept stays, whether a VOD has it or not: someone may have put it
+/// there, and one of a VOD's that couldn't be deleted with it keeps the
+/// VOD's row, and the start erases both (`vods::erase_source`). One received
+/// whole that no VOD has (a quit or a crash before it was added) is left for
+/// `take_up`. Called at start, after `library::settle`, and before any drop.
+/// Either folder a link to another (`own_folder`), nothing in it goes:
+/// they'd be the user's files.
+pub(crate) fn tidy(paths: &vodscribe_core::Paths) {
+    let received = paths.received();
+    if !own_folder(&received) {
         return;
     }
-    tidy_in(received, kept_files(kept).as_ref());
-    if own_folder(incoming) {
-        tidy_in(incoming, None);
+    for (name, kind, path) in entries(&received) {
+        if kind.is_dir() && is_staged(&name) {
+            let _ = std::fs::remove_dir_all(path);
+        }
     }
+    if !own_incoming(paths) {
+        return;
+    }
+    for (name, kind, path) in entries(&paths.received_incoming()) {
+        if kind.is_file() && name.ends_with(".part") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// What's in `dir`: each entry's name, its own type (a link's isn't its
+/// target's) and its path.
+fn entries(dir: &std::path::Path) -> Vec<(String, std::fs::FileType, std::path::PathBuf)> {
+    let read = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    read.filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), e.file_type().ok()?, e.path()))).collect()
+}
+
+/// Whether `name` is a folder's that an archive manager's files are saved
+/// into first (dragndrop-target linux.rs `fresh_folder`):
+/// `.dragndrop-<process>-<count>`.
+fn is_staged(name: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let ids = name.strip_prefix(".dragndrop-").and_then(|ids| ids.split_once('-'));
+    ids.is_some_and(|(process, count)| number(process) && number(count))
 }
 
 /// Whether `dir` is a folder of the library's own, not a link to a folder
@@ -161,8 +219,8 @@ pub(crate) fn own_folder(dir: &std::path::Path) -> bool {
 }
 
 /// The files `kept` names, as found on disk: the paths rows keep may be spelled otherwise.
-fn kept_files(kept: Option<&[String]>) -> Option<std::collections::HashSet<std::path::PathBuf>> {
-    kept.map(|kept| kept.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect())
+fn kept_files(kept: &[String]) -> std::collections::HashSet<std::path::PathBuf> {
+    kept.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect()
 }
 
 /// At start, once the app's state is in place: adds each file received
@@ -170,8 +228,8 @@ fn kept_files(kept: Option<&[String]>) -> Option<std::collections::HashSet<std::
 /// `incoming` by `tidy`), as its drop would have (`vods::add_received`).
 /// One that can't be added goes, as then. Not while ffmpeg is missing,
 /// which reads it: they wait for a start with it. Only files: a link there
-/// isn't one received, and neither is what's in `incoming` if it, or
-/// `received`, is a link (`own_folder`).
+/// isn't one received, and neither is what's in `incoming` if the app didn't
+/// make it, or it's reached through a link (`own_incoming`).
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn take_up(app: &crate::AppHandle) {
     use tauri::Manager;
@@ -181,12 +239,11 @@ pub(crate) fn take_up(app: &crate::AppHandle) {
     }
     let Ok(vods) = state.db.lock().unwrap().vods() else { return };
     let files: Vec<String> = vods.into_iter().filter_map(|v| v.source_path).collect();
-    let Some(kept) = kept_files(Some(&files)) else { return };
-    let incoming = state.paths.received_incoming();
-    if !own_folder(&state.paths.received()) || !own_folder(&incoming) {
+    let kept = kept_files(&files);
+    if !own_incoming(&state.paths) {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(incoming) else { return };
+    let Ok(entries) = std::fs::read_dir(state.paths.received_incoming()) else { return };
     // In the order they arrived (when each was last written), not the folder's.
     let mut entries: Vec<std::fs::DirEntry> = entries.flatten().collect();
     entries.sort_by_key(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.file_name()));
@@ -201,28 +258,6 @@ pub(crate) fn take_up(app: &crate::AppHandle) {
         if let Err(e) = crate::vods::add_received(app, &path) {
             eprintln!("{name} was received but couldn't be added: {e:#}");
             let _ = std::fs::remove_file(&path);
-        }
-    }
-}
-
-/// Removes what `tidy` says from `dir`: only files and folders, never a
-/// link (an entry's type is its own, not its target's).
-fn tidy_in(dir: &std::path::Path, kept: Option<&std::collections::HashSet<std::path::PathBuf>>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
-        if name.ends_with(".part") && kind.is_file() {
-            let _ = std::fs::remove_file(path);
-        } else if name.starts_with(".dragndrop-") && kind.is_dir() {
-            let _ = std::fs::remove_dir_all(path);
-        } else if let Some(kept) = kept
-            && !name.starts_with('.')
-            && kind.is_file()
-            && std::fs::canonicalize(&path).is_ok_and(|p| !kept.contains(&p))
-        {
-            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -459,7 +494,7 @@ mod taking {
             let state = app.state::<AppState>();
             let shown = file_name(name).ok_or_else(|| anyhow::anyhow!("not a video or audio file"))?;
             let dir = state.paths.received_incoming();
-            std::fs::create_dir_all(&dir)?;
+            super::make_incoming(&state.paths)?;
             let receives = &state.receives;
             let mut list = receives.list.lock().unwrap();
             let to = free_name(&dir, &shown);

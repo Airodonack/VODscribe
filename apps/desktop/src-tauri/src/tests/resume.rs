@@ -231,7 +231,7 @@ fn files_received_whole_are_added_in_the_order_they_arrived() {
     let app = TestApp::new();
     let folder = app.quit();
     let incoming = folder.paths().received_incoming();
-    std::fs::create_dir_all(&incoming).unwrap();
+    crate::receive::make_incoming(&folder.paths()).unwrap();
     let names = ["c.mp4", "a.mp4", "b.mp4"];
     for (n, name) in names.iter().enumerate() {
         let mut media = vodscribe_core::testkit::Media::video(60.0);

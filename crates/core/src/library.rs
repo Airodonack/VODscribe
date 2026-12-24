@@ -22,7 +22,9 @@
 //! here reads the old columns but this.
 //!
 //! Where a file is put:
-//! - Inside this library's folder, it's renamed (the same disk).
+//! - Inside this library's folder, it's renamed (the same disk). One still
+//!   where files received from another app's drop arrive waits there as long
+//!   as another file is in its place, which may be someone's own.
 //! - In 0.7.1's clip folder (VODscribe in the Videos folder,
 //!   `Paths::old_clips`), it's linked (a hard link, the same file under a
 //!   second name: no space taken, and the original stays for whoever uses
@@ -59,8 +61,9 @@ enum Placed {
     There,
     /// It wasn't anywhere.
     Gone,
-    /// It stays where the row says: not a folder files are taken from, or
-    /// in 0.7.1's clip folder on another disk.
+    /// It stays where the row says: not a folder files are taken from, in
+    /// 0.7.1's clip folder on another disk, or a received file with another
+    /// in its place.
     Kept,
 }
 
@@ -267,9 +270,15 @@ fn settle_file(
     let to = built(&ext);
     // Clips and edits only: 0.7.1 made nothing else there.
     let clips = files.old_clips.as_deref().filter(|_| kind.what == "file");
+    // Moved over no other file: someone may have put one there (a file
+    // received is moved to its place only if nothing is, receive.rs
+    // `rename_new`), so this one goes on playing where it arrived.
+    if kind.what == "received file" && to.is_file() && arrived(old, files) && old.is_file() && !same_file(old, &to) {
+        return Ok((Placed::Kept, Some(ext)));
+    }
     let placed = place(old, &(kind.folder)(files), &to, &files.local, clips)?;
     if kind.what == "received file" && matches!(placed, Placed::There) {
-        one_name(old, &to, &files.received_incoming())?;
+        one_name(old, &to, files)?;
     }
     Ok((placed, Some(ext)))
 }
@@ -319,16 +328,16 @@ fn place(old: &Path, folder: &Path, to: &Path, library: &Path, clips: Option<&Pa
     Ok(Placed::There)
 }
 
-/// Leaves a received file, there both where it arrived (`old`, in `incoming`)
-/// and in its place `to`, in its place alone: the app was killed giving it
-/// its second name before the first was gone (receive.rs `rename_new`), and
-/// the start would add the one that arrived again (`take_up`). The one the
-/// row records is what stays: the name in its place goes, then it's moved
-/// there; killed between, the next start moves it. Nothing if `old` isn't
-/// where files arrive (`arrived`: a folder of its own, so the two are never
-/// one name spelled two ways).
-fn one_name(old: &Path, to: &Path, incoming: &Path) -> Result<()> {
-    if arrived(old, incoming) && old.is_file() && to.is_file() {
+/// Leaves a received file, there both where it arrived (`old`) and in its
+/// place `to`, in its place alone: the app was killed giving it its second
+/// name before the first was gone (receive.rs `rename_new`), and the start
+/// would add the one that arrived again (`take_up`). The one the row records
+/// is what stays: the name in its place goes, then it's moved there; killed
+/// between, the next start moves it. Nothing if `old` isn't where files
+/// arrive (`arrived`: a folder of its own, so the two are never one name
+/// spelled two ways).
+fn one_name(old: &Path, to: &Path, files: &crate::Paths) -> Result<()> {
+    if arrived(old, files) && old.is_file() && to.is_file() {
         std::fs::remove_file(to)?;
         std::fs::rename(old, to)?;
     }
@@ -407,22 +416,24 @@ pub fn received_file(files: &crate::Paths, vod: &Vod) -> Option<PathBuf> {
     let file = PathBuf::from(vod.source_path.as_deref()?);
     let dropped =
         || vod.info.platform == crate::local::PLATFORM && vod.info.platform_id == format!("received:{}", vod.id);
-    (vod.received || (dropped() && arrived(&file, &files.received_incoming()))).then_some(file)
+    (vod.received || (dropped() && arrived(&file, files))).then_some(file)
 }
 
 /// Whether `file` is where a file received from another app's drop arrives:
-/// right in `incoming` (`Paths::received_incoming`), by its name (looked at
-/// first, as `may_take` does) and on disk, and no link; nor is `incoming`
-/// one, to a folder of the user's. Told by its folder, never by the file's
-/// own path on disk: a file with a second name (receive.rs `rename_new`)
-/// may be given back under either.
-fn arrived(file: &Path, incoming: &Path) -> bool {
+/// right in the folder for them (`Paths::received_incoming`, or the one till
+/// 0.7.3), by its name (looked at first, as `may_take` does) and on disk, and
+/// no link; nor is that folder one, to a folder of the user's. Told by its
+/// folder, never by the file's own path on disk: a file with a second name
+/// (receive.rs `rename_new`) may be given back under either.
+fn arrived(file: &Path, files: &crate::Paths) -> bool {
     let kind = |p: &Path| std::fs::symlink_metadata(p).map(|m| m.file_type());
-    let Ok(real) = dunce::canonicalize(incoming) else { return false };
-    (named_inside(file, incoming) || named_inside(file, &real))
-        && kind(incoming).is_ok_and(|k| k.is_dir())
-        && kind(file).map_or(true, |k| k.is_file())
-        && file.parent().is_some_and(|folder| dunce::canonicalize(folder).is_ok_and(|folder| folder == real))
+    [files.received_incoming(), files.received_incoming_before()].iter().any(|incoming| {
+        let Ok(real) = dunce::canonicalize(incoming) else { return false };
+        (named_inside(file, incoming) || named_inside(file, &real))
+            && kind(incoming).is_ok_and(|k| k.is_dir())
+            && kind(file).map_or(true, |k| k.is_file())
+            && file.parent().is_some_and(|folder| dunce::canonicalize(folder).is_ok_and(|folder| folder == real))
+    })
 }
 
 /// Deletes VOD `id`'s file if it's a received one (`received_file`); false

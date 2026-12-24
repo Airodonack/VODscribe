@@ -913,7 +913,8 @@ fn a_drop_of_files_with_no_path_is_received_as_the_test_gives_them() {
     assert_eq!(failures.len(), 1, "a let-go is no failure: {failures:?}");
     assert_eq!(failures[0]["name"], "Day 4.mp4");
     let incoming = std::fs::read_dir(app.paths().received_incoming()).unwrap().count();
-    assert_eq!(incoming, 0, "something left being received");
+    // The app's note there alone (`Paths::received_incoming_note`).
+    assert_eq!(incoming, 1, "something left being received");
     assert_eq!(app.invoke("list_jobs", json!({})), Ok(json!([])));
     // None the window takes: refused as it comes over.
     let heard = app.heard("tauri://drag-enter").len();

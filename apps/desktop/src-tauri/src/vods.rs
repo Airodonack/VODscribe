@@ -257,7 +257,8 @@ fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vo
     let moved = vodscribe_core::db::flush(&state.paths)
         .and_then(|()| crate::receive::rename_new(canonical, &to).map_err(Into::into));
     if let Err(e) = moved {
-        // Played where it arrived, moved by `library::settle` at the next start.
+        // Played where it arrived, moved by `library::settle` at a start that
+        // finds nothing there.
         eprintln!("VOD {}: its received file stays where it arrived: {e:#}", vod.id);
         return Ok((vod, created));
     }

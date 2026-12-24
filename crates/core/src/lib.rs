@@ -293,7 +293,7 @@ impl Paths {
     }
 
     /// Where files dropped from another app are kept (`source_received`);
-    /// they arrive in a folder of its own, "incoming", as `<name>.part`,
+    /// they arrive in a folder of its own, "arriving", as `<name>.part`,
     /// till each is added (desktop receive.rs).
     pub fn received(&self) -> PathBuf {
         self.media().join("received")
@@ -301,9 +301,24 @@ impl Paths {
 
     /// Where files being received are written, and wait to be added: a
     /// folder of their own, so a name one comes with ("1.mp4") is never the
-    /// one a VOD's file is kept under (`source_received`).
+    /// one a VOD's file is kept under (`source_received`). It was "incoming"
+    /// till 0.7.3 (`received_incoming_before`): that folder may be there
+    /// already with anything in it, and nothing says the app made it.
     pub fn received_incoming(&self) -> PathBuf {
+        self.received().join("arriving")
+    }
+
+    /// Where they were written and waited till 0.7.3: a VOD's file may be
+    /// there still, by its row. Nothing else in it is known to be the app's.
+    pub(crate) fn received_incoming_before(&self) -> PathBuf {
         self.received().join("incoming")
+    }
+
+    /// The empty file in `received_incoming` which says the app made that
+    /// folder (desktop receive.rs `make_incoming`): without it, what's there
+    /// is someone else's.
+    pub fn received_incoming_note(&self) -> PathBuf {
+        self.received_incoming().join(".vodscribe")
     }
 
     /// VOD `vod_id`'s file, received from another app's drop: the app's own

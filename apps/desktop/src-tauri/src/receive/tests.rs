@@ -47,11 +47,13 @@ fn failed(name: &str, why: &str) -> Value {
     json!({ "kind": "failed", "name": name, "why": why })
 }
 
-/// The names in the folder files are received into, sorted; none if it isn't there.
+/// The names in the folder files are received into, sorted, without the
+/// app's note there (`Paths::received_incoming_note`); none if it isn't there.
 fn incoming(app: &TestApp) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(app.paths().received_incoming())
         .map(|dir| dir.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
+    names.retain(|name| !app.paths().received_incoming_note().ends_with(name));
     names.sort();
     names
 }
@@ -117,7 +119,7 @@ fn only_video_and_audio_files_are_received_their_names_made_safe() {
 
 /// A file being received is written into the folder files are received
 /// into, as `<name>.part`, till it's whole: "Each is written into the kept
-/// videos' folder, under `received/incoming` (`incoming`), as
+/// videos' folder, under `received/arriving` (`make_incoming`), as
 /// `<name>.part`" (receive.rs's module doc).
 #[test]
 fn a_file_being_received_is_written_where_files_are_received_as_a_part_file() {
@@ -126,7 +128,7 @@ fn a_file_being_received_is_written_where_files_are_received_as_a_part_file() {
     file.give(&Media::video(60.0).to_bytes()).unwrap();
     assert_eq!(incoming(&app), ["Day 3.mp4.part"]);
     let received: Vec<_> = std::fs::read_dir(app.paths().received()).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(received, ["incoming"], "written elsewhere in the kept videos' folder");
+    assert_eq!(received, ["arriving"], "written elsewhere in the kept videos' folder");
 }
 
 /// A file received whole is added as a VOD of its own, the app's own copy
@@ -443,43 +445,49 @@ fn on_linux_an_archive_managers_files_are_saved_first_where_received_files_are_k
     assert_eq!(crate::receive::target(app.handle(), "main").stage(), Some(app.paths().received()));
 }
 
-/// At the start, a file in the kept videos' folder of received files that
-/// no VOD has goes (a crash as its VOD was erased); a VOD's own file, a
-/// hidden file and a folder stay: "when the library's files are known
-/// (`kept`, every VOD's file), a file in `received` that no VOD has (a
-/// crash as its VOD was erased)" (receive.rs `tidy`, which removes "only
-/// files and folders, never a link": `tidy_in`).
+/// At the start, where received files are kept, only the folders an archive
+/// manager saved into go: a VOD's own file stays, and so does any other
+/// file, whether a VOD has it or not: "Any other file where received files
+/// are kept stays, whether a VOD has it or not: someone may have put it
+/// there" (receive.rs `tidy`).
 #[test]
-fn at_start_a_received_file_no_vod_has_goes_and_nothing_else() {
+fn at_start_only_an_archive_managers_folders_go_where_received_files_are_kept() {
     let app = TestApp::new();
     let file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
     give_whole(file, &Media::video(60.0).to_bytes());
     let vod = opened(&app, 1);
     let folder = app.quit();
     let received = folder.paths().received();
-    let (stray, hidden, part_folder) =
-        (received.join(format!("{}.mp4", vod.id + 1)), received.join(".hidden.mp4"), received.join("c.part"));
-    std::fs::write(&stray, b"left").unwrap();
-    std::fs::write(&hidden, b"left").unwrap();
-    std::fs::create_dir_all(&part_folder).unwrap();
+    let staged = received.join(".dragndrop-4242-1").join("Day 5.mp4");
+    let stay = [
+        received.join(format!("{}.mp4", vod.id + 1)),
+        received.join(".hidden.mp4"),
+        received.join("Day 4.mp4.part"),
+        received.join(".dragndrop-mine").join("Day 5.mp4"),
+    ];
+    for file in stay.iter().chain([&staged]) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"left").unwrap();
+    }
     let app = TestApp::on(folder);
-    assert!(!stray.exists(), "a file no VOD has was kept");
-    assert!(hidden.is_file() && part_folder.is_dir(), "a hidden file or a folder went");
+    assert!(!staged.parent().unwrap().exists(), "the folder an archive manager saved into was kept");
+    for file in &stay {
+        assert!(file.is_file(), "{} went", file.display());
+    }
     assert_eq!(length(&app.db().vod(vod.id).unwrap().unwrap()), Some(60.0), "a VOD's own file went");
 }
 
 /// A library this version can't read the VODs of keeps its received files
-/// at the start, as their VODs can't be told apart; part files still go:
-/// "Removes ... what a crash or a quit left being received: part files, ...
-/// and, when the library's files are known (`kept`, every VOD's file), a
-/// file in `received` that no VOD has" (receive.rs `tidy`).
+/// at the start; part files still go: "Removes what a crash or a quit left
+/// being received ...: part files where files are received" (receive.rs
+/// `tidy`).
 #[test]
 fn at_start_a_library_whose_vods_cannot_be_read_keeps_its_received_files() {
     let app = TestApp::new();
     let folder = app.quit();
     let paths = folder.paths();
     let (kept, part) = (paths.received().join("4.mp4"), paths.received_incoming().join("Day 3.mp4.part"));
-    std::fs::create_dir_all(paths.received_incoming()).unwrap();
+    crate::receive::make_incoming(&paths).unwrap();
     std::fs::write(&kept, b"a VOD's?").unwrap();
     std::fs::write(&part, b"left").unwrap();
     vodscribe_core::testkit::newer(&paths.db(), "ALTER TABLE vods DROP COLUMN channel_url;");
@@ -497,6 +505,7 @@ fn at_start_a_library_whose_vods_cannot_be_read_keeps_its_received_files() {
 fn a_file_received_whole_waits_for_a_start_with_ffmpeg_to_be_added() {
     let app = TestApp::new();
     let folder = app.quit();
+    crate::receive::make_incoming(&folder.paths()).unwrap();
     let arrived = folder.paths().received_incoming().join("Day 6.mp4");
     Media::video(60.0).write(&arrived);
     let app = TestApp::on_with(folder, |fakes| std::fs::remove_file(fakes.ffmpeg.path()).unwrap());
@@ -510,8 +519,8 @@ fn a_file_received_whole_waits_for_a_start_with_ffmpeg_to_be_added() {
 
 /// A link where files are received is no file received there: the start
 /// neither adds it nor removes it as one that can't be added. "Only files:
-/// a link there isn't one received" (receive.rs `take_up`); "only files and
-/// folders, never a link" (receive.rs `tidy_in`).
+/// a link there isn't one received" (receive.rs `take_up`); each entry's
+/// "own type (a link's isn't its target's)" (receive.rs `entries`).
 #[cfg(unix)]
 #[test]
 fn a_link_where_files_are_received_stays_where_it_is_at_the_start() {
@@ -520,7 +529,7 @@ fn a_link_where_files_are_received_stays_where_it_is_at_the_start() {
     Media::video(60.0).write(&theirs);
     let folder = TestApp::new().quit();
     let link = folder.paths().received_incoming().join("Day 6.mp4");
-    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    crate::receive::make_incoming(&folder.paths()).unwrap();
     std::os::unix::fs::symlink(&theirs, &link).unwrap();
     let app = TestApp::on(folder);
     assert!(std::fs::symlink_metadata(&link).is_ok(), "the link went");

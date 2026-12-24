@@ -476,7 +476,8 @@ fn a_canceled_file_being_received_leaves_the_list_at_once_and_what_came_of_it_go
     let mut giving = app.drop_files(&[("Day 3.mp4", Some(media.len() as u64))]).remove(0);
     giving.give(&media[..10]).unwrap();
     let id = listed(&app)[0]["id"].as_i64().unwrap();
-    let incoming = || std::fs::read_dir(app.paths().received_incoming()).unwrap().count();
+    // (Without the app's note there, `Paths::received_incoming_note`.)
+    let incoming = || std::fs::read_dir(app.paths().received_incoming()).unwrap().count() - 1;
     assert_ne!(incoming(), 0, "something written as it comes");
     cancel(&app, "receive", id);
     assert_eq!(listed(&app), Vec::<Value>::new(), "listed after its cancel");

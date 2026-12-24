@@ -72,11 +72,11 @@ export default {
   },
 };
 
-/** What's in the received files' folder `received`, and in its `incoming`,
- *  where they're written till they're added (receive.rs `incoming`). */
+/** What's in the received files' folder `received`, and in its `arriving`,
+ *  where they're written till they're added (receive.rs `make_incoming`). */
 function inReceived(received) {
-  const incoming = path.join(received, "incoming");
-  return [...readdirSync(received), ...(existsSync(incoming) ? readdirSync(incoming) : [])];
+  const arriving = path.join(received, "arriving");
+  return [...readdirSync(received), ...(existsSync(arriving) ? readdirSync(arriving) : [])];
 }
 
 /** The page keeps each job it hears of ("kind:label"), in window.__kinds, and what it hears of each file received, in window.__received. */

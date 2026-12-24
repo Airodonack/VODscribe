@@ -294,9 +294,7 @@ fn tidy_at_start(paths: &Paths, db: &Db) -> Vec<(i64, f64, f64)> {
     }
     let vods = db.vods();
     // Files a quit (or a crash) left being received from another app's drop.
-    let files: Option<Vec<String>> =
-        vods.as_ref().ok().map(|v| v.iter().filter_map(|v| v.source_path.clone()).collect());
-    receive::tidy(&paths.received(), &paths.received_incoming(), files.as_deref());
+    receive::tidy(paths);
     // What downloads of kept videos left of VODs no longer in the library.
     if let Ok(vods) = vods {
         let library: Vec<i64> = vods.iter().map(|v| v.id).collect();

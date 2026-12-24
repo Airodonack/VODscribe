@@ -218,8 +218,8 @@ fn a_quit_with_a_job_in_every_queue_fails_none_and_each_carries_on() {
         let (app, work) = Work::begun();
         let folder = if quit { app.quit() } else { app.kill() };
         work.left_unfailed(&folder);
+        crate::receive::make_incoming(&folder.paths()).unwrap();
         let arrived = folder.paths().received_incoming().join("Day 9.mp4");
-        std::fs::create_dir_all(arrived.parent().unwrap()).unwrap();
         let mut media = Media::video(60.0);
         let video = media.video.as_mut().unwrap();
         (video.width, video.height) = (64, 36);

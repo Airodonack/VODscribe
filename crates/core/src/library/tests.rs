@@ -137,6 +137,35 @@ fn a_received_file_recorded_before_072_goes_where_it_is_built() {
     assert_eq!(db.audio_path(vod).unwrap(), moved.source_path);
 }
 
+/// A received file still where it arrived, its place taken by a file of
+/// someone's own, stays there, that file untouched, start after start; it
+/// goes to its place once that's free (`library.rs`'s module doc: it "waits
+/// there as long as another file is in its place"). So it does where files
+/// arrived till 0.7.3.
+#[test]
+fn a_received_file_still_where_it_arrived_goes_over_no_other_file() {
+    for before in [false, true] {
+        let (_root, paths) = new_library("settle-arrived");
+        let mut db = settled(Db::open_in(&paths).unwrap());
+        let vod = vod_in(&db, "v");
+        let incoming = if before { paths.received().join("incoming") } else { paths.received_incoming() };
+        let (arrived, place) = (incoming.join("Day 6.mp4"), paths.source_received(vod, "mp4"));
+        write(&arrived, b"dropped");
+        write(&place, b"someone's own");
+        db.set_source_path(vod, &arrived.to_string_lossy()).unwrap();
+        for _ in 0..2 {
+            db = settled(db);
+            assert_eq!(text(&place), "someone's own", "written over");
+            assert_eq!(text(&arrived), "dropped");
+            assert_eq!(db.vod(vod).unwrap().unwrap().source_path, Some(crate::db::shown(&arrived)));
+        }
+        fs::remove_file(&place).unwrap();
+        let db = settled(db);
+        assert_eq!(text(&place), "dropped");
+        assert_eq!(db.vod(vod).unwrap().unwrap().source_path, Some(crate::db::shown(&place)));
+    }
+}
+
 /// A section of a VOD (a transcribed stretch's audio) recorded where 0.7.1
 /// put it, in the work folder (0.7.2 Fixes: "A moved library finds its
 /// files."; `library.rs`'s module doc).
@@ -830,7 +859,7 @@ fn a_link_in_the_library_to_the_users_file_is_not_taken_in() {
 /// A received file named by one path spelled two ways, the folder files are
 /// received into a link to the one they're kept in, is one file: it stays
 /// (library.rs `one_name`: "Nothing if `old` isn't where files arrive";
-/// `arrived`: "nor is `incoming` one, to a folder of the user's").
+/// `arrived`: "nor is that folder one, to a folder of the user's").
 #[cfg(unix)]
 #[test]
 fn a_received_file_whose_two_paths_are_one_name_stays() {

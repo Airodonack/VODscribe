@@ -95,7 +95,7 @@ fn at_start_files_a_quit_left_being_received_go() {
     app.db().set_received(vod.id, &own.to_string_lossy()).unwrap();
     let incoming = paths.received_incoming();
     let arrived = incoming.join("Day 7.mp4");
-    std::fs::create_dir_all(&incoming).unwrap();
+    crate::receive::make_incoming(&paths).unwrap();
     std::fs::copy(&own, &arrived).unwrap();
     let path = arrived.to_string_lossy().into_owned();
     let info = vodscribe_core::fetch::VodInfo {
@@ -114,7 +114,7 @@ fn at_start_files_a_quit_left_being_received_go() {
     let arriving = app.db().add_received(&info).unwrap();
     let folder = app.quit();
     let part = incoming.join("Day 4.mp4.part");
-    let saved_first = incoming.join(".dragndrop-1a2b").join("Day 5.mp4");
+    let saved_first = paths.received().join(".dragndrop-4242-1").join("Day 5.mp4");
     let whole = incoming.join("Day 6.mp4");
     write(&[&part, &saved_first, &whole]);
     let app = TestApp::on(folder);
@@ -124,6 +124,120 @@ fn at_start_files_a_quit_left_being_received_go() {
     assert!(own.is_file(), "VOD {}'s own received file went", vod.id);
     let kept = app.db().vod(arriving.id).unwrap().unwrap().source_path.expect("its file");
     assert!(Path::new(&kept).is_file(), "the file VOD {} arrived with went", arriving.id);
+}
+
+/// Someone's own files where received files are kept stay at the start, and
+/// no VOD takes them (as when a folder of theirs was put there): any file
+/// there (receive.rs `tidy`: "someone may have put it there"), and any in a
+/// folder named as the one files are received into that the app didn't make
+/// (receive.rs `own_incoming`), or in the one older versions received into
+/// (core lib.rs `Paths::received_incoming`: "nothing says the app made it").
+#[test]
+fn at_start_files_the_app_didnt_put_where_received_files_are_kept_stay() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let folder = app.quit();
+    let received = folder.paths().received();
+    let incoming = folder.paths().received_incoming();
+    let theirs = [
+        received.join("wedding.mp4"),
+        received.join("notes.txt"),
+        received.join("wedding 2.mp4.part"),
+        received.join(".dragndrop-mine").join("a.mp4"),
+        incoming.join("film.mp4"),
+        incoming.join("film 2.mp4.part"),
+        incoming.join("notes.txt"),
+        received.join("incoming").join("film.mp4"),
+        received.join("incoming").join("film 2.mp4.part"),
+    ];
+    write(&theirs.each_ref().map(PathBuf::as_path));
+    for folder in [&incoming, &received.join("incoming")] {
+        vodscribe_core::testkit::Media::video(60.0).write(&folder.join("film.mp4"));
+    }
+    let app = TestApp::on(folder);
+    let gone: Vec<_> = theirs.iter().filter(|f| !f.is_file()).collect();
+    assert!(gone.is_empty(), "{gone:?} went");
+    assert_eq!(app.db().vods().unwrap().iter().map(|v| v.id).collect::<Vec<_>>(), [vod.id], "a VOD took one");
+}
+
+/// What an older version left where it received files (a part, or a file the
+/// system puts in a folder it shows) doesn't keep this one from knowing
+/// what it received itself: after a drop, a file received whole and not yet
+/// added is added at the next start, and one still being received goes (core
+/// lib.rs `Paths::received_incoming`: that folder "may be there already with
+/// anything in it").
+#[test]
+fn at_start_what_an_older_version_left_being_received_keeps_no_file_from_being_added() {
+    let app = TestApp::new();
+    let folder = app.quit();
+    let before = folder.paths().received().join("incoming");
+    write(&[&before.join("Day 1.mp4.part"), &before.join(".DS_Store")]);
+    let app = TestApp::on(folder);
+    drop(app.drop_files(&[("Day 2.mp4", None)]));
+    app.threads_done();
+    let folder = app.quit();
+    let incoming = folder.paths().received_incoming();
+    vodscribe_core::testkit::Media::video(60.0).write(&incoming.join("Day 6.mp4"));
+    let part = incoming.join("Day 7.mp4.part");
+    write(&[&part]);
+    let app = TestApp::on(folder);
+    let titles: Vec<String> = app.db().vods().unwrap().into_iter().map(|v| v.info.title).collect();
+    assert_eq!(titles, ["Day 6"], "not added");
+    assert!(!part.exists(), "a file being received was kept");
+}
+
+/// A file of the user's where a received one would go stays, through the
+/// starts after too, and the received one plays where it arrived; removed
+/// with its video, only that one goes (core library.rs's module doc: it
+/// "waits there as long as another file is in its place, which may be
+/// someone's own").
+#[test]
+fn at_start_a_received_file_is_moved_over_no_file_of_the_users() {
+    let app = TestApp::new();
+    // Whichever id its VOD gets.
+    let theirs: Vec<PathBuf> = (1..10).map(|id| app.paths().source_received(id, "mp4")).collect();
+    write(&theirs.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+    let mut file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
+    file.give(&vodscribe_core::testkit::Media::video(60.0).to_bytes()).unwrap();
+    file.whole();
+    app.threads_done();
+    let app = TestApp::on(app.quit());
+    let changed = |theirs: &[PathBuf]| -> Vec<PathBuf> {
+        theirs.iter().filter(|f| std::fs::read(f).ok().as_deref() != Some(&b"left"[..])).cloned().collect()
+    };
+    assert_eq!(changed(&theirs), Vec::<PathBuf>::new(), "written over or gone");
+    let vod = app.db().vods().unwrap().remove(0);
+    let arrived = PathBuf::from(vod.source_path.expect("its file"));
+    assert!(arrived.is_file(), "the file received went");
+    assert_eq!(app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true })), Ok(serde_json::Value::Null));
+    assert!(!arrived.exists(), "the file received stayed");
+    let _app = TestApp::on(app.quit());
+    assert_eq!(changed(&theirs), Vec::<PathBuf>::new(), "gone with the VOD, or at the start after");
+}
+
+/// A link to an empty folder of the user's where files are received isn't
+/// noted as the app's, so files put in that folder stay, once it's moved in
+/// the link's place too (receive.rs `make_incoming`: "as good as made,
+/// unless it's a link to someone else's").
+#[cfg(unix)]
+#[test]
+fn a_link_to_an_empty_folder_where_files_are_received_is_not_taken_for_the_apps() {
+    let app = TestApp::new();
+    let (received, incoming) = (app.paths().received(), app.paths().received_incoming());
+    let videos = app.paths().root.join("their videos");
+    std::fs::create_dir_all(&videos).unwrap();
+    std::fs::create_dir_all(&received).unwrap();
+    std::os::unix::fs::symlink(&videos, &incoming).unwrap();
+    drop(app.drop_files(&[("Day 2.mp4", None)]));
+    app.threads_done();
+    assert_eq!(std::fs::read_dir(&videos).unwrap().count(), 0, "something was left in the user's folder");
+    let folder = app.quit();
+    std::fs::remove_file(&incoming).unwrap();
+    std::fs::rename(&videos, &incoming).unwrap();
+    let theirs = incoming.join("film.mp4.part");
+    write(&[&theirs]);
+    let _app = TestApp::on(folder);
+    assert!(theirs.is_file(), "the user's file went");
 }
 
 /// "What downloads of kept videos left of VODs no longer in the library"
@@ -711,8 +825,8 @@ fn footage_a_quit_stopped_downloading_is_downloaded_at_the_next_start() {
 fn a_file_received_whole_and_not_yet_added_is_added_at_the_next_start() {
     let app = TestApp::new();
     let folder = app.quit();
+    crate::receive::make_incoming(&folder.paths()).unwrap();
     let arrived = folder.paths().received_incoming().join("Day 6.mp4");
-    std::fs::create_dir_all(arrived.parent().unwrap()).unwrap();
     let mut media = vodscribe_core::testkit::Media::video(60.0);
     let video = media.video.as_mut().unwrap();
     (video.width, video.height) = (64, 36);
@@ -749,7 +863,7 @@ fn vods_files(app: &TestApp) -> Vec<String> {
 /// received there: the start leaves the user's file where it is, and no VOD
 /// takes it, so removing that VOD can't delete the user's only copy
 /// (receive.rs's module doc: each is "written into the kept videos' folder,
-/// under `received/incoming`", and "a file received whole but not yet added
+/// under `received/arriving`", and "a file received whole but not yet added
 /// is added (`take_up`)"; vods.rs `add_local`: one received only "from
 /// where files are received").
 #[cfg(unix)]
@@ -761,7 +875,7 @@ fn a_link_where_files_are_received_leaves_the_users_file_alone() {
     let app = TestApp::new();
     let folder = app.quit();
     let incoming = folder.paths().received_incoming();
-    std::fs::create_dir_all(&incoming).unwrap();
+    crate::receive::make_incoming(&folder.paths()).unwrap();
     let link = incoming.join("Day 6.mp4");
     std::os::unix::fs::symlink(&theirs, &link).unwrap();
     let app = TestApp::on(folder);

@@ -162,7 +162,7 @@ fn each_kind_of_file_has_its_place_built_from_its_rows_id() {
         ("whole audio", local(p.source_audio(12, "m4a")), "work/12.m4a"),
         ("a section", local(p.source_section(12, 3, "m4a")), "work/12.s3.m4a"),
         ("a received file", local(p.source_received(12, "mkv")), "media/received/12.mkv"),
-        ("files being received", local(p.received_incoming()), "media/received/incoming"),
+        ("files being received", local(p.received_incoming()), "media/received/arriving"),
         ("a clip's file, make 0", local(p.clip_make(7, 0, "mp4")), "clips/7.mp4"),
         ("a clip's file, make 2", local(p.clip_make(7, 2, "mp4")), "clips/7-2.mp4"),
         ("a clip's names", local(p.clip_names(7)), "clips/7"),
@@ -329,16 +329,16 @@ fn a_vods_own_file_outside_the_library_keeps_its_path() {
     assert_eq!(lib.db.playable_path(vod.id).unwrap(), Some(path));
 }
 
-/// Files being received wait in `incoming` under part names, so a name one
+/// Files being received wait in `arriving` under part names, so a name one
 /// comes with ("1.mp4") is never the one a VOD's file is kept under
 /// (lib.rs, `received_incoming`: "so a name one comes with (\"1.mp4\") is
 /// never the one a VOD's file is kept under"; `received`: "as
 /// `<name>.part`, till each is added").
 #[test]
-fn files_being_received_wait_in_incoming_under_part_names() {
+fn files_being_received_wait_in_a_folder_of_their_own_under_part_names() {
     let p = split();
     let waiting = p.received_incoming();
-    assert_eq!(waiting.parent().unwrap(), p.received(), "incoming is a folder of its own in received");
+    assert_eq!(waiting.parent().unwrap(), p.received(), "a folder of its own in received");
     assert_ne!(waiting.join("1.mp4"), p.source_received(1, "mp4"), "the name it comes with isn't its place");
     assert_ne!(waiting.join("1.mp4.part"), p.source_received(1, "mp4"));
     assert_ne!(waiting.join("1.mp4").parent(), p.source_received(1, "mp4").parent());
