@@ -13,6 +13,12 @@ ok=0
 # The staged files' paths, as they're written: git puts one with a letter
 # outside ASCII in quotes otherwise.
 changed() { git -c core.quotePath=off diff --cached --name-only "$@"; }
+# Runs a check in folder $2, saying nothing if it passes; if it fails, what it said and then $1.
+check() {
+  failed=$1 at=$2
+  shift 2
+  said=$(cd "$at" && "$@" 2>&1) || { printf '%s\n%s\n' "$said" "$failed" >&2; ok=1; }
+}
 tables='^(scripts/unicode61\.py|crates/core/src/transcript/unicode61\.rs|apps/site/src/lib/tauri/unicode61\.ts)$'
 # The checks that read more than one file get the staged tree in a folder of
 # its own, those of the page and the workflows with the packages installed here.
@@ -28,14 +34,14 @@ if changed | grep -qE "\.rs$|^apps/[^/]*/src/|^\.github/workflows/|$tables"; the
   fi
 fi
 if changed | grep -q '\.rs$'; then
-  (cd "$staged" && cargo fmt --all --check) >/dev/null 2>&1 || { echo "The staged Rust isn't formatted: run cargo fmt --all, then stage it" >&2; ok=1; }
+  check "The staged Rust's format check failed, as said above. To format: cargo fmt --all, then stage it" "$staged" cargo fmt --all --check -- -l
 fi
 # As each app's lint script does; pnpm itself refuses the linked packages.
 for app in $(changed --diff-filter=d | sed -n 's|^\(apps/[^/]*\)/src/.*|\1|p' | sort -u); do
-  (cd "$staged/$app" && node_modules/.bin/prettier --check src) >/dev/null 2>&1 || { echo "The staged $app isn't formatted: run pnpm format, then stage it" >&2; ok=1; }
+  check "The staged $app's format check failed, as said above. To format: pnpm format, then stage it" "$staged/$app" node_modules/.bin/prettier --check src
 done
 if changed | grep -q '^\.github/workflows/'; then
-  (cd "$staged" && node scripts/check-workflows.mjs) >/dev/null 2>&1 || { echo "A staged workflow file doesn't parse as a workflow: node scripts/check-workflows.mjs" >&2; ok=1; }
+  check "The staged workflow files' check failed, as said above: node scripts/check-workflows.mjs" "$staged" node scripts/check-workflows.mjs
 fi
 if changed --diff-filter=d | grep -qx 'CHANGELOG.md'; then
   git show :CHANGELOG.md | python3 -I scripts/changelog-check.py - >&2 || ok=1
