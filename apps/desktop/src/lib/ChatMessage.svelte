@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ChatLine, WordEmote } from "./api";
   import { pieces } from "./chatParts";
-  import { DEMO_NAMES } from "./demo";
+  import { demoNames } from "./demo";
   import Emote from "./Emote.svelte";
   import { eventBadge, eventColor, eventRgb, triplet } from "./events";
   import { formatTime } from "./platform";
@@ -41,7 +41,7 @@
       style:--event={eventColor(platform)}
       style:--event-rgb={eventRgb(platform)}>{eventBadge(message, platform)}</span
     >{/if}
-  <span class="chat-author" style:--author={message.color} title={DEMO_NAMES}>{message.author}</span>
+  <span class="chat-author" style:--author={message.color} title={demoNames()}>{message.author}</span>
   {#each shown as piece, i (i)}{#if piece.type === "text"}{piece.text}{:else if piece.overlays.length}<span
         class="stack"
         ><Emote name={piece.name} url={piece.url} />{#each piece.overlays as over, j (j)}<span class="over"

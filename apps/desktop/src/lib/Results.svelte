@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, type SearchHit, type Vod } from "./api";
-  import { DEMO_NAMES } from "./demo";
+  import { demoNames } from "./demo";
   import { formatTime } from "./platform";
   import { hitKey } from "./results";
   import type { Sources } from "./SearchFilter.svelte";
@@ -102,7 +102,7 @@
     <span class="text">
       {#if hit.source === "chat"}{#if !columns}<span class="chat-icon" title="Written in chat"
             ><Icon name="message" size={12} /></span
-          >{/if}<span class="chat-author" style:--author={hit.color} title={DEMO_NAMES}>{hit.author}</span>{/if}
+          >{/if}<span class="chat-author" style:--author={hit.color} title={demoNames()}>{hit.author}</span>{/if}
       {#each hit.parts as part, i (i)}{#if part.hit}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}
     </span>
   </button>

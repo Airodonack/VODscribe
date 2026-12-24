@@ -94,6 +94,7 @@
   class="window"
   class:fill
   data-demo-root
+  data-made-up-names={openVod === null ? "" : undefined}
   data-active={active ? "" : undefined}
   bind:this={root}
   onpointerover={showTip}

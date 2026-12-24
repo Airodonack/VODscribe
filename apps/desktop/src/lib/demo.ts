@@ -6,8 +6,15 @@ declare const __DEMO__: boolean | undefined;
 /** Whether this is the website's demo rather than the app. */
 export const DEMO = typeof __DEMO__ !== "undefined" && __DEMO__;
 
-/** On chatters' names in the demo, whose chat has them made up (scripts/export-demo-chat.py). */
-export const DEMO_NAMES = DEMO ? "Made-up name: the names of the people in this chat were replaced." : undefined;
+/**
+ * On chatters' names in the demo, whose chat has them made up
+ * (scripts/export-demo-chat.py); none on a VOD's own page there, whose chat is
+ * as it was. The site marks which it is with data-made-up-names (Demo.svelte).
+ */
+export function demoNames(): string | undefined {
+  if (!DEMO || !document.querySelector("[data-made-up-names]")) return undefined;
+  return "Made-up name: the names of the people in this chat were replaced.";
+}
 
 /**
  * Attributes for a control that only works in the app. The demo shows it

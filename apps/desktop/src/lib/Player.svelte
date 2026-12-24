@@ -33,6 +33,7 @@
     copyLinkTitle,
     formatFraction,
     formatTime,
+    isTwitchClip,
     keepsVideo,
     os,
     playbackHint,
@@ -129,6 +130,12 @@
   }
 
   const site = $derived(siteName(vod));
+  // The app asks the site itself for these ones' streams (embed.ts), which a web page can't.
+  const playOff = $derived(
+    vod.platform === "kick" || isTwitchClip(vod)
+      ? demoOff(`The web demo can't play ${isTwitchClip(vod) ? "Twitch clips" : "Kick VODs"}. The app does.`)
+      : {},
+  );
 
   const isLocal = $derived(vod.source_path !== null);
   let error = $state<string | null>(null);
@@ -803,11 +810,23 @@
         {#if active}
           <div class="host" bind:this={host}></div>
         {:else if audioOnly}
-          <button class="poster bar" onclick={togglePlay} aria-label="Play {vod.title}" disabled={!!pending?.play}>
+          <button
+            class="poster bar"
+            onclick={togglePlay}
+            aria-label="Play {vod.title}"
+            disabled={!!pending?.play}
+            {...playOff}
+          >
             <Icon name={pending?.play ? "download" : "play"} size={16} /> Play from {formatTime(from)}
           </button>
         {:else}
-          <button class="poster" onclick={togglePlay} aria-label="Play {vod.title}" disabled={!!pending?.play}>
+          <button
+            class="poster"
+            onclick={togglePlay}
+            aria-label="Play {vod.title}"
+            disabled={!!pending?.play}
+            {...playOff}
+          >
             {#if vod.thumb}<Thumb name={vod.thumb} />{/if}
             <span class="play"><Icon name={pending?.play ? "download" : "play"} size={26} /></span>
           </button>

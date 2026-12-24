@@ -11,7 +11,7 @@ import { hitKey } from "./results.ts";
 // The page's imports, faked but for results.ts.
 const fakes = {
   "./api": `export const api = {};`,
-  "./demo": `export const DEMO_NAMES = undefined;`,
+  "./demo": `export const demoNames = () => undefined;`,
   "./platform": `export const formatTime = String;`,
   "./stretches": `export const transcribeRest = async () => {};`,
   "./Icon.svelte": `export default function Icon() {}`,
