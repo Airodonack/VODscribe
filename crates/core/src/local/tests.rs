@@ -696,11 +696,16 @@ fn a_rate_that_isnt_a_1001_one_is_kept_as_shown() {
 }
 
 /// "Rates ffmpeg shows as "120k" are a timebase, not a picture rate: unknown"
-/// (core local.rs, `parse_frame_rate`); neither is none or zero one.
+/// (core local.rs, `parse_frame_rate`); neither is none or zero one. The line
+/// with "1k" is ffmpeg 7.1's of a WebM recorded at about 30 frames a second,
+/// their times uneven, as browsers record a screen.
 #[test]
 fn a_timebase_or_a_zero_is_not_a_frame_rate() {
     let line = |shown: &str| format!("  Stream #0:0: Video: h264, yuv420p, 1280x720, {shown} fps");
     assert_eq!(parse_frame_rate(&line("120k")), None);
+    let recorded = "  Stream #0:0: Video: vp8, yuv420p(tv, progressive), 160x120, SAR 1:1 DAR 4:3, \
+                    1k fps, 1k tbr, 1k tbn\n";
+    assert_eq!(parse_frame_rate(recorded), None, "about 30 a second");
     assert_eq!(parse_frame_rate(&line("0")), None);
     assert_eq!(parse_frame_rate("  Stream #0:0: Video: h264, yuv420p, 1280x720, 3000 kb/s\n"), None, "no rate shown");
 }

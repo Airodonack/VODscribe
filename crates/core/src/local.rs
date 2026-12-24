@@ -361,7 +361,10 @@ fn parse_frame_rate(details: &str) -> Option<f64> {
         .lines()
         .find(|l| l.trim_start().starts_with("Stream #") && l.contains(": Video: ") && !l.contains("(attached pic)"))?;
     // "…, 1920x1080, 6000 kb/s, 29.97 fps, 29.97 tbr, …". Rates ffmpeg shows
-    // as "120k" are a timebase, not a picture rate: unknown.
+    // as "120k" are a timebase, not a picture rate: unknown. So is "1k",
+    // which it says of a browser's screen recording (WebM, its frames unevenly
+    // apart) as of a high-speed camera's file: an edit made at 1000 frames a
+    // second for the first would be far worse than the second at the usual 30.
     let shown = line.split(", ").find_map(|part| part.strip_suffix(" fps")?.parse::<f64>().ok())?;
     (shown > 0.0).then(|| exact_rate(shown))
 }
