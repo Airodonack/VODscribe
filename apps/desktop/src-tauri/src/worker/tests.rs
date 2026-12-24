@@ -525,7 +525,9 @@ fn a_transcript_finished_before_a_stop_took_effect_is_kept() {
 /// their partial downloads"; `cancel_vod`: "Ends a VOD's requests". A
 /// download that has just come in as Pause, or Stop, reaches it (held where
 /// it takes the queue, `Worker::holds_next_control`) is paused, its audio
-/// kept, or ended, its audio gone: it isn't transcribed.
+/// kept, or ended, its audio gone: it isn't transcribed. Nor does it look
+/// so: worker.rs `download`: "Paused from now, it shows none done, as while
+/// it waits for the transcriber".
 #[test]
 fn a_download_just_finished_as_a_stop_reaches_it_is_stopped() {
     for cmd in ["pause_vod", "cancel_vod"] {
@@ -548,7 +550,7 @@ fn a_download_just_finished_as_a_stop_reaches_it_is_stopped() {
         let stopped = settled(&app, vod);
         assert_eq!(stopped.transcribed, Transcribed::None, "{cmd}");
         if cmd == "pause_vod" {
-            assert_eq!(request(&app, id).status, Status::Paused);
+            assert_eq!((stopped.status, stopped.progress), (Status::Paused, 0.0));
             assert!(downloaded(&app, vod).is_some(), "its download went");
         } else {
             assert_eq!(app.db().requests(vod).unwrap(), []);

@@ -670,16 +670,20 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
     // Play of it waiting for this download shows how far it is.
     let relays = ctx.turn.is_some();
     let mut last_relayed: Option<Instant> = None;
-    let mut report = reporter(&app, vod.id, stretch.id, progress);
-    let report = |status: Status, p: f64| {
-        report(status, p);
-        let due = last_relayed.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL);
-        if relays && status == Status::Downloading && due && crate::videos::waiting_progress(&app, vod.id, p) {
-            last_relayed = Some(Instant::now());
-        }
+    let found = {
+        let mut report = reporter(&app, vod.id, stretch.id, progress);
+        let report = |status: Status, p: f64| {
+            report(status, p);
+            let due = last_relayed.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL);
+            if relays && status == Status::Downloading && due && crate::videos::waiting_progress(&app, vod.id, p) {
+                last_relayed = Some(Instant::now());
+            }
+        };
+        pipeline::audio_for(&mut ctx.db, vod, stretch, &tools, &ctx.paths, Some((&playable, height)), flag, report)?
     };
-    let found =
-        pipeline::audio_for(&mut ctx.db, vod, stretch, &tools, &ctx.paths, Some((&playable, height)), flag, report)?;
+    // Its audio is in. Paused from now, it shows none done, as while it waits
+    // for the transcriber: all of a download, it would look transcribed.
+    *progress = 0.0;
     // The waveform, read while the audio is here: a VOD from a site with its
     // own player doesn't keep it once transcribed. A section's levels go at
     // their place; whole audio just downloaded is read anew over them; a
