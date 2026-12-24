@@ -365,6 +365,25 @@ fn a_vod_out_of_the_library_has_no_matches_while_an_edit_plays_it() {
     assert!(db.search("secret plan", &only, 10).unwrap().hits.is_empty());
 }
 
+/// Nor are the names in its chat suggested, or its messages counted: a
+/// search for them finds nothing (search.rs `Db::author_suggestions`: "the
+/// channels of the library's VODs first, then chatters with the most
+/// messages there").
+#[test]
+fn from_suggests_no_one_from_a_vod_out_of_the_library() {
+    let mut db = library();
+    let gone = vod(&db, "gone", "s");
+    let kept = vod(&db, "kept", "s");
+    chat(&mut db, gone, 1.0, "viewer", "hi");
+    chat(&mut db, gone, 2.0, "visitor", "hi");
+    chat(&mut db, kept, 1.0, "viewer", "hi");
+    let edit = db.add_edit("e").unwrap().id;
+    db.add_piece(edit, gone, (0.0, 10.0), "p", None).unwrap();
+    assert!(!db.remove_entry(gone).unwrap(), "still used by the edit");
+    let names = db.author_suggestions("vi", None).unwrap();
+    assert_eq!(names.iter().map(|s| (s.name.as_str(), s.messages)).collect::<Vec<_>>(), [("viewer", 1)]);
+}
+
 /// A search of one VOD keeps to it, though other VODs' lines and messages
 /// were saved between its own (CHANGELOG.md, 0.2.0: "Search covers chat
 /// too.": "this VOD or all of them"; 0.2.1: "Faster with big chats:

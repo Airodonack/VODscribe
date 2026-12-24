@@ -188,7 +188,7 @@ impl Db {
 
     /// Names `from:` could mean, starting with `prefix` in any case: the
     /// channels of the library's VODs first, then chatters with the most
-    /// messages (in VOD `vod_id`, if given). At most `MOST_SUGGESTIONS`.
+    /// messages there (in VOD `vod_id`, if given). At most `MOST_SUGGESTIONS`.
     pub fn author_suggestions(&self, prefix: &str, vod_id: Option<i64>) -> Result<Vec<AuthorSuggestion>> {
         let prefix = prefix.trim();
         // Every name from `prefix` on that still starts with it, as NOCASE
@@ -209,6 +209,7 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT author, count(*) AS n FROM chat
              WHERE author COLLATE NOCASE >= ?1 AND author COLLATE NOCASE < ?2 AND (?3 IS NULL OR vod_id = ?3)
+                 AND vod_id IN (SELECT vod_id FROM vod_order)
              GROUP BY author COLLATE NOCASE ORDER BY n DESC, author COLLATE NOCASE LIMIT ?4",
         )?;
         let rows = stmt.query_map(params![prefix, upto, vod_id, MOST_SUGGESTIONS as i64], |r| {
