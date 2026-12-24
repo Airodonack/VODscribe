@@ -157,7 +157,7 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
         Err(e) => {
             let db = state.db.lock().unwrap();
             if vodscribe_core::is_canceled(&e) {
-                db.set_edit_render(id, ClipStatus::Waiting, None, None, None)?;
+                unasked(&db, id)?;
             } else {
                 db.set_edit_render(id, ClipStatus::Error, None, Some(&format!("{e:#}")), None)?;
             }
@@ -193,7 +193,7 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
             db.set_made_as(id, Some(encoding))?;
         }
         // Stopped, or deleted: as it was before, if it's still there.
-        Err(e) if vodscribe_core::is_canceled(e) => db.set_edit_render(id, ClipStatus::Waiting, None, None, None)?,
+        Err(e) if vodscribe_core::is_canceled(e) => unasked(&db, id)?,
         Err(e) => db.set_edit_render(id, ClipStatus::Error, None, Some(&format!("{e:#}")), None)?,
     }
     if result.is_ok() && db.revision(id)?.is_none() {
@@ -217,6 +217,16 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
     // The render may have been what held files deleted meanwhile.
     crate::files::delete_leftovers();
     Ok(())
+}
+
+/// Edit `id` as it was before its render was asked for, as that was stopped:
+/// rendered, if it has a video from before, else not. A snippet (rendered as
+/// it's changed in the editor) is waiting to be made again either way.
+pub(crate) fn unasked(db: &Db, id: i64) -> Result<()> {
+    let rendered = db.is_snippet(id)? == Some(false)
+        && db.edit(id, ClipEncoding::default())?.is_some_and(|e| e.file_path.is_some());
+    let status = if rendered { ClipStatus::Ready } else { ClipStatus::Waiting };
+    db.set_edit_render(id, status, None, None, None)
 }
 
 /// Edit `id` and its pieces, for the Edit view.
@@ -560,7 +570,7 @@ pub(crate) async fn stop_render(app: AppHandle, state: State<'_, AppState>, id: 
     // Not begun: as it was before it was asked for.
     if state.clips.cancel(id) {
         let db = state.db.lock().unwrap();
-        db.set_edit_render(id, ClipStatus::Waiting, None, None, None).map_err(err)?;
+        unasked(&db, id).map_err(err)?;
         emit(&app, &db, id);
     }
     Ok(())

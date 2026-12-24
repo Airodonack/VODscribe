@@ -273,7 +273,6 @@ fn stop_on_the_edit_being_rendered_stops_it_leaving_no_video() {
 /// asked for"; `render_edit`: "Stopped, or deleted: as it was before, if it's
 /// still there").
 #[test]
-#[ignore = "disagreement: Stop leaves an edit rendered before as not rendered (waiting), not as it was"]
 fn stop_on_an_edit_rendered_before_leaves_its_video_as_it_was() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
@@ -299,6 +298,9 @@ fn stop_on_an_edit_rendered_before_leaves_its_video_as_it_was() {
     render(&app, edit_id);
     stop(&app, edit_id);
     as_it_was("stopped as it waited");
+    render(&app, edit_id);
+    app.invoke("cancel_job", json!({ "kind": "edit", "id": edit_id })).unwrap();
+    as_it_was("canceled as it waited");
     halfway.open();
 }
 

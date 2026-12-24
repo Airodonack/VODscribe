@@ -293,7 +293,7 @@ impl Cutter {
     /// Cancels clip or edit `id` from the list of jobs: taken out of the
     /// queue, or stopped if it's being made (its ffmpeg ended and its part
     /// file deleted: `tools::encode`). A clip then shows it was canceled,
-    /// and an edit as not rendered (`settle_canceled`): at once if it was
+    /// and an edit is as it was before (`settle_canceled`): at once if it was
     /// waiting, once its job has ended if it was running.
     pub(crate) fn cancel_job(&self, app: &AppHandle, id: i64) {
         let taken = !self.jobs.take_waiting(|&j| j == id).is_empty();
@@ -384,7 +384,7 @@ fn is_cut(db: &Db, id: i64) -> Result<Option<bool>> {
 /// What a clip or edit canceled from the list of jobs shows, unless it was
 /// made meanwhile: a clip (a snippet) failed, "Canceled", so it isn't made
 /// again at the next start and Clip again makes it; a listed edit as before
-/// it was asked for, not rendered (as Stop render leaves it).
+/// it was asked for (`edits::unasked`, as Stop render leaves it).
 fn settle_canceled(app: &AppHandle, id: i64) {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
@@ -405,7 +405,7 @@ fn settle_canceled(app: &AppHandle, id: i64) {
         }
     } else if let Ok(Some(edit)) = db.edit(id, crate::edits::made_now(app))
         && unmade(edit.status)
-        && db.set_edit_render(id, ClipStatus::Waiting, None, None, None).is_ok()
+        && crate::edits::unasked(&db, id).is_ok()
     {
         crate::edits::emit(app, &db, id);
     }
