@@ -600,6 +600,10 @@ pub(crate) fn ensure_as(
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<()> {
     let state = app.state::<AppState>();
+    // On the disk already, it waits for no download: another VOD's can take hours.
+    if footage::find(&state.db.lock().unwrap(), &dir(app), vod_id, start, end)?.is_some() {
+        return Ok(());
+    }
     // Behind another download (the queue's, for an edit playing), stoppable.
     let _one = loop {
         match state.footage.fetching.try_lock() {

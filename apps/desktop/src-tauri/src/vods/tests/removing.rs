@@ -25,7 +25,7 @@ use vodscribe_core::testkit::sites::{self, KickVod, TwitchChat};
 use vodscribe_core::testkit::{Gate, Media, PowerCut, eventually, yt_dlp};
 use vodscribe_core::transcript::Segment;
 
-use crate::testkit::{TestApp, near};
+use crate::testkit::{TestApp, checked_then, near};
 
 /// A minute of YouTube VOD, "A talk"; the fake site serves it.
 fn a_site_vod(app: &TestApp) -> Vod {
@@ -498,6 +498,49 @@ fn a_stretch_that_cannot_be_kept_removes_nothing_and_says_why() {
     let pieces = pieces(&app, edit);
     assert_eq!((&pieces[0]["id"], &pieces[0]["vod_id"]), (&json!(piece), &json!(vod.id)));
     assert_eq!(transcript(&app, vod.id), ["The Eagle has landed"]);
+}
+
+/// Removed with its video, a VOD whose footage is on the disk waits for no
+/// other VOD's download, which can take hours: what an edit uses is kept
+/// from it at once (footage.rs `ensure_as`: "On the disk already, it waits
+/// for no download"). The other's, from a site without its own player, comes
+/// as footage does, one at a time, and is held once begun.
+#[test]
+fn removing_with_its_video_waits_for_no_other_vods_download() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let (edit, _) = an_edit(&app, vod.id, 40.0, 50.0);
+    keep_video(&app, vod.id);
+    let other = app.add_site_vod("rumble", "r1", "Day 2", 60.0);
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    app.invoke("keep_video", json!({ "id": other.id })).unwrap();
+    begun.reached();
+    let removing = removing_with_video(&app, vod.id);
+    checked_then(|| eventually("the VOD removed", || removing.is_finished()), || begun.open());
+    assert_eq!(removing.join().unwrap(), Ok(None));
+    assert_eq!(pieces(&app, edit)[0]["hole"], json!(false));
+}
+
+/// Removed with its video as that downloads, a VOD's download ends first,
+/// and what an edit uses is fetched alone, not once all of it is in (vods.rs
+/// `delete_vod`: "Before what's used of it is kept, which waits for the
+/// download under way").
+#[test]
+fn removing_with_its_video_ends_its_own_download_first() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("rumble", "r1", "A talk", 60.0);
+    let (edit, _) = an_edit(&app, vod.id, 40.0, 50.0);
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+    begun.reached();
+    // What's fetched after it isn't held.
+    app.yt_dlp.holds(&Gate::opened());
+    let removing = removing_with_video(&app, vod.id);
+    checked_then(|| eventually("the VOD removed", || removing.is_finished()), || begun.open());
+    assert_eq!(removing.join().unwrap(), Ok(None));
+    assert_eq!(pieces(&app, edit)[0]["hole"], json!(false));
 }
 
 /// Removed with its video anyway, without keeping what an edit uses, a VOD

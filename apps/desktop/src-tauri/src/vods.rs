@@ -491,6 +491,8 @@ pub(crate) async fn delete_vod(
     anyway: Option<bool>,
 ) -> CmdResult<Option<String>> {
     let (delete_video, anyway) = (delete_video.unwrap_or(false), anyway.unwrap_or(false));
+    // Before what's used of it is kept, which waits for the download under way.
+    let _ = crate::videos::stop_video(app.clone(), state.clone(), id).await;
     if delete_video && !anyway {
         let handle = app.clone();
         let realized = tauri::async_runtime::spawn_blocking(move || realize_all(&handle, id)).await.map_err(err)?;
@@ -499,7 +501,6 @@ pub(crate) async fn delete_vod(
         }
     }
     state.history.forget(crate::history::Doc::Vod(id));
-    let _ = crate::videos::stop_video(app.clone(), state.clone(), id).await;
     // What other clips still play of it carries on downloading; erased with
     // its video, none of it does. Failing to tell, it all stops: an edit
     // asks for what it lacks again when it's opened.
