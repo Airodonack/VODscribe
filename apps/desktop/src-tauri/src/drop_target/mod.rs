@@ -31,7 +31,8 @@ pub(crate) use windows::register;
 
 /// A drag over the window, as it goes. Positions are from the window's top
 /// left, as Tauri's own events give them: in device pixels on Windows, in
-/// points on macOS, in the page's pixels (GTK's) on Linux.
+/// points on macOS, in GTK's pixels on Linux (the page's are larger with text
+/// made larger). The page makes them its own (platform.ts `dragPoint`).
 #[derive(Debug, PartialEq)]
 pub(crate) enum Event {
     /// It came over the window with `paths` (files that are where they are),

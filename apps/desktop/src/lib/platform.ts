@@ -8,6 +8,17 @@ export const os: "windows" | "mac" | "linux" =
       ? "windows"
       : "mac";
 
+/** Where a drag over the window is in the page, from where the window's own
+ *  drag events say (`at`: src-tauri drop_target `Event`, and Tauri's), in a
+ *  window of scale `windowScale` (Tauri's `scaleFactor`). Windows says it in
+ *  the screen's pixels, macOS in points and GTK in its own pixels, each
+ *  `windowScale` of the screen's; a page's pixel is `devicePixelRatio` of
+ *  them, more than `windowScale` where text is made larger (GTK). */
+export function dragPoint(at: { x: number; y: number }, windowScale: number): [x: number, y: number] {
+  const size = (os === "windows" ? 1 : windowScale) / devicePixelRatio;
+  return [at.x * size, at.y * size];
+}
+
 /** ["a", "b", "c"] -> "a, b and c"; one alone as it is, none "". */
 export function listed(items: string[]): string {
   return items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : (items[0] ?? "");

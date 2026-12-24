@@ -14,12 +14,13 @@
   import { backDropped, backLeft, backOver, draggingOut, isOutgoing } from "./dragout";
   import { getVersion } from "@tauri-apps/api/app";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { open } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { onMount, tick, untrack } from "svelte";
   import { flip } from "svelte/animate";
   import { api, type Put, type Vod } from "./api";
-  import { fromSite } from "./platform";
+  import { dragPoint, fromSite } from "./platform";
   import { DEMO, demoOff } from "./demo";
   import Icon from "./Icon.svelte";
   import { AUTHOR, SITE, releaseNotes } from "./links";
@@ -211,15 +212,26 @@
     );
     let stop: (() => void) | undefined;
     let unmounted = false;
+    // The window's scale, for where a drag is (`dragPoint`): asked again as
+    // one comes over, as the window may be on another screen by then.
+    let windowScale = 1;
+    const askScale = () =>
+      getCurrentWindow()
+        .scaleFactor()
+        .then(
+          (scale) => (windowScale = scale),
+          () => {},
+        );
+    askScale();
     getCurrentWebview()
       .onDragDropEvent(({ payload }) => {
         // A clip of ours being dragged out, back over the window: it can go
-        // where a carry inside could (dragout.ts). Positions come in device pixels.
+        // where a carry inside could (dragout.ts).
         if (draggingOut()) {
-          const at = "position" in payload ? payload.position : null;
-          const [x, y] = at ? [at.x / devicePixelRatio, at.y / devicePixelRatio] : [0, 0];
-          if (payload.type === "leave") backLeft();
-          else if (payload.type === "drop") backDropped(x, y);
+          if (payload.type === "leave") return backLeft();
+          if (payload.type === "enter") askScale();
+          const [x, y] = dragPoint(payload.position, windowScale);
+          if (payload.type === "drop") backDropped(x, y);
           else backOver(x, y);
           return;
         }
