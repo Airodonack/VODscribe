@@ -253,7 +253,7 @@
 
   .check.ok {
     background: var(--ok);
-    color: #fff;
+    color: var(--surface);
   }
 
   .check.bad {

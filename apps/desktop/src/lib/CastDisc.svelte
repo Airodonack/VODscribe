@@ -138,6 +138,7 @@
 
   .avatar.unknown {
     background: var(--muted);
+    color: var(--surface);
   }
 
   .avatar.pictured {

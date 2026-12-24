@@ -49,11 +49,10 @@
     box-shadow: var(--shadow);
   }
 
-  /* Something that went wrong: its sign in the danger colour, the words as
-     any toast's (the page's red is too dark on the toast's dark ground). */
-  .toast.error :global(svg) {
+  /* Something that went wrong has a sign, in the color of its words: the
+     page's red is hard to see on the toast's ground, the other theme's. */
+  .toast :global(svg) {
     flex: none;
-    color: var(--danger);
   }
 
   /* The accent is hard to see on the toast's ground, the other theme's. */
