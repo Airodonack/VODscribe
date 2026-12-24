@@ -254,3 +254,43 @@ fn a_seek_while_playing_holds_the_time_there_until_its_frame_is_decoded() {
     eventually("the time running on from 0:05", || player.time() > 5.0);
     heard.until("the frame at 0:05 and on", |p| p.shown().is_some_and(|t| t >= 5.0));
 }
+
+/// Paused, a seek's picture is said to be still to come until its frame is
+/// decoded, however long that takes, the frame before it showing meanwhile;
+/// and where there's no frame to come (the file cut short since it was
+/// opened), that's told too, the last frame still showing (clock.rs
+/// `Player::settling`: "Whether the picture of the last seek is still to
+/// come"; `Event::Settled`: "a seek has no frame to come").
+#[test]
+fn a_paused_seek_settles_once_its_frame_is_decoded_or_none_is_to_come() {
+    let dir = TempDir::new("seek-settles");
+    let fake = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let media = |seconds| {
+        let mut media = Media::video(seconds);
+        let video = media.video.as_mut().unwrap();
+        (video.width, video.height) = (64, 36);
+        media
+    };
+    let file = dir.join("a.mp4");
+    media(10.0).write(&file);
+    let heard = Heard::new(Player::open_file(fake.path(), &file).unwrap());
+    let player = &heard.player;
+    heard.until("the first frame", |p| p.shown() == Some(0.0));
+    assert!(!player.settling(), "at rest");
+
+    let gate = Gate::new();
+    fake.holds_decodes(&gate);
+    player.seek(5.0);
+    gate.reached();
+    assert!(player.settling(), "its frame isn't decoded yet");
+    assert_eq!((player.time(), player.shown()), (5.0, Some(0.0)), "there, the frame before it showing");
+    gate.open();
+    heard.until("the frame at 0:05", |p| p.shown() == Some(5.0));
+    assert!(!player.settling());
+
+    media(6.0).write(&file);
+    player.seek(8.0);
+    heard.settled();
+    assert!(!player.settling(), "no frame to come");
+    assert_eq!((player.time(), player.shown()), (8.0, Some(5.0)));
+}

@@ -27,6 +27,11 @@ export class OwnStatus {
     return this.last?.shown ?? null;
   }
 
+  /** Whether the last seek's picture is still to come (`shown` is from before it). */
+  settling(): boolean {
+    return this.last?.settling ?? false;
+  }
+
   /** The frame rate at the frame shown, once said. */
   fps(): number | null {
     return this.last?.fps ?? null;

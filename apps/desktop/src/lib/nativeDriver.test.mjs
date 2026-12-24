@@ -402,8 +402,8 @@ test("a volume of 0 is a mute, muting keeps the volume to come back to", () => {
   ]);
 });
 
-/** nativeDriver.ts `settled`: "When the last seek's reply came (performance.now()), null while it's out, -Infinity if it was refused or none was sent." */
-test("a seek's reply is when it settled; out, none; refused or none sent, never", async () => {
+/** nativeDriver.ts `settled`: "When the last seek's picture was in hand, or none was to come (performance.now()): null till then, however long its decoding takes, -Infinity if it was refused or none was sent." */
+test("a seek answered with its picture there has settled; out, not; refused or none sent, never", async () => {
   const driver = playing();
   assert.equal(driver.settled(), -Infinity, "none sent");
   driver.seek(20, false);
@@ -425,6 +425,51 @@ test("an older seek's reply, after a newer seek, doesn't say the newer settled",
   fakeApp.asked[0].answer(status(20));
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(driver.settled(), null);
+});
+
+// The decoding of a seek's frame can take longer than any wait counted from
+// the reply (a busy computer): the time shown went back to the frame before it.
+test("a paused seek settles only once the player says its picture is no longer to come", async () => {
+  const driver = playing();
+  fakeApp.event(status(6, false));
+  driver.seek(20, false);
+  fakeApp.asked[0].answer({ ...status(20, false), shown: 6, settling: true });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(driver.settled(), null, "answered, its picture still to come");
+  driver.speed.set(1.5);
+  assert.equal(driver.settled(), null, "the page's own guess says nothing of it");
+  fakeApp.asked[1].answer({ ...status(20, false), shown: 6, settling: true });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(driver.settled(), null);
+  fakeApp.event({ ...status(20, false), settling: false });
+  const at = driver.settled();
+  assert.ok(typeof at === "number" && Number.isFinite(at), `${at}`);
+});
+
+// Paused, a seek into footage not here yet (a VOD still downloading) is
+// answered and nothing follows until the footage comes: the time went back
+// to the old frame's meanwhile.
+test("a paused seek into footage not here yet stays unsettled with nothing after its reply", async (t) => {
+  const driver = playing();
+  fakeApp.event(status(6, false));
+  driver.seek(45, false);
+  fakeApp.asked[0].answer({ ...status(45, false), shown: 6, settling: true });
+  await new Promise((r) => setTimeout(r, 0));
+  const later = performance.now() + 60_000;
+  t.mock.method(performance, "now", () => later);
+  assert.deepEqual([driver.settled(), driver.time(), driver.shown()], [null, 45, 6]);
+});
+
+test("a seek whose picture comes before its reply has settled with the reply", async () => {
+  const driver = playing();
+  driver.seek(20, false);
+  const reply = { ...status(20, false), shown: 6, settling: true };
+  fakeApp.event({ ...status(20, false), settling: false });
+  assert.equal(driver.settled(), null, "not answered yet");
+  fakeApp.asked[0].answer(reply);
+  await new Promise((r) => setTimeout(r, 0));
+  const at = driver.settled();
+  assert.ok(typeof at === "number" && Number.isFinite(at), `${at}`);
 });
 
 /** nativeDriver.ts `destroy`: "Stops listening and closes the player." */

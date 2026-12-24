@@ -47,8 +47,8 @@ export interface EmbeddedPlayer {
   /** Where the frame on screen is, where the player knows (the app's own;
    *  null: none shows). The playhead follows it; `time` may run ahead. */
   shown?(): number | null;
-  /** When its last seek's reply came (performance.now()), null while one is
-   *  out (the app's own player, also where it draws a site's picture:
+  /** When its last seek settled (performance.now()), null till then (the
+   *  app's own player, also where it draws a site's picture:
    *  playerReading.svelte.ts); undefined where the player doesn't say. */
   settled?(): number | null | undefined;
   /** Its sound, where the app's controls set it (0..1): through a site's

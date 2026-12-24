@@ -41,8 +41,9 @@ export class NativeDriver {
   length = 0;
   /** Its frame rate at the start, once known. */
   private startFps: number | null = null;
-  /** Seeks sent; when the last one's reply came (null while it's out). */
+  /** Seeks sent; whether the last one was answered, and when it settled (`settled`). */
   private seeks = 0;
+  private answered = false;
   private seekSettled: number | null = -Infinity;
   /** Commands out whose reply says where the player is. Meanwhile events
    *  aren't taken but held (`held`): one made before the command, arriving
@@ -87,6 +88,12 @@ export class NativeDriver {
     this.clock.playing = status.running;
     this.clock.speed = status.speed;
     this.isPlaying = status.playing;
+    this.settle();
+  }
+
+  /** Notes when the last seek settles: answered, and its picture no longer to come. */
+  private settle() {
+    if (this.seekSettled === null && this.answered && !this.status.settling()) this.seekSettled = performance.now();
   }
 
   /** Sends a command whose reply says where the player is; resolves true
@@ -125,7 +132,15 @@ export class NativeDriver {
 
   /** What the page guesses until the player says: at `time`, not running. */
   private guess(time: number, playing: boolean, speed = this.clock.speed) {
-    this.tell({ time, playing, running: false, speed, shown: this.status.shown(), fps: this.status.fps() });
+    this.tell({
+      time,
+      playing,
+      running: false,
+      speed,
+      shown: this.status.shown(),
+      settling: this.status.settling(),
+      fps: this.status.fps(),
+    });
   }
 
   /** Something else is being opened, at `time`: nothing's sent until it is. */
@@ -203,13 +218,18 @@ export class NativeDriver {
     this.guess(seconds, play || this.isPlaying);
     const mine = ++this.seeks;
     this.seekSettled = null;
+    this.answered = false;
     this.command(api.playerSeek(seconds, play)).then((took) => {
-      if (mine === this.seeks) this.seekSettled = took ? performance.now() : -Infinity;
+      if (mine !== this.seeks) return;
+      this.answered = true;
+      if (took) this.settle();
+      else this.seekSettled = -Infinity;
     });
   }
 
-  /** When the last seek's reply came (performance.now()), null while it's
-   *  out, -Infinity if it was refused or none was sent. */
+  /** When the last seek's picture was in hand, or none was to come
+   *  (performance.now()): null till then, however long its decoding takes,
+   *  -Infinity if it was refused or none was sent. */
   settled() {
     return this.seekSettled;
   }

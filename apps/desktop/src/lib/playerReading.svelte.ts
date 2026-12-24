@@ -10,16 +10,18 @@ interface Readable {
   shown?(): number | null;
   playing(): boolean;
   fps?(): number | null;
-  /** When its last seek's reply came (performance.now()), null while one
-   *  is out, -Infinity if it failed (the app's own player, also drawing a
-   *  site's picture); undefined where the player doesn't say (a site's). */
+  /** When its last seek's picture was in hand, or none was to come
+   *  (performance.now()), null till then, -Infinity if it failed (the app's
+   *  own player; drawing a site's picture, when its reply came); undefined
+   *  where the player doesn't say (a site's). */
   settled?(): number | null | undefined;
   volume?: { get(): number; muted(): boolean };
   rate?: { get(): number };
 }
 
-/** How long a paused seek's frame may take after its reply (ms) before the
- *  time shown goes back to the frame on screen (playing, four times this). */
+/** How long a paused seek's frame may take to be shown once it's settled
+ *  (ms) before the time shown goes back to the frame on screen (playing,
+ *  four times this). */
 const SETTLING = 250;
 
 export class PlayerReading {
@@ -46,19 +48,21 @@ export class PlayerReading {
   /** Whether what shows is still from before the page moved the playhead
    *  (`at`), the time not on it. Playing, the old frames may go on being
    *  drawn a moment after the seek: held until one is drawn near the time.
-   *  Paused, until any other frame is drawn, and not for long once the
-   *  seek's reply has come: a seek may draw no new frame at all (past the
-   *  last one, or refused), and the reply comes before the frame does, so it
-   *  alone would show the old frame again. */
+   *  Paused, for as long as the seek's picture is still to come, whatever
+   *  frame shows meanwhile (one from before the seek may come up just after
+   *  it): on a busy computer decoding it takes longer than any wait. Then
+   *  until another frame than the one left is drawn, and not for long: a
+   *  seek may draw no new frame at all (past the last one, or refused). */
   private holds(p: Readable): boolean {
     if (this.left === null || this.shown === null) return false;
     const off = Math.abs(this.shown - this.now);
     if (off < 0.5 / this.fps) return false;
-    // How long since the seek's reply came: 0 while it's out, or where the
+    // How long since the seek settled: 0 while it hasn't, or where the
     // player doesn't say (a site's).
     const settled = p.settled?.();
     const since = settled === null || settled === undefined ? 0 : performance.now() - settled;
     if (p.playing()) return (this.shown === this.left || off > 1 / this.fps + 1e-3) && since < SETTLING * 4;
+    if (settled === null) return true;
     return this.shown === this.left && settled !== undefined && since < SETTLING;
   }
 

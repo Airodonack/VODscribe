@@ -595,6 +595,31 @@ fn the_time_shown_is_the_frame_on_screen() {
     eventually("the page told the next frame's time", || on_screen(&app));
 }
 
+/// A paused seek's answer says its picture is still to come, the frame
+/// before it showing, and the page is told once it's there: till then it
+/// keeps the time asked rather than going back to that frame's (player.rs
+/// `Status`'s `settling`: "The last seek's picture is still to come";
+/// nativeDriver.ts `settled`). Its decode is held at a gate: a long run of
+/// frames to decode before the one asked for, or a busy computer.
+#[test]
+fn a_paused_seek_says_its_picture_is_to_come_until_it_is_there() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = small_video(&app, 60.0);
+    open(&app, vod.id, 10.0, false);
+    shows(&app, 300, 64);
+    let gate = Gate::new();
+    app.ffmpeg.holds_decodes(&gate);
+    let sought = seek(&app, 45.0, false);
+    assert_eq!((&sought["time"], &sought["shown"]), (&json!(45.0), &json!(10.0)));
+    assert_eq!(sought["settling"], true, "{sought}");
+    gate.reached();
+    gate.open();
+    eventually("the page told of the frame there", || {
+        app.heard("player-time").last().is_some_and(|s| s["shown"] == 45.0 && s["settling"] == false)
+    });
+}
+
 /// The frame the page draws itself is empty when it's the one it has, and
 /// else its size, number and RGBA, scaled down to fit the box asked, never
 /// up (player.rs `player_frame`: "empty if it's frame `since` (or none
@@ -844,6 +869,7 @@ fn the_players_state_is_answered_as_the_page_declares_it() {
         speed: 1.5,
         shown: Some(10.0),
         waiting: true,
+        settling: true,
         fps: Some(59.94),
     };
     for status in [full, Status { shown: None, fps: None, ..full }] {

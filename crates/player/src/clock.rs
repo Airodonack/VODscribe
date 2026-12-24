@@ -44,6 +44,9 @@ pub enum Event {
     /// Playing, the time began to move: the sound began playing out
     /// (`Player::running`). From the sound's thread.
     Running,
+    /// Paused, a seek has no frame to come (past the file's last, say), so
+    /// there's no `Frame` to tell that it's done with (`Player::settling`).
+    Settled,
 }
 
 /// The sound's clock: sample pairs played out since the time was set.
@@ -479,6 +482,12 @@ impl Player {
         self.inner.state.lock().unwrap().running()
     }
 
+    /// Whether the picture of the last seek is still to come: the frame
+    /// showing (`shown`) is from before it.
+    pub fn settling(&self) -> bool {
+        !self.inner.state.lock().unwrap().ready
+    }
+
     pub fn play(&self) {
         let mut s = self.inner.state.lock().unwrap();
         // Nothing to play (an edit with no pieces): it stays paused.
@@ -873,10 +882,11 @@ fn wait_until(inner: &Inner, epoch: u64, until: f64) -> bool {
     }
 }
 
-/// The picture is ready for epoch `epoch` (its first frame is in hand, or
-/// there's none to show): the time may run, and without a sound output it
-/// runs from now (told as `Event::Running`).
-fn mark_ready(inner: &Inner, epoch: u64) {
+/// The picture is ready for epoch `epoch` (its first frame is in hand, to be
+/// shown next, or there's none to show: `frame`): the time may run, and
+/// without a sound output it runs from now (told as `Event::Running`).
+/// Paused with no frame to come, that's told (`Event::Settled`).
+fn mark_ready(inner: &Inner, epoch: u64, frame: bool) {
     let mut s = inner.state.lock().unwrap();
     if s.epoch != epoch || s.ready {
         return;
@@ -886,11 +896,16 @@ fn mark_ready(inner: &Inner, epoch: u64) {
     if by_clock {
         s.since = Instant::now();
     }
-    let running = s.playing && by_clock;
+    let event = match s.playing {
+        true => by_clock.then_some(Event::Running),
+        false => (!frame).then_some(Event::Settled),
+    };
     drop(s);
     inner.wake.notify_all();
-    if running && let Some(f) = inner.on_frame.lock().unwrap().as_ref() {
-        f(Event::Running);
+    if let Some(event) = event
+        && let Some(f) = inner.on_frame.lock().unwrap().as_ref()
+    {
+        f(event);
     }
 }
 
@@ -924,7 +939,7 @@ fn run(inner: &Inner) {
             let Some(picture) = picture else {
                 // No footage, or no picture: black while the time passes it.
                 show_nothing(inner);
-                mark_ready(inner, epoch);
+                mark_ready(inner, epoch, false);
                 next = None;
                 if !wait_until(inner, epoch, stretch.end()) {
                     continue 'start;
@@ -943,16 +958,17 @@ fn run(inner: &Inner) {
             }
             let Some(decoder) = current.as_mut() else {
                 // ffmpeg wouldn't start: nothing to show till the next seek.
-                mark_ready(inner, epoch);
+                mark_ready(inner, epoch, false);
                 wait_until(inner, epoch, f64::INFINITY);
                 continue 'start;
             };
             while let Some(frame) = decoder.recv() {
-                if first {
-                    mark_ready(inner, epoch);
-                }
                 let time = stretch.time(frame.pts);
-                if time >= stretch.end() - 1e-6 {
+                let past = time >= stretch.end() - 1e-6;
+                if first {
+                    mark_ready(inner, epoch, !past);
+                }
+                if past {
                     break;
                 }
                 if next.is_none() {
@@ -969,7 +985,7 @@ fn run(inner: &Inner) {
             }
             current = None;
             inner.decoding.store(false, Ordering::Release);
-            mark_ready(inner, epoch);
+            mark_ready(inner, epoch, false);
             // The file ran out before the stretch's end: the time passes the rest.
             if !wait_until(inner, epoch, stretch.end()) {
                 continue 'start;

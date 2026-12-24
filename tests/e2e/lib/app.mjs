@@ -71,7 +71,7 @@ export function watchWith(check) {
 }
 
 /** How long the time shown must stay for `standsAt` (ms): well past the
- *  250 ms a paused seek's new time shows for after the player's reply,
+ *  250 ms a paused seek's new time shows for once the seek has settled,
  *  whatever frame is on screen (playerReading.svelte.ts `SETTLING`). */
 const STANDS = 1500;
 
@@ -658,10 +658,21 @@ export class App {
       return text.split(":").reduce((total, part) => total * 60 + Number(part), 0);`);
   }
 
+  /** Whether the app's own player is still to show the last seek's picture
+   *  (its status's `settling`, api.ts; false where it isn't open), as it
+   *  answers the speed it has already (1). */
+  settling() {
+    return this.invoke("player_set_speed", { speed: 1 }).then(
+      (status) => !!status?.settling,
+      () => false,
+    );
+  }
+
   /**
-   * Waits, paused, until the time shown is `seconds` and stays there. Just
-   * after a seek the page shows the time asked for before the player has a
-   * frame there, and goes back if none comes: seen only once, it may be that.
+   * Waits, paused, until the time shown is `seconds` and stays there with
+   * its picture. Just after a seek the page shows the time asked for before
+   * the player has a frame there, and goes back if none comes: seen only
+   * once, or with the picture still to come, it may be that.
    */
   async standsAt(seconds) {
     let since = null;
@@ -674,10 +685,14 @@ export class App {
           since = null;
           throw new Error(`at ${shown} s${stood}`);
         }
+        if (await this.settling()) {
+          since = null;
+          throw new Error(`at ${shown} s, the picture there still to come`);
+        }
         since ??= Date.now();
         return Date.now() - since >= STANDS;
       },
-      10_000,
+      30_000,
       { every: 100 },
     );
   }

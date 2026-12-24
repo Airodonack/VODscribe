@@ -125,13 +125,22 @@ impl Heard {
 
     /// Waits for the timeline to end (`Event::Ended`).
     pub fn ended(&self) {
+        self.told(Event::Ended);
+    }
+
+    /// Waits for a paused seek to be told as having no frame to come (`Event::Settled`).
+    pub fn settled(&self) {
+        self.told(Event::Settled);
+    }
+
+    fn told(&self, event: Event) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.events.recv_timeout(left) {
-                Ok(Event::Ended) => return,
+                Ok(told) if told == event => return,
                 Ok(_) => {}
-                Err(_) => panic!("it didn't end; {:?}", self.player.diagnosis()),
+                Err(_) => panic!("never told: {event:?}; {:?}", self.player.diagnosis()),
             }
         }
     }

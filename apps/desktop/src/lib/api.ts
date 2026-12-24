@@ -117,6 +117,8 @@ export interface PlayerStatus {
   shown: number | null;
   /** The time stands for footage still to come (a VOD from a site, fetched as it plays). */
   waiting?: boolean;
+  /** The last seek's picture is still to come: `shown` is from before it. */
+  settling?: boolean;
   /** The frame rate at the frame shown, if known: frames are counted by it. */
   fps?: number | null;
 }
