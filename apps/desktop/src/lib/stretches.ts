@@ -37,6 +37,11 @@ export const KEEPS_TRYING = "The site can't be reached. VODscribe keeps trying."
 export const requestSays = (request: Pick<Vod, "status" | "error">, vod: Pick<Vod, "platform" | "media"> | null) =>
   waitsForSite(request) ? "Waiting for a connection" : statusOf(request.status, vod);
 
+/** Which step a request `progress` done (0 to 1) is at: at each its lines are
+ *  read again, and the captions. Close together at first, when nothing's
+ *  there yet and there's little to read; ten hours' first is in seconds. */
+export const lineStep = (progress: number) => Math.floor(Math.sqrt(progress) * 60);
+
 /** Ranges this close count as touching (crates/core stretches.rs `EDGE`):
  *  a VOD's length from its site and the end of its audio differ by a little. */
 const EDGE = 0.5;

@@ -5,6 +5,7 @@ import { formatTime } from "./platform.ts";
 import {
   covered,
   gaps,
+  lineStep,
   requestDetail,
   requestSays,
   showsProgress,
@@ -309,6 +310,20 @@ test("a request whose site can't be reached says it waits for a connection", () 
   assert.equal(requestSays({ status: "error", error: "Couldn't connect." }, site), "Failed");
   // Tried again: the row has its new status before the VOD's own news comes.
   assert.equal(requestSays({ status: "downloading", error: "Couldn't connect." }, site), "Downloading");
+});
+
+/**
+ * stretches.ts `lineStep`: "Close together at first, when nothing's there yet
+ * and there's little to read; ten hours' first is in seconds." A twentieth
+ * of ten hours, half an hour of it, passed before its first line showed.
+ */
+test("the first lines of a long VOD are read soon after they're written", () => {
+  const steps = (/** @type {number} */ minute) => lineStep(minute / 600);
+  assert.equal(steps(0), 0);
+  assert.ok(steps(1) > 0, "a minute in");
+  assert.ok(steps(10) > steps(5), "five minutes later");
+  assert.ok(steps(600) > steps(580), "near its end");
+  assert.ok(steps(600) <= 60, "read no more often than that in all");
 });
 
 /**

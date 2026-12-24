@@ -91,6 +91,33 @@ test("a VOD opened before it's transcribed gets its captions once it is", async 
 });
 
 /**
+ * captions.svelte.ts: read again "as it's transcribed, in the steps its
+ * transcript reads the new lines": a long VOD's captions came only once all
+ * of it was done, though its first hours were in the transcript.
+ */
+test("a VOD's captions come as it's transcribed", async () => {
+  const progress = async (/** @type {unknown[]} */ ...payload) => {
+    for (const h of listeners.get("vod-progress") ?? []) h({ payload });
+    await settle();
+  };
+  const done = captions.watch(6);
+  await next().answer([]);
+  await progress(6, 1, "downloading", 0.5);
+  assert.equal(asked.length, 0, "nothing's written while it downloads");
+  await progress(6, 1, "transcribing", 0.1);
+  await next().answer(cuesOf(3));
+  assert.deepEqual(captions.of(6), cuesOf(3));
+  await progress(6, 1, "transcribing", 0.1001);
+  assert.equal(asked.length, 0, "not at every event");
+  await progress(6, 1, "transcribing", 0.2);
+  await next().answer(cuesOf(6));
+  assert.deepEqual(captions.of(6), cuesOf(6));
+  await progress(8, 2, "transcribing", 0.5);
+  assert.equal(asked.length, 0, "another VOD's, which no player shows");
+  done();
+});
+
+/**
  * Captions read before a change never replace those read after it: two
  * changes close together, the first one's answer coming last, leave the
  * newer captions (quality report 074, item 4: "An older answer landing last

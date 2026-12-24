@@ -33,7 +33,7 @@
     nearestLine,
     type Row,
   } from "./rows";
-  import { KEEPS_TRYING, requestSays, shownGaps, waitsForSite, type Gap } from "./stretches";
+  import { KEEPS_TRYING, lineStep, requestSays, shownGaps, waitsForSite, type Gap } from "./stretches";
   import TranscribeFrom from "./TranscribeFrom.svelte";
   import { cuts } from "./cuts.svelte";
   import { edits } from "./edits.svelte";
@@ -127,9 +127,9 @@
   let vodId = $derived(vod?.id ?? -1);
   let asked = $derived(vod ? `${vod.status} ${vod.stretch} ${vod.transcribed} ${vod.waiting}` : null);
   // The request running (App.svelte keeps the VOD's status and progress as
-  // its events come), and how far, in twentieths: each step reads its lines.
+  // its events come), and how far, in steps: each reads its lines.
   let running = $derived(vod?.status === "transcribing" ? vod.stretch : null);
-  let step = $derived(running !== null ? Math.floor(vod!.progress * 20) : null);
+  let step = $derived(running !== null ? lineStep(vod!.progress) : null);
   // What places an edit's lines and chat: its pieces, as its last change left
   // them, null until they're read. Its lines are asked for again with them, and
   // at each change to a VOD it uses; not at its own news, which a chapter or a
