@@ -253,6 +253,18 @@ impl Site {
     }
 }
 
+/// A few seconds without a network don't fail a download: yt-dlp is told to
+/// wait before it asks again (fetch.rs `RETRY_SLEEP`: "told nothing it asks
+/// them all at once, so a few seconds without a network failed a download").
+#[test]
+fn a_download_holds_through_a_moment_without_a_network() {
+    let site = Site::new("fetch-drops-out");
+    probe(&site.yt_dlp, site.url, &site.info, &AtomicBool::new(false)).unwrap();
+    site.fake.drops_out();
+    let file = site.download().unwrap();
+    assert_eq!(Media::read(&file).unwrap().cut_from, Some((site.url.to_string(), 0.0)));
+}
+
 /// A download the site refused is tried again from a fresh look-up before
 /// it's reported: the details looked up before are of a session the site
 /// has soured on (here, a link of their own it refuses), and the new

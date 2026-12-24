@@ -18,7 +18,9 @@
 //! started over), and a file already whole isn't downloaded again, as
 //! yt-dlp does. It fails as yt-dlp does for
 //! a link the site doesn't serve, and on request for one it refuses; or
-//! holds partway at a `Gate`.
+//! holds partway at a `Gate`. The network can go (`loses_network`), or one
+//! link be out of reach (`cant_reach`): then it says so of both a look-up
+//! and a download.
 //!
 //! A link served in pieces (HLS, `serves_pieces`) is written a line a piece,
 //! `piece 7`, so a test can tell what's missing. Pieces the site doesn't give
@@ -31,6 +33,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -68,6 +71,13 @@ struct Site {
     details_hold: Option<Gate>,
     /// What `--version` says.
     version: String,
+    /// There's no network; or there is, and these links are out of reach.
+    no_network: bool,
+    out_of_reach: Vec<String>,
+    /// Connections fail for a few seconds in each download.
+    drops_out: bool,
+    /// How often it found no way to a site.
+    turned_away: Arc<AtomicUsize>,
 }
 
 /// Pieces of a link the site doesn't give.
@@ -93,6 +103,10 @@ impl Default for Site {
             chat_ends: None,
             details_hold: None,
             version: VERSION.into(),
+            no_network: false,
+            out_of_reach: Vec::new(),
+            drops_out: false,
+            turned_away: Arc::default(),
         }
     }
 }
@@ -209,6 +223,45 @@ impl YtDlp {
     pub fn is_version(&self, version: &str) {
         self.site.lock().unwrap().version = version.into();
     }
+
+    /// From now there's no network: nothing is looked up or downloaded.
+    pub fn loses_network(&self) {
+        self.site.lock().unwrap().no_network = true;
+    }
+
+    /// The network is back.
+    pub fn finds_network(&self) {
+        self.site.lock().unwrap().no_network = false;
+    }
+
+    /// From now there's no way to `url` alone, whatever the network does.
+    pub fn cant_reach(&self, url: &str) {
+        self.site.lock().unwrap().out_of_reach.push(url.into());
+    }
+
+    /// From now connections fail for a few seconds in each download: one
+    /// whose tries again don't wait (`--retry-sleep`) uses them all up.
+    pub fn drops_out(&self) {
+        self.site.lock().unwrap().drops_out = true;
+    }
+
+    /// How many look-ups and downloads found no way to their site.
+    pub fn turned_away(&self) -> usize {
+        self.site.lock().unwrap().turned_away.load(Ordering::Relaxed)
+    }
+}
+
+impl Site {
+    /// Whether there's no way to `url`, said as yt-dlp does and counted.
+    fn turns_away(&self, run: &mut Run, url: &str) -> bool {
+        let away = self.no_network || self.out_of_reach.iter().any(|link| link == url);
+        if away {
+            self.turned_away.fetch_add(1, Ordering::Relaxed);
+            let why = "Failed to resolve 'www.youtube.com' ([Errno -3] Temporary failure in name resolution)";
+            run.err(&format!("ERROR: [youtube] x: Unable to download API page: {why}\n"));
+        }
+        away
+    }
 }
 
 /// yt-dlp's details of a VOD of `platform` (youtube, twitch, kick) with
@@ -271,6 +324,9 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
             return 255;
         }
         let url = args.last().cloned().unwrap_or_default();
+        if site.turns_away(run, &url) {
+            return 1;
+        }
         return match site.serves.get(&url) {
             Some(info) => {
                 run.out(&format!("{info}\n"));
@@ -307,6 +363,15 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
     }
     if site.refuses.contains(&url) {
         run.err(&format!("ERROR: [{}] {}: HTTP Error 403: Forbidden\n", info["extractor_key"], info["id"]));
+        return 1;
+    }
+    if site.turns_away(run, &url) {
+        return 1;
+    }
+    let waits = args.windows(2).any(|w| w[0] == "--retry-sleep" && w[1].starts_with("http:"));
+    if site.drops_out && !waits {
+        let why = "Failed to establish a new connection: [Errno 111] Connection refused";
+        run.err(&format!("ERROR: [download] Got error: {why}. Giving up after 10 retries\n"));
         return 1;
     }
     // What's downloaded: a section, the audio alone, or the whole video.

@@ -296,6 +296,12 @@ pub fn download_or_reprobe(
     }
 }
 
+/// How yt-dlp waits before it asks again after a connection failed (or the
+/// site did): 1, 2, 4 and 8 seconds, then 10 each time, over a minute in all.
+/// It asks ten times, and told nothing it asks them all at once, so a few
+/// seconds without a network failed a download.
+const RETRY_SLEEP: [&str; 2] = ["--retry-sleep", "http:exp=1:10"];
+
 /// The message when yt-dlp is needed and missing.
 pub const NO_YT_DLP: &str = "The video downloader isn't installed yet.";
 
@@ -507,6 +513,7 @@ fn run(
     let mut expected: Option<f64> = None;
     cmd.args(["-N", "8", "--no-mtime", "--newline", "--progress"])
         .args(["--progress-template", &template])
+        .args(RETRY_SLEEP)
         // A runaway download (a stream that never ends) stops instead of filling the disk.
         .args(["--max-filesize", "40G"])
         .args(["--print", &format!("after_move:{FILE}%(filepath)s"), "-o"])

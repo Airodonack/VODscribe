@@ -114,6 +114,7 @@ Each fake answers as its program does, failures included. A test changes how it 
 - `ffmpeg.holds_decodes(&gate)`: each decode for the player (its playing, a preview's) waits at the gate before its first frame, or till the player stops it.
 - `app.ffmpeg.updated()`: its file replaced, as an update does, so the app sees a new ffmpeg at the same path.
 - `app.yt_dlp.refuses(url)`: the site refuses the download.
+- `app.yt_dlp.loses_network()`: nothing it's asked reaches a site, till `finds_network()`; `cant_reach(url)`: that one link alone. `turned_away()` is how many times it was asked so. `drops_out()`: the network goes for a moment as a download begins, which it holds through only if it's told to wait between tries.
 - `app.yt_dlp.holds(&gate)`: each download waits at the gate once it's begun, before it says how far it is; `holds_at(0.5, &gate)` once half of it is in. A download is written a quarter at a time to a part file beside its file till it's whole, as yt-dlp's is: one stopped or held partway leaves it, and the next carries on from it. A section's progress is gauged from its part file too, against its bitrate (`tbr` in the details).
 - `app.yt_dlp.is_version("2025.11.12")`: what `--version` says.
 - `app.yt_dlp.holds_details(&gate)`: each look-up of a link's details (an add, a refresh) waits at the gate before it answers.
