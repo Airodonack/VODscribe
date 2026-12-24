@@ -18,6 +18,8 @@ const fakes = {
   "./actions": `export const removeEntries = async (vods, gone, o) => void globalThis.fake.removed.push({ vods, gone, o });`,
   "./dragout": `export const carrySet = (o) => void globalThis.fake.carried.push(o);
     export const pullStretch = (start, end, shown) => globalThis.fake.pull(start, end, shown);
+    export const forgetHidden = (c) =>
+      void (c.shown || globalThis.fake.handing.includes(c.id) || globalThis.fake.forgotten.push(c.id));
     export const exportStretches = async (ranges) => void globalThis.fake.exported.push(ranges);
     export const stretchSaid = (start, end) => "stretch " + start + "-" + end;`,
   "./media": `export const inEdit = (pieces, start, end) => ({ inEdit: true, start, end });`,
@@ -83,6 +85,8 @@ const fake = {
   made: [],
   /** @type {number[]} */
   forgotten: [],
+  /** Clips an earlier drag still hands over (dragout.ts `handing`). @type {number[]} */
+  handing: [],
   /** What edits.put was asked: [id, puts, bar]. @type {unknown[][]} */
   put: [],
   putOk: true,
@@ -204,6 +208,7 @@ function fresh() {
   fake.asked.length = fake.deleted.length = fake.undone.length = fake.removed.length = 0;
   fake.madeAll.length = fake.exported.length = fake.toasts.length = fake.actions.length = fake.carried.length = 0;
   fake.pulls.length = fake.made.length = fake.forgotten.length = fake.put.length = 0;
+  fake.handing = [];
   fake.pullFails = false;
   fake.putOk = true;
   fake.edits.openId = null;
@@ -804,6 +809,18 @@ test("if one file can't be made none are carried, and the ones made for the drag
   fake.carried.length = 0;
   await bulk.carrySnippets([clip(77), segment(1, 2)], box, 0, 0);
   assert.deepEqual(await fake.carried[0].files(), []);
+});
+
+// bulk.ts `chosenFiles`: "those made go again, but for one an earlier drag still hands over".
+test("a clip an earlier drag still hands over stays when another picked with it can't be made", async () => {
+  fresh();
+  fake.clips.doc = { kind: "edit", id: 4 };
+  // The same stretch dragged out before is the same clip.
+  fake.handing = [2005];
+  await bulk.carrySnippets([segment(5, 6), segment(7, 8), segment(99, 100)], box, 0, 0);
+  assert.deepEqual(await fake.carried[0].files(), []);
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(fake.forgotten, [2007], "the earlier drag's clip deleted before its file was given");
 });
 
 // bulk.ts `carryEntries`: "Carries the rows picked in the library from (`x`, `y`) ... into an edit".

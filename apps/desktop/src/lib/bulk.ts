@@ -16,7 +16,15 @@ import { removeEntries } from "./actions";
 import { api, type Clip, type Doc, type Edit, type Put, type Vod } from "./api";
 import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
-import { carrySet, exportStretches, pullStretch, stretchSaid, type CarryHome, type Face } from "./dragout";
+import {
+  carrySet,
+  exportStretches,
+  forgetHidden,
+  pullStretch,
+  stretchSaid,
+  type CarryHome,
+  type Face,
+} from "./dragout";
 import { edits } from "./edits.svelte";
 import { is } from "./keys.svelte";
 import { inEdit } from "./media";
@@ -113,7 +121,8 @@ const chosenSaid = (items: Snippet[]) =>
 
 /** Each one picked as a clip whose file can be dragged out of the window, in
  *  the order picked: a clip's own, a stretch's made for the drag (not in the
- *  clip bar). None if one of them can't be made (those made go again). */
+ *  clip bar). None if one of them can't be made (those made go again, but
+ *  for one an earlier drag still hands over: dragout.ts `forgetHidden`). */
 async function chosenFiles(items: Snippet[]): Promise<Clip[]> {
   const doc = clips.doc;
   const made: Clip[] = [];
@@ -125,7 +134,7 @@ async function chosenFiles(items: Snippet[]): Promise<Clip[]> {
           ? await clips.make(i.start, i.end, false)
           : await pullStretch(i.start, i.end, false);
     if (!clip) {
-      for (const m of made) if (!m.shown) api.deleteClip(m.id).catch((e) => console.error("forget dragged clip", e));
+      for (const m of made) forgetHidden(m);
       return [];
     }
     made.push(clip);

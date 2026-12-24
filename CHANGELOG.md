@@ -194,6 +194,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Dragging a pill takes that clip. With two clips of the same stretch in a VOD's clip bar, one of them changed in the editor, the later one dragged out gave the other's file.
   - Clips dragged back land where dropped. On a Retina Mac or a scaled Linux screen, one dragged out of the window and back wasn't put where the pointer was.
   - Drops work after dragging clips out. Files and links dropped on the window were ignored while a clip dragged into another app was still being made or copied.
+  - A failed drag spares an earlier one. Files still being made for the first drag were lost if the second shared a stretch with it and couldn't be made.
   - Clips of deleted videos stay. Changing a clip whose video was deleted or moved could replace its file with black and silence; it now says the video is gone and keeps the clip from before.
   - Clips and edits survive missing drives. With the drive of their files away, or a library restored without them, clips left their bars, and an edit rendered again could turn black where a video was.
   - Clips deleted while finishing leave nothing. A clip deleted just as its file was finished kept that file in the library's folder for good.

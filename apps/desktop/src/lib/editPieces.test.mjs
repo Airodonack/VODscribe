@@ -19,7 +19,7 @@ const fakes = {
     export const convertFileSrc = (path) => path, isTauri = () => true;`,
   "@tauri-apps/api/event": `export const listen = (...a) => globalThis.shell.listen(...a);`,
   "./theme.svelte": `export const theme = { dark: false };`,
-  "./dragout": `export const carry = (one) => void globalThis.carried.push(one), carrySet = carry;
+  "./dragout": `export const carry = (one) => void globalThis.carried.push(one), carrySet = carry, forgetHidden = () => {};
     export const stretchSaid = (start, end) => start + "-" + end, stretchAt = () => null, holdToCarry = () => ({ stop() {} });
     export const dragEditOut = () => {}, dropsInEdit = dragEditOut, rectOf = dragEditOut, pullStretch = dragEditOut,
       exportStretches = dragEditOut;`,
