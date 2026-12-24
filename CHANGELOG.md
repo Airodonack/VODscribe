@@ -178,6 +178,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Downloads go through a SOCKS proxy. With one set in ALL_PROXY, setup, chat, emotes and VODscriptions connected directly, past it.
   - An unusable proxy is never bypassed. VODscribe says which setting it can't use, instead of connecting directly.
   - Footage never goes past your proxy. Clips and edits of YouTube, Twitch and Kick VODs connected directly, and with only a SOCKS proxy now say what they need.
+  - VODs can be added behind proxy tools. With one that answers for every site in IPv6, such as Clash, each link was refused as one to your local network.
   - Setup says plainly what went wrong. Without a connection, it, the GPU add-on, Update video downloader and playing a Kick VOD showed a web address and an error code.
   - Settings says why something didn't work. Repair, Delete all downloaded videos, Delete fetched video and Open folder gave the reason only in Transcription.
   - Settings names both folders on Windows. Your clips and videos aren't in the library's folder there, the only one Settings › Privacy showed.

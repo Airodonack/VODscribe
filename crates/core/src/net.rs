@@ -402,6 +402,12 @@ fn is_public(ip: std::net::IpAddr) -> bool {
             if seg[0] == 0x2002 && !is_public(IpAddr::V4(carried(seg[1], seg[2]))) {
                 return false;
             }
+            // Proxy tools' answers in IPv6, let through as their IPv4 ones are:
+            // Mihomo's (fdfe:dcba:9876::/48) and older sing-box's (fc00::/18,
+            // in the half of fc00::/7 no local network may take).
+            if seg[..3] == [0xfdfe, 0xdcba, 0x9876] || seg[0] == 0xfc00 && seg[1] & 0xc000 == 0 {
+                return true;
+            }
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 // Unique local (fc00::/7), link-local (fe80::/10) and the old site-local (fec0::/10).
@@ -858,7 +864,12 @@ mod tests {
         assert_eq!(public_url("http://93.184.215.14:8080/x").unwrap(), "http://93.184.215.14:8080/x");
         assert_eq!(public_url("https://bücher.de/").unwrap(), "https://xn--bcher-kva.de/", "a real name in Unicode");
         // Proxy tools' fake addresses are followed: the proxy fetches the real site.
-        assert!(check_public_url("http://198.18.0.7/").is_ok());
+        for fake in ["198.18.0.7", "[fdfe:dcba:9876::7]", "[fc00::7]", "[fc00:3fff::7]", "[2001:2::7]"] {
+            assert!(check_public_url(&format!("http://{fake}/")).is_ok(), "{fake}");
+        }
+        for local in ["[fc00:4000::7]", "[fdfe:dcba:9877::7]"] {
+            assert!(check_public_url(&format!("http://{local}/")).is_err(), "{local}");
+        }
         assert!(is_not_public(&check_public_url("http://192.168.1.1/").unwrap_err()));
         // A dotted name that doesn't resolve here may elsewhere (a proxy, later).
         assert!(check_public_url("https://does-not-exist.invalid/").is_ok());
