@@ -71,6 +71,36 @@ fn the_list_of_files_left_is_kept_as_it_changes_and_goes_when_empty() {
     assert!(left.listed().is_empty());
 }
 
+/// What's left to delete is still what the app was deleting once the library
+/// has moved: a clip's file and a name it was handed out by go at the next
+/// start, wherever the library is by then, and a file made since under the
+/// name of one of them stays (`Leftovers::keep_in`: "By its name alone: the
+/// library may have moved since").
+#[test]
+fn what_was_left_to_delete_goes_though_the_library_moved() {
+    let dir = vodscribe_core::testkit::TempDir::new("files-moved");
+    let was = vodscribe_core::Paths::new(dir.join("was"));
+    let names = ["clips/5.mp4", "clips/5/Day 3 clip.mp4", "clips/6.mp4"];
+    let mut running = Leftovers::default();
+    for name in names {
+        made(&dir, &format!("was/{name}"), "a clip deleted");
+    }
+    running.keep_in(&was);
+    for name in names {
+        running.add(&was.local.join(name));
+    }
+    let now = vodscribe_core::Paths::new(dir.join("now"));
+    std::fs::rename(dir.join("was"), dir.join("now")).unwrap();
+    let since = made(&dir, "now/clips/6.mp4", "a clip made since");
+    let mut next = Leftovers::default();
+    next.keep_in(&now);
+    for name in &names[..2] {
+        assert!(!now.local.join(name).exists(), "{name} is still there");
+    }
+    assert!(since.is_file(), "deleted, though it's another file");
+    assert!(!now.leftovers().exists(), "still listed");
+}
+
 /// A link where the list is written first (a library brought from elsewhere
 /// can hold one) is taken away, never written through (core fresh.rs,
 /// `write`: "in place of what's there").

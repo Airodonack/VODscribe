@@ -108,10 +108,23 @@ impl Leftovers {
         };
         let kept = read(&store).into_iter().chain(read(&replaced_store));
         let ours = |path: &Path| vodscribe_core::library::may_take(path, &clips);
+        // By its name alone: the library may have moved since. One of the
+        // names a clip was handed out by is in the clip's own folder there.
+        let now = |path: &Path| {
+            let id = path.parent().and_then(|dir| dir.file_name()?.to_str()?.parse::<i64>().ok());
+            match (id, path.file_name()) {
+                (Some(id), Some(name)) => paths.clip_names(id).join(name),
+                _ => paths.clip_moved(path),
+            }
+        };
         for kept in kept {
             match kept {
-                Kept::Left(left) if ours(&left.path) && !self.list.contains(&left) => self.list.push(left),
-                // By its name alone: the library may have moved since.
+                Kept::Left(mut left) => {
+                    left.path = now(&left.path);
+                    if ours(&left.path) && !self.list.contains(&left) {
+                        self.list.push(left);
+                    }
+                }
                 Kept::Replaced(mut replaced) => {
                     replaced.file.path = paths.clip_moved(replaced.path());
                     if ours(replaced.path()) {
@@ -120,7 +133,6 @@ impl Leftovers {
                         self.replaced.push(replaced);
                     }
                 }
-                _ => {}
             }
         }
         (self.store, self.replaced_store) = (Some(store), Some(replaced_store));
