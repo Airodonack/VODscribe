@@ -1939,6 +1939,17 @@ impl Db {
         // seconds (CI's Windows runners) failed what was waiting then.
         #[cfg(any(test, feature = "testkit"))]
         conn.execute_batch("PRAGMA synchronous = OFF;")?;
+        // The app's library isn't flushed at each commit either, only when its
+        // log is moved into it (a checkpoint): with WAL that keeps it whole
+        // through a power cut or a crash of the system, which may undo the
+        // last commits before it but never loses the library. A flush at each
+        // commit waited on the disk with the library's lock held: on a busy
+        // disk every command and the page's news waited behind it for
+        // seconds, and the process, waiting in the kernel, couldn't be ended.
+        // The commit that moves the log, about one in each 4 MB written,
+        // still waits so.
+        #[cfg(not(any(test, feature = "testkit")))]
+        conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
         // secure_delete zeroes freed pages, so a removed transcript doesn't linger in the file.
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
