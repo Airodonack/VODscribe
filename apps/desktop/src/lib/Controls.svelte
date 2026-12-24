@@ -23,10 +23,11 @@
   });
   const anyChanged = $derived(ACTIONS.some((a) => keys.changed(a.id)));
 
-  // The action waiting for its new key, and a key pressed for one that
-  // another action live with it already has: asked about before it's taken.
+  // The action waiting for its new key, and keys an action is to have (one
+  // pressed for it, or its own again) that another live with it already has:
+  // asked about before they're taken. `list` is what it has once they are.
   let recording = $state<ActionId | null>(null);
-  let clash = $state<{ id: ActionId; binding: string; others: Action[] } | null>(null);
+  let clash = $state.raw<{ id: ActionId; taken: string[]; others: Action[]; list: () => string[] } | null>(null);
 
   function startRecording(id: ActionId) {
     clash = null;
@@ -37,7 +38,16 @@
   async function stopRecording(id: ActionId) {
     recording = null;
     await tick();
-    document.querySelector<HTMLElement>(`[data-add="${id}"]`)?.focus();
+    focusAdd(id);
+  }
+  const focusAdd = (id: ActionId) => document.querySelector<HTMLElement>(`[data-add="${id}"]`)?.focus();
+
+  // The same where the button pressed goes with what it did (a key's ×,
+  // Reset, Replace, Cancel), which leaves the focus nowhere.
+  async function goesWith(id: ActionId, done?: Promise<void>) {
+    await done;
+    await tick();
+    if (!document.activeElement || document.activeElement === document.body) focusAdd(id);
   }
 
   // More keys to hold or lock, as Linux and some keyboards name them: like
@@ -60,26 +70,41 @@
     const mine = keys.bindingsOf(id);
     if (mine.includes(binding)) return;
     const others = keys.conflicts(binding, id);
-    if (others.length) clash = { id, binding, others };
-    else void keys.set({ [id]: [...mine, binding] });
+    const list = () => [...keys.bindingsOf(id), binding];
+    if (others.length) clash = { id, taken: [binding], others, list };
+    else void keys.set({ [id]: list() });
   }
 
-  // Replace: the key goes from each other action that has it to this one.
+  // Reset: its own keys back, but one given to another action since is that one's till Replace.
+  function reset(id: ActionId) {
+    const list = () => keys.defaultsOf(id);
+    const taken = list().filter((b) => keys.conflicts(b, id).length);
+    const others = ACTIONS.filter((a) => taken.some((b) => keys.conflicts(b, id).includes(a)));
+    clash = others.length ? { id, taken, others, list } : null;
+    if (!clash) void goesWith(id, keys.reset(id));
+  }
+
+  // Replace: the keys go from each other action that has them to this one.
   function replace() {
     if (!clash) return;
-    const { id, binding, others } = clash;
+    const { id, taken, others, list } = clash;
     clash = null;
-    const lists: Partial<Record<ActionId, string[]>> = { [id]: [...keys.bindingsOf(id), binding] };
+    const lists: Partial<Record<ActionId, string[]>> = { [id]: list() };
     for (const other of others)
-      lists[other.id as ActionId] = keys.bindingsOf(other.id as ActionId).filter((b) => b !== binding);
-    void keys.set(lists);
+      lists[other.id as ActionId] = keys.bindingsOf(other.id as ActionId).filter((b) => !taken.includes(b));
+    void goesWith(id, keys.set(lists));
+  }
+  function cancel() {
+    const id = clash?.id;
+    clash = null;
+    if (id) void goesWith(id);
   }
 
   /** "Undo", "Undo and Redo", "Undo, Redo and Search". */
   const named = (actions: Action[]) => listed(actions.map((a) => a.label));
 
   const remove = (id: ActionId, binding: string) =>
-    keys.set({ [id]: keys.bindingsOf(id).filter((b) => b !== binding) });
+    goesWith(id, keys.set({ [id]: keys.bindingsOf(id).filter((b) => b !== binding) }));
 
   async function resetAll() {
     const ok = await ask("Put every keyboard control back as it was when VODscribe was new?", "Reset", "Keep");
@@ -133,15 +158,17 @@
           </span>
           <span class="reset">
             {#if keys.changed(a.id)}
-              <button class="link" aria-label="Reset {a.label}" onclick={() => keys.reset(a.id)}>Reset</button>
+              <button class="link" aria-label="Reset {a.label}" onclick={() => reset(a.id)}>Reset</button>
             {/if}
           </span>
         </div>
         {#if clash?.id === a.id}
           <div class="clash" role="alert">
-            <span><kbd>{label(clash.binding, os)}</kbd> Used by {named(clash.others)}.</span>
+            <span
+              >{#each clash.taken as b (b)}<kbd>{label(b, os)}</kbd>{" "}{/each}Used by {named(clash.others)}.</span
+            >
             <button onclick={replace}>Replace</button>
-            <button onclick={() => (clash = null)}>Cancel</button>
+            <button onclick={cancel}>Cancel</button>
           </div>
         {/if}
       {/each}

@@ -61,6 +61,11 @@ class Keys {
     return conflictsIn(this.#map, binding, id, os);
   }
 
+  /** The keys `id` gets back when it's reset. */
+  defaultsOf(id: ActionId): string[] {
+    return defaults(id);
+  }
+
   /** Whether `id`'s bindings are other than its defaults. */
   changed(id: ActionId): boolean {
     return !same(this.bindingsOf(id), defaults(id));

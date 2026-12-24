@@ -410,6 +410,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Ctrl+F does nothing in full screen. The search box behind took it (⌘F on a Mac) and then the player's keys; the library's and the column's keys wait too.
   - The mouse's Back waits for Settings. It changed the view behind, and on the website it kept you on the page.
   - Delete leaves a hidden library alone. With VODs picked there, it asked to remove them rather than the mark selected.
+  - Reset asks before taking a key. In Settings › Controls, an action could get back a key you'd given to another, and both showed it.
+  - Changing a key keeps your place. In Settings › Controls, Tab started again from the top after a key was removed or reset.
   - New shortcuts wait for their key. In Settings › Controls, Super, Caps Lock or Num Lock was taken as the key itself.
   - Turkish İ works as a shortcut. Given to an action in Settings › Controls, it was dropped.
   - Menus close when you press Tab. They stayed open behind the focus.
