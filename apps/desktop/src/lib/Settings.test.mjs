@@ -70,11 +70,15 @@ page.shell = {
 const { render } = await import("svelte/server");
 const { default: Settings } = await import("./Settings.svelte");
 
+/** What the page was told of each Repair: whether it deleted all it does. @type {boolean[]} */
+let cleared = [];
+
 /** Settings › `section` as text, once everything its buttons try has been tried, and the app refused `command`:
  *  from its button `button` on. @param {string} section @param {string} button @param {string} command */
 async function refused(section, button, command) {
   page.section = section;
   refuses = command;
+  cleared = [];
   /** Kept from the first rendering for the next. @type {any[]} */
   const kept = [];
   const text = () => {
@@ -83,7 +87,7 @@ async function refused(section, button, command) {
       kept[at] ??= made;
       return kept[at++];
     };
-    const { body } = render(Settings, { props: { oncleared() {} } });
+    const { body } = render(Settings, { props: { oncleared: (/** @type {boolean} */ whole) => cleared.push(whole) } });
     return body
       .replace(/<[^>]*>/g, "")
       .replace(/\s+/g, " ")
@@ -98,6 +102,13 @@ async function refused(section, button, command) {
 test("a Repair that's refused says why under its button, in Help", async () => {
   const text = await refused("help", "Repair VODscribe…", "clear_cache");
   assert.ok(text.startsWith("Repair VODscribe… Refused. Repair deletes"), text);
+});
+
+test("setup is looked at again after a Repair, one that stopped partway too", async () => {
+  await refused("help", "Repair VODscribe…", "clear_cache");
+  assert.deepEqual(cleared, [false]);
+  await refused("help", "Repair VODscribe…", "nothing");
+  assert.deepEqual(cleared, [true]);
 });
 
 test("Delete all downloaded videos says why it didn't work under its button, in Storage", async () => {

@@ -130,6 +130,21 @@ fn repair_pauses_a_transcription_under_way_keeping_its_lines() {
     held.open();
 }
 
+/// Repair closes what's open in the player first, paused or not (setup.rs
+/// `clear_cache`: "closing the player"): its ffmpeg runs as long as it's
+/// open, and on Windows a program that runs can't be deleted.
+#[test]
+fn repair_closes_the_player_whose_ffmpeg_it_deletes() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    app.invoke("player_open", json!({ "id": vod.id, "at": 10.0, "play": false })).unwrap();
+    let open = || serde_json::to_value(app.state().player.seen()).unwrap()["open"].clone();
+    assert_eq!(open(), json!(true));
+    repair(&app).unwrap();
+    assert_eq!(open(), json!(false), "its ffmpeg was deleted under it");
+}
+
 /// Where setup downloads the speech model from.
 const MODELS: &str = "https://dl.vodscribe.com/models";
 

@@ -24,6 +24,31 @@ fn clearing_the_cache_keeps_the_library_and_settings() {
     assert_eq!(std::fs::read(paths.settings()).unwrap(), b"{}");
 }
 
+/// Repair stops at a folder it can't delete, naming it, and the tools' is
+/// first (lib.rs `cache_dirs`: "a program that runs can't be deleted on
+/// Windows, and then all the rest is still there"): the speech model stays,
+/// a download of hundreds of megabytes. Here the folder lets nothing in it
+/// be deleted.
+#[cfg(unix)]
+#[test]
+fn clearing_the_cache_with_a_tool_in_use_keeps_the_speech_model() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("cache-in-use");
+    let paths = Paths::new(dir.join("data"));
+    paths.ensure().unwrap();
+    let model = paths.models().join("speech").join("encoder.onnx");
+    std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+    std::fs::write(&model, b"model").unwrap();
+    std::fs::write(paths.bin().join("ffmpeg"), b"running").unwrap();
+    let mode = |mode| std::fs::set_permissions(paths.bin(), std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let cleared = paths.clear_cache();
+    mode(0o755);
+    let said = cleared.expect_err("the tools can't be deleted").to_string();
+    assert!(said.contains(&crate::tools::shown(paths.bin())), "the folder isn't named: {said}");
+    assert!(model.is_file(), "the speech model went");
+}
+
 /// Every file of the library's is where `Paths` builds it: no code outside
 /// this module joins a folder of the library's to a name by hand, from
 /// `Paths` or from a folder handed in by its name (`work_dir`, `media`),

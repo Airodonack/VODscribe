@@ -107,6 +107,16 @@ impl Storyboards {
         }
     }
 
+    /// Stops making storyboards, and waits as `let_go` does: the ffmpeg that
+    /// makes them is about to be deleted. Those unmade are made as their VOD
+    /// is opened, or from the next start.
+    pub(crate) fn let_go_all(&self) {
+        self.jobs.take_waiting(|_| true);
+        if !self.jobs.stop_and_wait(|_| true, LET_GO_WITHIN) {
+            eprintln!("A storyboard is still being made");
+        }
+    }
+
     /// Stops making VOD `id`'s storyboards, waiting or under way.
     fn stop(&self, id: i64) {
         self.jobs.take_waiting(|&j| j == id);

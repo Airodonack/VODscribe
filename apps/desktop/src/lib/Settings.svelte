@@ -31,7 +31,8 @@
   import { updates } from "./updates.svelte";
   import { SECTIONS, settingsWindow } from "./settingsWindow.svelte";
 
-  let { oncleared }: { oncleared: () => void } = $props();
+  /** `oncleared`: Repair is over, having deleted all it does (`whole`) or stopped partway: setup may be needed. */
+  let { oncleared }: { oncleared: (whole: boolean) => void } = $props();
 
   let device = $derived<Device>(appSettings.value?.device ?? "cpu");
   let themeChoice = $derived(appSettings.value?.theme ?? "system");
@@ -183,7 +184,15 @@
     if (ok) await appSettings.reset();
   }
 
-  const repair = new Attempt(() => api.clearCache());
+  const repair = new Attempt(async () => {
+    let whole = false;
+    try {
+      await api.clearCache();
+      whole = true;
+    } finally {
+      oncleared(whole);
+    }
+  });
   async function clearCache() {
     const amount = cacheBytes ? ` ${formatBytes(cacheBytes)}` : "";
     const ok = await ask(
@@ -193,7 +202,7 @@
       "Repair",
     );
     if (!ok) return;
-    if (await repair.run()) oncleared();
+    await repair.run();
     await refresh();
   }
 

@@ -1017,8 +1017,9 @@
         >
         <Modal bind:open={settingsWindow.open} label="Settings">
           <Settings
-            oncleared={() => {
-              settingsWindow.open = false;
+            oncleared={(whole) => {
+              // Else it says there why it stopped, unless setup is needed.
+              if (whole) settingsWindow.open = false;
               refreshSetup();
             }}
           />

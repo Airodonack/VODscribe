@@ -504,9 +504,11 @@ impl Paths {
 
     /// Everything that can be downloaded again: models, tools, the GPU pack,
     /// emote images and in-flight downloads. The library and settings are not cache.
+    /// The tools come first, for `clear_cache`: a program that runs can't be
+    /// deleted on Windows, and then all the rest is still there.
     pub fn cache_dirs(&self) -> [PathBuf; 6] {
         let gpu = self.gpu_pack();
-        [self.models(), self.bin(), gpu::staging_dir(&gpu), gpu, self.emotes(), self.work()]
+        [self.bin(), self.models(), gpu::staging_dir(&gpu), gpu, self.emotes(), self.work()]
     }
 
     /// The library's own folders and files besides its database, named for
@@ -560,10 +562,13 @@ impl Paths {
         size_on_disk(&self.media())
     }
 
-    /// Deletes `cache_dirs`. The ones the app always needs are recreated empty.
+    /// Deletes `cache_dirs`, up to one that can't be, which the error names.
+    /// The ones the app always needs are recreated empty.
     pub fn clear_cache(&self) -> std::io::Result<()> {
         for dir in self.cache_dirs() {
-            deleted(|| std::fs::remove_dir_all(&dir))?;
+            deleted(|| std::fs::remove_dir_all(&dir)).map_err(|e| {
+                std::io::Error::new(e.kind(), format!("The folder {} couldn't be deleted: {e}", tools::shown(&dir)))
+            })?;
         }
         self.ensure()
     }
@@ -616,12 +621,15 @@ fn not_had(dir: &std::path::Path, e: &std::io::Error) -> std::io::Error {
 /// Deletes a folder with all in it by `delete`, asked again if something was
 /// put in it meanwhile: a look-up or a chat, which Repair doesn't stop, may
 /// be writing yt-dlp's cache (`tools::yt_dlp_cache`). Each run writes a file
-/// or two there, so a few times is enough. One that isn't there is deleted.
+/// or two there, so a few times is enough. On Windows a program just stopped
+/// (the player's ffmpeg) is asked again too, a moment later: it can't be
+/// deleted till it has ended. One that isn't there is deleted.
 fn deleted(mut delete: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
     for _ in 0..9 {
         match delete() {
             Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if cfg!(windows) => std::thread::sleep(std::time::Duration::from_millis(250)),
             done => return done,
         }
     }

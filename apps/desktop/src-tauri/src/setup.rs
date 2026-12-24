@@ -652,8 +652,9 @@ pub(crate) async fn cache_size(state: State<'_, AppState>) -> CmdResult<u64> {
 }
 
 /// Deletes everything that can be downloaded again (models, tools, the GPU
-/// pack, unfinished downloads), pausing running jobs first. The library,
-/// transcripts and settings are kept; setup runs again afterwards.
+/// pack, unfinished downloads), pausing running jobs first and closing the
+/// player. The library, transcripts and settings are kept; setup runs again
+/// afterwards.
 #[tauri::command]
 pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
     // Claimed for the whole clear, so setup, a yt-dlp update or the GPU add-on
@@ -667,6 +668,10 @@ pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> C
         let state = app2.state::<AppState>();
         // Nothing may start while files are deleted; the hold ends when `_held` drops.
         let _held = state.worker.hold(std::time::Duration::from_secs(15)).map_err(err)?;
+        // Nor may ffmpeg run, for the player (as long as something's open,
+        // paused too) or a storyboard: on Windows it couldn't be deleted.
+        crate::player::close(&app2);
+        state.storyboards.let_go_all();
         state.paths.clear_cache().map_err(err)?;
         state.db.lock().unwrap().forget_downloads().map_err(err)
     })
