@@ -74,8 +74,9 @@ export async function removeChosenClips(ids = chosenClips(), doc = clips.doc) {
 }
 
 /** What's picked on the timeline and in the clip bar, in the order picked, as
- *  an edit takes it: of a VOD, its stretches (a clip's, with its name); of an
- *  edit, stretches of its timeline and the clips of its clip bar as they are. */
+ *  an edit takes it: of a VOD, its stretches (a clip's, with its name; one
+ *  changed in the editor as it is); of an edit, stretches of its timeline and
+ *  the clips of its clip bar as they are. */
 export function chosenPuts(items = snippets.items): Put[] {
   const doc = clips.doc;
   if (!doc) return [];
@@ -89,7 +90,7 @@ export function chosenPuts(items = snippets.items): Put[] {
     const clip = clips.shown.find((c) => c.id === i.id);
     if (!clip) return [];
     return [
-      doc.kind === "vod"
+      doc.kind === "vod" && clip.plain !== false
         ? { kind: "range", vodId: doc.id, start: clip.start, end: clip.end, title: clip.title }
         : { kind: "clip", id: clip.id },
     ];

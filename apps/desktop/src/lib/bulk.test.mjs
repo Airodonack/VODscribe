@@ -107,7 +107,7 @@ const fake = {
   clips: {
     /** @type {{ kind: string, id: number } | null} */
     doc: { kind: "vod", id: 1 },
-    /** @type {{ id: number, vod_id: number, start: number, end: number, title: string }[]} */
+    /** @type {{ id: number, vod_id: number, start: number, end: number, title: string, plain?: boolean }[]} */
     shown: [],
     hovered: /** @type {unknown} */ (null),
     error: /** @type {string | null} */ (null),
@@ -255,7 +255,7 @@ test("the clips chosen are those still on the clip bar, in the order picked", ()
   assert.deepEqual(bulk.chosenClips(), [3, 1]);
 });
 
-// bulk.ts `chosenPuts`: "of a VOD, its stretches (a clip's, with its name); of an edit, stretches of its timeline and the clips of its clip bar as they are."
+// bulk.ts `chosenPuts`: "of a VOD, its stretches (a clip's, with its name; one changed in the editor as it is); of an edit, stretches of its timeline and the clips of its clip bar as they are."
 // CHANGELOG 0.6.0: "drag them into an edit together"; "in the order you picked them".
 test("what's picked on a VOD goes into an edit as its stretches, a clip's with its name, in the order picked", () => {
   fresh();
@@ -264,6 +264,21 @@ test("what's picked on a VOD goes into an edit as its stretches, a clip's with i
   assert.deepEqual(bulk.chosenPuts(), [
     { kind: "range", vodId: 1, start: 20, end: 25, title: "Clip 2" },
     { kind: "range", vodId: 1, start: 1, end: 3 },
+  ]);
+});
+
+// A clip changed in the editor plays more than the stretch it's listed at, or less: "unchanged in the editor" (api.ts `Clip.plain`).
+test("a VOD's clip changed in the editor goes into an edit as it is, not as the stretch it's listed at", () => {
+  fresh();
+  const [first, changed] = shown([2, 3]);
+  fake.clips.shown = [
+    { ...first, plain: true },
+    { ...changed, plain: false },
+  ];
+  snippets.set([clip(3), clip(2)]);
+  assert.deepEqual(bulk.chosenPuts(), [
+    { kind: "clip", id: 3 },
+    { kind: "range", vodId: 1, start: 20, end: 25, title: "Clip 2" },
   ]);
 });
 
