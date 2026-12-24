@@ -564,8 +564,9 @@ fn finish(
     progress: f64,
 ) -> Result<()> {
     match (result, stop) {
-        // The transcript finished before the stop took effect: keep it.
-        (Ok(()), Some(_)) if stage == Stage::Transcribe => {}
+        // A transcript finished before the stop took effect is kept: once
+        // done it's no request any more (`Db::finish_stretch`), so neither
+        // finds one. A request sent back to download is one still.
         (_, Some(Stop::Pause)) => db.set_stretch_status(stretch_id, Status::Paused, progress, None)?,
         (_, Some(Stop::Cancel)) => cancel(db, paths, stretch_id)?,
         (Ok(()), None) => {}

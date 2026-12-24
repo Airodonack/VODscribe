@@ -489,8 +489,8 @@ fn stopping(app: &TestApp, cmd: &'static str, vod: i64) -> std::thread::JoinHand
     })
 }
 
-/// worker.rs `finish`: "The transcript finished before the stop took
-/// effect: keep it." The stage has written all of it and is about to say
+/// worker.rs `finish`: "A transcript finished before the stop took effect
+/// is kept". The stage has written all of it and is about to say
 /// so when Pause, or Stop, reaches it (held where it takes the queue,
 /// `Worker::holds_next_control`): it stays transcribed.
 #[test]
@@ -520,8 +520,8 @@ fn a_transcript_finished_before_a_stop_took_effect_is_kept() {
     }
 }
 
-/// worker.rs `finish`: only "The transcript finished before the stop took
-/// effect" is kept; vods.rs `pause_vod`: "Stops a VOD's requests, keeping
+/// worker.rs `finish`: only "A transcript finished before the stop took
+/// effect is kept"; vods.rs `pause_vod`: "Stops a VOD's requests, keeping
 /// their partial downloads"; `cancel_vod`: "Ends a VOD's requests". A
 /// download that has just come in as Pause, or Stop, reaches it (held where
 /// it takes the queue, `Worker::holds_next_control`) is paused, its audio
@@ -935,6 +935,21 @@ fn write_a_line(db: &mut Db, id: i64) {
     let vod = vod_of(db, id);
     let line = vodscribe_core::transcript::Segment { start: 0.0, end: 10.0, text: "hi".into(), words: Vec::new() };
     db.replace_segments(vod, id, (0.0, Some(10.0)), &[line], 10.0).unwrap();
+}
+
+/// worker.rs `finish`: "A request sent back to download is one still": its
+/// audio had gone (`transcribe`: "The download went missing …: fetch it
+/// again") as Pause, or Stop, reached the stage. It's paused, or ended,
+/// where it went on to download as if neither was pressed.
+#[test]
+fn a_stop_counts_for_a_request_sent_back_to_download() {
+    for (stop, left) in [(Stop::Pause, vec![Status::Paused]), (Stop::Cancel, vec![])] {
+        let (db, work, id) = setup(Status::Queued);
+        let vod = vod_of(&db, id);
+        finish(Stage::Transcribe, &db, &work.paths, id, Ok(()), Some(stop), 0.0).unwrap();
+        let requests: Vec<_> = db.requests(vod).unwrap().iter().map(|s| s.status).collect();
+        assert_eq!(requests, left, "{stop:?}");
+    }
 }
 
 /// worker.rs `forget_if_erased`: "if it was erased meanwhile (out of the
