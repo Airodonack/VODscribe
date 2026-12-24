@@ -807,8 +807,8 @@ static class StandIn {
  * while Explorer waits, nothing lands and nobody says anything; three
  * pills picked and carried together, being made again, all land, one by one
  * in their order. On an app that takes real files only (Windows PowerShell's
- * form), before the file's made: nothing lands, the app says Windows
- * PowerShell takes finished files only (never that it's being made) and
+ * form), before the file's made: nothing lands, the app says that program, by
+ * its own name, takes finished files only (never that it's being made) and
  * keeps the clip as a pill, which once made drags there and is taken; let go
  * on one that refuses the drop (the same form, told to), the same. Each step logs the app's own lines
  * about the drag (an e2e build's).
@@ -1147,7 +1147,7 @@ async function onWindows(app, ctx) {
     const [kept] = (await app.invoke("list_clips", { vodId: vod.id })).sort((a, b) => b.id - a.id);
     if (!kept || kept.status === "ready") throw new Error(`the clip was ${kept?.status ?? "gone"} as it was let go`);
     const refused = await ended();
-    const takerName = "Windows PowerShell";
+    const takerName = taker.name;
     if (!refused.finished_only || refused.receiver !== takerName)
       throw new Error(`the page heard ${JSON.stringify(refused)} of a drop on an app that takes finished files only`);
     const want = `${takerName} takes finished files only. The clip is being made; drag it from the clip bar when it's ready.`;
