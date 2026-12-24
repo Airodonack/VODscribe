@@ -359,6 +359,8 @@ pub struct Checked {
     /// False when nothing was asked: the user turned asking off (Settings).
     pub asked: bool,
     /// HEAD requests made, one per VOD the set had that wasn't known already.
+    /// The page has no use for it.
+    #[serde(skip)]
     pub confirmed: usize,
     /// VODs with annotations published and never imported: found by this
     /// check, or known from an earlier answer (their gift is showing).

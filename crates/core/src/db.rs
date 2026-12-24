@@ -88,7 +88,8 @@ pub struct Vod {
     /// received from another app's drop (`received`).
     pub source_path: Option<String>,
     /// Its file is the app's own copy, received from another app's drop
-    /// (`Paths::source_received`), deleted with it.
+    /// (`Paths::source_received`), deleted with it. The page has no use for it.
+    #[serde(skip)]
     pub received: bool,
     /// A video (or audio) kept to play here, from a site other than YouTube,
     /// Twitch and Kick (`Paths::media`); the app plays it like a local file.

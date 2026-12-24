@@ -168,8 +168,10 @@ export interface Settings {
   /** Whether an MP4 clip dropped on DaVinci Resolve on Linux asks to switch to MOV (resolveDrop.svelte.ts). */
   suggest_mov_for_resolve: boolean;
   /** What's done with a VODscription found for a VOD just added or refreshed (offers.svelte.ts);
-   *  the app also writes the switch before it, `ask_to_use_vodscription`, to match. */
+   *  the app writes `ask_to_use_vodscription` to match. */
   use_vodscription: UseVodscription;
+  /** The switch before `use_vodscription`, on only while that's "ask": for older versions, which read only this. */
+  ask_to_use_vodscription: boolean;
 }
 
 /** Offered, used with no offer, or not offered (crates/core `settings::UseVodscription`). */
@@ -576,8 +578,8 @@ export type ChatPart = { type: "text"; text: string } | { type: "emote"; name: s
 export interface ChatOverview {
   count: number;
   histogram: number[];
-  /** The subs, gifts and tips. */
-  events: ChatLine[];
+  /** The subs, gifts and tips; null when they weren't asked for (`events` false). */
+  events: ChatLine[] | null;
 }
 
 /** A stretch of chat: its first messages and how many it has (crates/core `db::ChatWindow`). */
@@ -949,11 +951,11 @@ export const api = {
    *  events; `events: false` leaves those out (`events` is then null). */
   chatOverview: (vodId: number, duration: number, bins: number, events = true) =>
     keptRead(vodId, `chat overview ${duration} ${bins} ${events}`, () =>
-      invoke<ChatOverview & { events: ChatLine[] | null }>("chat_overview", { vodId, duration, bins, events }),
+      invoke<ChatOverview>("chat_overview", { vodId, duration, bins, events }),
     ),
   /** Edit `id`'s chat as a whole, on its timeline, as `chatOverview` gives a VOD's. */
   editChatOverview: (id: number, duration: number, bins: number, events = true) =>
-    invoke<ChatOverview & { events: ChatLine[] | null }>("edit_chat_overview", { id, duration, bins, events }),
+    invoke<ChatOverview>("edit_chat_overview", { id, duration, bins, events }),
   /** For each stretch of edit `id`'s timeline, its first `cap` messages and how many. */
   editChatWindows: (id: number, ranges: [number, number][], cap: number) =>
     invoke<ChatWindow[]>("edit_chat_windows", { id, ranges, cap }),

@@ -462,7 +462,7 @@ fn checking_all_vods_asks_only_about_those_the_published_set_has() {
     uses(&app, &newer, "\"0123456789abcdef0123456789abcdef\"");
     asked_newer.lock().unwrap().clear();
     let checked = app.invoke("check_library_annotations", json!({})).unwrap();
-    assert_eq!(checked, json!({ "asked": true, "confirmed": 2, "found": [found.id], "newer": [newer.id] }));
+    assert_eq!(checked, json!({ "asked": true, "found": [found.id], "newer": [newer.id] }));
     assert_eq!(set.lock().unwrap().len(), 1, "the set asked for once");
     let heads = |asked: &Asked| asked.lock().unwrap().iter().filter(|(m, _)| m == "HEAD").count();
     assert_eq!((heads(&asked_found), heads(&asked_absent), heads(&asked_newer)), (1, 0, 1));
