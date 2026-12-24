@@ -185,9 +185,16 @@
 
   const span = (start: number, end: number) => `${formatTime(start)}–${formatTime(end)}`;
 
+  /** Why a clip couldn't be made (`error`), and what to do. One whose video is
+   *  gone says what itself, and clipping the stretch again isn't it (src-tauri
+   *  edits.rs `refusal`). */
+  function whyNot(error: string): string {
+    if (/” (isn't where it was on this computer|was deleted)\./.test(error)) return error;
+    return `${error.replace(/\.$/, "")}. Clip the stretch again${keyHint("clip.make")} to retry.`;
+  }
+
   function describe(clip: Clip): string {
-    if (clip.status === "error")
-      return `Couldn't make this clip: ${clip.error ?? "unknown error"}. Clip the stretch again${keyHint("clip.make")} to retry.`;
+    if (clip.status === "error") return `Couldn't make this clip: ${whyNot(clip.error ?? "unknown error")}`;
     if (clip.status === "cutting") return "Making the clip…";
     if (clip.status === "waiting") return "Waiting to be made";
     return clip.title;
@@ -305,8 +312,11 @@
         <Spinner size={11} />
       {:else if clip.status === "error"}
         <span class="bad"><Icon name="error" size={13} /></span>
-      {:else if clip.status === "ready"}
-        <button class="act" onclick={() => clips.show(clip.id)} title="Show in folder" aria-label="Show in folder">
+      {/if}
+      <!-- One that couldn't be made again still has the file it had. -->
+      {#if clip.status === "ready" || (clip.status === "error" && clip.file_path)}
+        {@const show = clip.status === "ready" ? "Show in folder" : "Show the clip from before in its folder"}
+        <button class="act" onclick={() => clips.show(clip.id)} title={show} aria-label={show}>
           <Icon name="folder" size={13} />
         </button>
       {/if}

@@ -397,8 +397,14 @@ fn lacks_file(db: &Db, id: i64) -> bool {
 
 /// What the clips' queue does with clip or edit `id`: a snippet of one
 /// piece as it came is cut; one changed in the editor (more pieces,
-/// groups), or a listed edit, is rendered as an edit is.
+/// groups), or a listed edit, is rendered as an edit is. A snippet that
+/// needn't be made, or can't be, is neither (`edits::settled`).
 fn make(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64>>) {
+    match crate::edits::settled(app, id) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => eprintln!("clip {id}: {e:#}"),
+    }
     let snippet = is_cut(&app.state::<AppState>().db.lock().unwrap(), id);
     match snippet {
         Ok(Some(false)) => {
@@ -1132,19 +1138,41 @@ pub(crate) async fn list_clips(app: AppHandle, vod_id: i64) -> CmdResult<Vec<Cli
 
 /// A clip bar's clips, as `list` gives them, for the page to show: those
 /// whose picture couldn't be made when they were have it tried again
-/// (`picture_again`).
+/// (`picture_again`), and those that failed as their video was gone are made
+/// again if it's back (`edits::video_back`).
 async fn listed(app: AppHandle, list: impl FnOnce(&Db) -> Result<Vec<Clip>> + Send + 'static) -> CmdResult<Vec<Clip>> {
     let paths = app.state::<AppState>().paths.clone();
     let handle = app.clone();
-    let (clips, unpictured) = crate::with_reads(app.clone(), move |db| {
+    let (clips, unpictured, back) = crate::with_reads(app.clone(), move |db| {
         let clips = list(db)?;
         let tried = handle.state::<AppState>().clips.pictured.lock().unwrap().clone();
         let unpictured = clips.iter().filter(|c| lacks_picture(db, &paths, &tried, c)).filter_map(made_file).collect();
-        Ok((clips, unpictured))
+        let back: Vec<i64> = clips.iter().filter(|c| crate::edits::video_back(&handle, db, c)).map(|c| c.id).collect();
+        Ok((clips, unpictured, back))
     })
     .await?;
     picture_again(&app, unpictured);
+    make_back(&app, &back);
     Ok(clips)
+}
+
+/// Queues clips `ids` to be made, as the video they failed for is back
+/// (`edits::video_back`, asked again with the library held: one made or
+/// changed meanwhile is left as it is).
+fn make_back(app: &AppHandle, ids: &[i64]) {
+    if ids.is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    for &id in ids {
+        if db.clip(id).ok().flatten().is_some_and(|c| crate::edits::video_back(app, &db, &c))
+            && db.set_edit_render(id, ClipStatus::Waiting, None, None, None).is_ok()
+        {
+            crate::edits::emit(app, &db, id);
+            state.clips.queue_once(&db, id);
+        }
+    }
 }
 
 /// Clip `clip`'s id and file, if it's made.
@@ -1624,7 +1652,8 @@ pub(crate) async fn show_clip(app: AppHandle, state: State<'_, AppState>, id: i6
         let path = clip.and_then(|c| c.file_path).filter(|p| Path::new(p).is_file());
         let path = PathBuf::from(path.ok_or("That clip's file isn't made yet.")?);
         let format = Settings::load(&state.paths.settings()).clip_encoding().format();
-        let shown = handed_out(&state.paths, id, &path, &drag_name(&db, format, id));
+        let name = as_file(&drag_name(&db, format, id), &path);
+        let shown = handed_out(&state.paths, id, &path, &name);
         hand_out(&db, &state.paths, id, &shown).map_err(err)?;
         shown
     };
@@ -1849,12 +1878,7 @@ fn hand_out_made(db: &Mutex<Db>, paths: &vodscribe_core::Paths, id: i64, name: &
     let Some(db) = briefly(db) else { return Made::Making };
     match made_in(&db, id) {
         Made::Ready(file) => {
-            let own = file.extension().and_then(|e| e.to_str());
-            let name = match (name.rsplit_once('.'), own) {
-                (Some((stem, _)), Some(ext)) => format!("{stem}.{ext}"),
-                _ => name.to_string(),
-            };
-            let given = linked_out(paths, id, &file, &name);
+            let given = linked_out(paths, id, &file, &as_file(name, &file));
             if !given.starts_with(paths.clip_names(id))
                 && let Err(e) = db.hand_out_clip_file(id)
             {
@@ -2099,6 +2123,16 @@ pub(crate) fn drag_name(db: &Db, format: vodscribe_core::settings::ClipFormat, i
         }))
     };
     named().ok().flatten().unwrap_or_else(|| format!("Clip.{}", clips::extension(false, format)))
+}
+
+/// `name` (`drag_name`), ending as `file` itself does: a clip whose video is
+/// gone keeps the file it had, whatever clips are made as since
+/// (`edits::settled`).
+fn as_file(name: &str, file: &Path) -> String {
+    match (name.rsplit_once('.'), file.extension()) {
+        (Some((stem, _)), Some(ext)) => format!("{stem}.{}", ext.to_string_lossy()),
+        _ => name.to_string(),
+    }
 }
 
 /// Starts the system's drag of the files `files` says are where (ones the

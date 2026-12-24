@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-use crate::db::{CLIP_COLUMNS, CLIP_JOIN, Clip, Db, clip_from_row};
+use crate::db::{CLIP_COLUMNS, CLIP_JOIN, Clip, Db, Vod, clip_from_row};
 use crate::edits::spans;
 
 /// How much more of the VOD a section holds than asked, either side.
@@ -94,6 +94,13 @@ enum Here {
     Files(Vec<(f64, f64, Source)>),
 }
 
+/// Whether `vod` is a stretch kept of a VOD removed with its video
+/// (`Db::add_realized`). Its own file is all the footage there is of it: its
+/// link is the whole VOD's, whose times aren't its own.
+pub fn is_kept(vod: &Vod) -> bool {
+    vod.info.platform == "realized"
+}
+
 /// Where VOD `vod_id`'s footage is here; none if the VOD is gone.
 fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
     let Some(vod) = db.vod(vod_id)? else { return Ok(None) };
@@ -102,6 +109,10 @@ fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
         return Ok(Some(Here::Own(path)));
     }
     let mut files: Vec<(f64, f64, Source)> = Vec::new();
+    // (A section named for it, fetched till 0.7.3, is of other moments.)
+    if is_kept(&vod) {
+        return Ok(Some(Here::Files(files)));
+    }
     for clip in clips_beginning_with(db, vod_id)? {
         // Its first piece is what's at the file's 0, if long enough to play.
         if let Some((from, to)) = spans(clip.start, clip.end).pop()

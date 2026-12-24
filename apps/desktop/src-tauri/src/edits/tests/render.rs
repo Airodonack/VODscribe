@@ -867,6 +867,30 @@ fn an_edit_with_a_piece_whose_file_was_deleted_still_renders() {
     assert!(rendered_now(&app, edit_id).is_file());
 }
 
+/// A kept stretch (its VOD removed with its video) whose own file is gone
+/// from the library is a hole too, and nothing is fetched for it: its link
+/// is the whole VOD's, whose first seconds were rendered in its place (core
+/// footage.rs `is_kept`).
+#[test]
+fn an_edit_of_a_kept_stretch_whose_file_was_deleted_still_renders() {
+    let app = TestApp::new();
+    let here = app.add_video_file("Day 3.mp4", 60.0);
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "Test video", 600.0);
+    let edit_id = app.edit_of(&[(here.id, 10.0, 20.0), (vod.id, 60.0, 90.0)]);
+    let answer = app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true, "anyway": false })).unwrap();
+    assert_eq!(answer, Value::Null, "the delete refused");
+    app.erasures_done();
+    let kept = app.db().edit_pieces(edit_id).unwrap()[1].vod_id;
+    let file = app.db().media_path(kept).unwrap().expect("its stretch kept");
+    std::fs::remove_file(file).unwrap();
+    let view = app.invoke("get_edit", json!({ "id": edit_id })).unwrap();
+    let holes: Vec<bool> = view["pieces"].as_array().unwrap().iter().map(|p| p["hole"] == true).collect();
+    assert_eq!(holes, [false, true]);
+    assert!(rendered_now(&app, edit_id).is_file());
+    let fetched = vodscribe_core::footage::sections(&app.paths().source_footage(), kept);
+    assert!(fetched.is_empty(), "another moment of the VOD fetched for it: {fetched:?}");
+}
+
 /// An edit of a site's VOD fetches the footage its pieces need, then renders
 /// from it (edits.rs `render_edit`: "fetching any footage it needs first").
 #[test]

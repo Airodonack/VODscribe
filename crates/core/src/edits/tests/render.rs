@@ -109,6 +109,29 @@ fn a_clip_cut_from_its_vod_is_out_of_date_only_when_what_plays_changes() {
     assert!(!current(), "a chapter is in a rendered file");
 }
 
+/// A clip's file still plays what the clip does under another name, with
+/// another chapter; not once what plays changed (edits.rs
+/// `Db::still_plays`). One made before what it's of was recorded does while
+/// the clip is at the revision it was made at.
+#[test]
+fn a_file_still_plays_its_clip_under_another_name_or_with_a_chapter() {
+    let db = library();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let clip = db.add_clip(vod, 10.0, 20.0, "c", true).unwrap().id;
+    db.add_piece(clip, vod, (30.0, 35.0), "b", None).unwrap();
+    rendered(&db, clip, db.revision(clip).unwrap());
+    assert!(db.still_plays(clip).unwrap(), "at the revision it was made at");
+    db.set_made_now(clip).unwrap();
+    let says = || (db.edit(clip, at_first()).unwrap().unwrap().current, db.still_plays(clip).unwrap());
+    assert_eq!(says(), (true, true));
+    db.rename_edit(clip, "Opening").unwrap();
+    assert_eq!(says(), (false, true), "named anew");
+    db.add_clip_mark(clip, vod, "chapter", 12.0, Some("One")).unwrap();
+    assert_eq!(says(), (false, true), "given a chapter");
+    db.remove_edit_stretch(clip, 1.0, 2.0).unwrap();
+    assert_eq!(says(), (false, false), "a second taken out");
+}
+
 /// An edit renders from the footage of its pieces, and waits for any not
 /// here yet; a hole's piece renders what's kept of it, and black and
 /// silence for the rest (CHANGELOG.md, 0.5.0: "a piece whose video file you

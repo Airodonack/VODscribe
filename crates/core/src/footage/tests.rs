@@ -86,6 +86,24 @@ fn a_clip_beginning_with_another_vod_is_no_footage_of_its_bars_vod() {
     assert_eq!(cover(&db, &dir, vod, 0.0, 600.0, None).unwrap(), [(200.0, 210.0, source)]);
 }
 
+/// A kept stretch plays from its own file alone: a section named for it is
+/// of the first seconds of the VOD its link leads to (footage.rs `is_kept`).
+#[test]
+fn a_section_is_no_footage_of_a_kept_stretch() {
+    let dir = crate::TempDir::new("footage-kept");
+    let db = Db::open(&dir.join("library.sqlite")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let kept = db.add_realized(vod, 100.0, 110.0).unwrap();
+    fs::write(dir.join(format!("{}.mkv", section_stem(kept, 0.0, 10.0))), b"x").unwrap();
+    assert_eq!(find(&db, &dir, kept, 0.0, 10.0).unwrap(), None);
+    assert_eq!(cover(&db, &dir, kept, 0.0, 10.0, None).unwrap(), [], "what the player plays of it");
+    let own = db.files().source_video(kept, "mp4");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, b"x").unwrap();
+    db.set_media_path(kept, Some(&own.to_string_lossy())).unwrap();
+    assert_eq!(find(&db, &dir, kept, 0.0, 10.0).unwrap(), Some(Source { path: own, offset: 0.0, section: None }));
+}
+
 /// A first piece too short to play isn't in its clip's file, so the file is
 /// no footage of it (edits.rs `spans`: "or nothing if it's a sliver").
 #[test]

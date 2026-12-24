@@ -33,6 +33,7 @@ mod drag;
 mod encoding;
 mod files;
 mod handed_out;
+mod lost;
 mod making;
 mod marks;
 mod queue;

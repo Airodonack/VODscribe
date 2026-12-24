@@ -190,13 +190,10 @@ fn an_edit_whose_only_video_is_a_hole_is_made_as_sound_without_the_picture_s_enc
         db.add_piece(edit, day.id, (0.0, 10.0), "b", None).unwrap();
         edit
     };
-    let made = app.invoke("add_edit_clip", json!({ "editId": edit, "from": 0.0, "to": 18.0 })).unwrap();
-    let clip = app.made(made["id"].as_i64().unwrap());
-    std::fs::remove_file(app.db().vod(day.id).unwrap().unwrap().source_path.unwrap()).unwrap();
+    std::fs::remove_file(day.source_path.unwrap()).unwrap();
     app.ffmpeg.lacks("libx265");
-    app.ffmpeg.updated();
-    app.invoke("remove_stretch", json!({ "id": clip.id, "from": 1.0, "to": 2.0 })).unwrap();
-    let after = app.made(clip.id);
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    let after = app.made(edit);
     assert_eq!((after.status, after.error), (ClipStatus::Ready, None));
     assert!(after.file_path.is_some_and(|f| f.ends_with(".m4a")), "sound alone");
 }

@@ -7,4 +7,5 @@
 - `files.rs`: deleting clips and cutting them from a bar, and the files they leave.
 - `drag.rs`: dragging clips out of the window.
 - `handed_out.rs`: a file another app was given, which stays when its clip goes.
+- `lost.rs`: a clip whose video is gone, which keeps the file it had.
 - `marks.rs`: cuts, chapters and highlights.

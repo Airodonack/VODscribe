@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use tauri::Manager;
 use vodscribe_core::asked::Queue;
-use vodscribe_core::db::Db;
+use vodscribe_core::db::{Db, Vod};
 use vodscribe_core::footage::{self, Growing, Source};
 use vodscribe_core::settings::Settings;
 use vodscribe_core::{clips, fetch, mkv, tools};
@@ -97,20 +97,30 @@ fn dir(app: &AppHandle) -> PathBuf {
     app.state::<AppState>().paths.source_footage()
 }
 
+/// What's said of a video on this computer that can't be found, after its title.
+pub(crate) const NOT_THERE: &str = "isn't where it was on this computer.";
+
 /// Whether VOD `vod_id`'s footage is gone for good: it was deleted without
 /// keeping what clips use (`Db::set_gone`), or it's a file on this computer
-/// that isn't where it was (deleted or moved outside the app). Only
-/// where its folder is still there: a drive that's away (unmounted,
-/// unplugged) loses nothing.
+/// that isn't where it was (deleted or moved outside the app), as a kept
+/// stretch's own can be (`footage::is_kept`). Only where its folder is still
+/// there: a drive that's away (unmounted, unplugged) loses nothing.
 pub(crate) fn lost(db: &Db, vod_id: i64) -> bool {
     if db.is_gone(vod_id).unwrap_or(false) {
         return true;
     }
-    let source = db.vod(vod_id).ok().flatten().and_then(|v| v.source_path);
-    source.is_some_and(|path| {
+    let Some(vod) = db.vod(vod_id).ok().flatten() else { return false };
+    let only = if footage::is_kept(&vod) { db.media_path(vod_id).ok().flatten() } else { vod.source_path };
+    only.is_some_and(|path| {
         let path = std::path::Path::new(&path);
         !path.exists() && path.parent().is_some_and(std::path::Path::is_dir)
     })
+}
+
+/// Whether `vod`'s footage can't be fetched, only found here: a file on this
+/// computer, or a kept stretch (`footage::is_kept`).
+pub(crate) fn here_only(vod: &Vod) -> bool {
+    vod.source_path.is_some() || footage::is_kept(vod)
 }
 
 /// The footage of `start`..`end` of VOD `vod_id`, if it's here (or in already
@@ -527,8 +537,8 @@ pub(crate) fn ensure_as(
         }
         db.vod(vod_id)?.context("That VOD is gone.")?
     };
-    if vod.source_path.is_some() {
-        bail!("“{}” isn't where it was on this computer.", vod.info.title);
+    if here_only(&vod) {
+        bail!("“{}” {NOT_THERE}", vod.info.title);
     }
     let paths = &state.paths;
     let yt_dlp = tools::find_yt_dlp(&paths.bin()).context(fetch::NO_YT_DLP)?;
