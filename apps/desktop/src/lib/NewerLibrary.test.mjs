@@ -35,9 +35,13 @@ register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 const { render } = await import("svelte/server");
 const { default: page } = await import("./NewerLibrary.svelte");
 
-/** The page, as text, its spaces made single, and its buttons'. @param {string | null} copy */
-function said(copy) {
-  const { body } = render(page, { props: { copy } });
+/**
+ * The page, as text, its spaces made single, and its buttons'.
+ * @param {string | null} copy
+ * @param {string | null} from
+ */
+function said(copy, from = null) {
+  const { body } = render(page, { props: { copy, from } });
   const plain = (/** @type {string} */ html) =>
     html
       .replace(/<[^>]*>/g, "")
@@ -60,4 +64,14 @@ test("a copy from before the upgrade is told of only if there is one, and what n
   assert.match(text, /Don't put it in the library's place yourself, as that can spoil both\. Ask us how\./);
   assert.deepEqual(buttons, ["Get the newest version", "Quit", "Ask us how.", "Show the folder"]);
   assert.doesNotMatch(said(null).text, /copy/);
+});
+
+test("a copy updated from elsewhere is told where, and isn't sent to the site's downloads", () => {
+  const { text, buttons } = said(null, "the AUR");
+  assert.match(
+    text,
+    /Quit VODscribe, update it from the AUR, then start it again\. Your library opens as you left it\./,
+  );
+  assert.doesNotMatch(text, /install it/);
+  assert.deepEqual(buttons, ["Quit"]);
 });

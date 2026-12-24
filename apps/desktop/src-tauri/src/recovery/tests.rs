@@ -211,6 +211,20 @@ fn a_library_marked_for_a_newer_version_is_left_as_it_is() {
     }
 }
 
+/// With its library left closed, the app still says where its updates come
+/// from (setup.rs `updates_from`), which the screen asks instead of offering
+/// the site's downloads (packaging/README.md: "sends people there too").
+#[test]
+fn a_library_left_closed_still_says_where_updates_come_from() {
+    let folder = quit_with_a_vod();
+    vodscribe_core::testkit::newer_only(&folder.paths().db(), SOMEDAY);
+    let app = TestApp::on(folder);
+    assert!(app.handle().try_state::<AppState>().is_none(), "the app runs on it");
+    assert!(app.invoke("updates_from", json!({})).unwrap().is_null());
+    app.ships("updates-from", "the AUR");
+    assert_eq!(app.invoke("updates_from", json!({})).unwrap(), json!("the AUR"));
+}
+
 /// A library a newer version changed and didn't mark opens "as it is"
 /// (crates/core newer.rs), as one of this version's does, what's left in its
 /// folders tidied.

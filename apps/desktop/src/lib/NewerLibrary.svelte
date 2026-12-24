@@ -12,8 +12,9 @@
   import { SITE, SUPPORT } from "./links";
   import { theme } from "./theme.svelte";
 
-  /** `copy`: the library's copy from before the upgrade, by name, if there's one. */
-  let { copy }: { copy: string | null } = $props();
+  /** `copy`: the library's copy from before the upgrade, by name, if there's one.
+   *  `from`: where this copy of VODscribe gets its updates, if not from us (`api.updatesFrom`). */
+  let { copy, from }: { copy: string | null; from: string | null } = $props();
 
   onMount(() => {
     // The library's settings wait with it, so the system's theme.
@@ -36,10 +37,15 @@
   </p>
 
   <div class="choices">
-    <div class="choice">
-      <button class="primary" onclick={() => openUrl(SITE)}>Get the newest version</button>
-      <p class="muted">Quit VODscribe, install it, then start it again. Your library opens as you left it.</p>
-    </div>
+    {#if from}
+      <!-- The site's downloads aren't for this copy. -->
+      <p class="from">Quit VODscribe, update it from {from}, then start it again. Your library opens as you left it.</p>
+    {:else}
+      <div class="choice">
+        <button class="primary" onclick={() => openUrl(SITE)}>Get the newest version</button>
+        <p class="muted">Quit VODscribe, install it, then start it again. Your library opens as you left it.</p>
+      </div>
+    {/if}
     <div class="choice">
       <button onclick={() => api.quit()}>Quit</button>
       <p class="muted">Leaves the library as it is, for the newer version.</p>
@@ -108,6 +114,10 @@
   .choice p {
     margin: 4px 0 0;
     font-size: 13px;
+  }
+
+  .from {
+    margin: 0;
   }
 
   .ask {

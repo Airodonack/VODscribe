@@ -10,9 +10,15 @@
   // Asked once, before anything else: nothing shows until it's answered
   // (marked, for the tests to time).
   performance.mark("library-asked");
-  const asked = Promise.all([api.libraryProblem().catch(() => null), api.newerLibrary().catch(() => null)]).finally(
-    () => performance.mark("library-answered"),
+  const asked = Promise.all([api.libraryProblem().catch(() => null), needsNewer().catch(() => null)]).finally(() =>
+    performance.mark("library-answered"),
   );
+
+  /** The library that needs a newer version, if it does, with where this copy gets one (null: from us). */
+  async function needsNewer() {
+    const newer = await api.newerLibrary();
+    return newer && { copy: newer.copy, from: await api.updatesFrom().catch(() => null) };
+  }
 </script>
 
 <svelte:head>
@@ -23,7 +29,7 @@
   {#if error}
     <LibraryProblem {error} />
   {:else if newer}
-    <NewerLibrary copy={newer.copy} />
+    <NewerLibrary copy={newer.copy} from={newer.from} />
   {:else}
     <App />
   {/if}
