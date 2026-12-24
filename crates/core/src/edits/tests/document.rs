@@ -563,6 +563,24 @@ fn removing_all_of_a_groups_pieces_takes_the_group_too() {
     assert_eq!(groups, 0, "the emptied groups go, the one in the other too");
 }
 
+/// An opened group's last piece removed takes the group with it, so what's
+/// dropped next goes where it's dropped among the pieces that show (edits.rs
+/// `Db::remove_piece`: "and the group that leaves empty";
+/// `Db::remove_empty_groups`: "they show nowhere, but `place` would count
+/// them").
+#[test]
+fn a_group_s_last_piece_removed_takes_the_group_too() {
+    let (db, vod, edit) = with_edit();
+    let snippet = db.add_clip(vod, 1.0, 2.0, "Hello", true).unwrap().id;
+    db.add_group(edit, snippet, None).unwrap();
+    for (start, title) in [(10.0, "a"), (30.0, "b")] {
+        db.add_piece(edit, vod, (start, start + 5.0), title, None).unwrap();
+    }
+    db.remove_piece(db.edit_pieces(edit).unwrap()[0].id).unwrap();
+    db.add_piece(edit, vod, (50.0, 55.0), "between", Some(1)).unwrap();
+    assert_eq!(titles(&db, edit), ["a", "between", "b"]);
+}
+
 // Remove: a stretch of the timeline taken out.
 
 /// Pieces 10-19 s (0-9 s of the timeline), 100-110 s (9-19) and 200-210 s
@@ -1516,6 +1534,28 @@ fn undo_leaves_out_pieces_of_a_vod_deleted_since() {
     let pieces = db.edit_pieces(edit).unwrap();
     assert_eq!(pieces.iter().map(|p| (p.vod_id, p.start, p.end)).collect::<Vec<_>>(), [(x, 10.0, 20.0)]);
     assert_eq!(db.edit(edit, at_first()).unwrap().unwrap().title, "e");
+}
+
+/// Undo leaves out the group of a clip whose VOD was deleted since, too: left
+/// empty, a piece moved later with Ctrl+→ stayed where it was (edits.rs
+/// `Db::restore_edit`: "less pieces of a VOD since deleted, and the groups
+/// that leaves empty").
+#[test]
+fn undo_leaves_out_a_group_of_a_vod_deleted_since() {
+    let (db, x, edit) = with_edit();
+    let y = db.add_vod(&info("y")).unwrap().0.id;
+    let theirs = db.add_clip(y, 1.0, 2.0, "Theirs", true).unwrap().id;
+    db.add_group(edit, theirs, None).unwrap();
+    for (start, title) in [(10.0, "a"), (30.0, "b")] {
+        db.add_piece(edit, x, (start, start + 5.0), title, None).unwrap();
+    }
+    let state = db.edit_state(edit).unwrap().unwrap();
+    db.rename_edit(edit, "f").unwrap();
+    db.delete_vod(y).unwrap();
+    db.restore_edit(edit, &state).unwrap();
+    assert_eq!(titles(&db, edit), ["a", "b"]);
+    db.move_piece(db.edit_pieces(edit).unwrap()[0].id, 1).unwrap();
+    assert_eq!(titles(&db, edit), ["b", "a"]);
 }
 
 // The VODs edits use.

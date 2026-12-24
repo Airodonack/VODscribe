@@ -1698,7 +1698,8 @@ impl Db {
     /// Puts clip `id` back as `state` had it: its title, and its items in
     /// order (made anew, so with new ids), those of a VOD removed since with
     /// its video of the stretches kept of it (`Db::with_kept`), less pieces of
-    /// a VOD since deleted. An error if the clip's gone.
+    /// a VOD since deleted, and the groups that leaves empty. An error if the
+    /// clip's gone.
     pub fn restore_edit(&self, id: i64, state: &EditState) -> Result<()> {
         self.change(id, None, |db| {
             let state = &db.with_kept(state, false)?;
@@ -1727,6 +1728,7 @@ impl Db {
                 )?;
                 ids.push((made > 0).then(|| db.conn.last_insert_rowid()));
             }
+            db.remove_empty_groups(id)?;
             db.conn.execute("DELETE FROM marks WHERE clip_id = ?1", [id])?;
             for m in &state.marks {
                 if db.vod(m.vod_id)?.is_some() {
@@ -1975,13 +1977,7 @@ impl Db {
                     }
                 }
             }
-            // Groups emptied, from the innermost out.
-            while db.conn.execute(
-                "DELETE FROM items WHERE clip_id = ?1 AND kind = 'group'
-                 AND NOT EXISTS (SELECT 1 FROM items i WHERE i.parent = items.id)",
-                [edit],
-            )? > 0
-            {}
+            db.remove_empty_groups(edit)?;
             for id in &spent {
                 db.conn.execute("DELETE FROM marks WHERE id = ?1", [id])?;
             }
@@ -2019,12 +2015,27 @@ impl Db {
         Ok(true)
     }
 
+    /// Takes piece (or group) `id` out of its clip, and the group that
+    /// leaves empty.
     pub fn remove_piece(&self, id: i64) -> Result<()> {
         let Some(edit_id) = self.piece_edit(id)? else { return Ok(()) };
         self.change(edit_id, None, |db| {
             db.conn.execute("DELETE FROM items WHERE id = ?1", [id])?;
-            Ok(())
+            db.remove_empty_groups(edit_id)
         })
+    }
+
+    /// Takes the groups with nothing in them out of clip `clip`, from the
+    /// innermost out: they show nowhere, but `place` would count them among
+    /// the pieces the page shows. Part of a change.
+    fn remove_empty_groups(&self, clip: i64) -> Result<()> {
+        while self.conn.execute(
+            "DELETE FROM items WHERE clip_id = ?1 AND kind = 'group'
+             AND NOT EXISTS (SELECT 1 FROM items i WHERE i.parent = items.id)",
+            [clip],
+        )? > 0
+        {}
+        Ok(())
     }
 
     /// Takes several things out of edit `edit` at once, as one change: the
