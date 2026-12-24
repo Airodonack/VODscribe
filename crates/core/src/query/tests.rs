@@ -345,6 +345,15 @@ fn more_than_64_alternatives_are_refused() {
     assert!(parse(&both).unwrap().conjunctions().unwrap_err().contains("alternatives"));
 }
 
+/// "More words and phrases than this to find together are refused" (query.rs
+/// `MOST_PIECES`, 1,000 of them).
+#[test]
+fn more_than_1000_pieces_to_find_together_are_refused() {
+    let quoted = |n: usize| (0..n).map(|i| format!("\"w{i}\"")).collect::<Vec<_>>().join(" ");
+    assert_eq!(only(&quoted(1000)).pieces.len(), 1000);
+    assert!(parse(&quoted(1001)).unwrap().conjunctions().unwrap_err().contains("1,000"));
+}
+
 /// "Brackets inside each other deeper than this are refused" (query.rs `MOST_BRACKETS`,
 /// 32 of them): thousands pasted ran the parser out of stack, which aborts
 /// the app.

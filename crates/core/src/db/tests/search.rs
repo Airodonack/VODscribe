@@ -1013,6 +1013,20 @@ fn whatever_is_typed_is_searched_for_or_refused_with_a_message() {
     assert!(found > 1000 && refused > 1000, "some are searched for and some refused: {found} found, {refused} refused");
 }
 
+/// As many words as a search takes (query.rs `MOST_PIECES`), each said in the
+/// window, are found with the stack a test's thread has, which is what the
+/// app's searches have: 2 MB.
+#[test]
+fn the_most_words_a_search_takes_are_found_together() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    let words: Vec<String> = (0..crate::query::MOST_PIECES).map(|i| format!("w{i}")).collect();
+    say(&mut db, v, 0.0, &words.join(" "));
+    let quoted = words.iter().map(|w| format!("\"{w}\" ")).collect::<String>();
+    let r = find(&db, &format!("{quoted} within:1h"));
+    assert_eq!((r.hits.len(), r.query.error), (1, None));
+}
+
 /// The window is at most an hour, typed or the filter's: wider says so and
 /// finds nothing (query.rs, the doc comment of `MOST_WITHIN`: "The widest
 /// window, typed or the filter's: an hour"; `TOO_WIDE`).

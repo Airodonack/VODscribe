@@ -98,6 +98,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - T goes on with failed transcriptions. Over one that had failed or was paused it did nothing; such a part also has Retry or Resume in the transcript.
   - Paused downloads don't show 100%. A VOD paused just after its sound had come in looked done, with nothing transcribed.
   - Pause works when sound went missing. Pressed just as VODscribe found a VOD's downloaded sound gone, Pause and Cancel did nothing.
+  - Searches take up to 1,000 quoted words. A few thousand, all said within the window, closed VODscribe.
   - Searches with no words say so. Punctuation or an emoji typed with a name in From whom, or beside in:chat, listed everything; most emoji can't be searched for yet.
   - Search finds Korean and Greek. In Japanese and Chinese, a word is found only where a run without spaces begins.
   - Results stay under their own search. While the next one ran, the last one's results were shown for the new words, or as if from the VOD just opened.

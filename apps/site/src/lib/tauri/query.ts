@@ -19,6 +19,9 @@ export const TOO_WIDE = "within: is at most 1h.";
 /** More alternatives than this is refused rather than run one by one. */
 const MOST_ALTERNATIVES = 64;
 
+/** More words and phrases than this to find together are refused. */
+const MOST_PIECES = 1000;
+
 /** Brackets inside each other deeper than this are refused. */
 export const MOST_BRACKETS = 32;
 
@@ -235,6 +238,8 @@ function alternatives(node: Node): Conjunction[] {
         const next = alternatives(item);
         if (out.length * next.length > MOST_ALTERNATIVES) throw new QueryError(tooMany());
         out = out.flatMap((a) => next.map((b) => both(a, b)));
+        if (out.some((c) => c.pieces.length > MOST_PIECES))
+          throw new QueryError("This search has more than 1,000 words and phrases to find together; use fewer.");
       }
       return out;
     }

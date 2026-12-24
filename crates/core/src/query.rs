@@ -39,6 +39,12 @@ pub const TOO_WIDE: &str = "within: is at most 1h.";
 /// refused rather than run one by one.
 const MOST_ALTERNATIVES: usize = 64;
 
+/// More words and phrases than this to find together are refused: matching
+/// goes down one level of recursion for each (`Stream::assign`), and some
+/// thousands found in one window would run out of stack, which aborts the
+/// app.
+pub(crate) const MOST_PIECES: usize = 1000;
+
 /// Brackets inside each other deeper than this are refused: the parser goes
 /// down one level of recursion per bracket, and thousands of them would run
 /// out of stack, which aborts the app.
@@ -292,6 +298,9 @@ fn alternatives(node: &Node) -> Result<Vec<Conjunction>, String> {
                     return Err(too_many());
                 }
                 out = out.iter().flat_map(|a| next.iter().map(|b| a.clone().and(b))).collect();
+                if out.iter().any(|c| c.pieces.len() > MOST_PIECES) {
+                    return Err("This search has more than 1,000 words and phrases to find together; use fewer.".into());
+                }
             }
             Ok(out)
         }

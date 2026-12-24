@@ -276,6 +276,12 @@ test("more than 64 alternatives are refused", () => {
   assert.match(alternativesError(`(${ors("a", 8)}) (${ors("b", 9)})`), /alternatives/);
 });
 
+test("more than 1,000 pieces to find together are refused", () => {
+  const quoted = (/** @type {number} */ n) => Array.from({ length: n }, (_, i) => `"w${i}"`).join(" ");
+  assert.equal(only(quoted(1000)).pieces.length, 1000);
+  assert.match(alternativesError(quoted(1001)), /1,000/);
+});
+
 test("brackets deep inside each other are refused", () => {
   const nested = (/** @type {number} */ n) => `${"(".repeat(n)}a${")".repeat(n)}`;
   assert.equal(alternatives(nested(MOST_BRACKETS)).length, 1);
