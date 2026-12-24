@@ -1,16 +1,20 @@
-// The edit view's script (EditView.svelte) as it is but for its markup, there
-// being no page to draw it on here, with the real stores, api.ts and player's
-// page side (editPlayer.ts, nativeDriver.ts), and the shell faked.
+// The edit view's script (EditView.svelte), and its timeline's (Scrubber.svelte),
+// as they are but for their markup, there being no page to draw it on here,
+// with the real stores, api.ts and player's page side (editPlayer.ts,
+// nativeDriver.ts), and the shell faked.
 // node --test apps/desktop/src/lib/EditView.test.mjs
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { afterEach, test } from "node:test";
 
-/** What a spec looks at in it. */
-const look = `{ lane: () => lane, pending: () => pending, togglePlay, seekTo, moveCurrent, onKey,
+/** What a spec looks at in each. */
+const looks = {
+  EditView: `{ lane: () => lane, pending: () => pending, togglePlay, seekTo, moveCurrent, onKey, onpiece,
   sized: () => (hostSize = { width: 640, height: 360 }),
   // The picture's frame, there once the edit is (its markup's \`{#if edit}\`).
-  drawn: () => void (host = edit ? {} : undefined) }`;
+  drawn: () => void (host = edit ? {} : undefined) }`,
+  Scrubber: `{ press: (held) => void (drag = held), held: () => drag, onUp }`,
+};
 const component = "export default function Part() {}";
 const fakes = {
   "@tauri-apps/api/core": `export const invoke = (...a) => globalThis.shell.invoke(...a);
@@ -25,7 +29,7 @@ import { existsSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { readFile } from "node:fs/promises";
 import { compile, compileModule } from ${JSON.stringify(import.meta.resolve("svelte/compiler"))};
-const fakes = ${JSON.stringify(fakes)}, look = ${JSON.stringify(look)}, component = ${JSON.stringify(component)};
+const fakes = ${JSON.stringify(fakes)}, looks = ${JSON.stringify(looks)}, component = ${JSON.stringify(component)};
 const code = (source) => ({ url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true });
 export async function resolve(specifier, context, next) {
   if (fakes[specifier]) return code(fakes[specifier]);
@@ -47,11 +51,11 @@ export async function load(url, context, next) {
   const module = (source) => ({ format: "module", source, shortCircuit: true });
   if (url.endsWith(".svelte")) {
     const source = await readFile(new URL(url), "utf8");
-    const own = url.endsWith("/EditView.svelte");
+    const look = looks[url.match(/([^/]*)\\.svelte$/)[1]];
     const script = source.match(/<script lang="ts">([^]*?)<\\/script>/)[1];
     const parts = (source.match(/<script (lang="ts" module|module lang="ts")>[^]*?<\\/script>/) ?? [""])[0];
-    if (!own && !parts) return module(component);
-    const text = parts + '<script lang="ts">' + (own ? script + "\\nexport const look = " + look : "") + "</script>";
+    if (!look && !parts) return module(component);
+    const text = parts + '<script lang="ts">' + (look ? script + "\\nexport const look = " + look : "") + "</script>";
     return module(compile(text, { filename: url, generate: "client" }).js.code);
   }
   if (!url.endsWith(".ts")) return next(url, context);
@@ -65,7 +69,8 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 const page = globalThis;
 page.requestAnimationFrame = () => 0;
 page.cancelAnimationFrame = () => {};
-page.window = { addEventListener() {}, removeEventListener() {} };
+const events = { addEventListener() {}, removeEventListener() {} };
+page.window = { ...events, matchMedia: () => ({ ...events, matches: false }) };
 page.ResizeObserver = class {
   observe() {}
   disconnect() {}
@@ -78,6 +83,7 @@ const app = {
   3: [],
   4: [41, 42, 43].map((id, i) => ({ id, vod_id: 7, start: i * 60, end: i * 60 + 60 })),
   5: [{ id: 51, vod_id: 7, start: 0, end: 60 }],
+  6: [],
 };
 /** 5 is a clip of VOD 7's clip bar. @param {number} id */
 const edit = (id) => ({
@@ -102,7 +108,7 @@ let seq = 0;
 const status = (time, playing) => ({ seq: ++seq, time, playing, running: playing, speed: 1, shown: time, fps: 30 });
 /** @type {Record<string, (args: any) => unknown>} */
 const commands = {
-  list_edits: () => [1, 2, 3, 4].map(edit),
+  list_edits: () => [1, 2, 3, 4, 6].map(edit),
   get_edit: ({ id }) => ({ edit: edit(id), pieces: app[id] }),
   move_piece({ id, index }) {
     app[4] = app[4].filter((p) => p.id !== id).toSpliced(index, 0, ...app[4].filter((p) => p.id === id));
@@ -138,6 +144,7 @@ const { effect_root } = await import(/** @type {string} */ ("svelte/internal/cli
 const { edits } = await import("./edits.svelte.ts");
 const { nav } = await import("./nav.svelte.ts");
 const { default: EditView } = await import("./EditView.svelte");
+const { default: Scrubber } = await import("./Scrubber.svelte");
 edits.start();
 await settle();
 
@@ -276,4 +283,94 @@ test("a clip of a clip bar has a player, however late its details are read", asy
   look.drawn();
   await settle();
   assert.equal(asked[0], "open 5 at 0");
+});
+
+/** Edit 6's pieces: a group of `inside`, then a piece; under new ids each time, as an undo puts them back
+ *  (crates/core edits.rs `restore_edit`). @param {number[][]} inside */
+function putBack(inside) {
+  const group = { id: ++lastId, title: "Goal" };
+  const piece = (/** @type {number[]} */ [start, end], /** @type {{ id: number, title: string } | null} */ group) => ({
+    id: ++lastId,
+    vod_id: 7,
+    title: "",
+    start,
+    end,
+    group,
+  });
+  app[6] = [...inside.map((range) => piece(range, group)), piece([200, 260], null)];
+}
+let lastId = 60;
+
+// Source: edits.svelte.ts `openGroup` ("Closed once it's gone") and `idNow`.
+test("a group that's open stays open over an undo, till it's gone", async () => {
+  putBack([
+    [0, 60],
+    [60, 100],
+  ]);
+  const look = await open(6);
+  const bands = () => look.lane().map((/** @type {import("./Scrubber.svelte").LanePiece} */ b) => !!b.inGroup);
+  assert.deepEqual(bands(), [false, false], "closed, the group is one band");
+  look.onpiece.open(app[6][0].group.id);
+  assert.deepEqual(bands(), [true, true, false]);
+  for (const [what, end] of /** @type {const} */ ([
+    ["a chapter's undone", 100],
+    ["a trim in it's undone", 120],
+  ])) {
+    putBack([
+      [0, 60],
+      [60, end],
+    ]);
+    edits.reload(6);
+    await settle();
+    assert.deepEqual(bands(), [true, true, false], what);
+  }
+  putBack([]);
+  edits.reload(6);
+  await settle();
+  assert.deepEqual([bands(), edits.openGroup], [[false], null]);
+});
+
+// Source: Scrubber.svelte: "The piece held is gone, or an undo put it back under a new id: let go".
+test("a piece or its edge held as an undo puts the pieces back is let go of, and nothing's changed", async () => {
+  putBack([]);
+  await open(6);
+  const endView = end;
+  /** @type {any[]} */
+  const said = [];
+  const note =
+    (/** @type {string} */ what) =>
+    (/** @type {any[]} */ ...of) =>
+      void said.push([what, ...of]);
+  /** @type {any} */
+  let shown;
+  const props = {
+    get pieces() {
+      return edits.pieces.map(({ id, start, end }) => ({ id, start, end, label: "" }));
+    },
+    onpiece: { move: note("move"), resize: note("resize"), handled: note("handled"), resizing: note("resizing") },
+    onseek: note("seek"),
+    duration: 60,
+    time: 0,
+  };
+  // (The page while a drag is on: marked as such.)
+  page.document = { body: { classList: { add() {}, remove() {} } } };
+  const endBar = effect_root(() => void (shown = /** @type {any} */ (Scrubber)(null, props)));
+  end = () => (endBar(), endView(), void delete page.document);
+  const range = { start: 200, end: 260, max: null };
+  for (const drag of [
+    { kind: "piece", x: 0, dx: 9, to: 1, moved: true },
+    { kind: "resize", side: "end", x: 0, from: range, start: 200, end: 230, moved: true },
+  ]) {
+    said.length = 0;
+    const { id } = edits.pieces[0];
+    shown.look.press({ ...drag, id });
+    await settle();
+    assert.ok(shown.look.held(), "held");
+    putBack([]);
+    edits.reload(6);
+    await settle();
+    assert.equal(shown.look.held(), null, drag.kind);
+    shown.look.onUp();
+    assert.deepEqual(said, drag.kind === "resize" ? [["resizing", id, "end", null]] : []);
+  }
 });

@@ -237,13 +237,7 @@
     player?.togglePlay();
   };
 
-  /** The group opened (double-clicked): its pieces show, move and go one by
-   *  one, among themselves. */
-  let openGroup = $state<number | null>(null);
-  // Gone (removed, undone): closed.
-  $effect(() => {
-    if (openGroup !== null && !pieces.some((p) => p.group?.id === openGroup)) openGroup = null;
-  });
+  const openGroup = $derived(edits.openGroup);
   /** What `piece` moves, shows and goes as: the group it's in (a clip
    *  dropped into the edit), unless that's open, or itself. */
   const unitOf = (piece: EditPiece) => (piece.group && piece.group.id !== openGroup ? piece.group.id : piece.id);
@@ -501,7 +495,7 @@
       return;
     }
     if (isEscape(e) && openGroup !== null) {
-      openGroup = null;
+      edits.openGroup = null;
     } else if ((is(e, "edit.remove") || is(e, "clips.remove")) && snippets.size) {
       // What's picked on the timeline and in the clip bar goes, at once.
       if (!e.repeat) removeChosen();
@@ -754,8 +748,8 @@
     },
     open(id: number) {
       const piece = pieces.find((p) => p.id === id);
-      if (piece?.group && piece.group.id === openGroup) openGroup = null;
-      else if (pieces.some((p) => p.group?.id === id)) openGroup = id;
+      if (piece?.group && piece.group.id === openGroup) edits.openGroup = null;
+      else if (pieces.some((p) => p.group?.id === id)) edits.openGroup = id;
     },
     resize: (id: number, start: number, end: number, side: "start" | "end") => trimEdge(id, { start, end }, side),
     handled: (id: number, side: "start" | "end") => edgeHandled(id, side),

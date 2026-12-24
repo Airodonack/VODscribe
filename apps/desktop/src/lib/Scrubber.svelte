@@ -532,6 +532,14 @@
     e.preventDefault();
   }
 
+  // The piece held is gone, or an undo put it back under a new id: let go, and nothing of it changed.
+  $effect(() => {
+    const held = drag?.kind === "piece" || drag?.kind === "resize" ? drag : null;
+    if (!held || pieces?.some((p) => p.id === held.id)) return;
+    untrack(() => held.kind === "resize" && onpiece?.resizing?.(held.id, held.side, null));
+    drag = null;
+  });
+
   // Gone while a piece's edge is held (its edit left, or emptied by an undo): let go.
   onDestroy(() => {
     if (drag?.kind === "resize") onpiece?.resizing?.(drag.id, drag.side, null);

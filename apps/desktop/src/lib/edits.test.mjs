@@ -191,6 +191,40 @@ test("an answer that comes after a later change's leaves that one's pieces", asy
   assert.deepEqual(shown(), [53]);
 });
 
+// Source: edits.svelte.ts `idNow` ("the one that holds the same, or else the one the undo changed"): crates/core
+// edits.rs `restore_edit` makes them all anew.
+test("over an undo, the piece whose edge , and . move is the one that was held", async () => {
+  heard.edit(edit(7, "none"));
+  const [a, b, c] = [
+    [0, 10],
+    [20, 30],
+    [40, 50],
+  ];
+  let id = 100;
+  /** @param {number[][]} ranges */
+  const show = async (ranges) => {
+    edits.reload(7);
+    const pieces = ranges.map(([start, end]) => ({ id: ++id, vod_id: 1, title: "", group: null, start, end }));
+    answer("getEdit", { edit: edit(7, "none"), pieces });
+    await settle();
+    return pieces.map((p) => p.id);
+  };
+  for (const [what, was, held, now, then] of /** @type {[string, number[][], number, number[][], number | null][]} */ ([
+    ["a mark's undone", [a, b, c], 1, [a, b, c], 1],
+    ["its trim's undone", [a, [20, 25], c], 1, [a, b, c], 1],
+    ["another's trim is undone", [a, [20, 25], c], 2, [a, b, c], 2],
+    ["its move's undone", [b, a, c], 0, [a, b, c], 1],
+    ["it's the second of two alike", [a, a, b], 1, [a, a, c], 1],
+    ["its split's undone", [a, [20, 25], [25, 30]], 1, [a, b], null],
+    ["it's gone again", [a, b, c], 1, [a, c], null],
+  ])) {
+    edits.openEdit(7);
+    cuts.piece = (await show(was))[held];
+    const ids = await show(now);
+    assert.equal(cuts.piece, then === null ? null : ids[then], what);
+  }
+});
+
 // Source: edits.svelte.ts `removeFrom`: "or edit `id`, open when Ctrl+X copied it".
 test("a stretch cut from an edit left meanwhile goes from that edit, the open one's pieces as they were", async () => {
   heard.edit(edit(6, "none"));
