@@ -172,15 +172,15 @@
             <button
               class="icon"
               onclick={() => toggleShown(layer)}
-              disabled={!layer.visible && !layers.canShowMore(vod)}
-              aria-pressed={layer.visible}
-              title={layer.visible
+              disabled={!isShown && !layers.canShowMore(vod)}
+              aria-pressed={isShown}
+              title={isShown
                 ? "Hide from the timeline"
                 : layers.canShowMore(vod)
                   ? "Show on the timeline"
                   : `${MAX_VISIBLE} layers show at once; hide one first`}
             >
-              <Icon name={layer.visible ? "eye" : "eye-off"} size={15} />
+              <Icon name={isShown ? "eye" : "eye-off"} size={15} />
             </button>
             <button class="icon" onclick={() => layers.remove(layer.id)} title="Delete this layer">
               <Icon name="trash" size={14} />

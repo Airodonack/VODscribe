@@ -32,6 +32,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Chapters aren't removed so easily. Dragged along the timeline, one pulled some 30 pixels up from its lane was removed at the release, as a cut is at 60.
   - Right-clicking the transcript's strip scrolls nothing. The transcript jumped there, then followed the pointer over the strip until a click.
   - Pieces move past an open group. With a group's pieces shown one by one, Ctrl+← (⌘← on a Mac) moved a piece after it later or not at all, and a drag could land it places off.
+  - A layer's eye tells whether it's drawn. Past the three shown at once, a layer looked shown, and pressing its eye changed nothing on the timeline.
   - Timeline drags no longer leap ahead. Zoomed in, a drag near the timeline's right end jumped nearly a whole view with every move, and a cut or chapter could land far from where you let go.
   - Late sound stays with its picture. Sound that starts after the picture, as in some recordings, or has a part missing was heard early from there on, until the next seek.
   - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.
