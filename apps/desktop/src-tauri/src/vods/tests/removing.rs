@@ -1395,6 +1395,30 @@ fn a_vod_removed_with_its_video_and_added_back_is_offered_its_vodscription_again
     assert_eq!(app.heard("annotations-found"), [json!(id), json!(id)], "not offered again once added back");
 }
 
+/// The link of a VOD just removed, added again, waits for what's left of the
+/// VOD to be cleared away: canceled meanwhile, its site already asked, it
+/// isn't added (vods.rs `add_to_library`: "unless `cancel` is set by the time
+/// what was left of it is cleared away"; CHANGELOG.md, 0.3.0: "Links and files
+/// being added show in the library right away, with a spinner, and ✕ cancels
+/// one.").
+#[test]
+fn an_add_canceled_while_the_vod_removed_before_is_cleared_away_is_not_added() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    app.says(vod.id, 12.0, "The Eagle has landed");
+    let between = Gate::new();
+    app.holds_erasures(&between);
+    remove(&app, vod.id);
+    between.reached();
+    let (handle, link) = (app.handle().clone(), vod.info.url.clone());
+    let adding = std::thread::spawn(move || tauri::async_runtime::block_on(add_vod(handle, link, Some(3))));
+    eventually("the add asks the erasure to end", || !app.state().sweeper.erases(vod.id));
+    app.invoke("cancel_add", json!({ "ticket": 3 })).unwrap();
+    between.open();
+    assert_eq!(adding.join().unwrap().err().as_deref(), Some("canceled"));
+    assert_eq!(listed(&app), Vec::<i64>::new());
+}
+
 /// A VOD an older version added back after it was removed with its video
 /// while an edit used it is listed and still gone, as 0.7.3 left it (its
 /// `add_vod` listed it again, leaving it gone): from the next start it's a

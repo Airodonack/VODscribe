@@ -281,6 +281,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Channel links are refused at once. Each of a channel's or playlist's videos was looked up first, for minutes, and the link refused as private if one of them was.
   - Links pasted together are all added. Only the first of several went in, with no word of the others; those that fail now stay in the box.
   - Links waiting to be added survive quitting. Those of many dropped or pasted at once, and files too, are added at the next start.
+  - Canceled links stay out. One whose VOD had just been removed could still be added after its ✕ was pressed.
   - Added back VODs stay in the list. One added back just as its removal ended could vanish from it till the next start.
   - Added back VODs play in edits again. A VOD removed with its video while an edit used it stayed a gap there, without its chat, after it was added back.
   - VODs no longer show another's picture. A VOD whose video isn't here could play and render another's, where a clip in its clip bar was changed to begin with that one.

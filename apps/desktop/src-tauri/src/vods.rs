@@ -92,7 +92,7 @@ pub(crate) async fn add_vod(app: AppHandle, url: String, ticket: Option<u64>) ->
         }
         let info = info?;
 
-        let (vod, created) = add_to_library(&task_app, &info, None)?;
+        let (vod, created) = add_to_library(&task_app, &info, None, &cancel)?;
         if created {
             // Hand the resolved info to the worker so a transcription asked
             // for soon doesn't probe again. Only a shortcut: if the file can't
@@ -248,7 +248,7 @@ fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vo
             let url = named.filter(|p| p.is_file()).map_or(info.url.clone(), |p| p.to_string_lossy().into_owned());
             (state.db.lock().unwrap().add_received(&fetch::VodInfo { url, ..info.clone() })?, true)
         }
-        false => add_to_library(app, &info, Some(&info.url))?,
+        false => add_to_library(app, &info, Some(&info.url), &AtomicBool::new(false))?,
     };
     let Some(ext) = canonical.extension().and_then(|e| e.to_str()).filter(|_| received) else {
         return Ok((vod, created));
@@ -281,9 +281,18 @@ fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vo
 
 /// Adds a VOD (a file at `source`, if given), in one transaction; one
 /// already there is left as it is. Nothing is transcribed till asked for.
-/// One removed is added back as `add_with` says.
-fn add_to_library(app: &AppHandle, info: &fetch::VodInfo, source: Option<&str>) -> anyhow::Result<(Vod, bool)> {
+/// One removed is added back as `add_with` says, unless `cancel` is set by the
+/// time what was left of it is cleared away, which can take a while.
+fn add_to_library(
+    app: &AppHandle,
+    info: &fetch::VodInfo,
+    source: Option<&str>,
+    cancel: &AtomicBool,
+) -> anyhow::Result<(Vod, bool)> {
     add_with(app, &info.platform, &info.platform_id, |db| {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(vodscribe_core::Canceled.into());
+        }
         let (vod, created) = db.add_vod(info)?;
         if created && let Some(source) = source {
             db.set_source_path(vod.id, source)?;
