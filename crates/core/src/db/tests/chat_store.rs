@@ -126,6 +126,35 @@ fn when_a_vod_started_goes_by_the_messages_its_fetch_fetched_itself() {
     assert!(store.starts.is_empty(), "starting over");
 }
 
+/// Once another chat is the VOD's, or the VOD is gone, a fetch of its chat changes nothing more, whatever it's at
+/// (db.rs `LibraryChat`: "Another chat become the VOD's meanwhile (an import's) ends the fetch, which writes nothing
+/// more"): each of its writes is refused as one stopped.
+#[test]
+fn a_fetchs_writes_are_refused_once_another_chat_is_the_vods() {
+    let (mut db, a, b) = two_vods();
+    db.set_chat(a, &[event(1.0, "Cy", "Cy is gifting a Tier 1 Sub", Kind::Gift, Some(1.0)), message(2.0, "v", "hi")])
+        .unwrap();
+    let lock = std::sync::Mutex::new(db);
+    let all = || {
+        let lines = lock.lock().unwrap().chat(a).unwrap();
+        lines.into_iter().map(|l| (l.time, l.author, l.kind)).collect::<Vec<_>>()
+    };
+    let before = all();
+    let refused = |result: Result<()>| assert!(result.is_err_and(|e| crate::is_canceled(&e)));
+    let mut store = LibraryChat { db: &lock, vod_id: a, on_save: Box::new(|| {}), starts: Vec::new() };
+    let gifts: Vec<_> = store.of_kind(Kind::Gift).unwrap().into_iter().map(|(id, _)| id).collect();
+    refused(store.save(&[message(3.0, "v", "late")], &[3.0]));
+    refused(store.drop_range(0.0, 10.0));
+    refused(store.demote(&gifts));
+    refused(store.clear());
+    assert_eq!(all(), before);
+    assert_eq!(lock.lock().unwrap().chat_slices(a).unwrap(), None);
+
+    lock.lock().unwrap().delete_vod(b).unwrap();
+    let mut store = LibraryChat { db: &lock, vod_id: b, on_save: Box::new(|| {}), starts: Vec::new() };
+    refused(store.save(&[message(3.0, "v", "late")], &[3.0]));
+}
+
 /// What the transcript view shows of a chat: for each of its rows' stretches, the first messages and how many there
 /// are, the stretch's end left out (db.rs `chat_windows`: "For each stretch of VOD `vod_id` (from, to: seconds, the
 /// end left out), its first `cap` messages and how many it has").

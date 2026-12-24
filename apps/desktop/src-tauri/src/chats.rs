@@ -95,8 +95,12 @@ fn fetch(app: &AppHandle, id: i64) {
     drop(store);
     *state.chat.current.lock().unwrap() = None;
     let db = state.db.lock().unwrap();
-    // The VOD may have been deleted meanwhile, which is no error. A failure
-    // keeps what was saved, and where it got to, for the next try.
+    // Another chat may have become the VOD's meanwhile (an import's), or the
+    // VOD been deleted: then how this fetch ended says nothing of it.
+    if !db.awaits_chat(id).unwrap_or(true) {
+        return;
+    }
+    // A failure keeps what was saved, and where it got to, for the next try.
     let saved = match result {
         // A chat that says when the VOD started says it best (`db::MIGRATE_V33`).
         Ok(true) => started.map_or(Ok(()), |secs| db.set_chat_start(id, secs)).and_then(|()| db.finish_chat(id)),

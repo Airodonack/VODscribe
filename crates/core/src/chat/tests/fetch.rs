@@ -590,6 +590,85 @@ fn a_chats_fetch_stopped_ends_though_the_site_has_more() {
     assert!(count(&db, id) >= 9, "what came in kept");
 }
 
+// A chat imported during a fetch.
+
+/// VOD `id`'s chat becomes an import's, one message, while `fetch` (given its stop) is held at `held` with some of
+/// the site's in; with `stopped`, the fetch is stopped then, as the app does just after. The fetch ends as one
+/// stopped, and the VOD's chat is the import's alone, got, with no fetch to carry on.
+fn an_import_overtakes(
+    db: &Mutex<Db>,
+    id: i64,
+    held: &Gate,
+    stopped: bool,
+    fetch: impl FnOnce(&AtomicBool) -> Result<bool> + Send,
+) {
+    let stop = AtomicBool::new(false);
+    let fetched = std::thread::scope(|s| {
+        let fetching = s.spawn(|| fetch(&stop));
+        held.reached();
+        db.lock().unwrap().set_chat(id, &[message(2.5, "first!", FAKE_START + 2.5)]).unwrap();
+        stop.store(stopped, Ordering::Relaxed);
+        held.open();
+        fetching.join().unwrap()
+    });
+    assert_eq!(kept(db, id), [(us(2.5), "first!".to_string())], "stopped: {stopped}");
+    assert_eq!(slices_kept(db, id), None, "stopped: {stopped}");
+    assert!(fetched.is_err_and(|e| crate::is_canceled(&e)), "stopped: {stopped}");
+}
+
+/// A chat an import brings while Twitch's is being fetched is the VOD's from then on, before the fetch has heard to
+/// stop and after: what the fetch had got and not kept yet doesn't join it (db.rs `LibraryChat`: "Another chat
+/// become the VOD's meanwhile (an import's) ends the fetch, which writes nothing more").
+#[test]
+fn a_chat_imported_during_a_twitch_fetch_is_left_as_it_is() {
+    let all: Vec<_> = (0..200).map(|n| fake(n, 1)).collect();
+    for stopped in [true, false] {
+        let number = own_twitch_number();
+        // Its first page in, the second held.
+        let (net, second) = (Net::new(), Gate::new());
+        let held = second.clone();
+        let chat = TwitchChat::of(comments(&all)).failing(move |n| {
+            if n == 1 {
+                held.wait();
+            }
+            false
+        });
+        net.twitch_comments(&number, &chat);
+        let info = twitch_vod(&number, Some(200.0));
+        let (db, id) = library_of(&info);
+        an_import_overtakes(&db, id, &second, stopped, |stop| fetched_with_progress(&info, &db, id, stop).0);
+    }
+}
+
+/// As `a_chat_imported_during_a_twitch_fetch_is_left_as_it_is`, on Kick.
+#[test]
+fn a_chat_imported_during_a_kick_fetch_is_left_as_it_is() {
+    let all = spread(100, 500.0);
+    for stopped in [true, false] {
+        let (vod, history) = kick_of_own(500.0, &all);
+        let (net, later) = (Net::new(), Gate::new());
+        net.kick_vod(&vod);
+        net.holds(&format!("{history}{}", cursor_at(&all[50].1)), &later);
+        let info = kick_vod(&vod, 500.0);
+        let (db, id) = library_of(&info);
+        an_import_overtakes(&db, id, &later, stopped, |stop| fetched_with_progress(&info, &db, id, stop).0);
+    }
+}
+
+/// As `a_chat_imported_during_a_twitch_fetch_is_left_as_it_is`, on YouTube, yt-dlp ending just after the import.
+#[test]
+fn a_chat_imported_during_a_youtube_fetch_is_left_as_it_is() {
+    for stopped in [true, false] {
+        let youtube = YouTube::new();
+        youtube.serves_three();
+        let writing = Gate::new();
+        youtube.fake.holds_chat(&writing);
+        let (db, id) = library_of(&youtube.info);
+        an_import_overtakes(&db, id, &writing, stopped, |stop| youtube.fetch(&db, id, stop, || {}, |_| {}));
+        assert_eq!(youtube.left(), 0);
+    }
+}
+
 /// A fetch an older version left unfinished starts over, since that version cleared the chat but not where this
 /// one's slices got to (db.rs `chat_slices`: "None if a version before 0.3.0 has fetched since (it writes
 /// `chat_resume`, which this one only ever clears): it cleared the chat but not the slices, which no longer describe
@@ -632,6 +711,8 @@ fn a_chat_fetched_again_replaces_the_old_one() {
         let old = message(5.0, "removed by moderators", 0.0);
         db.lock().unwrap().set_chat(id, &[old.clone(), ChatMessage { time: 6000.0, ..old.clone() }]).unwrap();
         db.lock().unwrap().set_chat(other, &[old]).unwrap();
+        // Asked for again, as the app does before it fetches one it has.
+        db.lock().unwrap().set_chat_status(id, crate::db::ChatStatus::Pending, None).unwrap();
         assert!(fetched(&info, &db, id).unwrap());
         assert_eq!(kept(&db, id), every(&all), "{}", info.platform);
         let db = db.lock().unwrap();
@@ -1036,6 +1117,27 @@ fn removing_a_vod_stops_its_youtube_chats_download() {
         assert!(fetching.join().unwrap().is_err_and(|e| crate::is_canceled(&e)));
         assert!(stopped.elapsed() < Duration::from_secs(1), "{:?} after the stop", stopped.elapsed());
     });
+}
+
+/// A YouTube chat's fetch stopped as yt-dlp ends stops too, and doesn't go on to read what yt-dlp wrote (chat.rs
+/// `fetch_youtube`: "`cancel` stops yt-dlp and the reading").
+#[test]
+fn a_youtube_chats_fetch_stopped_as_its_download_ends_is_stopped() {
+    let youtube = YouTube::new();
+    youtube.serves_three();
+    let writing = Gate::new();
+    youtube.fake.holds_chat(&writing);
+    let (db, id) = library_of(&youtube.info);
+    let cancel = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let fetching = s.spawn(|| youtube.fetch(&db, id, &cancel, || {}, |_| {}));
+        writing.reached();
+        cancel.store(true, Ordering::Relaxed);
+        writing.open();
+        assert!(fetching.join().unwrap().is_err_and(|e| crate::is_canceled(&e)));
+    });
+    assert!(count(&db, id) < 3, "the rest left unread");
+    assert_eq!(youtube.left(), 0);
 }
 
 /// A YouTube chat's download leaves no files behind, stopped or done (lib.rs `Paths::temp_chat`: "Where VOD

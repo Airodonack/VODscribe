@@ -68,7 +68,8 @@ async fn import(
     // transcript it doesn't bring back.
     state.history.forget(Doc::Vod(vod.id));
     if brings_chat {
-        // A fetch of the site's chat under way would add to the one imported.
+        // A fetch of the site's chat under way has nothing left to do: it can't
+        // write over the one imported (`LibraryChat`).
         state.chat.stop(vod.id);
     } else if created && vod.chat == vodscribe_core::db::ChatStatus::Pending {
         // No chat came with it: fetched from the site, as for a VOD added by its link.

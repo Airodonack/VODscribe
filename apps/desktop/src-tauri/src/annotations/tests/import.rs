@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use vodscribe_core::chat::{ChatMessage, ChatPart, Kind};
 use vodscribe_core::db::ChatStatus;
+use vodscribe_core::testkit::sites::TwitchChat;
 use vodscribe_core::testkit::{Gate, Reply, TempDir, eventually, yt_dlp};
 
 use crate::testkit::TestApp;
@@ -163,7 +164,7 @@ fn downloading_chat(app: &TestApp, vod_id: i64) -> bool {
     std::path::PathBuf::from(format!("{}.live_chat.json.part", app.paths().temp_chat(vod_id).display())).exists()
 }
 
-/// app annotations.rs `import` ("A fetch of the site's chat under way would add to the one imported"): a
+/// app annotations.rs `import` ("A fetch of the site's chat under way has nothing left to do"): a
 /// chat imported while the site's is being fetched stops that fetch, which leaves nothing, and the VOD's
 /// chat is the import's.
 #[test]
@@ -180,7 +181,6 @@ fn a_chat_imported_stops_a_fetch_of_the_sites_chat_under_way() {
 /// As `a_chat_imported_stops_a_fetch_of_the_sites_chat_under_way`, with the site's chat ending just after
 /// the import (yt-dlp let go at once): the fetch still stops, and the VOD's chat is the import's.
 #[test]
-#[ignore = "disagreement: a YouTube chat fetch whose yt-dlp ends before its next stop poll finishes and replaces the imported chat"]
 fn a_chat_imported_as_the_sites_chat_ends_is_still_the_vods_chat() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "a1stopchat2", "A stream", 60.0);
@@ -190,6 +190,40 @@ fn a_chat_imported_as_the_sites_chat_ends_is_still_the_vods_chat() {
     // The queue fetches one chat at a time: the next VOD's done, the stopped one has ended.
     serves_chat(&app, "a1nextchat1");
     let next = imported(&app, &vodscription("a1nextchat1", "Middle"), None);
+    eventually("the next VOD's chat fetched", || chat(&app, next).is_some());
+    assert_eq!(chat(&app, vod.id), Some(vec!["first!".to_string()]));
+}
+
+/// chats.rs `fetch` ("Another chat may have become the VOD's meanwhile (an import's), or the VOD been deleted: then
+/// how this fetch ended says nothing of it"): a fetch that fails once an import's chat is in, before the import
+/// has stopped it, leaves the VOD's chat got, not failed.
+#[test]
+fn a_fetch_that_fails_as_a_chat_is_imported_leaves_the_vods_chat_the_imports() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("twitch", "9600001", "A stream", 60.0);
+    let asked = Gate::new();
+    let held = asked.clone();
+    app.net.replies("https://gql.twitch.tv/gql", move |request| {
+        let body = request.json()?;
+        let ours = body.pointer("/variables/id").and_then(Value::as_str) == Some("9600001");
+        (ours && body["query"].as_str()?.contains("comments(")).then(|| {
+            held.wait();
+            Reply::json(&json!({ "data": { "video": null } }))
+        })
+    });
+    app.net.twitch_comments("9600001", &TwitchChat::of(Vec::new()));
+    app.fetches_chats();
+    asked.reached();
+    // The library's part of an import alone: the moment before the command stops the fetch.
+    let mut file = vodscription("9600001", "Middle");
+    file["source"]["platform"] = "twitch".into();
+    let file = vodscribe_core::annotations::from_value(file).unwrap();
+    let (at, _) = app.db().import_annotations(&file, Some(&[message(2.0, "first!")])).unwrap();
+    assert_eq!(at.id, vod.id);
+    asked.open();
+    // The queue fetches one chat at a time: the next VOD's done, this one's has ended.
+    serves_chat(&app, "a1nextchat2");
+    let next = imported(&app, &vodscription("a1nextchat2", "Middle"), None);
     eventually("the next VOD's chat fetched", || chat(&app, next).is_some());
     assert_eq!(chat(&app, vod.id), Some(vec!["first!".to_string()]));
 }

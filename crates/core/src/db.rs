@@ -2841,6 +2841,13 @@ impl Db {
         Ok(())
     }
 
+    /// Whether VOD `vod_id` is in the library with its chat still to come: not
+    /// fetched yet, or failed.
+    pub fn awaits_chat(&self, vod_id: i64) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM vods WHERE id = ?1 AND (chat IS NULL OR chat = 'failed'))";
+        Ok(self.conn.query_row(sql, [vod_id], |r| r.get(0))?)
+    }
+
     /// VODs whose chat hasn't been fetched (or failed), in library order.
     pub fn chat_pending(&self) -> Result<Vec<i64>> {
         let mut stmt = self
@@ -2981,8 +2988,6 @@ pub(crate) const SEGMENT_COLUMNS: &str = "vod_id, start, end, text, words, speak
 /// `SEGMENT_COLUMNS`; a kept stretch's chat lost its subs, gifts and tips).
 pub(crate) const CHAT_COLUMNS: &str = "vod_id, time, author, color, text, parts, kind, amount, event_time";
 
-/// A VOD's chat in the library, as `chat::fetch` saves it. Holds the library's
-/// lock only while it reads or writes, not while the fetch waits on the network.
 /// Inserts `messages` as VOD `vod_id`'s, on `conn` (in a transaction the caller holds).
 pub(crate) fn insert_chat(conn: &Connection, vod_id: i64, messages: &[ChatMessage]) -> Result<()> {
     let mut stmt =
@@ -3004,6 +3009,11 @@ pub(crate) fn insert_chat(conn: &Connection, vod_id: i64, messages: &[ChatMessag
     Ok(())
 }
 
+/// A VOD's chat in the library, as `chat::fetch` saves it. Holds the library's
+/// lock only while it reads or writes, not while the fetch waits on the network.
+/// Another chat become the VOD's meanwhile (an import's) ends the fetch, which
+/// writes nothing more, whether or not it has been told to stop yet; so does
+/// the VOD deleted.
 pub struct LibraryChat<'a> {
     pub db: &'a std::sync::Mutex<Db>,
     pub vod_id: i64,
@@ -3015,6 +3025,19 @@ pub struct LibraryChat<'a> {
     pub starts: Vec<f64>,
 }
 
+impl LibraryChat<'_> {
+    /// The library, to write to: `Canceled` once the VOD's chat isn't this
+    /// fetch's to write (`Db::awaits_chat`), looked at under the lock the write
+    /// is made under, so nothing comes between.
+    fn writing(&self) -> Result<std::sync::MutexGuard<'_, Db>> {
+        let db = self.db.lock().unwrap();
+        if !db.awaits_chat(self.vod_id)? {
+            return Err(crate::Canceled.into());
+        }
+        Ok(db)
+    }
+}
+
 impl crate::chat::ChatStore for LibraryChat<'_> {
     fn resume(&mut self) -> Result<Option<Vec<f64>>> {
         self.db.lock().unwrap().chat_slices(self.vod_id)
@@ -3023,11 +3046,11 @@ impl crate::chat::ChatStore for LibraryChat<'_> {
     fn clear(&mut self) -> Result<()> {
         // A part at a time, letting go of the library between them, so a busy
         // chat fetched again doesn't hold everything else up.
-        while self.db.lock().unwrap().clear_some_chat(self.vod_id, 1000)? > 0 {
+        while self.writing()?.clear_some_chat(self.vod_id, 1000)? > 0 {
             give_way();
         }
         self.starts.clear();
-        let db = self.db.lock().unwrap();
+        let db = self.writing()?;
         db.clear_chat(self.vod_id)?;
         // The old messages' words out of the index too (some may be gone from
         // the platform since, removed by moderators).
@@ -3035,11 +3058,11 @@ impl crate::chat::ChatStore for LibraryChat<'_> {
     }
 
     fn drop_range(&mut self, from: f64, to: f64) -> Result<()> {
-        self.db.lock().unwrap().drop_chat_range(self.vod_id, from, to)
+        self.writing()?.drop_chat_range(self.vod_id, from, to)
     }
 
     fn save(&mut self, messages: &[ChatMessage], positions: &[f64]) -> Result<()> {
-        self.db.lock().unwrap().add_chat(self.vod_id, messages, positions)?;
+        self.writing()?.add_chat(self.vod_id, messages, positions)?;
         self.starts.extend(messages.iter().filter_map(ChatMessage::start));
         (self.on_save)();
         Ok(())
@@ -3050,7 +3073,7 @@ impl crate::chat::ChatStore for LibraryChat<'_> {
     }
 
     fn demote(&mut self, ids: &[i64]) -> Result<()> {
-        self.db.lock().unwrap().demote_chat(ids)
+        self.writing()?.demote_chat(ids)
     }
 }
 

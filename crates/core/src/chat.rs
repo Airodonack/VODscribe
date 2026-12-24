@@ -1095,16 +1095,27 @@ fn fetch_youtube(
     let result = (|| -> Result<()> {
         loop {
             // Wake regularly so a stop takes effect even while yt-dlp is quiet.
-            match rx.recv_timeout(crate::tools::STOP_POLL) {
-                Ok(line) => log.push(line),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            }
+            let ended = match rx.recv_timeout(crate::tools::STOP_POLL) {
+                Ok(line) => {
+                    log.push(line);
+                    false
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => true,
+            };
+            // Also as yt-dlp ends: what it wrote isn't read after a stop.
             if cancel.load(Ordering::Relaxed) {
                 child.kill_tree();
                 return Err(crate::Canceled.into());
             }
-            read(&mut tail, false)?;
+            if ended {
+                break;
+            }
+            // The store may end the fetch too (`LibraryChat`).
+            if let Err(e) = read(&mut tail, false) {
+                child.kill_tree();
+                return Err(e);
+            }
         }
         let _ = stderr.join();
         if !child.wait()?.success() {
