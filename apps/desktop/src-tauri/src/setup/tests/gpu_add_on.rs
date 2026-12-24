@@ -261,6 +261,16 @@ fn the_add_on_isnt_removed_while_it_downloads() {
     done.first();
 }
 
+/// While the add-on is being removed, or Repair runs, it isn't said to be
+/// downloading: they hold it without an install (setup.rs `Claim`: "An
+/// `Install`'s busy flag, held by something other than an install").
+#[test]
+fn an_add_on_held_without_an_install_isnt_said_to_download() {
+    let app = TestApp::new();
+    let _held = Claim::take(&app.state().gpu).expect("nothing else holds it");
+    assert_eq!(status(&app)["installing"], json!(false));
+}
+
 /// The add-on isn't removed while a transcription runs, which may have its
 /// libraries loaded, and says so (setup.rs `remove_gpu_pack`: "A
 /// transcription may have the pack's libraries loaded"; "Wait for the

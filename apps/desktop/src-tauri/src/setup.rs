@@ -449,7 +449,7 @@ pub(crate) async fn gpu_status(state: State<'_, AppState>) -> CmdResult<GpuStatu
     Ok(GpuStatus {
         supported: gpu::supported(&pack),
         installed: addon_installed(&state.paths),
-        installing: state.gpu.running(),
+        installing: state.gpu.installing(),
         progress: state.gpu.progress(),
         worker: tools::sidecar("vodscribe-worker-cuda").is_ok(),
         gpu,

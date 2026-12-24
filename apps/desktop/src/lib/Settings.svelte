@@ -371,8 +371,7 @@
         {/if}
 
         {#if offerPack}
-          <!-- Not while repairing: that holds the add-on's busy flag without downloading. -->
-          {#if (step || gpu?.installing) && !repair.running}
+          {#if step || gpu?.installing}
             <div class="progress">
               <!-- The exact component, for the people who chose the GPU add-on. -->
               <DownloadStep
