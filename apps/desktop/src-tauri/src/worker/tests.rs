@@ -764,6 +764,46 @@ fn a_request_whose_download_went_missing_is_downloaded_again() {
     assert_eq!(lines(&app, vod), said_lines(&[(10.0, "The Eagle has landed.")]));
 }
 
+/// A download that can't be read, damaged on the disk since it came, isn't
+/// read again at every Retry: that downloads it again (worker.rs `transcribe`:
+/// "A download damaged on the disk since it came goes"). All of a site's VOD
+/// or a stretch of it, failed for that, is transcribed by Retry.
+#[test]
+fn retry_downloads_again_what_could_not_be_read() {
+    for (start, end, all) in [(0.0, None, Transcribed::All), (60.0, Some(120.0), Transcribed::Some)] {
+        let app = transcribing();
+        hears(&app, &[(70.0, "The Eagle has landed.")]);
+        let busy = file(&app, "Ten minutes.mp4", 10.0);
+        let gate = Gate::new();
+        held_from_start(&app, busy, &gate);
+        let vod = site_vod(&app, "noa29qsTc4g");
+        let id = ask(&app, vod, start, end);
+        ready(&app, id);
+        let audio = request(&app, id).audio.map(PathBuf::from).or_else(|| downloaded(&app, vod)).unwrap();
+        std::fs::write(&audio, vec![0; 1000]).unwrap();
+        gate.open();
+        let failed = settled(&app, vod);
+        assert!(failed.error.is_some_and(|e| e.contains("couldn't be read")), "read all the same");
+        on(&app, "retry_vod", vod);
+        let done = settled(&app, vod);
+        assert_eq!((done.transcribed, done.error), (all, None), "from {start}");
+        assert_eq!(lines(&app, vod), said_lines(&[(70.0, "The Eagle has landed.")]));
+    }
+}
+
+/// ... but a file on this computer that can't be read stays where it is (the
+/// same: "A file from anywhere else is the user's").
+#[test]
+fn a_file_that_cannot_be_read_is_not_deleted() {
+    let app = transcribing();
+    let added = app.add_video_file("Ten minutes.mp4", 600.0);
+    let path = PathBuf::from(added.source_path.unwrap());
+    std::fs::write(&path, vec![0; 1000]).unwrap();
+    ask(&app, added.id, 0.0, None);
+    assert!(settled(&app, added.id).error.is_some_and(|e| e.contains("couldn't be read")));
+    assert!(path.is_file(), "the user's file was deleted");
+}
+
 /// VOD `id`'s waveform as the page gets it (media.rs `peaks`): ten levels a
 /// second.
 fn waveform(app: &TestApp, id: i64) -> Vec<u8> {

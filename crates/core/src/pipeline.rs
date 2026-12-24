@@ -827,6 +827,19 @@ pub struct Audio {
     pub offset: f64,
 }
 
+/// ffmpeg finds nothing in the file a stretch was to be transcribed from: it's
+/// damaged, or no video or audio at all.
+#[derive(Debug)]
+pub struct Unreadable(String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} couldn't be read.", self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
 /// Transcribes `stretch` of the audio, writing segments to the index as they
 /// are produced, in place of the lines it transcribes over, so partial
 /// results are searchable during a long run. Picks up where it reached, so
@@ -847,7 +860,7 @@ pub fn transcribe(
     // Nothing found at all is a file ffmpeg couldn't read, not a silent one.
     let streams = crate::local::codecs(ffmpeg, &audio.path)?;
     if streams.audio.is_none() && streams.video.is_none() {
-        bail!("{} couldn't be read.", tools::shown(&audio.path));
+        return Err(Unreadable(tools::shown(&audio.path)).into());
     }
     if streams.audio.is_none() {
         db.set_stretch_model(stretch.id, Some(transcription.worker.model_id))?;

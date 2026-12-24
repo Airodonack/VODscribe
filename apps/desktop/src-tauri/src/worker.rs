@@ -789,7 +789,15 @@ fn transcribe(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, pr
         &mut notice,
     );
     ctx.on_card.store(false, Ordering::Relaxed);
-    transcribed?;
+    transcribed.inspect_err(|e| {
+        // A download damaged on the disk since it came goes: Retry reads
+        // the one that's there, and would fail the same way each time,
+        // where with none it downloads it again (`vods::requeue`). A file
+        // from anywhere else is the user's, or their kept video.
+        if e.is::<pipeline::Unreadable>() && audio.path.parent() == Some(ctx.paths.work().as_path()) {
+            let _ = std::fs::remove_file(&audio.path);
+        }
+    })?;
     pipeline::remove_section(&ctx.paths, vod.id, stretch.id);
     // The whole audio stays while another request of the VOD may use it.
     if ctx.db.requests(vod.id)?.is_empty() {
