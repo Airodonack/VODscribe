@@ -260,10 +260,10 @@ fn an_edit_s_transcript_has_only_what_it_plays_on_its_timeline() {
 }
 
 /// An edit has captions: what's said in each piece, where it plays on the
-/// edit's timeline, each within the stretch it plays in (CHANGELOG.md, 0.5.0:
-/// "Edits have captions: what's said in each piece, over the picture as it
-/// plays"; core edits.rs `clip_cues`: "each within the stretch it plays in,
-/// then held a moment as a VOD's are, over no other").
+/// edit's timeline, up as long as in the VOD (CHANGELOG.md, 0.5.0: "Edits have
+/// captions: what's said in each piece, over the picture as it plays"; core
+/// edits.rs `clip_cues`: "each held a moment after its last word, as a VOD's
+/// are").
 #[test]
 fn an_edit_s_captions_are_what_each_piece_says_where_it_plays() {
     let app = TestApp::new();
@@ -274,9 +274,8 @@ fn an_edit_s_captions_are_what_each_piece_says_where_it_plays() {
     app.says(day, 50.0, "Not in it.");
     let edit = app.edit_of(&[(night, 30.0, 40.0), (day, 10.0, 20.0)]);
     let cues = timed(app.invoke("edit_captions", json!({ "id": edit })).unwrap());
-    let said: Vec<(f64, &str)> = cues.iter().map(|(start, _, text)| (*start, text.as_str())).collect();
-    assert_eq!(said, [(8.5, "Good night."), (12.0, "Hello there.")]);
-    assert!(cues[0].1 <= 10.0, "the first piece's caption runs past where it ends: {cues:?}");
+    // (Its last word ends at 39.5 s and 13 s; `transcript::CUE_HOLD`.)
+    assert_eq!(cues, [(8.5, 10.1, "Good night.".into()), (12.0, 13.6, "Hello there.".into())]);
     // Off, only whether it has any (`edit_captions`: "one at most").
     let any = |edit: i64| app.invoke("edit_captions", json!({ "id": edit, "all": false })).unwrap();
     assert_eq!(any(edit).as_array().unwrap().len(), 1);

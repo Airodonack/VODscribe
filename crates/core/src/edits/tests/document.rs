@@ -2146,12 +2146,13 @@ fn a_line_only_a_sliver_of_which_plays_is_left_out() {
     assert_eq!(clip_segments(&[piece(1, 1, 1.0, 2.1)], lines).unwrap().len(), 1, "more than a sliver");
 }
 
-/// A caption that runs to a join is held there a moment, as a VOD's are,
-/// but never over the next, nor past the edit's end (edits.rs `clip_cues`:
-/// "One that runs to a join is held there a moment ... but never over the
-/// next, nor past the clip's end").
+/// A caption is held a moment after its last word, as a VOD's are, where its
+/// stretch goes on after it and over a join, but never over the next, nor
+/// past the edit's end (edits.rs `clip_cues`: "each held a moment after its
+/// last word, as a VOD's are (`transcript::cues`), over a join too ..., but
+/// over no other, nor past the clip's end").
 #[test]
-fn a_caption_at_a_join_is_held_a_moment_but_not_over_the_next() {
+fn a_caption_is_held_a_moment_but_not_over_the_next() {
     let word = |text: &str, start: f64| Word { text: text.into(), start, end: start + 1.0 };
     let lines = |vod| -> Result<Vec<Segment>> {
         Ok(match vod {
@@ -2168,4 +2169,9 @@ fn a_caption_at_a_join_is_held_a_moment_but_not_over_the_next() {
     // The next one coming first: held only till it starts.
     let cues = clip_cues(&[piece(1, 1, 0.0, 2.0), piece(2, 2, 10.8, 12.0)], lines).unwrap();
     assert!((cues[0].end - 2.2).abs() < 1e-9, "{cues:?}");
+    // Its stretch going on after its last word: to 5 s, then to 0.2 s after it.
+    for to in [5.0, 2.2] {
+        let cues = clip_cues(&[piece(1, 1, 0.0, to), piece(2, 2, 10.0, 12.0)], lines).unwrap();
+        assert!((cues[0].end - (2.0 + crate::transcript::CUE_HOLD)).abs() < 1e-9, "to {to}: {cues:?}");
+    }
 }

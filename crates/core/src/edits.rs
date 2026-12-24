@@ -284,8 +284,6 @@ pub struct Shown {
     pub from: f64,
     pub to: f64,
     pub shift: f64,
-    /// `to` is where the stretch that plays ends (a join, or the clip's end).
-    pub at_end: bool,
 }
 
 /// What each piece's VOD has (`of`: things over stretches of a VOD's time,
@@ -310,7 +308,7 @@ pub fn on_timeline_cut<T, U>(
             if end - start < SLIVER {
                 continue;
             }
-            let shown = Shown { from: start, to: end, shift: at - a, at_end: end >= b - 1e-9 };
+            let shown = Shown { from: start, to: end, shift: at - a };
             if let Some(shown) = cut(thing, shown) {
                 out.push((at + start - a, at + end - a, shown));
             }
@@ -359,37 +357,24 @@ pub fn clip_segments(
 }
 
 /// Captions for a clip of `pieces`, on its timeline (`segments_of`: a VOD's
-/// lines, in its time), made from the words that play: each within the
-/// stretch it plays in, then held a moment as a VOD's are, over no other.
+/// lines, in its time), made from the words that play: each held a moment
+/// after its last word, as a VOD's are (`transcript::cues`), over a join too
+/// (so captions don't blink off at each), but over no other, nor past the
+/// clip's end.
 pub fn clip_cues(pieces: &[EditPiece], mut segments_of: impl FnMut(i64) -> Result<Vec<Segment>>) -> Result<Vec<Cue>> {
     let placed = on_timeline_cut(
         pieces,
         |vod| Ok(segments_of(vod)?.into_iter().map(|s| (s.start, s.end, s)).collect()),
-        |segment, shown| {
-            let (from, to) = (shown.from + shown.shift, shown.to + shown.shift);
-            let line = segment_shown(segment, shown)?;
-            let cues = crate::transcript::cues(std::slice::from_ref(&line));
-            // Whether it runs to where the stretch that plays ends (a join, or the end).
-            let cues = cues.into_iter().map(|c| {
-                (Cue { start: c.start.max(from), end: c.end.min(to), text: c.text }, shown.at_end && c.end >= to)
-            });
-            Some(cues.collect::<Vec<_>>())
-        },
+        |segment, shown| Some(crate::transcript::cues(std::slice::from_ref(&segment_shown(segment, shown)?))),
     )?;
-    let mut out: Vec<(Cue, bool)> = placed.into_iter().flat_map(|(_, _, cues)| cues).collect();
-    out.sort_by(|a, b| a.0.start.total_cmp(&b.0.start));
-    // One that runs to a join is held there a moment, as a VOD's are after
-    // their last word (so captions don't blink off at each join), but never
-    // over the next, nor past the clip's end.
-    for i in 0..out.len().saturating_sub(1) {
-        let next = out[i + 1].0.start;
-        let (cue, at_join) = &mut out[i];
-        if *at_join && cue.end < next {
-            cue.end = (cue.end + crate::transcript::CUE_HOLD).min(next);
-        }
-        cue.end = cue.end.min(next).max(cue.start);
+    let mut out: Vec<Cue> = placed.into_iter().flat_map(|(_, _, cues)| cues).collect();
+    out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let end = played(pieces).last().map_or(0.0, |last| last.end());
+    for i in 0..out.len() {
+        let next = out.get(i + 1).map_or(end, |c| c.start);
+        out[i].end = out[i].end.min(next).max(out[i].start);
     }
-    Ok(out.into_iter().map(|(c, _)| c).collect())
+    Ok(out)
 }
 
 /// Where a clip of `pieces` shows its `marks` on its timeline, in time

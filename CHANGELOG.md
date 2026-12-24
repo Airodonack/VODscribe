@@ -357,6 +357,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A row's note fits its transcript. After a VODscription replaced it, the row still said what had transcribed the old one.
   - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.
   - Edits say what isn't transcribed. One whose VODs had no transcript read as if nothing were said in it.
+  - Captions in edits hold a moment. Each went off with its last word; it now stays up a little longer, as in the VOD.
   - Open edits show new waveforms. A YouTube, Twitch or Kick VOD transcribed while an edit of it was open stayed without its waveform there.
   - An edit's chat stays put. Renaming the edit, or undoing a chapter or highlight in it, took the chat off its transcript for a moment and closed the rows opened.
   - VODscriptions replace a failed transcription. One was refused as if the VOD were still being transcribed, and so was one for a paused VOD, which now says to cancel first.
