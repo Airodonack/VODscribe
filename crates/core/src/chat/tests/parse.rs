@@ -166,8 +166,8 @@ fn emotes_are_words_of_their_own_in_a_messages_text() {
 }
 
 /// CHANGELOG.md, 0.2.0: "Subs, gifts and tips … are marked in chat … stronger where more money changed hands"; chat.rs
-/// `ChatMessage::amount` ("For a Twitch sub, its tier") and `twitch_event`'s doc (above `Cheermotes`) ("Subs and gifts
-/// are posted in the subscriber's name and start with it ("name subscribed at Tier 1. …"").
+/// `ChatMessage::amount` ("For a Twitch sub, its tier") and `twitch_event` ("Subs and gifts are posted in the subscriber's
+/// name and start with it ("name subscribed at Tier 1. …"").
 #[test]
 fn a_twitch_sub_is_a_sub_of_its_tier() {
     assert_eq!(
@@ -189,8 +189,7 @@ fn a_prime_sub_is_a_sub_of_tier_one() {
 }
 
 /// chat.rs `Kind::Gift` ("Subs or memberships given to others"), `ChatMessage::amount` ("for a gift, how many subs"),
-/// `twitch_event`'s doc (above `Cheermotes`) ("name is gifting 5 Tier 1 Subs to …") and `GiftBombs` ("X gifted a Tier 1
-/// sub to Y!").
+/// `twitch_event` ("name is gifting 5 Tier 1 Subs to …") and `GiftBombs` ("X gifted a Tier 1 sub to Y!").
 #[test]
 fn a_twitch_gift_bomb_is_a_gift_of_its_count_and_a_gifted_sub_one() {
     assert_eq!(
@@ -202,8 +201,8 @@ fn a_twitch_gift_bomb_is_a_gift_of_its_count_and_a_gifted_sub_one() {
     );
 }
 
-/// chat.rs `twitch_event`'s doc (above `Cheermotes`) ("Subs and gifts are posted in the subscriber's name and start
-/// with it"): the same words written by someone else are a message.
+/// chat.rs `twitch_event` ("Subs and gifts are posted in the subscriber's name and start with it"): the same words
+/// written by someone else are a message.
 #[test]
 fn only_the_subscribers_own_notice_is_a_sub_or_gift() {
     let chat = twitch_chat(vec![
@@ -283,6 +282,29 @@ fn emotes_ending_in_digits_are_not_bits() {
     assert_eq!(
         twitch_kinds(&["v Squid1 Squid2 Squid3 Squid4 MercyWing1", "v cheer up everyone", "v Cheer100x"]),
         [(Kind::Message, None); 3]
+    );
+}
+
+/// chat.rs `twitch_event` ("cheers are cheermotes in the text, which Twitch doesn't give as emotes: one it does
+/// ("goal1") is a channel's own"), beside a real cheer too.
+#[test]
+fn an_emote_named_like_a_cheer_is_not_bits() {
+    let emote = |name: &str| json!({ "text": name, "emote": { "emoteID": "emotesv2_3a2f" } });
+    let chat = twitch_chat(vec![
+        comment(1.0, "v", json!([emote("goal1"), { "text": " ", "emote": null }, emote("party4")])),
+        comment(2.0, "v", json!([{ "text": "Cheer100 ", "emote": null }, emote("goal1")])),
+    ]);
+    assert_eq!(chat.iter().map(kind).collect::<Vec<_>>(), [(Kind::Message, None), (Kind::Tip, Some(100.0))]);
+}
+
+/// chat.rs `MOST_BITS` ("The most bits one cheermote cheers. More after a cheermote's name is a word someone wrote"),
+/// so no such word outweighs the VOD's real subs, gifts and tips, and it adds nothing to a real cheer.
+#[test]
+fn a_word_with_more_bits_than_a_cheermote_cheers_is_not_bits() {
+    let endless = format!("v Cheer{}", "9".repeat(400));
+    assert_eq!(
+        twitch_kinds(&["v Cheer99999999", &endless, "v Cheer100000", "v Cheer50 Cheer100001"]),
+        [(Kind::Message, None), (Kind::Message, None), (Kind::Tip, Some(100_000.0)), (Kind::Tip, Some(50.0))]
     );
 }
 

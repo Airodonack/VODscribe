@@ -868,7 +868,7 @@ fn parse_twitch_page(page: &Value, cheermotes: &Cheermotes) -> Result<(Vec<(Stri
             event_time: None,
             at: n["createdAt"].as_str().and_then(parse_time),
         };
-        (msg.kind, msg.amount) = twitch_event(&msg.author, &msg.text(), cheermotes);
+        (msg.kind, msg.amount) = twitch_event(&msg, cheermotes);
         out.push((id.to_string(), msg));
     }
     let more = video.pointer("/comments/pageInfo/hasNextPage").and_then(Value::as_bool).unwrap_or(false);
@@ -919,9 +919,10 @@ const CHEERMOTES: &[&str] = &[
     "charity",
 ];
 
-/// What a Twitch comment by `author` is. Subs and gifts are posted in the
-/// subscriber's name and start with it ("name subscribed at Tier 1. …", "name
-/// is gifting 5 Tier 1 Subs to …"); cheers are cheermotes in the text.
+/// The most bits one cheermote cheers. More after a cheermote's name is a
+/// word someone wrote.
+const MOST_BITS: f64 = 100_000.0;
+
 /// The cheermote names (lowercase) that make a word bits.
 pub(crate) struct Cheermotes(std::collections::HashSet<String>);
 
@@ -966,9 +967,14 @@ fn cheer_prefixes(json: &Value) -> Vec<String> {
         .collect()
 }
 
-fn twitch_event(author: &str, text: &str, cheermotes: &Cheermotes) -> (Kind, Option<f64>) {
+/// What Twitch comment `msg` is. Subs and gifts are posted in the
+/// subscriber's name and start with it ("name subscribed at Tier 1. …", "name
+/// is gifting 5 Tier 1 Subs to …"); cheers are cheermotes in the text, which
+/// Twitch doesn't give as emotes: one it does ("goal1") is a channel's own.
+fn twitch_event(msg: &ChatMessage, cheermotes: &Cheermotes) -> (Kind, Option<f64>) {
+    let text = msg.text();
     if let Some((first, rest)) = text.split_once(' ')
-        && first.eq_ignore_ascii_case(author)
+        && first.eq_ignore_ascii_case(&msg.author)
     {
         if let Some(tier) = rest.strip_prefix("subscribed at Tier ") {
             return (Kind::Sub, leading_number(tier).or(Some(1.0)));
@@ -983,13 +989,18 @@ fn twitch_event(author: &str, text: &str, cheermotes: &Cheermotes) -> (Kind, Opt
             return (Kind::Gift, Some(1.0));
         }
     }
-    let bits: f64 = text
-        .split_whitespace()
+    let written = msg.parts.iter().filter_map(|part| match part {
+        ChatPart::Text { text } => Some(text.as_str()),
+        ChatPart::Emote { .. } => None,
+    });
+    let bits: f64 = written
+        .flat_map(str::split_whitespace)
         .filter_map(|word| {
             let split = word.find(|c: char| c.is_ascii_digit())?;
             let (name, n) = word.split_at(split);
             (cheermotes.has(name) && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.parse::<f64>().ok()).flatten()
         })
+        .filter(|&bits| bits <= MOST_BITS)
         .sum();
     if bits > 0.0 { (Kind::Tip, Some(bits)) } else { (Kind::Message, None) }
 }
