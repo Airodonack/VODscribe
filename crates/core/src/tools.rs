@@ -219,9 +219,9 @@ const SUMS_MAX_BYTES: u64 = 1 << 20;
 
 /// Downloads the latest yt-dlp release into `bin_dir`, verified against the
 /// release's checksum list, which must carry the yt-dlp signing key's signature.
-/// One that doesn't run here isn't installed (`deps::try_out`). Returns the
-/// binary's path and whether it changed. Its steps are named like the GPU
-/// add-on's; its size isn't known until it arrives.
+/// One that doesn't run here, or is older than the one there, isn't installed
+/// (`replace_yt_dlp`). Returns the binary's path and whether it changed. Its
+/// steps are named like the GPU add-on's; its size isn't known until it arrives.
 pub fn install_yt_dlp(
     bin_dir: &Path,
     cancel: &AtomicBool,
@@ -246,15 +246,24 @@ pub fn install_yt_dlp(
     let replaced = replace_yt_dlp(&new, &dest, cancel);
     // Nothing is left behind, whether it worked or not.
     let _ = fs::remove_file(&new);
-    replaced?;
-    Ok((dest, true))
+    Ok((dest, replaced?))
 }
 
 /// Puts the yt-dlp at `new`, downloaded and checked, in place of the one at
-/// `dest`, which stays if the new one doesn't run here.
-fn replace_yt_dlp(new: &Path, dest: &Path, cancel: &AtomicBool) -> Result<()> {
-    crate::deps::try_out(new, "The video downloader", "--version", cancel)?;
-    crate::deps::install_executable(new, dest)
+/// `dest`, which stays if the new one doesn't run here, or is the older of
+/// the two: the signed list doesn't say which release it's of, so an old one,
+/// with a hole closed since, could be passed off as the latest (yt-dlp's own
+/// update doesn't go back either). Whether it took its place.
+fn replace_yt_dlp(new: &Path, dest: &Path, cancel: &AtomicBool) -> Result<bool> {
+    let said = crate::deps::try_out(new, "The video downloader", "--version", cancel)?;
+    let had = if dest.is_file() { version(dest, "--version", FIRST_RUN_TIMEOUT, cancel).ok() } else { None };
+    if let (Some(new), Some(had)) = (version_numbers(&said), had.and_then(|had| version_numbers(&had)))
+        && new < had
+    {
+        return Ok(false);
+    }
+    crate::deps::install_executable(new, dest)?;
+    Ok(true)
 }
 
 fn file_sha256(path: &Path) -> Option<String> {
@@ -284,6 +293,16 @@ pub(crate) fn version(program: &Path, flag: &str, limit: Duration, cancel: &Atom
         bail!("{}", if said.is_empty() { out.status.to_string() } else { said });
     }
     Ok(String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or_default().trim().to_string())
+}
+
+/// The numbers of the version in what a program says of itself (`version`):
+/// `2026.12.12`, `v20.19.2`, `deno 2.9.7 (stable, …)`. They compare as versions do.
+fn version_numbers(said: &str) -> Option<Vec<u32>> {
+    said.split_whitespace().find_map(|word| {
+        let word = word.strip_prefix('v').unwrap_or(word);
+        let numbers: Vec<u32> = word.split(['.', '-', '+']).map_while(|n| n.parse().ok()).collect();
+        (numbers.len() > 1).then_some(numbers)
+    })
 }
 
 /// Updates the managed yt-dlp the same verified way it was installed (rather

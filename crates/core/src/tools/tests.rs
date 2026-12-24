@@ -515,6 +515,49 @@ fn a_new_yt_dlp_is_installed_once_it_has_run_here() {
         run.out("2026.12.12\n");
         0
     });
-    replace_yt_dlp(runs.path(), &before, &AtomicBool::new(false)).unwrap();
+    assert!(replace_yt_dlp(runs.path(), &before, &AtomicBool::new(false)).unwrap());
     assert_eq!(fs::read(&before).unwrap(), b"the new yt-dlp");
+}
+
+/// A yt-dlp older than the one there isn't installed, though its release
+/// signed it: "the signed list doesn't say which release it's of, so an old
+/// one, with a hole closed since, could be passed off as the latest" (tools.rs
+/// `replace_yt_dlp`). A newer one is, and so is any where the one there can't
+/// say its version.
+#[test]
+fn an_older_yt_dlp_never_takes_a_newer_ones_place() {
+    let dir = crate::TempDir::new("yt-dlp-older");
+    let bin = dir.join("bin");
+    for (had, new, replaced) in [
+        ("2026.12.12", "2026.08.19", false),
+        ("2026.08.19", "2026.12.12", true),
+        ("2026.08.19", "2026.08.19.232817", true),
+        ("", "2026.08.19", true),
+    ] {
+        let says = |said: &'static str| {
+            move |run: &mut Run| {
+                run.out(&format!("{said}\n"));
+                0
+            }
+        };
+        let before = fake(managed_yt_dlp(&bin), says(had));
+        let new = downloaded(&bin, says(new));
+        let took = replace_yt_dlp(new.path(), before.path(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(took, replaced, "over {had:?}");
+        let there = fs::read(before.path()).unwrap();
+        assert_eq!(there == b"the new yt-dlp", replaced, "over {had:?}");
+    }
+}
+
+/// tools.rs `version_numbers`: "`2026.12.12`, `v20.19.2`, `deno 2.9.7
+/// (stable, …)`. They compare as versions do."
+#[test]
+fn reads_the_version_a_program_says() {
+    let read = |said| version_numbers(said).unwrap_or_default();
+    assert_eq!(read("2026.08.19"), [2026, 8, 19]);
+    assert_eq!(read("v20.19.2"), [20, 19, 2]);
+    assert_eq!(read("deno 2.9.7 (stable, release, x86_64-unknown-linux-gnu)"), [2, 9, 7]);
+    assert_eq!(read("2.0.0-rc.1"), [2, 0, 0], "a release candidate, as yt-dlp reads it");
+    assert_eq!(version_numbers("node: command not found"), None);
+    assert!(read("v22.0.0") > read("v9.11.2"), "by number, not as text");
 }
