@@ -90,3 +90,14 @@ test("the videos Delete all left are told, those still to come too", () => {
     "1 kept: what your edits use of it couldn't be kept (a full disk, say, or one that isn't connected). Try again later.",
   );
 });
+
+// VodRow.svelte's download button and Player.svelte: "Couldn't download the video: <why> Click to try again.". It read
+// "Couldn't download the video: Couldn't get this video: Did not get any data blocks Click to try again.".
+test("why a video didn't download is a sentence that doesn't say again that it didn't", () => {
+  const said = (/** @type {string} */ error) => {
+    progress({ id: 9, progress: null, error, streamed: false });
+    return videoDownloads.errors.get(9);
+  };
+  assert.equal(said("Couldn't get this video: Did not get any data blocks"), "Did not get any data blocks.");
+  assert.equal(said("That video is private."), "That video is private.");
+});

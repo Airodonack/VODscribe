@@ -1981,6 +1981,25 @@ fn a_failed_run_resumes_from_the_words_it_held_back() {
     assert_eq!(db.stretch(ask).unwrap().unwrap().reached, Some(15.0), "from the words held back");
 }
 
+/// A worker that ends without a word of why is said to in the VOD's row
+/// (`vods.error`) as what the user asked for ending, not as a program's
+/// exit ("worker exited with signal: 9 (SIGKILL)").
+#[test]
+fn a_worker_that_dies_silently_is_said_as_transcribing_stopping() {
+    let dir = crate::TempDir::new("silent-worker");
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let (vod, _) = db.add_vod(&crate::edits::tests::info("abc")).unwrap();
+    let ask = db.request(vod.id, 0.0, None).unwrap().id;
+    let program = dir.join("silent-worker.sh");
+    fs::write(&program, "#!/bin/sh\nexit 3\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = WorkerSpec { program, ..fake_worker(&dir, &[], 0) };
+    let audio = Audio { path: "audio".into(), offset: 0.0 };
+    let no = AtomicBool::new(false);
+    let e = run_worker(&mut db, &vod, ask, &spec, Path::new("ffmpeg"), &audio, &no, &mut |_, _| {}).unwrap_err();
+    assert_eq!(format!("{e:#}"), "Transcribing stopped unexpectedly (exit status: 3). Try again.");
+}
+
 /// A section's words are in its own time, from 0: they're moved to the
 /// VOD's, and the worker is asked for the stretch in the section's.
 #[test]

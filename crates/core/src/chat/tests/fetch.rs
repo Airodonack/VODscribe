@@ -947,7 +947,7 @@ fn a_site_that_stays_quiet_ends_the_fetch_saying_so() {
     std::thread::scope(|s| {
         let fetching = s.spawn(|| fetched(&info, &db, id));
         let e = ended(fetching, "a quiet site's chat", || net.let_go()).unwrap_err();
-        assert_eq!(format!("{e:#}"), format!("contact web.kick.com: {}", crate::fetch::NO_CONNECTION));
+        assert_eq!(format!("{e:#}"), format!("contact Kick: {}", crate::fetch::NO_CONNECTION));
     });
 }
 
@@ -1229,7 +1229,7 @@ fn a_page_refused_five_times_stops_the_fetch_saying_why() {
     let (db, id) = library_of(&info);
     let e = fetched(&info, &db, id).unwrap_err();
     drop(net);
-    assert_eq!(format!("{e:#}"), "web.kick.com answered 500 when asked for the chat.");
+    assert_eq!(format!("{e:#}"), "Kick answered 500 when asked for the chat.");
     assert_eq!(asked.load(Ordering::Relaxed), 10 + 5, "Kick: the 11th asked five times");
     let partial = count(&db, id);
     assert!((240..=250).contains(&partial), "Kick: the ten pages kept, but for the second they end in: {partial}");
@@ -1264,7 +1264,7 @@ fn a_slice_that_fails_stops_the_others_and_says_why() {
         fetching.join().unwrap().unwrap_err()
     });
     assert!(!crate::is_canceled(&e), "{e:#}");
-    assert_eq!(format!("{e:#}"), "web.kick.com answered 500 when asked for the chat.");
+    assert_eq!(format!("{e:#}"), "Kick answered 500 when asked for the chat.");
 }
 
 /// A page the site refuses for good is asked for once, and the fetch says why (chat.rs `Transient`: "An error worth
@@ -1278,7 +1278,7 @@ fn a_page_refused_for_good_is_asked_for_once() {
     let info = kick_vod(&vod, 500.0);
     let (db, id) = library_of(&info);
     let e = fetched(&info, &db, id).unwrap_err();
-    assert_eq!(format!("{e:#}"), "web.kick.com answered 404 when asked for the chat.");
+    assert_eq!(format!("{e:#}"), "Kick answered 404 when asked for the chat.");
     assert_eq!(asked.load(Ordering::Relaxed), 1);
 }
 

@@ -311,6 +311,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Failed transcriptions no longer look unfinished. One that failed or was paused while nothing could be saved showed as transcribing until a restart.
   - Captions show a VODscription's corrected words. They, a clip's name and lines cut in an edit had the words as first heard; importing it again puts them right.
   - Captions show a stretch just transcribed. Captions read just before a stretch finished no longer replace the newer ones.
+  - Chat errors name the site. They gave a server's address instead, cut in mid-word.
   - A row's note fits its transcript. After a VODscription replaced it, the row still said what had transcribed the old one.
   - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.
   - Edits say what isn't transcribed. One whose VODs had no transcript read as if nothing were said in it.

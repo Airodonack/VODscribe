@@ -904,11 +904,14 @@ fn errors_read_as_plain_sentences() {
         "Couldn't get this video: Something odd happened"
     );
     assert_eq!(clean_error("one\ntwo\nthree\nfour\n"), "Couldn't get this video: two\nthree\nfour");
-    // A video id containing "404" isn't a 404, and the format error still reads right.
+    // A video id containing "404" isn't a 404, and the format error still reads
+    // right, whichever was asked for: the sound, the picture or both.
     assert_eq!(
         clean_error("ERROR: [twitch:vod] v2404123: Requested format is not available"),
-        "That video has no audio VODscribe can download."
+        "The site has no form of that video VODscribe can download."
     );
+    // A chat's download isn't the video's (chat.rs).
+    assert_eq!(clean_error_of("chat", "ERROR: [youtube] x: Something odd"), "Couldn't get this chat: Something odd");
     assert!(clean_error("ERROR: [youtube] x: HTTP Error 503: Service Unavailable").contains("having problems"));
     assert!(
         clean_error("ERROR: [youtube] x: Unable to download webpage: HTTP Error 429: Too Many Requests")

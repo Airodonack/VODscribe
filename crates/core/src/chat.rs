@@ -471,8 +471,13 @@ pub(crate) fn api(
     unreachable!()
 }
 
+/// Who answers at `url`, as the user knows them: the site, not its server's name ("Twitch", for gql.twitch.tv).
 fn host(url: &str) -> &str {
-    url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url)
+    match url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url) {
+        host if host.ends_with(".twitch.tv") => "Twitch",
+        host if host.ends_with(".kick.com") => "Kick",
+        host => host,
+    }
 }
 
 // Kick: the channel's chat history, read backward from the VOD's end in pages
@@ -1189,7 +1194,7 @@ fn fetch_youtube(
         }
         let _ = stderr.join();
         if !child.wait()?.success() {
-            bail!("{}", crate::fetch::clean_error(&log.join("\n")));
+            bail!("{}", crate::fetch::clean_error_of("chat", &log.join("\n")));
         }
         // yt-dlp says it's done though YouTube gave it another page than the
         // chat's (a consent page, say), or no more of it: only a whole chat

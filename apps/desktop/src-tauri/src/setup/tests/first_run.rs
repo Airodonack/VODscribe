@@ -252,7 +252,7 @@ fn yt_dlp_isnt_updated_while_setup_downloads() {
     let app = TestApp::new();
     let (asked, _, done) = held_setup(&app);
     let refused = ask(&app, "update_yt_dlp").unwrap_err();
-    assert_eq!(refused, json!("Setup is still downloading. Try again when it's done."));
+    assert_eq!(refused, json!("VODscribe is setting up, updating or repairing its tools. Try again when it's done."));
     asked.open();
     done.first();
 }

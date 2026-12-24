@@ -818,11 +818,16 @@ fn failed(log: &[String]) -> anyhow::Error {
 /// Turns yt-dlp's stderr into a message for people: a plain sentence for the
 /// common failures, otherwise its ERROR lines (the full log goes to stderr).
 pub(crate) fn clean_error(stderr: &str) -> String {
+    clean_error_of("video", stderr)
+}
+
+/// `clean_error`, for `what` was being got.
+pub(crate) fn clean_error_of(what: &str, stderr: &str) -> String {
     eprintln!("yt-dlp: {}", tools::last_lines(stderr, 10));
     let errors: Vec<&str> = stderr.lines().filter_map(|l| l.strip_prefix("ERROR: ")).collect();
     let raw = if errors.is_empty() { tools::last_lines(stderr, 3) } else { tools::hide_home(&errors.join("\n")) };
     let msg = strip_tag(&raw);
-    friendly(msg).map_or_else(|| format!("Couldn't get this video: {msg}"), str::to_string)
+    friendly(msg).map_or_else(|| format!("Couldn't get this {what}: {msg}"), str::to_string)
 }
 
 /// Drops yt-dlp's "[extractor] video-id: " prefix, when the message starts with one.
@@ -892,7 +897,9 @@ fn friendly(msg: &str) -> Option<&'static str> {
         _ if has(&["--cookies", "logged-in", "log in to", "login required", "sign in to view"]) => {
             "That site wants you signed in to get this video, and VODscribe doesn't sign in to sites."
         }
-        _ if has(&["requested format is not available"]) => "That video has no audio VODscribe can download.",
+        _ if has(&["requested format is not available"]) => {
+            "The site has no form of that video VODscribe can download."
+        }
         _ if has(&[
             "video unavailable",
             "video is unavailable",

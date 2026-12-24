@@ -6,6 +6,10 @@ import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { api, events, type VideosLeft } from "./api";
 import { DEMO } from "./demo";
 
+/** Why a download failed, as the page says it: after "Couldn't download the video: ", which says already what the
+ *  app does of a reason it has no words of its own for (crates/core fetch.rs `clean_error`), and before what to do. */
+const why = (error: string) => error.replace(/^Couldn't get this video: /, "").replace(/[^.!?…]$/, "$&.");
+
 class VideoDownloads {
   /** How far each download is, 0..1 (0 while waiting its turn). */
   progress = new SvelteMap<number, number>();
@@ -30,7 +34,7 @@ class VideoDownloads {
       else this.progress.set(id, progress);
       if (progress === null || streamed) this.playsOnceIn.delete(id);
       else this.playsOnceIn.add(id);
-      if (error) this.errors.set(id, error);
+      if (error) this.errors.set(id, why(error));
     });
     api.videoDownloads().then(
       (ids) => ids.forEach((id) => heard.has(id) || this.progress.has(id) || this.progress.set(id, 0)),
@@ -46,7 +50,7 @@ class VideoDownloads {
       await api.keepVideo(id, height);
     } catch (e) {
       this.progress.delete(id);
-      this.errors.set(id, String(e));
+      this.errors.set(id, why(String(e)));
     }
   }
 

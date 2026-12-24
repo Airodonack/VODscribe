@@ -330,7 +330,7 @@ impl Install {
 pub(crate) async fn update_yt_dlp(app: AppHandle, state: State<'_, AppState>) -> CmdResult<String> {
     // Setup installs yt-dlp too; the two mustn't write the same file at once.
     let Some(_setup) = Claim::take(&state.setup) else {
-        return Err("Setup is still downloading. Try again when it's done.".into());
+        return Err("VODscribe is setting up, updating or repairing its tools. Try again when it's done.".into());
     };
     update_yt_dlp_now(app, state).await
 }
@@ -668,7 +668,7 @@ pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> C
     // can't start downloading into folders that are being deleted.
     let claims = (Claim::take(&state.setup), Claim::take(&state.gpu));
     let (Some(_setup), Some(_gpu)) = claims else {
-        return Err("Wait for the current download to finish first.".into());
+        return Err("VODscribe is still downloading, updating or removing parts. Try again when it's done.".into());
     };
     // These can't be paused, as a transcription is: with the tools gone each
     // would fail, one waiting too as its turn came.

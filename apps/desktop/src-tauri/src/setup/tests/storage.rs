@@ -170,11 +170,14 @@ fn repair_closes_the_player_whose_ffmpeg_it_deletes() {
 /// Where setup downloads the speech model from.
 const MODELS: &str = "https://dl.vodscribe.com/models";
 
+/// What Repair says while something else is at those parts, whichever it is
+/// (setup.rs `clear_cache`).
+const PARTS_BUSY: &str = "VODscribe is still downloading, updating or removing parts. Try again when it's done.";
+
 /// Repair waits for setup's download to finish, deleting nothing meanwhile
-/// (setup.rs `clear_cache`: "Wait for the current download to finish
-/// first."; "so setup, a yt-dlp update or the GPU add-on can't start
-/// downloading into folders that are being deleted"). The download is held
-/// at the speech model, which nothing answers.
+/// (setup.rs `clear_cache`: "so setup, a yt-dlp update or the GPU add-on
+/// can't start downloading into folders that are being deleted"). The
+/// download is held at the speech model, which nothing answers.
 #[test]
 fn repair_waits_for_setups_download_to_finish() {
     let _turn = super::turn();
@@ -183,7 +186,7 @@ fn repair_waits_for_setups_download_to_finish() {
     app.net.holds(MODELS, &held);
     app.invoke("run_setup", json!({})).unwrap();
     held.reached();
-    assert_eq!(repair(&app), Err(json!("Wait for the current download to finish first.")));
+    assert_eq!(repair(&app), Err(json!(PARTS_BUSY)));
     assert!(app.ffmpeg.path().is_file() && app.yt_dlp.path().is_file(), "the tools deleted");
     assert!(app.state().setup.running(), "setup's download let go");
     held.open();
@@ -203,7 +206,7 @@ fn repair_waits_for_the_gpu_add_ons_download_to_finish() {
     app.net.answers(first, 404).holds(first, &held);
     app.invoke("install_gpu_pack", json!({})).unwrap();
     held.reached();
-    assert_eq!(repair(&app), Err(json!("Wait for the current download to finish first.")));
+    assert_eq!(repair(&app), Err(json!(PARTS_BUSY)));
     assert!(app.ffmpeg.path().is_file(), "the tools deleted");
     assert!(app.state().gpu.running() && !app.state().setup.running(), "the add-on's download let go");
     held.open();

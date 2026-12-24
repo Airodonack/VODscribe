@@ -1119,8 +1119,8 @@ fn run_worker(
                 continue;
             };
             silent = Duration::ZERO;
-            let line: WorkerLine =
-                serde_json::from_str(&line).context(WorkerFailed("unreadable worker output".into()))?;
+            let line: WorkerLine = serde_json::from_str(&line)
+                .context(WorkerFailed("Transcribing went wrong: its output can't be read".into()))?;
             if let Some(batch_end) = line.end {
                 let batch_end = batch_end + audio.offset;
                 let words = line
@@ -1159,7 +1159,8 @@ fn run_worker(
     let stderr = stderr_thread.join().unwrap_or_default();
     if !status.success() {
         let msg = tools::last_lines(&stderr, 3);
-        let msg = if msg.is_empty() { format!("worker exited with {status}") } else { msg };
+        let msg =
+            if msg.is_empty() { format!("Transcribing stopped unexpectedly ({status}). Try again.") } else { msg };
         if status.code() == Some(AUDIO_FAILED) {
             bail!("{msg}");
         }

@@ -1148,7 +1148,7 @@ fn a_library_whose_clips_cannot_be_read_starts_saying_so() {
     let folder = app.kill();
     changed_by_a_newer_version(&folder, "ALTER TABLE renders DROP COLUMN encoding;");
     let app = TestApp::on(folder);
-    assert_eq!(not_started(&app), json!(["clips and edits"]));
+    assert_eq!(not_started(&app), json!(["making clips and edits"]));
     app.erasures_done();
     assert!(app.db().vod(removed.id).unwrap().is_none(), "the removed VOD wasn't erased");
 }

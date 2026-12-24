@@ -462,11 +462,11 @@ fn start_queues(app: &AppHandle, sections: &[(i64, f64, f64)]) {
     }
     #[cfg(not(test))]
     state.worker.run();
-    started("clips and edits", state.clips.run(app.clone()));
+    started("making clips and edits", state.clips.run(app.clone()));
     // What was left to erase of the VODs nothing uses any more (stopped, or the app quit first).
     started("erasing removed VODs", state.sweeper.run(app.clone()));
-    started("video downloads", state.videos.run(app.clone()));
-    started("footage downloads", state.footage.run(app.clone(), sections.to_vec()));
+    started("downloading videos", state.videos.run(app.clone()));
+    started("fetching video for clips and edits", state.footage.run(app.clone(), sections.to_vec()));
     // The GPU add-on's download, if a quit stopped it.
     setup::resume_addon(app);
     // Beside its queue: the storyboards missing, of files changed since, or unfinished.
