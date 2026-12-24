@@ -29,7 +29,7 @@ export default {
     await until("the start", async () => (await app.shownTime()) === 0, 10_000);
     await chapter("Approach");
     for (let i = 0; i < 2; i++) await app.key("ArrowRight", { shift: true });
-    await until("2 s in", async () => (await app.shownTime()) === 2, 10_000);
+    await app.standsAt(2);
     await chapter("Landing");
     const landing = await until(
       "the two chapters",

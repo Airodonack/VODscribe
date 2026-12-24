@@ -70,6 +70,11 @@ export function watchWith(check) {
   watch = check;
 }
 
+/** How long the time shown must stay for `standsAt` (ms): well past the
+ *  250 ms a paused seek's new time shows for after the player's reply,
+ *  whatever frame is on screen (playerReading.svelte.ts `SETTLING`). */
+const STANDS = 1500;
+
 /** How often a timed step's wait looks (ms). */
 export const TIMED_POLL = 50;
 
@@ -651,6 +656,30 @@ export class App {
     return this.js(`
       const text = document.querySelector("button.time .now > span:not(.widest)")?.textContent ?? "";
       return text.split(":").reduce((total, part) => total * 60 + Number(part), 0);`);
+  }
+
+  /**
+   * Waits, paused, until the time shown is `seconds` and stays there. Just
+   * after a seek the page shows the time asked for before the player has a
+   * frame there, and goes back if none comes: seen only once, it may be that.
+   */
+  async standsAt(seconds) {
+    let since = null;
+    await until(
+      `the time to stand at ${seconds} s`,
+      async () => {
+        const shown = await this.shownTime();
+        if (shown !== seconds) {
+          const stood = since === null ? "" : `, after ${Date.now() - since} ms at ${seconds} s`;
+          since = null;
+          throw new Error(`at ${shown} s${stood}`);
+        }
+        since ??= Date.now();
+        return Date.now() - since >= STANDS;
+      },
+      10_000,
+      { every: 100 },
+    );
   }
 
   /**

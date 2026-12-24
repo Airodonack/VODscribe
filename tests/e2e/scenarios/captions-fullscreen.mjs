@@ -47,7 +47,7 @@ export default {
     await app.toStart();
     await app.key("ArrowRight", { shift: true });
     await app.key("ArrowRight", { shift: true });
-    await until("2 s in", async () => (await app.shownTime()) === 2, 10_000);
+    await app.standsAt(2);
     const lower = async () => {
       const r = await os.rectOf(app, ".player .picture");
       const band = { x: r.x, y: Math.round(r.y + r.h * 0.7), w: r.w, h: Math.round(r.h * 0.3) };
