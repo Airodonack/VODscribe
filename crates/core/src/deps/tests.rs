@@ -394,7 +394,9 @@ fn a_cancel_while_the_program_is_tried_installs_nothing() {
 /// Windows refuses to replace a program that runs, so yt-dlp couldn't be
 /// updated while anything downloaded. The one running is moved aside and runs
 /// on, and goes once it has ended (deps.rs `install_executable`: "it's moved
-/// aside then"; `tidy`).
+/// aside then"; `tidy`). With another running in its place by then, a third is
+/// placed where Windows can delete the first as it runs, as its newer versions
+/// may, and else once the first has ended (`replace_running`).
 #[cfg(windows)]
 #[test]
 fn a_program_is_replaced_while_it_runs() {
@@ -405,27 +407,61 @@ fn a_program_is_replaced_while_it_runs() {
     let new = dest.with_extension("new");
     // A program that runs till its input ends.
     let windows = std::env::var_os("SystemRoot").unwrap();
-    fs::copy(Path::new(&windows).join(r"System32\cmd.exe"), &dest).unwrap();
-    let mut running = std::process::Command::new(&dest)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    for version in ["a new one", "a newer one"] {
-        fs::write(&new, version).unwrap();
-        let placed = install_executable(&new, &dest);
-        // The second finds the first's still aside, and running: it's refused.
-        assert_eq!(placed.is_ok(), version == "a new one", "{placed:?}");
-        assert_eq!(fs::read(&dest).unwrap(), b"a new one");
-        assert!(running.try_wait().unwrap().is_none(), "it was stopped");
+    let program = Path::new(&windows).join(r"System32\cmd.exe");
+    let run = || {
+        std::process::Command::new(&dest)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    fs::copy(&program, &dest).unwrap();
+    let mut first = run();
+    fs::copy(&program, &new).unwrap();
+    install_executable(&new, &dest).unwrap();
+    let mut second = run();
+    fs::write(&new, b"the third").unwrap();
+    let placed = install_executable(&new, &dest);
+    assert_eq!(fs::read(&dest).unwrap() == b"the third", placed.is_ok(), "{placed:?}");
+    if let Err(e) = placed {
+        assert!(format!("{e:#}").contains("an older copy of it is still in use"), "{e:#}");
     }
-    drop(running.stdin.take());
-    running.wait().unwrap();
-    fs::remove_file(&new).unwrap();
-    crate::testkit::eventually("the old one gone", || {
+    assert!(first.try_wait().unwrap().is_none(), "the first was stopped");
+    drop(first.stdin.take());
+    first.wait().unwrap();
+    crate::testkit::eventually("the third in place", || {
+        fs::read(&dest).unwrap() == b"the third" || install_executable(&new, &dest).is_ok()
+    });
+    assert!(second.try_wait().unwrap().is_none(), "the second was stopped");
+    drop(second.stdin.take());
+    second.wait().unwrap();
+    crate::testkit::eventually("the old ones gone", || {
         tidy(&bin);
         files_in(&bin) == ["yt-dlp.exe"]
     });
+    assert_eq!(fs::read(&dest).unwrap(), b"the third");
+}
+
+/// Where the copy moved aside before still runs and can't be deleted, the one
+/// in its place stays, and the error says why (deps.rs `replace_running`:
+/// "the one at `dest` stays").
+#[test]
+fn a_program_stays_while_an_older_copy_is_in_use() {
+    let dir = crate::TempDir::new("deps-in-use");
+    let bin = dir.join("bin");
+    let dest = managed_path(&bin, "yt-dlp");
+    // Stands in for one that runs: a folder can't be deleted as a file either.
+    let aside = dest.with_extension(ASIDE);
+    fs::create_dir_all(&aside).unwrap();
+    fs::write(&dest, b"the one before").unwrap();
+    let new = dest.with_extension("new");
+    fs::write(&new, b"the new one").unwrap();
+    let error = replace_running(&new, &dest).unwrap_err();
+    assert_eq!(error.to_string(), "an older copy of it is still in use; try again once what uses it has ended");
+    assert_eq!(fs::read(&dest).unwrap(), b"the one before");
+    fs::remove_dir(&aside).unwrap();
+    replace_running(&new, &dest).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), b"the new one");
 }
 
 /// A program moved aside for a new one is put back if the new one can't

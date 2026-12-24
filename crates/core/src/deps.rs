@@ -156,24 +156,26 @@ pub fn try_out(new: &Path, what: &str, version_flag: &str, cancel: &AtomicBool) 
 /// replacing any older copy in one step. Windows refuses that while the older
 /// one runs (yt-dlp, downloading something): it's moved aside then.
 pub fn install_executable(new: &Path, dest: &Path) -> Result<()> {
-    let mut placed = fs::rename(new, dest);
-    if cfg!(windows) && placed.is_err() && dest.is_file() {
-        placed = replace_running(new, dest);
-    }
+    let placed = match fs::rename(new, dest) {
+        Err(_) if cfg!(windows) && dest.is_file() => replace_running(new, dest),
+        placed => placed.map_err(Into::into),
+    };
     placed.with_context(|| format!("install {}", tools::shown(dest)))
 }
 
 /// Moves `new` to `dest`, the older copy there moved aside first, which
 /// Windows allows of a program that runs, and which runs on. It's put back if
 /// the new one can't follow. Where it's still running, it's deleted by the
-/// next one replaced so, or at a start (`tidy`).
-fn replace_running(new: &Path, dest: &Path) -> io::Result<()> {
+/// next one replaced so, or at a start (`tidy`). Till it has ended, a Windows
+/// that can't delete a program that runs has no room for another aside, and
+/// the one at `dest` stays.
+fn replace_running(new: &Path, dest: &Path) -> Result<()> {
     let aside = dest.with_extension(ASIDE);
-    fresh::remove(&aside)?;
+    fresh::remove(&aside).context("an older copy of it is still in use; try again once what uses it has ended")?;
     fs::rename(dest, &aside)?;
     if let Err(e) = fs::rename(new, dest) {
         let _ = fs::rename(&aside, dest);
-        return Err(e);
+        return Err(e.into());
     }
     let _ = fs::remove_file(&aside);
     Ok(())
