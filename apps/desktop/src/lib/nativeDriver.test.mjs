@@ -132,10 +132,50 @@ test("an event held while two commands are out is taken only if newer than the l
   const secondReply = { ...status(2, false), shown: 1 };
   fakeApp.event(firstFrame);
   first.answer(firstReply);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(driver.time(), 2, "the first seek's reply put the time back while the second was out");
+  assert.equal(driver.shown(), 0.5, "the event was taken while the second was out");
   second.answer(secondReply);
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(driver.time(), 2, "the first seek's frame, older than the second's reply, put the time back");
   assert.equal(driver.shown(), 1);
+});
+
+// nativeDriver.ts `guessed`: "the reply to one before that says what shows,
+// but not where the player goes now, which the page has asked since".
+// CHANGELOG.md, 0.7.4 Fixes: "Every press of an arrow counts."
+test("the reply to an older command doesn't undo a newer one still out", async () => {
+  const turn = () => new Promise((r) => setTimeout(r, 0));
+  const driver = playing();
+  fakeApp.event(status(10, false));
+  // The right arrow, twice, then once the first is answered again.
+  driver.seek(driver.time() + 5, false);
+  driver.seek(driver.time() + 5, false);
+  fakeApp.asked[0].answer({ ...status(15, false), shown: 12 });
+  await turn();
+  assert.equal(driver.shown(), 12, "what shows is taken");
+  driver.seek(driver.time() + 5, false);
+  assert.deepEqual(
+    fakeApp.asked.map((a) => Math.round(Number(a.args[0]))),
+    [15, 20, 25],
+  );
+  fakeApp.asked[1].answer(status(20, false));
+  fakeApp.asked[2].answer(status(25, false));
+  await turn();
+  // Play and pause again before the first is answered: it's paused.
+  driver.togglePlay();
+  driver.togglePlay();
+  fakeApp.asked[3].answer(status(25));
+  await turn();
+  assert.deepEqual([driver.playing(), driver.running()], [false, false]);
+  fakeApp.asked[4].answer(status(25, false));
+  await turn();
+  // Steps ask for no place of their own: each reply says where it is.
+  driver.step(1);
+  driver.step(1);
+  fakeApp.asked[5].answer(status(25 + 1 / 30, false));
+  await turn();
+  assert.equal(driver.time(), 25 + 1 / 30);
 });
 
 test("a refused seek lets the player's word in again", async () => {

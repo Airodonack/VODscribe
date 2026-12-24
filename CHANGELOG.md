@@ -40,6 +40,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Seeking no longer waits for drives. A seek in an edit, onto a video on a drive asleep or slow to answer, froze the window; and one that couldn't be read for a moment stayed black until the edit was opened again.
   - Captions stop where a download has. A video played up to where its download had got stood still, but its captions and chapters went on.
   - Edits keep the speed set. One opened straight from another played at normal speed.
+  - Every press of an arrow counts. Pressed quickly on a busy computer, the playhead went back in between and a press was lost.
   - The new last frame is right. Dragging a piece's end in the editor could show the frame after it, the first one cut away.
   - Stretches carry over a site's player. Alt-dragged (Option-dragged on a Mac) from the timeline of a YouTube, Twitch or Kick VOD, a stretch stopped where the pointer met the player.
   - Shift and the wheel pan on a Mac. Over the timeline zoomed in, a mouse's wheel turned with Shift held did nothing.

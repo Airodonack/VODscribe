@@ -57,6 +57,12 @@ export class NativeDriver {
    *  in CI too), so the newest held is taken once the replies are, if it's
    *  newer by `seq` than they are. */
   private pending = 0;
+  /** Commands sent, and which of them the page's last guess goes with: the
+   *  reply to one before that says what shows, but not where the player goes
+   *  now, which the page has asked since. (It put the time back: an arrow
+   *  pressed just then went on from there, and a press was lost.) */
+  private sent = 0;
+  private guessed = 0;
   /** Opens begun (`opening`): a command's reply sent before the newest is
    *  of what was open then, and says nothing of what opens now. */
   private opens = 0;
@@ -106,12 +112,13 @@ export class NativeDriver {
    *  opening before the reply (`opens`), which then isn't taken. */
   private command(sent: Promise<PlayerStatus>): Promise<boolean> {
     const opens = this.opens;
+    const nth = ++this.sent;
     this.pending++;
     return sent.then(
       (s) => {
         if (opens !== this.opens) return false;
         this.pending--;
-        this.tell(s);
+        this.tell(nth < this.guessed ? { ...s, ...this.asked() } : s);
         this.takeHeld();
         return true;
       },
@@ -135,8 +142,14 @@ export class NativeDriver {
     if (held) this.tell(held);
   }
 
+  /** What the page has it at, its last guess: where, playing or not, how fast. */
+  private asked() {
+    return { time: this.time(), playing: this.isPlaying, running: this.clock.playing, speed: this.clock.speed };
+  }
+
   /** What the page guesses until the player says: at `time`, not running. */
   private guess(time: number, playing: boolean, speed = this.clock.speed) {
+    this.guessed = this.sent + 1;
     this.tell({
       time,
       playing,
