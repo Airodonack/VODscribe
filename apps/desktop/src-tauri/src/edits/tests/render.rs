@@ -333,6 +333,90 @@ fn stop_on_an_edit_being_rendered_and_asked_again_stops_both() {
     }
 }
 
+/// An edit asked again before its render ends, stopped, done or failed, shows
+/// as rendering from then on while it waits behind another (edits.rs
+/// `render_edit_now`: "shown as rendering from now"), and a quit as it waits
+/// doesn't forget it (CHANGELOG.md, 0.7.4: "Unfinished work resumes after a
+/// restart."). The library is told of that end only after it's asked again.
+#[test]
+fn an_edit_asked_again_before_its_render_ends_shows_as_rendering_till_it_is() {
+    for how in ["stopped", "stopped as its footage downloads", "rendered", "failed"] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let other = app.edit_of(&[(vod.id, 30.0, 40.0)]);
+        let of = match how {
+            "stopped as its footage downloads" => app.add_site_vod("youtube", "noa29qsTc4g", "Test video", 600.0).id,
+            _ => vod.id,
+        };
+        let edit_id = app.edit_of(&[(of, 10.0, 20.0)]);
+        rendered_now(&app, edit_id);
+        add_piece(&app, edit_id, of);
+        // Its render over, or stopped and about to be; the library not told.
+        let ending = Gate::new();
+        match how {
+            "stopped as its footage downloads" => {
+                app.yt_dlp.holds(&ending);
+                render(&app, edit_id);
+                ending.reached();
+                stop(&app, edit_id);
+            }
+            _ => {
+                app.holds_cut_ends(&ending);
+                if how == "stopped" {
+                    let halfway = held_halfway(&app, edit_id);
+                    stop(&app, edit_id);
+                    halfway.open();
+                } else {
+                    if how == "failed" {
+                        app.ffmpeg.fails_at(0.5, "the source broke off");
+                    }
+                    render(&app, edit_id);
+                }
+                ending.reached();
+                app.ffmpeg.works();
+            }
+        }
+        let behind = Gate::new();
+        app.ffmpeg.holds_at(0.5, &behind);
+        render(&app, other);
+        render(&app, edit_id);
+        ending.open();
+        behind.reached();
+        assert_eq!(app.state().clips.listed(), (Some(other), vec![edit_id]), "{how}: not waiting its turn");
+        assert_eq!(edit(&app, edit_id)["status"], "cutting", "{how}: waiting its turn, not shown as rendering");
+        let next = TestApp::on(app.kill());
+        video_of(&next, edit_id);
+        assert_eq!(edit(&next, edit_id)["current"], true, "{how}: forgotten by the quit");
+    }
+}
+
+/// A clip of the clip bar changed in the editor just as its render ends waits
+/// for its remake, as one cut does (app clips.rs `status_once_made`: "waiting
+/// for the remake that change queued"), and a quit doesn't forget that.
+#[test]
+fn a_clip_changed_as_its_render_ends_waits_for_its_remake() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20").id;
+    add_piece(&app, clip, vod.id);
+    app.made(clip);
+    let ended = Gate::new();
+    app.holds_cut_ends(&ended);
+    app.invoke("remove_stretch", json!({ "id": clip, "from": 5.0, "to": 6.0 })).unwrap();
+    ended.reached();
+    let behind = Gate::new();
+    app.ffmpeg.holds_at(0.5, &behind);
+    let other = app.add_clip(vod.id, "0:40", "0:50").unwrap().id;
+    app.invoke("remove_stretch", json!({ "id": clip, "from": 1.0, "to": 2.0 })).unwrap();
+    ended.open();
+    behind.reached();
+    assert_eq!(app.state().clips.listed(), (Some(other), vec![clip]));
+    assert_eq!(app.clip(clip).unwrap().status, ClipStatus::Waiting, "made, though it's of what the clip was");
+    let next = TestApp::on(app.kill());
+    next.made(clip);
+    assert!(next.db().edit(clip, ClipEncoding::default()).unwrap().unwrap().current, "forgotten by the quit");
+}
+
 /// An edit whose render is over as Stop, or Cancel in the list of jobs, is
 /// pressed, before the library is told, stays rendered: nothing was left to
 /// stop (app clips.rs `settle_canceled`: "What a clip or edit canceled from

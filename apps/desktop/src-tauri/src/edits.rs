@@ -157,9 +157,9 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
         Err(e) => {
             let db = state.db.lock().unwrap();
             if vodscribe_core::is_canceled(&e) {
-                unasked(&db, id)?;
+                unasked(app, &db, id)?;
             } else {
-                db.set_edit_render(id, ClipStatus::Error, None, Some(&format!("{e:#}")), None)?;
+                failed(app, &db, id, &e)?;
             }
             emit(app, &db, id);
             return Ok(());
@@ -189,14 +189,22 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
     let before = before.filter(|p| result.is_ok() && crate::clips::own_file(&state.paths, p) && Path::new(p) != out);
     let replacing = before.as_deref().map(|old| crate::clips::replacing(app, &db, id, old, &out)).transpose()?;
     match &result {
-        Ok(_) => {
-            db.set_edit_render(id, ClipStatus::Ready, Some(&path), None, version)?;
+        Ok(_) if db.revision(id)?.is_some() => {
+            // Changed, or asked again, meanwhile: its video is kept, but it's
+            // still to be made.
+            let status = match db.is_snippet(id)? {
+                Some(true) => crate::clips::status_once_made(app, &db, id, &made_of)?,
+                _ if state.clips.is_waiting(id) => ClipStatus::Cutting,
+                _ => ClipStatus::Ready,
+            };
+            db.set_edit_render(id, status, Some(&path), None, version)?;
             db.set_made_of(id, &made_of)?;
             db.set_made_as(id, Some(encoding))?;
         }
+        Ok(_) => {}
         // Stopped, or deleted: as it was before, if it's still there.
-        Err(e) if vodscribe_core::is_canceled(e) => unasked(&db, id)?,
-        Err(e) => db.set_edit_render(id, ClipStatus::Error, None, Some(&format!("{e:#}")), None)?,
+        Err(e) if vodscribe_core::is_canceled(e) => unasked(app, &db, id)?,
+        Err(e) => failed(app, &db, id, e)?,
     }
     if result.is_ok() && db.revision(id)?.is_none() {
         crate::files::delete_file(&out);
@@ -223,12 +231,25 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
 
 /// Edit `id` as it was before its render was asked for, as that was stopped:
 /// rendered, if it has a video from before, else not. A snippet (rendered as
-/// it's changed in the editor) is waiting to be made again either way.
-pub(crate) fn unasked(db: &Db, id: i64) -> Result<()> {
+/// it's changed in the editor) is waiting to be made again either way. Asked
+/// again since, it's left as that shows it: still to be rendered.
+pub(crate) fn unasked(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
+    if app.state::<AppState>().clips.is_waiting(id) {
+        return Ok(());
+    }
     let rendered = db.is_snippet(id)? == Some(false)
         && db.edit(id, ClipEncoding::default())?.is_some_and(|e| e.file_path.is_some());
     let status = if rendered { ClipStatus::Ready } else { ClipStatus::Waiting };
     db.set_edit_render(id, status, None, None, None)
+}
+
+/// Edit `id`'s render failed with `e`: it says so, unless it's been asked
+/// again since (`unasked`).
+fn failed(app: &AppHandle, db: &Db, id: i64, e: &anyhow::Error) -> Result<()> {
+    if app.state::<AppState>().clips.is_waiting(id) {
+        return Ok(());
+    }
+    db.set_edit_render(id, ClipStatus::Error, None, Some(&format!("{e:#}")), None)
 }
 
 /// Edit `id` and its pieces, for the Edit view.
@@ -575,7 +596,7 @@ pub(crate) async fn stop_render(app: AppHandle, state: State<'_, AppState>, id: 
     // it ends: `render_edit`.)
     if state.clips.cancel(id) {
         let db = state.db.lock().unwrap();
-        unasked(&db, id).map_err(err)?;
+        unasked(&app, &db, id).map_err(err)?;
         emit(&app, &db, id);
     }
     Ok(())

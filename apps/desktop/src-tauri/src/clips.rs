@@ -306,6 +306,12 @@ impl Cutter {
         }
     }
 
+    /// Whether clip or edit `id`, being made, was canceled from the list of
+    /// jobs (`cancel_job`), its job not ended yet.
+    fn is_canceled(&self, id: i64) -> bool {
+        self.canceled.lock().unwrap().contains(&id)
+    }
+
     /// Puts the clips and edits waiting in the order of `ids` (dragged in
     /// the list of jobs), at once and in the order the drags came; the
     /// library is told after (`keep_order`).
@@ -403,7 +409,7 @@ fn settle_canceled(app: &AppHandle, id: i64) {
         }
     } else if let Ok(Some(edit)) = db.edit(id, crate::edits::made_now(app))
         && unmade(edit.status)
-        && crate::edits::unasked(&db, id).is_ok()
+        && crate::edits::unasked(app, &db, id).is_ok()
     {
         crate::edits::emit(app, &db, id);
     }
@@ -654,12 +660,14 @@ pub(crate) fn emit(app: &AppHandle, db: &Db, id: i64) {
 }
 
 /// Shows clip `id` as failed with `e`, if it failed before its file was
-/// begun (no ffmpeg, say) and so still says it's waiting.
+/// begun (no ffmpeg, say) and so still says it's waiting; unless it is,
+/// asked for again since.
 fn fail(app: &AppHandle, id: i64, e: &anyhow::Error) {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
     if let Ok(Some(clip)) = db.clip(id)
         && clip.status == ClipStatus::Waiting
+        && !state.clips.is_waiting(id)
         && db.set_clip_file(id, clip.start, clip.end, ClipStatus::Error, None, Some(&format!("{e:#}"))).is_ok()
     {
         emit(app, &db, id);
@@ -695,12 +703,17 @@ pub(crate) fn encoding_to_keep(app: &AppHandle, ffmpeg: &Path, video: bool) -> R
 /// What clip `id`, a snippet, is once a file of it made of `made_of` (taken
 /// as its make began) is recorded: made, unless a change since has moved what
 /// it's made of (`Db::made_of_now`), when it's waiting for the remake that
-/// change queued. Queued again here too, once, so it never waits for nothing.
+/// change queued. Queued again here too, once, so it never waits for nothing;
+/// unless it was canceled as it was made, which says so once this make's job
+/// has ended (`settle_canceled`).
 pub(crate) fn status_once_made(app: &AppHandle, db: &Db, id: i64, made_of: &str) -> Result<ClipStatus> {
     if db.made_of_now(id)? == made_of {
         return Ok(ClipStatus::Ready);
     }
-    app.state::<AppState>().clips.queue_once(db, id);
+    let clips = &app.state::<AppState>().clips;
+    if !clips.is_canceled(id) {
+        clips.queue_once(db, id);
+    }
     Ok(ClipStatus::Waiting)
 }
 
@@ -797,8 +810,9 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
             }
             recorded
         }
-        // Stopped: moved (it's queued again) or deleted.
-        Err(e) if vodscribe_core::is_canceled(e) => false,
+        // Stopped: moved (it's queued again) or deleted. Or failed, and
+        // asked for again since: it's waiting for that make.
+        Err(e) if vodscribe_core::is_canceled(e) || state.clips.is_waiting(id) => false,
         Err(e) => db.set_clip_file(id, range.0, range.1, ClipStatus::Error, None, Some(&format!("{e:#}")))?,
     };
     if result.is_ok() && !recorded {

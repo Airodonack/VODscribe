@@ -86,6 +86,12 @@ fn cancel(app: &TestApp, kind: &str, id: i64) {
     app.invoke("cancel_job", json!({ "kind": kind, "id": id })).unwrap();
 }
 
+/// 0:50–0:55 of VOD `vod_id` added to clip `clip`'s end in the editor.
+fn add_piece(app: &TestApp, clip: i64, vod_id: i64) {
+    let piece = json!({ "editId": clip, "vodId": vod_id, "start": 50.0, "end": 55.0 });
+    app.invoke("add_range_to_edit", piece).unwrap();
+}
+
 /// A new edit of `start`..`end` seconds of VOD `vod_id`, as the editor makes
 /// one; its id.
 fn add_edit(app: &TestApp, vod_id: i64, start: f64, end: f64) -> i64 {
@@ -309,6 +315,77 @@ fn a_clip_canceled_deleted_and_undone_as_its_cut_stops_is_made_and_never_shows_c
     assert_eq!((made.status, made.error.as_deref()), (ClipStatus::Ready, None));
     let canceled = app.heard("clip").into_iter().filter(|c| c["id"] == clip.id && c["error"] == CANCELED).count();
     assert_eq!(canceled, 0, "the clip brought back shown canceled");
+}
+
+/// A clip changed in the editor just as its file is made, and canceled before
+/// that's recorded, isn't made again: it says it was canceled, however it was
+/// made, cut or rendered (app `clips.rs` `cancel_job`: "A clip then shows it
+/// was canceled … once its job has ended if it was running"). The end of that
+/// make doesn't queue what Cancel took out of the queue.
+#[test]
+fn a_clip_changed_as_its_file_is_made_then_canceled_is_not_made_again() {
+    for how in ["cut", "rendered"] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let ended = Gate::new();
+        app.holds_cut_ends(&ended);
+        let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap().id;
+        if how == "rendered" {
+            add_piece(&app, clip, vod.id);
+            // The cut's end let go, the render's held in turn.
+            let next = Gate::new();
+            ended.reached();
+            app.holds_cut_ends(&next);
+            ended.open();
+            next.reached();
+            add_piece(&app, clip, vod.id);
+            cancel(&app, "clip", clip);
+            next.open();
+        } else {
+            ended.reached();
+            add_piece(&app, clip, vod.id);
+            cancel(&app, "clip", clip);
+            ended.open();
+        }
+        let after = app.made(clip);
+        assert_eq!((after.status, after.error.as_deref()), (ClipStatus::Error, Some(CANCELED)), "{how}");
+        assert_eq!(job_ids(&app), [0_i64; 0], "{how}");
+    }
+}
+
+/// A clip changed just as its make fails, cut or refused before it's begun,
+/// waits for its remake rather than showing that failure, and a quit doesn't
+/// forget that remake (app `clips.rs` `cut`: "asked for again since: it's
+/// waiting for that make").
+#[test]
+fn a_clip_changed_as_its_cut_fails_waits_for_its_remake() {
+    for how in ["cut", "refused"] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let failing = Gate::new();
+        if how == "cut" {
+            app.holds_cut_ends(&failing);
+            app.ffmpeg.fails_at(0.5, "the source broke off");
+        } else {
+            app.ffmpeg.lacks("libx264");
+            app.ffmpeg.holds_list(&failing);
+            app.ffmpeg.updated();
+        }
+        let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap().id;
+        failing.reached();
+        let behind = Gate::new();
+        app.ffmpeg.works();
+        app.ffmpeg.holds_at(0.5, &behind);
+        let sound = app.add_file("Talk.m4a", &vodscribe_core::testkit::Media::sound(60.0));
+        let other = app.add_clip(sound.id, "0:30", "0:40").unwrap().id;
+        add_piece(&app, clip, vod.id);
+        failing.open();
+        behind.reached();
+        assert_eq!(app.state().clips.listed(), (Some(other), vec![clip]), "{how}");
+        assert_eq!(app.clip(clip).unwrap().status, ClipStatus::Waiting, "{how}: shown as failed");
+        let next = TestApp::on(app.kill());
+        assert_eq!(next.made(clip).status, ClipStatus::Ready, "{how}: forgotten by the quit");
+    }
 }
 
 /// A canceled clip is made once it's asked for again at its own range, as
