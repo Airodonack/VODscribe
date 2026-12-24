@@ -169,6 +169,48 @@ fn a_stretch_kept_for_an_edit_goes_once_the_edit_is_deleted() {
     assert!(!video.exists(), "its video stayed");
 }
 
+/// Delete all downloaded videos leaves the stretch kept for an edit, which no
+/// site has: the edit still renders (videos.rs `delete_all_videos`: "What's
+/// kept of a removed VOD for the edits that use it stays too"). Settings
+/// counts it with what edits use, not with what's deleted (setup.rs
+/// `media_size`: "but the stretches kept of removed VODs").
+#[test]
+fn deleting_all_videos_leaves_the_stretch_kept_for_an_edit() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let other = app.add_site_vod("twitch", "2901646294", "Day 4", 60.0);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    remove_with_video(&app, vod.id);
+    let (_, video) = kept(&app, edit);
+    let bytes = |cmd: &str| app.invoke(cmd, json!({})).unwrap().as_u64().unwrap();
+    let size = std::fs::metadata(&video).unwrap().len();
+    assert_eq!((bytes("media_size"), bytes("footage_bytes")), (0, size));
+    app.invoke("keep_video", json!({ "id": other.id })).unwrap();
+    eventually("the other's video", || app.db().vod(other.id).unwrap().unwrap().media);
+    assert!(bytes("media_size") > 0);
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!(0)));
+    assert!(!app.db().vod(other.id).unwrap().unwrap().media, "the other's video is still there");
+    assert!(video.is_file(), "the stretch kept went");
+    assert_eq!(bytes("media_size"), 0);
+    app.yt_dlp.refuses(&vod.info.url);
+    render(&app, edit);
+    assert!(rendered(&app, edit).is_file());
+}
+
+/// One that went with all downloaded videos, as before 0.7.4, is a hole in
+/// its edit, not footage still to come (footage.rs `lost`).
+#[test]
+fn a_stretch_kept_that_was_deleted_with_all_videos_is_a_hole() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    remove_with_video(&app, vod.id);
+    let (id, video) = kept(&app, edit);
+    app.db().set_media_path(id, None).unwrap();
+    std::fs::remove_file(video).unwrap();
+    assert_eq!(pieces(&app, edit)[0]["hole"], true);
+}
+
 /// An edit being rendered as its VOD is removed is rendered all the same,
 /// the footage it was downloading for it too (vods.rs `delete_vod`: "What
 /// other clips use of it stays, a source only, until nothing does";

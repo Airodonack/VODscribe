@@ -176,7 +176,7 @@ fn repair_waits_for_the_gpu_add_ons_download_to_finish() {
 
 /// Settings › Storage gives the space the kept videos take: none at first,
 /// then what the kept one holds (setup.rs `media_size`: "Bytes of the
-/// videos kept from sites without embeds"; CHANGELOG.md, 0.3.0: "Settings →
+/// downloaded videos"; CHANGELOG.md, 0.3.0: "Settings →
 /// Storage chooses 480p to 1080p and shows the space they take"). What the
 /// size counts is core tests/layout.rs's
 /// (`the_kept_videos_are_counted_apart_from_the_cache`).

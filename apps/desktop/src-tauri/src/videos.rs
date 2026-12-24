@@ -764,7 +764,8 @@ pub(crate) async fn video_downloads(state: State<'_, AppState>) -> CmdResult<Vec
 /// their sites. Downloads under way stop, and so does transcribing from a
 /// video, keeping the lines so far, as the row's Delete video does
 /// (`vods::cancel_and_wait`). A video whose transcription is still stopping
-/// stays; returns how many.
+/// stays; returns how many. What's kept of a removed VOD for the edits that
+/// use it stays too (`footage::is_kept`): no site has it.
 #[tauri::command]
 pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>) -> CmdResult<usize> {
     state.videos.stop_all(&app);
@@ -781,7 +782,7 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
     let mut gone = Vec::new();
     {
         let db = state.db.lock().unwrap();
-        for vod in db.vods().map_err(err)? {
+        for vod in db.vods().map_err(err)?.into_iter().filter(|v| !vodscribe_core::footage::is_kept(v)) {
             if crate::vods::busy(vod.status) {
                 kept += vod.media as usize;
                 continue;

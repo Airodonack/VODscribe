@@ -111,7 +111,15 @@ pub fn lost(db: &Db, vod_id: i64) -> bool {
         return true;
     }
     let Some(vod) = db.vod(vod_id).ok().flatten() else { return false };
-    let only = if is_kept(&vod) { db.media_path(vod_id).ok().flatten() } else { vod.source_path };
+    let only = if is_kept(&vod) {
+        match db.media_path(vod_id) {
+            // Deleted with all downloaded videos, which 0.7.3 didn't leave it out of.
+            Ok(None) => return true,
+            path => path.ok().flatten(),
+        }
+    } else {
+        vod.source_path
+    };
     only.is_some_and(|path| {
         let path = Path::new(&path);
         !path.exists() && path.parent().is_some_and(Path::is_dir)

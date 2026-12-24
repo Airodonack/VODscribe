@@ -185,19 +185,34 @@ fn tidy_unused(app: &AppHandle) {
     }
 }
 
-/// How many bytes the footage kept takes.
+/// How many bytes the footage kept takes, what's kept of removed VODs too
+/// (`stretches_bytes`).
 #[tauri::command]
 pub(crate) async fn footage_bytes(app: AppHandle) -> u64 {
     let dir = dir(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        std::fs::read_dir(dir)
+        let sections: u64 = std::fs::read_dir(dir)
             .map(|entries| {
                 entries.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum()
             })
-            .unwrap_or(0)
+            .unwrap_or(0);
+        sections + stretches_bytes(&app)
     })
     .await
     .unwrap_or(0)
+}
+
+/// How many bytes the stretches kept of removed VODs for the edits that use
+/// them take (`footage::is_kept`). Their files are among the downloaded
+/// videos, but they aren't any to the user, nor deleted with them.
+pub(crate) fn stretches_bytes(app: &AppHandle) -> u64 {
+    let files: Vec<String> = {
+        let state = app.state::<AppState>();
+        let db = state.db.lock().unwrap();
+        let kept = db.vods().unwrap_or_default().into_iter().filter(footage::is_kept);
+        kept.filter_map(|v| db.media_path(v.id).ok().flatten()).collect()
+    };
+    files.iter().filter_map(|file| std::fs::metadata(file).ok()).map(|m| m.len()).sum()
 }
 
 /// Deletes the footage kept, but what edits use and what's being made from;

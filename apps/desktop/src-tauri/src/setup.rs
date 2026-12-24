@@ -625,11 +625,13 @@ pub(crate) async fn remove_gpu_pack(state: State<'_, AppState>) -> CmdResult<()>
     model::uninstall(&state.paths.models(), &model::GPU_MODEL).map_err(err)
 }
 
-/// Bytes of the videos kept from sites without embeds (`Paths::media`).
+/// Bytes of the downloaded videos (`Paths::media`), but the stretches kept of
+/// removed VODs, which aren't deleted with them (`footage::stretches_bytes`).
 #[tauri::command]
-pub(crate) async fn media_size(state: State<'_, AppState>) -> CmdResult<u64> {
+pub(crate) async fn media_size(app: AppHandle, state: State<'_, AppState>) -> CmdResult<u64> {
     let paths = state.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || paths.media_size()).await.map_err(err)
+    let size = move || paths.media_size().saturating_sub(crate::footage::stretches_bytes(&app));
+    tauri::async_runtime::spawn_blocking(size).await.map_err(err)
 }
 
 /// Saves what this computer's webview plays (playable.ts asks it at each
