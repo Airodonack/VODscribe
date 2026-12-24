@@ -506,9 +506,18 @@ fn painter(native: &Native, size: (u32, u32)) -> Result<SurfacePainter> {
                 continue;
             }
         };
-        let (device, queue) = compose::open_device(&adapter)?;
+        let (device, queue) = match compose::open_device(&adapter) {
+            Ok(opened) => opened,
+            Err(e) => {
+                last = Some(e);
+                continue;
+            }
+        };
         let caps = surface.get_capabilities(&adapter);
-        let mut config = surface.get_default_config(&adapter, size.0, size.1).context("no surface format")?;
+        let Some(mut config) = surface.get_default_config(&adapter, size.0, size.1) else {
+            last = Some(anyhow::anyhow!("no surface format"));
+            continue;
+        };
         config.format = config.format.remove_srgb_suffix();
         // Each frame shown as it comes, never waiting for the screen: a
         // hidden subsurface's would otherwise wait for good under Wayland.

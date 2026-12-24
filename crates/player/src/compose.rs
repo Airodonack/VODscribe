@@ -692,10 +692,11 @@ impl SurfacePainter {
 }
 
 /// A device of `adapter`'s to draw with, for pictures as large as it draws.
+/// It's asked for no more than that and what any GPU has, as an old one's
+/// OpenGL has no compute shaders, which the defaults ask for.
 /// What goes wrong on it is written out, where wgpu would end the program.
 pub fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue)> {
-    let required_limits =
-        wgpu::Limits { max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d, ..Default::default() };
+    let required_limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
     let wanted = wgpu::DeviceDescriptor { required_limits, ..Default::default() };
     let (device, queue) = pollster::block_on(adapter.request_device(&wanted))?;
     device.on_uncaptured_error(Arc::new(|error: wgpu::Error| say(&cause(&error))));
