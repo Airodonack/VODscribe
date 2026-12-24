@@ -327,8 +327,14 @@ export default {
     const speakers = await until(
       "the speakers' names",
       async () => {
-        const got = await app.js(`return [...document.querySelectorAll("#transcript .line .speaker")].map((s) =>
-          ({ name: s.textContent.trim(), color: getComputedStyle(s).color, unknown: s.classList.contains("unknown") }))`);
+        // Their cast colour, not the name's own, which is that one held to where it can be read.
+        const got = await app.js(`const probe = document.body.appendChild(document.createElement("i"));
+          const got = [...document.querySelectorAll("#transcript .line .speaker")].map((s) => {
+            probe.style.color = s.style.getPropertyValue("--author");
+            return { name: s.textContent.trim(), color: getComputedStyle(probe).color, unknown: s.classList.contains("unknown") };
+          });
+          probe.remove();
+          return got;`);
         return got.length === 5 && got;
       },
       MINUTE,

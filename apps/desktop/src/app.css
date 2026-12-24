@@ -23,10 +23,10 @@
   --danger: #c81e1e;
   --danger-soft: #fee2e2;
   --ok: #15803d;
-  /* Chatters' names' lightness (oklch) stays between these (.chat-author):
-     pure yellow, cyan, lime and white held at 0.47 read at 4.5:1 or more on
-     the light backgrounds; pure blue, red, purple and black raised to 0.74
-     do on the dark ones. */
+  /* Chatters' and speakers' names' lightness (oklch) stays between these
+     (.chat-author): pure yellow, cyan, lime and white held at 0.47 read at
+     4.5:1 or more on the light backgrounds; pure blue, red, purple and black
+     raised to 0.74 do on the dark ones. */
   --author-floor: 0;
   --author-ceiling: 0.47;
   --stage: #0d0d0c;
@@ -382,25 +382,31 @@ kbd {
   background-clip: padding-box;
 }
 
-/* A chatter's name, in chat and search results: their chat color (--author)
-   with its lightness held where every color is readable here, hue and chroma
-   kept: no darker than --author-floor on the dark theme, no lighter than
+/* A chatter's name, in chat and search results, in their chat color, and a
+   speaker's in their cast's (.cast-name): the color (--author) with its
+   lightness held where every color is readable here, hue and chroma kept: no
+   darker than --author-floor on the dark theme, no lighter than
    --author-ceiling on the light one (Twitch's default blue was 3.5:1 on the
    dark theme). Engines without relative colors (macOS 12's) show the text's
    color: a color as it is, or toned toward the text, can't be read on every
    ground (yellow on the light theme, black on the dark one). (In @supports:
    with var() in it, a line they can't read would still replace the one
    before, and fall back to plain text.) */
-.chat-author {
-  font-weight: 600;
-  margin-right: 6px;
+.chat-author,
+.cast-name {
   color: var(--text);
 }
 
 @supports (color: oklch(from red l c h)) {
-  .chat-author {
+  .chat-author,
+  .cast-name {
     color: oklch(from var(--author, var(--muted)) clamp(var(--author-floor), l, var(--author-ceiling)) c h);
   }
+}
+
+.chat-author {
+  font-weight: 600;
+  margin-right: 6px;
 }
 
 /* The "·" between inline details. */

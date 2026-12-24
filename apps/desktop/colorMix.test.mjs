@@ -113,6 +113,8 @@ test("text in a color of its own is held where it can be read, never shown as it
   const tokens = new Set();
   app.walkDecls(/^--/, (decl) => void tokens.add(decl.prop));
   const clamp = "clamp(var(--author-floor), l, var(--author-ceiling))";
+  for (const { name, code } of components)
+    assert.doesNotMatch(code, /\sstyle:color[\s=>]/, `${name}: a color in the markup, not through app.css`);
   for (const { name, css } of [...components, { name: "app.css", css: app }])
     css.walkDecls("color", (decl) => {
       const own = [...decl.value.matchAll(/var\((--[\w-]+)/g)].filter(([, color]) => !tokens.has(color));

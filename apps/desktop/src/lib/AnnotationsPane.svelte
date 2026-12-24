@@ -453,8 +453,9 @@
                                   moment: row.start,
                                 })}
                               ><CastDisc name={p.label} color={p.color} {member} size={16} link={false} /><strong
+                                class="cast-name"
                                 class:unknown={!p.color}
-                                style:color={p.color}>{p.short}</strong
+                                style:--author={p.color}>{p.short}</strong
                               ></button
                             >
                           {:else}
@@ -465,7 +466,9 @@
                                 member={p.member}
                                 size={16}
                                 link={false}
-                              /><strong class:unknown={!p.color} style:color={p.color}>{p.short}</strong></span
+                              /><strong class="cast-name" class:unknown={!p.color} style:--author={p.color}
+                                >{p.short}</strong
+                              ></span
                             >
                           {/if}
                         {/each}

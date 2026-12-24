@@ -1244,14 +1244,14 @@
     {#if open}
       <button
         type="button"
-        class="speaker channel"
+        class="speaker cast-name channel"
         class:unknown={!color}
-        style:color
+        style:--author={color}
         tabindex={pinnedCopy ? -1 : undefined}
         onclick={open}>{label}</button
       >
     {:else}
-      <span class="speaker" class:unknown={!color} style:color>{label}</span>
+      <span class="speaker cast-name" class:unknown={!color} style:--author={color}>{label}</span>
     {/if}
     <span class="head-time">{formatTime(group.start)}</span>
   </span>

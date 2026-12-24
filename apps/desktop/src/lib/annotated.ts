@@ -8,8 +8,9 @@ import { channelLabel, channelUrl } from "./accounts";
 import type { Activity, CastMember, Vod } from "./api";
 import { sameName } from "./castNames";
 
-/** The cast's colours, by their place in the cast: each reads on the light
- *  and the dark theme alike, and none is the accent. */
+/** The cast's colours, by their place in the cast: each shows on the light
+ *  and the dark theme alike, and none is the accent. (A name in one has its
+ *  lightness held to be read: app.css `.cast-name`.) */
 export const CAST_COLORS = ["#2f7de1", "#d9534f", "#1f9d6b", "#c27c0e", "#8a5cd6", "#0e9aa7", "#c2408a", "#6b8e23"];
 
 /** What the VOD is doing, by kind; another kind is gray. */
