@@ -123,8 +123,8 @@ impl Cutter {
 
     /// Starts cutting, once the app's state is in place, beginning with the
     /// clips left unfinished when the app last stopped and the edits left
-    /// rendering, in the order they were asked (`Db::in_asked_order`: those
-    /// with no place, the clips then the edits, after).
+    /// rendering, in the order they were asked (`Db::ordered_as_asked`:
+    /// those with no place, the clips then the edits, after).
     pub(crate) fn run(&self, app: AppHandle) -> Result<()> {
         let removing = self.removing.clone();
         let canceled = self.canceled.clone();
@@ -550,16 +550,17 @@ pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, db: &Db) -> Result<()
 
 /// Lets go of `replaced`, a file a clip's new one was replacing when the app
 /// was killed, as `let_go_make` would have: only a file named for that clip
-/// (`Paths::clip_make`), and only if the library has the new one, as it was
+/// (`Paths::is_clip_make`), and only if the library has the new one, as it was
 /// made (`Replaced::is_by`). If it was killed before the new one was
 /// recorded, this is still the clip's.
 fn let_go_replaced(paths: &vodscribe_core::Paths, db: &Db, replaced: &crate::files::Replaced) {
     let id = replaced.clip;
     let now = db.edit(id, ClipEncoding::default()).ok().flatten().and_then(|e| e.file_path).map(PathBuf::from);
     let name = |file: &Path| file.file_name().unwrap_or_default().to_ascii_lowercase();
-    let old = name(replaced.path()).to_string_lossy().into_owned();
-    let its_own = old.split(['-', '.']).next() == Some(id.to_string().as_str());
-    if !its_own || !now.is_some_and(|now| name(&now) != *old && replaced.is_by(&now)) {
+    let old = replaced.path();
+    if !vodscribe_core::Paths::is_clip_make(id, old)
+        || !now.is_some_and(|now| name(&now) != name(old) && replaced.is_by(&now))
+    {
         return;
     }
     if replaced.names && db.clip_handed_out(id).is_ok_and(|out| !out) {
@@ -1918,9 +1919,9 @@ pub(crate) fn drag_name(db: &Db, format: vodscribe_core::settings::ClipFormat, i
         let Some(clip) = db.clip(id)? else { return Ok(None) };
         let own = clip.file_path.as_deref().filter(|_| clip.status == ClipStatus::Ready);
         let made = own.and_then(|p| Path::new(p).extension()).map(|e| e.to_string_lossy().into_owned());
-        let pieces = db.edit_pieces(id)?;
         // (A listed edit of one piece is an edit all the same.)
-        if db.is_snippet(id)? == Some(false) || !vodscribe_core::edits::cut_whole(&pieces) {
+        if is_cut(db, id)? != Some(true) {
+            let pieces = db.edit_pieces(id)?;
             let audio_only = pieces.iter().all(|p| db.vod(p.vod_id).ok().flatten().is_some_and(|v| v.audio_only));
             let title = db.clip_title(id)?.unwrap_or_default();
             let ext = made.unwrap_or_else(|| clips::extension(audio_only, format).into());

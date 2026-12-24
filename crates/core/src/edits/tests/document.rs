@@ -1767,7 +1767,7 @@ fn a_mark_at_a_piece_s_very_end_shows_only_where_a_piece_plays_it() {
 }
 
 /// Of a line, only a sliver of which plays, nothing shows (edits.rs
-/// `on_timeline`: "each thing cut to the stretch it shows in, slivers left
+/// `on_timeline_cut`: "each thing cut to the stretch it shows in, slivers left
 /// out").
 #[test]
 fn a_line_only_a_sliver_of_which_plays_is_left_out() {

@@ -338,7 +338,7 @@ impl Db {
 
     /// Returns requests left mid-stage by a crash or quit to that stage's
     /// queue. Transcription resumes from where it reached, in the order the
-    /// requests were asked (`Db::in_asked_order`: those an older version
+    /// requests were asked (`Db::ordered_as_asked`: those an older version
     /// asked after, by id, and the places of requests gone forgotten).
     pub fn requeue_interrupted(&self) -> Result<()> {
         self.atomically(|db| {

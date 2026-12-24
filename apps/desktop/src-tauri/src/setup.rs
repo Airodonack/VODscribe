@@ -419,7 +419,7 @@ pub(crate) async fn install_gpu_pack(app: AppHandle) -> CmdResult<()> {
 
 /// Starts the GPU add-on's install, a job of its own beside the clips'
 /// (listed with the jobs: `job_list`), its place kept in the library
-/// (`Db::ask`) for a start after a quit to carry it on (`resume_addon`).
+/// (`Db::keep_place`) for a start after a quit to carry it on (`resume_addon`).
 /// It carries on from what an earlier install had (`gpu::install`,
 /// `model::install`). How it ends is `settle_addon`'s.
 fn start_addon(app: &AppHandle) -> CmdResult<()> {
@@ -501,7 +501,7 @@ fn settle_addon(app: &AppHandle, paths: &vodscribe_core::Paths, result: &anyhow:
 /// At start: the GPU add-on's install a quit stopped carries on, if it was
 /// under way (its place is in the library), there's a pack for this
 /// platform, and the pack or its model is still missing; otherwise its
-/// place goes (`Db::in_asked_order`).
+/// place goes (`Db::ordered_as_asked`).
 pub(crate) fn resume_addon(app: &AppHandle) {
     let state = app.state::<AppState>();
     let pack = state.paths.gpu_pack();

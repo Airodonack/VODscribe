@@ -1,5 +1,5 @@
 //! Unfinished work carries on after a quit in the order it was asked
-//! (CHANGELOG.md, 0.7.4: "Unfinished work resumes in the order asked."), each
+//! (CHANGELOG.md, 0.7.4: "Unfinished work resumes after a restart."), each
 //! queue finding its own work as before and only its place from the library
 //! (core asked.rs, `Db::in_asked_order`; db.rs `MIGRATE_V47`). Each test asks
 //! for work, quits (or is killed) with it unfinished, and starts again on
@@ -159,7 +159,7 @@ fn kept_videos_carry_on_in_the_order_asked_not_the_librarys() {
 
 /// Removed VODs left to erase at a quit are erased in the order they were
 /// removed, not by their ids (CHANGELOG.md, 0.7.4: "Unfinished work
-/// resumes in the order asked."). The first removed had erased its transcript, and is erased
+/// resumes after a restart."). The first removed had erased its transcript, and is erased
 /// whole at the next start without a part to hold at; the next is held at
 /// its first part, the first gone by then.
 #[test]
@@ -251,12 +251,12 @@ fn files_received_whole_are_added_in_the_order_they_arrived() {
 }
 
 /// Two drags in the list of jobs keep the order the second left, though
-/// their writes to the library come after both, the first's last: what's
-/// written is the queue as it is then (clips.rs `Cutter::keep_order`;
+/// their writes to the library come after both: what each writes is the
+/// queue as it is then (clips.rs `Cutter::keep_order`;
 /// job_list.rs `reorder_jobs`: the queue is moved at once, the library
 /// told after, on a thread that waits for its lock).
 #[test]
-fn two_drags_keep_the_order_the_second_left_whichever_write_lands_last() {
+fn two_drags_written_late_keep_the_order_the_second_left() {
     let (app, _, ids) = clips_waiting(3);
     let clips = &app.state().clips;
     clips.reorder(&[ids[3], ids[1], ids[2]]);

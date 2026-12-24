@@ -161,7 +161,7 @@ fn several_clips_for_one_drag_are_made_in_their_order() {
             }
         })
         .unwrap();
-    // The library each keeps its place in (`Db::ask`).
+    // The library each keeps its place in (`Db::keep_place`).
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     cutter.queue_made(&db, &[1], true);
     assert_eq!(order.recv_timeout(Duration::from_secs(5)), Ok(1));

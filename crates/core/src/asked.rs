@@ -5,7 +5,7 @@
 //!
 //! For clips and edits, transcriptions, erasures and kept videos, a row is
 //! only the job's place: the queue finds its unfinished work from its own
-//! state, and asks here where each goes in the line (`Db::in_asked_order`).
+//! state, and asks here where each goes in the line (`Db::ordered_as_asked`).
 //! A row left over, or one missing (a job an older version asked), costs
 //! order at most, never work.
 //!
@@ -55,7 +55,7 @@ impl Db {
     /// everything asked before in any queue. A job asked again takes this
     /// place too; asked again while it's still waiting, its caller leaves
     /// it where it is by not asking.
-    pub fn ask(&self, queue: Queue, job: i64) -> Result<()> {
+    pub(crate) fn ask(&self, queue: Queue, job: i64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO asked (queue, job, at) VALUES (?1, ?2, (SELECT coalesce(max(at), 0) + 1 FROM asked))
              ON CONFLICT (queue, job) DO UPDATE SET at = excluded.at",
@@ -85,7 +85,7 @@ impl Db {
 
     /// Job `job` of `queue` was put first in its line (a clip a drag waits
     /// for): asked before any other of that queue's.
-    pub fn ask_first(&self, queue: Queue, job: i64) -> Result<()> {
+    pub(crate) fn ask_first(&self, queue: Queue, job: i64) -> Result<()> {
         let first: Option<i64> =
             self.conn.query_row("SELECT min(at) FROM asked WHERE queue = ?1", [queue.as_str()], |r| r.get(0))?;
         match first {
@@ -157,8 +157,30 @@ impl Db {
     /// given. At once, in one transaction: the queue's rows of other jobs go
     /// (ended, or gone), and those with no place get one, in that order. A
     /// job given twice is the first.
-    pub fn in_asked_order(&self, queue: Queue, jobs: Vec<i64>) -> Result<Vec<i64>> {
-        self.in_asked_order_by(queue, jobs, |&job| job)
+    pub(crate) fn in_asked_order(&self, queue: Queue, jobs: Vec<i64>) -> Result<Vec<i64>> {
+        self.atomically(|db| {
+            let mut seen = std::collections::HashSet::new();
+            let mut placed = Vec::new();
+            let mut unplaced = Vec::new();
+            for job in jobs {
+                if !seen.insert(job) {
+                    continue;
+                }
+                match db.asked_at(queue, job)? {
+                    Some(at) => placed.push((at, job)),
+                    None => unplaced.push(job),
+                }
+            }
+            // Stable: two at one place (an older row) keep the order given.
+            placed.sort_by_key(|&(at, _)| at);
+            for job in db.asked(queue)?.into_iter().filter(|job| !seen.contains(job)) {
+                db.forget_asked(queue, job)?;
+            }
+            for &job in &unplaced {
+                db.ask(queue, job)?;
+            }
+            Ok(placed.into_iter().map(|(_, job)| job).chain(unplaced).collect())
+        })
     }
 
     /// `in_asked_order` for jobs that carry more than their id (`key`), as
@@ -180,37 +202,6 @@ impl Db {
                 jobs
             }
         }
-    }
-
-    fn in_asked_order_by<T>(&self, queue: Queue, jobs: Vec<T>, key: impl Fn(&T) -> i64) -> Result<Vec<T>> {
-        self.atomically(|db| {
-            let mut seen = std::collections::HashSet::new();
-            let mut placed = Vec::new();
-            let mut unplaced = Vec::new();
-            for job in jobs {
-                let id = key(&job);
-                if !seen.insert(id) {
-                    continue;
-                }
-                match db.asked_at(queue, id)? {
-                    Some(at) => placed.push((at, job)),
-                    None => unplaced.push(job),
-                }
-            }
-            // Stable: two at one place (an older row) keep the order given.
-            placed.sort_by_key(|&(at, _)| at);
-            let kept: std::collections::HashSet<i64> =
-                placed.iter().map(|(_, j)| key(j)).chain(unplaced.iter().map(&key)).collect();
-            let mut stmt = db.conn.prepare("SELECT job FROM asked WHERE queue = ?1")?;
-            let rows: Vec<i64> = stmt.query_map([queue.as_str()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-            for job in rows.into_iter().filter(|job| !kept.contains(job)) {
-                db.forget_asked(queue, job)?;
-            }
-            for job in &unplaced {
-                db.ask(queue, key(job))?;
-            }
-            Ok(placed.into_iter().map(|(_, j)| j).chain(unplaced).collect())
-        })
     }
 }
 

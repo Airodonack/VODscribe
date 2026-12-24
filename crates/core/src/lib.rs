@@ -336,6 +336,14 @@ impl Paths {
         with_ext(self.clips().join(format!("{clip_id}-{make}")), ext)
     }
 
+    /// Whether `file` is named as a make of clip `clip_id` is (`clip_make`).
+    pub fn is_clip_make(clip_id: i64, file: &Path) -> bool {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let stem = name.split_once('.').map_or(&*name, |(stem, _)| stem);
+        let (clip, make) = stem.split_once('-').map_or((stem, None), |(clip, make)| (clip, Some(make)));
+        clip == clip_id.to_string() && make.is_none_or(|make| make.parse::<u32>().is_ok())
+    }
+
     /// The file in `clips` named as `file` is, wherever that was: the library
     /// may have moved, or its folder be spelled another way, since.
     pub fn clip_moved(&self, file: &Path) -> PathBuf {

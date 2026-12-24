@@ -846,7 +846,7 @@ export const api = {
   listJobs: () => invoke<Job[]>("list_jobs"),
   /** Puts the clips and edits waiting in the order of `ids`. */
   reorderJobs: (ids: number[]) => invoke<void>("reorder_jobs", { ids }),
-  /** Takes a job out of the list, or stops it: a clip shows it was canceled, an edit as not rendered; an
+  /** Takes a job out of the list, or stops it: a clip shows it was canceled, an edit is as it was before; an
    *  erasure goes on at the next start. */
   cancelJob: (kind: Job["kind"], id: number) => invoke<void>("cancel_job", { kind, id }),
   showEdit: (id: number) => invoke<void>("show_edit", { id }),

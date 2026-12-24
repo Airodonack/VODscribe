@@ -14,6 +14,7 @@ The commands the page calls, the queues that do the work, and the native parts o
 - `worker.rs`: the transcription queue, downloading in one stage and transcribing in another.
 - [`worker`](worker): its tests.
 - `chats.rs`: chat replays, fetched apart from that queue.
+- [`chats`](chats): its tests.
 - `jobs.rs`: clips, renders, video downloads and storyboards, one at a time.
 - `job_list.rs`: the jobs list the library shows.
 - `clips.rs`: clips' commands, and the queue that cuts them.
@@ -36,6 +37,7 @@ The commands the page calls, the queues that do the work, and the native parts o
 - `clipboard.rs`: Ctrl+C, Ctrl+X and Ctrl+V: what was copied, and the clips a cut holds.
 - [`clipboard`](clipboard): its tests.
 - `choices.rs`: the page's small choices, read at start and written as they change.
+- [`choices`](choices): its tests.
 - `files.rs`: deleting made files, later where Windows still has them open, or at the next start.
 - [`files`](files): its tests.
 - `player.rs`: the app's own player, driven by the page.

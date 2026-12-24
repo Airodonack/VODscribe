@@ -206,6 +206,21 @@ fn every_make_of_a_clip_writes_a_file_of_its_own_and_make_0_is_the_one_from_befo
     assert_ne!(p.clip_make(7, 1, "mp4"), p.clip_make(7, 1, "mkv"), "the extension is part of the name");
 }
 
+/// A file is known for a make of its clip by its name, and no other clip's
+/// is: what decides whether a file a crash left replaced may be deleted
+/// (lib.rs, `is_clip_make`: "named as a make of clip `clip_id` is").
+#[test]
+fn a_clips_makes_are_known_by_name_and_no_other_clips_are() {
+    let p = split();
+    for make in [0, 1, 12] {
+        assert!(Paths::is_clip_make(7, &p.clip_make(7, make, "mp4")), "make {make}");
+        assert!(!Paths::is_clip_make(7, &p.clip_make(71, make, "mp4")), "clip 71's make {make}");
+    }
+    for other in ["17.mp4", "7 talk.mp4", "7-cut.mp4", "7-.mp4", "-7.mp4", ""] {
+        assert!(!Paths::is_clip_make(7, Path::new(other)), "{other}");
+    }
+}
+
 /// A clip's names are handed out beside its own file, and go with it
 /// (lib.rs, `clip_names`: "beside its own, and gone with it"): in the
 /// clips folder, named for its id, as every file of the clip is.

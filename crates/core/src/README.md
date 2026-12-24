@@ -9,6 +9,7 @@ One module per subject.
 - `db.rs`: the library, one SQLite file with full-text indexes over transcripts and chat.
 - [`db`](db): its tests, the migrations' among them.
 - `stretches.rs`: what of each VOD is transcribed, and what is asked to be.
+- [`stretches`](stretches): its tests.
 - `asked.rs`: the order work was asked in, so the queues carry on in it after a quit.
 - [`asked`](asked): its tests.
 - `transcript.rs`: words and lines as the model gives them.
@@ -22,9 +23,11 @@ One module per subject.
 - `youtube.rs`: a YouTube video's channel, through oEmbed.
 - [`youtube`](youtube): youtube's tests.
 - `local.rs`: files on this computer, read in place.
+- [`local`](local): its tests.
 - `pipeline.rs`: gets a stretch's audio and runs the worker on it.
 - [`pipeline`](pipeline): pipeline's tests.
 - `audio.rs`: decodes any media to 16 kHz mono with ffmpeg.
+- [`audio`](audio): its tests.
 - `asr.rs`: runs the speech model through sherpa-onnx.
 - `model.rs`: the speech model's files, pinned by size and SHA-256; `VODSCRIBE_MODELS_URL` overrides their server in debug builds.
 - [`model`](model): its tests.
@@ -51,6 +54,7 @@ One module per subject.
 - `word_emotes.rs`: 7TV, BetterTTV and FrankerFaceZ emotes that chat writes as words.
 - [`word_emotes`](word_emotes): its tests.
 - `layers.rs`: saved chat searches drawn on the timeline.
+- [`layers`](layers): its tests.
 - `clips.rs`: clips cut to the frame with ffmpeg, in the codec and quality Settings picks.
 - [`clips`](clips): clips' tests.
 - `edits.rs`: edits, documents of pieces of VODs.
@@ -76,9 +80,11 @@ One module per subject.
 - `peaks.rs`: a VOD's waveform.
 - [`peaks`](peaks): its tests.
 - `playable.rs`: what this computer's web view can play.
+- [`playable`](playable): its tests.
 - `settings.rs`: the app's settings.
 - [`settings`](settings): its tests.
 - `choices.rs`: the small choices the page remembers.
+- [`choices`](choices): its tests.
 - `testkit.rs`: what tests stand in for programs, the network and media with; tests and the `testkit` feature only.
 - [`testkit`](testkit): the fakes, the library helper, and how to write a test with them.
 - [`bin`](bin): the developer CLI.

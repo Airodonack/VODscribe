@@ -680,7 +680,7 @@ impl Sweeper {
 
     /// Starts erasing, with what was left from before: the sources nothing
     /// uses, and those removed with their videos whose erasure didn't
-    /// finish, in the order they were removed (`Db::in_asked_order`).
+    /// finish, in the order they were removed (`Db::ordered_as_asked`).
     pub(crate) fn run(&self, app: AppHandle) -> anyhow::Result<()> {
         let left = app.state::<AppState>().db.lock().unwrap().unused_sources()?;
         // Only tidying from before: a library that can't be read for it
@@ -711,7 +711,7 @@ impl Sweeper {
     }
 
     /// Queues `sweep` unless its VOD is waiting or being erased already,
-    /// its place kept in `db` for a start after a quit (`Db::ask`).
+    /// its place kept in `db` for a start after a quit (`Db::keep_place`).
     fn queue(&self, db: &Db, sweep: Sweep) {
         if self.jobs.push_new(sweep, |j| j.vod == sweep.vod) {
             db.keep_place(Queue::Erase, sweep.vod);

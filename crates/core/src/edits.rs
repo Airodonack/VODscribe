@@ -244,17 +244,6 @@ pub fn spans(start: f64, end: f64) -> Vec<(f64, f64)> {
     if end - start >= SLIVER { vec![(start, end)] } else { Vec::new() }
 }
 
-/// What each piece's VOD has (`of`: things over stretches of a VOD's time,
-/// `(start, end, thing)`) where it plays in a clip of `pieces`, on the
-/// clip's timeline: each piece's played stretches end to end, each thing
-/// cut to the stretch it shows in, slivers left out.
-pub fn on_timeline<T: Clone>(
-    pieces: &[EditPiece],
-    of: impl FnMut(i64) -> Result<Vec<(f64, f64, T)>>,
-) -> Result<Vec<(f64, f64, T)>> {
-    on_timeline_cut(pieces, of, |thing, _| Some(thing.clone()))
-}
-
 /// What of a thing over a stretch of a VOD shows where only part of it
 /// plays (`on_timeline_cut`): `from`..`to` of it, in the VOD's time, put
 /// `shift` seconds later on the clip's timeline.
@@ -267,8 +256,11 @@ pub struct Shown {
     pub at_end: bool,
 }
 
-/// As `on_timeline`, with `cut` saying what of each thing shows in the
-/// stretch of it that plays (none: it's left out).
+/// What each piece's VOD has (`of`: things over stretches of a VOD's time,
+/// `(start, end, thing)`) where it plays in a clip of `pieces`, on the
+/// clip's timeline: each piece's played stretches end to end, each thing
+/// cut to the stretch it shows in, slivers left out; `cut` says what of the
+/// thing shows there (none: it's left out).
 pub fn on_timeline_cut<T, U>(
     pieces: &[EditPiece],
     mut of: impl FnMut(i64) -> Result<Vec<(f64, f64, T)>>,
