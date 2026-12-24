@@ -666,6 +666,13 @@ export interface Fetched {
   error: string | null;
 }
 
+/** Why the app isn't running on its library (recovery.rs `LibraryProblem`). */
+export interface LibraryProblem {
+  error: string;
+  /** Whether the library's file is what's wrong, so that setting it aside lets the app start. */
+  aside: boolean;
+}
+
 /** A library marked for a newer version (crates/core `newer::Refused`), with the copy of it from before that version
  *  upgraded it, by its name in the same folder, if there's one. */
 export interface NewerLibrary {
@@ -733,8 +740,8 @@ export interface EraseListing {
 }
 
 export const api = {
-  /** Why the library didn't open when the app started (recovery.rs); null if it did. */
-  libraryProblem: () => invoke<string | null>("library_problem"),
+  /** Why the app isn't running on its library since it started (recovery.rs); null if it is. */
+  libraryProblem: () => invoke<LibraryProblem | null>("library_problem"),
   /** Sets the library that won't open aside, so a new one is made on restart; returns its new name. */
   setLibraryAside: () => invoke<string>("set_library_aside"),
   /** The library being marked for a newer version, and so not opened (recovery.rs); null if it isn't. */

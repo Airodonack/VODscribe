@@ -1,7 +1,8 @@
 // The recovery screen (LibraryProblem.svelte), rendered as text with the app
 // faked, on each system: what it says "Start a new library" does with the
 // old library. On Windows its file and its videos are in two folders, the
-// roaming one and the local one, and the page names both.
+// roaming one and the local one, and the page names both. When the library
+// isn't what's wrong, it offers only to try again.
 // node --test apps/desktop/src/lib/LibraryProblem.test.mjs
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -40,10 +41,11 @@ register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 
 const { render } = await import("svelte/server");
 
-/** What the page says on `os`, as text, its spaces made single. @param {string} os */
-async function said(os) {
+/** What the page says on `os`, as text, its spaces made single: `error`, the library what's wrong if `aside`.
+ *  @param {string} os @param {string} error @param {boolean} aside */
+async function said(os, error = "file is not a database", aside = true) {
   const { default: page } = await import(`./LibraryProblem.svelte?${os}`);
-  const { body } = render(page, { props: { error: "file is not a database" } });
+  const { body } = render(page, { props: { error, aside } });
   return body
     .replace(/<[^>]*>/g, "")
     .replace(/\s+/g, " ")
@@ -69,3 +71,10 @@ for (const os of ["mac", "linux"]) {
     assert.doesNotMatch(text, /AppData/);
   });
 }
+
+test("with a folder away the page names it and offers only to try again", async () => {
+  const text = await said("linux", "~/models leads to /media/disk, which isn't there", false);
+  assert.match(text, /isn't there or can't be used\. Nothing has been deleted\. ~\/models leads to \/media\/disk/);
+  assert.match(text, /Try again/);
+  assert.doesNotMatch(text, /Start a new library|can't read the file/);
+});

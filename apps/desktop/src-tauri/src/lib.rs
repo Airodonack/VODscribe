@@ -212,10 +212,11 @@ fn emit_vod(app: &AppHandle, db: &Db, id: i64) -> CmdResult<()> {
 /// deleted, if that was asked before the app restarted (erase.rs), the
 /// choices kept read, its folders made, the models an upgrade left dropped,
 /// then the library opened and its files settled. None if it won't open, or
-/// is marked for a newer version: the window opens on a screen that says so
+/// is marked for a newer version, or the folders can't be had (one is a link
+/// to a drive that's away): the window opens on a screen that says so
 /// (recovery.rs) instead of the app failing to start. The tests' app starts
 /// with it too (testkit.rs), on any library.
-fn open_at_start(app: &AppHandle, paths: &Paths) -> anyhow::Result<Option<Db>> {
+fn open_at_start(app: &AppHandle, paths: &Paths) -> Option<Db> {
     erase::at_start(app, paths);
     app.manage(choices::Kept::load(paths.choices()));
     // Before anything is written: a newer version's folders aren't this one's
@@ -224,11 +225,15 @@ fn open_at_start(app: &AppHandle, paths: &Paths) -> anyhow::Result<Option<Db>> {
         Ok(None) => {}
         Ok(Some(refused)) => {
             app.manage(recovery::Problem::refused(refused, paths.db()));
-            return Ok(None);
+            return None;
         }
-        Err(e) => return Ok(will_not_open(app, paths, &e)),
+        Err(e) => return will_not_open(app, paths, &e),
     }
-    paths.ensure()?;
+    if let Err(e) = paths.ensure() {
+        eprintln!("The app's folders couldn't be had: {e}");
+        app.manage(recovery::Problem::no_folders(e.to_string(), paths.db()));
+        return None;
+    }
     // Upgrades: drop models this version no longer uses.
     if model::is_installed(&paths.model_dir(), &model::CPU_MODEL) {
         model::remove_others(&paths.models(), &[&model::CPU_MODEL, &model::GPU_MODEL]);
@@ -242,10 +247,9 @@ fn open_at_start(app: &AppHandle, paths: &Paths) -> anyhow::Result<Option<Db>> {
             if let Err(e) = vodscribe_core::library::settle(&db) {
                 eprintln!("Some of the library's files couldn't be moved to where they go now: {e:#}");
             }
-            app.manage(recovery::Problem::none(paths.db()));
-            Ok(Some(db))
+            Some(db)
         }
-        Err(e) => Ok(will_not_open(app, paths, &e)),
+        Err(e) => will_not_open(app, paths, &e),
     }
 }
 
@@ -271,8 +275,9 @@ fn will_not_open(app: &AppHandle, paths: &Paths, e: &anyhow::Error) -> Option<Db
 }
 
 /// Everything that runs on the library: the state the commands use, the
-/// queues and the background jobs.
-fn start_library(app: &mut tauri::App<Rt>, paths: Paths, db: Db) -> anyhow::Result<()> {
+/// queues and the background jobs. When that state can't be had, the window
+/// opens on the recovery screen instead.
+fn start_library(app: &mut tauri::App<Rt>, paths: Paths, db: Db) {
     // The copies for Dolphin the last quit (or a crash) cut short, on a thread
     // of its own: the folder one was going to may be slow to answer.
     #[cfg(target_os = "linux")]
@@ -280,25 +285,35 @@ fn start_library(app: &mut tauri::App<Rt>, paths: Paths, db: Db) -> anyhow::Resu
         let copies = paths.copies_out();
         std::thread::spawn(move || dragndrop_source::linux::keep_copies_in(copies));
     }
-    let chat_rx = open_library(app.handle(), paths, db)?;
+    let Some(chat_rx) = open_library(app.handle(), paths, db) else { return };
     let handle = app.handle().clone();
     std::thread::spawn(move || thumbnails::cache_missing_thumbnails(handle));
     let handle = app.handle().clone();
     std::thread::spawn(move || chats::run(handle, chat_rx));
     annotations::check_library_at_start(app.handle());
-    Ok(())
 }
 
 /// The library `db` opened for the app, as each start does before the
 /// background jobs: what's left from before tidied, the state the commands
 /// use, then the queues, which begin with what was left unfinished. Returns
-/// what the chat queue's runner reads (`chats::run`). The tests' app starts
+/// what the chat queue's runner reads (`chats::run`); None if that state
+/// can't be had, which the recovery screen says. The tests' app starts
 /// on it too (testkit.rs), so it starts as the app does.
-fn open_library(app: &AppHandle, paths: Paths, db: Db) -> anyhow::Result<std::sync::mpsc::Receiver<i64>> {
+fn open_library(app: &AppHandle, paths: Paths, db: Db) -> Option<std::sync::mpsc::Receiver<i64>> {
     let sections = tidy_at_start(&paths, &db);
-    let chat_rx = manage_library(app, paths, db)?;
-    start_queues(app, &sections);
-    Ok(chat_rx)
+    let file = paths.db();
+    match manage_library(app, paths, db) {
+        Ok(chat_rx) => {
+            app.manage(recovery::Problem::none(file));
+            start_queues(app, &sections);
+            Some(chat_rx)
+        }
+        Err(e) => {
+            eprintln!("The app couldn't start on the library: {e:#}");
+            app.manage(recovery::Problem::cannot_run(format!("{e:#}"), file));
+            None
+        }
+    }
 }
 
 /// What's left from before this start that nothing uses: tidied before
@@ -460,8 +475,8 @@ pub fn run() {
             if let Ok(videos) = app.path().video_dir() {
                 paths = paths.with_old_clips(videos.join("VODscribe"));
             }
-            if let Some(db) = open_at_start(app.handle(), &paths)? {
-                start_library(app, paths, db)?;
+            if let Some(db) = open_at_start(app.handle(), &paths) {
+                start_library(app, paths, db);
             }
             // The window is created here rather than from the config, so release builds
             // open it only once the app server is listening (see app_server.rs).
@@ -475,6 +490,14 @@ pub fn run() {
             // as a blank white window. If the page never gets that far, it's
             // shown anyway, broken page and all.
             let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &window)?;
+            // The web view keeps its files in the app's folder: when that can't
+            // be had, in another, or there'd be no window to say so in. (On
+            // macOS it keeps them in one of the system's anyway.)
+            #[cfg(not(target_os = "macos"))]
+            let builder = match recovery::web_folder(app.handle()) {
+                Some(folder) => builder.data_directory(folder),
+                None => builder,
+            };
             // In a site's player's frame, what it plays goes to the app's player
             // (embed.ts, embed.rs); it does nothing in other frames. Only where
             // built in (the embed-takeover feature): their frames are otherwise

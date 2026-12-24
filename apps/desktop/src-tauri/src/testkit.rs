@@ -339,7 +339,8 @@ impl TestApp {
     /// cut held as it begins again, say).
     pub(crate) fn on_with(folder: Folder, setup: impl FnOnce(&Fakes)) -> Self {
         let paths = folder.paths();
-        paths.ensure().unwrap();
+        // For the fakes: the rest of its folders are the start's to make.
+        std::fs::create_dir_all(paths.bin()).unwrap();
         // The app before it on this folder, if one was, stopped the library's
         // writes as it quit.
         library::set_stopped(&paths, false);
@@ -376,14 +377,14 @@ impl TestApp {
         vodscribe_player::sound::stand_in::choose();
         let store = paths.leftovers();
         let mut chats = None;
-        if let Some(db) = crate::open_at_start(app.handle(), &paths).unwrap() {
+        if let Some(db) = crate::open_at_start(app.handle(), &paths) {
             // The site still has the VODs added before, for what's left to
             // make: those the library can read.
             for vod in db.vods().iter().flatten().filter(|v| v.info.platform != vodscribe_core::local::PLATFORM) {
                 yt_dlp.serves(details(vod));
             }
             setup(&Fakes { ffmpeg: &ffmpeg, yt_dlp: &yt_dlp, net: &net });
-            chats = Some(crate::open_library(app.handle(), paths.clone(), db).unwrap());
+            chats = Some(crate::open_library(app.handle(), paths.clone(), db).expect("the app runs on its library"));
             // The storyboards' sweep, which runs beside the start, has asked
             // for what's left, unless the test holds it (`Folder::holds_sweeps`).
             let sweep_held = held().iter().any(|(h, dir, _)| *h == Held::Sweep && *dir == paths.clips());

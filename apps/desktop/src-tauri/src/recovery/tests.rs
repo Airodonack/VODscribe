@@ -128,7 +128,7 @@ fn a_library_set_aside_keeps_its_pictures_and_footage_at_the_next_start() {
 
 /// What the recovery screen says went wrong, if it's what the app started on.
 fn problem(app: &TestApp) -> Option<String> {
-    app.invoke("library_problem", json!({})).unwrap().as_str().map(str::to_string)
+    app.invoke("library_problem", json!({})).unwrap()["error"].as_str().map(str::to_string)
 }
 
 /// "When the library won't open (a damaged file, say), the app still starts,
@@ -153,6 +153,58 @@ fn a_library_damaged_past_its_first_pages_starts_on_the_recovery_screen() {
         assert_eq!(problem(&app), None, "{table}: the new library");
         assert_eq!(app.db().vods().unwrap().len(), 0, "{table}: the new library isn't empty");
     }
+}
+
+/// The folder of an app that quit with a VOD in its library, its models'
+/// folder moved to a drive that's away since: a link to nothing. With where
+/// the drive would be.
+#[cfg(unix)]
+fn quit_with_its_models_away() -> (Folder, PathBuf) {
+    let folder = quit_with_a_vod();
+    let paths = folder.paths();
+    let drive = paths.root.with_file_name("drive");
+    std::fs::remove_dir_all(paths.models()).unwrap();
+    std::os::unix::fs::symlink(&drive, paths.models()).unwrap();
+    (folder, drive)
+}
+
+/// "So too when what's wrong isn't the library's file: a folder of the app's
+/// can't be had ... The screen names what it was, and offers only to try
+/// again" (recovery.rs): the library stays where it is, and opens once the
+/// drive is back.
+#[cfg(unix)]
+#[test]
+fn a_folder_on_a_drive_thats_away_starts_on_the_recovery_screen_till_its_back() {
+    let (folder, drive) = quit_with_its_models_away();
+    let app = TestApp::on(folder);
+    let said = app.invoke("library_problem", json!({})).unwrap();
+    let error = said["error"].as_str().unwrap_or_default();
+    for path in [&app.paths().models(), &drive] {
+        let path = vodscribe_core::tools::shown(path);
+        assert!(error.contains(&path), "{path} isn't named: {error}");
+    }
+    assert_eq!(said["aside"], json!(false), "it offers to set the library aside");
+    assert!(app.invoke("set_library_aside", json!({})).is_err());
+    assert!(app.paths().db().is_file(), "the library was moved");
+    assert!(app.handle().try_state::<AppState>().is_none(), "the app runs without its folder");
+    std::fs::create_dir(&drive).unwrap();
+    let app = TestApp::on(app.quit());
+    assert_eq!(problem(&app), None);
+    assert_eq!(app.db().vods().unwrap().len(), 1);
+}
+
+/// The window that says so opens too: the web view, which makes its files'
+/// folder as it starts, has another than the app's own then (`web_folder`),
+/// and only then.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_window_needs_none_of_the_folders_that_are_away() {
+    let (folder, drive) = quit_with_its_models_away();
+    let app = TestApp::on(folder);
+    assert!(super::web_folder(app.handle()).is_some_and(|f| !f.starts_with(&app.paths().local)));
+    std::fs::create_dir(&drive).unwrap();
+    let app = TestApp::on(app.quit());
+    assert_eq!(super::web_folder(app.handle()), None);
 }
 
 // A library marked for a newer version.

@@ -549,6 +549,28 @@ fn the_library_is_private_to_this_user() {
     }
 }
 
+/// A folder that can't be had is named (lib.rs `ensure`), and so is where
+/// it leads if it's a link to nothing, as to a drive that's away: the one
+/// asked for, or one it's in.
+#[cfg(unix)]
+#[test]
+fn a_folder_on_a_drive_thats_away_is_named_with_where_it_leads() {
+    let dir = TempDir::new("away");
+    let paths = Paths::new(dir.join("data"));
+    let drive = dir.join("drive");
+    std::os::unix::fs::symlink(&drive, &paths.root).unwrap();
+    let said = |link: &std::path::Path| {
+        format!("{} leads to {}, which isn't there", crate::tools::shown(link), crate::tools::shown(&drive))
+    };
+    assert_eq!(paths.ensure().unwrap_err().to_string(), said(&paths.root));
+    std::fs::remove_file(&paths.root).unwrap();
+    std::fs::create_dir(&paths.root).unwrap();
+    std::os::unix::fs::symlink(&drive, paths.bin()).unwrap();
+    assert_eq!(paths.ensure().unwrap_err().to_string(), said(&paths.bin()));
+    std::fs::create_dir(&drive).unwrap();
+    paths.ensure().unwrap();
+}
+
 /// A YouTube chat downloads under a name a transcription's end doesn't
 /// clear: it isn't `<id>.…`, and the chat may still be downloading when
 /// the transcription ends (lib.rs, `temp_chat`: "Not named `<id>.…`:

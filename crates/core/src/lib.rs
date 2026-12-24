@@ -568,18 +568,34 @@ impl Paths {
         self.ensure()
     }
 
+    /// Makes the folders the app always needs. An error names the one that
+    /// can't be had.
     pub fn ensure(&self) -> std::io::Result<()> {
         for dir in [self.root.clone(), self.local.clone(), self.bin(), self.models(), self.work(), self.thumbs()] {
-            std::fs::create_dir_all(dir)?;
+            std::fs::create_dir_all(&dir).map_err(|e| not_had(&dir, &e))?;
         }
         // The library is private to this user: other accounts can't list or read it.
         #[cfg(unix)]
         for dir in [&self.root, &self.local] {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| not_had(dir, &e))?;
         }
         Ok(())
     }
+}
+
+/// `e`, which kept folder `dir` from being made or made private, naming it.
+/// Making one that's a link to nothing, or is in one, fails as if a file
+/// were there: then it names the link and where it leads, a drive that's
+/// away, say.
+fn not_had(dir: &std::path::Path, e: &std::io::Error) -> std::io::Error {
+    let away = dir.ancestors().find(|at| at.is_symlink() && matches!(at.try_exists(), Ok(false)));
+    let leads = away.and_then(|link| Some((link, std::fs::read_link(link).ok()?)));
+    let said = match leads {
+        Some((link, to)) => format!("{} leads to {}, which isn't there", tools::shown(link), tools::shown(to)),
+        None => format!("The folder {} can't be made or used: {e}", tools::shown(dir)),
+    };
+    std::io::Error::new(e.kind(), said)
 }
 
 /// Deletes a folder with all in it by `delete`, asked again if something was

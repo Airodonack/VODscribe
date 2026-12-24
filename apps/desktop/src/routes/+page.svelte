@@ -25,9 +25,9 @@
   <title>VODscribe</title>
 </svelte:head>
 
-{#await asked then [error, newer]}
-  {#if error}
-    <LibraryProblem {error} />
+{#await asked then [problem, newer]}
+  {#if problem}
+    <LibraryProblem error={problem.error} aside={problem.aside} />
   {:else if newer}
     <NewerLibrary copy={newer.copy} from={newer.from} />
   {:else}

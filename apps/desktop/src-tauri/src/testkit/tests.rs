@@ -765,7 +765,8 @@ fn an_app_starts_on_a_library_that_wont_open_on_the_recovery_screen() {
     std::fs::write(paths.db(), b"not a library").unwrap();
     let app = TestApp::on(folder);
     let problem = app.invoke("library_problem", json!({})).unwrap();
-    assert!(problem.as_str().is_some_and(|p| p.contains("open the library")), "{problem}");
+    assert!(problem["error"].as_str().is_some_and(|p| p.contains("open the library")), "{problem}");
+    assert_eq!(problem["aside"], json!(true));
     assert!(app.handle().try_state::<AppState>().is_none(), "the rest started");
 }
 
