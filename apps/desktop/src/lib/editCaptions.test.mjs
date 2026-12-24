@@ -118,15 +118,19 @@ test("another edit's own news reads nothing", async () => {
   end();
 });
 
-test("captions read before the last change never replace those read after it", async () => {
+// editCaptions.svelte.ts: "one read at a time and the newest winning
+// (latest.ts), so nudges a held key makes don't line up reads".
+test("changes while captions are read are read once, after, and what was read before them isn't shown", async () => {
   const { shown, end } = await open();
   await tell("vod", { id: 7 });
   const older = next();
-  await tell("vod", { id: 7 });
-  const newer = next();
-  await newer.answer("newer");
+  for (let i = 0; i < 20; i++) await tell("vod", { id: 7 });
+  assert.equal(asked.length, 0, "one read at a time");
   await older.answer("older");
+  assert.deepEqual(shown(), ["before"]);
+  await next().answer("newer");
   assert.deepEqual(shown(), ["newer"]);
+  assert.equal(asked.length, 0, "one read for all of them");
   end();
 });
 
@@ -148,10 +152,11 @@ test("an answer for an edit closed since isn't shown in the next one", async () 
   const first = next();
   edits.openEdit(2);
   await settle();
+  await first.answer("one");
+  assert.deepEqual(shown(), []);
   const second = /** @type {(typeof asked)[number]} */ (asked.pop());
   assert.equal(second.id, 2);
   await second.answer("two");
-  await first.answer("one");
   assert.deepEqual(shown(), ["two"]);
   // Edit 1's VOD is no longer the open edit's.
   asked.length = 0;

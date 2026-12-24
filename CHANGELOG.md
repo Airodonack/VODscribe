@@ -458,6 +458,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Clips load faster in big libraries. With thousands of VODs, each one was slow to look up.
   - Long libraries no longer freeze. With hundreds of VODs in the list, transcribing several at once held the window for seconds.
   - Edits with many clips open faster. In an edit of a YouTube, Twitch or Kick VOD, every clip in the VOD's clip bar was looked for again for each piece.
+  - Edits of long VODs respond faster. Each change read the VODs' whole transcripts, not only what the edit plays.
 
 ## 0.7.3 — 2026-11-08
 

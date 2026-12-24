@@ -1623,6 +1623,50 @@ impl Db {
         })
     }
 
+    /// VOD `vod_id`'s lines that a clip of `pieces` plays some of, for
+    /// `clip_segments` and `clip_cues` to place: not all of a long VOD's for
+    /// an edit of a minute of it. Without `every_word`, only a line that an
+    /// end of a piece cuts has its words, which say what of it is shown;
+    /// another's, whose text is, are left out.
+    pub fn segments_played(&self, vod_id: i64, pieces: &[EditPiece], every_word: bool) -> Result<Vec<Segment>> {
+        let mut spans: Vec<(f64, f64)> =
+            pieces.iter().filter(|p| p.vod_id == vod_id).flat_map(EditPiece::spans).collect();
+        let mut ends: Vec<f64> = spans.iter().flat_map(|&(from, to)| [from, to]).collect();
+        ends.sort_by(f64::total_cmp);
+        let (Some(&first), Some(&last)) = (ends.first(), ends.last()) else { return Ok(Vec::new()) };
+        // Each span with the furthest end of those begun by its start: the
+        // last one begun before a line ends says whether any plays some of it.
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut furthest = f64::MIN;
+        for (_, to) in &mut spans {
+            furthest = furthest.max(*to);
+            *to = furthest;
+        }
+        let plays = |start: f64, end: f64| {
+            let begun = spans.partition_point(|&(from, _)| from < end);
+            begun > 0 && spans[begun - 1].1 > start
+        };
+        // (With `segment_shown`'s leeway.)
+        let cut = |start: f64, end: f64| {
+            ends.get(ends.partition_point(|&at| at <= start + 1e-6)).is_some_and(|&at| at < end - 1e-6)
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT start, end, text, words FROM segments
+             WHERE vod_id = ?1 AND start < ?2 AND end > ?3 ORDER BY start",
+        )?;
+        let mut rows = stmt.query(params![vod_id, last, first])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let (start, end) = (r.get(0)?, r.get(1)?);
+            if plays(start, end) {
+                let wanted = every_word || cut(start, end);
+                let words = if wanted { serde_json::from_str(r.get_ref(3)?.as_str()?)? } else { Vec::new() };
+                out.push(Segment { start, end, text: r.get(2)?, words });
+            }
+        }
+        Ok(out)
+    }
+
     /// For each stretch (`from`, `to`: seconds of edit `edit`'s timeline),
     /// the first `cap` chat messages of what plays there and how many it
     /// has: each piece's VOD's chat where it plays, at its time in the edit.

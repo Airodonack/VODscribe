@@ -1863,6 +1863,59 @@ fn lines_and_captions_follow_the_pieces_with_the_words_that_play() {
     }
 }
 
+/// Only the lines a clip plays some of are read for its transcript and
+/// captions, which are the same as from all of its VOD's; its transcript's
+/// have their words only where a piece's end cuts them (edits.rs
+/// `segments_played`: "not all of a long VOD's for an edit of a minute of
+/// it. … only a line that an end of a piece cuts has its words").
+#[test]
+fn a_clip_reads_only_the_lines_it_plays() {
+    let mut db = library();
+    let [vod, other] = ["x", "y"].map(|id| db.add_vod(&info(id)).unwrap().0.id);
+    // Lines of 4 s end to end, each of 3 words.
+    let word = |text: &str, start: f64, end: f64| Word { text: text.into(), start, end };
+    let line = |i: usize| {
+        let at = i as f64 * 4.0;
+        let words = vec![word("a", at, at + 1.0), word("b", at + 1.0, at + 2.0), word("c", at + 2.0, at + 4.0)];
+        Segment { start: at, end: at + 4.0, text: format!("line {i}"), words }
+    };
+    let mut lines: Vec<Segment> = (0..100).map(line).collect();
+    // One over many others (a second speaker's), and one with no word times.
+    lines.push(Segment { start: 1.0, end: 150.0, text: "all along".into(), words: vec![word("all", 1.0, 150.0)] });
+    lines[60].words.clear();
+    db.insert_segments(vod, &lines).unwrap();
+    db.insert_segments(other, &lines[..10]).unwrap();
+    // A long piece round a short one, one cutting lines, a sliver, one whole
+    // line, one without word times cut, and one of another VOD.
+    let pieces = [
+        piece(1, vod, 100.0, 130.0),
+        piece(2, vod, 104.0, 108.0),
+        piece(3, vod, 21.5, 26.5),
+        piece(4, vod, 300.0, 300.02),
+        piece(5, vod, 241.0, 243.0),
+        piece(6, other, 8.0, 12.0),
+    ];
+    let texts = |lines: &[Segment]| lines.iter().map(|s| s.text.clone()).collect::<Vec<_>>();
+    let played = db.segments_played(vod, &pieces, true).unwrap();
+    let mut want = vec!["all along".to_string()];
+    want.extend([5, 6, 25, 26, 27, 28, 29, 30, 31, 32, 60].map(|i| format!("line {i}")));
+    assert_eq!(texts(&played), want);
+    assert_eq!(texts(&db.segments_played(other, &pieces, true).unwrap()), ["line 2"]);
+    assert!(db.segments_played(other, &pieces[..5], true).unwrap().is_empty(), "no piece of it");
+
+    let without = db.segments_played(vod, &pieces, false).unwrap();
+    assert_eq!(texts(&without), want);
+    let with_words: Vec<_> = without.iter().filter(|s| !s.words.is_empty()).map(|s| s.text.as_str()).collect();
+    assert_eq!(with_words, ["all along", "line 5", "line 6", "line 32"]);
+
+    let shown = |lines: Vec<Segment>| lines.into_iter().map(|s| (s.start, s.end, s.text)).collect::<Vec<_>>();
+    let all = shown(clip_segments(&pieces, |vod| db.segments(vod)).unwrap());
+    assert_eq!(shown(clip_segments(&pieces, |vod| db.segments_played(vod, &pieces, false)).unwrap()), all);
+    let captions = |cues: Vec<Cue>| cues.into_iter().map(|c| (c.start, c.end, c.text)).collect::<Vec<_>>();
+    let all = captions(clip_cues(&pieces, |vod| db.segments(vod)).unwrap());
+    assert_eq!(captions(clip_cues(&pieces, |vod| db.segments_played(vod, &pieces, true)).unwrap()), all);
+}
+
 /// A moment an edit plays twice shows its chat once beside its transcript,
 /// where it's first played (edits.rs `Db::edit_chat_windows`: "A moment
 /// played twice in the window: its messages once, where first played").

@@ -1,9 +1,11 @@
 // The open edit's captions, on its timeline, from its pieces' transcripts
 // (EditView.svelte): asked for again at each change to its pieces, and to a
-// VOD it uses (a stretch of it transcribed).
+// VOD it uses (a stretch of it transcribed), one read at a time and the
+// newest winning (latest.ts), so nudges a held key makes don't line up reads.
 
 import { api, type Cue } from "./api";
 import { edits } from "./edits.svelte";
+import { latest } from "./latest";
 
 export class EditCaptions {
   cues = $state.raw<Cue[]>([]);
@@ -12,6 +14,11 @@ export class EditCaptions {
   constructor() {
     // Only its id: the edit is another at each news of it, a mark's too.
     const open = $derived(edits.open?.id);
+    const reads = latest<number, Cue[]>({
+      fetch: (id) => api.editCaptions(id),
+      got: (cues) => (this.cues = cues),
+      failed: (e) => console.error("captions", e),
+    });
     // Another edit's go at once, not when its own are read.
     $effect(() => {
       void open;
@@ -21,14 +28,10 @@ export class EditCaptions {
       const id = open;
       void edits.pieces;
       void edits.vodNews;
-      if (id === undefined) return;
-      // An answer that comes after a newer read was asked for is let go.
-      let stale = false;
-      api.editCaptions(id).then(
-        (cues) => !stale && (this.cues = cues),
-        (e) => console.error("captions", e),
-      );
-      return () => (stale = true);
+      if (id === undefined) reads.clear();
+      else reads.want(id);
     });
+    // Closed: an answer still on its way is let go.
+    $effect(() => () => reads.clear());
   }
 }

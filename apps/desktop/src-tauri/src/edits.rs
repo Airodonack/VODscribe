@@ -462,7 +462,7 @@ pub(crate) async fn get_edit(app: AppHandle, id: i64) -> CmdResult<EditView> {
 pub(crate) async fn edit_captions(app: AppHandle, id: i64) -> CmdResult<Vec<vodscribe_core::transcript::Cue>> {
     crate::with_reads(app, move |db| {
         let pieces = db.edit_pieces(id)?;
-        vodscribe_core::edits::clip_cues(&pieces, |vod| db.segments(vod))
+        vodscribe_core::edits::clip_cues(&pieces, |vod| db.segments_played(vod, &pieces, true))
     })
     .await
 }
@@ -473,7 +473,7 @@ pub(crate) async fn edit_captions(app: AppHandle, id: i64) -> CmdResult<Vec<vods
 pub(crate) async fn edit_lines(app: AppHandle, id: i64) -> CmdResult<Vec<crate::vods::Line>> {
     crate::with_reads(app, move |db| {
         let pieces = db.edit_pieces(id)?;
-        let lines = vodscribe_core::edits::clip_segments(&pieces, |vod| db.segments(vod))?;
+        let lines = vodscribe_core::edits::clip_segments(&pieces, |vod| db.segments_played(vod, &pieces, false))?;
         Ok(lines
             .into_iter()
             .map(|s| crate::vods::Line { start: s.start, end: s.end, text: s.text, speaker: None })
