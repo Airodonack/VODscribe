@@ -103,8 +103,8 @@ fn playback(id: &str) -> Result<Value> {
         "user_session": { "non_personalised_ads": true },
     });
     let url = format!("https://web.kick.com/api/v1/stream/{id}/playback");
-    let (status, text) = crate::net::ask(&url, Some(body.to_string()), &[], API_MAX_BYTES)
-        .map_err(|e| Transient(format!("contact Kick: {e:#}")))?;
+    let (status, text) =
+        crate::net::ask(&url, Some(body.to_string()), &[], API_MAX_BYTES).map_err(|e| Transient(format!("{e:#}")))?;
     let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if status == 200 {
         return Ok(json);

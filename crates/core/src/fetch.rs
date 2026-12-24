@@ -713,6 +713,10 @@ fn strip_tag(raw: &str) -> &str {
 /// so a download that was refused usually works from a fresh probe.
 pub const REFUSED: &str = "The site refused the download. Updating the video downloader in Settings often fixes this.";
 
+/// The message when who answered isn't the site, by its certificate.
+pub(crate) const NOT_THE_SITE: &str = "Something else answered in the site's place, so VODscribe didn't use it. A \
+     security program, or a work or school network that reads web traffic, can do that.";
+
 /// Whether `e` is the media being refused (`REFUSED`), which a new probe may fix.
 pub fn is_refused(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.to_string() == REFUSED)
@@ -756,6 +760,7 @@ fn friendly(msg: &str) -> Option<&'static str> {
         _ if has(&["confirm your age", "age-restricted", "age restricted"]) => {
             "That video is age-restricted, so VODscribe can't get it."
         }
+        _ if has(&["certificate_verify_failed"]) => NOT_THE_SITE,
         _ if has(&["not a bot"]) => "YouTube is asking to check that you're not a bot. Try again in a little while.",
         // After the specific cases: yt-dlp adds its sign-in hint ("Use
         // --cookies…") to private and age-restricted videos too.

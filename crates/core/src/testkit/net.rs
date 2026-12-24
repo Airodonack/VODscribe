@@ -471,14 +471,14 @@ pub(crate) struct Answered {
 /// The answer to a GET of `url` with `headers`, if it's the fake's
 /// (`net::get_from`): its body (from where a `Range` asks), or a status that
 /// isn't success as `ureq` reports it.
-pub(crate) fn answer(url: &str, headers: &[(String, String)]) -> Option<Result<Answered, anyhow::Error>> {
+pub(crate) fn answer(url: &str, headers: &[(String, String)]) -> Option<Result<Answered, ureq::Error>> {
     if !faked(url) {
         return None;
     }
     let request = Request { method: "GET".into(), url: url.into(), headers: headers.to_vec(), body: Vec::new() };
     let reply = respond(&request)?;
     if !(200..=299).contains(&reply.status) {
-        return Some(Err(ureq::Error::StatusCode(reply.status).into()));
+        return Some(Err(ureq::Error::StatusCode(reply.status)));
     }
     // Where this answer starts in the file: a 206's `Content-Range`.
     let start = reply

@@ -161,7 +161,7 @@ fn a_kick_vod_kick_goes_quiet_over_is_not_resolved() {
     net.goes_quiet("https://web.kick.com/api/v1/stream/01a0e9a8-a9e0-797e-9647-000000000009/", |_| true);
     let resolving = std::thread::spawn(move || resolve(&vod.url()));
     eventually("it's given up on", || resolving.is_finished());
-    assert_eq!(format!("{:#}", resolving.join().unwrap().unwrap_err()), "contact Kick: no answer in time");
+    assert_eq!(format!("{:#}", resolving.join().unwrap().unwrap_err()), crate::fetch::NO_CONNECTION);
 }
 
 /// A Kick VOD's qualities are those its master playlist lists, each with

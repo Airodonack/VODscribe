@@ -175,6 +175,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Errors no longer come without a reason. One with a letter in an older text encoding, as in some file names, said only that a clip couldn't be made.
   - Cancel works at a clip's end. As the last of a long clip or edit was written, Cancel and Stop did nothing for seconds.
   - More VODs have their picture. One a site linked to without https never came.
+  - Setup says plainly what went wrong. Without a connection, it, the GPU add-on, Update video downloader and playing a Kick VOD showed a web address and an error code.
   - Settings says why something didn't work. Repair, Delete all downloaded videos, Delete fetched video and Open folder gave the reason only in Transcription.
   - Settings names both folders on Windows. Your clips and videos aren't in the library's folder there, the only one Settings › Privacy showed.
   - Canceling setup leaves no broken ffmpeg. Canceled as ffmpeg was unpacked, setup kept the piece it had, and nothing played, transcribed or rendered until Repair.

@@ -830,7 +830,7 @@ fn a_site_that_stays_quiet_ends_the_fetch_saying_so() {
     std::thread::scope(|s| {
         let fetching = s.spawn(|| fetched(&info, &db, id));
         let e = ended(fetching, "a quiet site's chat", || net.let_go()).unwrap_err();
-        assert_eq!(format!("{e:#}"), "contact web.kick.com: no answer in time");
+        assert_eq!(format!("{e:#}"), format!("contact web.kick.com: {}", crate::fetch::NO_CONNECTION));
     });
 }
 

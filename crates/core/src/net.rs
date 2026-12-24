@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use sha2::{Digest, Sha256};
 
 /// A download that receives nothing for this long has stalled.
@@ -16,10 +16,10 @@ const CANCEL_POLL: Duration = Duration::from_millis(250);
 
 /// The HTTP status the server refused a request with, if that's what `e` is.
 pub fn refused_with(e: &anyhow::Error) -> Option<u16> {
-    e.chain().find_map(|c| match c.downcast_ref() {
+    match cause(e) {
         Some(ureq::Error::StatusCode(status)) => Some(*status),
         _ => None,
-    })
+    }
 }
 
 /// Whether `e` is the server saying the resource doesn't exist or isn't
@@ -27,6 +27,56 @@ pub fn refused_with(e: &anyhow::Error) -> Option<u16> {
 /// being told to slow down is too (429, or 408 for a request that took long).
 pub fn is_client_error(e: &anyhow::Error) -> bool {
     refused_with(e).is_some_and(|status| (400..=499).contains(&status) && status != 408 && status != 429)
+}
+
+/// The HTTP client's own error behind `e`, in plain words by now (`failed`)
+/// or not.
+fn cause(e: &anyhow::Error) -> Option<&ureq::Error> {
+    e.chain().find_map(|c| c.downcast_ref().or_else(|| c.downcast_ref::<Failed>().map(|failed| &failed.cause)))
+}
+
+/// The error for a request that failed while `doing` something: why, in
+/// plain words where it's the connection's or the server's trouble
+/// (`plainly`), what the client says of it going to stderr; else both.
+pub(crate) fn failed(doing: &str, e: ureq::Error) -> anyhow::Error {
+    let Some(says) = plainly(&e) else { return anyhow::Error::new(e).context(doing.to_string()) };
+    eprintln!("{doing}: {e}");
+    Failed { says, cause: e }.into()
+}
+
+/// A request that failed for a reason with plain words (`failed`).
+#[derive(Debug)]
+struct Failed {
+    says: String,
+    /// Not its `source`, whose words would be shown after its own (`{:#}`):
+    /// `cause` finds it.
+    cause: ureq::Error,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.says)
+    }
+}
+
+impl std::error::Error for Failed {}
+
+/// A plain sentence for a request that failed for the connection or the
+/// server, the same as for yt-dlp's (`fetch::clean_error`).
+fn plainly(e: &ureq::Error) -> Option<String> {
+    let says = match e {
+        ureq::Error::Io(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string().contains("certificate") => {
+            crate::fetch::NOT_THE_SITE
+        }
+        ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => {
+            crate::fetch::NO_CONNECTION
+        }
+        ureq::Error::ConnectProxyFailed(_) => "The proxy this computer is set to use didn't let VODscribe through.",
+        ureq::Error::StatusCode(429) => "The site is limiting downloads right now. Try again in a little while.",
+        ureq::Error::StatusCode(500..=599) => "The site is having problems right now. Try again later.",
+        _ => return None,
+    };
+    Some(says.into())
 }
 
 /// `ask`'s answer, or `Canceled` within `CANCEL_POLL` of `cancel` being set.
@@ -79,10 +129,7 @@ pub(crate) fn ask(url: &str, json: Option<String>, headers: &[(&str, &str)], max
         // A refusal is told by its status; its body may say more.
         Ok((status, if status == 200 { body? } else { body.unwrap_or_default() }))
     });
-    read.map_err(|e| match e {
-        ureq::Error::Timeout(_) => anyhow::anyhow!("no answer in time"),
-        e => e.into(),
-    })
+    read.map_err(|e| failed(&format!("ask {}", redact(url)), e))
 }
 
 /// `url` without its query string, which can hold signed tokens, for error messages.
@@ -353,7 +400,7 @@ pub fn get_from<'a>(url: &str, from: u64, cancel: &'a AtomicBool) -> Result<Body
         let headers: Vec<(String, String)> = range.iter().map(|r| ("Range".to_string(), r.clone())).collect();
         let asked = url.to_string();
         if let Some(answer) = unless_canceled(cancel, move || Ok(crate::testkit::net::answer(&asked, &headers)))? {
-            let answer = answer.with_context(|| format!("GET {}", redact(url)))?;
+            let answer = answer.map_err(|e| failed(&format!("GET {}", redact(url)), e))?;
             let (len, ranged, start) = (Some(answer.body.len() as u64), answer.status == 206, answer.start);
             let (tx, rx) = mpsc::sync_channel::<io::Result<Vec<u8>>>(2);
             // Held partway (`Net::holds_partway`), the rest comes once its
@@ -378,8 +425,9 @@ pub fn get_from<'a>(url: &str, from: u64, cancel: &'a AtomicBool) -> Result<Body
     if let Some(range) = &range {
         request = request.header("Range", range);
     }
+    let asking = format!("GET {}", redact(url));
     // A site that takes its time to answer mustn't hold a stop.
-    let resp = unless_canceled(cancel, move || Ok(request.call()?)).with_context(|| format!("GET {}", redact(url)))?;
+    let resp = unless_canceled(cancel, move || request.call().map_err(|e| failed(&asking, e)))?;
     let ranged = resp.status().as_u16() == 206;
     let start = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(range_start);
     let len = resp.body().content_length();
@@ -642,7 +690,7 @@ pub fn download_resumable(
 
 /// Whether `e` is the server refusing the range asked (416).
 fn range_refused(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| matches!(c.downcast_ref(), Some(ureq::Error::StatusCode(416))))
+    matches!(cause(e), Some(ureq::Error::StatusCode(416)))
 }
 
 /// One try of `download_resumable`: what `part` has, then the rest.
@@ -798,6 +846,37 @@ mod tests {
         assert!(!dest.exists() && !dest.with_extension("part").exists(), "a mismatch leaves nothing behind");
         download_verified(&serve(b"hello world", false), &dest, Some(11), &good, &never, |_| {}).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"hello world");
+    }
+
+    /// A request that fails for the connection or the server says so as a
+    /// pasted link that fails does (`plainly`), not in the HTTP client's
+    /// words, and is still told from one refused (`refused_with`).
+    #[test]
+    fn a_request_that_fails_says_why_in_plain_words() {
+        let get = |url: &str| get_bytes(url, 100, &AtomicBool::new(false)).unwrap_err();
+        let as_yt_dlp = |error: &str| crate::fetch::clean_error(&format!("ERROR: [site] id: {error}"));
+        // Nothing listens there any more.
+        let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let offline = format!("{:#}", get(&format!("http://{gone}/x")));
+        assert_eq!(offline, "Couldn't connect. Check your internet connection and try again.");
+        assert_eq!(offline, as_yt_dlp("[Errno 111] Connection refused"));
+        let net = crate::testkit::Net::new();
+        for status in [429, 503] {
+            let url = format!("https://net-words.example/{status}");
+            net.answers(&url, status);
+            let e = get(&url);
+            assert_eq!(format!("{e:#}"), as_yt_dlp(&format!("HTTP Error {status}: No")));
+            assert_eq!(refused_with(&e), Some(status));
+        }
+        net.answers("https://net-words.example/404", 404);
+        let e = get("https://net-words.example/404?token=x");
+        assert_eq!(format!("{e:#}"), "GET https://net-words.example/404: http status: 404");
+        assert!(is_client_error(&e));
+        let untrusted = io::Error::new(io::ErrorKind::InvalidData, "invalid peer certificate: UnknownIssuer");
+        let e = failed("GET https://net-words.example/", untrusted.into());
+        assert!(e.to_string().starts_with("Something else answered in the site's place"), "{e:#}");
+        let said = "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate";
+        assert_eq!(e.to_string(), as_yt_dlp(said));
     }
 
     #[test]
