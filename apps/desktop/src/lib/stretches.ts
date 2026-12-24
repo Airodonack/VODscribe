@@ -121,6 +121,34 @@ export function shownGaps(
   return lines > 0 || transcribed !== "none" || found.some((g) => g.request) ? found : [];
 }
 
+/** What stands where the transcript of an edit without a line goes: that nothing is said in its `pieces`, or that
+ *  not all they play is transcribed, by the stretches of their VODs (`of`, by VOD), or that it's coming, where requests
+ *  waiting or running have all that's lacking. What it uses of a VOD out of the library (`listed`) can't be
+ *  transcribed any more. */
+export function editWithoutLines(
+  pieces: { vod_id: number; start: number; end: number }[],
+  of: Map<number, Stretch[]>,
+  listed: (vod: number) => boolean,
+): string {
+  const transcribed = ({ vod_id, start, end }: (typeof pieces)[number]) =>
+    covered(of.get(vod_id) ?? []).reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, end) - Math.max(a, start)), 0);
+  const lacking = pieces.filter((p) => p.end - p.start - transcribed(p) > EDGE);
+  if (!lacking.length) return "Nothing is said in this edit.";
+  const asked = ({ request }: Gap) => request !== null && request.status !== "paused" && request.status !== "error";
+  const coming = ({ vod_id, start, end }: (typeof pieces)[number]) =>
+    gaps(of.get(vod_id) ?? [], null).every(
+      (gap) => asked(gap) || Math.min(gap.end ?? Infinity, end) - Math.max(gap.start, start) <= EDGE,
+    );
+  // As the page of a VOD being transcribed says (Transcript.svelte).
+  if (lacking.every(coming)) return "The transcript appears here as it is produced.";
+  const said = pieces.some((p) => transcribed(p) > 0)
+    ? "Nothing is said in what's transcribed of this edit."
+    : "Not transcribed yet.";
+  if (!lacking.some((p) => listed(p.vod_id))) return said;
+  const vods = pieces.every((p) => p.vod_id === pieces[0].vod_id) ? "VOD" : "VODs";
+  return `${said} Transcribe the ${vods} it uses to read what's said here.`;
+}
+
 /** What a VOD's row says after the state of the request it shows (`shown`,
  *  of a VOD `duration` long): the stretch's range, its times put as `format`
  *  says (platform.ts `formatTime`, passed in so node's tests load this module

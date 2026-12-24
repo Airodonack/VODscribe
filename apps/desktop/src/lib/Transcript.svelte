@@ -33,7 +33,15 @@
     nearestLine,
     type Row,
   } from "./rows";
-  import { KEEPS_TRYING, lineStep, requestSays, shownGaps, waitsForSite, type Gap } from "./stretches";
+  import {
+    KEEPS_TRYING,
+    editWithoutLines,
+    lineStep,
+    requestSays,
+    shownGaps,
+    waitsForSite,
+    type Gap,
+  } from "./stretches";
   import TranscribeFrom from "./TranscribeFrom.svelte";
   import { cuts } from "./cuts.svelte";
   import { edits } from "./edits.svelte";
@@ -113,6 +121,8 @@
   let cast = $derived(vod ? (annotated.of(vod.id)?.cast ?? []) : []);
   // What of the VOD is transcribed, and asked to be (stretches.ts).
   let stretches = $state.raw<Stretch[]>([]);
+  // The same of an edit's VODs, by VOD, read when there are no lines: why there are none.
+  let editStretches = $state.raw(new Map<number, Stretch[]>());
   let error = $state<string | null>(null);
   // Whether the lines and stretches have been read once: until then nothing
   // is known of what's transcribed, so neither the parts not transcribed nor
@@ -164,7 +174,15 @@
     void annotated.imports(vod?.id);
     const of = edit;
     reads.whole(async () => {
-      if (of !== null) return { lines: await api.editLines(of) };
+      if (of !== null) {
+        const lines = await api.editLines(of);
+        if (!lines.length) {
+          const ids = [...new Set(edits.pieces.map((p) => p.vod_id))];
+          const read = ids.map(async (id) => [id, await api.transcriptStretches(id)] as const);
+          editStretches = new Map(await Promise.all(read));
+        }
+        return { lines };
+      }
       const [l, s] = await Promise.all([api.transcript(id), api.transcriptStretches(id)]);
       return { lines: l, stretches: s };
     });
@@ -1340,7 +1358,7 @@
       {#if read && lines.length === 0 && gaps.length === 0}
         <p class="muted">
           {#if !vod}
-            Nothing is said in this edit.
+            {editWithoutLines(edits.pieces, editStretches, (id) => vods.has(id))}
           {:else if vod.transcribed === "none" && vod.status === "none"}
             Not transcribed yet.
             <button class="link accent" onclick={() => transcribe(0, null)}>Transcribe the whole VOD</button> ·

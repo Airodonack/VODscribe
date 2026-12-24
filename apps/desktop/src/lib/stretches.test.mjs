@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { formatTime } from "./platform.ts";
 import {
   covered,
+  editWithoutLines,
   gaps,
   lineStep,
   requestDetail,
@@ -444,4 +445,45 @@ test("a length that ends exactly at the VOD's end is not offered beside to the e
     start: 300,
     end: null,
   });
+});
+
+/** Transcript.svelte's page of a VOD ("Not transcribed yet."), for an edit: it said nothing is said in one that's
+ *  just not transcribed. */
+test("an edit without lines says whether what it uses is transcribed", () => {
+  const pieces = [
+    { vod_id: 1, start: 10, end: 20 },
+    { vod_id: 2, start: 100, end: 160 },
+  ];
+  /** @param {import("./api").Stretch[]} one @param {import("./api").Stretch[]} two @param {number[]} listed */
+  const words = (one, two, listed = [1, 2]) =>
+    editWithoutLines(
+      pieces,
+      new Map([
+        [1, one],
+        [2, two],
+      ]),
+      (id) => listed.includes(id),
+    );
+  const advice = " Transcribe the VODs it uses to read what's said here.";
+  assert.equal(words([stretch(0, null)], [stretch(100, 160)]), "Nothing is said in this edit.");
+  assert.equal(words([], [stretch(300, 400)]), "Not transcribed yet." + advice);
+  assert.equal(words([stretch(0, 60)], []), "Nothing is said in what's transcribed of this edit." + advice);
+  assert.equal(words([], [], []), "Not transcribed yet.", "none of its VODs in the library to transcribe");
+  assert.equal(words([], [stretch(0, null)], [2]), "Nothing is said in what's transcribed of this edit.");
+  assert.equal(
+    editWithoutLines([], new Map(), () => true),
+    "Nothing is said in this edit.",
+  );
+  // One VOD, which a clip open in the editor mostly has.
+  assert.equal(
+    editWithoutLines([pieces[0], { vod_id: 1, start: 40, end: 50 }], new Map(), () => true),
+    "Not transcribed yet. Transcribe the VOD it uses to read what's said here.",
+  );
+  // Asked for already: as a VOD's own page says it (Transcript.svelte), not to transcribe it.
+  const coming = "The transcript appears here as it is produced.";
+  assert.equal(words([stretch(0, null, "queued")], [stretch(0, null, "transcribing", 120)]), coming);
+  assert.equal(words([stretch(0, null)], [stretch(90, 200, "downloading")]), coming, "the other has nothing said");
+  for (const status of /** @type {const} */ (["paused", "error"]))
+    assert.equal(words([stretch(0, null, status)], [stretch(0, null, "queued")]), "Not transcribed yet." + advice);
+  assert.equal(words([stretch(0, 5, "queued")], [stretch(0, null, "queued")]), "Not transcribed yet." + advice);
 });

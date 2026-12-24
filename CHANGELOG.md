@@ -310,6 +310,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Captions show a VODscription's corrected words. They, a clip's name and lines cut in an edit had the words as first heard; importing it again puts them right.
   - Captions show a stretch just transcribed. Captions read just before a stretch finished no longer replace the newer ones.
   - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.
+  - Edits say what isn't transcribed. One whose VODs had no transcript read as if nothing were said in it.
   - Open edits show new waveforms. A YouTube, Twitch or Kick VOD transcribed while an edit of it was open stayed without its waveform there.
   - An edit's chat stays put. Renaming the edit, or undoing a chapter or highlight in it, took the chat off its transcript for a moment and closed the rows opened.
   - VODscriptions replace a failed transcription. One was refused as if the VOD were still being transcribed, and so was one for a paused VOD, which now says to cancel first.
