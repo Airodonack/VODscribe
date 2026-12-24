@@ -92,7 +92,8 @@ export function removeFilter(query: string, text: string): string {
 
 /**
  * The From whom control's text, which takes names as `from:` does (the
- * core's `query::names`): separated by commas, one with a comma in quotes.
+ * core's `query::names`): separated by commas, one with a comma in quotes;
+ * quotes that aren't round a whole name are the name's own.
  * `done` are those before the last comma, as typed; `typing` the one after
  * it, without its quotes, for the suggestions.
  */
@@ -106,12 +107,15 @@ export function namesTyped(text: string): { done: string[]; typing: string } {
       part = "";
       continue;
     }
-    if (c === '"') quoted = !quoted;
+    if (c === '"' && (quoted || !part.trim())) quoted = !quoted;
     part += c;
   }
   const done = parts.map((p) => p.trim()).filter((p) => p.replaceAll('"', "").trim());
-  return { done, typing: part.replaceAll('"', "").trim() };
+  return { done, typing: unquoted(part.trim()).trim() };
 }
+
+/** `name` without the quotes round it, or the one before it if the other isn't typed yet. */
+export const unquoted = (name: string) => name.replace(/^"([^"]*)"?$/, "$1");
 
 /** The name in the control's text, quoted if it has a comma. */
 const asTyped = (name: string) => (name.includes(",") ? `"${name}"` : name);

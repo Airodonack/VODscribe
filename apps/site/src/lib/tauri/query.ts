@@ -267,21 +267,32 @@ function filter(key: Key, value: string): Conjunction {
 
 /** The names in a `from:` value (`tokens`), or in the filter's From whom:
  *  one, or several separated by commas, any of them in quotes; a comma
- *  inside quotes is the name's. */
+ *  inside quotes is the name's. Quotes that aren't round a whole name are
+ *  the name's own: `5'10" Joe`, `"Weird Al" Yankovic`. */
 export function names(value: string): string[] {
   const out: string[] = [];
   let name = "";
   let quoted = false;
-  for (const c of [...value, ","]) {
-    if (c === '"') quoted = !quoted;
-    else if (c === "," && !quoted) {
-      const n = trim(name);
-      if (n !== "") out.push(n);
-      name = "";
-    } else name += c;
+  const add = () => {
+    const n = trim(unquoted(trim(name)));
+    if (n !== "") out.push(n);
+    name = "";
+  };
+  for (const c of value) {
+    if (c === "," && !quoted) {
+      add();
+      continue;
+    }
+    if (c === '"' && (quoted || trim(name) === "")) quoted = !quoted;
+    name += c;
   }
+  add();
   return out;
 }
+
+/** `name` without the quotes round it, or the one before it if the other
+ *  isn't typed yet. */
+const unquoted = (name: string) => name.replace(/^"([^"]*)"?$/, "$1");
 
 function sources(value: string): Sources {
   const v = value.toLowerCase();

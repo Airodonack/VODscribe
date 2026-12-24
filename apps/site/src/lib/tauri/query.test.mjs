@@ -320,6 +320,15 @@ test("names reads the From whom control's text", () => {
   assert.deepEqual(names('"Some One",bob'), ["Some One", "bob"]);
 });
 
+test("quotes that aren't round a whole name are the name's own", () => {
+  assert.deepEqual(names("5'10\" Joe"), ["5'10\" Joe"]);
+  assert.deepEqual(names("5'10\" Joe, Ada"), ["5'10\" Joe", "Ada"]);
+  assert.deepEqual(names('Bob "The Eagle" Ross, "Last, First"'), ['Bob "The Eagle" Ross', "Last, First"]);
+  assert.deepEqual(names('"Weird Al" Yankovic, Ada'), ['"Weird Al" Yankovic', "Ada"]);
+  assert.deepEqual(names('Ada, "Last, Fi'), ["Ada", "Last, Fi"]);
+  assert.deepEqual([...names('"'), ...names('"", " "')], []);
+});
+
 test("an empty name between commas is no one", () => {
   assert.deepEqual(only("from:a, hi").from, ["a"]);
   assert.deepEqual(only("from:Ada,,Bob").from, ["Ada", "Bob"]);

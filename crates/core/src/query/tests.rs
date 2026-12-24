@@ -412,6 +412,19 @@ fn names_reads_the_from_whom_controls_text() {
     assert_eq!(names("\"Some One\",bob"), ["Some One", "bob"]);
 }
 
+/// "Quotes that aren't round a whole name are the name's own" (query.rs
+/// `names`): whoever has them is looked for, and so is whoever comes after.
+/// A quoted name still being typed is what's typed of it.
+#[test]
+fn quotes_that_arent_round_a_whole_name_are_the_names_own() {
+    assert_eq!(names("5'10\" Joe"), ["5'10\" Joe"]);
+    assert_eq!(names("5'10\" Joe, Ada"), ["5'10\" Joe", "Ada"]);
+    assert_eq!(names("Bob \"The Eagle\" Ross, \"Last, First\""), ["Bob \"The Eagle\" Ross", "Last, First"]);
+    assert_eq!(names("\"Weird Al\" Yankovic, Ada"), ["\"Weird Al\" Yankovic", "Ada"]);
+    assert_eq!(names("Ada, \"Last, Fi"), ["Ada", "Last, Fi"]);
+    assert!(names("\"").is_empty() && names("\"\", \" \"").is_empty());
+}
+
 /// Decided for 0.7.4: an empty name between commas is no one, as the comma
 /// left at the end while typing `from:a,`.
 #[test]

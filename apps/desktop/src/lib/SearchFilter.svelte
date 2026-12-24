@@ -20,6 +20,7 @@
     namesTyped,
     splitLength,
     UNITS,
+    unquoted,
     withName,
     type Unit,
   } from "./queryChips";
@@ -111,7 +112,7 @@
       api.authorSuggestions(prefix, vodId).then(
         (s) => {
           if (mine !== asked) return;
-          const done = namesTyped(from).done.map((n) => n.replaceAll('"', "").toLowerCase());
+          const done = namesTyped(from).done.map((n) => unquoted(n).toLowerCase());
           suggestions = s.filter((n) => !done.includes(n.name.toLowerCase()));
         },
         () => mine === asked && (suggestions = []),

@@ -325,25 +325,35 @@ fn filter(key: Key, value: &str) -> Result<Conjunction, String> {
 
 /// The names in a `from:` value (`tokens`), or in the filter's From whom:
 /// one, or several separated by commas, any of them in quotes; a comma
-/// inside quotes is the name's.
+/// inside quotes is the name's. Quotes that aren't round a whole name are
+/// the name's own: `5'10" Joe`, `"Weird Al" Yankovic`.
 pub fn names(value: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut name = String::new();
-    let mut quoted = false;
-    for c in value.chars().chain([',']) {
+    let (mut from, mut quoted) = (0, false);
+    for (i, c) in value.char_indices().chain([(value.len(), ',')]) {
         match c {
-            '"' => quoted = !quoted,
-            ',' if !quoted => {
-                let n = name.trim();
-                if !n.is_empty() {
-                    out.push(n.to_string());
+            '"' if quoted || value[from..i].trim().is_empty() => quoted = !quoted,
+            ',' if !quoted || i == value.len() => {
+                let name = unquoted(value[from..i].trim()).trim();
+                if !name.is_empty() {
+                    out.push(name.to_string());
                 }
-                name.clear();
+                from = i + 1;
             }
-            c => name.push(c),
+            _ => {}
         }
     }
     out
+}
+
+/// `name` without the quotes round it, or the one before it if the other
+/// isn't typed yet.
+fn unquoted(name: &str) -> &str {
+    match name.strip_prefix('"').map(|rest| (rest, rest.find('"'))) {
+        Some((rest, None)) => rest,
+        Some((rest, Some(end))) if end + 1 == rest.len() => &rest[..end],
+        _ => name,
+    }
 }
 
 fn sources(value: &str) -> Result<Sources, String> {

@@ -267,6 +267,17 @@ test("the name being typed is read without its quotes", () => {
   assert.deepEqual(namesTyped('Ada, "Bo"'), { done: ["Ada"], typing: "Bo" });
 });
 
+/** queryChips.ts namesTyped ("quotes that aren't round a whole name are the name's own"). */
+test("a name's own quotes stay in it", () => {
+  assert.deepEqual(namesTyped("5'10\" Joe, Ad"), { done: ["5'10\" Joe"], typing: "Ad" });
+  assert.deepEqual(namesTyped("Ada, 5'10\" J"), { done: ["Ada"], typing: "5'10\" J" });
+  assert.deepEqual(namesTyped('"Weird Al" Yan'), { done: [], typing: '"Weird Al" Yan' });
+  assert.deepEqual(namesTyped(`${withName("", '"Weird Al" Yankovic')}, A`), {
+    done: ['"Weird Al" Yankovic'],
+    typing: "A",
+  });
+});
+
 /** queryChips.ts withName ("The control's `text` with the name being typed replaced by `name`"). */
 test("choosing a suggestion replaces the name being typed", () => {
   assert.equal(withName("", "Ada"), "Ada");
