@@ -1,6 +1,12 @@
+// The color-mix() fallbacks (colorMix.js), and the page's own styles as the
+// build makes them with those: node --test apps/desktop/colorMix.test.mjs
 import assert from "node:assert/strict";
+import { globSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { colorMixFallbacks } from "./colorMix.js";
+import postcss from "postcss";
+import { compile, preprocess } from "svelte/compiler";
+import { colorMixFallbacks, colorMixStyles } from "./colorMix.js";
 
 const SUPPORTS = "@supports not (color: color-mix(in srgb, red, red))";
 
@@ -60,4 +66,44 @@ test("stylesheets without color-mix or tokens come back unchanged", () => {
 test("a token that's another token takes that one's triplet", () => {
   const out = colorMixFallbacks(":root { --accent: #3366ff; --chapter: var(--accent); }");
   assert.match(out, /--chapter: var\(--accent\);\s*--chapter-rgb: var\(--accent-rgb\);/);
+});
+
+test("a step of @keyframes gets its fallback in a whole copy after them", () => {
+  const out = colorMixFallbacks(
+    "@keyframes glow { from { background: color-mix(in srgb, var(--accent) 24%, transparent); } to { color: red; } }",
+  );
+  const [first, supports] = postcss.parse(out).nodes;
+  assert.equal(first.toString(), out.slice(0, first.toString().length), "the original first");
+  assert.doesNotMatch(first.toString(), /@supports/, "an @supports among the steps, where it's ignored");
+  assert.match(
+    supports.toString(),
+    /^@supports not \(.*\) \{\s*@keyframes glow \{ from \{ background: rgb\(var\(--accent-rgb\) \/ 0\.24\); \} to \{ color: red; \} \}\s*\}$/s,
+  );
+});
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+/** Every component of the app's page and the website's: its source, and its styles as the build has them. */
+const components = await Promise.all(
+  globSync("{desktop,site}/src/**/*.svelte", { cwd: root }).map(async (name) => {
+    const { code } = await preprocess(readFileSync(root + name, "utf8"), colorMixStyles);
+    const { css } = compile(code, { filename: name, generate: "client", css: "external" });
+    return { name, code, css: postcss.parse(css?.code ?? "") };
+  }),
+);
+const app = postcss.parse(colorMixFallbacks(readFileSync(root + "desktop/src/app.css", "utf8")));
+
+test("every animation has its keyframes, by the name the build gives them", () => {
+  assert.ok(components.length > 50, "the components are found");
+  for (const { name, css } of components) {
+    /** @type {Set<string>} */
+    const made = new Set();
+    css.walkAtRules("keyframes", (steps) => void made.add(steps.params));
+    css.walkDecls(/^animation(-name)?$/, (decl) => {
+      if (decl.value === "none") return;
+      assert.ok(
+        decl.value.split(/\s+/).some((word) => made.has(word)),
+        `${name}: \`${decl}\` names no keyframes (${[...made].join(", ")})`,
+      );
+    });
+  }
 });

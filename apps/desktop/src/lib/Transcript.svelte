@@ -1665,9 +1665,11 @@
     font-style: italic;
   }
 
-  /* A search match brought into view (`light`): the accent, fading. */
+  /* A search match brought into view (`light`): the accent, fading. (Named
+     `-global-` only where it's defined: Svelte takes that off there, and
+     leaves the name used in a :global rule as it's written.) */
   .transcript :global(.lit) {
-    animation: -global-transcript-lit 1.6s ease-out;
+    animation: transcript-lit 1.6s ease-out;
   }
 
   @keyframes -global-transcript-lit {

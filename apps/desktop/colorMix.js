@@ -104,6 +104,8 @@ export function colorMixFallbacks(css) {
   const root = postcss.parse(css);
   /** @type {Map<import("postcss").Rule, import("postcss").Declaration[]>} */
   const fallbacks = new Map();
+  /** @type {Set<import("postcss").AtRule>} */
+  const keyframes = new Set();
   root.walkDecls((decl) => {
     if (decl.prop.startsWith("--") && !decl.prop.endsWith("-rgb")) {
       // A token that's another (`--chapter: var(--accent)`) takes its triplet too.
@@ -115,12 +117,19 @@ export function colorMixFallbacks(css) {
     const value = fallbackOf(decl.value);
     if (value === null) return;
     const rule = /** @type {import("postcss").Rule} */ (decl.parent);
-    fallbacks.set(rule, [...(fallbacks.get(rule) ?? []), decl.clone({ value })]);
+    const around = /** @type {import("postcss").AtRule | undefined} */ (rule.parent);
+    if (around?.type === "atrule" && around.name === "keyframes") keyframes.add(around);
+    else fallbacks.set(rule, [...(fallbacks.get(rule) ?? []), decl.clone({ value })]);
   });
   for (const [rule, decls] of fallbacks) {
     const supports = postcss.atRule({ name: "supports", params: `not ${SUPPORTED}` });
     supports.append(postcss.rule({ selector: rule.selector }).append(decls));
     rule.after(supports);
+  }
+  for (const steps of keyframes) {
+    const copy = steps.clone();
+    copy.walkDecls((decl) => void (decl.value = fallbackOf(decl.value) ?? decl.value));
+    steps.after(postcss.atRule({ name: "supports", params: `not ${SUPPORTED}` }).append(copy));
   }
   return root.toString();
 }
