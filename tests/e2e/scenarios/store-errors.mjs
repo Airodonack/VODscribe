@@ -1,7 +1,7 @@
 // Errors show wherever the user is: what goes wrong with an edit, a clip
 // bar or the marks shows as a toast, not in one view's bar where it went
 // unseen from another. An edit rendered and its file then deleted outside
-// the app: its row's Show in folder, with a VOD open, says it isn't rendered.
+// the app: its row's Show in folder, with a VOD open, says it's gone.
 // Then, in that edit, its pieces taken out behind the page's back (as by
 // another window): N (a chapter) says it has to be within the edit, and C
 // (a clip) that nothing of the edit plays there; each was silent in an edit,
@@ -49,7 +49,7 @@ export default {
     if (await app.js(`return !!document.querySelector("section.edit-view") || !document.querySelector(".bar")`))
       throw new Error("the VOD isn't the one open");
     await app.js(`document.querySelector(arguments[0]).click()`, folder);
-    log(`Show in folder, its file gone: "${await toastOf("the toast that it isn't rendered", /isn't rendered/)}"`);
+    log(`Show in folder, its file gone: "${await toastOf("the toast that it's gone", /video is gone/)}"`);
     // In full screen it shows over the player's panel, which covers the page.
     const full = (on) =>
       until(

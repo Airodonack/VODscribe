@@ -819,12 +819,47 @@ fn what_is_picked_in_an_edit_is_taken_out_at_once_and_one_undo_brings_it_back() 
     app.invoke("remove_from_edit", args).unwrap();
     assert_eq!(plays_now(&app, edit), [(vod, 0.0, 2.0), (vod, 4.0, 10.0), (vod, 40.0, 50.0)]);
     assert!(bar(&app, edit).is_empty(), "the clip is still on the bar");
-    assert_eq!(undo(&app, edit).as_deref(), Some("Pieces removed"));
+    assert_eq!(undo(&app, edit).as_deref(), Some("Pieces and clips removed"));
     assert_eq!(plays_now(&app, edit), [(vod, 0.0, 10.0), (vod, 20.0, 30.0), (vod, 40.0, 50.0)]);
     let back: Vec<String> = bar(&app, edit).iter().map(|c| c.title.clone()).collect();
     assert_eq!(back, ["one"], "one undo didn't bring the clip back");
     for clip in bar(&app, edit) {
         app.made(clip.id);
+    }
+}
+
+/// What undo calls it goes by how many were taken out, as one put in or taken
+/// off a clip bar does (`put_in_edit`, clips.rs `CUT`): one piece undid as
+/// "Pieces removed", one clip as "Clips deleted".
+#[test]
+fn taking_one_thing_out_of_an_edit_undoes_as_one() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 10.0), (vod, 20.0, 30.0), (vod, 40.0, 50.0)]);
+    let items = json!([range(vod, 1.0, 2.0, "one"), range(vod, 3.0, 4.0, "two")]);
+    app.invoke("put_in_edit", json!({ "editId": edit, "items": items, "bar": true })).unwrap();
+    for clip in bar(&app, edit) {
+        app.made(clip.id);
+    }
+    // How many pieces and clips are taken out, whether by a cut, and what undo then says.
+    for (pieces, clips, cut, said) in [
+        (1, 0, false, "Piece removed"),
+        (2, 0, false, "Pieces removed"),
+        (0, 1, false, "Clip deleted"),
+        (0, 2, false, "Clips deleted"),
+        (0, 1, true, "Clip cut"),
+        (0, 2, true, "Clips cut"),
+        (1, 1, false, "Pieces and clips removed"),
+    ] {
+        let pieces = &piece_ids(&app, edit)[..pieces];
+        let picked: Vec<i64> = bar(&app, edit).iter().take(clips).map(|c| c.id).collect();
+        let args = json!({ "id": edit, "pieces": pieces, "stretches": [], "clips": picked, "cut": cut });
+        app.invoke("remove_from_edit", args).unwrap();
+        assert_eq!(undo(&app, edit).as_deref(), Some(said));
+        // Those deleted are made again.
+        for clip in bar(&app, edit) {
+            app.made(clip.id);
+        }
     }
 }
 
@@ -887,6 +922,17 @@ fn a_renamed_edit_has_the_name_written_and_undo_gives_back_its_old_one() {
     assert_eq!(answer["edit"]["title"], "Race night");
     assert_eq!(undo(&app, edit).as_deref(), Some("Edit renamed"));
     assert_eq!(view(&app, edit)["edit"]["title"], "Edit 1");
+}
+
+/// A clip open in the editor renamed there is a clip renamed, as from its clip
+/// bar (clips.rs `rename_clip`): undo called it an edit.
+#[test]
+fn a_clip_renamed_in_the_editor_undoes_as_a_clip() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    app.invoke("rename_edit", json!({ "id": clip.id, "title": "The start" })).unwrap();
+    assert_eq!(undo(&app, clip.id).as_deref(), Some("Clip renamed"));
 }
 
 /// A name with nothing in it is refused: "An edit needs a name." (edits.rs

@@ -162,6 +162,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Rendered edits show changed chapters. With a chapter added, renamed, moved or removed, an edit still said rendered until something else in it changed or it was opened again.
   - One-piece edits go by their title. Dragged out or shown in its folder, such an edit's video was named for its VOD and range instead.
   - Clips carry the right date. Clips of an evening stream could be named for the day after, and a Kick VOD's had no date.
+  - Missing clip files are called gone. Show in folder said a clip or rendered edit deleted outside VODscribe wasn't made yet.
   - Pills show a clip's whole length. A clip of several pieces in a VOD's clip bar showed the first one's only.
   - Picked clips keep their changes. A clip changed in the editor, put in an edit from a VOD's clip bar with others or with A, went in without its changes.
   - Back and Forward skip deleted clips. They could open an empty editor.
@@ -189,6 +190,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Undo leaves the right mark selected. Another could be selected in its place after Ctrl+Z (⌘Z), and Delete then took that one.
   - Delete after Ctrl+Z takes what's shown. Pressed right after undoing in an edit (⌘Z on a Mac), it could take out other footage.
   - Undoing a trim deselects the piece. It stayed selected at its old length, so Delete could take the start of the next piece with it.
+  - Undo names what it undoes. One piece taken out read as several, and a clip renamed in the editor as an edit.
   - Cutting leaves what you select next. A clip picked, or a stretch selected with I and O, just after Ctrl+X (⌘X) was let go, and a stretch cut just before opening another VOD or edit stayed in its edit.
   - Delete after Ctrl+X takes nothing more. Pressed right after cutting in an edit (⌘X on a Mac), it also removed the piece at the playhead.
   - Quick cuts take the right footage. Ctrl+X (⌘X), Delete, Split or Clip pressed before a cut in an edit finished could act on the wrong stretch.

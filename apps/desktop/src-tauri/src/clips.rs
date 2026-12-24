@@ -1749,8 +1749,13 @@ pub(crate) async fn show_clip(app: AppHandle, state: State<'_, AppState>, id: i6
     let path = {
         let db = state.db.lock().unwrap();
         let clip = db.clip(id).map_err(err)?;
-        let path = clip.and_then(|c| c.file_path).filter(|p| Path::new(p).is_file());
-        let path = PathBuf::from(path.ok_or("That clip's file isn't made yet.")?);
+        let path = PathBuf::from(clip.and_then(|c| c.file_path).ok_or("That clip's file isn't made yet.")?);
+        if !path.is_file() {
+            return Err(match gone::is_gone(&state.paths, &path) {
+                true => "That clip's file is gone.".into(),
+                false => "That clip's file isn't there. Its disk may not be connected.".into(),
+            });
+        }
         let format = Settings::load(&state.paths.settings()).clip_encoding().format();
         let name = as_file(&drag_name(&db, format, id), &path);
         let shown = handed_out(&state.paths, id, &path, &name);

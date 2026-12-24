@@ -1044,21 +1044,35 @@ fn show_in_folder_shows_a_rendered_edit_s_video_under_its_title() {
     assert_eq!(std::fs::read(&shown).ok(), std::fs::read(&video).ok(), "not its video");
 }
 
-/// Show in folder on an edit not rendered, or whose video was deleted outside
-/// the app, says it isn't rendered (edits.rs `handed_out`: "This edit isn't
-/// rendered yet."; tests/e2e/scenarios/store-errors.mjs: "An edit rendered
-/// and its file then deleted outside the app: its row's Show in folder …
-/// says it isn't rendered").
+/// Show in folder on an edit not rendered says so, and on one whose video was
+/// deleted outside the app, that it's gone (edits.rs `handed_out`;
+/// tests/e2e/scenarios/store-errors.mjs: "An edit rendered and its file then
+/// deleted outside the app: its row's Show in folder … says it's gone").
 #[test]
-fn show_in_folder_on_an_edit_not_rendered_says_so() {
+fn show_in_folder_on_an_edit_without_its_video_says_which() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
     let show = || app.invoke("show_edit", json!({ "id": edit_id }));
     assert_eq!(show(), Err(json!("This edit isn't rendered yet.")), "never rendered");
     std::fs::remove_file(rendered_now(&app, edit_id)).unwrap();
-    assert_eq!(show(), Err(json!("This edit isn't rendered yet.")), "its video deleted");
+    assert_eq!(show(), Err(json!("The edit's video is gone. Render it again.")), "its video deleted");
     assert!(app.desktop().shown().is_empty());
+}
+
+/// On one whose video is on a drive that's away, it doesn't say it's gone, nor
+/// to render it again: nothing of it is lost (edits.rs `handed_out`; core
+/// gone.rs `is_gone`: "a file is gone only when that's sure").
+#[test]
+fn show_in_folder_on_an_edit_whose_drive_is_away_says_so() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    rendered_now(&app, edit_id);
+    let folder = app.paths().clips();
+    std::fs::rename(&folder, folder.with_file_name("clips away")).unwrap();
+    let refused = app.invoke("show_edit", json!({ "id": edit_id }));
+    assert_eq!(refused, Err(json!("The edit's video isn't there. Its disk may not be connected.")));
 }
 
 /// A video shown in its folder is the user's to take: it stays there when

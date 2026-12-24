@@ -15,7 +15,7 @@ use tauri::{Manager, State};
 use vodscribe_core::db::{ClipStatus, Db, Vod};
 use vodscribe_core::edits::{self, Edit, EditPiece};
 use vodscribe_core::settings::{ClipEncoding, Settings};
-use vodscribe_core::{clips, render, tools};
+use vodscribe_core::{clips, gone, render, tools};
 
 use crate::AppHandle;
 use crate::history::{self, Doc, Moved};
@@ -483,10 +483,13 @@ pub(crate) async fn remove_stretch(app: AppHandle, id: i64, from: f64, to: f64) 
     changing(&app, id, "Stretch removed", |db| db.remove_edit_stretch(id, from, to))
 }
 
+/// Renames edit `id`, or the clip of a clip bar that's open in the editor.
 #[tauri::command]
 pub(crate) async fn rename_edit(app: AppHandle, id: i64, title: String) -> CmdResult<EditView> {
     let title = self::title(&title)?;
-    changing(&app, id, "Edit renamed", |db| db.rename_edit(id, &title))
+    let clip = app.state::<AppState>().db.lock().unwrap().is_snippet(id).map_err(err)?;
+    let label = if clip == Some(true) { "Clip renamed" } else { "Edit renamed" };
+    changing(&app, id, label, |db| db.rename_edit(id, &title))
 }
 
 /// Deletes edit `id`, and its video if it was rendered; the clips on its
@@ -700,10 +703,14 @@ pub(crate) async fn remove_from_edit(
     cut: Option<bool>,
 ) -> CmdResult<EditView> {
     let cut = cut.unwrap_or(false);
-    let label = match (pieces.is_empty() && stretches.is_empty(), cut) {
-        (true, false) => "Clips deleted",
-        (true, true) => crate::clips::CUT.1,
-        (false, _) => "Pieces removed",
+    let label = match (pieces.len() + stretches.len(), clips.len()) {
+        (0, 1) if cut => crate::clips::CUT.0,
+        (0, _) if cut => crate::clips::CUT.1,
+        (0, 1) => "Clip deleted",
+        (0, _) => "Clips deleted",
+        (1, 0) => "Piece removed",
+        (_, 0) => "Pieces removed",
+        _ => "Pieces and clips removed",
     };
     let files = if cut { crate::clipboard::copied_files(&app) } else { Vec::new() };
     let (mut gone, mut held) = (Vec::new(), Vec::new());
@@ -777,7 +784,13 @@ fn handed_out(app: &AppHandle, id: i64) -> CmdResult<PathBuf> {
     let format = Settings::load(&state.paths.settings()).clip_encoding().format();
     let db = state.db.lock().unwrap();
     let edit = db.edit(id, made_now(app)).map_err(err)?.ok_or("That edit is gone.")?;
-    let path = edit.file_path.map(PathBuf::from).filter(|p| p.is_file()).ok_or("This edit isn't rendered yet.")?;
+    let path = PathBuf::from(edit.file_path.ok_or("This edit isn't rendered yet.")?);
+    if !path.is_file() {
+        return Err(match gone::is_gone(&state.paths, &path) {
+            true => "The edit's video is gone. Render it again.".into(),
+            false => "The edit's video isn't there. Its disk may not be connected.".into(),
+        });
+    }
     let name = crate::clips::drag_name(&db, format, id);
     Ok(crate::clips::handed_out(&state.paths, id, &path, &name))
 }

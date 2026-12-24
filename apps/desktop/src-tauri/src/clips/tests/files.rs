@@ -661,6 +661,41 @@ fn a_clip_not_yet_made_cannot_be_shown_in_its_folder() {
     app.made(clip.id);
 }
 
+/// A clip whose file was deleted outside the app isn't said to be not made
+/// yet: it was, and its file is gone (clips.rs `show_clip`, as `made_in` says
+/// it of a clip dragged).
+#[test]
+fn a_clip_whose_file_was_deleted_says_it_is_gone() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    std::fs::remove_file(file_of(&clip)).unwrap();
+    let refused = app.invoke("show_clip", json!({ "id": clip.id }));
+    assert_eq!(refused, Err(json!("That clip's file is gone.")));
+    assert!(app.desktop().shown().is_empty(), "shown anyway");
+}
+
+/// One on a drive that's away isn't said to be gone: nothing of it is lost
+/// (clips.rs `show_clip`; core gone.rs `is_gone`: "a file is gone only when
+/// that's sure"), whether its folder goes with it or is left empty, as one the
+/// drive is mounted on is.
+#[test]
+fn a_clip_on_a_drive_that_is_away_is_not_said_to_be_gone() {
+    for left_empty in [false, true] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let clip = app.make_clip(vod.id, "0:10", "0:20");
+        let (folder, away) = (app.paths().clips(), app.paths().clips().with_file_name("clips away"));
+        std::fs::rename(&folder, &away).unwrap();
+        if left_empty {
+            std::fs::create_dir(&folder).unwrap();
+        }
+        let refused = app.invoke("show_clip", json!({ "id": clip.id }));
+        let said = "That clip's file isn't there. Its disk may not be connected.";
+        assert_eq!(refused, Err(json!(said)), "its folder left empty: {left_empty}");
+    }
+}
+
 /// A clip shown in its folder keeps that name, and its file, when it goes
 /// (clips.rs `show_clip`: "from there it's the user's to take"; `let_go_files`:
 /// "the names it was handed out by kept if another app took them").
