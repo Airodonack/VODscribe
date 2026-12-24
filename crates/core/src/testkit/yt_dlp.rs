@@ -19,8 +19,15 @@
 //! yt-dlp does. It fails as yt-dlp does for
 //! a link the site doesn't serve, and on request for one it refuses; or
 //! holds partway at a `Gate`.
+//!
+//! A link served in pieces (HLS, `serves_pieces`) is written a line a piece,
+//! `piece 7`, so a test can tell what's missing. Pieces the site doesn't give
+//! (`loses_pieces`) are left out, or it gives up at the first, as it's asked;
+//! then with the pieces after it beside, and its place noted ahead of what's
+//! in, both as yt-dlp leaves them (`fetch::pieces`).
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -48,6 +55,8 @@ struct Site {
     chat_ends: Option<usize>,
     /// Links whose downloads the site refuses (403).
     refuses: Vec<String>,
+    /// Links served in pieces: how many each has, and the ones it loses.
+    pieces: HashMap<String, (u32, Vec<Loss>)>,
     /// Each download waits here once this far in (0 to 1), before it says so.
     hold: Option<(f64, Gate)>,
     /// Each look-up of a link's details (`-J`) waits here before it answers.
@@ -56,12 +65,23 @@ struct Site {
     version: String,
 }
 
+/// Pieces of a link the site doesn't give.
+#[derive(Clone)]
+struct Loss {
+    pieces: RangeInclusive<u32>,
+    /// For how many downloads more.
+    goes: Arc<Mutex<u32>>,
+    /// What yt-dlp says it got instead.
+    error: String,
+}
+
 impl Default for Site {
     fn default() -> Self {
         Site {
             serves: HashMap::new(),
             chats: HashMap::new(),
             refuses: Vec::new(),
+            pieces: HashMap::new(),
             hold: None,
             chat_hold: None,
             chat_ends: None,
@@ -130,6 +150,18 @@ impl YtDlp {
     /// still served.
     pub fn refuses(&self, url: &str) {
         self.site.lock().unwrap().refuses.push(url.into());
+    }
+
+    /// The site serves `url` in `count` pieces.
+    pub fn serves_pieces(&self, url: &str, count: u32) {
+        self.site.lock().unwrap().pieces.insert(url.into(), (count, Vec::new()));
+    }
+
+    /// The next `goes` downloads of `url` (`serves_pieces`) can't get
+    /// `pieces`, yt-dlp saying `error` (`HTTP Error 404: Not Found`).
+    pub fn loses_pieces(&self, url: &str, pieces: RangeInclusive<u32>, goes: u32, error: &str) {
+        let loss = Loss { pieces, goes: Arc::new(Mutex::new(goes)), error: error.into() };
+        self.site.lock().unwrap().pieces.get_mut(url).expect("served in pieces").1.push(loss);
     }
 
     /// Each download from now waits at `gate` once it's begun, its first
@@ -253,6 +285,7 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
     let audio = run.has("--fixup") && run.after("--fixup").as_deref() == Some("never");
     let matroska = args.iter().any(|a| a.contains("-f matroska"));
     let (from, to) = section.unwrap_or((0.0, duration));
+    let in_pieces = site.pieces.get(&url).filter(|_| section.is_none()).cloned();
     let mut media = if audio { Media::sound(to - from) } else { Media::video(to - from) };
     media.cut_from = Some((url, from));
     let ext = match (audio, matroska) {
@@ -269,6 +302,9 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
     if Path::new(&file).is_file() {
         run.out(&format!("[vodscribe-file]{file}\n"));
         return 0;
+    }
+    if let Some((count, losses)) = in_pieces {
+        return write_pieces(run, &file, count, &losses);
     }
     // Its bitrate once it's chosen, as `--print before_dl:` asks, and its size.
     let tbr = info["tbr"].as_f64().filter(|r| *r > 0.0);
@@ -321,6 +357,64 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
 fn write_part(part: &Path, bytes: u64) {
     let filler: Vec<u8> = BEING_WRITTEN.iter().copied().cycle().take(bytes as usize).collect();
     std::fs::write(part, filler).unwrap();
+}
+
+/// Piece `n` of a link served in pieces, as its file has it.
+pub fn piece(n: u32) -> String {
+    format!("piece {n}\n")
+}
+
+/// A download to `file` of a link served in `count` pieces.
+fn write_pieces(run: &mut Run, file: &str, count: u32, losses: &[Loss]) -> i32 {
+    let (part, notes) = (format!("{file}.part"), format!("{file}.ytdl"));
+    if let Some(dir) = Path::new(file).parent() {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let used = |loss: &&Loss| {
+        let mut goes = loss.goes.lock().unwrap();
+        let left = *goes > 0;
+        *goes = goes.saturating_sub(1);
+        left
+    };
+    let losses: Vec<&Loss> = losses.iter().filter(used).collect();
+    let lost = |n: u32| losses.iter().find(|loss| loss.pieces.contains(&n)).map(|loss| &loss.error);
+    let beside = |n: u32| format!("{part}-Frag{n}");
+    let note = |place: u32| {
+        let place = json!({ "downloader": { "current_fragment": { "index": place }, "extra_state": {} } });
+        std::fs::write(&notes, place.to_string()).unwrap();
+    };
+    // On from the place it noted, if there's anything before it.
+    let noted = std::fs::read(&notes).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let noted = noted.and_then(|n| n["downloader"]["current_fragment"]["index"].as_u64()).unwrap_or(0) as u32;
+    let mut in_so_far = std::fs::read_to_string(&part).ok().filter(|_| noted > 0).unwrap_or_default();
+    let from = if in_so_far.is_empty() { 0 } else { noted };
+    for n in from + 1..=count {
+        if let Some(error) = lost(n) {
+            if !run.has("--abort-on-unavailable-fragments") {
+                continue;
+            }
+            let after: Vec<u32> = (n + 1..=count.min(n + 7)).filter(|n| lost(*n).is_none()).collect();
+            for n in &after {
+                std::fs::write(beside(*n), piece(*n)).unwrap();
+            }
+            note(n - 1 + after.len() as u32);
+            // It asks for eight at once, and says so of each it can't get.
+            for error in std::iter::once(error).chain((n + 1..=count.min(n + 7)).filter_map(lost)) {
+                run.err(&format!("ERROR: \r[download] Got error: {error}. Giving up after 10 retries\n"));
+            }
+            run.err(&format!("ERROR: fragment {n} not found, unable to continue\n"));
+            return 1;
+        }
+        in_so_far += &piece(n);
+        std::fs::write(&part, &in_so_far).unwrap();
+        note(n);
+        let _ = std::fs::remove_file(beside(n));
+        run.out(&format!("[vodscribe] {} NA NA {n} {count}\n", in_so_far.len()));
+    }
+    std::fs::rename(&part, file).unwrap();
+    let _ = std::fs::remove_file(&notes);
+    run.out(&format!("[vodscribe-file]{file}\n"));
+    0
 }
 
 /// A chat replay's download: its lines to `<-o>.live_chat.json.part` as

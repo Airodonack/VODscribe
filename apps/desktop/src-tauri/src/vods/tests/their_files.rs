@@ -348,8 +348,9 @@ fn a_video_downloaded_but_not_recorded_is_found_again_or_deleted() {
         let (folder, vod) = quit_as_it_downloads(asked);
         let video = folder.paths().source_video(vod, "mp4");
         let whole = video.with_file_name(format!("{vod}.1080p.mp4"));
-        // Not the length the site's is, so it's known from one downloaded again.
-        Media::video(30.0).write(&whole);
+        // Not the length the site's is, so it's known from one downloaded again;
+        // nor so short that some of it is missing (`fetch::drop_short`).
+        Media::video(57.0).write(&whole);
         let was = std::fs::read(&whole).unwrap();
         let app = TestApp::on(folder);
         if asked {

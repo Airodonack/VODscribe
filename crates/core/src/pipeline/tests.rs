@@ -314,6 +314,19 @@ fn a_whole_audio_downloaded_in_full_is_not_downloaded_again() {
     assert_eq!(seen, [0.0], "nothing downloaded");
 }
 
+/// One that's shorter than its VOD isn't: till 0.7.3 a download whose site
+/// stopped answering partway could end so (fetch.rs `drop_short`).
+#[test]
+fn a_short_whole_audio_left_from_before_is_downloaded_again() {
+    let mut site = Site::new();
+    let vod = site.vod("youtube", "noa29qsTc4g");
+    let path = site.lib.paths.source_audio(vod.id, "m4a");
+    Media::sound(300.0).write(&path);
+    let (found, _) = site.find(&vod, 0.0, None, None);
+    assert_eq!(found.unwrap(), Source::Whole { path: path.clone(), downloaded: true });
+    assert_eq!(Media::read(&path).unwrap().duration, 600.0);
+}
+
 /// A stretch being downloaded says so, from nothing in, and how far its
 /// download is as it comes (CHANGELOG.md, 0.6.0: "a part waiting or being
 /// transcribed says how far it is"; pipeline.rs `audio_for`'s `report`).

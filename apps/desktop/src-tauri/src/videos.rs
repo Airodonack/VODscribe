@@ -314,6 +314,7 @@ fn download_whole(
     let result = (|| {
         fetch::probe(yt_dlp, &vod.info.url, &info, stop)?;
         let out = paths.source_video_part_stem(id, height);
+        fetch::drop_short(ffmpeg, &out, vod.info.duration)?;
         fetch::download_or_reprobe(yt_dlp, &vod.info.url, &info, &out, wanted, stop, &mut report)
     })();
     let _ = std::fs::remove_file(&info);

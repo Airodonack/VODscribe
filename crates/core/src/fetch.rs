@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +10,8 @@ use serde_json::Value;
 
 use crate::tools::{self, YtDlp};
 use crate::{kick, playable};
+
+mod pieces;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct VodInfo {
@@ -272,7 +275,7 @@ pub fn download_or_reprobe(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(f64),
 ) -> Result<PathBuf> {
-    match download(yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress) {
+    match download_with(false, yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress) {
         Err(e) if is_refused(&e) => {
             probe(yt_dlp, url, info_path, cancel)?;
             download(yt_dlp, info_path, out_stem, wanted, cancel, on_progress)
@@ -293,10 +296,27 @@ fn section_protocols(proxy: Option<&std::ffi::OsStr>) -> &'static str {
 }
 
 /// Downloads what's `wanted`, reporting a 0..1 fraction. Returns the path of
-/// the downloaded file. An interrupted download resumes, and a finished one is
-/// reused, when called again with the same `out_stem`. A link among its files
-/// is taken away first, never written through.
+/// the downloaded file, which is all of it: a whole download that comes in
+/// pieces fails at the first it can't get, unless that's one the site hasn't
+/// got (`pieces::Lacking`). An interrupted download resumes, and a finished
+/// one is reused, when called again with the same `out_stem`. A link among
+/// its files is taken away first, never written through.
 pub fn download(
+    yt_dlp: &YtDlp,
+    info_path: &Path,
+    out_stem: &Path,
+    wanted: Wanted,
+    cancel: &AtomicBool,
+    on_progress: impl FnMut(f64),
+) -> Result<PathBuf> {
+    download_with(true, yt_dlp, info_path, out_stem, wanted, cancel, on_progress)
+}
+
+/// `download`, with details looked up just now (`fresh`) or a while ago. A
+/// piece refused then may be one whose address has run out, so it isn't gone
+/// past, but refused, for a new look-up to tell.
+fn download_with(
+    fresh: bool,
     yt_dlp: &YtDlp,
     info_path: &Path,
     out_stem: &Path,
@@ -304,6 +324,56 @@ pub fn download(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(f64),
 ) -> Result<PathBuf> {
+    // How often each piece the site may lack couldn't be got.
+    let mut lacking = HashMap::new();
+    let mut count = None;
+    loop {
+        let ran = run(yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress)?;
+        if ran.ended_well {
+            // The printed path is the reliable way to find the file; if it got lost,
+            // the finished download is still the one file named after `out_stem`.
+            return ran.file.or_else(|| finished_file(out_stem)).context("yt-dlp finished without producing a file");
+        }
+        // Said only as pieces come in, which none may the second time.
+        count = ran.pieces.or(count);
+        if let Some(piece) = pieces::gave_up(out_stem, &ran.log, count)? {
+            if piece.refused && !fresh {
+                bail!(REFUSED);
+            }
+            let goes = lacking.entry(piece.at()).or_insert(0);
+            *goes += 1;
+            if *goes <= 2 {
+                // It may be refused for a moment only: once more from there first.
+                if *goes == 2 {
+                    piece.go_past()?;
+                }
+                continue;
+            }
+        }
+        bail!("{}", clean_error(&ran.log.join("\n")));
+    }
+}
+
+/// What a run of yt-dlp came to.
+struct Ran {
+    ended_well: bool,
+    /// The file it says it made.
+    file: Option<PathBuf>,
+    /// What it said, but for its progress.
+    log: Vec<String>,
+    /// How many pieces the file it was downloading comes in, if it does.
+    pieces: Option<u32>,
+}
+
+/// Runs yt-dlp once for `download`.
+fn run(
+    yt_dlp: &YtDlp,
+    info_path: &Path,
+    out_stem: &Path,
+    wanted: Wanted,
+    cancel: &AtomicBool,
+    on_progress: &mut impl FnMut(f64),
+) -> Result<Ran> {
     let template = format!(
         "download:{PROGRESS} %(progress.downloaded_bytes)s %(progress.total_bytes)s \
          %(progress.total_bytes_estimate)s %(progress.fragment_index)s %(progress.fragment_count)s"
@@ -315,7 +385,9 @@ pub fn download(
         // Audio-only when offered (YouTube, Twitch); otherwise the lowest quality muxed stream.
         // HLS downloads aren't remuxed: only the audio is used, and ffmpeg reads the raw stream.
         // Web streams only, fetched by yt-dlp itself, as for video.
-        Wanted::Audio => cmd.args(["-f", &audio, "--fixup", "never", "--downloader", "m3u8:native"]),
+        Wanted::Audio => {
+            cmd.args(["-f", &audio, "--fixup", "never"]).args(["--downloader", "m3u8:native"]).args(pieces::GIVE_UP)
+        }
         // Kept to play: video and audio in one MP4, which every webview reads;
         // a single file in a container none read (Flash video, QuickTime) is
         // rewrapped as one.
@@ -326,6 +398,7 @@ pub fn download(
         Wanted::Video { selector, ffmpeg } => cmd
             .args(["-f", selector, "--merge-output-format", "mp4", "--remux-video", "flv>mp4/mov>mp4"])
             .args(["--downloader", "m3u8:native"])
+            .args(pieces::GIVE_UP)
             .arg("--postprocessor-args")
             .arg(ffmpeg_reading_files())
             .arg("--ffmpeg-location")
@@ -380,6 +453,7 @@ pub fn download(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::fresh::clear_links(out_stem)?;
+    pieces::settle(out_stem)?;
     let mut child = tools::spawn(&mut cmd).context("start yt-dlp")?;
     let _tracked = child.track();
 
@@ -390,8 +464,9 @@ pub fn download(
         tools::send_lines(child.stderr.take().unwrap(), tx),
     ];
 
-    let mut path = None;
+    let mut file = None;
     let mut log = Vec::new();
+    let mut count = None;
     loop {
         // Wake regularly so a stop takes effect even while yt-dlp is quiet.
         let line = match rx.recv_timeout(tools::STOP_POLL) {
@@ -421,10 +496,11 @@ pub fn download(
             if let Some(f) = parse_progress(rest) {
                 on_progress(f);
             }
-        } else if let Some(file) = line.strip_prefix(FILE) {
-            let file = PathBuf::from(file.trim());
-            if file.parent() == out_stem.parent() && file.is_file() {
-                path = Some(file);
+            count = rest.split_whitespace().nth(4).and_then(|n| n.parse().ok()).or(count);
+        } else if let Some(said) = line.strip_prefix(FILE) {
+            let said = PathBuf::from(said.trim());
+            if said.parent() == out_stem.parent() && said.is_file() {
+                file = Some(said);
             }
         } else {
             log.push(line);
@@ -433,13 +509,27 @@ pub fn download(
     for r in readers {
         let _ = r.join();
     }
-    let status = child.wait()?;
-    if !status.success() {
-        bail!("{}", clean_error(&log.join("\n")));
+    Ok(Ran { ended_well: child.wait()?.success(), file, log, pieces: count })
+}
+
+/// Whether a file `has` seconds long, meant to be `of` seconds, lacks some:
+/// more than the last frame's start and a site rounding a VOD's length
+/// account for.
+pub(crate) fn is_short(has: f64, of: f64) -> bool {
+    has < of - (of / 100.0).max(5.0)
+}
+
+/// Deletes the finished download to `out_stem` of a VOD `duration` seconds
+/// long, if it's shorter than that: till 0.7.3 one whose site stopped
+/// answering partway could end so, and would now be used as all of it.
+pub fn drop_short(ffmpeg: &Path, out_stem: &Path, duration: Option<f64>) -> Result<()> {
+    let Some((file, duration)) = finished_file(out_stem).zip(duration) else { return Ok(()) };
+    let has = crate::local::probe(ffmpeg, &file).ok().and_then(|info| info.duration);
+    if let Some(has) = has.filter(|has| is_short(*has, duration)) {
+        eprintln!("{} has {has} s of {duration}, so it's downloaded again", tools::shown(&file));
+        crate::fresh::remove(&file)?;
     }
-    // The printed path is the reliable way to find the file; if it got lost,
-    // the finished download is still the one file named after `out_stem`.
-    path.or_else(|| finished_file(out_stem)).context("yt-dlp finished without producing a file")
+    Ok(())
 }
 
 /// Bytes in the part files of a download to `out_stem` (`<stem>.….part`).
@@ -574,6 +664,9 @@ fn friendly(msg: &str) -> Option<&'static str> {
             "network is unreachable",
             "connection refused",
             "connection reset",
+            "connection aborted",
+            "remote end closed",
+            "more expected",
         ]) =>
         {
             "Couldn't connect. Check your internet connection and try again."

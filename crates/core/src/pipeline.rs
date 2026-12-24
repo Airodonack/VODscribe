@@ -203,6 +203,7 @@ fn download(
         None => (paths.source_audio_stem(vod.id), fetch::Wanted::Audio),
     };
     let mut fetched = || {
+        fetch::drop_short(tools.ffmpeg, &out, vod.info.duration)?;
         fetch::download_or_reprobe(yt_dlp, &vod.info.url, &info, &out, wanted, cancel, |f| {
             report(Status::Downloading, f)
         })

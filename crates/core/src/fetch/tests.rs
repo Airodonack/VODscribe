@@ -271,6 +271,107 @@ fn a_download_the_site_refused_is_tried_again_from_a_fresh_lookup() {
     assert_eq!(Media::read(&file).unwrap().cut_from, Some((site.url.to_string(), 0.0)));
 }
 
+/// The test video served in 24 pieces, as Twitch and Kick serve theirs, its
+/// details looked up.
+fn in_pieces(name: &str) -> Site {
+    let site = Site::new(name);
+    probe(&site.yt_dlp, site.url, &site.info, &AtomicBool::new(false)).unwrap();
+    site.fake.serves_pieces(site.url, 24);
+    site
+}
+
+/// A file with `pieces` in it, as the fake yt-dlp joins them.
+fn joined(pieces: impl IntoIterator<Item = u32>) -> String {
+    pieces.into_iter().map(yt_dlp::piece).collect()
+}
+
+/// A piece the site refuses for a moment is asked for again, so nothing's
+/// missing from the middle of the file, whose length wouldn't show it
+/// (fetch.rs `download`: "Returns the path of the downloaded file, which is
+/// all of it").
+#[test]
+fn a_piece_refused_for_a_moment_is_not_left_out() {
+    for error in ["HTTP Error 404: Not Found", "HTTP Error 503: Service Unavailable"] {
+        let site = in_pieces("fetch-piece");
+        site.fake.loses_pieces(site.url, 7..=7, 1, error);
+        assert_eq!(fs::read_to_string(site.download().unwrap()).unwrap(), joined(1..=24), "{error}");
+    }
+}
+
+/// A download whose site stops answering partway fails, and carries on from
+/// there when asked again: what was in by then isn't taken for all of it
+/// (fetch.rs `download`: "a whole download that comes in pieces fails at the
+/// first it can't get" and "An interrupted download resumes").
+#[test]
+fn a_download_cut_off_partway_fails_and_is_carried_on() {
+    let dropped = "('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))";
+    for (error, says) in [
+        (dropped, "Couldn't connect. Check your internet connection and try again."),
+        ("HTTP Error 503: Service Unavailable", "The site is having problems right now. Try again later."),
+        ("HTTP Error 429: Too Many Requests", "The site is limiting downloads right now. Try again in a little while."),
+    ] {
+        let site = in_pieces("fetch-cut");
+        site.fake.loses_pieces(site.url, 12..=24, 1, error);
+        assert_eq!(site.download().unwrap_err().to_string(), says);
+        let part = site.out.with_file_name("audio.m4a.part");
+        assert_eq!(fs::read_to_string(&part).unwrap(), joined(1..=11), "what's in stays, to carry on from");
+        // Asked again, it goes on from there: the pieces in aren't fetched anew.
+        fs::write(&part, format!("carried on\n{}", joined(2..=11))).unwrap();
+        let file = fs::read_to_string(site.download().unwrap()).unwrap();
+        assert_eq!(file, format!("carried on\n{}", joined(2..=24)), "{error}");
+    }
+}
+
+/// Addresses the site takes back partway are looked up again, and the
+/// download goes on from where it was (fetch.rs `download_or_reprobe`:
+/// "probing `url` again (into `info_path`) and trying once more if the site
+/// refuses").
+#[test]
+fn a_download_whose_addresses_ran_out_goes_on_with_new_ones() {
+    let site = in_pieces("fetch-ran-out");
+    site.fake.loses_pieces(site.url, 12..=24, 1, "HTTP Error 403: Forbidden");
+    assert_eq!(fs::read_to_string(site.download().unwrap()).unwrap(), joined(1..=24));
+}
+
+/// A piece refused as the addresses run out is got with new ones, not taken
+/// for one the site hasn't got (fetch.rs `download_with`: "A piece refused
+/// then may be one whose address has run out, so it isn't gone past"). Those
+/// it refuses with new ones too are (pieces.rs `Lacking`: "some answer so for
+/// one they haven't got").
+#[test]
+fn a_piece_refused_as_the_addresses_ran_out_is_got_with_new_ones() {
+    let refused = "HTTP Error 403: Forbidden";
+    let site = in_pieces("fetch-piece-ran-out");
+    // What was looked up first: 7 asked for once more just as they run out, 8 to 13 in before.
+    let old = format!("{}&session=soured", site.url);
+    fs::write(&site.info, yt_dlp::details("youtube", "noa29qsTc4g", &old, "The test video", 70.0).to_string()).unwrap();
+    site.fake.serves_pieces(&old, 24);
+    site.fake.loses_pieces(&old, 7..=7, 99, refused);
+    site.fake.loses_pieces(&old, 14..=24, 99, refused);
+    assert_eq!(fs::read_to_string(site.download().unwrap()).unwrap(), joined(1..=24));
+    let site = in_pieces("fetch-refused-lacking");
+    site.fake.loses_pieces(site.url, 9..=11, 99, refused);
+    let all_there_is = (1..=24).filter(|n| !(9..=11).contains(n));
+    assert_eq!(fs::read_to_string(site.download().unwrap()).unwrap(), joined(all_there_is));
+}
+
+/// Pieces the site doesn't have, though it gives the ones after them, don't
+/// keep the rest from coming in, nor does the last one (fetch.rs `download`:
+/// "unless that's one the site hasn't got"). Without its first, nothing does.
+#[test]
+fn pieces_the_site_has_not_got_are_gone_past() {
+    let gone = "HTTP Error 404: Not Found";
+    let site = in_pieces("fetch-lacking");
+    for pieces in [3..=3, 9..=11, 24..=24] {
+        site.fake.loses_pieces(site.url, pieces, 99, gone);
+    }
+    let all_there_is = (1..=23).filter(|n| *n != 3 && !(9..=11).contains(n));
+    assert_eq!(fs::read_to_string(site.download().unwrap()).unwrap(), joined(all_there_is));
+    let site = in_pieces("fetch-lacking-first");
+    site.fake.loses_pieces(site.url, 1..=1, 99, gone);
+    assert!(site.download().is_err());
+}
+
 /// A link among a download's files, or where its details are kept (a library
 /// brought from elsewhere can hold one), is taken away, never written
 /// through, while a part left by an earlier try stays to be carried on from
