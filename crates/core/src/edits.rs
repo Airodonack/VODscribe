@@ -1090,7 +1090,6 @@ impl Db {
         })
     }
 
-    /// Deletes clip `id`, with its items, marks and snippets.
     /// Deletes edit `id`, if it's one (a clip of the library's list, not a
     /// VOD's own nor one on a clip bar); false if it isn't.
     pub fn delete_edit(&self, id: i64) -> Result<bool> {
