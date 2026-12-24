@@ -577,6 +577,21 @@ fn a_reimport_leaves_no_words_it_replaced_in_the_library_file() {
     assert!(!has(b"zanzibar") && !has(b"quokka"), "a replaced line's or message's words in the file");
 }
 
+/// `import_annotations` ("It's all in by now … and this one didn't fail"): the search index can't be tidied
+/// (here a page of it is damaged, which only the tidying reads), and the import is still told as done.
+#[test]
+fn an_import_is_done_though_the_search_index_cannot_be_tidied_after() {
+    let db = library();
+    let (vod, _) = db.import_annotations(&file("twitch", "v123"), None).unwrap();
+    assert!(db.conn.execute("DELETE FROM segments_fts_data WHERE id > 10", []).unwrap() > 0);
+    let mut newer = file("twitch", "v123");
+    newer.transcript.segments[0].text = "the newer line".into();
+    let (again, created) = db.import_annotations(&newer, None).expect("done");
+    assert_eq!((again.id, created), (vod.id, false));
+    assert_eq!(db.lines(vod.id).unwrap()[0].text, "the newer line");
+    assert!(db.tidy_index("segments_fts").is_err(), "nor can it be now");
+}
+
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};

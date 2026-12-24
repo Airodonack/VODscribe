@@ -836,12 +836,14 @@ impl Db {
             }
             Ok((vod_id, created, replaced))
         })?;
-        // The replaced lines' and messages' words, out of the search indexes.
-        if replaced {
-            self.tidy_index("segments_fts")?;
-        }
-        if chat.is_some() {
-            self.tidy_index("chat_fts")?;
+        // The replaced lines' and messages' words, out of the search indexes. It's
+        // all in by now: where that can't be done (a full disk), the next import or
+        // removal does it, and this one didn't fail.
+        let indexes = [("segments_fts", replaced), ("chat_fts", chat.is_some())];
+        for (index, _) in indexes.into_iter().filter(|(_, changed)| *changed) {
+            if let Err(e) = self.tidy_index(index) {
+                eprintln!("{index} wasn't tidied after an import: {e:#}");
+            }
         }
         Ok((self.vod(vod_id)?.context("just imported")?, created))
     }
