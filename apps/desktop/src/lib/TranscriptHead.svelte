@@ -128,7 +128,9 @@
 
 <!-- Asks the site for the chat of VOD `id` again. -->
 {#snippet again(id: number)}
-  <button class="link accent" onclick={() => api.retryChat(id).catch((e) => (chatError = String(e)))}>Try again</button>
+  <button class="link accent" onclick={() => api.retryChat(id).catch((e) => (chatError = `Couldn't try again: ${e}`))}
+    >Try again</button
+  >
 {/snippet}
 
 <div class="head" bind:offsetHeight={height}>
@@ -227,14 +229,16 @@
           <Spinner label="Fetching chat" />
           {chatProgress !== null ? `${Math.round(chatProgress * 100)}%` : ""}
         {:else if vod?.chat === "none"}
-          No chat replay
+          {#if chatError}<span class="error-text">{chatError}</span>{:else}No chat replay{/if}
           {#if chatMayCome(vod)}{@render again(vod.id)}{/if}
         {:else if vod?.chat === "failed"}
-          <!-- What was fetched stays, and Try again carries on from where it stopped. -->
+          <!-- What was fetched stays, and Try again carries on from where it stopped; if it can't, that's said instead. -->
           <span
             class="error-text"
-            title={`${(vod.chat_error ?? "The chat fetch failed").replace(/\.$/, "")}${chatCount > 0 ? `. ${chatCount.toLocaleString("en-US")} message${chatCount === 1 ? "" : "s"} fetched before it stopped; Try again fetches the rest.` : "."}`}
-            >{chatCount > 0 ? "Chat stopped partway" : "Couldn't fetch chat"}{chatWhy ? `: ${chatWhy}` : ""}</span
+            title={chatError ??
+              `${(vod.chat_error ?? "The chat fetch failed").replace(/\.$/, "")}${chatCount > 0 ? `. ${chatCount.toLocaleString("en-US")} message${chatCount === 1 ? "" : "s"} fetched before it stopped; Try again fetches the rest.` : "."}`}
+            >{chatError ??
+              `${chatCount > 0 ? "Chat stopped partway" : "Couldn't fetch chat"}${chatWhy ? `: ${chatWhy}` : ""}`}</span
           >
           {@render again(vod.id)}
         {:else if chatError}

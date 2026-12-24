@@ -433,7 +433,7 @@
       api
         .reorderLibrary(all)
         .catch(async (e) => {
-          console.error("reorder failed", e);
+          toast.error(`Couldn't reorder the library: ${e}`);
           // If reloading fails too, the chain must still go on for the next reorder.
           await reload().catch(() => {});
         })
@@ -571,8 +571,8 @@
         afterLoad((id) => {
           nav.forget({ kind: "vod", id });
           removing.delete(id);
-          // Its annotations offered: nothing to offer them for now.
-          if (offers.shown?.vod.id === id) offers.close();
+          // Its annotations offered or on their way: nothing to have them for now.
+          offers.forget(id);
           vods = vods.filter((v) => v.id !== id);
           if (selectedId === id) selectedId = null;
           if (playing?.vodId === id) playing = null;

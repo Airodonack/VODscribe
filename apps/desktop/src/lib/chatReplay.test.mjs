@@ -45,15 +45,16 @@ const { default: TranscriptHead } = await import("./TranscriptHead.svelte");
 /** When the VODs here were added: 2026-09-29, noon UTC. */
 const ADDED = Date.UTC(2026, 8, 29, 12) / 1000;
 
-/** What the header says of `vod`'s chat, as text, its spaces made single. @param {object} vod */
-function said(vod) {
+/** What the header says of `vod`'s chat, as text, its spaces made single.
+ *  @param {object} vod @param {string | null} [chatError] What went wrong with it since. */
+function said(vod, chatError = null) {
   const props = {
     vod: { id: 1, status: "done", platform: "youtube", platform_id: "noa29qsTc4g", added_at: ADDED, ...vod },
     timelineVod: null,
     lineCount: 0,
     chatCount: 0,
     chatProgress: null,
-    chatError: null,
+    chatError,
     hasChat: true,
     showChat: false,
     noChat: false,
@@ -74,6 +75,14 @@ test("a chat that failed says why and offers to try again", () => {
     said({ chat: "failed", chat_error: "Twitch wouldn't give the chat: service error" }),
     /Couldn't fetch chat: service error Try again/,
   );
+});
+
+test("Try again that was refused says so, whatever is said of the chat", () => {
+  const refused = "Couldn't try again: database or disk is full";
+  const failed = { chat: "failed", chat_error: "fetch chat: service error" };
+  const none = { chat: "none", started_at: "2026-09-28T21:30:05Z" };
+  for (const vod of [failed, none])
+    assert.match(said(vod, refused), /^Transcript Couldn't try again: database or disk is full Try again/);
 });
 
 test("no chat replay yet, for a stream added soon after it, can be asked for again", () => {

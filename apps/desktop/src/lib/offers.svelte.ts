@@ -20,6 +20,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { api, type AnnotationsOffer, type Vod } from "./api";
 import { settings } from "./appSettings.svelte";
 import { foundVodscription } from "./asks";
+import { removing } from "./removal.svelte";
 import { toast } from "./toasts.svelte";
 
 export interface Offered {
@@ -49,6 +50,21 @@ class Offers {
   error = $state<string | null>(null);
   /** When Use put up the warning that a transcript made here goes (`performance.now()`). */
   #warnedAt = -Infinity;
+  /** How many times each VOD went from the library (`forget`). */
+  #went = new Map<number, number>();
+
+  /** VOD `id` is out of the library: its offer closes, and what's still asked
+   *  or fetched for it says nothing if it fails (`#leaves`). */
+  forget(id: number) {
+    this.#went.set(id, (this.#went.get(id) ?? 0) + 1);
+    if (this.shown?.vod.id === id) this.close();
+  }
+
+  /** Whether VOD `id` went from the library since this was called, or is being removed: asked later. */
+  #leaves(id: number): () => boolean {
+    const before = this.#went.get(id);
+    return () => removing.has(id) || this.#went.get(id) !== before;
+  }
 
   /** Offers `vod`'s annotations, as last found, unless something else is
    *  offered already. Just added (or refreshed), it goes by the setting:
@@ -56,10 +72,11 @@ class Offers {
    *  not offered (its gift button still offers them). */
   async offer(vod: Vod, afterAdd: boolean, unasked: string | null = null) {
     if (afterAdd) {
+      const gone = this.#leaves(vod.id);
       await settings.load();
       const found = foundVodscription(settings.value);
       if (found === "never") return;
-      if (found === "always" && (await this.#useUnasked(vod))) return;
+      if (found === "always" && (await this.#useUnasked(vod, gone))) return;
     }
     if (this.shown) return;
     const offer = await api.annotationsOffer(vod.id).catch(() => null);
@@ -75,7 +92,7 @@ class Offers {
    *  unless it has the latest already, and says so in a toast naming it. No
    *  undo: an import forgets the VOD's history (the app's annotations.rs).
    *  False when they'd replace a transcript made here: that's for an offer. */
-  async #useUnasked(vod: Vod): Promise<boolean> {
+  async #useUnasked(vod: Vod, gone: () => boolean): Promise<boolean> {
     if (this.#usingUnasked.has(vod.id)) return true;
     this.#usingUnasked.add(vod.id);
     try {
@@ -85,7 +102,7 @@ class Offers {
       await api.fetchAnnotations(vod.id);
       toast.show(`Found a VODscription for “${vod.title}”, and used it.`);
     } catch (e) {
-      toast.error(`Couldn't use the VODscription for “${vod.title}”. ${String(e)}`);
+      if (!gone()) toast.error(`Couldn't use the VODscription for “${vod.title}”. ${String(e)}`);
     } finally {
       this.#usingUnasked.delete(vod.id);
     }
@@ -114,8 +131,8 @@ class Offers {
         );
       if (offer.available !== "available") toast.show("There's no VODscription for this VOD any more.");
       else this.#show({ vod, offer, afterAdd: false, unasked: null });
-    } catch {
-      await this.offer(vod, false, "VODscribe couldn't reach the file host just now.");
+    } catch (e) {
+      await this.offer(vod, false, String(e));
     } finally {
       this.asking = false;
     }
@@ -134,8 +151,8 @@ class Offers {
           ? `Found ${parts.join(" and ")}: use the gift button in the library.`
           : "No new VODscriptions for the VODs in your library.",
       );
-    } catch {
-      toast.show("VODscribe couldn't reach the file host just now.");
+    } catch (e) {
+      toast.error(String(e));
     }
   }
 
@@ -146,6 +163,7 @@ class Offers {
   async check(vod: Vod) {
     if (this.checking.has(vod.id)) return;
     this.checking.add(vod.id);
+    const gone = this.#leaves(vod.id);
     try {
       const { asked, can_have, offer } = await api.checkAnnotations(vod.id);
       if (!can_have) toast.show("VODscription is only for Twitch, YouTube and Kick VODs.");
@@ -153,7 +171,7 @@ class Offers {
       else if (offer.available !== "available") toast.show("There's no VODscription for this VOD yet.");
       else await this.offer(vod, false);
     } catch (e) {
-      toast.show(String(e));
+      if (!gone()) toast.error(String(e));
     } finally {
       this.checking.delete(vod.id);
     }
@@ -173,6 +191,7 @@ class Offers {
       void this.#keep("always");
     }
     this.#using.add(shown.vod.id);
+    const gone = this.#leaves(shown.vod.id);
     this.error = null;
     try {
       // Transcribed here since it was offered: the offer says now what goes, and Use is asked again.
@@ -190,9 +209,11 @@ class Offers {
       if (this.shown?.vod.id === shown.vod.id) this.shown = null;
       toast.show(`“${shown.vod.title}” has its VODscription now.`);
     } catch (e) {
+      // Its VOD taken out of the library meanwhile: there's nothing to say.
+      if (gone()) return;
       // Closed meanwhile: said in a toast instead.
       if (this.shown?.vod.id === shown.vod.id) this.error = String(e);
-      else toast.show(String(e));
+      else toast.error(`Couldn't use the VODscription for “${shown.vod.title}”. ${String(e)}`);
     } finally {
       this.#using.delete(shown.vod.id);
     }

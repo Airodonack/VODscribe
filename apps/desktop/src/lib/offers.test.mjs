@@ -1,5 +1,6 @@
 // The offer of a VOD's VODscription (offers.svelte.ts), with the app faked:
-// what's offered, what's used unasked, and what's kept of the answer.
+// what's offered, what's used unasked, what's kept of the answer, and what's
+// said when one couldn't be asked for or fetched.
 // node --test apps/desktop/src/lib/offers.test.mjs
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -8,6 +9,7 @@ import { beforeEach, test } from "node:test";
 const fakes = {
   "./api": `export const api = globalThis.fake.api;`,
   "./appSettings.svelte": `export const settings = globalThis.fake.settings;`,
+  "./removal.svelte": `export const removing = globalThis.fake.removing;`,
   "./toasts.svelte": `export const toast = globalThis.fake.toast;`,
 };
 const hooks = `
@@ -30,7 +32,9 @@ export async function load(url, context, next) {
 }`;
 register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 
-/** The app: what's published for each VOD, the VODs fetched, each till the test lets it end, and the answers kept. */
+/** Why the app refuses a check, in its own words (annotations.rs). */
+const REFUSED = "Couldn't check for a VODscription: database or disk is full";
+/** The app: every check refused; what's published for each VOD, the VODs fetched, each till the test lets it end, and the answers kept. */
 const fake = {
   /** @type {Record<string, unknown>} */
   offer: {},
@@ -38,10 +42,16 @@ const fake = {
   fetched: [],
   /** @type {string[]} */
   kept: [],
-  /** @type {string[]} */
+  /** The VODs being removed. @type {Set<number>} */
+  removing: new Set(),
+  /** What was said. @type {string[]} */
   said: [],
+  /** What of it was said as what went wrong. @type {string[]} */
+  wrong: [],
   api: {
     annotationsOffer: async () => ({ ...fake.offer }),
+    checkAnnotations: () => Promise.reject(REFUSED),
+    checkLibraryAnnotations: () => Promise.reject(REFUSED),
     /** @param {number} id */
     fetchAnnotations: (id) =>
       new Promise((done, fail) => {
@@ -62,7 +72,7 @@ const fake = {
     /** @param {string} m */
     show: (m) => fake.said.push(m),
     /** @param {string} m */
-    error: (m) => fake.said.push(m),
+    error: (m) => (fake.wrong.push(m), fake.said.push(m)),
   },
 };
 /** @type {any} */ (globalThis).fake = fake;
@@ -83,6 +93,8 @@ beforeEach(async () => {
   fake.fetched = [];
   fake.kept = [];
   fake.said = [];
+  fake.wrong = [];
+  fake.removing.clear();
 });
 
 test("used unasked where that's the choice", async () => {
@@ -178,4 +190,57 @@ test("one VOD's being fetched doesn't hold another's offer", async () => {
   assert.equal(offers.busy, true);
   await fake.fetched[1].end();
   assert.equal(offers.shown, null);
+});
+
+test("a check that was refused says why, as what went wrong: the file host may be fine", async () => {
+  await offers.checkLibrary();
+  await offers.check(vod(1));
+  assert.deepEqual(fake.wrong, [REFUSED, REFUSED]);
+});
+
+test("the gift button's offer says why the file host wasn't asked again", async () => {
+  await offers.gift(vod(1));
+  assert.equal(offers.shown?.unasked, REFUSED);
+});
+
+test("one that couldn't be used, its offer closed meanwhile, is said to be so, by its VOD's name", async () => {
+  await offers.offer(vod(1), false);
+  void offers.use();
+  await settle();
+  offers.close();
+  await fake.fetched[0].end("offline");
+  assert.deepEqual(fake.wrong, ["Couldn't use the VODscription for “VOD 1”. offline"]);
+});
+
+test("one whose VOD is taken out of the library meanwhile says nothing, used from its offer or unasked, or checked", async () => {
+  const GONE = "That VOD is gone.";
+  await offers.offer(vod(1), false);
+  void offers.use();
+  await settle();
+  offers.forget(1);
+  assert.equal(offers.shown, null, "its offer stayed");
+  await fake.fetched[0].end(GONE);
+  // Being removed still, which can take a while.
+  await offers.offer(vod(2), false);
+  void offers.use();
+  await settle();
+  fake.removing.add(2);
+  await fake.fetched[1].end(GONE);
+  assert.equal(offers.error, null);
+  offers.close();
+  fake.settings.value = { use_vodscription: "always" };
+  void offers.offer(vod(3), true);
+  await settle();
+  offers.forget(3);
+  await fake.fetched[2].end(GONE);
+  const checked = offers.check(vod(4));
+  offers.forget(4);
+  await checked;
+  assert.deepEqual(fake.said, []);
+  // Added back, it's one like any other.
+  await offers.offer(vod(1), false);
+  void offers.use();
+  await settle();
+  await fake.fetched[3].end("offline");
+  assert.equal(offers.error, "offline");
 });
