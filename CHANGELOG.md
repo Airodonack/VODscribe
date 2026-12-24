@@ -442,6 +442,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Resizing keeps to your theme's colors. With Light or Dark chosen in Settings, the window's edge could flash the other one's as it grew.
   - Links that can't open say so. With no browser to open it in, a click on one did nothing; its address now shows.
   - Showing the library doesn't freeze VODscribe. When your library couldn't be opened, a slow file manager on Linux held up the window.
+  - Source builds promise no update checks. Settings said they look for one at every start.
   - Settings says when updates are checked. VODscribe looks at every start as well as once a day, which Settings and the privacy page left out.
   - Settings names everything VODscribe asks for. It left out streamers' cards and emotes, and the privacy page the cards.
   - A refused update brings VODscribe back. On Windows, when the installer couldn't start, the window was gone while VODscribe went on running.

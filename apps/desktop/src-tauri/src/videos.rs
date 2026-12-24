@@ -866,8 +866,9 @@ pub(crate) struct Left {
     unkept: usize,
 }
 
-/// Deletes every downloaded video, keeping the transcripts: they then play on
-/// their sites. Downloads under way stop, and so does transcribing from a
+/// Deletes every downloaded video, keeping the transcripts: those of Kick,
+/// Twitch and YouTube then play from their sites, the others once downloaded
+/// again. Downloads under way stop, and so does transcribing from a
 /// video, keeping the lines so far, as the row's Delete video does
 /// (`vods::cancel_and_wait`). A transcription that downloads its video goes
 /// on, with that video. What edits use of each is kept first

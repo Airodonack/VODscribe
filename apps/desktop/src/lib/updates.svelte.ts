@@ -11,6 +11,9 @@ import { os } from "./platform";
 
 const DAY = 24 * 60 * 60 * 1000;
 
+/** What a copy that never asks for updates (`asks`) says, one updated from elsewhere aside. */
+export const CANNOT = "This copy can't update itself. New versions are at vodscribe.com.";
+
 class Updates {
   /** The newer version, once a check finds one. */
   available = $state<Update | null>(null);
@@ -23,6 +26,8 @@ class Updates {
   status = $state<string | null>(null);
   /** Where this copy's updates come from, such as "the AUR", if its package turned the app's own off; else null. */
   from = $state<string | null>(null);
+  /** Whether this copy asks for updates at all: not one built from source, nor one updated `from` elsewhere. */
+  asks = $state(true);
   /** Whether a VOD is downloading or transcribing, which the restart interrupts (set by App). */
   busy = false;
 
@@ -30,6 +35,10 @@ class Updates {
   start(): () => void {
     api.updatesFrom().then(
       (from) => (this.from = from),
+      () => {},
+    );
+    api.selfUpdatable().then(
+      (can) => (this.asks = can),
       () => {},
     );
     if (import.meta.env.DEV) return () => {};
@@ -51,7 +60,7 @@ class Updates {
       // updater would only report that no file matches it. One whose package
       // turned the app's updates off never asks for any.
       if (!(await api.selfUpdatable())) {
-        if (manual) this.status = "This copy can't update itself. New versions are at vodscribe.com.";
+        if (manual) this.status = CANNOT;
         return;
       }
       this.available = await check();

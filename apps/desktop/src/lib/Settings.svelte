@@ -28,7 +28,7 @@
   import { DEFAULT_HEIGHT, HEIGHTS, formatBytes, os, videoSize } from "./platform";
   import { foundVodscription, shows } from "./asks";
   import Tip from "./Tip.svelte";
-  import { updates } from "./updates.svelte";
+  import { CANNOT, updates } from "./updates.svelte";
   import { videosLeft } from "./videos.svelte";
   import { SECTIONS, settingsWindow } from "./settingsWindow.svelte";
 
@@ -59,7 +59,7 @@
       id: "h265",
       format: "mp4",
       label: CODEC_NAMES.h265,
-      hint: "Smaller files, but some editors and Windows players cannot open them.",
+      hint: "Smaller files, but some editors and Windows players can't open them.",
     },
     {
       id: "dnxhr",
@@ -176,7 +176,8 @@
   async function deleteAllVideos() {
     const ok = await ask(
       `Delete all downloaded videos${mediaBytes ? ` (${formatBytes(mediaBytes)})` : ""}? Transcripts, clips and what your edits use stay; ` +
-        "the videos play from their sites instead. Downloads under way stop, and so does transcribing from a video, keeping what's transcribed so far.",
+        "VODs from Kick, Twitch and YouTube then play from their sites, and others have to be downloaded again to play. " +
+        "Downloads under way stop, and so does transcribing from a video, keeping what's transcribed so far.",
       "Delete videos",
       "Keep",
     );
@@ -552,6 +553,8 @@
           <p class="muted hint">
             This copy gets its updates from {updates.from}, so VODscribe doesn't check for them.
           </p>
+        {:else if !updates.asks}
+          <p class="muted hint">{CANNOT}</p>
         {:else}
           <p class="muted hint">VODscribe checks at every start and once a day, and asks before installing anything.</p>
           {#if updates.available}
@@ -590,11 +593,11 @@
           anything about how you use it.
         </p>
         <p class="muted hint">
-          VODscribe only goes online to get the VODs you add, to play them, to download the parts it needs to run{updates.from
+          VODscribe only goes online to get the VODs you add, to play them, to download the parts it needs to run{!updates.asks
             ? ""
             : ", to check for updates"}, to show the emotes of the providers you turn on in Appearance and, unless you
           turn them off below, to look for VODscriptions and streamers' cards and to show streamers' pictures. Those
-          parts{updates.from ? "" : " and updates"} are checked before they're used, to make sure they haven't been tampered
+          parts{updates.asks ? " and updates" : ""} are checked before they're used, to make sure they haven't been tampered
           with. Video files from your computer never leave it.
         </p>
         <label class="toggle">

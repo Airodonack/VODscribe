@@ -41,7 +41,7 @@ const fakes = {
   "./settingsWindow.svelte": `
     export const SECTIONS = [], settingsWindow = { get section() { return globalThis.section; } };`,
   "./toasts.svelte": `export const toast = {};`,
-  "./updates.svelte": `export const updates = {};`,
+  "./updates.svelte": `export const CANNOT = "This copy can't.", updates = globalThis.updates;`,
   "./videos.svelte": `export const videosLeft = () => null;`,
   "./Controls.svelte": component,
   "./DeleteAll.svelte": component,
@@ -70,6 +70,9 @@ export async function load(url, context, next) {
 }`;
 register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 
+/** What the page has of the app's updates (updates.svelte.ts). */
+page.updates = { asks: true, from: null };
+
 /** The command the app refuses. @type {string | null} */
 let refuses = null;
 page.shell = {
@@ -85,6 +88,13 @@ const { default: Settings } = await import("./Settings.svelte");
 /** What the page was told of each Repair: whether it deleted all it does. @type {boolean[]} */
 let cleared = [];
 
+/** The page rendered as `body`, as text. @param {string} body */
+const words = (body) =>
+  body
+    .replace(/<[^>]*>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
 /** Settings › `section` as text, once everything its buttons try has been tried, and the app refused `command`:
  *  from its button `button` on. @param {string} section @param {string} button @param {string} command */
 async function refused(section, button, command) {
@@ -99,11 +109,8 @@ async function refused(section, button, command) {
       kept[at] ??= made;
       return kept[at++];
     };
-    const { body } = render(Settings, { props: { oncleared: (/** @type {boolean} */ whole) => cleared.push(whole) } });
-    return body
-      .replace(/<[^>]*>/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
+    const props = { oncleared: (/** @type {boolean} */ whole) => cleared.push(whole) };
+    return words(render(Settings, { props }).body);
   };
   text();
   for (const attempt of kept) await attempt.run();
@@ -233,4 +240,20 @@ test("a card without the memory free for a VOD is said to be only to who chose i
 test("the memory a VOD of ours takes on the card isn't said to be missing", async () => {
   const text = await withCard({ total_mb: 8192, free_mb: 1500 }, { transcribing: true });
   assert.doesNotMatch(text, /for now/);
+});
+
+// updates.svelte.ts `asks` ("not one built from source"): it said it checks at every start and once a day.
+test("a copy that can't update itself doesn't say it checks for updates", () => {
+  page.tries = (/** @type {any} */ made) => made;
+  const said = (/** @type {string} */ section, /** @type {boolean} */ asks) => {
+    page.section = section;
+    page.updates.asks = asks;
+    return words(render(Settings, { props: { oncleared() {} } }).body);
+  };
+  assert.match(said("updates", true), /VODscribe checks at every start and once a day/);
+  assert.match(said("privacy", true), /, to check for updates, /);
+  assert.match(said("updates", false), /^(Settings )?.*Updates This copy can't\./);
+  assert.doesNotMatch(said("updates", false), /checks at every start|Check for updates/);
+  assert.doesNotMatch(said("privacy", false), /updates/);
+  page.updates.asks = true;
 });
