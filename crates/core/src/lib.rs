@@ -514,8 +514,8 @@ impl Paths {
     /// again at 1, starts without them (`db::set_aside`). Not emote images,
     /// which no row names. A newer version's go too: one that can't be read
     /// can't say it's a newer version's.
-    pub fn library_files(&self) -> [PathBuf; 13] {
-        let [sources, edits, trash, _] = self.newer_folders();
+    pub fn library_files(&self) -> [PathBuf; 14] {
+        let [sources, edits, clip_texts, trash, _] = self.newer_folders();
         [
             self.media(),
             self.thumbs(),
@@ -525,6 +525,7 @@ impl Paths {
             self.clips(),
             sources,
             edits,
+            clip_texts,
             trash,
             self.leftovers(),
             self.replaced(),
@@ -534,13 +535,13 @@ impl Paths {
     }
 
     /// The folders a newer version's library has besides these: its VODs'
-    /// files, its edits', those of VODs being deleted, and (the last) what
-    /// can be fetched again, which no row names. This version puts nothing
-    /// in them and doesn't know the names there, so it never deletes what
-    /// they hold: they go with their library when it's set aside
+    /// files, its edits', its clips' texts, those of VODs being deleted, and
+    /// (the last) what can be fetched again, which no row names. This version
+    /// puts nothing in them and doesn't know the names there, so it never
+    /// deletes what they hold: they go with their library when it's set aside
     /// (`library_files`), and `erase` says what's in them.
-    pub fn newer_folders(&self) -> [PathBuf; 4] {
-        ["sources", "edits", "trash", "cache"].map(|name| self.local.join(name))
+    pub fn newer_folders(&self) -> [PathBuf; 5] {
+        ["sources", "edits", "clip-texts", "trash", "cache"].map(|name| self.local.join(name))
     }
 
     /// The layout of this library set aside as `name` (`db::set_aside`): a

@@ -508,8 +508,8 @@ fn a_new_library_starts_without_the_old_ones_folders() {
 }
 
 /// A newer version's folders "go with their library when it's set aside"
-/// (lib.rs, `newer_folders`), whole, so the videos in them stay with the one
-/// library that knows them. Not what it can fetch again.
+/// (lib.rs, `newer_folders`), whole, so the videos and texts in them stay with
+/// the one library that knows them. Not what it can fetch again.
 #[test]
 fn a_library_set_aside_takes_a_newer_versions_folders_along() {
     let dir = TempDir::new("newer-aside");
@@ -521,7 +521,7 @@ fn a_library_set_aside_takes_a_newer_versions_folders_along() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, name).unwrap();
     };
-    let library = ["sources/twitch.tv/v2901646294/1.mp4", "edits/12/clips/3.mp4", "trash/2/2.mp4"];
+    let library = ["sources/twitch.tv/v2901646294/1.mp4", "edits/12/clips/3.mp4", "clip-texts/3.txt", "trash/2/2.mp4"];
     let fetched = "cache/emotes/0123456789abcdef0123456789abcdef.webp";
     library.into_iter().chain([fetched]).for_each(write);
 
