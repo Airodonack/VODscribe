@@ -27,7 +27,11 @@ export async function startFileHost() {
     const since = req.headers["if-none-match"];
     serving.requests.push({ method: req.method, path: req.url, ...(since && { since }) });
     const { status, headers = {}, body = "" } = await serving.answer(req.method, req.url, since);
-    res.writeHead(status, { "Content-Length": Buffer.byteLength(body), ...headers });
+    // Not kept open for the next request, which `stop()` would then drop: the
+    // web view sends such a request again, and libsoup 3.6.5 (Debian 13's) can
+    // end it twice, which takes the network process with it (CVE-2025-12105,
+    // fixed in 3.6.6).
+    res.writeHead(status, { "Content-Length": Buffer.byteLength(body), Connection: "close", ...headers });
     res.end(req.method === "HEAD" ? undefined : body);
   });
   await new Promise((resolve, reject) => {
