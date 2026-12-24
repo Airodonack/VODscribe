@@ -20,6 +20,7 @@
   let error = $state<string | null>(null);
 
   async function again() {
+    if (trying) return;
     trying = true;
     error = null;
     status = "Trying again…";
@@ -90,7 +91,7 @@
       {#if error}<p class="error-text" role="alert"><Icon name="error" size={14} /> {error}</p>{/if}
       <div class="buttons">
         <span class="muted" role="status">{status}</span>
-        {#if outcome.left.length}<button onclick={again} disabled={trying}>Try again</button>{/if}
+        {#if outcome.left.length}<button onclick={again} aria-disabled={trying}>Try again</button>{/if}
         <button class="primary" onclick={done} disabled={trying}>Done</button>
       </div>
     </div>

@@ -165,7 +165,9 @@ input {
   background: var(--surface-2);
 }
 
-button:disabled {
+/* One that's doing what it was pressed for is aria-disabled: disabled, it would lose the focus. */
+button:disabled,
+button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
 }

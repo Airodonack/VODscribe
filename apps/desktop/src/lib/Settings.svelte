@@ -262,6 +262,7 @@
   // The step under way, named like the GPU add-on's: signature check, download, install.
   let ytDlpStep = $state<DownloadProgress | null>(null);
   async function updateYtDlp() {
+    if (updating) return;
     updating = true;
     ytDlpStatus = null;
     try {
@@ -554,11 +555,11 @@
         {:else}
           <p class="muted hint">VODscribe checks at every start and once a day, and asks before installing anything.</p>
           {#if updates.available}
-            <button class="primary" onclick={() => updates.install()} disabled={updates.installing}>
+            <button class="primary" onclick={() => updates.install()} aria-disabled={updates.installing}>
               {updates.installing ? "Updating…" : `Update to ${updates.available.version} and restart`}
             </button>
           {:else}
-            <button onclick={() => updates.check(true)} disabled={updates.checking}>
+            <button onclick={() => updates.check(true)} aria-disabled={updates.checking}>
               {updates.checking ? "Checking…" : "Check for updates"}
             </button>
           {/if}
@@ -572,7 +573,9 @@
       <section>
         <span class="eyebrow">Video downloader</span>
         <p class="muted hint">If VODs from a site stop downloading, updating usually fixes it.</p>
-        <button onclick={updateYtDlp} disabled={updating}>{updating ? "Updating…" : "Update video downloader"}</button>
+        <button onclick={updateYtDlp} aria-disabled={updating}
+          >{updating ? "Updating…" : "Update video downloader"}</button
+        >
         {#if updating && ytDlpStep}
           <DownloadStep progress={ytDlpStep} bar={false} />
         {:else if ytDlpStatus}
