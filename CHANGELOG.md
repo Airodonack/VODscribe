@@ -108,6 +108,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - The minimap always shows the chat. It stayed empty for a VOD whose site gives no length.
   - Dragging the minimap no longer flashes. In a long VOD, some frames showed no lines.
   - Trimming an edit leaves its chat up. The chat beside its transcript, and the Chat and Timeline buttons, went for a moment at every change.
+  - A transcript's line count has commas. The message count beside it had them already.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.
   - Unfinished searches no longer close VODscribe. One with OR or AND right before a closing bracket did, as when the word between them was deleted to type another.
   - A lost disk keeps your transcript. When a file's drive went away partway, the VOD was marked transcribed and its old lines after that were deleted.

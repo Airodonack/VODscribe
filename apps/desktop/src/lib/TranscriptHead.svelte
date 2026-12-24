@@ -171,7 +171,7 @@
         <span class="sep">·</span><Spinner label="Transcribing" />
         Transcribing {span}{Math.round(vod.progress * 100)}%
       {:else if lineCount > 0}
-        <span class="sep">·</span>{lineCount} line{lineCount === 1 ? "" : "s"}
+        <span class="sep">·</span>{lineCount.toLocaleString("en-US")} line{lineCount === 1 ? "" : "s"}
       {/if}
     </p>
   </div>
