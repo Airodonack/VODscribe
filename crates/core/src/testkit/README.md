@@ -12,7 +12,7 @@ Fakes for what's outside the app, and helpers to set up a library, so a unit or 
 - `net.rs`: the network: where a name resolves, and each request's answer, a range of a file and a body held partway among them.
 - `addon.rs`: the GPU add-on's pack, small, for a test to serve.
 - `sites.rs`: the sites' own APIs, answered as each site answers.
-- `library.rs`: a library in a folder of its own, VODs and words put in it, a connection of its own beside the app's, and a power cut that undoes its last commits; older libraries: one at any format, one taken back to a format, and those releases left; and one a newer version changed.
+- `library.rs`: a library in a folder of its own, VODs and words put in it, a connection of its own beside the app's, and a power cut that undoes its last commits; older libraries: one at any format, one taken back to a format, and those releases left; one a newer version changed; and one whose file is damaged.
 - `testkit.rs`, beside this folder: `TempDir`, `eventually`, and `Theirs`, a file of the user's that a library's links lead to and nothing may write to.
 - `tests.rs`: the kit's own tests, each fake beside the real program where it's installed.
 
@@ -218,6 +218,7 @@ let db = Db::open(&path).unwrap(); // upgraded from 29
 - `format_of(&conn)` is the format a library is at, and `old_column(&paths, table, column, id)` a column read as an older version reads it.
 - `back_to(path, n)` takes a library this version made, with rows put in through `Db`, back to format `n`: each table's rows in the columns format `n` has, with its triggers and search index. Close the library first; its connection is at format `n`, for changing rows as that version would.
 - `newer(path, "ALTER TABLE renders DROP COLUMN encoding;")` takes a library this version made to the next format, as a newer version that changed it so would leave it: `Db::open` opens it as it is. `newer_only(path, sql)` marks it too, as one this version mustn't open.
+- `damaged(path, "stretches")` overwrites the page of the library's file a table's rows begin at: `Db::open` opens it, and reading the table fails.
 - `Released::new("0.5.1")` copies the library and settings file that release left (tests/e2e/fixtures) into a folder of the test's own, as `library` and `settings`. `Released::versions()` lists the releases there. A file's path in the library keeps its placeholder, `{FIXTURES}`.
 
 `db::MIGRATIONS` is the list `Db::open` runs, so neither needs changing when a migration is added.

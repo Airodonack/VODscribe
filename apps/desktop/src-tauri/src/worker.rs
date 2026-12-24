@@ -84,7 +84,6 @@ impl Worker {
     /// once the app's state is managed, since a job reads it (`emit_vod`)
     /// and a job left from last time is there to start at once.
     pub fn start(app: AppHandle, paths: Paths) -> Result<Self> {
-        Db::open_in(&paths)?.requeue_interrupted()?;
         let queue = Arc::new(Mutex::new(Queue { jobs: Vec::new(), held: true, closed: false }));
         #[cfg(test)]
         let mut threads = Vec::new();

@@ -46,6 +46,7 @@ mod worker;
 
 use std::sync::Mutex;
 
+use anyhow::Context;
 use tauri::Manager;
 use vodscribe_core::db::Db;
 use vodscribe_core::{Paths, model};
@@ -230,7 +231,7 @@ fn open_at_start(app: &AppHandle, paths: &Paths) -> anyhow::Result<Option<Db>> {
     if model::is_installed(&paths.model_dir(), &model::CPU_MODEL) {
         model::remove_others(&paths.models(), &[&model::CPU_MODEL, &model::GPU_MODEL]);
     }
-    match Db::open_in(paths) {
+    match open_to_run(paths) {
         Ok(db) => {
             erase::finish(app, paths, &db);
             // Files recorded where they were before 0.7.2 go where they're
@@ -244,6 +245,19 @@ fn open_at_start(app: &AppHandle, paths: &Paths) -> anyhow::Result<Option<Db>> {
         }
         Err(e) => Ok(will_not_open(app, paths, &e)),
     }
+}
+
+/// The library `paths` lays out, opened and found fit to run on. Opening it
+/// reads only its first pages, so one damaged past them is found here, not
+/// by the queues or the page once the app runs on it: the requests left
+/// mid-stage go back to their queue (`Db::requeue_interrupted`), and its
+/// list is read (`Db::check_list`).
+fn open_to_run(paths: &Paths) -> anyhow::Result<Db> {
+    let db = Db::open_in(paths)?;
+    db.requeue_interrupted()
+        .and_then(|()| db.check_list())
+        .with_context(|| format!("read the library at {}", vodscribe_core::tools::shown(paths.db())))?;
+    Ok(db)
 }
 
 /// Has the window open on the recovery screen, as the library didn't: `e`

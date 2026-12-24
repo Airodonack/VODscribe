@@ -6,6 +6,7 @@
 //! settings files releases left (`Released`).
 
 use std::ffi::{c_int, c_void};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -493,6 +494,22 @@ pub fn newer(path: &Path, sql: &str) {
 /// (`crate::newer`, "The mark").
 pub fn newer_only(path: &Path, sql: &str) {
     newer(path, &format!("{sql} PRAGMA application_id = {};", crate::db::MIGRATIONS.len() + 1));
+}
+
+/// The library at `path`, damaged past what opening it reads: the page
+/// `table`'s rows begin at is overwritten, as a failing disk or a copy cut
+/// short leaves a file. Nothing may have the library open.
+pub fn damaged(path: &Path, table: &str) {
+    let conn = Connection::open(path).unwrap();
+    // The page is in the file itself, not only in the log beside it.
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    let root = "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = ?1";
+    let page: i64 = conn.query_row(root, [table], |r| r.get(0)).unwrap();
+    let size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+    drop(conn);
+    let mut file = std::fs::File::options().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start(((page - 1) * size) as u64)).unwrap();
+    file.write_all(&vec![0xff; size as usize]).unwrap();
 }
 
 /// The library and settings file a release left, as the upgrade scenarios

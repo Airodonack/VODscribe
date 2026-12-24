@@ -126,6 +126,35 @@ fn a_library_set_aside_keeps_its_pictures_and_footage_at_the_next_start() {
     kept_aside(&paths, &aside, &files);
 }
 
+/// What the recovery screen says went wrong, if it's what the app started on.
+fn problem(app: &TestApp) -> Option<String> {
+    app.invoke("library_problem", json!({})).unwrap().as_str().map(str::to_string)
+}
+
+/// "When the library won't open (a damaged file, say), the app still starts,
+/// on a screen that says so ... starting a new library sets the old one
+/// aside" (recovery.rs): one damaged past its first pages too, which opening
+/// it doesn't read, whether in the requests the queues take up or in its
+/// VODs, the list the app shows.
+#[test]
+fn a_library_damaged_past_its_first_pages_starts_on_the_recovery_screen() {
+    for table in ["stretches", "vods"] {
+        let folder = quit_with_a_vod();
+        vodscribe_core::testkit::damaged(&folder.paths().db(), table);
+        let app = TestApp::on(folder);
+        let problem_said = problem(&app).unwrap_or_default();
+        assert!(problem_said.contains("library.sqlite"), "{table}: the file isn't named: {problem_said}");
+        assert!(problem_said.contains("malformed"), "{table}: what's wrong isn't said: {problem_said}");
+        assert!(app.handle().try_state::<AppState>().is_none(), "{table}: the app runs on it");
+        let aside = app.invoke("set_library_aside", json!({})).unwrap();
+        let aside = app.paths().root.join(aside.as_str().unwrap());
+        assert!(aside.join("library.sqlite").is_file(), "{table}: it isn't in {}", aside.display());
+        let app = TestApp::on(app.quit());
+        assert_eq!(problem(&app), None, "{table}: the new library");
+        assert_eq!(app.db().vods().unwrap().len(), 0, "{table}: the new library isn't empty");
+    }
+}
+
 // A library marked for a newer version.
 
 /// The folder of an app that quit with one VOD in its library.

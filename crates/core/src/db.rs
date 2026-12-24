@@ -2197,6 +2197,23 @@ impl Db {
         Ok(stmt.query_map([], |r| vod_from_row(r, &self.files))?.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether the library's list can be read, which the app has nothing to
+    /// show without: an error if its file is damaged there. Opening a library
+    /// reads only its first pages, so one damaged past them opens. A list
+    /// this version can't read with nothing damaged, as a newer version
+    /// changed it, is no error here: the app starts all the same.
+    pub fn check_list(&self) -> Result<()> {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase, SystemIoFailure};
+        let damaged = |e: &anyhow::Error| {
+            let code = e.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code);
+            matches!(code, Some(DatabaseCorrupt | NotADatabase | SystemIoFailure))
+        };
+        match self.listed_vods() {
+            Err(e) if damaged(&e) => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Adds a clip of VOD `vod_id` from `start` to `end` seconds, after its
     /// others on the clip bar (a span of the VOD, `vod_span`: its end cut at
     /// the VOD's); `shown` if it goes in the bar. A snippet: a clip of one
