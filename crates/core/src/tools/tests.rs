@@ -256,7 +256,7 @@ fn an_ffmpeg_that_fails_listing_its_encoders_cant_say_and_is_asked_again() {
 // Finding the programs, and installing yt-dlp.
 
 use crate::testkit::Net;
-use crate::testkit::tools::path_for;
+use crate::testkit::tools::{Fake, Run, fake, path_for};
 
 /// A program `name` in `dir` that a PATH lookup takes: an executable file.
 fn program(dir: &Path, name: &str) -> PathBuf {
@@ -483,4 +483,38 @@ fn a_yt_dlp_unlike_its_signed_checksum_is_thrown_away() {
     assert!(error.contains("A download was damaged or changed on the way, so VODscribe threw it away."), "{error}");
     assert_eq!(fs::read(managed_yt_dlp(&bin)).unwrap(), b"the yt-dlp before");
     assert_eq!(files_in(&bin), [format!("yt-dlp{EXE}")], "nothing half downloaded is left");
+}
+
+/// The yt-dlp just downloaded into `bin`, beside its place, which answers
+/// `answer` when it's run there.
+fn downloaded(bin: &Path, answer: impl Fn(&mut Run) -> i32 + Send + Sync + 'static) -> Fake {
+    let new = fake(managed_yt_dlp(bin).with_extension("new"), answer);
+    fs::write(new.path(), b"the new yt-dlp").unwrap();
+    new
+}
+
+/// A new yt-dlp that runs here takes the place of the one before; one that
+/// doesn't (a system too old for it) doesn't, and says why (tools.rs
+/// `replace_yt_dlp`: "which stays if the new one doesn't run here").
+#[test]
+fn a_new_yt_dlp_is_installed_once_it_has_run_here() {
+    let dir = crate::TempDir::new("yt-dlp-runs");
+    let bin = dir.join("bin");
+    let before = managed_yt_dlp(&bin);
+    let fails = downloaded(&bin, |run| {
+        run.err("[1234] Failed to load Python shared library\n");
+        255
+    });
+    fs::write(&before, b"the yt-dlp before").unwrap();
+    let error = format!("{:#}", replace_yt_dlp(fails.path(), &before, &AtomicBool::new(false)).unwrap_err());
+    let said = "The video downloader doesn't run on this computer, so it wasn't installed: \
+                [1234] Failed to load Python shared library";
+    assert_eq!(error, said);
+    assert_eq!(fs::read(&before).unwrap(), b"the yt-dlp before");
+    let runs = downloaded(&bin, |run| {
+        run.out("2026.12.12\n");
+        0
+    });
+    replace_yt_dlp(runs.path(), &before, &AtomicBool::new(false)).unwrap();
+    assert_eq!(fs::read(&before).unwrap(), b"the new yt-dlp");
 }

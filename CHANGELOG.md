@@ -162,6 +162,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Settings says why something didn't work. Repair, Delete all downloaded videos, Delete fetched video and Open folder gave the reason only in Transcription.
   - Settings names both folders on Windows. Your clips and videos aren't in the library's folder there, the only one Settings › Privacy showed.
   - Canceling setup leaves no broken ffmpeg. Canceled as ffmpeg was unpacked, setup kept the piece it had, and nothing played, transcribed or rendered until Repair.
+  - Updates keep a downloader that works. An update that couldn't run on this computer replaced the one that could, and Settings said it was updated.
   - Resuming a finished stretch stops there. A transcription of part of a video, paused just as it finished, went on to the end of the video when resumed.
   - Captions show a stretch just transcribed. Captions read just before a stretch finished no longer replace the newer ones.
   - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.

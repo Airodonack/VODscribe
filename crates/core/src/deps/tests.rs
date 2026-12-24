@@ -44,7 +44,8 @@ fn installs_the_pinned_programs() {
 
 use std::io::Write;
 
-use crate::testkit::Net;
+use crate::testkit::tools::{Fake, Run, fake};
+use crate::testkit::{Gate, Net};
 
 /// A program `name` the tests' own host serves as `archive` (bytes), with
 /// its program at `member`; pinned to `pinned`'s size and SHA-256.
@@ -127,6 +128,21 @@ const RELEASE: &[(&str, &[u8])] = &[
     ("ffmpeg-9.9/doc/ffmpeg.html", b"<p>docs</p>"),
 ];
 
+/// ffmpeg, once unpacked beside its place in `bin`, answers `answer` when
+/// it's run there (deps.rs `try_out`): the tests' archives hold no program
+/// that runs.
+fn answers(bin: &Path, answer: impl Fn(&mut Run) -> i32 + Send + Sync + 'static) -> Fake {
+    fake(managed_path(bin, "ffmpeg").with_extension("new"), answer)
+}
+
+/// `answers`, as an ffmpeg that runs here does.
+fn runs(bin: &Path) -> Fake {
+    answers(bin, |run| {
+        run.out("ffmpeg version 9.9 Copyright (c) 2000-2026 the FFmpeg developers\n");
+        if run.args() == ["-version"] { 0 } else { 1 }
+    })
+}
+
 /// What's in `bin`, by name.
 fn files_in(bin: &Path) -> Vec<String> {
     let mut names: Vec<String> =
@@ -146,6 +162,7 @@ fn a_download_matching_its_pin_leaves_only_its_program() {
         let dep = dep("ffmpeg", archive, "/bin/ffmpeg", &bytes, &net, &bytes);
         let dir = crate::TempDir::new("deps-install");
         let bin = dir.join("bin");
+        let _runs = runs(&bin);
         let path = install(&dep, &bin, &AtomicBool::new(false), |_| {}).unwrap();
         assert_eq!(path, managed_path(&bin, "ffmpeg"));
         assert_eq!(fs::read(&path).unwrap(), b"the program", "{archive:?}");
@@ -189,6 +206,7 @@ fn a_new_download_replaces_the_copy_before() {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
     fs::write(managed_path(&bin, "ffmpeg"), b"the copy before").unwrap();
+    let _runs = runs(&bin);
     install(&dep, &bin, &AtomicBool::new(false), |_| {}).unwrap();
     assert_eq!(fs::read(managed_path(&bin, "ffmpeg")).unwrap(), b"the program");
     assert_eq!(files_in(&bin), [format!("ffmpeg{EXE}")]);
@@ -222,8 +240,10 @@ fn its_progress_counts_its_exact_size_then_says_it_matches() {
     let bytes = zip_of(RELEASE);
     let dep = dep("ffmpeg", Archive::Zip, "/bin/ffmpeg", &bytes, &net, &bytes);
     let dir = crate::TempDir::new("deps-progress");
+    let bin = dir.join("bin");
+    let _runs = runs(&bin);
     let mut seen = Vec::new();
-    install(&dep, &dir.join("bin"), &AtomicBool::new(false), |p| {
+    install(&dep, &bin, &AtomicBool::new(false), |p| {
         seen.push((p.step.to_string(), p.done, p.total, p.file_size, p.part, p.parts))
     })
     .unwrap();
@@ -281,11 +301,12 @@ fn a_cancel_partway_through_the_program_installs_none_of_it() {
     let dep = dep("ffmpeg", Archive::TarXz, "/bin/ffmpeg", &bytes, &net, &bytes);
     let dir = crate::TempDir::new("deps-cancel-partway");
     let bin = dir.join("bin");
-    let new = managed_path(&bin, "ffmpeg").with_extension("new");
+    let runs = runs(&bin);
+    let new = runs.path();
     let (cancel, ended) = (AtomicBool::new(false), AtomicBool::new(false));
     let result = std::thread::scope(|scope| {
         scope.spawn(|| {
-            while !ended.load(Relaxed) && fs::metadata(&new).map_or(0, |m| m.len()) == 0 {
+            while !ended.load(Relaxed) && fs::metadata(new).map_or(0, |m| m.len()) == 0 {
                 std::thread::yield_now();
             }
             cancel.store(true, Relaxed);
@@ -321,6 +342,55 @@ fn a_program_cut_short_in_its_archive_is_not_installed() {
     assert_eq!(files_in(&bin), [format!("ffmpeg{EXE}")]);
 }
 
+/// A program that doesn't run on this computer isn't installed, says why,
+/// and the copy there before stays: nothing it can't run ever takes the place
+/// of what it can (deps.rs `try_out`).
+#[test]
+fn a_program_that_doesnt_run_here_is_not_installed() {
+    let net = Net::new();
+    let bytes = zip_of(RELEASE);
+    let dep = dep("ffmpeg", Archive::Zip, "/bin/ffmpeg", &bytes, &net, &bytes);
+    let dir = crate::TempDir::new("deps-doesnt-run");
+    let bin = dir.join("bin");
+    let _fails = answers(&bin, |run| {
+        run.err("ffmpeg: /lib/libc.so.6: version `GLIBC_2.38' not found\n");
+        1
+    });
+    fs::write(managed_path(&bin, "ffmpeg"), b"the copy before").unwrap();
+    let error = format!("{:#}", install(&dep, &bin, &AtomicBool::new(false), |_| {}).unwrap_err());
+    let said = "FFmpeg 9.9 doesn't run on this computer, so it wasn't installed: \
+                ffmpeg: /lib/libc.so.6: version `GLIBC_2.38' not found";
+    assert_eq!(error, said);
+    assert_eq!(fs::read(managed_path(&bin, "ffmpeg")).unwrap(), b"the copy before");
+    assert_eq!(files_in(&bin), [format!("ffmpeg{EXE}")]);
+}
+
+/// A cancel while the program is being tried ends as canceled at once, and
+/// installs nothing (CHANGELOG.md, 0.1.3: "Setup and the GPU add-on downloads
+/// have a Cancel button."; deps.rs `try_out`).
+#[test]
+fn a_cancel_while_the_program_is_tried_installs_nothing() {
+    let net = Net::new();
+    let bytes = zip_of(RELEASE);
+    let dep = dep("ffmpeg", Archive::Zip, "/bin/ffmpeg", &bytes, &net, &bytes);
+    let dir = crate::TempDir::new("deps-cancel-tried");
+    let bin = dir.join("bin");
+    let tried = Gate::new();
+    let _held = answers(&bin, {
+        let tried = tried.clone();
+        move |run| i32::from(!run.hold(&tried))
+    });
+    let cancel = AtomicBool::new(false);
+    let error = std::thread::scope(|scope| {
+        let installing = scope.spawn(|| install(&dep, &bin, &cancel, |_| {}));
+        tried.reached();
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        installing.join().unwrap().unwrap_err()
+    });
+    assert!(crate::is_canceled(&error), "{error:#}");
+    assert_eq!(files_in(&bin), Vec::<String>::new());
+}
+
 /// A link where a program's download or the program itself is written (a
 /// library brought from elsewhere can hold one) is taken away, never written
 /// through (fresh.rs, `create_fresh`: "so an earlier entry can't redirect the
@@ -333,8 +403,11 @@ fn a_link_where_a_program_is_written_is_not_written_through() {
         let dir = crate::TempDir::new("deps-link");
         let bin = dir.join("bin");
         let theirs = crate::testkit::Theirs::new();
-        let new = managed_path(&bin, "ffmpeg").with_extension("new");
-        if !theirs.linked_at(&bin.join("ffmpeg.part")) || !theirs.linked_at(&new) {
+        let runs = runs(&bin);
+        let new = runs.path();
+        // The link in place of the fake's own file.
+        fs::remove_file(new).unwrap();
+        if !theirs.linked_at(&bin.join("ffmpeg.part")) || !theirs.linked_at(new) {
             return;
         }
         let program = install(&dep, &bin, &AtomicBool::new(false), |_| {}).unwrap();

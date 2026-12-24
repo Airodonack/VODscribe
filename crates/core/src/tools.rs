@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
@@ -178,32 +179,10 @@ fn encoders_within(ffmpeg: &Path, timeout: std::time::Duration) -> Option<Encode
 
 /// What `ffmpeg -encoders` writes, or None if it doesn't start, fails, or
 /// isn't done within `timeout` (then it's stopped).
-fn list_encoders(ffmpeg: &Path, timeout: std::time::Duration) -> Option<String> {
-    use std::io::Read;
-    use std::process::Stdio;
+fn list_encoders(ffmpeg: &Path, timeout: Duration) -> Option<String> {
     let mut cmd = command(ffmpeg);
-    cmd.args(["-hide_banner", "-encoders"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = spawn(&mut cmd).ok()?;
-    let _tracked = child.track();
-    let mut stdout = child.stdout.take()?;
-    let read = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stdout.read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
-    });
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => return None,
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(5)),
-            _ => {
-                child.kill_tree();
-                return None;
-            }
-        }
-    }
-    read.join().ok()
+    let out = output_within(cmd.args(["-hide_banner", "-encoders"]), timeout, &AtomicBool::new(false)).ok()??;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The names in `ffmpeg -encoders`' list: after its line of dashes, an
@@ -240,8 +219,9 @@ const SUMS_MAX_BYTES: u64 = 1 << 20;
 
 /// Downloads the latest yt-dlp release into `bin_dir`, verified against the
 /// release's checksum list, which must carry the yt-dlp signing key's signature.
-/// Returns the binary's path and whether it changed. Its steps are named like
-/// the GPU add-on's; its size isn't known until it arrives.
+/// One that doesn't run here isn't installed (`deps::try_out`). Returns the
+/// binary's path and whether it changed. Its steps are named like the GPU
+/// add-on's; its size isn't known until it arrives.
 pub fn install_yt_dlp(
     bin_dir: &Path,
     cancel: &AtomicBool,
@@ -263,8 +243,18 @@ pub fn install_yt_dlp(
         on_progress(Progress::file("Downloading yt-dlp", n, None))
     })?;
     on_progress(Progress::step("yt-dlp matches its signed SHA‑256 · installing"));
-    crate::deps::install_executable(&new, &dest)?;
+    let replaced = replace_yt_dlp(&new, &dest, cancel);
+    // Nothing is left behind, whether it worked or not.
+    let _ = fs::remove_file(&new);
+    replaced?;
     Ok((dest, true))
+}
+
+/// Puts the yt-dlp at `new`, downloaded and checked, in place of the one at
+/// `dest`, which stays if the new one doesn't run here.
+fn replace_yt_dlp(new: &Path, dest: &Path, cancel: &AtomicBool) -> Result<()> {
+    crate::deps::try_out(new, "The video downloader", "--version", cancel)?;
+    crate::deps::install_executable(new, dest)
 }
 
 fn file_sha256(path: &Path) -> Option<String> {
@@ -274,12 +264,35 @@ fn file_sha256(path: &Path) -> Option<String> {
     Some(net::hex(&hasher.finalize()))
 }
 
+/// How long a program has to say its version when it may never have run here:
+/// a moment, except that yt-dlp unpacks itself first, macOS checks a program
+/// it hasn't seen, and so may an antivirus.
+pub(crate) const FIRST_RUN_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The version `program` says it is when run with `flag`: the first line it
+/// writes. An error says why it doesn't: it can't start here, it fails, or it
+/// goes `limit` without answering.
+pub(crate) fn version(program: &Path, flag: &str, limit: Duration, cancel: &AtomicBool) -> Result<String> {
+    let Some(out) = output_within(command(program).arg(flag), limit, cancel)? else {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::Canceled.into());
+        }
+        bail!("it doesn't answer");
+    };
+    if !out.status.success() {
+        let said = last_lines(&String::from_utf8_lossy(&out.stderr), 1);
+        bail!("{}", if said.is_empty() { out.status.to_string() } else { said });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or_default().trim().to_string())
+}
+
 /// Updates the managed yt-dlp the same verified way it was installed (rather
 /// than with its own `-U`) and describes the result.
 pub fn update_yt_dlp(bin_dir: &Path, on_progress: impl FnMut(Progress)) -> Result<String> {
-    let (path, changed) = install_yt_dlp(bin_dir, &AtomicBool::new(false), on_progress)?;
-    let out = output(command(&path).arg("--version")).context("run yt-dlp --version")?;
-    let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let never = AtomicBool::new(false);
+    let (path, changed) = install_yt_dlp(bin_dir, &never, on_progress)?;
+    let version = version(&path, "--version", FIRST_RUN_TIMEOUT, &never)
+        .context("The video downloader doesn't run on this computer")?;
     Ok(if changed {
         format!("Updated yt-dlp to {version} · signature and SHA‑256 checked")
     } else {
@@ -708,6 +721,42 @@ pub fn output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
         return output;
     }
     cmd.output()
+}
+
+/// `output` of a program that may never answer: None when it isn't done
+/// within `limit`, or once `cancel` is set, and it's stopped then.
+pub(crate) fn output_within(
+    cmd: &mut Command,
+    limit: Duration,
+    cancel: &AtomicBool,
+) -> std::io::Result<Option<std::process::Output>> {
+    use std::process::Stdio;
+    use std::time::Instant;
+    /// How often it's asked whether it's done.
+    const POLL: Duration = Duration::from_millis(5);
+    let read = |stream: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stream.map(|mut s| s.read_to_end(&mut bytes));
+            bytes
+        })
+    };
+    let mut child = spawn(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    let _tracked = child.track();
+    let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            child.kill_tree();
+            return Ok(None);
+        }
+        std::thread::sleep(POLL);
+    };
+    let (stdout, stderr) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
+    Ok(Some(std::process::Output { status, stdout, stderr }))
 }
 
 /// `cmd.status()`, or a faked program's (`spawn`).

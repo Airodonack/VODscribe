@@ -1,7 +1,8 @@
 //! Programs VODscribe downloads for the user during setup: ffmpeg (reads audio
 //! and video) and Deno (a JavaScript runtime yt-dlp needs for some YouTube
 //! VODs). Each download is pinned by size and SHA-256, so a replaced file is
-//! refused, and only the program itself is unpacked from its archive.
+//! refused, and only the program itself is unpacked from its archive. It's put
+//! in place once it's whole and has run here, in one step.
 
 use std::fs::{self, File};
 use std::io::{self, BufReader};
@@ -135,18 +136,28 @@ pub fn managed_path(bin_dir: &Path, name: &str) -> PathBuf {
     bin_dir.join(format!("{name}{EXE}"))
 }
 
-/// Makes the downloaded program at `new` executable and moves it to `dest`,
-/// replacing any older copy in one step.
-pub fn install_executable(new: &Path, dest: &Path) -> Result<()> {
+/// Makes the downloaded program at `new` executable and runs it for its
+/// version (`version_flag` asks it), which it returns. One that doesn't run
+/// here (this system is too old for it, or something on it stops it) is an
+/// error naming it as `what`, and isn't to take the place of a copy that does.
+pub fn try_out(new: &Path, what: &str, version_flag: &str, cancel: &AtomicBool) -> Result<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(new, fs::Permissions::from_mode(0o755))?;
     }
+    tools::version(new, version_flag, tools::FIRST_RUN_TIMEOUT, cancel)
+        .with_context(|| format!("{what} doesn't run on this computer, so it wasn't installed"))
+}
+
+/// Moves the program at `new`, which runs here (`try_out`), to `dest`,
+/// replacing any older copy in one step.
+pub fn install_executable(new: &Path, dest: &Path) -> Result<()> {
     fs::rename(new, dest).with_context(|| format!("install {}", tools::shown(dest)))
 }
 
-/// Downloads and checks `dep`, then unpacks just its program into `bin_dir`.
+/// Downloads and checks `dep`, then unpacks just its program into `bin_dir`,
+/// if it runs here (`try_out`).
 pub fn install(
     dep: &Dep,
     bin_dir: &Path,
@@ -162,7 +173,10 @@ pub fn install(
     report(&format!("{} matches its SHA‑256 · unpacking", dep.label), size);
     let dest = managed_path(bin_dir, dep.name);
     let new = dest.with_extension("new");
-    let result = unpack(dep, &archive, &new, cancel).and_then(|()| install_executable(&new, &dest));
+    let version_flag = if dep.name == "ffmpeg" { "-version" } else { "--version" };
+    let result = unpack(dep, &archive, &new, cancel)
+        .and_then(|()| try_out(&new, dep.label, version_flag, cancel))
+        .and_then(|_| install_executable(&new, &dest));
     // Nothing is left behind, whether it worked or not.
     let _ = fs::remove_file(&archive);
     let _ = fs::remove_file(&new);
