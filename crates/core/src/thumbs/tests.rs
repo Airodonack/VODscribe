@@ -103,6 +103,18 @@ fn a_server_error_is_an_error_to_try_again() {
     assert!(kept(&dir).is_empty());
 }
 
+/// Being told to slow down (429) is a failure worth trying again too, not an
+/// image that's gone (net.rs `is_client_error`: "as opposed to a failure
+/// worth retrying, which being told to slow down is too").
+#[test]
+fn being_told_to_slow_down_is_an_error_to_try_again() {
+    let net = Net::new();
+    let url = link(&net, "busy");
+    net.answers(&url, 429);
+    let dir = crate::TempDir::new("thumbs-busy");
+    assert!(fetch(&url, &dir, 1).is_err());
+}
+
 /// A name that can't be looked up now (offline) is an error to try again,
 /// not an image that's gone (thumbs.rs `fetch`: "an error only for failures
 /// worth retrying (network, server errors)").

@@ -23,9 +23,10 @@ pub fn refused_with(e: &anyhow::Error) -> Option<u16> {
 }
 
 /// Whether `e` is the server saying the resource doesn't exist or isn't
-/// available (a 4xx status), as opposed to a failure worth retrying.
+/// available (a 4xx status), as opposed to a failure worth retrying, which
+/// being told to slow down is too (429, or 408 for a request that took long).
 pub fn is_client_error(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| matches!(c.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(400..=499))))
+    refused_with(e).is_some_and(|status| (400..=499).contains(&status) && status != 408 && status != 429)
 }
 
 /// `ask`'s answer, or `Canceled` within `CANCEL_POLL` of `cancel` being set.

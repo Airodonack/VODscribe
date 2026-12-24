@@ -60,8 +60,7 @@ pub fn chat_origin(id: &str) -> Result<ChatOrigin> {
         Some(Ok(start)) => start,
         Some(Err(e)) => {
             eprintln!("Kick VOD {id}'s start time: {e:#}");
-            // Refused for good, unless it's to slow down.
-            if !crate::net::is_client_error(&e) || crate::net::refused_with(&e) == Some(429) {
+            if !crate::net::is_client_error(&e) {
                 return Err(Transient(NO_START.into()).into());
             }
             None
