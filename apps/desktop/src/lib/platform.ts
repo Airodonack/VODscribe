@@ -24,9 +24,10 @@ export function listed(items: string[]): string {
   return items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : (items[0] ?? "");
 }
 
-/** 3.4e9 -> "3.4 GB", 9.5e8 -> "950 MB" */
+/** 3.4e9 -> "3.4 GB", 9.5e8 -> "950 MB"; anything at all is 1 MB at least. */
 export function formatBytes(bytes: number): string {
-  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+  const mb = Math.round(bytes / 1e6);
+  return mb >= 1000 ? `${(bytes / 1e9).toFixed(1)} GB` : `${bytes > 0 ? Math.max(1, mb) : 0} MB`;
 }
 
 /** 3725 -> "1:02:05", 65 -> "1:05" */

@@ -10,6 +10,7 @@ import {
   hasSitePlayer,
   keepsVideo,
   videoSize,
+  formatBytes,
   formatFraction,
   formatSpan,
   formatTime,
@@ -196,6 +197,14 @@ test("a Twitch id loses its v only before a number, never a clip's slug's", () =
   assert.equal(twitchId(twitch("2901646294")), "2901646294");
   assert.equal(twitchId(twitch("vanityClip-AbCd")), "vanityClip-AbCd");
   // crates/core annotations.rs `a_twitch_id_loses_its_v_only_before_a_number` has the same cases.
+});
+
+test("sizes as the app says them", () => {
+  assert.equal(formatBytes(3.4e9), "3.4 GB");
+  assert.equal(formatBytes(9.5e8), "950 MB");
+  assert.equal(formatBytes(999_600_000), "1.0 GB");
+  assert.equal(formatBytes(1), "1 MB");
+  assert.equal(formatBytes(0), "0 MB");
 });
 
 test("times as the app says them", () => {
