@@ -37,6 +37,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Play and transcription share one download. On sites without their own player, the video comes down once.
   - Play after Delete video downloads again. A video deleted and played just as its download ended never came back.
   - Added back VODs play in edits again. A VOD removed with its video while an edit used it stayed a gap there, without its chat, after it was added back.
+  - The transcript keeps its place. Going back to it from Chapters & highlights with the arrow keys could scroll it up a few lines.
   - Stopping a transcription no longer freezes VODscribe. It could freeze while another VOD was being removed.
 
 ## 0.7.3 — 2026-11-08

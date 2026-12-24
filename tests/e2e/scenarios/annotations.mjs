@@ -1069,9 +1069,17 @@ export default {
       // frame is painted (App.svelte, in the frame's animation callbacks). Read
       // any sooner, it's still at the top: the check read it so, about one
       // run in three (2026-10-31).
+      // The key's focus on the segment is held until that frame, so it comes
+      // after the scroll is put back: a web view brings what's focused into
+      // view a moment after the focus, which can be before that frame or after.
       await app.js(`document.querySelector(arguments[0]).focus()`, `${SWITCH} #tab-annotations`);
       const atOnce = await app.js(
         `const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+        const tab = document.querySelector("#tab-transcript");
+        tab.focus = (how) => {
+          delete tab.focus;
+          requestAnimationFrame(() => tab.focus(how));
+        };
         document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
         await frame();
         await frame();
@@ -1085,7 +1093,11 @@ export default {
         focused: "tab-transcript",
       });
       if (scrolled.top >= 40) {
-        const top = await app.js(`return document.querySelector(arguments[0]).scrollTop`, BODY);
+        const top = await app.js(
+          `await new Promise((r) => setTimeout(r, 200));
+          return document.querySelector(arguments[0]).scrollTop;`,
+          BODY,
+        );
         if (Math.abs(atOnce - scrolled.top) > 2 || Math.abs(top - scrolled.top) > 2)
           wrong.push(
             `back from the pane after 3 s, the transcript is scrolled to ${atOnce} px in the first frame and ${top} px after, not ${scrolled.top}`,

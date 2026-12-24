@@ -86,13 +86,18 @@
   } = $props();
 
   // The switch's two segments are tabs: ← and → between them, as tabs go,
-  // the keyboard's focus going with the one picked.
+  // the keyboard's focus going with the one picked. Focused without a scroll:
+  // the header is always in view, but the web view counts it as covered (the
+  // transcript's scroll padding) and moved the transcript to show it, at
+  // times after App.svelte had put its scroll back.
   let switchEl = $state<HTMLElement>();
   function onSwitchKey(e: KeyboardEvent) {
     if (!tabs?.enabled || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
     e.preventDefault();
     tabs.onopen(tabs.open === "transcript" ? "annotations" : "transcript");
-    void tick().then(() => switchEl?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus());
+    void tick().then(() =>
+      switchEl?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true }),
+    );
   }
 
   // Why the chat fetch stopped, short enough for the header: the site's own
