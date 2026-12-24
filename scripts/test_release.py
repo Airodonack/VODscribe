@@ -61,6 +61,24 @@ class ChangelogEntry(unittest.TestCase):
         self.assertEqual(release.changelog_entry("## 1.0.0 — 2026-01-01\n\nText\n", "1.0.0"), ("Text", False))
 
 
+class OutOfStep(unittest.TestCase):
+    DATED = CHANGELOG.replace("(unreleased)", "— 2026-10-20")
+
+    def test_development_goes_with_the_unreleased_entry(self):
+        self.assertIsNone(release.out_of_step(CHANGELOG, "0.1.10+dev"))
+        self.assertIn("dates 0.1.10", release.out_of_step(self.DATED, "0.1.10+dev") or "")
+
+    def test_a_release_goes_with_the_dated_entry(self):
+        self.assertIsNone(release.out_of_step(self.DATED, "0.1.10"))
+        self.assertIn("still marks it", release.out_of_step(CHANGELOG, "0.1.10") or "")
+
+    def test_the_entry_is_the_newest(self):
+        for version in ("0.1.1", "0.1.1+dev"):
+            self.assertIn("newest entry is 0.1.10's", release.out_of_step(CHANGELOG, version) or "")
+        with self.assertRaises(SystemExit):
+            release.out_of_step(CHANGELOG, "0.1.11+dev")
+
+
 class Notes(unittest.TestCase):
     def test_gives_a_dated_entry(self):
         self.assertEqual(release.notes(CHANGELOG, "0.1.1"), "- One.\n- Two.")
@@ -68,6 +86,8 @@ class Notes(unittest.TestCase):
     def test_refuses_unreleased_or_empty(self):
         with self.assertRaises(SystemExit):
             release.notes(CHANGELOG, "0.1.10")
+        with self.assertRaises(SystemExit):
+            release.notes(CHANGELOG.replace("(unreleased)", "(Unreleased)"), "0.1.10")
         with self.assertRaises(SystemExit):
             release.notes("## 2.0.0 — 2026-01-01\n\n## 1.0.0 — 2025-01-01\n\nOld\n", "2.0.0")
 
@@ -135,8 +155,7 @@ class CargoVersion(unittest.TestCase):
     def test_the_real_files_agree(self):
         root = Path(__file__).resolve().parent.parent
         version = release.cargo_version((root / "Cargo.toml").read_text())
-        # In development (0.4.1+dev), the entry is the release's (0.4.1).
-        release.changelog_entry((root / "CHANGELOG.md").read_text(), version.split("+")[0])
+        self.assertIsNone(release.out_of_step((root / "CHANGELOG.md").read_text(), version))
 
 
 def sign(secret: bytes, message: bytes) -> tuple[bytes, bytes]:

@@ -22,8 +22,10 @@ actions/download-artifact writes them). Writes into <out dir>:
 Fails if an expected file is missing, so a release never goes out half-built,
 or if CHANGELOG.md has no entry for the version, or one still marked unreleased.
 
-    python3 scripts/release.py --check        the Cargo.toml version has an entry (CI;
-                                              0.4.1+dev's is 0.4.1's)
+    python3 scripts/release.py --check        the Cargo.toml version and the newest
+                                              entry are in step (CI): 0.4.1+dev
+                                              with 0.4.1's, unreleased, and 0.4.1
+                                              with 0.4.1's, dated
     python3 scripts/release.py --notes <ver>  print that version's notes
     python3 scripts/release.py --version [<commit>]
                                               print the Cargo.toml version, the
@@ -85,7 +87,7 @@ def changelog_entry(changelog: str, version: str) -> tuple[str, bool]:
     for section in ("\n" + changelog).split("\n## ")[1:]:
         heading, _, body = section.partition("\n")
         if heading.split()[0] == version:
-            return body.strip(), "(unreleased)" in heading
+            return body.strip(), "unreleased" in heading.lower()
     sys.exit(f"CHANGELOG.md has no entry for {version}: add a '## {version}' section with what changed")
 
 
@@ -97,6 +99,21 @@ def notes(changelog: str, version: str) -> str:
     if not body:
         sys.exit(f"CHANGELOG.md's entry for {version} is empty")
     return body
+
+
+def out_of_step(changelog: str, version: str) -> str | None:
+    """What keeps Cargo.toml's `version` and the changelog from being in step,
+    or None: the newest entry is the version's, unreleased while it has +dev."""
+    number, _, dev = version.partition("+")
+    unreleased = changelog_entry(changelog, number)[1]
+    newest = ("\n" + changelog).split("\n## ")[1].split()[0]
+    if newest != number:
+        return f"Cargo.toml is at {version}, and CHANGELOG.md's newest entry is {newest}'s"
+    if dev and not unreleased:
+        return f"Cargo.toml is at {version}, still in development, and CHANGELOG.md dates {number}"
+    if unreleased and not dev:
+        return f"Cargo.toml is at {version}, and CHANGELOG.md still marks it as unreleased"
+    return None
 
 
 def cargo_version(cargo_toml: str) -> str:
@@ -199,9 +216,7 @@ def write_winget(dir: Path, version: str, sha256: str) -> None:
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--check"]:
-        # For CI: the version being worked on has a changelog entry (unreleased or
-        # dated); in development (0.4.1+dev), the one it will be released as.
-        changelog_entry(CHANGELOG.read_text(), cargo_version(cargo_toml()).split("+")[0])
+        sys.exit(out_of_step(CHANGELOG.read_text(), cargo_version(cargo_toml())))
     elif sys.argv[1:2] == ["--version"] and len(sys.argv) <= 3:
         print(cargo_version(cargo_toml(sys.argv[2] if len(sys.argv) == 3 else None)))
     elif len(sys.argv) == 3 and sys.argv[1] == "--notes":
