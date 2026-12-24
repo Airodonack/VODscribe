@@ -59,7 +59,7 @@ dragndrop-target = { path = "../../../crates/dragndrop-target", features = ["fak
 
 # The speech model's files as the tests have them: long, and empty (testkit.rs).
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = ["Win32_System_IO", "Win32_System_Ioctl"] }
+windows = { version = "0.101", features = ["Win32_System_IO", "Win32_System_Ioctl"] }
 
 # macOS: the app starts the drag itself (drag_source), and takes drops
 # (drop_target).
@@ -74,8 +74,8 @@ objc2-app-kit = { version = "0.3", features = ["block2", "libc", "NSApplication"
 # (drop_target); the windows crate's version tauri and wry build.
 [target.'cfg(windows)'.dependencies]
 # (`#[implement]` names windows-core.)
-windows-core = "0.62"
-windows = { version = "0.62", features = [
+windows-core = "0.101"
+windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",

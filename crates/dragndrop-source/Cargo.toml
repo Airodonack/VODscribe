@@ -53,8 +53,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 # The windows crate's version as wry builds it (`#[implement]` names
 # windows-core). Gdi for STGMEDIUM and IDataObject, which name a bitmap.
 [target.'cfg(windows)'.dependencies]
-windows-core = "0.62"
-windows = { version = "0.62", features = [
+windows-core = "0.101"
+windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",
