@@ -39,6 +39,7 @@
   import { DEMO, demoOff, keysForApp } from "./demo";
   import { is, keyHint, labelOf } from "./keys.svelte";
   import { typesText, type ActionId } from "./keymap";
+  import { os } from "./platform";
   import { updates } from "./updates.svelte";
   import { savePlayable } from "./playable";
   import { settings } from "./appSettings.svelte";
@@ -56,6 +57,7 @@
   import { showsProgress } from "./stretches";
   import { removing } from "./removal.svelte";
   import { pointerAt, selectionKey } from "./bulk";
+  import { library as pickedRows } from "./selection.svelte";
   import { clipboardKey, clipboardPaste } from "./copyPaste";
   import { escapeLetsGoOfText, pressLetsGoOfText } from "./textFocus";
   import AnnotationsPane from "./AnnotationsPane.svelte";
@@ -264,11 +266,14 @@
     const edit = edits.list.find((e) => e.id === doc.id) ?? (edits.open?.id === doc.id ? edits.open : undefined);
     return `“${edit?.title ?? "the edit"}”`;
   }
-  // The mouse's back and forward buttons.
+  // The mouse's back and forward buttons, but not behind a modal window, as
+  // with the keys. (On the website they're the browser's.)
   function onMouseNav(e: MouseEvent) {
-    if (e.button !== 3 && e.button !== 4) return;
+    if (DEMO || (e.button !== 3 && e.button !== 4)) return;
     e.preventDefault();
-    if (e.type === "mouseup") e.button === 3 ? nav.goBack() : nav.goForward();
+    if (e.type !== "mouseup" || document.querySelector('[aria-modal="true"]')) return;
+    if (e.button === 3) nav.goBack();
+    else nav.goForward();
   }
 
   /** Undoes (or redoes) the newest change in the history of what's on screen, and says what it was (undo.ts). */
@@ -277,14 +282,24 @@
   function onWindowKey(e: KeyboardEvent) {
     // Taken already by what has the focus (Alt+← moving an emote provider).
     if (!keysForApp() || e.defaultPrevented) return;
+    const target = e.target as HTMLElement | null;
+    const typing = !!target?.closest("input, textarea, select, [contenteditable]");
+    // Ctrl+Q (⌘Q) quits, as many apps do, over a modal window too; the app has
+    // no menu to offer it. (On the website it's the browser's.) A key given to
+    // it that types a character is the text field's, as with those below, and
+    // isn't meant for it in an open window either.
+    const modal = document.querySelector('[aria-modal="true"]');
+    if (!DEMO && is(e, "app.quit") && !((typing || modal) && typesText(e, os))) {
+      e.preventDefault();
+      if (!e.repeat) void api.quit();
+      return;
+    }
     // A modal window (Settings) has the keys while it's open: undo, back and
     // search mustn't reach the view behind it. Escape closes it (Modal.svelte).
-    if (document.querySelector('[aria-modal="true"]')) return;
+    if (modal) return;
     // Escape in a text field lets go of it: the keys are the selection's again (textFocus.ts).
     if (escapeLetsGoOfText(e)) return;
     // Ctrl/Cmd+Z undoes, Ctrl/Cmd+Shift+Z or Ctrl+Y redoes; text fields keep their own.
-    const target = e.target as HTMLElement | null;
-    const typing = !!target?.closest("input, textarea, select, [contenteditable]");
     const undo = is(e, "undo");
     if (!typing && (undo || is(e, "redo"))) {
       e.preventDefault();
@@ -314,30 +329,28 @@
       e.preventDefault();
       return;
     }
-    // Ctrl/Cmd+F jumps to search from anywhere, even another text field;
-    // a key of Search's that types a character there (Search on "/") is the field's.
+    // A key given to one of these that types a character (Search on "/") is
+    // the field's while one's typed in.
+    if (typing && typesText(e, os)) return;
+    // Ctrl/Cmd+F jumps to search from anywhere, even another text field.
     // Ctrl+Shift+B (⇧⌘B) shows or hides the library, Ctrl+Alt+B (⌥⌘B) the
     // pane's column, from anywhere: chords, so a text field has no use for them.
-    // Held down, a key repeats: one press, one toggle.
-    // Ctrl+Q (⌘Q) quits, as many apps do; the app has no menu to offer it.
-    // (On the website it's the browser's.)
-    if (!DEMO && is(e, "app.quit")) {
-      e.preventDefault();
-      if (!e.repeat) void api.quit();
-      return;
-    }
+    // Held down, a key repeats: one press, one toggle. A player in full
+    // screen lies over all three, so there they do nothing.
+    const covered = !!document.querySelector("section.fullscreen");
     if (library && is(e, "view.library")) {
       e.preventDefault();
-      if (!e.repeat) toggleLibrary();
+      if (!e.repeat && !covered) toggleLibrary();
       return;
     }
     if (roomForColumn && is(e, "view.pane")) {
       e.preventDefault();
-      if (!e.repeat) togglePane();
+      if (!e.repeat && !covered) togglePane();
       return;
     }
-    if (is(e, "search.focus") && !(typing && typesText(e))) {
+    if (is(e, "search.focus")) {
       e.preventDefault();
+      if (covered) return;
       aside = false;
       searchInput?.focus();
       searchInput?.select();
@@ -693,6 +706,8 @@
   const libraryShown = $derived(library && !libraryHidden);
   function toggleLibrary() {
     libraryHidden = !libraryHidden;
+    // What's picked there isn't Delete's with nothing on screen to say so.
+    if (libraryHidden) pickedRows.clear();
     save(LIBRARY, libraryHidden ? "hidden" : "shown");
   }
   function togglePane() {

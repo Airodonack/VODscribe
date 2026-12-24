@@ -405,6 +405,11 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - ⌥⌘B hides the column on Macs. The key for the chapters and highlights column did nothing there.
   - Escape closes only what's on top. Over Settings or a title being written, a VODscription's offer took both with it, and a menu in full screen ended that too.
   - Shift+Tab stays in Settings on Linux. It went on to the page behind, there and in every window of VODscribe's.
+  - Keys you choose don't interrupt typing. A letter given to Quit, or to hiding the library or the column, did that in the middle of a word.
+  - Ctrl+Q quits from Settings too. With a window of VODscribe's open, it did nothing.
+  - Ctrl+F does nothing in full screen. The search box behind took it (⌘F on a Mac) and then the player's keys; the library's and the column's keys wait too.
+  - The mouse's Back waits for Settings. It changed the view behind, and on the website it kept you on the page.
+  - Delete leaves a hidden library alone. With VODs picked there, it asked to remove them rather than the mark selected.
   - New shortcuts wait for their key. In Settings › Controls, Super, Caps Lock or Num Lock was taken as the key itself.
   - Turkish İ works as a shortcut. Given to an action in Settings › Controls, it was dropped.
   - Menus close when you press Tab. They stayed open behind the focus.

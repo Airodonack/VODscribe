@@ -183,8 +183,12 @@ export function pressIn(map: Map<ActionId, readonly string[]>, e: KeyLike, os: O
  * that's given such a key (Search on "/") leaves it to the field the user is
  * typing in, as the field's own keys are.
  */
-export const typesText = (e: KeyLike) =>
-  (e.key.length === 1 || e.key === "Dead" || otherLetter(e.key)) && !e.ctrlKey && !e.metaKey;
+export const typesText = (e: KeyLike, os: Os) =>
+  (e.key.length === 1 || e.key === "Dead" || otherLetter(e.key)) &&
+  !e.ctrlKey &&
+  !e.metaKey &&
+  // (Option types on a Mac; Alt doesn't elsewhere, and AltGr isn't it.)
+  (os === "mac" || !e.altKey);
 
 /** Whether `e` is Tab, with Shift or not. Linux has a key of its own for
  *  Shift+Tab (ISO_Left_Tab), whose `key` WebKitGTK leaves "Unidentified". */

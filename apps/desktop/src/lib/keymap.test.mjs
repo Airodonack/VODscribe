@@ -434,7 +434,7 @@ function newApp(e, is, { typing }) {
   if (!typing && is(e, "redo")) return "redo";
   if (!typing && is(e, "nav.back")) return "back";
   if (!typing && is(e, "nav.forward")) return "forward";
-  if (is(e, "search.focus") && !(typing && typesText(e))) return "search";
+  if (is(e, "search.focus") && !(typing && typesText(e, "linux"))) return "search";
   // New, with something to select or selected (App.svelte `onWindowKey`,
   // bulk.ts `selectionKey`): all of the clip bar or the library, and the
   // VODs and edits selected removed.
@@ -594,14 +594,18 @@ test("an app key that types a character leaves it to the text field being typed 
   assert.equal(newApp(press("/"), is, { typing: false }), "search");
   assert.equal(newApp(press("/"), is, { typing: true }), null);
   assert.equal(newApp(press("f", "ctrl"), is, { typing: true }), "search", "a chord still reaches it");
-  assert.equal(typesText(press(" ")), true);
-  assert.equal(typesText(press("A", "shift")), true);
-  assert.equal(typesText(press("a", "ctrl")), false);
-  assert.equal(typesText(press("a", "meta")), false);
-  assert.equal(typesText(press("ArrowLeft")), false);
+  assert.equal(typesText(press(" "), "linux"), true);
+  assert.equal(typesText(press("A", "shift"), "linux"), true);
+  assert.equal(typesText(press("a", "ctrl"), "linux"), false);
+  assert.equal(typesText(press("a", "meta"), "linux"), false);
+  assert.equal(typesText(press("ArrowLeft"), "linux"), false);
   // Arabic's "لا" is one key, an accent waits for its letter: both are typed.
-  assert.equal(typesText(press("لا")), true);
-  assert.equal(typesText(press("Dead", "shift")), true);
+  assert.equal(typesText(press("لا"), "linux"), true);
+  assert.equal(typesText(press("Dead", "shift"), "linux"), true);
+  // Alt+L is a chord, but a Mac's Option with a letter types one of its own.
+  assert.equal(typesText(press("l", "alt"), "linux"), false);
+  assert.equal(typesText(press("l", "alt"), "windows"), false);
+  assert.equal(typesText(press("¬", "alt"), "mac"), true);
 });
 
 /** keymap.ts, module doc: "B or Z with Super held as well, Shift+Space, ... Those now do nothing; keymap.test.mjs walks every old press and lists each such one." */
