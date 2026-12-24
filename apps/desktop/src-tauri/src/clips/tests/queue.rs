@@ -86,6 +86,11 @@ fn cancel(app: &TestApp, kind: &str, id: i64) {
     app.invoke("cancel_job", json!({ "kind": kind, "id": id })).unwrap();
 }
 
+/// The status and error of clip `id` the editor was last told of ("edit").
+fn told_editor(app: &TestApp, id: i64) -> Option<(Value, Value)> {
+    app.heard("edit").into_iter().rfind(|e| e["id"] == id).map(|e| (e["status"].clone(), e["error"].clone()))
+}
+
 /// 0:50–0:55 of VOD `vod_id` added to clip `clip`'s end in the editor.
 fn add_piece(app: &TestApp, clip: i64, vod_id: i64) {
     let piece = json!({ "editId": clip, "vodId": vod_id, "start": 50.0, "end": 55.0 });
@@ -315,6 +320,57 @@ fn a_clip_canceled_deleted_and_undone_as_its_cut_stops_is_made_and_never_shows_c
     assert_eq!((made.status, made.error.as_deref()), (ClipStatus::Ready, None));
     let canceled = app.heard("clip").into_iter().filter(|c| c["id"] == clip.id && c["error"] == CANCELED).count();
     assert_eq!(canceled, 0, "the clip brought back shown canceled");
+}
+
+/// Stop on a clip open in the editor ends it as Cancel in the list of jobs
+/// does, never left as being made with no job to make it: it says it was
+/// canceled, cut or rendered, begun or waiting its turn, and clipping that
+/// stretch again makes it (EditView.svelte's Stop, shown for any clip being
+/// made; app `clips.rs` `settle_canceled`: "a clip (a snippet) failed,
+/// "Canceled", so it isn't made again at the next start and Clip again makes
+/// it"). The editor open on it is told so too (its store hears "edit" alone,
+/// edits.svelte.ts `start`), and stops saying "Rendering…".
+#[test]
+fn stop_on_a_clip_being_made_says_it_was_canceled_and_it_can_be_made_again() {
+    let mut wrong = Vec::new();
+    for (how, pieces, waits) in [("cut", 1, false), ("rendered", 2, false), ("waiting", 1, true), ("waiting", 2, true)]
+    {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let clip = app.make_clip(vod.id, "0:10", "0:20").id;
+        let halfway = Gate::new();
+        app.ffmpeg.holds_at(0.5, &halfway);
+        if waits {
+            app.add_clip(vod.id, "0:30", "0:40").unwrap();
+            halfway.reached();
+        }
+        if pieces == 2 {
+            add_piece(&app, clip, vod.id);
+        } else {
+            app.invoke("set_clip_range", json!({ "id": clip, "start": 10.0, "end": 25.0 })).unwrap();
+        }
+        if !waits {
+            halfway.reached();
+        }
+        app.invoke("stop_render", json!({ "id": clip })).unwrap();
+        app.ffmpeg.works();
+        halfway.open();
+        // All that's queued done, and its end with it.
+        app.make_clip(vod.id, "0:45", "0:48");
+        let stopped = app.clip(clip).unwrap();
+        if (stopped.status, stopped.error.as_deref()) != (ClipStatus::Error, Some(CANCELED)) {
+            wrong.push(format!("{how}, pieces {pieces}: {:?}, with jobs {:?}", stopped.status, job_ids(&app)));
+            continue;
+        }
+        let told = told_editor(&app, clip);
+        if told != Some((json!("error"), json!(CANCELED))) {
+            wrong.push(format!("{how}, pieces {pieces}: the editor last told {told:?}"));
+        }
+        let range = json!({ "id": clip, "start": stopped.start, "end": stopped.end });
+        app.invoke("set_clip_range", range).unwrap();
+        assert_eq!(app.made(clip).status, ClipStatus::Ready, "{how}: not made again");
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 /// A clip changed in the editor just as its file is made, and canceled before

@@ -229,7 +229,7 @@ fn a_render_that_fails_says_why_and_leaves_the_video_before_it() {
 
 /// Stop on an edit still waiting its turn leaves it as it was before it was
 /// asked for: not rendered, and not rendered later either (edits.rs
-/// `stop_render`: "Not begun: as it was before it was asked for"; CHANGELOG.md,
+/// `unasked`: "as it was before its render was asked for"; CHANGELOG.md,
 /// 0.7.1: "A canceled clip or edit says so.": "a canceled edit is left not
 /// rendered").
 #[test]
@@ -269,8 +269,8 @@ fn stop_on_the_edit_being_rendered_stops_it_leaving_no_video() {
 
 /// Stop on an edit rendered before leaves it as it was: its video the one
 /// rendered before, changed since; whether its new render had begun or was
-/// waiting (edits.rs `stop_render`: "Not begun: as it was before it was
-/// asked for"; `render_edit`: "Stopped, or deleted: as it was before, if it's
+/// waiting (edits.rs `unasked`: "as it was before its render was asked
+/// for"; `render_edit`: "Stopped, or deleted: as it was before, if it's
 /// still there").
 #[test]
 fn stop_on_an_edit_rendered_before_leaves_its_video_as_it_was() {

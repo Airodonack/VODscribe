@@ -225,8 +225,9 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
 }
 
 /// Edit `id` as it was before its render was asked for, as that was stopped:
-/// rendered, if it has a video from before, else not. A snippet (rendered as
-/// it's changed in the editor) is waiting to be made again either way. Asked
+/// rendered, if it has a video from before, else not. A snippet is waiting
+/// either way: for its remake, if a change to it was what stopped it, or to be
+/// shown as canceled once its job has ended (`clips::settle_canceled`). Asked
 /// again since, it's left as that shows it: still to be rendered.
 pub(crate) fn unasked(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
     if app.state::<AppState>().clips.is_waiting(id) {
@@ -583,17 +584,13 @@ pub(crate) async fn render_edit_now(app: AppHandle, state: State<'_, AppState>, 
     Ok(())
 }
 
-/// Stops edit `id`'s render, and the one asked for since, if it was: the
-/// edit is as it was before (`unasked`), its video the one it had.
+/// Stops edit `id`'s render, and the one asked for since, if it was, as
+/// Cancel in the list of jobs does (`Cutter::cancel_job`): an edit is as it
+/// was before (`unasked`), its video the one it had; a clip open in the
+/// editor says it was canceled.
 #[tauri::command]
 pub(crate) async fn stop_render(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    // Not begun: as it was before it was asked for. (One running says so as
-    // it ends: `render_edit`.)
-    if state.clips.cancel(id) {
-        let db = state.db.lock().unwrap();
-        unasked(&app, &db, id).map_err(err)?;
-        emit(&app, &db, id);
-    }
+    state.clips.cancel_job(&app, id);
     Ok(())
 }
 

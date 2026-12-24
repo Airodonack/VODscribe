@@ -254,11 +254,11 @@ impl Cutter {
     }
 
     /// Takes clip `id` out of the queue, and stops it if it's being made
-    /// (both, if it was asked for again meanwhile); true if it was waiting.
-    pub(crate) fn cancel(&self, id: i64) -> bool {
-        let taken = !self.jobs.take_waiting(|&j| j == id).is_empty();
+    /// (both, if it was asked for again meanwhile), as it's deleted: what it
+    /// then shows is `cancel_job`'s.
+    pub(crate) fn cancel(&self, id: i64) {
+        self.jobs.take_waiting(|&j| j == id);
         self.jobs.stop_running(|&j| j == id);
-        taken
     }
 
     /// Stops the cut of a clip of VOD `vod_id`, if one's being cut, and cuts
@@ -288,11 +288,12 @@ impl Cutter {
         self.jobs.stop_running(|&j| j == id);
     }
 
-    /// Cancels clip or edit `id` from the list of jobs: taken out of the
-    /// queue, or stopped if it's being made (its ffmpeg ended and its part
-    /// file deleted: `tools::encode`). A clip then shows it was canceled,
-    /// and an edit is as it was before (`settle_canceled`): at once if it was
-    /// waiting, once its job has ended if it was running.
+    /// Cancels clip or edit `id` from the list of jobs, or by Stop where it's
+    /// open (`edits::stop_render`): taken out of the queue, or stopped if it's
+    /// being made (its ffmpeg ended and its part file deleted:
+    /// `tools::encode`). A clip then shows it was canceled, and an edit is as
+    /// it was before (`settle_canceled`): at once if it was waiting, once its
+    /// job has ended if it was running.
     pub(crate) fn cancel_job(&self, app: &AppHandle, id: i64) {
         let taken = !self.jobs.take_waiting(|&j| j == id).is_empty();
         let running = self.jobs.stop_running_and_mark(
@@ -405,7 +406,7 @@ fn settle_canceled(app: &AppHandle, id: i64) {
             && unmade(clip.status)
             && db.set_edit_render(id, ClipStatus::Error, None, Some(CANCELED), None).is_ok()
         {
-            emit(app, &db, id);
+            crate::edits::emit(app, &db, id);
         }
     } else if let Ok(Some(edit)) = db.edit(id, crate::edits::made_now(app))
         && unmade(edit.status)
