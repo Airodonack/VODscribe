@@ -256,8 +256,8 @@
     void memoKey;
     const left = untrack(() => memo && nav.bringBack(memo)?.zoom);
     if (left) {
-      follow = false;
       untrack(() => setView(left.start, left.span));
+      follow = untrack(() => span >= duration);
     }
   });
   $effect(() => {
@@ -770,7 +770,8 @@
     const at = timeAt(e.clientX);
     const share = (at - viewStart) / span;
     const length = Math.min(duration, Math.max(SHORTEST, span * Math.exp(e.deltaY / 300)));
-    follow = length < span ? follow : true;
+    // A pan stays where it went; with all of it in view, it follows again.
+    if (length >= duration) follow = true;
     setView(at - share * length, length);
   }
 
