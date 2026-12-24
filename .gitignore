@@ -5,6 +5,10 @@ apps/*/.svelte-kit
 .env
 .env.*
 !.env.example
+# wrangler's local secrets, and its state
+.dev.vars*
+!.dev.vars.example
+.wrangler/
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 
