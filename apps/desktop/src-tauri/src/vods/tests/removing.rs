@@ -68,6 +68,19 @@ fn removing_anyway(app: &TestApp, id: i64) -> mpsc::Receiver<CmdResult<Option<St
     answered
 }
 
+/// Remove on VOD `id`'s row, its video kept for edits that use it, on a
+/// thread of its own (`removing_anyway`): its answer, once it's done.
+fn removing_plainly(app: &TestApp, id: i64) -> mpsc::Receiver<CmdResult<Option<String>>> {
+    let (answer, answered) = mpsc::channel();
+    let handle = app.handle().clone();
+    let thread = std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        let _ = answer.send(tauri::async_runtime::block_on(delete_vod(handle.clone(), state, id, None, None)));
+    });
+    crate::testkit::started(app.handle(), thread);
+    answered
+}
+
 /// Has the wait for a VOD's work held at `waits` (`TestApp::holds_work_waits`)
 /// run out: once it has come to the gate, the app's clock is moved past
 /// `WORK_STOPPING` and the gate opened. The waits after it are held at
@@ -607,6 +620,55 @@ fn a_removed_vods_chat_fetch_stops() {
     app.net.twitch_chat("1000000002", &[(5.0, "bo", "o7")]);
     app.invoke("retry_chat", json!({ "id": next.id })).unwrap();
     eventually("the next VOD's chat is fetched", || app.db().vod(next.id).unwrap().unwrap().chat == ChatStatus::Done);
+}
+
+/// A removed VOD's video isn't downloaded: asked for just as the VOD is
+/// taken out of the list, its download is stopped with it, and asked for
+/// after that, it's refused, though an edit keeps the VOD a source (vods.rs
+/// `delete_vod`: "its download stops where it is"; videos.rs
+/// `keep_video`: "a VOD taken out of the list is refused, or its removal
+/// finds the download to stop").
+#[test]
+fn a_video_asked_for_as_its_vod_is_removed_is_not_downloaded() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    an_edit(&app, vod.id, 10.0, 20.0);
+    app.yt_dlp.holds(&Gate::new());
+    let gate = Gate::new();
+    app.holds_removals(&gate);
+    let removing = removing_plainly(&app, vod.id);
+    gate.reached();
+    app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+    gate.open();
+    assert_eq!(removing.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(None));
+    eventually("its download stopped", || app.invoke("video_downloads", json!({})).unwrap() == json!([]));
+
+    assert_eq!(app.invoke("keep_video", json!({ "id": vod.id })), Err(json!("That VOD is gone.")));
+    assert_eq!(app.invoke("video_downloads", json!({})).unwrap(), json!([]));
+}
+
+/// A VOD an edit uses, removed and added back by its link before the
+/// removal is done: its video, asked for since, downloads (videos.rs
+/// `stop_unlisted`: "unless it's back in it: what was asked for since is the
+/// listed VOD's").
+#[test]
+fn a_video_asked_for_once_its_vod_is_added_back_downloads_as_the_removal_ends() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    an_edit(&app, vod.id, 10.0, 20.0);
+    let (gate, begun) = (Gate::new(), Gate::new());
+    app.holds_removed(&gate);
+    let removing = removing_plainly(&app, vod.id);
+    gate.reached();
+    app.invoke("add_vod", json!({ "url": vod.info.url })).unwrap();
+    app.yt_dlp.holds(&begun);
+    app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+    begun.reached();
+    gate.open();
+    assert_eq!(removing.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(None));
+    assert!(app.state().videos.wanted(vod.id), "its download was stopped");
+    begun.open();
+    eventually("its video kept", || app.db().vod(vod.id).unwrap().unwrap().media);
 }
 
 /// A VOD whose chat waits its turn behind another's, that other one, and the

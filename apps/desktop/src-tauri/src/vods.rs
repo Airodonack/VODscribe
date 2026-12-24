@@ -468,6 +468,8 @@ pub(crate) async fn delete_vod(
         if delete_video { Vec::new() } else { stretches_used(&state.db.lock().unwrap(), id).unwrap_or_default() };
     state.footage.stop_vod(id, &used);
     state.clips.stop_vod(&state.db.lock().unwrap(), id);
+    #[cfg(test)]
+    crate::testkit::removes(&app);
     let removed = (|| {
         let db = state.db.lock().unwrap();
         for clip in db.clips(id)? {
@@ -495,6 +497,13 @@ pub(crate) async fn delete_vod(
     })();
     state.clips.vod_removed(&state.db.lock().unwrap(), id);
     removed.map_err(err)?;
+    #[cfg(test)]
+    crate::testkit::removed(&app);
+    // One asked for since the stop above: none is from here, the VOD out of
+    // the list (`keep_video`), till it's added back.
+    if state.videos.wanted(id) {
+        crate::videos::stop_unlisted(&app, &state, id);
+    }
     // Failing, it's out of the list all the same: no stage takes a request
     // of a VOD out of it (`Db::next_stretch`), and the next start ends them
     // (`end_unlisted_requests`).

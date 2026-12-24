@@ -536,6 +536,19 @@ impl TestApp {
         self.holds(Held::AddonEnds, gate);
     }
 
+    /// Each removal of a VOD from now (`delete_vod`) waits at `gate` before
+    /// the VOD is taken out of the list, the library let go of.
+    pub(crate) fn holds_removals(&self, gate: &Gate) {
+        self.holds(Held::Removals, gate);
+    }
+
+    /// Each removal of a VOD from now (`delete_vod`) waits at `gate` once
+    /// the VOD is out of the list, before what was asked of it is ended and
+    /// the page is told, the library let go of.
+    pub(crate) fn holds_removed(&self, gate: &Gate) {
+        self.holds(Held::Removed, gate);
+    }
+
     /// VOD `vod_id` has work running that doesn't stop when told, till
     /// `gate` opens, as a download stuck on the network would
     /// (`Worker::busy_while`). The app's end opens it.
@@ -1272,6 +1285,10 @@ enum Held {
     /// The GPU add-on's install over, not yet settled
     /// (`TestApp::holds_addon_ends`).
     AddonEnds,
+    /// A VOD about to be taken out of the list (`TestApp::holds_removals`).
+    Removals,
+    /// A VOD just taken out of the list (`TestApp::holds_removed`).
+    Removed,
     /// Work that doesn't stop when told (`TestApp::busy_till`): never waited
     /// at, only opened as the app ends.
     Busy,
@@ -1356,6 +1373,18 @@ pub(crate) fn video_waits(app: &AppHandle) {
 /// test holds those ends (`TestApp::holds_addon_ends`).
 pub(crate) fn addon_settles(app: &AppHandle) {
     hold(Held::AddonEnds, &app.state::<AppState>().paths.clips());
+}
+
+/// A VOD is about to be taken out of the list: its removal waits there if
+/// its test holds that (`TestApp::holds_removals`).
+pub(crate) fn removes(app: &AppHandle) {
+    hold(Held::Removals, &app.state::<AppState>().paths.clips());
+}
+
+/// A VOD was just taken out of the list: the rest of its removal waits
+/// there if its test holds that (`TestApp::holds_removed`).
+pub(crate) fn removed(app: &AppHandle) {
+    hold(Held::Removed, &app.state::<AppState>().paths.clips());
 }
 
 /// The videos' queue has passed over what waits for a transcription's

@@ -71,6 +71,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Rendered edits stay rendered. One whose VOD was removed with its video showed as changed since, though it plays the same.
   - Removing keeps a stretch two edits share. Remove and delete the video failed, removing nothing, when two edits used the same moments of a VOD.
   - Removed VODs' chat isn't downloaded. An edit that uses the VOD still gets its chat.
+  - Removed VODs' videos aren't downloaded either. One asked for just as its VOD was removed came down all the same.
   - Removing during transcription deletes the video. A VOD an edit used, removed with its video while being transcribed, kept its video and files.
   - Kept stretches keep spaces between words. An edit's transcript ran them together after its VOD was removed with its video, and transcribed stretches kept since 0.5.0 are put right.
   - Removing deletes a dropped video's copy. A video received from another app and removed with its file could stay on this computer until the next start.

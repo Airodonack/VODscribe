@@ -447,14 +447,17 @@ pub(crate) async fn keep_video(
         Some(_) => return Err("That isn't one of the video qualities.".into()),
         None => Settings::load(&state.paths.settings()).video_height(),
     };
-    let vod = state.db.lock().unwrap().vod(id).map_err(err)?.ok_or("That VOD is gone.")?;
-    if vod.source_path.is_some() || vod.media {
-        return Ok(());
-    }
     let queued = |(v, _): &(i64, u32)| *v == id;
     {
-        // Recorded, for a start after a quit to carry it on at this height.
+        // One hold of the library for the look and the ask: a VOD taken out
+        // of the list is refused, or its removal finds the download to stop
+        // (`vods::delete_vod`).
         let db = state.db.lock().unwrap();
+        let vod = db.vod(id).map_err(err)?.filter(|v| v.listed).ok_or("That VOD is gone.")?;
+        if vod.source_path.is_some() || vod.media {
+            return Ok(());
+        }
+        // Recorded, for a start after a quit to carry it on at this height.
         if !state.videos.0.push_new((id, height), queued) {
             return Ok(());
         }
@@ -693,17 +696,27 @@ pub(crate) fn waiting_progress(app: &AppHandle, id: i64, progress: f64) -> bool 
 /// takes it out of the queue.
 #[tauri::command]
 pub(crate) async fn stop_video(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    stop(&app, &state, id);
+    stop(&app, &state, id, |_| true);
     Ok(())
 }
 
-/// `stop_video`'s work.
-fn stop(app: &AppHandle, state: &AppState, id: i64) {
+/// Stops the video download of VOD `id`, just taken out of the list, unless
+/// it's back in it: what was asked for since is the listed VOD's.
+pub(crate) fn stop_unlisted(app: &AppHandle, state: &AppState, id: i64) {
+    stop(app, state, id, |db| !db.vod(id).ok().flatten().is_some_and(|v| v.listed));
+}
+
+/// `stop_video`'s work, if it's `still` to be done, looked at in the hold of
+/// the library it's done in.
+fn stop(app: &AppHandle, state: &AppState, id: i64, still: impl FnOnce(&Db) -> bool) {
     let AppState { db, videos, paths, .. } = state;
     let queued = |(v, _): &(i64, u32)| *v == id;
     let _files = videos.files();
     let left = {
         let db = db.lock().unwrap();
+        if !still(&db) {
+            return;
+        }
         // No longer asked, waiting or under way: a quit before the stopped
         // download ends doesn't bring it back at the next start. Under the
         // library's lock with the queue's take, the stop and what the page
