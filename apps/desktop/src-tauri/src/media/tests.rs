@@ -113,6 +113,20 @@ fn a_file_on_this_computer_is_served_at_its_media_url() {
     assert!(head_of(&origin, &path).contains("Content-Type: video/mp4"));
 }
 
+/// A file that isn't where it was (moved, renamed, or its drive unplugged) is
+/// said to be gone when the page asks for its link, not left to the web view,
+/// which takes any answer it can't play for a format it can't (media.rs
+/// `media_url`: "Fails if its file isn't where it was, saying so").
+#[test]
+fn a_file_that_went_is_said_to_be_gone_when_its_link_is_asked_for() {
+    let app = TestApp::new();
+    let vod = app.add_file("Podcast.m4a", &Media::sound(60.0));
+    let file = PathBuf::from(vod.source_path.unwrap());
+    std::fs::rename(&file, file.with_file_name("Podcast 1.m4a")).unwrap();
+    let said = app.invoke("media_url", json!({ "id": vod.id })).unwrap_err();
+    assert_eq!(said, format!("The file is no longer at {}.", tools::shown(&file)));
+}
+
 /// A video kept from a site without an embed is served too (media.rs
 /// `playable_file`: "a file on this computer, or a video kept from a site
 /// without an embed").

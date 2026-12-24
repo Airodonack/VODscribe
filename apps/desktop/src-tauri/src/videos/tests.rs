@@ -624,7 +624,7 @@ fn a_kept_video_that_was_away_is_the_vods_again_once_back() {
     let media = |app: &TestApp| app.invoke("list_vods", json!({})).unwrap()[0]["media"].clone();
     let (folder, away) = (app.paths().media(), app.paths().media().with_extension("away"));
     std::fs::rename(&folder, &away).unwrap();
-    app.invoke("media_url", json!({ "id": vod.id })).unwrap();
+    app.invoke("media_url", json!({ "id": vod.id })).unwrap_err();
     assert_eq!(media(&app), json!(false));
     std::fs::rename(&away, &folder).unwrap();
     assert_eq!(media(&app), json!(true));

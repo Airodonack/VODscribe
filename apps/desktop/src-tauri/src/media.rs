@@ -79,10 +79,15 @@ impl MediaServer {
     }
 }
 
-/// The URL the player loads local VOD `id` from.
+/// The URL the player loads local VOD `id` from. Fails if its file isn't where
+/// it was, saying so: the web view would say that its format can't be played.
 #[tauri::command]
 pub(crate) async fn media_url(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<String> {
     tauri::async_runtime::spawn_blocking(move || crate::videos::look_for_kept(&app, id)).await.map_err(err)?;
+    let file = playable_file(&state.db.lock().unwrap(), id);
+    if let Some(file) = file {
+        tauri::async_runtime::spawn_blocking(move || local::source(&file)).await.map_err(err)?.map_err(err)?;
+    }
     let media = &state.media;
     Ok(format!("{}/{}/{id}", media.origin, media.token))
 }

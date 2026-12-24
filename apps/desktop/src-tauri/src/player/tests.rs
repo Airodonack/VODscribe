@@ -327,6 +327,21 @@ fn a_vod_opened_on_a_longer_video_kept_is_as_long_as_that() {
     assert_eq!(told["duration"], 60.6);
 }
 
+/// A file that isn't where it was (moved, renamed, or its drive unplugged) is
+/// said to be gone when it's opened, not to hold nothing (player.rs
+/// `player_open`: "Fails … if the file isn't where it was, saying so: to
+/// ffmpeg it only has no picture and no sound").
+#[test]
+fn a_file_that_went_is_said_to_be_gone_when_it_is_opened() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = small_video(&app, 60.0);
+    let file = std::path::PathBuf::from(vod.source_path.unwrap());
+    std::fs::rename(&file, file.with_file_name("Moved.mp4")).unwrap();
+    let said = app.invoke("player_open", json!({ "id": vod.id, "at": 0.0, "play": false })).unwrap_err();
+    assert_eq!(said, format!("The file is no longer at {}.", tools::shown(&file)));
+}
+
 /// The VOD open already, asked for again, is the same player moved there:
 /// it keeps the speed it was set to, where another VOD's opening starts a
 /// new one (player.rs `player_open`: "The one open for it already is kept,

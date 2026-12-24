@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::Serialize;
 use tauri::{Manager, State};
 use vodscribe_core::db::{Db, Vod};
-use vodscribe_core::tools;
+use vodscribe_core::{local, tools};
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::decode::{Frame, Layout};
 use vodscribe_player::timeline::Timeline;
@@ -174,7 +174,8 @@ pub(crate) fn player_available(app: AppHandle) -> bool {
 
 /// Opens VOD `id`'s file at `at` seconds, playing if `play`. The one open
 /// for it already is kept, moved there. Fails if the page closed the player,
-/// or opened another, while the file was being probed.
+/// or opened another, while the file was being probed, and if the file isn't
+/// where it was, saying so: to ffmpeg it only has no picture and no sound.
 ///
 /// A VOD from a site without its own player whose video is still
 /// downloading (videos.rs) plays as far as it's in (`streamed`), also in
@@ -189,7 +190,7 @@ pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) ->
         let file = if coming { None } else { crate::media::playable_file(&state.db.lock().unwrap(), id) };
         match file {
             Some(file) => {
-                let player = Player::open_file(&ffmpeg, file.as_ref())?;
+                let player = Player::open_file(&ffmpeg, &local::source(&file)?)?;
                 // A VOD whose video 0.7.3 kept is still as long as its site said.
                 let db = state.db.lock().unwrap();
                 if db.lengthen(id, Some(player.duration())).unwrap_or(false) {
