@@ -25,7 +25,7 @@ use serde::Serialize;
 
 use crate::db::{Db, SearchFilter, SearchHit, SearchResults, Source, TextPart};
 use crate::query::{Conjunction, DEFAULT_WITHIN, MOST_WITHIN, Piece, QueryInfo, TOO_WIDE};
-use crate::transcript::{Word, find_phrase, terms};
+use crate::transcript::{Word, find_phrase, retimed, says, terms};
 
 /// Bounds for a time filter that isn't set (finite, so SQLite compares them).
 const EARLIEST: f64 = f64::MIN;
@@ -671,9 +671,13 @@ impl Line {
         };
         let (start, end) = (self.start, self.end);
         self.words = serde_json::from_str(&words)?;
-        // A line saved without its word timings: its words at its own times.
         if self.words.is_empty() {
+            // A line saved without its word timings: its words at its own times.
             self.words = text.split_whitespace().map(|w| Word { text: w.to_string(), start, end }).collect();
+        } else if !says(&text, &self.words) {
+            // An import can correct a line's text and not its words. The index
+            // has the text, and the transcript shows it: so it's found by it.
+            self.words = retimed(&text, &self.words);
         }
         for (i, w) in self.words.iter().enumerate() {
             fold(&w.text, |t| self.terms.push((t, i)));

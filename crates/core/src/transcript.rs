@@ -161,6 +161,36 @@ fn parts_of<'a>(text: &'a str, words: &[Word]) -> Option<Vec<&'a str>> {
     (!text[end..].contains(char::is_alphanumeric)).then_some(parts)
 }
 
+/// Whether `words` are what `text` says, as the search index reads both:
+/// the same terms (`terms`) in the same order.
+pub(crate) fn says(text: &str, words: &[Word]) -> bool {
+    // As a transcription saves its lines, the words with a space between:
+    // seen without making terms of every line a search reads.
+    let mut rest = text;
+    let joined = words.iter().enumerate().all(|(i, w)| {
+        let space = if i == 0 { "" } else { " " };
+        let after = rest.strip_prefix(space).and_then(|r| r.strip_prefix(w.text.as_str()));
+        rest = after.unwrap_or(rest);
+        after.is_some()
+    });
+    (joined && rest.is_empty()) || words.iter().flat_map(|w| terms(&w.text)).eq(terms(text))
+}
+
+/// The words of `text`, as its spaces part them, at the times of `words`,
+/// which there are some of: for a line they aren't what it says (`says`).
+/// One for one where they're as many, else each at its share of theirs, in
+/// order.
+pub(crate) fn retimed(text: &str, words: &[Word]) -> Vec<Word> {
+    let own: Vec<&str> = text.split_whitespace().collect();
+    let (n, of) = (own.len(), words.len());
+    let word = |(i, text): (usize, &&str)| Word {
+        text: text.to_string(),
+        start: words[i * of / n].start,
+        end: words[((i + 1) * of).div_ceil(n) - 1].end,
+    };
+    own.iter().enumerate().map(word).collect()
+}
+
 /// Splits text into the terms the search index makes of it: SQLite's
 /// `unicode61 remove_diacritics 2` tokenizer, character by character, so
 /// lowercase, accents off Latin letters, and every other script as written.

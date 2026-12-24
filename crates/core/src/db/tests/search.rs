@@ -295,6 +295,36 @@ fn a_line_without_its_words_times_is_found_at_its_own() {
     assert_eq!((r.hits[0].time, r.hits[0].end), (30.0, 34.0));
 }
 
+/// An imported line whose text was corrected and not its words
+/// (transcript.rs `text_of`: "an import may correct the text and not the
+/// words") is found by what it says, shown as it says it, at the words'
+/// times (`retimed`), and by nothing it no longer says. So is one of a
+/// language without spaces, whose words are timed one by one.
+#[test]
+fn a_line_corrected_after_it_was_timed_is_found_by_what_it_says() {
+    use crate::testkit::library::{line, spoken};
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    let mut corrected = |start: f64, heard: &str, text: &str| {
+        let line = Segment { text: text.into(), ..line(spoken(start, heard, 0.3, 0.25)) };
+        db.insert_segments(v, &[line]).unwrap();
+    };
+    corrected(10.0, "the pelikan skip saves us", "the pelican skip saves us");
+    // More words than were timed: each at its share of their times.
+    corrected(50.0, "an eagle's landed here", "an eagle has landed over here");
+    corrected(90.0, "今日 は ガンダム を 見ます。", "今日はガンダムを見ます。");
+    let r = find(&db, "pelican skip");
+    assert_eq!((marked(&r), r.hits[0].time), (vec!["the [pelican skip] saves us".to_string()], 10.3));
+    assert_eq!(find(&db, "\"saves\" \"pelican\"").hits.len(), 1);
+    assert!(find(&db, "saves -pelican").hits.is_empty(), "a minus by what it says too");
+    assert!(find(&db, "pelikan").hits.is_empty());
+    let r = find(&db, "landed over");
+    assert_eq!(marked(&r), ["an eagle has [landed over] here"]);
+    assert!((r.hits[0].time - 50.6).abs() < 1e-9 && (r.hits[0].end - 51.15).abs() < 1e-9, "{:?}", r.hits[0]);
+    let r = find(&db, "今日は");
+    assert_eq!((marked(&r), r.hits[0].time), (vec!["[今日はガンダムを見ます。]".to_string()], 90.0));
+}
+
 /// A VOD taken out of the library has no matches, said or in chat, though
 /// an edit still plays a piece of it: search covers the VODs whose own clip
 /// is there (decided for 0.7.4: search covers only VODs whose clip of the

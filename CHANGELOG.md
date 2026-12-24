@@ -105,6 +105,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Within takes what you type. A number typed in the search filter could be read in seconds with min beside it.
   - Names in search work by keyboard. In the filter's From whom, ↑, ↓ and Enter choose one.
   - Long searches stay in the window. Typed with a filter, a long phrase ran out of the line that says how it was read.
+  - Search finds a VODscription's corrected words. A word put right in its transcript was found by neither spelling.
   - Search results always show. The list could fail to appear when two matches began in the same transcript line.
   - A double-clicked search match lights up. The line or message found in the transcript or chat was meant to flash, and never did.
   - A zero window finds nothing. A search with within:0 runs and finds nothing, instead of asking for a length of time.
