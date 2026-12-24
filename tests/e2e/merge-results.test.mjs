@@ -25,6 +25,14 @@ test("all passing, with every shard there", () => {
   assert.equal(lines[0], "e2e: 1 of 1 passed, in 1 shard");
 });
 
+test("a skipped scenario isn't counted as passed, and is named with why", () => {
+  const skipped = { ...ok("drag-out", 0), skipped: "needs Accessibility" };
+  const { lines, ok: passed } = summarize([{ label: "mac-1", results: [ok("one"), skipped] }], 1);
+  assert.equal(passed, true);
+  assert.equal(lines[0], "e2e: 1 of 2 passed, 1 skipped, in 1 shard");
+  assert.ok(lines.includes("  skip drag-out [mac-1]: needs Accessibility"));
+});
+
 test("a missing shard fails the run, and so does none at all", () => {
   assert.equal(summarize([{ label: "s", results: [ok("one")] }], 2).ok, false);
   assert.equal(summarize([], 0).ok, false);

@@ -102,7 +102,7 @@ Scenarios are dealt longest first, each to the worker with the least so far, by 
 node tests/e2e/merge-results.mjs --expect <shards> <folder of the artifacts' folders>
 ```
 
-It prints one summary in `run.mjs`'s words, with a line per shard and per failure or flaky pass, and exits 1 on a failed scenario or when fewer shards reported than `--expect`. The fast lane runs the Ubuntu shards only; the full lane every system's. `gh workflow run e2e.yml -f build_run=<run id>` tests an earlier build's installers, with `-f lane=fast` for the Ubuntu shards only.
+It prints one summary in `run.mjs`'s words, with a line per shard and per failure, flaky pass or skip, and exits 1 on a failed scenario or when fewer shards reported than `--expect`. The fast lane runs the Ubuntu shards only; the full lane every system's. `gh workflow run e2e.yml -f build_run=<run id>` tests an earlier build's installers, with `-f lane=fast` for the Ubuntu shards only.
 
 ### The flake ledger
 

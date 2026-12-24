@@ -13,7 +13,7 @@ GitHub Actions for this repository.
 | a push to `main` that touches the app, a pull request | fast | the Linux build and the Linux end-to-end tests in 2 shards. On `main` every push's run finishes; elsewhere a newer push cancels it. |
 | every night at 09:00 UTC, a manual run, a `v*` tag    | full | all four builds, Linux, Windows, macOS on Apple silicon and Intel, and every system's end-to-end tests. Never cancelled by a push.  |
 
-A last job merges the shards' results into one summary, and fails on a failed scenario or a shard that never reported.
+A last job merges the shards' results into one summary, which names the skipped scenarios, and fails on a failed scenario or a shard that never reported.
 
 ```sh
 gh workflow run build.yml                        # the full lane by hand; -f lane=fast for the fast one

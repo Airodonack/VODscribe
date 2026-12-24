@@ -384,13 +384,15 @@ async function runTurn({ name, run }) {
 }
 
 /**
- * The run's summary: how many passed (a flaky pass counted apart), a line
+ * The run's summary: how many passed (flaky passes and skips counted apart), a line
  * for each scenario, the ledger's size, and the wall time on how many workers.
  */
 function summarize() {
   const flaky = results.filter((r) => r.flaky);
-  const passed = results.length - failed.length - flaky.length;
-  console.log(`\ne2e: ${passed} of ${results.length} passed${flaky.length ? `, ${flaky.length} flaky` : ""}`);
+  const skipped = results.filter((r) => r.ok && r.skipped && !r.flaky);
+  const passed = results.length - failed.length - flaky.length - skipped.length;
+  const some = (rows, what) => (rows.length ? `, ${rows.length} ${what}` : "");
+  console.log(`\ne2e: ${passed} of ${results.length} passed${some(flaky, "flaky")}${some(skipped, "skipped")}`);
   for (const r of results) {
     const mark = r.flaky ? "flaky" : r.skipped ? "skip" : r.ok ? "ok  " : "FAIL";
     const why = r.error ?? r.skipped ?? (r.flaky ? `failed first: ${r.firstError}` : null);

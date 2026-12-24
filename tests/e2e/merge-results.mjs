@@ -9,8 +9,9 @@
 // folders, one level down (what download-artifact makes of several artifacts).
 // The exit code is 1 when any scenario failed, when no results were found, or
 // when fewer shards reported than --expect: a shard that crashed before it
-// wrote results.json must not read as a pass. When GITHUB_STEP_SUMMARY is set
-// the summary is added to the run's page too.
+// wrote results.json must not read as a pass. A skipped scenario fails nothing,
+// but is counted apart and named with why. When GITHUB_STEP_SUMMARY is set the
+// summary is added to the run's page too.
 
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -40,9 +41,12 @@ export function summarize(shards, expect = 0) {
   const all = shards.flatMap((s) => s.results.map((r) => ({ ...r, shard: s.label })));
   const failed = all.filter((r) => !r.ok);
   const flaky = all.filter((r) => r.ok && r.flaky);
-  const passed = all.length - failed.length - flaky.length;
+  // Recorded as ok (run.mjs), with why it never ran.
+  const skipped = all.filter((r) => r.ok && r.skipped && !r.flaky);
+  const passed = all.length - failed.length - flaky.length - skipped.length;
+  const some = (rows, what) => (rows.length ? `, ${rows.length} ${what}` : "");
   const lines = [
-    `e2e: ${passed} of ${all.length} passed${flaky.length ? `, ${flaky.length} flaky` : ""}, in ${shards.length} shard${shards.length === 1 ? "" : "s"}`,
+    `e2e: ${passed} of ${all.length} passed${some(flaky, "flaky")}${some(skipped, "skipped")}, in ${shards.length} shard${shards.length === 1 ? "" : "s"}`,
   ];
   for (const s of shards) {
     const bad = s.results.filter((r) => !r.ok).length;
@@ -54,6 +58,7 @@ export function summarize(shards, expect = 0) {
   for (const r of all) {
     if (r.flaky) lines.push(`  flaky ${r.name} [${r.shard}] (${r.seconds} s): failed first: ${r.firstError}`);
     else if (!r.ok) lines.push(`  FAIL ${r.name} [${r.shard}] (${r.seconds} s): ${r.error}`);
+    else if (r.skipped) lines.push(`  skip ${r.name} [${r.shard}]: ${r.skipped}`);
   }
   let ok = failed.length === 0;
   if (!shards.length) {
