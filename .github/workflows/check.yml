@@ -86,7 +86,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/ffmpeg
-          key: ffmpeg-${{ hashFiles('crates/core/src/deps.rs') }}
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('crates/core/src/deps.rs', 'scripts/fetch-ffmpeg.py') }}
 
       - name: FFmpeg
         run: |
@@ -108,8 +108,10 @@ jobs:
           cargo fetch --locked
           python3 scripts/third-party-notices.py --check
 
-  # The core's tests and lints. The worker needs sherpa-onnx, so the release
-  # build (build.yml) covers it; the tests job runs the desktop app's tests.
+  # The core's tests and lints, some of the tests with the ffmpeg the app
+  # ships: VODSCRIBE_TESTS_NEED_ALL fails one that would skip without it. The
+  # worker needs sherpa-onnx, so the release build (build.yml) compiles it; the
+  # tests job runs the desktop app's tests.
   rust:
     timeout-minutes: 20
     runs-on: ubuntu-22.04
@@ -124,8 +126,20 @@ jobs:
 
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('crates/core/src/deps.rs', 'scripts/fetch-ffmpeg.py') }}
+
+      - name: FFmpeg
+        run: |
+          python3 -I scripts/fetch-ffmpeg.py ~/ffmpeg
+          echo "$HOME/ffmpeg" >> "$GITHUB_PATH"
+
       - run: cargo clippy --locked -p vodscribe-core --all-targets -- -D warnings
       - run: cargo test --locked -p vodscribe-core
+        env:
+          VODSCRIBE_TESTS_NEED_ALL: "1"
 
   # The player's lints and tests: its compositor on lavapipe (Mesa's software
   # Vulkan; tests ask for a software adapter and fail here without one), its
@@ -152,7 +166,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/ffmpeg
-          key: ffmpeg-${{ hashFiles('crates/core/src/deps.rs') }}
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('crates/core/src/deps.rs', 'scripts/fetch-ffmpeg.py') }}
 
       - name: FFmpeg
         run: |

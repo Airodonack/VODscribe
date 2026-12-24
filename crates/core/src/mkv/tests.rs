@@ -4,6 +4,7 @@
 //! itself writes, where it's installed.
 
 use super::*;
+use crate::testkit::real;
 
 /// An element: its ID's bytes, its size (as short a number as holds it), its body.
 fn el(id: &[u8], body: &[u8]) -> Vec<u8> {
@@ -271,10 +272,7 @@ fn a_file_begun_again_is_read_from_its_start() {
 /// above do (mkv.rs's module doc). Skipped where ffmpeg isn't installed.
 #[test]
 fn a_file_ffmpeg_writes_reads_as_far_as_is_whole() {
-    let Ok(ffmpeg) = which::which("ffmpeg") else {
-        eprintln!("skipped: no ffmpeg on PATH");
-        return;
-    };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("mkv");
     let whole = dir.join("whole.mkv");
     let ok = std::process::Command::new(&ffmpeg)

@@ -298,6 +298,7 @@ fn encode_pieces(
 mod tests {
     use super::*;
     use crate::local::Colour;
+    use crate::testkit::real;
 
     const VIDEO: Media = Media {
         picture: Some(Picture { width: 1920, height: 1080, turned: false, fps: 30.0, colour: Colour::UNTAGGED }),
@@ -413,10 +414,7 @@ mod tests {
     /// Skipped where ffmpeg isn't installed.
     #[test]
     fn renders_pieces_of_files_into_one() {
-        let (Ok(ffmpeg), Ok(ffprobe)) = (which::which("ffmpeg"), which::which("ffprobe")) else {
-            eprintln!("skipped: no ffmpeg on PATH");
-            return;
-        };
+        let (Some(ffmpeg), Some(ffprobe)) = (real::ffmpeg(), real::ffprobe()) else { return };
         let dir = crate::TempDir::new("render");
         let make = |name: &str, args: &[&str]| {
             let path = dir.join(name);
@@ -503,10 +501,7 @@ mod tests {
     /// installed.
     #[test]
     fn a_piece_that_ends_between_two_far_frames_is_no_longer_than_asked() {
-        let (Ok(ffmpeg), Ok(ffprobe)) = (which::which("ffmpeg"), which::which("ffprobe")) else {
-            eprintln!("skipped: no ffmpeg on PATH");
-            return;
-        };
+        let (Some(ffmpeg), Some(ffprobe)) = (real::ffmpeg(), real::ffprobe()) else { return };
         let dir = crate::TempDir::new("render-still");
         let make = |name: &str, picture: &str| {
             let path = dir.join(name);

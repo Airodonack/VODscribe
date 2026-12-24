@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::testkit::media::Video;
-use crate::testkit::{Ffmpeg, Gate, Media, Theirs};
+use crate::testkit::{Ffmpeg, Gate, Media, Theirs, real};
 
 // ---------------------------------------------------------------- titles
 
@@ -403,13 +403,7 @@ struct Real {
 
 impl Real {
     fn find() -> Option<Self> {
-        match (which::which("ffmpeg"), which::which("ffprobe")) {
-            (Ok(ffmpeg), Ok(ffprobe)) => Some(Real { ffmpeg, ffprobe }),
-            _ => {
-                eprintln!("skipped: no ffmpeg on PATH");
-                None
-            }
-        }
+        Some(Real { ffmpeg: real::ffmpeg()?, ffprobe: real::ffprobe()? })
     }
 
     /// Runs ffmpeg with `args`; whether it made its file.
@@ -445,7 +439,7 @@ impl Real {
             Ok(()) => Some(()),
             Err(e) => {
                 assert!(format!("{e:#}").contains("Unknown encoder"), "{e:#}");
-                eprintln!("skipped {:?}: this ffmpeg lacks its encoder", encoding.codec);
+                real::skipped(&format!("this ffmpeg lacks {:?}'s encoder", encoding.codec));
                 None
             }
         }

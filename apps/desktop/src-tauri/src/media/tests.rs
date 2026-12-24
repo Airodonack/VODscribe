@@ -376,11 +376,7 @@ fn a_footage_section_is_named_by_digits_and_dashes_alone() {
 /// ffmpeg, skipped where there is none.
 #[test]
 fn ffmpeg_reads_footage_through_it() {
-    let ffmpeg = PathBuf::from("ffmpeg");
-    if std::process::Command::new(&ffmpeg).arg("-version").output().is_err() {
-        eprintln!("skipped: no ffmpeg on PATH");
-        return;
-    }
+    let Some(ffmpeg) = vodscribe_core::testkit::real::ffmpeg() else { return };
     let dir = std::env::temp_dir().join(format!("vodscribe-served-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (part, done) = (dir.join("s.mkv.part"), dir.join("s.mkv"));

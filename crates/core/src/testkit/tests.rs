@@ -190,14 +190,10 @@ fn a_fake_ffmpegs_file_keeps_what_it_was_made_with() {
 #[test]
 fn the_fake_ffmpeg_keeps_the_pixel_format_and_tag_the_real_one_makes() {
     use crate::settings::{ClipCodec, ClipQuality};
-    let (Ok(real), Ok(ffprobe)) = (which::which("ffmpeg"), which::which("ffprobe")) else {
-        eprintln!("skipped: no ffmpeg or ffprobe on PATH");
-        return;
-    };
+    let (Some(real), Some(ffprobe)) = (real::ffmpeg(), real::ffprobe()) else { return };
     let has = tools::encoders(&real).unwrap_or_default();
     if !has.contains("libx265") || !has.contains("dnxhd") {
-        eprintln!("skipped: this ffmpeg lacks libx265 or dnxhd");
-        return;
+        return real::skipped("this ffmpeg lacks libx265 or dnxhd");
     }
     let dir = TempDir::new("kit-real-quality");
     let fake = Ffmpeg::at(dir.join("bin/ffmpeg"));
@@ -298,10 +294,7 @@ fn a_fake_ffmpeg_lists_the_encoders_it_has() {
     ffmpeg.lacks("libx265");
     ffmpeg.updated();
     assert_eq!(codecs(ffmpeg.path()), [true, false, true, true]);
-    let Ok(real) = which::which("ffmpeg") else {
-        eprintln!("skipped the real one: no ffmpeg on PATH");
-        return;
-    };
+    let Some(real) = real::ffmpeg() else { return };
     for path in [real.as_path(), ffmpeg.path()] {
         let listed = tools::encoders(path).unwrap();
         assert!(listed.contains("aac") && listed.contains("pcm_s16le"), "{}: {listed:?}", path.display());
@@ -333,10 +326,7 @@ fn a_fake_ffmpeg_tells_a_files_details_and_makes_its_pictures() {
 /// where ffmpeg isn't installed.
 #[test]
 fn the_fake_ffmpeg_answers_as_the_real_one() {
-    let Ok(real) = which::which("ffmpeg") else {
-        eprintln!("skipped: no ffmpeg on PATH");
-        return;
-    };
+    let Some(real) = real::ffmpeg() else { return };
     let dir = TempDir::new("kit-real");
     let fake = Ffmpeg::at(dir.join("bin/ffmpeg"));
     let made = std::process::Command::new(&real)
@@ -345,8 +335,7 @@ fn the_fake_ffmpeg_answers_as_the_real_one() {
         .arg(dir.join("real.mp4"))
         .status();
     if !made.is_ok_and(|s| s.success()) {
-        eprintln!("skipped: this ffmpeg can't make the sample");
-        return;
+        return real::skipped("this ffmpeg can't make the sample");
     }
     let mut described = Media::video(4.0);
     let picture = described.video.as_mut().unwrap();

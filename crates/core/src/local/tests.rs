@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::testkit::media::Video;
-use crate::testkit::{Ffmpeg, Media};
+use crate::testkit::{Ffmpeg, Media, real};
 use std::fs;
 
 /// A folder of its own with the fake ffmpeg in it.
@@ -714,7 +714,7 @@ fn jpeg_width(jpeg: &[u8]) -> u16 {
 /// ffmpeg: the fake's picture is the same whatever it's asked.
 #[test]
 fn a_frame_is_as_wide_as_asked() {
-    let Ok(ffmpeg) = which::which("ffmpeg") else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("local-frame-width");
     let video = dir.join("clip.mp4");
     let made = std::process::Command::new(&ffmpeg)
@@ -733,7 +733,7 @@ fn a_frame_is_as_wide_as_asked() {
 /// at any time.
 #[test]
 fn a_time_past_the_end_has_no_frame() {
-    let Ok(ffmpeg) = which::which("ffmpeg") else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("local-frame-past");
     let video = dir.join("clip.mp4");
     let made = std::process::Command::new(&ffmpeg)
@@ -1009,7 +1009,7 @@ fn a_file_that_went_says_where_it_was() {
 /// against it. Skipped where ffmpeg isn't installed.
 #[test]
 fn the_real_ffmpegs_details_read_as_the_fakes_do() {
-    let Ok(ffmpeg) = which::which("ffmpeg") else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("local-real");
     let make = |name: &str, args: &[&str]| {
         let out = dir.join(name);

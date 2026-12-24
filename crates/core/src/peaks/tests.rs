@@ -3,7 +3,7 @@
 //! stretch, and tidied.
 
 use super::*;
-use crate::testkit::{Ffmpeg, Media};
+use crate::testkit::{Ffmpeg, Media, real};
 
 /// Ten levels a second, each the loudness (RMS) of its tenth of a second on
 /// a log scale from 60 dB below full scale (0) to full scale (255) (peaks.rs,
@@ -142,10 +142,7 @@ fn a_file_that_is_not_there_fails() {
 /// computer").
 #[test]
 fn a_real_file_is_loud_where_it_sounds_and_quiet_where_it_does_not() {
-    let Ok(ffmpeg) = which::which("ffmpeg") else {
-        eprintln!("skipped: no ffmpeg on PATH");
-        return;
-    };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("peaks-read");
     let file = dir.join("a.m4a");
     let ok = std::process::Command::new(&ffmpeg)

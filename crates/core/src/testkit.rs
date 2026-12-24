@@ -20,6 +20,8 @@
 //! - the GPU add-on's pack (`Addon`): small files a test serves, in place
 //!   of the real pack's downloads (`gpu::platform`).
 //!
+//! A few specs ask the real ffmpeg, where there is one (`real`).
+//!
 //! README.md beside this file says how a test uses them.
 
 pub mod addon;
@@ -29,6 +31,7 @@ pub mod library;
 pub mod media;
 pub mod net;
 pub mod nvidia_smi;
+pub mod real;
 pub mod sites;
 pub mod tools;
 pub mod worker;
@@ -112,7 +115,7 @@ impl Theirs {
         if let Err(e) = std::os::windows::fs::symlink_file(self.0.join("notes.txt"), at) {
             const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
             assert_eq!(e.raw_os_error(), Some(ERROR_PRIVILEGE_NOT_HELD), "{e}");
-            eprintln!("skipped: this user can't make links");
+            real::skipped("this user can't make links");
             return false;
         }
         true

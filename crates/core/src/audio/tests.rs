@@ -3,7 +3,7 @@
 //! into the chunks the worker transcribes. A spec each, named as it is said.
 
 use super::*;
-use crate::testkit::{Gate, damage};
+use crate::testkit::{Gate, damage, real};
 
 /// Every kind of file the app reads decodes through ffmpeg's allowlists
 /// (`tools::ffmpeg_allow`), and a container outside them doesn't, all of
@@ -13,10 +13,7 @@ use crate::testkit::{Gate, damage};
 /// isn't installed.
 #[test]
 fn decodes_what_the_allowlists_allow() {
-    let Ok(ffmpeg) = which::which("ffmpeg") else {
-        eprintln!("skipped: no ffmpeg on PATH");
-        return;
-    };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("allowlist");
     let make = |name: &str, args: &[&str]| {
         let path = dir.join(name);
@@ -70,10 +67,7 @@ fn decodes_what_the_allowlists_allow() {
 /// ffmpeg; skipped where ffmpeg isn't installed.
 #[test]
 fn decodes_a_stretch_only() {
-    let Ok(ffmpeg) = which::which("ffmpeg") else {
-        eprintln!("skipped: no ffmpeg on PATH");
-        return;
-    };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("decode-end");
     let path = dir.join("tone.m4a");
     let made = std::process::Command::new(&ffmpeg)
@@ -155,14 +149,6 @@ fn wav(dir: &Path, name: &str, parts: &[(f64, i16)]) -> std::path::PathBuf {
     path
 }
 
-fn ffmpeg() -> Option<std::path::PathBuf> {
-    let found = which::which("ffmpeg").ok();
-    if found.is_none() {
-        eprintln!("skipped: no ffmpeg on PATH");
-    }
-    found
-}
-
 fn decoded(ffmpeg: &Path, input: &Path, start: f64, end: Option<f64>) -> Vec<f32> {
     let mut all = Vec::new();
     decode(ffmpeg, input, start, end, &AtomicBool::new(false), |s| {
@@ -177,7 +163,7 @@ fn decoded(ffmpeg: &Path, input: &Path, start: f64, end: Option<f64>) -> Vec<f32
 /// (`audio.rs` `decode`: "Decodes any media file to 16 kHz mono").
 #[test]
 fn samples_are_numbers_from_minus_one_to_one() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-scale");
     let path = wav(&dir, "levels.wav", &[(0.5, 16384), (0.5, -32768)]);
     let samples = decoded(&ffmpeg, &path, 0.0, None);
@@ -190,7 +176,7 @@ fn samples_are_numbers_from_minus_one_to_one() {
 /// "Decodes any media file to 16 kHz mono"). Made with ffmpeg.
 #[test]
 fn audio_comes_out_as_16_khz_mono() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-mono");
     let path = dir.join("stereo.wav");
     let made = std::process::Command::new(&ffmpeg)
@@ -209,7 +195,7 @@ fn audio_comes_out_as_16_khz_mono() {
 /// where it stopped).
 #[test]
 fn decoding_from_a_start_leaves_what_comes_before_it_out() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-start");
     let path = wav(&dir, "two.wav", &[(1.0, 8192), (1.0, 16384)]);
     let samples = decoded(&ffmpeg, &path, 1.0, None);
@@ -221,7 +207,7 @@ fn decoding_from_a_start_leaves_what_comes_before_it_out() {
 /// (`audio.rs` `decode`: the length asked for is "`(end - start).max(0)`").
 #[test]
 fn a_stretch_ending_before_it_starts_decodes_nothing() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-empty");
     let path = wav(&dir, "one.wav", &[(2.0, 8192)]);
     for (start, end) in [(1.5, 1.0), (1.5, 1.5), (0.0, 0.0), (1.5, 1.5004)] {
@@ -233,7 +219,7 @@ fn a_stretch_ending_before_it_starts_decodes_nothing() {
 /// a job tells it apart from a failure (`audio.rs` `decode`: `cancel`).
 #[test]
 fn a_stop_ends_decoding_as_a_stop() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-stop");
     let path = wav(&dir, "one.wav", &[(2.0, 8192)]);
     let stop = AtomicBool::new(true);
@@ -252,7 +238,7 @@ fn a_stop_ends_decoding_as_a_stop() {
 /// `on_samples` returns a `Result`).
 #[test]
 fn a_reader_that_fails_ends_decoding_with_its_error() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-reader");
     let path = wav(&dir, "one.wav", &[(2.0, 8192)]);
     let mut calls = 0;
@@ -269,7 +255,7 @@ fn a_reader_that_fails_ends_decoding_with_its_error() {
 /// `decode`: "ffmpeg failed: <its stderr>").
 #[test]
 fn a_file_ffmpeg_cannot_read_fails_with_what_it_said() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-bad");
     let path = dir.join("not-audio.mp3");
     std::fs::write(&path, b"this is text, not sound").unwrap();
@@ -370,7 +356,7 @@ fn beeping(ffmpeg: &Path, path: &Path, seconds: u32, sound: &str) -> Option<()> 
         .status()
         .is_ok_and(|s| s.success());
     if !made {
-        eprintln!("skipped: ffmpeg couldn't make {}", path.display());
+        real::skipped(&format!("ffmpeg couldn't make {}", path.display()));
     }
     made.then_some(())
 }
@@ -402,7 +388,7 @@ fn beeps_at(ffmpeg: &Path, path: &Path, (start, end): (f64, Option<f64>), wanted
 /// its place"). Made with ffmpeg.
 #[test]
 fn sound_that_starts_late_or_has_a_part_missing_is_read_in_its_place() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-late");
     for name in ["late.mp4", "late.mkv", "late.ts", "gap.mp4", "gap.mkv", "gap.ts"] {
         // The first beep is missing, or the fourth.
@@ -426,7 +412,7 @@ fn sound_that_starts_late_or_has_a_part_missing_is_read_in_its_place() {
 /// too"). Made with ffmpeg.
 #[test]
 fn an_mpeg_ts_file_without_its_picture_or_much_of_its_sound_is_read() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-ts");
     let whole = dir.join("whole.ts");
     if beeping(&ffmpeg, &whole, 20, "anull").is_none() {
@@ -448,7 +434,7 @@ fn an_mpeg_ts_file_without_its_picture_or_much_of_its_sound_is_read() {
 /// (`Sound::has_moved`). Made with ffmpeg.
 #[test]
 fn a_wrong_time_in_a_damaged_file_moves_none_of_its_sound() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-wrong");
     type Damage = fn(&[u8], f64, f64) -> Vec<u8>;
     for (name, damaged) in

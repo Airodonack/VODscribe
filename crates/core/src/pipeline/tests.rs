@@ -11,7 +11,7 @@ use std::time::Instant;
 use super::*;
 use crate::fetch::VodInfo;
 use crate::playable::Playable;
-use crate::testkit::{Ffmpeg, Gate, Library, Media, TempDir, Theirs, said, yt_dlp};
+use crate::testkit::{Ffmpeg, Gate, Library, Media, TempDir, Theirs, real, said, yt_dlp};
 
 /// A library whose site's VODs are served by the fake yt-dlp, with the fake
 /// ffmpeg reading what a download holds.
@@ -639,10 +639,7 @@ fn work_files_go_by_their_prefix_only() {
 /// (the one given doesn't exist). Skipped where ffmpeg isn't installed.
 #[test]
 fn a_video_without_sound_is_done_without_transcribing() {
-    let Ok(ffmpeg) = which::which("ffmpeg") else {
-        eprintln!("skipped: no ffmpeg on PATH");
-        return;
-    };
+    let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("silent");
     let file = dir.join("silent.mp4");
     let made = std::process::Command::new(&ffmpeg)
