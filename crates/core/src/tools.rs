@@ -218,14 +218,17 @@ pub fn encoders(ffmpeg: &Path) -> Option<Encoders> {
 /// The names of an ffmpeg's encoders (`encoders`).
 pub type Encoders = std::sync::Arc<std::collections::BTreeSet<String>>;
 
+static ENCODERS: Answers<Encoders> = Answers::new();
+
 fn encoders_within(ffmpeg: &Path, timeout: std::time::Duration) -> Option<Encoders> {
-    static ENCODERS: Answers<Encoders> = Answers::new();
     ENCODERS.of(ffmpeg, || Some(Encoders::new(encoder_names(&say(ffmpeg, &["-encoders"], timeout)?)?)))
 }
 
 /// How long ffmpeg has to say what its https reader does: a first run can
 /// wait for a virus scan, and no answer is taken for a no.
 const TLS_TIMEOUT: Duration = Duration::from_secs(30);
+
+static CHECKS: Answers<bool> = Answers::new();
 
 /// Whether `ffmpeg` checks the certificate of each server it reads https
 /// from, so that what it's given is known to be the site's. From version 9
@@ -234,7 +237,6 @@ const TLS_TIMEOUT: Duration = Duration::from_secs(30);
 /// what its https reader does unless told otherwise. Asked once per ffmpeg,
 /// as `encoders` is; one that can't say is taken not to.
 pub fn checks_certificates(ffmpeg: &Path) -> bool {
-    static CHECKS: Answers<bool> = Answers::new();
     let ask = || Some(verifies_tls(&say(ffmpeg, &["-h", "protocol=tls"], TLS_TIMEOUT)?));
     CHECKS.of(ffmpeg, ask).unwrap_or(false)
 }
@@ -301,6 +303,21 @@ impl<T: Clone> Answers<T> {
         *asked = Some((version, answer.clone()));
         Some(answer)
     }
+
+    #[cfg(any(test, feature = "testkit"))]
+    fn forget(&self, program: &Path) {
+        if let Some(answers) = self.0.lock().unwrap().as_mut() {
+            answers.remove(program);
+        }
+    }
+}
+
+/// Forgets what the program at `path` answered, as a test puts another there:
+/// their files may have the same size and time (`FileVersion`).
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) fn forget_answers(path: &Path) {
+    ENCODERS.forget(path);
+    CHECKS.forget(path);
 }
 
 /// What `ffmpeg` writes when run with `args`, or None if it doesn't start,

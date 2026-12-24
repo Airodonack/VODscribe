@@ -75,10 +75,13 @@ pub fn has_files(dir: &Path) -> bool {
 }
 
 /// Forgets the files seen in `dir`, as an app started on it again hasn't
-/// seen them (`note`).
+/// seen them (`note`). By its real path too, which a file added is kept by:
+/// the system's temporary folder can be named by a link (macOS) or a short
+/// name (Windows).
 #[cfg(any(test, feature = "testkit"))]
 pub fn forget(dir: &Path) {
-    SEEN.lock().unwrap().retain(|file, _| !file.starts_with(dir));
+    let real = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    SEEN.lock().unwrap().retain(|file, _| !file.starts_with(dir) && !file.starts_with(&real));
 }
 
 #[cfg(test)]

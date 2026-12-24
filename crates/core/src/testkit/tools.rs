@@ -65,13 +65,16 @@ impl Drop for Fake {
 }
 
 /// Fakes the program at `path` with `answer`, and puts an empty file there
-/// so it's found (its folder made if need be).
+/// so it's found (its folder made if need be). What one faked there before
+/// answered isn't this one's: on Windows an empty file written over another
+/// keeps its time, by which the app would take them for one program.
 pub fn fake(path: impl Into<PathBuf>, answer: impl Fn(&mut Run) -> i32 + Send + Sync + 'static) -> Fake {
     let path = path.into();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).unwrap();
     }
     std::fs::write(&path, b"").unwrap();
+    crate::tools::forget_answers(&path);
     let mut fakes = FAKES.lock().unwrap();
     fakes.retain(|(p, _, _)| p != &path);
     let answer: Arc<Answer> = Arc::new(answer);
