@@ -16,7 +16,7 @@ test("reads a Super Chat's amount in its currency", () => {
   near(superChatUsd("₹1,000.00"), 12);
   near(superChatUsd("R$ 25,50"), 4.59);
   near(superChatUsd("¥500 Super Sticker"), 3.35);
-  near(superChatUsd("₩10 000"), 7.3);
+  near(superChatUsd("₩10\u00a0000"), 7.3);
   assert.equal(superChatUsd("RUB 100"), null, "an unknown currency");
   assert.equal(superChatUsd("great stream"), null);
   assert.equal(superChatUsd("great $5 stream"), null, "an amount that isn't at the start");
@@ -28,6 +28,9 @@ test("stops at the amount, whatever the message starts with", () => {
   near(superChatUsd("$20.00 2 hours in"), 20);
   near(superChatUsd("€10,00 5"), 10.8);
   near(superChatUsd("$5 10 more"), 5);
+  near(superChatUsd("$5 100 more"), 5);
+  near(superChatUsd("¥500 100% agree"), 3.35);
+  near(superChatUsd("₩10,000 500 days"), 7.3);
 });
 
 test("values events", () => {
@@ -113,7 +116,7 @@ test("a gift is worth a tier 1 sub for each one given, a tip a cent for each bit
 test("a Super Chat's amount is read with its decimal point and its thousands apart", () => {
   near(superChatUsd("€1.234,56 hi") ?? NaN, 1333.32);
   near(superChatUsd("$1,234.56 hi") ?? NaN, 1234.56);
-  near(superChatUsd("$1 234 hi") ?? NaN, 1234);
+  near(superChatUsd("$1\u202f234 hi") ?? NaN, 1234);
   near(superChatUsd("  $5 hi") ?? NaN, 5);
   near(superChatUsd("$ 5") ?? NaN, 5);
   near(superChatUsd("$1,234,567.00 wow") ?? NaN, 1234567);

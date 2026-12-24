@@ -84,6 +84,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - The keyboard reaches every panel. A panel opened with a key, such as the search's filter, has the keyboard at once, and so has the note before a download, which could only be refused with it.
   - Videos added at launch keep thumbnails. A video added in the first moments after VODscribe started could lose the thumbnails shown when scrubbing its timeline.
   - The timeline stays sharp between screens. With the window moved to a screen of another scale, its waveform, the minimap and captions were blurred.
+  - Super Chats count what they paid. One whose message starts with a number, as "¥500 100% agree", could count as thousands of dollars on the timeline.
   - Newly fetched video gets its thumbnails. Video that came in while a VOD's other thumbnails were being made had none until you pointed at it again.
   - More sites' videos keep their picture. Where a site doesn't say how tall a video is, its sound alone could be downloaded as the video, or as a clip.
   - Thumbnails come first for what's playing. A VOD played while another's thumbnails waited for the playing to stop had none on its timeline until then.
