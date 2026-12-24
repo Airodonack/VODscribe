@@ -13,6 +13,10 @@
   const asked = Promise.all([api.libraryProblem().catch(() => null), needsNewer().catch(() => null)]).finally(() =>
     performance.mark("library-answered"),
   );
+  // The busy cursor (app.html) goes once App has the library in; without App, now.
+  void asked.then(([error, newer]) => {
+    if (error || newer) document.documentElement.classList.remove("starting");
+  });
 
   /** The library that needs a newer version, if it does, with where this copy gets one (null: from us). */
   async function needsNewer() {

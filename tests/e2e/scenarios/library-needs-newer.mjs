@@ -50,6 +50,9 @@ export default {
       () => app.js(`return document.querySelector("h1")?.textContent.includes("needs a newer VODscribe")`),
       MINUTE,
     );
+    // It waits for the person: the busy cursor of the start is gone.
+    const cursor = await app.js(`return getComputedStyle(document.querySelector("button")).cursor`);
+    if (cursor !== "pointer") throw new Error(`the cursor over the screen's buttons is ${cursor}`);
     const said = await app.js(`return document.body.textContent`);
     if (!said.includes(copy)) throw new Error(`${copy} isn't named: ${said}`);
     await ctx.checkpoint("library-refused");

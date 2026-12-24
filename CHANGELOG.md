@@ -180,6 +180,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A crash no longer mislabels videos. A crash just as a clip or edit was finished could show it as changed since when it wasn't, or as up to date when it wasn't.
   - Paused requests show their whole waveform. A request paused or failed after its audio came showed levels only up to where it stopped.
   - VODscribe starts on a newer library. A library a later version changed no longer keeps it from opening, and it says what doesn't work.
+  - A damaged library's page isn't busy. When the library couldn't be opened, the pointer over the buttons said VODscribe was still working.
   - Unreadable settings are kept, not overwritten. A damaged settings file is set aside beside your library, one that can't be read for now stays where it is, and VODscribe says so.
   - New libraries never take old files. Start a new library, cut short by a crash, could leave the old one's videos and clips where the new one's replace them.
   - Opening right after quitting works. On Linux, VODscribe opened again while it was still quitting didn't start.
