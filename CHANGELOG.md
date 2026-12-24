@@ -44,6 +44,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.
   - A full disk keeps library pictures. A changed video's old picture stays until its new one is saved.
   - Remove says its clips are deleted. It said their files stayed in your Videos folder.
+  - Edits keep downloading removed VODs' footage. Removing a VOD stopped it, even what an edit still used, until the edit was opened again.
   - Removing keeps a stretch two edits share. Remove and delete the video failed, removing nothing, when two edits used the same moments of a VOD.
   - Removing during transcription deletes the video. A VOD an edit used, removed with its video while being transcribed, kept its video and files.
   - Play and transcription share one download. On sites without their own player, the video comes down once.

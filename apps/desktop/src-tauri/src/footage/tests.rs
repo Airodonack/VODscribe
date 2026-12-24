@@ -477,6 +477,60 @@ fn removing_a_vod_stops_its_footage_downloading_and_waiting() {
     assert!(left.is_empty(), "what was downloaded stayed: {left:?}");
 }
 
+/// Removing a VOD leaves the footage an edit still uses downloading, what of
+/// it is under way and what waits; what only a deleted edit asked for stops
+/// (footage.rs `Footage::stop_vod`: "A stretch with some of `used` in it ...
+/// carries on"; vods.rs `delete_vod`: "its footage they play carries on
+/// downloading").
+#[test]
+fn removing_a_vod_leaves_the_footage_an_edit_still_uses_downloading() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    let other = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    let kept = app.edit_of(&[(vod.id, 10.0, 20.0), (vod.id, 300.0, 310.0)]);
+    let deleted = app.edit_of(&[(vod.id, 450.0, 460.0)]);
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    open_edit(&app, kept);
+    begun.reached();
+    open_edit(&app, deleted);
+    app.invoke("delete_edit", json!({ "id": deleted })).unwrap();
+    app.invoke("delete_vod", json!({ "id": vod.id })).unwrap();
+    begun.open();
+    queue_through(&app, other.id);
+    let heard = fetched(&app, vod.id);
+    assert!(heard.iter().all(|f| f["error"].is_null()), "a fetch failed: {heard:?}");
+    let sections = sections_of(&app, vod.id);
+    let here = |from: f64, to: f64| sections.iter().any(|&(a, b)| a <= from && b >= to);
+    assert!(here(10.0, 20.0), "the download under way stopped: {sections:?}");
+    assert!(here(300.0, 310.0), "what waited wasn't fetched: {sections:?}");
+    assert!(!here(450.0, 460.0), "what nothing uses was fetched: {sections:?}");
+}
+
+/// Removing a VOD with its video, without what edits use of it kept
+/// (`anyway`), stops all its footage downloading, an edit's too: its pieces
+/// are holes from then on (vods.rs `delete_vod`: "With `anyway` too, it's
+/// erased without that: the pieces other clips have of it are holes").
+#[test]
+fn removing_a_vod_with_its_video_anyway_stops_an_edits_footage_too() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    let other = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    open_edit(&app, app.edit_of(&[(vod.id, 10.0, 20.0), (vod.id, 300.0, 310.0)]));
+    begun.reached();
+    app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true, "anyway": true })).unwrap();
+    begun.open();
+    queue_through(&app, other.id);
+    let heard = fetched(&app, vod.id);
+    assert_eq!(heard.len(), 1, "what waited was fetched too: {heard:?}");
+    assert_eq!(heard[0]["error"], Value::Null, "stopped is no failure");
+    assert_eq!(sections_of(&app, vod.id), [], "its footage is here");
+}
+
 /// A clip whose footage another download is fetching waits behind it and
 /// is made once it's in (footage.rs `ensure_as`: "Behind another download
 /// (the queue's, for an edit playing), stoppable").

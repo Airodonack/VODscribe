@@ -404,13 +404,22 @@ async fn erase_in_parts(
     .map_err(err)
 }
 
+/// The stretches of VOD `id` (its seconds) that clips other than its own and
+/// its clip bar's play: what they use of it once it's removed.
+fn stretches_used(db: &Db, id: i64) -> anyhow::Result<Vec<(f64, f64)>> {
+    let pieces = db.pieces_using(id)?;
+    // (A piece without an end runs to the VOD's.)
+    Ok(pieces.iter().map(|p| (p.start.seconds(), p.end.map_or(f64::INFINITY, |end| end.seconds()))).collect())
+}
+
 /// Takes VOD `id` out of the library's list: its own clip goes, with its
 /// marks and its clip bar (the clips' files too, unless dragged out of the
 /// app), and its download stops where it is. Its transcription, started
 /// from it, ends, whatever uses it: each request is canceled, its lines so
 /// far kept, as Stop does (`cancel_requests`). What other clips use of it
-/// stays, a source only, until nothing does; if nothing does now, it's
-/// erased at once, a job beside the encodes (`Sweeper`).
+/// stays, a source only, until nothing does, and its footage they play
+/// carries on downloading; if nothing does now, it's erased at once, a job
+/// beside the encodes (`Sweeper`).
 ///
 /// With `delete_video`, it's erased now: first each stretch other clips use
 /// is realized (`realize_all`); if one can't be (offline, a full disk),
@@ -438,7 +447,12 @@ pub(crate) async fn delete_vod(
     state.chat.stop(id);
     state.history.forget(crate::history::Doc::Vod(id));
     let _ = crate::videos::stop_video(app.clone(), state.clone(), id).await;
-    state.footage.stop_vod(id);
+    // What other clips still play of it carries on downloading; erased with
+    // its video, none of it does. Failing to tell, it all stops: an edit
+    // asks for what it lacks again when it's opened.
+    let used =
+        if delete_video { Vec::new() } else { stretches_used(&state.db.lock().unwrap(), id).unwrap_or_default() };
+    state.footage.stop_vod(id, &used);
     state.clips.stop_vod(&state.db.lock().unwrap(), id);
     let removed = (|| {
         let db = state.db.lock().unwrap();

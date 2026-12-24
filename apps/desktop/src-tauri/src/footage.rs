@@ -48,7 +48,8 @@ pub(crate) struct Footage {
     wake: Condvar,
     /// Held while a section downloads, so the queue and a render don't fetch the same one.
     fetching: Mutex<()>,
-    /// What the queue is fetching, and what stops it (the VOD removed).
+    /// What the queue is fetching, and what stops it (the VOD removed, and
+    /// nothing else using the stretch).
     current: Mutex<Option<(Ask, Arc<AtomicBool>)>>,
     /// The section downloading, and how far it's in.
     growing: Mutex<Option<Growing>>,
@@ -398,12 +399,14 @@ impl Footage {
     }
 
     /// Stops fetching VOD `vod_id`'s footage (it's being removed): what's
-    /// waiting, and the download under way.
-    pub(crate) fn stop_vod(&self, vod_id: i64) {
-        self.waiting.lock().unwrap().retain(|&(v, _, _)| v != vod_id);
-        self.askers.lock().unwrap().retain(|&((v, _, _), _)| v != vod_id);
-        if let Some(((v, _, _), stop)) = &*self.current.lock().unwrap()
-            && *v == vod_id
+    /// waiting, and the download under way. A stretch with some of `used` in
+    /// it (seconds of the VOD that other clips still play) carries on.
+    pub(crate) fn stop_vod(&self, vod_id: i64, used: &[(f64, f64)]) {
+        let stops = |&(v, from, to): &Ask| v == vod_id && !used.iter().any(|&(start, end)| start < to && end > from);
+        self.waiting.lock().unwrap().retain(|ask| !stops(ask));
+        self.askers.lock().unwrap().retain(|(ask, _)| !stops(ask));
+        if let Some((ask, stop)) = &*self.current.lock().unwrap()
+            && stops(ask)
         {
             stop.store(true, Ordering::Relaxed);
         }
