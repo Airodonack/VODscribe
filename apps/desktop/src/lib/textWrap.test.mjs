@@ -19,12 +19,19 @@ test("a word wider than a line is broken, not run over", () => {
   for (const line of lines) assert.ok(width(line) <= 100, line);
 });
 
-// Source: textWrap.ts `wrapWith` ("By characters, not UTF-16 units").
+// Source: textWrap.ts `characters` ("so an emoji isn't cut in two").
 test("a broken word keeps each emoji whole", () => {
   // An emoji twice as wide as a letter; half of one (a lone surrogate) as one letter.
   const wide = (/** @type {string} */ s) => Array.from(s).reduce((w, c) => w + (c.length === 2 ? 20 : 10), 0);
   const lines = wrapWith("😀😀😀", 30, wide);
   assert.deepEqual(lines, ["😀", "😀", "😀"]);
+});
+
+// Source: textWrap.ts `characters` ("nor a flag or a family (several, joined), nor an accent from its letter").
+test("a broken word keeps flags, joined emoji and accented letters whole", () => {
+  assert.deepEqual(wrapWith("🇯🇵🇫🇷", 10, width), ["🇯🇵", "🇫🇷"]);
+  assert.deepEqual(wrapWith("👩‍👩‍👧👍🏽", 10, width), ["👩‍👩‍👧", "👍🏽"]);
+  assert.deepEqual(wrapWith("e\u0301e\u0301", 10, width), ["e\u0301", "e\u0301"]);
 });
 
 // Source for the tests below: textWrap.ts's `wrapWith` doc comment ("words
