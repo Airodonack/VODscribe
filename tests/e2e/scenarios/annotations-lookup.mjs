@@ -40,7 +40,7 @@ export default {
     "offer-stopped":
       'A small dialog titled "VODscription found" offers the VOD\'s VODscription; its box "Don\'t ask again" is ticked, with a gray line under it saying it can be turned back on in Settings › Privacy, then "Not now" and a highlighted "Use".',
     "lookup-setting":
-      'Settings at Privacy: under the paragraphs about privacy, an unticked box "Enable VODscription annotations for VODs" with a gray line under it saying it sends the VOD\'s site and its id, nothing else, then "When a VODscription is found" over a row of three choices, Ask, Use it and Don\'t use it, with Don\'t use it picked, and a gray line under them.',
+      'Settings at Privacy: under the paragraphs about privacy, an unticked box "Enable VODscription annotations for VODs" with a gray line under it saying it sends the VOD\'s site and its id and, for a streamer\'s card, whose it is, nothing else, then "When a VODscription is found" over a row of three choices, Ask, Use it and Don\'t use it, with Don\'t use it picked, and a gray line under them.',
   },
   async run(app, ctx) {
     const host = serveFiles((method, at) =>

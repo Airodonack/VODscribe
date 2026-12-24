@@ -586,7 +586,7 @@
           VODscribe only goes online to get the VODs you add, to play them, to download the parts it needs to run{updates.from
             ? ""
             : ", to check for updates"}, to show the emotes of the providers you turn on in Appearance and, unless you
-          turn them off below, to look for VODscriptions and to show the pictures of the streamers they name. Those
+          turn them off below, to look for VODscriptions and streamers' cards and to show streamers' pictures. Those
           parts{updates.from ? "" : " and updates"} are checked before they're used, to make sure they haven't been tampered
           with. Video files from your computer never leave it.
         </p>
@@ -598,7 +598,9 @@
           />
           Enable VODscription annotations for VODs
         </label>
-        <p class="muted hint">It sends a VOD's site and its id on that site, nothing else.</p>
+        <p class="muted hint">
+          It sends a VOD's site and its id on that site and, for a streamer's card, whose it is. Nothing else.
+        </p>
         <p class="label apart">When a VODscription is found</p>
         <div class="segmented" role="radiogroup" aria-label="When a VODscription is found">
           {#each FOUND as f (f.id)}
