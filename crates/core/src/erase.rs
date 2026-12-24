@@ -709,6 +709,8 @@ impl Finder {
             for dir in [crate::model::staging_dir(&models, spec), crate::model::model_dir(&models, spec)] {
                 for file in spec.files.iter().map(|f| dir.join(f.name)) {
                     self.file(&crate::net::part_of(&file), Part::Tools);
+                    // Where versions before 0.7.4 downloaded it (`model::install`).
+                    self.file(&file.with_extension("part"), Part::Tools);
                     self.file(&file, Part::Tools);
                 }
                 self.found.folders.push(dir);
