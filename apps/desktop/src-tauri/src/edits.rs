@@ -1,10 +1,9 @@
 //! Edits (`vodscribe_core::edits`): the commands the Edit view makes and
 //! changes them with, and their rendering, a job of the clips' queue
-//! (`clips::Cutter`, one encode at a time), into the Videos folder beside
-//! the clips (VODscribe/Edits). Rendering again
-//! replaces the same file, so a video editor linked to it gets the new one;
-//! renamed, it's a new file, and the one before goes unless it was dragged
-//! out to another app.
+//! (`clips::Cutter`, one encode at a time), into the library's clips folder.
+//! Each render is a file of its own (`Paths::clip_make`), and the one before
+//! goes, unless that file itself went to another app; the name another app
+//! was given it by (the edit's title: `handed_out`) stays as it was.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
