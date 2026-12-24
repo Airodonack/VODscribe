@@ -520,6 +520,22 @@ fn ffmpeg_reads_files_and_only_the_apps_own_server_over_http() {
     assert_eq!(allowed("http://example.com/media/3"), "file", "another server is no file it may read");
 }
 
+/// Behind a proxy, ffmpeg asks the app's own media server itself, not the
+/// proxy, which can't reach it and would be given its link (tools.rs
+/// `ffmpeg_allow_for`: "never through the network's proxy"). A file's input
+/// has no such option, so ffmpeg would refuse it.
+#[test]
+fn ffmpeg_reads_the_apps_own_server_past_a_proxy() {
+    let proxy = |input: &str| {
+        let mut cmd = Command::new("ffmpeg");
+        ffmpeg_allow_for(&mut cmd, FFMPEG_AUDIO, Path::new(input));
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        args.iter().position(|a| a == "-http_proxy").map(|at| args[at + 1].clone())
+    };
+    assert_eq!(proxy("http://127.0.0.1:41000/media/3").as_deref(), Some(""));
+    assert_eq!(proxy("/home/ada/Videos/Day 3.mp4"), None);
+}
+
 /// The release yt-dlp's own site serves: its checksum list, signature and
 /// this computer's build. The tests that serve it take turns, since its
 /// links are the same for each; the fake's for as long as the `Net` is kept.

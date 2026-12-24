@@ -462,9 +462,14 @@ pub fn ffmpeg_allow<'a>(cmd: &'a mut Command, decoders: &str) -> &'a mut Command
 }
 
 /// `ffmpeg_allow` for an `input` that may be the app's own media server
-/// rather than a file (`served`): then HTTP over TCP instead of files.
+/// rather than a file (`served`): then HTTP over TCP instead of files, and
+/// never through the network's proxy, which can't reach it.
 pub fn ffmpeg_allow_for<'a>(cmd: &'a mut Command, decoders: &str, input: &Path) -> &'a mut Command {
     let protocols = if served(input) { "http,tcp" } else { "file" };
+    if served(input) {
+        // In place of the environment's `http_proxy`.
+        cmd.args(["-http_proxy", ""]);
+    }
     cmd.args(["-format_whitelist", FFMPEG_FORMATS, "-codec_whitelist", decoders, "-protocol_whitelist", protocols])
 }
 
