@@ -5,11 +5,22 @@
 
   let { text, children }: { text: string; children: Snippet } = $props();
   const id = `tip-${Math.random().toString(36).slice(2, 9)}`;
+
+  // Escape hides one shown by the focus, and closes nothing else (Settings, say) till it's gone.
+  let hidden = $state(false);
+  function onKey(e: KeyboardEvent) {
+    if (e.key !== "Escape" || hidden) return;
+    e.preventDefault();
+    e.stopPropagation();
+    hidden = true;
+  }
 </script>
 
-<span class="tip-anchor">
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <span class="target" tabindex="0" aria-describedby={id}>{@render children()}</span>
+<span class="tip-anchor" class:hidden>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <span class="target" role="note" tabindex="0" aria-describedby={id} onkeydown={onKey} onblur={() => (hidden = false)}
+    >{@render children()}</span
+  >
   <span class="tip" role="tooltip" {id}>{text}</span>
 </span>
 
@@ -50,7 +61,7 @@
   }
 
   .tip-anchor:hover .tip,
-  .target:focus + .tip {
+  .tip-anchor:not(.hidden) .target:focus + .tip {
     display: block;
   }
 </style>
