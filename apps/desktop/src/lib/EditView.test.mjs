@@ -7,12 +7,16 @@ import { register } from "node:module";
 import { afterEach, test } from "node:test";
 
 /** What a spec looks at in it. */
-const look = `{ lane: () => lane, togglePlay, seekTo }`;
+const look = `{ lane: () => lane, pending: () => pending, togglePlay, seekTo,
+  sized: () => (hostSize = { width: 640, height: 360 }) }`;
 const component = "export default function Part() {}";
 const fakes = {
   "@tauri-apps/api/core": `export const invoke = (...a) => globalThis.shell.invoke(...a);
     export const convertFileSrc = (path) => path, isTauri = () => true;`,
   "@tauri-apps/api/event": `export const listen = (...a) => globalThis.shell.listen(...a);`,
+  // What's drawn over the picture: what it says.
+  "./screenOverlay": `export const show = (said) => void (globalThis.over = said);
+    export const hint = (text) => text, caption = hint, framed = (picture, label) => label;`,
 };
 const hooks = `
 import { existsSync } from "node:fs";
@@ -61,6 +65,7 @@ page.window = { addEventListener() {}, removeEventListener() {} };
 const app = {
   1: [{ id: 11, vod_id: 7, start: 0, end: 60 }],
   2: [{ id: 21, vod_id: 7, start: 60, end: 120 }],
+  3: [],
 };
 /** @param {number} id */
 const edit = (id) => ({
@@ -181,4 +186,37 @@ test("another edit opens where its own playhead was left, not at that of the one
   edits.openEdit(2);
   await settle();
   assert.equal(asked[0], "open 2 at 25");
+});
+
+// Source: EditView.svelte `empty`: "not while they're still being read, or couldn't be".
+test("only an edit with no pieces says it's empty, not one whose pieces are still being read", async () => {
+  const look = await open(1);
+  look.sized();
+  const says = () => String(page.over ?? "").slice(0, 14);
+  const read = commands.get_edit;
+  let answer = () => {};
+  commands.get_edit = (args) => new Promise((resolve) => (answer = () => resolve(read(args))));
+  edits.openEdit(2);
+  await settle();
+  assert.deepEqual([look.lane(), says()], [[], ""], "being read");
+  answer();
+  await settle();
+  assert.deepEqual([look.lane().length, says()], [1, ""]);
+  commands.get_edit = read;
+  edits.openEdit(3);
+  await settle();
+  assert.equal(says(), "Empty for now.");
+});
+
+test("where an edit waits for footage isn't shown on the next one while that's planned", async () => {
+  here = false;
+  const look = await open(1);
+  assert.equal(look.pending().length, 1);
+  here = true;
+  const plan = commands.player_plan;
+  commands.player_plan = () => new Promise(() => {});
+  edits.openEdit(2);
+  await settle();
+  commands.player_plan = plan;
+  assert.deepEqual(look.pending(), []);
 });

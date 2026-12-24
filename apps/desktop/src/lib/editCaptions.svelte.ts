@@ -12,6 +12,11 @@ export class EditCaptions {
   constructor() {
     // Only its id: the edit is another at each news of it, a mark's too.
     const open = $derived(edits.open?.id);
+    // Another edit's go at once, not when its own are read.
+    $effect(() => {
+      void open;
+      this.cues = [];
+    });
     $effect(() => {
       const id = open;
       void edits.pieces;

@@ -130,6 +130,18 @@ test("captions read before the last change never replace those read after it", a
   end();
 });
 
+// Source: editCaptions.svelte.ts: "Another edit's go at once, not when its own are read".
+test("the captions of an edit go as another is opened, before that one's are read", async () => {
+  const { shown, end } = await open();
+  assert.deepEqual(shown(), ["before"]);
+  await tell("edit", { ...all[0], status: "cutting" });
+  assert.deepEqual(shown(), ["before"], "its own news leaves them");
+  edits.openEdit(2);
+  await settle();
+  assert.deepEqual(shown(), []);
+  end();
+});
+
 test("an answer for an edit closed since isn't shown in the next one", async () => {
   const { shown, end } = await open();
   await tell("vod", { id: 7 });

@@ -151,6 +151,8 @@
   const reached = $derived(
     (edit?.vod_ids ?? []).reduce((sum, vodId) => sum + Math.floor(Math.max(0, edits.usable(vodId) ?? 0) / 10), 0),
   );
+  /** Whether it has no pieces: not while they're still being read, or couldn't be. */
+  const empty = $derived(edit?.pieces === 0);
   const EMPTY =
     `Empty for now. Carry clips onto this edit's row in the list on the left (drag a clip's pill, or ${os === "mac" ? "Option" : "Alt"}-drag a ` +
     "stretch of a VOD's timeline). What's put in an edit is its own copy.";
@@ -169,6 +171,7 @@
     // A clip of a clip bar, till it's loaded.
     if (id === undefined) return;
     edits.unfetched.clear();
+    planned = [];
     playsEdit = null;
     const doc = { kind: "edit" as const, id };
     const left = untrack(() => nav.bringBack(doc));
@@ -659,7 +662,7 @@
     const { width, height } = hostSize;
     if (!width || !height) return;
     if (edgeFrame) overlay.show(overlay.framed(edgePicture, edgeLabel, width, height));
-    else if (!segments.length) overlay.show(overlay.hint(EMPTY, width, height));
+    else if (empty) overlay.show(overlay.hint(EMPTY, width, height));
     else if (playError) overlay.show(overlay.hint(playError, width, height));
     else if (cue) overlay.show(overlay.caption(cue.text, width, height, fullscreen));
     else overlay.show(null);
@@ -919,7 +922,7 @@
       onpointerup={hold.up}
       onpointercancel={hold.up}
     ></div>
-    {#if !segments.length}
+    {#if empty}
       <p class="hint">{EMPTY}</p>
     {:else if playError}
       <p class="hint">{playError}</p>
