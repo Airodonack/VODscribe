@@ -166,7 +166,8 @@ fn a_piece_is_lacking_only_where_the_site_says_so_and_gives_later_ones() {
     let none = 1..=0;
     assert!(!lacking(GONE, 7, none.clone()));
     assert!(lacking(GONE, 24, none.clone()), "the VOD's last");
-    assert!(!lacking("HTTP Error 403: Forbidden", 24, none));
+    assert!(lacking("HTTP Error 403: Forbidden", 24, none.clone()), "refused, as some say it");
+    assert!(!lacking("HTTP Error 503: Service Unavailable", 24, none));
     assert!(!lacking(GONE, 1, 2..=8), "its first");
 }
 

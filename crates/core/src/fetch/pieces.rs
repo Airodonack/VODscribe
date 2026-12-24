@@ -243,7 +243,8 @@ pub(super) fn gave_up(out_stem: &Path, log: &[String], total: Option<u32>) -> st
             file.set_place(place)?;
         }
         let after = file.beside.iter().find(|(n, (_, whole))| **n > place + 1 && *whole).map(|(n, _)| n - 1);
-        let last = total.filter(|t| *t == place + 1 && failed.gone);
+        // Refused, it's gone past only by new addresses (`Lacking::refused`).
+        let last = total.filter(|t| *t == place + 1 && (failed.gone || failed.refused));
         // yt-dlp takes a place with nothing before it for a mistake, and
         // starts again: a VOD's first piece can't be gone past.
         if let Some(to) = after.filter(|_| failed.answered).or(last).filter(|_| place > 0) {

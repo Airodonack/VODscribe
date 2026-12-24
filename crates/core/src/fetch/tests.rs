@@ -409,8 +409,10 @@ fn a_piece_refused_as_the_addresses_ran_out_is_got_with_new_ones() {
     site.fake.loses_pieces(&old, 14..=24, 99, refused);
     assert_eq!(fs::read_to_string(site.download().unwrap()).unwrap(), joined(1..=24));
     let site = in_pieces("fetch-refused-lacking");
-    site.fake.loses_pieces(site.url, 9..=11, 99, refused);
-    let all_there_is = (1..=24).filter(|n| !(9..=11).contains(n));
+    for pieces in [9..=11, 24..=24] {
+        site.fake.loses_pieces(site.url, pieces, 99, refused);
+    }
+    let all_there_is = (1..=23).filter(|n| !(9..=11).contains(n));
     assert_eq!(fs::read_to_string(site.download().unwrap()).unwrap(), joined(all_there_is));
 }
 
