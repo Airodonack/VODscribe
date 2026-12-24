@@ -292,6 +292,12 @@ export default {
             [cut.start + 10, length],
           ],
         });
+        // Asked for past the page, which is told of a clip only as its making
+        // begins, the second's once the first is made: the other video opened
+        // and this one again, its clip bar is read with both while they wait.
+        await app.openVod(byFile[0].id);
+        await app.openVod(vod.id);
+        await until("the playhead at the start again", async () => (await app.shownTime()) === 0, 10_000);
         // Their pills shown first: the clip bar coming in moves the buttons.
         await until("their pills", () => app.js(`return document.querySelectorAll(".chip").length === 2`), 10_000);
         await sleep(300);
