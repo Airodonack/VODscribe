@@ -6,7 +6,6 @@
 //! so the web view's was a new, empty one every time.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 use anyhow::{Result, bail};
@@ -28,22 +27,14 @@ fn fits(choices: &Choices, key: &str, value: &str) -> bool {
     key.len() <= MAX_KEY && value.len() <= MAX_VALUE && (choices.contains_key(key) || choices.len() < MAX_CHOICES)
 }
 
-/// The choices in `path`: none if it's missing or unreadable, and of a file
-/// edited by hand, only the strings under keys within the sizes (whatever
-/// the key; one the page no longer has stays as it is).
-pub fn load(path: &Path) -> Choices {
-    let Ok(text) = fs::read_to_string(path) else { return Choices::new() };
-    let all = match serde_json::from_str::<serde_json::Value>(&text) {
-        Ok(serde_json::Value::Object(all)) => all,
-        Ok(_) => {
-            eprintln!("{}: not an object of choices, starting without", path.display());
-            return Choices::new();
-        }
-        Err(e) => {
-            eprintln!("{}: unreadable, starting without: {e}", path.display());
-            return Choices::new();
-        }
-    };
+/// The choices in `path`: none if it's missing, or damaged and set aside now
+/// (settings.rs `read_or_set_aside`), and of a file edited by hand, only the
+/// strings under keys within the sizes (whatever the key; one the page no
+/// longer has stays as it is). An error if it can't be read just now: it may
+/// be whole, so nothing is to be kept over it.
+pub fn load(path: &Path) -> Result<Choices> {
+    let read = |bytes: &[u8]| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(bytes);
+    let all = crate::settings::read_or_set_aside(path, "choices", read)?.unwrap_or_default();
     let mut choices = Choices::new();
     for (key, value) in all {
         if let serde_json::Value::String(value) = value
@@ -52,11 +43,12 @@ pub fn load(path: &Path) -> Choices {
             choices.insert(key, value);
         }
     }
-    choices
+    Ok(choices)
 }
 
-/// Keeps `value` under `key` in `choices` and writes them all to `path`;
-/// refused (and nothing changed) if it doesn't fit (`MAX_KEY`, `MAX_VALUE`,
+/// Keeps `value` under `key` in `choices` and writes them all to `path`, on
+/// the disk itself (settings.rs `write_over`), one call at a time; refused
+/// (and nothing changed) if it doesn't fit (`MAX_KEY`, `MAX_VALUE`,
 /// `MAX_CHOICES`).
 pub fn keep(path: &Path, choices: &mut Choices, key: &str, value: &str) -> Result<()> {
     if !fits(choices, key, value) {
@@ -65,11 +57,13 @@ pub fn keep(path: &Path, choices: &mut Choices, key: &str, value: &str) -> Resul
     if choices.get(key).map(String::as_str) == Some(value) {
         return Ok(());
     }
-    choices.insert(key.to_string(), value.to_string());
+    let mut with = choices.clone();
+    with.insert(key.to_string(), value.to_string());
     // Whole or not at all: a quit halfway through a write leaves the old file.
-    let tmp = path.with_extension("tmp");
-    crate::fresh::write(&tmp, serde_json::to_string_pretty(choices)?)?;
-    fs::rename(tmp, path)?;
+    crate::settings::write_over(path, &serde_json::to_string_pretty(&with)?)?;
+    // Only once it's written: a choice that couldn't be isn't taken for kept,
+    // so the same one again is written.
+    *choices = with;
     Ok(())
 }
 

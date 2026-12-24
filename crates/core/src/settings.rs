@@ -485,7 +485,7 @@ pub(crate) fn bytes_of(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// The file of `what` (settings, layers) at `path` as `parse` reads it, for
+/// The file of `what` (settings, layers, choices) at `path` as `parse` reads it, for
 /// the page, which can tell the user; `None` if there's none, or if it was
 /// damaged and is set aside now (`set_aside`). An error if it can't be read
 /// just now (locked by another program, too many files open, a disk or
@@ -510,7 +510,7 @@ pub(crate) fn read_or_set_aside<T>(
     }
 }
 
-/// Moves the file of `what` (settings, layers) at `path`, unreadable for
+/// Moves the file of `what` (settings, layers, choices) at `path`, unreadable for
 /// `why`, out of the way, as an unreadable library is (`db::set_aside`): to
 /// `<what>-broken-<date>.json` beside it (`-2`… if taken), never deleted, for
 /// recovering or sending with a bug report. The log says where it went, and

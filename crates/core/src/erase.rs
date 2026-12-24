@@ -484,7 +484,7 @@ impl Erasure {
             finder.file(&file.with_extension("tmp"), Part::Settings);
             finder.file(&file, Part::Settings);
         }
-        for before in ["settings-broken-", "layers-broken-"] {
+        for before in ["settings-broken-", "layers-broken-", "choices-broken-"] {
             finder.named(&paths.root, Part::Settings, &|n| dated(n, before, ".json"));
         }
         // The clips' files being replaced (desktop files.rs), and what writing

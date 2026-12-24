@@ -707,6 +707,7 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
         paths.settings().with_extension("tmp"),
         paths.root.join("settings-broken-2026-11-08.json"),
         paths.root.join("layers-broken-2026-12-24-2.json"),
+        paths.root.join("choices-broken-2026-12-24.json"),
         paths.choices(),
         paths.playable(),
         paths.layers(),
@@ -732,7 +733,6 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
         video,
         paths.media().join("1.f399.mp4.part"),
         received,
-        // (`killed_partway_the_next_start_goes_on` has the note still there.)
         paths.received_incoming_note(),
         paths.received_incoming().join("Day 5.mp4.part"),
         paths.source_footage().join("1-0-60000.mkv"),
@@ -979,7 +979,9 @@ fn killed_partway_the_next_start_goes_on() {
             asked.write(&lib.paths).unwrap();
             std::fs::remove_file(lib.paths.db_erasing()).unwrap();
         }
-        files.iter().step_by(2).for_each(|f| std::fs::remove_file(f).unwrap());
+        // (The note of what's arriving goes last: "The note last", erase.rs.)
+        let note = lib.paths.received_incoming_note();
+        files.iter().step_by(2).filter(|f| **f != note).for_each(|f| std::fs::remove_file(f).unwrap());
         let (outcome, _) = start(&lib.paths).unwrap();
         let stay = [(Why::Given, shown(&given), 1), (Why::Other, shown(&mine), 1)];
         assert!(outcome.deleted && outcome.left.is_empty());

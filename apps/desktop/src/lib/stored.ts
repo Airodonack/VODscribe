@@ -38,6 +38,8 @@ export function load(key: string): string | null {
 // Sent one at a time, in order, so the last value given is the one kept;
 // one changed again while waiting (the volume dragged) is sent once, as it is then.
 const unsent = new Map<string, string>();
+// What the app couldn't write: chosen again as it is, it's sent again.
+const unwritten = new Set<string>();
 let sending = false;
 
 async function send() {
@@ -46,9 +48,11 @@ async function send() {
   try {
     for (const [key, value] of unsent) {
       unsent.delete(key);
-      await invoke("keep_choice", { key, value }).catch(() => {
+      await invoke("keep_choice", { key, value }).then(
+        () => unwritten.delete(key),
         // Not remembered this time.
-      });
+        () => unwritten.add(key),
+      );
     }
   } finally {
     sending = false;
@@ -57,7 +61,7 @@ async function send() {
 
 /** Keeps `value` under `key`, if it can. */
 export function save(key: string, value: string) {
-  if (kept.get(key) === value) return;
+  if (kept.get(key) === value && !unwritten.has(key)) return;
   kept.set(key, value);
   unsent.delete(key);
   unsent.set(key, value);

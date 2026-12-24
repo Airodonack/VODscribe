@@ -230,6 +230,25 @@ test("a choice the app can't keep doesn't stop the next", async () => {
   );
 });
 
+/** stored.ts: "What the app couldn't write: chosen again as it is, it's sent
+ *  again", and once it's written it isn't any more. */
+test("a choice the app couldn't keep is sent when it's saved again", async () => {
+  const s = await stored();
+  await s.start();
+  failing = new Set(["a"]);
+  s.save("a", "1");
+  await settle();
+  failing = new Set();
+  s.save("a", "1");
+  await settle();
+  s.save("a", "1");
+  await settle();
+  assert.deepEqual(sent(), [
+    ["a", "1"],
+    ["a", "1"],
+  ]);
+});
+
 /** stored.ts `start`: a web view whose storage has no key at some place is read on to the rest. */
 test("a web view's storage that gives no key at a place is read on", async () => {
   const s = await stored();

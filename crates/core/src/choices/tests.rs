@@ -1,7 +1,15 @@
 //! The specs of the small choices the page remembers (choices.rs). Each test
 //! is named for what it says the app does and cites where that's said.
 
+use std::fs;
+
 use super::*;
+use crate::testkit::library::{Library, PowerCut};
+
+/// The choices in `path`, which can be read.
+fn load(path: &Path) -> Choices {
+    super::load(path).unwrap()
+}
 
 /// A folder of its own and the choices file in it.
 fn file(name: &str) -> (crate::TempDir, std::path::PathBuf) {
@@ -27,18 +35,65 @@ fn kept_choices_come_back() {
     assert_eq!(load(&path).len(), 2);
 }
 
-/// "none if it's missing or unreadable" (choices.rs, `load`): the page
-/// starts without them and the next choice writes the file anew.
+/// "none if it's missing, or damaged and set aside now" (choices.rs,
+/// `load`): the page starts without them, the next choice writes the file
+/// anew, and what was in the damaged one is still there to look at.
 #[test]
-fn an_unreadable_file_starts_without_and_is_written_over() {
-    let (_dir, path) = file("choices-bad");
-    for bad in ["{", "", "[1, 2]", "\"text\"", "null"] {
+fn a_damaged_file_starts_without_and_is_set_aside() {
+    let (dir, path) = file("choices-bad");
+    let damaged = ["{", "", "[1, 2]", "\"text\"", "null"];
+    for bad in damaged {
         fs::write(&path, bad).unwrap();
         assert!(load(&path).is_empty(), "{bad:?}");
     }
     let mut choices = load(&path);
     keep(&path, &mut choices, "vodscribe.speed", "1.5").unwrap();
     assert_eq!(load(&path)["vodscribe.speed"], "1.5");
+    let aside = fs::read_dir(&*dir).unwrap().map(|e| e.unwrap());
+    let aside = aside.filter(|e| e.file_name().to_string_lossy().starts_with("choices-broken-"));
+    let mut aside: Vec<_> = aside.map(|e| fs::read_to_string(e.path()).unwrap()).collect();
+    aside.sort();
+    let mut damaged = damaged.map(String::from);
+    damaged.sort();
+    assert_eq!(aside, damaged);
+}
+
+/// "An error if it can't be read just now: it may be whole" (choices.rs,
+/// `load`). A folder in its place can't be read, as a file another program
+/// has locked can't on Windows.
+#[test]
+fn a_file_that_cannot_be_read_is_not_taken_for_none() {
+    let (_dir, path) = file("choices-locked");
+    fs::create_dir(&path).unwrap();
+    assert!(super::load(&path).is_err());
+    assert!(path.is_dir(), "set aside, though it may be whole");
+}
+
+/// "on the disk itself (settings.rs `write_over`)" (choices.rs, `keep`): a
+/// power cut just after leaves the choices, not an empty file.
+#[test]
+fn choices_just_kept_outlast_a_power_cut() {
+    let library = Library::new();
+    let path = library.paths.choices();
+    let cut = PowerCut::coming(&library.paths);
+    keep(&path, &mut Choices::new(), "vodscribe.volume", "0.4").unwrap();
+    cut.reaches(&path);
+    assert_eq!(load(&path)["vodscribe.volume"], "0.4");
+}
+
+/// "a choice that couldn't be isn't taken for kept, so the same one again is
+/// written" (choices.rs, `keep`). A folder where the file is written first
+/// has the write fail, as a full disk does.
+#[test]
+fn a_choice_that_could_not_be_written_is_written_when_kept_again() {
+    let (_dir, path) = file("choices-full");
+    let mut choices = Choices::new();
+    let first = path.with_extension("tmp");
+    fs::create_dir(&first).unwrap();
+    assert!(keep(&path, &mut choices, "vodscribe.volume", "0.4").is_err());
+    fs::remove_dir(&first).unwrap();
+    keep(&path, &mut choices, "vodscribe.volume", "0.4").unwrap();
+    assert_eq!(load(&path)["vodscribe.volume"], "0.4");
 }
 
 /// "a key the page no longer has stays as it is" and "of a file edited by

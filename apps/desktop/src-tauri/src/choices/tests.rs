@@ -40,6 +40,29 @@ fn a_choice_too_long_to_keep_is_refused_and_the_old_one_stays() {
     assert_eq!(kept(&app), json!({ "vodscribe.search": "[\"chat\"]" }));
 }
 
+/// Choices that can't be read as the app starts aren't lost: "tried again at
+/// each use, and nothing is written over them till then" (choices.rs,
+/// `Kept`). A folder in the file's place can't be read, as a file another
+/// program has locked can't on Windows.
+#[test]
+fn choices_that_cannot_be_read_yet_are_not_written_over() {
+    let app = TestApp::new();
+    app.invoke("keep_choice", json!({ "key": "vodscribe.volume", "value": "0.4" })).unwrap();
+    let folder: Folder = app.quit();
+    let file = folder.paths().choices();
+    let away = file.with_extension("away");
+    std::fs::rename(&file, &away).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let app = TestApp::on(folder);
+    assert_eq!(kept(&app), json!({}));
+    let speed = json!({ "key": "vodscribe.speed", "value": "1.5" });
+    assert!(app.invoke("keep_choice", speed.clone()).is_err(), "said to be kept");
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&away, &file).unwrap();
+    app.invoke("keep_choice", speed).unwrap();
+    assert_eq!(kept(&app), json!({ "vodscribe.volume": "0.4", "vodscribe.speed": "1.5" }));
+}
+
 /// "Apart from the library's state, so they're there on the recovery screen
 /// too" (choices.rs, module doc): a library that won't open starts the app
 /// on the recovery screen, which has the choices as they were.
