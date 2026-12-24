@@ -421,6 +421,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Canceled links stay out. One whose VOD had just been removed could still be added after its ✕ was pressed.
   - Added back VODs stay in the list. One added back just as its removal ended could vanish from it till the next start.
   - Added back VODs play in edits again. A VOD removed with its video while an edit used it stayed a gap there, without its chat, after it was added back.
+  - Failed links say which they were. Of several added at once, the error didn't name the one.
   - VODs no longer show another's picture. A VOD whose video isn't here could play and render another's, where a clip in its clip bar was changed to begin with that one.
   - The transcript keeps its place. Going back to it from Chapters & highlights with the arrow keys could scroll it up a few lines.
   - Tab goes to lines in view. From the last button above the transcript, it went to a line far above and scrolled there.

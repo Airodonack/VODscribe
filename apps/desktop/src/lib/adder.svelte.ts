@@ -41,6 +41,9 @@ export function linksIn(text: string): string[] {
   return (apart.match(/https?:\/\/\S+/gi) ?? []).map((link) => link.replace(/[,;]+$/, ""));
 }
 
+/** `text` as an error names it. */
+const short = (text: string) => (text.length > 80 ? text.slice(0, 80) + "…" : text);
+
 export class Adder {
   /** What's waiting to be added or being added, newest first, as the library shows VODs. */
   pending = $state<Pending[]>([]);
@@ -124,8 +127,9 @@ export class Adder {
     void api.cancelAdd(key).catch(() => {});
   }
 
-  /** Adds link `p.label` came from; its VOD's id, or null if it failed or was canceled (even as it came in). */
-  async #addLink(url: string, p: Pending, failed: string[]): Promise<number | null> {
+  /** Adds link `p.label` came from; its VOD's id, or null if it failed or was canceled (even as it came in).
+   *  `named`: one of several added, so its error says which it's of (a file's always does). */
+  async #addLink(url: string, p: Pending, failed: string[], named = false): Promise<number | null> {
     if (this.#canceled.has(p.key)) {
       this.#done(p);
       return null;
@@ -134,7 +138,7 @@ export class Adder {
     const id = await api.addVod(url, p.key).then(
       (added) => added.vod.id,
       (e) => {
-        if (!this.#canceled.has(p.key)) failed.push(String(e));
+        if (!this.#canceled.has(p.key)) failed.push(named ? `${short(p.label)}: ${e}` : String(e));
         return null;
       },
     );
@@ -191,7 +195,7 @@ export class Adder {
       const found = linksIn(item);
       if (found.length) links.push(...found);
       else if (allowFiles) files.push(item);
-      else errors.push(`“${item.length > 80 ? item.slice(0, 80) + "…" : item}” isn't a link.`);
+      else errors.push(`“${short(item)}” isn't a link.`);
     }
     if (links.length || files.length || errors.length) void this.#all(links, files, errors, opens);
   }
@@ -210,10 +214,11 @@ export class Adder {
         opened = true;
         this.#onadded(id);
       };
+      const several = links.length + files.length > 1;
       for (const [i, link] of links.entries()) {
         // Its own: another add's text that isn't a link is said in `failed` meanwhile.
         const why: string[] = [];
-        added(await this.#addLink(link, linkStandIns[i], why));
+        added(await this.#addLink(link, linkStandIns[i], why, several));
         failed.push(...why);
         if (why.length) left.push(link);
       }

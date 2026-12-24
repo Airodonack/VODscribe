@@ -213,7 +213,7 @@ test("of the links pasted, those that failed are left in the box", async () => {
   await s.found("https://b.example/2", 2);
   await s.failed("https://c.example/3", "nor this");
   assert.equal(await left, "https://a.example/1 https://c.example/3", "not one canceled");
-  assert.equal(a.error, "no\nnor this");
+  assert.equal(a.error, "a.example/1: no\nc.example/3: nor this");
   const one = a.pasted("https://a.example/1");
   await s.failed("https://a.example/1", "no");
   assert.equal(await one, "https://a.example/1");
@@ -301,7 +301,18 @@ test("of the links and files dropped together, only the first one added is opene
   await s.read("/videos/c.mp4", [33]);
   await idle();
   assert.deepEqual(opened, [22], "the first that came in, not the first asked");
-  assert.equal(a.error, "no");
+  assert.equal(a.error, "a.example/1: no");
+});
+
+// "That video is private." alone, of three links dropped together, said nothing of which it was.
+test("a link that fails among several says which it was", async () => {
+  const app = shell();
+  const { a } = await adder();
+  a.items(["https://www.youtube.com/watch?v=one", "https://kick.com/video/two"], true);
+  await app.failed("https://www.youtube.com/watch?v=one", "That video is private.");
+  await app.found("https://kick.com/video/two", 2);
+  await idle();
+  assert.equal(a.error, "youtube.com/watch?v=one: That video is private.");
 });
 
 // 0.3.0: "✕ cancels one." adder.svelte.ts `Adder.cancel`: "one waiting is skipped".
@@ -437,7 +448,7 @@ test("what's still waiting as the app quits is added at the next start, and not 
   await s.read("/videos/d.mp4", [4]);
   await idle();
   assert.deepEqual(opened, []);
-  assert.equal(next.error, "no");
+  assert.equal(next.error, "e.example/5: no");
   assert.deepEqual(next.pending, []);
   const { s: later, a: last } = await restarted(s.choices);
   last.takeUp();
