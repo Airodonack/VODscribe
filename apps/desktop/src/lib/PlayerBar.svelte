@@ -1,16 +1,14 @@
 <script module lang="ts">
   import type { EmbeddedPlayer } from "./embed";
+  import { prefs } from "./playerPrefs.svelte";
 
   /** What the bar sets: the player's sound and speed, where it has them
    *  (or, before it's made, what it will start with: Player.svelte). */
   export type BarControls = Pick<EmbeddedPlayer, "volume" | "rate">;
 
-  /** Mutes or unmutes `player`; unmuting at no volume goes back to full, or it would stay silent. */
+  /** Mutes or unmutes `player`, if it has a volume (playerPrefs.svelte.ts). */
   export function toggleMute(player: BarControls | null | undefined) {
-    const sound = player?.volume;
-    if (!sound) return;
-    if (sound.muted() && sound.get() === 0) sound.set(1);
-    else sound.setMuted(!sound.muted());
+    if (player?.volume) prefs.toggleMute(player.volume);
   }
 </script>
 
@@ -30,7 +28,6 @@
   import { frameIndex } from "./media";
   import { keyHint } from "./keys.svelte";
   import { formatTime } from "./platform";
-  import { prefs } from "./playerPrefs.svelte";
   import Popover from "./Popover.svelte";
   import { load, save } from "./stored";
 
@@ -96,6 +93,9 @@
   // As a value, not worked out from the settings: settings.update works a
   // change out again when its save's turn comes, which would toggle it back.
   const toggleKeys = () => settings.update({ show_keys: !showKeys });
+
+  // A volume of 0 is muted, whether the player calls it so or not.
+  const silent = $derived(muted || volume === 0);
 
   const SPEEDS = [1, 1.25, 1.5, 2, 0.5, 0.75];
   function nextSpeed() {
@@ -188,10 +188,10 @@
     <button
       class="control"
       onclick={() => toggleMute(player)}
-      aria-label={muted ? "Unmute" : "Mute"}
-      title={`${muted ? "Unmute" : "Mute"}${keyHint("mute.toggle")}`}
+      aria-label={silent ? "Unmute" : "Mute"}
+      title={`${silent ? "Unmute" : "Mute"}${keyHint("mute.toggle")}`}
     >
-      <Icon name={muted ? "volume-off" : "volume"} size={16} />
+      <Icon name={silent ? "volume-off" : "volume"} size={16} />
     </button>
     <input
       class="volume"
@@ -200,7 +200,8 @@
       max="1"
       step="0.05"
       value={muted ? 0 : volume}
-      oninput={(e) => player?.volume?.set(Number(e.currentTarget.value))}
+      oninput={(e) => player?.volume && prefs.slide(player.volume, Number(e.currentTarget.value))}
+      onchange={() => prefs.slideEnd()}
       aria-label="Volume"
     />
   {/if}

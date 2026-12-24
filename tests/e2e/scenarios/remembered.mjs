@@ -1,8 +1,10 @@
 // The small choices the page remembers (stored.ts) outlast a restart: the
-// speed and volume of the players, and the library hidden. An installed
-// app's page comes from a port of its own each launch (app_server.rs), so
-// what the web view keeps for a page (localStorage) was a new, empty one
-// every time; the app keeps them in its data folder instead.
+// speed and volume of the players, and the library hidden. The volume is
+// dragged down to 0: after the restart it's still 0, and Unmute brings back
+// the level it had before. An installed app's page comes from a port of its
+// own each launch (app_server.rs), so what the web view keeps for a page
+// (localStorage) was a new, empty one every time; the app keeps them in its
+// data folder instead.
 
 import path from "node:path";
 
@@ -46,14 +48,22 @@ export default {
 
     // Changed through the controls, as a person does.
     await app.click(SPEED);
-    await app.js(
-      `const input = document.querySelector(arguments[0]);
-       input.value = "0.4";
-       input.dispatchEvent(new Event("input", { bubbles: true }));`,
-      VOLUME,
-    );
+    /** The volume dragged through `steps` and let go. */
+    const drag = (...steps) =>
+      app.js(
+        `const input = document.querySelector(arguments[0]);
+         for (const step of arguments[1]) {
+           input.value = step;
+           input.dispatchEvent(new Event("input", { bubbles: true }));
+         }
+         input.dispatchEvent(new Event("change", { bubbles: true }));`,
+        VOLUME,
+        steps,
+      );
+    await drag("0.7", "0.4");
+    await drag("0.25", "0.05", "0");
     await app.click(TOGGLE);
-    const want = { speed: "1.25×", volume: "0.4", library: "false" };
+    const want = { speed: "1.25×", volume: "0", library: "false" };
     await until(
       "the choices shown",
       async () => {
@@ -66,7 +76,12 @@ export default {
     ctx.log(`set: ${JSON.stringify(want)}`);
     // Written by the app one at a time after the page shows them (stored.ts):
     // the restart waits for the last, as a quit that soon would lose it.
-    const kept = { "vodscribe.speed": "1.25", "vodscribe.volume": "0.4", "vodscribe.library": "hidden" };
+    const kept = {
+      "vodscribe.speed": "1.25",
+      "vodscribe.volume": "0",
+      "vodscribe.volumeLevel": "0.4",
+      "vodscribe.library": "hidden",
+    };
     await until(
       "the choices kept",
       async () => {
@@ -84,5 +99,17 @@ export default {
     if (JSON.stringify(after) !== JSON.stringify(want))
       throw new Error(`after a restart: ${JSON.stringify(after)}, not ${JSON.stringify(want)}`);
     ctx.log("the same after a restart");
+    // One press of the button, which says it's muted.
+    await app.click('.bar button[aria-label="Unmute"]');
+    await until(
+      "the volume as it was before the drag to 0",
+      async () => {
+        const { volume } = await shown(app);
+        if (volume === "0.4") return true;
+        throw new Error(`Unmute went to ${volume}`);
+      },
+      10_000,
+    );
+    ctx.log("Unmute brought back the volume, 0.4");
   },
 };
