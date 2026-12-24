@@ -19,7 +19,11 @@
 // in between as a group, selected, the playhead at its start; Ctrl+V again,
 // with that selected, puts a second copy after it (nothing replaced), now
 // selected, the playhead at its start; an undo for each gives the one
-// piece back. A
+// piece back. In another edit, 0-5 s of the file, keys pressed before a cut
+// is done: Ctrl+X on 1-2 s and Delete takes out that second only; with 3-4 s
+// selected in between, Delete takes out that too, no other; and Ctrl+V as
+// soon as the text is copied puts the second back where the playhead is,
+// selected. A
 // stretch of the edit copied, the edit then trimmed, pasted on its clip bar
 // is a clip of the stretch as it was copied. A second file's whole timeline
 // copied and pasted in the edit: the edit holds both VODs; on the first
@@ -333,13 +337,13 @@ export default {
       bar: false,
     });
     const editTitle = 'section.edit-view input.title[aria-label="Edit name"]';
-    const openEdit = async () => {
+    const openEdit = async (id = created.id) => {
       await until(
         "the edit's row",
-        () => app.js(`return !!document.querySelector('.vod.edit[data-key="-${created.id}"] button.main')`),
+        () => app.js(`return !!document.querySelector('.vod.edit[data-key="-${id}"] button.main')`),
         10_000,
       );
-      await app.click(`.vod.edit[data-key="-${created.id}"] button.main`);
+      await app.click(`.vod.edit[data-key="-${id}"] button.main`);
       await until("the edit open", () => app.js(`return !!document.querySelector(arguments[0])`, editTitle), MINUTE);
       await until("its timeline", () => app.js(`return !!document.querySelector(".scrubber")`), MINUTE);
     };
@@ -422,6 +426,85 @@ export default {
     await undo();
     await until("another: the one piece back", async () => (await pieces()).length === 1, 10_000);
     await app.key("Escape");
+
+    // Another edit, 0-5 s: what's pressed before a cut is done goes by what
+    // the cut leaves. The keys are pressed by one script, so none waits for
+    // the app's answers.
+    const quick = (await app.invoke("create_edit")).id;
+    await app.invoke("put_in_edit", {
+      editId: quick,
+      items: [{ kind: "range", vodId: vod.id, start: 0, end: 5 }],
+      bar: false,
+    });
+    await openEdit(quick);
+    await until(
+      "5 s on its timeline",
+      () => app.js(`return Math.abs(Number(document.querySelector(".scrubber").dataset.span) - 5) < 0.01`),
+      10_000,
+    );
+    await pointAt(".scrubber");
+    /** Presses `keys` one right after another: a key ("cmd+x" with Ctrl or ⌘), a number (a click at that second), or
+     *  "copied, paste" (Ctrl+V's paste as soon as the text is on the clipboard). */
+    const press = (...keys) =>
+      app.js(
+        `const mac = /Mac/.test(navigator.platform);
+         const bar = document.querySelector(".scrubber");
+         const texts = window.__clip.writes.length;
+         return (async () => {
+           for (const what of arguments[0]) {
+             if (typeof what === "number") {
+               const box = bar.getBoundingClientRect();
+               const at = { clientX: box.left + ((what - Number(bar.dataset.viewStart)) / Number(bar.dataset.span)) * box.width,
+                            clientY: box.top + box.height / 2, button: 0, bubbles: true, pointerId: 1, pointerType: "mouse", isPrimary: true };
+               document.elementFromPoint(at.clientX, at.clientY).dispatchEvent(new PointerEvent("pointerdown", at));
+               window.dispatchEvent(new PointerEvent("pointerup", at));
+             } else if (what === "copied, paste") {
+               while (window.__clip.writes.length === texts) await new Promise((r) => setTimeout(r));
+               const data = new DataTransfer();
+               data.setData("text/plain", window.__clip.text);
+               document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+             } else {
+               const cmd = what.startsWith("cmd+");
+               document.body.dispatchEvent(new KeyboardEvent("keydown", { key: what.replace("cmd+", ""), ctrlKey: cmd && !mac, metaKey: cmd && mac, bubbles: true, cancelable: true }));
+             }
+           }
+         })();`,
+        keys,
+      );
+    /** What the edit plays, its pieces that follow on joined: "0-1, 2-5" (seconds of the file). */
+    const footage = async () => {
+      const out = [];
+      for (const p of await pieces(quick)) {
+        const last = out.at(-1);
+        if (last && near(last[1], p.start, 0.01)) last[1] = p.end;
+        else out.push([p.start, p.end]);
+      }
+      return out.map((span) => span.map((t) => Number(t.toFixed(1))).join("-")).join(", ");
+    };
+    /** Waits for the edit to play `wanted`, and to go on playing it. */
+    const plays = async (what, wanted) => {
+      await until(`${what}: ${wanted}`, async () => (await footage()) === wanted, 5_000).catch(async () => {
+        throw new Error(`${what}: the edit plays ${await footage()}, not ${wanted}`);
+      });
+      await new Promise((r) => setTimeout(r, 500));
+      if ((await footage()) !== wanted) throw new Error(`${what}: the edit went on to ${await footage()}`);
+    };
+    for (const [what, keys, wanted, undos] of [
+      ["Ctrl+X, then Delete", ["cmd+x", "Delete"], "0-1, 2-5", 1],
+      ["Ctrl+X, 3-4 s selected, then Delete", ["cmd+x", "Escape", 3, "i", 4, "o", "Delete"], "0-1, 2-3, 4-5", 2],
+      ["Ctrl+X, then Ctrl+V", ["cmd+x", 3, "copied, paste"], "0-1, 2-4, 1-2, 4-5", 2],
+    ]) {
+      await press("Escape", 1, "i", 2, "o");
+      await until("1-2 s selected", async () => near((await selection())?.width ?? 0, 20, 0.5), 10_000);
+      await press(...keys);
+      await plays(what, wanted);
+      if (what.endsWith("V")) await pastedSelected("what was pasted, selected", 3, 4, 5);
+      ctx.log(`${what}, pressed at once: the edit plays ${await footage()}`);
+      for (let i = 0; i < undos; i++) await undo();
+      await plays(`${what}, undone`, "0-5");
+    }
+    await app.invoke("delete_edit", { id: quick });
+    await openEdit();
 
     // 6. A stretch of the edit copied, the edit then changed: pasted on its
     // clip bar, the stretch as it was copied.
