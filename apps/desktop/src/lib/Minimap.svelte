@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { holds } from "./pressToDrag";
   import { theme } from "./theme.svelte";
   // A strip beside the transcript with the whole VOD top to bottom: how busy
   // it was at each moment, drawn as a mirrored waveform, and a box for the part
@@ -177,6 +178,7 @@
   onpointerdown={(e) => {
     // Not the start of a text selection, or of dragging a selection away.
     e.preventDefault();
+    if (e.button !== 0) return;
     dragging = true;
     try {
       // Keeps the drag going outside the strip.
@@ -187,6 +189,8 @@
     seekTo(e);
   }}
   onpointermove={(e) => {
+    // Its release missed (a menu that opened took it): let go.
+    if (dragging && !holds(e)) release();
     if (dragging) seekTo(e);
     if (e.pointerType === "touch") return;
     const box = e.currentTarget.getBoundingClientRect();
