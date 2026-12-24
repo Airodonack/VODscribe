@@ -674,6 +674,27 @@ fn a_time_past_the_end_has_no_frame() {
     assert!(message.starts_with("ffmpeg couldn't read a frame:"), "{message}");
 }
 
+/// "There ffmpeg is told that the seconds are the file's own" (core
+/// local.rs, `seek`): a section's, kept or read through the app's server as
+/// it downloads, and no other file's: not one of the user's named like a
+/// section (footage.rs, `is_footage`), nor one in the footage folder that
+/// isn't.
+#[test]
+fn only_a_section_is_sought_by_its_own_timestamps() {
+    let told = |path: &str| seek(Path::new(path), 2.5) == ["-ss", "2.500000", "-seek_timestamp", "1"];
+    let served = "http://127.0.0.1:4000/t/footage/7-1450-61450";
+    for section in ["/data/footage/7-1450-61450.mkv", "/data/footage/7-0-600000.mkv", served] {
+        assert!(told(section), "{section}");
+    }
+    let plain = |path: &Path| assert_eq!(seek(path, 2.5), ["-ss", "2.500000"], "{}", path.display());
+    for other in ["/videos/7-0-600000.mkv", "7-0-600000.mkv", "/footage/videos/7-0-600000.mkv"] {
+        plain(Path::new(other));
+    }
+    for other in ["clip.mkv", "2024-10-15.mkv", "7-0-600000.ts", "7-1450-61450.mp4", "07-1450-61450.mkv"] {
+        plain(&Path::new("/data/footage").join(other));
+    }
+}
+
 // ------------------------------------------------------- inside a folder
 
 /// "Whether `path` is inside `dir`, such as a file in the app's own data

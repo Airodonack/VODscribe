@@ -172,6 +172,21 @@ fn a_section_downloading_reaches_as_far_as_it_is_in() {
     assert!(g.reach(3, 45.0, 60.0).is_none(), "maybe before its first keyframe");
 }
 
+/// A section starts and ends on a millisecond, as its file is cut
+/// (footage.rs `section`: "To the millisecond, as its file is cut and
+/// named"), so what's said of it while it downloads is what its name says
+/// after.
+#[test]
+fn a_section_is_a_whole_number_of_milliseconds() {
+    // Frames of a VOD at 30 and at 29.97 a second.
+    for (start, end) in [(1001.0 / 30.0, 1202.0 / 30.0), (1234.0 * 1.001 / 30.0, 1301.0 * 1.001 / 30.0)] {
+        let (from, to) = section(start, end, Some(3600.0));
+        assert!((from - (start - MARGIN)).abs() <= 0.0005 && (to - (end + MARGIN)).abs() <= 0.0005);
+        assert_eq!(section_of(Path::new(&section_stem(7, from, to))), Some((7, from, to)));
+    }
+    assert_eq!(section(10.0, 20.0, Some(40.0004)), (0.0, 40.0));
+}
+
 /// A section holds half a minute more either side, within the VOD, and is
 /// named for the VOD and the stretch it holds (footage.rs's module doc: "a
 /// little longer than asked, so a piece grown a little needs no new

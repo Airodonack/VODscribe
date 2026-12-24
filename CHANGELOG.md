@@ -25,6 +25,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Deleted videos play black in edits. Where a piece's video was gone or still coming, the last picture stayed on the screen.
   - Unmuting brings back your volume. After the volume was dragged down to 0, it went to full, or took two presses.
   - A row's links follow the playhead. For the VOD that's open, the right-click menu's Open on its site and Copy link went to the start.
+  - Fetched video shows the right frame. Seeks, thumbnails, clips and edits in a downloaded stretch of a YouTube, Twitch or Kick VOD could be late.
   - Videos added at launch keep thumbnails. A video added in the first moments after VODscribe started could lose the thumbnails shown when scrubbing its timeline.
   - Newly fetched video gets its thumbnails. Video that came in while a VOD's other thumbnails were being made had none until you pointed at it again.
   - Chapters in removed stretches still show. A chapter whose start was taken out of an edit with Remove now starts where the next piece begins.

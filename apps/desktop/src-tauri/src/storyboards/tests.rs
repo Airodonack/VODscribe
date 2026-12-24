@@ -419,7 +419,7 @@ fn at_the_start_the_storyboards_missing_or_of_files_changed_since_are_made() {
 /// At the start, a storyboard an earlier version made is looked at once, its
 /// file turned by nothing, and kept as it is (storyboards.rs `sweep`: "and
 /// those of an older version (looked at once, and made again if their
-/// pictures were left on their side)").
+/// pictures were left on their side or given the wrong times)").
 #[test]
 fn at_the_start_a_storyboard_an_earlier_version_made_is_looked_at_and_kept() {
     let app = TestApp::new();

@@ -308,6 +308,22 @@ pub fn seeks_late(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ts"))
 }
 
+/// ffmpeg's options for reading `path` from `seconds` into it, to go before
+/// its `-i`. ffmpeg counts them from the file's first timestamp, which for
+/// most files is what the app calls 0. A VOD's section
+/// (`footage::is_footage`) has its 0 where it was cut and its first
+/// timestamp at the first sound or picture kept after that: milliseconds
+/// later, or seconds, where a stream has both together and nothing is kept
+/// before its next keyframe. Every seek landed that much late. There ffmpeg
+/// is told that the seconds are the file's own.
+pub fn seek(path: &Path, seconds: f64) -> Vec<String> {
+    let mut options = vec!["-ss".to_string(), format!("{seconds:.6}")];
+    if crate::footage::is_footage(path) {
+        options.extend(["-seek_timestamp".to_string(), "1".to_string()]);
+    }
+    options
+}
+
 /// The frame showing at `time` seconds into `path`, as a JPEG `width` pixels
 /// wide, turned as its display matrix says.
 pub fn frame(ffmpeg: &Path, path: &Path, time: f64, width: u32) -> Result<Vec<u8>> {
@@ -325,7 +341,9 @@ pub fn frame(ffmpeg: &Path, path: &Path, time: f64, width: u32) -> Result<Vec<u8
     }
     let mut cmd = tools::command(ffmpeg);
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", &format!("{seek:.6}"), "-i"])
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
+        .args(self::seek(path, seek))
+        .arg("-i")
         .arg(path)
         .args(["-frames:v", "1", "-vf", &filters, "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
         .stdin(Stdio::null());

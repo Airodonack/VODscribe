@@ -732,6 +732,49 @@ fn an_older_storyboard_of_a_turned_file_is_made_again() {
     }
 }
 
+/// One of a VOD's section is made again too: 0.7.3 took its pictures to be
+/// from earlier than they are, by as much as the section starts after its 0
+/// (storyboard.rs `VERSION`: "one of a VOD's section (`footage::is_footage`)
+/// has its own time"; core local.rs, `seek`).
+#[test]
+fn an_older_storyboard_of_a_section_is_made_again() {
+    let dir = TempDir::new("older-section");
+    let Some((ffmpeg, plain)) = sample(&dir.0) else {
+        eprintln!("no ffmpeg: skipped");
+        return;
+    };
+    let source = dir.0.join("footage/7-1450-61450.mkv");
+    std::fs::create_dir(source.parent().unwrap()).unwrap();
+    // Its picture, a keyframe each second, starts this long after its 0.
+    let late = 1.165;
+    let cut = std::process::Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(&plain)
+        .args(["-c", "copy", "-output_ts_offset", &late.to_string(), "-y"])
+        .arg(&source)
+        .status()
+        .unwrap();
+    assert!(cut.success(), "a section that starts late");
+    let file = dir.0.join("section.sb");
+    let info = decode::probe(&ffmpeg, &source).unwrap();
+    let layout = Layout::of(info.picture.unwrap(), info.duration.unwrap());
+    let mut old = Writer::open(&file, &Fingerprint::of(&source).unwrap(), layout, false).unwrap();
+    for slot in 0..layout.slots {
+        old.add(slot, Some((layout.time(slot), &jpeg(slot as u8)))).unwrap();
+    }
+    drop(old);
+    age(&file);
+
+    let board = make(&ffmpeg, &source, &file, &AtomicBool::new(false), |_| true).unwrap().unwrap();
+    assert!(board.complete() && !board.older());
+    let stamps: Vec<f64> = (0..board.layout.slots).filter_map(|slot| board.slot(slot)).collect();
+    assert!(stamps.len() > 15, "{stamps:?}");
+    for pts in stamps {
+        let second = pts - late;
+        assert!((second - second.round()).abs() < 0.0011, "{pts} s, not a keyframe's time");
+    }
+}
+
 /// A storyboard made already is found done without a probe or a frame read
 /// (storyboard.rs `make`: "Done already: no probe needed").
 #[test]

@@ -211,10 +211,14 @@ pub fn cover(
 }
 
 /// The section to download for `start`..`end` of a VOD `duration` seconds
-/// long (if known): `MARGIN` more either side, within the VOD.
+/// long (if known): `MARGIN` more either side, within the VOD. To the
+/// millisecond, as its file is cut and named: a seek in one downloading, if
+/// it were said to start a little earlier or later, could be a frame off.
 pub fn section(start: f64, end: f64, duration: Option<f64>) -> (f64, f64) {
     let to = end + MARGIN;
-    ((start - MARGIN).max(0.0), duration.map_or(to, |d| to.min(d)))
+    let to = duration.map_or(to, |d| to.min(d));
+    let millis = |seconds: f64| (seconds * 1000.0).round() / 1000.0;
+    (millis((start - MARGIN).max(0.0)), millis(to))
 }
 
 /// What a section of VOD `vod_id` from `from` to `to` seconds is named, without its extension.
@@ -235,13 +239,23 @@ pub fn section_of(path: &Path) -> Option<(i64, f64, f64)> {
 /// a stretch as `section_stem` writes them, which starts the VOD or has
 /// `MARGIN` before what was asked for. A date reads as a stretch of a few
 /// milliseconds (`2024-10-15.mp4`) or seconds (`24-12-2024.mp4`), from after
-/// the start.
+/// the start. By the name alone: `is_footage` asks where the file is too.
 pub fn is_section(path: &Path) -> bool {
     let stem = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next());
     section_of(path).is_some_and(|(vod_id, from, to)| {
         let long = to > from && (from == 0.0 || to - from >= MARGIN - EPSILON);
         long && stem == Some(section_stem(vod_id, from, to).as_str())
     })
+}
+
+/// Whether `path` is a section the app downloaded: named as one
+/// (`is_section`), and a Matroska file in a footage folder
+/// (`Paths::source_footage`), or one still downloading, at the URL the app's
+/// own server has it at (`/<token>/footage/<name>`, with no extension). A
+/// file of the user's can be named like one (`3-0-600000.mkv`).
+pub fn is_footage(path: &Path) -> bool {
+    let folder = path.parent().and_then(Path::file_name);
+    folder.is_some_and(|name| name == "footage") && path.extension().is_none_or(|e| e == "mkv") && is_section(path)
 }
 
 /// The VOD that file `name` of the footage folder is a section of, if the app

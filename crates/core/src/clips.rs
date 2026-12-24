@@ -344,7 +344,7 @@ pub fn cut(
     // Nor is there a seek to an MPEG-TS file's start: it would land on its
     // first picture, past any sound before it.
     if from > 0.0 || !late {
-        cmd.args(["-ss", &format!("{from:.6}")]);
+        cmd.args(local::seek(source, from));
     }
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
         .arg("-i")

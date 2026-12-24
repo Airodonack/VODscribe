@@ -245,7 +245,7 @@ fn encode_pieces(
         tools::ffmpeg_allow_for(&mut cmd, &decoders, source);
         // (No seek to an MPEG-TS file's start, as in `clips::cut`.)
         if seek > 0.0 || !late {
-            cmd.args(["-ss", &format!("{seek:.6}")]);
+            cmd.args(local::seek(source, seek));
         }
         cmd.arg("-i").arg(source);
     }

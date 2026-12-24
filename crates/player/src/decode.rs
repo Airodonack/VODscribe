@@ -218,7 +218,8 @@ fn start<T: Send + 'static>(
         .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
         // Turned only where the probe said so: the frame size is the probe's.
         .args((!turned).then_some("-noautorotate"))
-        .args(["-ss", &format!("{:.6}", from.max(0.0)), "-i"])
+        .args(local::seek(path, from.max(0.0)))
+        .arg("-i")
         .arg(path)
         .args(["-map", map])
         .args(output)

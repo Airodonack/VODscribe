@@ -294,7 +294,7 @@ fn delete(dir: &Path, which: impl Fn(i64, Option<&Storyboard>) -> bool) {
 /// away), and asks for those missing, of files changed since, or unfinished,
 /// those of files whose picture is still of the file as it was, and those of
 /// an older version (looked at once, and made again if their pictures were
-/// left on their side).
+/// left on their side or given the wrong times).
 pub(crate) fn sweep(app: &AppHandle) {
     let state = app.state::<AppState>();
     let Ok(vods) = state.db.lock().unwrap().vods() else { return };
