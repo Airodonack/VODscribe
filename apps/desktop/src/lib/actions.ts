@@ -54,6 +54,10 @@ export const hasFile = (vod: Vod) => vod.source_path !== null || vod.media || vo
 /** Shows VOD `vod`'s file in its folder; what goes wrong, as a toast. */
 export const showVodFile = (vod: Vod) => api.showFile(vod.id).catch((e) => toast.error(String(e)));
 
+/** Whether `edit` has a rendered video to show or drag out: one that couldn't
+ *  be rendered again still has the one from before. */
+export const hasVideo = (edit: Edit) => !!edit.file_path && (edit.status === "ready" || edit.status === "error");
+
 /** Shows edit `edit`'s rendered video in its folder. */
 export const showEditFile = (edit: Edit) => api.showEdit(edit.id).catch((e) => (edits.error = String(e)));
 
@@ -111,7 +115,7 @@ export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
     });
   } else {
     const { edit } = target;
-    if (edit.status === "ready" && edit.file_path)
+    if (hasVideo(edit))
       out.push({ id: "folder", label: "Show in folder", icon: "folder", run: () => showEditFile(edit) });
     if (hooks.addToEdit) out.push({ id: "add", label: "Add to edit…", icon: "plus", run: hooks.addToEdit });
     out.push({

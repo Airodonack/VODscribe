@@ -40,7 +40,7 @@
   import Spinner from "./Spinner.svelte";
   import { toast } from "./toasts.svelte";
   import { undoOf } from "./undo";
-  import { removeEntries, showEditFile } from "./actions";
+  import { hasVideo, removeEntries, showEditFile } from "./actions";
   import { nav } from "./nav.svelte";
   import * as overlay from "./screenOverlay";
   import { carryChosen, carrySnippets, chosenClips, chosenSegments, clipSegments, onSelected } from "./bulk";
@@ -865,7 +865,7 @@
         spellcheck="false"
       />
       <span class="grow"></span>
-      {#if edit.status === "ready" && edit.file_path}
+      {#if hasVideo(edit)}
         <button
           class="out"
           use:pressToDrag={{ start: onOutDrag }}
@@ -883,7 +883,7 @@
         </span>
         <button onclick={() => edits.stop(edit.id)}>Stop</button>
       {:else if !snippet}
-        {@const again = edit.status === "ready"}
+        {@const again = hasVideo(edit)}
         <button
           class="make"
           onclick={() => edits.render(edit.id)}

@@ -122,3 +122,13 @@ test("Remove on a row by itself is that one's", () => {
   assert.equal(actionsFor({ kind: "vod", vod: vod(1) }).at(-1)?.label, "Remove…");
   assert.equal(actionsFor(EDIT).at(-1)?.label, "Delete edit…");
 });
+
+// Source: CHANGELOG.md, 0.7.4 Fixes: "Edits keep offering their last video. …"; actions.ts `hasVideo`.
+test("an edit's menu shows its video, one from before a render that failed too", () => {
+  /** @param {object} edit */
+  const shows = (edit) => actionsFor({ ...EDIT, edit: { ...EDIT.edit, ...edit } }).some((a) => a.id === "folder");
+  assert.equal(shows({ status: "ready", file_path: "best-of.mp4" }), true);
+  assert.equal(shows({ status: "error", file_path: "best-of.mp4" }), true, "couldn't be rendered again");
+  assert.equal(shows({ status: "error", file_path: null }), false, "never rendered");
+  assert.equal(shows({ status: "cutting", file_path: "best-of.mp4" }), false, "being rendered");
+});

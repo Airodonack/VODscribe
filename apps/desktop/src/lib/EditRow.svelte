@@ -6,7 +6,7 @@
 
   import { untrack } from "svelte";
   import { api, type Edit } from "./api";
-  import { removeEntries, showEditFile, type RemoveAll } from "./actions";
+  import { hasVideo, removeEntries, showEditFile, type RemoveAll } from "./actions";
   import { clips } from "./clips.svelte";
   import { edits } from "./edits.svelte";
   import Icon from "./Icon.svelte";
@@ -93,11 +93,13 @@
   {#if edit.status === "cutting"}<Spinner size={12} />{/if}
 </button>
 <div class="actions">
-  {#if edit.status === "ready" && edit.file_path}
+  {#if hasVideo(edit)}
     <button
       class="row-act"
       onclick={() => showEditFile(edit)}
-      title="Show the rendered video in its folder"
+      title={edit.status === "ready"
+        ? "Show the rendered video in its folder"
+        : "Show the video from before in its folder"}
       aria-label="Show in folder"><Icon name="folder" size={15} /></button
     >
   {/if}

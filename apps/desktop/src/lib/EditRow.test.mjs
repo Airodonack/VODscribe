@@ -5,11 +5,15 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 
-// The row's and the store's imports from the app, faked; the .ts files are what they are.
+// The row's, its actions' and the store's imports from the app, faked; the .ts files are what they are.
 const fakes = {
   "./api": `export const api = { listEdits: async () => [] };
     export const events = new Proxy({}, { get: (_, name) => (heard) => (globalThis.heard[name] = heard) });`,
-  "./actions": `export const removeEntries = () => {}, showEditFile = () => {};`,
+  "@tauri-apps/plugin-clipboard-manager": `export const writeText = () => {};`,
+  "@tauri-apps/plugin-opener": `export const openUrl = () => {};`,
+  "./ask": `export const ask = () => {}, choose = () => {};`,
+  "./removal.svelte": `export const DELETE = "", REMOVE = "", removeVod = () => {};`,
+  "./selection.svelte": `export const count = () => "", snippets = { keep() {} };`,
   "./clips.svelte": `export const clips = { carryingAny: false, reload() {} };`,
   "./cuts.svelte": `export const cuts = {};`,
   "./nav.svelte": `export const nav = {};`,
@@ -24,11 +28,10 @@ import { compile, compileModule } from ${JSON.stringify(import.meta.resolve("sve
 const fakes = ${JSON.stringify(fakes)};
 export async function resolve(specifier, context, next) {
   // From the row, the store and the .ts files they use: not from this test.
-  if (!/\\/lib\\/[^/]+\\.(svelte|ts)$/.test(context.parentURL ?? "") || !specifier.startsWith("./"))
-    return next(specifier, context);
+  if (!/\\/lib\\/[^/]+\\.(svelte|ts)$/.test(context.parentURL ?? "")) return next(specifier, context);
   if (fakes[specifier])
     return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
-  return next(specifier + ".ts", context);
+  return next(specifier.startsWith("./") ? specifier + ".ts" : specifier, context);
 }
 export async function load(url, context, next) {
   const at = { filename: url, generate: "server" };
@@ -80,4 +83,31 @@ test("a rendered edit's row says it's changed since as the app sends news of it,
   assert.match(rows()[0], /1 piece · 0:10 · changed since rendered$/);
   heard.edit(rendered);
   assert.match(rows()[0], /1 piece · 0:10 · rendered$/);
+});
+
+/** An edit as the app sends it, rendered. */
+const RENDERED = {
+  id: 2,
+  title: "Landings",
+  pieces: 1,
+  length: 10,
+  ranges: [],
+  status: "ready",
+  file_path: "landings.mp4",
+  current: true,
+  snippet_of: null,
+  vod_ids: [],
+};
+/** The row of `edit`'s button to its video: what it says; undefined if it has none. @param {any} edit */
+const toVideo = (edit) =>
+  render(EditRow, { props: { edit, reorderable: false, onopen() {}, onkey() {} } }).body.match(
+    /<button[^>]*title="([^"]*)"[^>]*aria-label="Show in folder"/,
+  )?.[1];
+
+// Source: CHANGELOG.md, 0.7.4 Fixes: "Edits keep offering their last video. …"; actions.ts `hasVideo`.
+test("an edit that couldn't be rendered again offers the video it has, on its row", () => {
+  assert.equal(toVideo(RENDERED), "Show the rendered video in its folder");
+  assert.equal(toVideo({ ...RENDERED, status: "error", current: false }), "Show the video from before in its folder");
+  assert.equal(toVideo({ ...RENDERED, status: "error", file_path: null }), undefined, "never rendered");
+  assert.equal(toVideo({ ...RENDERED, status: "cutting" }), undefined, "being rendered");
 });
