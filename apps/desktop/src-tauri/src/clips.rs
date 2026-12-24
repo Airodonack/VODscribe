@@ -504,6 +504,24 @@ pub(crate) fn hand_out(db: &Db, paths: &vodscribe_core::Paths, id: i64, given: &
     if given.starts_with(paths.clip_names(id)) { db.hand_out_clip(id) } else { db.hand_out_clip_file(id) }
 }
 
+/// Has the note that another app was given a file (`hand_out`) on the disk,
+/// from a thread of its own, which nothing waits for: a power cut that undid
+/// it would have the app delete that file with its clip, from under the
+/// project that uses it, however long after.
+pub(crate) fn keep_note(app: &AppHandle) {
+    let paths = app.state::<AppState>().paths.clone();
+    let thread = std::thread::spawn(move || {
+        if let Err(e) = vodscribe_core::db::flush(&paths) {
+            eprintln!("a file given to another app, noted: {e:#}");
+        }
+    });
+    // A test's app waits for it before it ends.
+    #[cfg(test)]
+    crate::testkit::started(app, thread);
+    #[cfg(not(test))]
+    drop(thread);
+}
+
 /// Clip (or edit) `id`'s file `file` as its deletion lets go of it
 /// (`let_go_files`): none if that file itself went to another app
 /// (`hand_out`), so it's neither deleted nor left to delete later
@@ -1520,6 +1538,7 @@ pub(crate) async fn show_clip(app: AppHandle, state: State<'_, AppState>, id: i6
         hand_out(&db, &state.paths, id, &shown).map_err(err)?;
         shown
     };
+    keep_note(&app);
     crate::system::reveal(&app, &path)
 }
 
@@ -2122,6 +2141,7 @@ fn start_drag(
             // are the other app's own: the app's files aren't handed out.
             if outcome.delivered && !ended.copied {
                 taken();
+                keep_note(&told);
             }
             dropped(false);
             // Through Tauri's own queue, not `page::emit`: brought back and

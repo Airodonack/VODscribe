@@ -625,6 +625,7 @@ fn taken(app: &AppHandle, id: i64, given: &Path) {
 pub(crate) async fn show_edit(app: AppHandle, id: i64) -> CmdResult<()> {
     let path = handed_out(&app, id)?;
     taken(&app, id, &path);
+    crate::clips::keep_note(&app);
     crate::system::reveal(&app, &path)
 }
 

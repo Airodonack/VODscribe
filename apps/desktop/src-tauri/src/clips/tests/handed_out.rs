@@ -19,7 +19,7 @@ use super::*;
 use serde_json::json;
 use vodscribe_core::settings::ClipCodec;
 
-use vodscribe_core::testkit::{Media, Theirs};
+use vodscribe_core::testkit::{Media, PowerCut, Theirs};
 
 use crate::testkit::{TestApp, at};
 
@@ -784,4 +784,35 @@ fn an_edit_rendered_again_during_its_drag_keeps_the_name_the_drag_gave() {
     assert_eq!(drag.given(), std::slice::from_ref(&name));
     app.invoke("delete_edit", json!({ "id": edit })).unwrap();
     assert_eq!(as_given(&name), before, "the name another app took went with its edit");
+}
+
+/// A file another app was given, by a drag or from Show in folder, stays when
+/// its clip or edit is deleted after a power cut that came just after: that it
+/// went is on the disk by then (clips.rs `keep_note`).
+#[test]
+fn a_file_given_to_another_app_stays_with_its_clip_deleted_after_a_power_cut() {
+    for how in ["a clip dragged", "a clip shown", "an edit shown"] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+        app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+        rendered(&app, edit, None);
+        let clip = app.make_clip(vod.id, "0:10", "0:20");
+        let cut = PowerCut::coming(&app.paths());
+        let shown = |command: &str, id: i64| {
+            app.invoke(command, json!({ "id": id })).unwrap();
+            app.desktop().shown().last().cloned().expect("nothing shown")
+        };
+        let (given, delete, id) = match how {
+            "a clip dragged" => (app.dragged_out(&clip), "delete_clip", clip.id),
+            "a clip shown" => (shown("show_clip", clip.id), "delete_clip", clip.id),
+            _ => (shown("show_edit", edit), "delete_edit", edit),
+        };
+        app.threads_done();
+        let folder = app.kill();
+        cut.strikes();
+        let next = TestApp::on(folder);
+        next.invoke(delete, json!({ "id": id })).unwrap();
+        assert!(given.is_file(), "{how}: the file another app has went");
+    }
 }
