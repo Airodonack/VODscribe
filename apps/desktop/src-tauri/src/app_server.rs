@@ -8,9 +8,12 @@
 //!
 //! The server binds a random port, on both 127.0.0.1 and [::1], before the
 //! window opens, so no other program can be listening there first; answers only GET and HEAD for the
-//! app's built assets; and refuses requests that don't name its own host, so a
-//! web page can't reach it through DNS rebinding. The pages get the app's
-//! commands through a capability limited to this exact origin.
+//! app's built assets; refuses requests that don't name its own host, so a
+//! web page can't reach it through DNS rebinding; and says that no page may
+//! frame the app's (`frame-ancestors` in tauri.conf.json's policy), as a
+//! site's player could otherwise have the app in it, whole and working. The
+//! pages get the app's commands through a capability limited to this exact
+//! origin.
 
 // Debug builds compile this only for its tests; `tauri dev` doesn't start it.
 #![cfg_attr(dev, allow(dead_code))]

@@ -32,7 +32,8 @@
         "worker-src": "'self' blob:",
         "object-src": "'none'",
         "base-uri": "'none'",
-        "form-action": "'none'"
+        "form-action": "'none'",
+        "frame-ancestors": "'none'"
       },
       "devCsp": null,
       "dangerousDisableAssetCspModification": ["style-src"]

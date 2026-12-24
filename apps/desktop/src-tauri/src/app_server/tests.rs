@@ -134,6 +134,17 @@ fn the_app_server_answers_the_apps_built_pages_as_they_are() {
     assert!(policy.is_some_and(|p| p.contains("default-src")), "the app's security policy: {page}");
 }
 
+/// No page can show the app in a frame of its own, over a button of its own
+/// say (app_server.rs: "says that no page may frame the app's"): on Windows
+/// Tauri's scripts are in every frame, so the app would work there.
+#[test]
+fn no_page_may_frame_the_apps() {
+    let (_app, _window, origin) = served();
+    let page = answer_to(&origin, "GET /index.html HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let policy = page.lines().find_map(|l| l.strip_prefix("Content-Security-Policy: ")).unwrap_or_default();
+    assert!(policy.split(';').any(|rule| rule.trim() == "frame-ancestors 'none'"), "{page}");
+}
+
 /// A request naming another host (a web page reaching the server through
 /// DNS rebinding), or that isn't a read, gets nothing (app_server.rs:
 /// "refuses requests that don't name its own host, so a web page can't
