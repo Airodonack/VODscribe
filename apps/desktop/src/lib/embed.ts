@@ -571,6 +571,9 @@ function videoPlayer(
     rate: { get: () => video.playbackRate, set: (rate) => (video.playbackRate = rate) },
     destroy() {
       detach?.();
+      // Its download too: a <video> taken off the page while it loads goes on fetching.
+      video.removeAttribute("src");
+      video.load();
       video.remove();
     },
   };

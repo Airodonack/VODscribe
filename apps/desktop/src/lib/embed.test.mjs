@@ -315,3 +315,11 @@ test("a Kick VOD opened part way in shows the time it opens at while its stream 
   assert.equal(read(), 100);
   player.destroy();
 });
+
+/** As LocalPlayer.svelte: a <video> taken off the page while it loads goes on fetching. */
+test("a Twitch clip closed stops loading", async () => {
+  const { player, el } = await video(0, true, true);
+  player.destroy();
+  assert.equal(el.src, "");
+  assert.deepEqual(el.loads, [""]);
+});
