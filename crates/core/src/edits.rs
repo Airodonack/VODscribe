@@ -527,16 +527,22 @@ pub enum Cutting {
 /// Taking `from`..`to` of a clip of `pieces`' timeline out: for each piece
 /// it reaches, what becomes of it. A slice is a slice, however it was
 /// picked: the pieces split at its ends and the middle goes. Within a
-/// sliver of a piece's edge counts as at it.
+/// sliver of a piece's edge counts as at it, unless slivers are all the
+/// slice has: a frame or two picked, which go.
 pub fn cutting_out(pieces: &[EditPiece], from: f64, to: f64) -> Vec<(i64, Cutting)> {
-    let mut out = Vec::new();
+    // What it takes of each piece: from `lo` to `hi` seconds into it.
+    let mut reached = Vec::new();
     let mut at = 0.0;
     for p in pieces {
         let spans = p.spans();
         let length: f64 = spans.iter().map(|(a, b)| b - a).sum();
-        let (lo, hi) = (from.max(at) - at, to.min(at + length) - at);
+        reached.push((p, spans, length, from.max(at) - at, to.min(at + length) - at));
         at += length;
-        if hi - lo < SLIVER {
+    }
+    let least = if reached.iter().any(|(.., lo, hi)| hi - lo >= SLIVER) { SLIVER } else { AT_JOIN };
+    let mut out = Vec::new();
+    for (p, spans, length, lo, hi) in reached {
+        if hi - lo < least {
             continue;
         }
         // The VOD's moment `t` seconds into the piece: where a span ends

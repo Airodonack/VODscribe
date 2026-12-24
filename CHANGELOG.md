@@ -62,6 +62,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Stretches dropped on clip bars stay. In an edit, one whose clip was just cut, or one dragged out of the window and back, wasn't there once let go.
   - Dragging keeps a clip you cut. A drag of the stretch it was made of deleted it and its file before you could paste.
   - C finds the clip you pasted. After Ctrl+X (⌘X) and Ctrl+V (⌘V), C on that stretch brought back the one you cut as well.
+  - Single frames can be removed. In an edit, one frame at 30 fps, or two at 60, stayed when removed, though the cuts around it went.
   - Clips from .ts files keep their picture. A clip or edit made from one could have no picture at first, or none at all.
   - Empty clips are no longer made. A clip or edit from a gap in a .ts recording says there's nothing there.
   - Edit pieces keep their length. A piece ending where a screen recording's picture stood still could run on, its last frame held, before the next one.

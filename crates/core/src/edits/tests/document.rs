@@ -612,6 +612,32 @@ fn removing_all_of_a_piece_give_or_take_a_sliver_takes_it_out() {
     assert_eq!(stretches(&db, edit), [(10.0, 19.0), (200.0, 210.0)]);
 }
 
+/// A frame or two between two cuts go as any stretch does, at every rate:
+/// they stayed, though their cuts went (edits.rs `cutting_out`: "unless
+/// slivers are all the slice has: a frame or two picked, which go").
+#[test]
+fn a_frame_or_two_between_two_cuts_are_taken_out() {
+    // (At 25 a second, frame 137 comes out a hair under 0.04 s long.)
+    for (rate, first, frames) in [(60.0, 300, 1), (60.0, 300, 2), (30.0, 150, 1), (25.0, 137, 1)] {
+        let (db, vod, edit) = with_edit();
+        db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
+        let (from, to) = (f64::from(first) / rate, f64::from(first + frames) / rate);
+        for at in [from, to] {
+            db.add_clip_mark(edit, vod, "cut", 10.0 + at, None).unwrap();
+        }
+        db.remove_edit_stretch(edit, from, to).unwrap();
+        let left = stretches(&db, edit);
+        assert!(same_times(&left, &[(10.0, 10.0 + from), (10.0 + to, 20.0)]), "{frames} at {rate}: {left:?}");
+        assert!(db.clip_marks(edit).unwrap().is_empty(), "a real split now");
+    }
+    // One on each side of a join.
+    let (db, _, edit) = three_pieces();
+    let frame = 1.0 / 30.0;
+    db.remove_edit_stretch(edit, 9.0 - frame, 9.0 + frame).unwrap();
+    let left = stretches(&db, edit);
+    assert!(same_times(&left, &[(10.0, 19.0 - frame), (100.0 + frame, 110.0), (200.0, 210.0)]), "{left:?}");
+}
+
 /// Delete between two cuts takes that stretch out, and those cuts become a
 /// real split; a cut elsewhere stays, as sooner as what went before it
 /// (CHANGELOG.md, 0.5.0: "Delete with nothing selected takes out the stretch
