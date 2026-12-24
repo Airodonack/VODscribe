@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use vodscribe_core::db::Status;
+use vodscribe_core::db::{ClipStatus, Status};
 use vodscribe_core::playable::Playable;
 use vodscribe_core::testkit::{Addon, Gate, eventually, said};
 
@@ -36,6 +36,8 @@ fn kept_video(app: &TestApp) -> (i64, PathBuf) {
     let files: Vec<PathBuf> =
         std::fs::read_dir(app.paths().media()).unwrap().flatten().map(|e| e.path()).filter(named).collect();
     let [file] = files.try_into().unwrap();
+    // Its download ends a moment after, and Repair waits for it.
+    eventually("its download over", || !app.state().videos.busy());
     (vod.id, file)
 }
 
@@ -108,8 +110,8 @@ fn after_a_repair_setup_downloads_the_tools_and_model_again() {
 }
 
 /// A transcription under way is paused by a repair, its lines so far kept
-/// (setup.rs `clear_cache`: "pausing running jobs first"; Settings.svelte,
-/// Repair's question: "Anything in progress is paused"). The worker is
+/// (setup.rs `clear_cache`: "pausing transcriptions first"; Settings.svelte,
+/// Repair's question: "Transcriptions in progress are paused"). The worker is
 /// held after its first minute.
 #[test]
 fn repair_pauses_a_transcription_under_way_keeping_its_lines() {
@@ -128,6 +130,26 @@ fn repair_pauses_a_transcription_under_way_keeping_its_lines() {
     let lines: Vec<_> = app.db().lines(vod.id).unwrap().into_iter().map(|l| (l.start, l.text)).collect();
     assert_eq!(lines, [(10.0, "The Eagle has landed.".to_string())]);
     held.open();
+}
+
+/// Repair doesn't begin while a clip is being made, nor with one waiting
+/// (setup.rs `clear_cache`: "refused while clips, edits or videos are on
+/// their way"): both are made, with the tools still there, and it can be
+/// asked again.
+#[test]
+fn repair_waits_for_clips_to_be_made() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let held = Gate::new();
+    app.ffmpeg.holds_at(0.5, &held);
+    let clips = [("0:10", "0:20"), ("0:30", "0:40")].map(|(from, to)| app.add_clip(vod.id, from, to).unwrap().id);
+    held.reached();
+    let refused = repair(&app);
+    app.ffmpeg.works();
+    held.open();
+    assert_eq!(clips.map(|id| app.made(id).status), [ClipStatus::Ready; 2], "Repair answered {refused:?}");
+    assert_eq!(refused, Err(json!("Wait for the clips, edits and video downloads to finish first, or stop them.")));
+    repair(&app).unwrap();
 }
 
 /// Repair closes what's open in the player first, paused or not (setup.rs

@@ -308,6 +308,12 @@ pub(crate) async fn vod_frame(
 }
 
 impl Footage {
+    /// Whether the queue is fetching a stretch, or has one waiting.
+    pub(crate) fn busy(&self) -> bool {
+        let waiting = self.waiting.lock().unwrap();
+        !waiting.is_empty() || self.current.lock().unwrap().is_some()
+    }
+
     /// Starts fetching what's asked, once the app's state is in place;
     /// first, tidies the folder, then asks for what it was fetching when the
     /// app last stopped (`left`: the sections the start found downloading,

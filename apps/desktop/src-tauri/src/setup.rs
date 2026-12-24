@@ -652,9 +652,9 @@ pub(crate) async fn cache_size(state: State<'_, AppState>) -> CmdResult<u64> {
 }
 
 /// Deletes everything that can be downloaded again (models, tools, the GPU
-/// pack, unfinished downloads), pausing running jobs first and closing the
-/// player. The library, transcripts and settings are kept; setup runs again
-/// afterwards.
+/// pack, unfinished downloads), pausing transcriptions first and closing the
+/// player; refused while clips, edits or videos are on their way. The
+/// library, transcripts and settings are kept; setup runs again afterwards.
 #[tauri::command]
 pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
     // Claimed for the whole clear, so setup, a yt-dlp update or the GPU add-on
@@ -663,6 +663,11 @@ pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> C
     let (Some(_setup), Some(_gpu)) = claims else {
         return Err("Wait for the current download to finish first.".into());
     };
+    // These can't be paused, as a transcription is: with the tools gone each
+    // would fail, one waiting too as its turn came.
+    if state.clips.busy() || state.videos.busy() || state.footage.busy() {
+        return Err("Wait for the clips, edits and video downloads to finish first, or stop them.".into());
+    }
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app2.state::<AppState>();

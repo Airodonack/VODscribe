@@ -368,6 +368,11 @@ impl Cutter {
         }
     }
 
+    /// Whether a clip or edit is being made, or waits to be (`Jobs::busy`).
+    pub(crate) fn busy(&self) -> bool {
+        self.jobs.busy()
+    }
+
     /// The clip or edit being made, if one is, and those waiting, in order.
     pub(crate) fn listed(&self) -> (Option<i64>, Vec<i64>) {
         self.jobs.snapshot()

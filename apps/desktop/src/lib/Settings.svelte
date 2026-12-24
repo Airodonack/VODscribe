@@ -197,7 +197,7 @@
     const amount = cacheBytes ? ` ${formatBytes(cacheBytes)}` : "";
     const ok = await ask(
       `Repair VODscribe? This deletes the parts it downloaded to run${amount ? ` (${amount.trim()})` : ""}, and any ` +
-        "unfinished downloads, then sets it up again. Anything in progress is paused. Your library, transcripts, " +
+        "unfinished downloads, then sets it up again. Transcriptions in progress are paused. Your library, transcripts, " +
         "chats and kept videos stay. The GPU add-on, if you have it, is added again here.",
       "Repair",
     );

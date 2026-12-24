@@ -213,6 +213,12 @@ impl<J: Clone + Send + 'static> Jobs<J> {
         (queue.running.as_ref().map(|(j, _)| j.clone()), queue.waiting.iter().cloned().collect())
     }
 
+    /// Whether a job is waiting or running, one being stopped too.
+    pub(crate) fn busy(&self) -> bool {
+        let queue = self.shared.0.lock().unwrap();
+        queue.running.is_some() || !queue.waiting.is_empty()
+    }
+
     /// The job running, then those waiting, in order.
     pub(crate) fn listed(&self) -> Vec<J> {
         let queue = self.shared.0.lock().unwrap();

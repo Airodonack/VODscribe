@@ -196,6 +196,11 @@ impl Videos {
         Ok(())
     }
 
+    /// Whether a video is downloading or waiting to (`Jobs::busy`).
+    pub(crate) fn busy(&self) -> bool {
+        self.0.busy()
+    }
+
     /// The VODs whose video is downloading or waiting to, the running one first.
     fn listed(&self) -> Vec<i64> {
         self.0.listed().into_iter().map(|(id, _)| id).collect()

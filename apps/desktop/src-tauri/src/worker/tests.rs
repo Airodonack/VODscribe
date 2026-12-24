@@ -911,8 +911,8 @@ fn the_graphics_card_chosen_without_its_add_on_the_processor_transcribes_saying_
 
 /// worker.rs `Worker::hold`: "Stops new jobs from starting, pauses the
 /// running ones, and waits … for them to exit"; setup.rs `clear_cache`:
-/// "Deletes everything that can be downloaded again …, pausing running jobs
-/// first. The library, transcripts and settings are kept". Repair VODscribe
+/// "Deletes everything that can be downloaded again …, pausing transcriptions
+/// first …. The library, transcripts and settings are kept". Repair VODscribe
 /// (Settings → Help) while a VOD is transcribed pauses it before it deletes
 /// anything, its lines kept.
 #[test]
