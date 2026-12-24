@@ -26,7 +26,10 @@ pub fn fetch(url: &str, dir: &Path, id: i64) -> Result<Option<String>> {
         Err(e) => return Err(e),
         Ok(url) => url,
     };
-    let url = url.as_str();
+    // Only https is asked for anything (net.rs `agent`), and nearly every
+    // server of an http link has it.
+    let https = url.split_once("://").map(|(_, rest)| format!("https://{rest}"));
+    let url = https.as_deref().unwrap_or(&url);
     let never = AtomicBool::new(false);
     let body = match net::get(url, &never) {
         Ok((body, _)) => body,

@@ -70,6 +70,20 @@ fn a_link_to_the_local_network_gives_no_image() {
     assert!(kept(&dir).is_empty());
 }
 
+/// An image a site links to over http is asked for over https, as everything
+/// is: asked for as linked it was refused before it was sent, and again at each
+/// try, and the VOD had no picture (thumbs.rs `fetch`: "nearly every server of
+/// an http link has it").
+#[test]
+fn an_image_linked_over_http_is_fetched_over_https() {
+    let net = Net::new();
+    let url = link(&net, "http");
+    net.serves(&url, JPEG);
+    let dir = crate::TempDir::new("thumbs-http");
+    let name = fetch(&url.replace("https://", "http://"), &dir, 7).unwrap().expect("no picture");
+    assert_eq!(kept(&dir), [name]);
+}
+
 /// A link that isn't a web link gives no image (thumbs.rs `fetch`, through
 /// `net::public_url`: "VODscribe only follows web links").
 #[test]
