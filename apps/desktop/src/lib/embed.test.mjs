@@ -93,7 +93,7 @@ class Video extends El {
   }
   load() {
     this.loads.push(this.src);
-    [this.error, this.readyState, this.#time] = [null, 0, 0];
+    [this.error, this.readyState, this.#time, this.paused] = [null, 0, 0, true];
   }
   /** @param {string} type */
   send(type) {
@@ -140,19 +140,29 @@ class Hls {
   /** @param {string} url */
   loadSource(url) {
     this.calls.push(`loadSource ${url}`);
+    // Another address: the <video> is taken off, and put back anew.
+    if (this.calls.length > 1) this.#video?.load();
   }
-  attachMedia() {}
+  /** @type {Video | undefined} */
+  #video;
+  /** @param {Video} video */
+  attachMedia(video) {
+    this.#video = video;
+  }
   startLoad() {
     this.calls.push("startLoad");
   }
   recoverMediaError() {
     this.calls.push("recoverMediaError");
+    this.#video?.load();
   }
   destroy() {
     this.calls.push("destroy");
   }
 }
 
+/** Kick: a new address for a VOD's stream each time it's asked, or what it says instead. */
+const kick = { asked: 0, refuses: "" };
 const page = new EventTarget();
 Object.assign(globalThis, {
   window: page,
@@ -162,7 +172,10 @@ Object.assign(globalThis, {
     Hls,
     /** @param {string} cmd */
     async invoke(cmd) {
-      if (cmd === "kick_stream") return [{ name: "720p", height: 720, url: "https://kick.test/720.m3u8" }];
+      if (cmd === "kick_stream") {
+        if (kick.refuses) throw kick.refuses;
+        return [{ name: "720p", height: 720, url: `https://kick.test/${++kick.asked}.m3u8` }];
+      }
       if (cmd === "twitch_clip_video") return "https://twitch.test/clip.mp4";
       // A release build: the site's player plays it alone.
       if (cmd === "embed_takeover") return false;
@@ -313,6 +326,101 @@ test("a Kick VOD opened part way in shows the time it opens at while its stream 
   assert.equal(player.shown?.(), 4000);
   el.landed();
   assert.equal(read(), 100);
+  player.destroy();
+});
+
+test("a Kick VOD whose stream can't be loaded says so, and Play loads it again", async () => {
+  const { player, el, hls, told } = await video(3600, true);
+  assert.deepEqual(hls.calls, [`loadSource https://kick.test/${kick.asked}.m3u8`]);
+  // Its playlist answers 404: hls.js gives up, and the <video> says nothing.
+  hls.fails("networkError");
+  assert.deepEqual(told, ["Kick's video isn't loading. Press Play to try again."]);
+  assert.equal(player.playing(), false, "Play is on the bar to press");
+  player.togglePlay();
+  assert.equal(told.at(-1), null, "tried again: no longer said");
+  assert.equal(player.playing(), true);
+  // The VOD is gone meanwhile: Kick's word is what's said.
+  kick.refuses = "Kick says this VOD doesn't exist.";
+  await settle();
+  assert.equal(told.at(-1), null, "asked before it was gone");
+  hls.fails("networkError");
+  player.togglePlay();
+  await settle();
+  assert.equal(told.at(-1), "Kick says this VOD doesn't exist.");
+  assert.equal(player.playing(), false);
+  kick.refuses = "";
+  player.togglePlay();
+  await settle();
+  assert.equal(hls.calls.at(-1), `loadSource https://kick.test/${kick.asked}.m3u8`, "at its new address");
+  assert.equal(player.playing(), true);
+  assert.equal(player.time(), 3600);
+  hls.levels = [{}];
+  el.loaded();
+  assert.equal(player.time(), 3600);
+  // Closed while Kick is asked again: nothing loaded.
+  hls.levels = [];
+  hls.fails("networkError");
+  player.togglePlay();
+  player.destroy();
+  hls.calls.length = 0;
+  await settle();
+  assert.deepEqual(hls.calls, []);
+});
+
+test("a Kick VOD that stops loading while it plays goes on from there: on Play, on a seek, back online", async () => {
+  const { player, el, hls, told } = await video(0, true);
+  hls.levels = [{}];
+  el.loaded();
+  el.currentTime = 40;
+  el.landed();
+  hls.calls.length = 0;
+  hls.fails("networkError", false);
+  assert.deepEqual(told, [], "hls.js still tries by itself");
+  hls.fails("networkError");
+  assert.equal(told.length, 1);
+  assert.equal(player.playing(), true, "what it has still plays");
+  el.readyState = 2;
+  assert.equal(player.playing(), false, "run out: Play is on the bar");
+  player.togglePlay();
+  assert.deepEqual(hls.calls, ["startLoad"]);
+  assert.equal(player.playing(), true);
+  assert.equal(player.time(), 40);
+
+  hls.fails("networkError");
+  player.seek(50, false);
+  assert.deepEqual(hls.calls, ["startLoad", "startLoad"]);
+  assert.equal(player.time(), 50);
+
+  hls.fails("networkError");
+  page.dispatchEvent(new Event("online"));
+  assert.deepEqual(hls.calls, ["startLoad", "startLoad", "startLoad"]);
+
+  // The picture's decoder gave up instead: the element is put right, and loads on.
+  hls.fails("mediaError");
+  assert.equal(told.at(-1), "This video couldn't be played.");
+  player.togglePlay();
+  assert.deepEqual(hls.calls.slice(3), ["recoverMediaError", "startLoad"]);
+  assert.equal(player.time(), 50, "put back where it was");
+
+  player.destroy();
+  hls.fails("networkError");
+  hls.calls.length = 0;
+  page.dispatchEvent(new Event("online"));
+  assert.deepEqual(hls.calls, [], "closed: left alone");
+});
+
+test("a Twitch clip that failed to load is loaded again by Play, where it was", async () => {
+  const { player, el, told } = await video(12, true, true);
+  assert.equal(el.src, "https://twitch.test/clip.mp4");
+  el.loaded();
+  el.error = { code: 2 };
+  el.send("error");
+  assert.deepEqual(told, ["This video couldn't be played."]);
+  assert.equal(player.playing(), false);
+  player.togglePlay();
+  assert.deepEqual(el.loads, ["https://twitch.test/clip.mp4"]);
+  assert.equal(player.time(), 12);
+  assert.equal(player.playing(), true);
   player.destroy();
 });
 

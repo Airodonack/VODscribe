@@ -517,29 +517,42 @@ async function twitch(
   );
 }
 
+/** What brings a <video> its data (videoPlayer). */
+interface Source {
+  /** Loads again, after it gave up. */
+  again(): void;
+  stop?(): void;
+}
+
 /** A plain <video> in `el`, under the app's controls, for streams from a site
- *  (Kick, Twitch clips). `attach` points it at its source and returns any cleanup. */
+ *  (Kick, Twitch clips). `attach` points it at its source, which calls
+ *  `failed`, with what to say, when it gives up without the <video> knowing. */
 function videoPlayer(
   el: HTMLElement,
   time: number,
   play: boolean,
-  attach: (video: HTMLMediaElement) => (() => void) | void,
+  attach: (video: HTMLMediaElement, failed: (message: string) => void) => Source,
   onerror?: (message: string | null) => void,
 ): EmbeddedPlayer {
   const video = document.createElement("video");
   video.playsInline = true;
   // A click on the picture plays or pauses, as on the app's own player.
-  video.addEventListener("click", () => (video.paused ? video.play().catch(() => {}) : video.pause()));
+  video.addEventListener("click", () => togglePlay());
   video.style.cssText = "display: block; width: 100%; height: 100%; background: #000";
-  video.addEventListener("error", () => {
-    onerror?.(unplayable(video.error));
-  });
+  // Its source gave up: it loads again on the next Play or seek, or once
+  // the computer is back online (`again`).
+  let gaveUp = false;
+  const failed = (message: string) => {
+    gaveUp = true;
+    onerror?.(message);
+  };
+  video.addEventListener("error", () => failed(unplayable(video.error)));
   // A later successful play (after a retry or seek) clears an earlier error.
   video.addEventListener("playing", () => onerror?.(null));
   // As last set, in any player (or on the bar before this one was made).
   video.volume = prefs.volume() ?? 1;
   el.appendChild(video);
-  const detach = attach(video);
+  const source = attach(video, failed);
   const seeks = landingSeeks(video);
   // Where it was before a seek: the element says it's at the new place at
   // once, before it has the picture there. Null while it has shown none.
@@ -549,20 +562,37 @@ function videoPlayer(
       before = video.readyState < video.HAVE_CURRENT_DATA ? null : video.currentTime;
     seeks.seek(seconds);
   };
+  const now = () => seeks.wanted() ?? video.currentTime;
+  const again = () => {
+    if (!gaveUp) return;
+    gaveUp = false;
+    onerror?.(null);
+    const [at, playing] = [now(), !video.paused];
+    source.again();
+    // Loaded anew, it's at its start, paused.
+    if (video.currentTime !== at) seekTo(at);
+    if (playing) video.play().catch(() => {});
+  };
+  window.addEventListener("online", again);
+  const start = () => {
+    again();
+    video.play().catch(() => {});
+  };
+  // Given up on, it plays what it still has, then stands, though not paused.
+  const playing = () => !video.paused && !(gaveUp && (video.error || video.readyState < video.HAVE_FUTURE_DATA));
+  const togglePlay = () => (playing() ? video.pause() : start());
   if (time > 0) seekTo(time);
-  if (play) video.play().catch(() => {});
+  if (play) start();
   return {
     seek(seconds, play) {
+      again();
       seekTo(seconds);
-      if (play) video.play().catch(() => {});
+      if (play) start();
     },
-    time: () => seeks.wanted() ?? video.currentTime,
+    time: now,
     shown: () => (seeks.wanted() !== null || video.seeking ? before : video.currentTime),
-    playing: () => !video.paused,
-    togglePlay() {
-      if (video.paused) video.play().catch(() => {});
-      else video.pause();
-    },
+    playing,
+    togglePlay,
     duration: () => (Number.isFinite(video.duration) ? video.duration : 0),
     volume: elementSound(
       () => video,
@@ -570,13 +600,29 @@ function videoPlayer(
     ),
     rate: { get: () => video.playbackRate, set: (rate) => (video.playbackRate = rate) },
     destroy() {
-      detach?.();
+      window.removeEventListener("online", again);
+      source.stop?.();
       // Its download too: a <video> taken off the page while it loads goes on fetching.
       video.removeAttribute("src");
       video.load();
       video.remove();
     },
   };
+}
+
+/** The file at `src`, which the <video> loads by itself. */
+function fileSource(video: HTMLMediaElement, src: string): Source {
+  video.src = src;
+  return { again: () => video.load() };
+}
+
+/** Where Kick says VOD `vod`'s stream is, for now: the address doesn't last. */
+async function kickStream(vod: Vod): Promise<string> {
+  const variants = await api.kickStream(vod.url);
+  // 720p is plenty for a preview pane and keeps bandwidth down.
+  const pick = variants.filter((v) => v.height <= 720).sort((a, b) => b.height - a.height)[0] ?? variants[0];
+  if (!pick) throw new Error("Kick didn't return a playable stream for this VOD.");
+  return pick.url;
 }
 
 /** Kick has no VOD embed, so play its HLS stream in a plain <video>. */
@@ -587,26 +633,51 @@ async function kick(
   play: boolean,
   onerror?: (message: string | null) => void,
 ): Promise<EmbeddedPlayer> {
-  const variants = await api.kickStream(vod.url);
-  // 720p is plenty for a preview pane and keeps bandwidth down.
-  const pick = variants.filter((v) => v.height <= 720).sort((a, b) => b.height - a.height)[0] ?? variants[0];
-  if (!pick) throw new Error("Kick didn't return a playable stream for this VOD.");
+  const stream = await kickStream(vod);
   // Loaded only when a Kick VOD plays, which keeps it out of the website's demo.
   const { default: Hls } = await import("hls.js");
   return videoPlayer(
     el,
     time,
     play,
-    (video) => {
-      if (!Hls.isSupported()) {
-        video.src = pick.url;
-        video.currentTime = time;
-        return;
-      }
+    (video, failed) => {
+      if (!Hls.isSupported()) return fileSource(video, stream);
       const hls = new Hls({ startPosition: time });
-      hls.loadSource(pick.url);
+      // What it gives up on (after some tries of its own) it says here
+      // alone, and then loads nothing till it's asked to.
+      let decoding = false;
+      hls.on(Hls.Events.ERROR, (_, { fatal, type }) => {
+        if (!fatal) return;
+        decoding = type === Hls.ErrorTypes.MEDIA_ERROR;
+        failed(decoding ? unplayable(null) : "Kick's video isn't loading. Press Play to try again.");
+      });
+      hls.loadSource(stream);
       hls.attachMedia(video);
-      return () => hls.destroy();
+      let stopped = false;
+      return {
+        again() {
+          const at = video.currentTime;
+          if (decoding || video.error) hls.recoverMediaError();
+          // On from where it is; or, its playlist never in, from Kick's word on.
+          if (hls.levels.length) return hls.startLoad(at);
+          kickStream(vod).then(
+            (stream) => {
+              if (stopped) return;
+              // (Another address takes the <video> back to its start, paused.)
+              const playing = !video.paused;
+              hls.loadSource(stream);
+              if (playing) video.play().catch(() => {});
+            },
+            (e) => {
+              if (!stopped) failed(String(e));
+            },
+          );
+        },
+        stop() {
+          stopped = true;
+          hls.destroy();
+        },
+      };
     },
     onerror,
   );
@@ -622,16 +693,7 @@ async function twitchClip(
   onerror?: (message: string | null) => void,
 ): Promise<EmbeddedPlayer> {
   const src = await api.twitchClipVideo(vod.platform_id);
-  return videoPlayer(
-    el,
-    time,
-    play,
-    (video) => {
-      video.src = src;
-      video.currentTime = time;
-    },
-    onerror,
-  );
+  return videoPlayer(el, time, play, (video) => fileSource(video, src), onerror);
 }
 
 /** A file on this computer in the app's own player (NativePlayer.svelte); or
