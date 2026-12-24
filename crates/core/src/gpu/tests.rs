@@ -344,3 +344,15 @@ fn only_nvidias_libraries_come_from_its_wheels() {
     assert_eq!(fs::read(libs.join("libcudnn.so.9")).unwrap(), b"cuDNN");
     assert!(!dir.with_file_name("libescaped.so").exists());
 }
+
+/// The libraries unpacked are flushed to the disk, on every system (gpu.rs
+/// `sync_folder`: Windows "denies one opened to read"). The installs in the
+/// tests flush nothing (`FLUSHES`), so it's asked for here.
+#[test]
+fn a_folder_of_libraries_is_flushed_to_the_disk() {
+    let dir = crate::TempDir::new("gpu-flush");
+    std::fs::write(dir.join("libonnxruntime.so"), b"a library").unwrap();
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    sync_folder(&dir).unwrap();
+    assert_eq!(std::fs::read(dir.join("libonnxruntime.so")).unwrap(), b"a library", "changed by its flush");
+}

@@ -255,14 +255,27 @@ fn record_unpacked(staging: &Path, parts: &[usize]) -> io::Result<()> {
     }
     // The libraries it lists on the disk first: after a power cut, a part
     // listed is never one whose files were still only in memory.
-    sync_folder(&lib_dir(staging))?;
+    if FLUSHES {
+        sync_folder(&lib_dir(staging))?;
+    }
     let next = staging.join("unpacked.next");
     let mut file = File::create(&next)?;
     io::Write::write_all(&mut file, list.as_bytes())?;
-    file.sync_all()?;
+    if FLUSHES {
+        file.sync_all()?;
+    }
     fs::rename(next, done_list(staging))?;
-    sync_dir(staging)
+    if FLUSHES {
+        sync_dir(staging)?;
+    }
+    Ok(())
 }
+
+/// Whether `record_unpacked` flushes to the disk. Not in a test build, as a
+/// test's library isn't (db.rs `open_inner`): a flush is what survives a
+/// power cut, which no test has, and a disk that stalled for seconds (CI's
+/// Windows runners) failed the tests waiting on an install then.
+const FLUSHES: bool = !cfg!(any(test, feature = "testkit"));
 
 /// Writes each file in `dir` and the folder itself to the disk. On Windows
 /// each is opened for writing: it flushes only a file open for that, and
