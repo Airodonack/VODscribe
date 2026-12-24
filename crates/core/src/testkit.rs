@@ -38,7 +38,7 @@ mod tests;
 
 pub use addon::Addon;
 pub use ffmpeg::Ffmpeg;
-pub use library::{Library, Released, at_version, back_to, format_of, newer, old_column, said};
+pub use library::{Library, Released, at_version, back_to, format_of, newer, newer_only, old_column, said};
 pub use media::Media;
 pub use net::{Net, Recorded, Reply, Request};
 pub use nvidia_smi::NvidiaSmi;

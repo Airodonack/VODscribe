@@ -4,10 +4,15 @@
 //! none of it. Trying again restarts the app (from the page); starting a new
 //! library sets the old one aside, its videos and clips with it, never
 //! deleting it.
+//!
+//! A library marked for a newer version (crates/core `newer`) starts the app
+//! the same way, on a screen that says so (NewerLibrary.svelte), before
+//! anything opens it. Nothing there opens or changes it.
 
 use std::path::PathBuf;
 
 use tauri::State;
+use vodscribe_core::newer::Refused;
 
 use crate::AppHandle;
 
@@ -15,6 +20,8 @@ use crate::AppHandle;
 /// app starts, and not changed after.
 pub(crate) struct Problem {
     error: Option<String>,
+    /// It's marked for a newer version, and wasn't opened.
+    refused: Option<Refused>,
     db: PathBuf,
     /// The library's layout, when it didn't open: what's set aside.
     paths: Option<vodscribe_core::Paths>,
@@ -22,11 +29,15 @@ pub(crate) struct Problem {
 
 impl Problem {
     pub(crate) fn none(db: PathBuf) -> Problem {
-        Problem { error: None, db, paths: None }
+        Problem { error: None, refused: None, db, paths: None }
     }
 
     pub(crate) fn new(error: String, paths: vodscribe_core::Paths) -> Problem {
-        Problem { error: Some(error), db: paths.db(), paths: Some(paths) }
+        Problem { error: Some(error), refused: None, db: paths.db(), paths: Some(paths) }
+    }
+
+    pub(crate) fn refused(refused: Refused, db: PathBuf) -> Problem {
+        Problem { error: None, refused: Some(refused), db, paths: None }
     }
 }
 
@@ -48,6 +59,12 @@ pub(crate) fn set_library_aside(problem: State<'_, Problem>) -> crate::CmdResult
     };
     let aside = vodscribe_core::db::set_aside(paths).map_err(crate::err)?;
     Ok(aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
+/// The library being marked for a newer version, if it is: it wasn't opened.
+#[tauri::command]
+pub(crate) fn newer_library(problem: State<'_, Problem>) -> Option<Refused> {
+    problem.refused.clone()
 }
 
 /// Shows the library's file in the file manager.

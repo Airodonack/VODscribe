@@ -207,7 +207,7 @@ let db = Db::open(&path).unwrap(); // upgraded from 29
 - `at_version(path, n)` makes a library at format `n`, for rows written as that version wrote them.
 - `format_of(&conn)` is the format a library is at, and `old_column(&paths, table, column, id)` a column read as an older version reads it.
 - `back_to(path, n)` takes a library this version made, with rows put in through `Db`, back to format `n`: each table's rows in the columns format `n` has, with its triggers and search index. Close the library first; its connection is at format `n`, for changing rows as that version would.
-- `newer(path, "ALTER TABLE renders DROP COLUMN encoding;")` takes a library this version made to the next format, as a newer version that changed it so would leave it: `Db::open` opens it as it is.
+- `newer(path, "ALTER TABLE renders DROP COLUMN encoding;")` takes a library this version made to the next format, as a newer version that changed it so would leave it: `Db::open` opens it as it is. `newer_only(path, sql)` marks it too, as one this version mustn't open.
 - `Released::new("0.5.1")` copies the library and settings file that release left (tests/e2e/fixtures) into a folder of the test's own, as `library` and `settings`. `Released::versions()` lists the releases there. A file's path in the library keeps its placeholder, `{FIXTURES}`.
 
 `db::MIGRATIONS` is the list `Db::open` runs, so neither needs changing when a migration is added.

@@ -6,6 +6,7 @@ description = "VODscribe's own commands."
 permissions = [
   "allow-library-problem",
   "allow-set-library-aside",
+  "allow-newer-library",
   "allow-show-library",
   "allow-setup-status",
   "allow-self-updatable",

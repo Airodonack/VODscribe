@@ -1,12 +1,19 @@
 //! The specs of setting aside a library that won't open, and of the start
-//! after it. Each test is named for what it says the app does and cites
-//! where that's said.
+//! after it; and of leaving alone one marked for a newer version. Each test
+//! is named for what it says the app does and cites where that's said.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
+use serde_json::json;
+use tauri::Manager;
 use vodscribe_core::Paths;
 use vodscribe_core::db::Db;
+use vodscribe_core::model::CPU_MODEL;
 use vodscribe_core::testkit::TempDir;
+
+use crate::AppState;
+use crate::testkit::{Folder, TestApp, install_model};
 
 /// A library that won't open, as the recovery screen finds it, with the
 /// files `of` it names written in its folders.
@@ -113,4 +120,109 @@ fn a_library_set_aside_keeps_its_pictures_and_footage_at_the_next_start() {
     });
     let aside = set_aside_and_start(&paths);
     kept_aside(&paths, &aside, &files);
+}
+
+// A library marked for a newer version.
+
+/// The folder of an app that quit with one VOD in its library.
+fn quit_with_a_vod() -> Folder {
+    let app = TestApp::new();
+    app.add_video_file("Day 3.mp4", 60.0);
+    app.quit()
+}
+
+/// Writes in the library's folders what every start removes: what an edit
+/// played left, what a download left of a VOD no longer there (id 9, given
+/// before: `SOMEDAY`), and a copy from before an upgrade 40 days ago.
+fn left_to_tidy(paths: &Paths) -> [PathBuf; 3] {
+    let copy = paths.root.join("library-v20.sqlite");
+    let left = [paths.temp_embed().join("1").join("1-3.mp4"), paths.media().join("9.mp4.part"), copy];
+    for file in &left {
+        write_left(file);
+    }
+    let old = SystemTime::now() - Duration::from_secs(40 * 24 * 3600);
+    std::fs::File::options().write(true).open(&left[2]).unwrap().set_modified(old).unwrap();
+    left
+}
+
+/// Writes `file`, its folder made.
+fn write_left(file: &Path) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, b"left").unwrap();
+}
+
+/// What a newer version changed: a table this one doesn't know, a row in it,
+/// and the ids given since.
+const SOMEDAY: &str = "CREATE TABLE tracks (what TEXT); INSERT INTO tracks VALUES ('an extra track');
+    UPDATE vod_ids SET next = 99;";
+
+/// The library's file and what's kept beside it, by name, with what each
+/// holds: not what SQLite needs while it reads one (`-shm`, and a `-wal`
+/// with nothing in it).
+fn library_files(paths: &Paths) -> Vec<(String, Vec<u8>)> {
+    let entries = std::fs::read_dir(&paths.root).unwrap().map(|e| e.unwrap());
+    let mut files: Vec<(String, Vec<u8>)> = entries
+        .filter(|e| e.path().is_file())
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(name, _)| name.starts_with("library") && !name.ends_with("-shm"))
+        .map(|(name, path)| (name, std::fs::read(path).unwrap()))
+        .filter(|(_, holds)| !holds.is_empty())
+        .collect();
+    files.sort();
+    files
+}
+
+/// A library marked for a newer version starts the app on a screen that says
+/// so, "before anything opens it. Nothing there opens or changes it"
+/// (recovery.rs), however often the app starts: its files stay byte for
+/// byte, and nothing in its folders is tidied, a video or a received file no
+/// VOD has and a speech model of another version's among them. It's no
+/// library that won't open: it can't be set aside.
+#[test]
+fn a_library_marked_for_a_newer_version_is_left_as_it_is() {
+    let folder = quit_with_a_vod();
+    let paths = folder.paths();
+    vodscribe_core::testkit::newer_only(&paths.db(), SOMEDAY);
+    let mut left = left_to_tidy(&paths).to_vec();
+    let theirs = [
+        paths.media().join("9.mp4"),
+        paths.source_received(9, "mp4"),
+        paths.received_incoming().join("Day 4.mp4.part"),
+        paths.models().join("someday").join("encoder.onnx"),
+    ];
+    for file in &theirs {
+        write_left(file);
+    }
+    left.extend(theirs);
+    // Models other versions use go only once this one's is there.
+    install_model(&paths.model_dir(), &CPU_MODEL);
+    let before = library_files(&paths);
+    let mut app = TestApp::on(folder);
+    for _ in 0..2 {
+        assert_eq!(app.invoke("newer_library", json!({})).unwrap(), json!({ "copy": "library-v20.sqlite" }));
+        assert!(app.handle().try_state::<AppState>().is_none(), "the app runs on it");
+        assert!(app.invoke("library_problem", json!({})).unwrap().is_null());
+        assert!(app.invoke("set_library_aside", json!({})).is_err());
+        assert!(library_files(&paths) == before, "the library changed");
+        for file in &left {
+            assert_eq!(std::fs::read(file).ok().as_deref(), Some(&b"left"[..]), "{}", file.display());
+        }
+        app = TestApp::on(app.quit());
+    }
+}
+
+/// A library a newer version changed and didn't mark opens "as it is"
+/// (crates/core newer.rs), as one of this version's does, what's left in its
+/// folders tidied.
+#[test]
+fn a_newer_library_without_a_mark_opens() {
+    let folder = quit_with_a_vod();
+    vodscribe_core::testkit::newer(&folder.paths().db(), SOMEDAY);
+    let left = left_to_tidy(&folder.paths());
+    let app = TestApp::on(folder);
+    assert!(app.invoke("newer_library", json!({})).unwrap().is_null());
+    assert_eq!(app.db().vods().unwrap().len(), 1);
+    for file in &left {
+        assert!(!file.exists(), "{} isn't what a start tidies", file.display());
+    }
 }

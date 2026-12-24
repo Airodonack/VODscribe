@@ -204,14 +204,25 @@ fn emit_vod(app: &AppHandle, db: &Db, id: i64) -> CmdResult<()> {
     Ok(())
 }
 
-/// Each start's own steps before anything runs on the library: its folders
-/// made, the choices kept read, the models an upgrade left dropped, then the
-/// library opened and its files settled. None if it won't open: the window
-/// opens on the recovery screen (recovery.rs) instead of the app failing to
-/// start. The tests' app starts with it too (testkit.rs), on any library.
+/// Each start's own steps before anything runs on the library: the choices
+/// kept read, its folders made, the models an upgrade left dropped, then the
+/// library opened and its files settled. None if it won't open, or is marked
+/// for a newer version: the window opens on a screen that says so
+/// (recovery.rs) instead of the app failing to start. The tests' app starts
+/// with it too (testkit.rs), on any library.
 fn open_at_start(app: &AppHandle, paths: &Paths) -> anyhow::Result<Option<Db>> {
-    paths.ensure()?;
     app.manage(choices::Kept::load(paths.choices()));
+    // Before anything is written: a newer version's folders aren't this one's
+    // to change, nor what's in them.
+    match vodscribe_core::newer::refused(paths) {
+        Ok(None) => {}
+        Ok(Some(refused)) => {
+            app.manage(recovery::Problem::refused(refused, paths.db()));
+            return Ok(None);
+        }
+        Err(e) => return Ok(will_not_open(app, paths, &e)),
+    }
+    paths.ensure()?;
     // Upgrades: drop models this version no longer uses.
     if model::is_installed(&paths.model_dir(), &model::CPU_MODEL) {
         model::remove_others(&paths.models(), &[&model::CPU_MODEL, &model::GPU_MODEL]);
@@ -227,12 +238,16 @@ fn open_at_start(app: &AppHandle, paths: &Paths) -> anyhow::Result<Option<Db>> {
             app.manage(recovery::Problem::none(paths.db()));
             Ok(Some(db))
         }
-        Err(e) => {
-            eprintln!("The library couldn't be opened: {e:#}");
-            app.manage(recovery::Problem::new(format!("{e:#}"), paths.clone()));
-            Ok(None)
-        }
+        Err(e) => Ok(will_not_open(app, paths, &e)),
     }
+}
+
+/// Has the window open on the recovery screen, as the library didn't: `e`
+/// says why.
+fn will_not_open(app: &AppHandle, paths: &Paths, e: &anyhow::Error) -> Option<Db> {
+    eprintln!("The library couldn't be opened: {e:#}");
+    app.manage(recovery::Problem::new(format!("{e:#}"), paths.clone()));
+    None
 }
 
 /// Everything that runs on the library: the state the commands use, the
@@ -516,6 +531,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
     tauri::generate_handler![
         recovery::library_problem,
         recovery::set_library_aside,
+        recovery::newer_library,
         recovery::show_library,
         setup::setup_status,
         setup::self_updatable,

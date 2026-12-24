@@ -1,0 +1,116 @@
+<!--
+  Shown instead of the app when its library is marked for a newer version
+  (recovery.rs, crates/core `newer`): this one could lose part of what's in
+  it, so it says that, and opens and changes nothing.
+-->
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { api } from "./api";
+  import Logo from "./Logo.svelte";
+  import { SITE, SUPPORT } from "./links";
+  import { theme } from "./theme.svelte";
+
+  /** `copy`: the library's copy from before the upgrade, by name, if there's one. */
+  let { copy }: { copy: string | null } = $props();
+
+  onMount(() => {
+    // The library's settings wait with it, so the system's theme.
+    theme.apply("system");
+    void getCurrentWindow()
+      .show()
+      .catch(() => {});
+  });
+</script>
+
+<div class="newer">
+  <div class="brand">
+    <Logo size={26} tile />
+    <span class="name">VODscribe</span>
+  </div>
+  <h1>Your library needs a newer VODscribe</h1>
+  <p class="muted lead">
+    A newer version changed the file that holds your VODs, transcripts, clips and edits. This version could lose part of
+    what's in it, so it doesn't open it. Your library is safe, and nothing in it has been changed.
+  </p>
+
+  <div class="choices">
+    <div class="choice">
+      <button class="primary" onclick={() => openUrl(SITE)}>Get the newest version</button>
+      <p class="muted">Quit VODscribe, install it, then start it again. Your library opens as you left it.</p>
+    </div>
+    <div class="choice">
+      <button onclick={() => api.quit()}>Quit</button>
+      <p class="muted">Leaves the library as it is, for the newer version.</p>
+    </div>
+  </div>
+
+  {#if copy}
+    <!-- Put over the library by hand, it's read together with the WAL the newer version's quit left. -->
+    <p class="muted">
+      A copy from before the upgrade, {copy}, is kept in the library's folder. Don't put it in the library's place
+      yourself, as that can spoil both.
+      <button class="link accent ask" onclick={() => openUrl(`${SUPPORT}#older-version`)}>Ask us how.</button>
+    </p>
+    <button class="link" onclick={() => api.showLibrary()}>Show the folder</button>
+  {/if}
+</div>
+
+<style>
+  .newer {
+    max-width: 540px;
+    margin: 9vh auto;
+    padding: 0 24px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 22px;
+  }
+
+  .name {
+    font-weight: 700;
+    font-size: 15px;
+  }
+
+  h1 {
+    margin: 0 0 6px;
+    font-size: 22px;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+  }
+
+  .lead {
+    margin: 0 0 20px;
+  }
+
+  .choices {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-bottom: 20px;
+  }
+
+  .choice {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+  }
+
+  .choice button {
+    flex: none;
+    min-width: 180px;
+  }
+
+  .choice p {
+    margin: 4px 0 0;
+    font-size: 13px;
+  }
+
+  .ask {
+    font-size: inherit;
+  }
+</style>

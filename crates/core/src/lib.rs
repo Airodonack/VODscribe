@@ -26,6 +26,7 @@ pub mod local;
 pub mod mkv;
 pub mod model;
 pub mod net;
+pub mod newer;
 pub mod peaks;
 pub mod pipeline;
 pub mod playable;

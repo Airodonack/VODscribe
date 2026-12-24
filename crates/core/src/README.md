@@ -37,6 +37,8 @@ One module per subject.
 - `yt-dlp-signing-key.asc`: the key yt-dlp's releases are checked against.
 - `net.rs`: downloads, with stall and cancel handling, carried on from the bytes they had.
 - [`net`](net): its tests of downloads carried on.
+- `newer.rs`: whether a library is marked for a newer version, and isn't to be opened by this one.
+- [`newer`](newer): its tests.
 - `query.rs`: the search box's language, parsed.
 - [`query`](query): its tests.
 - `search.rs`: a query run against what was said and what chat wrote.

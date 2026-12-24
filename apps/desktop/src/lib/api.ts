@@ -661,6 +661,12 @@ export interface Fetched {
   error: string | null;
 }
 
+/** A library marked for a newer version (crates/core `newer::Refused`), with the copy of it from before that version
+ *  upgraded it, by its name in the same folder, if there's one. */
+export interface NewerLibrary {
+  copy: string | null;
+}
+
 /** A typed search's error when a newer one typed came first (vods.rs `OVERTAKEN`): its answer isn't wanted. */
 export const OVERTAKEN = "overtaken by a newer search";
 
@@ -669,6 +675,8 @@ export const api = {
   libraryProblem: () => invoke<string | null>("library_problem"),
   /** Sets the library that won't open aside, so a new one is made on restart; returns its new name. */
   setLibraryAside: () => invoke<string>("set_library_aside"),
+  /** The library being marked for a newer version, and so not opened (recovery.rs); null if it isn't. */
+  newerLibrary: () => invoke<NewerLibrary | null>("newer_library"),
   /** Shows the library's file in the file manager. */
   showLibrary: () => invoke<void>("show_library"),
   setupStatus: () => invoke<SetupStatus>("setup_status"),

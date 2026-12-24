@@ -342,6 +342,12 @@ pub fn newer(path: &Path, sql: &str) {
     conn.execute_batch(&format!("BEGIN; {sql}\n PRAGMA user_version = {format}; COMMIT;")).unwrap();
 }
 
+/// `newer`, with the library marked as only that newer version's to open
+/// (`crate::newer`, "The mark").
+pub fn newer_only(path: &Path, sql: &str) {
+    newer(path, &format!("{sql} PRAGMA application_id = {};", crate::db::MIGRATIONS.len() + 1));
+}
+
 /// The library and settings file a release left, as the upgrade scenarios
 /// keep them (tests/e2e/fixtures: `library-<version>.sqlite`,
 /// `settings-<version>.json`), copied into a folder of the test's own as the

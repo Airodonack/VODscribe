@@ -1217,7 +1217,9 @@ pub(crate) fn clip_from_row(r: &Row, files: &crate::Paths) -> rusqlite::Result<C
 /// brings the schema to version n + 1, and `user_version` is how many have
 /// run. A test builds a library at any version from the first n
 /// (`testkit::library::at_version`); tests/e2e/fixtures/upgrade-matrix.mjs
-/// counts them here.
+/// counts them here. One after which an older version would lose or spoil
+/// something by opening the library says so in its SQL, with its own number:
+/// `PRAGMA application_id = <n>;` (`newer`, "The mark").
 pub(crate) const MIGRATIONS: &[&str] = &[
     SCHEMA,
     MIGRATE_V2,
@@ -1951,6 +1953,7 @@ impl Db {
             // The migrations after 0.5.0's only add, or drop what no version reads (V44, the
             // stretches' `note`), so carry on rather than refuse to start. Going back to a version
             // before 0.5.0 isn't supported: V20, V22 and V23 drop tables and columns it reads.
+            // The app doesn't get here with a library marked for a newer version (`newer`).
             eprintln!("{}: library format {version} is newer than this version knows", path.display());
         }
         tidy_copies(path, COPIES_KEPT_FOR);

@@ -10,6 +10,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 - Unfinished work resumes in the order asked. Resume and Retry put a job last.
 - The GPU add-on carries on after a restart. It shows in the jobs list with Cancel.
 - A partly downloaded GPU add-on can be removed. After a download that failed, Settings shows how much is there and downloads the rest.
+- Libraries needing a newer VODscribe stay closed. When a later version changes yours in a way this one could spoil, this one says so and leaves it alone.
 - Fixes:
   - Marks can't go past the end. A cut, chapter or highlight placed or moved past the end of a video is refused, as one before its start already was.
   - Closing the player no longer stalls. Closing a VOD or switching to another while a timeline thumbnail loaded froze the window briefly, about a quarter second on some videos.
