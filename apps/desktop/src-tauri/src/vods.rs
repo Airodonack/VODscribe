@@ -492,11 +492,12 @@ fn stretches_used(db: &Db, id: i64) -> anyhow::Result<Vec<(f64, f64)>> {
 ///
 /// With `delete_video`, it's erased now: first each stretch other clips use
 /// is realized (`realize_all`); if one can't be (offline, a full disk),
-/// nothing is removed and the answer is why, for the page to ask what then
-/// (otherwise none). With `anyway` too, it's erased without that: the
-/// pieces other clips have of it are holes. Its transcription stops first
-/// (a moment); still stopping after a while, it's erased once it has, by
-/// the sweeper's job. Added back meanwhile, it's left as it is.
+/// nothing is removed, a download of its video begins again, and the answer
+/// is why, for the page to ask what then (otherwise none). With `anyway`
+/// too, it's erased without that: the pieces other clips have of it are
+/// holes. Its transcription stops first (a moment); still stopping after a
+/// while, it's erased once it has, by the sweeper's job. Added back
+/// meanwhile, it's left as it is.
 #[tauri::command]
 pub(crate) async fn delete_vod(
     app: AppHandle,
@@ -506,12 +507,17 @@ pub(crate) async fn delete_vod(
     anyway: Option<bool>,
 ) -> CmdResult<Option<String>> {
     let (delete_video, anyway) = (delete_video.unwrap_or(false), anyway.unwrap_or(false));
+    let downloading = state.db.lock().unwrap().wanted_videos().unwrap_or_default().into_iter().find(|&(v, _)| v == id);
     // Before what's used of it is kept, which waits for the download under way.
     let _ = crate::videos::stop_video(app.clone(), state.clone(), id).await;
     if delete_video && !anyway {
         let handle = app.clone();
         let realized = tauri::async_runtime::spawn_blocking(move || realize_all(&handle, id)).await.map_err(err)?;
         if let Err(e) = realized {
+            // It may stay: its video downloads as before, from its start.
+            if let Some((_, height)) = downloading {
+                let _ = crate::videos::keep_video(app.clone(), state.clone(), id, Some(height)).await;
+            }
             return Ok(Some(format!("{e:#}")));
         }
     }

@@ -47,7 +47,7 @@
     reorderable: boolean;
     ontoggle: () => void;
     onkey: (e: KeyboardEvent) => void;
-    /** Called before the VOD is removed. */
+    /** Called before the VOD is removed (actions.ts `removeEntries`). */
     onremove: () => void;
     /** An action's error, or null when a new action starts. */
     onerror: (message: string | null) => void;

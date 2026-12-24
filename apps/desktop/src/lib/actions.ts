@@ -34,7 +34,7 @@ export type Action = MenuItem & {
 export type Hooks = {
   /** Asks which edit to put it in (AddToEdit.svelte, anchored where the surface is). */
   addToEdit?: () => void;
-  /** Told before a VOD goes: it may be the one open. */
+  /** Told before a VOD goes: it may be the one open (`removeEntries`). */
   onremove?: (vodId: number) => void;
   /** Picked in the library with others (bulk.ts `removeAllSaid`): Remove says how many it takes, and takes them all. */
   removeAll?: RemoveAll;
@@ -150,7 +150,9 @@ export async function confirmRemove(vods: Vod[], gone: Edit[]): Promise<{ delete
  * Removes `vods` and deletes `gone` (edits) once `confirmRemove` says so:
  * one row's Remove, or several picked (bulk.ts). `onremove` is told of each
  * VOD before it goes (it may be the one open), `confirmed` once it's
- * answered. True if they went.
+ * answered. With their videos deleted, a VOD may yet stay (`removeVod`):
+ * `onremove` isn't told, and one that's open closes with the news that it's
+ * gone (App.svelte). True if it was answered to remove them.
  */
 export async function removeEntries(
   vods: Vod[],
@@ -162,7 +164,7 @@ export async function removeEntries(
   confirmed?.();
   for (const edit of gone) await edits.remove(edit.id);
   for (const vod of vods) {
-    onremove?.(vod.id);
+    if (!answer.deleteVideo) onremove?.(vod.id);
     await removeVod(vod, answer.deleteVideo, (message) => toast.error(`Couldn't remove “${vod.title}”: ${message}`));
   }
   return true;

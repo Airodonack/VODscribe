@@ -284,8 +284,8 @@ export function removeAllSaid(entry: Entry, vods: number, gone: number): string 
 
 /**
  * Removes the VODs and edits selected in the library (of `rows`), after one
- * question naming them; `onremove` is told of each VOD before it goes (it
- * may be the one open). Each goes as its row's Remove takes it: a VOD that
+ * question naming them; `onremove` is told of each VOD before it goes, as
+ * `removeEntries` says. Each goes as its row's Remove takes it: a VOD that
  * edits use, with its video or without, as the answer says.
  */
 export async function removeChosenEntries(rows: Row[], onremove: (vodId: number) => void) {

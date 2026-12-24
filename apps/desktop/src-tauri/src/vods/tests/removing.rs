@@ -547,6 +547,36 @@ fn a_stretch_that_cannot_be_kept_removes_nothing_and_says_why() {
     assert_eq!(transcript(&app, vod.id), ["The Eagle has landed"]);
 }
 
+/// A VOD whose video was downloading as it was to be removed with it, and
+/// that stays as what an edit uses couldn't be kept, has that download
+/// still, at the height it was asked at (vods.rs `delete_vod`: "nothing is
+/// removed, a download of its video begins again").
+#[test]
+fn a_stretch_that_cannot_be_kept_has_its_vods_video_downloading_again() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    an_edit(&app, vod.id, 40.0, 50.0);
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    app.invoke("keep_video", json!({ "id": vod.id, "height": 480 })).unwrap();
+    begun.reached();
+    // What an edit uses is fetched, but can't be cut; what's downloaded
+    // from then on is held.
+    app.yt_dlp.holds(&Gate::opened());
+    let (cutting, again) = (Gate::new(), Gate::new());
+    app.ffmpeg.holds_at(0.2, &cutting);
+    app.ffmpeg.fails_at(0.5, "No space left on device");
+    let removing = removing_with_video(&app, vod.id);
+    cutting.reached();
+    app.yt_dlp.holds(&again);
+    cutting.open();
+    let why = removing.join().unwrap().unwrap().expect("why it couldn't be kept");
+    assert!(why.contains("No space left on device"), "the reason given: {why}");
+    assert_eq!(app.db().wanted_videos().unwrap(), [(vod.id, 480)], "its download is gone");
+    again.open();
+    eventually("its video kept", || app.db().vod(vod.id).unwrap().unwrap().media);
+}
+
 /// Removed with its video, a VOD whose footage is on the disk waits for no
 /// other VOD's download, which can take hours: what an edit uses is kept
 /// from it at once (footage.rs `ensure_as`: "On the disk already, it waits

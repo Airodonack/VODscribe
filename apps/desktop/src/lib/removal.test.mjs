@@ -36,17 +36,21 @@ register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 let answer = () => {};
 const fake = {
   api: {
-    deleteVod: () => new Promise((resolve) => (answer = resolve)),
+    /** @param {unknown[]} args */
+    deleteVod: (...args) => (fake.removes.push(args), new Promise((resolve) => (answer = resolve))),
     /** The app's answers to Delete video, in order. @param {number} id @param {boolean} anyway */
     deleteVideo: async (id, anyway) => (fake.deletes.push([id, anyway]), fake.answers.shift() ?? null),
   },
+  /** What each Remove was asked: the VOD, its video too, anyway. @type {unknown[][]} */
+  removes: [],
   /** @type {[number, boolean][]} */
   deletes: [],
   /** @type {(string | null)[]} */
   answers: [],
   /** @type {string[][]} */
   asked: [],
-  choice: "Keep the video",
+  /** The button pressed; null for the last one, or Escape (ask.ts `choose`). @type {string | null} */
+  choice: null,
   /** @type {{ title: string }[]} */
   edits: [],
 };
@@ -109,4 +113,27 @@ test("a video whose used footage can't be kept is deleted only if it's said to g
   assert.deepEqual(await chosen("Keep the video", "No space left on device"), [[7, false]]);
   assert.deepEqual(await chosen("Keep the video", null), [[7, false]]);
   assert.deepEqual(fake.asked, [], "asked though it was deleted");
+});
+
+// removal.svelte.ts `removeVod`: "nothing is removed yet and it asks again what to do: called off there, the VOD
+// stays". Its last button was "Keep the video", and Escape is that button: the VOD went all the same.
+test("a VOD whose stretches in edits can't be kept stays if the question is called off", async () => {
+  const vod = /** @type {any} */ ({ id: 7, title: "A talk" });
+  Object.assign(fake, { removes: [], asked: [], choice: null, edits: [] });
+  const removed = removeVod(vod, true, () => assert.fail("no error was given"));
+  answer("No space left on device");
+  await settle();
+  // Whatever it asked for after, had it gone on.
+  answer(null);
+  await removed;
+  assert.deepEqual(fake.removes, [[7, true, false]], "removed though it was called off");
+  assert.ok(!removing.has(7), "still shown being removed");
+  assert.deepEqual(fake.asked, [
+    [
+      "The stretches of “A talk” couldn't be kept: No space left on device. Deleting the video anyway leaves gaps in them.",
+      "Try again",
+      "Delete anyway",
+      "Keep the VOD",
+    ],
+  ]);
 });

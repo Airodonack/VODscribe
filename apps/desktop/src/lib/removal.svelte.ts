@@ -33,8 +33,9 @@ export function inEdits(vodId: number, before: string, after: string): string {
 /**
  * Removes `vod` (asked already), its video too if `deleteVideo`: then the
  * stretches edits use are kept as videos of their own first ("realized"),
- * and if that fails (offline, a full disk) it asks again what to do. An
- * error is given to `onerror`.
+ * and if that fails (offline, a full disk) nothing is removed yet and it
+ * asks again what to do: called off there, the VOD stays. An error is given
+ * to `onerror`.
  */
 export async function removeVod(vod: Vod, deleteVideo: boolean, onerror: (message: string) => void): Promise<void> {
   removing.add(vod.id);
@@ -53,14 +54,16 @@ export async function removeVod(vod: Vod, deleteVideo: boolean, onerror: (messag
       return;
     }
     const answer = await choose(
-      `The stretches of “${vod.title}”${inEdits(vod.id, " in ", "")} couldn't be kept: ${unkept} Deleting the video anyway leaves gaps in them.`,
+      `The stretches of “${vod.title}”${inEdits(vod.id, " in ", "")} couldn't be kept: ${unkept.replace(/[^.!?]$/, "$&.")} Deleting the video anyway leaves gaps in them.`,
       "Try again",
       "Delete anyway",
-      "Keep the video",
+      "Keep the VOD",
     );
     if (answer === "Delete anyway") anyway = true;
-    // Kept: removed from the library only.
-    else if (answer !== "Try again") deleteVideo = false;
+    else if (answer !== "Try again") {
+      removing.delete(vod.id);
+      return;
+    }
   }
 }
 

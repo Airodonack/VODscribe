@@ -308,6 +308,20 @@ test("a long pick names two of what it says and how many more", async () => {
   assert.match(text, /“VOD 1” and “VOD 2” have .* Nothing uses “VOD 3”, “VOD 4” and 2 more: their transcripts /);
 });
 
+// removal.svelte.ts `removeVod`: "if that fails (offline, a full disk) nothing is removed yet and it asks again what to
+// do: called off there, the VOD stays". Its page had closed by then.
+test("a VOD is closed before it goes, unless it may stay as what edits use can't be kept", async () => {
+  const closed = async (/** @type {string} */ answer) => {
+    const ids = /** @type {number[]} */ ([]);
+    Object.assign(fake, { answer, removed: [] });
+    fake.removal = (vods) => ({ vods: vods.map((id) => ({ id, users: [BEST] })), clips: 0, kept: [] });
+    await removeEntries([vod(1)], [], { onremove: (id) => void ids.push(id) });
+    return [fake.removed, ids];
+  };
+  assert.deepEqual(await closed(REMOVE), [["1"], [1]]);
+  assert.deepEqual(await closed(DELETE), [["with its video 1"], []]);
+});
+
 test("nothing is asked or removed when the app can't say what would go", async () => {
   fake.answer = "Remove";
   fake.removal = () => Promise.reject("The library is busy.");
