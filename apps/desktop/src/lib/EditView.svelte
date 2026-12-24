@@ -398,20 +398,21 @@
   });
 
   /** Moves the piece at the playhead a place earlier (-1) or later (1), the
-   *  playhead with it, so pressing again moves it on. */
-  async function moveCurrent(by: -1 | 1) {
-    const piece = atNow?.piece;
-    if (!piece) return;
-    const unit = unitOf(piece);
-    const units = unitsBeside(piece);
-    const index = units.indexOf(unit);
-    if (index + by < 0 || index + by >= units.length) return;
-    const into = now - (segments.find((s) => unitOf(s.piece) === unit)?.at ?? now);
-    if (await edits.move(unit, index + by)) {
-      const first = segments.find((s) => unitOf(s.piece) === unit);
-      if (first) seekTo(first.at + into);
-    }
-  }
+   *  playhead with it, so pressing again moves it on, once it's there. */
+  const moveCurrent = (by: -1 | 1) =>
+    void edits.inTurn(async () => {
+      const piece = atNow?.piece;
+      if (!piece) return;
+      const unit = unitOf(piece);
+      const units = unitsBeside(piece);
+      const index = units.indexOf(unit);
+      if (index + by < 0 || index + by >= units.length) return;
+      const into = now - (segments.find((s) => unitOf(s.piece) === unit)?.at ?? now);
+      if (await edits.move(unit, index + by)) {
+        const first = segments.find((s) => unitOf(s.piece) === unit);
+        if (first) seekTo(first.at + into);
+      }
+    });
 
   /** Split: a cut at both ends of the selection, else one here (or
    *  the one here taken away), as on a VOD. A delete at one makes it real. */

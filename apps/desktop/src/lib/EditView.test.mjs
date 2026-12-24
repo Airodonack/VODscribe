@@ -7,7 +7,7 @@ import { register } from "node:module";
 import { afterEach, test } from "node:test";
 
 /** What a spec looks at in it. */
-const look = `{ lane: () => lane, pending: () => pending, togglePlay, seekTo,
+const look = `{ lane: () => lane, pending: () => pending, togglePlay, seekTo, moveCurrent,
   sized: () => (hostSize = { width: 640, height: 360 }) }`;
 const component = "export default function Part() {}";
 const fakes = {
@@ -66,6 +66,7 @@ const app = {
   1: [{ id: 11, vod_id: 7, start: 0, end: 60 }],
   2: [{ id: 21, vod_id: 7, start: 60, end: 120 }],
   3: [],
+  4: [41, 42, 43].map((id, i) => ({ id, vod_id: 7, start: i * 60, end: i * 60 + 60 })),
 };
 /** @param {number} id */
 const edit = (id) => ({
@@ -92,6 +93,10 @@ const status = (time, playing) => ({ seq: ++seq, time, playing, running: playing
 const commands = {
   list_edits: () => Object.keys(app).map((id) => edit(Number(id))),
   get_edit: ({ id }) => ({ edit: edit(id), pieces: app[id] }),
+  move_piece({ id, index }) {
+    app[4] = app[4].filter((p) => p.id !== id).toSpliced(index, 0, ...app[4].filter((p) => p.id === id));
+    return commands.get_edit({ id: 4 });
+  },
   player_available: () => true,
   player_open_edit({ id, at }) {
     asked.push(`open ${id} at ${at}`);
@@ -219,4 +224,16 @@ test("where an edit waits for footage isn't shown on the next one while that's p
   await settle();
   commands.player_plan = plan;
   assert.deepEqual(look.pending(), []);
+});
+
+// Source: EditView.svelte `moveCurrent`: "so pressing again moves it on, once it's there".
+test("the piece at the playhead moved twice quickly moves two places", async () => {
+  const look = await open(4);
+  look.moveCurrent(1);
+  look.moveCurrent(1);
+  await settle();
+  assert.deepEqual(
+    look.lane().map((/** @type {{ id: number }} */ band) => band.id),
+    [42, 43, 41],
+  );
 });
