@@ -36,7 +36,7 @@ use windows::core::{PCWSTR, w};
 
 use crate::compose::{self, SurfacePainter};
 use crate::decode::{Frame, Layout};
-use crate::{Overlay, Rect};
+use crate::{Overlay, Rect, View};
 
 /// The surface in the app's window, to tell what to show.
 #[derive(Clone)]
@@ -63,6 +63,8 @@ struct Inner {
     /// size, as last set.
     at: Option<(i32, i32)>,
     size: (u32, u32),
+    /// The window's pixels to each of the page's, as the box was last set.
+    scale: f64,
     /// Paints done, and the time they took in all (for measuring).
     painted: (u64, std::time::Duration),
 }
@@ -231,6 +233,7 @@ impl Screen {
             painter: Some(painter),
             at: Some((-1, -1)),
             size: (1, 1),
+            scale: 1.0,
             painted: Default::default(),
         };
         let inner = Arc::new(Mutex::new(inner));
@@ -283,9 +286,18 @@ impl Screen {
     /// Shows the picture in `rect` (none: nowhere), from any thread: the
     /// window moves to that box.
     pub fn set(&self, rect: Option<Rect>) {
+        self.set_measured(rect, None);
+    }
+
+    /// As `set`, for a box in the page's own pixels, which it measured when it
+    /// was as `view` says: it knows how many of the window's each is. That
+    /// isn't the screen's scale alone, as WebView2 zooms the page by the text
+    /// size set in Windows too.
+    pub fn set_measured(&self, rect: Option<Rect>, view: Option<View>) {
         let mut inner = self.inner.lock().unwrap();
         // SAFETY: the app's window, there while the screen is.
-        let scale = unsafe { GetDpiForWindow(HWND(inner.parent as *mut _)) } as f64 / 96.0;
+        let dpi = unsafe { GetDpiForWindow(HWND(inner.parent as *mut _)) };
+        let scale = view.map_or(dpi as f64 / 96.0, |view| view.ratio);
         let Some(r) = rect else {
             // Nowhere: hidden, till a box comes.
             inner.at = None;
@@ -303,12 +315,7 @@ impl Screen {
             };
             return;
         };
-        let (x, y, w, h) = (
-            (r.x * scale).round() as i32,
-            (r.y * scale).round() as i32,
-            (r.width * scale).round().max(1.0) as i32,
-            (r.height * scale).round().max(1.0) as i32,
-        );
+        let (x, y, w, h) = r.pixels(scale);
         let order = if inner.under { HWND_BOTTOM } else { HWND_TOP };
         // SAFETY: moving a window the screen made; fine from any thread.
         let _ = unsafe {
@@ -316,6 +323,7 @@ impl Screen {
         };
         inner.at = Some((x, y));
         inner.size = (w as u32, h as u32);
+        inner.scale = scale;
         inner.paint();
     }
 
@@ -352,10 +360,7 @@ impl Screen {
 impl Inner {
     fn paint(&mut self) {
         let (size, frame, overlay) = (self.size, self.frame.clone(), self.overlay.clone());
-        // Device pixels to the page's CSS pixels.
-        // SAFETY: the app's window, there while the screen is.
-        let scale = unsafe { GetDpiForWindow(HWND(self.parent as *mut _)) } as f64 / 96.0;
-        let overlay = overlay.as_deref().map(|o| (o, scale));
+        let overlay = overlay.as_deref().map(|o| (o, self.scale));
         let began = std::time::Instant::now();
         match &mut self.painter {
             Some(Draw::Gpu(painter)) => {

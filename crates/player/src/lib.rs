@@ -46,6 +46,45 @@ impl Rect {
             && self.width >= 0.0
             && self.height >= 0.0
     }
+
+    /// It in whole pixels, `scale` of them to each of the page's: x, y, width
+    /// and height (one at least). Each edge goes to the nearest pixel, so
+    /// what's put there ends where the page's box does.
+    pub fn pixels(&self, scale: f64) -> (i32, i32, i32, i32) {
+        let edge = |v: f64| (v * scale).round() as i32;
+        let (x, y) = (edge(self.x), edge(self.y));
+        (x, y, (edge(self.x + self.width) - x).max(1), (edge(self.y + self.height) - y).max(1))
+    }
+}
+
+/// The page as it was when it measured a box.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    /// Its size, in its own (CSS) pixels.
+    pub width: f64,
+    pub height: f64,
+    /// How many of the screen's pixels each of those is (`devicePixelRatio`):
+    /// the screen's scale, times the size of text where the desktop has it
+    /// set larger, as WebKitGTK and WebView2 zoom the page by that.
+    pub ratio: f64,
+}
+
+impl View {
+    /// Whether it's a page there could be: one with a size, whose pixels
+    /// aren't so many of the screen's that no box in it could be placed.
+    pub fn sane(&self) -> bool {
+        self.width >= 0.0 && self.height >= 0.0 && self.ratio > 0.0 && self.ratio <= 64.0
+    }
+
+    /// How many of the pixels of the window's view it's in each of its own
+    /// is, the view being `size` of them now and each `scale` of the
+    /// screen's. None if the view had another size when the page measured.
+    pub fn zoom(&self, size: (f64, f64), scale: f64) -> Option<f64> {
+        let zoom = self.ratio / scale;
+        // The page says its size in whole pixels of its own.
+        let fills = |page: f64, view: f64| (page * zoom - view).abs() <= zoom.max(1.0);
+        (fills(self.width, size.0) && fills(self.height, size.1)).then_some(zoom)
+    }
 }
 
 /// An image drawn over the picture (captions, notes): `pixels` is `size.0`

@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 
 use tauri::Manager;
-use vodscribe_player::Rect;
+use vodscribe_player::{Rect, View};
 
 use crate::AppHandle;
 
@@ -79,19 +79,21 @@ pub(crate) fn show(app: &AppHandle, frame: Option<std::sync::Arc<vodscribe_playe
 /// corner (none when no player is open), and whether the picture goes under
 /// the page there (a site's player in the page over it: `screen_under`
 /// says where it can) or over it (as for a file).
-/// `view` is the page's size in CSS pixels when it measured the box.
+/// `view` is the page as it was when it measured the box.
 #[tauri::command]
-pub(crate) fn set_screen(app: AppHandle, rect: Option<Rect>, under: Option<bool>, view: Option<(f64, f64)>) {
+pub(crate) fn set_screen(app: AppHandle, rect: Option<Rect>, under: Option<bool>, view: Option<View>) {
     let rect = rect.filter(Rect::sane);
+    let view = view.filter(View::sane);
     if let Some(screen) = app.state::<Screen>().0.lock().unwrap().as_ref() {
         screen.set_under(under.unwrap_or(false));
-        #[cfg(target_os = "linux")]
-        screen.set_measured(rect, view);
-        #[cfg(not(target_os = "linux"))]
+        // On macOS the page's pixels are its view's, whatever the screen's.
+        #[cfg(target_os = "macos")]
         {
             let _ = view;
             screen.set(rect);
         }
+        #[cfg(not(target_os = "macos"))]
+        screen.set_measured(rect, view);
     }
 }
 

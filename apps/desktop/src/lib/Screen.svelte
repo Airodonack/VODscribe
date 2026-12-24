@@ -25,7 +25,7 @@
 
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api } from "./api";
+  import { api, pageView } from "./api";
   import * as overlay from "./screenOverlay";
 
   // `hidden`: no surface yet (the player has no frame to show), so the
@@ -147,10 +147,11 @@
     // Counted up at each change, so a still that comes after the panel's
     // gone again doesn't hide the surface.
     let seq = 0;
-    // What was sent, with the page's size it was measured at: the box goes
-    // again when only the page's size changed, as the app leaves out a box
-    // measured at a size the window's view no longer has (present_linux.rs).
-    const key = (rect: object | null) => JSON.stringify(rect && [rect, innerWidth, innerHeight]);
+    // What was sent, with the page it was measured in: the box goes again
+    // when only that changed. The app leaves out a box measured at a size the
+    // window's view no longer has (present_linux.rs), and on a screen of
+    // another scale the same box is other pixels.
+    const key = (rect: object | null) => JSON.stringify(rect && [rect, pageView()]);
     const overlaps = (a: DOMRect, b: DOMRect) =>
       a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
     const report = () => {

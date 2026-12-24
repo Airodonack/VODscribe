@@ -43,7 +43,7 @@ use x11_dl::xlib;
 use crate::compose::{self, SurfacePainter};
 use crate::decode::Frame;
 use crate::say::say;
-use crate::{Overlay, Rect};
+use crate::{Overlay, Rect, View};
 
 /// The surface in the app's window, to tell what to show.
 #[derive(Clone)]
@@ -54,8 +54,8 @@ pub struct Screen {
 
 struct Inner {
     rect: Option<Rect>,
-    /// The page's size in CSS pixels when it measured `rect`, if it said.
-    measured_in: Option<(f64, f64)>,
+    /// The page when it measured `rect`, if it said.
+    measured_in: Option<View>,
     /// Where the surface is, in the window's surface.
     placed: Option<Place>,
     /// Taken off the screen, as it would cover the whole window (Wayland:
@@ -127,14 +127,14 @@ impl Screen {
         self.set_measured(rect, None);
     }
 
-    /// As `set`, for a box the page measured when it was `size` (CSS
-    /// pixels): a box measured at another size than the page's view has
-    /// now is left out (`Inner::place`).
-    pub fn set_measured(&self, rect: Option<Rect>, size: Option<(f64, f64)>) {
+    /// As `set`, for a box in the page's own pixels, which it measured when it
+    /// was as `view` says: a box measured at another size than the page's view
+    /// has now is left out (`Inner::place`).
+    pub fn set_measured(&self, rect: Option<Rect>, view: Option<View>) {
         {
             let mut inner = self.inner.lock().unwrap();
             inner.rect = rect;
-            inner.measured_in = size;
+            inner.measured_in = view;
         }
         self.place_soon();
     }
@@ -234,25 +234,17 @@ impl Inner {
         // Such a box is left out, and the surface stays where it was till the
         // page's box for its view's size comes, unless it covers the whole
         // window there (`keep_window_clear`).
-        let view = (anchor.allocated_width() as f64, anchor.allocated_height() as f64);
-        if let Some(size) = self.measured_in
-            && ((size.0 - view.0).abs() > 1.0 || (size.1 - view.1).abs() > 1.0)
-        {
+        let size = (anchor.allocated_width() as f64, anchor.allocated_height() as f64);
+        let scale = toplevel.scale_factor().max(1);
+        let Some(zoom) = self.measured_in.map_or(Some(1.0), |page| page.zoom(size, scale as f64)) else {
             self.keep_window_clear(&toplevel);
             return Ok(());
-        }
+        };
         let window = toplevel.window().context("the window isn't realized")?;
         // The box in the window's surface: GTK's widget coordinates in a
         // toplevel are its surface's (decorations and shadow included).
-        let (ax, ay) = anchor.translate_coordinates(&toplevel, 0, 0).context("the anchor isn't in its window")?;
-        let scale = toplevel.scale_factor().max(1);
-        let mut place = Place {
-            x: ax + rect.x.round() as i32,
-            y: ay + rect.y.round() as i32,
-            width: rect.width.round() as i32,
-            height: rect.height.round() as i32,
-            scale,
-        };
+        let at = anchor.translate_coordinates(&toplevel, 0, 0).context("the anchor isn't in its window")?;
+        let mut place = Place::of(rect, zoom, at, scale);
         match self.drawn.as_mut() {
             Some(drawn) => drawn.native.place(place),
             None => {
@@ -306,7 +298,7 @@ impl Inner {
         let Some(drawn) = self.drawn.as_mut() else { return };
         let began = std::time::Instant::now();
         // Device pixels to the page's CSS pixels.
-        let scale = self.rect.map_or(1.0, |r| self.size.0 as f64 / r.width.max(1.0));
+        let scale = self.placed.map_or(1.0, |p| p.scale as f64 * p.zoom);
         let overlay = self.overlay.as_deref().map(|o| (o, scale));
         if let Err(e) = drawn.paint(self.size, self.frame.as_deref(), overlay) {
             // Nothing shows in the box till it's next placed, when the
@@ -329,6 +321,16 @@ struct Place {
     width: i32,
     height: i32,
     scale: i32,
+    /// Logical pixels to each of the page's (`View::zoom`).
+    zoom: f64,
+}
+
+impl Place {
+    /// The page's box `rect`, in a view that starts at `anchor`.
+    fn of(rect: Rect, zoom: f64, anchor: (i32, i32), scale: i32) -> Place {
+        let (x, y, width, height) = rect.pixels(zoom);
+        Place { x: anchor.0 + x, y: anchor.1 + y, width, height, scale, zoom }
+    }
 }
 
 /// The native surface and the drawing on it. The drawing goes first: its
