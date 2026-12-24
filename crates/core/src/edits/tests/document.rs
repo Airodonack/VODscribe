@@ -1989,6 +1989,21 @@ fn an_edits_highlight_stops_at_its_vods_end_and_stays_in_the_edit() {
     }
 }
 
+/// An imported mark moved in an edit is the user's from then on, as one moved
+/// in its VOD is (edits.rs `Db::move_mark_to`; db.rs `move_mark`).
+#[test]
+fn an_imported_mark_moved_in_an_edit_is_the_users() {
+    let (db, vod, edit) = with_edit();
+    db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
+    let imported = MarkDetail { source: crate::annotations::SOURCE.into(), ..MarkDetail::default() };
+    let at = Flicks::from_seconds(12.0);
+    let mark = db.insert_mark_with(edit, vod, "chapter", at, Some("Start"), &imported).unwrap();
+    assert!(db.move_mark_to(mark, vod, 13.0).unwrap());
+    let marks = db.clip_marks(edit).unwrap();
+    let moved = &marks[0].1;
+    assert_eq!((moved.at.seconds(), moved.detail.source.as_str()), (13.0, crate::db::USER_MARK));
+}
+
 /// Moving a mark that's gone says so (edits.rs `Db::move_mark_to`: "false if
 /// it's gone").
 #[test]

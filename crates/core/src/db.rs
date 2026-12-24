@@ -2776,20 +2776,17 @@ impl Db {
         let vod = self.conn.query_row("SELECT vod_id FROM marks WHERE id = ?1", [id], |r| r.get(0)).optional()?;
         let Some(vod) = vod else { return Ok(false) };
         crate::clips::check_mark(start, self.vod_duration(vod)?).map_err(anyhow::Error::msg)?;
-        self.change_mark(id, |db| {
-            db.put_mark_at(id, vod, start, 0.0)?;
-            db.conn.execute("UPDATE marks SET source = ?2 WHERE id = ?1", params![id, USER_MARK])?;
-            Ok(())
-        })
+        self.change_mark(id, |db| db.put_mark_at(id, vod, start, 0.0))
     }
 
-    /// Puts mark `id` on moment `at` (seconds) of VOD `vod_id`. An imported
-    /// highlight goes whole, its end as far after it as it was: it stops where
-    /// its end meets the VOD's, if the VOD's length is known (0 isn't one:
-    /// `clips::check_mark`), though not before `from`, where what it's put in
-    /// begins. One past the VOD's end already goes no further on. An end that
-    /// isn't after its start (0.7.3 left it behind) stays where it is, so
-    /// moving the mark back before it mends it.
+    /// Puts mark `id` on moment `at` (seconds) of VOD `vod_id`, the user's from
+    /// then on, as they moved it there. An imported highlight goes whole, its
+    /// end as far after it as it was: it stops where its end meets the VOD's,
+    /// if the VOD's length is known (0 isn't one: `clips::check_mark`), though
+    /// not before `from`, where what it's put in begins. One past the VOD's end
+    /// already goes no further on. An end that isn't after its start (0.7.3
+    /// left it behind) stays where it is, so moving the mark back before it
+    /// mends it.
     pub(crate) fn put_mark_at(&self, id: i64, vod_id: i64, at: f64, from: f64) -> Result<()> {
         let (in_vod, was, mut end): (i64, i64, Option<i64>) =
             self.conn.query_row("SELECT vod_id, at, end_at FROM marks WHERE id = ?1", [id], |r| {
@@ -2805,8 +2802,8 @@ impl Db {
             end = Some(at + length);
         }
         self.conn.execute(
-            "UPDATE marks SET vod_id = ?2, at = ?3, end_at = ?4 WHERE id = ?1",
-            params![id, vod_id, at, end],
+            "UPDATE marks SET vod_id = ?2, at = ?3, end_at = ?4, source = ?5 WHERE id = ?1",
+            params![id, vod_id, at, end, USER_MARK],
         )?;
         Ok(())
     }

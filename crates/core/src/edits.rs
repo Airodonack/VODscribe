@@ -1716,8 +1716,8 @@ impl Db {
     }
 
     /// Moves mark `id` of an edit to VOD `vod_id`'s moment `at` (seconds of
-    /// it), as `changing_mark`, a highlight whole (`put_mark_at`); false if
-    /// it's gone.
+    /// it), as `changing_mark`, a highlight whole and the user's from then on
+    /// (`put_mark_at`); false if it's gone.
     pub fn move_mark_to(&self, id: i64, vod_id: i64, at: f64) -> Result<bool> {
         self.changing_mark(id, |db, pieces| {
             // No earlier than what plays it there begins: a highlight stopped
