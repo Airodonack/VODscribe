@@ -57,6 +57,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Closing a dialog no longer stalls video. On Linux, each dialog over the player froze the window for up to half a second.
   - Video plays under Wayland without Vulkan. The window stopped changing, or froze, once a video was opened.
   - Older graphics cards show the picture. On Linux, one with no Vulkan and an OpenGL before 4.3 played video black, with sound.
+  - Paused video redraws after screen changes. A seek or a caption just after the screen's mode changed could leave the old picture.
   - Driver updates no longer freeze video. On Windows, once the graphics driver had restarted, the player showed one still, with the sound going on, until VODscribe was started again.
   - Recordings without a length open. One from a browser, or from a program that was closed or crashed while recording, couldn't be played, cut or put in an edit.
   - Recordings without picture play as sound. A browser's or a call's in a .webm, .mp4, .mkv or .mov file, with no video in it, neither played nor made clips.

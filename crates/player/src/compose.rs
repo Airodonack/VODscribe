@@ -661,9 +661,9 @@ impl SurfacePainter {
         Tried::Failed(wrong)
     }
 
-    /// Paints, or leaves it to the next paint where the window is hidden,
-    /// busy or out of date (its display or size changed under it: it's set up
-    /// again).
+    /// Paints, or leaves it to the next paint where the window is hidden or
+    /// busy. One that's out of date (its display or size changed under it) is
+    /// set up again first.
     fn try_paint(&mut self, size: (u32, u32), frame: Option<&Frame>, overlay: Option<(&Overlay, f64)>) -> Tried {
         let (width, height) = decode::within(size.0.max(1), size.1.max(1), self.largest);
         let overlay = overlay.map(|(o, scale)| (o, scale * width as f64 / size.0.max(1) as f64));
@@ -672,15 +672,18 @@ impl SurfacePainter {
             self.config.height = height;
             self.surface.configure(self.compositor.device(), &self.config);
         }
-        let output = match self.surface.get_current_texture() {
+        let mut current = self.surface.get_current_texture();
+        if matches!(current, wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost) {
+            // Once more at once, here too.
+            self.surface.configure(self.compositor.device(), &self.config);
+            current = self.surface.get_current_texture();
+        }
+        let output = match current {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(self.compositor.device(), &self.config);
-                return Tried::Skipped;
-            }
             // For an error, which is told, or a lost device.
             wgpu::CurrentSurfaceTexture::Validation => return Tried::Gone("nothing to draw in".into()),
-            // Hidden, or the screen is busy: the next frame draws.
+            // Hidden, the screen is busy, or its display is still changing:
+            // the next frame draws.
             _ => return Tried::Skipped,
         };
         let view = output.texture.create_view(&Default::default());
