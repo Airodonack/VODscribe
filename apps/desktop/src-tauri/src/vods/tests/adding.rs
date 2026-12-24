@@ -735,14 +735,32 @@ fn a_second_refresh_of_a_vod_under_way_does_nothing_and_another_vods_goes_ahead(
 /// The file picker offers the extensions VODscribe plays, and a file of each
 /// is added (vods.rs `media_extensions`: "The file extensions VODscribe
 /// accepts, for the file picker"). Decided for 0.7.4: the test pins
-/// today's list.
+/// today's list. On Linux, whose picker tells capitals from small letters, a
+/// camera's .MP4 is offered too ("each is a pattern that takes both").
 #[test]
 fn the_file_picker_takes_the_extensions_vodscribe_plays() {
     let app = TestApp::new();
     let offered = app.invoke("media_extensions", json!({})).unwrap();
     let today =
         ["mp4", "m4v", "mkv", "webm", "mov", "avi", "ts", "flv", "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus"];
-    assert_eq!(offered, json!(today));
+    let either = [
+        "[mM][pP]4",
+        "[mM]4[vV]",
+        "[mM][kK][vV]",
+        "[wW][eE][bB][mM]",
+        "[mM][oO][vV]",
+        "[aA][vV][iI]",
+        "[tT][sS]",
+        "[fF][lL][vV]",
+        "[mM][pP]3",
+        "[mM]4[aA]",
+        "[aA][aA][cC]",
+        "[wW][aA][vV]",
+        "[fF][lL][aA][cC]",
+        "[oO][gG][gG]",
+        "[oO][pP][uU][sS]",
+    ];
+    assert_eq!(offered, if cfg!(target_os = "linux") { json!(either) } else { json!(today) });
     let names = today.iter().map(|ext| format!("File.{ext}")).collect::<Vec<_>>();
     let (_dir, files) = user_files(&names.iter().map(String::as_str).collect::<Vec<_>>(), &Media::video(60.0));
     let added = add_files(&app, &files);

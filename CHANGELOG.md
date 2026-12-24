@@ -281,6 +281,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Removed VODs' videos aren't downloaded either. One asked for just as its VOD was removed came down all the same.
   - Removing during transcription deletes the video. A VOD an edit used, removed with its video while being transcribed, kept its video and files.
   - Kept stretches keep spaces between words. An edit's transcript ran them together after its VOD was removed with its video, and transcribed stretches kept since 0.5.0 are put right.
+  - Linux's file picker shows capital extensions. A video whose name ends in .MP4 or .MOV, as cameras write them, was hidden.
   - Removing deletes a dropped video's copy. A video received from another app and removed with its file could stay on this computer until the next start.
   - Dropped files save to network drives. On a Mac whose home folder is on one, a file from another app could be refused.
   - Play and transcription share one download. On sites without their own player, the video comes down once.

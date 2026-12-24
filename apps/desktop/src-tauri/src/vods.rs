@@ -374,10 +374,16 @@ pub(crate) async fn open_file(app: AppHandle, state: State<'_, AppState>, id: i6
     crate::system::open(&app, Path::new(&source))
 }
 
-/// The file extensions VODscribe accepts, for the file picker.
+/// The file extensions VODscribe accepts, for the file picker. Linux's tells
+/// capitals from small letters, and hid a camera's .MP4: there each is a
+/// pattern that takes both (`[mM][pP]4`), as GTK and the desktop portals read them.
 #[tauri::command]
-pub(crate) async fn media_extensions() -> CmdResult<Vec<&'static str>> {
-    Ok(local::MEDIA_TYPES.iter().map(|(ext, _)| *ext).collect())
+pub(crate) async fn media_extensions() -> CmdResult<Vec<String>> {
+    let either = |c: char| match c.is_ascii_alphabetic() && cfg!(target_os = "linux") {
+        true => format!("[{c}{}]", c.to_ascii_uppercase()),
+        false => c.to_string(),
+    };
+    Ok(local::MEDIA_TYPES.iter().map(|(ext, _)| ext.chars().map(either).collect()).collect())
 }
 
 /// Shows the file VOD `id` is on this computer as in the system file
