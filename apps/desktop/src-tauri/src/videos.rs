@@ -233,8 +233,7 @@ fn download(app: &AppHandle, id: i64, height: u32, stop: &AtomicBool) -> Result<
     let yt_dlp = tools::find_yt_dlp(&bin).context(fetch::NO_YT_DLP)?;
     let ffmpeg = tools::find_ffmpeg(&bin).context(crate::worker::NO_FFMPEG)?;
     std::fs::create_dir_all(paths.work())?;
-    let media = paths.media();
-    std::fs::create_dir_all(&media)?;
+    std::fs::create_dir_all(paths.media())?;
     // A site without its own player: its video comes as a section of all
     // of it, which plays as it comes in (player.rs `streamed`), then is kept.
     // Where the site's streams can't be read in sections (ffmpeg reads only
@@ -263,10 +262,27 @@ fn download(app: &AppHandle, id: i64, height: u32, stop: &AtomicBool) -> Result<
             }
         }
     }
+    download_whole(app, &vod, height, (&yt_dlp, &ffmpeg), stop)
+}
+
+/// Downloads all of VOD `vod`'s video with `yt_dlp` into the file it's kept
+/// in, resuming any part already there, telling the page how far it is, and
+/// records it (`record`); it plays once it's all in. Fails, with nothing
+/// kept, where it came in a format that doesn't play here.
+fn download_whole(
+    app: &AppHandle,
+    vod: &Vod,
+    height: u32,
+    (yt_dlp, ffmpeg): (&tools::YtDlp, &Path),
+    stop: &AtomicBool,
+) -> Result<()> {
+    let state = app.state::<AppState>();
+    let paths = &state.paths;
+    let id = vod.id;
     let info = paths.source_video_info(id);
     let playable = Playable::load(&paths.playable());
     let selector = playable.selector(height);
-    let wanted = fetch::Wanted::Video { selector: &selector, ffmpeg: &ffmpeg };
+    let wanted = fetch::Wanted::Video { selector: &selector, ffmpeg };
     let mut last = Instant::now();
     let mut report = |progress: f64| {
         if last.elapsed() >= PROGRESS_EVERY {
@@ -276,14 +292,14 @@ fn download(app: &AppHandle, id: i64, height: u32, stop: &AtomicBool) -> Result<
         }
     };
     let result = (|| {
-        fetch::probe(&yt_dlp, &vod.info.url, &info, stop)?;
+        fetch::probe(yt_dlp, &vod.info.url, &info, stop)?;
         let out = paths.source_video_stem(id);
-        fetch::download_or_reprobe(&yt_dlp, &vod.info.url, &info, &out, wanted, stop, &mut report)
+        fetch::download_or_reprobe(yt_dlp, &vod.info.url, &info, &out, wanted, stop, &mut report)
     })();
     let _ = std::fs::remove_file(&info);
     let file = result?;
     // Sites only claim their codecs: kept only if what arrived plays here.
-    let streams = local::codecs(&ffmpeg, &file)?;
+    let streams = local::codecs(ffmpeg, &file)?;
     if !playable.plays(&streams) {
         let _ = std::fs::remove_file(&file);
         let named = [
