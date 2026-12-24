@@ -41,7 +41,10 @@ pub fn get(url: &str, dir: &Path) -> Result<(Vec<u8>, &'static str)> {
     }
     let stem = net::hex(&Sha256::digest(url.as_bytes())[..16]);
     for ext in crate::thumbs::IMAGE_EXTS {
-        if let Ok(bytes) = fs::read(dir.join(format!("{stem}.{ext}"))) {
+        // (A power cut just after it was kept can leave a file with nothing in it.)
+        if let Ok(bytes) = fs::read(dir.join(format!("{stem}.{ext}")))
+            && crate::thumbs::image_ext(&bytes).is_some()
+        {
             return Ok((bytes, crate::thumbs::ext_mime(ext)));
         }
     }

@@ -111,6 +111,22 @@ fn an_emote_that_cannot_be_kept_is_shown_all_the_same() {
     assert_eq!(kept(&dir), [name], "left half written");
 }
 
+/// A copy a power cut left empty, or as zeros, isn't the image: it's fetched
+/// again, and that one kept (emotes.rs `get`: "A power cut just after it was
+/// kept can leave a file with nothing in it").
+#[test]
+fn a_copy_with_nothing_in_it_is_fetched_again() {
+    let (net, dir) = (Net::new(), crate::TempDir::new("emotes-cut-short"));
+    for (name, left) in [("empty", vec![]), ("zeros", vec![0; PNG.len()])] {
+        let url = link(name);
+        net.serves(&url, PNG);
+        let copy = dir.join(format!("{}.png", net::hex(&Sha256::digest(url.as_bytes())[..16])));
+        fs::write(&copy, left).unwrap();
+        assert_eq!(get(&url, &dir).unwrap(), (PNG.to_vec(), "image/png"), "{name}");
+        assert_eq!(fs::read(&copy).unwrap(), PNG, "{name}, kept");
+    }
+}
+
 /// What a CDN answers that isn't an image is refused and not kept, so it's
 /// asked for again next time (emotes.rs `get`: "That emote isn't an image.").
 #[test]
