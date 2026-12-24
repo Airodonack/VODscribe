@@ -11,6 +11,8 @@
 // After an add (or a refresh that finds newer ones), what's done goes by
 // Settings › Privacy (`use_vodscription`): offered, used with a toast, or
 // left for the gift button; the offer's "Don't ask again" keeps the answer.
+// One that would replace a transcript made on this computer is offered even
+// where they're used unasked: the offer says so, and there's no undo.
 // The gift button and the row menu's checks always offer, so whoever asks
 // sees what they'd get.
 
@@ -30,6 +32,9 @@ export interface Offered {
   unasked: string | null;
 }
 
+/** The longest between a double click's two clicks, in milliseconds. */
+const DOUBLE_CLICK = 500;
+
 class Offers {
   /** The offer shown, if any. */
   shown = $state<Offered | null>(null);
@@ -38,16 +43,19 @@ class Offers {
   /** The file host being asked, for the gift button. */
   asking = $state(false);
   error = $state<string | null>(null);
+  /** When Use put up the warning that a transcript made here goes (`performance.now()`). */
+  #warnedAt = -Infinity;
 
   /** Offers `vod`'s annotations, as last found, unless something else is
    *  offered already. Just added (or refreshed), it goes by the setting:
-   *  used with no offer, or not offered (its gift button still offers them). */
+   *  used with no offer (unless they'd replace a transcript made here), or
+   *  not offered (its gift button still offers them). */
   async offer(vod: Vod, afterAdd: boolean, unasked: string | null = null) {
     if (afterAdd) {
       await settings.load();
       const found = foundVodscription(settings.value);
       if (found === "never") return;
-      if (found === "always") return this.#useUnasked(vod);
+      if (found === "always" && (await this.#useUnasked(vod))) return;
     }
     if (this.shown) return;
     const offer = await api.annotationsOffer(vod.id).catch(() => null);
@@ -61,13 +69,15 @@ class Offers {
 
   /** Uses `vod`'s annotations with no offer ("Use it" in Settings › Privacy),
    *  unless it has the latest already, and says so in a toast naming it. No
-   *  undo: an import forgets the VOD's history (the app's annotations.rs). */
-  async #useUnasked(vod: Vod) {
-    if (this.#usingUnasked.has(vod.id)) return;
+   *  undo: an import forgets the VOD's history (the app's annotations.rs).
+   *  False when they'd replace a transcript made here: that's for an offer. */
+  async #useUnasked(vod: Vod): Promise<boolean> {
+    if (this.#usingUnasked.has(vod.id)) return true;
     this.#usingUnasked.add(vod.id);
     try {
       const offer = await api.annotationsOffer(vod.id);
-      if (offer.available !== "available" || offer.up_to_date) return;
+      if (offer.available !== "available" || offer.up_to_date) return true;
+      if (offer.local_transcript) return false;
       await api.fetchAnnotations(vod.id);
       toast.show(`Found a VODscription for “${vod.title}”, and used it.`);
     } catch (e) {
@@ -75,10 +85,12 @@ class Offers {
     } finally {
       this.#usingUnasked.delete(vod.id);
     }
+    return true;
   }
 
   #show(offered: Offered) {
     this.error = null;
+    this.#warnedAt = -Infinity;
     this.shown = offered;
   }
 
@@ -145,12 +157,24 @@ class Offers {
 
   /** Use, and with `hide` ("Don't ask again" ticked) use them unasked after an add from now on. */
   async use(hide = false) {
+    // The second click of a double click that put up the warning isn't an answer to it.
+    if (performance.now() - this.#warnedAt < DOUBLE_CLICK) return;
     const shown = this.shown;
     if (!shown || this.busy) return;
     if (hide && shown.afterAdd) void this.#keep("always");
     this.busy = true;
     this.error = null;
     try {
+      // Transcribed here since it was offered: the offer says now what goes, and Use is asked again.
+      const now = await api.annotationsOffer(shown.vod.id);
+      if (now.local_transcript && !shown.offer.local_transcript) {
+        // Closed meanwhile: there's no offer left to say it.
+        if (this.shown !== shown)
+          return toast.show(`“${shown.vod.title}” was transcribed meanwhile, so its VODscription wasn't used.`);
+        shown.offer = now;
+        this.#warnedAt = performance.now();
+        return;
+      }
       // The page reads it again on the app's word (`annotations-imported`).
       await api.fetchAnnotations(shown.vod.id);
       if (this.shown === shown) this.shown = null;

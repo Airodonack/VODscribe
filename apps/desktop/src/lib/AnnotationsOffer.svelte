@@ -6,7 +6,9 @@
   // Not now, and after an add "Don't ask again", as the other notes have it
   // (ResolveNote.svelte): ticked, the answer given is kept (Use: used
   // unasked from now on; Not now, Escape or closing: not offered). Already brought in
-  // and unchanged, it says so and offers to replace them anyway.
+  // and unchanged, it says so and offers to replace them anyway. In place of a
+  // transcript made on this computer it says that too, with no "Don't ask
+  // again": that's asked every time.
 
   // Either answer can be kept, so where it's changed, not "turned back on".
   const WHERE_CHANGED = "You can change this in Settings › Privacy.";
@@ -42,14 +44,14 @@
         <p>A VODscription is available for this VOD: a transcript, chapters and highlights.</p>
       {/if}
       {#if shown.offer.local_transcript && !shown.offer.up_to_date}
-        <p class="warn-text">This replaces the transcript made on this computer.</p>
+        <p class="warn-text" role="alert">This replaces the transcript made on this computer.</p>
       {/if}
       {#if shown.unasked}<p class="muted small">{shown.unasked}</p>{/if}
       <p class="muted small">
         The chapters and highlights you made stay.
         {#if shown.afterAdd}To find it, VODscribe sent only the VOD's site and id.{/if}
       </p>
-      {#if shown.afterAdd}
+      {#if shown.afterAdd && !shown.offer.local_transcript}
         <label><input type="checkbox" bind:checked={hide} /> Don't ask again</label>
         {#if hide}<p class="muted">{WHERE_CHANGED}</p>{/if}
       {/if}

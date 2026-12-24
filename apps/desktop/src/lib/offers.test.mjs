@@ -1,0 +1,136 @@
+// The offer of a VOD's VODscription (offers.svelte.ts), with the app faked:
+// what's offered, what's used unasked, and what's kept of the answer.
+// node --test apps/desktop/src/lib/offers.test.mjs
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { beforeEach, test } from "node:test";
+
+const fakes = {
+  "./api": `export const api = globalThis.fake.api;`,
+  "./appSettings.svelte": `export const settings = globalThis.fake.settings;`,
+  "./toasts.svelte": `export const toast = globalThis.fake.toast;`,
+};
+const hooks = `
+import { stripTypeScriptTypes } from "node:module";
+import { readFile } from "node:fs/promises";
+import { compileModule } from ${JSON.stringify(import.meta.resolve("svelte/compiler"))};
+const fakes = ${JSON.stringify(fakes)};
+export async function resolve(specifier, context, next) {
+  if (context.parentURL?.endsWith("/offers.svelte.ts") && fakes[specifier])
+    return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
+  if (specifier.startsWith("./") && !/\\.[a-z]+$/.test(specifier) && context.parentURL?.startsWith("file:"))
+    return next(specifier + ".ts", context);
+  return next(specifier, context);
+}
+export async function load(url, context, next) {
+  if (!url.endsWith(".svelte.ts")) return next(url, context);
+  const source = stripTypeScriptTypes(await readFile(new URL(url), "utf8"), { mode: "transform" });
+  const { js } = compileModule(source, { filename: url, generate: "client" });
+  return { format: "module", source: js.code, shortCircuit: true };
+}`;
+register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
+
+/** The app: what's published for each VOD, the VODs fetched, each till the test lets it end, and the answers kept. */
+const fake = {
+  /** @type {Record<string, unknown>} */
+  offer: {},
+  /** @type {{ id: number, end: (e?: unknown) => Promise<void> }[]} */
+  fetched: [],
+  /** @type {string[]} */
+  kept: [],
+  /** @type {string[]} */
+  said: [],
+  api: {
+    annotationsOffer: async () => ({ ...fake.offer }),
+    /** @param {number} id */
+    fetchAnnotations: (id) =>
+      new Promise((done, fail) => {
+        const end = (/** @type {unknown} */ e) => (e ? fail(e) : done(null), settle());
+        fake.fetched.push({ id, end });
+      }),
+  },
+  settings: {
+    value: { use_vodscription: "ask" },
+    load: async () => {},
+    /** @param {{ use_vodscription: string }} change */
+    update: async (change) => {
+      fake.settings.value = { ...fake.settings.value, ...change };
+      fake.kept.push(change.use_vodscription);
+    },
+  },
+  toast: {
+    /** @param {string} m */
+    show: (m) => fake.said.push(m),
+    /** @param {string} m */
+    error: (m) => fake.said.push(m),
+  },
+};
+/** @type {any} */ (globalThis).fake = fake;
+const settle = () => new Promise((/** @type {(v?: any) => void} */ r) => setImmediate(r));
+
+const { offers } = await import("./offers.svelte.ts");
+
+/** VOD `id`, as far as an offer goes. @param {number} id @returns {any} */
+const vod = (id) => ({ id, title: `VOD ${id}` });
+/** The VODs fetched. */
+const fetched = () => fake.fetched.map((f) => f.id);
+
+beforeEach(async () => {
+  for (const f of fake.fetched) await f.end();
+  offers.close();
+  fake.offer = { available: "available", up_to_date: false, local_transcript: false, newer: false };
+  fake.settings.value = { use_vodscription: "ask" };
+  fake.fetched = [];
+  fake.kept = [];
+  fake.said = [];
+});
+
+test("used unasked where that's the choice", async () => {
+  fake.settings.value = { use_vodscription: "always" };
+  void offers.offer(vod(1), true);
+  await settle();
+  assert.deepEqual(fetched(), [1]);
+  assert.equal(offers.shown, null);
+  await fake.fetched[0].end();
+  assert.deepEqual(fake.said, ["Found a VODscription for “VOD 1”, and used it."]);
+});
+
+test("a transcript made here isn't replaced unasked: it's offered, which says so", async () => {
+  fake.settings.value = { use_vodscription: "always" };
+  fake.offer.local_transcript = true;
+  await Promise.race([offers.offer(vod(1), true), settle()]);
+  assert.deepEqual(fetched(), []);
+  assert.equal(offers.shown?.vod.id, 1);
+  assert.equal(offers.shown?.offer.local_transcript, true);
+  assert.deepEqual(fake.said, []);
+});
+
+test("a VOD transcribed while it's offered, and the offer closed as Use looks again: a toast says why it isn't used", async () => {
+  await offers.offer(vod(1), true);
+  fake.offer.local_transcript = true;
+  void offers.use();
+  offers.close();
+  await settle();
+  assert.deepEqual(fetched(), []);
+  assert.deepEqual(fake.said, ["“VOD 1” was transcribed meanwhile, so its VODscription wasn't used."]);
+});
+
+test("a VOD transcribed while it's offered is offered again, saying so, before Use replaces that", async (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  await offers.offer(vod(1), true);
+  fake.offer.local_transcript = true;
+  void offers.use();
+  await settle();
+  assert.deepEqual(fetched(), []);
+  assert.equal(offers.shown?.offer.local_transcript, true);
+  // The second click of a double click on Use answers nothing.
+  now += 499;
+  void offers.use();
+  await settle();
+  assert.deepEqual(fetched(), []);
+  now += 1;
+  void offers.use();
+  await settle();
+  assert.deepEqual(fetched(), [1]);
+});
