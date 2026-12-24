@@ -272,6 +272,9 @@ impl Batch {
 const SLICES: usize = 4;
 const MIN_SLICE: f64 = 600.0;
 
+/// More than a VOD's length grows by (seconds) once its video is in (`Db::lengthen`).
+const GROWN: f64 = 60.0;
+
 /// How many slices a `duration`-second VOD's chat is fetched in.
 fn slices_for(duration: f64) -> usize {
     ((duration / MIN_SLICE) as usize).clamp(1, SLICES)
@@ -521,29 +524,36 @@ fn kick_into(
     // Slice i covers [from, to) in Unix time, in whole seconds: Kick says only
     // the second a message was sent in, but pages by the moment. The last one
     // includes the end.
-    let at = |i: usize| (start + duration * i as f64 / slices as f64).floor();
-    let bounds = |i: usize| (at(i), if i + 1 == slices { end } else { at(i + 1) });
+    let mut meet: Vec<f64> = (0..slices).map(|i| (start + duration * i as f64 / slices as f64).floor()).collect();
+    meet.push(end);
     let positions = match store.resume()? {
-        Some(p) if p.len() == slices => {
-            // Before 0.7.4 a slice began partway through a second, and the one
-            // before it kept what was sent up to there, which comes again.
-            for (i, &from) in p.iter().enumerate() {
-                if from != DONE_BACKWARD {
-                    store.drop_range(bounds(i).0 - start, (from / 1e6).floor() - start)?;
+        Some(mut p) if p.len() == slices => {
+            // The VOD may be longer than when they began (`Db::lengthen`), so
+            // that the slices met earlier than they do now: a slice that isn't
+            // done goes on to `GROWN` below where it ended, and what the one
+            // before it kept from there on comes again. So does what that one
+            // kept of a second the slice began partway through, before 0.7.4.
+            for i in (0..slices).rev() {
+                p[i] = p[i].min(meet[i + 1] * 1e6);
+                if p[i] != DONE_BACKWARD {
+                    if i > 0 {
+                        meet[i] -= GROWN;
+                    }
+                    store.drop_range(meet[i] - start, (p[i] / 1e6).floor() - start)?;
                 }
             }
             p
         }
         _ => {
             store.clear()?;
-            (0..slices).map(|i| bounds(i).1 * 1e6).collect()
+            meet[1..].iter().map(|to| to * 1e6).collect()
         }
     };
     in_slices(store, positions, cancel, on_progress, |slice, from, stop, send| {
         if from == DONE_BACKWARD {
             return Ok(());
         }
-        let (lo, hi) = bounds(slice);
+        let (lo, hi) = (meet[slice], meet[slice + 1]);
         let last = slice + 1 == slices;
         let mut cursor = from as i64;
         let mut seen = HashSet::new();
@@ -815,10 +825,16 @@ fn twitch_into(
         (at(i), if i + 1 == slices { end.unwrap_or(f64::INFINITY) } else { at(i + 1) })
     };
     let positions = match store.resume()? {
-        Some(p) if p.len() == slices => {
-            for (i, &from) in p.iter().enumerate() {
-                if from != DONE_FORWARD {
-                    store.drop_range(from - start, bounds(i).1 - start)?;
+        Some(mut p) if p.len() == slices => {
+            // The VOD may be longer than when they began (`Db::lengthen`), and
+            // the slices meet later: one that isn't done goes on to where it
+            // ends now, and the next starts there.
+            let mut to = start;
+            for (i, from) in p.iter_mut().enumerate() {
+                *from = from.max(to);
+                if *from != DONE_FORWARD {
+                    to = bounds(i).1;
+                    store.drop_range(*from - start, to - start)?;
                 }
             }
             p
@@ -850,7 +866,7 @@ fn twitch_into(
             // of that second's messages; that's rare, and moving on keeps this finite.
             let next = if last > offset { last } else { offset + 1 };
             for (id, msg) in messages {
-                if msg.time >= lo && msg.time < hi && seen.insert(id) {
+                if msg.time >= from && msg.time < hi && seen.insert(id) {
                     held.push(ChatMessage { time: msg.time - start, ..msg });
                 }
             }

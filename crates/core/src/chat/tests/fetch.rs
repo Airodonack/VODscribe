@@ -644,6 +644,88 @@ fn a_kick_fetch_carries_on_where_it_stopped() {
     }
 }
 
+/// A long Kick VOD that turns out longer than its site said while its chat is partway (its video kept or played) still
+/// ends with every message once, in order: where its slices meet moves up with its end (chat.rs `kick_into`: "a slice
+/// that isn't done goes on to `GROWN` below where it ended"; db.rs `lengthen`: "a site gives a length in whole seconds,
+/// up to a second or so short").
+#[test]
+fn a_kick_chat_carried_on_once_its_vod_is_longer_has_every_message_once() {
+    let duration = 2401.0;
+    // 44 pages, busiest where the slices meet: a message every quarter of a second.
+    let mut times: Vec<f64> = (0..1000).map(|n| n as f64 * 2.4 + 0.01).collect();
+    for meet in [600.0, 1200.0, 1800.0] {
+        times.extend((0..32).map(|n| meet - 3.0 + n as f64 * 0.25));
+    }
+    let all = sent_at(times);
+    for (late, longer, pages) in
+        [(0.9, 0.0, 12), (0.9, 0.7, 0), (0.9, 0.7, 12), (0.046, 0.4, 12), (0.5, 1.2, 12), (0.5, 9.0, 12)]
+    {
+        let case = format!("started at {late}, {longer} s longer after {pages} pages");
+        let sent: Vec<_> =
+            all.iter().map(|(id, m)| (id.clone(), ChatMessage { time: m.time + late, ..m.clone() })).collect();
+        let n = own();
+        let vod = kick_numbered(n, duration, &sent).0.started(FAKE_START + late);
+        let info = kick_vod(&vod, duration);
+        let (db, id) = library_of(&info);
+        let net = Net::new();
+        net.kick_vod(&vod.failing(move |n| n >= pages));
+        assert!(fetched(&info, &db, id).is_err(), "{case}");
+        drop(net);
+
+        assert_eq!(db.lock().unwrap().lengthen(id, Some(duration + longer)).unwrap(), longer > 0.0, "{case}");
+        // Stopped once more on the way, then to its end.
+        for pages in [6, usize::MAX] {
+            let info = db.lock().unwrap().vod(id).unwrap().unwrap().info;
+            let net = Net::new();
+            let vod = kick_numbered(n, duration + longer, &sent).0.started(FAKE_START + late);
+            net.kick_vod(&vod.failing(move |n| n >= pages));
+            assert_eq!(fetched(&info, &db, id).is_ok(), pages == usize::MAX, "{case}");
+        }
+        let (read, all) = (read_in_order(&db, id), texts(&all));
+        assert_eq!(read.len(), all.len(), "{case}");
+        assert!(read == all, "{case}: not in order");
+    }
+}
+
+/// So does a long Twitch VOD's, also when a slice hadn't got anywhere: it starts where it would have, or where the one
+/// before it, not done, now ends (chat.rs `twitch_into`: "one that isn't done goes on to where it ends now, and the
+/// next starts there").
+#[test]
+fn a_twitch_chat_carried_on_once_its_vod_is_longer_has_every_message_once() {
+    // The slices meet at 600, 1201 and 1802 s, then a second later each.
+    let (duration, longer) = (2403.0, 2404.1);
+    let all: Vec<_> = (0..4806).map(|n| fake(n, 2)).collect();
+    for pages in [0, 1, 3, 20] {
+        let number = own_twitch_number();
+        let info = twitch_vod(&number, Some(duration));
+        let (db, id) = library_of(&info);
+        let net = Net::new();
+        net.twitch_comments(&number, &TwitchChat::of(comments(&all)).failing(move |n| n >= pages));
+        assert!(fetched(&info, &db, id).is_err(), "{pages} pages");
+        drop(net);
+
+        assert!(db.lock().unwrap().lengthen(id, Some(longer)).unwrap());
+        let info = db.lock().unwrap().vod(id).unwrap().unwrap().info;
+        let net = Net::new();
+        net.twitch_comments(&number, &TwitchChat::of(comments(&all)));
+        assert!(fetched(&info, &db, id).unwrap(), "{pages} pages");
+        assert_eq!(count(&db, id) as usize, all.len(), "{pages} pages");
+        assert_eq!(kept(&db, id), every(&all), "{pages} pages");
+    }
+
+    // The first slice done, as one with little chat is after a page, the others not begun.
+    let number = own_twitch_number();
+    let info = twitch_vod(&number, Some(longer));
+    let (db, id) = library_of(&info);
+    let first: Vec<_> = all.iter().filter(|(_, m)| m.time < 600.0).map(|(_, m)| m.clone()).collect();
+    db.lock().unwrap().add_chat(id, &first, &[DONE_FORWARD, 600.0, 1201.0, 1802.0]).unwrap();
+    let net = Net::new();
+    net.twitch_comments(&number, &TwitchChat::of(comments(&all)));
+    assert!(fetched(&info, &db, id).unwrap());
+    assert_eq!(count(&db, id) as usize, all.len(), "the first slice done");
+    assert_eq!(kept(&db, id), every(&all), "the first slice done");
+}
+
 /// A chat's fetch stopped, as quitting stops it, carries on from there the next time, asking only for the rest
 /// (chat.rs `ChatStore`: "so one that's interrupted (quitting, a network error) carries on from there").
 #[test]
