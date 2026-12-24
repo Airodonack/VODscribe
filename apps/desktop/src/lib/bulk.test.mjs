@@ -576,6 +576,19 @@ test("once the question is answered the set goes", () => {
   assert.equal(library.size, 0);
 });
 
+test("Remove on a picked row says how many go with it; on a row that isn't picked, or picked alone, it's that row's", () => {
+  fresh();
+  library.follow(() => vod(1));
+  library.set([vod(1)]);
+  assert.equal(bulk.removeAllSaid(vod(1), 1, 0), null, "the open row alone");
+  library.set([vod(1), edit(2), vod(3)]);
+  assert.equal(bulk.removeAllSaid(vod(1), 2, 1), "Remove 2 VODs and 1 edit");
+  assert.equal(bulk.removeAllSaid(edit(2), 2, 1), "Remove 2 VODs and 1 edit");
+  assert.equal(bulk.removeAllSaid(vod(2), 2, 1), null, "a VOD that isn't picked, its id a picked edit's");
+  library.set([edit(2), edit(4)]);
+  assert.equal(bulk.removeAllSaid(edit(4), 0, 2), "Delete 2 edits");
+});
+
 test("a key that isn't one for a set isn't taken", () => {
   fresh();
   library.set([vod(1), vod(2)]);

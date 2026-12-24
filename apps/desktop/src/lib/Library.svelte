@@ -34,7 +34,14 @@
   import Jobs from "./Jobs.svelte";
   import { clips } from "./clips.svelte";
   import { edits } from "./edits.svelte";
-  import { carryEntries, chosenEntries, chosenToTranscribe, removeChosenEntries, transcribeChosen } from "./bulk";
+  import {
+    carryEntries,
+    chosenEntries,
+    chosenToTranscribe,
+    removeAllSaid,
+    removeChosenEntries,
+    transcribeChosen,
+  } from "./bulk";
   import AddToEdit from "./AddToEdit.svelte";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import { actionsFor } from "./actions";
@@ -81,11 +88,12 @@
     const row = menuFor?.row;
     if (!row) return [];
     const addToEdit = () => (addingRow = true);
-    if (row.kind === "edit") return actionsFor({ kind: "edit", edit: row.edit }, { addToEdit });
+    if (row.kind === "edit")
+      return actionsFor({ kind: "edit", edit: row.edit }, { addToEdit, removeAll: removeAll(row) });
     const vod = row.vod;
     const items: MenuItem[] = actionsFor(
       { kind: "vod", vod },
-      { addToEdit, onremove: (id) => id === selectedId && onselect(null) },
+      { addToEdit, onremove: (id) => id === selectedId && onselect(null), removeAll: removeAll(row) },
     );
     // Before Remove…: asking its site again, for a VOD from one, and
     // annotations, published for VODs from sites (a file's id is this computer's own).
@@ -307,8 +315,8 @@
         return el && overlaps(box, el.getBoundingClientRect());
       })
       .map(entryOf);
-  // A row picked that's gone another way (its own Remove, an edit deleted
-  // from its view) goes from the set too: else it would still count in the
+  // A row picked that's gone another way (an edit deleted from its view)
+  // goes from the set too: else it would still count in the
   // numbers shown, and go along in a drag or Add to edit… as a VOD that's gone.
   $effect(() => {
     const here = new Set(rows.map(rowKey));
@@ -317,6 +325,12 @@
   const vodsPicked = $derived(rows.filter((r) => r.kind === "vod" && library.has(entryOf(r))).length);
   const editsPicked = $derived(rows.filter((r) => r.kind === "edit" && library.has(entryOf(r))).length);
   const removePicked = () => removeChosenEntries(rows, (id) => id === selectedId && onselect(null));
+  /** Remove on `row`, picked with others: them all, as Remove… above the list
+   *  and Delete. On a row that isn't, it's that one's alone. */
+  function removeAll(row: LibraryRow) {
+    const label = removeAllSaid(entryOf(row), vodsPicked, editsPicked);
+    return label === null ? undefined : { label, run: () => void removePicked() };
+  }
 
   // "Add to edit…" for what's picked: the edits, then where in one.
   let adding = $state(false);
@@ -580,6 +594,7 @@
             reorderable={rows.length > 1}
             ontoggle={() => toggle(vod)}
             together={together(vod)}
+            removeAll={removeAll(row)}
             onkey={(e) => onRowKey(e, key)}
             onremove={() => selectedId === vod.id && onselect(null)}
             onerror={(e) => (adder.error = e)}
@@ -588,6 +603,7 @@
           <EditRow
             edit={row.edit}
             reorderable={rows.length > 1}
+            removeAll={removeAll(row)}
             onopen={() => onopenedit(row.edit.id)}
             onkey={(e) => onRowKey(e, key)}
           />

@@ -2,7 +2,7 @@
 // the keys for it: C clips each stretch selected (the players call
 // `clipSegments`), Delete removes the clips selected (or, in an edit, its
 // pieces too: EditView.svelte) and, in the library, the VODs and edits
-// selected, after one question. Dragged, they go together (`carryChosen`,
+// selected, after one question, as Remove on one of their rows does. Dragged, they go together (`carryChosen`,
 // `carryEntries`: dragout.ts `carrySet`), into an edit where they're
 // dropped, or out of the window as their files; "Add to edit…" puts them in
 // one without a mouse (`addTo`). Transcribe on a VOD picked with others
@@ -246,6 +246,19 @@ export async function transcribeChosen(vods: Vod[], onerror: (message: string) =
 
 /** A row of the library's list, as Library.svelte has them. */
 type Row = { kind: "vod"; vod: Vod } | { kind: "edit"; edit: Edit };
+
+/** What Remove on `entry`'s own row (its trash button, its menu) says when it
+ *  takes all that's picked in the library, `vods` VODs and `gone` edits, as
+ *  Delete does (`removeChosenEntries`): "Remove 2 VODs and 1 edit". Null when
+ *  it's that row's alone: it isn't picked, or nothing else is. */
+export function removeAllSaid(entry: Entry, vods: number, gone: number): string | null {
+  if (vods + gone < 2 || !library.has(entry)) return null;
+  const said = count([
+    [vods, "VOD", "VODs"],
+    [gone, "edit", "edits"],
+  ]);
+  return `${vods ? "Remove" : "Delete"} ${said}`;
+}
 
 /**
  * Removes the VODs and edits selected in the library (of `rows`), after one

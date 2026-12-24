@@ -64,6 +64,11 @@ const vod = (id, more) =>
     })
   );
 
+const EDIT = {
+  kind: /** @type {const} */ ("edit"),
+  edit: /** @type {any} */ ({ id: 5, title: "Edit", status: "none" }),
+};
+
 /** What `target`'s copy says, and the links it copies and Open on opens. @param {import("./actions").Target} target */
 async function links(target) {
   const all = actionsFor(target);
@@ -100,4 +105,20 @@ test("a link that can't say a time doesn't promise the moment", async () => {
   const clip = vod(1, { platform: "twitch", platform_id: "FunnySlug", url: "https://clips.twitch.tv/FunnySlug" });
   assert.deepEqual(await links({ kind: "vod", vod: kick }), { label: "Copy link", copied: kick.url, opened: kick.url });
   assert.deepEqual(await links({ kind: "vod", vod: clip }), { label: "Copy link", copied: clip.url, opened: clip.url });
+});
+
+test("Remove on a row picked with others says how many, and removes them all", () => {
+  let removed = 0;
+  const removeAll = { label: "Remove 2 VODs and 1 edit", run: () => void removed++ };
+  for (const target of [{ kind: /** @type {const} */ ("vod"), vod: vod(1) }, EDIT]) {
+    const remove = actionsFor(target, { removeAll }).at(-1);
+    assert.deepEqual([remove?.id, remove?.label], ["remove", "Remove 2 VODs and 1 edit…"]);
+    remove?.run();
+  }
+  assert.equal(removed, 2);
+});
+
+test("Remove on a row by itself is that one's", () => {
+  assert.equal(actionsFor({ kind: "vod", vod: vod(1) }).at(-1)?.label, "Remove…");
+  assert.equal(actionsFor(EDIT).at(-1)?.label, "Delete edit…");
 });

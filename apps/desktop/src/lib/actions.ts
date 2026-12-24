@@ -36,7 +36,11 @@ export type Hooks = {
   addToEdit?: () => void;
   /** Told before a VOD goes: it may be the one open. */
   onremove?: (vodId: number) => void;
+  /** Picked in the library with others (bulk.ts `removeAllSaid`): Remove says how many it takes, and takes them all. */
+  removeAll?: RemoveAll;
 };
+/** Remove on one of several rows picked: what it says, and removing them all, once asked. */
+export type RemoveAll = { label: string; run: () => void };
 
 /** Where VOD `vod` is played to, if it's the one open. As it is now: a menu
  *  that's open doesn't change as the VOD plays on. */
@@ -80,6 +84,7 @@ export async function copyChapters(chapters: { start: number; text: string | nul
 /** The actions of `target`, in the order a menu lists them. */
 export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
   const out: Action[] = [];
+  const all = hooks.removeAll;
   if (target.kind === "vod") {
     const { vod, at = playedTo(vod) } = target;
     if (hasFile(vod)) out.push({ id: "folder", label: "Show in folder", icon: "folder", run: () => showVodFile(vod) });
@@ -99,10 +104,10 @@ export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
     if (hooks.addToEdit) out.push({ id: "add", label: "Add to edit…", icon: "plus", run: hooks.addToEdit });
     out.push({
       id: "remove",
-      label: "Remove…",
+      label: `${all?.label ?? "Remove"}…`,
       icon: "trash",
       danger: true,
-      run: () => void removeEntries([vod], [], { onremove: hooks.onremove }),
+      run: all?.run ?? (() => void removeEntries([vod], [], { onremove: hooks.onremove })),
     });
   } else {
     const { edit } = target;
@@ -111,10 +116,10 @@ export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
     if (hooks.addToEdit) out.push({ id: "add", label: "Add to edit…", icon: "plus", run: hooks.addToEdit });
     out.push({
       id: "remove",
-      label: "Delete edit…",
+      label: `${all?.label ?? "Delete edit"}…`,
       icon: "trash",
       danger: true,
-      run: () => void removeEntries([], [edit]),
+      run: all?.run ?? (() => void removeEntries([], [edit])),
     });
   }
   return out;

@@ -22,7 +22,7 @@
   import Thumb from "./Thumb.svelte";
   import { transcribe } from "./bulk";
   import { offers } from "./offers.svelte";
-  import { hasFile, removeEntries, showVodFile } from "./actions";
+  import { hasFile, removeEntries, showVodFile, type RemoveAll } from "./actions";
 
   let {
     vod,
@@ -32,6 +32,7 @@
     onremove,
     onerror,
     together,
+    removeAll,
   }: {
     vod: Vod;
     /** Whether the row can be dragged (there's more than one). */
@@ -44,6 +45,8 @@
     onerror: (message: string | null) => void;
     /** Picked with others to transcribe (Library.svelte): how many, lighting them up, and transcribing them all. */
     together?: { count: number; lit: (on: boolean) => void; run: () => void };
+    /** Picked with others: Remove takes them all. */
+    removeAll?: RemoveAll;
   } = $props();
 
   // Nothing asked of it, and not all of it transcribed.
@@ -205,6 +208,7 @@
   // edits use, whether its video goes too, the stretches they use kept first.
   async function remove() {
     onerror(null);
+    if (removeAll) return removeAll.run();
     await removeEntries([vod], [], { onremove });
   }
 </script>
@@ -422,8 +426,8 @@
   <button
     class="row-act"
     onclick={remove}
-    title="Remove"
-    aria-label="Remove"
+    title={removeAll?.label ?? "Remove"}
+    aria-label={removeAll?.label ?? "Remove"}
     {...demoOff("The web demo keeps its VODs. In the app, this removes a VOD and its transcript.")}
   >
     <Icon name="trash" size={15} />

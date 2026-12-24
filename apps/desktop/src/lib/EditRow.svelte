@@ -6,7 +6,7 @@
 
   import { untrack } from "svelte";
   import { api, type Edit } from "./api";
-  import { removeEntries, showEditFile } from "./actions";
+  import { removeEntries, showEditFile, type RemoveAll } from "./actions";
   import { clips } from "./clips.svelte";
   import { edits } from "./edits.svelte";
   import Icon from "./Icon.svelte";
@@ -19,11 +19,14 @@
     reorderable,
     onopen,
     onkey,
+    removeAll,
   }: {
     edit: Edit;
     reorderable: boolean;
     onopen: () => void;
     onkey: (e: KeyboardEvent) => void;
+    /** Picked with others: Delete takes them all. */
+    removeAll?: RemoveAll;
   } = $props();
 
   const progress = $derived(edits.progress.get(edit.id));
@@ -63,7 +66,7 @@
   });
 
   /** Delete edit: asked as for several picked (actions.ts). */
-  const remove = () => void removeEntries([], [edit]);
+  const remove = () => (removeAll ? removeAll.run() : void removeEntries([], [edit]));
 </script>
 
 <button
@@ -97,7 +100,12 @@
       aria-label="Show in folder"><Icon name="folder" size={15} /></button
     >
   {/if}
-  <button class="row-act" onclick={remove} title="Delete edit" aria-label="Delete edit">
+  <button
+    class="row-act"
+    onclick={remove}
+    title={removeAll?.label ?? "Delete edit"}
+    aria-label={removeAll?.label ?? "Delete edit"}
+  >
     <Icon name="trash" size={15} />
   </button>
 </div>

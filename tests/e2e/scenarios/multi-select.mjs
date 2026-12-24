@@ -24,11 +24,14 @@
 // picks it alone, and a Ctrl-click on another then picks both, the open one
 // first; Escape lets go of all but the open one, so a Ctrl-click adds to it
 // again. ↓ (or ↑) on a row opens the next one alone, and Shift with the other
-// arrow picks the run back. The open one removed with its own Remove leaves
-// the set (the other two numbered 1 and 2, the list saying 2 VODs);
-// Remove… asks once, naming them, and both go (the first VOD and the fourth
-// file stay). With only the open row picked, Delete isn't the library's;
-// Escape lets go of a row picked beside it.
+// arrow picks the run back. With three picked, the trash button of one asks
+// to remove 3 VODs, and Keep keeps them all, picked. The open one
+// Ctrl-clicked out, its trash removes it alone (the other two numbered 1 and
+// 2, the list saying 2 VODs); a right click on one of those has Remove 2
+// VODs…, which asks the same. Remove… above the list asks once, naming
+// them, and both go (the first VOD and the fourth file stay). With only the
+// open row picked, Delete isn't the library's; Escape lets go of a row
+// picked beside it.
 //
 // One kind picked at a time: two pills picked, then a cut clicked, the pills
 // are let go (the bar says nothing's picked) and Delete takes the cut only;
@@ -649,15 +652,37 @@ export default {
       await says("2 VODs", `Shift+${back} back again`);
     }
 
-    // The open one removed with its own Remove: it
-    // leaves the set, the others numbered 1 and 2.
+    // Three picked: the trash of any of them is for all three.
+    /** What `act` asks, answered Keep: one question, `want`; what's picked stays. */
+    const asksToRemove = async (want, act) => {
+      const before = await app.asked();
+      await app.answer("Keep");
+      await act();
+      await until(`"${want}" asked`, async () => (await app.asked()) > before, 10_000);
+      const asked = await app.js(`return window.__e2e.asked.slice(arguments[0])`, before);
+      if (asked.length !== 1 || !String(asked[0]).includes(want))
+        throw new Error(`asked ${JSON.stringify(asked)}, not once "${want}"`);
+    };
     await click(a, "toggle");
     await says("3 VODs", "a third Ctrl-clicked");
     await pickedAre({ [upper]: "1", [lower]: "2", [a]: "3" }, "a third Ctrl-clicked");
+    const trash = await app.js(
+      `return arguments[0].map((id) => document.querySelector('.list .vod[data-key="' + id + '"] .actions').lastElementChild.getAttribute("aria-label"))`,
+      [a, b, c, d],
+    );
+    if (trash.join() !== "Remove 3 VODs,Remove 3 VODs,Remove 3 VODs,Remove")
+      throw new Error(`with three of four picked, the rows' trash buttons say ${JSON.stringify(trash)}`);
+    await asksToRemove("Remove 3 VODs?", () =>
+      app.click(`.list .vod[data-key="${a}"] button[aria-label="Remove 3 VODs"]`),
+    );
+    await says("3 VODs", "Keep answered");
+    // The open one Ctrl-clicked out, then removed by its trash: it alone goes.
+    await click(c, "toggle");
+    await says("2 VODs", "the open one Ctrl-clicked out");
     await app.answer("Remove");
     await app.click(`.list .vod[data-key="${c}"] button[aria-label="Remove"]`);
     await until("its row gone", () => app.js(`return !document.querySelector(arguments[0])`, row(c)), MINUTE);
-    await says("2 VODs", "the open one removed by its own Remove");
+    await says("2 VODs", "the open one, not picked, removed by its own Remove");
     const left = await until(
       "the two left numbered 1 and 2",
       async () => {
@@ -671,6 +696,10 @@ export default {
     if (Object.keys(left).sort().join() !== [a, b].sort().join())
       throw new Error(`picked rows ${JSON.stringify(left)}, not ${a} and ${b}`);
     await ctx.checkpoint("library-picked");
+
+    // A right click on one of the two: Remove 2 VODs….
+    await asksToRemove("Remove 2 VODs?", () => app.rowMenu(b, "Remove 2 VODs…"));
+    await says("2 VODs", "Keep answered");
 
     // Remove… above the list: one ask, both go.
     const before = await app.asked();
