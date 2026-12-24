@@ -817,33 +817,122 @@ fn a_chapter_whose_start_is_trimmed_off_starts_where_its_piece_begins() {
 }
 
 /// A chapter whose moment no piece plays starts where the next piece of its
-/// VOD begins: taken out with Remove (in a piece's middle, or to its end),
-/// between two pieces, or before them all; a highlight or cut there shows
-/// nowhere (CHANGELOG.md, 0.7.4 Fixes: "Chapters in removed stretches still
-/// show. A chapter whose start was taken out of an edit with Remove now
-/// starts where the next piece begins."; edits.rs `place_marks`).
+/// VOD begins, when it's the one running there: taken out with Remove (in a
+/// piece's middle, or to its end), between two pieces, or before them all; a
+/// highlight or cut there shows nowhere (CHANGELOG.md, 0.7.4 Fixes: "Chapters
+/// partly removed still show. A chapter whose start, but not its end, was
+/// taken out of an edit with Remove now starts where the next piece begins.";
+/// edits.rs `place_marks`).
 #[test]
 fn a_chapter_in_no_piece_starts_where_the_next_piece_begins() {
-    let (db, vod, edit) = with_edit();
     // 10-20 s with 18-20 taken out (plays 0-8), then 30-35 s (8-13).
-    db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
-    db.add_piece(edit, vod, (30.0, 35.0), "b", None).unwrap();
-    db.remove_edit_stretch(edit, 8.0, 10.0).unwrap();
-    let mark = |kind: &str, at: f64| db.add_clip_mark(edit, vod, kind, at, None).unwrap();
-    let cut_away = mark("chapter", 19.0);
-    let between = mark("chapter", 25.0);
-    let before = mark("chapter", 5.0);
-    let highlight = mark("highlight", 25.0);
-    let cut = mark("cut", 25.0);
-    assert_eq!(shown_at(&db, edit, cut_away), Some(8.0), "taken out to its piece's end: where the next piece begins");
-    assert_eq!(shown_at(&db, edit, between), Some(8.0), "between two pieces: where the next one begins");
-    assert_eq!(shown_at(&db, edit, before), Some(0.0), "before every piece: where the first begins");
-    assert_eq!(shown_at(&db, edit, highlight), None, "a highlight shows only where its moment plays");
-    assert_eq!(shown_at(&db, edit, cut), None, "a cut shows only where its moment plays");
+    let with = |kind: &str, at: f64| {
+        let (db, vod, edit) = with_edit();
+        db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
+        db.add_piece(edit, vod, (30.0, 35.0), "b", None).unwrap();
+        db.remove_edit_stretch(edit, 8.0, 10.0).unwrap();
+        let mark = db.add_clip_mark(edit, vod, kind, at, None).unwrap();
+        shown_at(&db, edit, mark)
+    };
+    assert_eq!(with("chapter", 19.0), Some(8.0), "taken out to its piece's end: where the next piece begins");
+    assert_eq!(with("chapter", 25.0), Some(8.0), "between two pieces: where the next one begins");
+    assert_eq!(with("chapter", 5.0), Some(0.0), "before every piece: where the first begins");
+    assert_eq!(with("highlight", 25.0), None, "a highlight shows only where its moment plays");
+    assert_eq!(with("cut", 25.0), None, "a cut shows only where its moment plays");
     // Taken out of a piece's middle: where its second part begins.
     let (db, vod, edit) = with_a_stretch_out();
     let middle = db.add_clip_mark(edit, vod, "chapter", 13.0, None).unwrap();
     assert_eq!(shown_at(&db, edit, middle), Some(2.0), "where what's left plays");
+}
+
+/// An edit of the first five minutes of a VOD with a chapter every ten
+/// seconds from its start and a highlight at 1:00: the library, the VOD's id,
+/// the edit's and its piece's.
+fn with_thirty_chapters() -> (Db, i64, i64, i64) {
+    let (db, vod, edit) = with_edit();
+    db.add_piece(edit, vod, (0.0, 300.0), "a", None).unwrap();
+    for i in 0..30 {
+        db.add_clip_mark(edit, vod, "chapter", f64::from(i) * 10.0, Some(&i.to_string())).unwrap();
+    }
+    db.add_clip_mark(edit, vod, "highlight", 60.0, Some("star")).unwrap();
+    let piece = db.piece_rows(edit).unwrap()[0].id;
+    (db, vod, edit, piece)
+}
+
+/// Clip `id`'s marks as its timeline shows them: each one's text, and where.
+fn named(db: &Db, id: i64) -> Vec<(String, f64)> {
+    let marks = place_marks(&db.edit_pieces(id).unwrap(), &db.clip_marks(id).unwrap());
+    marks.into_iter().map(|m| (m.text.unwrap_or_default(), (m.start * 1e6).round() / 1e6)).collect()
+}
+
+/// Of the chapters whose footage is taken out of an edit, however it is, the
+/// one still running where the next piece begins starts there; the others go
+/// with their footage, as a highlight does, and undo brings all of them back
+/// (edits.rs `place_marks`: "One past them all, or with another before the
+/// next piece, went with its footage: it shows nowhere till that's back").
+#[test]
+fn chapters_taken_out_with_their_footage_go_but_for_the_one_running_on() {
+    // 0:00-2:05 taken out: the chapter at 2:00 runs on to 2:10.
+    type TakeOut = fn(&Db, i64, i64);
+    let ways: [(&str, TakeOut); 4] = [
+        ("trimmed off", |db, _, piece| db.set_piece_range(piece, 125.0, 300.0).unwrap()),
+        ("a stretch removed", |db, edit, _| db.remove_edit_stretch(edit, 0.0, 125.0).unwrap()),
+        ("split and deleted", |db, _, piece| {
+            assert!(db.split_piece(piece, 125.0).unwrap());
+            db.remove_piece(piece).unwrap();
+        }),
+        ("picked and deleted", |db, edit, _| db.remove_from_edit(edit, &[(0.0, 125.0)], &[]).unwrap()),
+    ];
+    let left: Vec<(String, f64)> = (12..30).map(|i| (i.to_string(), (f64::from(i) * 10.0 - 125.0).max(0.0))).collect();
+    for (way, take_out) in ways {
+        let (db, _, edit, piece) = with_thirty_chapters();
+        let (all, before) = (named(&db, edit), db.edit_state(edit).unwrap().unwrap());
+        assert_eq!(all.len(), 31);
+        take_out(&db, edit, piece);
+        assert_eq!(named(&db, edit), left, "{way}");
+        db.restore_edit(edit, &before).unwrap();
+        assert_eq!(named(&db, edit), all, "{way}, and undone");
+    }
+}
+
+/// Trimmed back out, a piece has the chapters and the highlight it had
+/// (edits.rs `place_marks`: "it shows nowhere till that's back").
+#[test]
+fn a_piece_trimmed_back_out_has_its_chapters_again() {
+    let (db, _, edit, piece) = with_thirty_chapters();
+    let all = named(&db, edit);
+    db.set_piece_range(piece, 125.0, 300.0).unwrap();
+    db.set_piece_range(piece, 0.0, 300.0).unwrap();
+    assert_eq!(named(&db, edit), all);
+}
+
+/// A piece with a chapter of its own at its start (within a frame of it)
+/// takes none of those before it (edits.rs `place_marks`: "begins before the
+/// VOD's next chapter").
+#[test]
+fn a_piece_with_a_chapter_at_its_start_takes_no_other() {
+    for start in [120.0, 119.99] {
+        let (db, _, edit, piece) = with_thirty_chapters();
+        db.set_piece_range(piece, start, 300.0).unwrap();
+        let shown = named(&db, edit);
+        assert_eq!((shown.len(), shown[0].0.as_str()), (18, "12"), "from {start}: {shown:?}");
+    }
+}
+
+/// With pieces in another order than their VOD's, a chapter taken out starts
+/// at the one it's running in, not at an earlier one past its end (edits.rs
+/// `place_marks`: "the first, in the edit's order, that plays after its
+/// moment and begins before the VOD's next chapter").
+#[test]
+fn a_chapter_taken_out_starts_in_the_piece_it_is_running_in() {
+    let (db, vod, edit) = with_edit();
+    db.add_piece(edit, vod, (50.0, 60.0), "later", None).unwrap();
+    db.add_piece(edit, vod, (20.0, 30.0), "a", None).unwrap();
+    let mark = |at: f64| db.add_clip_mark(edit, vod, "chapter", at, None).unwrap();
+    let (past, first, second) = (mark(5.0), mark(12.0), mark(40.0));
+    assert_eq!(shown_at(&db, edit, first), Some(10.0));
+    assert_eq!(shown_at(&db, edit, second), Some(0.0));
+    assert_eq!(shown_at(&db, edit, past), None, "over before any piece begins");
 }
 
 /// A moment played more than once shows its mark once, where it's first

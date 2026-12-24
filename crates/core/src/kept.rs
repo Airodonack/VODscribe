@@ -187,6 +187,15 @@ impl Db {
         pieces.iter().map(before).collect()
     }
 
+    /// `marks`, those on kept stretches as on the VODs they were of
+    /// (`before_kept`).
+    pub(crate) fn marks_before_kept(&self, marks: &[(i64, MarkAt)]) -> Result<Vec<(i64, MarkAt)>> {
+        let before = |(id, mark): &(i64, MarkAt)| -> Result<(i64, MarkAt)> {
+            Ok((*id, self.kept_from(mark.vod_id)?.map_or(mark.clone(), |(vod, from)| moved_mark(mark, vod, from))))
+        };
+        marks.iter().map(before).collect()
+    }
+
     /// Moves the pieces and marks clips have of VOD `vod_id`, which is being
     /// removed with its video, to the stretches kept of it: an undo put some
     /// back as they were before they were moved (`Db::realize_piece`).
@@ -271,21 +280,26 @@ impl Db {
             }
         }
         // The marks to place, in their VOD's time: those on it, and those on
-        // a stretch kept of it that the clip no longer has a piece of.
-        let mut on: Vec<(i64, MarkAt)> = Vec::new();
+        // a stretch kept of it that the clip no longer has a piece of (`on`).
+        // One on a stretch it has a piece of stays there, but is placed with
+        // them: which chapter a piece begins with goes by all of the VOD's.
+        let mut all: Vec<(i64, MarkAt)> = Vec::new();
+        let mut on: Vec<i64> = Vec::new();
         for (i, mark) in (0..).zip(&state.marks) {
             if removed.contains_key(&mark.vod_id) {
-                on.push((i, mark.clone()));
-            } else if !items.iter().any(|item| item.vod_id == Some(mark.vod_id))
-                && let Some((vod, by)) = self.kept_from(mark.vod_id)?
-            {
-                on.push((i, moved_mark(mark, vod, by)));
+                all.push((i, mark.clone()));
+                on.push(i);
+            } else if let Some((vod, by)) = self.kept_from(mark.vod_id)? {
+                all.push((i, moved_mark(mark, vod, by)));
+                if !items.iter().any(|item| item.vod_id == Some(mark.vod_id)) {
+                    on.push(i);
+                }
             }
         }
         let mut marks = state.marks.clone();
-        for (placed, piece) in marks_in_pieces(&played, &on) {
+        for (placed, piece) in marks_in_pieces(&played, &all) {
             let k = of[piece as usize];
-            if let Some((i, mark)) = on.iter().find(|(i, _)| *i == placed.id) {
+            if let Some((i, mark)) = all.iter().find(|(i, _)| *i == placed.id && on.contains(i)) {
                 marks[*i as usize] = moved_mark(mark, k.id, Flicks::ZERO - k.start);
             }
         }

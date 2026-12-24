@@ -397,10 +397,12 @@ pub fn clip_cues(pieces: &[EditPiece], mut segments_of: impl FnMut(i64) -> Resul
 /// moment plays or, if that's trimmed away, where its piece plays again
 /// after it (a chapter keeps its start in what's left). A chapter whose
 /// moment no piece plays, nor plays again after it within its piece (taken
-/// out with Remove, or trimmed off), starts where
-/// the next piece of its VOD begins: the first, in the edit's order, that
-/// plays after its moment; one past them all shows nowhere. A moment played
-/// more than once shows where it's first played.
+/// out with Remove, or trimmed off), starts where the next piece of its VOD
+/// begins, if it's still running there: the first, in the edit's order, that
+/// plays after its moment and begins before the VOD's next chapter. One past
+/// them all, or with another before the next piece, went with its footage: it
+/// shows nowhere till that's back. A moment played more than once shows where
+/// it's first played.
 pub fn place_marks(pieces: &[EditPiece], marks: &[(i64, MarkAt)]) -> Vec<crate::db::Mark> {
     marks_in_pieces(pieces, marks).into_iter().map(|(mark, _)| mark).collect()
 }
@@ -449,20 +451,28 @@ pub(crate) fn marks_in_pieces(pieces: &[EditPiece], marks: &[(i64, MarkAt)]) -> 
         }
         at += spans.iter().map(|(a, b)| b - a).sum::<f64>();
     }
-    // The chapters not placed yet go where the next piece begins. This walk
-    // comes after the first, so a later piece that plays the moment itself
-    // wins over an earlier one that only begins after it.
+    // The chapters not placed yet go where the next piece begins, if they run
+    // on into it: every other chapter of a stretch taken out would be there
+    // too. This walk comes after the first, so a later piece that plays the
+    // moment itself wins over an earlier one that only begins after it.
+    let mut chapters: Vec<&(i64, MarkAt)> = marks.iter().filter(|(_, m)| m.kind == "chapter").collect();
+    chapters.sort_by_key(|(id, m)| (m.vod_id, m.at, *id));
     let mut at = 0.0;
     for p in pieces {
         let spans = p.spans();
-        for (id, m) in marks.iter().filter(|(_, m)| m.kind == "chapter" && m.vod_id == p.vod_id) {
+        for (n, (id, m)) in chapters.iter().enumerate().filter(|(_, (_, m))| m.vod_id == p.vod_id) {
             if out.iter().any(|(o, _)| o.id == *id) {
                 continue;
             }
             let moment = m.at.seconds();
+            // It runs to the VOD's next one, whether or not that shows.
+            let next = chapters.get(n + 1).filter(|(_, next)| next.vod_id == m.vod_id);
+            let until = next.map_or(f64::INFINITY, |(_, next)| next.at.seconds());
             let mut t = at;
             for (i, &(a, b)) in spans.iter().enumerate() {
-                if a > moment {
+                // (Not for a sliver: a chapter within a frame of the piece's
+                // start is the piece's own.)
+                if a > moment && until - a >= SLIVER {
                     out.push((place(*id, m, t, &spans[i..], t), p.id));
                     break;
                 }
@@ -1706,15 +1716,42 @@ impl Db {
         Ok((count, out))
     }
 
-    /// Moves mark `id` to VOD `vod_id`'s moment `at` (seconds of it); false if it's gone.
+    /// Moves mark `id` of an edit to VOD `vod_id`'s moment `at` (seconds of
+    /// it), as `changing_mark`; false if it's gone.
     pub fn move_mark_to(&self, id: i64, vod_id: i64, at: f64) -> Result<bool> {
-        let clip = self.conn.query_row("SELECT clip_id FROM marks WHERE id = ?1", [id], |r| r.get(0)).optional()?;
-        let Some(clip) = clip else { return Ok(false) };
-        self.change(clip, None, |db| {
+        self.changing_mark(id, |db| {
             db.conn.execute(
                 "UPDATE marks SET vod_id = ?2, at = ?3 WHERE id = ?1",
                 params![id, vod_id, Flicks::from_seconds(at).0],
             )?;
+            Ok(())
+        })
+    }
+
+    /// Takes mark `id` out of an edit, as `changing_mark`; false if it's gone.
+    pub fn remove_edit_mark(&self, id: i64) -> Result<bool> {
+        self.changing_mark(id, |db| db.delete_mark(id))
+    }
+
+    /// Runs `f`, which moves mark `id` of an edit or takes it out, as one
+    /// change. The chapters that would only show with it gone go too: their
+    /// footage is, and one of them would stand where a chapter was just taken
+    /// off the start of a piece (`place_marks`), then the next as that's taken
+    /// off. False, and nothing done, if the mark's gone.
+    fn changing_mark(&self, id: i64, f: impl FnOnce(&Db) -> Result<()>) -> Result<bool> {
+        let clip = self.conn.query_row("SELECT clip_id FROM marks WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        let Some(clip) = clip else { return Ok(false) };
+        self.change(clip, None, |db| {
+            let pieces = db.edit_pieces(clip)?;
+            let shown = || -> Result<Vec<i64>> {
+                Ok(place_marks(&pieces, &db.clip_marks(clip)?).into_iter().map(|m| m.id).collect())
+            };
+            let mut stays = shown()?;
+            stays.push(id);
+            f(db)?;
+            while let Some(uncovered) = shown()?.into_iter().find(|m| !stays.contains(m)) {
+                db.conn.execute("DELETE FROM marks WHERE id = ?1", [uncovered])?;
+            }
             Ok(())
         })?;
         Ok(true)

@@ -1864,7 +1864,10 @@ pub(crate) async fn delete_mark(app: AppHandle, state: State<'_, AppState>, id: 
     if state.db.lock().unwrap().mark_doc(id).map_err(err)?.is_none() {
         return Ok(());
     }
-    marking(&app, id, "Mark removed", None, |db, _| db.delete_mark(id).map(|()| true))
+    marking(&app, id, "Mark removed", None, |db, doc| match doc {
+        Doc::Vod(_) => db.delete_mark(id).map(|()| true),
+        Doc::Edit(_) => db.remove_edit_mark(id),
+    })
 }
 
 /// Takes away mark `id`, just added and cancelled (Escape in its title box),

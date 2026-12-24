@@ -73,7 +73,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Newly fetched video gets its thumbnails. Video that came in while a VOD's other thumbnails were being made had none until you pointed at it again.
   - Thumbnails come first for what's playing. A VOD played while another's thumbnails waited for the playing to stop had none on its timeline until then.
   - Busy sites no longer cost thumbnails. A VOD whose site said to slow down as it was added never got its picture.
-  - Chapters in removed stretches still show. A chapter whose start was taken out of an edit with Remove now starts where the next piece begins.
+  - Chapters partly removed still show. A chapter whose start, but not its end, was taken out of an edit with Remove now starts where the next piece begins.
   - Deleting fetched video spares unfinished clips. A clip being made or waiting its turn could fail, for good if its site no longer had the VOD.
   - Unknown lengths no longer block clips. Of a VOD whose site gave its length as 0, nothing could be clipped or edited, and a part transcribed counted as all of it.
   - Clips keep their first chapter. In an edit, clipping or copying from a piece's first frame could leave out the chapter or highlight there.

@@ -498,8 +498,8 @@ fn a_chapter_whose_start_is_cut_away_starts_where_its_piece_plays_again() {
 }
 
 /// A chapter cut away after the edit's last piece shows nowhere: no piece
-/// plays again after it (crates/core/src/edits.rs `place_marks`: "one past
-/// them all shows nowhere").
+/// plays again after it (crates/core/src/edits.rs `place_marks`: "One past
+/// them all ... shows nowhere till that's back").
 #[test]
 fn a_chapter_cut_away_after_the_last_piece_shows_nowhere() {
     let app = TestApp::new();
@@ -508,6 +508,38 @@ fn a_chapter_cut_away_after_the_last_piece_shows_nowhere() {
     let edit = app.edit_of(&[(vod, 20.0, 50.0)]);
     app.invoke("remove_stretch", json!({ "id": edit, "from": 20.0, "to": 30.0 })).unwrap();
     assert_eq!(app.edit_marks(edit), []);
+}
+
+/// The chapter that starts where a piece begins, its own start cut away, taken
+/// off there or moved elsewhere leaves that place empty: none of the chapters
+/// cut away before it comes up in its stead. Undo brings back what showed, and
+/// what's shown with the footage back (crates/core/src/edits.rs
+/// `Db::changing_mark`: "The chapters that would only show with it gone go
+/// too").
+#[test]
+fn a_chapter_taken_off_a_piece_s_start_brings_up_no_other() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    for (at, text) in [(2.0, "one"), (4.0, "two"), (6.0, "three"), (30.0, "four")] {
+        app.add_mark(vod, at, Some("chapter"), Some(text)).unwrap();
+    }
+    let edit = app.edit_of(&[(vod, 0.0, 40.0)]);
+    let chapter = |at: f64, text: &str| ("chapter".to_string(), at, Some(text.to_string()));
+    let whole = app.edit_marks(edit);
+    app.invoke("remove_stretch", json!({ "id": edit, "from": 0.0, "to": 10.0 })).unwrap();
+    let cut = [chapter(0.0, "three"), chapter(20.0, "four")];
+    assert_eq!(app.edit_marks(edit), cut);
+    let first = || mark_id(&app.invoke("edit_marks", json!({ "id": edit })).unwrap()[0]);
+    app.invoke("delete_mark", json!({ "id": first() })).unwrap();
+    assert_eq!(app.edit_marks(edit), [chapter(20.0, "four")], "another came up");
+    assert_eq!(app.undo(edit_doc(edit)).as_deref(), Some("Mark removed"));
+    assert_eq!(app.edit_marks(edit), cut);
+    app.invoke("move_mark", json!({ "id": first(), "time": 5.0 })).unwrap();
+    assert_eq!(app.edit_marks(edit), [chapter(5.0, "three"), chapter(20.0, "four")], "another came up");
+    assert_eq!(app.undo(edit_doc(edit)).as_deref(), Some("Mark moved"));
+    assert_eq!(app.edit_marks(edit), cut);
+    app.undo(edit_doc(edit));
+    assert_eq!(app.edit_marks(edit), whole);
 }
 
 /// A mark's text change is one step (app clips.rs `set_mark_text`: "Text

@@ -160,6 +160,31 @@ fn a_chapter_no_piece_plays_stays_where_it_shows_when_the_vod_is_removed() {
     assert_eq!(shown(&db, edit), before);
 }
 
+/// Chapters gone with their footage stay gone, and the one starting where a
+/// piece begins stays there, whichever piece is kept first and once all are
+/// (sources.rs `realize_piece`: "with the marks as they were: one moved
+/// already still counts"), and after an undo (`moved_to`: "which chapter a
+/// piece begins with goes by all of the VOD's").
+#[test]
+fn chapters_gone_with_their_footage_stay_gone_when_the_vod_is_removed() {
+    for stretches in [[(30.0, 40.0), (6.0, 20.0)], [(6.0, 20.0), (30.0, 40.0)]] {
+        let (db, vod, edit) = an_edit(&stretches);
+        for at in [2.0, 5.0, 12.0, 22.0, 25.0] {
+            db.add_clip_mark(edit, vod, "chapter", at, None).unwrap();
+        }
+        let (before, state) = (shown(&db, edit), db.edit_state(edit).unwrap().unwrap());
+        assert_eq!(before.len(), 3, "5, 12 and 25: {before:?}");
+        remove(&db, vod);
+        assert_eq!(shown(&db, edit), before);
+        // An undo of its pieces alone, or of all of it.
+        let now = db.edit_state(edit).unwrap().unwrap();
+        db.restore_edit(edit, &EditState { items: state.items.clone(), ..now }).unwrap();
+        assert_eq!(shown(&db, edit), before, "after an undo of its pieces");
+        db.restore_edit(edit, &state).unwrap();
+        assert_eq!(shown(&db, edit), before, "after an undo of it all");
+    }
+}
+
 /// A chapter where its piece ends stays where it shows after an undo too,
 /// between pieces of other names: which piece it's in can go by the pieces'
 /// names, which the stretches kept have as well (`with_kept`: "Its marks go

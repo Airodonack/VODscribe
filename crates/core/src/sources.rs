@@ -130,12 +130,14 @@ impl Db {
         let shift = row.start;
         let origin = row.origin.unwrap_or(Flicks::ZERO) + shift;
         self.change(row.clip_id, Some(base), |db| {
-            let mut marks = db.clip_marks(row.clip_id)?;
-            marks.retain(|(_, m)| m.vod_id == row.vod_id);
-            // Placed over the pieces as they all were: one moved already
-            // still counts, so each mark's piece is the same one throughout.
+            // Placed over the pieces as they all were, with the marks as they
+            // were: one moved already still counts, so each mark's piece is
+            // the same one throughout.
             let pieces = db.pieces_before_kept(&db.edit_pieces(row.clip_id)?)?;
-            for (mark, _) in marks_in_pieces(&pieces, &marks).iter().filter(|(_, its)| *its == piece) {
+            let marks = db.clip_marks(row.clip_id)?;
+            let on: Vec<i64> = marks.iter().filter(|(_, m)| m.vod_id == row.vod_id).map(|(id, _)| *id).collect();
+            let placed = marks_in_pieces(&pieces, &db.marks_before_kept(&marks)?);
+            for (mark, _) in placed.iter().filter(|(mark, its)| *its == piece && on.contains(&mark.id)) {
                 // One before the piece (a chapter trimmed off it) stays before it.
                 db.conn.execute(
                     "UPDATE marks SET vod_id = ?2, at = at - ?3, end_at = end_at - ?3 WHERE id = ?1",
