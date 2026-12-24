@@ -254,6 +254,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Escape keeps an edit's name. It saved what was typed so far, and in a timeline layer it added the word half typed.
   - Replaced files go after a crash. A crash just as a clip or edit was made again could leave its old file in the library's folder for good.
   - Clips survive an update on Windows. A clip or edit being made as VODscribe updated itself could fail after the restart; now it's made again.
+  - Updating asks before interrupting a render. Update and restart asked only for a VOD in progress. An edit being rendered started over, and a file still coming from another app was lost.
   - Remade clips survive a power cut. A clip or edit made again just before one could be left with neither its new file nor the old.
   - Unfinished files go after a crash. What was made of a clip being dragged out, or fetched for one, could stay in the library's folder for good.
   - Files left to delete survive a move. A deleted clip's file that Windows had open stayed for good if VODscribe's folder was moved before it next started.

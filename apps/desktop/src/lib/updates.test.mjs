@@ -1,6 +1,6 @@
 // The app's updates as the page asks for them (updates.svelte.ts): which
-// copies ask the server, at start, each day and from Settings' button, and
-// what the button then says. Compiled as the app's build does, with the app
+// copies ask the server, at start, each day and from Settings' button, what
+// the button then says, and what a restart to update asks first. Compiled as the app's build does, with the app
 // faked behind Tauri's invoke, and the updater, which counts its askings.
 // node --test apps/desktop/src/lib/updates.test.mjs
 import assert from "node:assert/strict";
@@ -11,7 +11,7 @@ const fakes = {
   "@tauri-apps/api/core": `export const invoke = (cmd) => globalThis.fake.invoke(cmd);`,
   "@tauri-apps/api/event": `export const listen = async () => () => {};`,
   "@tauri-apps/api/window": `export const getCurrentWindow = () => globalThis.fake.window;`,
-  "@tauri-apps/plugin-dialog": `export const confirm = async () => true; export const message = (text) => globalThis.fake.message(text);`,
+  "@tauri-apps/plugin-dialog": `export const confirm = (text) => globalThis.fake.confirm(text); export const message = (text) => globalThis.fake.message(text);`,
   "@tauri-apps/plugin-process": `export const relaunch = () => globalThis.fake.relaunch();`,
   "@tauri-apps/plugin-updater": `export const check = () => globalThis.fake.newer();`,
 };
@@ -54,6 +54,10 @@ let install = async () => {};
 let visible = true;
 /** What the user saw and the app did, in order. @type {string[]} */
 let done = [];
+/** What the user was asked, and what they answer. @type {string[]} */
+let questions = [];
+/** @type {boolean | Promise<boolean>} */
+let yes = true;
 globalThis.fake = {
   /** @param {string} cmd */
   invoke: async (cmd) => answers[cmd],
@@ -67,18 +71,22 @@ globalThis.fake = {
   },
   /** @param {string} text */
   message: async (text) => (done.push(text), "Ok"),
+  /** @param {string} text */
+  confirm: async (text) => (questions.push(text), yes),
   relaunch: async () => void done.push("restarted"),
 };
 
 let copies = 0;
 /**
  * The page's updates on a copy that answers `app`, with version 9.9.9 out.
- * @param {{ self_updatable: boolean, updates_from: string | null }} app
+ * @param {{ self_updatable: boolean, updates_from: string | null, list_jobs?: object[] | Promise<unknown>, video_downloads?: number[] | Promise<unknown> }} app
  * @param {"windows" | "mac" | "linux"} [os]
  * @returns {Promise<typeof import("./updates.svelte.ts").updates>}
  */
 async function on(app, os = "windows") {
-  answers = app;
+  answers = { list_jobs: [], video_downloads: [], ...app };
+  questions = [];
+  yes = true;
   asked = 0;
   newer = () => ({ version: "9.9.9", downloadAndInstall: () => install() });
   visible = true;
@@ -200,4 +208,87 @@ test("an installer that can't start gives the window back, says why, and starts 
     "The update couldn't be installed (Access is denied.). You can download it from vodscribe.com instead.",
     "restarted",
   ]);
+});
+
+/** A job of the library's list. @param {string} kind @param {boolean} [running] */
+const job = (kind, running = true) => ({ kind, id: 1, label: "One", running, progress: null });
+
+/**
+ * What Update and restart asks with `jobs` in the library's list, `videos`
+ * downloading, and a VOD transcribing or not (`busy`): null if it goes ahead.
+ * @param {{ jobs?: object[], videos?: number[], busy?: boolean }} [underWay]
+ */
+async function asks({ jobs = [], videos = [], busy = false } = {}) {
+  const updates = await on({ self_updatable: true, updates_from: null, list_jobs: jobs, video_downloads: videos });
+  await updates.check(false);
+  updates.busy = busy;
+  install = async () => void done.push("installed");
+  yes = false;
+  await updates.install();
+  assert.deepEqual(done, questions.length ? [] : ["installed", "restarted"], "installed only if nothing was asked");
+  assert.ok(questions.length <= 1);
+  return questions[0] ?? null;
+}
+
+// Sources: receive.rs, its module doc: a file "still being received can't be
+// carried on, its drop gone"; 0.7.4: at a restart, downloads "carry on", and
+// edits being rendered "start again".
+test("Update and restart asks before it interrupts anything, and says what becomes of it", async () => {
+  const restarts = "VODscribe restarts to update. ";
+  assert.equal(await asks({ jobs: [job("edit")] }), `${restarts}The edit being rendered starts over.`);
+  assert.equal(await asks({ jobs: [job("clip")] }), `${restarts}The clip being made starts over.`);
+  assert.equal(await asks({ jobs: [job("receive")] }), `${restarts}The file being received has to be dropped again.`);
+  assert.equal(
+    await asks({ jobs: [job("receive"), job("receive")] }),
+    `${restarts}The files being received have to be dropped again.`,
+  );
+  const goesOn = "The download in progress carries on from where it was after the restart.";
+  assert.equal(await asks({ videos: [3] }), restarts + goesOn);
+  assert.equal(await asks({ jobs: [job("addon")] }), restarts + goesOn);
+  assert.equal(
+    await asks({ jobs: [job("edit"), job("clip", false)], videos: [3], busy: true }),
+    `${restarts}The VOD in progress carries on from where it was after the restart. The edit being rendered starts over.`,
+  );
+});
+
+test("Update and restart goes ahead when nothing it interrupts is under way", async () => {
+  assert.equal(await asks(), null);
+  // Waiting, or a removed VOD being erased: the next start goes on with them.
+  assert.equal(await asks({ jobs: [job("clip", false), job("edit", false), job("erase")] }), null);
+});
+
+// Source: updates.svelte.ts `soon`: "an update may be the way out of what holds the app up".
+test("Update and restart waits three seconds for the app, then asks about what's known", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const never = new Promise(() => {});
+  install = async () => void done.push("installed");
+  for (const busy of [true, false]) {
+    const updates = await on({ self_updatable: true, updates_from: null, list_jobs: never, video_downloads: never });
+    await updates.check(false);
+    updates.busy = busy;
+    const over = updates.install();
+    t.mock.timers.tick(2999);
+    await settle();
+    assert.deepEqual([questions, done], [[], []], "not waited for");
+    t.mock.timers.tick(1);
+    await over;
+    const vod = "VODscribe restarts to update. The VOD in progress carries on from where it was after the restart.";
+    assert.deepEqual(questions, busy ? [vod] : []);
+    assert.deepEqual(done, ["installed", "restarted"]);
+  }
+});
+
+test("Update and restart clicked again while it asks asks once and installs once", async () => {
+  const updates = await on({ self_updatable: true, updates_from: null, list_jobs: [job("edit")] });
+  await updates.check(false);
+  install = async () => void done.push("installed");
+  let answer = (/** @type {boolean} */ _) => {};
+  yes = new Promise((r) => (answer = r));
+  const both = [updates.install(), updates.install()];
+  await settle();
+  both.push(updates.install());
+  answer(true);
+  await Promise.all(both);
+  assert.equal(questions.length, 1);
+  assert.deepEqual(done, ["installed", "restarted"]);
 });
