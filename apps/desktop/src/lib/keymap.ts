@@ -10,6 +10,14 @@
 // one). The live map, with the user's own bindings over these defaults, is
 // keys.svelte.ts. Pure: node --test apps/desktop/src/lib/keymap.test.mjs.
 //
+// Two presses are named by the key's Latin letter instead, as `e.key` isn't
+// it (`keyOf`): a letter of an alphabet without them (Russian's Ctrl+Z is
+// "я", Greek's "ζ"), and one held with Option on a Mac, which types a sign of
+// its own (⌥B is "∫"). A layout that has the Latin letters is only ever read
+// by them, wherever they are: AZERTY's A and Dvorak's are A. Signs stay as
+// typed, a letter's place with a sign on it too (Q on a Greek or Hebrew
+// layout), since Dvorak has signs there of its own.
+//
 // Not in the table, the same everywhere: Escape (cancels, deselects, leaves
 // full screen, closes), Enter and the other keys in a text field, Tab, and
 // the mouse (Alt+drag a clip out, the mouse's back and forward buttons).
@@ -22,7 +30,9 @@
 // with Enter or Delete, Ctrl+Super+Z and the like. Those now do nothing;
 // keymap.test.mjs walks every old press and lists each such one. So does
 // "<" or ">" pressed without Shift (a key of its own on European keyboards),
-// which used to move a selected mark a frame.
+// which used to move a selected mark a frame. (WebKitGTK doesn't say Super is
+// held, so on Linux a press with it, where the desktop lets it through, is
+// still the bare key.)
 //
 // Shift with , and . is written as US keyboards give it, "Shift+<" and
 // "Shift+>", which is what a press there records. Other layouts give
@@ -78,13 +88,43 @@ type Mod = (typeof MODS)[number];
 export type Chord = { mods: Set<Mod>; key: string };
 
 /** What a key press says about itself: a KeyboardEvent, or in tests one made up. */
-export type KeyLike = Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">;
+export type KeyLike = Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey"> &
+  Partial<Pick<KeyboardEvent, "code" | "keyCode" | "getModifierState">>;
 
 /** `e.key`s that are a modifier on its own: never a binding's key. */
 const LONE = new Set(["Control", "Shift", "Alt", "AltGraph", "Meta", "OS"]);
 
-/** A key as bindings write it: a letter or sign lower-cased. */
-const keyName = (key: string) => (key.length === 1 ? key.toLowerCase() : key);
+/** `e.key`s that name no key: a layout's dead key, and one an input method has. */
+const NO_KEY = new Set(["Dead", "Unidentified", "Process"]);
+
+/** A key as bindings write it: a letter or sign lower-cased, where that's
+ *  still one character (Turkish "İ" becomes two). */
+const keyName = (key: string) => (key.length === 1 && key.toLowerCase().length === 1 ? key.toLowerCase() : key);
+
+/** Whether `key` is a letter of another alphabet than the Latin ("я", "ω",
+ *  Thai's vowel signs, Arabic's "لا" from one key). Not "µ", a sign, which
+ *  Latin layouts have. */
+const otherLetter = (key: string) =>
+  /^[\p{L}\p{M}]/u.test(key) && !/^[\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(key);
+
+/** The Latin letter of the key pressed, whatever it types, or null if it has
+ *  none: by `keyCode`, which is the letter where the layout has it and the
+ *  one the place has where it doesn't, or, as WebKitGTK gives none (0) for
+ *  another alphabet's letters, by the place itself. */
+function latinLetter(e: KeyLike): string | null {
+  if (e.keyCode) return e.keyCode >= 65 && e.keyCode <= 90 ? String.fromCharCode(e.keyCode).toLowerCase() : null;
+  return /^Key([A-Z])$/.exec(e.code ?? "")?.[1].toLowerCase() ?? null;
+}
+
+/** The key of press `e` as bindings write it: what it types, or its Latin
+ *  letter where that's no name for it (the module doc). Option on a Mac
+ *  changes what's typed, but not with Control held. AltGr picks its own
+ *  letter on purpose, so it stays that. */
+export function keyOf(e: KeyLike, os: Os): string {
+  const byOption = os === "mac" && e.altKey && !e.ctrlKey;
+  const letter = byOption || (otherLetter(e.key) && !e.getModifierState?.("AltGraph")) ? latinLetter(e) : null;
+  return letter ?? keyName(e.key);
+}
 
 /** `binding` taken apart, or null if it isn't one. */
 export function parse(binding: string): Chord | null {
@@ -114,19 +154,37 @@ export function canonical(binding: string): string | null {
   return chord && format(chord);
 }
 
-/** The binding a key press is, or null for a modifier pressed on its own. */
-export function bindingOf(e: KeyLike): string | null {
-  if (LONE.has(e.key) || e.key === "") return null;
+/** `key` with the modifiers `e` has, as a binding; null for a modifier
+ *  pressed on its own, and a press that names no key. */
+function withMods(e: KeyLike, key: string): string | null {
+  if (LONE.has(key) || NO_KEY.has(key) || key === "") return null;
   const flags = [e.ctrlKey, e.altKey, e.shiftKey, e.metaKey];
-  return format({ mods: new Set(MODS.filter((_, i) => flags[i])), key: keyName(e.key) });
+  return format({ mods: new Set(MODS.filter((_, i) => flags[i])), key });
+}
+
+/** The binding a key press is on `os` (its key by `keyOf`), or null if it's none. */
+export const bindingOf = (e: KeyLike, os: Os): string | null => withMods(e, keyOf(e, os));
+
+/**
+ * The binding press `e` is with `map` in force: one an action was given as
+ * its key is typed (up to 0.7.3 Controls kept "Ctrl+я" and "Alt+∫" so) is
+ * still that, and any other is `bindingOf`'s. One or the other, so a press
+ * never fires the two.
+ */
+export function pressIn(map: Map<ActionId, readonly string[]>, e: KeyLike, os: Os): string | null {
+  const typed = withMods(e, keyName(e.key));
+  const named = bindingOf(e, os);
+  return typed !== named && typed !== null && [...map.values()].some((list) => list.includes(typed)) ? typed : named;
 }
 
 /**
- * Whether `e` types into a text field: a character, with neither Ctrl nor ⌘
- * held. An action of the app's that's given such a key (Search on "/")
- * leaves it to the field the user is typing in, as the field's own keys are.
+ * Whether `e` types into a text field: a character (or the accent of one to
+ * come, a dead key), with neither Ctrl nor ⌘ held. An action of the app's
+ * that's given such a key (Search on "/") leaves it to the field the user is
+ * typing in, as the field's own keys are.
  */
-export const typesText = (e: KeyLike) => e.key.length === 1 && !e.ctrlKey && !e.metaKey;
+export const typesText = (e: KeyLike) =>
+  (e.key.length === 1 || e.key === "Dead" || otherLetter(e.key)) && !e.ctrlKey && !e.metaKey;
 
 /** The same keys on every OS. */
 const all = (...bindings: string[]) => ({ linux: bindings, mac: bindings });
@@ -315,10 +373,10 @@ export function buildMap(os: Os, overrides: Record<string, readonly string[]>): 
   return map;
 }
 
-/** Whether `e` is one of `bindings`. */
-export function matches(e: KeyLike, bindings: readonly string[]): boolean {
-  const pressed = bindingOf(e);
-  return pressed !== null && bindings.includes(pressed);
+/** Whether press `e` fires action `id` with `map` in force. */
+export function matches(e: KeyLike, id: ActionId, map: Map<ActionId, readonly string[]>, os: Os): boolean {
+  const pressed = pressIn(map, e, os);
+  return pressed !== null && !!map.get(id)?.includes(pressed);
 }
 
 const MAC_MODS: Record<Mod, string> = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Meta: "⌘" };

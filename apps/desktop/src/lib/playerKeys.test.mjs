@@ -23,7 +23,7 @@ const { editShortcuts, forPlayer, inOut, isEscape, markFramesOf, seekOf, transpo
 const keysOn = (os, overrides = {}) => {
   const map = buildMap(os, overrides);
   /** @type {import("./keymap.ts").Is} */
-  const is = (e, id) => matches(e, map.get(id) ?? []);
+  const is = (e, id) => matches(e, id, map, os);
   /** @type {import("./playerKeys.ts").Bindings} */
   const bindings = (id) => map.get(id) ?? [];
   return { is, bindings };

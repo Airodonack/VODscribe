@@ -62,7 +62,8 @@
   } from "./annotationRows";
   import { cuts } from "./cuts.svelte";
   import { markHover } from "./markHover.svelte";
-  import { formatTime, playsFromFile } from "./platform";
+  import { keyOf } from "./keymap";
+  import { formatTime, os, playsFromFile } from "./platform";
 
   let {
     vod,
@@ -249,7 +250,7 @@
   // The rows shown are one list to the keyboard, chapters and highlights alike.
   function onRowKey(e: KeyboardEvent, row: PaneRow) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (row.kind === "highlight" && (e.key === "a" || e.key === "A") && stretchOf(row)) {
+    if (row.kind === "highlight" && keyOf(e, os) === "a" && stretchOf(row)) {
       e.preventDefault();
       addToEdit(row, e.currentTarget as HTMLElement);
       return;

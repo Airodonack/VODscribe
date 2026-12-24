@@ -29,7 +29,8 @@
   import { carry } from "./dragout";
   import { holds, pressToDrag, type Pressed } from "./pressToDrag";
   import Icon from "./Icon.svelte";
-  import { formatTime } from "./platform";
+  import { keyOf } from "./keymap";
+  import { formatTime, os } from "./platform";
   import Spinner from "./Spinner.svelte";
   import { edits } from "./edits.svelte";
   import { keyHint } from "./keys.svelte";
@@ -203,7 +204,7 @@
   // A, with something picked: which edit it goes in.
   let adding = $state(false);
   function onKey(e: KeyboardEvent) {
-    if (e.key.toLowerCase() !== "a" || e.ctrlKey || e.metaKey || e.altKey || !snippets.size || !forPlayer(e)) return;
+    if (keyOf(e, os) !== "a" || e.ctrlKey || e.metaKey || e.altKey || !snippets.size || !forPlayer(e)) return;
     e.preventDefault();
     if (!e.repeat) adding = true;
   }

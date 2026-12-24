@@ -26,10 +26,12 @@ const {
   caps,
   conflicts,
   defaultsOf,
+  keyOf: keyOn,
   label,
   matches,
   parse,
   plainest,
+  pressIn,
   typesText,
 } = await import("./keymap.ts");
 const { isEscape, markFramesOf, transportKey } = await import("./playerKeys.ts");
@@ -54,7 +56,7 @@ const press = (key, mods = "") => ({
  *  @param {Os} os @param {Record<string, string[]>} overrides @returns {Is} */
 const isOn = (os, overrides = {}) => {
   const map = buildMap(os, overrides);
-  return (e, id) => matches(e, map.get(id) ?? []);
+  return (e, id) => matches(e, id, map, os);
 };
 /** @type {Os[]} */
 const OSES = ["linux", "mac", "windows"];
@@ -77,14 +79,110 @@ test("bindings are written one way: Ctrl, Alt, Shift, Meta, then the key", () =>
 
 /** keymap.ts, module doc: "A press matches a binding when its key and all four modifiers are the same, so \"b\" and \"Ctrl+b\" are different bindings"; `keyName`: "so Shift or Caps Lock don't change it". */
 test("a press is its key, lower-cased, and exactly its modifiers", () => {
-  assert.equal(bindingOf(press("K", "shift")), "Shift+k");
-  assert.equal(bindingOf(press("<", "shift")), "Shift+<");
-  assert.equal(bindingOf(press("z", "ctrl meta")), "Ctrl+Meta+z");
-  assert.equal(bindingOf(press("Shift", "shift")), null);
-  assert.equal(bindingOf(press("Control", "ctrl")), null);
-  assert.ok(matches(press("B"), ["b"]), "Caps Lock doesn't matter");
-  assert.ok(!matches(press("b", "ctrl"), ["b"]));
-  assert.ok(!matches(press("b"), ["Ctrl+b"]));
+  assert.equal(bindingOf(press("K", "shift"), "linux"), "Shift+k");
+  assert.equal(bindingOf(press("<", "shift"), "linux"), "Shift+<");
+  assert.equal(bindingOf(press("z", "ctrl meta"), "linux"), "Ctrl+Meta+z");
+  assert.equal(bindingOf(press("Shift", "shift"), "linux"), null);
+  assert.equal(bindingOf(press("Control", "ctrl"), "linux"), null);
+  const bare = isOn("linux", { "cut.here": ["b"] });
+  assert.ok(bare(press("B"), "cut.here"), "Caps Lock doesn't matter");
+  assert.ok(!bare(press("b", "ctrl"), "cut.here"));
+  assert.ok(!isOn("linux", { "cut.here": ["Ctrl+b"] })(press("b"), "cut.here"));
+});
+
+/** A press on a real keyboard: what it types, the key's place and its number, as the web views give them.
+ *  @param {string} key @param {string} code @param {number} keyCode @param {string} [mods] @returns {Press} */
+const typed = (key, code, keyCode, mods = "") => ({
+  ...press(key, mods),
+  code,
+  keyCode,
+  getModifierState: (/** @type {string} */ name) => name === "AltGraph" && mods.includes("altgr"),
+});
+/** What press `e` fires on `os`, of every action. @param {Press} e @param {Os} os @param {Record<string, string[]>} [overrides] */
+const fires = (e, os = "linux", overrides = {}) => {
+  const is = isOn(os, overrides);
+  return ACTIONS.filter((a) => is(e, a.id)).map((a) => a.id);
+};
+
+/** keymap.ts, module doc: "Two presses are named by the key's Latin letter instead ...: a letter of an alphabet without them (Russian's Ctrl+Z is \"я\", Greek's \"ζ\")". */
+test("on a layout with no Latin letters, a letter's key is the one in its place", () => {
+  // As WebKitGTK gives them (no number for another alphabet's letters), and as WebView2 does.
+  for (const [layout, z, b, c, m] of [
+    ["Russian", "я", "и", "С", "Ь"],
+    ["Greek", "ζ", "β", "Ψ", "Μ"],
+    ["Hebrew", "ז", "נ", "C", "M"],
+    ["Arabic", "ئ", "لا", "ؤ", "ة"],
+    ["Thai", "ผ", "ิ", "ฉ", "ท"],
+    ["Korean", "ㅋ", "ㅠ", "ㅊ", "ㅡ"],
+  ])
+    for (const numbered of [false, true]) {
+      /** @param {string} key @param {string} letter @param {string} [mods] */
+      const at = (key, letter, mods) => typed(key, `Key${letter}`, numbered ? letter.charCodeAt(0) : 0, mods);
+      assert.deepEqual(fires(at(z, "Z", "ctrl")), ["undo"], layout);
+      assert.deepEqual(fires(at(b, "B")), ["cut.here"], layout);
+      assert.deepEqual(fires(at(b, "B", "ctrl alt")), ["view.pane"], layout);
+      assert.deepEqual(fires(at(c, "C", "shift")), ["captions.toggle"], layout);
+      assert.deepEqual(fires(at(m, "M", "shift")), ["mute.toggle"], layout);
+      assert.equal(keyOn(at(z, "Z"), "linux"), "z", layout);
+    }
+});
+
+/** keymap.ts, module doc: "A layout that has the Latin letters is only ever read by them, wherever they are: AZERTY's A and Dvorak's are A. Signs stay as typed". */
+test("on a Latin layout a key is what it types, wherever it is", () => {
+  // AZERTY: A where Q is, W where Z is, "," where M is.
+  assert.deepEqual(fires(typed("a", "KeyQ", 65, "ctrl")), ["select.all"]);
+  assert.deepEqual(fires(typed("w", "KeyZ", 87, "ctrl")), []);
+  assert.deepEqual(fires(typed(",", "KeyM", 188)), ["frame.back"]);
+  assert.deepEqual(fires(typed("m", "Semicolon", 77)), ["mark.highlight"]);
+  // Dvorak: "'" where Q is, ";" where Z is, "." where E is, Z where "/" is.
+  assert.deepEqual(fires(typed("'", "KeyQ", 222, "ctrl")), []);
+  assert.deepEqual(fires(typed(";", "KeyZ", 186, "ctrl")), []);
+  assert.deepEqual(fires(typed(".", "KeyE", 190)), ["frame.forward"]);
+  assert.deepEqual(fires(typed("z", "Slash", 90, "ctrl")), ["undo"]);
+  // German: Y and Z change places. Turkish: "ı" where I is, "i" elsewhere.
+  assert.deepEqual(fires(typed("z", "KeyY", 90, "ctrl")), ["undo"]);
+  assert.deepEqual(fires(typed("ı", "KeyI", 73)), []);
+  assert.deepEqual(fires(typed("i", "Quote", 222)), ["selection.in"]);
+  // What AltGr types is a sign of its own, on any layout ("µ" from M, Greek's "ϻ").
+  for (const key of ["µ", "ϻ", "{", "Dead"]) assert.deepEqual(fires(typed(key, "KeyM", 0, "altgr")), [], key);
+});
+
+/** keymap.ts `keyOf`: "Option on a Mac changes what's typed, but not with Control held"; CHANGELOG.md, 0.7.0: the chapters and highlights column's ⌥⌘B. */
+test("on a Mac, a letter held with Option is the letter, not the sign it types", () => {
+  assert.deepEqual(fires(typed("∫", "KeyB", 66, "alt meta"), "mac"), ["view.pane"]);
+  // Dvorak's B is where N is; what's in B's place there is X.
+  assert.deepEqual(fires(typed("∫", "KeyN", 66, "alt meta"), "mac"), ["view.pane"]);
+  assert.deepEqual(fires(typed("≈", "KeyB", 88, "alt meta"), "mac"), []);
+  assert.equal(bindingOf(typed("´", "KeyE", 69, "alt"), "mac"), "Alt+e");
+  assert.equal(bindingOf(typed("Dead", "KeyE", 69, "alt"), "mac"), "Alt+e");
+  assert.equal(bindingOf(typed("f", "KeyF", 70, "ctrl alt"), "mac"), "Ctrl+Alt+f");
+  // A key that's no letter is still what it types; elsewhere Alt changes nothing.
+  assert.equal(bindingOf(typed("∞", "Digit5", 53, "alt"), "mac"), "Alt+∞");
+  assert.equal(bindingOf(typed("ArrowLeft", "ArrowLeft", 37, "alt"), "mac"), "Alt+ArrowLeft");
+  assert.equal(bindingOf(typed("ı", "KeyI", 73, "alt"), "windows"), "Alt+ı");
+});
+
+/** keymap.ts `pressIn`: "one an action was given as its key is typed (up to 0.7.3 Controls kept \"Ctrl+я\" and \"Alt+∫\" so) is still that ... One or the other, so a press never fires the two." */
+test("a key saved as another alphabet types it still works, and does only that", () => {
+  const z = typed("я", "KeyZ", 0, "ctrl");
+  assert.deepEqual(fires(z, "linux", { "search.focus": ["Ctrl+я"] }), ["search.focus"]);
+  assert.deepEqual(fires(typed("z", "KeyZ", 90, "ctrl"), "linux", { "search.focus": ["Ctrl+я"] }), ["undo"]);
+  assert.equal(pressIn(buildMap("linux", { "search.focus": ["Ctrl+я"] }), z, "linux"), "Ctrl+я");
+  assert.deepEqual(fires(typed("∫", "KeyB", 66, "alt meta"), "mac", { undo: ["Alt+Meta+∫"] }), ["undo"]);
+  // A new one is kept by its letter, so it's the same key once the layout is switched.
+  assert.equal(pressIn(buildMap("linux", {}), z, "linux"), "Ctrl+z");
+});
+
+/** keymap.ts `NO_KEY`: "`e.key`s that name no key: a layout's dead key, and one an input method has." */
+test("a dead key, or one an input method is composing with, is no binding", () => {
+  for (const os of OSES)
+    for (const [key, code] of [
+      ["Dead", "BracketLeft"],
+      ["Unidentified", "KeyB"],
+      ["Process", "KeyB"],
+    ])
+      assert.equal(bindingOf(typed(key, code, 229), os), null, `${os} ${key}`);
+  assert.equal(bindingOf(typed("∫", "KeyB", 229, "alt"), "mac"), "Alt+∫", "composing, no letter is read");
 });
 
 /** keymap.ts `buildMap`: "its defaults, or the user's own list where `overrides` has one (an empty list: no key). Bindings that aren't are dropped; ids the table doesn't have are left alone" (CHANGELOG.md, 0.6.0: "Every keyboard control can be changed."). */
@@ -402,7 +500,7 @@ const windowsNow = (os) => {
  * @param {Os} os @param {Press} e
  */
 function dropped(os, e) {
-  const binding = bindingOf(e);
+  const binding = bindingOf(e, os);
   const chord = binding === null ? null : parse(binding);
   if (!chord) return null;
   if (windowsNow(os).has(binding ?? "")) return "the window's now";
@@ -501,6 +599,9 @@ test("an app key that types a character leaves it to the text field being typed 
   assert.equal(typesText(press("a", "ctrl")), false);
   assert.equal(typesText(press("a", "meta")), false);
   assert.equal(typesText(press("ArrowLeft")), false);
+  // Arabic's "لا" is one key, an accent waits for its letter: both are typed.
+  assert.equal(typesText(press("لا")), true);
+  assert.equal(typesText(press("Dead", "shift")), true);
 });
 
 /** keymap.ts, module doc: "B or Z with Super held as well, Shift+Space, ... Those now do nothing; keymap.test.mjs walks every old press and lists each such one." */
@@ -640,10 +741,18 @@ test("Settings groups the keys under the headings Everywhere, Playing, In an edi
 /** keymap.ts `LONE`: "`e.key`s that are a modifier on its own: never a binding's key." */
 test("a modifier pressed on its own, or no key at all, is no binding", () => {
   for (const key of ["Control", "Shift", "Alt", "AltGraph", "Meta", "OS", ""])
-    assert.equal(bindingOf(press(key)), null, JSON.stringify(key));
+    assert.equal(bindingOf(press(key), "linux"), null, JSON.stringify(key));
   for (const bad of ["Alt", "AltGraph", "OS", "Meta", "Ctrl+Alt", "Shift+Meta"])
     assert.equal(canonical(bad), null, bad);
-  assert.equal(matches(press("Alt", "alt"), ["Alt+a"]), false);
+  assert.equal(isOn("linux", { undo: ["Alt+a"] })(press("Alt", "alt"), "undo"), false);
+});
+
+/** keymap.ts `keyName`: "where that's still one character (Turkish \"İ\" becomes two)". */
+test("a Turkish İ given to an action is kept, and fires it", () => {
+  const press_ = typed("İ", "Quote", 222, "shift");
+  const binding = bindingOf(press_, "linux") ?? "";
+  assert.equal(canonical(binding), binding);
+  assert.deepEqual(fires(press_, "linux", { undo: [binding] }), ["undo"]);
 });
 
 /** keymap.ts `parse`: "One character (a letter, a sign, \" \"), or a named key: Enter, ArrowLeft, F2." */

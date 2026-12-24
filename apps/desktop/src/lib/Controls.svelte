@@ -6,7 +6,7 @@
   import { tick } from "svelte";
   import { ask } from "./ask";
   import Icon from "./Icon.svelte";
-  import { ACTIONS, SCOPES, bindingOf, label, type Action, type ActionId } from "./keymap";
+  import { ACTIONS, SCOPES, label, type Action, type ActionId } from "./keymap";
   import { keys } from "./keys.svelte";
   import { listed, os } from "./platform";
 
@@ -40,9 +40,9 @@
     document.querySelector<HTMLElement>(`[data-add="${id}"]`)?.focus();
   }
 
-  // Keys that name no key a binding could be: a dead key of a layout, or one
-  // an input method has.
-  const NO_KEY = new Set(["Dead", "Unidentified", "Process"]);
+  // More keys to hold or lock, as Linux and some keyboards name them: like
+  // Ctrl on its own, they wait for the key they're held with.
+  const HELD = new Set(["Super", "Hyper", "Fn", "FnLock", "CapsLock", "NumLock", "ScrollLock", "Compose"]);
 
   // The press while a row waits: it's the new key, and nothing else of the
   // app's sees it (Space mustn't scroll nor F fill the screen; Escape mustn't
@@ -54,8 +54,8 @@
     e.stopPropagation();
     if (e.repeat) return;
     if (e.key === "Escape") return void stopRecording(id);
-    const binding = bindingOf(e);
-    if (binding === null || NO_KEY.has(e.key)) return;
+    const binding = keys.pressed(e);
+    if (binding === null || HELD.has(e.key)) return;
     void stopRecording(id);
     const mine = keys.bindingsOf(id);
     if (mine.includes(binding)) return;

@@ -68,6 +68,9 @@ const press = (key, mods = "") => ({
   shiftKey: mods.includes("shift"),
   metaKey: mods.includes("meta"),
 });
+/** A press on a real keyboard: what it types, the key's place and its number, as the web views give them.
+ *  @param {string} key @param {string} code @param {number} keyCode @param {string} [mods] */
+const typed = (key, code, keyCode, mods) => ({ ...press(key, mods), code, keyCode });
 /** Settings as they are at the start. */
 const fresh = () => (settings.value = { theme: "dark", key_bindings: {} });
 
@@ -209,4 +212,36 @@ test("an action with one of its keys changed reads as changed", async () => {
   assert.equal(linux.changed("play.toggle"), true);
   await linux.set({ "play.toggle": ["x", "k"] });
   assert.equal(linux.changed("play.toggle"), true);
+});
+
+/** keymap.ts, module doc: "a letter of an alphabet without them (Russian's Ctrl+Z is \"я\", Greek's \"ζ\")" is named by the key's Latin letter. */
+test("on a Russian, Greek, Hebrew or Arabic layout the letter keys work", () => {
+  fresh();
+  for (const [layout, z, b] of [
+    ["Russian", "я", "и"],
+    ["Greek", "ζ", "β"],
+    ["Hebrew", "ז", "נ"],
+    ["Arabic", "ئ", "لا"],
+  ]) {
+    // WebKitGTK numbers no letter of these; WebView2 numbers them by their place.
+    for (const n of [0, 1]) {
+      assert.ok(linux.is(typed(z, "KeyZ", n * 90, "ctrl"), "undo"), `${layout}: Ctrl+Z`);
+      assert.ok(linux.is(typed(b, "KeyB", n * 66), "cut.here"), `${layout}: B`);
+    }
+  }
+  assert.ok(!linux.is(typed("w", "KeyZ", 87, "ctrl"), "undo"), "AZERTY's W is where Z is, and stays W");
+});
+
+/** CHANGELOG.md, 0.7.0: ⌥⌘B shows or hides the chapters and highlights column. */
+test("on a Mac ⌥⌘B is B, though Option has it type ∫", () => {
+  fresh();
+  assert.ok(mac.is(typed("∫", "KeyB", 66, "alt meta"), "view.pane"));
+});
+
+/** keymap.ts `pressIn`: a key kept as its layout types it (up to 0.7.3) still works. */
+test("a key given to an action on a Russian layout before stays that action's", async () => {
+  fresh();
+  await linux.set({ "search.focus": ["Ctrl+я"] });
+  assert.ok(linux.is(typed("я", "KeyZ", 0, "ctrl"), "search.focus"));
+  assert.ok(!linux.is(typed("я", "KeyZ", 0, "ctrl"), "undo"), "never both");
 });
