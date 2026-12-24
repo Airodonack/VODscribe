@@ -103,7 +103,9 @@ export function removeQuestion(vods: Vod[], gone: Edit[], removal: Removal): { t
     `${REMOVE} keeps ${one ? "its video and transcript" : "their videos and transcripts"}. ` +
     `${DELETE} keeps only what ${use}.`;
   const rest = vods.filter((v) => !used.includes(v));
-  const start = `Remove ${what}? ${whose} clips are deleted, except ${GIVEN}, and transcribing ${it} stops.${editText} `;
+  // (A file the user added, or one received, is here already.)
+  const work = vods.some((v) => v.source_path === null) ? "downloading or transcribing" : "transcribing";
+  const start = `Remove ${what}? ${whose} clips are deleted, except ${GIVEN}, and ${work} ${it} stops.${editText} `;
   if (!rest.length)
     return {
       text: `${start}${whose} pieces in ${names} stay. ${ways(single)}${addedStay(vods, received)}`,

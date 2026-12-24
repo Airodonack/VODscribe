@@ -205,7 +205,7 @@ test("Removing several VODs, some in an edit, says which are erased whichever wa
   fake.answer = REMOVE;
   assert.deepEqual(await asked([vod(1), vod(2)], [], { users: { 1: [BEST] } }), [
     "Remove 2 VODs? Their clips are deleted, except files you dragged into other apps or showed in their folder, " +
-      "and transcribing them stops. “VOD 1” has pieces in “Best of”, which stay. " +
+      "and downloading or transcribing them stops. “VOD 1” has pieces in “Best of”, which stay. " +
       "Remove from the library keeps its video and transcript. " +
       "Remove and delete the video keeps only what the edit uses. " +
       "Nothing uses “VOD 2”: its transcript and any downloaded audio or video are erased either way.",
@@ -238,11 +238,16 @@ test("a VOD only a clip in an edit's clip bar uses can be kept for it", async ()
   assert.equal(
     text,
     "Remove “VOD 1”? Its clips are deleted, except files you dragged into other apps or showed in their folder, and " +
-      "transcribing it stops. Its pieces in “Best of” stay. Remove from the library keeps its video and transcript. " +
+      "downloading or transcribing it stops. Its pieces in “Best of” stay. Remove from the library keeps its video and transcript. " +
       "Remove and delete the video keeps only what the edit uses.",
   );
   assert.deepEqual(buttons, [REMOVE, DELETE, KEEP]);
   assert.deepEqual(fake.removed, ["with its video 1"]);
+});
+
+test("a file added from this computer has only its transcription to stop", async () => {
+  const [text] = await asked([added(1)], [], { users: { 1: [BEST] } });
+  assert.match(text, /, and transcribing it stops\. /);
 });
 
 test("a VOD removed says what was kept of another for its clips alone", async () => {
