@@ -275,7 +275,8 @@ pub struct TextPart {
 pub struct SearchHit {
     pub vod_id: i64,
     pub source: Source,
-    /// The segment's or chat message's id; unique within its source.
+    /// The chat message's id, or the match's first line's: two matches can
+    /// begin in one line, and differ in `lines`.
     pub id: i64,
     /// Where the match starts: its first matched word. For chat, when the
     /// message was sent.

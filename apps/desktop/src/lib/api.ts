@@ -223,7 +223,7 @@ export interface SearchHit {
   vod_id: number;
   /** What was said, or what chat wrote. */
   source: "speech" | "chat";
-  /** The segment's or chat message's id; unique within its source. */
+  /** The chat message's id, or the match's first line's: two matches can begin in one line (results.ts). */
   id: number;
   /** Where the match starts: its first matched word (chat: when it was sent). */
   time: number;

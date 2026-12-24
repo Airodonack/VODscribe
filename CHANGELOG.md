@@ -22,6 +22,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Old edits' hidden jumps become splits. Lines struck out in 0.4 are taken out of the edit, its piece split there, so each part can be moved and trimmed.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.
   - Search finds Korean, Greek and emoji. In Japanese and Chinese, a word is found only where a run without spaces begins.
+  - Search results always show. The list could fail to appear when two matches began in the same transcript line.
   - A zero window finds nothing. A search with within:0 runs and finds nothing, instead of asking for a length of time.
   - Stopping a render keeps the last one. An edit rendered before showed as not rendered, without its video to drag out or show, until it was rendered again.
   - Stop ends a render asked twice. An edit asked to render again while it rendered went on after Stop, and its last video was replaced.

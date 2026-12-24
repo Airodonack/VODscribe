@@ -2,6 +2,7 @@
   import { api, type SearchHit, type Vod } from "./api";
   import { DEMO_NAMES } from "./demo";
   import { formatTime } from "./platform";
+  import { hitKey } from "./results";
   import { transcribeRest } from "./stretches";
   import Icon from "./Icon.svelte";
 
@@ -59,7 +60,6 @@
     }
     return rows;
   }
-  const key = (hit: SearchHit) => `${hit.source}-${hit.id}`;
 
   // Search covers what's transcribed: where that isn't all, an empty search says so.
   let untranscribed = $derived([...vods.values()].filter((v) => v.transcribed === "none").length);
@@ -118,16 +118,16 @@
         </h2>
       {/if}
       {#if columns}
-        {#each rowsOf(group.hits) as row (row.audio ? key(row.audio) : `lead-${group.vodId}`)}
+        {#each rowsOf(group.hits) as row (row.audio ? hitKey(row.audio) : `lead-${group.vodId}`)}
           <div class="line">
             {#if row.audio}{@render match(row.audio)}{:else}<span></span>{/if}
             <div class="chat">
-              {#each row.chat as hit (key(hit))}{@render match(hit)}{/each}
+              {#each row.chat as hit (hitKey(hit))}{@render match(hit)}{/each}
             </div>
           </div>
         {/each}
       {:else}
-        {#each group.hits as hit (key(hit))}{@render match(hit)}{/each}
+        {#each group.hits as hit (hitKey(hit))}{@render match(hit)}{/each}
       {/if}
     </section>
   {:else}
