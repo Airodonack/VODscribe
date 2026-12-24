@@ -627,6 +627,20 @@ pub(crate) fn set_view(app: AppHandle, view: Option<Doc>) {
     crate::storyboards::opened(&app, view);
 }
 
+/// The VODs in the view open: the VOD, or those its edit has pieces of.
+pub(crate) fn open_vods(app: &AppHandle) -> Vec<i64> {
+    let state = app.state::<AppState>();
+    let view = state.history.0.lock().unwrap().view;
+    match view {
+        Some(Doc::Vod(id)) => vec![id],
+        Some(Doc::Edit(id)) => {
+            let pieces = state.db.lock().unwrap().edit_pieces(id).unwrap_or_default();
+            pieces.into_iter().map(|p| p.vod_id).collect()
+        }
+        None => Vec::new(),
+    }
+}
+
 /// Undoes the newest change in `view`'s history; what it was, if there was one.
 #[tauri::command]
 pub(crate) async fn undo(app: AppHandle, view: Doc) -> CmdResult<Option<Done>> {

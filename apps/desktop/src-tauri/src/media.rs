@@ -20,7 +20,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tauri::{Manager, State};
@@ -117,14 +119,18 @@ pub(crate) async fn peaks(app: AppHandle, state: State<'_, AppState>, id: i64) -
     let (Some(file), Some(ffmpeg)) = (file, tools::find_ffmpeg(&state.paths.bin())) else {
         return Ok(tauri::ipc::Response::new(Vec::new()));
     };
-    // One at a time, so opening a VOD twice reads its file once.
-    static READING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let levels = tauri::async_runtime::spawn_blocking(move || {
-        let _one = READING.lock().unwrap();
-        if let Some(levels) = peaks::load(&dir, id) {
-            return Ok(levels);
-        }
-        let levels = peaks::read(&ffmpeg, Path::new(&file), &Default::default())?;
+        let (levels, _turn) = loop {
+            let turn = turn(&app, &dir, id);
+            if let Some(levels) = peaks::load(&dir, id) {
+                return Ok(levels);
+            }
+            match peaks::read(&ffmpeg, Path::new(&file), &turn.0.stopped) {
+                // Stopped for another's: read in its next turn.
+                Err(e) if vodscribe_core::is_canceled(&e) => {}
+                read => break (read?, turn),
+            }
+        };
         // Kept only while the VOD's still there (removing it deletes its
         // peaks): one erased is gone though its row stays, while one only out
         // of the list is still a source of the edits that use it. Asked with
@@ -140,6 +146,49 @@ pub(crate) async fn peaks(app: AppHandle, state: State<'_, AppState>, id: i64) -
     .map_err(err)?
     .map_err(err)?;
     Ok(tauri::ipc::Response::new(levels))
+}
+
+/// A read of a VOD's loudness under way (`turn`).
+struct Reading {
+    /// Its library's folder of them (a test's app reads beside others').
+    dir: PathBuf,
+    vod_id: i64,
+    stopped: AtomicBool,
+}
+
+static READING: Mutex<Vec<Arc<Reading>>> = Mutex::new(Vec::new());
+
+/// A turn to read a VOD's loudness, over once it's dropped.
+struct Turn(Arc<Reading>);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        READING.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !Arc::ptr_eq(r, &self.0));
+    }
+}
+
+/// Waits for VOD `id`'s turn to have its loudness read, a whole file's sound:
+/// one at a time, so opening a VOD twice reads its file once. What's open
+/// doesn't wait for what isn't: a VOD closed while its file is read, which
+/// can take many minutes, stops, not waited for either (its drive may not
+/// answer), and has another turn later.
+fn turn(app: &AppHandle, dir: &Path, id: i64) -> Turn {
+    loop {
+        let open = crate::history::open_vods(app);
+        {
+            let mut reading = READING.lock().unwrap();
+            let ours = || reading.iter().filter(|r| r.dir == dir);
+            if open.contains(&id) {
+                ours().filter(|r| !open.contains(&r.vod_id)).for_each(|r| r.stopped.store(true, Ordering::Relaxed));
+            }
+            if ours().all(|r| r.stopped.load(Ordering::Relaxed)) {
+                let turn = Arc::new(Reading { dir: dir.into(), vod_id: id, stopped: AtomicBool::new(false) });
+                reading.push(turn.clone());
+                return Turn(turn);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// The frame of VOD `id`'s video at `time` seconds, as a small JPEG (for the

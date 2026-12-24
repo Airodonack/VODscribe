@@ -6,7 +6,7 @@
 use super::*;
 
 use serde_json::json;
-use vodscribe_core::testkit::{Gate, Media};
+use vodscribe_core::testkit::{Gate, Media, eventually};
 
 use crate::testkit::TestApp;
 
@@ -473,11 +473,6 @@ fn serve_a_file_for_manual_testing() {
     std::thread::sleep(std::time::Duration::from_secs(300));
 }
 
-/// One test at a time holds a read of loudness at a gate: the command reads
-/// one file at a time for the whole process, so a second test's read would
-/// wait behind the first's gate.
-static HOLDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// A VOD's loudness is read from its file when the page asks, ten levels a
 /// second, and kept for the next ask (media.rs `peaks`: "ten levels a
 /// second; empty if it was never read. One that plays from a file here is
@@ -522,13 +517,12 @@ fn a_video_without_sound_is_kept_with_no_levels_and_not_read_again() {
     assert_eq!(app.ffmpeg.runs().len(), runs, "read again");
 }
 
-/// Opening a VOD twice reads its file once (media.rs `peaks`: "One at a
-/// time, so opening a VOD twice reads its file once."): two asks for the
+/// Opening a VOD twice reads its file once (media.rs `turn`: "one at a time,
+/// so opening a VOD twice reads its file once"): two asks for the
 /// same VOD, the first held while it reads, answer alike and the file's
 /// sound is decoded once.
 #[test]
 fn asked_twice_at_once_a_vods_loudness_is_read_once() {
-    let _alone = HOLDING.lock().unwrap_or_else(|e| e.into_inner());
     let app = TestApp::new();
     let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
     let reading = Gate::new();
@@ -546,6 +540,36 @@ fn asked_twice_at_once_a_vods_loudness_is_read_once() {
     assert_eq!(peaks::load(&app.paths().peaks(), vod.id), Some(vec![0u8; 125]));
     let decodes = app.ffmpeg.runs().iter().filter(|run| run.iter().any(|a| a == "s16le")).count();
     assert_eq!(decodes, 1, "the file's sound was read for each ask");
+}
+
+/// The VOD open has its loudness though the file of one closed is still being
+/// read, however long that takes; the closed one's is read after (media.rs
+/// `turn`: "What's open doesn't wait for what isn't").
+#[test]
+fn the_open_vods_loudness_doesnt_wait_for_a_closed_ones() {
+    let app = TestApp::new();
+    let closed = app.add_file("Day 1.mp4", &Media::video(600.0));
+    let open = app.add_file("Day 2.mp4", &Media::video(12.5));
+    let view = |id: i64| app.invoke("set_view", json!({ "view": { "kind": "vod", "id": id } })).unwrap();
+    let ask = |id: i64| {
+        let app = app.handle().clone();
+        std::thread::spawn(move || tauri::async_runtime::block_on(peaks(app.clone(), app.state(), id)).is_ok())
+    };
+    let reading = Gate::new();
+    app.ffmpeg.holds_decodes(&reading);
+    view(closed.id);
+    let first = ask(closed.id);
+    reading.reached();
+    app.ffmpeg.holds_decodes(&Gate::opened());
+    view(open.id);
+    let second = ask(open.id);
+    crate::testkit::checked_then(
+        || eventually("the open VOD's loudness is read", || second.is_finished()),
+        || reading.open(),
+    );
+    assert!(first.join().unwrap() && second.join().unwrap(), "both were answered");
+    let kept = |id: i64| peaks::load(&app.paths().peaks(), id).map(|levels| levels.len());
+    assert_eq!((kept(open.id), kept(closed.id)), (Some(125), Some(6000)));
 }
 
 /// A VOD removed while its loudness is read keeps none: levels are kept only
@@ -589,7 +613,6 @@ fn a_vod_removed_while_an_edit_uses_it_keeps_the_loudness_being_read() {
 /// Asks for VOD `id`'s loudness and, while its file is being read, removes
 /// it (`delete_vod` with `args`), its erasure over before the read ends.
 fn removed_while_read(app: &TestApp, id: i64, args: serde_json::Value) {
-    let _alone = HOLDING.lock().unwrap_or_else(|e| e.into_inner());
     let reading = Gate::new();
     app.ffmpeg.holds_decodes(&reading);
     let asked = {
