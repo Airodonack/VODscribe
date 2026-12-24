@@ -985,11 +985,33 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
 /// plays in its site's player where the app shows one, and elsewhere is
 /// downloaded again when played (`pipeline::keeps_video`). Its transcription,
 /// running or waiting, is canceled first, as Stop does (`cancel_vod`): its
-/// audio may be the video.
+/// audio may be the video. What edits use of it is kept first
+/// (`footage::keep_used`); if it can't be (a full disk), nothing is deleted
+/// and the answer is why, for the page to ask what then (otherwise none).
+/// With `anyway`, it's deleted without that.
 #[tauri::command]
-pub(crate) async fn delete_video(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+pub(crate) async fn delete_video(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    anyway: Option<bool>,
+) -> CmdResult<Option<String>> {
+    let anyway = anyway.unwrap_or(false);
     let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || cancel_and_wait(&handle, id)).await.map_err(err)??;
+    let kept = tauri::async_runtime::spawn_blocking(move || -> CmdResult<anyhow::Result<()>> {
+        let keep = || if anyway { Ok(()) } else { crate::footage::keep_used(&handle, id) };
+        if let Err(e) = keep() {
+            return Ok(Err(e));
+        }
+        cancel_and_wait(&handle, id)?;
+        // With what an edit was given meanwhile.
+        Ok(keep())
+    })
+    .await
+    .map_err(err)??;
+    if let Err(e) = kept {
+        return Ok(Some(format!("{e:#}")));
+    }
     {
         // Transcribing all of it, asked from here, waits till its files are gone.
         let _turn = crate::videos::turn_to_delete(&app, id);
@@ -997,9 +1019,10 @@ pub(crate) async fn delete_video(app: AppHandle, state: State<'_, AppState>, id:
         delete_kept_video(&state.db, &state.videos, &state.paths, id, remove)?;
     }
     crate::storyboards::forget_gone(&app, id);
+    crate::footage::moved(&app, id);
     emit_vod(&app, &state.db.lock().unwrap(), id)?;
     delete_left(&app, id);
-    Ok(())
+    Ok(None)
 }
 
 /// Deletes VOD `id`'s kept video and what's left of downloading it

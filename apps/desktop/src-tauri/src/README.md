@@ -23,7 +23,7 @@ The commands the page calls, the queues that do the work, and the native parts o
 - [`resolve`](resolve): its tests.
 - `edits.rs`: edits' commands, and their rendering.
 - [`edits`](edits): their tests.
-- `footage.rs`: where a stretch plays from, and the downloads of sections edits need.
+- `footage.rs`: where a stretch plays from, the downloads of sections edits need, and what's kept for them of a video deleted.
 - [`footage`](footage): its tests.
 - `videos.rs`: downloading a VOD's whole video on request.
 - [`videos`](videos): its tests.

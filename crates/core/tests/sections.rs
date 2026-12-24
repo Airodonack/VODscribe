@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 
 use vodscribe_core::clips::cut;
-use vodscribe_core::footage::section_stem;
+use vodscribe_core::footage::{keep, section_stem, sections};
 use vodscribe_core::local;
 use vodscribe_core::render::{Piece, render};
 use vodscribe_core::settings::ClipEncoding;
@@ -62,7 +62,7 @@ impl Files {
 
     /// A VOD whose picture and sound a site has apart, as YouTube does.
     fn vod(&self, rate: &str) -> Option<PathBuf> {
-        self.made("vod.mp4", rate, "30", "0", &[])
+        self.made("vod.mp4", (rate, 12), "30", "0", &[])
     }
 
     /// A VOD that's a stream of pieces with picture and sound together, as
@@ -70,19 +70,27 @@ impl Files {
     /// read from the next one after its cut, the sound before that left out as
     /// well.
     fn stream(&self, rate: &str) -> Option<PathBuf> {
-        self.made("vod.m3u8", rate, "181", "0.1", &["-f", "hls", "-hls_time", "3", "-hls_list_size", "0"])
+        self.made("vod.m3u8", (rate, 12), "181", "0.1", &["-f", "hls", "-hls_time", "3", "-hls_list_size", "0"])
     }
 
-    /// 12 s of a VOD at `rate`, a keyframe every `apart` frames, with sound,
-    /// which starts `sound` seconds in: `name`, written with `format`'s
+    /// `seconds` of a VOD at `rate`, a keyframe every `apart` frames, with
+    /// sound, which starts `sound` seconds in: `name`, written with `format`'s
     /// options. None to skip the test: no ffmpeg (or it has no x264).
-    fn made(&self, name: &str, rate: &str, apart: &str, sound: &str, format: &[&str]) -> Option<PathBuf> {
+    fn made(
+        &self,
+        name: &str,
+        (rate, seconds): (&str, u32),
+        apart: &str,
+        sound: &str,
+        format: &[&str],
+    ) -> Option<PathBuf> {
         let path = self.0.join(name);
         let picture = format!(
-            "color=black:s={WIDTH}x{HEIGHT}:r={rate}:d=12,format=yuv420p,geq=lum='16+8*mod(N\\,{LEVELS})':cb=128:cr=128"
+            "color=black:s={WIDTH}x{HEIGHT}:r={rate}:d={seconds},format=yuv420p,geq=lum='16+8*mod(N\\,{LEVELS})':cb=128:cr=128"
         );
         let x264 = ["-c:v", "libx264", "-qp", "0", "-g", apart, "-bf", "2", "-pix_fmt", "yuv420p"];
-        let inputs = ["-f", "lavfi", "-i", &picture, "-itsoffset", sound, "-f", "lavfi", "-i", "sine=d=12"];
+        let tone = format!("sine=d={seconds}");
+        let inputs = ["-f", "lavfi", "-i", &picture, "-itsoffset", sound, "-f", "lavfi", "-i", &tone];
         let made = ran(&[&inputs[..], &x264[..], format, &["-c:a", "aac", path.to_str().unwrap()][..]].concat());
         if !made {
             assert!(std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_none(), "ffmpeg couldn't make a VOD");
@@ -183,4 +191,29 @@ fn a_section_that_starts_seconds_late_gives_the_frames_asked_for() {
             gives(&files, &section, cut_at, rate, (6.2 * rate) as usize, &format!("{name} fps, cut at {cut_at}"));
         }
     }
+}
+
+/// So does a stretch kept of a downloaded video that's deleted (footage.rs
+/// `keep`: "copied as it is into a section in `dir`, as one downloaded has
+/// it"): one in the middle, one from the video's very start, where the sound
+/// begins a little before the picture and ffmpeg can drop the first keyframe,
+/// and one of a video whose keyframes are further apart than a section
+/// begins before what it's for, which is read from further back.
+#[test]
+fn a_stretch_kept_of_a_video_gives_the_frames_asked_for() {
+    let files = Files::new("sections-kept");
+    let dir = files.0.join("footage");
+    // The keyframes' distance, the stretch kept, and where its section is to start.
+    let cases = [("250", (50.0, 56.0), 20.0), ("250", (2.0, 8.0), 0.0), ("4200", (45.0, 49.0), 0.0)];
+    for (i, (apart, (start, end), from)) in cases.into_iter().enumerate() {
+        let what = format!("{start} to {end}, a keyframe every {apart} frames");
+        let only_there = ["-sc_threshold", "0"];
+        let Some(vod) = files.made(&format!("{i}.mp4"), ("60", 70), apart, "0", &only_there) else { return };
+        let id = i as i64 + 1;
+        keep(ffmpeg(), &vod, &dir, id, &[(start, end)], Some(70.0)).unwrap();
+        let kept = sections(&dir, id);
+        assert_eq!(kept.iter().map(|(_, from, _)| *from).collect::<Vec<_>>(), [from], "{what}: where it starts");
+        gives(&files, &kept[0].0, from, 60.0, (start * 60.0) as usize, &what);
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), cases.len(), "a part file left");
 }

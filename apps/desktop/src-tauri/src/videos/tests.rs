@@ -691,7 +691,11 @@ fn delete_all_videos_deletes_every_kept_video_keeping_the_transcripts() {
         files.push(app.db().media_path(vod.id).unwrap().unwrap());
         app.says(vod.id, 12.0, "The Eagle has landed");
     }
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0 })), "a video kept");
+    assert_eq!(
+        app.invoke("delete_all_videos", json!({})),
+        Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })),
+        "a video kept"
+    );
     for (vod, file) in vods.iter().zip(&files) {
         assert!(!Path::new(file).exists(), "its video is still there");
         assert!(!app.db().vod(vod.id).unwrap().unwrap().media, "it says its video is kept");
@@ -727,6 +731,30 @@ fn a_deleted_video_that_was_open_goes_a_moment_later() {
     }
 }
 
+/// Delete all videos keeps what edits use of each as footage; a video it
+/// can't be kept from (a full disk) stays, counted, and the others go
+/// (videos.rs `delete_all_videos`: "What edits use of each is kept first").
+#[test]
+fn delete_all_videos_keeps_what_edits_use_and_a_video_it_cant_be_kept_from() {
+    let app = TestApp::new();
+    let vods = [a_youtube_vod(&app), app.add_site_vod("twitch", "2901646294", "Day 4", 60.0)];
+    app.edit_of(&[(vods[0].id, 40.0, 50.0)]);
+    for vod in &vods {
+        keep(&app, vod.id).unwrap();
+        kept(&app, vod.id);
+        app.yt_dlp.refuses(&vod.info.url);
+    }
+    let has_video = |app: &TestApp| vods.each_ref().map(|vod| app.db().vod(vod.id).unwrap().unwrap().media);
+    app.ffmpeg.fails_at(0.5, "No space left on device");
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 1 })));
+    assert_eq!(has_video(&app), [true, false]);
+    app.ffmpeg.works();
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })));
+    assert_eq!(has_video(&app), [false, false]);
+    let footage = crate::footage::find(app.handle(), &app.db(), vods[0].id, 40.0, 50.0);
+    assert!(footage.is_some(), "what the edit uses is gone");
+}
+
 /// Delete all videos stops the download under way and empties the queue,
 /// deleting what each had; the page hears each is over, and neither is kept
 /// (videos.rs `delete_all_videos`: "Downloads under way stop"; videos.rs
@@ -742,7 +770,7 @@ fn delete_all_videos_stops_the_downloads_under_way_and_those_waiting() {
     keep(&app, first.id).unwrap();
     halfway.reached();
     keep(&app, next.id).unwrap();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0 })));
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })));
     for vod in [&first, &next] {
         assert_eq!(over(&app, vod.id)["error"], Value::Null);
     }
@@ -765,7 +793,7 @@ fn delete_all_videos_deletes_the_parts_a_download_left() {
     let part = std::path::PathBuf::from(format!("{}.part", app.paths().source_video(vod.id, "mp4").display()));
     std::fs::create_dir_all(app.paths().media()).unwrap();
     std::fs::write(&part, b"half").unwrap();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0 })));
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })));
     assert!(!part.exists(), "its parts stay");
 }
 
@@ -783,7 +811,7 @@ fn delete_all_videos_leaves_a_transcription_not_reading_a_video_to_go_on() {
     app.worker().holds(&gate);
     app.invoke("transcribe_stretch", json!({ "vodId": vod.id, "start": 0.0, "end": null })).unwrap();
     gate.reached();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0 })));
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })));
     assert!(!app.db().requests(vod.id).unwrap().is_empty(), "its transcription was canceled");
     gate.open();
     eventually("its transcription over", || app.db().requests(vod.id).unwrap().is_empty());
@@ -803,7 +831,7 @@ fn asking(app: &TestApp, command: &'static str, id: i64) -> mpsc::Receiver<CmdRe
             match command {
                 "keep_video" => keep_video(handle.clone(), state, id, None).await,
                 "stop_video" => stop_video(handle.clone(), state, id).await,
-                "delete_video" => crate::vods::delete_video(handle.clone(), state, id).await,
+                "delete_video" => crate::vods::delete_video(handle.clone(), state, id, None).await.map(|_| ()),
                 "delete_all_videos" => delete_all_videos(handle.clone(), state).await.map(|_| ()),
                 other => panic!("not one of these: {other}"),
             }

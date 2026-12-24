@@ -303,6 +303,12 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
             let seeks: Vec<f64> = inputs.iter().map(|i| i.seek).collect();
             return storyboard(run, first, &seeks);
         }
+        // When its first packet is (`footage::keep`): every fake file has a
+        // keyframe at its 0.
+        Some("framecrc") if to_pipe && picture => {
+            run.out("#tb 0: 1/1000\n0,          0,          0,       33,     1024, 0x00000000\n");
+            return 0;
+        }
         _ => {}
     }
 

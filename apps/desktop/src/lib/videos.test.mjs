@@ -71,15 +71,22 @@ test("play behind a transcription's download shows it downloading, then plays", 
 
 // Settings › Storage, after Delete all downloaded videos (src-tauri videos.rs `Left`).
 test("the videos Delete all left are told, those still to come too", () => {
-  assert.equal(videosLeft({ stopping: 0, coming: 0 }), null);
+  assert.equal(videosLeft({ stopping: 0, coming: 0, unkept: 0 }), null);
   assert.equal(
-    videosLeft({ stopping: 1, coming: 0 }),
+    videosLeft({ stopping: 1, coming: 0, unkept: 0 }),
     "1 kept: its transcription is still stopping. Try again in a moment.",
   );
-  assert.equal(videosLeft({ stopping: 0, coming: 1 }), "1 is still to come: transcribing its VOD downloads it.");
   assert.equal(
-    videosLeft({ stopping: 2, coming: 3 }),
+    videosLeft({ stopping: 0, coming: 1, unkept: 0 }),
+    "1 is still to come: transcribing its VOD downloads it.",
+  );
+  assert.equal(
+    videosLeft({ stopping: 2, coming: 3, unkept: 0 }),
     "2 kept: their transcriptions are still stopping. Try again in a moment. " +
       "3 are still to come: transcribing their VODs downloads them.",
+  );
+  assert.equal(
+    videosLeft({ stopping: 0, coming: 0, unkept: 1 }),
+    "1 kept: what your edits use of it couldn't be kept (a full disk, say). Try again in a moment.",
   );
 });

@@ -188,7 +188,7 @@ fn deleting_all_videos_leaves_the_stretch_kept_for_an_edit() {
     app.invoke("keep_video", json!({ "id": other.id })).unwrap();
     eventually("the other's video", || app.db().vod(other.id).unwrap().unwrap().media);
     assert!(bytes("media_size") > 0);
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0 })));
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })));
     assert!(!app.db().vod(other.id).unwrap().unwrap().media, "the other's video is still there");
     assert!(video.is_file(), "the stretch kept went");
     assert_eq!(bytes("media_size"), 0);

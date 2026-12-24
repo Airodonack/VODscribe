@@ -841,6 +841,17 @@ pub(crate) async fn video_downloads(state: State<'_, AppState>) -> CmdResult<Vec
     Ok(state.videos.listed())
 }
 
+/// Keeps what edits use of each of `videos` (`footage::keep_used`); returns
+/// those it was kept of.
+async fn keep_used(app: &AppHandle, videos: Vec<i64>) -> CmdResult<Vec<i64>> {
+    let app = app.clone();
+    let kept = move |id: &i64| {
+        let kept = crate::footage::keep_used(&app, *id);
+        kept.inspect_err(|e| eprintln!("VOD {id}: what edits use of its video: {e:#}")).is_ok()
+    };
+    tauri::async_runtime::spawn_blocking(move || videos.into_iter().filter(kept).collect()).await.map_err(err)
+}
+
 /// How many VODs have their video after Delete all videos, or will, for
 /// Settings to say.
 #[derive(Serialize)]
@@ -849,32 +860,46 @@ pub(crate) struct Left {
     stopping: usize,
     /// Being transcribed, or waiting to be, which downloads their video (`asked_all`).
     coming: usize,
+    /// Kept, as what edits use of them couldn't be (`footage::keep_used`).
+    unkept: usize,
 }
 
 /// Deletes every downloaded video, keeping the transcripts: they then play on
 /// their sites. Downloads under way stop, and so does transcribing from a
 /// video, keeping the lines so far, as the row's Delete video does
 /// (`vods::cancel_and_wait`). A transcription that downloads its video goes
-/// on, with that video. What's kept of a removed VOD for the edits that use
-/// it stays too (`footage::is_kept`): no site has it. Returns how many are
-/// left.
+/// on, with that video. What edits use of each is kept first
+/// (`footage::keep_used`); a video it can't be kept from stays. What's kept of
+/// a removed VOD for the edits that use it stays too (`footage::is_kept`): no
+/// site has it. Returns how many are left.
 #[tauri::command]
 pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Left> {
     state.videos.stop_all(&app);
+    let videos: Vec<i64> = {
+        let vods = state.db.lock().unwrap().vods().map_err(err)?;
+        vods.into_iter().filter(|v| v.media).map(|v| v.id).collect()
+    };
+    let deletable = keep_used(&app, videos).await?;
     let transcribing: Vec<i64> = {
         let vods = state.db.lock().unwrap().vods().map_err(err)?;
-        vods.into_iter().filter(|v| v.media && crate::vods::busy(v.status)).map(|v| v.id).collect()
+        vods.into_iter().filter(|v| deletable.contains(&v.id) && crate::vods::busy(v.status)).map(|v| v.id).collect()
     };
     for id in transcribing {
         let handle = app.clone();
         // Still stopping, it's kept, below.
         let _ = tauri::async_runtime::spawn_blocking(move || crate::vods::cancel_and_wait(&handle, id)).await;
     }
-    let mut left = Left { stopping: 0, coming: 0 };
+    // Again, for what was put in an edit meanwhile.
+    let deletable = keep_used(&app, deletable).await?;
+    let mut left = Left { stopping: 0, coming: 0, unkept: 0 };
     let mut gone = Vec::new();
     {
         let db = state.db.lock().unwrap();
         for vod in db.vods().map_err(err)?.into_iter().filter(|v| !vodscribe_core::footage::is_kept(v)) {
+            if vod.media && !deletable.contains(&vod.id) {
+                left.unkept += 1;
+                continue;
+            }
             if crate::vods::busy(vod.status) {
                 if vod.media {
                     left.stopping += 1;
@@ -906,6 +931,9 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
         }
         crate::storyboards::forget_gone(&app, id);
         crate::vods::delete_left(&app, id);
+        if deletable.contains(&id) {
+            crate::footage::moved(&app, id);
+        }
     }
     Ok(left)
 }

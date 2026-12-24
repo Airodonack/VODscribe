@@ -1,6 +1,6 @@
-// Removing a VOD (removal.svelte.ts), with the app faked: compiled as the
-// app's build does (types stripped, then Svelte's runes); Remove answers when
-// the test says.
+// Removing a VOD, and deleting its downloaded video (removal.svelte.ts), with
+// the app faked: compiled as the app's build does (types stripped, then
+// Svelte's runes); Remove answers when the test says.
 // node --test apps/desktop/src/lib/removal.test.mjs
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -9,8 +9,8 @@ import { test } from "node:test";
 // removal.svelte.ts's imports from the app are the fakes below; platform.ts is the .ts file it is.
 const fakes = {
   "./api": `export const api = globalThis.fake.api;`,
-  "./ask": `export const choose = async () => "Keep the video";`,
-  "./edits.svelte": `export const edits = { forVod: () => [] };`,
+  "./ask": `export const choose = async (...asked) => (globalThis.fake.asked.push(asked), globalThis.fake.choice);`,
+  "./edits.svelte": `export const edits = { forVod: () => globalThis.fake.edits };`,
 };
 const hooks = `
 import { stripTypeScriptTypes } from "node:module";
@@ -34,12 +34,26 @@ register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 
 /** Remove's answer, given when the test says. @type {(value: string | null) => void} */
 let answer = () => {};
-globalThis.fake = {
-  api: { deleteVod: () => new Promise((resolve) => (answer = resolve)) },
+const fake = {
+  api: {
+    deleteVod: () => new Promise((resolve) => (answer = resolve)),
+    /** The app's answers to Delete video, in order. @param {number} id @param {boolean} anyway */
+    deleteVideo: async (id, anyway) => (fake.deletes.push([id, anyway]), fake.answers.shift() ?? null),
+  },
+  /** @type {[number, boolean][]} */
+  deletes: [],
+  /** @type {(string | null)[]} */
+  answers: [],
+  /** @type {string[][]} */
+  asked: [],
+  choice: "Keep the video",
+  /** @type {{ title: string }[]} */
+  edits: [],
 };
+Object.assign(globalThis, { fake });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const { removing, removeVod } = await import("./removal.svelte.ts");
+const { removing, removeVod, deleteKeptVideo } = await import("./removal.svelte.ts");
 
 // vods.rs `delete_vod`: added back while it waits for the VOD's work, Remove
 // sends its row as it is now, not the news that it's gone.
@@ -51,4 +65,35 @@ test("a VOD whose Remove has answered isn't shown being removed, though no news 
   await removed;
   await settle();
   assert.ok(!removing.has(7), "still shown being removed once Remove answered");
+});
+
+// vods.rs `delete_video`: "if it can't be (a full disk), nothing is deleted
+// and the answer is why, for the page to ask what then".
+test("a video whose used footage can't be kept is deleted only if it's said to go anyway", async () => {
+  const vod = /** @type {any} */ ({ id: 7, title: "A talk" });
+  const chosen = async (/** @type {string} */ choice, /** @type {(string | null)[]} */ ...answers) => {
+    Object.assign(fake, { choice, answers, asked: [], deletes: [], edits: [{ title: "Best of" }] });
+    await deleteKeptVideo(vod);
+    return fake.deletes;
+  };
+  assert.deepEqual(await chosen("Try again", "No space left on device", null), [
+    [7, false],
+    [7, false],
+  ]);
+  assert.deepEqual(fake.asked, [
+    [
+      "The stretches of “A talk” in the edit “Best of” couldn't be kept: No space left on device. " +
+        "Deleted anyway, they need downloading again, if the site still has the VOD.",
+      "Try again",
+      "Delete anyway",
+      "Keep the video",
+    ],
+  ]);
+  assert.deepEqual(await chosen("Delete anyway", "No space left on device.", null), [
+    [7, false],
+    [7, true],
+  ]);
+  assert.deepEqual(await chosen("Keep the video", "No space left on device"), [[7, false]]);
+  assert.deepEqual(await chosen("Keep the video", null), [[7, false]]);
+  assert.deepEqual(fake.asked, [], "asked though it was deleted");
 });

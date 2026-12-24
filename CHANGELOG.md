@@ -324,6 +324,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Deleting all videos spares your edits. What was kept of a removed VOD for an edit went too, and no site had it any more.
   - Deleting a video frees its space. On Windows one open in the player stayed on the disk until the next start.
   - A missing video doesn't stop playing. A VOD whose downloaded video was deleted in its folder, or is on a disk that's away, plays on its site again and can be downloaded again.
+  - Deleting videos keeps what edits use. An edit's pieces of a deleted video couldn't play or render again if its site no longer had the VOD.
   - A video asked for again downloads. Play or Keep video, pressed just as the VOD's download was being stopped, did nothing.
   - Stopped video downloads show as stopped. One stopped, or that failed, as soon as it was asked for could go on showing as downloading.
   - Kick streams still live aren't added. One went in without a length, its chat never fetched and its transcript cut off where the stream was.

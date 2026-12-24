@@ -58,11 +58,15 @@ class VideoDownloads {
 export const videoDownloads = new VideoDownloads();
 
 /** What Settings says of the videos Delete all downloaded videos left, if any. */
-export function videosLeft({ stopping, coming }: VideosLeft): string | null {
+export function videosLeft({ stopping, coming, unkept }: VideosLeft): string | null {
   const notes: string[] = [];
   if (stopping)
     notes.push(
       `${stopping} kept: ${stopping === 1 ? "its transcription is" : "their transcriptions are"} still stopping. Try again in a moment.`,
+    );
+  if (unkept)
+    notes.push(
+      `${unkept} kept: what your edits use of ${unkept === 1 ? "it" : "them"} couldn't be kept (a full disk, say). Try again in a moment.`,
     );
   if (coming)
     notes.push(

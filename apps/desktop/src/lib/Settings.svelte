@@ -171,7 +171,7 @@
   });
   async function deleteAllVideos() {
     const ok = await ask(
-      `Delete all downloaded videos${mediaBytes ? ` (${formatBytes(mediaBytes)})` : ""}? Transcripts and clips stay; ` +
+      `Delete all downloaded videos${mediaBytes ? ` (${formatBytes(mediaBytes)})` : ""}? Transcripts, clips and what your edits use stay; ` +
         "the videos play from their sites instead. Downloads under way stop, and so does transcribing from a video, keeping what's transcribed so far.",
       "Delete videos",
       "Keep",

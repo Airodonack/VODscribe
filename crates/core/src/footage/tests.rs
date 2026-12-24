@@ -7,6 +7,7 @@
 use super::*;
 use crate::db::ClipStatus;
 use crate::edits::tests::info;
+use crate::testkit::{Ffmpeg, Media};
 
 /// Footage is the VOD's own file first, then a clip's file covering the
 /// stretch, then a section downloaded for edits, never a part file
@@ -450,4 +451,54 @@ fn tidying_keeps_files_that_take_exactly_the_cap() {
     }
     tidy(&dir, Duration::from_secs(86_400), 200, |_| false);
     assert!(sections.iter().all(|name| dir.join(name).exists()), "200 bytes is at most 200");
+}
+
+/// The sections of VOD 7 in `dir`, in order: each one's stretch, and where
+/// in the video it was copied from its own 0 is.
+fn kept(dir: &Path) -> Vec<(f64, f64, f64)> {
+    let mut kept: Vec<_> = sections(dir, 7)
+        .into_iter()
+        .map(|(path, from, to)| (from, to, Media::read(&path).unwrap().cut_from.unwrap().1))
+        .collect();
+    kept.sort_by(|a, b| a.0.total_cmp(&b.0));
+    kept
+}
+
+/// Stretches kept of a video being deleted are found as sections, each with
+/// what one downloaded has around it, and its 0 where its name says; close
+/// ones share one, and one there already isn't copied again (footage.rs
+/// `keep`: "each is copied as it is into a section in `dir`, as one
+/// downloaded has it, unless one there holds it already. Those whose
+/// sections would meet share one").
+#[test]
+fn stretches_kept_of_a_video_are_sections_of_it() {
+    let dir = crate::TempDir::new("footage-keep");
+    let ffmpeg = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let (video, footage) = (dir.join("7.mp4"), dir.join("footage"));
+    Media::video(3600.0).write(&video);
+    let keep = |stretches: &[(f64, f64)]| keep(ffmpeg.path(), &video, &footage, 7, stretches, Some(3600.0)).unwrap();
+    keep(&[(3000.0, f64::INFINITY), (70.0, 110.0), (12.0, 20.0), (105.0, 160.0)]);
+    assert_eq!(kept(&footage), [(0.0, 190.0, 0.0), (2970.0, 3600.0, 2970.0)]);
+    let ran = ffmpeg.runs().len();
+    keep(&[(100.0, 110.0), (3500.0, 3600.0)]);
+    assert_eq!(ffmpeg.runs().len(), ran, "copied again though they're here");
+    keep(&[(1000.0, 1010.0)]);
+    assert_eq!(kept(&footage).len(), 3);
+    keep(&[]);
+    assert_eq!(kept(&footage).len(), 3);
+}
+
+/// A copy that fails partway (a full disk) is an error, and leaves neither a
+/// section nor its part file (footage.rs `keep`: "an error (a full disk)
+/// leaves those made before it").
+#[test]
+fn a_stretch_that_cant_be_copied_is_an_error_and_leaves_nothing() {
+    let dir = crate::TempDir::new("footage-keep-fails");
+    let ffmpeg = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let (video, footage) = (dir.join("7.mp4"), dir.join("footage"));
+    Media::video(3600.0).write(&video);
+    ffmpeg.fails_at(0.5, "No space left on device");
+    let error = keep(ffmpeg.path(), &video, &footage, 7, &[(100.0, 110.0)], Some(3600.0)).unwrap_err();
+    assert!(format!("{error:#}").contains("No space left on device"), "{error:#}");
+    assert_eq!(fs::read_dir(&footage).unwrap().count(), 0, "it left a file");
 }

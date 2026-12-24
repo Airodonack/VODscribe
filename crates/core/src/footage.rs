@@ -6,17 +6,20 @@
 //! bar whose first piece covers the stretch; then a section downloaded for
 //! edits into the footage folder (`section`), a little longer than asked, so
 //! a piece grown a little needs no new download. Sections are named for the
-//! VOD and the stretch they hold.
+//! VOD and the stretch they hold. Those edits use of a downloaded video that's
+//! deleted are kept as sections too, copied from it (`keep`).
 //! One still downloading (`Growing`) plays as far as it's in.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 
 use crate::db::{CLIP_COLUMNS, CLIP_JOIN, Clip, Db, Vod, clip_from_row};
 use crate::edits::spans;
+use crate::{local, tools};
 
 /// How much more of the VOD a section holds than asked, either side.
 pub const MARGIN: f64 = 30.0;
@@ -243,6 +246,148 @@ pub fn section(start: f64, end: f64, duration: Option<f64>) -> (f64, f64) {
     (millis((start - MARGIN).max(0.0)), millis(to))
 }
 
+/// How much sooner than asked a section kept (`keep`) may end: a file's
+/// length is told by its last frame, and a site gives a VOD's to the second.
+const SHORT: f64 = 1.0;
+
+/// Keeps `stretches` (from, to: in seconds) of VOD `vod_id`, `duration` long
+/// if known, before its downloaded video, `video`, is deleted: each is
+/// copied as it is into a section in `dir`, as one downloaded has it, unless
+/// one there holds it already. Those whose sections would meet share one.
+/// They're on the disk itself once this is done; an error (a full disk)
+/// leaves those made before it. A quit partway leaves only what the next
+/// start deletes (`delete_left_aside`).
+pub fn keep(
+    ffmpeg: &Path,
+    video: &Path,
+    dir: &Path,
+    vod_id: i64,
+    stretches: &[(f64, f64)],
+    duration: Option<f64>,
+) -> Result<()> {
+    let held = sections(dir, vod_id);
+    let to_the_end = duration.unwrap_or(f64::INFINITY);
+    let mut lacking: Vec<(f64, f64)> = stretches.iter().map(|&(start, end)| (start, end.min(to_the_end))).collect();
+    lacking.retain(|&(start, end)| {
+        !held.iter().any(|&(_, from, to)| picture_from(from) <= start + EPSILON && to >= end - EPSILON)
+    });
+    if lacking.is_empty() {
+        return Ok(());
+    }
+    let media = local::media(ffmpeg, video)?;
+    let length = media.duration.context("ffmpeg couldn't read the downloaded video.")?;
+    lacking.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut joined: Vec<(f64, f64)> = Vec::new();
+    // (What the video doesn't have can't be kept from it.)
+    for (start, end) in lacking.into_iter().filter(|(start, _)| *start < length) {
+        let end = end.min(length);
+        match joined.last_mut() {
+            Some(last) if start - last.1 <= 2.0 * MARGIN => last.1 = last.1.max(end),
+            _ => joined.push((start, end)),
+        }
+    }
+    fs::create_dir_all(dir)?;
+    for stretch in joined {
+        keep_one(ffmpeg, video, dir, vod_id, stretch, (duration.unwrap_or(length), media.picture.is_some()))?;
+    }
+    Ok(())
+}
+
+/// Copies `start`..`end` of `video` into a section (`keep`): VOD `vod_id`'s,
+/// `duration` long, `pictured` if it has a picture.
+fn keep_one(
+    ffmpeg: &Path,
+    video: &Path,
+    dir: &Path,
+    vod_id: i64,
+    (start, end): (f64, f64),
+    (duration, pictured): (f64, bool),
+) -> Result<()> {
+    // How much further back than `section` it's read from.
+    let mut back = 0.0;
+    loop {
+        let (from, to) = section(start - back, end, Some(duration));
+        let stem = section_stem(vod_id, from, to);
+        let part = dir.join(format!("{stem}.{ASIDE}"));
+        copy(ffmpeg, video, &part, (from, to))?;
+        let whole = local::media(ffmpeg, &part)?.duration.is_some_and(|length| from + length >= end - SHORT);
+        let shows =
+            !pictured || first_picture(ffmpeg, &part)?.is_some_and(|at| from == 0.0 || from + at <= start + EPSILON);
+        if whole && shows {
+            let kept = dir.join(format!("{stem}.mkv"));
+            crate::db::flush_file(&part)?;
+            fs::rename(&part, &kept)?;
+            // Its name too.
+            return crate::db::flush_file(&kept);
+        }
+        fs::remove_file(&part)?;
+        if from == 0.0 {
+            bail!("ffmpeg couldn't copy it from the downloaded video.");
+        }
+        // The video's keyframes are further apart than most.
+        back = 4.0 * back + 3.0 * MARGIN;
+    }
+}
+
+/// Copies `from`..`to` seconds of `video`, nothing encoded again, into a
+/// Matroska file at `out` whose 0 is `from`, as yt-dlp has ffmpeg make a
+/// section (`fetch::Wanted::Section`): read from the keyframe before, and
+/// what's before its 0 dropped.
+fn copy(ffmpeg: &Path, video: &Path, out: &Path, (from, to): (f64, f64)) -> Result<()> {
+    let mut cmd = tools::command(ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
+    // Told to seek to the start, ffmpeg drops the first keyframe, which is
+    // decoded a little before 0.
+    if from > 0.0 {
+        cmd.args(local::seek(video, from));
+    }
+    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), video)
+        .arg("-i")
+        .arg(video);
+    cmd.args(["-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-t", &format!("{:.3}", to - from), "-ss", "0"]);
+    cmd.args(["-f", "matroska", "-y"]).arg(out);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    // Never through a link there.
+    crate::fresh::remove(out)?;
+    let mut child = tools::spawn(&mut cmd).context("start ffmpeg")?;
+    let _tracked = child.track();
+    let errors = tools::drain(child.stderr.take().context("ffmpeg's errors")?);
+    let status = child.wait()?;
+    let errors = errors.join().unwrap_or_default();
+    if !status.success() {
+        let _ = fs::remove_file(out);
+        bail!("ffmpeg couldn't copy it from the downloaded video: {}", tools::last_lines(errors.trim(), 1));
+    }
+    Ok(())
+}
+
+/// When the first picture of `path` is, in its own seconds: a section's can
+/// be seconds in, at its first keyframe. None if it has no picture.
+fn first_picture(ffmpeg: &Path, path: &Path) -> Result<Option<f64>> {
+    let mut cmd = tools::command(ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-copyts"]);
+    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
+        .arg("-i")
+        .arg(path)
+        .args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "pipe:1"])
+        .stdin(Stdio::null());
+    let out = tools::output(&mut cmd).context("run ffmpeg")?;
+    if !out.status.success() {
+        bail!("ffmpeg couldn't read the copy: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(first_packet(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// The time, in seconds, of the first packet ffmpeg's framecrc lists: after
+/// "#tb 0: 1/1000", its ticks a second, a line for each packet, "0, <decoded
+/// at>, <shown at>, <length>, <bytes>, <checksum>".
+fn first_packet(listed: &str) -> Option<f64> {
+    let (num, den) = listed.lines().find_map(|l| l.strip_prefix("#tb 0: "))?.split_once('/')?;
+    let tick = num.trim().parse::<f64>().ok()? / den.trim().parse::<f64>().ok()?;
+    let packet = listed.lines().find(|l| !l.starts_with('#'))?;
+    Some(packet.split(',').nth(2)?.trim().parse::<f64>().ok()? * tick)
+}
+
 /// What a section of VOD `vod_id` from `from` to `to` seconds is named, without its extension.
 pub fn section_stem(vod_id: i64, from: f64, to: f64) -> String {
     format!("{vod_id}-{}-{}", (from * 1000.0).round() as i64, (to * 1000.0).round() as i64)
@@ -371,16 +516,17 @@ pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) 
     gone
 }
 
-/// What a section `tidy` takes out of use has after its stem.
+/// What a section `tidy` takes out of use has after its stem, and one being
+/// copied (`keep`).
 const ASIDE: &str = "part.gone";
 
 /// What a section being moved into place has after its stem (the desktop's
 /// footage.rs `ensure_as`).
 const MOVING: &str = "part.mkv";
 
-/// Deletes the sections in `dir` that `tidy` took out of use and a quit or a
-/// crash left undeleted: plain files named exactly as it names a section's,
-/// and nothing else.
+/// Deletes the sections in `dir` that `tidy` took out of use, or `keep` was
+/// copying, and a quit or a crash left there: plain files named exactly as
+/// they name a section's, and nothing else.
 pub fn delete_left_aside(dir: &Path) {
     delete_left(dir, ASIDE);
 }

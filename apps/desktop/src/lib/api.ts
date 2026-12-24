@@ -733,6 +733,8 @@ export interface VideosLeft {
   stopping: number;
   /** Being transcribed, or waiting to be, which downloads their video. */
   coming: number;
+  /** Kept, as what edits use of them couldn't be. */
+  unkept: number;
 }
 
 /** What deleting all VODscribe's data would delete, in bytes and counts (crates/core erase.rs `Listing`). */
@@ -1028,7 +1030,7 @@ export const api = {
   stopVideo: (id: number) => invoke<void>("stop_video", { id }),
   /** VODs whose video is downloading or waiting to. */
   videoDownloads: () => invoke<number[]>("video_downloads"),
-  /** Deletes every downloaded video, but for those it says are left. */
+  /** Deletes every downloaded video, first keeping what edits use of each, but for those it says are left. */
   deleteAllVideos: () => invoke<VideosLeft>("delete_all_videos"),
   openVideosDir: () => invoke<void>("open_videos_dir"),
   listVods: () => invoke<Vod[]>("list_vods"),
@@ -1119,8 +1121,9 @@ export const api = {
   /** Bytes of the videos kept from sites without embeds. */
   mediaSize: () => invoke<number>("media_size"),
   setPlayable: (playable: Playable) => invoke<void>("set_playable", { playable }),
-  /** Deletes the video kept for VOD `id`, keeping its transcript. */
-  deleteVideo: (id: number) => invoke<void>("delete_video", { id }),
+  /** Deletes the video kept for VOD `id`, keeping its transcript, and first what edits use of it, or not
+   *  (`anyway`). If that can't be kept, nothing is deleted and the answer is why; otherwise null. */
+  deleteVideo: (id: number, anyway = false) => invoke<string | null>("delete_video", { id, anyway }),
   clearCache: () => invoke<void>("clear_cache"),
   /** What deleting all VODscribe's data would delete, and what would stay (erase.rs). */
   eraseListing: () => invoke<EraseListing>("erase_listing"),

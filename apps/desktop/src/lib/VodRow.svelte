@@ -17,7 +17,7 @@
   import Progress from "./Progress.svelte";
   import Spinner from "./Spinner.svelte";
   import { KEEPS_TRYING, covered as coveredBy, onDisk, requestDetail, requestSays, waitsForSite } from "./stretches";
-  import { inEdits as inEditsOf, removing as removals } from "./removal.svelte";
+  import { deleteKeptVideo, inEdits as inEditsOf, removing as removals } from "./removal.svelte";
   import { refreshing } from "./refresh.svelte";
   import Thumb from "./Thumb.svelte";
   import { transcribe } from "./bulk";
@@ -184,7 +184,7 @@
       "Delete video",
       "Keep",
     );
-    if (sure) act(api.deleteVideo(vod.id));
+    if (sure) act(deleteKeptVideo(vod));
   }
 
   async function cancel() {

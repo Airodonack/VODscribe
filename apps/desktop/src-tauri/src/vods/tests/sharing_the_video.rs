@@ -420,7 +420,7 @@ fn delete_all_videos_while_play_waits_for_a_transcription_ends_play() {
     play(&app, vod);
     waits.reached();
     waits.open();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 1 })));
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 1, "unkept": 0 })));
     eventually("Play's download over", || last_heard(&app, vod)["progress"].is_null());
     begun.open();
     transcribed_from_the_kept_video(&app, vod, request);
