@@ -24,6 +24,7 @@ mod footage;
 mod history;
 mod job_list;
 mod jobs;
+mod last_copy;
 mod leaving;
 mod loopback;
 mod media;
@@ -500,11 +501,15 @@ fn or_say_why(
         if let Err(e) = start(app) {
             eprintln!("VODscribe couldn't start: {e}");
             let handle = app.handle().clone();
-            app.dialog()
-                .message(format!(
+            let said = match e.downcast_ref::<last_copy::StillEnding>() {
+                Some(still) => still.to_string(),
+                None => format!(
                     "Its window couldn't be opened: {e}\n\nNothing has been deleted. Restart your computer and try \
                      again. If this keeps happening, tell us at vodscribe.com/support."
-                ))
+                ),
+            };
+            app.dialog()
+                .message(said)
                 .title("VODscribe couldn't start")
                 .kind(MessageDialogKind::Error)
                 .show(move |_| exit(&handle, 1));
@@ -525,7 +530,9 @@ fn one_copy() -> tauri::plugin::TauriPlugin<Rt> {
     if cfg!(target_os = "macos") && vodscribe_core::fresh::another_accounts(MAC_SOCKET.as_ref()) {
         return tauri::plugin::Builder::new("single-instance").build();
     }
-    tauri_plugin_single_instance::init(|app, _args, _cwd| opened_again(app))
+    last_copy::waited_for(last_copy::ENDS_WITHIN, || {
+        tauri_plugin_single_instance::init(|app, _args, _cwd| opened_again(app))
+    })
 }
 
 /// The single-instance plugin's socket on a Mac, as it names it (its
@@ -546,6 +553,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(or_say_why(|app| {
+            last_copy::gone(app.handle())?;
             // On Windows the data dir roams, so downloads go in the local one.
             let mut paths = Paths::split(app.path().app_data_dir()?, app.path().app_local_data_dir()?);
             // Where 0.7.1 made clips; without a Videos folder it made them in
@@ -880,8 +888,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
 /// VODscribe was opened again while this copy runs, and the other ends, having
 /// said so: this one's window comes to the front. If this one is quitting
 /// (`quit`, which can take seconds) its window has gone, so it starts again
-/// once it has, or nothing would open. (On Windows the other's word waits for
-/// the thread that quits, and is lost.)
+/// once it has, or nothing would open. (On Windows it can't be told then: the
+/// other waits till it has gone and starts itself, last_copy.rs.)
 fn opened_again(app: &AppHandle) {
     if app.try_state::<Quitting>().is_some() {
         restart(app);

@@ -57,9 +57,10 @@ vodscribe-player = { path = "../../../crates/player", features = ["counts"] }
 # Drops onto the window played without a system's drag.
 dragndrop-target = { path = "../../../crates/dragndrop-target", features = ["fake"] }
 
-# The speech model's files as the tests have them: long, and empty (testkit.rs).
+# The speech model's files as the tests have them: long, and empty (testkit.rs);
+# and another copy's mutex (last_copy/tests.rs: Win32_Security).
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = ["Win32_System_IO", "Win32_System_Ioctl"] }
+windows = { version = "0.62", features = ["Win32_Security", "Win32_System_IO", "Win32_System_Ioctl"] }
 
 # macOS: the app starts the drag itself (drag_source), and takes drops
 # (drop_target).
