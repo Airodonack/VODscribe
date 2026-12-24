@@ -241,6 +241,7 @@ impl Drop for TestApp {
     /// joined, so no job of this test runs on after it, and the app's state
     /// is dropped, which closes the library before its folder goes.
     fn drop(&mut self) {
+        self.app.state::<Ending>().over.store(true, Ordering::SeqCst);
         // First, so a job whose fake is held at a gate the test never
         // opened (it failed first) ends, and can be joined; and a drag's
         // receiver waiting for a file stops. The network's holds too: the
@@ -368,7 +369,7 @@ impl TestApp {
         app.manage(Drags::default());
         app.manage(Clock::default());
         app.manage(Env::default());
-        app.manage(Ending { folder: folder.root(), code: Mutex::default() });
+        app.manage(Ending { folder: folder.root(), code: Mutex::default(), over: AtomicBool::default() });
         app.manage(crate::screen::Screen::default());
         app.manage(Screen::default());
         app.manage(Started::default());
@@ -1153,11 +1154,19 @@ pub(crate) struct Fakes<'a> {
     pub(crate) net: &'a Net,
 }
 
-/// How a test's app ends: the folder it works in, and the code it ended
-/// itself with, if it did (`exit`).
+/// How a test's app ends: the folder it works in, the code it ended
+/// itself with, if it did (`exit`), and whether its test is over (`ends`).
 struct Ending {
     folder: PathBuf,
     code: Mutex<Option<i32>>,
+    over: AtomicBool,
+}
+
+/// Whether `app`'s test is over, and the app ends with it: what's written
+/// again till the library takes it (`jobs::till_taken`) is given up, whatever
+/// the test has the library refuse.
+pub(crate) fn ends(app: &AppHandle) -> bool {
+    app.try_state::<Ending>().is_some_and(|ending| ending.over.load(Ordering::SeqCst))
 }
 
 /// `tools::stop_tracked` for the test's app: what its quit stops of what

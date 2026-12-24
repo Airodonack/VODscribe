@@ -9,6 +9,7 @@ use super::*;
 
 use serde_json::{Value, json};
 use vodscribe_core::settings::ClipCodec;
+use vodscribe_core::testkit::{eventually, library};
 
 use crate::testkit::TestApp;
 
@@ -49,6 +50,24 @@ fn a_clip_in_a_codec_ffmpeg_lacks_fails_saying_which_and_where_to_pick_another()
     let talk = app.add_file("Talk.m4a", &vodscribe_core::testkit::Media::sound(60.0));
     let sound = app.make_clip(talk.id, "0:10", "0:20");
     assert_eq!((sound.status, sound.error), (ClipStatus::Ready, None), "sound alone is made");
+}
+
+/// A clip whose failure the library refuses (its disk full) says why it failed
+/// once the library takes that, not that it's being made for good (jobs.rs
+/// `till_taken`: "what the job was of would say it's under way for good, with
+/// no job left to end it").
+#[test]
+fn a_clip_whose_failure_the_library_refused_says_it_once_it_takes_it() {
+    let app = TestApp::new();
+    app.ffmpeg.lacks("libx265");
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    clips_are(&app, ClipCodec::H265);
+    let refusing = library::refuses(&app.paths().db(), "UPDATE ON renders WHEN NEW.status = 'error'");
+    let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap();
+    eventually("its failure refused", || refusing.tried());
+    refusing.takes();
+    eventually("its failure shown", || app.clip(clip.id).unwrap().status == ClipStatus::Error);
+    assert_eq!(app.clip(clip.id).unwrap().error.as_deref(), Some(NO_H265));
 }
 
 /// An edit of `range` of VOD `vod_id`, and a clip of its 0:05–0:09 on its

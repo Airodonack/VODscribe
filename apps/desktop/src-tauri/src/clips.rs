@@ -888,16 +888,19 @@ pub(crate) fn emit(app: &AppHandle, db: &Db, id: i64) {
 /// it to be made: before its file was begun (no ffmpeg, say), when it still
 /// says it's waiting, or being made if the app ended while it was; or as the
 /// library refused what was made. Unless it is waiting, asked for again since.
+/// Once the library takes that (`jobs::till_taken`).
 fn fail(app: &AppHandle, id: i64, e: &anyhow::Error) {
     let state = app.state::<AppState>();
-    let db = state.db.lock().unwrap();
-    if let Ok(Some(clip)) = db.clip(id)
-        && unmade(clip.status)
-        && !state.clips.is_waiting(id)
-        && db.set_edit_render(id, ClipStatus::Error, None, Some(&format!("{e:#}")), None).is_ok()
-    {
-        crate::edits::emit(app, &db, id);
-    }
+    crate::jobs::till_taken(app, &format!("that clip {id} failed"), |db| {
+        if let Ok(Some(clip)) = db.clip(id)
+            && unmade(clip.status)
+            && !state.clips.is_waiting(id)
+        {
+            db.set_edit_render(id, ClipStatus::Error, None, Some(&format!("{e:#}")), None)?;
+            crate::edits::emit(app, db, id);
+        }
+        Ok(())
+    });
 }
 
 /// The format of `file`, which a pasted clip is to be given a copy of; None

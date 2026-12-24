@@ -49,7 +49,10 @@ impl ChatQueue {
 
 /// Fetches the chat of every VOD that needs it, then of each VOD pushed.
 pub(crate) fn run(app: AppHandle, rx: Receiver<i64>) {
-    let pending = app.state::<AppState>().db.lock().unwrap().chat_pending().unwrap_or_default();
+    let pending = app.state::<AppState>().db.lock().unwrap().chat_pending().unwrap_or_else(|e| {
+        eprintln!("chats left to fetch: {e:#}");
+        Vec::new()
+    });
     for id in pending.into_iter().chain(rx) {
         fetch(&app, id);
     }
@@ -111,29 +114,36 @@ fn fetch(app: &AppHandle, id: i64) {
     };
     let started = chat::vod_start(&store.starts);
     drop(store);
-    let db = state.db.lock().unwrap();
-    // With the library held: a stop comes before this look, or finds no fetch.
-    *state.chat.current.lock().unwrap() = None;
-    // Another chat may have become the VOD's meanwhile (an import's), or the
-    // VOD been removed (added back since, it awaits another fetch), or
-    // deleted: then how this fetch ended says nothing of it.
-    if flag.load(Ordering::Relaxed) || !db.awaits_chat(id).unwrap_or(true) {
-        return;
+    let canceled = result.as_ref().is_err_and(vodscribe_core::is_canceled);
+    if let Err(e) = &result
+        && !canceled
+    {
+        eprintln!("chat for VOD {id}: {e:#}");
     }
-    // A failure keeps what was saved, and where it got to, for the next try.
-    let saved = match result {
-        // A chat that says when the VOD started says it best (`db::MIGRATE_V33`).
-        Ok(true) => started.map_or(Ok(()), |secs| db.set_chat_start(id, secs)).and_then(|()| db.finish_chat(id)),
-        Ok(false) => db.set_chat_status(id, ChatStatus::None, None),
-        Err(e) if vodscribe_core::is_canceled(&e) => return,
-        Err(e) => {
-            eprintln!("chat for VOD {id}: {e:#}");
-            db.set_chat_status(id, ChatStatus::Failed, Some(&format!("{e:#}")))
+    // The fetch is the queue's till its end is written, for a stop to find.
+    crate::jobs::till_taken(app, &format!("how the chat fetch of VOD {id} ended"), |db| {
+        // Another chat may have become the VOD's meanwhile (an import's), or the
+        // VOD been removed (added back since, it awaits another fetch), or
+        // deleted: then how this fetch ended says nothing of it.
+        let ended = !canceled && !flag.load(Ordering::Relaxed) && db.awaits_chat(id).unwrap_or(true);
+        if ended {
+            // A failure keeps what was saved, and where it got to, for the next try.
+            match &result {
+                // A chat that says when the VOD started says it best (`db::MIGRATE_V33`).
+                Ok(true) => {
+                    started.map_or(Ok(()), |secs| db.set_chat_start(id, secs)).and_then(|()| db.finish_chat(id))?
+                }
+                Ok(false) => db.set_chat_status(id, ChatStatus::None, None)?,
+                Err(e) => db.set_chat_status(id, ChatStatus::Failed, Some(&format!("{e:#}")))?,
+            }
         }
-    };
-    if saved.is_ok() {
-        let _ = emit_vod(app, &db, id);
-    }
+        // With the library held: a stop comes before this look, or finds no fetch.
+        *state.chat.current.lock().unwrap() = None;
+        if ended {
+            let _ = emit_vod(app, db, id);
+        }
+        Ok(())
+    });
 }
 
 // The transcript view asks for the chat it shows, not all of it: a busy VOD's

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use vodscribe_core::chat::{ChatMessage, ChatPart, Kind};
 use vodscribe_core::db::{ChatStatus, Vod};
 use vodscribe_core::testkit::sites::{self, TwitchChat};
-use vodscribe_core::testkit::{Gate, Net, Reply, eventually};
+use vodscribe_core::testkit::{Gate, Net, Reply, eventually, library};
 
 use crate::chats::ChatOverview;
 use crate::testkit::TestApp;
@@ -732,6 +732,46 @@ fn a_chat_fetch_a_quit_stopped_carries_on_and_has_every_message() {
     let times: Vec<f64> = app.db().chat(vod.id).unwrap().iter().map(|m| m.time).collect();
     assert_eq!(times, (0..700).map(f64::from).collect::<Vec<_>>());
     assert!(whole.pages_asked() < 7, "started over: {} pages asked", whole.pages_asked());
+}
+
+/// A chat fetched in full whose end the library refuses (its disk full) is
+/// fetched, and the page hears so, once the library takes it (jobs.rs
+/// `till_taken`: "Has `write` write how a job ended to the library, again and
+/// again till the library takes it").
+#[test]
+fn a_chat_whose_end_the_library_refused_is_fetched_once_it_takes_it() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("twitch", "9500011", "A", 100.0);
+    app.net.twitch_comments("9500011", &TwitchChat::of(vec![sites::twitch_comment(10.0, "ada", "hello")]));
+    let refusing = library::refuses(&app.paths().db(), "UPDATE OF chat ON vods");
+    app.fetches_chats();
+    eventually("its end refused", || refusing.tried());
+    refusing.takes();
+    eventually("its chat fetched", || app.db().vod(vod.id).unwrap().unwrap().chat == ChatStatus::Done);
+    let last = app.heard("vod").pop().expect("the page isn't told");
+    assert_eq!((&last["id"], &last["chat"]), (&json!(vod.id), &json!("done")));
+}
+
+/// A VOD removed while its chat's end is still refused is done with: that end
+/// isn't written over what the removal left, and the next VOD's chat is
+/// fetched (chats.rs `fetch`: "The fetch is the queue's till its end is
+/// written, for a stop to find.").
+#[test]
+fn a_chats_refused_end_is_dropped_with_its_vod() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("twitch", "9500012", "A", 100.0);
+    app.net.twitch_comments("9500012", &TwitchChat::of(vec![sites::twitch_comment(10.0, "ada", "hello")]));
+    let refusing = library::refuses(&app.paths().db(), "UPDATE OF chat ON vods");
+    app.fetches_chats();
+    eventually("its end refused", || refusing.tried());
+    ask(&app, "delete_vod", json!({ "id": vod.id }));
+    refusing.takes();
+    let next = app.add_site_vod("twitch", "9500013", "B", 100.0);
+    app.net.twitch_comments("9500013", &TwitchChat::of(vec![sites::twitch_comment(10.0, "ada", "hello")]));
+    app.state().chat.push(next.id);
+    eventually("the next chat fetched", || app.db().vod(next.id).unwrap().unwrap().chat == ChatStatus::Done);
+    let left = app.db().vod(vod.id).unwrap();
+    assert!(left.is_none_or(|v| v.chat != ChatStatus::Done), "a removed VOD's chat, erased, said to be fetched");
 }
 
 // An emote's image.

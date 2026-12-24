@@ -402,6 +402,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Chat's emotes show on full disks. Those that couldn't be saved were left out.
   - Escape in Remove keeps the VOD. When the stretches edits use couldn't be kept, it was removed all the same.
   - Removed VODs' chat isn't downloaded. An edit that uses the VOD still gets its chat.
+  - Chats finish after a full disk. One fetched while the disk was full, and a clip that failed then, showed as still on its way until the next start.
   - Removed VODs' videos aren't downloaded either. One asked for just as its VOD was removed came down all the same.
   - Removing during transcription deletes the video. A VOD an edit used, removed with its video while being transcribed, kept its video and files.
   - Removing no longer waits for other downloads. A VOD an edit used, removed with a video that was here already, could wait hours for another VOD's.

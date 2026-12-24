@@ -9,8 +9,13 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use tauri::Manager;
+use vodscribe_core::db::Db;
+
+use crate::{AppHandle, AppState};
 
 struct Queue<J> {
     waiting: VecDeque<J>,
@@ -367,6 +372,40 @@ impl<J: Clone + Send + 'static> Jobs<J> {
         if let Some(thread) = self.thread.lock().unwrap().take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// How long until what the library refused is written again, at least.
+const AGAIN: Duration = Duration::from_secs(1);
+
+/// Has `write` write how a job ended to the library, again and again till the
+/// library takes it: with its disk full, or another program writing to it, it
+/// refuses for a while, and what the job was of would say it's under way for
+/// good, with no job left to end it. `write` looks each time whether there's
+/// still something to write. In between, the library is let go of for at least
+/// as long as a try held it. The first refusal goes to the log, as `what`.
+/// Given up once the app quits, for the next start to take up.
+pub(crate) fn till_taken(app: &AppHandle, what: &str, write: impl Fn(&Db) -> Result<()>) {
+    let state = app.state::<AppState>();
+    let mut said = false;
+    loop {
+        let db = state.db.lock().unwrap();
+        let began = Instant::now();
+        let Err(e) = write(&db) else { return };
+        if db.writes_stopped() {
+            return;
+        }
+        drop(db);
+        if !said {
+            eprintln!("{what}, written again till the library takes it: {e:#}");
+            said = true;
+        }
+        // A test's app ends whatever its library still refuses.
+        #[cfg(test)]
+        if crate::testkit::ends(app) {
+            return;
+        }
+        std::thread::sleep(began.elapsed().max(AGAIN));
     }
 }
 

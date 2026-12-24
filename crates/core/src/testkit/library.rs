@@ -518,6 +518,38 @@ pub fn beside(path: &Path) -> Connection {
     Connection::open(path).unwrap()
 }
 
+/// A library that refuses a change, as one on a full disk does (`refuses`).
+pub struct Refusing(Connection);
+
+/// The library at `path` refuses `change` ("UPDATE OF chat ON vods") from now,
+/// till it `takes` it.
+pub fn refuses(path: &Path, change: &str) -> Refusing {
+    let library = beside(path);
+    // (FAIL, not ABORT, keeps what the trigger wrote before it.)
+    let trigger = format!(
+        "CREATE TABLE tries (at);
+         CREATE TRIGGER refused BEFORE {change} BEGIN
+             INSERT INTO tries VALUES (1);
+             SELECT RAISE(FAIL, 'database or disk is full');
+         END;"
+    );
+    library.execute_batch(&trigger).unwrap();
+    Refusing(library)
+}
+
+impl Refusing {
+    /// Whether the change was tried, on its own (one tried in a transaction
+    /// taken back leaves no trace).
+    pub fn tried(&self) -> bool {
+        self.0.query_row("SELECT EXISTS (SELECT 1 FROM tries)", [], |r| r.get(0)).unwrap()
+    }
+
+    /// The library takes the change again.
+    pub fn takes(self) {
+        self.0.execute_batch("DROP TRIGGER refused; DROP TABLE tries;").unwrap();
+    }
+}
+
 /// The format the library on `conn` is at: how many migrations it has had
 /// (`PRAGMA user_version`).
 pub fn format_of(conn: &Connection) -> usize {
