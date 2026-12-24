@@ -86,6 +86,8 @@
   let ready = $derived(setup !== null && setup.model && setup.yt_dlp && setup.ffmpeg && !setup.running);
 
   let vods = $state<Vod[]>([]);
+  /** Whether the library has been read: until then, no VODs doesn't mean there are none. */
+  let read = $state(false);
   let vodsById = $derived(new Map(vods.map((v) => [v.id, v])));
   let selectedId = $state<number | null>(null);
   let selected = $derived(selectedId === null ? undefined : vodsById.get(selectedId));
@@ -403,11 +405,18 @@
     loaded = false;
     try {
       vods = await api.listVods();
+      read = true;
       await loadOrder();
     } finally {
       loaded = true;
       early.splice(0).forEach((apply) => apply());
     }
+  }
+
+  /** The library's list couldn't be read: said, with another try, as an empty list says nothing's in it. */
+  function unread(e: unknown) {
+    const again = () => void refreshSetup().then(reload).catch(unread);
+    toast.error(`Your library couldn't be read: ${e}`, { label: "Try again", run: again });
   }
 
   // The theme chosen in Settings, and again whenever it changes.
@@ -531,6 +540,8 @@
       // Its player carried on meanwhile and is opened again with it.
       if (openVod !== null) select(openVod);
       else if (!DEMO) nav.restore();
+    } catch (e) {
+      unread(e);
     } finally {
       // The busy cursor (app.css `html.starting`) goes once the library is in.
       document.documentElement.classList.remove("starting");
@@ -920,6 +931,7 @@
       <Library
         {rows}
         {selectedId}
+        {read}
         hidden={libraryHidden}
         onshow={() => libraryHidden && toggleLibrary()}
         onselect={pick}
@@ -1061,7 +1073,7 @@
                 onplay={(time) => play(selected.id, time)}
               />
             {/key}
-          {:else}
+          {:else if read}
             <div class="home">
               <div class="empty">
                 <span class="glyph muted"><Icon name={vods.length === 0 ? "film" : "search"} size={28} /></span>

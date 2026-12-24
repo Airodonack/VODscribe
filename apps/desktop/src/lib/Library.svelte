@@ -58,6 +58,7 @@
   let {
     rows,
     selectedId,
+    read = true,
     hidden = false,
     onshow = () => {},
     onselect,
@@ -66,6 +67,8 @@
   }: {
     rows: LibraryRow[];
     selectedId: number | null;
+    /** Whether the library has been read: until then, no rows doesn't mean it's empty. */
+    read?: boolean;
     /** Whether the pane is hidden (its drops still add), and showing it again. */
     hidden?: boolean;
     onshow?: () => void;
@@ -651,7 +654,7 @@
         {/if}
       </div>
     {:else}
-      {#if adder.pending.length === 0}
+      {#if read && adder.pending.length === 0}
         <p class="muted empty">No VODs yet. Paste a link above to add one.</p>
       {/if}
     {/each}

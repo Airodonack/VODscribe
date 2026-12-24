@@ -119,6 +119,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Library errors can be dismissed. A long list of files that couldn't be added pushed the VODs out of the window, and one error took another's place.
   - Failed drops show without the library. With it hidden, a file or link dropped on the window that couldn't be added said nothing.
   - Canceled adds no longer open. A file canceled while it was being read opened once it was in the library.
+  - An unread library isn't called empty. When your VODs couldn't be read at start, VODscribe said there were none; it now says why, with Try again.
   - Clips from .ts files keep their picture. A clip or edit made from one could have no picture at first, or none at all.
   - Empty clips are no longer made. A clip or edit from a gap in a .ts recording says there's nothing there.
   - Edit pieces keep their length. A piece ending where a screen recording's picture stood still could run on, its last frame held, before the next one.
