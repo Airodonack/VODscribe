@@ -86,8 +86,9 @@ fn a_removed_vods_loudness_is_deleted() {
 
 /// The start's tidying deletes the levels of VODs no longer in the library
 /// (a VOD deleted while a download was writing one, say) and any left
-/// half-written (peaks.rs `tidy`: "Removes the files in `dir` of VODs not
-/// in `library` …, and any left half-written").
+/// half-written, and nothing else (peaks.rs `tidy`: "Removes the levels in
+/// `dir` of VODs not in `library` …, and any left half-written. Any other
+/// file there, or a link, isn't the app's and stays").
 #[test]
 fn tidying_deletes_the_loudness_of_vods_gone_and_what_was_left_half_written() {
     let dir = crate::TempDir::new("peaks-tidy");
@@ -98,7 +99,7 @@ fn tidying_deletes_the_loudness_of_vods_gone_and_what_was_left_half_written() {
     tidy(&dir, &[3]);
     let mut left: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     left.sort();
-    assert_eq!(left, ["3.peaks"]);
+    assert_eq!(left, ["3.peaks", "notes.txt"]);
 }
 
 /// A file with sound is read ten levels a second, to the end (peaks.rs

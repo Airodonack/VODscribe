@@ -691,9 +691,9 @@ fn a_file_that_cannot_be_read_has_no_frame_rate() {
 fn a_footage_section_is_opened_by_its_footage_url() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "x", "Their stream", 120.0);
-    let stem = vodscribe_core::footage::section_stem(vod.id, 9.0, 29.0);
+    let stem = vodscribe_core::footage::section_stem(vod.id, 9.0, 39.0);
     let section = app.paths().source_footage().join(format!("{stem}.mkv"));
-    Media { container: "matroska".into(), ..Media::video(20.0) }.write(&section);
+    Media { container: "matroska".into(), ..Media::video(30.0) }.write(&section);
     let url = footage_url(&app.state(), &stem).to_string_lossy().into_owned();
     let (origin, path) = split(&url);
     let (status, body) = get(&origin, &path, None, None);

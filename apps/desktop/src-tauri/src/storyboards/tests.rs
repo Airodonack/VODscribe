@@ -142,6 +142,7 @@ fn a_files_storyboard_is_named_by_its_vod_and_path() {
     // FNV-1a's own check value: the name mustn't change between versions.
     assert_eq!(paths.source_storyboard(7, Path::new("a")), paths.storyboards().join("7-af63dc4c8601ec8c.sb"));
     assert_eq!(vod_of("7-1.peaks"), None);
+    assert_eq!(vod_of("2024-game.sb"), None, "a file of another program's");
 }
 
 fn piece(id: i64, vod_id: i64, start: f64, end: f64) -> vodscribe_core::edits::EditPiece {
@@ -293,8 +294,8 @@ fn a_footage_section_has_its_own_storyboard_and_shows_its_vods_moments() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "x", "Their stream", 120.0);
     let section =
-        app.paths().source_footage().join(format!("{}.mkv", vodscribe_core::footage::section_stem(vod.id, 9.0, 29.0)));
-    Media { container: "matroska".into(), ..Media::video(20.0) }.write(&section);
+        app.paths().source_footage().join(format!("{}.mkv", vodscribe_core::footage::section_stem(vod.id, 9.0, 39.0)));
+    Media { container: "matroska".into(), ..Media::video(30.0) }.write(&section);
     app.invoke("set_view", json!({ "view": vod_doc(vod.id) })).unwrap();
     board_of(&app, vod.id, &section);
     // 25.5 s of the VOD is 16.5 s into the section (it has its picture from 10 s in): the slot at 16 s, the VOD's 25 s.
@@ -315,7 +316,7 @@ fn a_storyboard_asked_for_while_the_vods_others_are_made_is_made_after_them() {
         Media { container: "matroska".into(), ..Media::video(to - from) }.write(&path);
         path
     };
-    let first = section(9.0, 29.0);
+    let first = section(9.0, 39.0);
     let reading = Gate::new();
     app.ffmpeg.holds_details(&reading);
     app.invoke("set_view", json!({ "view": vod_doc(vod.id) })).unwrap();
@@ -367,8 +368,8 @@ fn a_deleted_kept_video_takes_its_storyboard_and_the_others_stay() {
     Media::video(120.0).write(&kept);
     app.db().set_media_path(vod.id, Some(&kept.to_string_lossy())).unwrap();
     let section =
-        app.paths().source_footage().join(format!("{}.mkv", vodscribe_core::footage::section_stem(vod.id, 9.0, 29.0)));
-    Media { container: "matroska".into(), ..Media::video(20.0) }.write(&section);
+        app.paths().source_footage().join(format!("{}.mkv", vodscribe_core::footage::section_stem(vod.id, 9.0, 39.0)));
+    Media { container: "matroska".into(), ..Media::video(30.0) }.write(&section);
     app.invoke("set_view", json!({ "view": vod_doc(vod.id) })).unwrap();
     let (video_board, section_board) = (board_of(&app, vod.id, &kept), board_of(&app, vod.id, &section));
     app.invoke("delete_video", json!({ "id": vod.id })).unwrap();
@@ -695,15 +696,15 @@ fn at_the_start_the_storyboard_of_a_vod_not_in_the_library_goes() {
 fn a_section_shows_nothing_before_its_first_keyframe_nor_past_its_end() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "x", "Their stream", 120.0);
-    let stem = vodscribe_core::footage::section_stem(vod.id, 9.0, 29.0);
+    let stem = vodscribe_core::footage::section_stem(vod.id, 9.0, 39.0);
     let section = app.paths().source_footage().join(format!("{stem}.mkv"));
-    Media { container: "matroska".into(), ..Media::video(20.0) }.write(&section);
+    Media { container: "matroska".into(), ..Media::video(30.0) }.write(&section);
     app.invoke("set_view", json!({ "view": vod_doc(vod.id) })).unwrap();
     board_of(&app, vod.id, &section);
     assert_eq!(shown(&app, vod_doc(vod.id), 25.5, 0.0), Some((25.0, 16.0)), "inside");
-    assert_eq!(shown(&app, vod_doc(vod.id), 28.9, 0.0), Some((27.0, 18.0)), "to the end");
-    assert_eq!(shown(&app, vod_doc(vod.id), 29.0015, 0.0), None, "a moment past the end");
-    assert_eq!(shown(&app, vod_doc(vod.id), 40.0, 0.0), None, "well past it");
+    assert_eq!(shown(&app, vod_doc(vod.id), 38.9, 0.0), Some((37.0, 28.0)), "to the end");
+    assert_eq!(shown(&app, vod_doc(vod.id), 39.0015, 0.0), None, "a moment past the end");
+    assert_eq!(shown(&app, vod_doc(vod.id), 50.0, 0.0), None, "well past it");
     assert_eq!(shown(&app, vod_doc(vod.id), 12.0, 0.0), None, "before its picture starts");
 }
 

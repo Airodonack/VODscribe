@@ -22,9 +22,9 @@ fn footage_is_the_vods_file_a_clips_or_a_section() {
     assert_eq!(find(&db, &dir, vod, 10.0, 20.0).unwrap(), None, "nothing yet");
 
     // A section downloaded for edits: 5 s to 50 s.
-    let section = dir.join(format!("{}.mp4", section_stem(vod, 5.0, 50.0)));
+    let section = dir.join(format!("{}.mkv", section_stem(vod, 5.0, 50.0)));
     fs::write(&section, b"x").unwrap();
-    fs::write(dir.join(format!("{}.mp4.part", section_stem(vod, 0.0, 600.0))), b"x").unwrap();
+    fs::write(dir.join(format!("{}.part.mkv", section_stem(vod, 0.0, 600.0))), b"x").unwrap();
     assert_eq!(
         find(&db, &dir, vod, 20.0, 30.0).unwrap(),
         Some(Source { path: section.clone(), offset: 5.0, section: Some(section_stem(vod, 5.0, 50.0)) })
@@ -168,20 +168,20 @@ fn sections_reach_past_what_is_asked() {
 }
 
 /// Tidying removes what's unused for longer than asked, then the least
-/// recently used over the cap (footage.rs `tidy`: "Removes files in `dir`
+/// recently used over the cap (footage.rs `tidy`: "Removes sections in `dir`
 /// not used for `max_age` (`touch`), then the least recently used until
 /// they take at most `max_bytes`").
 #[test]
 fn tidying_keeps_the_newest_within_the_cap() {
     let dir = crate::TempDir::new("footage-tidy");
-    for (name, age) in [("old", 100), ("mid", 20), ("new", 0)] {
-        let p = dir.join(format!("{name}.mp4"));
+    for (name, age) in [("7-0-1000", 100), ("7-0-2000", 20), ("7-0-3000", 0)] {
+        let p = dir.join(format!("{name}.mkv"));
         fs::write(&p, [0u8; 100]).unwrap();
         let when = SystemTime::now() - Duration::from_secs(age * 86_400);
         used_at(&p, when);
     }
     tidy(&dir, Duration::from_secs(30 * 86_400), 150, |_| false);
-    let left: Vec<bool> = ["old", "mid", "new"].iter().map(|n| dir.join(format!("{n}.mp4")).exists()).collect();
+    let left = ["7-0-1000", "7-0-2000", "7-0-3000"].map(|n| dir.join(format!("{n}.mkv")).exists());
     assert_eq!(left, [false, false, true], "too old, then over the cap");
 }
 
@@ -208,15 +208,56 @@ fn tidying_takes_sections_out_of_use_for_the_caller_to_delete() {
 #[test]
 fn tidying_keeps_what_edits_use_however_old() {
     let dir = crate::TempDir::new("footage-tidy-kept");
-    for name in ["used", "unused"] {
+    for name in ["7-0-1000", "7-0-2000"] {
         let p = dir.join(format!("{name}.mkv"));
         fs::write(&p, [0u8; 100]).unwrap();
         let when = SystemTime::now() - Duration::from_secs(100 * 86_400);
         used_at(&p, when);
     }
-    tidy(&dir, Duration::from_secs(30 * 86_400), 50, |p| p.ends_with("used.mkv"));
-    assert!(dir.join("used.mkv").exists(), "an edit uses it");
-    assert!(!dir.join("unused.mkv").exists());
+    tidy(&dir, Duration::from_secs(30 * 86_400), 50, |p| p.ends_with("7-0-1000.mkv"));
+    assert!(dir.join("7-0-1000.mkv").exists(), "an edit uses it");
+    assert!(!dir.join("7-0-2000.mkv").exists());
+}
+
+/// Tidying never removes a file that isn't a section, even when it removes
+/// all at once (footage.rs `tidy`: "nor a file that isn't a section
+/// (`kept_section`), which the app didn't put there"; `is_section`: "A date
+/// reads as a stretch of a few milliseconds (`2024-10-15.mp4`) or seconds
+/// (`24-12-2024.mp4`)"). Nor does removing the VOD such a name reads as
+/// (`remove`), and none of them is played as its footage (`sections`).
+#[test]
+fn tidying_leaves_files_that_are_not_sections() {
+    let dir = crate::TempDir::new("footage-tidy-others");
+    let others = [
+        "wedding.mkv",
+        "2024-10-15.mp4",
+        "24-12-2024.mp4",
+        "24-12-2024.mkv",
+        "24-12-2024.pdf",
+        "24-12-2024.tax.pdf",
+        "1-2-2024.jpg",
+        "555-123-4567.txt",
+        "007-0-60000.mkv",
+        "7-0-60000 copy.mkv",
+        "7-0-60000.mp4",
+        "7-0-60000.old.mkv",
+        "notes.txt",
+    ];
+    for name in others.into_iter().chain(["7-0-60000.mkv"]) {
+        fs::write(dir.join(name), [0u8; 100]).unwrap();
+        used_at(&dir.join(name), SystemTime::now() - Duration::from_secs(100 * 86_400));
+    }
+    assert_eq!(sections(&dir, 7), [(dir.join("7-0-60000.mkv"), 0.0, 60.0)]);
+    for id in [1, 7, 24, 555, 2024] {
+        assert!(id == 7 || sections(&dir, id).is_empty(), "played as VOD {id}'s footage");
+    }
+    tidy(&dir, Duration::ZERO, 0, |_| false);
+    for id in [1, 7, 24, 555, 2024] {
+        remove(&dir, id);
+    }
+    let gone: Vec<_> = others.iter().filter(|n| !dir.join(n).exists()).collect();
+    assert!(gone.is_empty(), "deleted: {gone:?}");
+    assert!(!dir.join("7-0-60000.mkv").exists(), "a section stayed");
 }
 
 /// Found (a clip cut, a frame shown) or covering an edit's piece (an
@@ -350,19 +391,19 @@ fn a_section_just_begun_downloading_covers_nothing_yet() {
 }
 
 /// Tidying removes what's unused for longer than asked however little
-/// room it takes, and keeps the rest (footage.rs `tidy`: "Removes files in
+/// room it takes, and keeps the rest (footage.rs `tidy`: "Removes sections in
 /// `dir` not used for `max_age`").
 #[test]
 fn tidying_removes_what_is_unused_too_long_however_little_it_takes() {
     let dir = crate::TempDir::new("footage-tidy-age");
-    for (name, days) in [("old", 31), ("recent", 29)] {
+    for (name, days) in [("7-0-1000", 31), ("7-0-2000", 29)] {
         let p = dir.join(format!("{name}.mkv"));
         fs::write(&p, [0u8; 10]).unwrap();
         used_at(&p, SystemTime::now() - Duration::from_secs(days * 86_400));
     }
     tidy(&dir, Duration::from_secs(30 * 86_400), u64::MAX, |_| false);
-    assert!(!dir.join("old.mkv").exists(), "unused for longer than asked, it stayed");
-    assert!(dir.join("recent.mkv").exists());
+    assert!(!dir.join("7-0-1000.mkv").exists(), "unused for longer than asked, it stayed");
+    assert!(dir.join("7-0-2000.mkv").exists());
 }
 
 /// Files that take exactly the cap are all kept (footage.rs `tidy`: "until
@@ -370,9 +411,10 @@ fn tidying_removes_what_is_unused_too_long_however_little_it_takes() {
 #[test]
 fn tidying_keeps_files_that_take_exactly_the_cap() {
     let dir = crate::TempDir::new("footage-tidy-cap");
-    for name in ["a", "b"] {
-        fs::write(dir.join(format!("{name}.mkv")), [0u8; 100]).unwrap();
+    let sections = ["7-0-1000.mkv", "7-0-2000.mkv"];
+    for name in sections {
+        fs::write(dir.join(name), [0u8; 100]).unwrap();
     }
     tidy(&dir, Duration::from_secs(86_400), 200, |_| false);
-    assert!(dir.join("a.mkv").exists() && dir.join("b.mkv").exists(), "200 bytes is at most 200");
+    assert!(sections.iter().all(|name| dir.join(name).exists()), "200 bytes is at most 200");
 }

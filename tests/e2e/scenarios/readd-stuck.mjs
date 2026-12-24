@@ -40,7 +40,7 @@ function filesOf(id) {
     path.join(local, "media", `${id}.mp4`),
     path.join(local, "thumbs", `${id}.jpg`),
     path.join(local, "peaks", `${id}.peaks`),
-    path.join(local, "footage", `${id}-0-5000.mp4`),
+    path.join(local, "footage", `${id}-0-5000.mkv`),
   ];
 }
 

@@ -702,19 +702,26 @@ pub(crate) fn drop_section(path: &std::path::Path) {
 /// Removes footage sections' files from `work`: a section downloads there,
 /// and moves to the footage folder once done, so at startup any there are
 /// left by a quit or a crash mid-download. They're of no use to the next
-/// download, which ffmpeg writes afresh. Returns the sections they were
-/// of, which the footage queue downloads again (`Footage::run`).
+/// download, which ffmpeg writes afresh. Any other file there, whatever
+/// its name begins with, stays. Returns the sections they were of, which
+/// the footage queue downloads again (`Footage::run`).
 pub(crate) fn tidy_work(work: &std::path::Path) -> Vec<Ask> {
     let mut sections = Vec::new();
     let Ok(entries) = std::fs::read_dir(work) else { return sections };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(file) = name.strip_prefix("footage-") else { continue };
-        if !entry.path().is_file() {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
-        // (What the site said of a VOD, `footage-<id>.info.json`, is no section.)
-        if let Some(section) = footage::section_of(std::path::Path::new(file))
+        let section = std::path::Path::new(file);
+        let section = footage::section_of(section).filter(|_| footage::is_section(section));
+        // What the site said of a VOD (`Paths::source_footage_info`) is no section.
+        let info = file.strip_suffix(".info.json").is_some_and(|id| id.parse::<i64>().is_ok());
+        if section.is_none() && !info {
+            continue;
+        }
+        if let Some(section) = section
             && !sections.contains(&section)
         {
             sections.push(section);

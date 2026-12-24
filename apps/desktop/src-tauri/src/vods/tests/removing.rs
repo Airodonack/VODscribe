@@ -238,7 +238,7 @@ fn an_erasure_erases_the_vods_files_footage_and_pictures() {
     let paths = app.paths();
     let files_of = |id: i64| {
         let video = paths.source_video(id, "mp4");
-        let section = format!("{}.mp4", vodscribe_core::footage::section_stem(id, 10.0, 20.0));
+        let section = format!("{}.mkv", vodscribe_core::footage::section_stem(id, 0.0, 50.0));
         vec![
             paths.source_audio(id, "m4a"),
             paths.source_info(id),

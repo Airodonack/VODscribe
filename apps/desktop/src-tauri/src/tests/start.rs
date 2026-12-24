@@ -226,6 +226,67 @@ fn at_start_a_link_in_the_kept_videos_folder_stays() {
     }
 }
 
+/// Files of the user's in the library's other folders stay at the start,
+/// which takes only those named as the app names its own: waveforms (core
+/// peaks.rs `tidy`), clips' pictures (clips.rs `tidy_pictures`), footage
+/// being downloaded (footage.rs `tidy_work`) and downloaded (core footage.rs
+/// `tidy`), and timeline thumbnails (storyboards.rs `vod_of`).
+#[test]
+fn at_start_files_the_app_didnt_make_stay_in_its_other_folders() {
+    let folder = Folder::new();
+    let paths = folder.paths();
+    let theirs = [
+        paths.peaks().join("notes.txt"),
+        paths.clip_thumbs().join("holiday.png"),
+        paths.clip_thumbs().join("3.png"),
+        paths.work().join("footage-wedding.mp4"),
+        paths.work().join("footage-2024-10-15.mp4"),
+        paths.work().join("footage-24-12-2024.mp4"),
+        paths.source_footage().join("wedding.mp4"),
+        paths.source_footage().join("2024-10-15.mp4"),
+        paths.source_footage().join("24-12-2024.mp4"),
+        paths.storyboards().join("2024-game.sb"),
+    ];
+    write(&theirs.each_ref().map(PathBuf::as_path));
+    for file in &theirs {
+        vodscribe_core::footage::used_at(file, std::time::UNIX_EPOCH);
+    }
+    let app = TestApp::on(folder);
+    app.state().storyboards.swept();
+    // The footage's tidying is the first thing its queue does, which a quit waits for.
+    let _folder = app.quit();
+    let deleted: Vec<_> = theirs.iter().filter(|f| !f.is_file()).collect();
+    assert!(deleted.is_empty(), "deleted: {deleted:?}");
+}
+
+/// A folder of the user's that the waveforms' or the clips' pictures'
+/// folder is a link to keeps its files at the start, those named as the
+/// app's are too (core peaks.rs `tidy`, clips.rs `tidy_pictures`: "where the
+/// folder itself is a link, to one of the user's").
+#[cfg(unix)]
+#[test]
+fn at_start_files_in_a_folder_linked_to_stay() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("twitch", "2901646294", "Day 3", 600.0);
+    let clip = app.db().add_clip(vod.id, 10.0, 20.0, "c", true).unwrap().id;
+    app.db().delete_clip(clip).unwrap();
+    app.db().delete_vod(vod.id).unwrap();
+    let folder = app.quit();
+    let paths = folder.paths();
+    let outside = vodscribe_core::testkit::TempDir::new("outside");
+    let folders = [(paths.peaks(), format!("{}.peaks", vod.id)), (paths.clip_thumbs(), format!("{clip}.png"))];
+    let theirs = folders.map(|(dir, name)| {
+        let own = outside.join(dir.file_name().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&[&own.join(&name)]);
+        std::os::unix::fs::symlink(&own, &dir).unwrap();
+        own.join(name)
+    });
+    let _app = TestApp::on(folder);
+    let deleted: Vec<_> = theirs.iter().filter(|f| !f.is_file()).collect();
+    assert!(deleted.is_empty(), "deleted: {deleted:?}");
+}
+
 /// VODs added before the library kept their channel's login and page get
 /// them at the start, "from their info where it's still kept": one added
 /// before either was kept gets both, and one added after the login was

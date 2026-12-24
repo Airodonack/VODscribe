@@ -2654,6 +2654,12 @@ impl Db {
         Ok(self.conn.query_row("SELECT next FROM vod_ids", [], |r| r.get(0))?)
     }
 
+    /// The id the next clip made is given (`MIGRATE_V42`): no clip of this
+    /// library, there or deleted, has had one as high.
+    pub fn next_clip_id(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT next FROM clip_ids", [], |r| r.get(0))?)
+    }
+
     /// The id to give a VOD being added: the next one, past any a file among
     /// the kept videos or the work files has for a name already. Such a file
     /// is someone's own, put in that folder, or left of a VOD of another copy

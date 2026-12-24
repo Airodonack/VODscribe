@@ -88,11 +88,18 @@ fn now() -> i64 {
 }
 
 /// Fills in local thumbnails for VODs that don't have one yet, such as those
-/// added before thumbnails were stored locally.
+/// added before thumbnails were stored locally. Not one removed whose row is
+/// still here (`Db::set_gone`): its picture was deleted, and its site isn't
+/// asked about it again.
 pub(crate) fn cache_missing_thumbnails(app: AppHandle) {
     let state = app.state::<AppState>();
     let dir = state.paths.thumbs();
-    let Ok(vods) = state.db.lock().unwrap().vods() else { return };
+    let vods = {
+        let db = state.db.lock().unwrap();
+        let Ok(mut vods) = db.vods() else { return };
+        vods.retain(|vod| !db.is_gone(vod.id).unwrap_or(false));
+        vods
+    };
     for vod in vods {
         let missing = match vod.thumb.as_deref() {
             None => true,

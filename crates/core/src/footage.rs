@@ -245,36 +245,48 @@ pub fn section_for(name: &str) -> Option<i64> {
     named.then_some(vod_id)
 }
 
+/// The VOD and stretch of a section's file in the footage folder: named as
+/// one (`is_section`), and `.mkv`, not one still being moved into place
+/// (`….part.mkv`).
+fn kept_section(path: &Path) -> Option<(i64, f64, f64)> {
+    let stem = path.file_name()?.to_str()?.strip_suffix(".mkv")?;
+    section_of(path).filter(|_| !stem.contains('.') && is_section(path))
+}
+
 /// VOD `vod_id`'s sections in `dir`: each file, and what it holds, from and to.
 pub fn sections(dir: &Path, vod_id: i64) -> Vec<(PathBuf, f64, f64)> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     entries
         .flatten()
-        .filter(|e| e.path().is_file() && !e.file_name().to_string_lossy().contains(".part"))
+        .filter(|e| e.path().is_file())
         .filter_map(|e| {
-            let (id, from, to) = section_of(&e.path())?;
+            let (id, from, to) = kept_section(&e.path())?;
             (id == vod_id).then(|| (e.path(), from, to))
         })
         .collect()
 }
 
-/// Deletes VOD `vod_id`'s sections in `dir` (it's removed), downloaded or not.
+/// Deletes VOD `vod_id`'s sections in `dir` (it's removed), downloaded or
+/// not, or taken out of use (`tidy`): files named as its sections are
+/// (`section_for`), never a link or anything else.
 pub fn remove(dir: &Path, vod_id: i64) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
-        if section_of(&entry.path()).is_some_and(|(id, _, _)| id == vod_id) {
+        let its_own = entry.file_name().to_str().and_then(section_for) == Some(vod_id);
+        if its_own && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = fs::remove_file(entry.path());
         }
     }
 }
 
-/// Takes out of use the files in `dir` not used for `max_age` (`touch`), then the
+/// Takes out of use the sections in `dir` not used for `max_age` (`touch`), then the
 /// least recently used until they take at most `max_bytes` (the app passes no
 /// limit, or 0 to remove all at once); never those `kept` says to keep (footage
-/// an edit uses: its site may not have the VOD any more). Each is only renamed
-/// (`<stem>.part.gone`, which nothing looks for), quick however big it is;
-/// returns them, for the caller to delete. One that can't be renamed (open on
-/// Windows) stays as it is.
+/// an edit uses: its site may not have the VOD any more), nor a file that isn't
+/// a section (`kept_section`), which the app didn't put there. Each is only
+/// renamed (`<stem>.part.gone`, which nothing looks for), quick however big it
+/// is; returns them, for the caller to delete. One that can't be renamed (open
+/// on Windows) stays as it is.
 pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     let mut gone = Vec::new();
@@ -289,8 +301,7 @@ pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) 
         .filter_map(|e| {
             let meta = e.metadata().ok()?;
             // Not a part file: one being moved into place.
-            let part = e.file_name().to_string_lossy().contains(".part");
-            (meta.is_file() && !part && !kept(&e.path()))
+            (meta.is_file() && kept_section(&e.path()).is_some() && !kept(&e.path()))
                 .then(|| (e.path(), meta.accessed().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()))
         })
         .collect();

@@ -234,6 +234,29 @@ fn at_the_start_a_vod_without_its_picture_gets_it_again() {
     assert_eq!(thumb(&app, never.id).as_deref(), Some(""), "no picture said: none");
 }
 
+/// A VOD removed whose row is still here (till the next start, or while a
+/// file of it can't be deleted) isn't asked its site for a picture at the
+/// start (thumbnails.rs `cache_missing_thumbnails`: "Not one removed whose
+/// row is still here").
+#[test]
+fn at_the_start_a_removed_vods_picture_is_not_fetched_again() {
+    let app = TestApp::new();
+    let url = image("removed");
+    app.net.serves(&url, JPEG);
+    let vod = added(&app, "removed", Some(&url));
+    let was = app.paths().source_thumb(&thumb(&app, vod.id).unwrap());
+    {
+        let db = app.db();
+        db.remove_entry(vod.id).unwrap();
+        db.set_gone(vod.id).unwrap();
+    }
+    std::fs::remove_file(&was).unwrap();
+    cache_missing_thumbnails(app.handle().clone());
+    app.threads_done();
+    let left = std::fs::read_dir(app.paths().thumbs()).unwrap().count();
+    assert_eq!(left, 0, "a removed VOD's picture was fetched again");
+}
+
 /// A file's picture that's gone is taken again from its storyboard, made
 /// already, while one that's there is left as it is (storyboards.rs `make`:
 /// "Made before: its picture is taken again only if it's missing").

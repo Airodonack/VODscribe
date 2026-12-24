@@ -123,9 +123,16 @@ fn file(app: &AppHandle, vod_id: i64, source: &Path) -> PathBuf {
     app.state::<AppState>().paths.source_storyboard(vod_id, source)
 }
 
-/// The VOD a storyboard file is of, by its name.
+/// The VOD a storyboard file is of, by its name, just as
+/// `Paths::source_storyboard` makes it; None for any other file, which
+/// isn't the app's.
 fn vod_of(name: &str) -> Option<i64> {
-    name.strip_suffix(".sb")?.split_once('-')?.0.parse().ok()
+    let (id, hash) = name.strip_suffix(".sb")?.split_once('-')?;
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    if hash.len() != 16 || !hash.bytes().all(hex) {
+        return None;
+    }
+    id.parse().ok()
 }
 
 /// VOD `vod_id`'s files on this computer: its own (a file added, or a

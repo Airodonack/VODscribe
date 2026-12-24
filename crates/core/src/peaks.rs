@@ -118,14 +118,30 @@ pub fn remove(dir: &Path, vod_id: i64) {
     let _ = fs::remove_file(path(dir, vod_id));
 }
 
-/// Removes the files in `dir` of VODs not in `library` (deleted while a
-/// download was writing one, say), and any left half-written.
+/// The VOD a file named `name` holds the levels of, and whether it's whole
+/// (`path`) or being written (`save`); None for a file `save` didn't make.
+fn levels_of(name: &str) -> Option<(i64, bool)> {
+    let (id, rest) = name.split_once(".peaks")?;
+    let whole = rest.is_empty();
+    if !whole && !(rest.starts_with('.') && rest.ends_with(".tmp")) {
+        return None;
+    }
+    let id = id.parse::<i64>().ok().filter(|n| n.to_string() == id)?;
+    Some((id, whole))
+}
+
+/// Removes the levels in `dir` of VODs not in `library` (deleted while a
+/// download was writing one, say), and any left half-written. Any other
+/// file there, or a link, isn't the app's and stays; so does all of it where
+/// the folder itself is a link, to one of the user's.
 pub fn tidy(dir: &Path, library: &[i64]) {
+    if dir.is_symlink() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let id = name.strip_suffix(".peaks").and_then(|id| id.parse::<i64>().ok());
-        if id.is_none_or(|id| !library.contains(&id)) && entry.path().is_file() {
+        let Some((id, whole)) = levels_of(&entry.file_name().to_string_lossy()) else { continue };
+        if !(whole && library.contains(&id)) && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = fs::remove_file(entry.path());
         }
     }

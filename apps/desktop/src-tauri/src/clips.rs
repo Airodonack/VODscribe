@@ -143,17 +143,8 @@ impl Cutter {
             db.ordered_as_asked(Queue::Render, left, |&id| id)
         };
         {
-            // Pictures of clips no longer there (deleted with their VOD).
-            let thumbs = app.state::<AppState>().paths.clip_thumbs();
             let state = app.state::<AppState>();
-            let db = state.db.lock().unwrap();
-            for entry in std::fs::read_dir(&thumbs).into_iter().flatten().flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let id = name.strip_suffix(".png").and_then(|id| id.parse::<i64>().ok());
-                if id.is_none_or(|id| db.clip(id).ok().flatten().is_none()) {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
+            tidy_pictures(&state.paths.clip_thumbs(), &state.db.lock().unwrap());
         }
         let picturing = app.clone();
         self.pictures.run("clip pictures", move |clips, stop| make_pictures(&picturing, clips, stop))?;
@@ -1142,6 +1133,30 @@ fn picture_again(app: &AppHandle, clips: Vec<(i64, String)>) {
     };
     if !clips.is_empty() {
         cutter.pictures.push(clips);
+    }
+}
+
+/// Removes from `dir` (`Paths::clip_thumbs`) the pictures of clips no longer
+/// in `db` (deleted with their VOD), and those being made again
+/// (`make_pictures`) as the app ended. Any other file there, or a link,
+/// isn't the app's and stays: a picture numbered as no clip has been yet
+/// too, and all of them where the folder itself is a link, to one of the
+/// user's (`3.png` is what a camera or a scan may be named).
+fn tidy_pictures(dir: &Path, db: &Db) {
+    let Ok(next) = db.next_clip_id() else { return };
+    if dir.is_symlink() {
+        return;
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(stem) = name.strip_suffix(".png") else { continue };
+        let again = stem.strip_suffix(".again");
+        let id = again.unwrap_or(stem);
+        let Some(id) = id.parse::<i64>().ok().filter(|n| n.to_string() == id) else { continue };
+        let done_with = (1..next).contains(&id) && (again.is_some() || matches!(db.clip(id), Ok(None)));
+        if done_with && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
