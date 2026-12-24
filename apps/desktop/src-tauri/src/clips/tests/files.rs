@@ -324,6 +324,74 @@ fn several_clips_deleted_at_once_go_all_or_none() {
     assert_eq!(undo(&app, vod.id)["label"], "Clip added", "a step recorded");
 }
 
+/// The library of `app` refuses, as it's committed, whatever deletes a clip, as
+/// a full disk would, till what it returns is called.
+fn refuses_deletes(app: &TestApp) -> impl FnOnce() + use<> {
+    let beside = library::beside(&app.paths().db());
+    let refuses = "CREATE TABLE refused (vod INTEGER REFERENCES vods (id) DEFERRABLE INITIALLY DEFERRED);
+                   CREATE TRIGGER refuse AFTER DELETE ON clips BEGIN INSERT INTO refused VALUES (-1); END;";
+    beside.execute_batch(refuses).unwrap();
+    move || beside.execute_batch("DROP TRIGGER refuse; DROP TABLE refused").unwrap()
+}
+
+/// A delete the library refuses as it's committed leaves the clip as it was,
+/// made with its file and picture, or waiting its turn, which it then has
+/// (clips.rs `let_go`: "Only once their delete is made for good"). The page
+/// isn't told it went. Its file was deleted, and one waiting was never made.
+#[test]
+fn a_clip_whose_delete_the_library_refuses_is_as_it_was() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let made = app.make_clip(vod.id, "0:10", "0:20");
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    app.add_clip(vod.id, "0:30", "0:40").unwrap();
+    halfway.reached();
+    let waiting = app.add_clip(vod.id, "0:45", "0:50").unwrap();
+    let allow = refuses_deletes(&app);
+    for id in [made.id, waiting.id] {
+        assert!(app.invoke("delete_clip", json!({ "id": id })).is_err(), "deleted all the same");
+    }
+    allow();
+    app.ffmpeg.works();
+    halfway.open();
+    assert!(has_file(&app.made(made.id)), "its file deleted");
+    assert!(app.paths().clip_thumb(made.id).is_file(), "its picture deleted");
+    assert!(app.heard("clip-removed").is_empty(), "the page told one went");
+    assert_eq!(app.made(waiting.id).status, ClipStatus::Ready);
+}
+
+/// So does one of several things taken out of an edit at once, where another
+/// is refused: a clip of its bar that would have gone, and one a cut would have
+/// held, stay on the bar with their files (edits.rs `remove_from_edit`: "Once
+/// it's all made, as one part refused takes the others back").
+#[test]
+fn clips_taken_out_of_an_edit_with_one_refused_all_stay_with_their_files() {
+    for cut in [false, true] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+        let clips = [5.0, 15.0].map(|from| app.made(add_edit_clip(&app, edit, from, from + 4.0)));
+        let ids = clips.each_ref().map(|c| c.id);
+        if cut {
+            ctrl_c(&app, &ids[..1]);
+        }
+        let refuses = format!(
+            "CREATE TRIGGER refuse BEFORE DELETE ON clips WHEN old.id = {} BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            ids[1]
+        );
+        library::beside(&app.paths().db()).execute_batch(&refuses).unwrap();
+        let args = json!({ "id": edit, "pieces": [], "stretches": [], "clips": ids, "cut": cut });
+        let error = app.invoke("remove_from_edit", args).unwrap_err();
+        assert!(error.as_str().is_some_and(|e| e.starts_with("refused")), "{error}");
+        let bar: Vec<_> = app.db().bar_clips(edit).unwrap().into_iter().filter(|c| c.shown).map(|c| c.id).collect();
+        assert_eq!(bar, ids, "cut {cut}");
+        assert!(clips.iter().all(has_file), "cut {cut}: a file deleted");
+        assert!(app.heard("clip-removed").is_empty(), "cut {cut}: the page told one went");
+        assert!(!crate::clipboard::held_by_cut(app.handle(), ids[0]), "held, though it's on its bar");
+    }
+}
+
 /// A clip only dragged out (made for a drag, never on the clip bar) leaves no
 /// step to undo when it's deleted (clips.rs `delete_clip`: "One only dragged
 /// out, not in the clip bar, leaves no step to undo: the bar is as it was").

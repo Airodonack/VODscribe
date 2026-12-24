@@ -970,7 +970,7 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     let state = app.state::<AppState>();
     let (clip, vod, source, made_of) = {
         let db = state.db.lock().unwrap();
-        let removing = |vod| removing.lock().unwrap().contains(&vod);
+        let removing = |vod: i64| removing.lock().unwrap().contains(&vod);
         let removed = |c: &Clip| matches!(c.bar, Some(ClipBar::Vod { id: vod }) if removing(vod));
         let Some(clip) = db.clip(id)?.filter(|c| c.status != ClipStatus::Ready && !removed(c)) else { return Ok(()) };
         let Some(vod) = db.vod(clip.vod_id)? else { return Ok(()) };
@@ -1536,22 +1536,28 @@ pub(crate) async fn delete_clip(app: AppHandle, state: State<'_, AppState>, id: 
     if !clip.shown && crate::clipboard::held_by_cut(&app, id) {
         return Ok(());
     }
-    history::change(&app, &db, bar_doc(&clip), "Clip deleted", |db| remove(&app, db, id)).map_err(err)
+    delete_all(&app, &db, &[id], DELETED).map_err(err)
 }
 
 /// Deletes clips `ids` (several selected), as one change in each clip bar's
 /// history: undone, they all come back. All of them go, or none do.
 #[tauri::command]
 pub(crate) async fn delete_clips(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<()> {
-    let db = state.db.lock().unwrap();
-    let gone = delete_clips_in(&db, &state.history, &ids, |id| {
-        state.clips.cancel(id);
-    })
-    .map_err(err)?;
-    // Their files once they're gone from the library, as `remove` does for one.
-    for (clip, handed_out) in gone {
-        after_delete(&app, clip.id, clip.file_path, handed_out);
-    }
+    delete_all(&app, &state.db.lock().unwrap(), &ids, DELETED).map_err(err)
+}
+
+/// What a delete is called in undo, of one clip or several.
+const DELETED: (&str, &str) = ("Clip deleted", "Clips deleted");
+
+/// What `delete_clips` does: clips `ids` deleted in one transaction, each
+/// clip bar's change recorded in `history` as `labels` says, for one clip or
+/// several; then, once they're gone from the library, what's left of them
+/// (`let_go`). One that's gone, or one that can't be deleted, leaves all of
+/// them as they were, files and all, and records nothing.
+fn delete_all(app: &AppHandle, db: &Db, ids: &[i64], labels: (&'static str, &'static str)) -> Result<()> {
+    let state = app.state::<AppState>();
+    let (gone, _) = take_off_in(db, &state.history, ids, |_| false, labels)?;
+    let_go(app, gone);
     Ok(())
 }
 
@@ -1565,17 +1571,12 @@ pub(crate) async fn cut_clips(app: AppHandle, state: State<'_, AppState>, ids: V
     let files = crate::clipboard::copied_files(&app);
     let db = state.db.lock().unwrap();
     let holds = |clip: &Clip| held_by(clip, &files);
-    let take_out = |id| {
-        state.clips.cancel(id);
-    };
-    let (gone, held) = take_off_in(&db, &state.history, &ids, holds, CUT, take_out).map_err(err)?;
+    let (gone, held) = take_off_in(&db, &state.history, &ids, holds, CUT).map_err(err)?;
     crate::clipboard::hold(&app, &held);
     for id in held {
         emit(&app, &db, id);
     }
-    for (clip, handed_out) in gone {
-        after_delete(&app, clip.id, clip.file_path, handed_out);
-    }
+    let_go(&app, gone);
     Ok(())
 }
 
@@ -1588,38 +1589,20 @@ pub(crate) fn held_by(clip: &Clip, files: &[PathBuf]) -> bool {
     clip.status == ClipStatus::Ready && clip.file_path.as_ref().is_some_and(|f| files.iter().any(|c| c == Path::new(f)))
 }
 
-/// What `delete_clips` does in the library: clips `ids` deleted in one
-/// transaction, each clip bar's change recorded in `history`. One that's
-/// gone, or one that can't be deleted, leaves all of them as they were and
-/// records nothing. `take_out` is given each one's id once it's gone, to take
-/// it out of the queue, or stop its file being made, as `remove` does for one.
-/// Returns those deleted, each with whether its file
-/// was dragged out of the app (its names not the app's to delete then), and
-/// with no file where that itself went to another app (`file_to_let_go`).
-fn delete_clips_in(
-    db: &Db,
-    history: &history::History,
-    ids: &[i64],
-    take_out: impl Fn(i64),
-) -> Result<Vec<(Clip, bool)>> {
-    Ok(take_off_in(db, history, ids, |_| false, ("Clip deleted", "Clips deleted"), take_out)?.0)
-}
+/// A clip deleted from the library, for `let_go`: with whether its file was
+/// dragged out of the app (its names not the app's to delete then), and with
+/// no file where that itself went to another app (`file_to_let_go`).
+pub(crate) type Gone = (Clip, bool);
 
-/// A clip deleted, with whether its file was dragged out of the app.
-type Gone = (Clip, bool);
-
-/// `delete_clips_in`, but the clips `hold` says are held instead (a cut):
-/// off their bar, kept with their files and left in the queue (`take_out`
-/// is given those deleted, once they are). Each bar's change
-/// is recorded as `labels` says, for one clip or several. Those deleted, as
-/// `delete_clips_in` gives them, and the ids of those held.
+/// What `delete_all` does in the library, but the clips `hold` says are held
+/// instead (a cut): off their bar, kept with their files and left in the
+/// queue. Those deleted, and the ids of those held.
 fn take_off_in(
     db: &Db,
     history: &history::History,
     ids: &[i64],
     hold: impl Fn(&Clip) -> bool,
     labels: (&'static str, &'static str),
-    take_out: impl Fn(i64),
 ) -> Result<(Vec<Gone>, Vec<i64>)> {
     let mut gone = Vec::new();
     for &id in ids {
@@ -1643,12 +1626,6 @@ fn take_off_in(
         gone.iter().try_for_each(|(clip, _)| db.delete_clip(clip.id))?;
         held.iter().try_for_each(|(clip, _)| db.hide_clip(clip.id))
     })?;
-    // Out of the queue once they're gone, so a delete that fails leaves them
-    // queued. The library is held, so one whose turn has just come finds
-    // itself gone.
-    for (clip, _) in &gone {
-        take_out(clip.id);
-    }
     for (doc, before) in docs {
         let of_doc = |list: &[Gone]| list.iter().filter(|(c, _)| bar_doc(c) == doc).count();
         let label = if of_doc(&gone) + of_doc(&held) == 1 { labels.0 } else { labels.1 };
@@ -1705,8 +1682,7 @@ pub(crate) async fn forget_gone_clips(
             taken.push(id);
         }
     }
-    let label = if taken.len() == 1 { "Clip's file deleted" } else { "Clips' files deleted" };
-    history::change(&app, &db, doc, label, |db| taken.iter().try_for_each(|&id| remove(&app, db, id))).map_err(err)?;
+    delete_all(&app, &db, &taken, ("Clip's file deleted", "Clips' files deleted")).map_err(err)?;
     if !taken.is_empty() {
         state.history.keep_redo(doc);
     }
@@ -1714,17 +1690,33 @@ pub(crate) async fn forget_gone_clips(
 }
 
 /// Deletes clip `id` (taking it out of the queue, or stopping its cut), and its file unless that was
-/// dragged out of the app, and tells the page (`clip-removed`).
+/// dragged out of the app, and tells the page (`clip-removed`). As a change of its own: in one
+/// with more to it, which may yet be taken back whole, `delete_in`, then `let_go` once that's made.
 pub(crate) fn remove(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
-    let state = app.state::<AppState>();
-    // Out of the queue, or its encode stopped (its part file deleted).
-    state.clips.cancel(id);
-    let clip = db.clip(id)?;
-    let handed_out = db.clip_handed_out(id)?;
-    let file = file_to_let_go(db, id, clip.and_then(|c| c.file_path))?;
-    db.delete_clip(id)?;
-    after_delete(app, id, file, handed_out);
+    let gone = delete_in(db, id)?;
+    let_go(app, gone);
     Ok(())
+}
+
+/// Deletes clip `id` from the library: what's left of it, for `let_go`; none if it's gone already.
+pub(crate) fn delete_in(db: &Db, id: i64) -> Result<Option<Gone>> {
+    let Some(mut clip) = db.clip(id)? else { return Ok(None) };
+    let handed_out = db.clip_handed_out(id)?;
+    clip.file_path = file_to_let_go(db, id, clip.file_path)?;
+    db.delete_clip(id)?;
+    Ok(Some((clip, handed_out)))
+}
+
+/// Lets go of clips `gone` from the library, which is still held, so one whose
+/// turn has just come finds itself gone: each out of the queue, or its encode
+/// stopped (its part file deleted), its files deleted and the page told
+/// (`after_delete`). Only once their delete is made for good: one the library
+/// took back would leave them there with no file, or to be made by no job.
+pub(crate) fn let_go(app: &AppHandle, gone: impl IntoIterator<Item = Gone>) {
+    for (clip, handed_out) in gone {
+        app.state::<AppState>().clips.cancel(clip.id);
+        after_delete(app, clip.id, clip.file_path, handed_out);
+    }
 }
 
 /// What's left of clip `id` once it's gone from the library: its files

@@ -706,9 +706,11 @@ pub(crate) async fn remove_from_edit(
         (false, _) => "Pieces removed",
     };
     let files = if cut { crate::clipboard::copied_files(&app) } else { Vec::new() };
-    changing(&app, id, label, |db| {
+    let (mut gone, mut held) = (Vec::new(), Vec::new());
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    let change = |db: &Db| {
         db.remove_from_edit(id, &stretches, &pieces)?;
-        let mut held = Vec::new();
         for clip in clips {
             // Only a clip of this edit's own clip bar.
             match db.clip(clip)? {
@@ -717,19 +719,22 @@ pub(crate) async fn remove_from_edit(
                     db.hide_clip(clip)?;
                     held.push(clip);
                 }
-                Some(_) => crate::clips::remove(&app, db, clip)?,
+                Some(_) => gone.extend(crate::clips::delete_in(db, clip)?),
                 None => {}
             }
         }
-        // Held with the library's lock still taken, as `clips::cut_clips`
-        // holds them: an undo or a copy in between would find them hidden
-        // and not held.
-        crate::clipboard::hold(&app, &held);
-        for &clip in &held {
-            crate::clips::emit(&app, db, clip);
-        }
-        Ok(())
-    })
+        anyhow::Ok(())
+    };
+    history::change(&app, &db, Doc::Edit(id), label, change).map_err(err)?;
+    // Once it's all made, as one part refused takes the others back. Held with
+    // the library's lock still taken, as `clips::cut_clips` holds them: an
+    // undo or a copy in between would find them hidden and not held.
+    crate::clipboard::hold(&app, &held);
+    for &clip in &held {
+        crate::clips::emit(&app, &db, clip);
+    }
+    crate::clips::let_go(&app, gone);
+    view(&app, &db, id)
 }
 
 /// Renders edit `id` (after any being rendered); shown as rendering from
