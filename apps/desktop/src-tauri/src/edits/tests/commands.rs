@@ -277,6 +277,10 @@ fn an_edit_s_captions_are_what_each_piece_says_where_it_plays() {
     let said: Vec<(f64, &str)> = cues.iter().map(|(start, _, text)| (*start, text.as_str())).collect();
     assert_eq!(said, [(8.5, "Good night."), (12.0, "Hello there.")]);
     assert!(cues[0].1 <= 10.0, "the first piece's caption runs past where it ends: {cues:?}");
+    // Off, only whether it has any (`edit_captions`: "one at most").
+    let any = |edit: i64| app.invoke("edit_captions", json!({ "id": edit, "all": false })).unwrap();
+    assert_eq!(any(edit).as_array().unwrap().len(), 1);
+    assert_eq!(any(app.edit_of(&[(day, 30.0, 40.0)])), json!([]));
 }
 
 /// A clip on a clip bar has its transcript and captions on its own timeline,

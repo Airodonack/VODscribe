@@ -808,9 +808,11 @@ export const api = {
   /** Loudness, ten levels a second (crates/core `peaks`); empty if unknown. */
   peaks: (id: number) => invoke<ArrayBuffer>("peaks", { id }).then((b) => new Uint8Array(b)),
   frameRate: (id: number) => invoke<number | null>("frame_rate", { id }),
-  captions: (vodId: number) => keptRead(vodId, "captions", () => invoke<Cue[]>("captions", { vodId })),
-  /** Edit (any clip) `id`'s captions, on its timeline. */
-  editCaptions: (id: number) => invoke<Cue[]>("edit_captions", { id }),
+  /** VOD `vodId`'s captions; without `all`, the first at most: whether it has any. */
+  captions: (vodId: number, all: boolean) =>
+    keptRead(vodId, all ? "captions" : "first captions", () => invoke<Cue[]>("captions", { vodId, all })),
+  /** Edit (any clip) `id`'s captions, on its timeline; without `all`, the first at most. */
+  editCaptions: (id: number, all: boolean) => invoke<Cue[]>("edit_captions", { id, all }),
   /** Edit (any clip) `id`'s transcript, on its timeline: only what plays. */
   editLines: (id: number) => invoke<Line[]>("edit_lines", { id }),
   /** Takes `from`..`to` (seconds of its timeline) out of edit `id`, as one change. */

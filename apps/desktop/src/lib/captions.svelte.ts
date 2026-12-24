@@ -6,12 +6,14 @@
 // the app says it changed ("vod": a stretch transcribed, a transcript
 // imported) and as it's transcribed, in the steps its transcript reads the
 // new lines (stretches.ts `lineStep`), one read at a time and the newest
-// winning (latest.ts): an
-// answer read before a change never replaces one read after it.
+// winning (latest.ts): an answer read before a change never replaces one read
+// after it. While captions are off only the first line is read, which says
+// there are some; all of them, as they're turned on.
 
 import { SvelteMap } from "svelte/reactivity";
 import { api, events, type Cue } from "./api";
 import { latest } from "./latest";
+import { prefs } from "./playerPrefs.svelte";
 import { lineStep } from "./stretches";
 
 const NONE: Cue[] = [];
@@ -33,6 +35,12 @@ class Captions {
       if (!watched || status !== "transcribing" || watched.step === step) return;
       watched.step = step;
       watched.reads.want(id);
+    });
+    // For as long as the page is there.
+    $effect.root(() => {
+      $effect(() => {
+        if (prefs.captions) for (const [id, { reads }] of this.#watched) reads.want(id);
+      });
     });
   }
 
@@ -66,7 +74,7 @@ class Captions {
   /** VOD `id` watched, by no player yet: its first read asked. */
   #start(id: number) {
     const reads: Reads = latest<number, Cue[]>({
-      fetch: (id) => api.captions(id),
+      fetch: (id) => api.captions(id, prefs.captions),
       got: (cues, id) => this.#of.set(id, cues),
       failed: (e) => console.error("captions", e),
     });

@@ -463,6 +463,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Repair no longer slows long libraries. After it, the list was worked through again for every VOD in it.
   - Long download queues stay quick. With many VODs waiting beside many downloaded videos, the list was slow to come.
   - Boxes over clip bars keep up. One drawn over thousands of clips held the window for seconds.
+  - Captions turned off aren't read. A long VOD's were read whole each time it was opened.
 
 ## 0.7.3 — 2026-11-08
 

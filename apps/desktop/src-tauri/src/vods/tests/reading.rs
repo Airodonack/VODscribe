@@ -86,6 +86,13 @@ fn a_files_captions_are_its_lines() {
     let captions: Vec<(f64, String)> =
         captions.as_array().unwrap().iter().map(|c| (c["start"].as_f64().unwrap(), text(c))).collect();
     assert_eq!(captions, app.lines(vod, None, None));
+    // Off, only whether there are any: "its first line's alone".
+    let first = |vod: i64| {
+        let first = app.invoke("captions", json!({ "vodId": vod, "all": false })).unwrap();
+        first.as_array().unwrap().iter().map(text).collect::<Vec<_>>()
+    };
+    assert_eq!(first(vod), ["one is first"]);
+    assert_eq!(first(app.add_video_file("Day 4.mp4", 60.0).id), Vec::<String>::new());
 }
 
 /// `from:` suggests channels first, then the people in chat

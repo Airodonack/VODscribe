@@ -19,7 +19,7 @@ import { compileModule } from ${JSON.stringify(import.meta.resolve("svelte/compi
 const fakes = ${JSON.stringify(fakes)};
 export async function resolve(specifier, context, next) {
   if (fakes[specifier]) return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
-  if (specifier.startsWith("./") && !/\\.[a-z]+$/.test(specifier) && context.parentURL?.startsWith("file:"))
+  if (specifier.startsWith("./") && !/\\.(ts|js|mjs)$/.test(specifier) && context.parentURL?.startsWith("file:"))
     return next(specifier + ".ts", context);
   return next(specifier, context);
 }
@@ -31,19 +31,19 @@ export async function load(url, context, next) {
 }`;
 register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 
-/** @typedef {{ vodId: number, answer: (cues: unknown[]) => Promise<void> }} Asked */
+/** @typedef {{ vodId: number, all: boolean, answer: (cues: unknown[]) => Promise<void> }} Asked */
 /** @type {Asked[]} */
 const asked = [];
 /** @type {Map<string, Set<(e: { payload: unknown }) => void>>} */
 const listeners = new Map();
 const settle = () => new Promise((r) => setTimeout(r, 0));
 globalThis.fake = {
-  /** @param {string} cmd @param {{ vodId: number }} args */
+  /** @param {string} cmd @param {{ vodId: number, all: boolean }} args */
   invoke(cmd, args) {
     if (cmd !== "captions") throw new Error(`the page asked ${cmd}`);
     return new Promise((resolve) =>
       asked.push({
-        vodId: args.vodId,
+        ...args,
         answer: (cues) => (resolve(cues), settle()),
       }),
     );
@@ -70,6 +70,7 @@ const next = () => {
 const cuesOf = (n) => Array.from({ length: n }, (_, i) => ({ start: i, end: i + 1, text: `line ${i}` }));
 
 const { captions } = await import("./captions.svelte.ts");
+const { prefs } = await import(new URL("./playerPrefs.svelte.ts", import.meta.url).href);
 
 /**
  * A file opened before its transcript exists shows its captions once a part
@@ -173,4 +174,30 @@ test("a VOD no player shows is read no more", async () => {
   await changed(4);
   assert.equal(asked.length, 0);
   other();
+});
+
+/**
+ * With captions off, a VOD opened, and each change to it, reads only whether
+ * it has any (captions.svelte.ts: "While captions are off only the first is
+ * read, which says there are some; all of them, as they're turned on"): a
+ * long stream's transcript was read and sent whole each time.
+ */
+test("captions that are off are read whole only as they're turned on", async () => {
+  prefs.captions = false;
+  const done = captions.watch(9);
+  const first = next();
+  assert.equal(first.all, false);
+  await first.answer(cuesOf(1));
+  assert.deepEqual(captions.of(9), cuesOf(1), "there are some");
+  await changed(9);
+  const again = next();
+  assert.equal(again.all, false);
+  await again.answer(cuesOf(1));
+  prefs.captions = true;
+  await settle();
+  const whole = next();
+  assert.deepEqual([whole.vodId, whole.all], [9, true]);
+  await whole.answer(cuesOf(4));
+  assert.deepEqual(captions.of(9), cuesOf(4));
+  done();
 });

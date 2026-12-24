@@ -2,10 +2,12 @@
 // (EditView.svelte): asked for again at each change to its pieces, and to a
 // VOD it uses (a stretch of it transcribed), one read at a time and the
 // newest winning (latest.ts), so nudges a held key makes don't line up reads.
+// While captions are off, only whether there are any.
 
 import { api, type Cue } from "./api";
 import { edits } from "./edits.svelte";
 import { latest } from "./latest";
+import { prefs } from "./playerPrefs.svelte";
 
 export class EditCaptions {
   cues = $state.raw<Cue[]>([]);
@@ -15,7 +17,7 @@ export class EditCaptions {
     // Only its id: the edit is another at each news of it, a mark's too.
     const open = $derived(edits.open?.id);
     const reads = latest<number, Cue[]>({
-      fetch: (id) => api.editCaptions(id),
+      fetch: (id) => api.editCaptions(id, prefs.captions),
       got: (cues) => (this.cues = cues),
       failed: (e) => console.error("captions", e),
     });
@@ -28,6 +30,7 @@ export class EditCaptions {
       const id = open;
       void edits.pieces;
       void edits.vodNews;
+      void prefs.captions;
       if (id === undefined) reads.clear();
       else reads.want(id);
     });

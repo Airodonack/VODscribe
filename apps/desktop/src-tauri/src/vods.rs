@@ -1472,10 +1472,16 @@ pub(crate) async fn transcript(
     Ok(lines.into_iter().map(|l| Line { start: l.start, end: l.end, text: l.text, speaker: l.speaker }).collect())
 }
 
-/// VOD `vod_id`'s captions, for the player of a file played here.
+/// VOD `vod_id`'s captions, for the player of a file played here. With `all`
+/// false (captions are off), its first line's alone: whether it has any.
 #[tauri::command]
-pub(crate) async fn captions(app: AppHandle, vod_id: i64) -> CmdResult<Vec<vodscribe_core::transcript::Cue>> {
-    crate::with_reads(app, move |db| Ok(vodscribe_core::transcript::cues(&db.segments(vod_id)?))).await
+pub(crate) async fn captions(
+    app: AppHandle,
+    vod_id: i64,
+    all: Option<bool>,
+) -> CmdResult<Vec<vodscribe_core::transcript::Cue>> {
+    let most = (all == Some(false)).then_some(1);
+    crate::with_reads(app, move |db| Ok(vodscribe_core::transcript::cues(&db.first_segments(vod_id, most)?))).await
 }
 
 /// A URL that plays Twitch clip `slug`'s video (see `vodscribe_core::twitch`).

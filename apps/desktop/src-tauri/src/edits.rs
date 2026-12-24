@@ -457,12 +457,22 @@ pub(crate) async fn get_edit(app: AppHandle, id: i64) -> CmdResult<EditView> {
 }
 
 /// Edit (any clip) `id`'s captions, on its timeline: its pieces' VODs'
-/// captions where they play (`vodscribe_core::edits::clip_cues`).
+/// captions where they play (`vodscribe_core::edits::clip_cues`). With `all`
+/// false (captions are off), one at most: whether it has any.
 #[tauri::command]
-pub(crate) async fn edit_captions(app: AppHandle, id: i64) -> CmdResult<Vec<vodscribe_core::transcript::Cue>> {
+pub(crate) async fn edit_captions(
+    app: AppHandle,
+    id: i64,
+    all: Option<bool>,
+) -> CmdResult<Vec<vodscribe_core::transcript::Cue>> {
+    let all = all.unwrap_or(true);
     crate::with_reads(app, move |db| {
         let pieces = db.edit_pieces(id)?;
-        vodscribe_core::edits::clip_cues(&pieces, |vod| db.segments_played(vod, &pieces, true))
+        let mut cues = vodscribe_core::edits::clip_cues(&pieces, |vod| db.segments_played(vod, &pieces, all))?;
+        if !all {
+            cues.truncate(1);
+        }
+        Ok(cues)
     })
     .await
 }

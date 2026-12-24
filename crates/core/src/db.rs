@@ -3319,9 +3319,15 @@ impl Db {
     }
 
     pub fn segments(&self, vod_id: i64) -> Result<Vec<Segment>> {
-        let mut stmt =
-            self.conn.prepare("SELECT start, end, text, words FROM segments WHERE vod_id = ?1 ORDER BY start")?;
-        let rows = stmt.query_map([vod_id], |r| {
+        self.first_segments(vod_id, None)
+    }
+
+    /// The first `most` of VOD `vod_id`'s `segments` (None: all of them).
+    pub fn first_segments(&self, vod_id: i64, most: Option<u32>) -> Result<Vec<Segment>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT start, end, text, words FROM segments WHERE vod_id = ?1 ORDER BY start LIMIT ?2")?;
+        let rows = stmt.query_map(params![vod_id, most.map_or(-1, i64::from)], |r| {
             Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
         })?;
         let mut out = Vec::new();
