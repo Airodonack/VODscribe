@@ -148,9 +148,7 @@
   const keyTips = $derived(
     KEY_TIPS.map((t) => ({ does: t.does, keys: t.ids.map(labelOf).filter(Boolean) })).filter((t) => t.keys.length),
   );
-  // The document in view, whose history undo and redo go through: the edit
-  // open, or else the VOD shown (its marks and clip bar). The backend's told,
-  // as changes made now are made from it.
+  // The document open, which back and forward go by: an edit, or else a VOD.
   const view = $derived<Doc | null>(
     edits.openId !== null
       ? { kind: "edit", id: edits.openId }
@@ -158,9 +156,6 @@
         ? { kind: "vod", id: selectedId }
         : null,
   );
-  $effect(() => {
-    if (!DEMO) api.setView(view).catch(() => {});
-  });
 
   // Back and forward (nav.svelte.ts): a step each time what's open changes,
   // or a search's results come up in its place or go.
@@ -238,12 +233,8 @@
     if (e.type === "mouseup") e.button === 3 ? nav.goBack() : nav.goForward();
   }
 
-  /** Undoes (or redoes) the newest change in the view's history, and says what it was (undo.ts). */
-  function undoRedo(redo: boolean) {
-    // Playing a search result shows its VOD (marks, clip bar) without
-    // selecting it: what's changed there is undone there too.
-    undoRedoIn(redo, view ?? (playing && edits.openId === null ? { kind: "vod" as const, id: playing.vodId } : null));
-  }
+  /** Undoes (or redoes) the newest change in the history of what's on screen, and says what it was (undo.ts). */
+  const undoRedo = (redo: boolean) => undoRedoIn(redo, onScreen);
 
   function onWindowKey(e: KeyboardEvent) {
     // Taken already by what has the focus (Alt+← moving an emote provider).
@@ -581,6 +572,17 @@
   // An edit open shows in the player's place, its transcript in the body's,
   // unless a search's results are up.
   const editOpen = $derived(edits.openId !== null && !showResults);
+
+  // The document on screen, whose history undo and redo go through: the edit,
+  // or else the VOD in the player (its marks and clip bar), which a search's
+  // result plays without opening it; with neither up (a search's results over
+  // an edit), the one open. The backend's told, as changes made now are made
+  // from it.
+  const playerVod = $derived(editOpen ? null : (playingVod?.id ?? null));
+  const onScreen = $derived<Doc | null>(playerVod === null ? view : { kind: "vod", id: playerVod });
+  $effect(() => {
+    if (!DEMO) api.setView(onScreen).catch(() => {});
+  });
 
   function play(vodId: number, time: number) {
     edits.openEdit(null);
