@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -301,6 +303,9 @@ pub struct Db {
     /// gives is built from these, a row's id and what it records of the
     /// file (its extension); none is stored.
     pub(crate) files: crate::Paths,
+    /// The clips the transaction under way has moved to their next revision
+    /// (`change`): once each, however many of its writes are changes.
+    pub(crate) revised: RefCell<HashSet<i64>>,
 }
 
 const SCHEMA: &str = r#"
@@ -1819,7 +1824,7 @@ impl Db {
         let conn = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("open the library at {} for reading", crate::tools::shown(&path)))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(Self { conn, files: paths.clone() })
+        Ok(Self { conn, files: paths.clone(), revised: RefCell::default() })
     }
 
     /// Takes the library's write lock and keeps it: nothing more is written,
@@ -1887,7 +1892,7 @@ impl Db {
         }
         tidy_copies(path, COPIES_KEPT_FOR);
         conn.execute_batch(GONE_MAKES)?;
-        Ok(Self { conn, files })
+        Ok(Self { conn, files, revised: RefCell::default() })
     }
 
     /// Inserts a VOD, or returns the existing row if it was already added;
@@ -2388,6 +2393,7 @@ impl Db {
             return f(self);
         }
         let tx = self.conn.unchecked_transaction()?;
+        self.revised.borrow_mut().clear();
         let out = f(self)?;
         tx.commit()?;
         Ok(out)

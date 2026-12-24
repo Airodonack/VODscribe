@@ -390,6 +390,35 @@ fn every_change_to_a_clip_is_a_revision() {
     assert!(db.edit(edit, at_first()).unwrap().unwrap().current);
 }
 
+/// A change made of several moves its clip on by one all the same: a stretch
+/// taken out across pieces, several things taken out at once, and several
+/// clips deleted from a bar in one go; the next moves it on again (edits.rs
+/// `Db::change`: "Changes made in one transaction ... are one: each clip
+/// they change moves on by one").
+#[test]
+fn a_change_made_of_several_is_one_revision() {
+    let (db, vod, edit) = three_pieces();
+    let rev = |id| db.revision(id).unwrap().unwrap();
+    let before = rev(edit);
+    // The end of the first piece, all of the second, the third's start.
+    db.remove_edit_stretch(edit, 4.0, 21.0).unwrap();
+    assert_eq!(rev(edit), before + 1);
+    let last = db.piece_rows(edit).unwrap()[1].id;
+    db.remove_from_edit(edit, &[(0.0, 1.0), (2.0, 3.0)], &[last]).unwrap();
+    assert_eq!(rev(edit), before + 2);
+    // One that fails leaves the clip where it was, and the next still counts.
+    assert!(db.atomically(|db| db.rename_edit(edit, "f").and_then(|()| db.rename_edit(edit + 100, "g"))).is_err());
+    assert_eq!(rev(edit), before + 2);
+    db.rename_edit(edit, "h").unwrap();
+    assert_eq!(rev(edit), before + 3);
+
+    let whole = db.vod_clip(vod).unwrap().unwrap();
+    let clips = [1.0, 3.0].map(|at| db.add_clip(vod, at, at + 1.0, "s", true).unwrap().id);
+    let before = rev(whole);
+    db.atomically(|db| clips.iter().try_for_each(|&id| db.delete_clip(id))).unwrap();
+    assert_eq!(rev(whole), before + 1);
+}
+
 /// A change asked against a revision the clip has moved past is refused,
 /// writing nothing (edits.rs `Db::change`: "Against revision `base`, if
 /// given: refused (`Stale`) if the clip is at another by then"; "An error if

@@ -1640,7 +1640,9 @@ impl Db {
     /// revision. Against revision `base`, if given: refused (`Stale`) if the
     /// clip is at another by then. A snippet in a clip bar is part of the
     /// listed clip's document as the bar shows it, so a change to it moves
-    /// that clip's revision too. An error if the clip's gone.
+    /// that clip's revision too. Changes made in one transaction (a change's
+    /// own, or several in `atomically`) are one: each clip they change moves
+    /// on by one. An error if the clip's gone.
     pub fn change<T>(&self, clip: i64, base: Option<i64>, f: impl FnOnce(&Db) -> Result<T>) -> Result<T> {
         self.atomically(|db| {
             let (now, bar_of): (i64, Option<i64>) = db
@@ -1655,7 +1657,10 @@ impl Db {
             }
             let out = f(db)?;
             for id in std::iter::once(clip).chain(bar_of) {
-                db.conn.execute("UPDATE clips SET revision = revision + 1 WHERE id = ?1", [id])?;
+                if !db.revised.borrow().contains(&id) {
+                    db.conn.execute("UPDATE clips SET revision = revision + 1 WHERE id = ?1", [id])?;
+                    db.revised.borrow_mut().insert(id);
+                }
             }
             Ok(out)
         })
