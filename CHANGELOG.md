@@ -77,7 +77,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A crash no longer mislabels videos. A crash just as a clip or edit was finished could show it as changed since when it wasn't, or as up to date when it wasn't.
   - Paused requests show their whole waveform. A request paused or failed after its audio came showed levels only up to where it stopped.
   - VODscribe starts on a newer library. A library a later version changed no longer keeps it from opening, and it says what doesn't work.
-  - Unreadable settings are kept, not overwritten. A settings file that can't be read is set aside beside your library, and VODscribe says so.
+  - Unreadable settings are kept, not overwritten. A damaged settings file is set aside beside your library, one that can't be read for now stays where it is, and VODscribe says so.
   - Unreadable layers are kept, not overwritten. Timeline layers that can't be read are set aside beside your library, and VODscribe says so.
   - Settings from a newer version load. A choice this version doesn't have, such as a newer codec, falls back alone, and the newer version still finds it.
   - Unsaved settings say so. With a full disk, say, a change showed as made but wasn't, and only Appearance gave the reason; now it's undone and the reason shows wherever you are.

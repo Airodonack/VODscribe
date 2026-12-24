@@ -1,5 +1,5 @@
-//! The specs of the settings file, at its seam: `Settings::load` and
-//! `Settings::save` on a file in a folder of its own, and the JSON as written.
+//! The specs of the settings file, at its seam: `Settings::read`, `Settings::load`
+//! and `Settings::save` on a file in a folder of its own, and the JSON as written.
 //! A spec each, named as it is said.
 
 use super::*;
@@ -57,7 +57,7 @@ fn left_as(json: &str, change: impl FnOnce(&mut Settings)) -> Settings {
     file.saved_and_loaded(&settings)
 }
 
-/// Missing settings are the defaults (settings.rs `load`: "Missing settings
+/// Missing settings are the defaults (settings.rs `read`: "Missing settings
 /// are the defaults").
 #[test]
 fn no_settings_file_is_every_default() {
@@ -72,7 +72,7 @@ fn no_settings_file_is_every_default() {
     assert!(!file.path.exists(), "reading writes nothing");
 }
 
-/// Unreadable settings are the defaults (settings.rs `load`: "A file that
+/// Unreadable settings are the defaults (settings.rs `read`: "A file that
 /// isn't a JSON object ... is read as the defaults too"). What becomes of the
 /// file is `an_unreadable_settings_file_is_set_aside_not_saved_over`; a value
 /// that can't be read in a file that can is
@@ -360,7 +360,7 @@ fn beside(dir: &Path) -> Vec<(String, String)> {
     found
 }
 
-/// A settings file that can't be read is set aside, as a library that won't
+/// A settings file that isn't settings is set aside, as a library that won't
 /// open is, so the next change doesn't save the defaults over it. Decided for
 /// 0.7.4: an unreadable settings file is set aside like an unreadable library,
 /// and the user told.
@@ -370,15 +370,15 @@ fn an_unreadable_settings_file_is_set_aside_not_saved_over() {
     let path = dir.join("settings.json");
     let unreadable = r#"{"theme": "dark", "video_height": 720,"#;
     fs::write(&path, unreadable).unwrap();
-    let loaded = Settings::load(&path);
-    assert_eq!(loaded.theme, Theme::System, "read as every default");
-    Settings { show_keys: true, ..loaded }.save(&path).unwrap();
+    let read = Settings::read(&path).unwrap();
+    assert_eq!(read.theme, Theme::System, "read as every default");
+    Settings { show_keys: true, ..read }.save(&path).unwrap();
     let kept = beside(&dir);
     assert_eq!(kept.len(), 1, "one file set aside: {kept:?}");
     let (name, text) = &kept[0];
     assert!(name.starts_with("settings-broken-") && name.ends_with(".json"), "{name}");
     assert_eq!(text, unreadable, "kept as it was");
-    assert!(Settings::load(&path).show_keys, "the change is saved in its place");
+    assert!(Settings::read(&path).unwrap().show_keys, "the change is saved in its place");
     assert_eq!(Settings::taken_aside(&path), Some(dir.join(name)), "where it went, to tell the user");
     assert_eq!(Settings::taken_aside(&path), None, "told once");
 }
@@ -391,9 +391,9 @@ fn a_second_unreadable_settings_file_the_same_day_keeps_the_first() {
     let dir = crate::TempDir::new("settings-unreadable-twice");
     let path = dir.join("settings.json");
     fs::write(&path, "first").unwrap();
-    Settings::load(&path);
+    Settings::read(&path).unwrap();
     fs::write(&path, "second").unwrap();
-    Settings::load(&path);
+    Settings::read(&path).unwrap();
     let mut kept: Vec<_> = beside(&dir).into_iter().map(|(name, text)| (text, name.ends_with("-2.json"))).collect();
     kept.sort();
     assert_eq!(kept, [("first".to_string(), false), ("second".to_string(), true)]);
@@ -407,9 +407,9 @@ fn a_second_unreadable_settings_file_the_same_day_keeps_the_first() {
 fn a_missing_or_readable_settings_file_is_not_set_aside() {
     let dir = crate::TempDir::new("settings-readable");
     let path = dir.join("settings.json");
-    assert_eq!(Settings::load(&path).theme, Theme::System);
+    assert_eq!(Settings::read(&path).unwrap().theme, Theme::System);
     fs::write(&path, r#"{"theme": "dark", "key_bindings": {"undo": "Ctrl+q"}}"#).unwrap();
-    assert_eq!(Settings::load(&path).theme, Theme::Dark);
+    assert_eq!(Settings::read(&path).unwrap().theme, Theme::Dark);
     assert_eq!(beside(&dir), []);
     assert_eq!(Settings::taken_aside(&path), None);
 }
@@ -428,7 +428,7 @@ fn the_settings_files_earlier_versions_wrote_are_not_set_aside() {
         let dir = crate::TempDir::new("settings-earlier");
         let path = dir.join("settings.json");
         fs::copy(entry.path(), &path).unwrap();
-        Settings::load(&path);
+        Settings::read(&path).unwrap();
         assert_eq!(Settings::taken_aside(&path), None, "{name}");
         assert!(path.exists(), "{name}");
         seen += 1;
@@ -436,24 +436,103 @@ fn the_settings_files_earlier_versions_wrote_are_not_set_aside() {
     assert!(seen >= 5, "the fixtures were found: {seen}");
 }
 
-/// A settings file that can't be read for lack of permission is read as the
-/// defaults and set aside too, as one that isn't settings is (settings.rs
-/// `load`: "A file that isn't a JSON object ... is read as the defaults too,
-/// and set aside"; one it can't read goes to `set_aside` the same way).
+/// Settings that can't be read just now may be whole, so they stay where they
+/// are: neither set aside nor saved over, and as they were once they can be
+/// read again. The app's work goes by the defaults meanwhile (settings.rs
+/// `load`: "a file it can't read stays where it is"; `save`: "A file that
+/// can't be read isn't written over"). (No permission stands for a lock or a
+/// disk error.)
 #[cfg(unix)]
 #[test]
-fn a_settings_file_the_user_may_not_read_is_set_aside() {
+fn settings_that_cant_be_read_just_now_stay_as_they_are() {
     use std::os::unix::fs::PermissionsExt;
     let dir = crate::TempDir::new("settings-denied");
     let path = dir.join("settings.json");
     fs::write(&path, r#"{"theme": "dark"}"#).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let may = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    may(0o000);
     if fs::read(&path).is_ok() {
         return; // running as root: the file can't be made unreadable
     }
+    let meanwhile = Settings::load(&path);
+    assert_eq!(meanwhile.theme, Theme::System);
+    assert_eq!(beside(&dir), [], "a file that may be whole set aside");
+    let saved = Settings { show_keys: true, ..meanwhile }.save(&path);
+    assert!(saved.is_err(), "saved over settings that weren't read");
+    may(0o600);
+    assert_eq!(Settings::load(&path).theme, Theme::Dark);
+    assert_eq!(Settings::taken_aside(&path), None);
+}
+
+/// The page is told settings can't be read just now, rather than given the
+/// defaults, which it would save over them (settings.rs `read`: "that's an
+/// error, never the defaults"). (A folder in the file's place is a read error
+/// on every system.)
+#[test]
+fn settings_that_cant_be_read_just_now_are_an_error_to_the_page() {
+    let dir = crate::TempDir::new("settings-unread");
+    let path = dir.join("settings.json");
+    fs::create_dir(&path).unwrap();
+    let error = format!("{:#}", Settings::read(&path).unwrap_err());
+    assert!(error.starts_with("Your settings can't be read: "), "{error}");
+    assert_eq!(format!("{:#}", Settings::default().save(&path).unwrap_err()), error);
+    assert!(path.is_dir(), "it was moved");
+    assert_eq!(Settings::taken_aside(&path), None);
+    fs::remove_dir(&path).unwrap();
+    assert_eq!(Settings::read(&path).unwrap().theme, Theme::System, "read once it can be");
+}
+
+/// Damaged settings that can't be set aside are an error too, and stay as
+/// they were (settings.rs `read`: "One that can't be read just now, or set
+/// aside, may be whole").
+#[cfg(unix)]
+#[test]
+fn damaged_settings_that_cant_be_set_aside_are_an_error_and_stay() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::TempDir::new("settings-stuck");
+    let path = dir.join("settings.json");
+    fs::write(&path, "{").unwrap();
+    let may_write = |mode| fs::set_permissions(&*dir, fs::Permissions::from_mode(mode)).unwrap();
+    may_write(0o500);
+    if fs::write(dir.join("probe"), "").is_ok() {
+        return; // running as root: nothing stops the rename
+    }
+    let read = Settings::read(&path);
+    may_write(0o700);
+    assert!(read.is_err(), "the defaults, to be saved over it: {read:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+    assert_eq!(Settings::taken_aside(&path), None);
+}
+
+/// Settings damaged while the app runs are left for the page's next read,
+/// which tells the user: the app's work, which can't, only goes by the
+/// defaults (settings.rs `load`: "It can't tell the user, so a file it can't
+/// read stays where it is, for `read` to look at").
+#[test]
+fn damaged_settings_wait_for_the_page_to_be_set_aside_and_told_of() {
+    let dir = crate::TempDir::new("settings-damaged-later");
+    let path = dir.join("settings.json");
+    fs::write(&path, "{").unwrap();
     assert_eq!(Settings::load(&path).theme, Theme::System);
-    assert!(!path.exists());
+    assert_eq!(beside(&dir), [], "set aside with nobody to say so");
+    Settings::read(&path).unwrap();
     assert!(Settings::taken_aside(&path).is_some());
+}
+
+/// While the settings can't be read, the file host isn't asked about VODs:
+/// the user may have turned that off (settings.rs `may_ask`).
+#[test]
+fn settings_that_cant_be_read_are_no_leave_to_ask_the_file_host() {
+    let dir = crate::TempDir::new("settings-may-ask");
+    let path = dir.join("settings.json");
+    assert!(Settings::may_ask(&path), "on unless turned off");
+    for off in [r#"{"ask_for_annotations": false}"#, r#"{"ask_for_annotations": false"#] {
+        fs::write(&path, off).unwrap();
+        assert!(!Settings::may_ask(&path), "{off}");
+    }
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(!Settings::may_ask(&path));
 }
 
 /// A clip's encoding goes in the file its codec does (settings.rs
@@ -525,7 +604,7 @@ fn left_alone(file: &File) -> (Vec<(String, String)>, bool) {
 
 /// Each setting is read on its own: a value a later version wrote that this
 /// one doesn't know (a fifth codec, a fourth theme) loses only itself, and
-/// the file isn't set aside (settings.rs `load`: "a value this version
+/// the file isn't set aside (settings.rs `read`: "a value this version
 /// doesn't know (a codec or theme a later version adds) or of the wrong type
 /// loses only itself"). Decided for 0.7.4: each setting read on its own, an
 /// unknown or unreadable value dropping only itself.
@@ -546,7 +625,7 @@ fn a_value_a_newer_version_wrote_loses_only_itself() {
 }
 
 /// A value of the wrong type (the file edited by hand) loses only itself
-/// (settings.rs `load`: "or of the wrong type loses only itself").
+/// (settings.rs `read`: "or of the wrong type loses only itself").
 #[test]
 fn a_value_of_the_wrong_type_loses_only_itself() {
     let file = File::with(

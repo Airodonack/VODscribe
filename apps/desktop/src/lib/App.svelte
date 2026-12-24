@@ -418,19 +418,6 @@
     // window may never get one.)
     await settings.load();
     theme.apply(settings.value?.theme ?? "system");
-    // Settings that couldn't be read start over, the file kept, as a library's is (LibraryProblem.svelte).
-    void api
-      .settingsSetAside()
-      .then(
-        (name) =>
-          name &&
-          // One line, as toasts are: Open folder shows the old file (`name`).
-          toast.error("Your settings couldn't be read, so they're back to the defaults.", {
-            label: "Open folder",
-            run: () => void api.openDataDir().catch(() => {}),
-          }),
-      )
-      .catch(() => {});
     // Everything deleted before this start, as asked in Settings, and what's
     // left of it if anything (DeleteOutcome.svelte).
     void api

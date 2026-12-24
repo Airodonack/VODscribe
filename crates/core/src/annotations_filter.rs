@@ -383,10 +383,6 @@ pub fn check_library(db: &Mutex<Db>, paths: &crate::Paths, changed: impl FnMut(i
     check_at(&annotations::base_url(), db, &paths.settings(), &paths.annotations_filter(), PAUSE, changed)
 }
 
-fn may_ask(settings: &Path) -> bool {
-    Settings::load(settings).ask_for_annotations
-}
-
 fn check_at(
     base: &str,
     db: &Mutex<Db>,
@@ -396,14 +392,14 @@ fn check_at(
     mut changed: impl FnMut(i64),
 ) -> Result<Checked> {
     let mut checked = Checked::default();
-    if !may_ask(settings) {
+    if !Settings::may_ask(settings) {
         return Ok(checked);
     }
     #[cfg(any(test, feature = "testkit"))]
     crate::testkit::tools::held_at(crate::testkit::tools::At::CheckTurn, settings);
     let _one = CHECKING.lock().unwrap_or_else(|e| e.into_inner());
     // Turned off while it waited for another check: nothing is asked, not even the set.
-    if !may_ask(settings) {
+    if !Settings::may_ask(settings) {
         return Ok(checked);
     }
     checked.asked = true;
@@ -445,7 +441,7 @@ fn check_at(
             crate::testkit::tools::held_at(crate::testkit::tools::At::CheckPause, settings);
         }
         // Turned off while the check went on (the pause included): nothing more is asked.
-        if !may_ask(settings) {
+        if !Settings::may_ask(settings) {
             break;
         }
         // Taken out of the library meanwhile: not asked about.

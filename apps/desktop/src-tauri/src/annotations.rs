@@ -99,7 +99,7 @@ pub(crate) async fn vod_annotations(app: AppHandle, vod_id: i64) -> CmdResult<Op
 
 /// Whether the user lets the app ask the file host about the VODs they add (Settings).
 fn may_ask(app: &AppHandle) -> bool {
-    Settings::load(&app.state::<AppState>().paths.settings()).ask_for_annotations
+    Settings::may_ask(&app.state::<AppState>().paths.settings())
 }
 
 /// Asks the file host whether `vod`'s annotations are published, keeps the

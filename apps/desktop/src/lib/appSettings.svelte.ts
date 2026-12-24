@@ -76,6 +76,7 @@ class AppSettings {
         this.#kept = s;
         this.#show();
         this.#worked();
+        this.#sayIfSetAside();
         void this.#bringOver();
       },
       (e) => {
@@ -85,6 +86,22 @@ class AppSettings {
       },
     );
     return this.#loading;
+  }
+
+  /** Settings that couldn't be read start over, the file kept (crates/core
+   *  settings.rs `read`), and it's said once, as for a library
+   *  (LibraryProblem.svelte). */
+  #sayIfSetAside() {
+    api.settingsSetAside().then(
+      (name) =>
+        name &&
+        // One line, as toasts are: Open folder shows the old file (`name`).
+        toast.error("Your settings couldn't be read, so they're back to the defaults.", {
+          label: "Open folder",
+          run: () => void api.openDataDir().catch(() => {}),
+        }),
+      () => {},
+    );
   }
 
   /** The notes stopped before they were settings (asks.ts), made so; each old

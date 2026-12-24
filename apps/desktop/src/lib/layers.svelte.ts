@@ -46,7 +46,7 @@ class Layers {
   }
 
   /** Layers that couldn't be read start over, the file kept (crates/core
-   *  layers.rs `load`), and it's said once, as for settings (App.svelte). */
+   *  layers.rs `load`), and it's said once, as for settings (appSettings.svelte.ts). */
   #sayIfSetAside() {
     api.layersSetAside().then(
       (name) =>

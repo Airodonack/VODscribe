@@ -313,43 +313,55 @@ impl Settings {
         self
     }
 
-    /// Missing settings are the defaults. A file that isn't a JSON object (a
-    /// damaged file, or one edited by hand into what isn't settings) is read
-    /// as the defaults too, and set aside (`set_aside`), so the next change
-    /// doesn't save the defaults over it; `taken_aside` says where it went.
-    /// Otherwise each setting is read on its own (`read_each`): a value this
-    /// version doesn't know (a codec or theme a later version adds) or of the
-    /// wrong type loses only itself, and is kept in the file (`save`).
-    pub fn load(path: &Path) -> Self {
-        let read = match fs::read(path) {
-            Ok(bytes) => Ok(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default().normalized(),
-            Err(e) => Err(e.to_string()),
-        };
-        let unreadable = match &read {
-            Ok(bytes) => match serde_json::from_slice::<Value>(bytes) {
-                Ok(Value::Object(file)) => return read_each(file).0.normalized(),
-                Ok(_) => "not a JSON object".to_string(),
-                Err(e) => e.to_string(),
-            },
-            Err(e) => e.clone(),
-        };
-        #[cfg(any(test, feature = "testkit"))]
-        crate::testkit::tools::held_at(crate::testkit::tools::At::SettingsRead, path);
-        if let Err(e) = set_aside(path, "settings", read.as_deref().ok(), &unreadable) {
-            eprintln!("{}: unreadable ({unreadable}), using the defaults: {e}", path.display());
-        }
-        Self::default().normalized()
+    /// The settings in the file at `path`, for the page, which holds them
+    /// from then on and can tell the user. Missing settings are the defaults.
+    /// A file that isn't a JSON object (a damaged file, or one edited by hand
+    /// into what isn't settings) is read as the defaults too, and set aside
+    /// (`read_or_set_aside`), so the next change doesn't save the defaults
+    /// over it; `taken_aside` says where it went. One that can't be read just
+    /// now, or set aside, may be whole: that's an error, never the defaults,
+    /// which the page would then save over it. Otherwise each setting is read
+    /// on its own (`read_each`): a value this version doesn't know (a codec or
+    /// theme a later version adds) or of the wrong type loses only itself, and
+    /// is kept in the file (`save`).
+    pub fn read(path: &Path) -> Result<Self> {
+        let read = read_or_set_aside(path, "settings", parse).context(UNREAD)?;
+        Ok(read.unwrap_or_default().normalized())
     }
 
-    /// Where the settings file at `path` was set aside as unreadable (`load`)
+    /// The settings at `path` for the app's own work, as `read` has them. It
+    /// can't tell the user, so a file it can't read stays where it is, for
+    /// `read` to look at, and the defaults stand in for it meanwhile.
+    pub fn load(path: &Path) -> Self {
+        Self::as_is(path).unwrap_or_else(|e| {
+            eprintln!("{}: unreadable, using the defaults: {e:#}", path.display());
+            Self::default().normalized()
+        })
+    }
+
+    /// Whether the user lets the app ask the file host about their VODs
+    /// (`ask_for_annotations`). Not while the settings can't be read: they
+    /// may have turned it off.
+    pub fn may_ask(path: &Path) -> bool {
+        Self::as_is(path).is_ok_and(|settings| settings.ask_for_annotations)
+    }
+
+    /// The settings at `path`, the defaults if it's missing; an error if it
+    /// can't be read or isn't settings. The file stays as it is.
+    fn as_is(path: &Path) -> Result<Self> {
+        let read = bytes_of(path)?.map(|bytes| parse(&bytes)).transpose()?;
+        Ok(read.unwrap_or_default().normalized())
+    }
+
+    /// Where the settings file at `path` was set aside as unreadable (`read`)
     /// since this was last asked, for the user to be told once.
     pub fn taken_aside(path: &Path) -> Option<PathBuf> {
         taken_aside(path)
     }
 
-    /// Writes the settings over the file at `path`, keeping what `load`
-    /// left out of it (`kept_from`) for the version that wrote it.
+    /// Writes the settings over the file at `path`, keeping what `read`
+    /// left out of it (`kept_from`) for the version that wrote it. A file
+    /// that can't be read isn't written over.
     pub fn save(&self, path: &Path) -> Result<()> {
         #[cfg(any(test, feature = "testkit"))]
         crate::testkit::tools::held_at(crate::testkit::tools::At::SettingsSave, path);
@@ -362,6 +374,15 @@ impl Settings {
         let tmp = path.with_extension("tmp");
         crate::fresh::write(&tmp, text).and_then(|()| fs::rename(tmp, path)).context("Your settings can't be saved")
     }
+}
+
+/// What the page says of settings it couldn't be given, before the reason.
+const UNREAD: &str = "Your settings can't be read";
+
+/// The settings in a file's `bytes`: a JSON object, each of its settings read
+/// on its own (`read_each`).
+fn parse(bytes: &[u8]) -> serde_json::Result<Settings> {
+    Ok(read_each(serde_json::from_slice(bytes)?).0)
 }
 
 /// The settings in `file`, each read on its own, as a missing one would be
@@ -395,14 +416,14 @@ fn read_each(file: Map<String, Value>) -> (Settings, Map<String, Value>) {
 }
 
 /// What to write for `settings` over the file at `path`, if that file holds
-/// what `load` left out (`read_each`): a later version's value, or a setting
+/// what `read` left out (`read_each`): a later version's value, or a setting
 /// it added. Each is written back as it was unless the user changed that
 /// setting since, so going back a version and changing another setting
-/// doesn't lose it for the later one. `None` when there's nothing to keep.
+/// doesn't lose it for the later one. `None` when there's nothing to keep;
+/// an error when the file can't be read, as there may be.
 fn kept_from(path: &Path, settings: &Settings) -> Result<Option<Value>> {
-    let Some(Value::Object(file)) = fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) else {
-        return Ok(None);
-    };
+    let Some(bytes) = bytes_of(path).context(UNREAD)? else { return Ok(None) };
+    let Ok(file) = serde_json::from_slice(&bytes) else { return Ok(None) };
     let (read_as, left_out) = read_each(file);
     if left_out.is_empty() {
         return Ok(None);
@@ -445,23 +466,56 @@ pub(crate) fn taken_aside(path: &Path) -> Option<PathBuf> {
     lock(&ASIDE).remove(path)
 }
 
+/// What's in the file at `path`, `None` if there's none.
+pub(crate) fn bytes_of(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        read => read.map(Some),
+    }
+}
+
+/// The file of `what` (settings, layers) at `path` as `parse` reads it, for
+/// the page, which can tell the user; `None` if there's none, or if it was
+/// damaged and is set aside now (`set_aside`). An error if it can't be read
+/// just now (locked by another program, too many files open, a disk or
+/// network error), or set aside: it may be whole, so nothing is to be saved
+/// over it.
+pub(crate) fn read_or_set_aside<T>(
+    path: &Path,
+    what: &str,
+    parse: impl Fn(&[u8]) -> serde_json::Result<T>,
+) -> Result<Option<T>> {
+    loop {
+        let Some(bytes) = bytes_of(path)? else { return Ok(None) };
+        let why = match parse(&bytes) {
+            Ok(read) => return Ok(Some(read)),
+            Err(e) => e.to_string(),
+        };
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::tools::held_at(crate::testkit::tools::At::SettingsRead, path);
+        if set_aside(path, what, &bytes, &why)? {
+            return Ok(None);
+        }
+    }
+}
+
 /// Moves the file of `what` (settings, layers) at `path`, unreadable for
 /// `why`, out of the way, as an unreadable library is (`db::set_aside`): to
 /// `<what>-broken-<date>.json` beside it (`-2`… if taken), never deleted, for
-/// recovering or sending with a bug report. Only if it still holds what was
-/// read (`read`, none if it couldn't be): a save made since, or another load
-/// that set it aside first, is left alone (`None`). Returns where it went,
-/// which the log says too, and `taken_aside` once.
-pub(crate) fn set_aside(path: &Path, what: &str, read: Option<&[u8]>, why: &str) -> Result<Option<PathBuf>> {
+/// recovering or sending with a bug report. The log says where it went, and
+/// `taken_aside` once. Only if it still holds what was `read`: a save made
+/// since, or another read that set it aside first, is left alone. Returns
+/// whether it was moved.
+fn set_aside(path: &Path, what: &str, read: &[u8], why: &str) -> Result<bool> {
     let _turn = lock(&SAVING);
-    if read.is_some_and(|read| fs::read(path).ok().as_deref() != Some(read)) || !path.exists() {
-        return Ok(None);
+    if fs::read(path).ok().as_deref() != Some(read) {
+        return Ok(false);
     }
     let aside = path.with_file_name(crate::db::broken_name(what, ".json", |name| !path.with_file_name(name).exists())?);
     fs::rename(path, &aside)?;
     eprintln!("{}: unreadable ({why}), set aside as {}", path.display(), aside.display());
-    lock(&ASIDE).insert(path.to_path_buf(), aside.clone());
-    Ok(Some(aside))
+    lock(&ASIDE).insert(path.to_path_buf(), aside);
+    Ok(true)
 }
 
 #[cfg(test)]

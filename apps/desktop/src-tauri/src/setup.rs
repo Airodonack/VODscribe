@@ -331,13 +331,15 @@ async fn update_yt_dlp_now(app: AppHandle, state: State<'_, AppState>) -> CmdRes
     .map_err(err)
 }
 
+/// The settings, for the page to hold (`Settings::read`). An error if they
+/// can't be read just now: the page saves nothing over them till they can.
 #[tauri::command]
 pub(crate) async fn get_settings(state: State<'_, AppState>) -> CmdResult<Settings> {
-    Ok(Settings::load(&state.paths.settings()))
+    Settings::read(&state.paths.settings()).map_err(err)
 }
 
 /// The name of the settings file set aside since this was last asked, as
-/// it couldn't be read (`Settings::load`), for the page to say so once.
+/// it couldn't be read (`Settings::read`), for the page to say so once.
 #[tauri::command]
 pub(crate) async fn settings_set_aside(state: State<'_, AppState>) -> CmdResult<Option<String>> {
     let aside = Settings::taken_aside(&state.paths.settings());

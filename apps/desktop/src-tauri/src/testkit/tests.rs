@@ -619,13 +619,13 @@ fn the_settings_are_held_after_a_read_and_before_a_save() {
     app.holds_settings_reads(&read);
     let loading = std::thread::spawn({
         let path = path.clone();
-        move || Settings::load(&path)
+        move || Settings::read(&path).unwrap()
     });
     read.reached();
     let dark = Settings { theme: Theme::Dark, ..Settings::default() };
     dark.save(&path).unwrap();
     read.open();
-    loading.join().unwrap();
+    assert_eq!(loading.join().unwrap().theme, Theme::Dark, "the settings saved meanwhile not read");
     assert_eq!(Settings::load(&path).theme, Theme::Dark, "the file saved meanwhile set aside");
     assert_eq!(Settings::taken_aside(&path), None);
     let asked = Gate::new();

@@ -271,8 +271,8 @@ impl Gate {
 /// A point in the library's own code a test holds it at (`hold_at`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum At {
-    /// `Settings::load`: a settings file read and found unreadable, before
-    /// it's set aside.
+    /// `Settings::read`: a settings file read and found damaged, before it's
+    /// set aside.
     SettingsRead,
     /// `Settings::save`: asked, before it takes its turn (and writes), so
     /// a save asked later can go first.

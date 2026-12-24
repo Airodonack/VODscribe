@@ -579,8 +579,8 @@ impl TestApp {
         self.state().searches.holds(gate);
     }
 
-    /// Each read of the settings file from now that finds it unreadable
-    /// (`Settings::load`) waits at `gate` before it sets the file aside.
+    /// Each read of the settings file from now that finds it damaged
+    /// (`Settings::read`) waits at `gate` before it sets the file aside.
     pub(crate) fn holds_settings_reads(&self, gate: &Gate) {
         fakes::hold_at(At::SettingsRead, &self.paths().settings(), gate);
     }

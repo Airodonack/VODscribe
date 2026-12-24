@@ -56,6 +56,8 @@ let loads = 0;
 const settingsWindow = { open: false };
 /** Why the settings can't be read, while they can't. @type {string | null} */
 let unread = null;
+/** The settings files set aside and not told of yet. @type {string[]} */
+let aside = [];
 /** The error toasts shown, none hidden since. @type {{ seq: number, message: string, action?: { label: string, run: () => void } }[]} */
 let toasts = [];
 let shown = 0;
@@ -67,6 +69,7 @@ globalThis.fake = {
   invoke(cmd, args) {
     if (cmd === "get_settings")
       return (loads++, unread ? Promise.reject(unread) : Promise.resolve(structuredClone(has.settings)));
+    if (cmd === "settings_set_aside") return Promise.resolve(aside.shift() ?? null);
     if (cmd === "kept_choices") return Promise.resolve({ ...has.choices });
     return new Promise((resolve, reject) =>
       asked.push({
@@ -96,6 +99,7 @@ async function page(settings, choices = {}) {
   asked = [];
   toasts = [];
   unread = null;
+  aside = [];
   settingsWindow.open = false;
   await stored.start();
   const { settings: kept } = await import(new URL(`./appSettings.svelte.ts?${++made}`, import.meta.url).href);
@@ -344,5 +348,24 @@ test("settings that can't be read are said with Try again, and nothing is saved 
   await settle();
   assert.equal(settings.value.theme, "dark");
   assert.equal(settings.error, null);
+  assert.deepEqual(said(), []);
+});
+
+test("settings set aside are said once, whenever they're read, with their folder to open", async () => {
+  // CHANGELOG.md, 0.7.4: "Unreadable settings are kept, not overwritten."; `#sayIfSetAside`.
+  const settings = await page({ ...DEFAULTS });
+  unread = "Your settings can't be read: Permission denied (os error 13)";
+  await settings.load();
+  // Damaged, it's found once they can be read: after the start.
+  unread = null;
+  aside = ["settings-broken-2026-12-24.json"];
+  toasts[0].action?.run();
+  await settle();
+  assert.deepEqual(said(), ["Your settings couldn't be read, so they're back to the defaults."]);
+  toasts[0].action?.run();
+  await settle();
+  await next("open_data_dir").answer();
+  toasts = [];
+  await settings.load();
   assert.deepEqual(said(), []);
 });

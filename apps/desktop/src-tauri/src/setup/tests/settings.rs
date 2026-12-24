@@ -182,14 +182,13 @@ fn reset_keeps_the_library_and_everything_beside_the_settings() {
     assert_eq!(app.invoke("kept_choices", json!({})).unwrap()["vodscribe.volume"], "0.5");
 }
 
-/// A settings file that can't be read is said once, by the name it was set
-/// aside as, beside the library; the settings are every default meanwhile
+/// A damaged settings file is said once, by the name it was set aside as,
+/// beside the library; the settings are every default meanwhile
 /// (CHANGELOG.md, 0.7.4: "Unreadable settings are kept, not overwritten. A
-/// settings file that can't be read is set aside beside your library, and
-/// VODscribe says so."; setup.rs `settings_set_aside`: "for the page to say
-/// so once"). With nothing set aside, nothing is said. That it isn't saved
-/// over is core settings.rs's
-/// (`an_unreadable_settings_file_is_set_aside_not_saved_over`).
+/// damaged settings file is set aside beside your library, ..., and VODscribe
+/// says so."; setup.rs `settings_set_aside`: "for the page to say so once").
+/// With nothing set aside, nothing is said. That it isn't saved over is core
+/// settings.rs's (`an_unreadable_settings_file_is_set_aside_not_saved_over`).
 #[test]
 fn an_unreadable_settings_file_is_said_once_by_the_name_it_was_set_aside_as() {
     let folder = Folder::new();
@@ -209,6 +208,25 @@ fn an_unreadable_settings_file_is_said_once_by_the_name_it_was_set_aside_as() {
     change(&readable, json!({ "theme": "dark" }));
     assert_eq!(settings(&readable)["theme"], "dark");
     assert_eq!(readable.invoke("settings_set_aside", json!({})).unwrap(), Value::Null);
+}
+
+/// Settings that can't be read just now (a folder in the file's place, for a
+/// lock or a disk error) are an error to the page, never every default, which
+/// its next change would save over them; they're where they were, and there
+/// when it asks again (setup.rs `get_settings`: "An error if they can't be
+/// read just now: the page saves nothing over them till they can").
+#[test]
+fn settings_that_cant_be_read_just_now_are_an_error_until_they_can() {
+    let folder = Folder::new();
+    let path = folder.paths().settings();
+    std::fs::create_dir_all(&path).unwrap();
+    let app = TestApp::on(folder);
+    let error = app.invoke("get_settings", json!({})).unwrap_err();
+    assert!(error.as_str().unwrap().starts_with("Your settings can't be read: "), "{error}");
+    assert_eq!(app.invoke("settings_set_aside", json!({})).unwrap(), Value::Null);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, r#"{ "theme": "dark" }"#).unwrap();
+    assert_eq!(settings(&app)["theme"], "dark");
 }
 
 /// What `missing_clip_codecs` answers the page.

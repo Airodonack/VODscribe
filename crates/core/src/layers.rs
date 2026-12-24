@@ -6,7 +6,6 @@
 //! and for whose chapters and highlights are shown (`MarkSources`).
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -96,26 +95,14 @@ pub fn defaults() -> Vec<Layer> {
 /// too, and leaves out the event kinds a later version added (`parse`).
 ///
 /// A file that isn't layers (damaged, cut short) is set aside, as the
-/// settings file is (`settings::set_aside`), so the next change doesn't save
-/// the default layers over it; `taken_aside` says where it went. One that
-/// can't be read just now (locked by another program, a disk or network
-/// error), or set aside, may be whole: that's an error, never the default
-/// layers, which the page would then save over it.
+/// settings file is (`settings::read_or_set_aside`), so the next change
+/// doesn't save the default layers over it; `taken_aside` says where it went.
+/// One that can't be read just now, or set aside, may be whole: that's an
+/// error, never the default layers, which the page would then save over it.
 pub fn load(path: &Path) -> Result<Timeline> {
-    let bytes = match fs::read(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(of(defaults())),
-        read => read.context(UNREAD)?,
-    };
-    let why = match parse(&bytes) {
-        Ok((timeline, _)) => return Ok(timeline),
-        Err(e) => e.to_string(),
-    };
-    match crate::settings::set_aside(path, "layers", Some(&bytes), &why).context(UNREAD)? {
-        Some(_) => Ok(of(defaults())),
-        // Not what was read any more: another load set it aside, or a save
-        // replaced it.
-        None => load(path),
-    }
+    let layers = |bytes: &[u8]| parse(bytes).map(|(timeline, _)| timeline);
+    let read = crate::settings::read_or_set_aside(path, "layers", layers).context(UNREAD)?;
+    Ok(read.unwrap_or_else(|| of(defaults())))
 }
 
 /// What the page says of layers it couldn't be given, before the reason.
@@ -159,10 +146,8 @@ pub fn taken_aside(path: &Path) -> Option<PathBuf> {
 /// isn't written over.
 pub fn save(path: &Path, timeline: &Timeline) -> Result<()> {
     let _turn = crate::settings::turn();
-    let unknown = match fs::read(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-        read => parse(&read.context(UNREAD)?).map(|(_, unknown)| unknown).unwrap_or_default(),
-    };
+    let there = crate::settings::bytes_of(path).context(UNREAD)?;
+    let unknown = there.and_then(|bytes| parse(&bytes).ok()).map(|(_, unknown)| unknown).unwrap_or_default();
     let text = if unknown.is_empty() {
         serde_json::to_string_pretty(timeline)?
     } else {
