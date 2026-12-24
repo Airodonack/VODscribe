@@ -102,7 +102,9 @@ pub(crate) trait Target {
     /// none it takes (and no paths) is refused as it comes over.
     fn takes(&self, name: &str) -> bool;
     /// Virtual files `items` were let go on the window, together: those it
-    /// receives, each with where its bytes go (the rest are left).
+    /// receives, each with where its bytes go (the rest are left). On Linux
+    /// they may all be ones it doesn't take, for it to say so: an archive
+    /// manager's names are known only once it has saved them.
     fn incoming(
         &self,
         items: Vec<dragndrop_target::Item>,

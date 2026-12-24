@@ -378,6 +378,8 @@ mod taking {
         Failed { name: Option<String>, why: &'static str },
     }
 
+    /// Why, for one of no type VODscribe uses.
+    const NOT_MEDIA: &str = "It isn't a video or audio file VODscribe can use.";
     /// Why, for one its app didn't give.
     const NOT_GIVEN: &str = "The app it came from didn't hand it over.";
     /// Why, for one received that's no video (`local::Unreadable`).
@@ -465,6 +467,15 @@ mod taking {
         fn incoming(&self, items: Vec<Item>) -> Vec<(Item, Destination)> {
             // (Not while the library can't be opened: the recovery screen.)
             let Some(state) = self.app.try_state::<AppState>() else { return vec![] };
+            let first = items.first().map(|item| item.name().to_string());
+            let takes = |item: &Item| drop_target::Target::takes(self, item.name());
+            let items: Vec<Item> = items.into_iter().filter(takes).collect();
+            if items.is_empty() {
+                if first.is_some() {
+                    tell_page(&self.app, Received::Failed { name: first, why: NOT_MEDIA });
+                }
+                return vec![];
+            }
             // None could be added: said now, not once they've come.
             if !has_ffmpeg(&state) {
                 for item in &items {

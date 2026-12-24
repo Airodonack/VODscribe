@@ -157,7 +157,7 @@ impl Drops {
                 items.len(),
                 items.iter().map(|i| i.name()).collect::<Vec<_>>().join(", ")
             ));
-            let requests = drops.target.incoming(items.into_iter().filter(|f| drops.target.takes(f.name())).collect());
+            let requests = drops.target.incoming(items);
             let reading = linux::fetch(received, requests);
             let mut fetches = drops.fetches.borrow_mut();
             fetches.retain(|f| !f.is_finished());

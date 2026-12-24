@@ -473,6 +473,24 @@ fn a_file_that_cannot_be_saved_is_said_and_not_listed() {
     assert_eq!(jobs(&app), json!([]));
 }
 
+/// A drop with no file the window takes, which it learns only as an archive
+/// manager on Linux has saved them (drop_target `Target::incoming`: "for it
+/// to say so"), says so by the first's name; one with a video among them
+/// receives that and says nothing of the rest, as on Windows.
+#[test]
+fn a_drop_with_no_video_among_its_files_is_said() {
+    use crate::drop_target::Target;
+    use dragndrop_target::fake::item;
+    let app = TestApp::new();
+    let target = crate::receive::target(app.handle(), "main");
+    assert!(target.incoming(vec![item("notes.txt", Some(5)), item("cover.jpg", None)]).is_empty());
+    let said = [failed("notes.txt", "It isn't a video or audio file VODscribe can use.")];
+    assert_eq!(told(&app, 1), said);
+    let received = target.incoming(vec![item("notes.txt", Some(5)), item("Day 3.mp4", None)]);
+    assert_eq!(received.iter().map(|(item, _)| item.name()).collect::<Vec<_>>(), ["Day 3.mp4"]);
+    assert_eq!(told(&app, 1), said, "the text file beside a video was said");
+}
+
 /// A file is received under the name its app gives, unless a file of that
 /// name is there already, finished or still being written: then it's
 /// numbered, "(2)", "(3)"... (receive.rs `free_name`: "`name` in `dir`, or

@@ -146,6 +146,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Videos dropped from apps aren't lost. One that couldn't be added, with the library's disk full, say, was deleted and called unreadable; it's now kept and added at the next start.
   - Starting no longer waits for drives. With videos added from a network or external drive that was away, the window could take long to open.
   - Canceling a received file always works. Cancel pressed just as a video from another app had come was ignored, and the video opened anyway.
+  - Drops with no video say so. A file dragged from an archive manager on Linux that isn't video or audio was ignored without a word.
   - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.
   - A full disk keeps library pictures. A changed video's old picture stays until its new one is saved.
