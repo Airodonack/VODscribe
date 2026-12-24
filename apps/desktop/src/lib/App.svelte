@@ -133,6 +133,16 @@
   // edited, a VOD is picked from the list, or Back takes them there.
   let aside = $state(false);
   const showResults = $derived(!aside && (results !== null || searchError !== null));
+  /** A search of `q` in one text, to compare it by. */
+  const searchOf = (q: string, vodId: number | null, s: Omit<Search, "query" | "all" | "aside">) =>
+    JSON.stringify([q.trim(), vodId, s.audio, s.chat, s.within, s.from.trim()]);
+  /** What the results are of (`searchOf`): the words and the filter they were asked with. */
+  const resultsOf = $derived.by(() => {
+    if (!results) return null;
+    const { text, filter } = results.asked;
+    const { vodId, speech, chat, within, from } = filter;
+    return searchOf(text, vodId, { audio: speech, chat, within, from: from ?? "" });
+  });
 
   let searchInput = $state<HTMLInputElement>();
   // The search shortcut, as this computer writes it.
@@ -195,28 +205,56 @@
     sources = { audio: step.search.audio, chat: step.search.chat };
     within = step.search.within;
     from = step.search.from;
-    const top = searching(step.search) ? step.left.results : step.left.scroll;
     const doc = step.doc;
-    if (doc?.kind === "edit") {
-      edits.openEdit(doc.id);
-      if (top) bringScroll(top);
+    if (doc?.kind === "edit") edits.openEdit(doc.id);
+    else {
+      edits.openEdit(null);
+      selectedId = doc?.id ?? null;
+      // Brought back as it was left (Player.svelte reads nav.bringBack).
+      if (doc) playing = { vodId: doc.id, at: null };
+    }
+    if (searching(search)) {
+      // Over an edit it's of every VOD.
+      const vodId = scopeAll || doc?.kind !== "vod" ? null : doc.id;
+      bringing = { of: searchOf(query, vodId, search), top: step.left.results ?? 0 };
       return;
     }
-    edits.openEdit(null);
-    selectedId = doc?.id ?? null;
-    // Brought back as it was left (Player.svelte reads nav.bringBack).
-    if (doc) playing = { vodId: doc.id, at: null };
-    if (top) bringScroll(top);
+    bringing = null;
+    // No words: the results go now, not once typing would have paused, so
+    // what's scrolled is the view under them.
+    if (!query.trim() && !from.trim()) void runSearch();
+    bringScroll(step.left.scroll ?? 0);
   }
-  /** Scrolls the transcript (or results) back to `top`, as it fills in. */
-  function bringScroll(top: number) {
+  /** The results a step goes to, and how far they were scrolled. */
+  let bringing = $state.raw<{ of: string; top: number } | null>(null);
+  // The results and the transcript take turns in one scroller, which keeps
+  // its scroll: results that come up, or are of another search, begin at
+  // their top, or where the step to them left them. The same search run again
+  // (more of a VOD transcribed) stays where it is.
+  const listed = $derived(showResults ? resultsOf : null);
+  let wasListed: string | null = null;
+  $effect(() => {
+    if (bringing && bringing.of === listed) {
+      bringScroll(bringing.top, true);
+      bringing = null;
+    } else if (listed !== null && listed !== wasListed) bringScroll(0, true);
+    wasListed = listed;
+  });
+  let scrolling = 0;
+  /** Scrolls the transcript (or results) back to `top`, as it fills in: from
+   *  the next frame, or at once if it's `drawn` (a scroll since is the user's). */
+  function bringScroll(top: number, drawn = false) {
     const until = performance.now() + 2000;
+    // One asked for since has the scroller.
+    const mine = ++scrolling;
     const step = () => {
       const list = body;
+      if (mine !== scrolling) return;
       if (list) list.scrollTop = top;
       if (performance.now() < until && (!list || Math.abs(list.scrollTop - top) > 1)) requestAnimationFrame(step);
     };
-    requestAnimationFrame(step);
+    if (drawn) step();
+    else requestAnimationFrame(step);
   }
   /** What a step goes to, for the arrows' titles. */
   function named(step: Step | undefined): string {
@@ -565,7 +603,11 @@
     } catch (e) {
       if (mine !== seq) return;
       if (String(e) === OVERTAKEN) void runSearch();
-      else searchError = String(e);
+      else {
+        // With the last search's gone, so nothing above says what they were of.
+        results = null;
+        searchError = String(e);
+      }
     }
   }
 

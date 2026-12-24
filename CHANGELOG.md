@@ -140,6 +140,9 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Hebrew and Arabic names keep their place. A chat message starting with a number showed the number before the name.
   - Speakers' names are easier to read. With a VODscription, their colors were too light on the light theme and too dark on the dark one.
   - Hidden marks can always be shown again. A video file had no Timeline button to do it with, and an edit's counted none.
+  - Search results open at the top. After a long transcript, or results you'd scrolled down, a new search's opened at their end.
+  - Back returns to your transcript's place. After a search, one scrolled down only a little opened at its top.
+  - A failed search clears the last. The last one's words stayed above the error.
   - Stopping a render keeps the last one. An edit rendered before showed as not rendered, without its video to drag out or show, until it was rendered again.
   - Edits keep offering their last video. After a render that failed, the one from before could no longer be dragged out or shown in its folder.
   - Stop ends a render asked twice. An edit asked to render again while it rendered went on after Stop, and its last video was replaced.
