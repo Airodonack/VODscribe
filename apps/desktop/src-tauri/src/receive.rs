@@ -182,6 +182,9 @@ pub(crate) fn tidy(paths: &vodscribe_core::Paths) {
     }
     for (name, kind, path) in entries(&received) {
         if kind.is_dir() && is_staged(&name) {
+            #[cfg(target_os = "linux")]
+            dragndrop_target::linux::remove_saved(&path);
+            #[cfg(not(target_os = "linux"))]
             let _ = std::fs::remove_dir_all(path);
         }
     }

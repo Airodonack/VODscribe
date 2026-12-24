@@ -61,7 +61,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -251,7 +251,7 @@ impl Received {
 impl Drop for Received {
     fn drop(&mut self) {
         if let Some((dir, _)) = self.stage.take() {
-            let _ = std::fs::remove_dir_all(dir);
+            remove_saved(&dir);
         }
     }
 }
@@ -341,7 +341,7 @@ pub fn fetch(mut received: Received, requests: Vec<(Item, Destination)>) -> Fetc
             fetch_one(&on_thread, job, file, folder);
         }
         if !dir.as_os_str().is_empty() {
-            let _ = std::fs::remove_dir_all(&dir);
+            remove_saved(&dir);
         }
     };
     // (Taken back, and done here, if the thread can't start.)
@@ -600,7 +600,7 @@ fn direct_save(
             settled_unsaid(dir, done)
         }
         Answer::Cant if offers(&asked, OCTET_STREAM) => ask(&asked, OCTET_STREAM, time, move |data| {
-            let written = data.map(|d| std::fs::write(&file, d.data()));
+            let written = data.map(|d| write_new(&file, &d.data()));
             finish(matches!(written, Some(Ok(()))));
             match written {
                 Some(Ok(())) => settled(dir, done),
@@ -679,8 +679,35 @@ fn ark(
 
 /// Nothing received, `dir` gone, for `why`.
 fn failed(dir: &Path, why: &str) -> Received {
-    let _ = std::fs::remove_dir_all(dir);
+    remove_saved(dir);
     Received::failed(Error::Source(why.into()))
+}
+
+/// Removes `dir`, a folder of the stage a source saved into, with what's in
+/// it: [`Received`] and [`fetch`] do, but not one a crash left. A folder in
+/// it that came out of its archive read-only keeps its files until it's made
+/// writable.
+pub fn remove_saved(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::remove_dir_all(dir).is_ok() {
+        return;
+    }
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
+        let entries = std::fs::read_dir(&d).into_iter().flatten().flatten();
+        dirs.extend(entries.filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Writes `bytes` to a new file at `path`, in place of what its source put
+/// there: a link isn't followed to a file of the user's.
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => File::create_new(path)?.write_all(bytes),
+    }
 }
 
 /// Whether `file`, saved by an archive manager, looks cut short. One that's
@@ -1130,6 +1157,39 @@ mod tests {
         std::fs::remove_dir_all(&stage).unwrap();
     }
 
+    /// `Received`: "The saved files are in a folder of the stage you named, removed with this", and
+    /// `remove_saved`: "A folder in it that came out of its archive read-only" goes too.
+    #[test]
+    fn a_folder_the_archive_kept_read_only_goes_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let stage = fresh("linux-read-only");
+        let received = saved(&stage, &[("disc/season/a.mp4", b"a")]);
+        let dir = received.stage.as_ref().unwrap().0.clone();
+        for folder in ["disc/season", "disc"] {
+            std::fs::set_permissions(dir.join(folder), std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        drop(received);
+        assert_eq!(names(&stage), Vec::<String>::new());
+        std::fs::remove_dir_all(&stage).unwrap();
+    }
+
+    /// `write_new`: "in place of what its source put there: a link isn't followed to a file of the
+    /// user's".
+    #[test]
+    fn bytes_given_are_never_written_through_a_link() {
+        let dir = fresh("linux-octets-link");
+        let (theirs, at) = (dir.join("the user's.txt"), dir.join("a.mp4"));
+        std::fs::write(&theirs, b"theirs").unwrap();
+        std::os::unix::fs::symlink(&theirs, &at).unwrap();
+        write_new(&at, b"given").unwrap();
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(&at).unwrap(), b"given");
+        assert!(at.symlink_metadata().unwrap().is_file());
+        write_new(&at, b"again").unwrap();
+        assert_eq!(std::fs::read(&at).unwrap(), b"again");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// `cut_short`: "One that's whole has the archive's date, given to it last"; "Ark, stopped, dates it
     /// and makes it as long as the whole, with nothing in the rest". `Received::may_be_cut` tells it of
     /// an archive manager's files alone: another source gives a file no date.
@@ -1243,14 +1303,14 @@ mod tests {
         std::os::unix::fs::symlink(top.join("disk"), top.join("library")).unwrap();
         let dir = fresh_folder(&top.join("library")).unwrap();
         let mut file = File::create(dir.join("a.mp4")).unwrap();
-        io::Write::write_all(&mut file, b"half").unwrap();
+        file.write_all(b"half").unwrap();
         let got = Arc::new(Mutex::new(None));
         let received: Received = on_main_loop(|context| {
             let hear = got.clone();
             settled(dir.clone(), move |received| *hear.lock().unwrap() = Some(received));
             turn_for(context, QUIET + LOOK_EVERY * 2);
             assert!(got.lock().unwrap().is_none(), "taken half written");
-            io::Write::write_all(&mut file, b" and half").unwrap();
+            file.write_all(b" and half").unwrap();
             drop(file);
             spin(context, || got.lock().unwrap().is_some());
             got.lock().unwrap().take().unwrap()

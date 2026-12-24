@@ -316,6 +316,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - All videos picked come in. Of several dragged from a large archive on Linux, the later ones could be left out without a word, or one come cut short.
   - Videos cut short say so. On Linux, one whose copy was stopped in the archive manager was added as if it were all there.
   - Refused drops say so at once. On Linux, a busy archive manager's took two minutes, and a drop that came with no files said nothing.
+  - Received videos leave no copy behind. On Linux, one from a read-only folder in an archive stayed on disk a second time, hidden; those left go at the next start.
   - Drags from closing apps are safe. On Linux, an app that closed as its file was dropped on VODscribe closed VODscribe too.
   - Play and transcription share one download. On sites without their own player, the video comes down once.
   - Changing quality starts a download over. A video partway in when its Storage quality changed, and carried on after, could come out broken.

@@ -666,6 +666,25 @@ fn a_file_its_app_was_stopped_on_is_said_to_be_cut_short() {
     assert_eq!(told(&app, 2), [cut("Day 7.mp4"), cut("Day 8.ts")]);
 }
 
+/// At the start a folder an archive manager saved into goes even if one in it
+/// came out of its archive read-only (dragndrop-target linux.rs
+/// `remove_saved`).
+#[cfg(target_os = "linux")]
+#[test]
+fn at_start_an_archive_managers_folder_goes_with_a_read_only_one_in_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = Folder::new();
+    let paths = folder.paths();
+    paths.ensure().unwrap();
+    let staged = paths.received().join(".dragndrop-4242-1");
+    let disc = staged.join("disc");
+    std::fs::create_dir_all(&disc).unwrap();
+    std::fs::write(disc.join("Day 5.mp4"), b"left").unwrap();
+    std::fs::set_permissions(&disc, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let _app = TestApp::on(folder);
+    assert!(!staged.exists(), "it's still there");
+}
+
 /// On Linux, the files an archive manager saves for the window are saved
 /// first in the kept videos' folder of received files: "on Linux the files
 /// an archive manager saves for the app (File Roller, Engrampa, Ark), first
