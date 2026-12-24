@@ -146,6 +146,23 @@ test("a piece's edge dragged is the selection, that edge selected, and nothing e
   assert.equal(cuts.piece, null);
 });
 
+// bulk.ts `selectedNow` tells by this whether what a waiting key was pressed on is still selected.
+test("a piece's edge handled again, its trim saved, is the same selection moved; another piece's isn't", async () => {
+  await fresh("edit");
+  cuts.edgeHandled(4, { start: 2, end: 5 }, "end");
+  const { selection } = cuts;
+  cuts.edgeHandled(4, { start: 2, end: 4 }, "start");
+  assert.equal(cuts.selection, selection, "another selection");
+  assert.deepEqual([cuts.selection, cuts.selectedEdge, cuts.piece], [{ start: 2, end: 4 }, "start", 4]);
+  cuts.edgeHandled(7, { start: 2, end: 4 }, "start");
+  assert.notEqual(cuts.selection, selection);
+  // Another selection made since: the piece's is a new one.
+  cuts.selection = { start: 1, end: 2 };
+  const since = cuts.selection;
+  cuts.edgeHandled(7, { start: 2, end: 3 }, "end");
+  assert.notEqual(cuts.selection, since);
+});
+
 test(", and . move a piece's edge a frame, on the grid, inside its VOD and half a second long", () => {
   const range = { start: 10, end: 20, max: 20.5 };
   assert.deepEqual(edgeNudged(range, "end", -1, 25), { start: 10, end: 19.96 });

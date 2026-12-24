@@ -43,7 +43,7 @@
   import { removeEntries, showEditFile } from "./actions";
   import { nav } from "./nav.svelte";
   import * as overlay from "./screenOverlay";
-  import { carryChosen, carrySnippets, chosenClips, chosenSegments, clipSegments } from "./bulk";
+  import { carryChosen, carrySnippets, chosenClips, chosenSegments, clipSegments, onSelected } from "./bulk";
   import { count, snippets } from "./selection.svelte";
   import { legendBindings } from "./copyPaste";
 
@@ -263,22 +263,22 @@
   let removeHover = $state(false);
 
   /** Remove: the piece at the playhead out of the edit (the one on screen). */
-  function removeCurrent() {
+  async function removeCurrent() {
     const id = edit?.id;
     if (!atNow || id === undefined) return;
-    edits
-      .removePiece(unitOf(atNow.piece))
-      .then(
-        (removed) => removed && toast.show("Piece removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) }),
-      );
+    if (await edits.removePiece(unitOf(atNow.piece)))
+      toast.show("Piece removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) });
   }
 
   /** The selection, or else the stretch at the playhead (between split
    *  marks, or the piece), a clip on the edit's clip bar. */
   function clipNow() {
-    if (chosenSegments().length) return void clipSegments();
-    const range = cuts.selection ?? stretchNow;
-    if (range && clips.doc?.kind === "edit") void clips.make(range.start, range.end);
+    const make = async (range?: { start: number; end: number } | null) => {
+      if (range && clips.doc?.kind === "edit") await clips.make(range.start, range.end);
+    };
+    if (chosenSegments().length) void onSelected(clipSegments);
+    else if (cuts.selection) void onSelected(() => make(cuts.selection));
+    else void edits.inTurn(() => make(stretchNow));
   }
 
   /** What's carried from the picture held (`hold`) or Clip dragged
@@ -312,59 +312,50 @@
 
   /** Delete with nothing selected: the stretch at the playhead between split
    *  marks (which become a real split), or else the piece. */
-  function removeHere() {
-    const id = edit?.id;
-    const s = stretchNow;
-    if (id === undefined || !s) return;
-    if (s.whole) return removeCurrent();
-    edits
-      .removeStretch(s.start, s.end)
-      .then(
-        (removed) =>
-          removed && toast.show("Stretch removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) }),
-      );
-  }
+  const removeHere = () =>
+    void edits.inTurn(async () => {
+      const id = edit?.id;
+      const s = stretchNow;
+      if (id === undefined || !s) return;
+      if (s.whole) return removeCurrent();
+      if (await edits.removeStretch(s.start, s.end))
+        toast.show("Stretch removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) });
+    });
 
   /** What's picked on the timeline and in the clip bar (selection.svelte.ts)
    *  out of the edit, as one change: a stretch that's a whole band goes as
    *  that piece (or group), as Remove takes one; the others as stretches. */
-  function removeChosen() {
-    const id = edit?.id;
-    const picked = chosenSegments();
-    const clipIds = chosenClips();
-    if (id === undefined || (!picked.length && !clipIds.length)) return;
-    const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
-    const units: number[] = [];
-    const stretches: [number, number][] = [];
-    for (const s of picked) {
-      const band = lane.find((b) => near(b.start, s.start) && near(b.end, s.end));
-      if (band) units.push(band.id);
-      else stretches.push([s.start, s.end]);
-    }
-    snippets.clear();
-    const what = count([
-      [units.length + stretches.length, "piece", "pieces"],
-      [clipIds.length, "clip", "clips"],
-    ]);
-    edits
-      .removeFrom(units, stretches, clipIds)
-      .then(
-        (removed) =>
-          removed && toast.show(`${what} removed`, { label: "Undo", run: () => undoIn({ kind: "edit", id }) }),
-      );
-  }
+  const removeChosen = () =>
+    void onSelected(async () => {
+      const id = edit?.id;
+      const picked = chosenSegments();
+      const clipIds = chosenClips();
+      if (id === undefined || (!picked.length && !clipIds.length)) return;
+      const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+      const units: number[] = [];
+      const stretches: [number, number][] = [];
+      for (const s of picked) {
+        const band = lane.find((b) => near(b.start, s.start) && near(b.end, s.end));
+        if (band) units.push(band.id);
+        else stretches.push([s.start, s.end]);
+      }
+      snippets.clear();
+      const what = count([
+        [units.length + stretches.length, "piece", "pieces"],
+        [clipIds.length, "clip", "clips"],
+      ]);
+      if (await edits.removeFrom(units, stretches, clipIds))
+        toast.show(`${what} removed`, { label: "Undo", run: () => undoIn({ kind: "edit", id }) });
+    });
 
   /** The lines selected in the transcript: their slice of the timeline out
    *  of the edit (the pieces split at its ends); the transcript then has them no more. */
-  function removeSelection() {
-    const id = edit?.id;
-    if (id === undefined) return;
-    edits
-      .removeSelection()
-      .then(
-        (removed) => removed && toast.show("Lines removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) }),
-      );
-  }
+  const removeSelection = () =>
+    void onSelected(async () => {
+      const id = edit?.id;
+      if (id !== undefined && (await edits.removeSelection()))
+        toast.show("Lines removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) });
+    });
 
   // The edit's chapters and highlights (cuts.svelte.ts), on its timeline:
   // placed again whenever it changes, since its pieces place them.
@@ -414,7 +405,7 @@
   /** Split: a cut at both ends of the selection, else one here (or
    *  the one here taken away), as on a VOD. A delete at one makes it real. */
   async function split() {
-    if (cuts.selection) await cuts.cutSelection(total, joins);
+    if (cuts.selection) await onSelected(() => cuts.cutSelection(total, joins));
     else await cuts.toggle(now, fps, !reading.playing);
   }
 

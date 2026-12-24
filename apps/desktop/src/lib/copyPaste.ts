@@ -33,7 +33,7 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { tick } from "svelte";
 import { api, type Doc, type Put, type Vod } from "./api";
-import { chosenClips, chosenEntries, chosenSegments, whereKeys } from "./bulk";
+import { chosenClips, chosenEntries, chosenSegments, selectedNow, whereKeys } from "./bulk";
 import { copiedSaid, copiedText, pastedSaid } from "./clipboardText";
 import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
@@ -44,7 +44,8 @@ import type { ActionId } from "./keymap";
 import { count, library, snippets } from "./selection.svelte";
 import { toast } from "./toasts.svelte";
 import { undoIn } from "./undo";
-import { insertionPoint } from "./where";
+import { insertionPoint, type Where } from "./where";
+import { inTurn } from "./writes";
 
 /** What's said when Ctrl+C has nothing to copy. */
 const NOTHING = "Select a stretch (I and O) or clips to copy";
@@ -77,9 +78,28 @@ export function clipboardKey(e: KeyboardEvent, vodOf: (id: number) => Vod | unde
   if (paste) return e.repeat;
   // The page's text selected: the web view's copy. A mark selected: nothing of the app's to copy.
   if (textSelected() || cuts.selected !== null) return false;
-  if (!e.repeat) void copyPicked(cut, vodOf);
+  if (e.repeat) return true;
+  const still = selectedNow();
+  void ifStillOpen("copied", async () => {
+    if (still()) await copyPicked(cut, vodOf);
+    else toast.show("Nothing copied: the selection changed meanwhile");
+  });
   return true;
 }
+
+/** Does `act` (a copy, a cut or a paste) in turn (writes.ts), so it acts on
+ *  what a cut before it left; nothing, and says so, if another VOD or edit
+ *  was opened while it waited. */
+const ifStillOpen = (word: string, act: () => Promise<void>) => {
+  const doc = cuts.doc;
+  return inTurn(async () => {
+    if (doc && !cuts.isOf(doc)) return void toast.show(`Nothing ${word}: another VOD or edit was opened`);
+    await act();
+  });
+};
+
+/** What an edit plays, to tell whether its timeline has changed. */
+const playedBy = (id: number) => JSON.stringify(edits.list.find((e) => e.id === id)?.ranges);
 
 /** What Ctrl+C takes, as an edit would: the selection, else what's picked
  *  on the timeline and the clip bar (in the order picked), else the
@@ -106,6 +126,17 @@ function copied(): Put[] {
   return library.picking ? chosenEntries() : [];
 }
 
+/** Writes `text` to the system's clipboard; given up on after two seconds,
+ *  as the keys pressed after it wait for it. One written later is no
+ *  copy's: the app isn't told of it (`api.copiedText`), so it pastes nothing. */
+async function write(text: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, giveUp) => {
+    timer = setTimeout(() => giveUp("the clipboard didn't answer"), 2000);
+  });
+  await Promise.race([writeText(text), late]).finally(() => clearTimeout(timer));
+}
+
 /** Copies what's selected or picked (`copied`), writes its text to the
  *  system's clipboard and says so; with `cut`, then takes it out as Delete
  *  would, the clips held for its pastes: clips picked off their bar, and in
@@ -115,25 +146,34 @@ async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined) 
   if (!items.length) return void toast.show(NOTHING);
   // What's picked now, to take out once it's copied (the set may change meanwhile).
   const doc = clips.doc;
+  const inEdit = doc?.kind === "edit" && edits.openId === doc.id;
+  const played = inEdit ? playedBy(doc.id) : undefined;
   const picked = { segments: chosenSegments(), clips: chosenClips(), selection: cuts.selection };
   try {
     const said = await api.copyItems(items);
     const text = copiedText(said, vodOf);
-    await writeText(text);
+    await write(text);
     await api.copiedText(text);
     if (!cut) return void toast.show(copiedSaid(said));
-    await cutOut(doc, picked, copiedSaid(said));
+    await cutOut(doc, inEdit, played, picked, copiedSaid(said));
   } catch (e) {
     toast.error(`Couldn't copy: ${e}`);
   }
 }
 
 /** Ctrl+X's taking out, once copied (`said`): the clips picked go off
- *  their bar, held for the cut's pastes (`api.cutClips`); in an edit
- *  (`doc`, the open one), the stretches picked or the selection too. A
- *  VOD's stretches stay: they're splits. */
+ *  their bar, held for the cut's pastes (`api.cutClips`); `inEdit` (`doc`
+ *  was the edit open when they were copied), the stretches picked or the
+ *  selection too, out of the edit they were copied from, whatever is open
+ *  by now. A VOD's stretches stay: they're splits. What's selected or
+ *  picked while the copy was made stays, on the same footage; one of
+ *  footage taken out goes. An edit that plays something else by now
+ *  (`played`: `playedBy` when copied) has nothing taken out: the
+ *  stretches' times are other footage's. */
 async function cutOut(
   doc: Doc | null,
+  inEdit: boolean,
+  played: string | undefined,
   picked: {
     segments: { start: number; end: number }[];
     clips: number[];
@@ -141,29 +181,58 @@ async function cutOut(
   },
   said: string,
 ) {
-  if (doc?.kind === "edit" && edits.openId === doc.id) {
+  if (doc && inEdit) {
     const stretches: [number, number][] = picked.selection
       ? [[picked.selection.start, picked.selection.end]]
       : picked.segments.map((s) => [s.start, s.end]);
     if (!stretches.length && !picked.clips.length) return void toast.show(said);
-    snippets.clear();
-    cuts.clearSelection();
+    if (stretches.length && playedBy(doc.id) !== played)
+      return void toast.show(`${said}, but not cut: the edit changed meanwhile`);
+    letGoOf(picked.clips);
+    if (cuts.isOf(doc)) {
+      snippets.keep((i) => i.kind !== "segment" || !stretches.some(([a, b]) => a === i.start && b === i.end));
+      if (cuts.selection === picked.selection) cuts.clearSelection();
+    }
     const what = count([
       [stretches.length, "stretch", "stretches"],
       [picked.clips.length, "clip", "clips"],
     ]);
-    if (await edits.removeFrom([], stretches, picked.clips, true))
-      toast.show(`Cut ${what}`, { label: "Undo", run: () => undoIn(doc) });
+    if (!(await edits.removeFrom([], stretches, picked.clips, true, doc.id))) return;
+    if (stretches.length && cuts.isOf(doc)) moveSelected(stretches);
+    toast.show(`Cut ${what}`, { label: "Undo", run: () => undoIn(doc) });
     return;
   }
   if (picked.clips.length && doc) return void (await cutClips(picked.clips, doc));
   toast.show(`${said} (a VOD's stretch stays)`);
 }
 
+/** Clips `ids`, being cut, are picked no more; any others picked meanwhile are. */
+const letGoOf = (ids: number[]) => snippets.keep((i) => i.kind !== "clip" || !ids.includes(i.id));
+
+/** `gone` taken out of the open edit's timeline: the selection made
+ *  meanwhile moves with its footage, less what's gone of it: the same
+ *  selection still, for a key waiting to act on it (bulk.ts `selectedNow`). Of the
+ *  stretches picked between cuts, one before all that's gone stays; the
+ *  others go, their times other footage's now. */
+function moveSelected(gone: [number, number][]) {
+  const first = Math.min(...gone.map(([a]) => a));
+  snippets.keep((i) => i.kind !== "segment" || i.end <= first + 1e-6);
+  const s = cuts.selection;
+  if (!s) return;
+  const moved = (t: number) => t - gone.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(t, b) - a), 0);
+  const [start, end] = [moved(s.start), moved(s.end)];
+  if (end - start < 1e-6) cuts.clearSelection();
+  else {
+    Object.assign(s, { start, end });
+    // It's no piece's any more: the cut may have split it.
+    cuts.piece = null;
+  }
+}
+
 /** Clips `ids` of `doc`'s bar taken off it by a cut, held for its pastes,
  *  with Undo for the bar. */
 async function cutClips(ids: number[], doc: Doc) {
-  snippets.clear();
+  letGoOf(ids);
   clips.hovered = null;
   try {
     await api.cutClips(ids);
@@ -187,14 +256,15 @@ export function clipboardPaste(e: ClipboardEvent) {
   e.preventDefault();
   // Windows's clipboard may give the lines back ended as \r\n; the copy's are \n.
   const text = e.clipboardData?.getData("text/plain").replace(/\r\n/g, "\n") ?? "";
-  if (text) void pasteHere(text);
+  // Where the pointer is now, not once it's this paste's turn.
+  const into = whereKeys();
+  if (text) void ifStillOpen("pasted", () => pasteHere(text, into));
 }
 
 /** Ctrl+V of `text`: what was copied last, pasted where Ctrl+A would select
- *  (`whereKeys`); nothing at all if `text` isn't that copy's (something else
+ *  (`into`: `whereKeys`); nothing at all if `text` isn't that copy's (something else
  *  copied since), or nothing was copied. */
-async function pasteHere(text: string) {
-  const into = whereKeys();
+async function pasteHere(text: string, into: Where | null) {
   const doc = cuts.doc;
   if (!into || into === "library" || !doc) return;
   // A clip open in the editor has no bar of its own: its timeline. Over the

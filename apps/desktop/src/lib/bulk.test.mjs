@@ -133,6 +133,10 @@ const fake = {
     pieces: [],
     footageHere: false,
     error: /** @type {string | null} */ (null),
+    /** What waits its turn, until the test gives it. @type {(() => Promise<unknown>)[]} */
+    waiting: [],
+    /** @param {() => Promise<unknown>} act */
+    inTurn: (act) => new Promise((done) => fake.edits.waiting.push(async () => done(await act()))),
     /** @param {number} id @param {unknown[]} puts @param {boolean} bar */
     put: async (id, puts, bar) => {
       fake.put.push([id, puts, bar]);
@@ -881,4 +885,43 @@ test("with nothing focused, the keys go by the pointer alone", () => {
   bulk.pointerAt(800, 300);
   assert.equal(bulk.whereKeys(), "timeline");
   document.activeElement = was;
+});
+
+// bulk.ts `selectedNow`: "A key that waited its turn acts on that, or on nothing: not on something selected since."
+test("Delete, Split or Clip that waited its turn acts on what was selected when it was pressed, or on nothing", async () => {
+  /** @type {[string, () => void, () => void, boolean][]} */
+  const cases = [
+    ["the stretch as it was", () => (fake.cuts.selection = { start: 4, end: 5 }), () => {}, true],
+    [
+      "the stretch moved by a cut",
+      () => (fake.cuts.selection = { start: 4, end: 5 }),
+      () => Object.assign(fake.cuts.selection ?? {}, { start: 3, end: 4 }),
+      true,
+    ],
+    [
+      "another stretch since",
+      () => (fake.cuts.selection = { start: 4, end: 5 }),
+      () => (fake.cuts.selection = { start: 7, end: 9 }),
+      false,
+    ],
+    ["let go since", () => (fake.cuts.selection = { start: 4, end: 5 }), () => (fake.cuts.selection = null), false],
+    [
+      "one of two picked gone",
+      () => snippets.set([clip(1), clip(2)]),
+      () => snippets.keep((i) => i === snippets.items[0]),
+      true,
+    ],
+    ["another picked since", () => snippets.set([clip(1)]), () => snippets.set([clip(2)]), false],
+    ["one more picked since", () => snippets.set([clip(1)]), () => snippets.add([clip(2)]), false],
+  ];
+  for (const [what, before, since, acts] of cases) {
+    fresh();
+    before();
+    let acted = false;
+    const done = bulk.onSelected(async () => (acted = true));
+    since();
+    await fake.edits.waiting.shift()?.();
+    await done;
+    assert.equal(acted, acts, what);
+  }
 });

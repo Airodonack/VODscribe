@@ -34,6 +34,22 @@ export const chosenSegments = (items = snippets.items) =>
 export const chosenClips = (items = snippets.items) =>
   items.flatMap((i) => (i.kind === "clip" && clips.shown.some((c) => c.id === i.id) ? [i.id] : []));
 
+/** What's selected or picked now, noted for a key that may wait its turn
+ *  (writes.ts): the function says whether it's still that, as a cut before
+ *  it left it (moved, or less what's gone). A key that waited its turn acts
+ *  on that, or on nothing: not on something selected since. */
+export function selectedNow(): () => boolean {
+  const { selection } = cuts;
+  const picked: unknown[] = [...snippets.items, ...library.items];
+  return () => cuts.selection === selection && [...snippets.items, ...library.items].every((i) => picked.includes(i));
+}
+
+/** Acts in its turn (`edits.inTurn`) on what's selected or picked now in the open edit (`selectedNow`). */
+export function onSelected<T>(act: () => Promise<T>): Promise<T | undefined> {
+  const still = selectedNow();
+  return edits.inTurn(async () => (still() ? act() : undefined));
+}
+
 /** A clip in the clip bar of each stretch selected, in the order they were, as one change; the set then goes. */
 export async function clipSegments() {
   const ranges = chosenSegments().map((s) => ({ start: s.start, end: s.end }));

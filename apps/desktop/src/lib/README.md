@@ -111,7 +111,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `copyPaste.ts`: Ctrl+C, Ctrl+X and Ctrl+V.
 - `clipboardText.ts`: the text a copy puts on the system's clipboard.
 - `undo.ts`: undo and redo.
-- `writes.ts`: changes sent and not answered yet.
+- `writes.ts`: changes sent and not answered yet, and what waits its turn after them.
 
 ## Transcript, chat and search
 

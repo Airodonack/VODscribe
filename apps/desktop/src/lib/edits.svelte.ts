@@ -13,7 +13,7 @@ import { api, events, type Edit, type EditPiece, type EditView, type Fetching, t
 import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
 import { toast } from "./toasts.svelte";
-import { saving } from "./writes";
+import { inTurn, saving } from "./writes";
 
 /** A stretch of a VOD dropped on an edit, and its name if it was a clip's;
  *  `clip` if it's a clip of the clip bar, which an edit takes as itself (a
@@ -289,6 +289,15 @@ class Edits {
     this.wanted = { time };
   }
 
+  /** Acts on the open edit's timeline once the changes sent are answered, at
+   *  once if none are waited for (writes.ts `inTurn`): `act` reads what's
+   *  selected or at the playhead then, as a cut leaves it; not if another is
+   *  open by then. */
+  inTurn<T>(act: () => Promise<T>): Promise<T | undefined> {
+    const id = this.openId;
+    return inTurn(async () => (this.openId === id ? act() : undefined));
+  }
+
   /** Takes the stretch selected (cuts.svelte.ts, the open edit's) out of
    *  it, as one change (undo brings it back). */
   async removeSelection(): Promise<boolean> {
@@ -306,12 +315,19 @@ class Edits {
     return this.#change(api.removeStretch(this.openId, from, to));
   }
 
-  /** Takes what's picked out of the open edit, as one change: pieces
-   *  `pieces`, stretches `stretches` of its timeline, clips `clipIds` of its clip bar;
-   *  with `cut` (Ctrl+X), the clips are held for its pastes. */
-  async removeFrom(pieces: number[], stretches: [number, number][], clipIds: number[], cut = false): Promise<boolean> {
-    if (this.openId === null) return false;
-    return this.#change(api.removeFromEdit(this.openId, pieces, stretches, clipIds, cut));
+  /** Takes what's picked out of the open edit (or edit `id`, open when Ctrl+X
+   *  copied it), as one change: pieces `pieces`, stretches `stretches` of its
+   *  timeline, clips `clipIds` of its clip bar; with `cut` (Ctrl+X), the
+   *  clips are held for its pastes. */
+  async removeFrom(
+    pieces: number[],
+    stretches: [number, number][],
+    clipIds: number[],
+    cut = false,
+    id = this.openId,
+  ): Promise<boolean> {
+    if (id === null) return false;
+    return this.#change(api.removeFromEdit(id, pieces, stretches, clipIds, cut));
   }
 
   async create(): Promise<Edit | null> {

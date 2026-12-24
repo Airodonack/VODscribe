@@ -330,9 +330,13 @@ class Cuts {
   /** Piece `id`'s `edge` handled (dragged, or pressed) on the edit's
    *  timeline, the piece playing `span` of it: the piece is the selection,
    *  that edge selected, and nothing else, so , and . move what was just
-   *  touched. */
+   *  touched. The same piece's edge handled again (its trim saved) is the
+   *  same selection, moved: a key waiting to act on it still does (bulk.ts
+   *  `selectedNow`). */
   edgeHandled(id: number, span: { start: number; end: number }, edge: "start" | "end") {
-    this.selection = { start: span.start, end: span.end };
+    const { start, end } = span;
+    if (this.piece === id && this.selection) Object.assign(this.selection, { start, end });
+    else this.selection = { start, end };
     this.selected = null;
     this.selectedEdge = edge;
     this.piece = id;

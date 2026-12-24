@@ -7,8 +7,8 @@ import { register } from "node:module";
 import { test } from "node:test";
 
 // copyPaste.ts's imports from the app, and bulk.ts's, are the fakes below,
-// each kept on globalThis.fake for the test to read; bulk, where and
-// clipboardText are the .ts files they are.
+// each kept on globalThis.fake for the test to read; bulk, where,
+// clipboardText and writes are the .ts files they are.
 const both = {
   "./api": `export const api = globalThis.fake.api;`,
   "./clips.svelte": `export const clips = globalThis.fake.clips;`,
@@ -45,7 +45,7 @@ export async function resolve(specifier, context, next) {
   const parent = Object.keys(fakes).find((f) => context.parentURL?.endsWith(f));
   if (parent && fakes[parent][specifier])
     return { url: "data:text/javascript," + encodeURIComponent(fakes[parent][specifier]), shortCircuit: true };
-  if (parent === "/copyPaste.ts" && ["./bulk", "./where", "./clipboardText"].includes(specifier))
+  if (parent === "/copyPaste.ts" && ["./bulk", "./where", "./clipboardText", "./writes"].includes(specifier))
     return next(specifier + ".ts", context);
   if (context.parentURL?.endsWith("/clipboardText.ts") && specifier === "./platform")
     return next(specifier + ".ts", context);
@@ -72,7 +72,7 @@ const fake = {
   deleted: [],
   /** The clips cut (held for a paste), by each call. @type {number[][]} */
   cut: [],
-  /** What each edit's removeFrom was asked: pieces, stretches, clips, cut. @type {unknown[][]} */
+  /** What each edit's removeFrom was asked: pieces, stretches, clips, cut, which edit. @type {unknown[][]} */
   removed: [],
   /** Where Undo was asked. @type {unknown[]} */
   undone: [],
@@ -146,6 +146,8 @@ const fake = {
     /** @type {{ start: number, end: number } | null} */
     selection: null,
     /** @type {number | null} */
+    piece: null,
+    /** @type {number | null} */
     selected: null,
     /** @type {{ id: number, start: number }[]} */
     all: [],
@@ -164,6 +166,8 @@ const fake = {
     openId: null,
     /** @type {{ id: number, snippet_of: number | null } | null} */
     open: null,
+    /** The library's edits, with what each plays. @type {{ id: number, ranges: unknown[] }[]} */
+    list: [],
     news: 0,
     /** Where the player was asked to go. @type {{ time: number, play?: boolean } | null} */
     wanted: null,
@@ -246,7 +250,7 @@ function reset(picked) {
     now: 0,
     length: 10,
   });
-  Object.assign(fake.edits, { open: null, wanted: null, shown: [] });
+  Object.assign(fake.edits, { open: null, list: [], wanted: null, shown: [] });
   Object.assign(fake.library, { picking: false, items: [] });
   fake.clips.took = [];
   fake.where = "timeline";
@@ -304,7 +308,7 @@ test("Ctrl+X holds the clips it takes off an edit's bar for a paste, not deleted
   fake.edits.openId = 5;
   cut();
   await copied();
-  assert.deepEqual(fake.removed, [[[], [], [2], true]]);
+  assert.deepEqual(fake.removed, [[[], [], [2], true, 5]]);
   assert.deepEqual(fake.deleted, []);
 });
 
@@ -459,7 +463,7 @@ test("Ctrl+X on an edit's timeline copies the stretch selected, then takes it ou
   await copied();
   assert.deepEqual(fake.copies, [[{ kind: "span", clip: 5, from: 1, to: 2 }]]);
   assert.equal(fake.held, "Hello there (0:01–0:02) — “My file”");
-  assert.deepEqual(fake.removed, [[[], [[1, 2]], [], true]]);
+  assert.deepEqual(fake.removed, [[[], [[1, 2]], [], true, 5]]);
   assert.equal(fake.cuts.selection, null);
   assert.equal(fake.toasts.at(-1)?.message, "Cut 1 stretch");
   fake.toasts.at(-1)?.action?.run();
@@ -486,6 +490,7 @@ test("Ctrl+X in an edit takes out the stretches and the clips picked, as one cha
       ],
       [3, 1],
       true,
+      5,
     ],
   ]);
   assert.deepEqual([fake.cut, fake.snippets.items], [[], []]);
@@ -499,7 +504,7 @@ test("Ctrl+X takes out the stretch it copied, not one selected while the copy is
   press("edit.cut");
   fake.cuts.selection = { start: 7, end: 9 };
   await copied();
-  assert.deepEqual(fake.removed, [[[], [[1, 2]], [], true]]);
+  assert.deepEqual(fake.removed, [[[], [[1, 2]], [], true, 5]]);
 });
 
 // Source: copyPaste.ts `cutOut`: "Ctrl+X's taking out, once copied".
@@ -571,6 +576,7 @@ test("Ctrl+V on an edit's timeline goes after the stretch selected, at the mark 
   const text = fake.clipboard;
   fake.cuts.selection = { start: 3, end: 4 };
   assert.equal(pasteOf(text), true);
+  await pasted();
   fake.cuts.selection = null;
   Object.assign(fake.cuts, {
     all: [
@@ -580,6 +586,7 @@ test("Ctrl+V on an edit's timeline goes after the stretch selected, at the mark 
     selected: 8,
   });
   pasteOf(text);
+  await pasted();
   fake.cuts.selected = null;
   pasteOf(text);
   await pasted();
@@ -774,5 +781,241 @@ test("a paste on a clip bar answered once another VOD or edit is open leaves wha
     assert.equal(fake.toasts.at(-1)?.message, "Pasted 1 clip");
     fake.toasts.at(-1)?.action?.run();
     assert.deepEqual(fake.undone, [EDIT]);
+  }
+});
+
+// Source: copyPaste.ts `cutOut`: "What's selected or picked while the copy was made stays".
+test("a stretch selected while Ctrl+X copies another stays selected, on the same footage", async () => {
+  for (const [was, now] of [
+    [
+      { start: 7, end: 9 },
+      { start: 6, end: 8 },
+    ],
+    [
+      { start: 0, end: 0.5 },
+      { start: 0, end: 0.5 },
+    ],
+    [
+      { start: 0.5, end: 4 },
+      { start: 0.5, end: 3 },
+    ],
+  ]) {
+    openEdit();
+    fake.cuts.selection = { start: 1, end: 2 };
+    press("edit.cut");
+    fake.cuts.selection = was;
+    const answered = hold();
+    await copied();
+    assert.deepEqual(fake.cuts.selection, was, "moved before the stretch was out");
+    await answered();
+    assert.deepEqual(fake.cuts.selection, now);
+  }
+});
+
+// Source: copyPaste.ts `moveSelected`: "It's no piece's any more: the cut may have split it".
+test("a piece's stretch moved by a cut is no piece's: , and . can't trim the wrong end", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  press("edit.cut");
+  fake.cuts.selection = { start: 0, end: 5 };
+  fake.cuts.piece = 4;
+  await copied();
+  assert.deepEqual([fake.cuts.selection, fake.cuts.piece], [{ start: 0, end: 4 }, null]);
+});
+
+// Source: copyPaste.ts `cutOut`: "one of footage taken out goes".
+test("a stretch selected inside the one Ctrl+X takes out goes with it", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 3 };
+  press("edit.cut");
+  fake.cuts.selection = { start: 1.5, end: 2 };
+  await copied();
+  assert.equal(fake.cuts.selection, null);
+});
+
+// Source: copyPaste.ts `cutOut`: "What's selected or picked while the copy was made stays".
+test("clips picked while Ctrl+X copies others stay picked, on a VOD's bar and an edit's", async () => {
+  for (const open of [() => reset([]), openEdit]) {
+    open();
+    fake.snippets.items = [{ kind: "clip", id: 1 }];
+    cut();
+    fake.snippets.items = [...fake.snippets.items, { kind: "clip", id: 2 }];
+    await copied();
+    assert.deepEqual(fake.snippets.items, [{ kind: "clip", id: 2 }]);
+  }
+});
+
+// Source: copyPaste.ts `cutOut`: "out of the edit they were copied from, whatever is open by now".
+test("Ctrl+X takes a stretch out of its edit though another VOD or edit was opened meanwhile", async () => {
+  for (const other of OTHERS) {
+    openEdit();
+    fake.cuts.selection = { start: 1, end: 2 };
+    press("edit.cut");
+    openOther(other);
+    fake.cuts.selection = { start: 3, end: 4 };
+    await copied();
+    assert.deepEqual(fake.removed, [[[], [[1, 2]], [], true, 5]], other.kind);
+    assert.deepEqual(fake.cuts.selection, { start: 3, end: 4 });
+    assert.deepEqual(fake.snippets.items, [{ kind: "clip", id: 7 }]);
+    assert.equal(fake.toasts.at(-1)?.message, "Cut 1 stretch");
+    fake.toasts.at(-1)?.action?.run();
+    assert.deepEqual(fake.undone, [EDIT]);
+  }
+});
+
+// Source: writes.ts `inTurn`: "Runs `act` once every change sent so far has been answered".
+test("a second Ctrl+X pressed while the first is copied takes out what was selected, where it is by then", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  press("edit.cut");
+  fake.cuts.selection = { start: 7, end: 9 };
+  press("edit.cut");
+  assert.equal(fake.copies.length, 1, "copied before the first was cut");
+  await copied();
+  await copied();
+  assert.deepEqual(fake.copies[1], [{ kind: "span", clip: 5, from: 6, to: 8 }]);
+  assert.deepEqual(
+    fake.removed.map((r) => r[1]),
+    [[[1, 2]], [[6, 8]]],
+  );
+});
+
+// Source: writes.ts `inTurn`: "Runs `act` once every change sent so far has been answered".
+test("the last of two copies pressed quickly is the one on the clipboard", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  press("edit.copy");
+  const first = answer;
+  fake.cuts.selection = { start: 7, end: 9 };
+  press("edit.copy");
+  // The second's answer first, if it was asked for already.
+  if (answer !== first) await copied();
+  first();
+  await pasted();
+  await copied();
+  assert.equal(fake.clipboard, "Hello there (0:07–0:09) — “My file”");
+});
+
+// Source: copyPaste.ts, module doc: "what's pasted is selected then".
+test("a paste pressed while a cut is taken out goes in after it, and stays selected where it went", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  press("edit.cut");
+  const answered = hold();
+  await copied();
+  fake.cuts.selection = { start: 7, end: 9 };
+  fake.pasted = wentIn([8, 9]);
+  const theCut = held;
+  held = null;
+  pasteOf(fake.clipboard);
+  await pasted();
+  held = theCut;
+  assert.deepEqual(fake.pastes, [], "pasted before the stretch was out");
+  await answered();
+  await pasted();
+  assert.deepEqual(fake.pastes, [[EDIT, false, 8, null, fake.clipboard]]);
+  assert.deepEqual(fake.cuts.selection, { start: 8, end: 9 });
+});
+
+// Source: copyPaste.ts `moveSelected`: "one before all that's gone stays".
+test("a stretch between cuts picked while Ctrl+X takes out a later one stays picked, one after it goes", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 4, end: 6 };
+  press("edit.cut");
+  const answered = hold();
+  await copied();
+  fake.snippets.items = [
+    { kind: "segment", start: 0, end: 4 },
+    { kind: "segment", start: 6, end: 8 },
+  ];
+  await answered();
+  assert.deepEqual(fake.snippets.items, [{ kind: "segment", start: 0, end: 4 }]);
+});
+
+// Source: copyPaste.ts `cutOut`: "An edit that plays something else by now has nothing taken out".
+test("Ctrl+X takes nothing out of an edit changed while the copy was made, still open or not, and says so", async () => {
+  for (const other of [null, ...OTHERS]) {
+    openEdit();
+    fake.edits.list = [{ id: 5, ranges: [{ vod_id: 1, start: 0, end: 10 }] }];
+    fake.cuts.selection = { start: 1, end: 2 };
+    press("edit.cut");
+    fake.edits.list = [{ id: 5, ranges: [{ vod_id: 1, start: 3, end: 10 }] }];
+    if (other) openOther(other);
+    await copied();
+    assert.deepEqual([fake.removed, fake.cut], [[], []], other?.kind);
+    assert.deepEqual(
+      fake.toasts.map((t) => t.message),
+      ["Copied 0:01 of “My file”, but not cut: the edit changed meanwhile"],
+    );
+  }
+});
+
+// Source: copyPaste.ts `ifStillOpen`: "nothing, and says so, if another VOD or edit was opened while it waited".
+test("a key that waited for a cut does nothing in another VOD or edit opened meanwhile, and says so", async () => {
+  for (const [id, word] of [
+    ["edit.copy", "copied"],
+    ["edit.cut", "copied"],
+    ["edit.paste", "pasted"],
+  ]) {
+    openEdit();
+    fake.cuts.selection = { start: 1, end: 2 };
+    press("edit.cut");
+    if (id === "edit.paste") pasteOf("text");
+    else press(id);
+    openOther(OTHERS[0]);
+    fake.cuts.selection = { start: 3, end: 4 };
+    await copied();
+    await pasted();
+    assert.deepEqual([fake.copies.length, fake.pastes], [1, []], id);
+    assert.equal(fake.toasts.at(-1)?.message, `Nothing ${word}: another VOD or edit was opened`);
+  }
+});
+
+// Source: bulk.ts `selectedNow`: "a key that waited its turn acts on that, or on nothing".
+test("a Ctrl+C or Ctrl+X that waited takes nothing selected or picked after it was pressed, and says so", async () => {
+  for (const id of ["edit.copy", "edit.cut"])
+    for (const later of [
+      () => (fake.cuts.selection = { start: 7, end: 9 }),
+      () => {
+        fake.cuts.selection = null;
+        fake.snippets.items = [{ kind: "segment", start: 7, end: 9 }];
+      },
+    ]) {
+      openEdit();
+      fake.cuts.selection = { start: 1, end: 2 };
+      press("edit.copy");
+      fake.cuts.selection = { start: 4, end: 5 };
+      press(id);
+      later();
+      await copied();
+      await copied();
+      assert.deepEqual([fake.copies.length, fake.removed], [1, []], id);
+      assert.equal(fake.toasts.at(-1)?.message, "Nothing copied: the selection changed meanwhile");
+    }
+});
+
+// Source: copyPaste.ts `write`: "given up on after two seconds".
+test("a clipboard that never answers a copy ends it, cuts nothing, and holds up no later key", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settled = () => new Promise((r) => setImmediate(r));
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  const { write } = fake;
+  fake.write = () => new Promise(() => {});
+  try {
+    press("edit.cut");
+    answer();
+    await settled();
+    press("edit.copy");
+    assert.equal(fake.copies.length, 1);
+    t.mock.timers.tick(2000);
+    await settled();
+    assert.deepEqual(fake.removed, []);
+    assert.equal(fake.toasts.at(-1)?.message, "Couldn't copy: the clipboard didn't answer");
+    assert.equal(fake.copies.length, 2, "the next copy still waits");
+  } finally {
+    fake.write = write;
+    answer();
+    await settled();
   }
 });
