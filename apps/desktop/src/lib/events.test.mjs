@@ -84,7 +84,7 @@ test("an event is drawn in its platform's color, grey for any other", () => {
   assert.equal(eventColor("elsewhere"), "#888888");
 });
 
-// "The same as an "r g b" triplet" (events.ts, eventRgb).
+// "A "#rrggbb" color as an "r g b" triplet" (events.ts, triplet and eventRgb).
 test("the color's triplet is its red, green and blue", () => {
   assert.equal(eventRgb("twitch"), "145 70 255");
   assert.equal(eventRgb("kick"), "83 252 24");

@@ -121,3 +121,17 @@ test("text in a color of its own is held where it can be read, never shown as it
       if (own.length) assert.ok(decl.value.includes(clamp), `${name}: \`${decl}\` is shown as it is`);
     });
 });
+
+test("a color set in a component's markup has its triplet beside it, for the fallbacks that fade it", () => {
+  /** @type {Set<string>} */
+  const tokens = new Set();
+  app.walkDecls(/^--.*-rgb$/, (decl) => void tokens.add(decl.prop));
+  for (const { name, code, css } of components)
+    css.walkDecls((decl) => {
+      for (const [, color] of decl.value.matchAll(/var\((--[\w-]+)-rgb\)/g)) {
+        const set = (/** @type {string} */ prop) => code.split(`style:${prop}=`).length - 1;
+        if (set(color)) assert.equal(set(`${color}-rgb`), set(color), `${name}: ${color} is set without ${color}-rgb`);
+        else assert.ok(tokens.has(`${color}-rgb`), `${name}: nothing sets ${color}-rgb`);
+      }
+    });
+});

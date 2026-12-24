@@ -3,7 +3,7 @@
   import { pieces } from "./chatParts";
   import { DEMO_NAMES } from "./demo";
   import Emote from "./Emote.svelte";
-  import { eventBadge, eventColor, eventRgb } from "./events";
+  import { eventBadge, eventColor, eventRgb, triplet } from "./events";
   import { formatTime } from "./platform";
 
   let {
@@ -29,7 +29,8 @@
 <button
   class="message"
   class:highlighted={highlight}
-  style:--highlight={highlight}
+  style:--layer={highlight}
+  style:--layer-rgb={highlight && triplet(highlight)}
   data-time={message.time}
   data-id={message.id}
   onclick={() => onplay(message.time)}
@@ -110,7 +111,7 @@
 
   /* Matched by a timeline layer: a bar and a tint in its color. */
   .message.highlighted {
-    box-shadow: inset 2px 0 0 var(--highlight);
-    background: color-mix(in srgb, var(--highlight) 12%, transparent);
+    box-shadow: inset 2px 0 0 var(--layer);
+    background: color-mix(in srgb, var(--layer) 12%, transparent);
   }
 </style>

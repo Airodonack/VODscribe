@@ -106,6 +106,7 @@
             class="event"
             class:on
             style:--event="var(--accent)"
+            style:--event-rgb="var(--accent-rgb)"
             onclick={() => cuts.setSources({ [m.key]: !on })}
             aria-pressed={on}
             title={on ? "Hide these chapters and highlights" : "Show these chapters and highlights"}
