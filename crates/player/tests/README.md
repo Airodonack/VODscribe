@@ -1,6 +1,6 @@
 # vodscribe-player tests
 
-Each test makes its videos with ffmpeg and reads back what was decoded or drawn, but `fake_decode.rs`, which checks the test kit's fake ffmpeg against the real one, and the tests that must force an order (in `playing.rs` and `preview_close.rs`), which hold the fake's decodes at a gate. Without ffmpeg on `PATH` they skip what needs it, unless `VODSCRIBE_TESTS_NEED_ALL` is set, as on CI.
+Each test makes its videos with ffmpeg and reads back what was decoded or drawn, but `fake_decode.rs`, which checks the test kit's fake ffmpeg against the real one, and the tests that must force an order (in `playing.rs`, `preview_close.rs` and `sound_stop.rs`), which hold the fake's decodes or the stand-in sound output at a gate. Without ffmpeg on `PATH` they skip what needs it, unless `VODSCRIBE_TESTS_NEED_ALL` is set, as on CI.
 
 - `playing.rs`: where a seek lands, that it leaves playing or paused as it was, Play at the end, the speed, a timeline changed under it.
 - `resume.rs`: Play after a pause goes on with the decoder it had.
@@ -18,6 +18,7 @@ Each test makes its videos with ffmpeg and reads back what was decoded or drawn,
 - `sections.rs`: a seek and the thumbnails in a downloaded section of a VOD are at the frame asked for.
 - `sound_apart.rs`: a picture and its sound from two files, played as one.
 - `sound_idle.rs`: the sound output stream stops while paused and starts again on Play.
+- `sound_stop.rs`: the player answers, plays and closes while its sound output takes its time to stop.
 - `sound_loss.rs`: the sound output going away while playing; run by hand with `VODSCRIBE_SOUND_OFF` and `VODSCRIBE_SOUND_ON`.
 - `empty.rs`: an edit with no pieces plays nothing and doesn't spin.
 - `fake_decode.rs`: the test kit's fake ffmpeg decodes frames, sound and storyboards as the real one does.

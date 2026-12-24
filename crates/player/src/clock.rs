@@ -1177,7 +1177,12 @@ fn run_sound(inner: &Inner) {
                 .wait_timeout_while(s, SETTLE, |s| !s.playing && !inner.quit.load(Ordering::Acquire))
                 .unwrap();
             if !s.playing && !inner.quit.load(Ordering::Acquire) {
+                // Without the lock: a device can take its time to stop, and
+                // whoever asks the player anything would wait with it (the
+                // app does on its main thread).
+                drop(s);
                 out.pause();
+                s = inner.state.lock().unwrap();
                 while !s.playing && !inner.quit.load(Ordering::Acquire) {
                     s = inner.wake.wait(s).unwrap();
                 }

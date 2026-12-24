@@ -174,7 +174,10 @@ impl Stream {
                 let _ = stream.pause();
             }
             #[cfg(feature = "counts")]
-            Stream::StandIn(stream) => stream.set_going(false),
+            Stream::StandIn(stream) => {
+                stand_in::pausing();
+                stream.set_going(false);
+            }
         }
     }
 }
@@ -337,6 +340,7 @@ pub mod stand_in {
     static CHOSEN: AtomicBool = AtomicBool::new(false);
     static GOING: AtomicBool = AtomicBool::new(false);
     static ASKED: AtomicU64 = AtomicU64::new(0);
+    static WHEN_PAUSING: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 
     /// Outputs opened from now on are stand-ins.
     pub fn choose() {
@@ -345,6 +349,19 @@ pub mod stand_in {
 
     pub(super) fn chosen() -> bool {
         CHOSEN.load(Ordering::Acquire)
+    }
+
+    /// From now on a pause does `f` before the stream stops: one that waits
+    /// is a device that takes its time.
+    pub fn when_pausing(f: impl Fn() + Send + Sync + 'static) {
+        *WHEN_PAUSING.lock().unwrap() = Some(Arc::new(f));
+    }
+
+    pub(super) fn pausing() {
+        let f = WHEN_PAUSING.lock().unwrap().clone();
+        if let Some(f) = f {
+            f();
+        }
     }
 
     /// Whether the stand-in's stream is going (not paused).
