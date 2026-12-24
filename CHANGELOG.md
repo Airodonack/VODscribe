@@ -204,6 +204,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Settings says when updates are checked. VODscribe looks at every start as well as once a day, which Settings and the privacy page left out.
   - Cut clips always reach their paste. Pasted while other clips were being made, one could be lost for good if its site no longer had the VOD.
   - Busy disks freeze VODscribe less often. Every change waited for the disk to finish writing, which could stop the window for seconds; now few do.
+  - License notices cover the transcription worker. The libraries inside it were left out, and a few of the window's own code.
 
 ## 0.7.3 — 2026-11-08
 

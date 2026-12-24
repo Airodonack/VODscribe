@@ -156,6 +156,11 @@ jobs:
           TARGET_TRIPLE: ${{ matrix.target }}
         run: scripts/prepare-sidecars.sh release
 
+      # What sherpa-onnx's libraries name inside them against the notices' list.
+      - name: Check the workers' notices
+        shell: bash
+        run: python3 scripts/third-party-notices.py --libs "${CARGO_TARGET_DIR:-target}/sherpa-onnx-prebuilt"
+
       - name: Build app and installers
         shell: bash
         env:

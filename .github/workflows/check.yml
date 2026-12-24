@@ -99,14 +99,19 @@ jobs:
       - run: pnpm --filter site build
 
       # cargo-about, pinned by SHA-256 in the script. Fails on a dependency whose
-      # license isn't accepted in licenses/about.toml, or a notices file left out
-      # of date. On a Dependabot PR, notices.yml regenerates the file.
+      # license is missing or isn't accepted in licenses/about.toml, or a notices
+      # file left out of date. On a Dependabot PR, notices.yml regenerates the file.
       - name: Check third-party notices
         run: |
           CARGO_ABOUT=$(bash scripts/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about")
           export CARGO_ABOUT
           cargo fetch --locked
           python3 scripts/third-party-notices.py --check
+      # The packages in the interface's JavaScript against the notices' list.
+      - name: Check the interface's notices
+        run: |
+          pnpm --filter desktop exec vite build --sourcemap
+          python3 scripts/third-party-notices.py --page apps/desktop/build
 
   # The core's tests and lints, some of the tests with the ffmpeg the app
   # ships: VODSCRIBE_TESTS_NEED_ALL fails one that would skip without it. The

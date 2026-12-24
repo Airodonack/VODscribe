@@ -1,5 +1,5 @@
 # cargo-about: the licenses VODscribe's Rust dependencies may use. A dependency
-# under any other license (a GPL one, say) fails `scripts/third-party-notices.sh`
+# under any other license (a GPL one, say) fails `scripts/third-party-notices.py`
 # and with it CI, until someone decides whether it's acceptable.
 accepted = [
     "MIT",
