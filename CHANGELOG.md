@@ -73,6 +73,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Transcripts keep time past missing sound. In a video whose sound starts late or has a part missing, lines and the waveform came early from there on; Transcribe again puts the lines right.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.
   - Search finds Korean, Greek and emoji. In Japanese and Chinese, a word is found only where a run without spaces begins.
+  - Results stay under their own search. While the next one ran, the last one's results were shown for the new words, or as if from the VOD just opened.
+  - Searches say what they couldn't cover. With all VODs searched, those partly transcribed weren't mentioned, and a search of the audio alone said chat was searched.
   - Search results always show. The list could fail to appear when two matches began in the same transcript line.
   - A zero window finds nothing. A search with within:0 runs and finds nothing, instead of asking for a length of time.
   - Escape keeps the search's words. In the search box it emptied the box and left the results, and the words couldn't be cleared.

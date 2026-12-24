@@ -117,9 +117,14 @@
   // within: and from: override.
   let within = $state(DEFAULT_WITHIN);
   let from = $state("");
-  let results = $state<SearchResponse | null>(null);
-  // The sources the results are from: typed in: over the filter's.
-  const lookingThrough = $derived(results?.query.sources ?? sources);
+  /** What the box, the filter and the VOD open ask for now. */
+  const asking = $derived({
+    text: query.trim(),
+    filter: { vodId: scopeId, speech: sources.audio, chat: sources.chat, within, from: from.trim() || null },
+  });
+  /** The last answer, with what it answers: it stays up while the next one is
+   *  looked for, which can take seconds, and is shown under its own words. */
+  let results = $state.raw<(SearchResponse & { asked: typeof asking }) | null>(null);
   let searchError = $state<string | null>(null);
   // The results set aside for the VOD under them (a match double-clicked),
   // the words kept in the box: back again when the box is focused or
@@ -541,28 +546,18 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   async function runSearch() {
     const mine = ++seq;
-    const q = query.trim();
+    const asked = asking;
     // A name in From whom lists what it passes with nothing typed, as
     // `from:` typed alone does; nothing typed and no name is no search.
-    if (!q && !from.trim()) {
+    if (!asked.text && !asked.filter.from) {
       results = null;
       searchError = null;
       return;
     }
     try {
-      const r = await api.search(
-        q,
-        {
-          vodId: scopeId,
-          speech: sources.audio,
-          chat: sources.chat,
-          within,
-          from: from.trim() || null,
-        },
-        true,
-      );
+      const r = await api.search(asked.text, asked.filter, true);
       if (mine === seq) {
-        results = r;
+        results = { ...r, asked };
         searchError = null;
       }
     } catch (e) {
@@ -573,12 +568,7 @@
   }
 
   $effect(() => {
-    void query;
-    void scopeId;
-    void sources.audio;
-    void sources.chat;
-    void within;
-    void from;
+    void asking;
     clearTimeout(timer);
     timer = setTimeout(runSearch, 120);
     return () => clearTimeout(timer);
@@ -1034,13 +1024,15 @@
           {:else if showResults && results?.query.error}
             <!-- What's wrong with the text shows under the box, in the grouping's place. -->
           {:else if showResults && results}
+            {@const { text, filter } = results.asked}
             <Results
               hits={results.hits}
               truncated={results.truncated}
+              waiting={results.asked !== asking}
               vods={vodsById}
-              query={query.trim() || `from ${from.trim()}`}
-              scope={scopeAll ? undefined : selected}
-              columns={lookingThrough.audio && lookingThrough.chat}
+              query={text || `from ${filter.from}`}
+              scope={filter.vodId === null ? undefined : vodsById.get(filter.vodId)}
+              sources={results.query.sources ?? { audio: filter.speech, chat: filter.chat }}
               onplay={play}
               onreveal={reveal}
               onclearscope={() => (scopeAll = true)}

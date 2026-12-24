@@ -3,33 +3,41 @@
   import { DEMO_NAMES } from "./demo";
   import { formatTime } from "./platform";
   import { hitKey } from "./results";
+  import type { Sources } from "./SearchFilter.svelte";
   import { transcribeRest } from "./stretches";
   import Icon from "./Icon.svelte";
 
   let {
     hits,
     truncated,
+    waiting,
     vods,
     query,
     scope,
-    columns,
+    sources,
     onplay,
     onreveal,
     onclearscope,
   }: {
     hits: SearchHit[];
     truncated: boolean;
+    /** Something else is asked for by now, and not answered yet. */
+    waiting: boolean;
     vods: Map<number, Vod>;
+    /** What these are the matches for: not what the box says by now. */
     query: string;
-    /** The VOD the search is limited to, if any. */
+    /** The VOD the search was limited to, if any. */
     scope: Vod | undefined;
-    /** Audio and chat matches side by side, as beside the transcript. */
-    columns: boolean;
+    /** What was looked through. */
+    sources: Sources;
     onplay: (vodId: number, time: number) => void;
     /** A match double-clicked: shown where it is, in its VOD's transcript or chat. */
     onreveal: (hit: SearchHit) => void;
     onclearscope: () => void;
   } = $props();
+
+  /** Audio and chat matches side by side, as beside the transcript. */
+  const columns = $derived(sources.audio && sources.chat);
 
   // Hits arrive sorted by VOD, so grouping consecutive runs is enough.
   let groups = $derived.by(() => {
@@ -41,6 +49,8 @@
     }
     return out;
   });
+  // Cut short, the first matches are of the first VODs: others may have some too.
+  const moreVods = $derived(truncated && !scope && groups.length < vods.size);
 
   // In columns, each audio match with the chat matches from its time until the
   // next audio match's (hits are in time order within a VOD). Chat matches
@@ -61,15 +71,20 @@
     return rows;
   }
 
-  // Search covers what's transcribed: where that isn't all, an empty search says so.
-  let untranscribed = $derived([...vods.values()].filter((v) => v.transcribed === "none").length);
+  // Search covers what's transcribed: where that isn't all, an empty search of the audio says so.
+  let partly = $derived(sources.audio ? [...vods.values()].filter((v) => v.transcribed !== "all").length : 0);
   let error = $state<string | null>(null);
+  // It's of the VOD it was asked for: another's results start without it.
+  $effect(() => {
+    void scope?.id;
+    error = null;
+  });
 
   function transcribeTheRest(vod: Vod) {
-    transcribeRest(vod, api).then(
-      () => (error = null),
-      (e) => (error = String(e)),
-    );
+    error = null;
+    transcribeRest(vod, api).catch((e) => {
+      if (scope?.id === vod.id) error = String(e);
+    });
   }
 </script>
 
@@ -93,13 +108,13 @@
   </button>
 {/snippet}
 
-<div class="results" class:columns>
+<div class="results" class:columns class:waiting aria-busy={waiting}>
   {#if hits.length > 0}
-    <p class="summary muted">
+    <p class="summary muted" role="status">
       <strong>{hits.length}{truncated ? "+" : ""}</strong> match{hits.length === 1 ? "" : "es"} for
       <strong>“{query}”</strong>
-      in {groups.length} VOD{groups.length === 1 ? "" : "s"}{#if truncated}. Showing the first {hits.length}; add a word
-        to narrow it down{/if}
+      in {groups.length}{moreVods ? "+" : ""} VOD{groups.length === 1 && !moreVods ? "" : "s"}{#if truncated}. Showing
+        the first {hits.length}; add a word to narrow it down{/if}
     </p>
     {#if columns}
       <div class="line heads">
@@ -133,16 +148,16 @@
   {:else}
     <div class="none">
       <span class="glyph muted"><Icon name="search" size={22} /></span>
-      <p>
+      <p role="status">
         No matches for <strong>“{query}”</strong>{#if scope}{" "}in <strong>{scope.title}</strong>{/if}.
       </p>
       <p class="muted">
         Words typed together are looked for one after another, as they were said. Try fewer words, or put each word in
         quotes to find them in any order, near each other.
       </p>
-      {#if scope && scope.transcribed !== "all"}
+      {#if scope && sources.audio && scope.transcribed !== "all"}
         <p class="muted">
-          Only chat and the transcribed parts are searched.
+          Only {sources.chat ? "chat and " : ""}the transcribed parts are searched.
           <!-- With a request waiting or under way, the rest is already asked for, or soon will be. -->
           {#if scope.status === "none"}
             {@const vod = scope}
@@ -150,12 +165,11 @@
           {/if}
         </p>
         {#if error}<p class="error-text">{error}</p>{/if}
-      {:else if !scope && untranscribed > 0}
+      {:else if !scope && partly}
         <p class="muted">
-          {untranscribed}
-          {untranscribed === 1
-            ? "VOD isn't transcribed: only its chat is searched."
-            : "VODs aren't transcribed: only their chat is searched."}
+          {partly}
+          {partly === 1 ? "VOD isn't" : "VODs aren't"} fully transcribed: only
+          {sources.chat ? `${partly === 1 ? "its" : "their"} chat and ` : ""}the transcribed parts are searched.
         </p>
       {/if}
       {#if scope}
@@ -169,6 +183,12 @@
   .results {
     padding: 10px 20px 32px;
     max-width: 960px;
+  }
+
+  /* The next search is taking a while: these are the last one's. */
+  .results.waiting {
+    opacity: 0.5;
+    transition: opacity 0.2s 0.5s;
   }
 
   .none {
