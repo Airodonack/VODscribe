@@ -640,6 +640,48 @@ fn a_section_is_not_downloaded_with_an_ffmpeg_that_checks_no_certificates() {
     assert!(download(&beside_it).is_ok(), "VODscribe's own was asked");
 }
 
+/// The protocols the ffmpeg that yt-dlp downloads `wanted` with may read, if
+/// it's told.
+fn may_read(wanted: Wanted) -> Option<String> {
+    let dir = TempDir::new("fetch-may-read");
+    let (tx, given) = mpsc::channel();
+    let fake = crate::testkit::tools::fake(dir.join("yt-dlp"), move |run| {
+        let _ = tx.send(run.args());
+        1
+    });
+    let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
+    let ended = download(&yt_dlp, &dir.join("info"), &dir.join("out"), wanted, &AtomicBool::new(false), |_| {});
+    assert!(ended.is_err(), "it exits with 1");
+    let args = given.recv().unwrap();
+    let ffmpegs = args.windows(2).find(|a| a[0] == "--downloader-args" && a[1].starts_with("ffmpeg_i:"))?;
+    ffmpegs[1].split(' ').skip_while(|a| !a.ends_with("-protocol_whitelist")).nth(1).map(str::to_string)
+}
+
+/// The ffmpeg yt-dlp hands a stream to (some encrypted HLS is, though it's
+/// told to fetch HLS itself) follows a playlist to no file here and to no
+/// address over plain http, and fetches nothing at all if it checks no
+/// certificates, or for the sound alone, where it's any yt-dlp finds
+/// (fetch.rs `ffmpeg_reading_links`, `ffmpeg_reading_files`).
+#[test]
+fn the_ffmpeg_yt_dlp_downloads_with_reads_only_https() {
+    let dir = TempDir::new("fetch-may-read-ffmpeg");
+    let ffmpeg = Ffmpeg::at(dir.join("ffmpeg"));
+    let section = Wanted::Section {
+        selector: "b",
+        ffmpeg: ffmpeg.path(),
+        start: 10.0,
+        end: 40.0,
+        matroska: true,
+        sound_only: false,
+    };
+    let video = Wanted::Video { selector: "b", ffmpeg: ffmpeg.path() };
+    assert_eq!(may_read(section).as_deref(), Some("https,tls,tcp"));
+    assert_eq!(may_read(video).as_deref(), Some("https,tls,tcp"));
+    assert_eq!(may_read(Wanted::Audio).as_deref(), Some("file"));
+    ffmpeg.trusts_anyone();
+    assert_eq!(may_read(video).as_deref(), Some("file"));
+}
+
 /// A download failing for anything but a refusal is reported as it is,
 /// with no new look-up (fetch.rs `download_or_reprobe`: "trying once more if the site
 /// refuses"). Here the details looked up before can't be read.

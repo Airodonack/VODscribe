@@ -264,11 +264,24 @@ fn section_output(drop_before: bool, matroska: bool, sound_only: bool) -> Vec<St
 }
 
 /// ffmpeg's arguments for files it reads after a download (merging, fixing
-/// up): the app's lists, with picture decoders, which merging needs to read
-/// a video's format.
+/// up), and nothing else: the app's lists, with picture decoders, which
+/// merging needs to read a video's format.
 fn ffmpeg_reading_files() -> String {
     format!(
         "ffmpeg_i:-format_whitelist {} -codec_whitelist {},{} -protocol_whitelist file",
+        tools::FFMPEG_FORMATS,
+        tools::FFMPEG_AUDIO,
+        tools::FFMPEG_PICTURE
+    )
+}
+
+/// ffmpeg's arguments for a stream it reads from a site: over https only (no
+/// local files, nor plain http), and only the formats and codecs the app
+/// reads anyway, HLS playlists among them.
+fn ffmpeg_reading_links() -> String {
+    format!(
+        "ffmpeg_i:-protocol_whitelist {} -format_whitelist {},hls -codec_whitelist {},{}",
+        section_protocols(std::env::var_os("http_proxy").as_deref()),
         tools::FFMPEG_FORMATS,
         tools::FFMPEG_AUDIO,
         tools::FFMPEG_PICTURE
@@ -461,29 +474,35 @@ fn run(
     match wanted {
         // Audio-only when offered (YouTube, Twitch); otherwise the lowest quality muxed stream.
         // HLS downloads aren't remuxed: only the audio is used, and ffmpeg reads the raw stream.
-        // Web streams only, fetched by yt-dlp itself, as for video.
-        Wanted::Audio => {
-            cmd.args(["-f", &audio, "--fixup", "never"]).args(["--downloader", "m3u8:native"]).args(pieces::GIVE_UP)
-        }
+        // Web streams only, fetched by yt-dlp itself, as for video. HLS it
+        // can't read (some encrypted streams) it hands to an ffmpeg all the
+        // same, whichever it finds, with nothing to stop a playlist sending it
+        // to an address on the local network: that one reads files only.
+        Wanted::Audio => cmd
+            .args(["-f", &audio, "--fixup", "never", "--downloader", "m3u8:native"])
+            .args(pieces::GIVE_UP)
+            .arg("--downloader-args")
+            .arg(ffmpeg_reading_files()),
         // Kept to play: video and audio in one MP4, which every webview reads;
         // a single file in a container none read (Flash video, QuickTime) is
         // rewrapped as one.
         // yt-dlp's own ffmpeg runs (merging, fixing up HLS) read what the site
         // sent, so they get the app's lists too, with picture decoders, which
         // merging needs to read a video's format; and HLS is fetched by
-        // yt-dlp itself, never by ffmpeg.
+        // yt-dlp itself. What it can't read (as for the sound) this ffmpeg
+        // fetches as it does a section, if it checks who it reads from.
         Wanted::Video { selector, ffmpeg } => cmd
             .args(["-f", selector, "--merge-output-format", "mp4", "--remux-video", "flv>mp4/mov>mp4"])
             .args(["--downloader", "m3u8:native"])
             .args(pieces::GIVE_UP)
+            .arg("--downloader-args")
+            .arg(if tools::checks_certificates(ffmpeg) { ffmpeg_reading_links() } else { ffmpeg_reading_files() })
             .arg("--postprocessor-args")
             .arg(ffmpeg_reading_files())
             .arg("--ffmpeg-location")
             .arg(ffmpeg),
-        // A section is the one download yt-dlp hands to ffmpeg, which seeks in
-        // the stream itself. It reads the stream at the URL given only: over
-        // https (`section_protocols`; no local files, nor plain http), and only
-        // the formats and codecs the app reads anyway, HLS playlists among them.
+        // A section is the one download yt-dlp always hands to ffmpeg, which
+        // seeks in the stream itself.
         // Matroska keeps what ffmpeg's seek reads before `start` (from the
         // keyframe before it), where MP4 hides it, so the file's 0 wouldn't be
         // `start`: it's dropped (`-ss 0` on the output).
@@ -492,14 +511,7 @@ fn run(
             .arg("--download-sections")
             .arg(format!("*{start:.3}-{end:.3}"))
             .arg("--downloader-args")
-            .arg(format!(
-                "ffmpeg_i:-protocol_whitelist {} -format_whitelist {},hls -codec_whitelist {},{} {}",
-                section_protocols(std::env::var_os("http_proxy").as_deref()),
-                tools::FFMPEG_FORMATS,
-                tools::FFMPEG_AUDIO,
-                tools::FFMPEG_PICTURE,
-                section::OPTIONS
-            ))
+            .arg(format!("{} {}", ffmpeg_reading_links(), section::OPTIONS))
             // (From the VOD's start there's nothing before to drop, and the
             // copy, which can only start at a keyframe, would lose the first
             // one, a hair before 0, and the picture till the next.)
