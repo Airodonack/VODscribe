@@ -165,14 +165,15 @@ impl Decoder {
         }
     }
 
-    /// The next frame: one held, or the next out of ffmpeg.
-    fn recv(&mut self) -> Option<Arc<Frame>> {
+    /// The next frame: one held, or the next out of ffmpeg, waited for as
+    /// long as it's `wanted`.
+    fn recv(&mut self, wanted: impl Fn() -> bool) -> Option<Arc<Frame>> {
         if let Some(frame) = self.frames.get(self.next).cloned() {
             self.next += 1;
             self.trim();
             return Some(frame);
         }
-        let frame = self.stream.recv()?;
+        let frame = self.stream.recv_while(wanted)?;
         self.hold(frame.clone());
         self.next = self.frames.len();
         self.trim();
@@ -284,6 +285,11 @@ struct Inner {
 impl Inner {
     fn duration(&self) -> f64 {
         self.timeline.lock().unwrap().duration()
+    }
+
+    /// Whether epoch `epoch` still is: no seek since, nor the player closed.
+    fn is_now(&self, epoch: u64) -> bool {
+        self.state.lock().unwrap().epoch == epoch && !self.quit.load(Ordering::Acquire)
     }
 
     /// What `path` holds, probing it the first time.
@@ -768,7 +774,7 @@ impl Previewer {
         drop(old);
         let mut decoder = Decoder::start(&self.inner.ffmpeg, &stretch, picture, file_time)?;
         decoder.kept = f64::INFINITY;
-        let frame = decoder.stream.recv()?;
+        let frame = decoder.stream.recv_while(|| !self.inner.quit.load(Ordering::Acquire))?;
         decoder.hold(frame.clone());
         decoder.until = frame.pts + PREVIEW_AHEAD;
         let exact = (frame.pts - file_time).abs() < 0.5 / picture.fps;
@@ -962,7 +968,7 @@ fn run(inner: &Inner) {
                 wait_until(inner, epoch, f64::INFINITY);
                 continue 'start;
             };
-            while let Some(frame) = decoder.recv() {
+            while let Some(frame) = decoder.recv(|| inner.is_now(epoch)) {
                 let time = stretch.time(frame.pts);
                 let past = time >= stretch.end() - 1e-6;
                 if first {
@@ -982,6 +988,15 @@ fn run(inner: &Inner) {
                     Moment::Now => show(inner, frame, time),
                 }
                 first = false;
+            }
+            if !inner.is_now(epoch) {
+                // Sought while it waited for a frame: a decoder that hasn't
+                // given one stops now, rather than decode on beside the next.
+                if current.as_ref().is_some_and(|d| d.frames.is_empty()) {
+                    current = None;
+                    inner.decoding.store(false, Ordering::Release);
+                }
+                continue 'start;
             }
             current = None;
             inner.decoding.store(false, Ordering::Release);
@@ -1238,7 +1253,8 @@ fn run_sound(inner: &Inner) {
                     std::thread::sleep(Duration::from_millis(10));
                     continue;
                 }
-                let Some(chunk) = next_chunk(stream.as_mut(), &stretch, &mut at, pair) else { break };
+                let wanted = || still_playing(inner, &out, epoch, started);
+                let Some(chunk) = next_chunk(stream.as_mut(), wanted, &stretch, &mut at, pair) else { break };
                 out.push(&chunk);
                 if next.is_none()
                     && end - at <= PREFETCH
@@ -1280,17 +1296,19 @@ fn run_sound(inner: &Inner) {
 }
 
 /// The next sound of `stretch` from `at` (moved on past it), `pair` seconds
-/// of the timeline a sample pair: from `stream`, cut at the stretch's end
-/// (the rest is the next one's), or silence where the file ran out or has
-/// no sound; None once the stretch is all queued.
+/// of the timeline a sample pair: from `stream` (waited for as long as it's
+/// `wanted`), cut at the stretch's end (the rest is the next one's), or
+/// silence where the file ran out or has no sound; None once the stretch is
+/// all queued.
 fn next_chunk(
     stream: Option<&mut Stream<decode::Samples>>,
+    wanted: impl Fn() -> bool,
     stretch: &Stretch,
     at: &mut f64,
     pair: f64,
 ) -> Option<Vec<i16>> {
     let end = stretch.end();
-    match stream.and_then(|s| s.recv()) {
+    match stream.and_then(|s| s.recv_while(wanted)) {
         Some(samples) => {
             let time = stretch.time(samples.pts);
             let pairs = (((end - time) / pair).round().max(0.0) as usize).min(samples.pcm.len() / 2);

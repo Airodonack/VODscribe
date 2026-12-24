@@ -10,8 +10,9 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use vodscribe_core::local::{self, Colour, Matrix, Picture};
@@ -188,6 +189,18 @@ impl<T: Send + 'static> Stream<T> {
     /// The next frame out, or None once the file (or ffmpeg) ends.
     pub fn recv(&mut self) -> Option<T> {
         self.frames.recv().ok()
+    }
+
+    /// The same, but waited for only as long as it's `wanted`, looked at every
+    /// few milliseconds: None too once it isn't.
+    pub fn recv_while(&mut self, wanted: impl Fn() -> bool) -> Option<T> {
+        loop {
+            match self.frames.recv_timeout(Duration::from_millis(10)) {
+                Ok(frame) => return Some(frame),
+                Err(RecvTimeoutError::Timeout) if wanted() => {}
+                Err(_) => return None,
+            }
+        }
     }
 
     /// The next frame if one is decoded already.

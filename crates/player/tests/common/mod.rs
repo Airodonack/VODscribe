@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use vodscribe_core::testkit;
+use vodscribe_core::testkit::{self, Media};
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::decode::Frame;
 
@@ -144,4 +144,15 @@ impl Heard {
             }
         }
     }
+}
+
+/// A video of the fake ffmpeg's in `dir`, `seconds` long at 30 fps with sound
+/// (silence), 64 by 36, so it takes no time to decode.
+pub fn small(dir: &Path, seconds: f64) -> PathBuf {
+    let mut media = Media::video(seconds);
+    let video = media.video.as_mut().unwrap();
+    (video.width, video.height) = (64, 36);
+    let file = dir.join("small.mp4");
+    media.write(&file);
+    file
 }

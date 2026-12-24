@@ -2,7 +2,10 @@
 //! (`sound::Played::set`): what the time is while paused, while the picture
 //! and the sound get going, and at a speed. A player can't be made to hold
 //! its sound's count still, so these are said of the clock's state itself;
-//! the player's own tests (crates/player/tests) say the rest at its API.
+//! the player's own tests (crates/player/tests) say the rest at its API. And
+//! what's left of a player once it's closed, which its API can't tell.
+
+use vodscribe_core::testkit::{Ffmpeg, Gate, Media, TempDir, eventually};
 
 use super::*;
 
@@ -82,4 +85,35 @@ fn the_time_runs_at_the_speed() {
     s.sound = Some(Sound { played: played.clone(), rate: 100, live: true });
     played.set(200);
     assert_eq!(s.time(10.0), 5.0, "two seconds played out are three of the timeline");
+}
+
+/// A player closed while a frame is still being decoded, the one playing or
+/// one previewed, lets go of everything at once: its threads end, and with
+/// them the frames it held and its ffmpeg (clock.rs `Inner::is_now`: "no seek
+/// since, nor the player closed").
+#[test]
+fn a_closed_player_waits_for_no_frame() {
+    let dir = TempDir::new("closed");
+    let fake = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let mut media = Media::video(10.0);
+    let video = media.video.as_mut().unwrap();
+    (video.width, video.height) = (64, 36);
+    let file = dir.join("a.mp4");
+    media.write(&file);
+    let player = Player::open_file(fake.path(), &file).unwrap();
+    eventually("the first frame", || player.shown().is_some());
+
+    let (sought, previewed) = (Gate::new(), Gate::new());
+    fake.holds_decodes(&sought);
+    player.seek(5.0);
+    sought.reached();
+    fake.holds_decodes(&previewed);
+    let previewer = player.previewer();
+    let preview = std::thread::spawn(move || previewer.preview(8.0).is_some());
+    previewed.reached();
+    let inner = Arc::downgrade(&player.inner);
+    drop(player);
+    // Neither is ever decoded: the gates stay shut.
+    eventually("nothing left of it", || inner.strong_count() == 0);
+    assert!(!preview.join().unwrap(), "and no frame previewed");
 }

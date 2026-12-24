@@ -10,7 +10,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{FPS, Heard, TempDir, ffmpeg, numbered, or_skip};
+use common::{FPS, Heard, TempDir, ffmpeg, numbered, or_skip, small};
 use vodscribe_core::footage::Source;
 use vodscribe_core::testkit::{Ffmpeg, Gate, Media, eventually};
 use vodscribe_player::clock::Player;
@@ -293,4 +293,26 @@ fn a_paused_seek_settles_once_its_frame_is_decoded_or_none_is_to_come() {
     heard.settled();
     assert!(!player.settling(), "no frame to come");
     assert_eq!((player.time(), player.shown()), (8.0, Some(5.0)));
+}
+
+/// A seek made while the one before it is still being decoded (a long run of
+/// frames up to its own) shows its frame, without waiting for the other's
+/// (decode.rs `Stream::recv_while`: "waited for only as long as it's
+/// `wanted`"; clock.rs `run`: "a decoder that hasn't given one stops now").
+#[test]
+fn a_seek_does_not_wait_for_the_frame_of_the_one_before_it() {
+    let dir = TempDir::new("seek-again");
+    let fake = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let heard = Heard::new(Player::open_file(fake.path(), &small(&dir, 10.0)).unwrap());
+    let player = &heard.player;
+    heard.until("the first frame", |p| p.shown() == Some(0.0));
+
+    let gate = Gate::new();
+    fake.holds_decodes(&gate);
+    player.seek(5.0);
+    gate.reached();
+    fake.works();
+    player.seek(2.0);
+    // The one at 0:05 is never decoded: its gate stays shut.
+    heard.until("the frame at 0:02", |p| p.shown() == Some(2.0));
 }
