@@ -9,7 +9,7 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::{FPS, Heard, TempDir, ffmpeg, numbered, or_skip, small};
@@ -353,4 +353,74 @@ fn video_slower_to_decode_than_to_play_keeps_near_the_time() {
     player.pause();
     let there = player.snap(player.time());
     heard.until("the frame where it's paused", |p| p.shown().is_some_and(|t| (t - there).abs() < 1e-6));
+}
+
+/// Two pieces, the second from a file with frames half as long, read only
+/// when it's first gone to: opening reads the first's.
+fn two_files(dir: &TempDir) -> (PathBuf, PathBuf, Media) {
+    let (one, two) = (small(dir, 2.0), dir.join("two.mp4"));
+    let mut media = Media::video(2.0);
+    let video = media.video.as_mut().unwrap();
+    (video.width, video.height, video.fps) = (64, 36, 60.0);
+    (one, two, media)
+}
+
+/// A seek into a file not read yet, on a drive that takes its time to answer,
+/// comes back at once, and lands on the frame showing there once it's read
+/// (clock.rs `Player::seek`: "once its file is read if that hasn't been, which
+/// isn't waited for"). It's made on the app's main thread: waited for, it
+/// froze the window.
+#[test]
+fn a_seek_into_a_file_not_read_yet_does_not_wait_for_it() {
+    let dir = TempDir::new("seek-unread");
+    let fake = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let (one, two, media) = two_files(&dir);
+    media.write(&two);
+    let timeline = Timeline::from_stretches(vec![stretch(&one, 0.0, 2.0, 0.0), stretch(&two, 2.0, 2.0, 0.0)]);
+    let heard = Heard::new(Player::open(fake.path(), timeline).unwrap());
+    let player = &heard.player;
+    heard.until("the first frame", |p| p.shown() == Some(0.0));
+
+    let gate = Gate::new();
+    fake.holds_details(&gate);
+    // In the second frame of its second second, which at 30 a second is the first.
+    let asked = 3.0 + 1.5 / 60.0;
+    std::thread::scope(|threads| {
+        let seek = threads.spawn(|| player.seek(asked));
+        gate.reached();
+        for _ in 0..200 {
+            if !seek.is_finished() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let back = seek.is_finished();
+        let at = back.then(|| (player.time(), player.settling()));
+        gate.open();
+        assert!(back, "it waited for the file to be read");
+        assert_eq!(at, Some((asked, true)), "it's there, its frame to come");
+    });
+    heard.until("the frame there", |p| p.shown().is_some_and(|t| (t - (3.0 + 1.0 / 60.0)).abs() < 1e-6));
+    assert!((player.time() - (3.0 + 1.0 / 60.0)).abs() < 1e-6, "the time is the frame's: {}", player.time());
+}
+
+/// A file that couldn't be read (its drive waking) is read again a little
+/// later, rather than black till the player is opened anew (clock.rs
+/// `UNREAD`).
+#[test]
+fn a_file_that_could_not_be_read_is_tried_again() {
+    let dir = TempDir::new("unread");
+    let fake = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let (one, two, media) = two_files(&dir);
+    let timeline = Timeline::from_stretches(vec![stretch(&one, 0.0, 2.0, 0.0), stretch(&two, 2.0, 2.0, 0.0)]);
+    let heard = Heard::new(Player::open(fake.path(), timeline).unwrap());
+    let player = &heard.player;
+    heard.until("the first frame", |p| p.shown() == Some(0.0));
+    player.seek(3.0);
+    heard.settled();
+    assert!(player.frame().is_none(), "black: there's no file");
+
+    media.write(&two);
+    std::thread::sleep(Duration::from_millis(2100));
+    player.seek(3.5);
+    heard.until("the frame there", |p| p.shown().is_some_and(|t| (t - 3.5).abs() < 1e-6));
 }

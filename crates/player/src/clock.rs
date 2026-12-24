@@ -79,6 +79,9 @@ struct State {
     /// nothing to show there: until it does, the time stands and the sound
     /// waits, so picture and sound start together.
     ready: bool,
+    /// This epoch is a seek into a file not read yet: where its frames are
+    /// isn't known, so the time is as asked till it is (`Inner::land`).
+    unread: bool,
 }
 
 impl State {
@@ -105,6 +108,7 @@ impl State {
         self.at = at;
         self.epoch += 1;
         self.ready = false;
+        self.unread = false;
         self.resume();
     }
 
@@ -255,6 +259,22 @@ fn snap(time: f64, fps: f64, duration: f64, start: Option<f64>) -> f64 {
     }
 }
 
+/// How long a file that couldn't be read stays so before it's tried again
+/// (its drive may be waking).
+const UNREAD: Duration = Duration::from_secs(2);
+
+/// What a file was found to hold (None: it couldn't be read), and when.
+struct Probed {
+    info: Option<Info>,
+    at: Instant,
+}
+
+impl Probed {
+    fn new(info: Option<Info>) -> Probed {
+        Probed { info, at: Instant::now() }
+    }
+}
+
 struct Inner {
     ffmpeg: PathBuf,
     /// The preview decoder (`Player::preview`), and what wakes its thread to read on.
@@ -267,8 +287,8 @@ struct Inner {
     /// What plays, and how many times it was changed (counted under its lock).
     timeline: Mutex<Timeline>,
     changes: AtomicU64,
-    /// What each file holds, as probed when first needed (None: couldn't be read).
-    sources: Mutex<HashMap<PathBuf, Option<Info>>>,
+    /// What each file holds, as probed when first needed (`Inner::info`).
+    sources: Mutex<HashMap<PathBuf, Probed>>,
     /// The loudness asked for, 0 to 1, as bits of an f32 (the output's own, once there is one).
     volume: Mutex<Arc<AtomicU32>>,
     state: Mutex<State>,
@@ -310,20 +330,49 @@ impl Inner {
         self.state.lock().unwrap().epoch == epoch && !self.quit.load(Ordering::Acquire)
     }
 
-    /// What `path` holds, probing it the first time.
+    /// What `path` holds, probing it the first time, however long its drive
+    /// takes: for the threads (what the app's own asks is answered from what's
+    /// known: `picture_at`).
     fn info(&self, path: &Path) -> Option<Info> {
-        if let Some(known) = self.sources.lock().unwrap().get(path) {
-            return known.clone();
+        if let Some(probed) = self.sources.lock().unwrap().get(path)
+            && (probed.info.is_some() || probed.at.elapsed() < UNREAD)
+        {
+            return probed.info.clone();
         }
         let info = decode::probe(&self.ffmpeg, path).ok();
-        self.sources.lock().unwrap().insert(path.to_path_buf(), info.clone());
+        self.sources.lock().unwrap().insert(path.to_path_buf(), Probed::new(info.clone()));
         info
     }
 
-    /// The picture of the file playing at `time`, if there's one.
+    /// The file playing at `time`, if there's one.
+    fn file_at(&self, time: f64) -> Option<PathBuf> {
+        Some(self.timeline.lock().unwrap().at(time)?.source.as_ref()?.path.clone())
+    }
+
+    /// The picture of the file playing at `time`, if there's one and it's been read.
     fn picture_at(&self, time: f64) -> Option<Picture> {
-        let source = self.timeline.lock().unwrap().at(time)?.source.clone()?;
-        self.info(&source.path)?.picture
+        let path = self.file_at(time)?;
+        self.sources.lock().unwrap().get(&path)?.info.as_ref()?.picture
+    }
+
+    /// Epoch `epoch` began at a time in a file not read yet (`State::unread`),
+    /// which has been now: it starts over from the frame showing there, if
+    /// that's not where it is. Whether it does.
+    fn land(&self, epoch: u64) -> bool {
+        let s = self.state.lock().unwrap();
+        if s.epoch != epoch || !s.unread {
+            return false;
+        }
+        let asked = s.at;
+        drop(s);
+        let time = self.snap(asked);
+        let mut s = self.state.lock().unwrap();
+        if s.epoch != epoch || time == asked {
+            return false;
+        }
+        s.restart(time);
+        self.wake.notify_all();
+        true
     }
 
     /// Where a seek to `time` lands (`Player::snap`).
@@ -376,13 +425,18 @@ impl Player {
         let info = decode::probe(ffmpeg, path)?;
         info.picture.context("no picture in the file")?;
         let duration = info.duration.context("the file's length isn't known")?;
-        let player = Player::open(ffmpeg, Timeline::file(path, duration))?;
-        player.inner.sources.lock().unwrap().insert(path.to_path_buf(), Some(info));
-        Ok(player)
+        let known = HashMap::from([(path.to_path_buf(), Probed::new(Some(info)))]);
+        Player::start(ffmpeg, Timeline::file(path, duration), known)
     }
 
-    /// Opens `timeline`, paused at its start.
+    /// Opens `timeline`, paused at its start: the file there is read first,
+    /// so its frame rate is known.
     pub fn open(ffmpeg: &Path, timeline: Timeline) -> Result<Player> {
+        Player::start(ffmpeg, timeline, HashMap::new())
+    }
+
+    /// The same, what some files hold `known` already.
+    fn start(ffmpeg: &Path, timeline: Timeline, known: HashMap<PathBuf, Probed>) -> Result<Player> {
         let inner = Arc::new(Inner {
             ffmpeg: ffmpeg.to_path_buf(),
             preview: Mutex::new(None),
@@ -390,7 +444,7 @@ impl Player {
             previewing: Mutex::new(()),
             timeline: Mutex::new(timeline),
             changes: AtomicU64::new(0),
-            sources: Mutex::default(),
+            sources: Mutex::new(known),
             volume: Mutex::new(Arc::new(AtomicU32::new(1f32.to_bits()))),
             state: Mutex::new(State {
                 playing: false,
@@ -402,6 +456,7 @@ impl Player {
                 output: false,
                 speed: 1.0,
                 ready: false,
+                unread: false,
             }),
             wake: Condvar::new(),
             frame: Mutex::new(None),
@@ -414,6 +469,9 @@ impl Player {
             decoding: AtomicBool::new(false),
             last_shown: Mutex::new(None),
         });
+        if let Some(path) = inner.file_at(0.0) {
+            inner.info(&path);
+        }
         let shared = inner.clone();
         let thread = std::thread::Builder::new().name("player".into()).spawn(move || run(&shared))?;
         let shared = inner.clone();
@@ -466,7 +524,8 @@ impl Player {
         self.inner.duration()
     }
 
-    /// The frame rate of what plays at `time` (the file's there), if known.
+    /// The frame rate of what plays at `time` (the file's there), if known: a
+    /// file not read yet isn't waited for.
     pub fn fps_at(&self, time: f64) -> Option<f64> {
         self.inner.picture_at(time).map(|p| p.fps)
     }
@@ -559,12 +618,16 @@ impl Player {
         self.inner.snap(time)
     }
 
-    /// Goes to the frame showing at `time`.
+    /// Goes to the frame showing at `time`: at once, or once its file is read
+    /// if that hasn't been, which isn't waited for.
     pub fn seek(&self, time: f64) {
-        let time = self.snap(time);
+        let file = self.inner.file_at(time);
+        let unread = file.is_some_and(|path| !self.inner.sources.lock().unwrap().contains_key(&path));
+        let time = if unread { time.clamp(0.0, self.duration()) } else { self.snap(time) };
         let mut s = self.inner.state.lock().unwrap();
         s.ended = false;
         s.restart(time);
+        s.unread = unread;
         self.inner.wake.notify_all();
     }
 
@@ -774,6 +837,8 @@ impl Previewer {
         if self.inner.quit.load(Ordering::Acquire) {
             return None;
         }
+        // Its file read, if it hasn't been: where its frames are is known then.
+        self.inner.info(&self.inner.file_at(time)?)?;
         let time = self.inner.snap(time);
         let stretch = self.inner.timeline.lock().unwrap().at(time)?.clone();
         let source = stretch.source.as_ref()?;
@@ -981,6 +1046,9 @@ fn run(inner: &Inner) {
         loop {
             let stretch = walk.stretch().clone();
             let picture = stretch.source.as_ref().and_then(|s| inner.info(&s.path)?.picture);
+            if first && inner.land(epoch) {
+                continue 'start;
+            }
             if stretch.source.is_none() && inner.waits_for_footage.load(Ordering::Acquire) {
                 wait_for_footage(inner, &walk, first);
                 continue 'start;

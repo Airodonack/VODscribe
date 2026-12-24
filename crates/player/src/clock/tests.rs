@@ -21,6 +21,7 @@ fn paused_at(at: f64) -> State {
         output: false,
         speed: 1.0,
         ready: true,
+        unread: false,
     }
 }
 
