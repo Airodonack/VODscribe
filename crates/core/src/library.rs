@@ -268,6 +268,9 @@ fn settle_file(
     // Clips and edits only: 0.7.1 made nothing else there.
     let clips = files.old_clips.as_deref().filter(|_| kind.what == "file");
     let placed = place(old, &(kind.folder)(files), &to, &files.local, clips)?;
+    if kind.what == "received file" && matches!(placed, Placed::There) {
+        one_name(old, &to, &files.received_incoming())?;
+    }
     Ok((placed, Some(ext)))
 }
 
@@ -314,6 +317,22 @@ fn place(old: &Path, folder: &Path, to: &Path, library: &Path, clips: Option<&Pa
     }
     std::fs::rename(&part, to)?;
     Ok(Placed::There)
+}
+
+/// Leaves a received file, there both where it arrived (`old`, in `incoming`)
+/// and in its place `to`, in its place alone: the app was killed giving it
+/// its second name before the first was gone (receive.rs `rename_new`), and
+/// the start would add the one that arrived again (`take_up`). The one the
+/// row records is what stays: the name in its place goes, then it's moved
+/// there; killed between, the next start moves it. Nothing if `old` isn't
+/// where files arrive (`arrived`: a folder of its own, so the two are never
+/// one name spelled two ways).
+fn one_name(old: &Path, to: &Path, incoming: &Path) -> Result<()> {
+    if arrived(old, incoming) && old.is_file() && to.is_file() {
+        std::fs::remove_file(to)?;
+        std::fs::rename(old, to)?;
+    }
+    Ok(())
 }
 
 /// A hard link from `from` at `to`; in a test that says so (`tests::NO_LINKS`),

@@ -827,6 +827,27 @@ fn a_link_in_the_library_to_the_users_file_is_not_taken_in() {
     );
 }
 
+/// A received file named by one path spelled two ways, the folder files are
+/// received into a link to the one they're kept in, is one file: it stays
+/// (library.rs `one_name`: "Nothing if `old` isn't where files arrive";
+/// `arrived`: "nor is `incoming` one, to a folder of the user's").
+#[cfg(unix)]
+#[test]
+fn a_received_file_whose_two_paths_are_one_name_stays() {
+    let (_root, paths) = new_library("settle-one-name");
+    let db = settled(Db::open_in(&paths).unwrap());
+    let vod = vod_in(&db, "v");
+    let kept = paths.source_received(vod, "mp4");
+    write(&kept, b"dropped");
+    let _ = fs::remove_dir_all(paths.received_incoming());
+    std::os::unix::fs::symlink(paths.received(), paths.received_incoming()).unwrap();
+    let named = paths.received_incoming().join(kept.file_name().unwrap());
+    db.set_source_path(vod, &named.to_string_lossy()).unwrap();
+    let db = settled(db);
+    assert_eq!(text(&kept), "dropped");
+    assert_eq!(db.vod(vod).unwrap().unwrap().source_path, Some(crate::db::shown(&kept)));
+}
+
 /// A file of the user's own that only looks like a moved library's received
 /// one stays where it is, its path kept: it isn't in a `media/received`
 /// folder, or is still there, though the library has a received file of

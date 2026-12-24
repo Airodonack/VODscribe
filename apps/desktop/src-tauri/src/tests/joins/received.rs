@@ -333,10 +333,11 @@ fn a_received_file_moved_as_the_app_was_killed_is_still_its_vods() {
 /// `take_up`: "adds each file received whole that a quit (or a crash) stopped
 /// before it was added").
 #[test]
-#[ignore = "disagreement: killed between a received file's new name and its old one's removal, it's added twice"]
 fn a_received_file_linked_as_the_app_was_killed_is_not_added_again() {
     let app = TestApp::new();
     let vod = received(&app, "Day 3.mp4");
     let app = killed_putting_in_place(app, &vod, "Day 3.mp4", true);
     assert_eq!(titles(&app), ["Day 3"], "added again");
+    assert!(kept(&app, &vod).is_file(), "its file went");
+    assert!(!app.paths().received_incoming().join("Day 3.mp4").exists(), "its first name stayed");
 }
