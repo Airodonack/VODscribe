@@ -1009,7 +1009,7 @@ pub fn list(paths: &Paths, db: &Db) -> Result<Listing> {
         listing.given_bytes += if file.id.is_some_and(|id| counted.insert(id)) { file.bytes } else { 0 };
     }
     let others = gathered(&found.stays);
-    listing.others = others.iter().filter(|s| !matches!(s.why, Why::Given | Why::Added)).map(Stays::shown).collect();
+    listing.others = others.iter().filter(|s| s.why != Why::Given).map(Stays::shown).collect();
     for file in &found.goes {
         let bytes = if file.part != Part::Clips || counted.insert(file.id) { file.bytes } else { 0 };
         listing.total += bytes;

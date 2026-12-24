@@ -175,6 +175,25 @@ fn a_video_added_by_another_path_stays() {
 }
 
 /// "What stays is said before it's confirmed (`list`) and after" (erase.rs):
+/// so is a clip's file that is also a video added from this computer, as
+/// 0.7.1's clips, linked into the clips folder, are where the user added one
+/// from the Videos folder.
+#[test]
+fn a_clips_file_the_user_added_too_is_said_before_as_after() {
+    let lib = library();
+    let (_, clip) = made_clip(&lib);
+    let original = lib.files.join("Best of.mp4");
+    std::fs::hard_link(&clip, &original).unwrap();
+    added(&lib.db, &original);
+    let listed = list(&lib.paths, &lib.db).unwrap();
+    assert_eq!((listed.blocked, listed.made), (vec![], 0));
+    let outcome = erase(&lib.paths, lib.db);
+    assert_eq!(said(&outcome), [(Why::Added, shown(&clip), 1)]);
+    assert_eq!(listed.others, outcome.stays);
+    assert!(clip.is_file() && original.is_file());
+}
+
+/// "What stays is said before it's confirmed (`list`) and after" (erase.rs):
 /// a folder that can't be looked in stays with what's in it, one of the
 /// app's or one further down, and it's said to.
 #[cfg(unix)]
