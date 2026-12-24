@@ -92,6 +92,24 @@ fn only_the_two_newest_copies_are_kept() {
     assert_eq!(copies_beside(&path), ["library-v1.sqlite", "library-v9.sqlite"], "the one just made and 9");
 }
 
+/// The copy an upgrade has just made stays, with the newest of the others,
+/// also when those are dated after it (db.rs `keep_before_upgrade`: "a clock
+/// that was ahead then, or is behind now, dates them after it").
+#[test]
+fn the_copy_just_made_stays_beside_ones_dated_after_it() {
+    let dir = crate::TempDir::new("copies-ahead");
+    let path = dir.join("library.sqlite");
+    older(&path, 1, TRANSCRIBED);
+    for (version, days) in [(3, 1), (9, 2)] {
+        let copy = dir.join(format!("library-v{version}.sqlite"));
+        std::fs::write(&copy, b"old").unwrap();
+        let made = SystemTime::now() + std::time::Duration::from_secs(days * 24 * 3600);
+        std::fs::File::options().write(true).open(&copy).unwrap().set_modified(made).unwrap();
+    }
+    drop(Db::open(&path).unwrap());
+    assert_eq!(copies_beside(&path), ["library-v1.sqlite", "library-v9.sqlite"], "the one just made and 9");
+}
+
 /// The copy a newer version kept as it marked the library is the only way
 /// back to the versions before, and stays (db.rs `copy_named`), however old
 /// it is. An upgrade keeps the two newest of the others beside it.

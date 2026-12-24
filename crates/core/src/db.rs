@@ -1366,7 +1366,8 @@ fn keep_before_upgrade(conn: &Connection, path: &Path, version: i32) -> Result<(
         }
     }
     made.with_context(|| format!("keep a copy of the library at {} before upgrading it", crate::tools::shown(&copy)))?;
-    // The newest kept, by when they were made (the one just made among them).
+    // The one just made kept, and the newest of the others, by when they were
+    // made: a clock that was ahead then, or is behind now, dates them after it.
     let mut copies: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)?
         .flatten()
         .filter_map(|e| {
@@ -1374,7 +1375,7 @@ fn keep_before_upgrade(conn: &Connection, path: &Path, version: i32) -> Result<(
             Some((e.metadata().ok()?.modified().ok()?, e.path()))
         })
         .collect();
-    copies.sort_by_key(|(made, _)| std::cmp::Reverse(*made));
+    copies.sort_by_key(|(made, path)| (*path != copy, std::cmp::Reverse(*made)));
     for (_, old) in copies.into_iter().skip(KEPT_COPIES) {
         let _ = std::fs::remove_file(old);
     }

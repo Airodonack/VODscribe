@@ -226,6 +226,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Kept videos show their whole waveform. One transcribed in part before its video was kept had none elsewhere, and a file replaced by another kept the old one's.
   - VODscribe starts on a newer library. A library a later version changed no longer keeps it from opening, and it says what doesn't work.
   - A failed upgrade leaves no copy. With too little room on the disk to copy your library first, the part copied stayed and kept it full.
+  - Upgrades always keep a library copy. With the computer's clock set back, one could delete the copy it had just made.
   - Libraries upgrade in any folder. On Linux, a new version couldn't open one in a folder whose name isn't UTF-8.
   - Macs need macOS 12.3 or later. On 12.0 to 12.2 VODscribe opened to an error; such a Mac is now asked to update macOS first.
   - Another Mac account can't block VODscribe. A program run by another account on the same Mac could keep it from opening.
