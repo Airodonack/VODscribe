@@ -49,7 +49,7 @@ pub fn save(dir: &Path, id: i64, ext: &str, bytes: &[u8]) -> Result<String> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let name = format!("{id}-{stamp}.{ext}");
     let part = dir.join(format!("{id}-{stamp}.part"));
-    if let Err(e) = fs::write(&part, bytes).and_then(|()| fs::rename(&part, dir.join(&name))) {
+    if let Err(e) = crate::fresh::write(&part, bytes).and_then(|()| fs::rename(&part, dir.join(&name))) {
         // What was written of it would keep a full disk full.
         let _ = fs::remove_file(&part);
         return Err(e.into());

@@ -453,7 +453,7 @@ pub fn download_verified(
     let part = dest.with_extension("part");
     let result = (|| -> Result<()> {
         let (body, _) = get(url, cancel)?;
-        let mut out = File::create(&part)?;
+        let mut out = crate::fresh::create_fresh(&part)?;
         let mut hasher = Sha256::new();
         // One byte past the size, to tell a longer file.
         let len = copy_hashed(body, &mut out, &mut hasher, 0, size.map(|s| s + 1), cancel, &mut on_progress)?;

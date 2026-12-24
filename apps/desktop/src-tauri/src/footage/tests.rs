@@ -32,7 +32,7 @@ use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use vodscribe_core::db::{ClipStatus, Vod};
-use vodscribe_core::testkit::{Gate, Media, eventually};
+use vodscribe_core::testkit::{Gate, Media, Theirs, eventually};
 
 use crate::testkit::{Folder, TestApp};
 
@@ -425,6 +425,28 @@ fn a_render_never_takes_another_vods_footage_from_a_clip_on_the_bar() {
     app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
     let video = app.clip_media(&app.made(edit));
     assert_eq!(video.cut_from.map(|(from, _)| from), Some(vod.info.url), "not of its piece's VOD");
+}
+
+/// A link where a VOD's details are kept for its fetches isn't taken for
+/// ones asked just now: the site is asked, the answer kept in place of the
+/// link, and the fetch comes in at the first try (footage.rs `ensure_as`:
+/// "A download it no longer serves asks again (`download_or_reprobe`), and
+/// so does a link there").
+#[test]
+fn a_link_where_a_vods_details_are_kept_fails_no_fetch() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    let info = app.paths().source_footage_info(vod.id);
+    let theirs = Theirs::new();
+    if !theirs.linked_at(&info) {
+        return;
+    }
+    open_edit(&app, app.edit_of(&[(vod.id, 10.0, 20.0)]));
+    eventually("its footage fetched", || !fetched(&app, vod.id).is_empty());
+    assert_eq!(fetched(&app, vod.id)[0]["error"], Value::Null);
+    theirs.untouched();
+    assert!(!info.is_symlink(), "still a link");
 }
 
 /// A fetch that fails tells the page why, and its last word is that none of

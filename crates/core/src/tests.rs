@@ -3,6 +3,7 @@
 use super::*;
 
 mod layout;
+mod links;
 
 #[test]
 fn a_file_placed_within_an_install() {

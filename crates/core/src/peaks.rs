@@ -84,7 +84,7 @@ pub fn save(dir: &Path, vod_id: i64, levels: &[u8]) -> Result<()> {
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let tag = format!("{}-{}", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed));
     let tmp = dir.join(format!("{vod_id}.peaks.{tag}.tmp"));
-    fs::write(&tmp, levels)?;
+    crate::fresh::write(&tmp, levels)?;
     fs::rename(&tmp, path(dir, vod_id)).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })?;

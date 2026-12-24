@@ -203,7 +203,7 @@ fn write_list<T: Serialize>(store: &Path, list: &[T]) {
     let part = store.with_extension("json.part");
     let written = serde_json::to_vec(list)
         .map_err(std::io::Error::other)
-        .and_then(|bytes| std::fs::write(&part, bytes))
+        .and_then(|bytes| vodscribe_core::fresh::write(&part, bytes))
         .and_then(|()| std::fs::rename(&part, store));
     if let Err(e) = written {
         eprintln!("keeping the files left to delete in {}: {e}", store.display());

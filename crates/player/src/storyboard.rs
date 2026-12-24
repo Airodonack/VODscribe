@@ -363,7 +363,7 @@ impl Writer {
         head.extend_from_slice(&layout.duration.to_le_bytes());
         // Written aside and renamed, so a reader never finds half a header.
         let aside = path.with_extension("sb-new");
-        std::fs::write(&aside, &head)?;
+        vodscribe_core::fresh::write(&aside, &head)?;
         std::fs::rename(&aside, path)?;
         let board = Storyboard::open(path)?;
         let mut file = File::options().write(true).open(path)?;

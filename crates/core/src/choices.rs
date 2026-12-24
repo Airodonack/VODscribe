@@ -68,7 +68,7 @@ pub fn keep(path: &Path, choices: &mut Choices, key: &str, value: &str) -> Resul
     choices.insert(key.to_string(), value.to_string());
     // Whole or not at all: a quit halfway through a write leaves the old file.
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(choices)?)?;
+    crate::fresh::write(&tmp, serde_json::to_string_pretty(choices)?)?;
     fs::rename(tmp, path)?;
     Ok(())
 }

@@ -71,6 +71,25 @@ fn the_list_of_files_left_is_kept_as_it_changes_and_goes_when_empty() {
     assert!(left.listed().is_empty());
 }
 
+/// A link where the list is written first (a library brought from elsewhere
+/// can hold one) is taken away, never written through (core fresh.rs,
+/// `write`: "in place of what's there").
+#[test]
+fn a_link_where_the_list_of_files_left_is_written_is_not_written_through() {
+    let dir = vodscribe_core::testkit::TempDir::new("files-store-link");
+    let paths = vodscribe_core::Paths::new(dir.to_path_buf());
+    let theirs = vodscribe_core::testkit::Theirs::new();
+    if !theirs.linked_at(&paths.leftovers().with_extension("json.part")) {
+        return;
+    }
+    let mut left = Leftovers::default();
+    left.keep_in(&paths);
+    left.add(&made(&dir, "clips/a.mp4", "a"));
+    theirs.untouched();
+    assert!(std::fs::read_to_string(paths.leftovers()).unwrap().contains("a.mp4"));
+    assert!(!paths.leftovers().is_symlink());
+}
+
 /// A file written anew at its path isn't left to delete (`writing`: "`path`
 /// is being written anew: it isn't left to delete"), and one that wasn't
 /// listed is no matter.

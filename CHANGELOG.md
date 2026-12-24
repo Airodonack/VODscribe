@@ -51,7 +51,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.
   - Open edits show new waveforms. A YouTube, Twitch or Kick VOD transcribed while an edit of it was open stayed without its waveform there.
   - Files missing a format say so. A VODscription file with no format or version is refused saying it has none, not "undefined" or "null".
-  - Making clips overwrites no linked files. In a library folder brought from elsewhere, a link where a clip or an edit's video is written is replaced, and the file it led to stays as it was.
+  - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.
   - A full disk keeps library pictures. A changed video's old picture stays until its new one is saved.
   - Remove says its clips are deleted. It said their files stayed in your Videos folder.

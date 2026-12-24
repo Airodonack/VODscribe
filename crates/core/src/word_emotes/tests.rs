@@ -370,6 +370,24 @@ fn whose_vod_it_is_not_kept_still_shows_its_emotes() {
     assert!(!providers.dir.join("kick-video-k5.channel.json").exists());
 }
 
+/// A link where a list is written before it's kept (a library brought from
+/// elsewhere can hold one) is taken away, never written through (fresh.rs,
+/// `write`: "in place of what's there").
+#[test]
+fn a_link_where_a_list_is_written_is_not_written_through() {
+    let providers = Providers::new("word-emotes-linked");
+    let theirs = crate::testkit::Theirs::new();
+    if !theirs.linked_at(&providers.dir.join("kick-video-k6.channel.part")) {
+        return;
+    }
+    providers.serves("https://kick.com/api/v2/channels/emotes-test-linked", json!({ "user_id": 128 }));
+    providers.serves("https://7tv.io/v3/users/kick/128", seven_account(&[seven("linkedHi", "l1", 0)]));
+    assert_eq!(providers.shown(&kick_vod("k6", "emotes-test-linked"), &["7tv"]), ["linkedHi l1/1x.webp"]);
+    theirs.untouched();
+    let kept = providers.dir.join("kick-video-k6.channel.json");
+    assert!(kept.is_file() && !kept.is_symlink());
+}
+
 // Each provider's emotes.
 
 /// 7TV gives the channel's active emote set and its global set, a

@@ -643,3 +643,19 @@ fn a_set_or_a_published_file_of_exactly_the_largest_size_is_read() {
     net.public("dl.vodscribe.com");
     downloaded_of(&net, "atlimit0001", MAX_FILE_BYTES).unwrap();
 }
+
+/// A link where the set is written before it's kept (a library brought from elsewhere can hold one) is taken away,
+/// never written through (fresh.rs, `write`: "in place of what's there").
+#[test]
+fn a_link_where_the_set_is_written_is_not_written_through() {
+    let lib = Library::new();
+    let theirs = crate::testkit::Theirs::new();
+    if !theirs.linked_at(&lib.cache().with_extension("part")) || !theirs.linked_at(&lib.cache().with_extension("etag"))
+    {
+        return;
+    }
+    keep(&lib.cache(), &published(), Some(&format!("\"{MD5_A}\""))).unwrap();
+    theirs.untouched();
+    assert!(!lib.cache().is_symlink());
+    assert!(load_kept(&lib.cache()).is_some(), "kept all the same");
+}

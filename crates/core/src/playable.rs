@@ -123,7 +123,7 @@ impl Playable {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(self)?)?;
+        crate::fresh::write(&tmp, serde_json::to_vec(self)?)?;
         fs::rename(tmp, path)?;
         Ok(())
     }

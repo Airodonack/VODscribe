@@ -6,6 +6,7 @@
 use super::*;
 use crate::testkit::{Media, TempDir, yt_dlp};
 use serde_json::json;
+use std::fs;
 
 /// What `parse_info` reads of yt-dlp's details `json`.
 fn info(json: Value) -> VodInfo {
@@ -267,6 +268,35 @@ fn a_download_the_site_refused_is_tried_again_from_a_fresh_lookup() {
     site.fake.refuses(&soured);
     let file = site.download().unwrap();
     assert_eq!(Media::read(&file).unwrap().cut_from, Some((site.url.to_string(), 0.0)));
+}
+
+/// A link among a download's files, or where its details are kept (a library
+/// brought from elsewhere can hold one), is taken away, never written
+/// through, while a part left by an earlier try stays to be carried on from
+/// (fetch.rs `download`: "A link among its files is taken away first, never
+/// written through."; fresh.rs, `write` and `clear_links`).
+#[test]
+fn a_link_among_a_download_s_files_is_not_written_through() {
+    let site = Site::new("fetch-link");
+    let theirs = crate::testkit::Theirs::new();
+    let beside = |name: &str| site.out.with_file_name(name);
+    let links = [site.info.clone(), beside("audio.m4a.part"), beside("audio.m4a.part-Frag1"), beside("audio.webm")];
+    for at in &links {
+        if !theirs.linked_at(at) {
+            return;
+        }
+    }
+    // Not this download's: another's file, which only begins as its do.
+    assert!(theirs.linked_at(&beside("audiobook.m4a")));
+    fs::write(beside("audio.f251.webm.part"), b"half").unwrap();
+    probe(&site.yt_dlp, site.url, &site.info, &AtomicBool::new(false)).unwrap();
+    theirs.untouched();
+    let file = site.download().unwrap();
+    theirs.untouched();
+    assert!(Media::read(&file).is_some() && !file.is_symlink());
+    assert!(links.iter().all(|at| !at.is_symlink()), "a link was left for yt-dlp to write through");
+    assert!(beside("audiobook.m4a").is_symlink(), "another's file went");
+    assert_eq!(fs::read(beside("audio.f251.webm.part")).unwrap(), b"half", "the part to carry on from");
 }
 
 /// A download the site refuses again is reported as refused, saying an

@@ -541,11 +541,13 @@ pub(crate) fn ensure_as(
     // What the site says of the VOD, asked once for a while rather than for
     // each section (a VOD playing asks for one every two minutes): kept
     // beside, outside this section's files. A download it no longer
-    // serves asks again (`download_or_reprobe`).
+    // serves asks again (`download_or_reprobe`), and so does a link there,
+    // which is never the app's.
     let info = paths.source_footage_info(vod_id);
-    let fresh = std::fs::metadata(&info)
-        .and_then(|m| m.modified())
-        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < INFO_FOR));
+    let fresh = std::fs::symlink_metadata(&info).is_ok_and(|m| {
+        let young = |at: std::time::SystemTime| at.elapsed().is_ok_and(|age| age < INFO_FOR);
+        m.is_file() && m.modified().is_ok_and(young)
+    });
     let selector =
         selector.map_or_else(|| clips::selector(Settings::load(&paths.settings()).video_height()), str::to_string);
     let wanted = fetch::Wanted::Section {
@@ -617,7 +619,7 @@ pub(crate) fn ensure_as(
             // while), then into place, only while the VOD's still there
             // (removing it deletes its footage, a part file too).
             let part = dir.join(format!("{name}.part.mkv"));
-            std::fs::rename(&file, &part).or_else(|_| std::fs::copy(&file, &part).map(|_| ()))?;
+            std::fs::rename(&file, &part).or_else(|_| vodscribe_core::fresh::copy(&file, &part).map(|_| ()))?;
             let db = state.db.lock().unwrap();
             if db.vod(vod_id)?.is_none() || db.is_gone(vod_id)? {
                 let _ = std::fs::remove_file(&part);

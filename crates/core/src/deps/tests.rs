@@ -238,3 +238,26 @@ fn a_canceled_install_leaves_nothing() {
         assert_eq!(files_in(&bin), Vec::<String>::new(), "{when}");
     }
 }
+
+/// A link where a program's download or the program itself is written (a
+/// library brought from elsewhere can hold one) is taken away, never written
+/// through (fresh.rs, `create_fresh`: "so an earlier entry can't redirect the
+/// write elsewhere").
+#[test]
+fn a_link_where_a_program_is_written_is_not_written_through() {
+    let net = Net::new();
+    for (archive, bytes) in [(Archive::Zip, zip_of(RELEASE)), (Archive::TarXz, tar_xz_of(RELEASE))] {
+        let dep = dep("ffmpeg", archive, "/bin/ffmpeg", &bytes, &net, &bytes);
+        let dir = crate::TempDir::new("deps-link");
+        let bin = dir.join("bin");
+        let theirs = crate::testkit::Theirs::new();
+        let new = managed_path(&bin, "ffmpeg").with_extension("new");
+        if !theirs.linked_at(&bin.join("ffmpeg.part")) || !theirs.linked_at(&new) {
+            return;
+        }
+        let program = install(&dep, &bin, &AtomicBool::new(false), |_| {}).unwrap();
+        theirs.untouched();
+        assert!(!program.is_symlink());
+        assert_eq!(fs::read(&program).unwrap(), b"the program");
+    }
+}

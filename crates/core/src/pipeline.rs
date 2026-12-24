@@ -138,13 +138,15 @@ pub fn audio_for(
 }
 
 /// Where VOD `vod`'s info JSON is (`Paths::source_info`), probed again
-/// first if it's older than its URLs last.
+/// first if it's older than its URLs last, or a link (never the app's, and
+/// gone once the download starts: `fresh::clear_links`).
 fn fresh_info(yt_dlp: &YtDlp, vod: &Vod, paths: &Paths, cancel: &AtomicBool) -> Result<PathBuf> {
     fs::create_dir_all(paths.work())?;
     let info = paths.source_info(vod.id);
-    let fresh = fs::metadata(&info)
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() < INFO_MAX_AGE);
+    let fresh = fs::symlink_metadata(&info).is_ok_and(|m| {
+        let young = |t| SystemTime::now().duration_since(t).unwrap_or_default() < INFO_MAX_AGE;
+        m.is_file() && m.modified().is_ok_and(young)
+    });
     if !fresh {
         fetch::probe(yt_dlp, &vod.info.url, &info, cancel)?;
     }

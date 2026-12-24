@@ -267,10 +267,10 @@ fn keep(cache: &Path, bytes: &[u8], etag: Option<&str>) -> Result<()> {
     }
     let _ = std::fs::remove_file(etag_path(cache));
     let part = cache.with_extension("part");
-    std::fs::write(&part, bytes)?;
+    crate::fresh::write(&part, bytes)?;
     std::fs::rename(&part, cache)?;
     if let Some(etag) = etag {
-        std::fs::write(etag_path(cache), etag)?;
+        crate::fresh::write(&etag_path(cache), etag)?;
     }
     Ok(())
 }

@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
 
+use crate::fresh::create_fresh;
 use crate::{Progress, net, tools};
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
@@ -185,7 +186,7 @@ fn unpack(dep: &Dep, archive: &Path, out: &Path, cancel: &AtomicBool) -> Result<
             });
             match index {
                 Some(i) => {
-                    io::copy(&mut zip.by_index(i)?, &mut File::create(out)?)?;
+                    io::copy(&mut zip.by_index(i)?, &mut create_fresh(out)?)?;
                     true
                 }
                 None => false,
@@ -207,7 +208,7 @@ fn unpack(dep: &Dep, archive: &Path, out: &Path, cancel: &AtomicBool) -> Result<
                 let mut entry = entry?;
                 let path = entry.path()?.to_string_lossy().into_owned();
                 if entry.header().entry_type().is_file() && is_member(&path, dep.member) {
-                    io::copy(&mut entry, &mut File::create(out)?)?;
+                    io::copy(&mut entry, &mut create_fresh(out)?)?;
                     return Ok(true);
                 }
             }

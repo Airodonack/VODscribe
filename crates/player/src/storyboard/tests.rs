@@ -54,6 +54,22 @@ fn written(dir: &Path, slots: u32, frames: &[(u32, f64)]) -> PathBuf {
     path
 }
 
+/// A link where a storyboard's header is written aside (a library brought
+/// from elsewhere can hold one) is taken away, never written through (core
+/// fresh.rs, `write`: "in place of what's there").
+#[test]
+fn a_link_where_a_storyboard_is_begun_is_not_written_through() {
+    let dir = TempDir::new("link");
+    let theirs = vodscribe_core::testkit::Theirs::new();
+    if !theirs.linked_at(&dir.0.join("a.sb-new")) {
+        return;
+    }
+    let file = written(&dir.0, 4, &[(0, 0.0)]);
+    theirs.untouched();
+    assert!(!file.is_symlink());
+    assert_eq!(Storyboard::open(&file).unwrap().frames.len(), 1);
+}
+
 /// The slots are filled halves first, then quarters and eighths, each slot
 /// once, so a frame near anywhere exists soon (storyboard.rs, module doc:
 /// "The slots are filled halves first (½, then ¼ and ¾, then the

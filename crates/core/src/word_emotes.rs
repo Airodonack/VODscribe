@@ -199,7 +199,7 @@ fn settle(path: &Path, fetched: Result<Vec<WordEmote>>) -> Vec<WordEmote> {
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let part = path.with_extension("part");
-    fs::write(&part, bytes)?;
+    crate::fresh::write(&part, bytes)?;
     fs::rename(&part, path)?;
     Ok(())
 }

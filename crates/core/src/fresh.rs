@@ -6,10 +6,10 @@
 //! What the app writes itself is a new file, never one opened there
 //! (`create_fresh`, `write`). A program is given a name to write to, which
 //! it opens itself: a link there is taken away just before it starts
-//! (`clear_link`), or any file there if the program never carries on from
-//! one (`remove`). That leaves the moment between the two, which only
-//! something running on this computer could use, not a folder that came
-//! with a link in it.
+//! (`clear_link`, `clear_links`), or any file there if the program never
+//! carries on from one (`remove`). That leaves the moment between the two,
+//! which only something running on this computer could use, not a folder
+//! that came with a link in it.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -45,6 +45,26 @@ pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
 pub fn clear_link(path: &Path) -> io::Result<()> {
     let odd = fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir());
     if odd { remove(path) } else { Ok(()) }
+}
+
+/// Takes away each link among the files a download to `stem` writes
+/// (`clear_link`): yt-dlp picks their names itself, `<stem>.` and then a
+/// format, `.part`, `.ytdl`… Its part files stay, for it to carry on from.
+pub fn clear_links(stem: &Path) -> io::Result<()> {
+    let (Some(dir), Some(stem)) = (stem.parent(), stem.file_name()) else { return Ok(()) };
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    // In any case: on Windows and macOS `CHAT-5.` is `chat-5.` too.
+    let begins = format!("{}.", stem.to_string_lossy()).to_lowercase();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().to_lowercase().starts_with(&begins) {
+            clear_link(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Copies file `from` to `to`, never through a link there.

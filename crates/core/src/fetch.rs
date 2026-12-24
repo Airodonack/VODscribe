@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -148,7 +147,7 @@ pub fn probe(yt_dlp: &YtDlp, url: &str, info_path: &Path, cancel: &AtomicBool) -
         }
         Err(e) => return Err(e),
     };
-    fs::write(info_path, raw)?;
+    crate::fresh::write(info_path, raw)?;
     Ok(info)
 }
 
@@ -282,7 +281,8 @@ pub const NO_YT_DLP: &str = "The video downloader isn't installed yet.";
 
 /// Downloads what's `wanted`, reporting a 0..1 fraction. Returns the path of
 /// the downloaded file. An interrupted download resumes, and a finished one is
-/// reused, when called again with the same `out_stem`.
+/// reused, when called again with the same `out_stem`. A link among its files
+/// is taken away first, never written through.
 pub fn download(
     yt_dlp: &YtDlp,
     info_path: &Path,
@@ -365,6 +365,7 @@ pub fn download(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::fresh::clear_links(out_stem)?;
     let mut child = tools::spawn(&mut cmd).context("start yt-dlp")?;
     let _tracked = child.track();
 

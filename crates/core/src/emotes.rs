@@ -49,7 +49,7 @@ pub fn get(url: &str, dir: &Path) -> Result<(Vec<u8>, &'static str)> {
     let Some(ext) = crate::thumbs::image_ext(&bytes) else { bail!("That emote isn't an image.") };
     fs::create_dir_all(dir)?;
     let part = dir.join(format!("{stem}.part"));
-    fs::write(&part, &bytes)?;
+    crate::fresh::write(&part, &bytes)?;
     fs::rename(&part, dir.join(format!("{stem}.{ext}")))?;
     Ok((bytes, crate::thumbs::ext_mime(ext)))
 }

@@ -1162,6 +1162,25 @@ fn a_youtube_chats_download_leaves_no_files() {
     assert_eq!(youtube.left(), 0, "stopped");
 }
 
+/// A link among the files yt-dlp writes a chat to, its fragments' too (a library brought from elsewhere can hold one),
+/// is taken away before it starts, never written through (fresh.rs, `clear_links`).
+#[test]
+fn a_link_among_a_youtube_chats_files_is_not_written_through() {
+    let youtube = YouTube::new();
+    youtube.serves_three();
+    let (db, id) = library_of(&youtube.info);
+    let theirs = crate::testkit::Theirs::new();
+    for name in ["live_chat.json.part", "live_chat.json.part-Frag1"] {
+        if !theirs.linked_at(&youtube.work.join(format!("chat-{id}.{name}"))) {
+            return;
+        }
+    }
+    assert!(youtube.fetched(&db, id).unwrap());
+    theirs.untouched();
+    assert_eq!(count(&db, id), 3);
+    assert_eq!(youtube.left(), 0, "a link was left for yt-dlp to write through");
+}
+
 /// A YouTube video that wasn't a livestream has no chat replay (chat.rs `fetch`: "False when the site has no chat
 /// replay for it (… or a YouTube video that wasn't a livestream)").
 #[test]

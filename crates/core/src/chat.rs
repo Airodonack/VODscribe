@@ -1069,6 +1069,8 @@ fn fetch_youtube(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    // yt-dlp's fragments too (`….json.part-Frag1`), never through a link there.
+    crate::fresh::clear_links(stem)?;
     let mut child = crate::tools::spawn(&mut cmd).context("start yt-dlp")?;
     let _tracked = child.track();
     let (tx, rx) = std::sync::mpsc::channel::<String>();

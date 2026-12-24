@@ -11,7 +11,7 @@ use std::time::Instant;
 use super::*;
 use crate::fetch::VodInfo;
 use crate::playable::Playable;
-use crate::testkit::{Ffmpeg, Gate, Library, Media, TempDir, said, yt_dlp};
+use crate::testkit::{Ffmpeg, Gate, Library, Media, TempDir, Theirs, said, yt_dlp};
 
 /// A library whose site's VODs are served by the fake yt-dlp, with the fake
 /// ffmpeg reading what a download holds.
@@ -254,6 +254,23 @@ fn details_looked_up_minutes_ago_are_used_as_they_are() {
     fs::write(site.lib.paths.source_info(vod.id), looked_up.to_string()).unwrap();
     let Source::Whole { path, .. } = site.find(&vod, 0.0, None, None).0.unwrap() else { panic!("not whole") };
     assert_eq!(Media::read(&path).unwrap().cut_from, Some((session, 0.0)));
+}
+
+/// A link where a download's details are kept isn't taken for ones looked
+/// up just now: they're looked up, in place of the link, and the download
+/// comes in at the first try (pipeline.rs `fresh_info`: "probed again first
+/// if it's older than its URLs last, or a link").
+#[test]
+fn a_link_where_details_are_kept_is_looked_up_again() {
+    let mut site = Site::new();
+    let vod = site.vod("youtube", "noa29qsTc4g");
+    let theirs = Theirs::new();
+    if !theirs.linked_at(&site.lib.paths.source_info(vod.id)) {
+        return;
+    }
+    let Source::Whole { path, .. } = site.find(&vod, 0.0, None, None).0.unwrap() else { panic!("not whole") };
+    assert_eq!(Media::read(&path).unwrap().cut_from, Some((vod.info.url.clone(), 0.0)));
+    theirs.untouched();
 }
 
 /// A VOD's whole audio stopped partway carries on from what's in when it's

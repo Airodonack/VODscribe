@@ -153,6 +153,32 @@ fn no_copy_no_upgrade() {
     assert_eq!(db.lines(vod.id).unwrap()[0].text, "the eagle has landed");
 }
 
+/// A link where SQLite keeps a file of its own beside the library, or beside
+/// the copy an upgrade keeps (a library brought from elsewhere can hold
+/// one), is taken away: never written through, and no reason not to open
+/// (db.rs `clear_links_beside`: "Windows' would write through it, and
+/// elsewhere the database wouldn't open").
+#[test]
+fn a_link_beside_the_library_is_not_written_through_and_it_opens() {
+    for name in ["library.sqlite", "library-v1.sqlite"] {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let dir = crate::TempDir::new("db-link");
+            let path = dir.join("library.sqlite");
+            older(&path, 1, TRANSCRIBED);
+            let theirs = crate::testkit::Theirs::new();
+            if !theirs.linked_at(&dir.join(format!("{name}{suffix}"))) {
+                return;
+            }
+            let db = Db::open(&path).unwrap_or_else(|e| panic!("{name}{suffix}: {e:#}"));
+            let vod = db.vods().unwrap().remove(0);
+            assert_eq!(db.lines(vod.id).unwrap()[0].text, "the eagle has landed");
+            drop(db);
+            theirs.untouched();
+            assert_eq!(copies_beside(&path), ["library-v1.sqlite"], "{name}{suffix}");
+        }
+    }
+}
+
 /// An upgrade is all or nothing: one that fails partway leaves the library
 /// at its version with every row as it was, so it upgrades whole once what
 /// stopped it is gone (db.rs `Db::open`: the pending migrations run between

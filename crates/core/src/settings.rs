@@ -364,7 +364,7 @@ impl Settings {
             Some(written) => serde_json::to_string_pretty(&written)?,
         };
         let tmp = path.with_extension("tmp");
-        fs::write(&tmp, text)?;
+        crate::fresh::write(&tmp, text)?;
         fs::rename(tmp, path)?;
         Ok(())
     }

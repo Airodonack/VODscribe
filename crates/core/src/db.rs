@@ -1285,6 +1285,17 @@ fn is_copy(name: &str) -> bool {
     name.strip_prefix("library-v").and_then(|n| n.strip_suffix(".sqlite")).is_some_and(|v| v.parse::<i32>().is_ok())
 }
 
+/// Takes away a link where SQLite keeps a file of its own beside the
+/// database at `path`: Windows' would write through it, and elsewhere the
+/// database wouldn't open. SQLite makes none itself.
+fn clear_links_beside(path: &Path) -> std::io::Result<()> {
+    ["-wal", "-shm", "-journal"].iter().try_for_each(|suffix| {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        crate::fresh::clear_link(Path::new(&file))
+    })
+}
+
 /// Copies the library at `path` (format `version`, open on `conn`) to
 /// `library-v<version>.sqlite` beside it before it's upgraded, whole and as
 /// it stands (VACUUM INTO), and removes all but the newest copies.
@@ -1292,6 +1303,7 @@ fn keep_before_upgrade(conn: &Connection, path: &Path, version: i32) -> Result<(
     let Some(dir) = path.parent().filter(|_| path.is_file()) else { return Ok(()) };
     let copy = dir.join(format!("library-v{version}.sqlite"));
     let _ = std::fs::remove_file(&copy);
+    clear_links_beside(&copy)?;
     let made = conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()]).and_then(|_| {
         // VACUUM INTO doesn't carry the format's number over.
         Connection::open(&copy)?.execute_batch(&format!("PRAGMA user_version = {version};"))
@@ -1910,6 +1922,7 @@ impl Db {
     }
 
     fn open_inner(path: &Path, files: crate::Paths) -> Result<Self> {
+        clear_links_beside(path)?;
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         // A test's waits as long, but not on a library whose app has quit.

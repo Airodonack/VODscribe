@@ -128,3 +128,22 @@ fn an_image_larger_than_any_emote_is_refused() {
     assert!(get(&url, &dir).is_err());
     assert_eq!(kept(&dir).len(), 1, "only the first");
 }
+
+/// A link where an image is written before it's kept (a library brought from
+/// elsewhere can hold one) is taken away, never written through (fresh.rs,
+/// `write`: "in place of what's there").
+#[test]
+fn a_link_where_an_emote_is_written_is_not_written_through() {
+    let url = link("linked");
+    let dir = crate::TempDir::new("emotes-linked");
+    let theirs = crate::testkit::Theirs::new();
+    let stem = net::hex(&Sha256::digest(url.as_bytes())[..16]);
+    if !theirs.linked_at(&dir.join(format!("{stem}.part"))) {
+        return;
+    }
+    let net = Net::new();
+    net.serves(&url, PNG);
+    get(&url, &dir).unwrap();
+    theirs.untouched();
+    assert!(!dir.join(format!("{stem}.png")).is_symlink());
+}

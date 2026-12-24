@@ -111,7 +111,7 @@ pub fn load(path: &Path) -> Timeline {
 
 pub fn save(path: &Path, timeline: &Timeline) -> Result<()> {
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(timeline)?)?;
+    crate::fresh::write(&tmp, serde_json::to_string_pretty(timeline)?)?;
     fs::rename(tmp, path)?;
     Ok(())
 }
