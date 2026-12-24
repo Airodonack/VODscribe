@@ -209,6 +209,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Settings knows too small graphics cards. One with under 4 GB was offered the GPU add-on, then said to be busy with something else, as was any card while VODscribe itself transcribed with it.
   - Small choices aren't forgotten. The volume, the speed, which columns show and the like could be, after a power cut, a full disk, or a start that couldn't read them.
   - Delete all videos says what's still coming. A VOD being transcribed from its downloaded video goes on downloading it, and Settings didn't say so.
+  - The GPU stays chosen with its add-on. Remove GPU add-on, refused while a VOD was transcribed with it, switched to the processor all the same.
   - Settings says why something didn't work. Repair, Delete all downloaded videos, Delete fetched video and Open folder gave the reason only in Transcription.
   - Settings names both folders on Windows. Your clips and videos aren't in the library's folder there, the only one Settings › Privacy showed.
   - Canceling setup leaves no broken ffmpeg. Canceled as ffmpeg was unpacked, setup kept the piece it had, and nothing played, transcribed or rendered until Repair.

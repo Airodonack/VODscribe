@@ -280,8 +280,13 @@
       : "Remove the GPU add-on? VODs will be transcribed with the processor.";
     if (!(await ask(question, "Remove", "Keep"))) return;
     error = null;
-    if (device === "gpu") await choose("cpu");
-    await api.removeGpuPack().catch((e) => (error = String(e)));
+    try {
+      await api.removeGpuPack();
+      // Only once it's gone: refused, as while a VOD is transcribed with it, the GPU stays chosen.
+      if (device === "gpu") await choose("cpu");
+    } catch (e) {
+      error = String(e);
+    }
     await refresh();
   }
 
