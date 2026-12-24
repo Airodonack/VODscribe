@@ -2,8 +2,8 @@
 //! edits, kept only while an edit uses it, what Settings › Storage says it
 //! takes and deletes at once (`footage_bytes`, `clear_footage`), the
 //! queue's word to the page on each fetch, a fetch stopped by a removal, a
-//! clip waiting behind one, what the start fetches again, and a VOD's frame
-//! from its footage (`vod_frame`).
+//! clip waiting behind one, what the start fetches again, a VOD's frame
+//! from its footage (`vod_frame`), and a video on a drive that doesn't answer.
 //!
 //! A section's last use is the file's own date, which the app's tidying
 //! reads against the system clock (core footage.rs `tidy`), so a test sets
@@ -29,11 +29,13 @@
 use super::*;
 
 use std::io::{Seek, SeekFrom, Write};
+use std::path::Path;
 use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use vodscribe_core::db::{ClipStatus, Vod};
 use vodscribe_core::testkit::library::beside;
+use vodscribe_core::testkit::tools::{At, hold_at};
 use vodscribe_core::testkit::{Gate, Media, Theirs, eventually};
 
 use crate::testkit::{Folder, TestApp};
@@ -577,6 +579,34 @@ fn a_files_frame_comes_from_the_file() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     assert!(is_jpeg(&vod_frame(&app, vod.id, 30.0)));
+}
+
+/// An edit whose video is on a drive that doesn't answer opens after a
+/// moment, the video taken for away, and the app quits (core looks.rs:
+/// "Here it's waited for only so long"): neither waits till it answers.
+#[test]
+fn a_drive_that_doesnt_answer_holds_up_neither_an_edit_nor_the_quit() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    let answers = Gate::new();
+    hold_at(At::Look, Path::new(&vod.source_path.unwrap()), &answers);
+    let handle = app.handle().clone();
+    let opening =
+        std::thread::spawn(move || tauri::async_runtime::block_on(crate::edits::get_edit(handle, edit)).is_ok());
+    // The drive's asked, and the library held till it answers.
+    answers.reached();
+    let handle = app.handle().clone();
+    let quitting = std::thread::spawn(move || crate::quit(&handle));
+    crate::testkit::checked_then(
+        || {
+            eventually("the edit is open", || opening.is_finished());
+            eventually("the app has quit", || quitting.is_finished());
+        },
+        || answers.open(),
+    );
+    assert!(opening.join().unwrap(), "the edit didn't open");
+    quitting.join().unwrap();
 }
 
 /// The page hears how far a fetch is while it downloads, not only once it's

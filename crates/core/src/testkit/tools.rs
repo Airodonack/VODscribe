@@ -284,6 +284,17 @@ pub enum At {
     /// A check for VODscriptions, for a settings file: the pause between
     /// two VODs' requests over, before it reads whether asking is on.
     CheckPause,
+    /// A look at a file of the user's (`looks::at`), as at one on a drive
+    /// that doesn't answer; it's given up after `HELD_PATIENCE`.
+    Look,
+}
+
+/// How long a look held (`At::Look`) is waited for.
+pub const HELD_PATIENCE: Duration = Duration::from_millis(500);
+
+/// How long a look at `path` is waited for, if a test holds it.
+pub(crate) fn patience(path: &Path) -> Option<Duration> {
+    held().iter().any(|(a, p, _)| *a == At::Look && p == path).then_some(HELD_PATIENCE)
 }
 
 /// The gates held at points of the library's own code (`hold_at`), with

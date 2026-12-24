@@ -24,6 +24,8 @@ One module per subject.
 - [`youtube`](youtube): youtube's tests.
 - `local.rs`: files on this computer, read in place.
 - [`local`](local): its tests.
+- `looks.rs`: looks at the user's files that a drive may not answer, given up after a while.
+- [`looks`](looks): its tests.
 - `pipeline.rs`: gets a stretch's audio and runs the worker on it.
 - [`pipeline`](pipeline): pipeline's tests.
 - `audio.rs`: decodes any media to 16 kHz mono with ffmpeg; reads the raw sound ffmpeg writes, with silence where the file has none.

@@ -27,6 +27,7 @@ pub mod kick;
 pub mod layers;
 pub mod library;
 pub mod local;
+pub mod looks;
 pub mod mkv;
 pub mod model;
 pub mod mp4;

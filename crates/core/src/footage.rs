@@ -19,6 +19,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::db::{CLIP_COLUMNS, CLIP_JOIN, Clip, Db, Vod, clip_from_row};
 use crate::edits::spans;
+use crate::looks::{self, Seen};
 use crate::{local, tools};
 
 /// How much more of the VOD a section holds than asked, either side.
@@ -108,7 +109,8 @@ pub fn is_kept(vod: &Vod) -> bool {
 /// keeping what clips use (`Db::set_gone`), or it's a file on this computer
 /// that isn't where it was (deleted or moved outside the app), as a kept
 /// stretch's own can be (`is_kept`). Only when that's sure
-/// (`gone::is_gone`): a drive that's away (unmounted, unplugged) loses nothing.
+/// (`gone::is_gone`): a drive that's away (unmounted, unplugged, not
+/// answering: `looks::at`) loses nothing.
 pub fn lost(db: &Db, vod_id: i64) -> bool {
     if db.is_gone(vod_id).unwrap_or(false) {
         return true;
@@ -123,14 +125,17 @@ pub fn lost(db: &Db, vod_id: i64) -> bool {
     } else {
         vod.source_path
     };
-    only.is_some_and(|path| crate::gone::is_gone(db.files(), Path::new(&path)))
+    only.is_some_and(|path| {
+        let path = Path::new(&path);
+        looks::at(path) != Seen::Away && crate::gone::is_gone(db.files(), path)
+    })
 }
 
 /// Where VOD `vod_id`'s footage is here; none if the VOD is gone.
 fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
     let Some(vod) = db.vod(vod_id)? else { return Ok(None) };
     let own = vod.source_path.clone().or(db.media_path(vod_id)?);
-    if let Some(path) = own.map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(path) = own.map(PathBuf::from).filter(|p| looks::at(p) == Seen::File) {
         return Ok(Some(Here::Own(path)));
     }
     let mut files: Vec<(f64, f64, Source)> = Vec::new();

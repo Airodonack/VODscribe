@@ -22,6 +22,7 @@ use serde::Serialize;
 use tauri::{Manager, State};
 use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Db, Vod};
+use vodscribe_core::looks::{self, Seen};
 use vodscribe_core::playable::Playable;
 use vodscribe_core::settings::Settings;
 use vodscribe_core::stretches::Stretch;
@@ -237,9 +238,10 @@ impl Videos {
     }
 }
 
-/// Whether the file of VOD `id`'s kept video is where it was.
+/// Whether the file of VOD `id`'s kept video is where it was; not on a drive
+/// that doesn't answer (`looks::at`).
 pub(crate) fn is_here(db: &Db, id: i64) -> bool {
-    db.media_path(id).ok().flatten().is_some_and(|file| Path::new(&file).is_file())
+    db.media_path(id).ok().flatten().is_some_and(|file| looks::at(Path::new(&file)) == Seen::File)
 }
 
 /// VOD `id` is opened, to play from its file: if that's a kept video that's
