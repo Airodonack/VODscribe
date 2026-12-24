@@ -21,7 +21,7 @@
     oncancel?: () => void;
   } = $props();
 
-  const mb = (bytes: number) => Math.round(bytes / 1e6).toLocaleString();
+  const mb = (bytes: number) => Math.round(bytes / 1e6).toLocaleString("en-US");
   let downloading = $derived(!!progress?.step.startsWith("Downloading") && progress.file_done > 0);
 </script>
 

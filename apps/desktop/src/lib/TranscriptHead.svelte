@@ -218,7 +218,7 @@
         class="muted chat-status"
         class:count={vod?.chat !== "pending" && vod?.chat !== "none" && vod?.chat !== "failed" && !chatError}
         title={vod?.chat === "pending"
-          ? `Fetching chat: ${chatCount.toLocaleString()} message${chatCount === 1 ? "" : "s"} so far`
+          ? `Fetching chat: ${chatCount.toLocaleString("en-US")} message${chatCount === 1 ? "" : "s"} so far`
           : undefined}
       >
         {#if vod?.chat === "pending"}
@@ -232,14 +232,14 @@
           <!-- What was fetched stays, and Try again carries on from where it stopped. -->
           <span
             class="error-text"
-            title={`${vod.chat_error ?? "The chat fetch failed"}${chatCount > 0 ? `. ${chatCount.toLocaleString()} message${chatCount === 1 ? "" : "s"} fetched before it stopped; Try again fetches the rest.` : ""}`}
+            title={`${vod.chat_error ?? "The chat fetch failed"}${chatCount > 0 ? `. ${chatCount.toLocaleString("en-US")} message${chatCount === 1 ? "" : "s"} fetched before it stopped; Try again fetches the rest.` : ""}`}
             >{chatCount > 0 ? "Chat stopped partway" : "Couldn't fetch chat"}{chatWhy ? `: ${chatWhy}` : ""}</span
           >
           {@render again(vod.id)}
         {:else if chatError}
           <span class="error-text">{chatError}</span>
         {:else if chatRead}
-          {chatCount.toLocaleString()} message{chatCount === 1 ? "" : "s"}
+          {chatCount.toLocaleString("en-US")} message{chatCount === 1 ? "" : "s"}
         {/if}
       </span>
       <button

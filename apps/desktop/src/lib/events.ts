@@ -121,7 +121,7 @@ export function eventName(kind: EventKind, platform: string): string {
 
 /** The badge on an event message: "Sub", "Gifted 5", "1,000 KICKs", "Super Chat". */
 export function eventBadge(message: ChatLine, platform: string): string | null {
-  const n = message.amount?.toLocaleString();
+  const n = message.amount?.toLocaleString("en-US");
   const youtube = platform === "youtube";
   switch (message.kind) {
     case "sub":

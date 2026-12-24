@@ -117,6 +117,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Event badges in chat are readable. On a Kick VOD in the light theme, a sub's or gift's was pale green on pale green.
   - macOS 12 shows readable chat names. A name in a very light or very dark color could hardly be seen, and is now in the text's color.
   - Layers color their messages on macOS 12. A message a layer matched was tinted pink, whatever the layer's color.
+  - Large numbers are written the English way. On a German computer, 1,234 chat messages read as 1.234 in an English sentence.
   - Hebrew and Arabic names keep their place. A chat message starting with a number showed the number before the name.
   - Speakers' names are easier to read. With a VODscription, their colors were too light on the light theme and too dark on the dark one.
   - Hidden marks can always be shown again. A video file had no Timeline button to do it with, and an edit's counted none.

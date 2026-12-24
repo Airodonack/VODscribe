@@ -1415,7 +1415,7 @@
               {/each}
               {#if win && win.total > win.messages.length}
                 <button class="link accent more" onclick={() => expand(row)} disabled={loading.has(key)}
-                  >{(win.total - win.messages.length).toLocaleString()} more</button
+                  >{(win.total - win.messages.length).toLocaleString("en-US")} more</button
                 >
               {/if}
             </div>
