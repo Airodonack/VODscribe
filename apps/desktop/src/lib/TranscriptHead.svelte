@@ -161,7 +161,11 @@
           tabindex={tabs.open === "annotations" ? 0 : -1}
           disabled={!tabs.enabled}
           use:restOver={() => tabs.onnear?.()}
-          title={tabs.enabled ? undefined : "No chapters or highlights here"}
+          title={tabs.enabled
+            ? undefined
+            : named.length
+              ? "Its chapters and highlights are hidden: show them from Timeline"
+              : "No chapters or highlights here"}
           onclick={() => tabs.onopen("annotations")}
           onkeydown={onSwitchKey}>{tabs.label}</button
         >

@@ -486,18 +486,6 @@
         {/each}
       </section>
     {/if}
-
-    <!-- Until its marks are read, there's nothing to say of them. -->
-    {#if mine && cuts.read && !chapters.length && !highlights.length}
-      <!-- Some there, but the Timeline panel's Marks toggles hide them all. -->
-      {#if cuts.all.some((m) => m.kind === "chapter" || m.kind === "highlight")}
-        <p class="muted empty">
-          Its chapters and highlights are hidden: show them from Timeline, above the transcript.
-        </p>
-      {:else}
-        <p class="muted empty">This VOD has no chapters or highlights.</p>
-      {/if}
-    {/if}
   </div>
 </aside>
 
@@ -874,10 +862,5 @@
   .vod-review {
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
-  }
-
-  .empty {
-    padding: 16px 14px;
-    font-size: 13px;
   }
 </style>

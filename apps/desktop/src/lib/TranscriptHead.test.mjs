@@ -64,11 +64,11 @@ const stream = { ...file, platform: "twitch", chat: "done", channel: "ada" };
 
 /**
  * The header of `vod` (null: an edit's, of `of`) with `marks` on its timeline, as text, and its buttons'.
- * @param {any} vod @param {any[]} marks @param {boolean} hasChat @param {any} [of]
+ * @param {any} vod @param {any[]} marks @param {boolean} hasChat @param {any} [of] @param {any} [tabs]
  */
-function head(vod, marks, hasChat, of = vod) {
+function head(vod, marks, hasChat, of = vod, tabs = null) {
   /** @type {any} */ (globalThis).open = { kind: vod ? "vod" : "edit", id: vod?.id ?? 3, marks };
-  const props = { vod, timelineVod: of, hasChat, named: marks, lineCount: 0, chatCount: 0, chatProgress: null };
+  const props = { vod, timelineVod: of, hasChat, named: marks, tabs, lineCount: 0, chatCount: 0, chatProgress: null };
   const none = new Map();
   const { body } = render(/** @type {any} */ (Head), {
     props: { ...props, chatError: null, showChat: false, noChat: false, emotes: none, counts: none, eventCounts: none },
@@ -78,7 +78,11 @@ function head(vod, marks, hasChat, of = vod) {
       .replace(/<[^>]*>/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-  return { text: plain(body), buttons: [...body.matchAll(/<button[^>]*>(.*?)<\/button>/gs)].map((b) => plain(b[1])) };
+  return {
+    html: body,
+    text: plain(body),
+    buttons: [...body.matchAll(/<button[^>]*>(.*?)<\/button>/gs)].map((b) => plain(b[1])),
+  };
 }
 
 test("a file without chat has the Timeline button once it has marks, to show hidden ones again", () => {
@@ -98,4 +102,15 @@ test("with chat, the panel has the marks, the events and the layers", () => {
 test("an edit's panel counts the edit's own marks, which are what it hides", () => {
   const { buttons } = head(null, [chapter, { ...highlight, source: "annotations" }], true, stream);
   assert.deepEqual(buttons.slice(1, 4), ["Timeline", "Your marks 1", "Imported marks 1"]);
+});
+
+test("the switch to the chapters and highlights, greyed, says whether there are none or they're hidden", () => {
+  /** What the greyed segment says, with `marks` on the timeline and none shown. @param {any[]} marks */
+  const greyed = (marks) => {
+    const tabs = { open: "transcript", label: "Chapters", enabled: false, onopen() {} };
+    const { html } = head(file, marks, false, file, tabs);
+    return html.match(/<button[^>]*id="tab-annotations"[^>]*>/)?.[0].match(/title="([^"]*)"/)?.[1];
+  };
+  assert.equal(greyed([]), "No chapters or highlights here");
+  assert.equal(greyed([chapter]), "Its chapters and highlights are hidden: show them from Timeline");
 });
