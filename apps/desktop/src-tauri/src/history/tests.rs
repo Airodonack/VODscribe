@@ -412,6 +412,26 @@ fn an_undo_that_cant_be_put_back_is_refused_and_kept_to_try_again() {
     app.made(clip.id);
 }
 
+/// A change that couldn't be recorded (a damaged mark in the library: what the
+/// VOD had can't be read) leaves nothing to undo, rather than an undo of the
+/// change before it, which would take both away (history.rs `record`: "with
+/// this change left out of it, undoing the one before would take back both").
+#[test]
+fn a_change_that_cant_be_recorded_leaves_none_before_it_to_undo() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    add_cut(&app, vod, 10.0);
+    let library = vodscribe_core::testkit::library::beside(&app.paths().db());
+    library.execute_batch("UPDATE marks SET text = x'00'").unwrap();
+    add_cut(&app, vod, 20.0);
+    library.execute_batch("UPDATE marks SET text = NULL").unwrap();
+    assert_eq!(undo_in(&app, vod_view(vod)), Ok(Value::Null));
+    assert_eq!(marks(&app, vod), [10.0, 20.0]);
+    add_cut(&app, vod, 30.0);
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Cut added"), "nothing to undo from then on");
+    assert_eq!(marks(&app, vod), [10.0, 20.0]);
+}
+
 /// The most changes undo keeps for a document is 200: the oldest beyond
 /// that go (history.rs `KEEP`: "The most changes kept for each document").
 #[test]

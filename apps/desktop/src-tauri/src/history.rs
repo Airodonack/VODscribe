@@ -244,14 +244,19 @@ impl History {
     }
 
     /// Records a change to `doc` (`label`), from `before` to what it holds now;
-    /// nothing if it didn't change. Takes back what could be redone of it.
+    /// nothing if it didn't change. Takes back what could be redone of it. If
+    /// either couldn't be read, its history is forgotten: with this change left
+    /// out of it, undoing the one before would take back both.
     pub(crate) fn record(&self, db: &Db, doc: Doc, label: &'static str, before: Option<Snapshot>) {
         self.record_moving(db, doc, label, None, before);
     }
 
     /// `record`, for a change that moves something (`Moved`).
     fn record_moving(&self, db: &Db, doc: Doc, label: &'static str, moved: Option<Moved>, before: Option<Snapshot>) {
-        let (Some(mut before), Ok(Some(after))) = (before, snapshot(db, doc)) else { return };
+        let (Some(mut before), Ok(Some(after))) = (before, snapshot(db, doc)) else {
+            eprintln!("{doc:?}: “{label}” can't be undone, nor what came before it, as it couldn't be read");
+            return self.forget(doc);
+        };
         if before == after {
             return;
         }
