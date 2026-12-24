@@ -14,6 +14,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Closing the player no longer stalls. Closing a VOD or switching to another while a timeline thumbnail loaded froze the window briefly, about a quarter second on some videos.
   - Paused seeks show the new time. Moving the playhead of a paused video could leave the time by Play at the frame before, though the picture had moved.
   - Videos added at launch keep thumbnails. A video added in the first moments after VODscribe started could lose the thumbnails shown when scrubbing its timeline.
+  - Newly fetched video gets its thumbnails. Video that came in while a VOD's other thumbnails were being made had none until you pointed at it again.
   - Chapters in removed stretches still show. A chapter whose start was taken out of an edit with Remove now starts where the next piece begins.
   - Deleting fetched video spares unfinished clips. A clip being made or waiting its turn could fail, for good if its site no longer had the VOD.
   - Old edits' hidden jumps become splits. Lines struck out in 0.4 are taken out of the edit, its piece split there, so each part can be moved and trimmed.

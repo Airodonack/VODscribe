@@ -81,13 +81,18 @@ impl Storyboards {
         Ok(())
     }
 
-    /// Makes VOD `id`'s storyboards, after those asked for already.
+    /// Makes VOD `id`'s storyboards, after those asked for already. Asked
+    /// for while its job runs, they're gone through again after it: that job
+    /// may have listed the VOD's files before the one this is for was there.
     pub(crate) fn push(&self, id: i64) {
-        self.jobs.push_new(id, |&j| j == id);
+        self.jobs.push_once(id, |&j| j == id);
     }
 
-    /// Makes VOD `id`'s storyboards next: it's open.
+    /// Makes VOD `id`'s storyboards next: it's open. After its job running,
+    /// if it is, as `push`.
     pub(crate) fn push_front(&self, id: i64) {
+        self.push(id);
+        // To the front, unless it has just begun.
         self.jobs.push_front(id, |&j| j == id);
     }
 

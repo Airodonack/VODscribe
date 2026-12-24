@@ -301,6 +301,32 @@ fn a_footage_section_has_its_own_storyboard_and_shows_its_vods_moments() {
     assert_eq!(shown(&app, vod_doc(vod.id), 25.5, 0.0), Some((25.0, 16.0)));
 }
 
+/// A section that comes in while the VOD's other storyboards are made, and is
+/// pointed at then, has its own made after them, with no need to point again
+/// (storyboards.rs `Storyboards::push`: "Asked for while its job runs,
+/// they're gone through again after it").
+#[test]
+fn a_storyboard_asked_for_while_the_vods_others_are_made_is_made_after_them() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "x", "Their stream", 120.0);
+    let section = |from: f64, to: f64| {
+        let name = vodscribe_core::footage::section_stem(vod.id, from, to);
+        let path = app.paths().source_footage().join(format!("{name}.mkv"));
+        Media { container: "matroska".into(), ..Media::video(to - from) }.write(&path);
+        path
+    };
+    let first = section(9.0, 29.0);
+    let reading = Gate::new();
+    app.ffmpeg.holds_details(&reading);
+    app.invoke("set_view", json!({ "view": vod_doc(vod.id) })).unwrap();
+    reading.reached();
+    let second = section(60.0, 90.0);
+    assert_eq!(shown(&app, vod_doc(vod.id), 75.0, 0.0), None, "made already");
+    reading.open();
+    board_of(&app, vod.id, &first);
+    board_of(&app, vod.id, &second);
+}
+
 /// A clip's file has a storyboard of its own too (storyboards.rs, module
 /// doc: "of the footage on this computer: a file added, a video kept, a
 /// fetched section, a clip's file").
