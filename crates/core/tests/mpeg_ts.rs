@@ -65,6 +65,34 @@ impl Files {
             .then_some(path)
     }
 
+    /// `end` seconds (45 at most) of a source at 60 fps with a keyframe each
+    /// `gop` frames, its times from each of `jumps` on that many seconds ahead
+    /// (behind, if less than 0), as where a recorder left out an ad break or
+    /// lost the stream.
+    fn jumping(&self, name: &str, gop: &str, jumps: &[(i32, f64)], end: i32) -> PathBuf {
+        let mut whole = Vec::new();
+        let ends = jumps.iter().map(|&(at, _)| at).chain([end]);
+        for ((from, ahead), to) in [(0, 0.0)].iter().chain(jumps).zip(ends) {
+            let picture =
+                format!("color=black:s={WIDTH}x{HEIGHT}:r=60:d=45,format=yuv420p,{BARCODE},trim=start={from}:end={to}");
+            let sound = format!("{},atrim=start={from}:end={to}", SWEEP.replace("d=20", "d=45"));
+            let part = self.0.join("part.ts");
+            let made = Command::new("ffmpeg")
+                .args(["-hide_banner", "-nostdin", "-v", "error", "-y"])
+                .args(["-f", "lavfi", "-i", &picture, "-f", "lavfi", "-i", &sound])
+                .args(["-c:v", "libx264", "-preset", "ultrafast", "-sc_threshold", "0", "-g", gop, "-c:a", "aac"])
+                .args(["-copyts", "-muxdelay", "0", "-muxpreload", "0"])
+                .args(["-output_ts_offset", &(100.0 + ahead).to_string()])
+                .arg(&part)
+                .status();
+            assert!(made.unwrap().success());
+            whole.extend(std::fs::read(&part).unwrap());
+        }
+        let path = self.0.join(name);
+        std::fs::write(&path, whole).unwrap();
+        path
+    }
+
     /// A clip of `source`, which has `rate` fps.
     fn cut(&self, source: &Path, rate: f64, (start, end): (f64, f64)) -> Made {
         let out = self.0.join("clip.mp4");
@@ -244,4 +272,98 @@ fn a_ts_file_s_sound_before_its_first_picture_is_kept_in_step() {
     let ts = files.source("a.ts", "60", "300", "0.4", &[]).unwrap();
     files.cut(&ts, 60.0, (0.0, 2.0)).holds("clip", 0.0, 0.0, 2.0, 0.4, 0.5);
     files.render(60.0, &[(ts.as_path(), 0.0, 2.0)]).holds("edit", 0.0, 0.0, 2.0, 0.4, 0.5);
+}
+
+/// Where a .ts file's times jump, a clip and a piece have what the player
+/// shows at the time asked, picture and sound: before the jump, inside it
+/// (where the player reads on across it) and after it, by the file's own
+/// times (core local.rs, `read_from`).
+#[test]
+fn a_jump_in_a_ts_file_s_times_moves_nothing_near_it() {
+    let Some(files) = Files::new("ts-jump") else { return };
+    // Each time asked, and the source's moment there.
+    let on = [(12.0, 12.0), (18.0, 18.0), (24.0, 24.0), (38.0, 20.0), (46.0, 16.0), (49.5, 19.5), (54.0, 24.0)];
+    let back = [(9.0, 9.0), (17.0, 22.0), (20.0, 25.0), (26.0, 31.0)];
+    for (name, by, asked) in [("on.ts", 30.0, &on[..]), ("back.ts", -5.0, &back[..])] {
+        let ts = files.jumping(name, "120", &[(15, by)], 45);
+        let pieces: Vec<_> = asked.iter().map(|&(at, _)| (ts.as_path(), at, at + 2.0)).collect();
+        let edit = files.render(60.0, &pieces);
+        assert_eq!((0..).map_while(|frame| edit.said(frame)).count(), asked.len() * 120, "{name}");
+        for (n, &(at, moment)) in asked.iter().enumerate() {
+            let clip = files.cut(&ts, 60.0, (at, at + 2.0));
+            for (made, from) in [(&clip, 0.0), (&edit, n as f64 * 2.0)] {
+                for t in [0.1, 1.0, 1.8] {
+                    let (seen, heard) = (made.seen(from + t), made.heard(from + t));
+                    let right = |said: Option<f64>| said.is_some_and(|said| (said - moment - t).abs() < 0.1);
+                    assert!(right(seen) && right(heard), "{name}, {at}, {t} s in: {seen:?}, {heard:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A clip or a piece of a stretch where a .ts file has nothing fails in
+/// words, and leaves no file (core local.rs, `read_from`: "Refused where the
+/// file has nothing to show there").
+#[test]
+fn a_clip_where_a_ts_file_has_nothing_says_so() {
+    let Some(files) = Files::new("ts-nothing") else { return };
+    let ts = files.jumping("a.ts", "120", &[(15, 5.0)], 45);
+    let short = files.jumping("b.ts", "120", &[(15, 30.0)], 18);
+    let twice = files.jumping("c.ts", "120", &[(15, 30.0), (21, 24.0)], 45);
+    let (never, clips) = (AtomicBool::new(false), files.0.join("clips"));
+    // In the pause, then past the end; then just before a jump's end, which
+    // is too near the file's for what's after it to come as late as asked; and
+    // inside a jump, with a step back soon after it.
+    let asked = [(&ts, 16.0, "0:16"), (&ts, 51.0, "0:51"), (&short, 44.7, "0:44"), (&twice, 23.0, "0:23")];
+    for (ts, start, said) in asked {
+        let end = start + 2.0;
+        let nothing = format!("There's nothing to see or hear at {said} in ");
+        let (clip, edit) = (clips.join("clip.mp4"), clips.join("edit.mp4"));
+        let made = cut(ffmpeg(), ts, &clip, (start, end), false, ClipEncoding::default(), &never, |_| {});
+        assert!(made.unwrap_err().to_string().starts_with(&nothing));
+        let pieces =
+            [(2.0, 4.0), (start, end)].map(|(start, end)| Piece { source: Some(ts.clone()), start, end }).to_vec();
+        let made = render(ffmpeg(), &pieces, None, &[], ClipEncoding::default(), &edit, &never, |_| {});
+        assert!(made.unwrap_err().to_string().starts_with(&nothing));
+        assert!(!clip.exists() && !edit.exists());
+    }
+    // One that starts in the pause and goes on past it has what's after it.
+    let made = files.cut(&ts, 60.0, (18.0, 23.0));
+    let right = |said: Option<f64>| said.is_some_and(|said| (said - 16.0).abs() < 0.1);
+    assert!(right(made.seen(1.0)) && right(made.heard(1.0)), "{:?}, {:?}", made.seen(1.0), made.heard(1.0));
+}
+
+/// Where the picture has no keyframe yet after a jump, or doesn't jump with
+/// the sound, a clip and a piece have their picture all the same, or from the
+/// next keyframe on (core local.rs, `last_jump`, `before_or_from`).
+#[test]
+fn a_jump_with_no_keyframe_after_it_takes_no_picture() {
+    let Some(files) = Files::new("ts-jump-keyframes") else { return };
+    // The sound alone stops from 2 to 13 s; the keyframes are ten seconds apart.
+    let hush = files.source("hush.ts", "60", "600", "0", &["-af", "aselect='not(between(t,2,13))'"]).unwrap();
+    files.cut(&hush, 60.0, (15.0, 17.0)).holds("clip", 0.0, 15.0, 2.0, 0.0, 0.05);
+    files.render(60.0, &[(hush.as_path(), 15.0, 17.0)]).holds("edit", 0.0, 15.0, 2.0, 0.0, 0.05);
+    // All goes back half a second at 8 s, with the next keyframe seconds off.
+    // (ffmpeg makes a second of it.)
+    let back = files.jumping("back.ts", "600", &[(8, -0.5)], 20);
+    let (clip, edit) = (files.cut(&back, 60.0, (12.0, 14.0)), files.render(60.0, &[(back.as_path(), 12.0, 14.0)]));
+    for (what, made) in [("clip", clip), ("edit", edit)] {
+        for t in [0.1, 1.0, 1.8] {
+            let (seen, heard) = (made.seen(t), made.heard(t));
+            let near = |a: f64, b: f64, by: f64| (a - b).abs() < by;
+            let right = seen.zip(heard).is_some_and(|(s, h)| near(s, h, 0.1) && near(s, 12.5 + t, 1.2));
+            assert!(right, "{what}, {t} s in: {seen:?}, {heard:?}");
+        }
+    }
+    // All goes back five seconds at 15 s, and the next keyframe is at 16. The
+    // pause ffmpeg makes of the step would be the whole clip, from before it.
+    let far = files.jumping("far.ts", "120", &[(15, -5.0)], 45);
+    let (clip, edit) = (files.cut(&far, 60.0, (15.5, 17.5)), files.render(60.0, &[(far.as_path(), 15.5, 17.5)]));
+    for (what, made) in [("clip", clip), ("edit", edit)] {
+        let right = |said: Option<f64>, t: f64| said.is_some_and(|said| (said - 20.5 - t).abs() < 0.1);
+        let (seen, heard) = ([1.0, 1.7].map(|t| made.seen(t)), [0.1, 1.0, 1.7].map(|t| made.heard(t)));
+        assert!(right(seen[0], 1.0) && right(seen[1], 1.7), "{what}: {seen:?}");
+        assert!(right(heard[0], 0.1) && right(heard[1], 1.0) && right(heard[2], 1.7), "{what}: {heard:?}");
+    }
 }

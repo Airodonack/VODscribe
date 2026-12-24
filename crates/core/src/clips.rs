@@ -75,8 +75,8 @@ pub fn written_title(text: &str) -> Option<String> {
     Some(text.trim().chars().take(200).collect::<String>()).filter(|t| !t.is_empty())
 }
 
-/// `seconds` as 1:02:03, for a title.
-fn stamp(seconds: f64) -> String {
+/// `seconds` as 1:02:03, for a title or a message.
+pub(crate) fn stamp(seconds: f64) -> String {
     let s = seconds.max(0.0).floor() as u64;
     let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
     if h == 0 { format!("{m}:{s:02}") } else { format!("{h}:{m:02}:{s:02}") }
@@ -331,10 +331,10 @@ pub fn cut(
     // nor a container's time base puts the first frame before the seek point
     // (and drops it). That's under half a frame up to 1000 fps.
     let seek = (start - 0.0005).max(0.0);
-    // Some files are read from further back (`local::CUT_BACK`, `local::lead`),
+    // Some files are read from further back (`local::read_from`, `local::lead`),
     // and what's before the cut dropped on the way out.
     let late = local::seeks_late(source);
-    let from = (seek - if late { local::CUT_BACK } else { local::lead(source) }).max(0.0);
+    let from = if late { local::read_from(ffmpeg, source, seek, end)? } else { (seek - local::lead(source)).max(0.0) };
     let dir = out.parent().context("no folder for the clip")?;
     fs::create_dir_all(dir)?;
     let name = out.file_name().context("no file name for the clip")?.to_string_lossy();

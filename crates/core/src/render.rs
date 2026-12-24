@@ -9,7 +9,7 @@
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 
@@ -37,7 +37,7 @@ pub fn picture_of(sources: &[Media], given: Option<Picture>) -> Option<Picture> 
 
 /// How far before a piece its file is read from: the seek there needs no
 /// decoding of what's before it, and the trim from there is to the frame.
-/// (An MPEG-TS file's is from further back: `local::CUT_BACK`.)
+/// (An MPEG-TS file's is from further back: `local::read_from`.)
 const READ_BEFORE: f64 = 1.0;
 
 /// Seconds a cut's time is moved earlier, so neither rounding nor a time base
@@ -214,7 +214,15 @@ fn encode_pieces(
             }
         };
         let seeks_late = local::seeks_late(source);
-        let seek = (p.start - if seeks_late { local::CUT_BACK } else { READ_BEFORE }).max(0.0);
+        let seek = if seeks_late {
+            // (Listing its packets takes a while, over many pieces.)
+            if cancel.load(Ordering::Relaxed) {
+                return Err(crate::Canceled.into());
+            }
+            local::read_from(ffmpeg, source, p.start, p.end)?
+        } else {
+            (p.start - READ_BEFORE).max(0.0)
+        };
         at.push((Some(inputs.len()), p.start - seek, p.end - seek));
         inputs.push(media);
         late.push(seeks_late);
@@ -372,6 +380,32 @@ mod tests {
             theirs.untouched();
             assert!(made.is_file() && !made.is_symlink(), "{name}");
         }
+    }
+
+    /// An edit stopped while its pieces are looked up is stopped there,
+    /// before a .ts one's packets are listed (`local::read_from`).
+    #[test]
+    fn an_edit_stopped_while_its_pieces_are_read_reads_no_more() {
+        use crate::testkit::{Ffmpeg, Gate};
+        let dir = crate::TempDir::new("render-stopped");
+        let ffmpeg = Ffmpeg::at(dir.join("bin/ffmpeg"));
+        let source = dir.join("vod.ts");
+        crate::testkit::Media::video(60.0).write(&source);
+        let looked = Gate::new();
+        ffmpeg.holds_details(&looked);
+        let pieces = [10.0, 30.0].map(|start| Piece { source: Some(source.clone()), start, end: start + 5.0 });
+        let (out, stop) = (dir.join("clips/5-1.mp4"), AtomicBool::new(false));
+        let err = std::thread::scope(|s| {
+            let running = s.spawn(|| {
+                render(ffmpeg.path(), &pieces, None, &[], ClipEncoding::default(), &out, &stop, |_| {}).unwrap_err()
+            });
+            looked.reached();
+            stop.store(true, Ordering::Relaxed);
+            looked.open();
+            running.join().unwrap()
+        });
+        assert!(crate::is_canceled(&err), "{err:#}");
+        assert!(!ffmpeg.runs().iter().flatten().any(|arg| arg == "framecrc"), "{:?}", ffmpeg.runs());
     }
 
     /// Two files (one without sound, at another size and rate) joined: as

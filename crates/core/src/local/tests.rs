@@ -771,6 +771,127 @@ fn only_a_section_is_sought_by_its_own_timestamps() {
     }
 }
 
+// -------------------------------------------- where a .ts file is read from
+
+/// A packet: its stream (0 is the picture), its time, and its flags as
+/// ffmpeg lists them.
+type Listed = (usize, f64, &'static str);
+
+const KEY: &str = "";
+/// A keyframe with a piece of it lost.
+const DAMAGED: &str = ", F=0x3";
+const PLAIN: &str = ", F=0x0";
+
+/// A picture's packets each half second, the first a keyframe and then each
+/// 2 s.
+fn picture(from: f64, to: f64) -> Vec<Listed> {
+    let flags = |n: usize| if n.is_multiple_of(4) { KEY } else { PLAIN };
+    (0..=((to - from) * 2.0) as usize).map(|n| (0, from + n as f64 / 2.0, flags(n))).collect()
+}
+
+fn sound(from: f64, to: f64) -> Vec<Listed> {
+    picture(from, to).into_iter().map(|(_, at, _)| (1, at, KEY)).collect()
+}
+
+/// A picture's `n` packets at times that stand still at 14 s, a tick apart.
+fn standing(n: i32) -> Vec<Listed> {
+    (1..=n).map(|n| (0, 14.0 + n as f64 / 90_000.0, if n == 1 { KEY } else { PLAIN })).collect()
+}
+
+/// `packets`, each `lasts` seconds long, as ffmpeg lists them.
+fn listed(packets: &[Vec<Listed>], lasts: f64) -> Vec<Packet> {
+    let mut packets: Vec<Listed> = packets.concat();
+    packets.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let ticks = |t: f64| (t * 90_000.0).round() as i64;
+    let mut text = "#software: Lavf61.7.103\n#tb 0: 1/90000\n#media_type 0: video\n#tb 1: 1/90000\n".to_string();
+    for &(stream, at, flags) in &packets {
+        text += &format!("{stream}, {0:10}, {0:10}, {1:8},     2110, 0x9d1c3a5e{flags}\n", ticks(at), ticks(lasts));
+    }
+    let read = parse_packets(&text);
+    assert_eq!(read.len(), packets.len());
+    read
+}
+
+/// `last_jump` of `packets`, to the millisecond.
+fn jump(packets: &[Vec<Listed>], start: f64) -> Option<(f64, bool)> {
+    let found = last_jump(&listed(packets, 0.5), start);
+    found.map(|(at, keyed)| ((at * 1000.0).round() / 1000.0, keyed))
+}
+
+/// "`CUT_BACK` before it, or only from the last jump in the file's times
+/// where that's nearer" (`read_from`).
+#[test]
+fn a_ts_file_is_read_from_its_last_jump_on() {
+    assert_eq!(jump(&[picture(8.0, 20.0)], 20.0), None);
+    // Up to ten seconds on is a pause, which ffmpeg leaves in; more is a jump.
+    assert_eq!(jump(&[picture(10.0, 14.0), picture(23.0, 26.0)], 26.0), None);
+    assert_eq!(jump(&[picture(10.0, 14.0), picture(45.0, 46.0)], 46.0), Some((45.0, true)));
+    let two = [picture(10.0, 14.0), picture(45.0, 47.0), picture(60.0, 61.0)];
+    assert_eq!(jump(&two, 61.0), Some((60.0, true)));
+    // A jump after the start is no matter: ffmpeg reads on across it.
+    assert_eq!(jump(&two, 47.0), Some((45.0, true)));
+    // A step back: times that stand still till they've caught up.
+    assert_eq!(jump(&[picture(10.0, 14.0), standing(6), picture(15.0, 17.0)], 17.0), Some((14.0, true)));
+    let overlap = listed(&[picture(10.0, 14.0), standing(2), picture(15.0, 17.0)], 0.02);
+    assert_eq!(last_jump(&overlap, 17.0), None);
+}
+
+/// "The jump is the whole file's, or the picture's: the sound alone can stop,
+/// or step back, where the picture has no keyframe" (`last_jump`).
+#[test]
+fn the_sound_s_own_jump_is_none_to_read_a_file_from() {
+    assert_eq!(jump(&[picture(30.0, 47.0), sound(30.0, 31.0), sound(46.0, 47.0)], 47.0), None);
+    let back: Vec<_> = standing(6).into_iter().map(|(_, at, _)| (1, at, KEY)).collect();
+    assert_eq!(jump(&[picture(10.0, 17.0), sound(10.0, 14.0), back, sound(15.0, 17.0)], 17.0), None);
+    // The picture's own is one, while the sound goes on.
+    let still = [sound(30.0, 47.0), picture(30.0, 31.0), picture(46.0, 47.0)];
+    assert_eq!(jump(&still, 47.0), Some((46.0, true)));
+    // Both jump: from the first of the two, or the picture where it's as good
+    // as with the sound.
+    let before = [picture(10.0, 14.0), sound(10.0, 14.0), sound(45.0, 48.0)];
+    assert_eq!(jump(&[before.concat(), picture(46.5, 48.0)], 48.0), Some((45.0, true)));
+    assert_eq!(jump(&[before.concat(), picture(45.1, 48.0)], 48.0), Some((45.1, true)));
+    assert_eq!(jump(&before, 46.0), Some((45.0, true)));
+}
+
+/// "Whether the picture has a keyframe since, or hasn't come back yet"
+/// (`last_jump`).
+#[test]
+fn a_jump_s_first_keyframe_says_whether_a_file_can_be_read_from_it() {
+    let until_key = [picture(10.0, 14.0), standing(6), vec![(0, 15.0, PLAIN), (0, 15.5, PLAIN)]];
+    assert_eq!(jump(&until_key, 15.5), Some((14.0, false)));
+    for key in [KEY, DAMAGED] {
+        let keyed = [until_key.concat(), vec![(0, 16.0, key), (0, 16.5, PLAIN)]];
+        assert_eq!(jump(&keyed, 16.5), Some((14.0, true)));
+        assert_eq!(jump(&keyed, 15.9), Some((14.0, false)));
+    }
+}
+
+/// "A `start` well inside a jump … is read from where the player reads it"
+/// (`read_from`).
+#[test]
+fn a_time_well_inside_a_jump_is_one_a_pause_can_t_reach() {
+    let read = listed(&[picture(12.0, 15.0), picture(45.0, 46.0)], 0.5);
+    for (start, inside) in [(14.0, false), (24.9, false), (25.1, true), (44.9, true), (45.1, false)] {
+        assert_eq!(well_inside_a_jump(&read, start), inside, "{start}");
+    }
+    assert!(well_inside_a_jump(&[], 60.0));
+}
+
+/// "Refused where the file has nothing to show there" (`read_from`).
+#[test]
+fn a_clip_of_nothing_is_refused_in_words() {
+    let here = Computer::new("local-nothing");
+    let ts = here.file("vod.ts", &Media::video(60.0));
+    // (A clip is asked for from a moment before its start: `clips::cut`.)
+    for (start, said) in [(60.5, "1:00"), (75.0, "1:15"), (74.9995, "1:15")] {
+        let err = read_from(here.ffmpeg(), &ts, start, start + 2.0).unwrap_err().to_string();
+        assert!(err.starts_with(&format!("There's nothing to see or hear at {said} in ")), "{err}");
+    }
+    assert_eq!(read_from(here.ffmpeg(), &ts, 59.0, 75.0).unwrap(), 47.0);
+    assert_eq!(read_from(here.ffmpeg(), &ts, 4.0, 5.0).unwrap(), 0.0);
+}
+
 // ------------------------------------------------------- inside a folder
 
 /// "Whether `path` is inside `dir`, such as a file in the app's own data

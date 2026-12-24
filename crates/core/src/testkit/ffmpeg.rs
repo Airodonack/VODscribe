@@ -18,9 +18,10 @@
 //! (`media::numbered_frame`); the sound as silence, at the rate and channels
 //! asked, to its stdout like any output to `pipe:1`; and a
 //! storyboard's keyframes, one each second of the file, as pictures naming
-//! their time (`media::storyboard_time`). These go as fast as the app reads
-//! them, and the failures and holds asked for (`fails_at`, `holds_at`) are
-//! for the files it makes, not these.
+//! their time (`media::storyboard_time`). It lists a file's packets
+//! (`local::read_from`). These go as fast as the app reads them, and the
+//! failures and holds asked for (`fails_at`, `holds_at`) are for the files
+//! it makes, not these.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -263,6 +264,7 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
     match run.after("-f").as_deref() {
         Some("rawvideo") if to_pipe && picture => return decode_video(run, first, inputs[0].seek),
         Some("s16le") if to_pipe && sound => return decode_sound(run, first, inputs[0].seek),
+        Some("framecrc") if to_pipe => return packets(run, first, inputs[0].seek),
         Some("image2pipe") if to_pipe && run.has("-filter_complex") && first.video.is_some() => {
             let seeks: Vec<f64> = inputs.iter().map(|i| i.seek).collect();
             return storyboard(run, first, &seeks);
@@ -436,6 +438,23 @@ fn decode_sound(run: &mut Run, first: &Media, seek: f64) -> i32 {
         run.out_bytes(&chunk[..n]);
         left -= n;
     }
+    0
+}
+
+/// `first`'s packets from `seek`, for `-t` seconds, listed as
+/// `-f framecrc` does (`local::read_from`): one of each of its streams every
+/// tenth of a second, at times counted from `seek` or, with `-copyts`, from
+/// the file's start.
+fn packets(run: &mut Run, first: &Media, seek: f64) -> i32 {
+    let end = run.after("-t").map_or(first.duration, |t| (seek + number(Some(&t))).min(first.duration));
+    let zero = if run.has("-copyts") { 0 } else { (seek * 1000.0).round() as i64 };
+    let streams = usize::from(first.video.is_some()) + usize::from(first.audio.is_some());
+    let mut said: String = (0..streams).map(|s| format!("#tb {s}: 1/1000\n")).collect();
+    for n in (seek * 10.0).floor() as i64..(end * 10.0).ceil() as i64 {
+        let at = n * 100 - zero;
+        said.extend((0..streams).map(|s| format!("{s}, {at:10}, {at:10},      100,     2110, 0x9d1c3a5e\n")));
+    }
+    run.out(&said);
     0
 }
 

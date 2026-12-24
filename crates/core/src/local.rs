@@ -306,8 +306,8 @@ pub const SEEK_BACK: f64 = 5.0;
 /// starts late there is lost for good (with no keyframe inside, all of it),
 /// and a few seconds more of decoding matter less than at a seek. The
 /// default of x264, and of OBS with it, is a keyframe every 250 frames: 8.3
-/// seconds at 30 fps, 10.4 at 24.
-pub const CUT_BACK: f64 = 12.0;
+/// seconds at 30 fps, 10.4 at 24. (`read_from`, where a file's times jump.)
+const CUT_BACK: f64 = 12.0;
 
 /// Whether ffmpeg's seek in `path` can land after a keyframe it should
 /// have started from: MPEG-TS, the one format the app takes without an
@@ -428,6 +428,184 @@ fn copies(ffmpeg: &Path, path: &Path) -> Copies {
 fn can_copy(details: &str) -> Copies {
     let sound = details.lines().find(|l| l.trim_start().starts_with("Stream #") && l.contains(": Audio: "));
     Copies { picture: parse_media(details).picture.is_some(), sound: sound.is_some_and(|l| l.contains(" Hz")) }
+}
+
+/// The longest step on, in seconds, that ffmpeg takes as a pause in an
+/// MPEG-TS file's times (its `-dts_delta_threshold`). A longer one is a jump,
+/// which ffmpeg takes out of the times as it reads across it.
+const JUMP: f64 = 10.0;
+
+/// The same for a step back, which is never a pause: a shorter one is only
+/// one segment's sound running a little over the next's.
+const JUMP_BACK: f64 = 0.1;
+
+/// Where to read an MPEG-TS file from, in seconds, for a clip or a piece
+/// from `start` to `end`: `CUT_BACK` before it, or only from the last jump
+/// in the file's times where that's nearer (a recorder that left out an ad
+/// break, or began again). Read from before a jump, what's after it comes
+/// at other times than the file says, and than the player's seek finds it
+/// at. A `start` well inside a jump, at a time the file doesn't have, is
+/// read from where the player reads it (`SEEK_BACK`), to show the same.
+/// Refused where the file has nothing to show there.
+pub fn read_from(ffmpeg: &Path, path: &Path, start: f64, end: f64) -> Result<f64> {
+    let back = (start - CUT_BACK).max(0.0);
+    // (Where it can't be listed, ffmpeg says why when it makes the clip.)
+    let Some(read) = packets(ffmpeg, path, back, end.min(start + 0.5), true)? else { return Ok(back) };
+    let inside = well_inside_a_jump(&read, start);
+    let from = match last_jump(&read, start) {
+        _ if inside => (start - SEEK_BACK).max(0.0),
+        Some((jump, true)) => jump,
+        Some((jump, false)) => before_or_from(ffmpeg, path, back, jump, start, end)?,
+        None => back,
+    };
+    if inside || !read.iter().any(|p| p.shown + p.lasts > start) {
+        // A pause, a jump or the file's end: what would the clip have? It
+        // comes within the longest pause, if there's anything. (The jump's
+        // end just after `start` doesn't say: ffmpeg takes the jump out, and
+        // what's after it can come before the clip.)
+        let read = packets(ffmpeg, path, from, end.min(start + JUMP + 0.5), false)?;
+        if read.is_some_and(|read| !read.iter().any(|p| p.shown + p.lasts > start - from)) {
+            // (`clips::cut` asks from half a millisecond early.)
+            let at = crate::clips::stamp(start + 0.001);
+            bail!("There's nothing to see or hear at {at} in {}.", tools::shown(path));
+        }
+    }
+    Ok(from)
+}
+
+/// Whether the file has nothing for longer than a pause before `start`.
+fn well_inside_a_jump(packets: &[Packet], start: f64) -> bool {
+    !packets.iter().any(|p| p.at <= start && start - p.at <= JUMP)
+}
+
+/// Whether to read a clip from `back`, before a jump, or from the `jump`,
+/// where the picture has no keyframe between the jump and `start`. Read from
+/// the jump, its picture begins at the next keyframe. Read from before it, it
+/// can be there at once, if at another moment; but where the times step back
+/// ffmpeg makes a pause, and the clip can be all in that. So, from the jump
+/// unless the picture comes sooner from before it.
+fn before_or_from(ffmpeg: &Path, path: &Path, back: f64, jump: f64, start: f64, end: f64) -> Result<f64> {
+    let picture = |own| -> Result<Vec<Packet>> {
+        let mut read = packets(ffmpeg, path, back, end.min(start + JUMP + 0.5), own)?.unwrap_or_default();
+        read.retain(|p| p.stream == 0);
+        Ok(read)
+    };
+    let (crossed, own) = (picture(false)?, picture(true)?);
+    let shown = crossed.iter().filter(|p| p.shown + p.lasts > start - back).map(|p| p.shown - (start - back));
+    let keyframes = own.iter().filter(|p| p.key && p.at > start).map(|p| p.shown - start);
+    let wait = shown.fold(f64::INFINITY, f64::min).max(0.0);
+    Ok(if wait + 0.1 < keyframes.fold(f64::INFINITY, f64::min) { back } else { jump })
+}
+
+/// When the last jump by `start` ends, if there's one, and whether the file
+/// can be read from there: whether the picture has a keyframe since, or
+/// hasn't come back yet. The jump is the whole file's, or the picture's: the
+/// sound alone can stop, or step back, where the picture has no keyframe.
+fn last_jump(packets: &[Packet], start: f64) -> Option<(f64, bool)> {
+    let mut last: [Option<f64>; 2] = [None; 2];
+    // How long the picture's times have stood still.
+    let mut stood = 0.0;
+    // When the jump ends, and the first packet after it.
+    let mut jump: Option<(f64, usize)> = None;
+    for (i, p) in packets.iter().enumerate().filter(|(_, p)| p.at <= start) {
+        let near = last.into_iter().flatten().reduce(f64::max);
+        let before = last[p.stream].replace(p.at);
+        let steps_on = |from: Option<f64>| from.is_some_and(|from| p.at - from > JUMP);
+        // (The first is the picture, but in a file of sound alone.)
+        let picture = p.stream == 0;
+        if picture {
+            let stands = before.is_some_and(|before| p.at - before < 1e-4);
+            stood = if stands { stood + p.lasts } else { 0.0 };
+        }
+        if steps_on(near) {
+            jump = Some((p.at, i));
+        } else if picture && stood > JUMP_BACK {
+            jump = Some((jump.map_or(p.at, |(at, _)| at.max(p.at)), i + 1));
+        } else if picture && steps_on(before) {
+            jump = match jump {
+                // The sound's step on was this same jump's: it's read from
+                // there, or from the picture where they're all but together.
+                Some((at, after)) if before.is_some_and(|before| at > before) => {
+                    Some((if p.at - at < 0.2 { p.at } else { at }, after))
+                }
+                _ => Some((p.at, i)),
+            };
+        }
+    }
+    let (at, after) = jump?;
+    let mut picture = packets[after..].iter().filter(|p| p.stream == 0 && p.at <= start).peekable();
+    Some((at, picture.peek().is_none() || picture.any(|p| p.key)))
+}
+
+/// A packet of a file's picture or sound, its times in seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Packet {
+    /// Which of the two (0 or 1).
+    stream: usize,
+    /// When it's decoded. Where a file's times step back these stand still,
+    /// a tick apart, until they've caught up: ffmpeg lists none before the last.
+    at: f64,
+    shown: f64,
+    lasts: f64,
+    /// Whether it can be decoded without those before it.
+    key: bool,
+}
+
+/// The packets of `path`'s first picture and sound from `from` to `to`
+/// seconds, read but not decoded: at the file's `own` times, or at those
+/// ffmpeg gives them when it makes something of the file from `from` on,
+/// counted from there. None where ffmpeg fails.
+fn packets(ffmpeg: &Path, path: &Path, from: f64, to: f64, own: bool) -> Result<Option<Vec<Packet>>> {
+    let mut cmd = tools::command(ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
+    // (How long to list goes where a clip's length does, on the output, for
+    // the times ffmpeg makes: on the input, it gives the sound after a jump
+    // other times than it has in a clip.)
+    let length = ["-t".to_string(), format!("{:.6}", to - from)];
+    if own {
+        cmd.args(["-copyts", "-start_at_zero"]).args(&length);
+    }
+    if from > 0.0 {
+        cmd.args(["-ss", &format!("{from:.6}")]);
+    }
+    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
+        .arg("-i")
+        .arg(path)
+        .args(["-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-copyinkf", "-copypriorss", "1"]);
+    if !own {
+        cmd.args(&length);
+    }
+    cmd.args(["-f", "framecrc", "pipe:1"]).stdin(Stdio::null());
+    let out = tools::output(&mut cmd).context("run ffmpeg")?;
+    Ok(out.status.success().then(|| parse_packets(&String::from_utf8_lossy(&out.stdout))))
+}
+
+fn parse_packets(listed: &str) -> Vec<Packet> {
+    let mut ticks = [0.0; 2];
+    let mut packets = Vec::new();
+    for line in listed.lines() {
+        // "#tb 0: 1/90000", a stream's tick; then a line for each packet,
+        // "0,  48000,  51000,  1500,  2110, 0x9d1c3a5e, F=0x0": its stream,
+        // and in ticks when it's decoded and shown and how long it lasts. Its
+        // flags are left out for a keyframe, but not for a damaged one (0x3).
+        if let Some((stream, tick)) = line.strip_prefix("#tb ").and_then(|l| l.split_once(": ")) {
+            let tick = tick.split_once('/').and_then(|(n, d)| Some(n.parse::<f64>().ok()? / d.parse::<f64>().ok()?));
+            if let (Ok(stream), Some(tick)) = (stream.parse::<usize>(), tick)
+                && stream < ticks.len()
+            {
+                ticks[stream] = tick;
+            }
+            continue;
+        }
+        let fields: Vec<f64> = line.split(',').map_while(|f| f.trim().parse().ok()).collect();
+        let &[stream, at, shown, lasts, ..] = fields.as_slice() else { continue };
+        let stream = stream as usize;
+        let Some(tick) = ticks.get(stream) else { continue };
+        let flags = line.split(", ").find_map(|f| f.strip_prefix("F=0x"));
+        let key = flags.is_none_or(|flags| u32::from_str_radix(flags, 16).is_ok_and(|flags| flags & 1 == 1));
+        packets.push(Packet { stream, at: at * tick, shown: shown * tick, lasts: lasts * tick, key });
+    }
+    packets
 }
 
 /// The frame showing at `time` seconds into `path`, as a JPEG `width` pixels

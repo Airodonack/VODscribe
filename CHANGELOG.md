@@ -58,6 +58,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Dragging keeps a clip you cut. A drag of the stretch it was made of deleted it and its file before you could paste.
   - C finds the clip you pasted. After Ctrl+X (⌘X) and Ctrl+V (⌘V), C on that stretch brought back the one you cut as well.
   - Clips from .ts files keep their picture. A clip or edit made from one could have no picture at first, or none at all.
+  - Empty clips are no longer made. A clip or edit from a gap in a .ts recording says there's nothing there.
   - Edit pieces keep their length. A piece ending where a screen recording's picture stood still could run on, its last frame held, before the next one.
   - Dragged clips keep their real format. A clip still being made as you switched between MP4 and MOV could land under the other's name, and DaVinci Resolve could be given an MP4.
   - Clips of deleted videos stay. Changing a clip whose video was deleted or moved could replace its file with black and silence; it now says the video is gone and keeps the clip from before.
