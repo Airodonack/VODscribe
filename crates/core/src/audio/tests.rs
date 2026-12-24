@@ -219,12 +219,13 @@ fn decoding_from_a_start_leaves_what_comes_before_it_out() {
 /// A stretch that ends where it starts has no audio, and isn't an error
 /// (`audio.rs` `decode`: the length asked for is "`(end - start).max(0)`").
 #[test]
-#[ignore = "disagreement: a stretch of no length is decoded to the end of the file, as ffmpeg's `-t 0` means no limit"]
 fn a_stretch_ending_before_it_starts_decodes_nothing() {
     let Some(ffmpeg) = ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-empty");
     let path = wav(&dir, "one.wav", &[(2.0, 8192)]);
-    assert!(decoded(&ffmpeg, &path, 1.5, Some(1.0)).is_empty());
+    for (start, end) in [(1.5, 1.0), (1.5, 1.5), (0.0, 0.0), (1.5, 1.5004)] {
+        assert_eq!(decoded(&ffmpeg, &path, start, Some(end)).len(), 0, "{start} to {end}");
+    }
 }
 
 /// A stop in the middle of decoding ends it with the stop, which is how

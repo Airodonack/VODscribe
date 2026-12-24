@@ -11,7 +11,8 @@ pub const SAMPLE_RATE: usize = 16_000;
 
 /// Decodes any media file to 16 kHz mono with ffmpeg, from `start` seconds
 /// to `end` (None: its end), streaming samples to `on_samples` so a
-/// multi-hour VOD never has to fit in memory.
+/// multi-hour VOD never has to fit in memory. A stretch of no length (a
+/// transcription stopped as it reached its end, then resumed) has none.
 pub fn decode(
     ffmpeg: &Path,
     input: &Path,
@@ -20,6 +21,12 @@ pub fn decode(
     cancel: &AtomicBool,
     mut on_samples: impl FnMut(&[f32]) -> Result<()>,
 ) -> Result<()> {
+    // In milliseconds, as ffmpeg is told it: it takes "-t 0.000" as no limit,
+    // and would decode to the file's end.
+    let length = end.map(|end| ((end - start) * 1000.0).round());
+    if length.is_some_and(|ms| ms < 1.0) {
+        return Ok(());
+    }
     let mut cmd = tools::command(ffmpeg);
     tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO).args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
     // A start only when carrying on partway: "-ss 0" makes ffmpeg drop the
@@ -28,8 +35,8 @@ pub fn decode(
         cmd.args(["-ss", &format!("{start:.3}")]);
     }
     // As long as the stretch asked for, read from the input.
-    if let Some(end) = end {
-        cmd.args(["-t", &format!("{:.3}", (end - start).max(0.0))]);
+    if let Some(ms) = length {
+        cmd.args(["-t", &format!("{:.3}", ms / 1000.0)]);
     }
     cmd.arg("-i")
         .arg(input)
