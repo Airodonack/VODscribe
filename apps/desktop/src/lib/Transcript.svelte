@@ -272,6 +272,8 @@
   let overview = $state.raw<ChatOverview | null>(null);
   // The length its histogram's bins divide.
   let overviewDuration = 0;
+  /** The timeline they were last asked for over. */
+  let overviewAsked = -1;
   // An edit's chat is its pieces' VODs' where they play: shown once there's some.
   // A file's chat is one an annotations import brought.
   let hasChat = $derived(vod ? vod.platform !== "local" || vod.chat === "done" : (overview?.count ?? 0) > 0);
@@ -782,7 +784,7 @@
       eventsAt = Date.now();
     }
     const latest = () => id === vodId && mine === (withEvents ? eventsSeq : countsSeq);
-    const over = mapDuration;
+    const over = (overviewAsked = mapDuration);
     (edit !== null
       ? api.editChatOverview(edit, mapDuration, BINS, withEvents)
       : api.chatOverview(id, mapDuration, BINS, withEvents)
@@ -800,12 +802,12 @@
     );
   }
   let chatCount = $derived(overview?.count ?? 0);
-  // An edit's length is known once its pieces load, after it opens: its
-  // minimap's counts are asked for again on that timeline.
+  // An edit's length is known once its pieces load, after it opens, and a
+  // VOD's whose site gave none goes by its last line: the minimap's counts
+  // are asked for again on that timeline.
   $effect(() => {
-    if (edit === null) return;
-    void mapDuration;
-    untrack(() => refreshOverview());
+    const length = mapDuration;
+    untrack(() => length !== overviewAsked && refreshOverview());
   });
 
   // While a fetch saves batches: at most this often, the counts and the rows in
@@ -1348,9 +1350,9 @@
   <div class="row gap" data-time={gap.start}>
     <span class="time"></span>
     <span class="muted" title={request ? requestWhy(request) : undefined}>
-      {formatTime(gap.start)} – {formatTime(gap.end ?? duration)} · {request
-        ? requestLabel(request)
-        : "not transcribed"} ·
+      {gap.end || duration
+        ? `${formatTime(gap.start)} – ${formatTime(gap.end ?? duration)}`
+        : `from ${formatTime(gap.start)}`} · {request ? requestLabel(request) : "not transcribed"} ·
       {#if request}
         {#if request.status === "error" || request.status === "paused"}
           {@const status = request.status}
