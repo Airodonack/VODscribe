@@ -609,6 +609,78 @@ fn a_removed_vods_chat_fetch_stops() {
     eventually("the next VOD's chat is fetched", || app.db().vod(next.id).unwrap().unwrap().chat == ChatStatus::Done);
 }
 
+/// A VOD whose chat waits its turn behind another's, that other one, and the
+/// gate its chat is held at once its first line is in.
+fn waiting_for_its_chat(app: &TestApp) -> (Vod, Vod, Gate) {
+    let first = app.add_site_vod("youtube", "aaaaaaaaaaa", "Another talk", 60.0);
+    serves_its_chat(app, &first);
+    let downloading = Gate::new();
+    app.yt_dlp.holds_chat(&downloading);
+    app.fetches_chats();
+    downloading.reached();
+    let vod = a_site_vod(app);
+    serves_its_chat(app, &vod);
+    app.state().chat.push(vod.id);
+    (vod, first, downloading)
+}
+
+/// A VOD removed while its chat waited its turn that nothing uses doesn't
+/// have it fetched: it's being erased, and the queue goes on to the next
+/// (CHANGELOG.md, 0.3.0: "removing the VOD stops it"; chats.rs `shows_chat`:
+/// "One removed while it waited its turn here that nothing uses … is being
+/// erased").
+#[test]
+fn a_removed_vods_chat_still_waiting_is_not_fetched() {
+    let app = TestApp::new();
+    let (vod, first, downloading) = waiting_for_its_chat(&app);
+    remove(&app, vod.id);
+    app.erasures_done();
+    let next = app.add_site_vod("twitch", "1000000002", "A stream", 60.0);
+    app.net.twitch_chat("1000000002", &[(5.0, "bo", "o7")]);
+    app.state().chat.push(next.id);
+    downloading.open();
+    eventually("the next VOD's chat is fetched", || app.db().vod(next.id).unwrap().unwrap().chat == ChatStatus::Done);
+    assert!(has_its_chat(&app, first.id));
+    let fetched = app.db().chat_count(vod.id).unwrap();
+    assert_eq!(fetched, 0, "the removed VOD's chat was fetched");
+}
+
+/// A VOD removed, its video kept, that an edit uses still gets its chat,
+/// which the edit shows: waiting its turn, on its way, or left for the next
+/// start by a quit (vods.rs `delete_vod`: "what they show of it carries on
+/// downloading: its footage, and its chat").
+#[test]
+fn a_removed_vod_an_edit_uses_still_gets_its_chat() {
+    // Waiting its turn.
+    let app = TestApp::new();
+    let (vod, _, downloading) = waiting_for_its_chat(&app);
+    an_edit(&app, vod.id, 10.0, 20.0);
+    remove(&app, vod.id);
+    downloading.open();
+    eventually("its chat, waiting as it was removed", || has_its_chat(&app, vod.id));
+    // On its way.
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    serves_its_chat(&app, &vod);
+    an_edit(&app, vod.id, 10.0, 20.0);
+    let downloading = Gate::new();
+    app.yt_dlp.holds_chat(&downloading);
+    app.fetches_chats();
+    downloading.reached();
+    remove(&app, vod.id);
+    downloading.open();
+    eventually("its chat, on its way as it was removed", || has_its_chat(&app, vod.id));
+    // Left for the next start.
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    an_edit(&app, vod.id, 10.0, 20.0);
+    remove(&app, vod.id);
+    let app = TestApp::on(app.quit());
+    serves_its_chat(&app, &vod);
+    app.fetches_chats();
+    eventually("its chat, after a restart", || has_its_chat(&app, vod.id));
+}
+
 /// A VOD from a site without a player of its own, whose video was deleted,
 /// downloads it again when it's played: the play asks for it to be kept
 /// (Player.svelte `startDownload`), and it is (vods.rs `delete_video`:

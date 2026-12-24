@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{Manager, State};
-use vodscribe_core::db::{ChatLine, ChatStatus, ChatWindow, LibraryChat};
+use vodscribe_core::db::{ChatLine, ChatStatus, ChatWindow, Db, LibraryChat, Vod};
 use vodscribe_core::layers::{self, Timeline};
 use vodscribe_core::word_emotes::{self, WordEmote};
 use vodscribe_core::{chat, emotes, tools};
@@ -35,7 +35,9 @@ impl ChatQueue {
         let _ = self.tx.lock().unwrap().send(id);
     }
 
-    /// Stops fetching VOD `id`'s chat, if that's under way (it's being deleted).
+    /// Stops fetching VOD `id`'s chat, if that's under way. For a VOD being
+    /// removed, said with the library held: the fetch looks and begins under
+    /// it.
     pub(crate) fn stop(&self, id: i64) {
         if let Some((current, flag)) = &*self.current.lock().unwrap()
             && *current == id
@@ -53,14 +55,29 @@ pub(crate) fn run(app: AppHandle, rx: Receiver<i64>) {
     }
 }
 
+/// Whether anything shows `vod`'s chat: the library's list has it, or a
+/// clip or an edit still uses it, shown with it. One removed while it waited
+/// its turn here that nothing uses, or that went with its video, is being
+/// erased. `Db::chat_pending` has the same VODs at a start, but for those out
+/// of the list whose chat failed.
+fn shows_chat(db: &Db, vod: &Vod) -> bool {
+    vod.listed || (db.uses(vod.id).unwrap_or(0) > 0 && !db.is_gone(vod.id).unwrap_or(true))
+}
+
 fn fetch(app: &AppHandle, id: i64) {
     let state = app.state::<AppState>();
-    let Ok(Some(vod)) = state.db.lock().unwrap().vod(id) else { return };
-    if matches!(vod.chat, ChatStatus::Done | ChatStatus::None) {
-        return;
-    }
     let flag = Arc::new(AtomicBool::new(false));
-    *state.chat.current.lock().unwrap() = Some((id, flag.clone()));
+    // One hold of the library for the looks and the fetch being known: a
+    // removal comes before them, or finds the fetch to stop.
+    let vod = {
+        let db = state.db.lock().unwrap();
+        let Ok(Some(vod)) = db.vod(id) else { return };
+        if matches!(vod.chat, ChatStatus::Done | ChatStatus::None) || !shows_chat(&db, &vod) {
+            return;
+        }
+        *state.chat.current.lock().unwrap() = Some((id, flag.clone()));
+        vod
+    };
     let yt_dlp = tools::find_yt_dlp(&state.paths.bin());
     let mut shown = -1;
     // Saved a batch at a time, so the view can show chat as it arrives

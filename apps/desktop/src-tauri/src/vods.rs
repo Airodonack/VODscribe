@@ -431,9 +431,10 @@ fn stretches_used(db: &Db, id: i64) -> anyhow::Result<Vec<(f64, f64)>> {
 /// app), and its download stops where it is. Its transcription, started
 /// from it, ends, whatever uses it: each request is canceled, its lines so
 /// far kept, as Stop does (`cancel_requests`). What other clips use of it
-/// stays, a source only, until nothing does, and its footage they play
-/// carries on downloading; if nothing does now, it's erased at once, a job
-/// beside the encodes (`Sweeper`).
+/// stays, a source only, until nothing does, and what they show of it
+/// carries on downloading: its footage, and its chat (`chats::shows_chat`).
+/// If nothing does now, it's erased at once, a job beside the encodes
+/// (`Sweeper`).
 ///
 /// With `delete_video`, it's erased now: first each stretch other clips use
 /// is realized (`realize_all`); if one can't be (offline, a full disk),
@@ -458,7 +459,6 @@ pub(crate) async fn delete_vod(
             return Ok(Some(format!("{e:#}")));
         }
     }
-    state.chat.stop(id);
     state.history.forget(crate::history::Doc::Vod(id));
     let _ = crate::videos::stop_video(app.clone(), state.clone(), id).await;
     // What other clips still play of it carries on downloading; erased with
@@ -486,6 +486,10 @@ pub(crate) async fn delete_vod(
         // below, or the sweeper's job, has it gone once it's erased.
         if delete_video && let Err(e) = db.set_gone(id) {
             eprintln!("VOD {id} gone: {e:#}");
+        }
+        // Its chat's fetch ends with it, unless an edit still shows it.
+        if delete_video || db.uses(id).unwrap_or(0) <= 0 {
+            state.chat.stop(id);
         }
         anyhow::Ok(())
     })();
@@ -850,6 +854,8 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
             return Ok(());
         }
         db.set_gone(id)?;
+        // Its chat may be on its way still, for the edit that used it last.
+        state.chat.stop(id);
         db.erase_left(id)?
     };
     let mut done = 0;

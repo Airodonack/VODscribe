@@ -114,6 +114,31 @@ fn the_chats_fetched_are_those_not_fetched_yet_or_failed_in_library_order() {
     assert_eq!(db.vod(b).unwrap().unwrap().chat_error.as_deref(), Some("Kick isn't responding"), "said why");
 }
 
+/// The chat of a VOD out of the library's list is fetched while a clip still uses it, after those of the list; not
+/// that of one nothing uses, of one gone, or of a stretch made a source of its own. Once: one that failed isn't tried
+/// again at each start, as a listed one is (db.rs `chat_pending`: "then those out of the list that clips still use,
+/// whose chat an edit shows").
+#[test]
+fn the_chat_of_a_vod_out_of_the_list_is_fetched_while_a_clip_uses_it() {
+    let (db, a, listed) = two_vods();
+    let [unused, gone] = ["c", "d"].map(|id| db.add_vod(&info(id)).unwrap().0.id);
+    let edit = db.add_edit("e").unwrap().id;
+    let realized = db.add_realized(a, 1.0, 2.0).unwrap();
+    for id in [a, gone, realized] {
+        db.add_piece(edit, id, (0.0, 1.0), "b", None).unwrap();
+    }
+    for id in [a, unused, gone] {
+        db.remove_entry(id).unwrap();
+    }
+    db.set_gone(gone).unwrap();
+    assert_eq!(db.vod(realized).unwrap().unwrap().chat, ChatStatus::Pending, "as its VOD's was");
+    assert_eq!(db.chat_pending().unwrap(), [listed, a]);
+    for id in [a, listed] {
+        db.set_chat_status(id, ChatStatus::Failed, Some("Twitch wouldn't give the chat")).unwrap();
+    }
+    assert_eq!(db.chat_pending().unwrap(), [listed], "tried again at every start, though nothing shows it failed");
+}
+
 /// When a VOD started goes by the messages a fetch fetched itself: one that carries on from an earlier one goes by
 /// its own (db.rs `LibraryChat::starts`: "Only this fetch's: one that carries on from an earlier one goes by the
 /// messages it fetched itself").

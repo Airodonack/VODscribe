@@ -3193,11 +3193,19 @@ impl Db {
         Ok(self.conn.query_row(sql, [vod_id], |r| r.get(0))?)
     }
 
-    /// VODs whose chat hasn't been fetched (or failed), in library order.
+    /// VODs whose chat hasn't been fetched (or failed), in library order,
+    /// then those out of the list that clips still use, whose chat an edit
+    /// shows: not one gone, nor a stretch made a source of its own
+    /// (`add_realized`), which is no VOD of its site. Nor one whose fetch
+    /// failed: with no row to say so or to stop it from, it would be tried
+    /// again at every start (its site may not have it any more).
     pub fn chat_pending(&self) -> Result<Vec<i64>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id FROM vods JOIN vod_order o ON o.vod_id = vods.id WHERE chat IS NULL OR chat = 'failed' ORDER BY o.position, id DESC")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM vods LEFT JOIN vod_order o ON o.vod_id = vods.id
+                 WHERE CASE WHEN o.vod_id IS NOT NULL THEN chat IS NULL OR chat = 'failed'
+                            ELSE chat IS NULL AND pieces > 0 AND gone = 0 AND platform != 'realized' END
+                 ORDER BY o.position IS NULL, o.position, id DESC",
+        )?;
         Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
