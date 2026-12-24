@@ -1699,7 +1699,7 @@ impl Desktop {
         self.shown.lock().unwrap().clone()
     }
 
-    /// The files and folders opened, in order.
+    /// The files, folders and links opened, in order.
     pub(crate) fn opened(&self) -> Vec<PathBuf> {
         self.opened.lock().unwrap().clone()
     }

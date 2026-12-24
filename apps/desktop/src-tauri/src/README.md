@@ -5,7 +5,7 @@ The commands the page calls, the queues that do the work, and the native parts o
 - `main.rs`: starts the app.
 - `lib.rs`: the app's state and startup, and the list of commands.
 - `tests.rs`, `tests/`: the specs of `lib.rs`.
-- `system.rs`: what the commands ask of the desktop: showing and opening files.
+- `system.rs`: what the commands ask of the desktop: showing and opening files, and links.
 - `vods.rs`: the library's commands: adding, ordering and controlling VODs, refreshing a site's VOD's details, and reading transcripts.
 - [`vods`](vods): their tests.
 - `setup.rs`: first-run setup, settings, the GPU add-on and storage.
@@ -53,6 +53,8 @@ The commands the page calls, the queues that do the work, and the native parts o
 - `loopback.rs`: what those local servers share; they answer on loopback only.
 - [`loopback`](loopback): its tests.
 - `page.rs`: sends the page its events, from any thread.
+- `leaving.rs`: the window kept on the app's page, a site that would take its place opened in the browser.
+- [`leaving`](leaving): its tests.
 - `webview.rs`: the window's WebKitGTK view on Linux.
 - `receive.rs`: files dropped with no path, written into the library.
 - [`receive`](receive): its tests.

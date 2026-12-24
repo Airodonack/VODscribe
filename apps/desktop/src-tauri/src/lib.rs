@@ -24,6 +24,7 @@ mod footage;
 mod history;
 mod job_list;
 mod jobs;
+mod leaving;
 mod loopback;
 mod media;
 mod page;
@@ -554,10 +555,12 @@ pub fn run() {
             // open it only once the app server is listening (see app_server.rs).
             let window = app.config().app.windows.first().cloned().ok_or("no window configured")?;
             #[cfg(not(dev))]
-            let window = tauri::utils::config::WindowConfig {
-                url: tauri::WebviewUrl::External(app_server::start(app.handle())?.parse()?),
-                ..window
-            };
+            let home: tauri::Url = app_server::start(app.handle())?.parse()?;
+            #[cfg(dev)]
+            let home = app.config().build.dev_url.clone().ok_or("no dev server configured")?;
+            #[cfg(not(dev))]
+            let window =
+                tauri::utils::config::WindowConfig { url: tauri::WebviewUrl::External(home.clone()), ..window };
             // Hidden until App.svelte has mounted and shows it, so it never opens
             // as a blank white window. If the page never gets that far, it's
             // shown anyway, broken page and all.
@@ -581,7 +584,13 @@ pub fn run() {
                 // clear the player's picture under it shows (a site's player over
                 // it). On macOS it's given as the WKWebView is made: wry turns its
                 // drawsBackground off only then.
-                .background_color(tauri::window::Color(0, 0, 0, 0));
+                .background_color(tauri::window::Color(0, 0, 0, 0))
+                // Asked as each page starts to show, in the window itself, not its frames.
+                .on_page_load(move |window, page| {
+                    if page.event() == tauri::webview::PageLoadEvent::Started {
+                        leaving::shown(&window, page.url(), &home);
+                    }
+                });
             // Under Wayland the picture lies under the window's own surface, which
             // is see-through there. (Under X11 it never goes under the page, and on
             // macOS and Windows it's under the page inside the window.)

@@ -1,10 +1,10 @@
 //! What the app asks of the system: its desktop, to show a file in its file
-//! manager or open one in the app it opens with; the variables it was
-//! started with; how it was packaged; the time. The commands ask here rather
-//! than the plugins or the process themselves, so in the tests the testkit
-//! answers, instead of the person's own desktop (`testkit::Desktop`), the
-//! process every test shares (`testkit::Env`) or the real clock
-//! (`testkit::Clock`).
+//! manager, or open one in the app it opens with, or a link in the browser;
+//! the variables it was started with; how it was packaged; the time. The
+//! commands ask here rather than the plugins or the process themselves, so
+//! in the tests the testkit answers, instead of the person's own desktop
+//! (`testkit::Desktop`), the process every test shares (`testkit::Env`) or
+//! the real clock (`testkit::Clock`).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -31,6 +31,17 @@ pub(crate) fn open(app: &AppHandle, path: &Path) -> CmdResult<()> {
     {
         use tauri_plugin_opener::OpenerExt;
         app.opener().open_path(path.display().to_string(), None::<String>).map_err(crate::err)
+    }
+}
+
+/// Opens `url` in the user's browser.
+pub(crate) fn open_link(app: &AppHandle, url: &str) -> CmdResult<()> {
+    #[cfg(test)]
+    return crate::testkit::desktop(app).open(Path::new(url));
+    #[cfg(not(test))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener().open_url(url, None::<String>).map_err(crate::err)
     }
 }
 
