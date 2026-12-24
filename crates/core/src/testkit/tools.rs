@@ -312,9 +312,10 @@ pub fn held_at(at: At, path: &Path) {
 }
 
 /// Opens and forgets each gate held for a file in `dir` (`hold_at`), and
-/// forgets that a quit stopped the runs there for good (`stop_tracked_in`)
-/// and the PATH given to a folder there (`path_for`): a test's end, so
-/// nothing it held waits on, and the next app started on its folder runs.
+/// forgets that a quit stopped the runs there for good (`stop_tracked_in`),
+/// the PATH given to a folder there (`path_for`) and the limit given to a
+/// program there (`limit_for`): a test's end, so nothing it held waits on,
+/// and the next app started on its folder runs.
 pub fn let_go(dir: &Path) {
     held().retain(|(_, path, gate)| {
         let ours = path.starts_with(dir);
@@ -325,6 +326,7 @@ pub fn let_go(dir: &Path) {
     });
     tracking().quit.retain(|quit| !quit.starts_with(dir));
     paths().retain(|(bin, _)| !bin.starts_with(dir));
+    limits().retain(|(program, _)| !program.starts_with(dir));
 }
 
 /// The PATH each test gave the app whose programs are in a folder
@@ -343,6 +345,28 @@ pub fn path_for(bin_dir: &Path, dirs: &[PathBuf]) {
     let mut paths = paths();
     paths.retain(|(bin, _)| bin != bin_dir);
     paths.push((bin_dir.to_path_buf(), dirs.to_vec()));
+}
+
+/// How long each program a test named may go without answering
+/// (`limit_for`), by its path.
+fn limits() -> MutexGuard<'static, Vec<(PathBuf, Duration)>> {
+    static LIMITS: Mutex<Vec<(PathBuf, Duration)>> = Mutex::new(Vec::new());
+    LIMITS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// From now, the app takes the program at `path` to hang once it has gone
+/// `limit` without answering (`tools::limit_of`: nvidia-smi, the speech
+/// process), in place of the seconds or minutes it's given. Until `let_go`
+/// of a folder it's in.
+pub fn limit_for(path: &Path, limit: Duration) {
+    let mut limits = limits();
+    limits.retain(|(program, _)| program != path);
+    limits.push((path.to_path_buf(), limit));
+}
+
+/// How long a test gave the program at `path`, if one did.
+pub(crate) fn limit_of(path: &Path) -> Option<Duration> {
+    limits().iter().find(|(program, _)| program == path).map(|(_, limit)| *limit)
 }
 
 /// The PATH a test gave the app whose programs are in `bin_dir`, if one did.

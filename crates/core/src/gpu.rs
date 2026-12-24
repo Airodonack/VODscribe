@@ -10,8 +10,8 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -44,14 +44,28 @@ pub struct GpuInfo {
     pub free_mb: u64,
 }
 
+/// How long nvidia-smi has to answer. It takes tens of milliseconds, a few
+/// seconds where it has to wake the card.
+const SMI_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// Queries the first NVIDIA GPU. `nvidia-smi` ships with the driver on Linux
 /// and Windows, and is found on PATH (`tools::on_path`, for the app whose
 /// own programs are in `bin_dir`).
+/// It hangs when the driver does, past any stopping: with no answer within
+/// `SMI_TIMEOUT` there's no GPU, and it isn't asked again before the one that
+/// hung has ended (Settings asks every few seconds).
 pub fn detect(bin_dir: &Path) -> Option<GpuInfo> {
     let smi = tools::on_path(bin_dir, "nvidia-smi")?;
+    if tools::is_stuck(&smi) {
+        return None;
+    }
     let mut cmd = tools::command(&smi);
-    cmd.args(["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"]).stdin(Stdio::null());
-    let out = tools::output(&mut cmd).ok()?;
+    cmd.args(["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"]);
+    let limit = tools::limit_of(&smi, SMI_TIMEOUT);
+    let Some(out) = tools::output_within(&mut cmd, limit, &AtomicBool::new(false)).ok()? else {
+        eprintln!("nvidia-smi didn't answer within {limit:?}, so no graphics card is used");
+        return None;
+    };
     if !out.status.success() {
         return None;
     }

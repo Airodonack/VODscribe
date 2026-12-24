@@ -1278,9 +1278,13 @@ fn a_tests_path_is_all_the_app_finds_on_it() {
     smi.shows("NVIDIA GeForce RTX 4070", 12282, 11000);
     let card = crate::gpu::detect(&bin).unwrap();
     assert_eq!((card.name.as_str(), card.total_mb, card.free_mb), ("NVIDIA GeForce RTX 4070", 12282, 11000));
-    // Let go of with its folder: the computer's PATH again.
+    assert_eq!(smi.asked(), 2, "each look runs it once");
+    // Let go of with its folder: the computer's PATH again, and a program's
+    // own limit.
+    super::tools::limit_for(smi.path(), std::time::Duration::from_secs(1));
     super::tools::let_go(&dir);
     assert_eq!(super::tools::path_of(&bin), None);
+    assert_eq!(super::tools::limit_of(smi.path()), None);
 }
 
 /// The fake network honours `Range` as a file server does (`Reply::ranged`):

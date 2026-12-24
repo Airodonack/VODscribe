@@ -72,7 +72,7 @@ fn keeps_only_runtime_libraries() {
 
 // The card, and installing the pack: the kit's (`Addon`), so on every system.
 
-use crate::testkit::tools::path_for;
+use crate::testkit::tools::{limit_for, path_for};
 use crate::testkit::{Addon, Gate, Net, NvidiaSmi};
 
 /// The graphics card is as the driver's nvidia-smi tells it, and with no
@@ -89,6 +89,33 @@ fn the_card_is_the_one_the_driver_tells_of() {
     smi.shows("NVIDIA GeForce RTX 4070", 12282, 11000);
     let card = detect(&bin).unwrap();
     assert_eq!((card.name.as_str(), card.total_mb, card.free_mb), ("NVIDIA GeForce RTX 4070", 12282, 11000));
+}
+
+/// A driver that hangs takes nvidia-smi with it, past any stopping: "with no
+/// answer within `SMI_TIMEOUT` there's no GPU, and it isn't asked again
+/// before the one that hung has ended" (gpu.rs `detect`). Transcribing and
+/// Settings both wait for this answer.
+#[test]
+fn a_driver_that_hangs_is_no_card_and_is_not_asked_again_till_it_answers() {
+    let dir = crate::TempDir::new("gpu-hung");
+    let (bin, driver) = (dir.join("bin"), dir.join("driver"));
+    path_for(&bin, std::slice::from_ref(&driver));
+    let (smi, hung) = (NvidiaSmi::in_dir(&driver), Gate::new());
+    smi.shows("NVIDIA GeForce RTX 4070", 12282, 11000);
+    smi.hangs(&hung);
+    limit_for(smi.path(), Duration::from_millis(100));
+    let (tx, answer) = std::sync::mpsc::channel();
+    std::thread::spawn({
+        let bin = bin.clone();
+        move || tx.send(detect(&bin).map(|card| card.name))
+    });
+    let first = answer.recv_timeout(Duration::from_secs(20));
+    assert_eq!(first, Ok(None), "nvidia-smi still waited for");
+    assert!(detect(&bin).is_none());
+    assert_eq!(smi.asked(), 1, "another was started beside the one that hangs");
+    // The driver goes on.
+    hung.open();
+    crate::testkit::eventually("the card is found again", || detect(&bin).is_some());
 }
 
 /// A pack another version installed isn't this version's, so it's

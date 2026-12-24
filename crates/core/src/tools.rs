@@ -919,6 +919,21 @@ impl Child {
         self.process.kill_tree()
     }
 
+    /// `kill_tree` for one that may be past stopping, waited for `limit` at
+    /// most. No signal reaches a program waiting in a driver (a graphics
+    /// card that stopped answering) or on a drive that's gone, till that lets
+    /// it go: it's then left to a thread of its own, which is returned and
+    /// ends with it.
+    pub(crate) fn kill_within(mut self, limit: Duration) -> Option<std::thread::JoinHandle<()>> {
+        let (running, ended) = std::sync::mpsc::channel::<()>();
+        let killer = std::thread::spawn(move || {
+            self.kill_tree();
+            drop(running);
+        });
+        let left = ended.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        left.then_some(killer)
+    }
+
     /// `track` for this program, until the guard is dropped.
     pub fn track(&self) -> Option<Tracked> {
         self.process.track()
@@ -949,17 +964,29 @@ pub fn output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
     cmd.output()
 }
 
+/// Programs `output_within` stopped that haven't ended, by path, each with
+/// the thread waiting for it (`Child::kill_within`).
+static STUCK: std::sync::Mutex<Vec<(PathBuf, std::thread::JoinHandle<()>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a run of `program` that `output_within` stopped still hasn't
+/// ended: another would only get stuck beside it.
+pub(crate) fn is_stuck(program: &Path) -> bool {
+    let mut stuck = STUCK.lock().unwrap();
+    stuck.retain(|(_, ending)| !ending.is_finished());
+    stuck.iter().any(|(path, _)| path == program)
+}
+
 /// `output` of a program that may never answer: None when it isn't done
-/// within `limit`, or once `cancel` is set, and it's stopped then.
+/// within `limit`, or once `cancel` is set. It's stopped then, and not waited
+/// for if it can't be (`is_stuck`).
 pub(crate) fn output_within(
     cmd: &mut Command,
     limit: Duration,
     cancel: &AtomicBool,
 ) -> std::io::Result<Option<std::process::Output>> {
     use std::process::Stdio;
-    use std::time::Instant;
     /// How often it's asked whether it's done.
-    const POLL: Duration = Duration::from_millis(5);
+    const POLL: Duration = Duration::from_millis(10);
     let read = |stream: Option<Box<dyn std::io::Read + Send>>| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -967,22 +994,41 @@ pub(crate) fn output_within(
             bytes
         })
     };
+    let program = PathBuf::from(cmd.get_program());
     let mut child = spawn(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
     let _tracked = child.track();
+    child.stdin = None;
     let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
-    let deadline = Instant::now() + limit;
+    // Counted in waits, not by the clock, which on Windows goes on while the
+    // computer sleeps.
+    let mut waited = Duration::ZERO;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if Instant::now() >= deadline || cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            child.kill_tree();
+        if waited >= limit || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(ending) = child.kill_within(limit.min(Duration::from_secs(1))) {
+                STUCK.lock().unwrap().push((program, ending));
+            }
             return Ok(None);
         }
         std::thread::sleep(POLL);
+        waited += POLL;
     };
     let (stdout, stderr) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
     Ok(Some(std::process::Output { status, stdout, stderr }))
+}
+
+/// How long `program` may go without answering before it's taken to hang:
+/// `limit`, or in a test build what a test gave it
+/// (`testkit::tools::limit_for`).
+pub(crate) fn limit_of(program: &Path, limit: Duration) -> Duration {
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(limit) = crate::testkit::tools::limit_of(program) {
+        return limit;
+    }
+    let _ = program;
+    limit
 }
 
 /// `cmd.status()`, or a faked program's (`spawn`).
