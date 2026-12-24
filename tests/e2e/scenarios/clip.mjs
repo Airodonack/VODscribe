@@ -43,8 +43,13 @@ export default {
       },
       MINUTE,
     );
-    if (moved.file_path === first || existsSync(first))
-      throw new Error(`the resized clip is ${moved.file_path}, and ${first} is ${existsSync(first) ? "still there" : "gone"}`);
+    if (moved.file_path === first) throw new Error(`the resized clip is ${first}, the same file`);
+    // The one before is deleted once the new one's record is on the disk, so
+    // the library may say "ready" seconds before it's gone, on a busy disk
+    // (`clips::let_go_make`).
+    await until("the file before gone", () => !existsSync(first), MINUTE).catch(() => {
+      throw new Error(`the resized clip is ${moved.file_path}, and ${first} is still there`);
+    });
     await until("the chip to show it made", () => app.js(`return !!document.querySelector(".chip.ready")`), 10_000);
     await app.click('.chip.ready button[aria-label="Delete clip"]');
     await until(

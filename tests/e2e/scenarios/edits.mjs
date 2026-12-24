@@ -1092,9 +1092,10 @@ export default {
       2 * MINUTE,
     );
     if (again.file_path === rendered.file_path) throw new Error(`rendered again as ${again.file_path}, the same file`);
-    // The one before is deleted once the new one is recorded, so the library
-    // may say "ready" a moment before it's gone (`edits::render_edit`).
-    await until("the file before gone", () => !existsSync(rendered.file_path), 10_000).catch(() => {
+    // The one before is deleted once the new one's record is on the disk, so
+    // the library may say "ready" seconds before it's gone, on a busy disk
+    // (`clips::let_go_make`).
+    await until("the file before gone", () => !existsSync(rendered.file_path), MINUTE).catch(() => {
       throw new Error(`rendered again as ${again.file_path}, and ${rendered.file_path} is still there`);
     });
     await app.invoke("rename_edit", { id: made.id, title: NAME });
