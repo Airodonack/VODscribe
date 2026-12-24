@@ -71,6 +71,11 @@ pub fn graph(
         if let Some(p) = picture {
             let (w, h, fps) = (p.width, p.height, p.fps);
             if let Some(source) = media.picture {
+                // No more frames than the piece's length has: `fps` holds
+                // the last one until the next in the file, past the trim,
+                // where the picture stands still (a variable frame rate).
+                // The hundredth is for a length of whole frames, rounded.
+                let frames = (length * fps - 0.01).ceil().max(1.0);
                 let (pts, first) = if late {
                     let frame = from + 1.0 / if source.fps > 0.0 { source.fps } else { 30.0 };
                     (format!("'PTS-if(lt(STARTPTS*TB,{frame:.6}),STARTPTS,{from:.6}/TB)'"), ":start_time=0")
@@ -81,7 +86,7 @@ pub fn graph(
                     g,
                     "[{input}:v:0]trim=start={from:.6}:end={to:.6},setpts={pts},\
                      scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,\
-                     setsar=1,fps={fps}{first},format=yuv420p[v{i}];"
+                     setsar=1,fps={fps}{first},trim=end_frame={frames},format=yuv420p[v{i}];"
                 );
             } else {
                 let _ = write!(g, "color=c=black:s={w}x{h}:r={fps}:d={length:.6},format=yuv420p[v{i}];");
@@ -456,5 +461,47 @@ mod tests {
         let made = render(&ffmpeg, &pieces, None, &chapters, mov, &asked, &AtomicBool::new(false), |_| {}).unwrap();
         assert_eq!(made, dir.join("out").join("sound.wav"));
         assert!(made.is_file() && !asked.exists());
+    }
+
+    /// "Each piece is trimmed to the frame" (the module doc), where it ends
+    /// as the picture stands still too: a screen recording has no frames
+    /// there, and the piece is no longer for it. Skipped where ffmpeg isn't
+    /// installed.
+    #[test]
+    fn a_piece_that_ends_between_two_far_frames_is_no_longer_than_asked() {
+        let (Ok(ffmpeg), Ok(ffprobe)) = (which::which("ffmpeg"), which::which("ffprobe")) else {
+            eprintln!("skipped: no ffmpeg on PATH");
+            return;
+        };
+        let dir = crate::TempDir::new("render-still");
+        let make = |name: &str, picture: &str| {
+            let path = dir.join(name);
+            let ok = std::process::Command::new(&ffmpeg)
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", "sine=duration=6"])
+                .args(["-fps_mode", "vfr"])
+                .arg(&path)
+                .status();
+            assert!(ok.unwrap().success());
+            path
+        };
+        let plain = make("plain.mp4", "testsrc2=size=160x90:rate=30:duration=6");
+        for name in ["still.mp4", "still.mkv"] {
+            // No frame from 2 s to 5 s.
+            let still = make(name, "testsrc2=size=160x90:rate=30:duration=6,select='lt(t\\,2)+gte(t\\,5)'");
+            let piece = |source: &PathBuf, start, end| Piece { source: Some(source.clone()), start, end };
+            let pieces = [piece(&plain, 0.0, 1.0), piece(&still, 1.0, 3.0), piece(&plain, 1.0, 2.0)];
+            let out = dir.join("edit.mp4");
+            render(&ffmpeg, &pieces, None, &[], ClipEncoding::default(), &out, &AtomicBool::new(false), |_| {})
+                .unwrap();
+            let shown = ["-v", "error", "-show_entries", "stream=codec_type,duration,nb_frames", "-of", "csv=p=0"];
+            let said = std::process::Command::new(&ffprobe).args(shown).arg(&out).output().unwrap();
+            let said = String::from_utf8_lossy(&said.stdout).into_owned();
+            let of = |kind: &str| -> Vec<f64> {
+                let line = said.lines().find(|l| l.starts_with(kind)).unwrap();
+                line.split(',').skip(1).map(|n| n.parse().unwrap()).collect()
+            };
+            assert_eq!(of("video")[1], 120.0, "{name}, frames of four seconds at 30: {said}");
+            assert!((of("audio")[0] - 4.0).abs() < 0.06, "{name}: {said}");
+        }
     }
 }
