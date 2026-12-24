@@ -51,7 +51,7 @@ pub fn is_media(path: &Path) -> bool {
 
 /// Network shares and device paths (\\server\share, \\?\UNC\, \\.\): opening
 /// one can make Windows sign in to someone else's server with the user's credentials.
-fn is_remote(path: &Path) -> bool {
+pub(crate) fn is_remote(path: &Path) -> bool {
     let p = path.to_string_lossy();
     p.starts_with("\\\\") || p.starts_with("//")
 }

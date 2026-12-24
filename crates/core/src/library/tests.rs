@@ -922,6 +922,29 @@ fn a_received_file_of_a_moved_library_is_known_by_its_folders_name() {
     assert_eq!(text(paths.source_received(vod, "mkv")), "dropped");
 }
 
+/// A video of the user's on another computer, in a folder named like the one
+/// for received files, stays theirs, its path never looked at: a file of its
+/// name in this library's own isn't taken for it ("a network path ... its
+/// path never looked at", `library.rs`'s module doc). (On Unix a path
+/// starting with two slashes is a folder of this computer's, but it's a
+/// network path to the app: `local::is_remote`.)
+#[test]
+fn a_network_path_is_not_looked_at_for_a_received_file() {
+    for server in [r"\\server\share\", "//server/share/"] {
+        let (_root, paths) = new_library("settle-received-network");
+        let db = settled(Db::open_in(&paths).unwrap());
+        let vod = vod_in(&db, "theirs");
+        let here = paths.received().join("Day 6.mkv");
+        write(&here, b"another");
+        let theirs = format!("{server}media/received/Day 6.mkv");
+        db.set_source_path(vod, &theirs).unwrap();
+        let db = settled(db);
+        let vod = db.vod(vod).unwrap().unwrap();
+        assert_eq!((vod.source_path, vod.received), (Some(theirs), false));
+        assert_eq!(text(&here), "another");
+    }
+}
+
 /// A row whose file can't be moved (a disk full) is left to the next start,
 /// and said: `settle` fails saying how many, the other rows are still
 /// done, and the next start moves it (library.rs, `settle`). A folder that

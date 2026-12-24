@@ -516,7 +516,8 @@ pub fn delete_received(db: &Db, id: i64) -> Result<bool> {
 
 /// Whether the file a VOD's row recorded at `old` is one received from
 /// another app's drop: in this library's folder for them, or (the library
-/// moved) in a folder of that name, its file now in this library's.
+/// moved) in a folder of that name, its file now in this library's. One on
+/// another computer isn't looked for there: it's only the row's to name.
 fn received(files: &crate::Paths, old: &Path) -> bool {
     let folder = files.received();
     if may_take(old, &folder) {
@@ -526,6 +527,7 @@ fn received(files: &crate::Paths, old: &Path) -> bool {
     let parent = old.parent();
     named(parent, "received")
         && named(parent.and_then(|p| p.parent()), "media")
+        && !crate::local::is_remote(old)
         && !old.is_file()
         && old.file_name().is_some_and(|name| folder.join(name).is_file())
 }
