@@ -4,7 +4,10 @@
 //! [`Drag::targets`], and pass on its signals, on GTK's thread:
 //! `drag-data-get` to [`Drag::data_get`], the context's `drop-performed` to
 //! [`Drag::drop_performed`], `drag-failed` to [`Drag::failed`] and
-//! `drag-end` to [`Drag::end`]; and say when the drag is over a window of
+//! `drag-end` to [`Drag::end`]. The widget has those of every drag begun
+//! from it, and one let go on another app may end while the next is carried:
+//! tell each as it begins ([`Drag::begun`], in `drag-begin`), and pass on
+//! only its own ([`Drag::owns`]). Say when a drag is over a window of
 //! your own ([`Drag::over_own`]), which X11 tells by itself and Wayland
 //! doesn't. Where X11 names the app asking ([`names_receivers`]), you may
 //! have some apps given none of the files ([`Drag::refuse`]): one known to
@@ -51,7 +54,7 @@
 //! inside the loop (a GLib source), not through that event loop. So does its
 //! being asked to close: end the hold then ([`stop_waiting`]).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -140,6 +143,8 @@ struct Inner {
     items: Arc<Vec<Box<dyn Item>>>,
     on: Arc<dyn Fn(Event) + Send + Sync>,
     ark: Option<Arc<crate::ark::Offer>>,
+    /// GTK's context for it, once it's begun (GTK's to free).
+    context: OnceCell<glib::WeakRef<gtk::gdk::DragContext>>,
     /// Asks for the files so far, for the trace.
     asks: Cell<u32>,
     /// Another app was given all the files' addresses.
@@ -183,6 +188,7 @@ impl Drag {
             items,
             on: Arc::new(on),
             ark,
+            context: OnceCell::new(),
             asks: Cell::new(0),
             given: Cell::new(false),
             failed: Cell::new(false),
@@ -210,6 +216,26 @@ impl Drag {
             targets.add(&gtk::gdk::Atom::intern(crate::ark::OBJECT_TARGET), other, crate::ark::OBJECT);
         }
         targets
+    }
+
+    /// A drag began from your widget: call it from `drag-begin`. The first
+    /// to begin is this one, and `context` is its own for good; false for
+    /// another's, begun since (this one may be over by then, and its context
+    /// freed, with your handlers still there: [`Drag::end`]).
+    pub fn begun(&self, context: &gtk::gdk::DragContext) -> bool {
+        self.0.context.get_or_init(|| context.downgrade());
+        self.owns(context)
+    }
+
+    /// Whether `context`, that a signal of your widget's came with, is this
+    /// drag's: not that of another begun from the same widget.
+    pub fn owns(&self, context: &gtk::gdk::DragContext) -> bool {
+        self.context().as_ref() == Some(context)
+    }
+
+    /// This drag's context, while GTK has it.
+    fn context(&self) -> Option<gtk::gdk::DragContext> {
+        self.0.context.get()?.upgrade()
     }
 
     /// Answers an ask for the drag's data: call it from your source
@@ -305,12 +331,21 @@ impl Drag {
         HOLDING.with(|h| h.set(h.get() - 1));
     }
 
-    /// The drag is over a window of yours (its `drag-motion` and
-    /// `drag-drop`: GTK leaves a widget just before a drop on it, so say so
-    /// again at the drop), or has left it (`drag-leave`). An ask then is your
-    /// own: X11 tells by the window asking; Wayland doesn't.
-    pub fn over_own(&self, over: bool) {
-        self.0.over_own.set(over);
+    /// A drag is over a window of yours (its `drag-motion` and `drag-drop`:
+    /// GTK leaves a widget just before a drop on it, so say so again at the
+    /// drop), or has left it (`drag-leave`), with the `context` that signal
+    /// came with. An ask then is your own: X11 tells by the window asking;
+    /// Wayland doesn't.
+    ///
+    /// Heeded only for this drag, and until it's over: your next one, or
+    /// another app's, may be over your window while this one's files are
+    /// still being taken elsewhere. GTK has a window of its own for each drag
+    /// that's under way, and both of a drag's contexts name it.
+    pub fn over_own(&self, context: &gtk::gdk::DragContext, over: bool) {
+        let from = self.context().and_then(|own| source_window(&own));
+        if !self.0.ended.get() && from.is_some() && from == source_window(context) {
+            self.0.over_own.set(over);
+        }
     }
 
     /// Let go on an app of GTK 4's kind that was told a file couldn't be made
@@ -499,6 +534,19 @@ pub struct Asker {
 /// its files and as it ends: on X11, by their windows; on Wayland, never.
 pub fn names_receivers(display: &gtk::gdk::Display) -> bool {
     display.type_().name().starts_with("GdkX11")
+}
+
+/// The window a drag comes from, as `context` says, its own or the one of a
+/// widget it's over: another app's too, on X11; on Wayland, one that stands
+/// for all of them.
+fn source_window(context: &gtk::gdk::DragContext) -> Option<gtk::gdk::Window> {
+    use gtk::glib::translate::{FromGlibPtrNone, ToGlibPtr};
+    // SAFETY: the context is alive for the call; the window it gives may be
+    // null (none known), checked before it's taken.
+    unsafe {
+        let window = gtk::gdk::ffi::gdk_drag_context_get_source_window(context.to_glib_none().0);
+        (!window.is_null()).then(|| gtk::gdk::Window::from_glib_none(window))
+    }
 }
 
 /// The window a drag is over, asking for its data or let go on (`context`'s

@@ -42,6 +42,24 @@ fn an_app_is_named_by_its_desktop_entry() {
     assert_eq!(app_name("No-such-app"), "No-such-app");
 }
 
+/// A drag has the context it began with and no other, though GTK has freed
+/// that one: the next drag begun from the widget is never taken for it.
+#[test]
+fn a_drag_never_takes_the_next_ones_context() {
+    let context = || glib::Object::new::<gtk::gdk::DragContext>();
+    let drag = Drag::new(Vec::new(), |_| {});
+    let first = context();
+    assert!(!drag.owns(&first), "not begun");
+    assert!(drag.begun(&first));
+    let next = context();
+    assert!(!drag.begun(&next), "another's, begun while it goes on");
+    assert!(drag.owns(&first) && !drag.owns(&next));
+    drop(first);
+    assert!(!drag.begun(&next), "another's, begun once it's over");
+    assert!(!drag.owns(&next));
+    drag.withdraw();
+}
+
 /// The app asking is told by the program its process runs.
 #[test]
 fn an_apps_program_is_read_from_its_process() {

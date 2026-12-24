@@ -250,6 +250,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Drops work after dragging clips out. Files and links dropped on the window were ignored while a clip dragged into another app was still being made or copied.
   - A failed drag spares an earlier one. Files still being made for the first drag were lost if the second shared a stretch with it and couldn't be made.
   - Drags end when their clip fails. On Linux with X11, a clip that couldn't be made while you held it over Files said so only five minutes after you let go.
+  - One drag no longer ends another. On Linux, a clip dragged out while another app was still taking the last one could land nowhere.
+  - Clips dropped on another app stay. On Linux, one made just for that drag could be deleted as the app took it, if something was being dragged over the window.
   - Clips of deleted videos stay. Changing a clip whose video was deleted or moved could replace its file with black and silence; it now says the video is gone and keeps the clip from before.
   - Clips and edits survive missing drives. With the drive of their files away, or a library restored without them, clips left their bars, and an edit rendered again could turn black where a video was.
   - Clips inside clips keep their quality. One within another's stretch was made from that clip's file, Proxy or not, though the VOD's own footage was still there.
