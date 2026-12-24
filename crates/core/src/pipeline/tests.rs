@@ -237,6 +237,26 @@ fn a_stretch_whose_site_cant_be_reached_downloads_nothing_else() {
     assert_eq!(site.fake.turned_away(), 1, "it was tried again as the whole audio");
 }
 
+/// A stretch's section downloaded before its start moved (widened to a line
+/// written since, `Db::snap_stretch`) isn't taken for the new one, whose
+/// words would come that much early (pipeline.rs `audio_for`: "A section
+/// downloaded before is of the stretch as it was").
+#[test]
+fn a_section_of_a_stretch_since_widened_is_downloaded_again() {
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    let cut_at = |found: Result<Source>| {
+        let Source::Section { path, start } = found.unwrap() else { panic!("not a section") };
+        (start, Media::read(&path).unwrap().cut_from.unwrap().1)
+    };
+    let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
+    assert_eq!(cut_at(found), (100.0, 100.0));
+    site.lib.db.insert_segments(vod.id, &[line("Said across its start.", 98.0, 102.0)]).unwrap();
+    // The same request, still waiting (`Db::request`).
+    let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
+    assert_eq!(cut_at(found), (98.0, 98.0));
+}
+
 /// A download's details looked up over half an hour ago are looked up
 /// again before it starts: here the old ones can't be read, and the new
 /// look-up's download comes in (pipeline.rs `INFO_MAX_AGE`: "Stream URLs in

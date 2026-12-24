@@ -393,6 +393,32 @@ fn a_site_that_couldnt_be_reached_is_tried_at_once_when_asked() {
     assert_eq!(settled(&app, id).transcribed, Transcribed::All);
 }
 
+// Two that overlap.
+
+/// crates/core stretches.rs `Db::fit_stretch`: "Those were written since it
+/// was widened to whole lines …, by another request that meets it: they stay
+/// as they are, where it would repeat the words of the one and lose those of
+/// the other." The second is asked for, and its audio got, before the first
+/// has written the line they meet in, at 12:03.
+#[test]
+fn two_overlapping_stretches_neither_lose_nor_repeat_the_words_where_they_meet() {
+    for (start, end) in [(424.0, 724.0), (724.0, 1000.0)] {
+        let app = transcribing();
+        let all = [(650.0, "Said before."), (723.0, "This line runs across where they meet."), (800.0, "Said after.")];
+        hears(&app, &all);
+        let vod = file(&app, "Twenty minutes.mp4", 20.0);
+        let gate = Gate::new();
+        app.worker().holds(&gate);
+        ask(&app, vod, 600.0, Some(900.0));
+        held(&app, vod, &gate);
+        let second = ask(&app, vod, start, Some(end));
+        ready(&app, second);
+        gate.open();
+        settled(&app, vod);
+        assert_eq!(lines(&app, vod), said_lines(&all), "{start} to {end}");
+    }
+}
+
 // What survives.
 
 /// worker.rs: "The queue is the library itself, so it survives a quit."; e2e

@@ -104,7 +104,12 @@ pub fn audio_for(
     mut report: impl FnMut(Status, f64),
 ) -> Result<Source> {
     // Lines it would cut through are transcribed again whole.
+    let asked = (stretch.start, stretch.end);
     let stretch = &db.snap_stretch(stretch.id)?;
+    if (stretch.start, stretch.end) != asked {
+        // A section downloaded before is of the stretch as it was.
+        remove_section(paths, vod.id, stretch.id);
+    }
     // A local file is transcribed where it is: there's nothing to download.
     if let Some(source) = &vod.source_path {
         return Ok(Source::Whole { path: crate::local::source(source)?, downloaded: false });
@@ -836,6 +841,8 @@ pub fn transcribe(
     if stretch.from() > stretch.start && !stretch.model.as_deref().is_some_and(crate::model::is_current) {
         db.set_reached(stretch.id, None)?;
     }
+    // Lines written since it was asked for that it would cut through stay.
+    db.fit_stretch(stretch.id)?;
     let mut used = &transcription.worker;
     db.set_stretch_model(stretch.id, Some(used.model_id))?;
     let replaced = match attempt(used, db, report) {

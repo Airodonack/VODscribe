@@ -483,6 +483,38 @@ impl Db {
         })
     }
 
+    /// Narrows request `id`, about to transcribe, to the edges of any line
+    /// its start (or where it reached) or its end cuts through. Those were
+    /// written since it was widened to whole lines (`snap_stretch`), by
+    /// another request that meets it: they stay as they are, where it would
+    /// repeat the words of the one and lose those of the other. At its start
+    /// more than `EDGE` counts: a line's last word can be put a little past
+    /// what was heard of it, the request's own line where it was paused too.
+    pub(crate) fn fit_stretch(&self, id: i64) -> Result<()> {
+        self.atomically(|db| {
+            let stretch = db.stretch(id)?.context("That request is gone.")?;
+            let into_start: Option<f64> = db.conn.query_row(
+                "SELECT max(end) FROM segments WHERE vod_id = ?1 AND start < ?2 AND end > ?2 + ?3",
+                params![stretch.vod_id, stretch.from(), EDGE],
+                |r| r.get(0),
+            )?;
+            let from = into_start.unwrap_or(stretch.from());
+            if into_start.is_some() {
+                db.set_reached(id, into_start)?;
+            }
+            let Some(end) = stretch.end else { return Ok(()) };
+            let across_end: Option<f64> = db.conn.query_row(
+                "SELECT min(start) FROM segments WHERE vod_id = ?1 AND start < ?2 AND end > ?2",
+                params![stretch.vod_id, end],
+                |r| r.get(0),
+            )?;
+            if let Some(start) = across_end {
+                db.conn.execute("UPDATE stretches SET end = ?2 WHERE id = ?1", params![id, start.max(from)])?;
+            }
+            Ok(())
+        })
+    }
+
     /// Writes `segments`, transcribed for request `stretch_id`, in place of
     /// the lines that start from `from` to before `to` (None: on to the
     /// end), which it has transcribed over, and records that it reached

@@ -605,6 +605,35 @@ fn the_request_given_back_is_widened_at_its_end_too() {
     let kept = db.stretch(asked).unwrap().unwrap();
     assert_eq!((kept.start, kept.end), (8.0, Some(25.0)));
 }
+
+/// A request about to transcribe keeps to the edges of the lines another one
+/// wrote across its start or end since it was asked for (stretches.rs
+/// `Db::fit_stretch`: "they stay as they are, where it would repeat the
+/// words of the one and lose those of the other").
+#[test]
+fn a_request_about_to_transcribe_leaves_the_lines_written_across_its_edges() {
+    let (mut db, vod) = vod_of(600.0);
+    let part = |db: &Db, start: f64, end: Option<f64>| {
+        let id = db.request(vod, start, end).unwrap().id;
+        db.fit_stretch(id).unwrap();
+        let s = db.stretch(id).unwrap().unwrap();
+        (s.start, s.from(), s.end)
+    };
+    assert_eq!(part(&db, 100.0, Some(200.0)), (100.0, 100.0, Some(200.0)), "nothing written there");
+    db.insert_segments(vod, &[line("a", 95.0, 102.0), line("b", 110.0, 118.0), line("c", 196.0, 204.0)]).unwrap();
+    // Its audio starts where it did; what it transcribes, after the line.
+    assert_eq!(part(&db, 100.0, Some(200.5)), (100.0, 102.0, Some(196.0)));
+    assert_eq!(part(&db, 102.0, Some(196.0)), (102.0, 102.0, Some(196.0)), "between two lines");
+    assert_eq!(part(&db, 101.7, None), (101.7, 101.7, None), "a word put a little past what was heard");
+    let within = part(&db, 112.0, Some(115.0));
+    assert_eq!(within, (112.0, 118.0, Some(118.0)), "in a line already: nothing left to do");
+    // Paused, then a line written by another over where it stopped.
+    let paused = db.request(vod, 50.0, Some(300.0)).unwrap().id;
+    db.set_reached(paused, Some(112.0)).unwrap();
+    db.fit_stretch(paused).unwrap();
+    assert_eq!(db.stretch(paused).unwrap().unwrap().from(), 118.0);
+}
+
 /// A request whose site couldn't be reached waits in its place, its VOD's
 /// row saying so till the site answers or the app starts again
 /// (stretches.rs `Stretch::error`: "waiting to download, that its site
