@@ -90,6 +90,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Long Kick chats lose no messages. Those of a second could be missing in up to three places of a VOD over 20 minutes long, and at its start.
   - Refused YouTube chats keep Try again. One YouTube wouldn't give, showing a consent page instead, counted as fetched with no messages, and what was fetched before was lost.
   - YouTube chats start with the stream. Messages sent while it was still waiting to start are left out, instead of all showing at 0:00.
+  - YouTube milestones say how long. A member's message for so many months showed the name of their level instead.
   - Late chat replays can be fetched. A stream or a Twitch clip added before its site had the chat ready said No chat replay for good; now Try again is beside it.
   - Chat keeps its 7TV emotes. When 7TV, BetterTTV or FrankerFaceZ refused for a moment, a channel's emotes showed as words for a day.
   - Edits show each channel's own emotes. In an edit of several channels' VODs, one's 7TV, BetterTTV and FrankerFaceZ emotes showed in the others' chat too.

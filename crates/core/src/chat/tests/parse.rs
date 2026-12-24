@@ -683,7 +683,8 @@ fn a_super_sticker_is_a_tip_saying_its_amount() {
 }
 
 /// chat.rs `Kind::Sub` ("A subscription or YouTube membership, new or renewed") and a comment in `parse_youtube_line`
-/// (""Welcome to …!" for a new member, "Member for 6 months" for a milestone").
+/// (""Member for 6 months" for a milestone, "Welcome to …!" for a new member, who has only that: under a milestone it's
+/// their level's name").
 #[test]
 fn a_new_membership_and_a_milestone_are_subs_saying_which() {
     let chat = youtube_kinds(vec![
@@ -696,6 +697,7 @@ fn a_new_membership_and_a_milestone_are_subs_saying_which() {
             4.0,
             json!({ "liveChatMembershipItemRenderer": { "authorName": { "simpleText": "@old" },
                 "headerPrimaryText": { "runs": [{ "text": "Member for " }, { "text": "6" }, { "text": " months" }] },
+                "headerSubtext": { "simpleText": "Gold" },
                 "message": { "runs": [{ "text": "half a year!" }] } } }),
         ),
     ]);

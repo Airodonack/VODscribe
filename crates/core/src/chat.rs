@@ -1245,12 +1245,13 @@ fn parse_youtube_line(line: &str, out: &mut Vec<ChatMessage>) {
             let amount = simple_text(r, "/purchaseAmountText").unwrap_or_default();
             (Kind::Tip, r, None, Some(format!("{amount} Super Sticker").trim().to_string()))
         } else if let Some(r) = item.get("liveChatMembershipItemRenderer") {
-            // "Welcome to …!" for a new member, "Member for 6 months" for a milestone.
+            // "Member for 6 months" for a milestone, "Welcome to …!" for a new
+            // member, who has only that: under a milestone it's their level's name.
             (
                 Kind::Sub,
                 r,
                 r.pointer("/message/runs"),
-                runs_text(r, "/headerSubtext").or_else(|| runs_text(r, "/headerPrimaryText")),
+                runs_text(r, "/headerPrimaryText").or_else(|| runs_text(r, "/headerSubtext")),
             )
         } else if let Some(r) = item
             .pointer("/liveChatSponsorshipsGiftPurchaseAnnouncementRenderer/header/liveChatSponsorshipsHeaderRenderer")
