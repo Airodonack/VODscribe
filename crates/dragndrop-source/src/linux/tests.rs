@@ -151,3 +151,24 @@ fn a_window_that_is_gone_says_nothing() {
     assert_eq!(window_class(&seen), None);
     assert_eq!(window_pid(&seen), None);
 }
+
+/// An ask is held till the files are made or the program is asked to end,
+/// from inside the loop the hold runs: the window's close waited for the
+/// clip, for hours where its footage was still to come.
+#[test]
+fn a_program_asked_to_end_holds_no_ask() {
+    let turns = Rc::new(Cell::new(0));
+    let looked = turns.clone();
+    run_until(move || {
+        looked.set(looked.get() + 1);
+        looked.get() == 3
+    });
+    assert_eq!(turns.get(), 3, "held till it's over");
+    // Asked to close as it holds one that's never made.
+    glib::timeout_add_local_once(TICK * 2, stop_waiting);
+    let begun = std::time::Instant::now();
+    run_until(move || begun.elapsed() > Duration::from_secs(20));
+    let took = begun.elapsed();
+    LEAVING.store(false, Ordering::SeqCst);
+    assert!(took < Duration::from_secs(10), "held on for {took:?}");
+}

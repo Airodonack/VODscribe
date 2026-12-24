@@ -964,10 +964,14 @@ fn quit_app(app: AppHandle) {
     exit(&app, 0);
 }
 
-/// Ends the app with `code`: its event loop ends, then `ended`. Tauri's mock
-/// runtime, a test's, has no event loop to end, so the test's app ends as
-/// one would (`testkit::exit`).
+/// Ends the app with `code`: its event loop ends, then `ended`. On Linux it
+/// hears of that only once no app waits for a clip dragged there, so that
+/// wait is ended first (`drag_source::linux`). Tauri's mock runtime, a
+/// test's, has no event loop to end, so the test's app ends as one would
+/// (`testkit::exit`).
 fn exit(app: &AppHandle, code: i32) {
+    #[cfg(all(target_os = "linux", not(test)))]
+    dragndrop_source::linux::stop_waiting();
     #[cfg(not(test))]
     app.exit(code);
     #[cfg(test)]
@@ -976,6 +980,8 @@ fn exit(app: &AppHandle, code: i32) {
 
 /// Ends the app as `exit` does, then starts it again.
 fn restart(app: &AppHandle) {
+    #[cfg(all(target_os = "linux", not(test)))]
+    dragndrop_source::linux::stop_waiting();
     #[cfg(not(test))]
     app.request_restart();
     #[cfg(test)]

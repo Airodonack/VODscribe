@@ -5,7 +5,9 @@
 //! "The hold"), GTK's main loop runs inside the ask, and Tauri's event loop
 //! waits: closures run on the main thread through Tauri wait for the end of
 //! it. What other threads send the page goes as a GLib source, which the
-//! hold runs (page.rs).
+//! hold runs (page.rs). The window's close and Quit, which the event loop
+//! hears of too, end the hold (`linux::stop_waiting`), or the app would stay
+//! open till the files are made.
 //!
 //! A drag watched for DaVinci Resolve (resolve.rs) refuses it the files as
 //! it asks, where X11 names it; on Wayland, which doesn't, the watch hears
@@ -71,6 +73,16 @@ pub(crate) fn start(
         let left = page.connect_drag_leave(move |_, _, _| over.over_own(false));
         handlers.borrow_mut().extend([(page.clone(), motion), (page.clone(), dropped), (page.clone(), left)]);
     }
+    // The window asked to close while an answer waits. Heard as any event of
+    // the window: of the close itself tao's handler hears first, and keeps it
+    // from the ones after.
+    let closing = source.connect_event(|_, event| {
+        if event.event_type() == gtk::gdk::EventType::Delete {
+            linux::stop_waiting();
+        }
+        glib::Propagation::Proceed
+    });
+    handlers.borrow_mut().push((widget.clone(), closing));
     // Dropped where nothing takes it: no animation of it flying back, which
     // holds on to the pointer (losing the next press) until it's done.
     let failing = drag.clone();

@@ -48,12 +48,14 @@
 //! What runs meanwhile is what the main loop dispatches. A toolkit that
 //! takes its own work only between turns of its own event loop (Tauri's,
 //! tao's) waits for the hold's end: tell the window what it must hear from
-//! inside the loop (a GLib source), not through that event loop.
+//! inside the loop (a GLib source), not through that event loop. So does its
+//! being asked to close: end the hold then ([`stop_waiting`]).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gtk::glib;
@@ -87,6 +89,33 @@ pub fn keep_copies_in(list: PathBuf) {
 /// other begins.
 pub fn stop_copies() {
     crate::ark::stop();
+}
+
+/// Your program is ending ([`stop_waiting`]).
+static LEAVING: AtomicBool = AtomicBool::new(false);
+
+/// Your program is asked to end, its window to close: an ask being held is
+/// answered with none, and none waits from now on. Call it as you're asked,
+/// from inside the hold (the window's `event`, a key), if you hear of it only
+/// between turns of your own event loop: that waits for the files.
+pub fn stop_waiting() {
+    LEAVING.store(true, Ordering::SeqCst);
+}
+
+/// Runs GTK's main loop till `over`, looked at every [`TICK`], or till your
+/// program is asked to end ([`stop_waiting`]).
+fn run_until(over: impl Fn() -> bool + 'static) {
+    let main = glib::MainLoop::new(None, false);
+    let quit = main.clone();
+    // (The tick ends itself as it ends the wait.)
+    glib::timeout_add_local(TICK, move || {
+        if LEAVING.load(Ordering::SeqCst) || over() {
+            quit.quit();
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+    main.run();
 }
 
 /// Whether the first mouse button is down on `window`'s display (None if it
@@ -238,7 +267,7 @@ impl Drag {
                 trace(&format!("ask {n}: not answered, a file couldn't be made: {why}"));
                 *drag.failure.borrow_mut() = Some(why);
             }
-            None => trace(&format!("ask {n}: not answered, the drag is over")),
+            None => trace(&format!("ask {n}: not answered, the wait is over")),
         }
     }
 
@@ -260,22 +289,13 @@ impl Drag {
     }
 
     /// Waits, running GTK's main loop, until the files are all made or one
-    /// won't be, or the drag is over.
+    /// won't be, the drag is over, or the program is asked to end.
     fn hold(&self) {
         let drag = &self.0;
         HOLDING.with(|h| h.set(h.get() + 1));
         drag.holding.set(drag.holding.get() + 1);
-        let main = glib::MainLoop::new(None, false);
-        let (quit, watched) = (main.clone(), self.0.clone());
-        // (The tick ends itself as it ends the wait.)
-        glib::timeout_add_local(TICK, move || {
-            if watched.failed.get() || watched.ended.get() || settled(watched.states()).is_some() {
-                quit.quit();
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
-        });
-        main.run();
+        let watched = self.0.clone();
+        run_until(move || watched.failed.get() || watched.ended.get() || settled(watched.states()).is_some());
         drag.holding.set(drag.holding.get() - 1);
         HOLDING.with(|h| h.set(h.get() - 1));
     }
