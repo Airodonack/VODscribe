@@ -48,6 +48,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A stalled Kick VOD plays again. When its video stopped loading, as on a lost connection, the picture stayed black or frozen until another VOD was opened. It now says so, and Play tries again.
   - Messages show in full screen. A clip that couldn't be made, or a deleted piece's Undo, was hidden behind the player.
   - Speed and captions buttons take Enter. After their menu, held open, was closed with Escape, Enter on them did nothing until they were clicked.
+  - Twitch clip links promise no time. Pointing at the time beside a clip's title, it said it copies a link to this moment, which a clip's link can't be.
   - A row's links follow the playhead. For the VOD that's open, the right-click menu's Open on its site and Copy link went to the start.
   - Fetched video shows the right frame. Seeks, thumbnails, clips and edits in a downloaded stretch of a YouTube, Twitch or Kick VOD could be late.
   - H.265 seeks show the right frame. In many H.265 videos, some of the app's own clips among them, a seek or step could show a frame up to a few later, and a clip could miss its first ones.

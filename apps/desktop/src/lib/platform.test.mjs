@@ -184,6 +184,8 @@ test("the stamp's tooltip says when a site's links can't say a time", () => {
   // platform.ts `copyLinkTitle`: "a link to the moment, or on a site whose links can't say one, the VOD's"; 0.7.0 Fixes: "Kick links copy without a time." (pointing at it says so).
   const kick = vodOf("kick", "01a169a1", "https://kick.com/airodonack/videos/01a169a1");
   assert.equal(copyLinkTitle(kick), "Copy a link to this VOD (Kick's links can't say a time)");
+  const clip = vodOf("twitch", "FunnyClipName-AbCd123", "https://clips.twitch.tv/FunnyClipName-AbCd123");
+  assert.equal(copyLinkTitle(clip), "Copy a link to this VOD (Twitch clips' links can't say a time)");
   const youtube = vodOf("youtube", "noa29qsTc4g", "https://www.youtube.com/watch?v=noa29qsTc4g");
   assert.equal(copyLinkTitle(youtube), "Copy a link to this moment");
 });

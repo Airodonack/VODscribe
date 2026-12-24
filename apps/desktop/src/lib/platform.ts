@@ -77,8 +77,6 @@ export const platformName: Record<string, string> = {
   local: "Local file",
 };
 
-/** What to call where `vod` is from: the platform's name, or for any other
- *  site yt-dlp knows, its web address ("soundcloud.com"). */
 /** What to call something being added (a link or a file path) while it is:
  *  a link without its scheme, a file by its name. */
 export function labelOf(item: string): string {
@@ -87,6 +85,8 @@ export function labelOf(item: string): string {
   return item.split(/[\\/]/).pop() || item;
 }
 
+/** What to call where `vod` is from: the platform's name, or for any other
+ *  site yt-dlp knows, its web address ("soundcloud.com"). */
 export function siteName(vod: Vod): string {
   const known = platformName[vod.platform];
   if (known) return known;
@@ -151,8 +151,9 @@ export function watchUrl(vod: Vod, time: number): string {
 }
 
 /** What the stamp beside a VOD's title copies, as its tooltip says it: a
- *  link to the moment, or on a site whose links can't say one, the VOD's. */
+ *  link to the moment, or where links can't say one, the VOD's. */
 export function copyLinkTitle(vod: Vod): string {
+  if (isTwitchClip(vod)) return "Copy a link to this VOD (Twitch clips' links can't say a time)";
   return linksHaveTime(vod.platform)
     ? "Copy a link to this moment"
     : `Copy a link to this VOD (${siteName(vod)}'s links can't say a time)`;
