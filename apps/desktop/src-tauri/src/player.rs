@@ -346,7 +346,7 @@ fn clip_timeline(app: &AppHandle, id: i64) -> anyhow::Result<(Timeline, Vec<Plan
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
     let pieces = crate::edits::pieces(app, &db, id)?;
-    let timeline = Timeline::of(&pieces, |vod, a, b| crate::footage::cover(app, &db, vod, a, b));
+    let timeline = Timeline::of(&pieces, crate::footage::covering(app, &db));
     drop(db);
     let stretches = timeline
         .stretches()

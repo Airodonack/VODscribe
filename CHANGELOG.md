@@ -457,6 +457,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Fetching chat no longer slows VODscribe. With millions of messages in the library, each new VOD's chat held it up for seconds.
   - Clips load faster in big libraries. With thousands of VODs, each one was slow to look up.
   - Long libraries no longer freeze. With hundreds of VODs in the list, transcribing several at once held the window for seconds.
+  - Edits with many clips open faster. In an edit of a YouTube, Twitch or Kick VOD, every clip in the VOD's clip bar was looked for again for each piece.
 
 ## 0.7.3 — 2026-11-08
 

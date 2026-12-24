@@ -271,20 +271,25 @@ pub(crate) async fn clear_footage(app: AppHandle) -> crate::CmdResult<()> {
     })
 }
 
-/// Where the footage of `start`..`end` of VOD `vod_id` is here, stretch by
-/// stretch (`footage::cover`), the section downloading as far as it's in
-/// (read through the media server, as `served`).
-pub(crate) fn cover(app: &AppHandle, db: &Db, vod_id: i64, start: f64, end: f64) -> Vec<(f64, f64, Source)> {
-    let state = app.state::<AppState>();
-    let growing = state.footage.growing.lock().unwrap().clone();
-    let found = footage::cover(db, &dir(app), vod_id, start, end, growing.as_ref()).unwrap_or_default();
-    found
-        .into_iter()
-        .map(|(a, b, source)| {
-            let downloading = growing.as_ref().is_some_and(|g| g.path == source.path);
-            (a, b, if downloading { served(&state, source) } else { source })
-        })
-        .collect()
+/// Where the footage of stretches of VODs (VOD, start, end) is here, stretch
+/// by stretch (`footage::covering`: a VOD's files are looked for once,
+/// however many of an edit's pieces are asked), the section downloading as
+/// far as it's in (read through the media server, as `served`).
+pub(crate) fn covering<'a>(app: &AppHandle, db: &'a Db) -> impl Fn(i64, f64, f64) -> Vec<footage::Covered> + 'a {
+    let app = app.clone();
+    let growing = app.state::<AppState>().footage.growing.lock().unwrap().clone();
+    let downloading = growing.as_ref().map(|g| g.path.clone());
+    let cover = footage::covering(db, dir(&app), growing);
+    move |vod_id, start, end| {
+        let found = cover(vod_id, start, end).unwrap_or_default();
+        found
+            .into_iter()
+            .map(|(a, b, source)| {
+                let downloading = downloading.as_ref() == Some(&source.path);
+                (a, b, if downloading { served(&app.state::<AppState>(), source) } else { source })
+            })
+            .collect()
+    }
 }
 
 /// `source`, of the section downloading, read through the media server
@@ -630,7 +635,7 @@ pub(crate) fn ensure_once_in(
 /// without its own player while its video downloads (videos.rs): it plays
 /// as far as it's in.
 pub(crate) fn whole_timeline(app: &AppHandle, db: &Db, vod_id: i64, duration: f64) -> Timeline {
-    Timeline::covering(duration, cover(app, db, vod_id, 0.0, duration))
+    Timeline::covering(duration, covering(app, db)(vod_id, 0.0, duration))
 }
 
 /// `ensure`, the section's formats chosen by `selector` (yt-dlp's format

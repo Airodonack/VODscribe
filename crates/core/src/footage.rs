@@ -11,7 +11,10 @@
 //! video that's deleted are kept as sections too, copied from it (`keep`).
 //! One still downloading (`Growing`) plays as far as it's in.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -169,8 +172,7 @@ fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
 
 /// The clips on VOD `vod_id`'s clip bar that are made and begin with a piece
 /// of it: a clip can begin with another VOD's piece. `Db::clips` without
-/// their lengths, which take reading a changed clip's pieces: this is asked
-/// for each stretch looked up, and an edit can have hundreds.
+/// their lengths, which take reading a changed clip's pieces.
 fn clips_beginning_with(db: &Db, vod_id: i64) -> Result<Vec<Clip>> {
     let sql = format!(
         "SELECT {CLIP_COLUMNS} FROM clips c {CLIP_JOIN}
@@ -198,6 +200,9 @@ pub fn find(db: &Db, dir: &Path, vod_id: i64, start: f64, end: f64) -> Result<Op
     Ok(found)
 }
 
+/// A stretch (from, to: the VOD's time) and the file it plays from.
+pub type Covered = (f64, f64, Source);
+
 /// Where the footage of `start`..`end` of VOD `vod_id` is here, in order:
 /// each stretch (from, to: the VOD's time) and the file it plays from, the
 /// one reaching furthest at each point (the VOD's own file, a section, a
@@ -211,21 +216,44 @@ pub fn cover(
     start: f64,
     end: f64,
     growing: Option<&Growing>,
-) -> Result<Vec<(f64, f64, Source)>> {
-    let mut files = match here(db, dir, vod_id)? {
-        None => return Ok(Vec::new()),
-        Some(Here::Own(path)) => return Ok(vec![(start, end, Source { path, offset: 0.0, section: None })]),
-        Some(Here::Files(files)) => files,
-    };
-    if let Some(g) = growing.filter(|g| g.vod_id == vod_id) {
-        let source = Source { path: g.path.clone(), offset: g.from, section: Some(section_stem(vod_id, g.from, g.to)) };
-        files.push((picture_from(g.from), g.usable(), source));
+) -> Result<Vec<Covered>> {
+    Ok(here(db, dir, vod_id)?.map(|here| covered(&here, vod_id, start, end, growing)).unwrap_or_default())
+}
+
+/// `cover`, for many stretches asked one after another, as an edit's pieces
+/// are: what's here of a VOD is looked for once, not for each of them. A bar
+/// can have thousands of clips, each with a file to look for on the disk.
+pub fn covering<'a>(
+    db: &'a Db,
+    dir: PathBuf,
+    growing: Option<Growing>,
+) -> impl Fn(i64, f64, f64) -> Result<Vec<Covered>> + 'a {
+    let known: RefCell<HashMap<i64, Option<Here>>> = RefCell::default();
+    move |vod_id, start, end| {
+        let mut known = known.borrow_mut();
+        let here = match known.entry(vod_id) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(here(db, &dir, vod_id)?),
+        };
+        Ok(here.as_ref().map(|here| covered(here, vod_id, start, end, growing.as_ref())).unwrap_or_default())
     }
-    let mut out: Vec<(f64, f64, Source)> = Vec::new();
+}
+
+/// `cover`, of what's `here` of the VOD.
+fn covered(here: &Here, vod_id: i64, start: f64, end: f64, growing: Option<&Growing>) -> Vec<Covered> {
+    let files = match here {
+        Here::Own(path) => return vec![(start, end, Source { path: path.clone(), offset: 0.0, section: None })],
+        Here::Files(files) => files,
+    };
+    let growing = growing.filter(|g| g.vod_id == vod_id).map(|g| {
+        let section = Some(section_stem(vod_id, g.from, g.to));
+        (picture_from(g.from), g.usable(), Source { path: g.path.clone(), offset: g.from, section })
+    });
+    let files = || files.iter().chain(&growing);
+    let mut out: Vec<Covered> = Vec::new();
     let mut at = start;
     while at < end - EPSILON {
-        let here = files
-            .iter()
+        let here = files()
             .rev()
             .filter(|(from, to, _)| *from <= at + EPSILON && *to > at + EPSILON)
             .max_by(|a, b| a.1.total_cmp(&b.1));
@@ -240,13 +268,13 @@ pub fn cover(
                 at = to;
             }
             // Nothing here: on from where the next file starts, if any does.
-            None => match files.iter().map(|(from, _, _)| *from).filter(|from| *from > at).min_by(f64::total_cmp) {
+            None => match files().map(|(from, _, _)| *from).filter(|from| *from > at).min_by(f64::total_cmp) {
                 Some(next) if next < end => at = next,
                 _ => break,
             },
         }
     }
-    Ok(out)
+    out
 }
 
 /// The section to download for `start`..`end` of a VOD `duration` seconds

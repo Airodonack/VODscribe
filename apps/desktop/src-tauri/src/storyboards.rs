@@ -470,7 +470,7 @@ fn find(app: &AppHandle, doc: Doc, time: f64) -> Option<Found> {
             let fresh = edits.get(&id).is_some_and(|p| p.revision == revision && p.made.elapsed() < PLANNED_FOR);
             if !fresh {
                 let pieces = db.edit_pieces(id).ok()?;
-                let timeline = Timeline::of(&pieces, |vod, a, b| crate::footage::cover(app, &db, vod, a, b));
+                let timeline = Timeline::of(&pieces, crate::footage::covering(app, &db));
                 let vods = pieces.iter().map(|p| (p.id, p.vod_id)).collect();
                 edits.insert(id, Planned { revision, made: Instant::now(), timeline, vods });
             }

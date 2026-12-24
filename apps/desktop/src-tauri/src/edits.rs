@@ -5,6 +5,7 @@
 //! goes, unless that file itself went to another app; the name another app
 //! was given it by (the edit's title: `handed_out`) stays as it was.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ use serde::Serialize;
 use tauri::{Manager, State};
 use vodscribe_core::db::{ClipStatus, Db, Vod};
 use vodscribe_core::edits::{self, Edit, EditPiece};
+use vodscribe_core::footage::Covered;
 use vodscribe_core::settings::{ClipEncoding, Settings};
 use vodscribe_core::{clips, gone, render, tools};
 
@@ -78,22 +80,26 @@ pub(crate) fn remake_snippet(app: &AppHandle, db: &Db, id: i64) {
 /// doesn't hold all of the piece (what it holds still plays and renders).
 pub(crate) fn pieces(app: &AppHandle, db: &Db, id: i64) -> Result<Vec<EditPiece>> {
     let mut pieces = db.edit_pieces(id)?;
+    let cover = crate::footage::covering(app, db);
+    let mut asked = HashMap::new();
     for p in &mut pieces {
-        p.hole = crate::footage::lost(db, p.vod_id) && !all_here(app, db, p);
+        let lost = *asked.entry(p.vod_id).or_insert_with_key(|&vod| crate::footage::lost(db, vod));
+        p.hole = lost && !all_here(&cover, p);
     }
     Ok(pieces)
 }
 
-/// Whether all of piece `p`'s footage is here (from however many files).
-fn all_here(app: &AppHandle, db: &Db, p: &EditPiece) -> bool {
-    p.spans().iter().all(|&(a, b)| edits::covers(&crate::footage::cover(app, db, p.vod_id, a, b), a, b))
+/// Whether all of piece `p`'s footage is here (from however many files), as `cover` says (`footage::covering`).
+fn all_here(cover: impl Fn(i64, f64, f64) -> Vec<Covered>, p: &EditPiece) -> bool {
+    p.spans().iter().all(|&(a, b)| edits::covers(&cover(p.vod_id, a, b), a, b))
 }
 
 /// The stretches (VOD, start, end) of `pieces` whose footage isn't here: of
 /// each piece some of whose spans have none, all of it. Not holes': theirs
 /// can't be had.
 pub(crate) fn missing(app: &AppHandle, db: &Db, pieces: &[EditPiece]) -> Vec<(i64, f64, f64)> {
-    pieces.iter().filter(|p| !p.hole && !all_here(app, db, p)).map(|p| (p.vod_id, p.start, p.end)).collect()
+    let cover = crate::footage::covering(app, db);
+    pieces.iter().filter(|p| !p.hole && !all_here(&cover, p)).map(|p| (p.vod_id, p.start, p.end)).collect()
 }
 
 /// Settles clip `id` of a clip bar where it needn't be made, or can't be;
@@ -179,8 +185,9 @@ const DELETED: (&str, &str) = ("The video of “", "” was deleted.");
 fn video_gone(app: &AppHandle, db: &Db, pieces: &[EditPiece]) -> Result<Option<Vod>> {
     // One cut straight from its VOD needs one file with all of it (`clips::cut`).
     let cut = edits::cut_whole(pieces);
+    let cover = crate::footage::covering(app, db);
     let here = |p: &EditPiece| {
-        if cut { crate::footage::find(app, db, p.vod_id, p.start, p.end).is_some() } else { all_here(app, db, p) }
+        if cut { crate::footage::find(app, db, p.vod_id, p.start, p.end).is_some() } else { all_here(&cover, p) }
     };
     for p in pieces.iter().filter(|p| !here(p)) {
         let Some(vod) = db.vod(p.vod_id)? else { continue };
@@ -252,7 +259,7 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
         // What it's made of, to know later whether a change touched it.
         let made_of = db.made_of(id, &edit.title, &edit_pieces)?;
         let chapters = db.file_chapters(id, &edit_pieces)?;
-        let pieces = edits::render_pieces(&edit_pieces, |vod, a, b| crate::footage::cover(app, &db, vod, a, b))?;
+        let pieces = edits::render_pieces(&edit_pieces, crate::footage::covering(app, &db))?;
         let audio_only = audio_only(&db, &edit_pieces);
         // A file of its own for each render (`Db::next_clip_file`), as a
         // clip's (its extension may be the one for sound alone, found only by

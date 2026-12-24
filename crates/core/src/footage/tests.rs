@@ -178,6 +178,34 @@ fn a_long_stretch_plays_from_each_section_with_waits_between() {
     assert_eq!(cover(&db, &dir, vod, 210.0, 300.0, None).unwrap(), [], "none of it here");
 }
 
+/// Asked for an edit's pieces one after another, each plays from where `cover`
+/// says, and the files of its VOD are looked for once: one gone since the
+/// first was asked is still there for the next (footage.rs `covering`:
+/// "what's here of a VOD is looked for once, not for each of them").
+#[test]
+fn an_edits_pieces_are_covered_by_one_look_for_a_vods_files() {
+    let dir = crate::TempDir::new("covering");
+    let db = Db::open(&dir.join("library.sqlite")).unwrap();
+    let [vod, own, none] = ["x", "y", "z"].map(|id| db.add_vod(&info(id)).unwrap().0.id);
+    let clip = made(&db, db.add_clip(vod, 50.0, 90.0, "c", true).unwrap().id);
+    let section = dir.join(format!("{}.mkv", section_stem(vod, 0.0, 60.0)));
+    fs::write(&section, b"x").unwrap();
+    let video = db.files().source_video(own, "mp4");
+    fs::create_dir_all(video.parent().unwrap()).unwrap();
+    fs::write(&video, b"x").unwrap();
+    db.set_media_path(own, Some(&video.to_string_lossy())).unwrap();
+    let growing = Growing { vod_id: vod, from: 80.0, to: 200.0, path: "/w/g.part".into(), whole: 151.0 };
+
+    let asked = [(vod, 20.0, 140.0), (own, 0.0, 600.0), (vod, 55.0, 58.0), (none, 0.0, 10.0), (vod, 300.0, 310.0)];
+    let one_by_one = asked.map(|(vod, a, b)| cover(&db, &dir, vod, a, b, Some(&growing)).unwrap());
+    assert_eq!(one_by_one[0].len(), 3, "the section's, the clip's and the one downloading");
+    let covering = covering(&db, dir.to_path_buf(), Some(growing));
+    assert_eq!(asked.map(|(vod, a, b)| covering(vod, a, b).unwrap()), one_by_one);
+
+    [clip, section, video].iter().for_each(|file| fs::remove_file(file).unwrap());
+    assert_eq!(asked.map(|(vod, a, b)| covering(vod, a, b).unwrap()), one_by_one, "looked for again");
+}
+
 /// A section still downloading holds a stretch once it's in, a second
 /// behind what's whole (footage.rs's module doc: "One still downloading
 /// (`Growing`) plays as far as it's in"; `Growing::find`).
