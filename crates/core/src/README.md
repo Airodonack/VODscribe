@@ -16,7 +16,7 @@ One module per subject.
 - [`transcript`](transcript): its tests, and the search index's tokenizer as a table.
 - `fetch.rs`: a VOD's details and audio through yt-dlp.
 - [`fetch`](fetch): fetch's tests.
-- `kick.rs`: Kick's VODs, which yt-dlp can't read yet.
+- `kick.rs`: Kick's VODs, asked of Kick's own API: what yt-dlp doesn't say of one, its playlists and its chat's place.
 - [`kick`](kick): kick's tests.
 - `twitch.rs`: Twitch clips, and a VOD's channel.
 - [`twitch`](twitch): twitch's tests.

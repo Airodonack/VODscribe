@@ -1,8 +1,11 @@
-//! Fallback for Kick VODs. In mid-2026 Kick moved VODs to new ids and a new
-//! API, which yt-dlp's Kick extractor doesn't support yet
-//! (https://github.com/yt-dlp/yt-dlp/issues/17284). This resolves the
-//! metadata and an HLS manifest ourselves; yt-dlp then downloads the manifest
-//! as a plain HLS stream.
+//! Kick VODs, asked of Kick's own API. In mid-2026 Kick moved VODs to new ids
+//! and a new API, and only yt-dlp's later releases read them. They know a
+//! VOD's title, channel and length only from the list of its channel's 30
+//! newest, and never its picture: an add asks for what's lacking
+//! (`fetch::look_up`). Where yt-dlp can't read the link, this resolves the
+//! metadata and an HLS manifest instead, which yt-dlp downloads as a plain HLS
+//! stream (`fetch::probe`). VODs are played (`variants`), and their chat is
+//! found (`chat_origin`), through it too.
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -24,8 +27,46 @@ pub fn parse_vod_url(url: &str) -> Option<(String, String)> {
 
 /// Resolves a Kick VOD to its metadata and a (short-lived, signed) HLS manifest URL.
 pub fn resolve(url: &str) -> Result<(VodInfo, String)> {
+    let (slug, id, json) = answer(url)?;
+    parse_playback(&json, &slug, &id)
+}
+
+/// `resolve`, for a VOD to add: not one whose stream is still running, which
+/// has no length yet and only what's been streamed so far. With its picture,
+/// which Kick gives only in its channel's list; without, if that can't be had.
+pub fn finished(url: &str) -> Result<(VodInfo, String)> {
+    let (slug, id, json) = answer(url)?;
+    if json.pointer("/video_session/video_stream_status").and_then(Value::as_str) == Some("live") {
+        bail!(crate::fetch::STILL_LIVE);
+    }
+    let (mut info, manifest) = parse_playback(&json, &slug, &id)?;
+    if let Some(channel) = channel_id(&json) {
+        match picture(channel, &id) {
+            Ok(picture) => info.thumbnail = picture.or(info.thumbnail),
+            Err(e) => eprintln!("Kick VOD {id}'s picture: {e:#}"),
+        }
+    }
+    Ok((info, manifest))
+}
+
+/// VOD `id`'s picture, from the list of its channel's VODs; None if it isn't
+/// among them (the list has the 30 newest).
+fn picture(channel: u64, id: &str) -> Result<Option<String>> {
+    let url = format!("https://web.kick.com/api/v1/channels/{channel}/videos");
+    let list = crate::net::get_bytes(&url, API_MAX_BYTES, &std::sync::atomic::AtomicBool::new(false))?;
+    let list: Value = serde_json::from_slice(&list).context("read Kick's list of the channel's VODs")?;
+    let mut vods = list.get("data").and_then(Value::as_array).into_iter().flatten();
+    let vod = vods.find(|vod| vod.get("id").and_then(Value::as_str) == Some(id));
+    let src = vod.and_then(|vod| vod.pointer("/thumbnail/src")).and_then(Value::as_str);
+    Ok(src.filter(|src| src.starts_with("https://")).map(str::to_string))
+}
+
+/// What Kick answers for the VOD at `url`: the slug and id in the link, and
+/// its playback answer.
+fn answer(url: &str) -> Result<(String, String, Value)> {
     let (slug, id) = parse_vod_url(url).context("not a Kick VOD link")?;
-    parse_playback(&playback(&id)?, &slug, &id)
+    let json = playback(&id)?;
+    Ok((slug, id, json))
 }
 
 /// Kick's API responses and master playlists are a few KB.
@@ -40,20 +81,19 @@ pub struct ChatOrigin {
     pub channel: u64,
     /// When the VOD starts, in Unix seconds.
     pub start: f64,
+    /// How long the VOD is, in seconds, if Kick says.
+    pub duration: Option<f64>,
 }
 
-/// Finds VOD `id`'s channel and start time. The start is the wall-clock time
-/// the media playlist gives its first segment; failing that, the time in the
-/// VOD's id (a UUIDv7, made when the stream started), a few seconds later. A
-/// playlist that can't be had for a moment is an error worth asking again
-/// (`Transient`), not a playlist with no time: the id's would put the whole
-/// chat those seconds early, for good.
+/// Finds VOD `id`'s channel, start time and length. The start is the
+/// wall-clock time the media playlist gives its first segment; failing that,
+/// the time in the VOD's id (a UUIDv7, made when the stream started), a few
+/// seconds later. A playlist that can't be had for a moment is an error worth
+/// asking again (`Transient`), not a playlist with no time: the id's would put
+/// the whole chat those seconds early, for good.
 pub fn chat_origin(id: &str) -> Result<ChatOrigin> {
     let json = playback(id)?;
-    let channel = json
-        .pointer("/video_session/creator_id")
-        .and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or(v.as_u64()))
-        .context("Kick didn't say which channel this VOD is from.")?;
+    let channel = channel_id(&json).context("Kick didn't say which channel this VOD is from.")?;
     let manifest = json.pointer("/playback_url/vod").and_then(Value::as_str).filter(|s| s.starts_with("https://"));
     let start = match manifest.map(playlist_start) {
         None => None,
@@ -67,7 +107,19 @@ pub fn chat_origin(id: &str) -> Result<ChatOrigin> {
         }
     };
     let start = start.or_else(|| uuid_v7_time(id)).context(NO_START)?;
-    Ok(ChatOrigin { channel, start })
+    Ok(ChatOrigin { channel, start, duration: length(&json) })
+}
+
+/// The number of a VOD's channel, in its playback answer.
+fn channel_id(playback: &Value) -> Option<u64> {
+    let id = playback.pointer("/video_session/creator_id")?;
+    id.as_str().and_then(|s| s.parse().ok()).or(id.as_u64())
+}
+
+/// A VOD's length in seconds, in its playback answer: 0 there while its
+/// stream is still running, which is none yet.
+fn length(playback: &Value) -> Option<f64> {
+    playback.pointer("/video_session/video_duration").and_then(Value::as_f64).filter(|d| *d > 0.0)
 }
 
 const NO_START: &str = "Kick didn't say when this VOD started.";
@@ -133,9 +185,9 @@ fn parse_playback(json: &Value, slug: &str, id: &str) -> Result<(VodInfo, String
         channel: text("video_series").or_else(|| Some(slug.to_string())),
         channel_login: Some(slug.to_string()),
         channel_url: None,
-        duration: session("video_duration").and_then(Value::as_f64).filter(|d| *d > 0.0),
+        duration: length(json),
         thumbnail: json.pointer("/playback_url/thumbnail").and_then(Value::as_str).and_then(poster_url),
-        published: None,
+        published: uuid_v7_time(id).map(|t| crate::db::utc_time(t)[..10].to_string()),
         started_at: None,
     };
     Ok((info, manifest.to_string()))

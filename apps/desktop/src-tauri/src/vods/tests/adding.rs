@@ -18,6 +18,7 @@ use std::thread;
 
 use serde_json::{Value, json};
 use vodscribe_core::db::ChatStatus;
+use vodscribe_core::testkit::sites::KickVod;
 use vodscribe_core::testkit::{Gate, Media, Reply, TempDir, eventually, yt_dlp};
 
 use super::*;
@@ -259,6 +260,150 @@ fn a_vod_added_from_a_site_has_its_chat_fetched() {
         .map(|m| (m["time"].as_f64().unwrap(), m["author"].as_str().unwrap()))
         .collect();
     assert_eq!(said, [(10.0, "ada"), (20.0, "bo")]);
+}
+
+/// A JPEG's first bytes, which is all the fetching of a picture looks at.
+const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9];
+
+/// Kick VOD `n` of these tests', an hour long, on a channel of its own.
+fn a_kick_vod(n: u64) -> KickVod {
+    KickVod::new(&format!("01a0e9a8-a9e0-797e-964a-{n:012x}"), 6_400_000 + n, 3600.0)
+}
+
+/// Kick serves `vod`, whose manifest yt-dlp reads as a plain HLS stream.
+/// Its own link it can't read, till the test says what it does (`listed`,
+/// `unlisted`).
+fn on_kick(app: &TestApp, vod: &KickVod) {
+    app.net.kick_vod(vod);
+    app.yt_dlp.serves(yt_dlp::details("Generic", "master", &vod.master(), "master", 3600.0));
+}
+
+/// The id in Kick VOD `vod`'s link.
+fn kick_id(vod: &KickVod) -> String {
+    vod.url().rsplit('/').next().unwrap().to_string()
+}
+
+/// What yt-dlp says of Kick VOD `vod` when it's on its channel's list: all
+/// but its picture, as Kick's list gives it.
+fn listed(vod: &KickVod) -> Value {
+    let mut details = yt_dlp::details("kick", &kick_id(vod), &vod.url(), "A stream", 3600.0);
+    for (key, value) in [("channel", "Barky"), ("uploader", "Barky"), ("uploader_id", "barky")] {
+        details[key] = value.into();
+    }
+    details
+}
+
+/// What yt-dlp says of Kick VOD `vod` when 30 newer ones have taken its
+/// place on the list: a title of its own making, and no more.
+fn unlisted(vod: &KickVod) -> Value {
+    let id = kick_id(vod);
+    let mut details = yt_dlp::details("kick", &id, &vod.url(), &format!("kick-vod video #{id}"), 0.0);
+    details["duration"] = Value::Null;
+    details
+}
+
+/// A Kick stream still running isn't added, whoever says it's running:
+/// yt-dlp, or Kick where yt-dlp doesn't know (a VOD not on its channel's
+/// list) or can't read the link (fetch.rs `parse_info`: "That stream is
+/// still live. Add it once the VOD is available."; kick.rs `finished`: "not
+/// one whose stream is still running, which has no length yet and only
+/// what's been streamed so far").
+#[test]
+fn a_kick_stream_still_running_is_not_added() {
+    let app = TestApp::new();
+    let [known, unknown, unread] = [a_kick_vod(1).live(), a_kick_vod(2).live().unlisted(), a_kick_vod(3).live()];
+    for vod in [&known, &unknown, &unread] {
+        on_kick(&app, vod);
+    }
+    let mut running = listed(&known);
+    (running["is_live"], running["duration"]) = (true.into(), Value::Null);
+    app.yt_dlp.serves(running);
+    app.yt_dlp.serves(unlisted(&unknown));
+    for vod in [known, unknown, unread] {
+        let said = add_link(&app, &vod.url());
+        assert_eq!(said, Err(json!("That stream is still live. Add it once the VOD is available.")), "{}", vod.url());
+    }
+    assert!(vods(&app).is_empty());
+}
+
+/// A Kick VOD whose channel has 30 newer ones, which yt-dlp then knows
+/// nothing of, is added with what Kick itself says of it: its title,
+/// channel, length and day (fetch.rs `look_up`: "for a VOD not among its
+/// channel's 30 newest its title, channel and length too").
+#[test]
+fn a_kick_vod_past_its_channels_newest_is_added_as_kick_names_it() {
+    let app = TestApp::new();
+    let vod = a_kick_vod(4).unlisted();
+    on_kick(&app, &vod);
+    app.yt_dlp.serves(unlisted(&vod));
+    add_link(&app, &vod.url()).unwrap();
+    let info = vods(&app).remove(0).info;
+    assert_eq!((info.title.as_str(), info.channel.as_deref()), ("A stream", Some("Barky")));
+    assert_eq!((info.channel_login.as_deref(), info.duration), (Some("barky"), Some(3600.0)));
+    assert_eq!(info.published.as_deref(), Some("2026-09-28"));
+    assert_eq!((info.platform.as_str(), info.platform_id), ("kick", kick_id(&vod)));
+}
+
+/// A Kick VOD gets its picture, which yt-dlp never gives, from its
+/// channel's list, whether yt-dlp reads its link or not (kick.rs
+/// `finished`: "With its picture, which Kick gives only in its channel's
+/// list"; CHANGELOG.md, 0.1.0 and on: each VOD in the library shows its
+/// thumbnail).
+#[test]
+fn a_kick_vod_gets_its_picture_from_its_channels_list() {
+    let app = TestApp::new();
+    let (read, unread) = (a_kick_vod(5), a_kick_vod(6));
+    for vod in [&read, &unread] {
+        on_kick(&app, vod);
+        app.net.serves(&vod.picture(), JPEG);
+    }
+    app.yt_dlp.serves(listed(&read));
+    for vod in [read, unread] {
+        add_link(&app, &vod.url()).unwrap();
+        app.threads_done();
+        let thumb = app.db().find_vod("kick", &kick_id(&vod)).unwrap().unwrap().thumb;
+        assert!(thumb.as_deref().is_some_and(|name| name.ends_with(".jpg")), "{}: {thumb:?}", vod.url());
+    }
+}
+
+/// While Kick doesn't answer the app, a VOD yt-dlp knows is added without
+/// its picture, and one it doesn't isn't, as it would never have a length
+/// (fetch.rs `look_up`: "such a VOD is only added once Kick has answered").
+#[test]
+fn a_kick_vod_yt_dlp_does_not_know_waits_till_kick_answers() {
+    let app = TestApp::new();
+    let (known, unknown) = (a_kick_vod(7), a_kick_vod(8).unlisted());
+    for vod in [&known, &unknown] {
+        // (The first answer given for a link is its answer.)
+        app.net.answers(&format!("https://web.kick.com/api/v1/stream/{}/playback", kick_id(vod)), 503);
+        on_kick(&app, vod);
+    }
+    app.yt_dlp.serves(listed(&known));
+    app.yt_dlp.serves(unlisted(&unknown));
+    let refused = add_link(&app, &unknown.url()).unwrap_err();
+    assert!(refused.as_str().unwrap().starts_with("Kick isn't responding right now (503"), "{refused}");
+    assert_eq!(add_link(&app, &known.url()).unwrap()["created"], true);
+    let library = vods(&app);
+    assert_eq!(library.iter().map(|v| &v.info.platform_id).collect::<Vec<_>>(), [&kick_id(&known)]);
+    assert_eq!((library[0].info.title.as_str(), library[0].info.duration), ("A stream", Some(3600.0)));
+    let looked_up = std::fs::read_dir(app.paths().work()).unwrap().map(|f| f.unwrap().file_name());
+    let left: Vec<_> = looked_up.filter(|name| name.to_string_lossy().starts_with("probe-")).collect();
+    assert!(left.is_empty(), "the refused one's look-up is left: {left:?}");
+}
+
+/// The link of a Kick VOD that's gone is answered with Kick's word for it
+/// alone, not yt-dlp's behind it (fetch.rs `probe`: "Kick's own answer says
+/// best why it can't be had").
+#[test]
+fn a_kick_vod_that_is_gone_says_so_once() {
+    let app = TestApp::new();
+    let vod = a_kick_vod(9);
+    app.net.answers(&format!("https://web.kick.com/api/v1/stream/{}/playback", kick_id(&vod)), 404);
+    assert_eq!(
+        add_link(&app, &vod.url()),
+        Err(json!("Kick says this VOD doesn't exist. It may have been deleted or made private."))
+    );
+    assert!(vods(&app).is_empty());
 }
 
 /// Files dropped on the window or picked are added as VODs that play from

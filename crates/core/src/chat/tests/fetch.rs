@@ -296,6 +296,22 @@ fn a_chat_fetched_in_slices_has_every_message_once() {
     assert_eq!(kept(&db, id), every(&all), "Kick");
 }
 
+/// The chat of a Kick VOD whose row has no length is fetched for the length Kick gives it, as one an older version
+/// added past its channel's newest has (chat.rs `fetch_kick`: "A VOD 0.7.3 added while its stream still ran, or past
+/// its channel's 30 newest, has no length of its own"; CHANGELOG.md, 0.2.0: "Chat: for Kick, Twitch and YouTube
+/// livestreams").
+#[test]
+fn a_kick_vod_without_a_length_has_its_chat_fetched_for_the_one_kick_gives() {
+    let all = spread(60, 500.0);
+    let (vod, _) = kick_of_own(500.0, &all);
+    let net = Net::new();
+    net.kick_vod(&vod);
+    let info = VodInfo { duration: None, ..kick_vod(&vod, 500.0) };
+    let (db, id) = library_of(&info);
+    assert!(fetched(&info, &db, id).unwrap());
+    assert_eq!(kept(&db, id), every(&all));
+}
+
 /// A Kick message sent at the VOD's very end is kept (chat.rs `kick_into`: "The last one includes the end").
 #[test]
 #[ignore = "disagreement: the last slice is first asked for messages older than the VOD's end, so one at the end is never asked for"]

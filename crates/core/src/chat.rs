@@ -498,7 +498,10 @@ fn fetch_kick(
         let id = info.platform_id.clone();
         crate::net::unless_canceled(cancel, move || kick::chat_origin(&id))
     })?;
-    let duration = info.duration.filter(|d| *d > 0.0).context("Kick didn't say how long this VOD is.")?;
+    // A VOD 0.7.3 added while its stream still ran, or past its channel's 30
+    // newest, has no length of its own (`fetch::look_up`).
+    let duration = info.duration.filter(|d| *d > 0.0).or(origin.duration);
+    let duration = duration.context("Kick didn't say how long this VOD is.")?;
     let page = |cursor: i64, stop: &AtomicBool| {
         let url = format!("https://web.kick.com/api/v1/chat/{}/history?cursor={cursor}", origin.channel);
         parse_kick_page(&api(&url, None, &[], stop)?)

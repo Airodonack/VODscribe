@@ -1001,8 +1001,8 @@ fn keeps_videos_live() {
     }
 }
 
-/// A Kick VOD, which yt-dlp can't read itself, through the app's own Kick
-/// lookup: `VODSCRIBE_BIN=<data dir>/bin cargo test -p vodscribe-core -- --ignored kick_vod_live`.
+/// A Kick VOD, through yt-dlp, or the app's own Kick lookup where yt-dlp
+/// can't read it: `VODSCRIBE_BIN=<data dir>/bin cargo test -p vodscribe-core -- --ignored kick_vod_live`.
 #[test]
 #[ignore = "network"]
 fn kick_vod_live() {

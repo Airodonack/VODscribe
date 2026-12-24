@@ -185,22 +185,23 @@ fn a_kick_vods_qualities_are_those_its_master_playlist_lists() {
 }
 
 /// A VOD's chat is in its channel's history, from when its playlist's first
-/// segment was, or failing that the time in its id (kick.rs `chat_origin`:
-/// "Finds VOD `id`'s channel and start time. The start is the wall-clock
-/// time the media playlist gives its first segment; failing that, the time
-/// in the VOD's id (a UUIDv7, made when the stream started)").
+/// segment was, or failing that the time in its id, for as long as it is,
+/// which Kick doesn't say while its stream runs (kick.rs `chat_origin`:
+/// "Finds VOD `id`'s channel, start time and length. The start is the
+/// wall-clock time the media playlist gives its first segment; failing that,
+/// the time in the VOD's id (a UUIDv7, made when the stream started)").
 #[test]
 fn a_kick_vods_chat_is_its_channels_from_when_it_started() {
     let net = Net::new();
     let vod = a_kick_vod(6).started(STARTED);
     net.kick_vod(&vod);
     let (_, id) = parse_vod_url(&vod.url()).unwrap();
-    assert_eq!(chat_origin(&id).unwrap(), ChatOrigin { channel: 8_000_006, start: STARTED });
-    let undated = a_kick_vod(7);
+    assert_eq!(chat_origin(&id).unwrap(), ChatOrigin { channel: 8_000_006, start: STARTED, duration: Some(3600.0) });
+    let undated = a_kick_vod(7).live();
     net.kick_vod(&undated);
     let (_, id) = parse_vod_url(&undated.url()).unwrap();
     // 01a0e9a8-a9e0 is 2026-09-28T20:15:40Z.
-    assert_eq!(chat_origin(&id).unwrap(), ChatOrigin { channel: 8_000_007, start: 1790626540.0 });
+    assert_eq!(chat_origin(&id).unwrap(), ChatOrigin { channel: 8_000_007, start: 1790626540.0, duration: None });
     playback_answers(&net, 8, 500, json!({}));
     let (_, id) = parse_vod_url(&a_kick_vod(8).url()).unwrap();
     assert_eq!(
@@ -222,7 +223,8 @@ fn a_kick_vods_start_is_its_ids_only_when_its_playlist_never_comes() {
         chat_origin(&parse_vod_url(&vod.url()).unwrap().1)
     };
     for (n, status) in [(10, 403), (11, 404)] {
-        assert_eq!(origin(n, status).unwrap(), ChatOrigin { channel: 8_000_000 + n, start: 1790626540.0 }, "{status}");
+        let from_id = ChatOrigin { channel: 8_000_000 + n, start: 1790626540.0, duration: Some(3600.0) };
+        assert_eq!(origin(n, status).unwrap(), from_id, "{status}");
     }
     for (n, status) in [(12, 429), (13, 503)] {
         let e = origin(n, status).unwrap_err();

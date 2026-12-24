@@ -6,9 +6,9 @@
 //! - Twitch's GraphQL API: a VOD's comments, paged as Twitch pages them, and
 //!   its cheermotes (`TwitchChat`, `Net::twitch_comments`), and a clip
 //!   (`Net::twitch_clip`).
-//! - Kick's API: a VOD's playback answer, the playlists it names, and its
-//!   channel's chat history, paged back as Kick pages it (`KickVod`,
-//!   `Net::kick_vod`).
+//! - Kick's API: a VOD's playback answer, the playlists it names, its
+//!   channel's list of VODs, and that channel's chat history, paged back as
+//!   Kick pages it (`KickVod`, `Net::kick_vod`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -160,7 +160,8 @@ impl TwitchChat {
 
 /// A Kick VOD as Kick's API serves it (`Net::kick_vod`): its playback answer,
 /// naming its channel, its length and a master playlist of two qualities,
-/// whose playlists say when it started; and its channel's chat history
+/// whose playlists say when it started; its channel's list of VODs, with it
+/// alone, which names its picture; and its channel's chat history
 /// (`kick_message`), paged back from a cursor 25 at a time, newest first.
 /// Its pages are counted from the first each time it's served.
 #[derive(Clone)]
@@ -169,6 +170,8 @@ pub struct KickVod {
     channel: u64,
     duration: f64,
     started: Option<f64>,
+    live: bool,
+    listed: bool,
     history: Arc<Vec<Value>>,
     /// Whether the nth history page asked (from 0) fails instead (500).
     fails: Arc<dyn Fn(usize) -> bool + Send + Sync>,
@@ -179,7 +182,16 @@ impl KickVod {
     /// numbered `channel` (its chat history's), with no chat; its
     /// playlists say no time, so its start is the time in its id.
     pub fn new(id: &str, channel: u64, duration: f64) -> Self {
-        KickVod { id: id.into(), channel, duration, started: None, history: Arc::default(), fails: Arc::new(|_| false) }
+        KickVod {
+            id: id.into(),
+            channel,
+            duration,
+            started: None,
+            live: false,
+            listed: true,
+            history: Arc::default(),
+            fails: Arc::new(|_| false),
+        }
     }
 
     /// Its link, as its page is: on the channel `barky`.
@@ -195,6 +207,23 @@ impl KickVod {
     /// The link of its playlist of `quality` (`1080p60`, `360p30`).
     pub fn playlist(&self, quality: &str) -> String {
         format!("https://stream.kick.com/test/{}/{quality}/playlist.m3u8", self.id)
+    }
+
+    /// Its picture's link, as its channel's list gives it.
+    pub fn picture(&self) -> String {
+        format!("https://web.kick.com/api/v1/videos/{}/thumbnails/60000.jpeg?cwt=test", self.id)
+    }
+
+    /// Its stream is still running: Kick says so, and gives no length yet.
+    pub fn live(mut self) -> Self {
+        self.live = true;
+        self
+    }
+
+    /// Its channel has 30 newer VODs, all its list has, so it isn't there.
+    pub fn unlisted(mut self) -> Self {
+        self.listed = false;
+        self
     }
 
     /// Its playlists' first segment was at `at` (Unix seconds), when it
@@ -299,7 +328,7 @@ impl Net {
     }
 
     /// Kick's API serves `vod` (`KickVod`): its playback answer, its
-    /// playlists, and its channel's chat history.
+    /// playlists, its channel's list, and its channel's chat history.
     pub fn kick_vod(&self, vod: &KickVod) -> &Self {
         let playback = json!({
             "playback_url": { "vod": vod.master() },
@@ -307,10 +336,14 @@ impl Net {
                 "creator_id": vod.channel.to_string(),
                 "video_title": "A stream",
                 "video_series": "Barky",
-                "video_duration": vod.duration,
+                "video_duration": if vod.live { 0.0 } else { vod.duration },
+                "video_stream_status": if vod.live { "live" } else { "vod" },
             },
         });
         self.serves(&format!("https://web.kick.com/api/v1/stream/{}/playback", vod.id), playback.to_string());
+        let entry = json!({ "id": vod.id, "is_live": vod.live, "thumbnail": { "src": vod.picture(), "srcSet": "" } });
+        let list = json!({ "data": if vod.listed { vec![entry] } else { Vec::new() } });
+        self.serves(&format!("https://web.kick.com/api/v1/channels/{}/videos", vod.channel), list.to_string());
         let master = format!(
             "#EXTM3U\n#EXT-X-STREAM-INF:VIDEO=\"1080p60\",RESOLUTION=1920x1080,BANDWIDTH=8000000\n{}\n\
              #EXT-X-STREAM-INF:VIDEO=\"360p30\",RESOLUTION=640x360,BANDWIDTH=630000\n{}\n",

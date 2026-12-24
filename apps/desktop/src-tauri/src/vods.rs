@@ -2,7 +2,7 @@
 //! their transcripts.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -36,6 +36,16 @@ impl Drop for Unregister<'_> {
         if let Some(ticket) = self.1 {
             self.0.adding.lock().unwrap().remove(&ticket);
         }
+    }
+}
+
+/// A look-up's file (`Paths::temp_probe`), deleted as its add ends, unless
+/// it was moved to its VOD's place.
+struct LookedUp(PathBuf);
+
+impl Drop for LookedUp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -74,11 +84,10 @@ pub(crate) async fn add_vod(app: AppHandle, url: String, ticket: Option<u64>) ->
         }
         let yt_dlp = tools::find_yt_dlp(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(fetch::NO_YT_DLP))?;
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let probe_path = state.paths.temp_probe(nanos);
-        let info = fetch::probe(&yt_dlp, &url, &probe_path, &cancel);
+        let probe = LookedUp(state.paths.temp_probe(nanos));
+        let info = fetch::look_up(&yt_dlp, &url, &probe.0, &cancel);
         // Canceled once looked up, but before it's in the library: not added either.
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            let _ = std::fs::remove_file(&probe_path);
             return Err(vodscribe_core::Canceled.into());
         }
         let info = info?;
@@ -89,11 +98,7 @@ pub(crate) async fn add_vod(app: AppHandle, url: String, ticket: Option<u64>) ->
             // for soon doesn't probe again. Only a shortcut: if the file can't
             // be moved (a virus scanner holding it, say), the worker probes
             // again, and the VOD, already saved, must still be shown.
-            if std::fs::rename(&probe_path, state.paths.source_info(vod.id)).is_err() {
-                let _ = std::fs::remove_file(&probe_path);
-            }
-        } else {
-            let _ = std::fs::remove_file(&probe_path);
+            let _ = std::fs::rename(&probe.0, state.paths.source_info(vod.id));
         }
         Ok(Added { vod, created })
     })

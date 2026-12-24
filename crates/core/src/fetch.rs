@@ -56,13 +56,17 @@ fn platform_of(extractor_key: &str) -> String {
     key
 }
 
+/// What a stream still running is answered with, whether yt-dlp or Kick
+/// (`kick::finished`) says it is.
+pub(crate) const STILL_LIVE: &str = "That stream is still live. Add it once the VOD is available.";
+
 pub fn parse_info(json: &Value) -> Result<VodInfo> {
     let s = |k: &str| json.get(k).and_then(Value::as_str).map(str::to_string);
     if s("_type").as_deref() == Some("playlist") {
         bail!("That's a playlist or channel link. Paste a link to a single VOD.");
     }
     if json.get("is_live").and_then(Value::as_bool) == Some(true) {
-        bail!("That stream is still live. Add it once the VOD is available.");
+        bail!(STILL_LIVE);
     }
     // Digits only: slicing at byte positions would panic inside a multi-byte character.
     let published = s("upload_date")
@@ -134,19 +138,53 @@ fn started_by_site(json: &Value, extractor: &str) -> Option<String> {
     started.map(crate::db::utc_time)
 }
 
+/// What a link to add leads to: `probe`'s answer, and for a Kick VOD what
+/// yt-dlp doesn't say of it, asked of Kick (`kick::finished`): the picture,
+/// and for a VOD not among its channel's 30 newest its title, channel and
+/// length too. Without a length its chat can't be fetched, nor its times
+/// shown, so such a VOD is only added once Kick has answered.
+pub fn look_up(yt_dlp: &YtDlp, url: &str, info_path: &Path, cancel: &AtomicBool) -> Result<VodInfo> {
+    let info = probe(yt_dlp, url, info_path, cancel)?;
+    let known = info.channel.is_some() && info.duration.is_some_and(|d| d > 0.0);
+    if kick::parse_vod_url(url).is_none() || (known && info.thumbnail.is_some()) {
+        return Ok(info);
+    }
+    let link = url.to_string();
+    let kick = match crate::net::unless_canceled(cancel, move || kick::finished(&link)) {
+        Ok((kick, _)) => kick,
+        Err(e) if known && !crate::is_canceled(&e) => {
+            eprintln!("Kick VOD {}'s picture: {e:#}", info.platform_id);
+            return Ok(info);
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(VodInfo {
+        // yt-dlp makes a title up where it has no channel either.
+        title: if info.channel.is_some() { info.title } else { kick.title },
+        channel: info.channel.or(kick.channel),
+        channel_login: info.channel_login.or(kick.channel_login),
+        duration: info.duration.filter(|d| *d > 0.0).or(kick.duration),
+        thumbnail: info.thumbnail.or(kick.thumbnail),
+        published: info.published.or(kick.published),
+        ..info
+    })
+}
+
 /// Fetches metadata and saves yt-dlp's info JSON to `info_path`, so the later
 /// download reuses it instead of resolving the URL a second time.
 /// `cancel` stops it (yt-dlp can take a while to look a link up).
 pub fn probe(yt_dlp: &YtDlp, url: &str, info_path: &Path, cancel: &AtomicBool) -> Result<VodInfo> {
-    let result = dump_json(yt_dlp.command(), url, cancel).and_then(|(json, raw)| Ok((parse_info(&json)?, raw)));
-    let (info, raw) = match result {
-        Ok(ok) => ok,
-        // yt-dlp can't read Kick's current VOD links yet. Resolve those
-        // ourselves and have yt-dlp treat the manifest as a plain HLS stream.
+    let (info, raw) = match dump_json(yt_dlp.command(), url, cancel) {
+        // What the app won't add of what yt-dlp read (a stream still live)
+        // isn't asked of Kick again.
+        Ok((json, raw)) => (parse_info(&json)?, raw),
+        // yt-dlp couldn't read a Kick VOD's link, as its releases before
+        // Kick's new VODs can't. Resolve it ourselves and have yt-dlp treat
+        // the manifest as a plain HLS stream. Kick's own answer says best why
+        // it can't be had.
         Err(e) if kick::parse_vod_url(url).is_some() && !crate::is_canceled(&e) => {
             let link = url.to_string();
-            let resolved = crate::net::unless_canceled(cancel, move || kick::resolve(&link));
-            let (info, manifest) = resolved.map_err(|k| if crate::is_canceled(&k) { k } else { e.context(k) })?;
+            let (info, manifest) = crate::net::unless_canceled(cancel, move || kick::finished(&link))?;
             // Checked like any link, which leaves a plain host to compare exactly.
             let manifest = crate::net::public_url(&manifest)?;
             if !is_kick_host(&manifest) {

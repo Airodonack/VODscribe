@@ -511,8 +511,7 @@ pub fn refresh_details(
     }
     let channel = match channel_by_api(&vod.info, cancel) {
         Some(Ok(channel)) => channel,
-        // yt-dlp can't read Kick's VOD links yet: `fetch::probe` would ask
-        // it, fail, then ask Kick again.
+        // yt-dlp would only ask Kick the same.
         Some(Err(e)) if vod.info.platform == "kick" => return Err(e),
         // The site's answer is the same either way, slower: the video gone
         // says so in yt-dlp's words.
@@ -547,7 +546,7 @@ pub fn refresh_details(
 /// about, so yt-dlp is. Each gives what yt-dlp would of the channel, or
 /// fails, so a refresh keeps the same either way:
 /// - Kick (`kick::resolve`): the login, its slug, and no page. Its failure
-///   is the refresh's: yt-dlp can't read Kick's VOD links yet.
+///   is the refresh's: yt-dlp asks Kick the same.
 /// - Twitch, a VOD (`twitch::vod_channel`): the login, and no page, as
 ///   yt-dlp names none for a Twitch VOD. Not a clip: yt-dlp names whoever
 ///   clipped it, which isn't kept.
