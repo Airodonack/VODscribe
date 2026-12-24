@@ -857,13 +857,29 @@ pub fn file_on_disk(db: &Db, paths: &Paths, id: i64) -> Result<Option<PathBuf>> 
 }
 
 /// Sets `vod.partial`: whether its download so far is a file to show. Only
-/// a download that's begun and not finished is looked for on disk, so a
-/// library's list reads a folder for those alone.
+/// a download that's begun and not finished is looked for on disk.
 pub fn mark_partial(paths: &Paths, vod: &mut Vod) {
-    vod.partial = vod.source_path.is_none()
+    vod.partial = may_be_partial(vod) && partial_download(paths, vod).is_some();
+}
+
+/// `mark_partial`, for a list: the folders are read once, not for each VOD
+/// of it, and not at all with no download to look for.
+pub fn mark_partials(paths: &Paths, vods: &mut [Vod]) {
+    if !vods.iter().any(may_be_partial) {
+        return;
+    }
+    // (Where `partial_download` looks: both name them by the VOD's id.)
+    let [media, work] = [paths.media(), paths.work()].map(|dir| fetch::numbered_parts(&dir));
+    for vod in vods {
+        vod.partial = may_be_partial(vod) && (media.contains(&vod.id) || work.contains(&vod.id));
+    }
+}
+
+/// Whether `vod`'s download may be begun and not finished.
+fn may_be_partial(vod: &Vod) -> bool {
+    vod.source_path.is_none()
         && !vod.media
         && matches!(vod.status, Status::Queued | Status::Downloading | Status::Paused | Status::Error)
-        && partial_download(paths, vod).is_some();
 }
 
 /// Audio to transcribe a stretch from: a file, and the VOD's time at its 0

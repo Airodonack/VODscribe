@@ -461,6 +461,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Edits of long VODs respond faster. Each change read the VODs' whole transcripts, not only what the edit plays.
   - Common words no longer stall edits. A timeline layer for a word said often in a long chat held the window for seconds at each change.
   - Repair no longer slows long libraries. After it, the list was worked through again for every VOD in it.
+  - Long download queues stay quick. With many VODs waiting beside many downloaded videos, the list was slow to come.
 
 ## 0.7.3 — 2026-11-08
 

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -754,6 +754,21 @@ pub fn drop_short(ffmpeg: &Path, out_stem: &Path, duration: Option<f64>) -> Resu
 /// Bytes in the part files of a download to `out_stem` (`<stem>.….part`).
 fn part_bytes(out_stem: &Path) -> u64 {
     part_files(out_stem).iter().map(|(_, len)| len).sum()
+}
+
+/// The numbers `<n>` that folder `dir` has part files of downloads to
+/// (`<n>.….part`): `part_files`, for many asked at once.
+pub(crate) fn numbered_parts(dir: &Path) -> HashSet<i64> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return HashSet::new() };
+    let number = |e: &std::fs::DirEntry| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let (stem, _) = name.split_once('.').filter(|_| name.ends_with(".part"))?;
+        let number: i64 = stem.parse().ok()?;
+        // As it's written, which `007` and `+7` aren't.
+        (number.to_string() == stem && e.metadata().is_ok_and(|m| m.is_file())).then_some(number)
+    };
+    entries.flatten().filter_map(|e| number(&e)).collect()
 }
 
 /// The part files of a download to `out_stem` (`<stem>.….part`), with their sizes.

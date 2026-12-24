@@ -1481,6 +1481,44 @@ fn a_download_so_far_is_its_biggest_part_file() {
     assert!(!listed(&db, id).partial);
 }
 
+/// A list's downloads so far are those each of its VODs has by itself, the
+/// folders read once for all of them (pipeline.rs `mark_partials`).
+#[test]
+fn a_lists_downloads_so_far_are_each_of_its_vods_own() {
+    let root = crate::TempDir::new("partials");
+    let paths = Paths::new(root.to_path_buf());
+    let (work, media) = (paths.work(), paths.media());
+    fs::create_dir_all(&media).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let db = Db::open(&root.join("library.sqlite")).unwrap();
+    let info = crate::edits::tests::info;
+    let vods: Vec<i64> = (0..12).map(|i| db.add_vod(&info(&format!("v{i}"))).unwrap().0.id).collect();
+    for &id in &vods[..10] {
+        let stretch = db.request(id, 0.0, None).unwrap();
+        db.set_stretch_status(stretch.id, Status::Paused, 0.3, None).unwrap();
+    }
+    let [video, audio, whole, folder, padded, kept, .., unasked, _] = vods[..] else { unreachable!() };
+    for name in [format!("{video}.720p.f137.mp4.part"), format!("{whole}.mp4"), format!("0{padded}.mp4.part")] {
+        fs::write(media.join(name), b"x").unwrap();
+    }
+    for name in [format!("{audio}.m4a.part"), format!("{unasked}.m4a.part"), format!("{kept}.m4a.part")] {
+        fs::write(work.join(name), b"x").unwrap();
+    }
+    fs::write(work.join(format!("video-{whole}.info.json.part")), b"x").unwrap();
+    fs::create_dir(work.join(format!("{folder}.part"))).unwrap();
+    let file = media.join(format!("{kept}.mp4"));
+    fs::write(&file, b"x").unwrap();
+    db.set_media_path(kept, Some(&file.to_string_lossy())).unwrap();
+
+    let mut list = db.vods().unwrap();
+    mark_partials(&paths, &mut list);
+    let partial = |list: &[Vod]| list.iter().filter(|v| v.partial).map(|v| v.id).collect::<Vec<_>>();
+    assert_eq!(partial(&list), [audio, video]);
+    let mut one_by_one = db.vods().unwrap();
+    one_by_one.iter_mut().for_each(|vod| mark_partial(&paths, vod));
+    assert_eq!(partial(&one_by_one), partial(&list));
+}
+
 /// A work or media file's name says whose it is (pipeline.rs `owner`: "`<id>.…`
 /// … or `<title> [<id>]` followed by its extension or a download's part
 /// suffixes").

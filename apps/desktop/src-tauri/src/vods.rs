@@ -413,8 +413,8 @@ pub(crate) async fn list_vods(app: AppHandle) -> CmdResult<Vec<Vod>> {
         let mut vods = db.listed_vods()?;
         for vod in &mut vods {
             state.videos.mark_missing(db, vod);
-            pipeline::mark_partial(&state.paths, vod);
         }
+        pipeline::mark_partials(&state.paths, &mut vods);
         Ok(vods)
     })
     .await
