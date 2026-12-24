@@ -53,6 +53,10 @@ const cuts = {
   /** @param {{ id: number }} doc */
   isOf: (doc) => doc.id === edits.openId,
   clearSelection: () => void (cuts.selection = null),
+  /** Ctrl+X has just taken something out. */
+  justCut: false,
+  acts: 0,
+  acted: () => void (cuts.acts++, (cuts.justCut = false)),
 };
 /** The stretches taken out of edits, in order. @type {[number, number, number][]} */
 const taken = [];
@@ -201,4 +205,39 @@ test("Delete with nothing being saved goes at once", async () => {
   const deleted = edits.inTurn(() => edits.removeSelection());
   assert.deepEqual(taken, [[8, 1, 2]]);
   await deleted;
+});
+
+// Source: cuts.svelte.ts `justCut`: "an undo, and any other change to an edit" end it.
+test("another change to an edit, or an undo, ends a cut just made", async () => {
+  cuts.justCut = true;
+  const renamed = edits.rename(8, "Renamed");
+  assert.equal(cuts.justCut, false);
+  answer("renameEdit", { edit: edit(8, "none", "Renamed"), pieces: [] });
+  await renamed;
+  cuts.justCut = true;
+  edits.reload(8);
+  assert.equal(cuts.justCut, false);
+  answer("getEdit", { edit: edit(8, "none"), pieces: [] });
+  await settle();
+});
+
+test("an edit left and opened again, or opened where it's open already, ends a cut just made in it", async () => {
+  for (const leave of [() => edits.openEdit(null), () => {}]) {
+    edits.openEdit(8);
+    leave();
+    cuts.justCut = true;
+    edits.openEdit(8);
+    assert.equal(cuts.justCut, false);
+    answer("getEdit", { edit: edit(8, "none"), pieces: [] });
+    await settle();
+  }
+});
+
+test("a cut's own answer leaves it just made, and isn't something done since the next was pressed", async () => {
+  const { acts } = cuts;
+  const removed = edits.removeFrom([], [[1, 2]], [], true, 8);
+  cuts.justCut = true;
+  answer("removeFromEdit", { edit: edit(8, "none"), pieces: [] });
+  assert.equal(await removed, true);
+  assert.deepEqual([cuts.justCut, cuts.acts], [true, acts]);
 });

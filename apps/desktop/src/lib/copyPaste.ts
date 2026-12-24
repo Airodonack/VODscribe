@@ -80,8 +80,9 @@ export function clipboardKey(e: KeyboardEvent, vodOf: (id: number) => Vod | unde
   if (textSelected() || cuts.selected !== null) return false;
   if (e.repeat) return true;
   const still = selectedNow();
+  const { acts } = cuts;
   void ifStillOpen("copied", async () => {
-    if (still()) await copyPicked(cut, vodOf);
+    if (still()) await copyPicked(cut, vodOf, acts);
     else toast.show("Nothing copied: the selection changed meanwhile");
   });
   return true;
@@ -140,15 +141,15 @@ async function write(text: string) {
 /** Copies what's selected or picked (`copied`), writes its text to the
  *  system's clipboard and says so; with `cut`, then takes it out as Delete
  *  would, the clips held for its pastes: clips picked off their bar, and in
- *  an edit its stretches too. */
-async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined) {
+ *  an edit its stretches too. `acts` is `cuts.acts` when the key was pressed. */
+async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined, acts: number) {
   const items = copied();
   if (!items.length) return void toast.show(NOTHING);
   // What's picked now, to take out once it's copied (the set may change meanwhile).
   const doc = clips.doc;
   const inEdit = doc?.kind === "edit" && edits.openId === doc.id;
   const played = inEdit ? playedBy(doc.id) : undefined;
-  const picked = { segments: chosenSegments(), clips: chosenClips(), selection: cuts.selection };
+  const picked = { segments: chosenSegments(), clips: chosenClips(), selection: cuts.selection, acts };
   try {
     const said = await api.copyItems(items);
     const text = copiedText(said, vodOf);
@@ -178,6 +179,7 @@ async function cutOut(
     segments: { start: number; end: number }[];
     clips: number[];
     selection: { start: number; end: number } | null;
+    acts: number;
   },
   said: string,
 ) {
@@ -197,7 +199,11 @@ async function cutOut(
       [stretches.length, "stretch", "stretches"],
       [picked.clips.length, "clip", "clips"],
     ]);
-    if (!(await edits.removeFrom([], stretches, picked.clips, true, doc.id))) return;
+    const taken = edits.removeFrom([], stretches, picked.clips, true, doc.id);
+    // Until it's done too: a Delete pressed meanwhile takes nothing more
+    // either. Not if the playhead was moved, say, while the copy was made.
+    cuts.justCut = cuts.acts === picked.acts && cuts.isOf(doc) && !cuts.selection && !snippets.size;
+    if (!(await taken)) return void (cuts.justCut = false);
     if (stretches.length && cuts.isOf(doc)) moveSelected(stretches);
     toast.show(`Cut ${what}`, { label: "Undo", run: () => undoIn(doc) });
     return;

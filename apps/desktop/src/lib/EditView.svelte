@@ -212,6 +212,7 @@
   });
 
   const seekTo = (time: number) => {
+    cuts.acted();
     reading.at(time);
     // Still waiting to seek to where it was left (no plan yet to seek in):
     // this is where it goes instead, and it's what's remembered meanwhile.
@@ -221,6 +222,10 @@
       return;
     }
     player?.seek(time, false);
+  };
+  const togglePlay = () => {
+    cuts.acted();
+    player?.togglePlay();
   };
 
   /** The group opened (double-clicked): its pieces show, move and go one by
@@ -305,10 +310,7 @@
   }
   // A press held still on the picture carries the stretch at the playhead,
   // as on a VOD's; a click plays or pauses.
-  const hold = holdToCarry(
-    () => carryNow("hold"),
-    () => player?.togglePlay(),
-  );
+  const hold = holdToCarry(() => carryNow("hold"), togglePlay);
 
   /** Delete with nothing selected: the stretch at the playhead between split
    *  marks (which become a real split), or else the piece. */
@@ -378,6 +380,7 @@
     if (!wanted) return;
     untrack(() => {
       edits.wanted = null;
+      cuts.acted();
       if (bringTime !== null || !player) seekTo(wanted.time);
       else {
         reading.at(wanted.time);
@@ -495,14 +498,16 @@
       if (e.repeat) {
         // Nothing more.
       } else if (cuts.selection) removeSelection();
-      else removeHere();
+      // Pressed for what Ctrl+X just took (cuts.svelte.ts): not the piece the
+      // cut left at the playhead, too. The Remove button still takes that.
+      else if (!cuts.justCut) removeHere();
     } else if (
       !transportKey(
         e,
         {
-          togglePlay: () => p.togglePlay(),
+          togglePlay,
           seekBy: (step) => seekTo(Math.max(0, (bringTime ?? p.time()) + step)),
-          step: p.step && ((n) => p.step!(n)),
+          step: p.step && ((n) => (cuts.acted(), p.step!(n))),
           fullscreen,
           setFullscreen,
         },
@@ -954,7 +959,7 @@
     captionsOn={prefs.captions}
     {fullscreen}
     canFullscreen
-    ontoggleplay={() => player?.togglePlay()}
+    ontoggleplay={togglePlay}
     onfullscreen={setFullscreen}
   >
     {#snippet actions()}

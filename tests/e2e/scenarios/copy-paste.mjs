@@ -23,7 +23,8 @@
 // is done: Ctrl+X on 1-2 s and Delete takes out that second only; with 3-4 s
 // selected in between, Delete takes out that too, no other; and Ctrl+V as
 // soon as the text is copied puts the second back where the playhead is,
-// selected. A
+// selected. Pressed once the cut is done, Delete takes nothing until the
+// playhead is moved, while the Remove button takes the piece there. A
 // stretch of the edit copied, the edit then trimmed, pasted on its clip bar
 // is a clip of the stretch as it was copied. A second file's whole timeline
 // copied and pasted in the edit: the edit holds both VODs; on the first
@@ -503,6 +504,24 @@ export default {
       for (let i = 0; i < undos; i++) await undo();
       await plays(`${what}, undone`, "0-5");
     }
+    // Delete once the cut is done, as it's pressed by hand: nothing more goes
+    // until the playhead moves. The Remove button takes the piece there.
+    await press("Escape", 1, "i", 2, "o");
+    await until("1-2 s selected", async () => near((await selection())?.width ?? 0, 20, 0.5), 10_000);
+    await press("cmd+x");
+    await plays("Ctrl+X", "0-1, 2-5");
+    await press("Delete");
+    await plays("Ctrl+X, then Delete once it's cut", "0-1, 2-5");
+    await app.click(".action.remove");
+    await plays("then the Remove button", "0-1");
+    await undo();
+    await plays("Remove undone", "0-1, 2-5");
+    await press(0.5, "Delete");
+    await plays("Delete once the playhead is moved", "2-5");
+    await undo();
+    await undo();
+    await plays("the cut undone", "0-5");
+    ctx.log("Delete right after Ctrl+X takes nothing more; the Remove button does, and Delete once the playhead moves");
     await app.invoke("delete_edit", { id: quick });
     await openEdit();
 

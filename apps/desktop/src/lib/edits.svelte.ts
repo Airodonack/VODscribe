@@ -222,6 +222,7 @@ class Edits {
 
   /** Loads edit `id` again (undo or redo changed it), if it's in the list or open. */
   reload(id: number) {
+    cuts.justCut = false;
     if (id === this.openId) this.#load(id);
     else if (this.list.some((e) => e.id === id)) {
       const since = this.#serial;
@@ -257,6 +258,9 @@ class Edits {
 
   /** Runs a change to an edit; what comes back is the edit as it is now. */
   async #change(action: Promise<EditView>): Promise<boolean> {
+    // Ctrl+X's own says so again once it's sent (copyPaste.ts). Not `acted`:
+    // that one isn't something done since the next Ctrl+X was pressed.
+    cuts.justCut = false;
     const since = this.#serial;
     try {
       this.#show(await saving(action), since);
@@ -269,6 +273,8 @@ class Edits {
   }
 
   openEdit(id: number | null) {
+    // Here too, for the same edit opened again: its marks never closed (cuts.svelte.ts `openDoc`).
+    cuts.acted();
     this.hovered = null;
     this.lit = null;
     this.openId = id;

@@ -12,7 +12,7 @@ const fakes = {
   "./api": `export const api = globalThis.fake.api;
     export const docKey = (doc) => doc.kind + ":" + doc.id;`,
   "./keys.svelte": `export const is = () => false;`,
-  "./selection.svelte": `export const clearsStretch = () => {};
+  "./selection.svelte": `export const clearsStretch = (letGo) => void (globalThis.fake.setStarts = letGo);
     export const clearsMark = () => {};
     export const snippets = { clear() {} };
     export const stretchMade = () => {};`,
@@ -52,7 +52,9 @@ const addMark = (id, start, kind) =>
   failing
     ? (sent.push(["add", start]), Promise.reject(new Error("the app refused")))
     : answer({ id: ++made, start, kind, text: null }, ["add", start]);
-globalThis.fake = {
+const fake = {
+  /** A set starts being picked (selection.svelte.ts). */
+  setStarts: () => {},
   api: {
     listMarks: async () => [],
     editMarks: async () => [],
@@ -63,6 +65,7 @@ globalThis.fake = {
     deleteMark: async () => {},
   },
 };
+Object.assign(globalThis, { fake });
 /**
  * Answers `value`, at once or once the test lets it (`hold`).
  * @param {unknown} value
@@ -310,6 +313,43 @@ test("Split on a selection while another VOD is opened makes no more cuts and no
   assert.equal(await split, null);
   await settle();
   assert.deepEqual(sent, [["add", 2]], "the second end isn't cut");
+});
+
+// What ends a cut just made (Ctrl+X in an edit), after which Delete takes nothing: each thing done here.
+/** @type {[string, () => unknown][]} */
+const DONE_SINCE = [
+  ["a stretch selected", () => (cuts.selection = { start: 1, end: 2 })],
+  ["I pressed", () => cuts.inOut("i", 1, [], 60)],
+  ["a mark selected", () => (cuts.selected = 3)],
+  ["a set picked", () => fake.setStarts()],
+  ["a cut put on the timeline", () => cuts.toggle(4, 30, false)],
+  ["a mark moved", () => cuts.move(3, 5)],
+  ["another edit opened", () => cuts.openDoc({ kind: "edit", id: ++opened })],
+];
+for (const [what, act] of DONE_SINCE)
+  test(`${what} ends a cut just made`, async () => {
+    await fresh();
+    cuts.justCut = true;
+    const { acts } = cuts;
+    act();
+    assert.equal(cuts.justCut, false);
+    assert.ok(cuts.acts > acts, "not counted, for a cut still being copied");
+    await settle();
+  });
+
+test("nothing selected, the marks read again and playing on leave a cut just made", async () => {
+  await fresh();
+  cuts.justCut = true;
+  const { acts } = cuts;
+  cuts.clearSelection();
+  cuts.selected = null;
+  cuts.reload({ kind: "edit", id: opened });
+  cuts.now = 7;
+  cuts.playing = true;
+  await settle();
+  assert.deepEqual([cuts.justCut, cuts.acts], [true, acts]);
+  cuts.justCut = false;
+  cuts.playing = false;
 });
 
 /** cuts.svelte.ts's doc: "A selected mark moves by frames with , and ." */

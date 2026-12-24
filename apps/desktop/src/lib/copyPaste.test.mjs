@@ -114,6 +114,8 @@ const fake = {
     if (fake.clipboard === null) throw new Error("no clipboard");
     fake.clipboard = text;
   },
+  /** Whether an edit's removeFrom fails. */
+  refused: false,
   /** What a paste answers. @type {unknown} */
   pasted: null,
   /** Makes the page the website's, or the app's again (demo.ts). @type {(on: boolean) => void} */
@@ -147,6 +149,12 @@ const fake = {
     selection: null,
     /** @type {number | null} */
     piece: null,
+    justCut: false,
+    acts: 0,
+    acted() {
+      this.acts++;
+      this.justCut = false;
+    },
     /** @type {number | null} */
     selected: null,
     /** @type {{ id: number, start: number }[]} */
@@ -178,8 +186,9 @@ const fake = {
     /** @param {unknown[]} args */
     removeFrom: async (...args) => {
       fake.removed.push(args);
+      fake.cuts.justCut = false;
       await held;
-      return true;
+      return !fake.refused;
     },
   },
   snippets: {
@@ -246,6 +255,7 @@ function reset(picked) {
     doc: { kind: "vod", id: 1 },
     selection: null,
     selected: null,
+    justCut: false,
     all: [],
     now: 0,
     length: 10,
@@ -516,6 +526,74 @@ test("Ctrl+X that can't write the clipboard takes nothing out, and says it could
   await copied();
   assert.deepEqual([fake.removed, fake.cut, fake.cuts.selection], [[], [], { start: 1, end: 2 }]);
   assert.match(fake.toasts.at(-1)?.message ?? "", /^Couldn't copy: /);
+});
+
+// Source: cuts.svelte.ts `justCut`: "Delete then does nothing", for one pressed for what's gone already.
+test("after Ctrl+X in an edit a cut was just made, from when nothing is selected any more", async () => {
+  for (const what of ["the stretch selected", "a stretch and a clip picked"]) {
+    openEdit();
+    if (what === "the stretch selected") fake.cuts.selection = { start: 1, end: 2 };
+    else
+      fake.snippets.items = [
+        { kind: "segment", start: 1, end: 2 },
+        { kind: "clip", id: 3 },
+      ];
+    const go = hold();
+    press("edit.cut");
+    assert.equal(fake.cuts.justCut, false, `${what}: still selected`);
+    await copied();
+    const meanwhile = [fake.cuts.selection, fake.snippets.items, fake.cuts.justCut];
+    await go();
+    assert.deepEqual(meanwhile, [null, [], true], `${what}: being taken out`);
+    assert.equal(fake.cuts.justCut, true, `${what}: taken out`);
+  }
+});
+
+test("no cut was just made where something's selected since, another edit is open, or it failed", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  press("edit.cut");
+  fake.cuts.selection = { start: 7, end: 9 };
+  await copied();
+  assert.equal(fake.cuts.justCut, false, "selected while the copy was made");
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  press("edit.cut");
+  fake.cuts.doc = { kind: "edit", id: 6 };
+  await copied();
+  assert.equal(fake.cuts.justCut, false, "another edit open");
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  fake.refused = true;
+  press("edit.cut");
+  await copied();
+  fake.refused = false;
+  assert.deepEqual([fake.removed.length, fake.cuts.justCut], [1, false], "failed: nothing was taken out");
+});
+
+// Source: cuts.svelte.ts `acts`: "to tell whether anything was since it was pressed".
+test("the playhead moved, or Play pressed, while the copy is made: no cut was just made", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  press("edit.cut");
+  fake.cuts.acted();
+  await copied();
+  assert.equal(fake.removed.length, 1, "it's cut all the same");
+  assert.equal(fake.cuts.justCut, false);
+  assert.match(fake.toasts.at(-1)?.message ?? "", /^Cut /);
+});
+
+test("a second Ctrl+X pressed before the first is done: a cut was just made", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  press("edit.cut");
+  fake.cuts.selection = { start: 7, end: 9 };
+  fake.cuts.acted();
+  press("edit.cut");
+  await copied();
+  assert.equal(fake.cuts.justCut, false, "the second stretch is selected still");
+  await copied();
+  assert.deepEqual([fake.removed.length, fake.cuts.justCut], [2, true]);
 });
 
 // Source: copyPaste.ts `cutOut`: "A VOD's stretches stay: they're splits."

@@ -47,7 +47,9 @@ class Cuts {
   }
   set selected(id: number | null) {
     this.#selected = id;
-    if (id !== null) stretchMade();
+    if (id === null) return;
+    this.acted();
+    stretchMade();
   }
   /** A chapter or highlight whose title or note is being written. */
   editing = $state<number | null>(null);
@@ -67,10 +69,28 @@ class Cuts {
     this.#selection = picked;
     this.piece = null;
     if (picked) {
+      this.acted();
       stretchMade();
       // Delete is then the selection's, not a mark's left selected.
       this.selected = null;
     }
+  }
+  /** Ctrl+X has just taken something out of the edit open, and nothing's been
+   *  done since: Delete then does nothing, where with nothing selected it takes
+   *  the piece at the playhead (EditView.svelte), so one pressed for what's
+   *  gone already takes no more. Something selected or picked ends it, as do
+   *  the playhead moved, Play or Pause, an undo, and any other change to an
+   *  edit or its marks. Not the playhead going on by itself: a cut made while
+   *  the edit plays, or one that leaves it shorter than the playhead was. */
+  justCut = false;
+  /** How many times something that ends `justCut` was done (`acted`), for
+   *  Ctrl+X to tell whether anything was since it was pressed: it's a while
+   *  before it has copied and takes anything out (copyPaste.ts). */
+  acts = 0;
+  /** Something that ends `justCut` was done. */
+  acted() {
+    this.acts++;
+    this.justCut = false;
   }
   /** The selection's edge selected, to drag or move a frame at a time. */
   selectedEdge = $state<"start" | "end" | null>(null);
@@ -110,6 +130,7 @@ class Cuts {
     // A set picked lets go of the stretch, and of a mark selected: Delete
     // is then the set's.
     clearsStretch(() => {
+      this.acted();
       this.clearSelection();
       this.selected = null;
     });
@@ -145,6 +166,7 @@ class Cuts {
     this.fresh = null;
     this.selection = null;
     this.selectedEdge = null;
+    this.acted();
     // Its player says its own once it shows a frame (drivePlayer.svelte.ts);
     // until then, lines picked aren't cut on the last one's grid.
     this.fps = DEFAULT_FPS;
@@ -189,6 +211,7 @@ class Cuts {
 
   /** Saves a change made on screen already; on failure, shows what's saved. */
   #save(change: Promise<unknown>) {
+    this.acted();
     this.error = null;
     saving(change).catch((e) => {
       this.error = String(e);
@@ -225,6 +248,7 @@ class Cuts {
   async toggle(time: number, fps: number, select = true) {
     const doc = this.doc;
     if (doc === null) return;
+    this.acted();
     const there = this.at(time, fps);
     if (there) return this.remove(there.id);
     const start = frameStart(time, fps);
