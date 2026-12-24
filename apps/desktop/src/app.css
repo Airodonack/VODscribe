@@ -531,6 +531,13 @@ button.row-act {
   opacity: 1;
 }
 
+/* Faded as any disabled button, on such a row too. */
+button.row-act:disabled,
+.vod:hover button.row-act:disabled,
+.vod.selected button.row-act:disabled {
+  opacity: 0.5;
+}
+
 button.row-act:hover:not(:disabled) {
   background: var(--surface-3);
   color: var(--text);
