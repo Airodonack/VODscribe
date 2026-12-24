@@ -30,8 +30,9 @@
 //!
 //! A source that saves may do it before it answers (File Roller 3) or after
 //! the drag ends (Engrampa, Ark): [`receive`] waits until the folder holds
-//! files and they've stopped changing for a second, with no process holding
-//! one open, then gives each as an item with its own name and size. An XDS
+//! files and they've stopped changing for a second, with no process still at
+//! work there (an extractor writes nothing while it reads past what wasn't
+//! picked), then gives each as an item with its own name and size. An XDS
 //! source that answers "F" (it can't write there) is asked for
 //! application/octet-stream instead, if it has it.
 //!
@@ -97,7 +98,11 @@ const DBUS_TIMEOUT_MS: i32 = 30_000;
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 /// How long what's saved must stay as it is to be taken as whole.
 const QUIET: std::time::Duration = std::time::Duration::from_secs(1);
-/// How long a source that said it saves is given to start.
+/// The same where the source never said it saved, GTK having stopped waiting
+/// for its answer: it may be between two files, and shows nowhere that it is.
+const QUIET_UNSAID: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a source that said it saves is given to start, unless it's seen
+/// at work.
 const SAVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The targets drag `context` offers, by name: for a trace of what a source
@@ -549,11 +554,15 @@ fn direct_save(
     };
     let asked = context.clone();
     ask(context, DIRECT_SAVE, time, move |data| match answer(data) {
-        // Saved, or to be (some save once the drag ends); or silent, as
-        // one still saving when GTK stops waiting is.
-        Answer::Saved | Answer::None => {
+        // Saved, or to be (some save once the drag ends).
+        Answer::Saved => {
             finish(true);
             settled(dir, done)
+        }
+        // Silent, as one still saving when GTK stops waiting is.
+        Answer::None => {
+            finish(true);
+            settled_unsaid(dir, done)
         }
         Answer::Cant if offers(&asked, OCTET_STREAM) => ask(&asked, OCTET_STREAM, time, move |data| {
             let written = data.map(|d| std::fs::write(&file, d.data()));
@@ -637,14 +646,26 @@ fn failed(dir: &Path, why: &str) -> Received {
     Received::failed(Error::Source(why.into()))
 }
 
-/// Waits, on this thread's main loop, for what a source saves into `dir` to
-/// be whole: files there that have stayed as they are for [`QUIET`] with no
-/// process holding one open. `done` then hears them as items, or that none
-/// came within [`SAVE_LIMIT`].
+/// Waits, on this thread's main loop, for what a source that said it saves
+/// into `dir` to be whole: files there that have stayed as they are for
+/// [`QUIET`], and no process still at work there. `done` then hears them as
+/// items, or that none came within [`SAVE_LIMIT`].
 fn settled(dir: PathBuf, done: impl FnOnce(Received) + 'static) {
+    settled_as(dir, true, done)
+}
+
+/// `settled`, for a source that never said it saved: what's there already
+/// may not be all, and must stay as it is for [`QUIET_UNSAID`].
+fn settled_unsaid(dir: PathBuf, done: impl FnOnce(Received) + 'static) {
+    settled_as(dir, false, done)
+}
+
+fn settled_as(dir: PathBuf, said: bool, done: impl FnOnce(Received) + 'static) {
+    let quiet = if said { QUIET } else { QUIET_UNSAID };
     let started = std::time::Instant::now();
     let mut seen = look(&dir);
     let mut since = started;
+    let mut worker = None;
     let mut done = Some(done);
     let mut check = move || {
         let now = look(&dir);
@@ -652,14 +673,17 @@ fn settled(dir: PathBuf, done: impl FnOnce(Received) + 'static) {
             (seen, since) = (now, std::time::Instant::now());
             return glib::ControlFlow::Continue;
         }
-        let whole = !seen.is_empty() && (since == started || since.elapsed() >= QUIET) && !open_in(&dir);
-        if !whole && !(seen.is_empty() && started.elapsed() >= SAVE_LIMIT) {
+        let waited = match seen.is_empty() {
+            true => started.elapsed() >= SAVE_LIMIT,
+            false => (said && since == started) || since.elapsed() >= quiet,
+        };
+        if !waited || at_work(&dir, &mut worker) {
             return glib::ControlFlow::Continue;
         }
         let Some(done) = done.take() else { return glib::ControlFlow::Break };
-        done(match whole {
-            true => staged(dir.clone()),
-            false => failed(&dir, "it said it would save them, and nothing came"),
+        done(match seen.is_empty() {
+            false => staged(dir.clone()),
+            true => failed(&dir, "it said it would save them, and nothing came"),
         });
         glib::ControlFlow::Break
     };
@@ -682,15 +706,41 @@ fn look(dir: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
         .collect()
 }
 
-/// Whether a process of this user's holds a file in `dir` open (one still
-/// being written). Processes it can't see (another sandbox's) aren't asked.
-fn open_in(dir: &Path) -> bool {
-    let Ok(procs) = std::fs::read_dir("/proc") else { return false };
-    procs.flatten().filter(|p| p.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))).any(|p| {
-        std::fs::read_dir(p.path().join("fd"))
-            .map(|fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.starts_with(dir))))
-            .unwrap_or(false)
-    })
+/// Whether a process of this user's is still at work in `dir`. `worker` is
+/// the one found last (its folder in /proc), looked at before all the others.
+/// Processes it can't see (another sandbox's) aren't asked.
+fn at_work(dir: &Path, worker: &mut Option<PathBuf>) -> bool {
+    // As the kernel spells it: a folder on the way may be a link.
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if worker.as_deref().is_some_and(|process| works_in(process, &dir)) {
+        return true;
+    }
+    let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    *worker = entries
+        .filter(|p| p.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())))
+        .map(|p| p.path())
+        .find(|process| works_in(process, &dir));
+    worker.is_some()
+}
+
+/// Whether process `process` (its folder in /proc) is at work in `dir`: it's
+/// in that folder (as Ark and tar are while they extract), or was started
+/// with its name (7z, unzip and unrar are told where to extract), or holds a
+/// file there open.
+fn works_in(process: &Path, dir: &Path) -> bool {
+    let leads_there = |link: PathBuf| std::fs::read_link(link).is_ok_and(|to| to.starts_with(dir));
+    leads_there(process.join("cwd"))
+        || std::fs::read(process.join("cmdline")).is_ok_and(|command| tells_of(&command, dir))
+        || std::fs::read_dir(process.join("fd")).is_ok_and(|fds| fds.flatten().any(|fd| leads_there(fd.path())))
+}
+
+/// Whether `command`, a process's command line, has the name of `dir` in it
+/// (`fresh_folder`'s, which nothing else is called), and not just the start
+/// of a longer one.
+fn tells_of(command: &[u8], dir: &Path) -> bool {
+    let Some(name) = dir.file_name().map(|n| n.as_encoded_bytes()) else { return false };
+    let ended = |at: usize| command.get(at + name.len()).is_none_or(|b| !b.is_ascii_digit());
+    command.windows(name.len()).enumerate().any(|(at, part)| part == name && ended(at))
 }
 
 /// The files saved into `dir`, as a drop's items.
@@ -839,6 +889,36 @@ mod tests {
             assert!(std::time::Instant::now() < until, "the main loop never got there");
             context.iteration(true);
         }
+    }
+
+    /// Iterates `context` for `long`, whatever comes.
+    fn turn_for(context: &glib::MainContext, long: std::time::Duration) {
+        let until = std::time::Instant::now() + long;
+        while std::time::Instant::now() < until {
+            context.iteration(true);
+        }
+    }
+
+    /// The names `settled` hears of the files that shell `script` saves into a fresh folder of
+    /// `stage`: run in that folder, or, not `inside`, told it as $1.
+    fn saved_by(stage: &Path, script: &str, inside: bool) -> Vec<String> {
+        let dir = fresh_folder(stage).unwrap();
+        let mut shell = std::process::Command::new("sh");
+        shell.args(["-c", script]);
+        match inside {
+            true => shell.current_dir(&dir),
+            false => shell.arg("sh").arg(&dir),
+        };
+        let mut shell = shell.spawn().unwrap();
+        let got = Arc::new(Mutex::new(None));
+        let received: Received = on_main_loop(|context| {
+            let hear = got.clone();
+            settled(dir, move |received| *hear.lock().unwrap() = Some(received));
+            spin(context, || got.lock().unwrap().is_some());
+            got.lock().unwrap().take().unwrap()
+        });
+        shell.wait().unwrap();
+        received.offer().items.iter().map(|i| i.name().to_string()).collect()
     }
 
     /// Module doc: "An XDS source that answers "F" (it can't write there) is asked for
@@ -1013,15 +1093,106 @@ mod tests {
     }
 
     /// Module doc: "[`receive`] waits until the folder holds files and they've stopped changing for
-    /// a second, with no process holding one open". `open_in`: a file held open is seen.
+    /// a second, with no process still at work there". `works_in`: one that "holds a file there open".
     #[test]
     fn a_file_held_open_in_the_folder_is_seen() {
         let dir = fresh("linux-open");
         let file = File::create(dir.join("a.mp4")).unwrap();
-        assert!(open_in(&dir));
+        let mut worker = None;
+        assert!(at_work(&dir, &mut worker) && worker.is_some());
         drop(file);
-        assert!(!open_in(&dir));
+        // (Soon: a process another test starts just now has this one's files open till it runs.)
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while at_work(&dir, &mut worker) {
+            assert!(std::time::Instant::now() < until, "still {worker:?}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `at_work`: the process found last is "looked at before all the others", and no longer there,
+    /// nobody is.
+    #[test]
+    fn a_process_found_at_work_is_no_longer_once_it_has_ended() {
+        let dir = fresh("linux-worker");
+        let mut sleeper = std::process::Command::new("sleep").arg("60").current_dir(&dir).spawn().unwrap();
+        let mut worker = None;
+        assert!(at_work(&dir, &mut worker) && at_work(&dir, &mut worker));
+        sleeper.kill().unwrap();
+        sleeper.wait().unwrap();
+        assert!(!at_work(&dir, &mut worker) && worker.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `tells_of`: a command line "has the name of `dir` in it (...), and not just the start of a longer
+    /// one".
+    #[test]
+    fn a_command_names_a_folder_by_its_whole_name() {
+        let dir = Path::new("/library/.dragndrop-12-1");
+        assert!(tells_of(b"7z\0x\0-o/library/.dragndrop-12-1\0--\0v.7z\0", dir));
+        assert!(tells_of(b"unrar\0x\0v.rar\0/library/.dragndrop-12-1/", dir));
+        assert!(tells_of(b"unzip\0-d\0/library/.dragndrop-12-1", dir));
+        for other in [&b"7z\0x\0-o/library/.dragndrop-12-10\0--"[..], b"7z\0x\0-o/library", b""] {
+            assert!(!tells_of(other, dir), "{}", String::from_utf8_lossy(other));
+        }
+    }
+
+    /// Module doc: "an extractor writes nothing while it reads past what wasn't picked": what it has
+    /// still to write is waited for, whether it extracts into its own folder or one it was told.
+    #[test]
+    fn the_files_an_extractor_at_work_has_still_to_write_are_waited_for() {
+        let stage = fresh("linux-settled-gap");
+        for (script, inside) in [
+            ("printf a > a.mp4; sleep 2; printf c > c.mp4", true),
+            (r#"printf a > "$1/a.mp4"; sleep 2; printf c > "$1/c.mp4""#, false),
+        ] {
+            assert_eq!(saved_by(&stage, script, inside), ["a.mp4", "c.mp4"], "{script}");
+        }
+        std::fs::remove_dir_all(&stage).unwrap();
+    }
+
+    /// `at_work`: "a folder on the way may be a link": a file held open in it is waited for.
+    #[test]
+    fn a_file_still_held_open_in_a_library_reached_through_a_link_is_waited_for() {
+        let top = fresh("linux-settled-linked");
+        std::fs::create_dir(top.join("disk")).unwrap();
+        std::os::unix::fs::symlink(top.join("disk"), top.join("library")).unwrap();
+        let dir = fresh_folder(&top.join("library")).unwrap();
+        let mut file = File::create(dir.join("a.mp4")).unwrap();
+        io::Write::write_all(&mut file, b"half").unwrap();
+        let got = Arc::new(Mutex::new(None));
+        let received: Received = on_main_loop(|context| {
+            let hear = got.clone();
+            settled(dir.clone(), move |received| *hear.lock().unwrap() = Some(received));
+            turn_for(context, QUIET + LOOK_EVERY * 2);
+            assert!(got.lock().unwrap().is_none(), "taken half written");
+            io::Write::write_all(&mut file, b" and half").unwrap();
+            drop(file);
+            spin(context, || got.lock().unwrap().is_some());
+            got.lock().unwrap().take().unwrap()
+        });
+        assert_eq!(received.offer().items[0].size(), Some(13));
+        drop(received);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// `settled_unsaid`: "what's there already may not be all, and must stay as it is for
+    /// [`QUIET_UNSAID`]".
+    #[test]
+    fn a_source_that_never_said_it_saved_is_given_longer() {
+        let stage = fresh("linux-settled-unsaid");
+        let dir = fresh_folder(&stage).unwrap();
+        std::fs::write(dir.join("a.mp4"), b"a").unwrap();
+        let got = Arc::new(Mutex::new(None));
+        let received: Received = on_main_loop(|context| {
+            let (hear, began) = (got.clone(), std::time::Instant::now());
+            settled_unsaid(dir.clone(), move |received| *hear.lock().unwrap() = Some(received));
+            spin(context, || got.lock().unwrap().is_some());
+            assert!(began.elapsed() >= QUIET_UNSAID, "taken after {:?}", began.elapsed());
+            got.lock().unwrap().take().unwrap()
+        });
+        assert_eq!(received.offer().items.len(), 1);
+        drop(received);
+        std::fs::remove_dir_all(&stage).unwrap();
     }
 
     /// `settled`: "Saved before it answered: taken at once." (Module doc: "A source that saves may do
@@ -1062,8 +1233,8 @@ mod tests {
         std::fs::remove_dir_all(&stage).unwrap();
     }
 
-    /// Module doc: "with no process holding one open": a file still held open is waited for, and
-    /// taken once let go.
+    /// Module doc: "with no process still at work there": a file still held open is waited for, at
+    /// every look, and taken once let go.
     #[test]
     fn a_file_still_held_open_is_waited_for() {
         let stage = fresh("linux-settled-open");
@@ -1074,7 +1245,7 @@ mod tests {
             let hear = got.clone();
             settled(dir.clone(), move |received| *hear.lock().unwrap() = Some(received));
             assert!(got.lock().unwrap().is_none(), "taken at once, held open");
-            context.iteration(true);
+            turn_for(context, QUIET + LOOK_EVERY * 2);
             assert!(got.lock().unwrap().is_none(), "taken at a look, held open");
             drop(file);
             spin(context, || got.lock().unwrap().is_some());
