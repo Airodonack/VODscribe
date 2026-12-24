@@ -598,17 +598,6 @@ fn a_download_refused_again_is_reported_as_refused() {
     assert_eq!(e.to_string(), REFUSED);
 }
 
-/// Behind a proxy, ffmpeg reaches a section's https stream with a protocol of
-/// its own, which it's allowed there and nowhere else: without it no section
-/// downloaded at all (fetch.rs `section_protocols`: "That only there: a
-/// playlist can name it too").
-#[test]
-fn a_section_is_read_through_a_proxy_only_where_there_is_one() {
-    assert_eq!(section_protocols(Some("http://proxy.example:3128".as_ref())), "https,tls,tcp,crypto,httpproxy");
-    assert_eq!(section_protocols(Some("".as_ref())), "https,tls,tcp,crypto");
-    assert_eq!(section_protocols(None), "https,tls,tcp,crypto");
-}
-
 /// A section isn't downloaded with an ffmpeg that takes any server for the
 /// site it asked, as versions before 9 do, and why is said (fetch.rs
 /// `download`: "yt-dlp checks who it reads from; the ffmpeg it hands a
@@ -681,6 +670,60 @@ fn the_ffmpeg_yt_dlp_downloads_with_reads_only_https() {
     assert_eq!(may_read(Wanted::Audio).as_deref(), Some("file"));
     ffmpeg.trusts_anyone();
     assert_eq!(may_read(video).as_deref(), Some("file"));
+}
+
+/// Behind a proxy, ffmpeg reaches a section's https stream with a protocol of
+/// its own, which it's allowed there and nowhere else (fetch.rs
+/// `section_protocols`: "That only there: a playlist can name it too").
+#[test]
+fn a_section_is_read_through_a_proxy_only_where_there_is_one() {
+    assert_eq!(section_protocols(Some("http://proxy.example:3128".as_ref())), "https,tls,tcp,crypto,httpproxy");
+    assert_eq!(section_protocols(Some("".as_ref())), "https,tls,tcp,crypto");
+    assert_eq!(section_protocols(None), "https,tls,tcp,crypto");
+}
+
+/// A stream ffmpeg downloads goes through the proxy yt-dlp's own downloads
+/// do, or isn't downloaded: never past one ffmpeg can't use (fetch.rs
+/// `stream_proxy`).
+#[test]
+fn a_section_never_goes_past_the_computers_proxy() {
+    /// The proxy found with the environment `set`, and what ffmpeg is given
+    /// as `http_proxy` and `no_proxy`.
+    fn ask(set: &[(&str, &str)]) -> (Result<Option<OsString>>, [Option<String>; 2]) {
+        let mut cmd = Command::new("yt-dlp");
+        let var = |name: &str| set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.into());
+        let proxy = stream_proxy(&mut cmd, var);
+        let given = |name: &str| cmd.get_envs().find(|(n, _)| *n == name)?.1?.to_str().map(str::to_string);
+        (proxy, ["http_proxy", "no_proxy"].map(given))
+    }
+    let through = |set: &[(&str, &str)]| {
+        let (proxy, given) = ask(set);
+        assert_eq!(proxy.unwrap(), given[0].as_ref().map(OsString::from), "{set:?}");
+        given
+    };
+    let http = "http://proxy.example:3128";
+    assert_eq!(through(&[]), [None, None]);
+    for name in ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"] {
+        assert_eq!(through(&[(name, http)])[0].as_deref(), Some(http), "{name}");
+    }
+    assert_eq!(through(&[("https_proxy", "proxy.example:3128")])[0].as_deref(), Some(http), "a proxy without a scheme");
+    // Several, as proxy tools set them: the one for https.
+    let all =
+        [("all_proxy", "socks5://proxy.example:1080"), ("https_proxy", http), ("http_proxy", "http://other.example")];
+    assert_eq!(through(&all)[0].as_deref(), Some(http));
+    // None for https: the one for http, as yt-dlp does.
+    let two = [("ALL_PROXY", "socks5://proxy.example:1080"), ("HTTP_PROXY", http)];
+    assert_eq!(through(&two)[0].as_deref(), Some(http));
+    assert_eq!(through(&[("https_proxy", ""), ("HTTPS_PROXY", http)])[0], None, "taken away again");
+    // Sites reached without it.
+    let some = through(&[("https_proxy", http), ("NO_PROXY", "intranet.example")]);
+    assert_eq!(some.map(|v| v.unwrap()), [http, "intranet.example"]);
+    assert_eq!(through(&[("ALL_PROXY", "socks5://proxy.example:1080"), ("NO_PROXY", "*")]), [None, Some("*".into())]);
+    for other in ["socks5://proxy.example:1080", "https://proxy.example:3128"] {
+        let (proxy, given) = ask(&[("ALL_PROXY", other)]);
+        assert_eq!(proxy.unwrap_err().to_string(), PROXY_NOT_HTTP);
+        assert_eq!(given[0], None);
+    }
 }
 
 /// A download failing for anything but a refusal is reported as it is,

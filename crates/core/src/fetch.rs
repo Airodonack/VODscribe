@@ -1,6 +1,7 @@
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
@@ -276,17 +277,63 @@ fn ffmpeg_reading_files() -> String {
 }
 
 /// ffmpeg's arguments for a stream it reads from a site: over https only
-/// (`section_protocols`; no local files, nor plain http), and only the
-/// formats and codecs the app reads anyway, HLS playlists among them.
-fn ffmpeg_reading_links() -> String {
+/// (`section_protocols`; no local files, nor plain http), through `proxy` if
+/// there's one, and only the formats and codecs the app reads anyway, HLS
+/// playlists among them.
+fn ffmpeg_reading_links(proxy: Option<&OsStr>) -> String {
     format!(
         "ffmpeg_i:-protocol_whitelist {} -format_whitelist {},hls -codec_whitelist {},{}",
-        section_protocols(std::env::var_os("http_proxy").as_deref()),
+        section_protocols(proxy),
         tools::FFMPEG_FORMATS,
         tools::FFMPEG_AUDIO,
         tools::FFMPEG_PICTURE
     )
 }
+
+/// What ffmpeg may read a section's stream over: https, `crypto`, which it
+/// reads pieces encrypted with a key through (AES-128 HLS), over https too,
+/// and `httpproxy`, its own protocol for https behind a `proxy`. That only
+/// there: a playlist can name it too, and with it any host on the local
+/// network.
+fn section_protocols(proxy: Option<&OsStr>) -> &'static str {
+    if proxy.is_some_and(|proxy| !proxy.is_empty()) { "https,tls,tcp,crypto,httpproxy" } else { "https,tls,tcp,crypto" }
+}
+
+/// Has the ffmpeg that yt-dlp (`cmd`) hands streams to read them through the
+/// proxy yt-dlp itself reads https links through, by the environment `var`,
+/// and returns it, if there's one. ffmpeg looks at `http_proxy` alone, and at
+/// `no_proxy` only in small letters. It takes only an `http://` proxy: past
+/// any other it connects directly, so another is an error.
+fn stream_proxy(cmd: &mut Command, var: impl Fn(&str) -> Option<OsString>) -> Result<Option<OsString>> {
+    // The name in small letters counts first, even when it's set to nothing.
+    let either = |name: &str| var(name).or_else(|| var(&name.to_uppercase())).filter(|v| !v.is_empty());
+    let without = either("no_proxy");
+    if let Some(sites) = &without {
+        cmd.env("no_proxy", sites);
+    }
+    // yt-dlp's own order for an https link.
+    let Some(mut proxy) = ["https_proxy", "http_proxy", "all_proxy"].into_iter().find_map(either) else {
+        return Ok(None);
+    };
+    if without.is_some_and(|sites| sites == "*") {
+        return Ok(None);
+    }
+    // One without a scheme is an HTTP one.
+    if !proxy.to_string_lossy().contains("://") {
+        let mut whole = OsString::from("http://");
+        whole.push(&proxy);
+        proxy = whole;
+    }
+    if !proxy.to_string_lossy().starts_with("http://") {
+        bail!(PROXY_NOT_HTTP);
+    }
+    cmd.env("http_proxy", &proxy);
+    Ok(Some(proxy))
+}
+
+/// The message when a section can't be read through the computer's proxy.
+const PROXY_NOT_HTTP: &str = "VODscribe can download part of a VOD only through an http:// proxy, and this computer uses \
+                              another kind. Set one in https_proxy.";
 
 /// `download`, probing `url` again (into `info_path`) and trying once more if
 /// the site refuses: the probe's media URLs are tied to a session the site may
@@ -318,16 +365,6 @@ const RETRY_SLEEP: [&str; 2] = ["--retry-sleep", "http:exp=1:10"];
 
 /// The message when yt-dlp is needed and missing.
 pub const NO_YT_DLP: &str = "The video downloader isn't installed yet.";
-
-/// What ffmpeg may read a section's stream over: https, `crypto`, which it
-/// reads pieces encrypted with a key through (AES-128 HLS), over https too,
-/// and `httpproxy`, its own protocol for https behind a `proxy`, the
-/// computer's `http_proxy` (the one variable ffmpeg looks at, whatever the
-/// link). That only there: a playlist can name it too, and with it any host
-/// on the local network.
-fn section_protocols(proxy: Option<&std::ffi::OsStr>) -> &'static str {
-    if proxy.is_some_and(|proxy| !proxy.is_empty()) { "https,tls,tcp,crypto,httpproxy" } else { "https,tls,tcp,crypto" }
-}
 
 /// Downloads what's `wanted`, reporting a 0..1 fraction. Returns the path of
 /// the downloaded file, which is all of it: a whole download that comes in
@@ -472,6 +509,7 @@ fn run(
     );
     let mut cmd = yt_dlp.command();
     cmd.arg("--load-info-json").arg(info_path);
+    let proxy = stream_proxy(&mut cmd, |name| std::env::var_os(name));
     let audio = audio_selector();
     match wanted {
         // Audio-only when offered (YouTube, Twitch); otherwise the lowest quality muxed stream.
@@ -492,13 +530,17 @@ fn run(
         // sent, so they get the app's lists too, with picture decoders, which
         // merging needs to read a video's format; and HLS is fetched by
         // yt-dlp itself. What it can't read (as for the sound) this ffmpeg
-        // fetches as it does a section, if it checks who it reads from.
+        // fetches as it does a section, if it checks who it reads from and
+        // can use the computer's proxy.
         Wanted::Video { selector, ffmpeg } => cmd
             .args(["-f", selector, "--merge-output-format", "mp4", "--remux-video", "flv>mp4/mov>mp4"])
             .args(["--downloader", "m3u8:native"])
             .args(pieces::GIVE_UP)
             .arg("--downloader-args")
-            .arg(if tools::checks_certificates(ffmpeg) { ffmpeg_reading_links() } else { ffmpeg_reading_files() })
+            .arg(match &proxy {
+                Ok(proxy) if tools::may_read_links(yt_dlp.bin_dir(), ffmpeg) => ffmpeg_reading_links(proxy.as_deref()),
+                _ => ffmpeg_reading_files(),
+            })
             .arg("--postprocessor-args")
             .arg(ffmpeg_reading_files())
             .arg("--ffmpeg-location")
@@ -513,7 +555,7 @@ fn run(
             .arg("--download-sections")
             .arg(format!("*{start:.3}-{end:.3}"))
             .arg("--downloader-args")
-            .arg(format!("{} {}", ffmpeg_reading_links(), section::OPTIONS))
+            .arg(format!("{} {}", ffmpeg_reading_links(proxy?.as_deref()), section::OPTIONS))
             // (From the VOD's start there's nothing before to drop, and the
             // copy, which can only start at a keyframe, would lose the first
             // one, a hair before 0, and the picture till the next.)
