@@ -448,13 +448,32 @@ fn direct_save_name(context: &gdk::DragContext) -> Option<String> {
     if !offers(context, DIRECT_SAVE) {
         return None;
     }
-    let window = source_window(context)?;
-    let (_, _, bytes) =
-        gdk::property_get(&window, &gdk::Atom::intern(DIRECT_SAVE), &gdk::Atom::intern(TEXT_PLAIN), 0, 4096, 0)?;
+    suggested_name(&source_window(context)?)
+}
+
+/// The name an XDS source's window `window` suggests; None too if it's gone.
+/// The source may end at any moment, and to ask a window that's gone is an X
+/// error, at which GDK ends the program unless it's caught.
+fn suggested_name(window: &gdk::Window) -> Option<String> {
+    let atom = gdk::Atom::intern;
+    gdk::error_trap_push();
+    let said = gdk::property_get(window, &atom(DIRECT_SAVE), &atom(TEXT_PLAIN), 0, 4096, 0);
+    gdk::error_trap_pop_ignored();
+    let (_, _, bytes) = said?;
     let name = String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_string();
     // (Some put a whole path there; the name is its last part.)
     let name = name.rsplit('/').next().unwrap_or_default().to_string();
     (!name.is_empty()).then_some(name)
+}
+
+/// Tells an XDS source's window `window` where to save: `uri`. False if it's
+/// gone (`suggested_name`).
+fn suggest_place(window: &gdk::Window, uri: &str) -> bool {
+    let atom = gdk::Atom::intern;
+    let uri = gdk::ChangeData::UChars(uri.as_bytes());
+    gdk::error_trap_push();
+    gdk::property_change(window, &atom(DIRECT_SAVE), &atom(TEXT_PLAIN), 8, gdk::PropMode::Replace, uri);
+    gdk::error_trap_pop() == 0
 }
 
 /// Asks drag `context`'s XDS source to save into a new folder of `stage`:
@@ -468,18 +487,15 @@ fn direct_save(
 ) {
     let named = || {
         let name = direct_save_name(context).ok_or_else(|| Error::Source("it offers no files".into()))?;
-        let window = source_window(context).ok_or_else(|| Error::Source("it can't be asked to save here".into()))?;
+        let cant = || Error::Source("it can't be asked to save here".into());
+        let window = source_window(context).ok_or_else(cant)?;
         let dir = fresh_folder(&stage).map_err(Error::Write)?;
         let file = dir.join(safe_file_name(&name));
         let uri = glib::filename_to_uri(&file, None).map_err(|e| Error::Write(io::Error::other(e.to_string())))?;
-        gdk::property_change(
-            &window,
-            &gdk::Atom::intern(DIRECT_SAVE),
-            &gdk::Atom::intern(TEXT_PLAIN),
-            8,
-            gdk::PropMode::Replace,
-            gdk::ChangeData::UChars(uri.as_bytes()),
-        );
+        if !suggest_place(&window, &uri) {
+            let _ = std::fs::remove_dir(&dir);
+            return Err(cant());
+        }
         Ok((dir, file))
     };
     let (dir, file) = match named() {
@@ -1141,5 +1157,42 @@ mod tests {
         wait_gone(&dir);
         std::fs::remove_dir_all(&into).unwrap();
         std::fs::remove_dir_all(&stage).unwrap();
+    }
+
+    /// A source that ended as its drag was over the window offers no name and
+    /// can't be told where to save, and asking doesn't end the program
+    /// (`suggested_name`). Alone in its process: an X error uncaught ends it,
+    /// and GTK runs on one thread.
+    #[test]
+    #[ignore = "needs an X display: xvfb-run cargo test -p dragndrop-target -- --ignored"]
+    fn a_source_that_is_gone_offers_nothing() {
+        use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
+        unsafe extern "C" {
+            fn gdk_x11_window_get_xid(window: *mut gdk::ffi::GdkWindow) -> std::ffi::c_ulong;
+            fn gdk_x11_window_foreign_new_for_display(
+                display: *mut gdk::ffi::GdkDisplay,
+                xid: std::ffi::c_ulong,
+            ) -> *mut gdk::ffi::GdkWindow;
+        }
+        gdk::set_allowed_backends("x11");
+        gtk::init().unwrap();
+        let ours = gdk::Display::default().unwrap();
+        // Another program's: a connection of its own.
+        let theirs = gdk::Display::open(&ours.name()).unwrap();
+        let attributes = gdk::WindowAttr { width: 10, height: 10, ..Default::default() };
+        let window = gdk::Window::new(Some(&theirs.default_screen().root_window().unwrap()), &attributes);
+        assert!(suggest_place(&window, "Day 1.mp4"));
+        theirs.sync();
+        // SAFETY: both are alive; the window asked for is there.
+        let seen = unsafe {
+            let xid = gdk_x11_window_get_xid(window.to_glib_none().0);
+            gdk::Window::from_glib_full(gdk_x11_window_foreign_new_for_display(ours.to_glib_none().0, xid))
+        };
+        assert_eq!(suggested_name(&seen).as_deref(), Some("Day 1.mp4"));
+        assert!(suggest_place(&seen, "file:///tmp/Day%201.mp4"));
+        window.destroy();
+        theirs.sync();
+        assert_eq!(suggested_name(&seen), None);
+        assert!(!suggest_place(&seen, "file:///tmp/Day%201.mp4"));
     }
 }
