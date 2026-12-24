@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use vodscribe_core::stretches::Transcribed;
+use vodscribe_core::testkit::tools::{fake, path_for};
 use vodscribe_core::testkit::{Gate, eventually, said};
 
 use super::*;
-use crate::testkit::TestApp;
+use crate::testkit::{TestApp, on_the_path};
 
 /// The app with the transcription worker faked and its model installed, so
 /// its queue transcribes what's asked: each file says what `hears` says.
@@ -678,6 +679,37 @@ fn without_yt_dlp_files_are_transcribed_and_site_vods_wait() {
     hears(&app, &[(10.0, "The Eagle has landed.")]);
     start.open();
     assert_eq!(settled(&app, online).transcribed, Transcribed::All);
+}
+
+/// A program on the PATH that hangs as it's asked its version, as a version
+/// manager's Node may with its folder on a drive that's away, holds up only
+/// the download that wants it, never Pause, Stop or Delete, which wait for
+/// the queue (worker.rs `next_job`: "`download` finds its JavaScript runtime,
+/// which may hang, and the queue is locked here").
+#[test]
+fn a_node_that_hangs_holds_up_no_pause() {
+    let app = transcribing();
+    let vod = site_vod(&app, "noa29qsTc4g");
+    let system = app.paths().root.with_file_name("system");
+    let hangs = Gate::new();
+    let _let_go = OpensWhenDropped(hangs.clone());
+    let _node = fake(on_the_path(&system, "node"), {
+        let hangs = hangs.clone();
+        move |run| i32::from(run.hold(&hangs))
+    });
+    {
+        // Nothing looks for work till it's asked for.
+        let state = app.state();
+        let _held = state.worker.hold_starts();
+        path_for(&app.paths().bin(), &[system]);
+        ask(&app, vod, 0.0, None);
+    }
+    hangs.reached();
+    let pausing = stopping(&app, "pause_vod", vod);
+    eventually("the pause taken", || pausing.is_finished());
+    assert_eq!(pausing.join().unwrap(), Ok(()));
+    hangs.open();
+    assert_eq!(settled(&app, vod).status, Status::Paused);
 }
 
 /// Settings → Transcription's device set to `device` ("cpu", "gpu"), as

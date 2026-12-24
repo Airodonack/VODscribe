@@ -334,6 +334,15 @@ fn a_snaps_ffmpeg_and_yt_dlp_are_passed_over() {
     assert_eq!(find_yt_dlp(&bin).unwrap().path, yt_dlp);
 }
 
+/// A program `name` in `dir` a PATH lookup takes (`program`), which says it's
+/// `version`.
+fn runtime(dir: &Path, name: &str, version: &'static str) -> Fake {
+    fake(program(dir, name), move |run| {
+        run.out(&format!("{version}\n"));
+        if run.args() == ["--version"] { 0 } else { 1 }
+    })
+}
+
 /// yt-dlp is given a JavaScript runtime for YouTube: Deno, else Node, else
 /// Bun, VODscribe's own before the system's (tools.rs `find_js_runtime`:
 /// "yt-dlp solves YouTube's JavaScript challenges with an external
@@ -344,14 +353,96 @@ fn yt_dlp_gets_deno_then_node_then_bun_its_own_first() {
     let (bin, system) = computer(&dir);
     program(&bin, "yt-dlp");
     assert_eq!(find_js_runtime(&bin), None);
-    let bun = program(&system, "bun");
-    assert_eq!(find_js_runtime(&bin), Some(("bun", bun)));
-    let node = program(&system, "node");
-    assert_eq!(find_js_runtime(&bin), Some(("node", node)));
-    let deno = program(&system, "deno");
-    assert_eq!(find_js_runtime(&bin), Some(("deno", deno)));
+    let bun = runtime(&system, "bun", "1.3.1");
+    assert_eq!(find_js_runtime(&bin), Some(("bun", bun.path().into())));
+    let node = runtime(&system, "node", "v24.21.0");
+    assert_eq!(find_js_runtime(&bin), Some(("node", node.path().into())));
+    let deno = runtime(&system, "deno", "deno 2.9.7 (stable, release, x86_64-unknown-linux-gnu)");
+    assert_eq!(find_js_runtime(&bin), Some(("deno", deno.path().into())));
     let own = program(&bin, "deno");
     assert_eq!(find_yt_dlp(&bin).unwrap().js_runtime, Some(("deno", own)));
+}
+
+/// A runtime too old for yt-dlp doesn't count, as it would leave it unused:
+/// Debian's and Ubuntu's Node kept setup from downloading Deno, and YouTube
+/// VODs that need one failed (tools.rs `JS_RUNTIMES`: "each with the oldest
+/// version it takes"). Nor does one that can't say its version.
+#[test]
+fn a_javascript_runtime_too_old_for_yt_dlp_does_not_count() {
+    for (name, version, counts) in [
+        ("deno", "deno 2.2.12 (stable, release, x86_64-unknown-linux-gnu)", false),
+        ("deno", "deno 2.3.0 (stable, release, x86_64-unknown-linux-gnu)", true),
+        ("node", "v18.19.0", false),
+        ("node", "v20.19.2", false),
+        ("node", "v22.0.0", true),
+        ("bun", "1.2.9", false),
+        ("bun", "1.2.11", true),
+        ("node", "", false),
+    ] {
+        let dir = crate::TempDir::new("find-js-old");
+        let (bin, system) = computer(&dir);
+        let runtime = runtime(&system, name, version);
+        let found = counts.then(|| (name, runtime.path().to_path_buf()));
+        assert_eq!(find_js_runtime(&bin), found, "{name} {version:?}");
+    }
+}
+
+/// Past an old one, a newer one further along the PATH is found, or the next
+/// kind of runtime (tools.rs `find_js_runtime`: "or one on PATH that isn't too
+/// old for it").
+#[test]
+fn a_newer_javascript_runtime_is_found_past_an_old_one() {
+    let dir = crate::TempDir::new("find-js-newer");
+    let (bin, system, theirs) = (dir.join("bin"), dir.join("system"), dir.join("theirs"));
+    path_for(&bin, &[system.clone(), theirs.clone()]);
+    let _old = runtime(&system, "node", "v20.19.2");
+    let bun = runtime(&theirs, "bun", "1.3.1");
+    assert_eq!(find_js_runtime(&bin), Some(("bun", bun.path().into())));
+    let node = runtime(&theirs, "node", "v24.21.0");
+    assert_eq!(find_js_runtime(&bin), Some(("node", node.path().into())));
+}
+
+/// A runtime on the PATH is run for its version once, not at each download,
+/// whatever it answers (tools.rs `known_version`: "asked once for the file
+/// that's there").
+#[test]
+fn a_javascript_runtime_is_asked_its_version_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let dir = crate::TempDir::new("find-js-once");
+    let (bin, system) = computer(&dir);
+    let runs = std::sync::Arc::new(AtomicUsize::new(0));
+    let _node = fake(program(&system, "node"), {
+        let runs = runs.clone();
+        move |_| {
+            runs.fetch_add(1, Relaxed);
+            1
+        }
+    });
+    for _ in 0..3 {
+        assert_eq!(find_js_runtime(&bin), None);
+    }
+    assert_eq!(runs.load(Relaxed), 1);
+}
+
+/// Whether there's a yt-dlp is told without a run of the computer's
+/// programs: the queue asks with its lock held (tools.rs `yt_dlp_path`: "It
+/// runs nothing").
+#[test]
+fn looking_for_yt_dlp_runs_nothing() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let dir = crate::TempDir::new("find-yt-dlp-quiet");
+    let (bin, system) = computer(&dir);
+    let yt_dlp = program(&system, "yt-dlp");
+    let ran = std::sync::Arc::new(AtomicBool::new(false));
+    let _node = fake(program(&system, "node"), {
+        let ran = ran.clone();
+        move |_| {
+            ran.store(true, Relaxed);
+            1
+        }
+    });
+    assert_eq!(yt_dlp_path(&bin), Some(yt_dlp));
+    assert!(!ran.load(Relaxed));
 }
 
 /// yt-dlp reads no configuration or plugins from this computer and only

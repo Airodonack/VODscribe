@@ -1210,6 +1210,21 @@ pub(crate) fn install_model(dir: &Path, spec: &vodscribe_core::model::ModelSpec)
     }
 }
 
+/// A program `name` on the computer's PATH, in `dir`: an executable file,
+/// and where it is. The app finds it there once told of `dir`
+/// (`fakes::path_for`).
+pub(crate) fn on_the_path(dir: &Path, name: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&path, b"").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
 /// A file at `path` `size` bytes long with nothing written in it, which
 /// takes no room on the disk.
 pub(crate) fn empty_file(path: &Path, size: u64) {

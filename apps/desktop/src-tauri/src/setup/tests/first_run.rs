@@ -4,8 +4,10 @@
 
 use vodscribe_core::model::{CPU_MODEL, GPU_MODEL};
 use vodscribe_core::testkit::Gate;
+use vodscribe_core::testkit::tools::{Fake, fake, path_for};
 
 use super::*;
+use crate::testkit::on_the_path;
 
 /// Where yt-dlp's latest release is downloaded from (tools.rs).
 const RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
@@ -22,16 +24,12 @@ fn serves_release(app: &TestApp, change: impl FnOnce(&mut Vec<u8>), build: &[u8]
     app.net.serves(&format!("{RELEASE}/yt-dlp"), build.to_vec());
 }
 
-/// A program `name` on the computer's PATH, in `dir`: an executable file.
-fn on_the_path(dir: &Path, name: &str) {
-    std::fs::create_dir_all(dir).unwrap();
-    let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    std::fs::write(&path, b"").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+/// A Node on the computer's PATH, in `dir`, that says it's `version`.
+fn node_on_the_path(dir: &Path, version: &'static str) -> Fake {
+    fake(on_the_path(dir, "node"), move |run| {
+        run.out(&format!("{version}\n"));
+        0
+    })
 }
 
 /// Setup run with the speech model's last file held as it's asked for,
@@ -87,8 +85,8 @@ fn the_computers_own_programs_count_but_not_as_vodscribes() {
     app.lacks_yt_dlp();
     let system = app.paths().root.with_file_name("system");
     on_the_path(&system, "yt-dlp");
-    on_the_path(&system, "node");
-    vodscribe_core::testkit::tools::path_for(&app.paths().bin(), std::slice::from_ref(&system));
+    let _node = node_on_the_path(&system, "v22.21.1");
+    path_for(&app.paths().bin(), std::slice::from_ref(&system));
     let status = ask(&app, "setup_status").unwrap();
     assert_eq!((&status["yt_dlp"], &status["yt_dlp_managed"]), (&json!(true), &json!(false)));
     assert_eq!((&status["js_runtime"], &status["js_runtime_managed"]), (&json!(true), &json!(false)));
@@ -110,6 +108,25 @@ fn setup_ends_well_without_deno() {
     assert_eq!(done.first(), Value::Null);
     let status = ask(&app, "setup_status").unwrap();
     assert_eq!((&status["js_runtime"], &status["running"]), (&json!(false), &json!(false)));
+}
+
+/// A Node too old for yt-dlp, as Debian's and Ubuntu's are, doesn't stand in
+/// for Deno: setup doesn't count it, and downloads Deno (tools.rs
+/// `find_js_runtime`: "or one on PATH that isn't too old for it, which it
+/// would leave unused"; setup.rs `run_setup`).
+#[test]
+fn setup_downloads_deno_where_the_computers_node_is_too_old() {
+    let _turn = turn();
+    let app = TestApp::new();
+    app.worker();
+    let system = app.paths().root.with_file_name("system");
+    let _node = node_on_the_path(&system, "v20.19.2");
+    path_for(&app.paths().bin(), std::slice::from_ref(&system));
+    assert_eq!(ask(&app, "setup_status").unwrap()["js_runtime"], json!(false));
+    let (asked, done) = (app.net.records(deps::deno().unwrap().url), Heard::of(&app, "setup-done"));
+    ask(&app, "run_setup").unwrap();
+    assert_eq!(done.first(), Value::Null);
+    assert!(!asked.requests().is_empty(), "Deno wasn't asked for");
 }
 
 /// Setup deletes the speech models earlier versions used, keeping this

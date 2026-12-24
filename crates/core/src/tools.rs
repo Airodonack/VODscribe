@@ -85,25 +85,65 @@ impl YtDlp {
     }
 }
 
-/// Prefers the managed yt-dlp; a system install is often too stale for YouTube.
-/// Never a snap (`is_snap`).
+/// yt-dlp as it's run: where it is (`yt_dlp_path`), and its JavaScript runtime,
+/// which may take a program of the computer's to find (`find_js_runtime`).
 pub fn find_yt_dlp(bin_dir: &Path) -> Option<YtDlp> {
-    let managed = managed_yt_dlp(bin_dir);
-    let path = if managed.is_file() {
-        managed
-    } else {
-        all_on_path(bin_dir, "yt-dlp").into_iter().find(|path| !is_snap(path))?
-    };
+    let path = yt_dlp_path(bin_dir)?;
     Some(YtDlp { path, js_runtime: find_js_runtime(bin_dir), cache: Some(yt_dlp_cache(bin_dir)) })
 }
 
-/// yt-dlp solves YouTube's JavaScript challenges with an external runtime.
+/// Prefers the managed yt-dlp; a system install is often too stale for YouTube.
+/// Never a snap (`is_snap`). It runs nothing, so it can be asked with a lock held.
+pub fn yt_dlp_path(bin_dir: &Path) -> Option<PathBuf> {
+    let managed = managed_yt_dlp(bin_dir);
+    if managed.is_file() {
+        return Some(managed);
+    }
+    all_on_path(bin_dir, "yt-dlp").into_iter().find(|path| !is_snap(path))
+}
+
+/// The JavaScript runtimes yt-dlp can be given, best first, each with the
+/// oldest version it takes (`MIN_SUPPORTED_VERSION` in its `_jsruntime.py`).
+const JS_RUNTIMES: [(&str, [u32; 3]); 3] = [("deno", [2, 3, 0]), ("node", [22, 0, 0]), ("bun", [1, 2, 11])];
+
+/// yt-dlp solves YouTube's JavaScript challenges with an external runtime:
+/// VODscribe's own Deno, or one on PATH that isn't too old for it, which it
+/// would leave unused. Those on PATH are run the first time (`known_version`),
+/// and one may hang: so never on the page's thread, nor with a lock held.
 pub fn find_js_runtime(bin_dir: &Path) -> Option<(&'static str, PathBuf)> {
-    ["deno", "node", "bun"].into_iter().find_map(|name| {
+    JS_RUNTIMES.into_iter().find_map(|(name, oldest)| {
         let local = crate::deps::managed_path(bin_dir, name);
-        let path = if local.is_file() { local } else { on_path(bin_dir, name)? };
-        Some((name, path))
+        if local.is_file() {
+            return Some((name, local));
+        }
+        let new_enough = |path: &PathBuf| known_version(path).is_some_and(|version| version[..] >= oldest[..]);
+        Some((name, all_on_path(bin_dir, name).into_iter().find(new_enough)?))
     })
+}
+
+/// How long a program already on this computer has to say its version; it
+/// takes tens of milliseconds.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The version of the system's `program`, asked once for the file that's
+/// there (`FileVersion`). None when it can't say, which is kept too: each
+/// download asks.
+fn known_version(program: &Path) -> Option<Vec<u32>> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Known = HashMap<PathBuf, (FileVersion, Option<Vec<u32>>)>;
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let meta = fs::metadata(program).ok()?;
+    let file: FileVersion = (meta.len(), meta.modified().ok());
+    if let Some((was, version)) = KNOWN.lock().unwrap().get_or_insert_default().get(program)
+        && *was == file
+    {
+        return version.clone();
+    }
+    let said = version(program, "--version", VERSION_TIMEOUT, &AtomicBool::new(false)).ok();
+    let version = said.and_then(|said| version_numbers(&said));
+    KNOWN.lock().unwrap().get_or_insert_default().insert(program.to_path_buf(), (file, version.clone()));
+    version
 }
 
 /// VODscribe's own ffmpeg in `bin_dir`, else the system's on PATH. Never a
@@ -149,7 +189,7 @@ pub fn own_ffmpeg(bin_dir: &Path, ffmpeg: &Path) -> bool {
     ffmpeg == crate::deps::managed_path(bin_dir, "ffmpeg")
 }
 
-/// What tells one ffmpeg at a path from another there: its file's size and
+/// What tells one program at a path from another there: its file's size and
 /// time, which an update or a new download changes.
 type FileVersion = (u64, Option<std::time::SystemTime>);
 

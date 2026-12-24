@@ -393,7 +393,9 @@ fn next_job(stage: Stage, ctx: &Ctx) -> Result<Picked> {
         return Ok(Picked::default());
     }
     // Without the video downloader, only local files can be fetched; online VODs wait.
-    let has_yt_dlp = tools::find_yt_dlp(&bin).is_some();
+    // (Only looked for: `download` finds its JavaScript runtime, which may hang,
+    // and the queue is locked here.)
+    let has_yt_dlp = tools::yt_dlp_path(&bin).is_some();
     match stage {
         Stage::Download => {
             if ctx.db.count_stretches(Status::Ready)? >= MAX_READY {
