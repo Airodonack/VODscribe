@@ -481,9 +481,10 @@ impl TestApp {
         self.holds(Held::Recording(writes), gate);
     }
 
-    /// Each erasure from now (`vods::erase_unused`) waits at `gate` after
-    /// each part of a VOD's chat and transcript it erases, the library let
-    /// go of: between its parts, when the commands have their turn.
+    /// Each erasure from now (`vods::erase_unused`, `vods::erase_in_parts`)
+    /// waits at `gate` after each part of a VOD's chat and transcript it
+    /// erases, the library let go of: between its parts, when the commands
+    /// have their turn.
     pub(crate) fn holds_erasures(&self, gate: &Gate) {
         self.holds(Held::BetweenParts, gate);
     }

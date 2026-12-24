@@ -1290,6 +1290,8 @@ fn removed_with_its_video_anyway_and_added_back_before_its_erasure_a_vod_is_left
     let removing = removing_anyway(&app, vod.id);
     wait_runs_out(&app, &waits, &Gate::opened());
     assert_eq!(removing.recv().unwrap(), Ok(None));
+    // What's erased as it's added back (`add_with`) isn't held.
+    app.holds_erasures(&Gate::opened());
     app.invoke("add_vod", json!({ "url": vod.info.url })).unwrap();
     assert_eq!(listed(&app), [vod.id]);
     app.says(vod.id, 30.0, "Said since");
@@ -1450,6 +1452,34 @@ fn a_vod_removed_with_its_video_and_added_back_has_its_chat_fetched_again() {
     remove_with_video_anyway(&app, vod.id);
     app.invoke("add_vod", json!({ "url": vod.info.url })).unwrap();
     eventually("its chat fetched again", || has_its_chat(&app, vod.id));
+}
+
+/// Removed with its video while an edit uses it, then added back before its
+/// chat and transcript are erased, a VOD has them erased a part at a time,
+/// the library free in between, before it's in the list again (vods.rs
+/// `add_with`: "a busy chat would hold the library for seconds, longer than a
+/// transcription's writes wait").
+#[test]
+fn a_vod_added_back_before_its_erasure_is_erased_a_part_at_a_time() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    app.says(vod.id, 12.0, "Said before");
+    an_edit(&app, vod.id, 10.0, 20.0);
+    // As its removal leaves it till its erasure begins.
+    app.db().remove_entry(vod.id).unwrap();
+    app.db().set_gone(vod.id).unwrap();
+    let between = Gate::new();
+    app.holds_erasures(&between);
+    let (handle, link) = (app.handle().clone(), vod.info.url.clone());
+    let adding = std::thread::spawn(move || tauri::async_runtime::block_on(add_vod(handle, link, None)));
+    between.reached();
+    assert_eq!(app.db().erase_left(vod.id).unwrap(), 0, "its line isn't erased");
+    assert_eq!(listed(&app), Vec::<i64>::new(), "in the list with what it had still going");
+    between.open();
+    let added = adding.join().unwrap().unwrap();
+    assert!(added.created);
+    assert_eq!((added.vod.id, listed(&app)), (vod.id, vec![vod.id]));
+    assert_eq!(transcript(&app, vod.id), Vec::<String>::new());
 }
 
 /// Removed with its video anyway while an edit uses it, a request of its

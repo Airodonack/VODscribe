@@ -339,6 +339,13 @@ pub(crate) fn add_with(
         // again (`Db::clear_gone`).
         remove_kept(&state.storyboards, &state.db, &state.paths, id);
         pipeline::remove_work_files(&state.paths.work(), id);
+        // Then its chat and transcript, as the erasure erases them: all in
+        // one go as it's listed, a busy chat would hold the library for
+        // seconds, longer than a transcription's writes wait.
+        erase_in_parts(app, |db| {
+            let gone = db.vod(id)?.is_some_and(|v| !v.listed) && db.is_gone(id)?;
+            if gone { db.delete_some_of(id, ERASE_PART) } else { Ok(0) }
+        })?;
     }
     if let Some(id) = erasing {
         state.sweeper.hand_over(id);
@@ -429,27 +436,23 @@ pub(crate) async fn reorder_library(state: State<'_, AppState>, items: Vec<Libra
 /// the library is free in between for everything else.
 const ERASE_PART: usize = 1000;
 
-/// Runs `part` on a blocking thread until it erases nothing more, taking the
-/// library's lock for each part only: a VOD with a busy chat and a long
-/// transcript is a hundred thousand rows and more. Then tidies the search
-/// indexes (`tidy_indexes`).
-async fn erase_in_parts(
-    app: &AppHandle,
-    part: impl Fn(&Db) -> anyhow::Result<usize> + Send + 'static,
-) -> CmdResult<()> {
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
-        let state = handle.state::<AppState>();
-        // Letting go between parts, so what's waiting gets its turn.
-        while part(&state.db.lock().unwrap())? > 0 {
-            give_way();
-        }
+/// Runs `part` until it erases nothing more, taking the library's lock for
+/// each part only: a VOD with a busy chat and a long transcript is a hundred
+/// thousand rows and more. Then tidies the search indexes, if it erased any
+/// (`tidy_indexes`).
+fn erase_in_parts(app: &AppHandle, part: impl Fn(&Db) -> anyhow::Result<usize>) -> anyhow::Result<()> {
+    let state = app.state::<AppState>();
+    let mut erased = false;
+    while part(&state.db.lock().unwrap())? > 0 {
+        erased = true;
+        #[cfg(test)]
+        crate::testkit::between_parts(app);
+        give_way();
+    }
+    if erased {
         tidy_indexes(&state.db, || false);
-        Ok(())
-    })
-    .await
-    .map_err(err)?
-    .map_err(err)
+    }
+    Ok(())
 }
 
 /// What removing VODs `vods` and deleting edits `edits`, together, takes and
@@ -588,7 +591,11 @@ pub(crate) async fn delete_vod(
             Ok(true) => {
                 // Its chat and transcript a part at a time, then the rest.
                 let part = move |db: &Db| if unlisted(db)? { db.delete_some_of(id, ERASE_PART) } else { Ok(0) };
-                erase_in_parts(&app, part).await?;
+                let handle = app.clone();
+                tauri::async_runtime::spawn_blocking(move || erase_in_parts(&handle, part))
+                    .await
+                    .map_err(err)?
+                    .map_err(err)?;
                 // Its storyboard's ffmpeg lets go of its video first (`erase_unused`).
                 let handle = app.clone();
                 let let_go = move || handle.state::<AppState>().storyboards.let_go(id);
