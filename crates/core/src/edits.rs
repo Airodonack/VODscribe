@@ -1490,9 +1490,11 @@ impl Db {
             };
             // What the stretches of the edit's own timeline play, read before
             // anything goes in and moves what's after it: each is what it was
-            // when it was picked.
+            // when it was picked. (Their marks are in it already.)
             let of_its_own = |item: &Put| match item {
-                Put::Span { clip, .. } if *clip == edit && onto != Onto::Bar => db.put_parts(item).map(Some),
+                Put::Span { clip, .. } if *clip == edit && onto != Onto::Bar => {
+                    db.put_parts(item).map(|(title, parts, _)| Some((title, parts, Some(Vec::new()))))
+                }
                 _ => Ok(None),
             };
             let own = items.iter().map(of_its_own).collect::<Result<Vec<_>>>()?;
@@ -1528,11 +1530,11 @@ impl Db {
                         }
                     }
                     _ => {
-                        let (title, parts) = own.map_or_else(|| db.put_parts(item), Ok)?;
+                        let (title, parts, marks) = own.map_or_else(|| db.put_parts(item), Ok)?;
                         if onto == Onto::Bar {
-                            made.push(db.add_parts_clip(edit, &title, &parts)?);
+                            made.push(db.add_parts_clip(edit, &title, &parts, marks.as_deref())?);
                         } else {
-                            db.add_parts(edit, &parts, index)?;
+                            db.add_parts(edit, &parts, marks.as_deref(), index)?;
                             index = index.map(|i| i + parts.len());
                         }
                     }
@@ -1544,7 +1546,9 @@ impl Db {
 
     /// What `item` (not a clip of an edit's clip bar) plays, as pieces, and
     /// its name: a stretch's own or for what's said at its start, a VOD's title.
-    pub(crate) fn put_parts(&self, item: &Put) -> Result<(String, Vec<StretchPiece>)> {
+    /// Then the marks it brings, of an edit's timeline (`marks_inside`); None
+    /// is those of its VOD.
+    pub(crate) fn put_parts(&self, item: &Put) -> Result<(String, Vec<StretchPiece>, Option<Vec<MarkAt>>)> {
         let part = |vod_id, start, end, title: &str| StretchPiece { vod_id, start, end, title: title.to_string() };
         Ok(match item {
             Put::Range { vod_id, start, end, title } => {
@@ -1553,23 +1557,25 @@ impl Db {
                     Some(title) => title.clone(),
                     None => crate::clips::title(&self.words_between(*vod_id, *start, *end)?, *start),
                 };
-                (title.clone(), vec![part(*vod_id, *start, *end, &title)])
+                (title.clone(), vec![part(*vod_id, *start, *end, &title)], None)
             }
             Put::Highlight { vod_id, start, end, title } => {
                 self.vod(*vod_id)?.context("That VOD is gone.")?;
-                (title.clone(), vec![part(*vod_id, *start, *end, title)])
+                (title.clone(), vec![part(*vod_id, *start, *end, title)], None)
             }
             Put::Vod { id } => {
                 let vod = self.vod(*id)?.context("That VOD is gone.")?;
                 let end =
                     vod.info.duration.with_context(|| format!("How long “{}” is isn't known yet.", vod.info.title))?;
-                (vod.info.title.clone(), vec![part(*id, 0.0, end, &vod.info.title)])
+                (vod.info.title.clone(), vec![part(*id, 0.0, end, &vod.info.title)], None)
             }
             Put::Span { clip, from, to } => {
                 self.check_edit_span(*clip, *from, *to)?;
-                let parts = stretch_pieces(&self.edit_pieces(*clip)?, *from, *to);
+                let pieces = self.edit_pieces(*clip)?;
+                let parts = stretch_pieces(&pieces, *from, *to);
                 anyhow::ensure!(!parts.is_empty(), "Nothing of the edit plays there.");
-                (self.span_title(*clip, *from, *to)?, parts)
+                let marks = self.marks_inside(*clip, &pieces, *from, *to)?;
+                (self.span_title(*clip, *from, *to)?, parts, Some(marks))
             }
             Put::Clip { .. } => unreachable!("a clip is put as a group or a copy"),
         })
@@ -1585,25 +1591,34 @@ impl Db {
     }
 
     /// Puts `parts` in clip `clip` as pieces, in order, from `index` of its
-    /// top level (or last), with the chapters and highlights of their VODs in them.
-    fn add_parts(&self, clip: i64, parts: &[StretchPiece], index: Option<usize>) -> Result<()> {
+    /// top level (or last), with `marks`, or (None) the chapters and highlights
+    /// of their VODs in them.
+    fn add_parts(
+        &self,
+        clip: i64,
+        parts: &[StretchPiece],
+        marks: Option<&[MarkAt]>,
+        index: Option<usize>,
+    ) -> Result<()> {
         self.change(clip, None, |db| {
             for (i, p) in parts.iter().enumerate() {
                 let (start, end) = db.within_vod(p.vod_id, p.start, p.end)?;
                 let new = db.insert_piece(clip, p.vod_id, (start, end), &p.title)?;
-                db.copy_vod_marks(clip, p.vod_id, start, end)?;
+                if marks.is_none() {
+                    db.copy_vod_marks(clip, p.vod_id, start, end)?;
+                }
                 db.place(clip, new, index.map(|n| n + i))?;
             }
-            Ok(())
+            db.bring_marks(clip, marks.unwrap_or_default())
         })
     }
 
     /// A clip on listed clip `bar`'s clip bar titled `title`, of `parts` in
-    /// order, with the chapters and highlights of their VODs in them; its id.
-    fn add_parts_clip(&self, bar: i64, title: &str, parts: &[StretchPiece]) -> Result<i64> {
+    /// order, with the marks `add_parts` gives them; its id.
+    fn add_parts_clip(&self, bar: i64, title: &str, parts: &[StretchPiece], marks: Option<&[MarkAt]>) -> Result<i64> {
         self.change(bar, None, |db| {
             let id = db.new_clip(title, Place::Bar(bar))?;
-            db.add_parts(id, parts, None)?;
+            db.add_parts(id, parts, marks, None)?;
             Ok(id)
         })
     }

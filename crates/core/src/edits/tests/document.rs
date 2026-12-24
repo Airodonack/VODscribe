@@ -1025,6 +1025,46 @@ fn a_part_put_in_again_leaves_the_edit_s_chapters_as_they_are() {
     assert_eq!(marks, [Some("Cold open".to_string())]);
 }
 
+/// A stretch of an edit put in another, on its timeline or its clip bar,
+/// brings the chapters and highlights the edit has there, as a clip made of
+/// it and a copy of it do: not the VOD's, one of which it may have deleted.
+/// Put in the same edit again, it brings none (edits.rs `Db::put_parts`: "the
+/// marks it brings, of an edit's timeline"; `Db::put`: "Their marks are in it
+/// already").
+#[test]
+fn a_stretch_of_an_edit_brings_the_edit_s_marks_however_it_goes() {
+    use crate::clipboard::Paste;
+    let (db, vod, edit) = with_edit();
+    db.add_mark(vod, "chapter", 12.0, Some("the VOD's")).unwrap();
+    db.add_mark(vod, "highlight", 14.0, Some("kept")).unwrap();
+    db.add_piece(edit, vod, (10.0, 30.0), "a", None).unwrap();
+    let copied = db.clip_marks(edit).unwrap().iter().find(|(_, m)| m.kind == "chapter").unwrap().0;
+    db.delete_mark(copied).unwrap();
+    db.add_clip_mark(edit, vod, "chapter", 16.0, Some("the edit's")).unwrap();
+    db.add_clip_mark(edit, vod, "chapter", 25.0, Some("past it")).unwrap();
+    let marks = |id: i64| -> Vec<(String, f64, Option<String>)> {
+        db.clip_marks(id).unwrap().into_iter().map(|(_, m)| (m.kind, m.at.seconds(), m.text)).collect()
+    };
+    let span = Put::Span { clip: edit, from: 0.0, to: 10.0 };
+    let clip = db.add_edit_clip(edit, 0.0, 10.0, "c", true).unwrap().id;
+    let want = [
+        ("highlight".to_string(), 14.0, Some("kept".into())),
+        ("chapter".to_string(), 16.0, Some("the edit's".into())),
+    ];
+    assert_eq!(marks(clip), want, "a clip of it");
+    let pasted = db.add_edit("pasted").unwrap().id;
+    db.paste(Paste::Timeline { clip: pasted, at: 0.0 }, &[db.copy_of(&span).unwrap()]).unwrap();
+    assert_eq!(marks(pasted), want, "a copy of it");
+    let other = db.add_edit("other").unwrap().id;
+    db.put(other, std::slice::from_ref(&span), Onto::Timeline(None)).unwrap();
+    assert_eq!(marks(other), want, "put on a timeline");
+    let made = db.put(other, std::slice::from_ref(&span), Onto::Bar).unwrap();
+    assert_eq!(marks(made[0]), want, "put on a clip bar");
+    let had = marks(edit);
+    db.put(edit, &[span], Onto::Timeline(None)).unwrap();
+    assert_eq!(marks(edit), had, "put in its own edit again");
+}
+
 /// An imported chapter or highlight keeps what it brings (its end, kind,
 /// note, who's in it, its emoji) wherever it goes into an edit, and a
 /// highlight runs as long as it's in the edit (CHANGELOG.md, 0.7.0:

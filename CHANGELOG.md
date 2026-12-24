@@ -415,6 +415,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Failed footage isn't fetched without end. An edit kept asking for a video its site refused, or one on a drive that's away, for as long as it was open. Try again, or a click on its row, now asks again.
   - Undo no longer loses kept stretches. An edit undone after its VOD was removed with its video plays what was kept, not nothing.
   - Edits keep the chapters of removed VODs. Removing a VOD with its video took the chapters, highlights and cuts out of the edits that used it.
+  - Dragged stretches keep their edit's chapters. One picked in an edit and dropped on another brought the VOD's chapters and highlights, not the edit's.
   - Rendered edits stay rendered. One whose VOD was removed with its video showed as changed since, though it plays the same.
   - Renders missing a video say so. An edit rendered while a video file was missing, black there, still showed as rendered once the file was back.
   - Removing keeps a stretch two edits share. Remove and delete the video failed, removing nothing, when two edits used the same moments of a VOD.

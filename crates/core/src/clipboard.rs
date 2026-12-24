@@ -70,7 +70,7 @@ impl Db {
             let state = self.edit_state(*id)?.context("That clip is gone.")?;
             return Ok(Copied { kind: CopiedKind::Clip, state });
         }
-        let (title, parts) = self.put_parts(item)?;
+        let (title, parts, marks) = self.put_parts(item)?;
         let mut items = Vec::with_capacity(parts.len());
         for p in &parts {
             let (start, end) = self.within_vod(p.vod_id, p.start, p.end)?;
@@ -83,9 +83,9 @@ impl Db {
                 origin: None,
             });
         }
-        let marks = match item {
-            Put::Span { clip, from, to } => self.marks_inside(*clip, &self.edit_pieces(*clip)?, *from, *to)?,
-            _ => {
+        let marks = match marks {
+            Some(marks) => marks,
+            None => {
                 let mut marks = Vec::new();
                 for i in &items {
                     let (Some(vod), Some(start), Some(end)) = (i.vod_id, i.start, i.end) else { continue };
