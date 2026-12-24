@@ -34,7 +34,8 @@ impl Db {
     /// to the new source's time (from 0), a line cut at an edge reading as
     /// what's left of it did (`text_of`). Not listed. Its id.
     ///
-    /// Its `platform_id` is `<vod>:<start>-<end>:<id>`: the new source's own
+    /// Its `platform_id` is `<vod>:<start>-<end>:<id>`, by which what
+    /// still names the VOD finds it (kept.rs): the new source's own
     /// id, never given again (`vod_ids`), keeps it unique however many
     /// times, and how soon after one another, the same stretch is kept.
     pub fn add_realized(&self, vod_id: i64, start: f64, end: f64) -> Result<i64> {

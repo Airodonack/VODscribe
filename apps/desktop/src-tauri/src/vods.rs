@@ -472,6 +472,10 @@ pub(crate) async fn delete_vod(
         for clip in db.clips(id)? {
             crate::clips::remove(&app, &db, clip.id)?;
         }
+        // Those an undo put back as it was being kept, too.
+        if delete_video && !anyway {
+            db.use_kept(id)?;
+        }
         db.remove_entry(id)?;
         // With its video, gone at once, its pieces holes: so it's still
         // erased if the app quits first or its work outlasts the waits for

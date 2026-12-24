@@ -113,9 +113,11 @@ impl Db {
 
     /// Whether VOD `vod_id` is gone for a paste: no row, or taken out of the
     /// library with nothing using it (its file erased, its row kept only
-    /// till the next start): a piece of it pasted would be a hole.
+    /// till the next start): a piece of it pasted would be a hole. A stretch
+    /// kept isn't, used or not: its file stays till the next start.
     fn gone_for_paste(&self, vod_id: i64) -> Result<bool> {
-        Ok(self.vod(vod_id)?.is_none() || (self.vod_clip(vod_id)?.is_none() && self.uses(vod_id)? <= 0))
+        let unused = |db: &Db| anyhow::Ok(db.vod_clip(vod_id)?.is_none() && db.uses(vod_id)? <= 0);
+        Ok(self.vod(vod_id)?.is_none() || (unused(self)? && !self.is_kept(vod_id)?))
     }
 
     /// `state` less its pieces whose VOD is gone (`gone_for_paste`), and
@@ -174,7 +176,8 @@ impl Db {
         let mut out = Pasted::default();
         let mut kept = Vec::with_capacity(items.len());
         for (of, c) in items.iter().enumerate() {
-            let (state, dropped) = self.present(&c.state)?;
+            // A copy made before its VOD was removed with its video is of what was kept.
+            let (state, dropped) = self.present(&self.with_kept(&c.state, true)?)?;
             out.dropped += dropped;
             if state.items.iter().any(|i| i.vod_id.is_some()) {
                 kept.push((of, Copied { kind: c.kind, state }));

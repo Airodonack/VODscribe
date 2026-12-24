@@ -190,8 +190,10 @@ pub(crate) fn forget(app: &AppHandle, id: i64) {
 /// a deleted clip back brings back that clip, under its own id).
 pub(crate) fn unhold(app: &AppHandle, db: &Db, doc: Doc, id: i64, made: &EditState) -> Result<bool> {
     let Some(clip) = db.clip(id)?.filter(|c| !c.shown) else { return Ok(false) };
-    let wanted = crate::clips::bar_doc(&clip) == doc
-        && db.edit_state(id)?.is_some_and(|s| s.items == made.items && s.marks == made.marks);
+    let now = db.edit_state(id)?.context("That clip is gone.")?;
+    // Its VOD removed with its video since, it was moved to what was kept.
+    let (now, made) = (db.before_kept(&now)?, db.before_kept(made)?);
+    let wanted = crate::clips::bar_doc(&clip) == doc && now.items == made.items && now.marks == made.marks;
     if !held_by_cut(app, id) || !wanted {
         return Ok(false);
     }

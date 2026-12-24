@@ -65,6 +65,8 @@ One module per subject.
 - `fresh.rs`: writes a file where a link may be, never through it.
 - `sources.rs`: the VODs clips are made of, kept while any clip uses them.
 - [`sources`](sources): its tests.
+- `kept.rs`: the stretches kept of VODs removed with their videos, found again for undo, redo and paste.
+- [`kept`](kept): its tests.
 - `mkv.rs`: how much of a Matroska file still being written is whole.
 - [`mkv`](mkv): its tests.
 - `time.rs`: time in flicks, a whole number per frame at every common rate.

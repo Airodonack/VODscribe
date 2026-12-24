@@ -1,0 +1,217 @@
+//! The specs of the stretches kept of VODs removed with their videos, found
+//! again by what still names the VOD.
+
+use std::path::Path;
+
+use super::*;
+use crate::clipboard::Paste;
+use crate::edits::tests::info;
+use crate::edits::{PieceRow, Put};
+
+/// A library with VOD "x" (ten minutes) and an edit of these stretches of
+/// it: the library, the VOD's id and the edit's.
+fn an_edit(stretches: &[(f64, f64)]) -> (Db, i64, i64) {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let edit = db.add_edit("e").unwrap().id;
+    for &stretch in stretches {
+        db.add_piece(edit, vod, stretch, "p", None).unwrap();
+    }
+    (db, vod, edit)
+}
+
+/// Each stretch other clips use of VOD `vod` kept, as its removal with its
+/// video begins: the stretches' sources, in the pieces' order.
+fn keep(db: &Db, vod: i64) -> Vec<i64> {
+    db.pieces_using(vod).unwrap().iter().map(|p| keep_piece(db, p)).collect()
+}
+
+/// The stretch piece `p` is of kept: its source.
+fn keep_piece(db: &Db, p: &PieceRow) -> i64 {
+    let new = db.add_realized(p.vod_id, p.start.seconds(), p.end.unwrap().seconds()).unwrap();
+    let video = db.files.source_video(new, "mp4").to_string_lossy().into_owned();
+    db.set_media_path(new, Some(&video)).unwrap();
+    assert!(db.realize_piece(p.id, new, db.revision(p.clip_id).unwrap().unwrap()).unwrap());
+    new
+}
+
+/// VOD `vod` removed with its video: what's used of it kept, the rest gone.
+fn remove(db: &Db, vod: i64) -> Vec<i64> {
+    let kept = keep(db, vod);
+    assert!(db.remove_entry(vod).unwrap(), "still used");
+    db.delete_vod(vod).unwrap();
+    kept
+}
+
+/// Clip `id`'s pieces: each one's source, and what it plays of it.
+fn pieces(db: &Db, id: i64) -> Vec<(i64, f64, f64)> {
+    db.edit_pieces(id).unwrap().iter().map(|p| (p.vod_id, p.start, p.end)).collect()
+}
+
+/// An edit put back as it was before its VOD was removed with its video is
+/// of the stretches kept, whatever else the change was, and its pieces keep
+/// where they came from (edits.rs `restore_edit`: "those of a VOD removed
+/// since with its video of the stretches kept of it").
+#[test]
+fn undo_after_a_vod_was_removed_with_its_video_finds_the_stretches_kept() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0), (30.0, 35.0)]);
+    let before = db.edit_state(edit).unwrap().unwrap();
+    db.rename_edit(edit, "f").unwrap();
+    let kept = remove(&db, vod);
+    let after = db.edit_state(edit).unwrap().unwrap();
+    db.restore_edit(edit, &before).unwrap();
+    assert_eq!(pieces(&db, edit), [(kept[0], 0.0, 10.0), (kept[1], 0.0, 5.0)]);
+    assert_eq!(db.edit_state(edit).unwrap().unwrap().items, after.items, "not as the removal left them");
+    assert!(db.unused_sources().unwrap().is_empty(), "a stretch kept is left to erase");
+}
+
+/// A piece split when its VOD was removed was kept as two stretches: undo of
+/// the split plays both, one after the other (`with_kept`: "in as many
+/// pieces as it's in").
+#[test]
+fn undo_of_a_split_kept_as_two_stretches_plays_both() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0)]);
+    let before = db.edit_state(edit).unwrap().unwrap();
+    assert!(db.split_piece(db.piece_rows(edit).unwrap()[0].id, 14.0).unwrap());
+    let kept = remove(&db, vod);
+    db.restore_edit(edit, &before).unwrap();
+    assert_eq!(pieces(&db, edit), [(kept[0], 0.0, 4.0), (kept[1], 0.0, 6.0)]);
+}
+
+/// A piece trimmed when its VOD was removed was kept as it was then: undo of
+/// the trim plays what was kept, rather than losing the piece (`with_kept`:
+/// "One that was kept only in part ... plays what was kept").
+#[test]
+fn undo_of_a_trim_after_the_removal_keeps_the_stretch_kept() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0)]);
+    let before = db.edit_state(edit).unwrap().unwrap();
+    db.set_piece_range(db.piece_rows(edit).unwrap()[0].id, 12.0, 18.0).unwrap();
+    let kept = remove(&db, vod);
+    db.restore_edit(edit, &before).unwrap();
+    assert_eq!(pieces(&db, edit), [(kept[0], 0.0, 6.0)]);
+}
+
+/// A clip of the same moments as its edit's piece is kept as a stretch of
+/// its own; each is told for what it was whichever stretch it's of
+/// (`before_kept`: "the same for a clip whichever stretch each piece was
+/// moved to").
+#[test]
+fn a_clip_is_told_for_what_it_was_before_the_removal() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0)]);
+    let clip = db.add_edit_clip(edit, 0.0, 10.0, "clip", true).unwrap().id;
+    let before = db.edit_state(clip).unwrap().unwrap();
+    remove(&db, vod);
+    let now = db.edit_state(clip).unwrap().unwrap();
+    assert_ne!(now.items, before.items);
+    assert_eq!(db.before_kept(&now).unwrap().items, before.items);
+}
+
+/// A piece in a group stays in it (edits.rs `EditState::items`: "Its items in
+/// the clip's order, each group before what's in it").
+#[test]
+fn undo_puts_the_stretches_kept_of_a_group_back_in_it() {
+    let (db, vod, edit) = an_edit(&[(1.0, 2.0)]);
+    let clip = db.add_edit_clip(edit, 0.0, 1.0, "snippet", true).unwrap().id;
+    db.put(edit, &[Put::Clip { id: clip }], crate::edits::Onto::Timeline(None)).unwrap();
+    let before = db.edit_state(edit).unwrap().unwrap();
+    assert!(before.items.iter().any(|i| i.parent.is_some()), "no group");
+    db.rename_edit(edit, "f").unwrap();
+    remove(&db, vod);
+    let after = db.edit_state(edit).unwrap().unwrap();
+    db.restore_edit(edit, &before).unwrap();
+    let items = db.edit_state(edit).unwrap().unwrap().items;
+    let parents = |items: &[ItemState]| items.iter().map(|i| (i.parent, i.vod_id.is_some())).collect::<Vec<_>>();
+    assert_eq!(parents(&items), parents(&after.items));
+}
+
+/// What was copied of a VOD before it was removed with its video pastes from
+/// the stretch kept, if that has all of it; what wasn't kept whole is left
+/// out, as pieces of a VOD gone are, and said so (clipboard.rs `paste`:
+/// "Pieces whose VOD is gone since the copy are left out").
+#[test]
+fn a_copy_from_before_the_removal_pastes_from_the_stretch_kept() {
+    let (db, vod, _) = an_edit(&[(10.0, 20.0)]);
+    let copy = |start, end| db.copy_of(&Put::Range { vod_id: vod, start, end, title: None }).unwrap();
+    let (within, past) = (copy(12.0, 15.0), copy(15.0, 25.0));
+    let kept = remove(&db, vod);
+    let onto = db.add_edit("f").unwrap().id;
+    let pasted = db.paste(Paste::Timeline { clip: onto, at: 0.0 }, &[within, past.clone()]).unwrap();
+    assert_eq!((pieces(&db, onto), pasted.dropped), (vec![(kept[0], 2.0, 5.0)], 1));
+    assert!(db.paste(Paste::Timeline { clip: onto, at: 0.0 }, &[past]).is_err());
+}
+
+/// A piece of a kept stretch cut out of its edit, the only one of it, pastes
+/// back: its video stays till the next start (clipboard.rs `gone_for_paste`:
+/// "A stretch kept isn't, used or not").
+#[test]
+fn the_last_piece_of_a_kept_stretch_cut_out_of_its_edit_pastes_back() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0)]);
+    let kept = remove(&db, vod);
+    let copy = db.copy_of(&Put::Span { clip: edit, from: 0.0, to: 10.0 }).unwrap();
+    db.remove_piece(db.piece_rows(edit).unwrap()[0].id).unwrap();
+    db.paste(Paste::Timeline { clip: edit, at: 0.0 }, &[copy]).unwrap();
+    assert_eq!(pieces(&db, edit), [(kept[0], 0.0, 10.0)]);
+}
+
+/// A piece an undo put back while its VOD was being removed, after it was
+/// kept, is moved to the stretch kept too (`use_kept`).
+#[test]
+fn a_piece_put_back_during_the_removal_is_of_the_stretch_kept() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0)]);
+    let before = db.edit_state(edit).unwrap().unwrap();
+    let kept = keep(&db, vod);
+    db.restore_edit(edit, &before).unwrap();
+    assert_eq!(pieces(&db, edit), [(vod, 10.0, 20.0)], "the VOD is still there");
+    db.use_kept(vod).unwrap();
+    assert_eq!(pieces(&db, edit), [(kept[0], 0.0, 10.0)]);
+}
+
+/// The same, the stretch kept used by another clip by then (`use_kept`:
+/// "Moves the pieces clips have of VOD ... to the stretches kept of it").
+#[test]
+fn a_piece_put_back_during_the_removal_is_of_a_stretch_another_clip_uses() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0)]);
+    let before = db.edit_state(edit).unwrap().unwrap();
+    let kept = keep(&db, vod);
+    let other = db.add_edit("f").unwrap().id;
+    db.add_piece(other, kept[0], (0.0, 5.0), "p", None).unwrap();
+    db.restore_edit(edit, &before).unwrap();
+    db.use_kept(vod).unwrap();
+    assert_eq!(pieces(&db, edit), [(kept[0], 0.0, 10.0)]);
+}
+
+/// A piece of a VOD deleted anyway, a hole, keeps its length through an undo
+/// and a redo, though another edit's stretch of the VOD was kept and has some
+/// of it (`with_kept`: "that's a hole, as long as it was, so nothing after it
+/// moves").
+#[test]
+fn a_hole_stays_as_long_as_it_was_through_an_undo() {
+    let (db, vod, one) = an_edit(&[(0.0, 30.0)]);
+    let two = db.add_edit("two").unwrap().id;
+    db.add_piece(two, vod, (10.0, 50.0), "p", None).unwrap();
+    // The first's is kept, the second's can't be, and it's deleted anyway.
+    let kept = keep_piece(&db, &db.piece_rows(one).unwrap()[0]);
+    db.remove_entry(vod).unwrap();
+    db.set_gone(vod).unwrap();
+    let before = db.edit_state(two).unwrap().unwrap();
+    db.rename_edit(two, "renamed").unwrap();
+    let after = db.edit_state(two).unwrap().unwrap();
+    for state in [&before, &after] {
+        db.restore_edit(two, state).unwrap();
+        assert_eq!(pieces(&db, two), [(kept, 10.0, 30.0), (vod, 30.0, 50.0)]);
+    }
+}
+
+/// Which VOD and which seconds of it a kept stretch is of, as its row says,
+/// in every version's way of writing it (sources.rs `add_realized`; db.rs
+/// `MIGRATE_V36`: "`<vod>:<start>-<end>:<when>`").
+#[test]
+fn a_kept_stretchs_row_says_what_it_is_of() {
+    let of = |vod, start, end| Some((vod, Flicks::from_seconds(start), Flicks::from_seconds(end)));
+    assert_eq!(kept_of("7:40.0-50.5:9"), of(7, 40.0, 50.5));
+    assert_eq!(kept_of("7:40.0-50.5:1760000000"), of(7, 40.0, 50.5));
+    assert_eq!(kept_of("7:1.0e-05-5.0:9"), of(7, 0.00001, 5.0));
+    for unsaid in ["x", "7:50.0-40.0:9", "7:40.0-40.0:9"] {
+        assert_eq!(kept_of(unsaid), None, "{unsaid}");
+    }
+}

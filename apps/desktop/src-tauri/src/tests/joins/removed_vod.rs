@@ -242,7 +242,6 @@ fn an_edit_plays_a_piece_of_a_vod_deleted_anyway_black_and_goes_on() {
 /// (history.rs `restore`: "Puts back in `doc` what one change did to it ...
 /// Only that: what the change didn't touch stays as it is now").
 #[test]
-#[ignore = "disagreement: undo puts back the pieces as they were of the VOD removed, which is gone, so the edit loses the piece and its kept stretch"]
 fn undo_after_a_vod_was_removed_with_its_video_leaves_the_stretch_kept_in_the_edit() {
     let app = TestApp::new();
     let vod = a_site_vod(&app);
@@ -254,6 +253,51 @@ fn undo_after_a_vod_was_removed_with_its_video_leaves_the_stretch_kept_in_the_ed
     assert_eq!(row(&app, edit)["title"], "Best of");
     assert_eq!(pieces(&app, edit).len(), 1, "the piece went with the undo of the name");
     assert_eq!(kept(&app, edit), had);
+}
+
+/// Redo after that is of the stretch kept too, and it's still there after a
+/// restart: nothing erased what the edit names (core kept.rs, its module doc:
+/// "What still names the VOD ... is of the stretch kept, as if it had been
+/// moved with the pieces that were there").
+#[test]
+fn undo_and_redo_after_the_removal_keep_the_stretch_through_a_restart() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    let view = json!({ "view": edit_view(edit) });
+    app.invoke("rename_edit", json!({ "id": edit, "title": "The landing" })).unwrap();
+    remove_with_video(&app, vod.id);
+    let had = kept(&app, edit);
+    for step in ["undo", "redo", "undo"] {
+        app.invoke(step, view.clone()).unwrap();
+        assert_eq!(kept(&app, edit), had, "after {step}");
+    }
+    let app = TestApp::on(app.quit());
+    app.erasures_done();
+    assert_eq!(kept(&app, edit), had);
+    assert!(had.1.is_file(), "its video was erased");
+}
+
+/// A cut of an edit's clip undone after its VOD was removed with its video
+/// brings back the clip itself, with its file (clipboard.rs `unhold`: "the
+/// clip itself, with its file").
+#[test]
+fn a_cut_undone_after_the_vod_was_removed_brings_back_the_clip_itself() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    let clip = app.run(crate::clips::add_edit_clip(app.handle().clone(), edit, 2.0, 6.0, None)).unwrap();
+    let clip = app.made(clip.id);
+    app.invoke("copy_items", json!({ "items": [{ "kind": "clip", "id": clip.id }] })).unwrap();
+    app.invoke("copied_text", json!({ "text": "copied" })).unwrap();
+    let cut = json!({ "id": edit, "pieces": [], "stretches": [], "clips": [clip.id], "cut": true });
+    app.invoke("remove_from_edit", cut).unwrap();
+    remove_with_video(&app, vod.id);
+    undo(&app, edit_view(edit)).expect("nothing to undo");
+    let back = app.clip(clip.id).expect("another clip was made instead");
+    assert!(back.shown, "not on its bar");
+    assert_eq!(back.file_path, clip.file_path);
+    assert!(Path::new(back.file_path.as_deref().unwrap()).is_file(), "its file went");
 }
 
 /// A rendered edit isn't changed since because its VOD was removed with its

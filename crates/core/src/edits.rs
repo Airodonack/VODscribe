@@ -1556,10 +1556,12 @@ impl Db {
     }
 
     /// Puts clip `id` back as `state` had it: its title, and its items in
-    /// order (made anew, so with new ids), less pieces of a VOD since deleted.
-    /// An error if the clip's gone.
+    /// order (made anew, so with new ids), those of a VOD removed since with
+    /// its video of the stretches kept of it (`Db::with_kept`), less pieces of
+    /// a VOD since deleted. An error if the clip's gone.
     pub fn restore_edit(&self, id: i64, state: &EditState) -> Result<()> {
         self.change(id, None, |db| {
+            let state = &db.with_kept(state, false)?;
             db.conn.execute("UPDATE clips SET title = ?2 WHERE id = ?1", params![id, state.title])?;
             db.conn.execute("DELETE FROM items WHERE clip_id = ?1", [id])?;
             let mut ids: Vec<Option<i64>> = Vec::with_capacity(state.items.len());

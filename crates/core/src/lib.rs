@@ -20,6 +20,7 @@ pub mod fetch;
 pub mod footage;
 pub mod fresh;
 pub mod gpu;
+pub mod kept;
 pub mod kick;
 pub mod layers;
 pub mod library;
