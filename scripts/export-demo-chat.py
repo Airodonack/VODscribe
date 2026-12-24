@@ -10,7 +10,8 @@ in the site's notices ("… subscribed at Tier 1"). The streamer's own channel
 and service bots (StreamElements and the like) keep theirs: they're who the
 VOD and its notices are about, not viewers.
 
-Names a reader would still recognize take a look by hand: `--also Barry=BarryCarlyon`
+Names a reader would still recognize take a look by hand, such as the second
+word of an @mention of someone who wrote nothing: `--also Barry=BarryCarlyon`
 gives a first name its account's made-up name, `--also somebody` a name of its
 own. The demo says the names are made up (ChatMessage.svelte).
 
@@ -38,15 +39,28 @@ Owl Fox Mink""".split()
 BOTS = {"streamelements", "nightbot", "moobot", "fossabot", "streamlabs", "kickbot", "botrix", "wizebot", "sery_bot"}
 # @words that aren't anyone: Twitch's ping for the whole chat.
 NOT_PEOPLE = {"channel", "everyone", "here"}
-# A name to rename: letters, digits and underscores (so not the app's "?" for no author).
-NAME = re.compile(r"\w+")
+# The app's author for a message the site gave none for.
+NO_ONE = "?"
+# An @mention of someone who wrote nothing: as far as a handle's characters go.
+MENTION = re.compile(r"@(\w(?:[\w.-]*\w)?)")
+
+
+def key(name: str) -> str:
+    """One name for however it's written: in any case, and as YouTube's "@handle"."""
+    return name.lower().removeprefix("@")
+
+
+def mentioned(text: str, authors: set[str]) -> set[str]:
+    """Whoever `text` mentions besides `authors`, whose own names may hold a space."""
+    handles = {m.lower() for m in MENTION.findall(text)}
+    return {h for h in handles if not {h, re.match(r"\w+", h)[0]} & authors}
 
 
 def fake_names(people: set[str], keep: set[str]) -> dict[str, str]:
-    """A made-up name for each person (by lowercase name), fixed by a hash of the real one."""
+    """A made-up name for each person (by `key`), fixed by a hash of the real one."""
     taken: set[str] = set()
     out: dict[str, str] = {}
-    for author in sorted({p for p in people if NAME.fullmatch(p)} - keep):
+    for author in sorted(people - keep):
         digest = hashlib.sha256(author.encode()).digest()
         name = ADJECTIVES[digest[0] % len(ADJECTIVES)] + ANIMALS[digest[1] % len(ANIMALS)]
         candidate, n = name, 2
@@ -61,7 +75,7 @@ def rename_in(text: str, names: dict[str, str], pattern: re.Pattern[str] | None)
     """`text` with each real name (as a whole word, any case, with or without @) made up."""
     if pattern is None:
         return text
-    return pattern.sub(lambda m: m.group(1) + names[m.group(2).lower()], text)
+    return pattern.sub(lambda m: m.group(1) + names[key(m.group(2))], text)
 
 
 def text_of(parts: str) -> str:
@@ -79,9 +93,10 @@ def main(library: Path, vod_id: int, out: Path, also: list[str]) -> None:
     if not rows:
         sys.exit(f"VOD {vod_id} has no chat in {library}")
     keep = BOTS | ({channel[0].lower()} if channel[0] else set())
-    people = {r[1].lower() for r in rows}
-    people |= {m.lower() for r in rows for m in re.findall(r"@(\w+)", text_of(r[3]))} - NOT_PEOPLE
-    words = {a.split("=")[0].lower(): a.partition("=")[2].lower() for a in also}
+    authors = {r[1] for r in rows} - {NO_ONE}
+    people = {key(a) for a in authors}
+    people |= {m for r in rows for m in mentioned(text_of(r[3]), people)} - NOT_PEOPLE
+    words = {key(a.split("=")[0]): key(a.partition("=")[2]) for a in also}
     names = fake_names(people | {w for w, handle in words.items() if not handle}, keep)
     for word, handle in words.items():
         if handle:
@@ -89,9 +104,17 @@ def main(library: Path, vod_id: int, out: Path, also: list[str]) -> None:
                 sys.exit(f"--also {word}={handle}: no one called {handle} in this chat")
             names[word] = names[handle]
     # Longest first, so a name that contains another is matched whole; never
-    # inside a longer word (a URL's "?", say).
-    alternatives = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
-    pattern = re.compile(rf"(@?)(?<!\w)({alternatives})(?!\w)", re.IGNORECASE) if names else None
+    # inside a longer word. As written too: lowercase isn't always the same
+    # letters in another case. A name of signs alone ("...") says nothing in a text.
+    spellings = set(names) | {a.removeprefix("@") for a in authors if key(a) in names}
+    spellings = {s for s in spellings if re.search(r"\w", s)}
+    alternatives = "|".join(re.escape(n) for n in sorted(spellings, key=len, reverse=True))
+    pattern = re.compile(rf"(@?)(?<!\w)({alternatives})(?!\w)", re.IGNORECASE) if spellings else None
+
+    def author_shown(author: str) -> str:
+        if author == NO_ONE or key(author) in keep:
+            return author
+        return ("@" if author.startswith("@") else "") + names[key(author)]
 
     messages = []
     for i, (time, author, color, parts, kind, amount) in enumerate(rows, start=1):
@@ -103,7 +126,7 @@ def main(library: Path, vod_id: int, out: Path, also: list[str]) -> None:
             {
                 "id": i,
                 "time": time,
-                "author": names.get(author.lower(), author),
+                "author": author_shown(author),
                 "color": color,
                 "parts": parts,
                 "kind": kind,
