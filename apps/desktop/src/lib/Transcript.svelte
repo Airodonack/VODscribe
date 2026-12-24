@@ -38,6 +38,7 @@
   import { cuts } from "./cuts.svelte";
   import { edits } from "./edits.svelte";
   import { load, save } from "./stored";
+  import { tabToView } from "./tabToView";
   import { transcriptReads } from "./transcriptReads";
   import Icon from "./Icon.svelte";
   import { annotated } from "./annotated.svelte";
@@ -1233,7 +1234,11 @@
   </span>
 {/snippet}
 
-<div class="layout">
+<div
+  class="layout"
+  use:tabToView={() =>
+    scroller && { lines: root, covered: pinned.height, bottom: scroller.getBoundingClientRect().bottom }}
+>
   <TranscriptHead
     {vod}
     {cast}

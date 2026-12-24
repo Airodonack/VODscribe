@@ -92,6 +92,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Added back VODs play in edits again. A VOD removed with its video while an edit used it stayed a gap there, without its chat, after it was added back.
   - VODs no longer show another's picture. A VOD whose video isn't here could play and render another's, where a clip in its clip bar was changed to begin with that one.
   - The transcript keeps its place. Going back to it from Chapters & highlights with the arrow keys could scroll it up a few lines.
+  - Tab goes to lines in view. From the last button above the transcript, it went to a line far above and scrolled there.
   - Stopping a transcription no longer freezes VODscribe. It could freeze while another VOD was being removed.
   - Source builds say where updates are. Check for updates said a copy built from source didn't come from a package, even where one had installed it.
   - Settings says when updates are checked. VODscribe looks at every start as well as once a day, which Settings and the privacy page left out.
