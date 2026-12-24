@@ -322,11 +322,15 @@ pub enum Judged {
     /// Already known to have a newer version than the one imported (it's
     /// marked): counted as newer, not asked again.
     Newer,
+    /// Known to be published till now (its gift is showing), and certainly
+    /// not any more: kept as having none, nothing asked.
+    Gone,
 }
 
 /// What a check does about `vod`, given the set:
 ///
-/// - not in the set: certainly nothing published; skipped.
+/// - not in the set: certainly nothing published; skipped, or gone if some
+///   was when last asked and it was never imported (its gift offers it).
 /// - in it, never imported from the file host: asked, unless it's known to
 ///   be published already (its gift is showing): then found, unasked.
 /// - in it, imported in version V and last seen in another: newer, unasked
@@ -335,8 +339,12 @@ pub enum Judged {
 ///   file host said none was published): asked only when the set hasn't V
 ///   (a newer one, probably).
 pub fn judge(filter: &Filter, vod: &Candidate) -> Judged {
-    if !can_be_published(&vod.platform) || !filter.contains(&exists_key(&vod.platform, &vod.platform_id)) {
+    if !can_be_published(&vod.platform) {
         return Judged::Skip;
+    }
+    if !filter.contains(&exists_key(&vod.platform, &vod.platform_id)) {
+        let offered = vod.available == Availability::Available && vod.imported.is_none();
+        return if offered { Judged::Gone } else { Judged::Skip };
     }
     match &vod.imported {
         None if vod.available == Availability::Available => Judged::Found,
@@ -376,9 +384,10 @@ static CHECKING: Mutex<()> = Mutex::new(());
 /// Checks every VOD in the library against the published set, fetching it
 /// again if it changed, and asks the file host about each it has whose
 /// answer isn't known already (see `judge`), keeping each answer on its VOD
-/// and calling `changed` with the VOD's id; the ones known are counted from
-/// what was kept. Nothing at all when the user turned asking off. A
-/// failure to reach the file host is an error; what was answered before it is kept.
+/// (and on one whose annotations were taken down) and calling `changed` with
+/// the VOD's id; the ones known are counted from what was kept. Nothing at
+/// all when the user turned asking off. A failure to reach the file host is
+/// an error; what was answered before it is kept.
 pub fn check_library(db: &Mutex<Db>, paths: &crate::Paths, changed: impl FnMut(i64)) -> Result<Checked> {
     check_at(&annotations::base_url(), db, &paths.settings(), &paths.annotations_filter(), PAUSE, changed)
 }
@@ -431,6 +440,13 @@ fn check_at(
             }
             Judged::Newer => {
                 checked.newer.push(vod.vod_id);
+                continue;
+            }
+            Judged::Gone => {
+                let gone = db.lock().unwrap().set_annotations_gone(vod.vod_id)?;
+                if gone {
+                    changed(vod.vod_id);
+                }
                 continue;
             }
             Judged::Ask => {}

@@ -306,7 +306,8 @@ pub(crate) async fn annotations_offer(app: AppHandle, vod_id: i64) -> CmdResult<
 /// Fetches VOD `vod_id`'s published annotations and imports them: its
 /// transcript and the marks the last import brought are replaced, the
 /// user's own marks stay. Taken out of the library while the file came, it
-/// stays out: nothing is imported.
+/// stays out: nothing is imported. Taken down from the file host since they
+/// were found, they're offered no more.
 #[tauri::command]
 pub(crate) async fn fetch_annotations(app: AppHandle, vod_id: i64) -> CmdResult<Imported> {
     let task_app = app.clone();
@@ -316,7 +317,15 @@ pub(crate) async fn fetch_annotations(app: AppHandle, vod_id: i64) -> CmdResult<
             let db = state.db.lock().unwrap();
             db.vod(vod_id)?.ok_or_else(|| anyhow::anyhow!("That VOD is gone."))?
         };
-        annotations::download(&vod.info.platform, &vod.info.platform_id)
+        let downloaded = annotations::download(&vod.info.platform, &vod.info.platform_id);
+        if downloaded.as_ref().is_err_and(|e| e.is::<annotations::Unpublished>()) {
+            // Taken down since it was found: its gift goes.
+            let state = task_app.state::<AppState>();
+            let db = state.db.lock().unwrap();
+            db.set_annotations_found(vod_id, &Found::None)?;
+            let _ = emit_vod(&task_app, &db, vod_id);
+        }
+        downloaded
     })
     .await
     .map_err(err)?

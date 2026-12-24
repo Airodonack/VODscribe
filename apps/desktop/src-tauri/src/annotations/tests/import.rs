@@ -8,8 +8,11 @@
 //! every test in the process: each test's VODs have ids of their own.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use serde_json::{Value, json};
+use vodscribe_core::annotations::Found;
 use vodscribe_core::chat::{ChatMessage, ChatPart, Kind};
 use vodscribe_core::db::{ChatStatus, Status};
 use vodscribe_core::testkit::sites::TwitchChat;
@@ -333,6 +336,29 @@ fn a_vodscription_fetched_is_the_latest_the_vod_has() {
     app.invoke("fetch_annotations", json!({ "vodId": vod.id })).unwrap();
     assert_eq!(offer(&app)["up_to_date"], true);
     assert_eq!(offer(&app)["available"], "available");
+}
+
+/// app annotations.rs `fetch_annotations` ("Taken down from the file host since they were found, they're
+/// offered no more"): Use says it isn't there, and the VOD's gift goes; a file host that fails leaves it.
+#[test]
+fn a_vodscription_taken_down_since_it_was_found_is_offered_no_more() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "a1taken0001", "A stream", 60.0);
+    app.db().set_annotations_found(vod.id, &Found::Available { version: Some("\"v1\"".into()) }).unwrap();
+    let status = Arc::new(AtomicU16::new(503));
+    let answer = status.clone();
+    app.net.replies("https://dl.vodscribe.com/annotations/youtube/a1taken0001.json", move |_| {
+        Some(Reply::status(answer.load(Ordering::SeqCst)))
+    });
+    let uses = || app.invoke("fetch_annotations", json!({ "vodId": vod.id })).unwrap_err();
+    let available = || app.invoke("annotations_offer", json!({ "vodId": vod.id })).unwrap()["available"].clone();
+    uses();
+    assert_eq!(available(), "available", "only out of reach");
+    status.store(404, Ordering::SeqCst);
+    let said = uses();
+    assert!(said.as_str().unwrap().contains("aren't there any more"), "{said}");
+    assert_eq!(available(), "none");
+    assert_eq!(app.heard("vod").last().map(|v| v["annotations"].clone()), Some(json!("none")), "its gift goes");
 }
 
 /// app annotations.rs `fetch_annotations` ("Taken out of the library while the file came, it stays out:

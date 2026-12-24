@@ -187,6 +187,59 @@ fn annotations_taken_down_and_published_again_are_found_newer() {
     }
 }
 
+/// `annotations_filter.rs` `Judged::Gone` ("Known to be published till now (its gift is showing), and certainly not
+/// any more: kept as having none, nothing asked"): a VODscription found and taken down since isn't known as published
+/// after the check, which asks for the set alone and tells the page. One used already offers nothing, and stays.
+#[test]
+fn annotations_taken_down_are_no_longer_known_as_published() {
+    let lib = Library::new();
+    lib.ask(true);
+    let found = Found::Available { version: Some(format!("\"{MD5_A}\"")) };
+    let [down, there] = ["down", "there"].map(|id| {
+        let vod = lib.add(id, None);
+        lib.db.lock().unwrap().set_annotations_found(vod, &found).unwrap();
+        vod
+    });
+    let used = lib.add("used", Some(&format!("\"{MD5_A}\"")));
+    let (base, asked) = file_host();
+    let (checked, changed) = lib.check(&base);
+    assert_eq!(checked.unwrap(), Checked { asked: true, found: vec![there], ..Checked::default() });
+    assert_eq!(changed, [down]);
+    assert_eq!(*asked.lock().unwrap(), ["GET /annotations/filter.bin HTTP/1.1"]);
+    let known = |id: i64| lib.db.lock().unwrap().vod(id).unwrap().unwrap().annotations;
+    assert_eq!(
+        [known(down), known(there), known(used)],
+        [Availability::None, Availability::Available, Availability::Available]
+    );
+}
+
+/// annotations.rs `set_annotations_gone` ("false, and nothing kept, if it has brought them in"): of two VODs whose
+/// VODscriptions were taken down, one brings its own in (fetched a moment before) while the check goes on. It keeps
+/// what the import noted of it, and the page is told of the other alone.
+#[test]
+fn a_vod_that_brings_its_annotations_in_during_a_check_keeps_them_as_published() {
+    let lib = Library::new();
+    lib.ask(true);
+    let etag = format!("\"{MD5_A}\"");
+    let [first, second] = ["down", "fetched"].map(|id| {
+        let vod = lib.add(id, None);
+        lib.db.lock().unwrap().set_annotations_found(vod, &Found::Available { version: Some(etag.clone()) }).unwrap();
+        vod
+    });
+    let (base, _) = file_host();
+    let mut changed = Vec::new();
+    let checked = check_at(&base, &lib.db, &lib.settings(), &lib.cache(), Duration::ZERO, |id| {
+        changed.push(id);
+        if id == first {
+            lib.add("fetched", Some(&etag));
+        }
+    });
+    assert_eq!(checked.unwrap(), Checked { asked: true, ..Checked::default() });
+    let offer = lib.db.lock().unwrap().annotations_offer(second).unwrap();
+    assert_eq!((offer.available, offer.up_to_date), (Availability::Available, true));
+    assert_eq!(changed, [first]);
+}
+
 /// `annotations_filter.rs`'s module doc ("Only a VOD the set says is probably there is asked about, with one HEAD
 /// request"); `Checked::confirmed` ("HEAD requests made, one per VOD the set had that wasn't known already"). A set
 /// that says "probably" when the file host says no, or says the same version: the answer is kept, nothing is

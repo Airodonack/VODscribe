@@ -645,8 +645,21 @@ pub(crate) fn look_up_at(base: &str, platform: &str, id: &str) -> Result<Found> 
     }
 }
 
+/// The file host has no annotations for the VOD: never published, or taken
+/// down since they were found (`download`).
+#[derive(Debug)]
+pub struct Unpublished;
+
+impl std::fmt::Display for Unpublished {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The annotations for this VOD aren't there any more.")
+    }
+}
+
+impl std::error::Error for Unpublished {}
+
 /// Fetches VOD `id` of `platform`'s published annotations, and the file's
-/// version; fails if they're of another VOD.
+/// version; `Unpublished` if there are none, and fails if they're of another VOD.
 pub fn download(platform: &str, id: &str) -> Result<(Annotations, Option<String>)> {
     download_from(&base_url(), platform, id)
 }
@@ -654,9 +667,7 @@ pub fn download(platform: &str, id: &str) -> Result<(Annotations, Option<String>
 fn download_from(base: &str, platform: &str, id: &str) -> Result<(Annotations, Option<String>)> {
     let mut response = match agent().get(file_url(base, platform, id)).call() {
         Ok(r) => r,
-        Err(ureq::Error::StatusCode(403 | 404 | 410)) => {
-            bail!("The annotations for this VOD aren't there any more.")
-        }
+        Err(ureq::Error::StatusCode(403 | 404 | 410)) => bail!(Unpublished),
         Err(e) => return Err(e).context("Couldn't get the annotations for this VOD"),
     };
     let version = version_of(&response);
@@ -933,6 +944,18 @@ impl Db {
             params![vod_id, availability.as_str(), version],
         )?;
         Ok(())
+    }
+
+    /// Keeps that VOD `vod_id` has no annotations published any more; false,
+    /// and nothing kept, if it has brought them in (since a check of the
+    /// library read what it had, say).
+    pub fn set_annotations_gone(&self, vod_id: i64) -> Result<bool> {
+        let kept = self.conn.execute(
+            "UPDATE vods SET annotations = ?2, annotations_version = NULL
+             WHERE id = ?1 AND annotations_imported IS NULL",
+            params![vod_id, Availability::None.as_str()],
+        )?;
+        Ok(kept > 0)
     }
 
     /// VOD `vod_id` brought in its published annotations, in version `version`.
