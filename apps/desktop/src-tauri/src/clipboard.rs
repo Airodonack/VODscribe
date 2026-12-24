@@ -367,7 +367,6 @@ pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile) -> Result<b
     #[cfg(test)]
     crate::testkit::copied(&out);
     let db = state.db.lock().unwrap();
-    let path = out.to_string_lossy();
     // A snippet changed in the editor meanwhile keeps the file but waits for
     // its remake, so nothing hands this one out as if it were made
     // (`clips::status_once_made`). A listed edit renders only when asked,
@@ -378,19 +377,19 @@ pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile) -> Result<b
     };
     let recorded = if db.clip(id)?.is_none() {
         false
-    } else if whole {
-        db.set_clip_file(id, clip.start, clip.end, status, Some(&path), None)?
     } else {
-        db.set_edit_render(id, status, Some(&path), None, version)?;
-        true
+        crate::clips::record_made(&db, id, &out, &made_of, file.encoding, |db, path| {
+            if whole {
+                return db.set_clip_file(id, clip.start, clip.end, status, Some(path), None);
+            }
+            db.set_edit_render(id, status, Some(path), None, version).map(|()| true)
+        })?
     };
     if !recorded {
         // Deleted, or changed, while the file was copied.
         crate::files::delete_file(&out);
         return Ok(db.clip(id)?.is_none());
     }
-    db.set_made_of(id, &made_of)?;
-    db.set_made_as(id, file.encoding)?;
     if let Some(thumb) = &file.thumb
         && let Err(e) = std::fs::copy(thumb, crate::clips::thumb_path(app, id))
     {

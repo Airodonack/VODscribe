@@ -10,7 +10,7 @@ use serde_json::json;
 use vodscribe_core::settings::{ClipCodec, ClipEncoding, ClipQuality};
 use vodscribe_core::testkit::{Gate, Media};
 
-use crate::testkit::TestApp;
+use crate::testkit::{Folder, TestApp};
 
 const H264: ClipCodec = ClipCodec::H264;
 const H265: ClipCodec = ClipCodec::H265;
@@ -95,9 +95,64 @@ fn edit_bar_clip(app: &TestApp, vod_id: i64) -> Clip {
 /// What the page writes to the system's clipboard for a copy, in these tests.
 const COPIED: &str = "copied";
 
+/// The app killed as a clip's new file is recorded, so many (`writes`) of its
+/// writes to the library done, once `making` has asked for it; then started
+/// again.
+fn killed_recording<T>(app: &TestApp, writes: usize, making: impl FnOnce() -> T) -> (TestApp, T) {
+    let recording = Gate::new();
+    app.holds_recording(writes, &recording);
+    let made = making();
+    recording.reached();
+    let folder = Folder::new();
+    crate::files::copy_as_killed(&app.paths(), &folder.paths());
+    std::fs::copy(app.paths().settings(), folder.paths().settings()).unwrap();
+    recording.open();
+    (TestApp::on(folder), made)
+}
+
+/// Killed at any moment while a clip's new file is recorded, cut or copied
+/// for a paste, the app says what that file is made with once it's started
+/// again (core db.rs `set_made_as`; app clips.rs `record_made`: "all of it or
+/// none").
+#[test]
+fn a_clip_is_known_for_what_it_is_made_with_when_the_app_was_killed_recording_it() {
+    let mut wrong = Vec::new();
+    for writes in 1..=3 {
+        for how in ["cut", "pasted"] {
+            let app = TestApp::new();
+            let vod = app.add_video_file("Day 3.mp4", 60.0);
+            if how == "pasted" {
+                clips_are(&app, H265, HIGH);
+            }
+            let clip = app.make_clip(vod.id, "0:10", "0:20");
+            clips_are(&app, H265, HIGH);
+            let (next, id) = killed_recording(&app, writes, || match how {
+                "cut" => {
+                    let range = json!({ "id": clip.id, "start": clip.start, "end": clip.end });
+                    app.invoke("set_clip_range", range).unwrap();
+                    clip.id
+                }
+                _ => paste(&app, clip.id, vod.id, || {}),
+            });
+            let made = next.made(id);
+            let codec = picture_in(&next, &made).0;
+            let known = made.encoding.map(|e| e.codec);
+            if known != Some(if codec == "hevc" { H265 } else { H264 }) || !made_as_wanted(&next, &made) {
+                wrong.push(format!("{how}, write {writes}: {codec}, known as {known:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
 /// Ctrl+C on clip `id`, `between` done, then Ctrl+V on VOD `vod_id`'s clip
 /// bar, as the page does them (copyPaste.ts): the clip pasted, once made.
 fn copied_and_pasted(app: &TestApp, id: i64, vod_id: i64, between: impl FnOnce()) -> Clip {
+    app.made(paste(app, id, vod_id, between))
+}
+
+/// `copied_and_pasted`, the clip pasted not waited for: its id.
+fn paste(app: &TestApp, id: i64, vod_id: i64, between: impl FnOnce()) -> i64 {
     app.invoke("copy_items", json!({ "items": [{ "kind": "clip", "id": id }] })).unwrap();
     app.invoke("copied_text", json!({ "text": COPIED })).unwrap();
     between();
@@ -107,7 +162,7 @@ fn copied_and_pasted(app: &TestApp, id: i64, vod_id: i64, between: impl FnOnce()
         .unwrap();
     let ids: Vec<i64> = pasted["clips"].as_array().unwrap().iter().map(|c| c["id"].as_i64().unwrap()).collect();
     let [id] = ids[..] else { panic!("pasted {ids:?}") };
-    app.made(id)
+    id
 }
 
 /// Clips are made in the codec Settings › Encoding has, each in its file: H.264

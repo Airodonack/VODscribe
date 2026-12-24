@@ -281,6 +281,46 @@ fn an_edit_shown_where_no_name_can_be_made_keeps_that_video_when_deleted() {
     assert!(shown.is_file(), "the video shown was deleted with its edit");
 }
 
+/// A clip whose file is still in 0.7.1's clip folder and went itself to
+/// another app (its Videos folder and the library on two disks: no hard link
+/// can be made) is the app's own again once it's made in the library: the new
+/// file goes with the clip, and the old one stays (`record_made`: "and as the
+/// app's own, whatever became of the one before"; `own_file`: "not one read
+/// from 0.7.1's clip folder, which stays there"). At `record_made`, below the
+/// cut: a library as 0.7.1 left it can't be made at the command seam yet.
+#[test]
+fn a_clip_made_again_from_0_7_1_s_folder_is_the_app_s_own_though_the_old_file_was_given() {
+    let root = vodscribe_core::testkit::TempDir::new("old-given");
+    let videos = root.join("Videos/VODscribe");
+    let paths = vodscribe_core::Paths::new(root.join("lib")).with_old_clips(&videos);
+    paths.ensure().unwrap();
+    let old = videos.join("A talk.mp4");
+    std::fs::create_dir_all(&videos).unwrap();
+    std::fs::write(&old, b"0.7.1's").unwrap();
+    let db = Db::open_in(&paths).unwrap();
+    let vod = vodscribe_core::testkit::library::add_site_vod(&db, "youtube", "x", "t", 60.0).id;
+    let id = db.add_clip(vod, 10.0, 20.0, "A talk", true).unwrap().id;
+    let sql = format!("UPDATE renders SET status = 'ready', file_path = ?1 WHERE clip_id = {id}");
+    vodscribe_core::testkit::library::beside(&paths.db()).execute(&sql, [old.to_string_lossy()]).unwrap();
+    let file = || PathBuf::from(db.clip(id).unwrap().unwrap().file_path.expect("its file"));
+    assert_eq!(file(), old, "not read from 0.7.1's folder");
+    // As a drag notes it where no name could be made.
+    hand_out(&db, &paths, id, &old).unwrap();
+    let new = db.next_clip_file(id, "mp4").unwrap();
+    std::fs::create_dir_all(paths.clips()).unwrap();
+    std::fs::write(&new, b"made again").unwrap();
+    let made_of = db.made_of_now(id).unwrap();
+    let recorded = record_made(&db, id, &new, &made_of, None, |db, path| {
+        db.set_clip_file(id, 10.0, 20.0, ClipStatus::Ready, Some(path), None)
+    });
+    assert!(recorded.unwrap());
+    assert_eq!(file(), new);
+    let goes = file_to_let_go(&db, id, Some(new.to_string_lossy().into_owned())).unwrap();
+    let_go_files(&paths, id, goes.as_deref(), db.clip_handed_out(id).unwrap());
+    assert!(!new.exists(), "the new file is taken for the one given away: it stayed");
+    assert!(old.is_file(), "the file another app has went");
+}
+
 /// A clip made again in the format it was (resized) is a new file: the one
 /// another app was given stays as it was, the same file byte for byte, and
 /// the clip plays its new one (`cut`, `Db::next_clip_file`; every make writes

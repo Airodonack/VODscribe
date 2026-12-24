@@ -180,15 +180,15 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
     #[cfg(test)]
     crate::testkit::cut_ended(&out);
     let db = state.db.lock().unwrap();
-    let path = out.to_string_lossy();
     // The file this render replaces: the one it has now, not the one it had
     // as the render began. Deleted and brought back by undo meanwhile, under
     // its id, it has none yet; the one it had went with the delete, or stayed
     // for the app that took it.
     let before = db.edit(id, ClipEncoding::default())?.and_then(|e| e.file_path);
     let before = before.filter(|p| result.is_ok() && crate::clips::own_file(&state.paths, p) && Path::new(p) != out);
-    let replacing = before.as_deref().map(|old| crate::clips::replacing(app, &db, id, old, &out)).transpose()?;
-    match &result {
+    let replacing =
+        before.as_deref().map(|old| crate::clips::replacing(app, &db, id, old, &out)).transpose()?.flatten();
+    let recorded = match &result {
         Ok(_) if db.revision(id)?.is_some() => {
             // Changed, or asked again, meanwhile: its video is kept, but it's
             // still to be made.
@@ -197,30 +197,25 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
                 _ if state.clips.is_waiting(id) => ClipStatus::Cutting,
                 _ => ClipStatus::Ready,
             };
-            db.set_edit_render(id, status, Some(&path), None, version)?;
-            db.set_made_of(id, &made_of)?;
-            db.set_made_as(id, Some(encoding))?;
+            crate::clips::record_made(&db, id, &out, &made_of, Some(encoding), |db, path| {
+                db.set_edit_render(id, status, Some(path), None, version).map(|()| true)
+            })?
         }
-        Ok(_) => {}
+        // Deleted as its render ended: its files are let go of already, the
+        // one another app took kept, and this one is nobody's.
+        Ok(_) => {
+            crate::files::delete_file(&out);
+            false
+        }
         // Stopped, or deleted: as it was before, if it's still there.
-        Err(e) if vodscribe_core::is_canceled(e) => unasked(app, &db, id)?,
-        Err(e) => failed(app, &db, id, e)?,
-    }
-    if result.is_ok() && db.revision(id)?.is_none() {
-        crate::files::delete_file(&out);
-    }
-    // The video rendered before goes (the names it was
-    // handed out by stay, and so does that video itself if it was what went:
-    // the new one is the app's own).
-    // Only if the new one was recorded: an edit deleted as its render ended
-    // has let go of its files already, the one another app took kept.
-    let recorded = result.is_ok() && db.revision(id)?.is_some();
-    if let Some(old) = before.filter(|_| recorded) {
-        if db.clip_file_handed_out(id)? {
-            db.edit_handed_out(id, true)?;
-        } else {
-            crate::clips::let_go_make(app, &db, id, &old)?;
-        }
+        Err(e) if vodscribe_core::is_canceled(e) => unasked(app, &db, id).map(|()| false)?,
+        Err(e) => failed(app, &db, id, e).map(|()| false)?,
+    };
+    // The video rendered before goes, now the new one is recorded (the names
+    // it was handed out by stay, and so does that video itself if it was what
+    // went: none is `replacing` then).
+    if let Some(old) = before.filter(|_| recorded && replacing.is_some()) {
+        crate::clips::let_go_make(app, &db, id, &old)?;
     }
     drop(replacing);
     emit(app, &db, id);

@@ -449,6 +449,13 @@ impl TestApp {
         self.holds(Held::CutEnds, gate);
     }
 
+    /// Each clip's or edit's new file from now waits at `gate` as it's
+    /// recorded, `writes` (1 to 3) of its writes to the library done and the
+    /// library held (`clips::record_made`): what the app killed there leaves.
+    pub(crate) fn holds_recording(&self, writes: usize, gate: &Gate) {
+        self.holds(Held::Recording(writes), gate);
+    }
+
     /// Each erasure from now (`vods::erase_unused`) waits at `gate` after
     /// each part of a VOD's chat and transcript it erases, the library let
     /// go of: between its parts, when the commands have their turn.
@@ -1133,6 +1140,9 @@ enum Held {
     Copies,
     /// A clip's cut, its encode over (`TestApp::holds_cut_ends`).
     CutEnds,
+    /// A clip's or edit's new file being recorded, this many of its writes
+    /// to the library done (`TestApp::holds_recording`).
+    Recording(usize),
     /// `forget_gone_clips`, its files looked at (`TestApp::holds_gone_looks`).
     GoneLooks,
     /// An erasure between its parts (`TestApp::holds_erasures`).
@@ -1183,6 +1193,12 @@ pub(crate) fn copied(to: &Path) {
 /// cuts' ends (`TestApp::holds_cut_ends`).
 pub(crate) fn cut_ended(out: &Path) {
     hold(Held::CutEnds, out);
+}
+
+/// `writes` of the writes that record `out`, a clip's or edit's new file, are
+/// done: it waits there if its test holds it (`TestApp::holds_recording`).
+pub(crate) fn recording(out: &Path, writes: usize) {
+    hold(Held::Recording(writes), out);
 }
 
 /// `forget_gone_clips` has looked at the files in `clips`: it waits there if

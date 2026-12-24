@@ -584,6 +584,88 @@ fn a_file_given_away_or_the_user_s_own_stays_after_the_app_was_killed_replacing_
     }
 }
 
+/// The app killed as edit `id`'s new video, rendered now, is recorded, so many
+/// (`writes`) of its writes to the library done; `meanwhile` done between that
+/// render's end and its recording. Then started again.
+fn killed_recording(app: &TestApp, id: i64, writes: usize, meanwhile: impl FnOnce()) -> TestApp {
+    let (ended, recording) = (Gate::new(), Gate::new());
+    app.holds_cut_ends(&ended);
+    app.holds_recording(writes, &recording);
+    render(app, id);
+    ended.reached();
+    meanwhile();
+    ended.open();
+    recording.reached();
+    let folder = Folder::new();
+    crate::files::copy_as_killed(&app.paths(), &folder.paths());
+    // How clips are made now too, if that's been set.
+    if app.paths().settings().is_file() {
+        std::fs::copy(app.paths().settings(), folder.paths().settings()).unwrap();
+    }
+    recording.open();
+    TestApp::on(folder)
+}
+
+/// Killed at any moment while an edit's new video is recorded, the app never
+/// shows, once started again, that video as of an edit it isn't: neither
+/// changed since when it's of the edit as it is, made as clips are made now,
+/// nor rendered when it's of what a change undone meanwhile made it (app
+/// clips.rs `record_made`: "all of it or none"). One video of it is left.
+#[test]
+fn a_video_is_shown_as_what_it_is_when_the_app_was_killed_recording_it() {
+    let mut wrong = Vec::new();
+    for writes in 1..=3 {
+        for undone in [false, true] {
+            let app = TestApp::new();
+            let vod = app.add_video_file("Day 3.mp4", 60.0);
+            let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+            let starts = |video: &Path| Media::read(video).unwrap().cut_from.map(|(_, start)| start);
+            let before = starts(&rendered_now(&app, edit_id));
+            let piece = app.db().piece_rows(edit_id).unwrap()[0].id;
+            app.invoke("trim_piece", json!({ "id": piece, "start": 12.0, "end": 20.0 })).unwrap();
+            if !undone {
+                made_as(&app, ClipCodec::H265, ClipQuality::High);
+            }
+            let next = killed_recording(&app, edit_id, writes, || {
+                if undone {
+                    app.invoke("undo", json!({ "view": { "kind": "edit", "id": edit_id } })).unwrap();
+                }
+            });
+            let video = video_of(&next, edit_id);
+            let is_of_it = (starts(&video) == before) == undone;
+            let shown = edit(&next, edit_id)["current"] == true;
+            if shown != is_of_it {
+                wrong.push(format!("write {writes}, undone {undone}: current {shown}, of the edit {is_of_it}"));
+            }
+            assert_eq!(renders_of(&next, edit_id).len(), 1, "{:?}", renders_of(&next, edit_id));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// … nor does it take the new video for the one another app was given itself
+/// (a disk that takes no hard links): that one stays, and the new one goes
+/// with its edit (core `Db::take_back_clip`: "file is a new one, the app's
+/// own (the one handed out stays where it went)").
+#[test]
+fn a_video_recorded_as_the_app_was_killed_is_not_taken_for_the_one_given_away() {
+    for writes in 1..=3 {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+        let given = rendered_now(&app, edit_id);
+        // As a drag notes it where no name could be made (`edits::taken`).
+        app.db().hand_out_clip_file(edit_id).unwrap();
+        add_piece(&app, edit_id, vod.id);
+        let next = killed_recording(&app, edit_id, writes, || {});
+        let video = video_of(&next, edit_id);
+        assert_ne!(video.file_name(), given.file_name(), "write {writes}: rendered over the one given");
+        next.invoke("delete_edit", json!({ "id": edit_id })).unwrap();
+        let name = given.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(renders_of(&next, edit_id), [name], "write {writes}: only the one given stays");
+    }
+}
+
 /// Killed just before its new video is recorded, an edit keeps the one it
 /// has: the library still says that's its own (clips.rs `let_go_replaced`:
 /// "If it was killed before the new one was recorded, this is still the

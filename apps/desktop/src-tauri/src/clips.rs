@@ -717,6 +717,41 @@ pub(crate) fn status_once_made(app: &AppHandle, db: &Db, id: i64, made_of: &str)
     Ok(ClipStatus::Waiting)
 }
 
+/// Records `out`, clip (or edit) `id`'s file just made, by `file` (its status
+/// and its path, given to it; whether they were recorded), with what it's made of
+/// (`Db::made_of`) and with, and as the app's own, whatever became of the one
+/// before (`hand_out`): all of it or none. With part of it, as the app killed
+/// in between left it, the next start took the new file for what the one
+/// before was: of another edit than it is, or another app's, never deleted.
+pub(crate) fn record_made(
+    db: &Db,
+    id: i64,
+    out: &Path,
+    made_of: &str,
+    encoding: Option<ClipEncoding>,
+    file: impl FnOnce(&Db, &str) -> Result<bool>,
+) -> Result<bool> {
+    // (A test holds it after each write, to see what a crash there leaves.)
+    let wrote = |_writes: usize| {
+        #[cfg(test)]
+        crate::testkit::recording(out, _writes);
+    };
+    db.atomically(|db| {
+        if !file(db, &out.to_string_lossy())? {
+            return Ok(false);
+        }
+        wrote(1);
+        db.set_made_of(id, made_of)?;
+        wrote(2);
+        db.set_made_as(id, encoding)?;
+        wrote(3);
+        if db.clip_file_handed_out(id)? {
+            db.take_back_clip(id)?;
+        }
+        Ok(true)
+    })
+}
+
 /// Makes clip `id`'s file, if it's waiting and its VOD plays from a file here
 /// (and isn't being removed: `removing`).
 fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64>>) -> Result<()> {
@@ -783,14 +818,13 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     #[cfg(test)]
     crate::testkit::cut_ended(&out);
     let db = state.db.lock().unwrap();
-    let path = out.to_string_lossy();
     // The file this make replaces: the one the clip has now, not the one it
     // had as the cut began. Deleted and brought back by undo meanwhile, under
     // its id, it has none yet; the one it had went with the delete, or stayed
     // for the app that took it.
     let before = db.clip(id)?.and_then(|c| c.file_path);
     let old = before.filter(|p| own_file(&state.paths, p) && result.is_ok() && Path::new(p) != out);
-    let replacing = old.as_deref().map(|old| replacing(app, &db, id, old, &out)).transpose()?;
+    let replacing = old.as_deref().map(|old| replacing(app, &db, id, old, &out)).transpose()?.flatten();
     let recorded = match &result {
         // Deleted as ffmpeg ended, too late for its stop: nothing to record,
         // and what it's made of now can't be asked (`status_once_made`).
@@ -800,15 +834,12 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
             // kept, but it's still waiting for its remake, so nothing hands
             // out this one as if it were made (`made_in`).
             let status = status_once_made(app, &db, id, &made_of)?;
-            let recorded = db.set_clip_file(id, range.0, range.1, status, Some(&path), None)?;
-            // What it's made of, so a change that leaves that as it was (a
-            // chapter, which a cut file hasn't) doesn't make it again; and
+            // With what it's made of, so a change that leaves that as it was
+            // (a chapter, which a cut file hasn't) doesn't make it again; and
             // what with, so a change of codec or quality does (dragout.ts).
-            if recorded {
-                db.set_made_of(id, &made_of)?;
-                db.set_made_as(id, Some(encoding))?;
-            }
-            recorded
+            record_made(&db, id, &out, &made_of, Some(encoding), |db, path| {
+                db.set_clip_file(id, range.0, range.1, status, Some(path), None)
+            })?
         }
         // Stopped: moved (it's queued again) or deleted. Or failed, and
         // asked for again since: it's waiting for that make.
@@ -821,14 +852,10 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
         delete_file(&out);
     }
     // Its file in the format before goes (those it was handed out by stay,
-    // and so does that file itself if it was what went: the new one is the
-    // app's own).
-    if let Some(old) = old.filter(|_| recorded) {
-        if db.clip_file_handed_out(id)? {
-            db.take_back_clip(id)?;
-        } else {
-            let_go_make(app, &db, id, &old)?;
-        }
+    // and so does that file itself if it was what went: none is `replacing`
+    // then).
+    if let Some(old) = old.filter(|_| recorded && replacing.is_some()) {
+        let_go_make(app, &db, id, &old)?;
     }
     drop(replacing);
     if recorded && result.is_ok() && !vod.audio_only {
