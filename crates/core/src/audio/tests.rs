@@ -265,6 +265,37 @@ fn a_file_ffmpeg_cannot_read_fails_with_what_it_said() {
     assert!(said.len() > "ffmpeg failed: ".len(), "with ffmpeg's own words: {said}");
 }
 
+/// A file whose disk goes away partway is an error, not a file that ends
+/// there, though ffmpeg exits as if it did: what's written of it is where a
+/// transcription carries on from (`audio.rs` `decode`: "A file that can't be
+/// read to its end (`tools::cut_off`) is an error"). A damaged file, whose
+/// sound ends early for good, isn't.
+#[test]
+fn a_file_whose_disk_goes_away_is_not_one_that_ends_there() {
+    let dir = crate::TempDir::new("audio-cut-off");
+    let heard = |why: &str| {
+        let said = format!("[in#0/wav @ 0x55] [error] Error during demuxing: {why}\n");
+        let ffmpeg = crate::testkit::tools::fake(dir.join("ffmpeg"), move |run| {
+            run.out_bytes(&[0; 2 * SAMPLE_RATE]);
+            run.err(&said);
+            0
+        });
+        let mut heard = 0;
+        let ended = decode(ffmpeg.path(), &dir.join("a.mp4"), 0.0, None, &AtomicBool::new(false), |s| {
+            heard += s.len();
+            Ok(())
+        });
+        (heard, ended.err().map(|e| e.to_string()))
+    };
+    let (samples, error) = heard("Input/output error");
+    assert_eq!(samples, SAMPLE_RATE, "what was read is given");
+    assert_eq!(
+        error.as_deref(),
+        Some("The file couldn't be read to its end. Check the drive it's on, then try again.")
+    );
+    assert_eq!(heard("Invalid data found when processing input"), (SAMPLE_RATE, None));
+}
+
 /// Without ffmpeg there, decoding says it couldn't start it (`audio.rs`
 /// `decode`: `.context("start ffmpeg")`).
 #[test]

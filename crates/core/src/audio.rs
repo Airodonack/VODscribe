@@ -287,7 +287,8 @@ fn moved(said: &str) -> Option<f64> {
 /// multi-hour VOD never has to fit in memory. Where the file has no sound (it
 /// starts late, a part is missing), silence, so each sample is in its place
 /// (`Sound`). A stretch of no length (a transcription stopped as it reached
-/// its end, then resumed) has none.
+/// its end, then resumed) has none. A file that can't be read to its end
+/// (`tools::cut_off`) is an error once the samples before that are given.
 pub fn decode(
     ffmpeg: &Path,
     input: &Path,
@@ -351,9 +352,14 @@ pub fn decode(
     }
     let status = child.wait()?;
     result?;
+    sound.finish();
+    let said = sound.errors();
     if !status.success() {
-        sound.finish();
-        bail!("ffmpeg failed: {}", sound.errors().trim());
+        bail!("ffmpeg failed: {}", said.trim());
+    }
+    if tools::cut_off(&said) {
+        eprintln!("ffmpeg: {}", tools::last_lines(&said, 3));
+        bail!("The file couldn't be read to its end. Check the drive it's on, then try again.");
     }
     Ok(())
 }

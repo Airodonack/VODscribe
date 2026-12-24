@@ -412,6 +412,17 @@ pub fn send_lines(
     })
 }
 
+/// Whether ffmpeg, in what it `said`, couldn't read a file to its end, as when
+/// a disk fails or goes away partway: it writes what it has and exits as if
+/// that were all, so its exit alone doesn't say. The reason is in the system's
+/// words, which on Windows are others, so any counts but the one for a damaged
+/// file: that's read as far as it can be. Versions before 6.1 give the reason
+/// after the file's name.
+pub fn cut_off(said: &str) -> bool {
+    let mut whys = said.lines().filter_map(|line| Some(line.split_once("Error during demuxing: ")?.1));
+    said.contains("Input/output error") || whys.any(|why| why != "Invalid data found when processing input")
+}
+
 /// The last `n` non-blank lines of `text`, for error messages from a tool's log.
 pub fn last_lines(text: &str, n: usize) -> String {
     let tail: Vec<&str> = text.lines().rev().filter(|l| !l.trim().is_empty()).take(n).collect();

@@ -1027,7 +1027,9 @@ fn run_worker(
     }
     let last: Vec<Segment> = segmenter.finish().into_iter().collect();
     let reached = end.unwrap_or_else(|| last.last().map_or(over, |s| s.end.max(over)));
-    replaced += db.replace_segments(vod.id, stretch_id, (over, end), &last, reached)?;
+    // A file whose sound ends before the stretch does says nothing of what's
+    // after: the old lines there stay.
+    replaced += db.replace_segments(vod.id, stretch_id, (over, Some(over)), &last, reached)?;
     Ok(replaced)
 }
 

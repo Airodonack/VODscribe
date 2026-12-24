@@ -1719,6 +1719,25 @@ fn a_stretch_snaps_to_lines_and_replaces_them_as_it_goes() {
     assert_eq!(texts(&db, vod.id), ["old a", "Said over again.", "old d"]);
 }
 
+/// A file whose sound ends before what's asked for does (a damaged one, or a
+/// video kept only in part) takes no old line after it: nothing was heard to
+/// put in its place (pipeline.rs `run_worker`: "the old lines there stay").
+#[test]
+fn old_lines_past_where_the_sound_ends_stay() {
+    let dir = crate::TempDir::new("sound-ends");
+    let mut lib = Library::new();
+    let vod = lib.add_site_vod("youtube", "x", "A talk", 600.0);
+    lib.db.insert_segments(vod.id, &[line("old a", 10.0, 15.0), line("old b", 400.0, 405.0)]).unwrap();
+    let audio = Audio { path: "audio".into(), offset: 0.0 };
+    let no = AtomicBool::new(false);
+    for end in [None, Some(600.0)] {
+        let ask = lib.db.request(vod.id, 0.0, end).unwrap().id;
+        let spec = fake_worker(&dir, &[batch(300.0, &[("New", 10.0), ("a.", 10.5)])], 0);
+        run_worker(&mut lib.db, &vod, ask, &spec, Path::new("ffmpeg"), &audio, &no, &mut |_, _| {}).unwrap();
+        assert_eq!(texts(&lib.db, vod.id), ["New a.", "old b"], "to {end:?}");
+    }
+}
+
 /// Words held back for the next line, then a batch with none (silence):
 /// the old lines there went with it, so a run that fails then (the GPU
 /// running out, say, before the processor takes over) carries on from

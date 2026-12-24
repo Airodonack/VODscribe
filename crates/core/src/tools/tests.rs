@@ -145,6 +145,26 @@ fn keeps_the_last_non_blank_lines() {
     assert_eq!(last_lines(&error, 1), format!("~{}Videos/a.mp4.part: No space left on device", "/"));
 }
 
+/// A file ffmpeg couldn't read to its end is told from one that's damaged,
+/// which is read as far as it goes, and from one read whole (tools.rs
+/// `cut_off`: "any counts but the one for a damaged file").
+#[test]
+fn a_read_that_failed_is_told_from_a_damaged_files_end() {
+    let fails = [
+        "[in#0/matroska,webm @ 0x55] [error] Error during demuxing: Input/output error\n",
+        "[aac @ 0x55] a line of another\n[in#0/mpegts @ 0x55] Error during demuxing: I/O error\r\n",
+        "[in#0/mpegts @ 0000] Error during demuxing: Permission denied\n",
+        "/media/usb/talk.wav: Input/output error\n",
+    ];
+    assert!(fails.iter().all(|said| cut_off(said)));
+    let reads = [
+        "",
+        "[in#0/avi @ 0x55] Error during demuxing: Invalid data found when processing input\r\n",
+        "[aist#0:1/aac @ 0x55] Error submitting packet to decoder: Invalid data found when processing input\n",
+    ];
+    assert!(!reads.iter().any(|said| cut_off(said)));
+}
+
 /// Installs the latest release into $VODSCRIBE_TEST_BIN_DIR, then again (a no-op).
 #[test]
 #[ignore]
