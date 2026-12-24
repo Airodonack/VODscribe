@@ -372,6 +372,84 @@ fn pieces_the_site_has_not_got_are_gone_past() {
     assert!(site.download().is_err());
 }
 
+/// Seconds 10 to 40 of the test video, as an edit asks for a stretch.
+fn section(site: &Site) -> Result<PathBuf> {
+    let ffmpeg = site.out.with_file_name("ffmpeg");
+    let wanted =
+        Wanted::Section { selector: "b", ffmpeg: &ffmpeg, start: 10.0, end: 40.0, matroska: true, sound_only: false };
+    probe(&site.yt_dlp, site.url, &site.info, &AtomicBool::new(false))?;
+    download(&site.yt_dlp, &site.info, &site.out, wanted, &AtomicBool::new(false), |_| {})
+}
+
+/// What ffmpeg says of a connection closed partway through a piece.
+const CLOSED: &str = "Stream ends prematurely at 200000, should be 513052";
+
+/// A section whose download breaks off partway isn't taken as whole, though
+/// ffmpeg and yt-dlp end well: it's downloaded again (fetch.rs `download`:
+/// "a section that comes in with some missing").
+#[test]
+fn a_section_that_breaks_off_partway_is_downloaded_again() {
+    let site = Site::new("fetch-section-cut");
+    site.fake.cuts_sections(12.0, CLOSED);
+    assert_eq!(Media::read(&section(&site).unwrap()).unwrap().duration, 30.0);
+}
+
+/// One whose connection breaks in the middle of a frame of sound, which
+/// ffmpeg ends at with an error, is downloaded again too; broken off so each
+/// time, it fails and says so (section.rs `Heard::cut_off`: "ffmpeg can end
+/// with an error then").
+#[test]
+fn a_section_that_breaks_off_with_an_error_is_downloaded_again() {
+    let site = Site::new("fetch-section-frame");
+    for breaks in ["IO error: Connection reset by peer", CLOSED] {
+        site.fake.breaks_sections(breaks);
+        assert_eq!(Media::read(&section(&site).unwrap()).unwrap().duration, 30.0, "{breaks}");
+        fs::remove_file(site.out.with_extension("mkv")).unwrap();
+        site.fake.breaks_sections(breaks);
+        site.fake.breaks_sections(breaks);
+        assert_eq!(section(&site).unwrap_err().to_string(), CUT_OFF, "{breaks}");
+    }
+}
+
+/// One that breaks off each time fails, leaving nothing that would be used
+/// as it is the next time (fetch.rs `download`: "then fails").
+#[test]
+fn a_section_that_breaks_off_each_time_fails() {
+    let site = Site::new("fetch-section-cuts");
+    site.fake.cuts_sections(12.0, "IO error: Connection timed out");
+    site.fake.cuts_sections(12.0, "IO error: Connection timed out");
+    assert_eq!(section(&site).unwrap_err().to_string(), CUT_OFF);
+    let left: Vec<_> = fs::read_dir(site.out.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(!left.iter().any(|name| name.to_string_lossy().starts_with("audio.")), "{left:?}");
+    assert_eq!(Media::read(&section(&site).unwrap()).unwrap().duration, 30.0, "asked again, with the site well");
+}
+
+/// One that lacks the same piece again is as the site has it, and is used:
+/// it isn't downloaded over and over (fetch.rs `download`: "unless that's how
+/// the site has it").
+#[test]
+fn a_section_lacking_what_the_site_has_not_got_is_used() {
+    let site = Site::new("fetch-section-lacking");
+    let skips = "Failed to open segment 6 of playlist 0\nSegment 6 of playlist 0 failed too many times, skipping";
+    site.fake.cuts_sections(30.0, skips);
+    site.fake.cuts_sections(30.0, skips);
+    site.fake.cuts_sections(1.0, "never got to");
+    assert_eq!(Media::read(&section(&site).unwrap()).unwrap().duration, 30.0);
+}
+
+/// So is one that ends early because the site hasn't got the VOD's last
+/// piece, and says so (section.rs `Missing::is_the_sites`: "the site must have
+/// said there's none").
+#[test]
+fn a_section_whose_last_piece_the_site_has_not_got_is_used() {
+    let site = Site::new("fetch-section-last");
+    let gone = "HTTP error 404 Not Found\nFailed to open segment 23 of playlist 0\n\
+                Segment 23 of playlist 0 failed too many times, skipping";
+    site.fake.cuts_sections(20.0, gone);
+    site.fake.cuts_sections(20.0, gone);
+    assert_eq!(Media::read(&section(&site).unwrap()).unwrap().duration, 20.0);
+}
+
 /// A link among a download's files, or where its details are kept (a library
 /// brought from elsewhere can hold one), is taken away, never written
 /// through, while a part left by an earlier try stays to be carried on from

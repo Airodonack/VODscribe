@@ -24,9 +24,11 @@
 //! `piece 7`, so a test can tell what's missing. Pieces the site doesn't give
 //! (`loses_pieces`) are left out, or it gives up at the first, as it's asked;
 //! then with the pieces after it beside, and its place noted ahead of what's
-//! in, both as yt-dlp leaves them (`fetch::pieces`).
+//! in, both as yt-dlp leaves them (`fetch::pieces`). A section that breaks
+//! off (`cuts_sections`) ends well all the same, ffmpeg saying so if it's
+//! asked to speak (`fetch::section`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -57,6 +59,9 @@ struct Site {
     refuses: Vec<String>,
     /// Links served in pieces: how many each has, and the ones it loses.
     pieces: HashMap<String, (u32, Vec<Loss>)>,
+    /// What the next sections come in as: how long (0: with an error), what
+    /// ffmpeg says.
+    cuts: Arc<Mutex<VecDeque<(f64, String)>>>,
     /// Each download waits here once this far in (0 to 1), before it says so.
     hold: Option<(f64, Gate)>,
     /// Each look-up of a link's details (`-J`) waits here before it answers.
@@ -82,6 +87,7 @@ impl Default for Site {
             chats: HashMap::new(),
             refuses: Vec::new(),
             pieces: HashMap::new(),
+            cuts: Arc::default(),
             hold: None,
             chat_hold: None,
             chat_ends: None,
@@ -162,6 +168,20 @@ impl YtDlp {
     pub fn loses_pieces(&self, url: &str, pieces: RangeInclusive<u32>, goes: u32, error: &str) {
         let loss = Loss { pieces, goes: Arc::new(Mutex::new(goes)), error: error.into() };
         self.site.lock().unwrap().pieces.get_mut(url).expect("served in pieces").1.push(loss);
+    }
+
+    /// The next section, in the order of `cuts_sections`, ends with an error
+    /// once ffmpeg said `says`, as one that breaks off in the middle of a
+    /// frame of sound does.
+    pub fn breaks_sections(&self, says: &str) {
+        self.cuts_sections(0.0, says);
+    }
+
+    /// The next section downloaded, after any this was said of before, is
+    /// `long` seconds long at most, ffmpeg saying `says` of it, a line each
+    /// as its https reader does (`Stream ends prematurely at 10, should be 30`).
+    pub fn cuts_sections(&self, long: f64, says: &str) {
+        self.site.lock().unwrap().cuts.lock().unwrap().push_back((long, says.into()));
     }
 
     /// Each download from now waits at `gate` once it's begun, its first
@@ -311,6 +331,18 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
     for print in args.iter().filter_map(|a| a.strip_prefix("before_dl:")) {
         let rate = tbr.map_or("NA".to_string(), |r| r.to_string());
         run.out(&format!("{}\n", print.replace("%(tbr)s", &rate)));
+    }
+    if let Some((long, says)) = section.and_then(|_| site.cuts.lock().unwrap().pop_front()) {
+        media.duration = media.duration.min(long);
+        if args.iter().any(|a| a.starts_with("ffmpeg_i:") && a.contains("-loglevel warning")) {
+            for line in says.lines() {
+                run.err(&format!("[https @ 0x55e8b99705c0] {line}\n"));
+            }
+        }
+        if long <= 0.0 {
+            run.err("ERROR: ffmpeg exited with code 183\n");
+            return 1;
+        }
     }
     let size = tbr.map_or(SIZE, |r| (r * 125.0 * (to - from)) as u64).max(BEING_WRITTEN.len() as u64);
     let part = PathBuf::from(format!("{file}.part"));

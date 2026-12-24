@@ -215,6 +215,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Play and transcription share one download. On sites without their own player, the video comes down once.
   - Changing quality starts a download over. A video partway in when its Storage quality changed, and carried on after, could come out broken.
   - Cut-off downloads aren't taken as whole. Where a site or the connection failed partway, or a stopped download carried on, a VOD could end up transcribed or kept with parts missing.
+  - Fetched video isn't left cut short. Where a site or the connection failed partway, a stretch fetched for a clip or an edit could end black, or skip a piece and run early from there.
   - Opening mid-download no longer stalls playback. A video opened just as the last of it came in could wait where it had got to, though the rest was there.
   - Long downloads spare the disk. What was in of a video was read again from its start twice a second, gigabytes each time for a long VOD.
   - Kept videos play without new gaps. A video whose download ended just as an edit fetched a piece of it could turn black past that piece until it was opened again.

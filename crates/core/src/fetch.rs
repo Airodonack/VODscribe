@@ -12,6 +12,7 @@ use crate::tools::{self, YtDlp};
 use crate::{kick, playable};
 
 mod pieces;
+mod section;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct VodInfo {
@@ -231,6 +232,16 @@ pub enum Wanted<'a> {
     },
 }
 
+impl Wanted<'_> {
+    /// How long it is, for a section.
+    fn section(&self) -> Option<f64> {
+        match self {
+            Wanted::Section { start, end, .. } => Some(end - start),
+            _ => None,
+        }
+    }
+}
+
 /// The smallest stream that carries audio: audio-only when offered (YouTube,
 /// Twitch), otherwise the lowest quality muxed stream. Web streams only.
 pub fn audio_selector() -> String {
@@ -298,9 +309,12 @@ fn section_protocols(proxy: Option<&std::ffi::OsStr>) -> &'static str {
 /// Downloads what's `wanted`, reporting a 0..1 fraction. Returns the path of
 /// the downloaded file, which is all of it: a whole download that comes in
 /// pieces fails at the first it can't get, unless that's one the site hasn't
-/// got (`pieces::Lacking`). An interrupted download resumes, and a finished
-/// one is reused, when called again with the same `out_stem`. A link among
-/// its files is taken away first, never written through.
+/// got (`pieces::Lacking`), and a section that comes in with some missing is
+/// downloaded once more, then fails, unless that's how the site has it
+/// (`section::Missing::is_the_sites`). An interrupted download resumes, and
+/// a finished one is reused, when called again with the same `out_stem`; a
+/// section starts over. A link among its files is taken away first, never
+/// written through.
 pub fn download(
     yt_dlp: &YtDlp,
     info_path: &Path,
@@ -324,15 +338,38 @@ fn download_with(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(f64),
 ) -> Result<PathBuf> {
+    let mut cut_off = false;
     // How often each piece the site may lack couldn't be got.
     let mut lacking = HashMap::new();
     let mut count = None;
+    // What the section before lacked.
+    let mut before: Option<section::Missing> = None;
     loop {
         let ran = run(yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress)?;
         if ran.ended_well {
             // The printed path is the reliable way to find the file; if it got lost,
             // the finished download is still the one file named after `out_stem`.
-            return ran.file.or_else(|| finished_file(out_stem)).context("yt-dlp finished without producing a file");
+            let file = ran.file.or_else(|| finished_file(out_stem));
+            let file = file.context("yt-dlp finished without producing a file")?;
+            let Some(missing) = wanted.section().and_then(|length| ran.heard.missing(&file, length)) else {
+                return Ok(file);
+            };
+            eprintln!("{} came in with some missing: {missing:?}", tools::shown(&file));
+            if before.as_ref().is_some_and(|before| missing.is_the_sites(before)) {
+                return Ok(file);
+            }
+            // Or it would be used as it is the next time.
+            crate::fresh::remove(&file)?;
+            if before.replace(missing).is_some() {
+                bail!(CUT_OFF);
+            }
+            continue;
+        }
+        if ran.heard.cut_off() {
+            if std::mem::replace(&mut cut_off, true) {
+                bail!(CUT_OFF);
+            }
+            continue;
         }
         // Said only as pieces come in, which none may the second time.
         count = ran.pieces.or(count);
@@ -354,6 +391,9 @@ fn download_with(
     }
 }
 
+/// The message when a section's download breaks off partway each time.
+const CUT_OFF: &str = "The download was cut off partway. Check your internet connection and try again.";
+
 /// What a run of yt-dlp came to.
 struct Ran {
     ended_well: bool,
@@ -363,6 +403,8 @@ struct Ran {
     log: Vec<String>,
     /// How many pieces the file it was downloading comes in, if it does.
     pieces: Option<u32>,
+    /// What ffmpeg said, downloading a section.
+    heard: section::Heard,
 }
 
 /// Runs yt-dlp once for `download`.
@@ -416,11 +458,12 @@ fn run(
             .arg(format!("*{start:.3}-{end:.3}"))
             .arg("--downloader-args")
             .arg(format!(
-                "ffmpeg_i:-protocol_whitelist {} -format_whitelist {},hls -codec_whitelist {},{}",
+                "ffmpeg_i:-protocol_whitelist {} -format_whitelist {},hls -codec_whitelist {},{} {}",
                 section_protocols(std::env::var_os("http_proxy").as_deref()),
                 tools::FFMPEG_FORMATS,
                 tools::FFMPEG_AUDIO,
-                tools::FFMPEG_PICTURE
+                tools::FFMPEG_PICTURE,
+                section::OPTIONS
             ))
             // (From the VOD's start there's nothing before to drop, and the
             // copy, which can only start at a keyframe, would lose the first
@@ -435,13 +478,10 @@ fn run(
     // A section is downloaded by ffmpeg, which yt-dlp reports nothing of until
     // it's done; its progress is gauged from the part files' growth against
     // the size the stream's bitrate makes of its length.
-    let section = match wanted {
-        Wanted::Section { start, end, .. } => {
-            cmd.args(["--print", &format!("before_dl:{RATE}%(tbr)s")]);
-            Some(end - start)
-        }
-        _ => None,
-    };
+    let section = wanted.section();
+    if section.is_some() {
+        cmd.args(["--print", &format!("before_dl:{RATE}%(tbr)s")]);
+    }
     let mut expected: Option<f64> = None;
     cmd.args(["-N", "8", "--no-mtime", "--newline", "--progress"])
         .args(["--progress-template", &template])
@@ -467,6 +507,7 @@ fn run(
     let mut file = None;
     let mut log = Vec::new();
     let mut count = None;
+    let mut heard = section::Heard::default();
     loop {
         // Wake regularly so a stop takes effect even while yt-dlp is quiet.
         let line = match rx.recv_timeout(tools::STOP_POLL) {
@@ -502,6 +543,10 @@ fn run(
             if said.parent() == out_stem.parent() && said.is_file() {
                 file = Some(said);
             }
+        } else if let Some(said) = section::said(&line).filter(|_| section.is_some()) {
+            // Not kept: a stream with something wrong in it can have it say
+            // so of each frame.
+            heard.hear(said);
         } else {
             log.push(line);
         }
@@ -509,7 +554,7 @@ fn run(
     for r in readers {
         let _ = r.join();
     }
-    Ok(Ran { ended_well: child.wait()?.success(), file, log, pieces: count })
+    Ok(Ran { ended_well: child.wait()?.success(), file, log, pieces: count, heard })
 }
 
 /// Whether a file `has` seconds long, meant to be `of` seconds, lacks some:
