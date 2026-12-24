@@ -560,6 +560,25 @@ fn an_edit_rendered_again_has_a_video_after_a_power_cut() {
     assert!(video_of(&next, edit_id).is_file(), "the library names a video that's gone");
 }
 
+/// ... and that video whole: the one before goes only once the new one is on
+/// the disk itself (clips.rs `flush_make`).
+#[test]
+fn an_edit_rendered_again_has_its_video_whole_after_a_power_cut() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    let before = rendered_now(&app, edit_id);
+    add_piece(&app, edit_id, vod.id);
+    let cut = PowerCut::coming(&app.paths());
+    let video = rendered_now(&app, edit_id);
+    assert!(!before.exists(), "the video it had before is still there to go back to");
+    let folder = app.kill();
+    cut.reaches(&video);
+    cut.strikes();
+    let next = TestApp::on(folder);
+    assert!(Media::read(&video_of(&next, edit_id)).is_some(), "the edit's video isn't whole");
+}
+
 /// … but one another app was given stays, under the name it was given or,
 /// on a disk that takes no hard links, itself; as does a file of the user's
 /// put in that folder (CHANGELOG.md, 0.4.0, the same bullet: "unless you

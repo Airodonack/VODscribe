@@ -1555,6 +1555,50 @@ fn a_clip_made_again_has_a_file_after_a_power_cut() {
     assert_eq!(pills(&next, vod.id), [clip.id], "off its bar");
 }
 
+/// ... and that file whole: the one before goes only once the new one is on
+/// the disk itself (clips.rs `flush_make`: "a power cut within the half minute
+/// the system may take to write `out` out left the clip with neither").
+#[test]
+fn a_clip_made_again_has_its_file_whole_after_a_power_cut() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let cut = PowerCut::coming(&app.paths());
+    let again = resize(&app, clip.id, "0:10", "0:15");
+    assert!(!file_of(&clip).exists(), "the file it had before is still there to go back to");
+    let folder = app.kill();
+    cut.reaches(&file_of(&again));
+    cut.strikes();
+    let next = TestApp::on(folder);
+    assert!(Media::read(&file_of(&next.made(clip.id))).is_some(), "the clip's file isn't whole");
+}
+
+/// A clip's file still listed as being replaced at a start goes only once the
+/// new one is on the disk itself, so a power cut then leaves the clip its file
+/// whole too (clips.rs `let_go_replaced`: "The new one is flushed first").
+#[test]
+fn a_clip_s_file_replaced_as_the_app_was_killed_goes_once_the_new_one_is_on_the_disk() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let recorded = Gate::new();
+    crate::files::holds_replaced(&app.paths(), &recorded);
+    app.invoke("set_clip_range", json!({ "id": clip.id, "start": 10.0, "end": 15.0 })).unwrap();
+    recorded.reached();
+    let folder = Folder::new();
+    crate::files::copy_as_killed(&app.paths(), &folder.paths());
+    recorded.open();
+    let cut = PowerCut::coming(&folder.paths());
+    let next = TestApp::on(folder);
+    let file = file_of(&next.made(clip.id));
+    assert!(!next.paths().clip_make(clip.id, 1, "mp4").exists(), "the file it replaced is still there to go back to");
+    let folder = next.kill();
+    cut.reaches(&file);
+    cut.strikes();
+    let last = TestApp::on(folder);
+    assert!(Media::read(&file_of(&last.made(clip.id))).is_some(), "the clip's file isn't whole");
+}
+
 /// A power cut just after a cut clip, pasted, is let go of (at the next copy,
 /// or at the start after the app quit), or after a quit that leaves it for
 /// that start, leaves the clip on the bar with its file, the pasted one: what

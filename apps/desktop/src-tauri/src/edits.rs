@@ -279,6 +279,7 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
     // (A test holds it here, as a cut's end: its render over, not yet recorded.)
     #[cfg(test)]
     crate::testkit::cut_ended(&out);
+    let on_disk = result.is_ok() && crate::clips::flush_make(app, id, &out);
     let mut db = state.db.lock().unwrap();
     // The file this render replaces: the one it has now, not the one it had
     // as the render began. Deleted and brought back by undo meanwhile, under
@@ -315,7 +316,7 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
     // it was handed out by stay, and so does that video itself if it was what
     // went: none is `replacing` then).
     if let Some(old) = before.filter(|_| recorded && replacing.is_some()) {
-        db = crate::clips::let_go_make(app, db, id, &old, replacing.take())?;
+        db = crate::clips::let_go_make(app, db, id, &old, replacing.take(), on_disk)?;
     }
     drop(replacing);
     emit(app, &db, id);

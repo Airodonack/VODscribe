@@ -653,27 +653,34 @@ pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, db: &Db) -> Result<()
 /// was killed, as `let_go_make` would have: only a file named for that clip
 /// (`Paths::is_clip_make`), and only if the library has the new one, as it was
 /// made, or one that replaced that (`Replaced::is_by`, `later`). If it was
-/// killed before the new one was recorded, this is still the clip's.
+/// killed before the new one was recorded, this is still the clip's. The new
+/// one is flushed first, as it was made perhaps while the disk was failing
+/// (`flush_make`); false if it still is, and this one stays listed.
 fn let_go_replaced(
     paths: &vodscribe_core::Paths,
     db: &Db,
     replaced: &crate::files::Replaced,
     later: &[crate::files::Replaced],
-) {
+) -> bool {
     let id = replaced.clip;
     let now = db.edit(id, ClipEncoding::default()).ok().flatten().and_then(|e| e.file_path).map(PathBuf::from);
     let name = |file: &Path| file.file_name().unwrap_or_default().to_ascii_lowercase();
     let old = replaced.path();
-    if !vodscribe_core::Paths::is_clip_make(id, old)
-        || !now.is_some_and(|now| name(&now) != name(old) && replaced.is_by(&now, later))
-    {
-        return;
+    let Some(now) = now.filter(|now| {
+        vodscribe_core::Paths::is_clip_make(id, old) && name(now) != name(old) && replaced.is_by(now, later)
+    }) else {
+        return true;
+    };
+    if let Err(e) = vodscribe_core::db::flush_file(&now) {
+        eprintln!("clip {id}: the file it had stays for now: {e:#}");
+        return false;
     }
     if replaced.names && db.clip_handed_out(id).is_ok_and(|out| !out) {
         delete_names(paths, id, replaced.path());
     }
     delete_file(replaced.path());
     let _ = std::fs::remove_dir(paths.clip_names(id));
+    true
 }
 
 /// What's left of clip `id`'s files once it's gone: its own file (`file`)
@@ -733,6 +740,27 @@ fn names_go(app: &AppHandle, db: &Db, id: i64) -> Result<bool> {
     Ok(!db.clip_handed_out(id)? && !app.state::<AppState>().clips.is_giving(id))
 }
 
+/// Has `out`, the file just made for clip (or edit) `id`, on the disk itself
+/// if it replaces one of the app's own, before the library is told of it: that
+/// one is deleted then (`let_go_make`), and a power cut within the half minute
+/// the system may take to write `out` out left the clip with neither. False if
+/// it isn't there: the disk failed, or there's none to replace, which nothing
+/// need wait for. It waits for the disk as long as what's left of the file
+/// takes to write, so on the clips' queue's own thread, the library let go of.
+pub(crate) fn flush_make(app: &AppHandle, id: i64, out: &Path) -> bool {
+    let state = app.state::<AppState>();
+    let had = state.db.lock().unwrap().edit(id, ClipEncoding::default());
+    let had = had.ok().flatten().and_then(|e| e.file_path);
+    if !had.is_some_and(|had| own_file(&state.paths, &had) && Path::new(&had) != out) {
+        return false;
+    }
+    let flushed = vodscribe_core::db::flush_file(out);
+    if let Err(e) = &flushed {
+        eprintln!("clip {id}: its new file isn't on the disk yet: {e:#}");
+    }
+    flushed.is_ok()
+}
+
 /// Clip (or edit) `id`'s make `old`, its file before the one just made
 /// (`cut`, `edits::render_edit`), deleted, with the names it was handed out
 /// by unless another app may have one: one took a name of the clip
@@ -743,29 +771,31 @@ fn names_go(app: &AppHandle, db: &Db, id: i64) -> Result<bool> {
 /// good, as it deletes only its current make's (`let_go_files`). Under the
 /// library's lock, as the drags name them (`hand_out_made`).
 ///
-/// Only once the new make's record is on the disk (`db::flush`): a power cut
-/// that undid it would leave the clip with the file deleted here, and it would
-/// go from its bar as one whose file was deleted (`forget_gone_clips`). The
-/// library (`db`, its lock) is let go of meanwhile, and given back held. If
-/// the disk fails, `old` stays listed as `replacing` has it, for the next
-/// start to delete.
+/// Only once the new make is on the disk (`on_disk`, as `flush_make` had it),
+/// and then its record (`db::flush`): a power cut that undid that would leave
+/// the clip with the file deleted here, and it would go from its bar as one
+/// whose file was deleted (`forget_gone_clips`). The library (`db`, its lock)
+/// is let go of meanwhile, and given back held. If the disk fails, `old` stays
+/// listed as `replacing` has it, for the next start to delete.
 pub(crate) fn let_go_make<'a>(
     app: &'a AppHandle,
     db: MutexGuard<'a, Db>,
     id: i64,
     old: &str,
     replacing: Option<crate::files::Replacing>,
+    on_disk: bool,
 ) -> Result<MutexGuard<'a, Db>> {
     let state = app.state::<AppState>().inner();
     let names = names_go(app, &db, id)?;
     drop(db);
-    let flushed = vodscribe_core::db::flush(&state.paths);
+    let flushed = on_disk.then(|| vodscribe_core::db::flush(&state.paths));
     let db = state.db.lock().unwrap();
     // (A test holds it here, to see what a crash at this moment leaves.)
     #[cfg(test)]
     crate::files::replaced_held(Path::new(old));
-    if let Err(e) = flushed {
-        eprintln!("clip {id}: the file it had stays for now: {e:#}");
+    if !matches!(flushed, Some(Ok(()))) {
+        let why = flushed.and_then(Result::err).map(|e| format!(": {e:#}")).unwrap_or_default();
+        eprintln!("clip {id}: the file it had stays for now{why}");
         if let Some(replacing) = replacing {
             replacing.keep_listed();
         }
@@ -966,6 +996,7 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     // (A test holds it here, its encode over and the clip not yet recorded.)
     #[cfg(test)]
     crate::testkit::cut_ended(&out);
+    let on_disk = result.is_ok() && flush_make(app, id, &out);
     let mut db = state.db.lock().unwrap();
     // The file this make replaces: the one the clip has now, not the one it
     // had as the cut began. Deleted and brought back by undo meanwhile, under
@@ -1004,7 +1035,7 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     // and so does that file itself if it was what went: none is `replacing`
     // then).
     if let Some(old) = old.filter(|_| recorded && replacing.is_some()) {
-        db = let_go_make(app, db, id, &old, replacing.take())?;
+        db = let_go_make(app, db, id, &old, replacing.take(), on_disk)?;
     }
     drop(replacing);
     if recorded && result.is_ok() && !vod.audio_only {

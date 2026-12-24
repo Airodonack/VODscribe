@@ -320,16 +320,19 @@ pub(crate) fn any_replaced(paths: &vodscribe_core::Paths) -> bool {
 
 /// At start, after `keep_leftovers_in`: `settle` is given each file that was
 /// being replaced when the app was killed, if it's still the file listed, with
-/// the entries listed after it (`Replaced::is_by`).
-pub(crate) fn settle_replaced(paths: &vodscribe_core::Paths, settle: impl Fn(&Replaced, &[Replaced])) {
+/// the entries listed after it (`Replaced::is_by`), and says whether it's done
+/// with it. If it isn't with one, all stay listed for the next start: those
+/// listed after it say what came after it.
+pub(crate) fn settle_replaced(paths: &vodscribe_core::Paths, settle: impl Fn(&Replaced, &[Replaced]) -> bool) {
     let replaced = with_leftovers(Some(&paths.clips()), |l| l.replaced.clone());
+    let mut done = true;
     for (i, file) in replaced.iter().enumerate() {
         if Leftover::of(file.path()).as_ref() == Some(&file.file) {
-            settle(file, &replaced[i + 1..]);
+            done &= settle(file, &replaced[i + 1..]);
         }
     }
     // Only now, so a start killed meanwhile leaves them for the next.
-    if !replaced.is_empty() {
+    if done && !replaced.is_empty() {
         with_leftovers(Some(&paths.clips()), |l| {
             l.replaced.clear();
             l.save();
