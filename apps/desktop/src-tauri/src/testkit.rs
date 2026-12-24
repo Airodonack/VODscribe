@@ -595,8 +595,13 @@ impl TestApp {
 
     /// The computer has no yt-dlp: neither the app's own (the fake's file
     /// gone) nor one on the PATH (none of the computer's is found: `on`), as
-    /// before setup has downloaded it. Till the app starts again.
+    /// before setup has downloaded it. Till the app starts again. It goes
+    /// with the queue held, as clear_cache deletes it: a look for the next
+    /// request that had found it (worker.rs `next_job`) is over first, so a
+    /// link asked for after this waits.
     pub(crate) fn lacks_yt_dlp(&self) {
+        let state = self.state();
+        let (_held, _) = state.worker.hold_starts();
         std::fs::remove_file(self.yt_dlp.path()).unwrap();
     }
 

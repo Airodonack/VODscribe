@@ -962,6 +962,35 @@ fn an_app_finds_only_the_programs_its_test_gives_it() {
     assert_eq!(gpu, json!({ "name": "NVIDIA GeForce RTX 4070", "total_mb": 12282, "free_mb": 11000 }));
 }
 
+/// yt-dlp goes (`TestApp::lacks_yt_dlp`) only between the queue's looks for
+/// its next request, never in the middle of one: a look that had found it
+/// there would take a link asked for after it went, and fail it, where the
+/// app has it wait (worker.rs `next_job`). A command held with the queue
+/// locked stands for the look.
+#[test]
+fn yt_dlp_goes_only_between_the_queues_looks() {
+    let app = TestApp::new();
+    let look = Gate::new();
+    app.state().worker.holds_next_control(&look);
+    let handle = app.handle().clone();
+    let looking = std::thread::spawn(move || {
+        handle.state::<AppState>().worker.control(0, crate::worker::Stop::Pause, || Ok(())).unwrap()
+    });
+    look.reached();
+    let yt_dlp = app.yt_dlp.path().to_path_buf();
+    // A moment for it to go in, if it didn't wait.
+    let there = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let there = yt_dlp.is_file();
+        look.open();
+        there
+    });
+    app.lacks_yt_dlp();
+    assert!(there.join().unwrap(), "gone in the middle of a look");
+    looking.join().unwrap();
+    assert!(!app.yt_dlp.path().is_file());
+}
+
 /// The app's quit stops the GPU add-on's download as the process's end
 /// stops the real one's, its thread ended once `quit` returns and the
 /// library's writes stopped first (`stop_tracked`): what it had stays, as
