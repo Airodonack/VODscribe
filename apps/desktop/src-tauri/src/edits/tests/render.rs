@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use vodscribe_core::settings::{ClipCodec, ClipQuality};
 use vodscribe_core::testkit::{Gate, Media, eventually};
 
-use crate::testkit::{LetGo, Receiver, TestApp};
+use crate::testkit::{Folder, LetGo, Receiver, TestApp};
 
 /// Edit `id` as the library's list has it (`list_edits`).
 fn edit(app: &TestApp, id: i64) -> Value {
@@ -293,7 +293,7 @@ fn stop_on_an_edit_rendered_before_leaves_its_video_as_it_was() {
     halfway.open();
     rendered(&app, edit_id);
     as_it_was("stopped as it rendered");
-    // Waiting its turn behind another, then stopped.
+    // Waiting its turn behind another, then stopped, or canceled in the list.
     let halfway = held_halfway(&app, other);
     render(&app, edit_id);
     stop(&app, edit_id);
@@ -384,6 +384,168 @@ fn an_edit_renamed_and_rendered_again_keeps_the_video_dragged_into_another_app()
     assert_eq!(std::fs::read(given).ok(), Some(was.clone()), "the file another app took went with the render");
     app.invoke("delete_edit", json!({ "id": edit_id })).unwrap();
     assert_eq!(std::fs::read(given).ok(), Some(was), "the file another app took went with its edit");
+}
+
+/// The app killed the moment edit `id`'s new video is recorded, rendered
+/// again, before the one it replaces is deleted; then started again.
+fn killed_replacing_the_video(app: &TestApp, id: i64) -> TestApp {
+    TestApp::on(left_replacing_the_video(app, id))
+}
+
+/// The library as that leaves it, before the next start.
+fn left_replacing_the_video(app: &TestApp, id: i64) -> Folder {
+    let recorded = Gate::new();
+    crate::files::holds_replaced(&app.paths(), &recorded);
+    render(app, id);
+    recorded.reached();
+    let folder = Folder::new();
+    crate::files::copy_as_killed(&app.paths(), &folder.paths());
+    recorded.open();
+    folder
+}
+
+/// Killed between recording an edit's new video and deleting the one it
+/// replaces, the app deletes that one at its next start, the name it was
+/// shown by with it, and keeps the new one (CHANGELOG.md, 0.4.0: "Files you
+/// made and no longer use don't pile up": "an edit's when it's renamed and
+/// rendered again"; clips.rs `replacing`).
+#[test]
+fn a_video_replaced_as_the_app_was_killed_goes_at_the_next_start() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    rendered_now(&app, edit_id);
+    // Dragged out and called off: a name of it no app took.
+    app.invoke("drag_edit", json!({ "id": edit_id, "drag": 1 })).unwrap();
+    app.drags().last().let_go(LetGo::CalledOff);
+    app.drag_ended();
+    add_piece(&app, edit_id, vod.id);
+    let next = killed_replacing_the_video(&app, edit_id);
+    let video = video_of(&next, edit_id);
+    let name = video.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(name, format!("{edit_id}-2.mp4"), "not the new video");
+    assert_eq!(renders_of(&next, edit_id), [name], "the video it replaced stayed");
+    let names = std::fs::read_dir(next.paths().clip_names(edit_id)).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(names, 0, "the name of the video it replaced stayed");
+}
+
+/// … but one another app was given stays, under the name it was given or,
+/// on a disk that takes no hard links, itself; as does a file of the user's
+/// put in that folder (CHANGELOG.md, 0.4.0, the same bullet: "unless you
+/// dragged that file into another app"; clips.rs `tidy_at_start`: "Nothing
+/// else in the clips folder is touched").
+#[test]
+fn a_file_given_away_or_the_user_s_own_stays_after_the_app_was_killed_replacing_it() {
+    for links in [true, false] {
+        let app = TestApp::new();
+        if !links {
+            app.takes_no_hard_links();
+        }
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+        let video = rendered_now(&app, edit_id);
+        let given = if links {
+            let given = dragged_onto(&app, edit_id, Receiver::taking_files("Kdenlive"));
+            given.first().expect("given nothing").clone()
+        } else {
+            // As a drag notes it where no name could be made (`edits::taken`).
+            app.db().hand_out_clip_file(edit_id).unwrap();
+            video
+        };
+        let was = std::fs::read(&given).unwrap();
+        let theirs = app.paths().clips().join(format!("{edit_id}-7.mp4"));
+        std::fs::write(&theirs, b"the user's own").unwrap();
+        add_piece(&app, edit_id, vod.id);
+        let next = if links {
+            killed_replacing_the_video(&app, edit_id)
+        } else {
+            // Its own file itself given, nothing is deleted to be held at.
+            rendered_now(&app, edit_id);
+            let folder = Folder::new();
+            crate::files::copy_as_killed(&app.paths(), &folder.paths());
+            TestApp::on(folder)
+        };
+        let there = |file: &Path| next.paths().clips().join(file.strip_prefix(app.paths().clips()).unwrap());
+        assert_eq!(std::fs::read(there(&given)).ok(), Some(was), "links {links}: the file another app has went");
+        assert!(there(&theirs).is_file(), "links {links}: the user's own file went");
+    }
+}
+
+/// Killed just before its new video is recorded, an edit keeps the one it
+/// has: the library still says that's its own (clips.rs `let_go_replaced`:
+/// "If it was killed before the new one was recorded, this is still the
+/// clip's").
+#[test]
+fn an_edit_s_video_stays_when_the_app_was_killed_before_a_new_one_was_recorded() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    let video = rendered_now(&app, edit_id);
+    let folder = Folder::new();
+    let new = app.paths().clip_make(edit_id, 2, "mp4");
+    std::fs::write(&new, b"the new video").unwrap();
+    let replacing = crate::files::replacing(edit_id, &video, &new, true);
+    crate::files::copy_as_killed(&app.paths(), &folder.paths());
+    drop(replacing);
+    assert!(folder.paths().leftovers().is_file(), "not listed as it's replaced");
+    let next = TestApp::on(folder);
+    assert!(video_of(&next, edit_id).is_file(), "its video went");
+    assert!(!next.paths().leftovers().exists(), "still listed once settled");
+}
+
+/// A new video left empty (the power cut before its bytes were on the disk)
+/// lets the one it replaced go at no start: that's the only whole one
+/// (files.rs `Replaced::is_by`: "unchanged, and not left empty as a power
+/// cut may leave one"). Nor does a list that doesn't say which file was
+/// replacing it (`Replaced`: "An entry without it lets nothing go").
+#[test]
+fn a_replaced_video_stays_unless_the_one_listed_as_replacing_it_is_there_whole() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    for how in ["empty", "empty as listed", "not listed"] {
+        let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+        rendered_now(&app, edit_id);
+        add_piece(&app, edit_id, vod.id);
+        let folder = left_replacing_the_video(&app, edit_id);
+        let (old, new) = (folder.paths().clip_make(edit_id, 1, "mp4"), folder.paths().clip_make(edit_id, 2, "mp4"));
+        assert!(old.is_file() && new.is_file(), "{how}: not killed in between");
+        let list = folder.paths().leftovers();
+        let mut listed: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+        if how == "not listed" {
+            listed[0].as_object_mut().unwrap().remove("by").expect("the new file isn't listed");
+        } else {
+            std::fs::write(&new, b"").unwrap();
+        }
+        if how == "empty as listed" {
+            let modified = std::fs::metadata(&new).unwrap().modified().unwrap();
+            listed[0]["by"]["size"] = json!(0);
+            listed[0]["by"]["modified"] = json!(modified);
+        }
+        std::fs::write(&list, serde_json::to_vec(&listed).unwrap()).unwrap();
+        let next = TestApp::on(folder);
+        assert!(old.is_file(), "{how}: the only whole video went");
+        assert!(!next.paths().leftovers().exists(), "{how}: still listed once settled");
+    }
+}
+
+/// A list that has one edit's video as another's being replaced (the
+/// library's from elsewhere, say) lets it go at no start: only a file of the
+/// clip it names goes (clips.rs `let_go_replaced`: "only a file named for
+/// that clip").
+#[test]
+fn an_edit_s_video_listed_as_another_s_being_replaced_stays() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let one = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    let other = app.edit_of(&[(vod.id, 30.0, 40.0)]);
+    let (video, theirs) = (rendered_now(&app, one), rendered_now(&app, other));
+    let folder = Folder::new();
+    let replacing = crate::files::replacing(one, &theirs, &video, true);
+    crate::files::copy_as_killed(&app.paths(), &folder.paths());
+    drop(replacing);
+    let next = TestApp::on(folder);
+    assert!(video_of(&next, other).is_file(), "the other edit's video went");
+    assert!(video_of(&next, one).is_file(), "its own went");
 }
 
 /// A rendered edit shows as changed since it was rendered once its video

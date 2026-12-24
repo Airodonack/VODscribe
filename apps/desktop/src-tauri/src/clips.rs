@@ -524,20 +524,44 @@ pub(crate) fn own_file(paths: &vodscribe_core::Paths, file: &str) -> bool {
     Path::new(file).starts_with(paths.clips())
 }
 
-/// What the clips' files need at start, before any is made: the clips made
+/// What the clips' files need at start, before any is made: the files the
+/// app couldn't delete when it last ran tried again, kept in the library's
+/// folder from now (`files::keep_leftovers_in`), and one it was replacing
+/// when it was killed let go of (`let_go_replaced`); then the clips made
 /// only to be dragged out, and those a cut held when the app last stopped,
 /// forgotten, the names they were handed out by kept for whoever took them
-/// (`let_go_files`); then the files the app couldn't delete when it last
-/// ran tried again, kept in the library's folder from now
-/// (`files::keep_leftovers_in`). Nothing else in the clips folder is
+/// (`let_go_files`). Nothing else in the clips folder is
 /// touched: a file no clip here has may be a library's that 0.7.2 set
 /// aside, leaving its clips here.
 pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, db: &Db) -> Result<()> {
+    crate::files::keep_leftovers_in(paths);
+    // Before the clips are forgotten: the library says which file each has.
+    crate::files::settle_replaced(paths, |file| let_go_replaced(paths, db, file));
     for (id, file, handed_out) in db.forget_hidden_clips()? {
         let_go_files(paths, id, file.as_deref(), handed_out);
     }
-    crate::files::keep_leftovers_in(paths);
     Ok(())
+}
+
+/// Lets go of `replaced`, a file a clip's new one was replacing when the app
+/// was killed, as `let_go_make` would have: only a file named for that clip
+/// (`Paths::clip_make`), and only if the library has the new one, as it was
+/// made (`Replaced::is_by`). If it was killed before the new one was
+/// recorded, this is still the clip's.
+fn let_go_replaced(paths: &vodscribe_core::Paths, db: &Db, replaced: &crate::files::Replaced) {
+    let id = replaced.clip;
+    let now = db.edit(id, ClipEncoding::default()).ok().flatten().and_then(|e| e.file_path).map(PathBuf::from);
+    let name = |file: &Path| file.file_name().unwrap_or_default().to_ascii_lowercase();
+    let old = name(replaced.path()).to_string_lossy().into_owned();
+    let its_own = old.split(['-', '.']).next() == Some(id.to_string().as_str());
+    if !its_own || !now.is_some_and(|now| name(&now) != *old && replaced.is_by(&now)) {
+        return;
+    }
+    if replaced.names && db.clip_handed_out(id).is_ok_and(|out| !out) {
+        delete_names(paths, id, replaced.path());
+    }
+    delete_file(replaced.path());
+    let _ = std::fs::remove_dir(paths.clip_names(id));
 }
 
 /// What's left of clip `id`'s files once it's gone: its own file (`file`)
@@ -572,6 +596,31 @@ fn delete_names(paths: &vodscribe_core::Paths, id: i64, file: &Path) {
     }
 }
 
+/// Lists `old`, the file clip (or edit) `id` has, as being replaced by `by`,
+/// the one just made (whole: ffmpeg is done, and nothing writes to it from
+/// here), before that's recorded: the app killed before `old` is deleted
+/// (`let_go_make`) deletes it at its next start (`let_go_replaced`), where
+/// nothing else would tell it from a file to keep. Held till it's deleted.
+/// None for one that itself went to another app, which stays.
+pub(crate) fn replacing(
+    app: &AppHandle,
+    db: &Db,
+    id: i64,
+    old: &str,
+    by: &Path,
+) -> Result<Option<crate::files::Replacing>> {
+    if db.clip_file_handed_out(id)? {
+        return Ok(None);
+    }
+    Ok(Some(crate::files::replacing(id, Path::new(old), by, names_go(app, db, id)?)))
+}
+
+/// Whether the names clip (or edit) `id` was handed out by go with its file:
+/// no other app took one, and no drag is handing them out now.
+fn names_go(app: &AppHandle, db: &Db, id: i64) -> Result<bool> {
+    Ok(!db.clip_handed_out(id)? && !app.state::<AppState>().clips.is_giving(id))
+}
+
 /// Clip (or edit) `id`'s make `old`, its file before the one just made
 /// (`cut`, `edits::render_edit`), deleted, with the names it was handed out
 /// by unless another app may have one: one took a name of the clip
@@ -582,8 +631,11 @@ fn delete_names(paths: &vodscribe_core::Paths, id: i64, file: &Path) {
 /// good, as it deletes only its current make's (`let_go_files`). Under the
 /// library's lock, as the drags name them (`hand_out_made`).
 pub(crate) fn let_go_make(app: &AppHandle, db: &Db, id: i64, old: &str) -> Result<()> {
+    // (A test holds it here, to see what a crash at this moment leaves.)
+    #[cfg(test)]
+    crate::files::replaced_held(Path::new(old));
     let state = app.state::<AppState>();
-    if !db.clip_handed_out(id)? && !state.clips.is_giving(id) {
+    if names_go(app, db, id)? {
         delete_names(&state.paths, id, Path::new(old));
     }
     delete_file(old);
@@ -726,6 +778,8 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     // its id, it has none yet; the one it had went with the delete, or stayed
     // for the app that took it.
     let before = db.clip(id)?.and_then(|c| c.file_path);
+    let old = before.filter(|p| own_file(&state.paths, p) && result.is_ok() && Path::new(p) != out);
+    let replacing = old.as_deref().map(|old| replacing(app, &db, id, old, &out)).transpose()?;
     let recorded = match &result {
         // Deleted as ffmpeg ended, too late for its stop: nothing to record,
         // and what it's made of now can't be asked (`status_once_made`).
@@ -757,14 +811,14 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     // Its file in the format before goes (those it was handed out by stay,
     // and so does that file itself if it was what went: the new one is the
     // app's own).
-    let old = before.as_deref().filter(|p| own_file(&state.paths, p));
-    if let Some(old) = old.filter(|p| recorded && result.is_ok() && Path::new(p) != out) {
+    if let Some(old) = old.filter(|_| recorded) {
         if db.clip_file_handed_out(id)? {
             db.take_back_clip(id)?;
         } else {
-            let_go_make(app, &db, id, old)?;
+            let_go_make(app, &db, id, &old)?;
         }
     }
+    drop(replacing);
     if recorded && result.is_ok() && !vod.audio_only {
         drop(db);
         let made = clips::thumbnail(&ffmpeg, &out, &thumb_path(app, id));

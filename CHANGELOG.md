@@ -22,6 +22,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Stopping a render keeps the last one. An edit rendered before showed as not rendered, without its video to drag out or show, until it was rendered again.
   - One-piece edits go by their title. Dragged out or shown in its folder, such an edit's video was named for its VOD and range instead.
   - Clips deleted while finishing leave nothing. A clip deleted just as its file was finished kept that file in the library's folder for good.
+  - Replaced files go after a crash. A crash just as a clip or edit was made again could leave its old file in the library's folder for good.
   - Paused requests show their whole waveform. A request paused or failed after its audio came showed levels only up to where it stopped.
   - VODscribe starts on a newer library. A library a later version changed no longer keeps it from opening, and it says what doesn't work.
   - Unreadable settings are kept, not overwritten. A settings file that can't be read is set aside beside your library, and VODscribe says so.

@@ -186,6 +186,8 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
     // its id, it has none yet; the one it had went with the delete, or stayed
     // for the app that took it.
     let before = db.edit(id, ClipEncoding::default())?.and_then(|e| e.file_path);
+    let before = before.filter(|p| result.is_ok() && crate::clips::own_file(&state.paths, p) && Path::new(p) != out);
+    let replacing = before.as_deref().map(|old| crate::clips::replacing(app, &db, id, old, &out)).transpose()?;
     match &result {
         Ok(_) => {
             db.set_edit_render(id, ClipStatus::Ready, Some(&path), None, version)?;
@@ -199,20 +201,20 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
     if result.is_ok() && db.revision(id)?.is_none() {
         crate::files::delete_file(&out);
     }
-    // The video made before in the other format goes (the names it was
+    // The video rendered before goes (the names it was
     // handed out by stay, and so does that video itself if it was what went:
     // the new one is the app's own).
     // Only if the new one was recorded: an edit deleted as its render ended
     // has let go of its files already, the one another app took kept.
     let recorded = result.is_ok() && db.revision(id)?.is_some();
-    let before = before.filter(|p| crate::clips::own_file(&state.paths, p));
-    if let Some(old) = before.filter(|p| recorded && Path::new(p) != out) {
+    if let Some(old) = before.filter(|_| recorded) {
         if db.clip_file_handed_out(id)? {
             db.edit_handed_out(id, true)?;
         } else {
             crate::clips::let_go_make(app, &db, id, &old)?;
         }
     }
+    drop(replacing);
     emit(app, &db, id);
     // The render may have been what held files deleted meanwhile.
     crate::files::delete_leftovers();

@@ -194,3 +194,25 @@ fn a_path_about_to_be_written_is_no_longer_left_to_delete() {
     delete_leftovers();
     assert!(file.is_file(), "the file written anew was deleted");
 }
+
+/// A file listed as being replaced isn't one a version before 0.7.4 reads as
+/// left to delete: it would delete it whatever the library says
+/// (`Replaced`: "under another name than a `Leftover`'s"). This version
+/// reads it back as it was.
+#[test]
+fn a_file_being_replaced_is_not_read_as_one_left_to_delete() {
+    let dir = vodscribe_core::testkit::TempDir::new("files-replaced");
+    let (clips, store) = (dir.join("clips"), dir.join("leftovers.json"));
+    let file = made(&dir, "clips/5-1.mp4", "clip");
+    let mut running = Leftovers::default();
+    running.keep_in(store.clone(), &clips);
+    running.replacing(5, &file, &made(&dir, "clips/5-2.mp4", "clip made again"), true);
+    let kept = std::fs::read(&store).unwrap();
+    assert!(serde_json::from_slice::<Vec<Leftover>>(&kept).is_err(), "read as one to delete");
+    let mut next = Leftovers::default();
+    next.keep_in(store.clone(), &clips);
+    assert!(file.is_file(), "deleted before the library was asked");
+    assert_eq!(next.replaced, running.replaced);
+    next.no_longer_replacing(&file);
+    assert!(!store.exists(), "still listed");
+}

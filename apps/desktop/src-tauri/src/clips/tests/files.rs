@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use vodscribe_core::db::Vod;
 use vodscribe_core::testkit::{Gate, Media, eventually, yt_dlp};
 
-use crate::testkit::{TestApp, at};
+use crate::testkit::{Folder, TestApp, at};
 
 // The bar, its history and the files a clip leaves, as the page and the
 // file manager see them.
@@ -1198,6 +1198,61 @@ fn a_file_that_could_not_be_deleted_goes_at_the_next_start() {
     assert!(!stuck.exists(), "left after the next start");
     assert!(rewritten.is_file(), "a file written anew at its path deleted");
     assert!(next.listed().is_empty() && !store.exists(), "still listed");
+}
+
+/// Killed between recording a clip's new file and deleting the one it
+/// replaces, the app deletes that one at its next start, and keeps the new
+/// one (clips.rs: "a clip whose range or encoding changes is made again as a
+/// new file, and the one before goes unless another app was given it").
+#[test]
+fn a_clip_s_file_replaced_as_the_app_was_killed_goes_at_the_next_start() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let recorded = Gate::new();
+    crate::files::holds_replaced(&app.paths(), &recorded);
+    app.invoke("set_clip_range", json!({ "id": clip.id, "start": 10.0, "end": 15.0 })).unwrap();
+    recorded.reached();
+    let folder = Folder::new();
+    crate::files::copy_as_killed(&app.paths(), &folder.paths());
+    recorded.open();
+    let next = TestApp::on(folder);
+    let file = file_of(&next.made(clip.id));
+    assert_eq!(file, next.paths().clip_make(clip.id, 2, "mp4"), "not the new file");
+    assert!(file.is_file(), "the new file went");
+    assert!(!next.paths().clip_make(clip.id, 1, "mp4").exists(), "the file it replaced stayed");
+}
+
+/// A clip's file listed as being replaced, killed before its new one was
+/// recorded, then given itself to another app (on a disk that takes no hard
+/// links) and the clip made again by 0.7.3, which leaves the list be: the
+/// next start of this version leaves it to that app (files.rs `Replaced`:
+/// "it goes then only if the library has the one that was replacing it";
+/// CHANGELOG.md, 0.7.3 Fixes: "A file another app took stays.").
+#[test]
+fn a_file_listed_as_replaced_then_given_away_stays_at_the_next_start() {
+    let app = TestApp::new();
+    app.takes_no_hard_links();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let file = file_of(&clip);
+    // Killed as its second make was about to be recorded: what the list said.
+    let unrecorded = app.paths().clip_make(clip.id, 2, "mp4");
+    std::fs::write(&unrecorded, b"never recorded").unwrap();
+    let replacing = crate::files::replacing(clip.id, &file, &unrecorded, true);
+    let list = std::fs::read(app.paths().leftovers()).unwrap();
+    drop(replacing);
+    std::fs::remove_file(&unrecorded).unwrap();
+    // 0.7.3's part, as this version does it too.
+    assert_eq!(app.dragged_out(&clip), file, "a name of it was given, not itself");
+    let again = file_of(&resize(&app, clip.id, "0:10", "0:15"));
+    assert!(again != file && file.is_file(), "not made again beside the one given");
+    let folder = Folder::new();
+    crate::files::copy_as_killed(&app.paths(), &folder.paths());
+    std::fs::write(folder.paths().leftovers(), list).unwrap();
+    let next = TestApp::on(folder);
+    assert!(next.paths().clip_make(clip.id, 1, "mp4").is_file(), "the file another app has went");
+    assert_eq!(file_of(&next.made(clip.id)), next.paths().clip_make(clip.id, 2, "mp4"));
 }
 
 /// The list of files left to delete is read from the library's folder, so a
