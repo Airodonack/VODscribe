@@ -291,7 +291,7 @@ pub fn section_for(name: &str) -> Option<i64> {
     let (_, rest) = name.split_once('.')?;
     let path = Path::new(name);
     let (vod_id, from, to) = section_of(path).filter(|_| is_section(path))?;
-    let named = vod_id > 0 && to - from >= 1.0 && ["mkv", "part.mkv", ASIDE].contains(&rest);
+    let named = vod_id > 0 && to - from >= 1.0 && ["mkv", MOVING, ASIDE].contains(&rest);
     named.then_some(vod_id)
 }
 
@@ -377,14 +377,32 @@ pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) 
 /// What a section `tidy` takes out of use has after its stem.
 const ASIDE: &str = "part.gone";
 
+/// What a section being moved into place has after its stem (the desktop's
+/// footage.rs `ensure_as`).
+const MOVING: &str = "part.mkv";
+
 /// Deletes the sections in `dir` that `tidy` took out of use and a quit or a
 /// crash left undeleted: plain files named exactly as it names a section's,
 /// and nothing else.
 pub fn delete_left_aside(dir: &Path) {
+    delete_left(dir, ASIDE);
+}
+
+/// Deletes the sections in `dir` a quit or a crash left on their way into
+/// place, perhaps copied in part: nothing looks for them, and one needed is
+/// downloaded again. As `delete_left_aside` does, and only at the start,
+/// before any section is moved.
+pub fn delete_left_moving(dir: &Path) {
+    delete_left(dir, MOVING);
+}
+
+/// Deletes the plain files in `dir` named exactly as a section with `end`
+/// after its stem.
+fn delete_left(dir: &Path, end: &str) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let named = section_of(&entry.path()).is_some_and(|(vod_id, from, to)| {
-            let name = format!("{}.{ASIDE}", section_stem(vod_id, from, to));
+            let name = format!("{}.{end}", section_stem(vod_id, from, to));
             entry.file_name().to_str().is_some_and(|n| n == name)
         });
         // (Not a link: `file_type` doesn't follow one.)

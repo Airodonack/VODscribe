@@ -1505,13 +1505,18 @@ fn word_emotes(name: &str) -> bool {
     of && (name.ends_with(".json") || name.ends_with(".part"))
 }
 
-/// A clip's file still being written: an encode's or a copy's
-/// (`.<name>.part`, and an encode's `.<name>.chapters`), or a link being put
-/// in place (`<clip>.settling`).
+/// A clip's file still being written (`being_made`), or a link being put in
+/// place (`<clip>.settling`).
 fn unfinished_clip(name: &str, next: i64) -> bool {
-    let encoding = name.strip_suffix(".part").or_else(|| name.strip_suffix(".chapters"));
-    let stem = encoding.and_then(|n| n.strip_prefix('.')).and_then(|n| n.split('.').next());
-    stem.is_some_and(|stem| is_make(stem, next)) || settling(name, next)
+    being_made(name, next) || settling(name, next)
+}
+
+/// What an encode or a copy writes a clip's file to until it's whole
+/// (`.<name>.part`), or the chapters an encode reads (`.<name>.chapters`).
+pub(crate) fn being_made(name: &str, next: i64) -> bool {
+    let of = name.strip_suffix(".part").or_else(|| name.strip_suffix(".chapters"));
+    let stem = of.and_then(|n| n.strip_prefix('.')).and_then(|n| n.split('.').next());
+    stem.is_some_and(|stem| is_make(stem, next))
 }
 
 /// Whether `stem` is a clip's file's: `<clip>`, or `<clip>-<make>`

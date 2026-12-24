@@ -614,7 +614,8 @@ pub(crate) fn own_file(paths: &vodscribe_core::Paths, file: &str) -> bool {
 /// forgotten, the names they were handed out by kept for whoever took them
 /// (`let_go_files`), but for one a paste left waiting still needs
 /// (`clipboard::hold_for_pastes`). What old clips' files are of is noted
-/// (`Db::know_old_cuts`). Nothing else in the clips folder is
+/// (`Db::know_old_cuts`). What clips being made had written goes
+/// (core clips.rs `delete_left`). Nothing else in the clips folder is
 /// touched: a file no clip here has may be a library's that 0.7.2 set
 /// aside, leaving its clips here.
 ///
@@ -626,6 +627,13 @@ pub(crate) fn own_file(paths: &vodscribe_core::Paths, file: &str) -> bool {
 /// needs.
 pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, db: &Db) -> Result<()> {
     crate::files::keep_leftovers_in(paths);
+    // Not through a link, where another copy of VODscribe may be making clips.
+    let folder = paths.clips();
+    if crate::receive::own_folder(&folder)
+        && let Ok(next) = db.next_clip_id()
+    {
+        vodscribe_core::clips::delete_left(&folder, next);
+    }
     if (crate::files::any_replaced(paths) || db.has_hidden_clips()?)
         && let Err(e) = vodscribe_core::db::flush(paths)
     {

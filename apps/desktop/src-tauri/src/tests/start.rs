@@ -102,6 +102,53 @@ fn at_start_footage_a_quit_left_downloading_goes() {
     assert!(!downloaded.exists(), "a section downloaded into the work folder was kept");
 }
 
+/// "And those on their way from there into the folder they're kept in" go
+/// too, and nothing else there does (lib.rs `tidy_at_start`; core footage.rs
+/// `delete_left_moving`: "nothing looks for them, and one needed is
+/// downloaded again").
+#[test]
+fn at_start_footage_a_quit_left_on_its_way_into_place_goes() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("twitch", "2901646294", "Day 3", 600.0);
+    let folder = app.quit();
+    let kept = folder.paths().source_footage();
+    let stem = vodscribe_core::footage::section_stem(vod.id, 60.0, 120.0);
+    let moving = kept.join(format!("{stem}.part.mkv"));
+    let others = [format!("{stem}.mkv"), "holiday.part.mkv".into(), "7-0-060000.part.mkv".into()].map(|n| kept.join(n));
+    write(&[&moving, &others[0], &others[1], &others[2]]);
+    let _app = TestApp::on(folder);
+    assert!(!moving.exists(), "a section on its way into place was kept");
+    let gone: Vec<_> = others.iter().filter(|file| !file.exists()).collect();
+    assert!(gone.is_empty(), "not the start's to delete: {gone:?}");
+}
+
+/// What a clip being made when the app ended had written goes at the start,
+/// its chapters too: one made just for a drag is "forgotten by then" and
+/// never made again (clips.rs `tidy_at_start`; core clips.rs `delete_left`:
+/// "plain files named as theirs until they're whole"). A clip's own file
+/// stays, as do a file of another name and one of a clip this library hasn't
+/// had, which may be another library's.
+#[test]
+fn at_start_what_a_clip_being_made_had_written_goes() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let folder = app.quit();
+    let clips = folder.paths().clips();
+    let next = library_of(&folder).next_clip_id().unwrap();
+    let id = clip.id;
+    let left = [format!(".{id}-2.mp4.part"), format!(".{id}-2.mp4.chapters"), format!(".{id}.m4a.part")]
+        .map(|name| clips.join(name));
+    let others = [format!(".{next}-1.mp4.part"), ".notes.part".into()].map(|name| clips.join(name));
+    write(&[&left[0], &left[1], &left[2], &others[0], &others[1]]);
+    let _app = TestApp::on(folder);
+    let kept: Vec<_> = left.iter().filter(|file| file.exists()).collect();
+    assert!(kept.is_empty(), "left in the clips folder: {kept:?}");
+    let own = PathBuf::from(clip.file_path.expect("made"));
+    let gone: Vec<_> = others.iter().chain([&own]).filter(|file| !file.is_file()).collect();
+    assert!(gone.is_empty(), "not the start's to delete: {gone:?}");
+}
+
 /// "Files a quit (or a crash) left being received from another app's drop"
 /// go at the start: part files, whose drop is gone, the folders an archive
 /// manager saved into first, and a file received whole that can't be added

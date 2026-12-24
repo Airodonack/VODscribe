@@ -328,6 +328,12 @@ fn tidy_at_start(paths: &Paths, db: &Db) -> Vec<(i64, f64, f64)> {
     vodscribe_core::deps::tidy(&paths.bin());
     // Footage sections a quit (or a crash) left downloading or downloaded in the work folder.
     let sections = footage::tidy_work(&paths.work());
+    // And those on their way from there into the folder they're kept in (not
+    // through a link, where the files would be the user's).
+    let kept = paths.source_footage();
+    if receive::own_folder(&kept) {
+        vodscribe_core::footage::delete_left_moving(&kept);
+    }
     storyboards::tidy(&paths.storyboards());
     // Only tidying from here, so a library that can't be read isn't a
     // reason not to start.

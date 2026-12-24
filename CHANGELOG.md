@@ -170,6 +170,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Replaced files go after a crash. A crash just as a clip or edit was made again could leave its old file in the library's folder for good.
   - Clips survive an update on Windows. A clip or edit being made as VODscribe updated itself could fail after the restart; now it's made again.
   - Remade clips survive a power cut. A clip or edit made again just before one could be left with neither its new file nor the old.
+  - Unfinished files go after a crash. What was made of a clip being dragged out, or fetched for one, could stay in the library's folder for good.
   - Failed copies in Dolphin leave nothing. A clip whose copy into a folder was cut short, by a full disk or by quitting, left a hidden file there.
   - A crash no longer mislabels videos. A crash just as a clip or edit was finished could show it as changed since when it wasn't, or as up to date when it wasn't.
   - Paused requests show their whole waveform. A request paused or failed after its audio came showed levels only up to where it stopped.

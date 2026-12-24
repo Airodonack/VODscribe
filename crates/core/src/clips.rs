@@ -366,6 +366,22 @@ pub fn cut(
     tools::encode(cmd, &part, out, length, cancel, progress, "the clip")
 }
 
+/// Deletes what clips being made when the app ended had written in `dir`, the
+/// clips folder: plain files named as theirs until they're whole (`cut`,
+/// `render::render`), for a clip below `next` (`Db::next_clip_id`). Only
+/// before any clip is made: one made again writes its own anew, and one made
+/// just for a drag, forgotten by then, never is.
+pub fn delete_left(dir: &Path, next: i64) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let named = entry.file_name().to_str().is_some_and(|name| crate::erase::being_made(name, next));
+        // (Not a link: `file_type` doesn't follow one.)
+        if named && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Copies `source`'s picture and sound, `length` seconds, into an MP4 at
 /// `out` as they are (nothing encoded again: a minute's work is seconds),
 /// reporting progress from 0 to 1: a VOD's video downloaded as a Matroska
