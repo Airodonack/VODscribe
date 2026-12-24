@@ -385,6 +385,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Busy disks freeze VODscribe less often. Every change waited for the disk to finish writing, which could stop the window for seconds; now few do.
   - License notices cover the transcription worker. The libraries inside it were left out, and a few of the window's own code.
   - Power cuts no longer spoil downloads. The speech model or a program downloaded just before one could be damaged, and was taken as good until Repair.
+  - Removing VODs no longer stalls VODscribe. With many long videos in the library, everything waited for seconds.
   - Fetching chat no longer slows VODscribe. With millions of messages in the library, each new VOD's chat held it up for seconds.
   - Clips load faster in big libraries. With thousands of VODs, each one was slow to look up.
 

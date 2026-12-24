@@ -389,6 +389,26 @@ fn a_vod_removed_with_its_video_while_its_storyboard_is_made_waits_for_it() {
     assert!(!kept.exists(), "its video stays");
 }
 
+/// Deleting a VOD's storyboards reads no other VOD's (storyboards.rs
+/// `delete`: "which it opens only if it must"). The other's is a pipe
+/// nothing writes to, so opening it waits for good.
+#[cfg(unix)]
+#[test]
+fn a_removed_vods_storyboards_are_deleted_without_reading_the_others() {
+    let dir = vodscribe_core::testkit::TempDir::new("storyboards-unread");
+    let [gone, other] = [1, 2].map(|id| dir.join(format!("{id}-0123456789abcdef.sb")));
+    std::fs::write(&gone, b"pictures").unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&other).status().unwrap().success());
+    let (done, deleted) = std::sync::mpsc::channel();
+    let folder = dir.to_path_buf();
+    std::thread::spawn(move || {
+        delete(&folder, |vod, _| vod == 1);
+        done.send(()).unwrap();
+    });
+    assert!(deleted.recv_timeout(Duration::from_secs(60)).is_ok(), "it reads the other VOD's");
+    assert!(!gone.exists());
+}
+
 /// Deleting a VOD's kept video deletes the storyboard of that file (the
 /// video's gone), and a storyboard of its other files stays (storyboards.rs
 /// `forget_gone`: "Deletes VOD `id`'s storyboards of files no longer here

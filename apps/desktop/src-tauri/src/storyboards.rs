@@ -331,19 +331,21 @@ pub(crate) fn remove(app: &AppHandle, id: i64) {
 pub(crate) fn forget_gone(app: &AppHandle, id: i64) {
     let state = app.state::<AppState>();
     state.storyboards.stop(id);
-    delete(&dir(app), |vod, board| vod == id && board.is_none_or(|b| !Path::new(&b.fingerprint.path).is_file()));
+    let gone = |b: Storyboard| !Path::new(&b.fingerprint.path).is_file();
+    delete(&dir(app), |vod, file| vod == id && Storyboard::open(file).ok().is_none_or(gone));
     // Again, though the one stopped may not have let go yet.
     state.storyboards.jobs.push_once(id, |&j| j == id);
 }
 
 /// Deletes the storyboards in `dir` that `which` picks, by their VOD and
-/// what they are (None: unreadable).
-fn delete(dir: &Path, which: impl Fn(i64, Option<&Storyboard>) -> bool) {
+/// their file, which it opens only if it must: a long video's is megabytes,
+/// and a removal has the library held.
+fn delete(dir: &Path, which: impl Fn(i64, &Path) -> bool) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(vod) = vod_of(&name) else { continue };
-        if which(vod, Storyboard::open(&entry.path()).ok().as_ref()) {
+        if which(vod, &entry.path()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -363,8 +365,8 @@ pub(crate) fn sweep(app: &AppHandle) {
     #[cfg(test)]
     crate::testkit::sweep_read(app);
     let named: HashSet<PathBuf> = library.iter().flat_map(|&id| recorded(&state.db.lock().unwrap(), id)).collect();
-    delete(&dir(app), |vod, board| {
-        let gone = |b: &Storyboard| {
+    delete(&dir(app), |vod, file| {
+        let gone = |b: Storyboard| {
             let path = Path::new(&b.fingerprint.path);
             // One the library doesn't name any more (a section, the file a
             // clip had before) is needed by nothing if it isn't there.
@@ -378,7 +380,7 @@ pub(crate) fn sweep(app: &AppHandle) {
         // added since: asked again now. Ids are never used again, so one
         // not there now is gone for good.
         let erased = || !library.contains(&vod) && matches!(state.db.lock().unwrap().vod(vod), Ok(None));
-        board.is_none_or(gone) || erased()
+        Storyboard::open(file).ok().is_none_or(gone) || erased()
     });
     for vod in vods {
         let id = vod.id;
