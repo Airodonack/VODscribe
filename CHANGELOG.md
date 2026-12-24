@@ -313,6 +313,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A VODscription that worked says so. With a full disk, one already in your library could be reported as failed.
   - VODscriptions taken down aren't offered. The gift button of one no longer published stayed on its VOD.
   - Added back VODs offer their VODscription. One removed while an edit used it came back without its VODscription's chapters, yet was said to have the latest.
+  - Added back VODs show no old cast. One removed with its video and added again could keep its VODscription's cast and activity until a restart.
   - Errors say VODscription, not annotations. The ones shown when a VODscription can't be used named it differently from the rest of VODscribe.
   - Typing no longer accepts a VODscription. Its offer came with Use selected, so a Space or Enter meant for what you were typing pressed it.
   - Don't ask again keeps your answer. After Use, closing a VODscription's offer while it was fetched saved Don't use it instead.
