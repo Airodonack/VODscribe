@@ -11,6 +11,7 @@ const fakes = {
   "./api": `export const api = globalThis.fake.api;
     export const events = {
       dragEnded: async (cb) => (globalThis.fake.listeners.add(cb), () => globalThis.fake.listeners.delete(cb)),
+      dragLetGo: async (cb) => (globalThis.fake.letGoListeners.add(cb), () => globalThis.fake.letGoListeners.delete(cb)),
       dragMaking: async (cb) => (globalThis.fake.makingListeners.add(cb), () => globalThis.fake.makingListeners.delete(cb)),
     };
     export const thumbUrl = async () => null;`,
@@ -90,6 +91,16 @@ const fake = {
    */
   ended: (e, drag = fake.numbers.at(-1)) => {
     for (const cb of [...fake.listeners]) cb({ drag, ...e });
+  },
+  /** What the page listens with for drags let go on another app ("drag-let-go"). @type {Set<(drag: unknown) => void>} */
+  letGoListeners: new Set(),
+  /**
+   * The system's drag numbered `drag` (the last asked for, unless said) was
+   * let go on another app, its end still to come.
+   * @param {unknown} [drag]
+   */
+  letGo: (drag = fake.numbers.at(-1)) => {
+    for (const cb of [...fake.letGoListeners]) cb(drag);
   },
   /** What the page listens with for drags let go on another app while still being made ("drag-making"). @type {Set<(e: unknown) => void>} */
   makingListeners: new Set(),
@@ -241,6 +252,7 @@ const {
   backOver,
   backLeft,
   backDropped,
+  draggingOut,
   dragEditOut,
   madeAsWanted,
   CODEC_NAMES,
@@ -287,6 +299,7 @@ function reset() {
   fake.toasts.length = 0;
   fake.dropped.length = 0;
   fake.listeners.clear();
+  fake.letGoListeners.clear();
   fake.makingListeners.clear();
   fake.numbers.length = 0;
   fake.beforeMade = true;
@@ -1203,4 +1216,70 @@ test("a drag's own files coming back are not added to the library", async () => 
 test("a carried stretch is said as its length then its times", () => {
   assert.equal(stretchSaid(60, 65), "0:05  1:00–1:05");
   assert.equal(stretchSaid(3725, 3785), "1:00  1:02:05–1:03:05");
+});
+
+/** How a drag ends that another app took. */
+const took = { delivered: true, failed: null, finished_only: false, receiver: null };
+
+// (0.6.0: "drop files and links anywhere" adds them; dragout.ts `letGoElsewhere`.)
+test("clips let go on another app: other files dropped in are heard while they're still on their way, their own aren't", async () => {
+  reset();
+  const files = pair().map((c) => ({ ...c, status: "ready", file_path: `/clips/${c.id}.mp4` }));
+  const done = carriedSet(true, async () => files);
+  move(120, 120);
+  move(0, 300);
+  await done;
+  under = editRow(7);
+  backOver(150, 300);
+  fake.letGo(-1);
+  assert.equal(draggingOut(), true, "let go of by another drag's");
+  fake.letGo();
+  assert.equal(draggingOut(), false, "files dropped in go unheard till the drag is over");
+  assert.equal(fake.edits.dropTarget, null, "still shown over the edit");
+  assert.ok(isOutgoing(["/clips/3/Clip.mp4"]), "a clip of its own would be added");
+  backDropped(150, 300);
+  assert.deepEqual(fake.added, [], "what's with the other app was dropped here too");
+  await tick();
+  assert.deepEqual(fake.deleted, [], "forgotten while the other app takes them");
+  fake.ended(took);
+  await tick();
+  assert.deepEqual(fake.deleted, [3, 4]);
+  assert.equal(fake.letGoListeners.size, 0, "still listening for it");
+});
+
+test("clips let go on another app leave the window to the drag begun since", async () => {
+  reset();
+  const first = carriedSet(true, async () => pair());
+  move(120, 120);
+  move(0, 300);
+  await first;
+  const other = fake.numbers.at(-1);
+  const next = carriedSet(true, async () => pair());
+  move(120, 120);
+  move(0, 300);
+  await next;
+  fake.letGo(other);
+  assert.equal(draggingOut(), true, "the second drag's files coming back would be added");
+  fake.letGo();
+  assert.equal(draggingOut(), false);
+  fake.ended(took, other);
+  fake.ended(took);
+  await tick();
+});
+
+test("a carry begun once a clip was let go on another app keeps its lit place as that drag ends", async () => {
+  reset();
+  const first = carriedSet(true, async () => pair());
+  move(120, 120);
+  move(0, 300);
+  await first;
+  fake.letGo();
+  const next = carried(5);
+  under = editRow(7);
+  move(200, 200);
+  assert.equal(fake.edits.dropTarget, 7);
+  fake.ended(took);
+  assert.equal(fake.edits.dropTarget, 7, "the edit under what's carried no longer shows it");
+  up(200, 200);
+  await next;
 });

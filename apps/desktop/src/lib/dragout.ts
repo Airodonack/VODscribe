@@ -62,8 +62,9 @@ const FLY_MS = 150;
  *  dropped back on the window (Library.svelte). */
 let outgoing: { file: string; names: string }[] = [];
 
-/** While a clip's file is being dragged out (until the system's drag is
- *  over): brought back over the window, it isn't something dropped in to add. */
+/** While a clip's file is being dragged out (until it's let go on another
+ *  app, or the system's drag is over): brought back over the window, it isn't
+ *  something dropped in to add. */
 let out = false;
 /** The number the last drag of clips out was given; `numbered`, the last
  *  given any drag out (an edit's too), so each hears its own end. */
@@ -164,6 +165,7 @@ async function dragOut(
   const mine = (drags = ++numbered);
   const own = back;
   let stop: (() => void) | undefined;
+  let stopLetGo: (() => void) | undefined;
   let stopMaking: (() => void) | undefined;
   // What's said of it while it's still being made (`making`), till it's over.
   let told: number | undefined;
@@ -177,6 +179,7 @@ async function dragOut(
       else handing.delete(c.id);
     }
     stop?.();
+    stopLetGo?.();
     stopMaking?.();
     if (told !== undefined) toast.drop(told);
     if (end?.failed) clips.error = `Couldn't make the clip: ${end.failed}`;
@@ -198,11 +201,7 @@ async function dragOut(
     // Made only for this: forgotten (the file stays, if it was handed out);
     // unless it was brought back and dropped on the clip bar, which keeps it.
     else if (!own?.kept) list.forEach(forgetHidden);
-    // (A later one, on screen now, can still be brought back over the window.)
-    if (back === own) {
-      back = null;
-      backLeft();
-    }
+    noWayBack(own);
     setTimeout(() => {
       if (mine !== drags) return;
       out = false;
@@ -210,6 +209,7 @@ async function dragOut(
     }, 1000);
   };
   stop = await events.dragEnded(over).catch(() => undefined);
+  stopLetGo = await letGoElsewhere(mine, own);
   // Let go on another app before they're all made: said once.
   stopMaking = await events
     .dragMaking((made) => {
@@ -221,6 +221,7 @@ async function dragOut(
   // never end. Nothing begun; undone as if never asked.
   if (!held()) {
     stop?.();
+    stopLetGo?.();
     stopMaking?.();
     backLeft();
     if (mine === drags) out = false;
@@ -243,6 +244,33 @@ async function dragOut(
   // `start_drag`, said by the result, not an error): a drag that never was.
   if (!began) over();
   return true;
+}
+
+/** A drag out can't be brought back over the window any more, as `own` was
+ *  to (`back`). Not a later one's, on screen now. One with none lit nothing
+ *  up: what's carried by its end, which can be minutes after it was let go,
+ *  is something else. */
+function noWayBack(own: typeof back) {
+  if (!own || back !== own) return;
+  back = null;
+  backLeft();
+}
+
+/**
+ * Once drag `mine` is let go on another app, it can't come back over the
+ * window as `own`, and files dropped there are others', to add: its clips may
+ * be minutes being made or copied yet, and "drag-ended" comes only then.
+ * Unless another drag has begun since, whose window it is. Gives what stops
+ * listening for it.
+ */
+function letGoElsewhere(mine: number, own: typeof back): Promise<(() => void) | undefined> {
+  return events
+    .dragLetGo((drag) => {
+      if (drag !== mine || mine !== drags) return;
+      out = false;
+      noWayBack(own);
+    })
+    .catch(() => undefined);
 }
 
 /** The format clip (or edit) `clip`'s file is in, by its extension. */

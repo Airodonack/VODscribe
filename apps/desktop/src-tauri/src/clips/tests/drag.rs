@@ -49,6 +49,30 @@ fn where_the_system_cannot_wait_a_clip_not_made_is_refused_saying_why() {
     assert_eq!(app.drag_out(&[making.id]), Ok(json!(true)), "the one made");
 }
 
+/// The page hears a clip was let go on another app as that happens, its file
+/// still being made for that app, and not of a drag called off (app clips.rs
+/// `start_drag`: "The page takes other drops from here").
+#[test]
+fn the_page_hears_a_drag_was_let_go_on_another_app_before_its_over() {
+    use crate::testkit::Receiver;
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap();
+    halfway.reached();
+    app.drag_out(&[clip.id]).unwrap();
+    app.drags().last().let_go(LetGo::CalledOff);
+    app.drag_ended();
+    assert!(app.heard("drag-let-go").is_empty(), "called off, it went nowhere");
+    app.drag_out(&[clip.id]).unwrap();
+    app.drags().last().let_go(LetGo::On(Receiver::taking_files("Kdenlive")));
+    assert_eq!(app.heard("drag-let-go"), [json!(2)]);
+    assert_eq!(app.heard("drag-ended").len(), 1, "over with its clip still being made");
+    halfway.open();
+    assert_eq!(app.drag_ended()["delivered"], json!(true));
+}
+
 /// What a drag out of the window comes to, by what was seen of it (app
 /// clips.rs `drag_outcome`; 0.7.1: "Some apps take finished files only. If one
 /// takes nothing or refuses the drop before the clip is made, VODscribe says

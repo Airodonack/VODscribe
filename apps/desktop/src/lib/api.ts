@@ -1138,6 +1138,9 @@ export const events = {
   /** The system's drag of a clip's file (out of the window) is over, dropped or not: once
    *  its files went where it was dropped, or couldn't (`DragEnded`). */
   dragEnded: (cb: (ended: DragEnded) => void) => on<DragEnded>("drag-ended", (e) => cb(e.payload)),
+  /** Drag `drag` (the page's number for it) was let go on another app, which may be
+   *  minutes from having its files yet: the window takes other drops again. */
+  dragLetGo: (cb: (drag: number | null) => void) => on<number | null>("drag-let-go", (e) => cb(e.payload)),
   /** A clip's file being dragged out was let go on another app while `making`
    *  of the drag's clips were still being made (clips.rs `drag_clip`). */
   dragMaking: (cb: (made: DragMaking) => void) => on<DragMaking>("drag-making", (e) => cb(e.payload)),

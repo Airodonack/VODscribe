@@ -57,6 +57,7 @@ const EVENTS: &[&str] = &[
     "clip-progress",
     "clip-removed",
     "drag-ended",
+    "drag-let-go",
     "drag-making",
     "edit",
     "edit-progress",

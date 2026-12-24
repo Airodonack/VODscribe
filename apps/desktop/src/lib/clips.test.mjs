@@ -124,6 +124,7 @@ globalThis.fake = {
     clipProgress: on("clipProgress"),
     clipRemoved: on("clipRemoved"),
     dragEnded: async (/** @type {(e: any) => void} */ cb) => (dragEnds.add(cb), () => dragEnds.delete(cb)),
+    dragLetGo: async () => () => {},
     dragMaking: async () => () => {},
   },
 };

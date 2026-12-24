@@ -2169,7 +2169,8 @@ fn as_file(name: &str, file: &Path) -> String {
 /// it's over (once the files went where they were dropped, or couldn't),
 /// `taken` runs if another app took them, then the page hears "drag-ended"
 /// (`DragEnded`, with the page's `number` for the drag), so what it does next
-/// (deleting a clip made only for the drag) knows. `resolve` watches it for
+/// (deleting a clip made only for the drag) knows; and "drag-let-go", with
+/// that number, as it's let go on another app. `resolve` watches it for
 /// DaVinci Resolve (resolve.rs). `dropped(true)` once it's
 /// let go on another app, `dropped(false)` once it's over; `waited()` once
 /// that app waits for a file still being made (it may be called again). False
@@ -2274,8 +2275,13 @@ fn start_drag(
     let resolve = Arc::new(resolve);
     let watched = resolve.clone();
     let on = move |event| match event {
-        // Let go on another app: listed with the jobs from now, until it's over.
-        Event::LetGo => dropped(true),
+        // Let go on another app: listed with the jobs from now, until it's
+        // over, which may be minutes on, as its files are made or that app
+        // copies them. The page takes other drops from here.
+        Event::LetGo => {
+            dropped(true);
+            crate::page::emit(&told, "drag-let-go", number);
+        }
         // (Off the main thread: the library's lock.)
         Event::Ended(ended) => {
             let failure = ended.failure.map(|failure| match failure {
