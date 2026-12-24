@@ -396,7 +396,8 @@ pub fn download(
 
 /// `download`, with details looked up just now (`fresh`) or a while ago. A
 /// piece refused then may be one whose address has run out, so it isn't gone
-/// past, but refused, for a new look-up to tell.
+/// past, nor taken for the end of a section, but refused, for a new look-up
+/// to tell.
 fn download_with(
     fresh: bool,
     yt_dlp: &YtDlp,
@@ -440,7 +441,7 @@ fn download_with(
                 return Ok(file);
             };
             eprintln!("{} came in with some missing: {missing:?}", tools::shown(&file));
-            if before.as_ref().is_some_and(|before| missing.is_the_sites(before)) {
+            if before.as_ref().is_some_and(|before| missing.is_the_sites(before, fresh)) {
                 return Ok(file);
             }
             // Or it would be used as it is the next time.

@@ -3,7 +3,7 @@
 //! `fetch/tests.rs` has the downloads themselves.
 
 use super::*;
-use crate::testkit::TempDir;
+use crate::testkit::{Media, TempDir};
 
 /// What ffmpeg said, a line each.
 fn heard(lines: &[&str]) -> Heard {
@@ -21,12 +21,7 @@ fn by_words(lines: &[&str]) -> Option<Missing> {
 fn by_length(last: u32, length: f64, lines: &[&str]) -> Option<Missing> {
     let dir = TempDir::new("section");
     let file = dir.join("section.mkv");
-    // A header, and a segment of one cluster at `last` with a frame in it.
-    let mut bytes = vec![0x1A, 0x45, 0xDF, 0xA3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x92];
-    bytes.extend([0x1F, 0x43, 0xB6, 0x75, 0x8D, 0xE7, 0x84]);
-    bytes.extend((last * 1000).to_be_bytes());
-    bytes.extend([0xA3, 0x85, 0x81, 0, 0, 0x80, 0xAA]);
-    std::fs::write(&file, bytes).unwrap();
+    std::fs::write(&file, Media::matroska_to(f64::from(last))).unwrap();
     assert_eq!(crate::mkv::written(&file), Some(f64::from(last)));
     heard(lines).missing(&file, length)
 }
@@ -144,10 +139,11 @@ fn a_section_that_ends_early_is_short() {
 /// often it does (section.rs `Missing::is_the_sites`).
 #[test]
 fn the_same_missing_again_is_the_sites() {
-    let the_sites = |(then, before): (u32, &[&str]), (last, lines): (u32, &[&str])| {
+    let with = |fresh: bool, (then, before): (u32, &[&str]), (last, lines): (u32, &[&str])| {
         let missing = by_length(last, 200.0, lines).unwrap();
-        missing.is_the_sites(&by_length(then, 200.0, before).unwrap())
+        missing.is_the_sites(&by_length(then, 200.0, before).unwrap(), fresh)
     };
+    let the_sites = |before: (u32, &[&str]), now: (u32, &[&str])| with(true, before, now);
     assert!(the_sites((112, &[]), (112, &[])), "it ends there");
     assert!(the_sites((200, &[SKIPS]), (200, &[SKIPS])), "it hasn't got the piece");
     assert!(!the_sites((112, &[]), (150, &[])), "it broke off, elsewhere");
@@ -158,6 +154,11 @@ fn the_same_missing_again_is_the_sites() {
     assert!(!the_sites((112, &[busy, SKIPS]), (112, &[busy, SKIPS])), "it doesn't give the rest now");
     assert!(!the_sites((112, &[gone, busy, SKIPS]), (112, &[gone, busy, SKIPS])), "nor all of it");
     assert!(!the_sites((112, &[SKIPS]), (112, &[SKIPS])), "it doesn't say");
+    let refused = "HTTP error 403 Forbidden";
+    assert!(the_sites((190, &[refused, SKIPS]), (190, &[refused, SKIPS])), "it says so of what it hasn't got");
+    assert!(!with(false, (190, &[refused, SKIPS]), (190, &[refused, SKIPS])), "or its address ran out");
+    assert!(with(false, (190, &[gone, SKIPS]), (190, &[gone, SKIPS])), "404 says so by any address");
+    assert!(!the_sites((112, &[refused, busy, SKIPS]), (112, &[refused, busy, SKIPS])), "nor all of it refused");
     assert!(!the_sites((200, &[RESET]), (200, &[RESET])), "a connection that keeps breaking");
 }
 

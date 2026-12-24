@@ -30,7 +30,7 @@
 //! then with the pieces after it beside, and its place noted ahead of what's
 //! in, both as yt-dlp leaves them (`fetch::pieces`). A section that breaks
 //! off (`cuts_sections`) ends well all the same, ffmpeg saying so if it's
-//! asked to speak (`fetch::section`).
+//! asked to speak (`fetch::section`), and its file tells how far it goes.
 //!
 //! A section is written as ffmpeg is told (`ffmpeg_o:`): without its picture
 //! (`-vn`), and in Matroska from the keyframe before its start, unless what's
@@ -462,7 +462,9 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
         let rate = tbr.map_or("NA".to_string(), |r| r.to_string());
         run.out(&format!("{}\n", print.replace("%(tbr)s", &rate)));
     }
-    if let Some((long, says)) = section.and_then(|_| site.cuts.lock().unwrap().pop_front()) {
+    let cut = section.and_then(|_| site.cuts.lock().unwrap().pop_front());
+    if let Some((long, says)) = &cut {
+        let long = *long;
         media.duration = media.duration.min(long);
         if says.contains("timed out") && !args.iter().any(|a| a.contains("-rw_timeout ")) {
             run.hold(&Gate::new());
@@ -511,6 +513,9 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
         run.out(&format!("[vodscribe] {bytes} {size} NA NA NA\n"));
     }
     media.write(&part);
+    if cut.is_some() && matroska {
+        std::fs::write(&part, [Media::matroska_to(media.duration), media.to_bytes()].concat()).unwrap();
+    }
     if let Err(e) = std::fs::rename(&part, &file) {
         run.err(&format!("ERROR: Unable to rename file: {e}\n"));
         return 1;

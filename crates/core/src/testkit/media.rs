@@ -95,10 +95,23 @@ impl Media {
         format!("{MAGIC}{}\n", serde_json::to_string(self).unwrap()).into_bytes()
     }
 
+    /// As much of a real Matroska file as `mkv::written` reads: a header, and
+    /// a segment of one cluster at `last` seconds with a frame in it. A fake
+    /// one that begins so tells how far it goes.
+    pub fn matroska_to(last: f64) -> Vec<u8> {
+        let mut bytes = vec![0x1A, 0x45, 0xDF, 0xA3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x92];
+        bytes.extend([0x1F, 0x43, 0xB6, 0x75, 0x8D, 0xE7, 0x84]);
+        bytes.extend(((last * 1000.0) as u32).to_be_bytes());
+        bytes.extend([0xA3, 0x85, 0x81, 0, 0, 0x80, 0xAA]);
+        bytes
+    }
+
     /// The fake media file at `path`; None if there's none, or it isn't one.
     pub fn read(path: &Path) -> Option<Self> {
         let bytes = std::fs::read(path).ok()?;
-        let text = std::str::from_utf8(&bytes).ok()?.strip_prefix(MAGIC)?;
+        let real = Media::matroska_to(0.0);
+        let begins = if bytes.starts_with(&real[..4]) { real.len() } else { 0 };
+        let text = std::str::from_utf8(bytes.get(begins..)?).ok()?.strip_prefix(MAGIC)?;
         serde_json::from_str(text).ok()
     }
 

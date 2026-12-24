@@ -432,17 +432,15 @@ fn pieces_the_site_has_not_got_are_gone_past() {
 }
 
 /// Seconds 10 to 40 of the test video, as an edit asks for a stretch.
+fn ten_to_forty(ffmpeg: &Path) -> Wanted<'_> {
+    let (start, end) = (10.0, 40.0);
+    Wanted::Section { selector: "b", ffmpeg, start, end, to_end: false, matroska: true, sound_only: false }
+}
+
+/// Those, downloaded as they were looked up just now.
 fn section(site: &Site) -> Result<PathBuf> {
     let ffmpeg = Ffmpeg::at(site.out.with_file_name("ffmpeg"));
-    let wanted = Wanted::Section {
-        selector: "b",
-        ffmpeg: ffmpeg.path(),
-        start: 10.0,
-        end: 40.0,
-        to_end: false,
-        matroska: true,
-        sound_only: false,
-    };
+    let wanted = ten_to_forty(ffmpeg.path());
     probe(&site.yt_dlp, site.url, &site.info, &AtomicBool::new(false))?;
     download(&site.yt_dlp, &site.info, &site.out, wanted, &AtomicBool::new(false), |_| {})
 }
@@ -561,6 +559,34 @@ fn a_section_whose_last_piece_the_site_has_not_got_is_used() {
     site.fake.cuts_sections(20.0, gone);
     site.fake.cuts_sections(20.0, gone);
     assert_eq!(Media::read(&section(&site).unwrap()).unwrap().duration, 20.0);
+}
+
+/// So is one whose last piece the site refuses, as some do for one they
+/// haven't got (section.rs `Heard::refused`), but only with addresses looked
+/// up just now: with those from a while ago they may have run out, and the
+/// piece is got with new ones (`Missing::is_the_sites`: "that says so only
+/// with addresses looked up just now").
+#[test]
+fn a_section_whose_last_piece_the_site_refuses_is_used_once_looked_up_again() {
+    let site = Site::new("fetch-section-last-refused");
+    let old = format!("{}&session=soured", site.url);
+    let refused = "HTTP error 403 Forbidden\nFailed to open segment 23 of playlist 0\n\
+                   Segment 23 of playlist 0 failed too many times, skipping";
+    let ffmpeg = Ffmpeg::at(site.out.with_file_name("ffmpeg"));
+    for (goes, long) in [(4, 20.0), (2, 30.0)] {
+        let looked_up = yt_dlp::details("youtube", "noa29qsTc4g", &old, "The test video", 70.0);
+        fs::write(&site.info, looked_up.to_string()).unwrap();
+        (0..goes).for_each(|_| site.fake.cuts_sections(20.0, refused));
+        let (wanted, no) = (ten_to_forty(ffmpeg.path()), AtomicBool::new(false));
+        let file = download_or_reprobe(&site.yt_dlp, site.url, &site.info, &site.out, wanted, &no, |_| {}).unwrap();
+        let media = Media::read(&file).unwrap();
+        assert_eq!(
+            (media.duration, media.cut_from),
+            (long, Some((site.url.to_string(), 10.0))),
+            "refused {goes} times"
+        );
+        fs::remove_file(file).unwrap();
+    }
 }
 
 /// A link among a download's files, or where its details are kept (a library

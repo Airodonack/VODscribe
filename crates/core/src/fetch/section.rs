@@ -73,8 +73,11 @@ pub(super) struct Heard {
     /// more of.
     broken: u32,
     /// Whether all it couldn't get isn't there, as the site said each time
-    /// (404, 410); None if it said nothing of the site.
+    /// (404, 410, or 403: `refused`); None if it said nothing of the site.
     gone: Option<bool>,
+    /// The site refused some (403): a few answer so for what they haven't
+    /// got, and all do once the addresses have run out.
+    refused: bool,
     /// It couldn't open the stream, so nothing came in.
     shut_out: bool,
     /// Since when it's known that one broke (`broke_off`).
@@ -96,8 +99,9 @@ impl Heard {
         self.shut_out |= said.starts_with("Error opening input");
         let fails = ["HTTP error ", "Connection to ", "Failed to resolve ", "Stream ends prematurely at "];
         if fails.iter().any(|fails| said.starts_with(fails)) {
-            let gone = said.starts_with("HTTP error 404") || said.starts_with("HTTP error 410");
+            let gone = ["HTTP error 404", "HTTP error 410", "HTTP error 403"].iter().any(|gone| said.starts_with(gone));
             self.gone = Some(gone && self.gone != Some(false));
+            self.refused |= said.starts_with("HTTP error 403");
         }
         self.breaking = breaks(said);
         self.broken += u32::from(self.breaking);
@@ -160,7 +164,7 @@ impl Heard {
         let written = crate::mkv::written(file);
         let short = written.is_some_and(|written| super::is_short(written, length));
         let (broke, gone) = (self.broken > 0, self.gone == Some(true));
-        let missing = Missing { past: self.past, broke, gone, written, short };
+        let missing = Missing { past: self.past, broke, gone, refused: self.refused, written, short };
         (missing.short || missing.broke || !missing.past.is_empty()).then_some(missing)
     }
 }
@@ -199,6 +203,8 @@ pub(super) struct Missing {
     broke: bool,
     /// What it lacks isn't there, by what the site said (`Heard::gone`).
     gone: bool,
+    /// The site refused some of it (`Heard::refused`).
+    refused: bool,
     /// How far it goes, in seconds, if that can be read.
     written: Option<f64>,
     short: bool,
@@ -208,13 +214,15 @@ impl Missing {
     /// Whether that's how the site has it, `before` being what the download
     /// before this one lacked: the same again, and a piece in the middle or
     /// an end that comes early, not a download that broke off. Where ffmpeg
-    /// asked for more after that end, the site must have said there's none.
-    pub fn is_the_sites(&self, before: &Missing) -> bool {
+    /// asked for more after that end, the site must have said there's none; if
+    /// it refused it, that says so only with addresses looked up just now
+    /// (`fresh`).
+    pub fn is_the_sites(&self, before: &Missing, fresh: bool) -> bool {
         let as_long = match (self.written, before.written) {
             (Some(now), Some(then)) => (now - then).abs() <= 1.0,
             (now, then) => now == then,
         };
-        let ends = !self.short || self.past.is_empty() || self.gone;
+        let ends = !self.short || self.past.is_empty() || (self.gone && (fresh || !self.refused));
         !self.broke && as_long && self.past == before.past && ends
     }
 }
