@@ -6,7 +6,7 @@
 // field's. The browser does this by itself only where a press has its
 // default: the timeline and the clip bar take theirs (a drag), so the field
 // kept the focus and the keys. A key typed in a field never reaches the
-// timeline (App.svelte `typing`).
+// timeline (App.svelte `typing`). A middle click pastes in a text field only.
 // Pure: node --test apps/desktop/src/lib/textFocus.test.mjs.
 
 /** What a press or a key needs of an element: `closest`, as the DOM's. */
@@ -52,4 +52,21 @@ export function escapeLetsGoOfText(
   e.preventDefault();
   field.blur();
   return true;
+}
+
+/** The middle button let go on `e.target`, `focused` the page's active
+ *  element. On Linux the web view makes a paste of it wherever it is, unless
+ *  the pointerdown, the pointerup or the mouseup is prevented (the mousedown or
+ *  the click prevented isn't enough): of the text selected last, in a text
+ *  field, but elsewhere the page is handed what Ctrl+C copied, as if by Ctrl+V
+ *  (copyPaste.ts `clipboardPaste`). So only one in the field being written in
+ *  goes on; the click (a link's) comes all the same. For both the pointerup and
+ *  the mouseup: over a disabled button no mouseup comes, and with another
+ *  button held no pointerup. WebKitGTK 2.53.1 to 2.54.1 also crash at one with
+ *  no text selected in any app. */
+export function middlePastesInFieldOnly(
+  e: Pick<MouseEvent, "button" | "preventDefault"> & { target: unknown },
+  focused: Focused | null,
+) {
+  if (e.button === 1 && !(e.target === focused && isTextField(focused))) e.preventDefault();
 }

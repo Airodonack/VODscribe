@@ -60,7 +60,7 @@
   import { pointerAt, selectionKey } from "./bulk";
   import { library as pickedRows } from "./selection.svelte";
   import { clipboardKey, clipboardPaste } from "./copyPaste";
-  import { escapeLetsGoOfText, pressLetsGoOfText } from "./textFocus";
+  import { escapeLetsGoOfText, middlePastesInFieldOnly, pressLetsGoOfText } from "./textFocus";
   import AnnotationsPane from "./AnnotationsPane.svelte";
   import { isShort, shortMode } from "./shortMode.svelte";
   import { canEmbed } from "./embed";
@@ -958,6 +958,8 @@
   ondrop={keepDropsInApp}
   onmousedown={onMouseNav}
   onmouseup={onMouseNav}
+  onpointerupcapture={(e) => DEMO || middlePastesInFieldOnly(e, document.activeElement as HTMLElement | null)}
+  onmouseupcapture={(e) => DEMO || middlePastesInFieldOnly(e, document.activeElement as HTMLElement | null)}
 />
 <svelte:document onpaste={clipboardPaste} />
 

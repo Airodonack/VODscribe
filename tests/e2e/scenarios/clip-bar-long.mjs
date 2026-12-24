@@ -119,6 +119,8 @@ export default {
     const chosen = () =>
       app.js(`return [...document.querySelectorAll(".chip.chosen")].map((c) => c.dataset.clip).join()`);
     await until("a pill picked", async () => (await chosen()) === keep, 5_000);
+    // A paste made of the button's release would bring copied clips (Linux).
+    await app.js(`window.__pastes = 0; window.addEventListener("paste", () => window.__pastes++, true);`);
     if (why)
       await app.js(
         `const el = document.querySelector(arguments[0]);
@@ -143,8 +145,9 @@ export default {
       5_000,
     );
     const after = await app.js(
-      `return { chosen: [...document.querySelectorAll(".chip.chosen")].map((c) => c.dataset.clip).join(), box: !!document.querySelector(".select-box"), carried: !!document.querySelector(".clip-bar .drop") }`,
+      `return { chosen: [...document.querySelectorAll(".chip.chosen")].map((c) => c.dataset.clip).join(), box: !!document.querySelector(".select-box"), carried: !!document.querySelector(".clip-bar .drop"), pastes: window.__pastes }`,
     );
+    if (after.pastes) throw new Error(`the middle drag pasted (${after.pastes} times)`);
     if (after.chosen !== keep) throw new Error(`the middle drag changed what's picked: ${keep} → "${after.chosen}"`);
     if (after.box || after.carried)
       throw new Error(`the middle drag drew a box (${after.box}) or carried a pill (${after.carried})`);

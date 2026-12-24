@@ -194,6 +194,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Moved chapters no longer jump back. In a clip of several pieces open in the editor, one moved with , or . held could go back a few frames.
   - Pasted stretches bring chapters once. One cut out of an edit and pasted back, or put in twice, doubled its chapters and highlights, in the rendered video too.
   - Held keys keep the last move. A cut, chapter or highlight moved with , or . held could be saved some frames short of where it showed.
+  - Middle clicks no longer paste clips. On Linux, one outside a text field, or a drag of the clip bar with the middle button, put in the clips copied last, and could close VODscribe.
   - Late pastes leave other clips picked. Opening another VOD or edit before a paste finished lost the clips picked there.
   - Failed copies keep what was cut. After "Couldn't copy", the clip cut last with Ctrl+X (⌘X) was deleted and couldn't be pasted any more.
   - Undo removes a new edit too. An edit made with New edit, or by a drop on Make new edit, stayed in the library, empty, once what was put in it was undone.

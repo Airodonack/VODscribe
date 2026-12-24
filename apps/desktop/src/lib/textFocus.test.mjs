@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AREAS, escapeLetsGoOfText, isTextField, pressLetsGoOfText } from "./textFocus.ts";
+import { AREAS, escapeLetsGoOfText, isTextField, middlePastesInFieldOnly, pressLetsGoOfText } from "./textFocus.ts";
 
 /**
  * An element inside each of `within` (selectors as the page's: AREAS,
@@ -142,4 +142,28 @@ test("a press in the search's own chips, an editable title or a menu in the main
 
 test("the areas are the elements the page marks as letting go of text", () => {
   assert.equal(AREAS, "[data-press-blurs-text]");
+});
+
+/** Whether the web view is kept from pasting as `button` is let go on `target`, `focused` having the focus.
+ *  @param {number} button @param {unknown} target @param {ReturnType<typeof element> | null} focused */
+const kept = (button, target, focused) => {
+  let prevented = false;
+  middlePastesInFieldOnly({ button, target, preventDefault: () => void (prevented = true) }, focused);
+  return prevented;
+};
+
+// Source: textFocus.ts `middlePastesInFieldOnly`; 0.7.4 Fixes ("Middle clicks no longer paste clips.").
+test("a middle click pastes in the text field it's in, and nowhere else", () => {
+  const search = element([".toolbar", "input"], "search");
+  const bar = element([AREAS]);
+  assert.equal(kept(1, search, search), false, "in the search box");
+  assert.equal(kept(1, bar, null), true, "on the clip bar");
+  assert.equal(kept(1, bar, search), true, "on the clip bar, the search box still focused");
+  assert.equal(kept(1, search, null), true, "let go over the search box after a drag from elsewhere");
+  const slider = element(["input"], "range");
+  assert.equal(kept(1, slider, slider), true, "on a slider");
+});
+
+test("the other buttons' releases are the page's as ever", () => {
+  for (const button of [0, 2, 3, 4]) assert.equal(kept(button, element([AREAS]), null), false, `button ${button}`);
 });

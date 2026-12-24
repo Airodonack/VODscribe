@@ -132,8 +132,9 @@
     if (e.button !== 1 || !strip || (e.target as HTMLElement).closest("input")) return;
     pan = { x: e.clientX, left: strip.scrollLeft };
   }
-  // Not the system's own use of the middle button: scrolling by the
-  // pointer's distance (Windows), or pasting.
+  // Not the system's own use of the middle button, scrolling by the
+  // pointer's distance (Windows). Linux's, pasting, comes as it's let go
+  // (textFocus.ts `middlePastesInFieldOnly`).
   function onBarMouseDown(e: MouseEvent) {
     if (e.button === 1 && !(e.target as HTMLElement).closest("input")) e.preventDefault();
   }
