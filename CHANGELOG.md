@@ -345,6 +345,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Long messages show their reason. A message at the bottom of the window wraps to three lines, and one with Undo stays while the pointer or the keyboard is on it.
   - Screen readers name each row's buttons. A row's buttons come with its title, a layer's with its name, and a site's player is no longer only a frame.
   - Refused actions say why. Try again on a chat, moving a row in the library and checking for VODscriptions didn't, or blamed the connection.
+  - Errors show paths in backups whole. A file in a copy of your home folder on another disk was named as if it were elsewhere.
   - Resuming a finished stretch stops there. A transcription of part of a video, paused just as it finished, went on to the end of the video when resumed.
   - Retry replaces audio that's damaged. A transcription whose downloaded audio couldn't be read failed the same way each time.
   - Stuck transcriptions can be stopped. Pause and Cancel did nothing while the speech model or the video's drive didn't answer, and a model silent for 20 minutes now ends by itself.

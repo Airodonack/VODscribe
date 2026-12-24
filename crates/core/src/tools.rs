@@ -520,7 +520,8 @@ pub fn last_lines(text: &str, n: usize) -> String {
 }
 
 /// `text` (a tool's error lines, which name the files it was given) with
-/// the home folder written `~`, as `shown` writes a path.
+/// the home folder written `~`, as `shown` writes a path: where a path begins
+/// with it, not in another's (`/home/anna`, `/mnt/disk/home/ann`).
 pub fn hide_home(text: &str) -> String {
     let Some(home) = std::env::home_dir().filter(|h| !h.as_os_str().is_empty()) else { return text.into() };
     let home = home.display().to_string();
@@ -529,7 +530,25 @@ pub fn hide_home(text: &str) -> String {
         return text.into();
     }
     // Windows tools may write it either way round.
-    text.replace(home, "~").replace(&home.replace('\\', "/"), "~")
+    write_home(&write_home(text, home), &home.replace('\\', "/"))
+}
+
+/// `text` with `home` written `~` where it's neither the end of a longer path
+/// nor the beginning of a longer name.
+fn write_home(text: &str, home: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in text.match_indices(home) {
+        let after = text[at + home.len()..].trim_start_matches(['.', '-', '_']);
+        let longer = text[..at].ends_with(|c: char| c.is_alphanumeric() || ".-_".contains(c))
+            || after.starts_with(char::is_alphanumeric);
+        if !longer {
+            out.push_str(&text[from..at]);
+            out.push('~');
+            from = at + home.len();
+        }
+    }
+    out + &text[from..]
 }
 
 /// A helper binary shipped next to the running executable, such as the worker.

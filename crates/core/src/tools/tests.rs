@@ -217,6 +217,32 @@ fn a_read_that_failed_is_told_from_a_damaged_files_end() {
     assert!(!reads.iter().any(|said| cut_off(said)));
 }
 
+/// Another path that has the home folder's text in it is told as it is: a
+/// neighbour's folder, a copy on another disk (tools.rs `hide_home`: "where a
+/// path begins with it, not in another's").
+#[test]
+fn only_a_path_that_begins_with_the_home_folder_is_shortened() {
+    let home = std::env::home_dir().unwrap().display().to_string();
+    let home = home.trim_end_matches(['/', '\\']);
+    for other in [
+        format!("{home}a/a.mp4: Invalid data"),
+        format!("{home}-old/a.mp4: Invalid data"),
+        format!("{home}.bak/a.mp4: Invalid data"),
+        format!("/mnt/backup{home}/a.mp4: Invalid data"),
+    ] {
+        assert_eq!(hide_home(&other), other);
+    }
+    for (said, told) in [
+        (format!("'{home}/a.mp4' and {home}/b.mp4"), "'~/a.mp4' and ~/b.mp4"),
+        (format!("file:{home}/a.mp4, file://{home}/a.mp4"), "file:~/a.mp4, file://~/a.mp4"),
+        (format!("Can't write in {home}."), "Can't write in ~."),
+        (format!("{home}: Permission denied"), "~: Permission denied"),
+        (format!("/mnt/backup{home}/a.mp4 to {home}/a.mp4"), format!("/mnt/backup{home}/a.mp4 to ~/a.mp4").as_str()),
+    ] {
+        assert_eq!(hide_home(&said), told);
+    }
+}
+
 /// Installs the latest release into $VODSCRIBE_TEST_BIN_DIR, then again (a no-op).
 #[test]
 #[ignore]
