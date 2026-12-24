@@ -77,8 +77,8 @@ fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
-/// A .tar.xz of `entries`, as BtbN's Linux builds are.
-fn tar_xz_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+/// A tar of `entries`.
+fn tar_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut tar = tar::Builder::new(Vec::new());
     for (path, bytes) in entries {
         let mut header = tar::Header::new_gnu();
@@ -87,10 +87,37 @@ fn tar_xz_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
         header.set_cksum();
         tar.append_data(&mut header, path, *bytes).unwrap();
     }
-    let tar = tar.into_inner().unwrap();
+    tar.into_inner().unwrap()
+}
+
+/// `bytes` as an .xz of one block.
+fn xz_of(bytes: &[u8]) -> Vec<u8> {
     let mut xz = Vec::new();
-    lzma_rs::xz_compress(&mut io::Cursor::new(tar), &mut xz).unwrap();
+    lzma_rs::xz_compress(&mut io::Cursor::new(bytes), &mut xz).unwrap();
     xz
+}
+
+/// A .tar.xz of `entries`, as BtbN's Linux builds are.
+fn tar_xz_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    xz_of(&tar_of(entries))
+}
+
+/// `tar_xz_of`, in blocks that each unpack to `block` bytes, as BtbN's are:
+/// the decoder hands them out whole, so an archive of one can't end partway
+/// through its program. The end of the .xz (its index and footer) is left
+/// out: every block has been handed out by then.
+fn tar_xz_in_blocks(entries: &[(&str, &[u8])], block: usize) -> Vec<u8> {
+    /// The length of an .xz's header, and of its footer.
+    const ENDS: usize = 12;
+    let mut blocks = Vec::new();
+    for piece in tar_of(entries).chunks(block) {
+        let xz = xz_of(piece);
+        let (rest, footer) = xz.split_at(xz.len() - ENDS);
+        let index = 4 * (u32::from_le_bytes(footer[4..8].try_into().unwrap()) as usize + 1);
+        let from = if blocks.is_empty() { 0 } else { ENDS };
+        blocks.extend_from_slice(&rest[from..rest.len() - index]);
+    }
+    blocks
 }
 
 /// A release's archive: its program, the one beside it and its docs.
@@ -237,6 +264,61 @@ fn a_canceled_install_leaves_nothing() {
         assert!(crate::is_canceled(&error), "{when}: {error:#}");
         assert_eq!(files_in(&bin), Vec::<String>::new(), "{when}");
     }
+}
+
+/// A cancel while the program itself is being unpacked installs none of it:
+/// it was cut off there, taken for whole and installed, and every file added
+/// then failed until Repair (CHANGELOG.md, 0.1.3: "Setup and the GPU add-on
+/// downloads have a Cancel button."; deps.rs `write_whole`: "all of it, or an
+/// error"). The cancel comes once the program has begun, wherever it's got to
+/// by then; all of it, installed before the cancel came, is right too.
+#[test]
+fn a_cancel_partway_through_the_program_installs_none_of_it() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let net = Net::new();
+    let program: Vec<u8> = (0..16u32 << 20).map(|i| (i >> 8) as u8).collect();
+    let bytes = tar_xz_in_blocks(&[("ffmpeg-9.9/bin/ffmpeg", &program)], 1 << 20);
+    let dep = dep("ffmpeg", Archive::TarXz, "/bin/ffmpeg", &bytes, &net, &bytes);
+    let dir = crate::TempDir::new("deps-cancel-partway");
+    let bin = dir.join("bin");
+    let new = managed_path(&bin, "ffmpeg").with_extension("new");
+    let (cancel, ended) = (AtomicBool::new(false), AtomicBool::new(false));
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !ended.load(Relaxed) && fs::metadata(&new).map_or(0, |m| m.len()) == 0 {
+                std::thread::yield_now();
+            }
+            cancel.store(true, Relaxed);
+        });
+        let result = install(&dep, &bin, &cancel, |_| {});
+        ended.store(true, Relaxed);
+        result
+    });
+    match result {
+        Ok(path) => assert!(fs::read(path).unwrap() == program, "a piece of the program is installed"),
+        Err(error) => {
+            assert!(crate::is_canceled(&error), "{error:#}");
+            assert_eq!(files_in(&bin), Vec::<String>::new());
+        }
+    }
+}
+
+/// An archive that ends before its program does installs nothing, and the
+/// copy there before stays (deps.rs `write_whole`: "all of it, or an error").
+#[test]
+fn a_program_cut_short_in_its_archive_is_not_installed() {
+    let net = Net::new();
+    let whole = tar_xz_in_blocks(&[("ffmpeg-9.9/bin/ffmpeg", &[7; 1 << 20])], 128 << 10);
+    let cut = &whole[..whole.len() / 2];
+    let dep = dep("ffmpeg", Archive::TarXz, "/bin/ffmpeg", cut, &net, cut);
+    let dir = crate::TempDir::new("deps-cut-short");
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(managed_path(&bin, "ffmpeg"), b"the copy before").unwrap();
+    let error = install(&dep, &bin, &AtomicBool::new(false), |_| {}).unwrap_err().to_string();
+    assert_eq!(error, "A download couldn't be unpacked. Try again.");
+    assert_eq!(fs::read(managed_path(&bin, "ffmpeg")).unwrap(), b"the copy before");
+    assert_eq!(files_in(&bin), [format!("ffmpeg{EXE}")]);
 }
 
 /// A link where a program's download or the program itself is written (a

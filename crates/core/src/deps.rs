@@ -186,7 +186,9 @@ fn unpack(dep: &Dep, archive: &Path, out: &Path, cancel: &AtomicBool) -> Result<
             });
             match index {
                 Some(i) => {
-                    io::copy(&mut zip.by_index(i)?, &mut create_fresh(out)?)?;
+                    let mut program = zip.by_index(i)?;
+                    let size = program.size();
+                    write_whole(&mut program, size, out)?;
                     true
                 }
                 None => false,
@@ -208,7 +210,8 @@ fn unpack(dep: &Dep, archive: &Path, out: &Path, cancel: &AtomicBool) -> Result<
                 let mut entry = entry?;
                 let path = entry.path()?.to_string_lossy().into_owned();
                 if entry.header().entry_type().is_file() && is_member(&path, dep.member) {
-                    io::copy(&mut entry, &mut create_fresh(out)?)?;
+                    let size = entry.size();
+                    write_whole(&mut entry, size, out)?;
                     return Ok(true);
                 }
             }
@@ -217,6 +220,16 @@ fn unpack(dep: &Dep, archive: &Path, out: &Path, cancel: &AtomicBool) -> Result<
     };
     if !found {
         bail!("{} wasn't where expected in its download", dep.name);
+    }
+    Ok(())
+}
+
+/// Writes `program`, an archive's entry of `size` bytes, to `out`: all of it,
+/// or an error. A tar's entry whose archive ends early reads as ended itself.
+fn write_whole(program: &mut impl io::Read, size: u64, out: &Path) -> Result<()> {
+    let written = io::copy(program, &mut create_fresh(out)?)?;
+    if written != size {
+        bail!("A download couldn't be unpacked. Try again.");
     }
     Ok(())
 }
