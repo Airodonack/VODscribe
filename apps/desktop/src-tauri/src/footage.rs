@@ -112,7 +112,7 @@ pub(crate) fn here_only(vod: &Vod) -> bool {
 pub(crate) fn find(app: &AppHandle, db: &Db, vod_id: i64, start: f64, end: f64) -> Option<Source> {
     footage::find(db, &dir(app), vod_id, start, end).ok().flatten().or_else(|| {
         let state = app.state::<AppState>();
-        let source = state.footage.growing.lock().unwrap().as_ref()?.find(vod_id, start, end)?;
+        let source = state.footage.coming(vod_id, start, end)?;
         Some(served(&state, source))
     })
 }
@@ -411,6 +411,12 @@ impl Footage {
         }
     }
 
+    /// The footage of `start`..`end` of VOD `vod_id` in the section
+    /// downloading, if that's in already.
+    fn coming(&self, vod_id: i64, start: f64, end: f64) -> Option<Source> {
+        self.growing.lock().unwrap().as_ref()?.find(vod_id, start, end)
+    }
+
     /// Fetches the footage of each stretch (VOD, start, end) edit `edit`
     /// lacks, after what's asked already; whether any was new: not waiting,
     /// or not asked for this edit.
@@ -480,7 +486,22 @@ pub(crate) fn ensure(
     stop: &AtomicBool,
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<()> {
-    ensure_as(app, vod_id, (start, end), None, stop, progress)
+    ensure_as(app, vod_id, (start, end), None, false, stop, progress)
+}
+
+/// `ensure`, but behind another download it waits only till its footage is
+/// in of that one (`find`), which can be all of a VOD's video, for hours. For
+/// what reads one stretch: in a file still being written, ffmpeg reads from
+/// the start to get to each.
+pub(crate) fn ensure_once_in(
+    app: &AppHandle,
+    vod_id: i64,
+    start: f64,
+    end: f64,
+    stop: &AtomicBool,
+    progress: &(dyn Fn(f64) + Sync),
+) -> Result<()> {
+    ensure_as(app, vod_id, (start, end), None, true, stop, progress)
 }
 
 /// The footage of all of VOD `vod_id` (`duration` long, as its site says)
@@ -493,12 +514,14 @@ pub(crate) fn whole_timeline(app: &AppHandle, db: &Db, vod_id: i64, duration: f6
 }
 
 /// `ensure`, the section's formats chosen by `selector` (yt-dlp's format
-/// selection; None: the Storage height's, `clips::selector`).
+/// selection; None: the Storage height's, `clips::selector`), or in already
+/// of another downloading if `once_in` (`ensure_once_in`).
 pub(crate) fn ensure_as(
     app: &AppHandle,
     vod_id: i64,
     (start, end): (f64, f64),
     selector: Option<&str>,
+    once_in: bool,
     stop: &AtomicBool,
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<()> {
@@ -510,6 +533,11 @@ pub(crate) fn ensure_as(
             Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) if stop.load(Ordering::Relaxed) => {
                 return Err(vodscribe_core::Canceled.into());
+            }
+            Err(std::sync::TryLockError::WouldBlock)
+                if once_in && state.footage.coming(vod_id, start, end).is_some() =>
+            {
+                return Ok(());
             }
             Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
         }

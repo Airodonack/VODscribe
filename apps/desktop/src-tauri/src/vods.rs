@@ -661,7 +661,7 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
         let (start, end) = (row.start.seconds(), row.end.context("A piece without an end.")?.seconds());
         // Before its footage is fetched.
         let encoding = crate::clips::encoding_to_keep(app, ffmpeg, !vod.audio_only)?;
-        crate::footage::ensure(app, vod_id, start, end, stop, &|_| {})?;
+        crate::footage::ensure_once_in(app, vod_id, start, end, stop, &|_| {})?;
         let source = {
             let db = state.db.lock().unwrap();
             crate::footage::find(app, &db, vod_id, start, end).context("Its footage didn't download.")?

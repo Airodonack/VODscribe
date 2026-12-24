@@ -943,7 +943,7 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
         let (source, cut_from) = match source {
             Some(source) => (source, 0.0),
             None => {
-                crate::footage::ensure(app, vod.id, range.0, range.1, stop, &|p| report(p * 0.8))?;
+                crate::footage::ensure_once_in(app, vod.id, range.0, range.1, stop, &|p| report(p * 0.8))?;
                 let db = state.db.lock().unwrap();
                 let source = crate::footage::find(app, &db, vod.id, range.0, range.1);
                 (source.context("Its footage didn't download.")?, 0.8)

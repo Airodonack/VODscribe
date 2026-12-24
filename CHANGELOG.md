@@ -64,6 +64,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - C finds the clip you pasted. After Ctrl+X (⌘X) and Ctrl+V (⌘V), C on that stretch brought back the one you cut as well.
   - Single frames can be removed. In an edit, one frame at 30 fps, or two at 60, stayed when removed, though the cuts around it went.
   - Drops land where you drop them. After the last piece of an opened clip was removed from an edit, what was dropped or moved next went one place off.
+  - Clips don't wait for whole videos. A clip of a VOD whose video was downloading was made only once all of it was in; now its part is enough.
   - Clips from .ts files keep their picture. A clip or edit made from one could have no picture at first, or none at all.
   - Empty clips are no longer made. A clip or edit from a gap in a .ts recording says there's nothing there.
   - Edit pieces keep their length. A piece ending where a screen recording's picture stood still could run on, its last frame held, before the next one.

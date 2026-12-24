@@ -568,6 +568,30 @@ fn how_far_a_download_can_play_is_read_on_from_the_look_before() {
     begun.open();
 }
 
+/// A clip of a VOD whose video is downloading is cut once its stretch is in,
+/// not once all of the video is (footage.rs `ensure_once_in`: "behind
+/// another download it waits only till its footage is in of that one";
+/// CHANGELOG.md, 0.7.4: "Clips don't wait for whole videos."). The fake
+/// ffmpeg reads no URL, which footage still downloading is read through
+/// (`served`), so what it's asked is looked at, not the clip.
+#[test]
+fn a_clip_of_a_video_downloading_is_cut_once_its_stretch_is_in() {
+    let app = TestApp::new();
+    let begun = Gate::new();
+    let (vod, part) = a_video_coming_as_a_section(&app, &begun);
+    let clip = app.add_clip(vod.id, "1:40", "1:50").unwrap();
+    eventually("the clip being made", || app.clip(clip.id).is_some_and(|c| c.status == ClipStatus::Cutting));
+    let cut = || app.ffmpeg.runs().iter().flatten().any(|arg| arg.starts_with("http://127.0.0.1:"));
+    let to = |second: f64| app.heard("footage-progress").iter().any(|p| p["usable"] == second);
+    std::fs::write(&part, being_written(&[0, 50, 105])).unwrap();
+    eventually("some of its stretch in", || to(104.0));
+    assert!(!cut(), "cut before all of its stretch was in");
+    std::fs::write(&part, being_written(&[0, 50, 105, 180])).unwrap();
+    // The download still held.
+    eventually("the clip cut from what's in", cut);
+    begun.open();
+}
+
 /// Removing a VOD stops its footage downloading and what of it waits, and
 /// that's no failure; what was downloaded of it goes (footage.rs
 /// `Footage::stop_vod`: "Stops fetching VOD `vod_id`'s footage (it's being

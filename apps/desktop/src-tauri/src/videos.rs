@@ -357,7 +357,7 @@ fn stream_then_keep(
     let selector = playable.selector(height);
     // The section stays till it's kept as the VOD's video.
     let _using = crate::footage::using(app, vod.id);
-    crate::footage::ensure_as(app, vod.id, (0.0, duration), Some(&selector), stop, &|p| report(p * 0.95))?;
+    crate::footage::ensure_as(app, vod.id, (0.0, duration), Some(&selector), false, stop, &|p| report(p * 0.95))?;
     let section = {
         let db = state.db.lock().unwrap();
         crate::footage::find(app, &db, vod.id, 0.0, duration).context("Its video didn't download.")?
