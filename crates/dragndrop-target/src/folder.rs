@@ -1,5 +1,6 @@
 //! A folder destination: the item written as "<name>.part" in the folder,
-//! renamed once whole, removed when it isn't.
+//! renamed once whole (never over a file that came meanwhile), removed when
+//! it isn't.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -36,10 +37,9 @@ pub(crate) fn free_path(dir: &Path, name: &str) -> PathBuf {
         Some((stem, ext)) if !stem.is_empty() => (stem, Some(ext)),
         _ => (name, None),
     };
-    let taken = |p: &Path| p.exists() || part_of(p).exists();
     let mut at = dir.join(name);
     let mut n = 2;
-    while taken(&at) {
+    while is_there(&at) || is_there(&part_of(&at)) {
         at = dir.join(match ext {
             Some(ext) => format!("{stem} ({n}).{ext}"),
             None => format!("{stem} ({n})"),
@@ -47,6 +47,27 @@ pub(crate) fn free_path(dir: &Path, name: &str) -> PathBuf {
         n += 1;
     }
     at
+}
+
+/// Whether something is at `path`: a link that leads nowhere is too.
+fn is_there(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// Renames `from` to `to`, unless something is at `to` already (an error of
+/// kind AlreadyExists): `std::fs::rename` would replace it.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    // A second name, then the first one gone: the link fails if `to` is there.
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        // A file system without links (FAT): checked, then renamed.
+        Err(_) if is_there(to) => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(_) => std::fs::rename(from, to),
+    }
 }
 
 /// Where file `path` is written until it's whole.
@@ -60,7 +81,10 @@ type Done = Box<dyn FnOnce(Result<PathBuf, Error>) + Send>;
 
 /// An item being written into a folder.
 pub(crate) struct FolderSink {
-    /// Its name once whole, and its part file open, or why it couldn't be.
+    dir: PathBuf,
+    /// The item's name made safe, with no number.
+    name: String,
+    /// Its path once whole, and its part file open, or why it couldn't be.
     file: Result<(PathBuf, BufWriter<File>), Option<io::Error>>,
     done: Done,
 }
@@ -69,14 +93,15 @@ impl FolderSink {
     /// Item `name` into `dir`: its part file is made now, so another item of
     /// the same name gets another number.
     pub(crate) fn new(dir: PathBuf, name: &str, done: Done) -> Self {
+        let name = safe_file_name(name);
         let file = std::fs::create_dir_all(&dir)
             .and_then(|()| {
-                let to = free_path(&dir, &safe_file_name(name));
+                let to = free_path(&dir, &name);
                 let file = File::create_new(part_of(&to))?;
                 Ok((to, BufWriter::with_capacity(1 << 20, file)))
             })
             .map_err(Some);
-        FolderSink { file, done }
+        FolderSink { dir, name, file, done }
     }
 
     /// Takes file `from`, whole, as the item: moved over its part file
@@ -101,8 +126,8 @@ impl Sink for FolderSink {
     }
 
     fn finish(self: Box<Self>, result: Result<u64, Error>) {
-        let FolderSink { file, done } = *self;
-        let (to, file) = match file {
+        let FolderSink { dir, name, file, done } = *self;
+        let (mut to, file) = match file {
             Ok(open) => open,
             Err(e) => {
                 let why = match result {
@@ -117,7 +142,13 @@ impl Sink for FolderSink {
             let file = file.into_inner().map_err(|e| Error::Write(e.into_error()))?;
             file.sync_all().map_err(Error::Write)?;
             drop(file);
-            std::fs::rename(&part, &to).map_err(Error::Write)
+            loop {
+                match rename_new(&part, &to) {
+                    // Something came there meanwhile: the next free name.
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => to = free_path(&dir, &name),
+                    renamed => return renamed.map_err(Error::Write),
+                }
+            }
         });
         match whole {
             Ok(()) => done(Ok(to)),
@@ -202,6 +233,16 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// `is_there`: "a link that leads nowhere is too", so its name is taken.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_a_link_to_nowhere_has_counts_as_taken() {
+        let dir = fresh("free-link");
+        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("a.mp4")).unwrap();
+        assert_eq!(free_path(&dir, "a.mp4"), dir.join("a (2).mp4"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// `free_path`: "the first of "<stem> (2).<ext>", "(3)"... that isn't there, finished or being
     /// written."
     #[test]
@@ -251,6 +292,23 @@ mod tests {
         assert_eq!(heard.recv().unwrap().unwrap(), dir.join("c_d.mp4"));
         assert_eq!(names(&dir), ["c_d.mp4"]);
         assert_eq!(std::fs::read(dir.join("c_d.mp4")).unwrap(), b"abc");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `Destination::folder`: "numbered if taken ("name (2).ext"), while it's fetched too": a file that
+    /// came under its name meanwhile stays as it is, and so does another item's place.
+    #[test]
+    fn an_item_whose_name_is_taken_while_it_is_written_is_numbered() {
+        let dir = fresh("sink-taken");
+        let (mut item, heard) = sink(&dir, "a.mp4");
+        item.write(b"the item").unwrap();
+        let (_other, _) = sink(&dir, "a.mp4");
+        std::fs::write(dir.join("a.mp4"), b"another program's").unwrap();
+        item.finish(Ok(8));
+        assert_eq!(heard.recv().unwrap().unwrap(), dir.join("a (3).mp4"));
+        assert_eq!(std::fs::read(dir.join("a.mp4")).unwrap(), b"another program's");
+        assert_eq!(std::fs::read(dir.join("a (3).mp4")).unwrap(), b"the item");
+        assert_eq!(names(&dir), ["a (2).mp4.part", "a (3).mp4", "a.mp4"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

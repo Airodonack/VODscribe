@@ -124,9 +124,10 @@ pub(crate) enum To {
 
 impl Destination {
     /// Into folder `dir` (made if needed), under the item's name made safe
-    /// ([`safe_file_name`]) and numbered if taken ("name (2).ext"). It's
-    /// written as "<name>.part" and renamed once whole; nothing is left when
-    /// it isn't. `done` hears the file's path, or why it isn't there.
+    /// ([`safe_file_name`]) and numbered if taken ("name (2).ext"), while it's
+    /// fetched too: it never replaces a file. It's written as "<name>.part"
+    /// and renamed once whole; nothing is left when it isn't. `done` hears
+    /// the file's path, or why it isn't there.
     pub fn folder(dir: impl Into<PathBuf>, done: impl FnOnce(Result<PathBuf, Error>) + Send + 'static) -> Self {
         Destination(To::Folder { dir: dir.into(), done: Box::new(done) })
     }
