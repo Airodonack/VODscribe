@@ -17,7 +17,7 @@
 // the tools and speech model; set E2E_RESET_DATA=1 to allow it once there's
 // a library. On failure: the page's errors and a screenshot in E2E_OUT
 // (default tests/e2e/out); an app that won't quit, every thread's backtrace
-// first (<scenario>.threads.txt, Linux: lib/threads.mjs). Every scenario
+// first (<scenario>.threads.txt, not on Windows: lib/threads.mjs). Every scenario
 // runs; the exit code says if any failed.
 //
 // A scenario exports { name, before?(ctx), run(app, ctx), allowErrors?,
@@ -575,14 +575,19 @@ async function diagnose(driver, name) {
   }
 }
 
-/** An app that outlived its session: every thread's state and backtrace, in E2E_OUT/<run>.threads.txt. */
+/** An app that outlived its session: every thread's state and backtrace, in E2E_OUT/<run>.threads.txt.
+ *  One that can't be had is only said: the app is still to be killed. */
 function keepThreads(run, pid) {
-  const threads = threadDump(pid);
-  if (!threads) return;
-  mkdirSync(out, { recursive: true });
-  const file = path.join(out, `${run}.threads.txt`);
-  writeFileSync(file, threads);
-  console.error(`  threads: ${file}`);
+  try {
+    const threads = threadDump(pid);
+    if (!threads) return;
+    mkdirSync(out, { recursive: true });
+    const file = path.join(out, `${run}.threads.txt`);
+    writeFileSync(file, threads);
+    console.error(`  threads: ${file}`);
+  } catch (e) {
+    console.error(`  threads: not kept: ${e.message}`);
+  }
 }
 
 /**
