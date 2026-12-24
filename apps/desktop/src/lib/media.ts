@@ -185,6 +185,45 @@ export function inEdit(
   return undefined;
 }
 
+/**
+ * Where a VOD's moment first plays in an edit of `pieces` played end to end
+ * (each its `playedSpans`); null where it doesn't. The pieces are gone
+ * through once, not for each moment asked: a word's matches in a long chat
+ * can be hundreds of thousands.
+ */
+export function firstPlays(pieces: { vod_id: number; start: number; end: number }[]) {
+  // Each VOD's stretches that play, in its time and none over another: what
+  // plays again is the earlier piece's. `at`: where `start` plays.
+  const played = new Map<number, { from: number; to: number; start: number; at: number }[]>();
+  let at = 0;
+  for (const piece of pieces)
+    for (const [start, end] of playedSpans(piece.start, piece.end)) {
+      const before = played.get(piece.vod_id) ?? [];
+      const now = [];
+      let from = start;
+      for (const s of before) {
+        if (s.from > from && from < end) now.push({ from, to: Math.min(s.from, end), start, at });
+        from = Math.max(from, s.to);
+        now.push(s);
+      }
+      if (from < end) now.push({ from, to: end, start, at });
+      played.set(piece.vod_id, now);
+      at += end - start;
+    }
+  return (vodId: number, time: number): number | null => {
+    const spans = played.get(vodId) ?? [];
+    // The first that ends after it.
+    let [low, high] = [0, spans.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (spans[middle].to > time) high = middle;
+      else low = middle + 1;
+    }
+    const s = spans[low];
+    return s && s.from <= time ? s.at + time - s.start : null;
+  };
+}
+
 /** What the web view's player says when a file won't play: that its format
  *  can't be (MEDIA_ERR_SRC_NOT_SUPPORTED), or that it couldn't be. */
 export function unplayable(error: Pick<MediaError, "code"> | null | undefined): string {

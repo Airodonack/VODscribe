@@ -15,6 +15,7 @@ import {
   playedLength,
   playedSpans,
   frameStart,
+  firstPlays,
   inEdit,
   inFrame,
   nudge,
@@ -202,6 +203,45 @@ test("a stretch of an edit's timeline starts in the VOD of the piece it starts i
   // At a join: the next piece's start.
   assert.deepEqual(inEdit(pieces, 8, 9), { vodId: 2, start: 100, end: 101 });
   assert.equal(inEdit(pieces, 13, 14), undefined);
+});
+
+/** Transcript.svelte `toTimeline`: "on an edit, where it first plays, if it does" (media.ts `firstPlays`). */
+test("a moment shows where an edit first plays it, by its pieces' order", () => {
+  const pieces = [
+    { vod_id: 1, start: 20, end: 30 },
+    { vod_id: 2, start: 0, end: 5 },
+    { vod_id: 1, start: 5, end: 5.03 }, // a sliver: it doesn't play
+    { vod_id: 1, start: 10, end: 40 }, // on both sides of the first
+    { vod_id: 1, start: 0, end: 12 },
+    { vod_id: 1, start: 20, end: 30 },
+  ];
+  const plays = firstPlays(pieces);
+  assert.equal(plays(1, 20), 0);
+  assert.equal(plays(1, 29.5), 9.5);
+  assert.equal(plays(1, 30), 35, "a piece's end isn't in it");
+  assert.equal(plays(1, 12), 17, "in a later piece, not the one before in time");
+  assert.equal(plays(1, 9), 54);
+  assert.equal(plays(1, 40), null);
+  assert.equal(plays(2, 5), null);
+  assert.equal(plays(3, 1), null);
+  assert.equal(firstPlays([])(1, 0), null);
+});
+
+/** media.ts `firstPlays`: "The pieces are gone through once, not for each moment asked". */
+test("placing a word's many matches goes through an edit's pieces once", () => {
+  let read = 0;
+  const pieces = Array.from({ length: 500 }, (_, i) => ({
+    vod_id: 1,
+    end: i * 60 + 30,
+    get start() {
+      read++;
+      return i * 60;
+    },
+  }));
+  const plays = firstPlays(pieces);
+  const after = read;
+  for (let time = 0; time < 30_000; time++) plays(1, time);
+  assert.equal(read, after);
 });
 
 /**

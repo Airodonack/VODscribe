@@ -19,7 +19,7 @@
   import { eventColor } from "./events";
   import { followTarget } from "./follow";
   import { Marks } from "./marks.svelte";
-  import { playedLength, playedSpans } from "./media";
+  import { firstPlays, playedLength } from "./media";
   import { formatTime } from "./platform";
   import { pressToDrag } from "./pressToDrag";
   import {
@@ -103,17 +103,8 @@
 
   /** Where VOD `vodId`'s moment `time` shows here: on a VOD, itself; on an
    *  edit, where it first plays, if it does. */
-  function toTimeline(vodId: number, time: number): number | null {
-    if (edit === null) return time;
-    let at = 0;
-    for (const p of edits.pieces) {
-      for (const [a, b] of playedSpans(p.start, p.end)) {
-        if (p.vod_id === vodId && time >= a && time < b) return at + time - a;
-        at += b - a;
-      }
-    }
-    return null;
-  }
+  const toTimeline = (vodId: number, time: number) => (edit === null ? time : plays(vodId, time));
+  const plays = $derived(firstPlays(edits.pieces));
 
   let lines = $state.raw<Line[]>([]);
   // Who's who, from an annotations import: the speakers' colours.
