@@ -33,6 +33,7 @@
     messagesIn,
     nearestLine,
     rowAgain,
+    shownTo,
     type Row,
   } from "./rows";
   import {
@@ -698,17 +699,21 @@
         chatIn = true;
         if (gen !== chatGen || id !== vodId) return;
         const next = new Map(windows);
-        groups.forEach(([, batch], g) =>
+        let more = false;
+        groups.forEach(([cap, batch], g) =>
           batch.forEach((row, i) => {
             const key = row.key;
             next.set(key, results[g][i]);
-            stale.delete(key);
             loading.delete(key);
+            // (More of it asked for meanwhile, `showUpTo`: it's still to come.)
+            if (cap === limitOf(row)) stale.delete(key);
+            else more = true;
           }),
         );
         // Rows fetched above the view grow (their estimates now count their
         // messages), which would push the view down.
         keepPlace(() => (windows = next));
+        if (more) loadWindows();
       },
       (e) => {
         chatIn = true;
@@ -725,11 +730,27 @@
     untrack(() => loadWindows());
   });
 
-  function expand(row: Row) {
-    const key = row.key;
-    limits.set(key, limitOf(row) + MORE);
-    stale.add(key);
+  function show(row: Row, limit: number) {
+    limits.set(row.key, limit);
+    stale.add(row.key);
     loadWindows();
+  }
+  const expand = (row: Row) => show(row, limitOf(row) + MORE);
+
+  /** Has the row that search match `hit` is in show its chat up to it: a busy
+   *  one shows its first few messages, and the match may be past those. */
+  function showUpTo(hit: SearchHit) {
+    const row = rows[rowAtTime(hit.time)];
+    api.chatWindows(vodId, [[row.from, hit.time + 0.001]], 0).then(
+      ([before]) => {
+        if (closed || before.total <= limitOf(row)) return;
+        // It's gone to as its messages come, however long the count took.
+        if (aim?.hit === hit) aim.until = performance.now() + SETTLE_MS;
+        // And the few after it, as it's read among them.
+        show(row, before.total + SHOWN);
+      },
+      (e) => (chatError = String(e)),
+    );
   }
 
   // The chat as a whole: how many messages, how busy each stretch was, and the events.
@@ -1086,14 +1107,16 @@
     return root.querySelector<HTMLElement>(`.line[data-index="${best.index}"] .chat [data-time="${best.time}"]`);
   }
 
-  /** Search match `hit`, if it's laid out: its chat message (or, with chat
-   *  hidden or the message not among those shown, the one nearest its time),
-   *  or its line of the transcript. */
+  /** Search match `hit`, if it's laid out: its chat message (or, the chat
+   *  come that far without it, the one nearest its time), or its line of the
+   *  transcript, a chat message's too with chat hidden. */
   function found(hit: SearchHit): HTMLElement | null {
-    if (hit.source === "chat" && showChat) {
-      return root.querySelector<HTMLElement>(`.chat [data-id="${hit.id}"]`) ?? nearestMessage(hit.time);
-    }
     const index = rowAtTime(hit.time);
+    if (hit.source === "chat" && showChat) {
+      const message = root.querySelector<HTMLElement>(`.chat [data-id="${hit.id}"]`);
+      const chat = rows[index] && windows.get(rows[index].key);
+      return message ?? (shownTo(chat, hit.time) ? nearestMessage(hit.time) : null);
+    }
     if (!rows[index]?.line) return null;
     return root.querySelector<HTMLElement>(`.line[data-index="${index}"] > .row:not(.chapter-head)`);
   }
@@ -1110,13 +1133,16 @@
   // once the rows are in, kept there as they're measured, as a seek is.
   $effect(() => {
     const hit = reveal;
-    if (!hit || rows.length === 0 || !scroller) return;
+    if (!hit || !read || !scroller) return;
     untrack(() => {
       onrevealed?.();
       toBring = null;
       // It plays from there (App.svelte), as a click on its line does.
       followFrom(hit.time);
+      // Nothing to go to: no lines, and chat hidden.
+      if (rows.length === 0) return;
       aim = { time: hit.time, until: performance.now() + SETTLE_MS, hit };
+      if (hit.source === "chat" && showChat) showUpTo(hit);
       place();
     });
   });

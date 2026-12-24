@@ -130,6 +130,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A filter's × takes it out. Beside a quoted phrase it did nothing, or cut the words out of the phrase.
   - A double-clicked match shows its line. With Chapters & highlights the last tab open, or the player alone in a short window, those stayed in its place.
   - Reordering the library reorders search results. They kept the old order until the next search.
+  - Chat matches open at the match. In a busy chat, another message near it was shown and lit instead.
   - Search results always show. The list could fail to appear when two matches began in the same transcript line.
   - A double-clicked search match lights up. The line or message found in the transcript or chat was meant to flash, and never did.
   - Tab leaves the transcript showing. Going through the search box with it put the last search's results in the transcript's place.

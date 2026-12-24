@@ -8,7 +8,7 @@
 // transcribed, and in a stretch of more than a minute without speech, so the
 // minimap can scroll through it minute by minute rather than past one row of it.
 
-import type { Line } from "./api";
+import type { ChatWindow, Line } from "./api";
 import type { Gap } from "./stretches";
 
 /** Where a row with nothing after it ends. */
@@ -109,6 +109,13 @@ export function buildRows(lines: Line[], duration: number, withChat: boolean, ga
     }
   });
   return [...out, ...tail];
+}
+
+/** Whether `window`, a row's chat, shows it as far as moment `time`: not yet
+ *  come, or cut short before it (its first messages of more), it doesn't. */
+export function shownTo(window: ChatWindow | undefined, time: number): boolean {
+  if (!window) return false;
+  return window.messages.length >= window.total || (window.messages.at(-1)?.time ?? -Infinity) > time;
 }
 
 /** Which of `rows` row `was` of the rows before them is: itself, or the same

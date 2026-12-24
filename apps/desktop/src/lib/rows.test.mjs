@@ -1,7 +1,7 @@
 // The transcript view's rows (rows.ts): node --test apps/desktop/src/lib/rows.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FAR, buildRows, linesFrom, linesSpan, messagesIn, nearestLine, rowAgain } from "./rows.ts";
+import { FAR, buildRows, linesFrom, linesSpan, messagesIn, nearestLine, rowAgain, shownTo } from "./rows.ts";
 
 /** @param {number} start @returns {import("./api").Line} */
 const line = (start) => ({ start, text: "hi" });
@@ -333,4 +333,18 @@ test("a minute of chat is gone with chat hidden, and one a line now ends is foun
   assert.equal(rowAgain(buildRows([line(10), line(400)], 900, false), shown[minute], minute), -1);
   const ended = buildRows([line(10), line(200), line(400)], 900, true);
   assert.equal(ended[rowAgain(ended, shown[minute], minute)].from, 180);
+});
+
+// Source: rows.ts `shownTo`.
+test("a row's chat shows a moment once its messages reach past it, or are all there", () => {
+  const cut = (/** @type {number[]} */ times, total = times.length) =>
+    /** @type {any} */ ({ messages: times.map((time) => ({ time })), total });
+  assert.equal(shownTo(undefined, 5), false);
+  // The first two of ten.
+  assert.equal(shownTo(cut([1, 2], 10), 1.5), true);
+  assert.equal(shownTo(cut([1, 2], 10), 5), false);
+  // More may have come at the very moment the last shown did.
+  assert.equal(shownTo(cut([1, 2], 10), 2), false);
+  assert.equal(shownTo(cut([1, 2]), 5), true);
+  assert.equal(shownTo(cut([]), 5), true);
 });
