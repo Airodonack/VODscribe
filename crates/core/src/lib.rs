@@ -539,10 +539,7 @@ impl Paths {
     /// Deletes `cache_dirs`. The ones the app always needs are recreated empty.
     pub fn clear_cache(&self) -> std::io::Result<()> {
         for dir in self.cache_dirs() {
-            match std::fs::remove_dir_all(&dir) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
+            deleted(|| std::fs::remove_dir_all(&dir))?;
         }
         self.ensure()
     }
@@ -559,6 +556,21 @@ impl Paths {
         }
         Ok(())
     }
+}
+
+/// Deletes a folder with all in it by `delete`, asked again if something was
+/// put in it meanwhile: a look-up or a chat, which Repair doesn't stop, may
+/// be writing yt-dlp's cache (`tools::yt_dlp_cache`). Each run writes a file
+/// or two there, so a few times is enough. One that isn't there is deleted.
+fn deleted(mut delete: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 0..9 {
+        match delete() {
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            done => return done,
+        }
+    }
+    delete()
 }
 
 /// `stem` with `.ext` after it (a stem's own dots, as in `12.s3`, kept).

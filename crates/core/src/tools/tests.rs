@@ -340,7 +340,11 @@ fn yt_dlp_gets_deno_then_node_then_bun_its_own_first() {
 /// generic extractor is only for a link the app got from a site's own API.
 #[test]
 fn yt_dlp_reads_no_config_or_plugins_and_only_sites_it_knows() {
-    let yt_dlp = YtDlp { path: PathBuf::from("/opt/yt-dlp"), js_runtime: Some(("deno", PathBuf::from("/opt/deno"))) };
+    let yt_dlp = YtDlp {
+        path: PathBuf::from("/opt/yt-dlp"),
+        js_runtime: Some(("deno", PathBuf::from("/opt/deno"))),
+        cache: None,
+    };
     let args = |cmd: Command| cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
     let pasted = args(yt_dlp.command());
     let has = |args: &[String], pair: &[&str]| args.windows(pair.len()).any(|w| w == pair);
@@ -350,6 +354,31 @@ fn yt_dlp_reads_no_config_or_plugins_and_only_sites_it_knows() {
     }
     assert!(has(&pasted, &["--use-extractors", "default,-generic"]), "{pasted:?}");
     assert!(!args(yt_dlp.command_any_extractor()).contains(&"--use-extractors".to_string()));
+}
+
+/// yt-dlp keeps its cache in a folder of the app's in every run, VODscribe's
+/// own yt-dlp and the system's (CHANGELOG.md, 0.7.4: "The downloader's cache
+/// stays with VODscribe."; tools.rs `yt_dlp_cache`: "a folder with the programs, so
+/// Repair … clears it with them").
+#[test]
+fn yt_dlp_keeps_its_cache_in_the_apps_folder_in_every_run() {
+    let dir = crate::TempDir::new("yt-dlp-cache");
+    let (bin, system) = computer(&dir);
+    let kept_in = |yt_dlp: &YtDlp| {
+        [yt_dlp.command(), yt_dlp.command_any_extractor()].map(|cmd| {
+            let args: Vec<_> = cmd.get_args().map(PathBuf::from).collect();
+            let at = args.iter().position(|a| a == Path::new("--cache-dir")).expect("its own place");
+            args[at + 1].clone()
+        })
+    };
+    let ours = yt_dlp_cache(&bin);
+    assert!(ours.starts_with(&bin));
+    let systems = program(&system, "yt-dlp");
+    let found = find_yt_dlp(&bin).unwrap();
+    assert_eq!((&found.path, kept_in(&found)), (&systems, [ours.clone(), ours.clone()]));
+    let own = program(&bin, "yt-dlp");
+    let found = find_yt_dlp(&bin).unwrap();
+    assert_eq!((&found.path, kept_in(&found)), (&own, [ours.clone(), ours]));
 }
 
 /// A helper program missing beside the app says so (tools.rs `sidecar`).

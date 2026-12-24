@@ -28,7 +28,7 @@ impl Site {
         let bin = TempDir::new("pipeline-bin");
         let fake = crate::testkit::YtDlp::at(bin.join("yt-dlp"));
         let ffmpeg = Ffmpeg::at(bin.join("ffmpeg"));
-        let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None };
+        let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
         Site { lib: Library::new(), fake, yt_dlp, ffmpeg, _bin: bin }
     }
 
@@ -717,7 +717,7 @@ fn refreshing_details_takes_the_channel_the_site_names() {
     let path = root.join("yt-dlp");
     fs::write(&path, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    let yt_dlp = YtDlp { path, js_runtime: None };
+    let yt_dlp = YtDlp { path, js_runtime: None, cache: None };
     let db = std::sync::Mutex::new(Db::open(Path::new(":memory:")).unwrap());
     let info = VodInfo {
         platform: "youtube".into(),
@@ -1295,7 +1295,7 @@ fn local_files_survive_every_cleanup() {
     let vod = db.vod(vod.id).unwrap().unwrap();
     let stretch = db.request(vod.id, 0.0, None).unwrap();
 
-    let yt_dlp = YtDlp { path: "/nonexistent/yt-dlp".into(), js_runtime: None };
+    let yt_dlp = YtDlp { path: "/nonexistent/yt-dlp".into(), js_runtime: None, cache: None };
     let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: Path::new("/nonexistent/ffmpeg") };
     let no = AtomicBool::new(false);
     let found = audio_for(&mut db, &vod, &stretch, &tools, &paths, None, &no, |_, _| {}).unwrap();
@@ -1341,7 +1341,7 @@ fn a_kept_video_is_used_rather_than_downloaded_again() {
     fs::create_dir_all(kept.parent().unwrap()).unwrap();
     fs::write(&kept, b"video").unwrap();
     db.set_media_path(vod.id, Some(&kept.to_string_lossy())).unwrap();
-    let yt_dlp = YtDlp { path: "/nonexistent/yt-dlp".into(), js_runtime: None };
+    let yt_dlp = YtDlp { path: "/nonexistent/yt-dlp".into(), js_runtime: None, cache: None };
     let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: Path::new("/nonexistent/ffmpeg") };
     let no = AtomicBool::new(false);
     let found = audio_for(&mut db, &vod, &stretch, &tools, &paths, None, &no, |_, _| {}).unwrap();
@@ -1360,7 +1360,7 @@ fn failing_sections(dir: &Path) -> YtDlp {
                   echo audio > \"$file\"\necho \"[vodscribe-file]$file\"\n";
     fs::write(&path, script).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    YtDlp { path, js_runtime: None }
+    YtDlp { path, js_runtime: None, cache: None }
 }
 
 /// A library with a VOD of `platform` 600 s long, its details looked up a moment

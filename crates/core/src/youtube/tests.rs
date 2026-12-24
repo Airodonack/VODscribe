@@ -118,7 +118,7 @@ impl Refreshing {
         let db = crate::db::Db::open_in(&paths).unwrap();
         let vod = crate::testkit::library::add_site_vod(&db, "youtube", id, "Day 3", 600.0);
         let fake = YtDlp::at(dir.join("bin/yt-dlp"));
-        let yt_dlp = crate::tools::YtDlp { path: fake.path().into(), js_runtime: None };
+        let yt_dlp = crate::tools::YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
         Refreshing { db: std::sync::Mutex::new(db), paths, fake, yt_dlp, vod, _dir: dir }
     }
 

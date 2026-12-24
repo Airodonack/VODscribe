@@ -547,7 +547,7 @@ fn youtube_chat(lines: Vec<String>) -> Vec<ChatMessage> {
     let fake = crate::testkit::YtDlp::at(dir.join("bin/yt-dlp"));
     let url = "https://www.youtube.com/watch?v=noa29qsTc4g";
     fake.serves_chat(url, lines);
-    let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None };
+    let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
     let info = VodInfo {
         platform: "youtube".into(),
         platform_id: "noa29qsTc4g".into(),

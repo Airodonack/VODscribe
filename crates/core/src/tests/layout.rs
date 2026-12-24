@@ -145,6 +145,43 @@ fn the_library_and_settings_are_in_root_and_what_downloads_again_in_local() {
     assert_eq!(one.work(), Path::new("/lib/one/work"));
 }
 
+/// What yt-dlp keeps for itself is counted with the downloads and cleared
+/// with them (tools.rs `yt_dlp_cache`: "so Repair (`Paths::clear_cache`)
+/// clears it with them").
+#[test]
+fn repair_clears_what_yt_dlp_keeps() {
+    let root = crate::TempDir::new("yt-dlp-kept");
+    let paths = Paths::new(&*root);
+    let kept = crate::tools::yt_dlp_cache(&paths.bin()).join("youtube-sigfuncs");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("abc-main-104.json"), b"1234567").unwrap();
+    assert_eq!(paths.cache_size(), 7);
+    paths.clear_cache().unwrap();
+    assert!(!crate::tools::yt_dlp_cache(&paths.bin()).exists());
+}
+
+/// A look-up that writes yt-dlp's cache just as Repair deletes the folder
+/// doesn't fail it: what it wrote goes too (lib.rs `deleted`: "asked again if
+/// something was put in it meanwhile"). The first try finds the folder
+/// emptied and written to again, as the system has it then.
+#[test]
+fn a_look_up_writing_its_cache_meanwhile_does_not_fail_repair() {
+    let root = crate::TempDir::new("yt-dlp-writing");
+    let cache = crate::tools::yt_dlp_cache(&Paths::new(&*root).bin());
+    let mut tries = 0;
+    let done = crate::deleted(|| {
+        tries += 1;
+        if tries > 1 {
+            return std::fs::remove_dir_all(&cache);
+        }
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("late.json"), b"{}").unwrap();
+        std::fs::remove_dir(&cache)
+    });
+    assert!(done.is_ok(), "{done:?}");
+    assert!(!cache.exists());
+}
+
 /// Each kind of file is where its kind and its row's id build it: nothing
 /// stores a path, so a library copied to another folder finds them all
 /// (db.rs `MIGRATE_BUILT_PATHS`: "each is built from its kind and its row's

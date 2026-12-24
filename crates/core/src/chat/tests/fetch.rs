@@ -1008,7 +1008,7 @@ impl YouTube {
     fn new() -> Self {
         let tools = TempDir::new("youtube-chat-tools");
         let fake = crate::testkit::YtDlp::at(tools.join("yt-dlp"));
-        let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None };
+        let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
         let id = format!("chat{:07}", own());
         let info = VodInfo {
             platform: "youtube".into(),

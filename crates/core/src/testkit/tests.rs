@@ -246,7 +246,7 @@ fn a_fake_yt_dlp_held_says_nothing_of_its_progress_till_let_go() {
     let fake = YtDlp::at(dir.join("bin/yt-dlp"));
     let url = "https://www.youtube.com/watch?v=noa29qsTc4g";
     fake.serves(yt_dlp::details("youtube", "noa29qsTc4g", url, "The test video", 600.0));
-    let yt_dlp = tools::YtDlp { path: fake.path().into(), js_runtime: None };
+    let yt_dlp = tools::YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
     let info_path = dir.join("info.json");
     fetch::probe(&yt_dlp, url, &info_path, &never()).unwrap();
     let gate = Gate::new();
@@ -386,7 +386,7 @@ fn a_fake_yt_dlp_serves_details_and_sections_of_a_vod() {
     let fake = YtDlp::at(dir.join("bin/yt-dlp"));
     let url = "https://www.youtube.com/watch?v=noa29qsTc4g";
     fake.serves(yt_dlp::details("youtube", "noa29qsTc4g", url, "The test video", 600.0));
-    let yt_dlp = tools::YtDlp { path: fake.path().into(), js_runtime: None };
+    let yt_dlp = tools::YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
     let info_path = dir.join("info.json");
     let info = fetch::probe(&yt_dlp, url, &info_path, &never()).unwrap();
     assert_eq!((info.platform.as_str(), info.platform_id.as_str()), ("youtube", "noa29qsTc4g"));
@@ -765,7 +765,7 @@ fn a_fake_yt_dlps_download_is_a_part_file_till_its_whole() {
     let fake = YtDlp::at(dir.join("bin/yt-dlp"));
     let url = "https://www.youtube.com/watch?v=noa29qsTc4g";
     fake.serves(yt_dlp::details("youtube", "noa29qsTc4g", url, "The test video", 600.0));
-    let yt_dlp = std::sync::Arc::new(tools::YtDlp { path: fake.path().into(), js_runtime: None });
+    let yt_dlp = std::sync::Arc::new(tools::YtDlp { path: fake.path().into(), js_runtime: None, cache: None });
     let info_path = dir.join("info.json");
     fetch::probe(&yt_dlp, url, &info_path, &never()).unwrap();
     let download = |out: std::path::PathBuf, stop: std::sync::Arc<AtomicBool>| {
@@ -857,7 +857,7 @@ fn a_fake_yt_dlps_details_held_answer_once_let_go() {
     fake.serves(yt_dlp::details("youtube", "noa29qsTc4g", url, "The test video", 600.0));
     let gate = Gate::new();
     fake.holds_details(&gate);
-    let yt_dlp = tools::YtDlp { path: fake.path().into(), js_runtime: None };
+    let yt_dlp = tools::YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
     let info_path = dir.join("info.json");
     let probing = std::thread::spawn(move || fetch::probe(&yt_dlp, url, &info_path, &never()).map(|i| i.title));
     gate.reached();
@@ -1022,7 +1022,7 @@ fn a_fake_yt_dlp_downloads_a_chat_replay_as_yt_dlp_does() {
     let url = "https://www.youtube.com/watch?v=noa29qsTc4g";
     let lines = vec![yt_dlp::chat_line(10.0, "@ada", "hello"), yt_dlp::chat_line(20.5, "@bo", "o7")];
     fake.serves_chat(url, lines);
-    let yt_dlp = tools::YtDlp { path: fake.path().into(), js_runtime: None };
+    let yt_dlp = tools::YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
     let mut store = crate::chat::MemoryChat::default();
     let video = a_video("youtube", "noa29qsTc4g", url, 60.0);
     assert!(crate::chat::fetch(&video, Some(&yt_dlp), &dir.join("chat-1"), &mut store, &never(), |_| {}).unwrap());
@@ -1094,7 +1094,7 @@ fn a_fake_yt_dlps_download_is_written_as_it_goes_and_carried_on() {
     let fake = YtDlp::at(dir.join("bin/yt-dlp"));
     let url = "https://www.youtube.com/watch?v=noa29qsTc4g";
     fake.serves(yt_dlp::details("youtube", "noa29qsTc4g", url, "The test video", 600.0));
-    let yt_dlp = std::sync::Arc::new(tools::YtDlp { path: fake.path().into(), js_runtime: None });
+    let yt_dlp = std::sync::Arc::new(tools::YtDlp { path: fake.path().into(), js_runtime: None, cache: None });
     let info_path = dir.join("info.json");
     fetch::probe(&yt_dlp, url, &info_path, &never()).unwrap();
     let out = dir.join("audio");
@@ -1138,7 +1138,7 @@ fn a_fake_yt_dlps_section_grows_as_its_bitrate_says() {
     let mut details = yt_dlp::details("youtube", "noa29qsTc4g", url, "The test video", 600.0);
     details["tbr"] = 8.0.into();
     fake.serves(details);
-    let yt_dlp = tools::YtDlp { path: fake.path().into(), js_runtime: None };
+    let yt_dlp = tools::YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
     let info_path = dir.join("info.json");
     fetch::probe(&yt_dlp, url, &info_path, &never()).unwrap();
     let half = Gate::new();

@@ -31,11 +31,23 @@ pub fn managed_yt_dlp(bin_dir: &Path) -> PathBuf {
     crate::deps::managed_path(bin_dir, "yt-dlp")
 }
 
+/// Where yt-dlp keeps what it works out about sites from one run to the next
+/// (how YouTube's links are signed, SoundCloud's client id): a folder with
+/// the programs, so Repair (`Paths::clear_cache`) clears it with them. Not
+/// yt-dlp's own place, in the user's cache folder: that's shared with every
+/// other program that runs yt-dlp.
+pub fn yt_dlp_cache(bin_dir: &Path) -> PathBuf {
+    bin_dir.join("yt-dlp-cache")
+}
+
 /// A yt-dlp binary plus the JavaScript runtime it needs for YouTube, if one exists.
 #[derive(Clone, Debug)]
 pub struct YtDlp {
     pub path: PathBuf,
     pub js_runtime: Option<(&'static str, PathBuf)>,
+    /// `yt_dlp_cache`, which `find_yt_dlp` always gives; none is for a test's
+    /// stand-in, which keeps nothing.
+    pub cache: Option<PathBuf>,
 }
 
 impl YtDlp {
@@ -60,6 +72,11 @@ impl YtDlp {
         // Python writes to a pipe in Windows' ANSI code page unless told otherwise,
         // which mangles paths with characters outside it (a user named Jürgen).
         cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
+        // yt-dlp makes the folder when it has something to keep. One it can't
+        // make or write is a warning, not an error: it works things out again.
+        if let Some(cache) = &self.cache {
+            cmd.arg("--cache-dir").arg(cache);
+        }
         if let Some((name, path)) = &self.js_runtime {
             cmd.arg("--js-runtimes").arg(format!("{name}:{}", path.display()));
         }
@@ -71,7 +88,7 @@ impl YtDlp {
 pub fn find_yt_dlp(bin_dir: &Path) -> Option<YtDlp> {
     let managed = managed_yt_dlp(bin_dir);
     let path = if managed.is_file() { managed } else { on_path(bin_dir, "yt-dlp")? };
-    Some(YtDlp { path, js_runtime: find_js_runtime(bin_dir) })
+    Some(YtDlp { path, js_runtime: find_js_runtime(bin_dir), cache: Some(yt_dlp_cache(bin_dir)) })
 }
 
 /// yt-dlp solves YouTube's JavaScript challenges with an external runtime.

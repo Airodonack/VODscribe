@@ -10,6 +10,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 - Unfinished work resumes in the order asked. Resume and Retry put a job last.
 - The GPU add-on carries on after a restart. It shows in the jobs list with Cancel.
 - A partly downloaded GPU add-on can be removed. After a download that failed, Settings shows how much is there and downloads the rest.
+- The downloader's cache stays with VODscribe. What yt-dlp keeps between downloads is in VODscribe's own folder, where Repair clears it.
 - Libraries needing a newer VODscribe stay closed. When a later version changes yours in a way this one could spoil, this one says so and leaves it alone.
 - Packages can turn off update checks. Settings then says where that copy's updates come from.
 - Delete all VODscribe data at once. The button in Settings › Help lists what goes, and video files you added from your computer stay.

@@ -658,7 +658,7 @@ fn a_line_has_its_speaker_and_a_vod_its_channel() {
     assert_eq!(lines[0]["text"], "Hello chat");
     assert!(lines[1].get("speaker").is_none(), "{lines}");
     let app = TestApp::on(app.quit());
-    let yt_dlp = vodscribe_core::tools::YtDlp { path: app.yt_dlp.path().into(), js_runtime: None };
+    let yt_dlp = vodscribe_core::tools::YtDlp { path: app.yt_dlp.path().into(), js_runtime: None, cache: None };
     let asked = app.paths().root.with_file_name("details.json");
     let no = std::sync::atomic::AtomicBool::new(false);
     let info = vodscribe_core::fetch::probe(&yt_dlp, &vod.info.url, &asked, &no).unwrap();

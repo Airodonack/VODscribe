@@ -5,9 +5,10 @@
 //!
 //! - A file goes only if the library's rows say it's the app's (its videos
 //!   and clips), or if it's directly in one of the app's folders under a
-//!   name only the app gives there (`picture`, `levels`...). The GPU add-on's
-//!   folder alone is taken whole. Any other file stays: so does a copy of the
-//!   library this version doesn't make (`Why::Copy`).
+//!   name only the app gives there (`picture`, `levels`...). Only the GPU
+//!   add-on's folder and yt-dlp's cache (`tools::yt_dlp_cache`), whose names
+//!   are their makers', are taken whole. Any other file stays: so does a copy
+//!   of the library this version doesn't make (`Why::Copy`).
 //! - A video added from this computer stays. One inside the app's own
 //!   folders has to be moved out first (`blocked`): the next starts' tidying
 //!   couldn't tell it from the app's, its library gone.
@@ -472,7 +473,9 @@ impl Erasure {
             finder.file(&file.with_extension("tmp"), Part::Settings);
             finder.file(&file, Part::Settings);
         }
-        finder.named(&paths.root, Part::Settings, &|n| dated(n, "settings-broken-", ".json"));
+        for before in ["settings-broken-", "layers-broken-"] {
+            finder.named(&paths.root, Part::Settings, &|n| dated(n, before, ".json"));
+        }
         // The clips' files being replaced (desktop files.rs), and what writing
         // its lists leaves.
         let (left, replaced) = (paths.leftovers(), paths.replaced());
@@ -695,6 +698,7 @@ impl Finder {
                 self.file(&bin.join(format!("{program}.{unfinished}")), Part::Tools);
             }
         }
+        self.whole(&crate::tools::yt_dlp_cache(&bin));
         for dir in addon_folders(paths) {
             self.whole(&dir);
         }

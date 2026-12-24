@@ -234,7 +234,7 @@ impl Site {
         let fake = crate::testkit::YtDlp::at(dir.join("bin/yt-dlp"));
         let url = "https://www.youtube.com/watch?v=noa29qsTc4g";
         fake.serves(yt_dlp::details("youtube", "noa29qsTc4g", url, "The test video", 70.0));
-        let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None };
+        let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
         let (info, out) = (dir.join("info.json"), dir.join("audio"));
         Site { fake, yt_dlp, url, info, out, _dir: dir }
     }
@@ -424,7 +424,7 @@ fn a_lookup_stops_when_canceled() {
     let fake = crate::testkit::YtDlp::at(dir.join("yt-dlp"));
     let looking = crate::testkit::Gate::new();
     fake.holds_details(&looking);
-    let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None };
+    let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
     let cancel = AtomicBool::new(false);
     std::thread::scope(|s| {
         let probing = s.spawn(|| probe(&yt_dlp, "https://example.com/v/1", &dir.join("info.json"), &cancel));

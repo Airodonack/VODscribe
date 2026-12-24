@@ -70,7 +70,7 @@ const TRIP = { path: "~/data/media/Trip", files: 2, bytes: GB, why: "other" };
 
 test("what stays is said with where it is and why, and nothing that isn't there", () => {
   const always = [
-    "What the video downloader (yt-dlp) keeps in your own cache folder, as other programs may use it",
+    "What the video downloader (yt-dlp) kept in your own cache folder before 0.7.4, as other programs may use it",
     "VODscribe itself, until you uninstall it",
   ];
   assert.deepEqual(texts(stays(EMPTY)), always);
