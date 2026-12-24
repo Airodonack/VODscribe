@@ -103,6 +103,42 @@ test("transcribing the rest asks for each gap not asked for, and nothing else", 
   ]);
 });
 
+/**
+ * stretches.ts `transcribeRest`: "the requests that failed or are paused go
+ * on, as with Retry in its row, then one request a gap". T did nothing over
+ * a VOD whose transcription had failed or was paused.
+ */
+test("the rest of a VOD goes on with what failed or is paused, and asks for what wasn't", async () => {
+  /** @type {unknown[]} */
+  let asked = [];
+  const calls = (/** @type {import("./api").Stretch[]} */ have) => ({
+    transcriptStretches: async () => have,
+    transcribeStretch: async (
+      /** @type {number} */ _id,
+      /** @type {number} */ start,
+      /** @type {number | null} */ end,
+    ) => {
+      asked.push([start, end]);
+      return stretch(start, end, "queued");
+    },
+    retryVod: async (/** @type {number} */ id) => void asked.push(`retry ${id}`),
+  });
+  const of = async (/** @type {import("./api").Stretch[]} */ have) => {
+    asked = [];
+    // @ts-ignore: a VOD with only what's read of it.
+    await transcribeRest({ id: 7, duration: 600 }, calls(have));
+    return asked;
+  };
+  assert.deepEqual(await of([stretch(0, null, "error")]), ["retry 7"]);
+  assert.deepEqual(await of([stretch(0, null, "paused", 240)]), ["retry 7"]);
+  assert.deepEqual(await of([stretch(0, 120, "error"), stretch(300, 420, "paused")]), [
+    "retry 7",
+    [120, 300],
+    [420, null],
+  ]);
+  assert.deepEqual(await of([stretch(0, null, "transcribing", 60)]), [], "it's being done");
+});
+
 test("the rest of a VOD with nothing transcribed is all of it, once: not again while that's asked for", async () => {
   /** @type {[number, number, number | null][]} */
   const asked = [];

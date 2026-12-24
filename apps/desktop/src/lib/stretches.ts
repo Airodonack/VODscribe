@@ -142,15 +142,18 @@ export function requestDetail(
 }
 
 /** Asks for every part of `vod` not transcribed, nor asked for yet, to be
- *  transcribed (Transcribe the rest): one request a gap, in time order. The
- *  page's `api` is passed in, so node's tests can load this module (and give
- *  it one of their own) without the app's. */
+ *  transcribed (Transcribe the rest): the requests that failed or are paused
+ *  go on, as with Retry in its row, then one request a gap, in time order.
+ *  The page's `api` is passed in, so node's tests can load this module (and
+ *  give it one of their own) without the app's. */
 export async function transcribeRest(
   vod: Vod,
-  calls: Pick<typeof api, "transcriptStretches" | "transcribeStretch">,
+  calls: Pick<typeof api, "transcriptStretches" | "transcribeStretch" | "retryVod">,
 ): Promise<void> {
-  const stretches = await calls.transcriptStretches(vod.id);
-  for (const gap of gaps(stretches, vod.duration)) {
+  const left = gaps(await calls.transcriptStretches(vod.id), vod.duration);
+  if (left.some((gap) => gap.request?.status === "error" || gap.request?.status === "paused"))
+    await calls.retryVod(vod.id);
+  for (const gap of left) {
     if (!gap.request) await calls.transcribeStretch(vod.id, gap.start, gap.end);
   }
 }

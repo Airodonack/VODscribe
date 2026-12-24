@@ -230,6 +230,11 @@
     if (request.status === "error") return request.error ?? undefined;
     return waitsForSite(vod?.stretch === request.id ? vod : request) ? KEEPS_TRYING : undefined;
   }
+  /** Goes on with the requests that failed or are paused, as the VOD's row does. */
+  function goOn(status: "error" | "paused") {
+    if (!vod) return;
+    (status === "error" ? api.retryVod(vod.id) : api.resumeVod(vod.id)).catch((e) => (error = String(e)));
+  }
   // The stretch being transcribed, for the header.
   let runningStretch = $derived(stretches.find((s) => s.id === running) ?? null);
 
@@ -1177,7 +1182,8 @@
   let pointed = $derived(mine && cuts.pointed?.on === "timeline" ? cuts.pointed.time : null);
 </script>
 
-<!-- A part not transcribed: where it is, whether it's asked for, and Transcribe or Stop. -->
+<!-- A part not transcribed: where it is, whether it's asked for, and Transcribe or Stop;
+     Retry or Resume too, for one that failed or is paused. -->
 {#snippet gapRow(gap: Gap)}
   {@const request = gap.request}
   <div class="row gap" data-time={gap.start}>
@@ -1187,6 +1193,10 @@
         ? requestLabel(request)
         : "not transcribed"} ·
       {#if request}
+        {#if request.status === "error" || request.status === "paused"}
+          {@const status = request.status}
+          <button class="link accent" onclick={() => goOn(status)}>{status === "error" ? "Retry" : "Resume"}</button> ·
+        {/if}
         <button class="link accent" onclick={() => stop(request.id)}>Stop</button>
       {:else}
         <button class="link accent" onclick={() => transcribe(gap.start, gap.end)}>Transcribe</button>
