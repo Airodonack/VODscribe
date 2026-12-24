@@ -1155,6 +1155,24 @@ fn the_fake_network_sends_the_rest_of_a_file_from_the_byte_asked() {
     assert_eq!(asked, [Some("bytes=6-".into()), None, Some("bytes=2-".into()), Some("bytes=10-".into())]);
 }
 
+/// A host's requests kept (`Net::records`) are its own, not those of a host
+/// whose name goes on from it, and it answers for its own alone.
+#[test]
+fn a_host_alone_is_only_that_host() {
+    let net = Net::new();
+    net.public("kit-host-1").public("kit-host-10").public("kit-host-1.example");
+    net.serves("https://kit-host-1", "one");
+    let one = net.records("https://kit-host-1");
+    let ask = |url: &str| net::get_bytes(url, 100, &never()).ok();
+    assert_eq!(ask("https://kit-host-10/file"), None, "another host's answer");
+    assert_eq!(ask("https://kit-host-1.example/file"), None, "another host's answer");
+    let ours = ["https://kit-host-1/file", "https://kit-host-1?a=b", "https://kit-host-1:8443/file"];
+    for url in ours {
+        assert_eq!(ask(url).as_deref(), Some(&b"one"[..]), "{url}");
+    }
+    assert_eq!(one.requests().into_iter().map(|r| r.url).collect::<Vec<_>>(), ours);
+}
+
 /// Every host setup, yt-dlp's update, the speech models and the GPU add-on
 /// download from, on any system, is among the sites a test's app has faked
 /// (`Net::sites`): read from the code's own links, so one added there is

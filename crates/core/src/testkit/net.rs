@@ -250,7 +250,9 @@ impl Net {
     }
 
     /// The requests to links starting with `prefix` from now, kept as each
-    /// came (`Recorded::requests`).
+    /// came (`Recorded::requests`). A host alone (`https://a-1.test`) is
+    /// that host's links, not those of one whose name goes on (`a-1.test.b`,
+    /// `a-10`), here and wherever a prefix is given.
     pub fn records(&self, prefix: &str) -> Recorded {
         let recorded = Recorded::default();
         self.add(What::Record(prefix.into(), recorded.0.clone()));
@@ -315,6 +317,15 @@ impl Rule {
     }
 }
 
+/// Whether `url` starts with `prefix`; for a prefix that's a host alone, as
+/// a whole name (`Net::records`).
+fn starts(url: &str, prefix: &str) -> bool {
+    let Some(rest) = url.strip_prefix(prefix) else { return false };
+    let host_alone =
+        prefix.split_once("://").is_some_and(|(_, host)| !host.is_empty() && !host.contains(['/', '?', '#']));
+    !host_alone || rest.is_empty() || rest.starts_with(['/', '?', '#', ':'])
+}
+
 /// `url`'s host, lowercase, without its port or user.
 fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -342,7 +353,7 @@ fn faked(url: &str) -> bool {
     let host = host_of(url);
     rules().iter().any(|r| match &r.what {
         What::Host(h, _) => *h == host,
-        What::Answer(prefix, _) => url.starts_with(prefix.as_str()),
+        What::Answer(prefix, _) => starts(url, prefix),
         What::Hold(..) | What::Partway(..) | What::Record(..) => false,
     })
 }
@@ -354,7 +365,7 @@ fn respond(request: &Request) -> Option<Reply> {
     let url = request.url.as_str();
     for rule in rules().iter() {
         if let What::Record(prefix, kept) = &rule.what
-            && url.starts_with(prefix.as_str())
+            && starts(url, prefix)
         {
             kept.lock().unwrap().push(request.clone());
         }
@@ -362,7 +373,7 @@ fn respond(request: &Request) -> Option<Reply> {
     let holds: Vec<Gate> = rules()
         .iter()
         .filter_map(|r| match &r.what {
-            What::Hold(prefix, gate) if url.starts_with(prefix.as_str()) => Some(gate.clone()),
+            What::Hold(prefix, gate) if starts(url, prefix) => Some(gate.clone()),
             _ => None,
         })
         .collect();
@@ -374,7 +385,7 @@ fn respond(request: &Request) -> Option<Reply> {
     let answers: Vec<Answer> = rules()
         .iter()
         .filter_map(|r| match &r.what {
-            What::Answer(prefix, answer) if url.starts_with(prefix.as_str()) => Some(answer.clone()),
+            What::Answer(prefix, answer) if starts(url, prefix) => Some(answer.clone()),
             _ => None,
         })
         .collect();
@@ -447,7 +458,7 @@ pub(crate) fn answer(url: &str, headers: &[(String, String)]) -> Option<Result<A
         .filter(|_| reply.status == 206);
     let from = start.unwrap_or(0);
     let hold = rules().iter().find_map(|r| match &r.what {
-        What::Partway(prefix, at, gate) if url.starts_with(prefix.as_str()) => Some((*at, gate.clone())),
+        What::Partway(prefix, at, gate) if starts(url, prefix) => Some((*at, gate.clone())),
         _ => None,
     });
     let len = reply.body.len() as u64;
