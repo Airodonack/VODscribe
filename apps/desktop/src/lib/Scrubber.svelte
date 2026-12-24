@@ -58,7 +58,6 @@
     edgeShows,
     frameStart,
     inFrame as frameAfter,
-    PEAKS_RATE,
     stretches as between,
     tickStep,
     waveformGaps,
@@ -319,10 +318,8 @@
       ctx.fillRect(split, y, to - split, hair);
     };
     if (!levels.length) return flat(0, w);
-    // Only the stretch shown: the levels from its start, as many as it holds.
-    const first = Math.floor(viewStart * PEAKS_RATE);
-    const shown = levels.subarray(first, Math.ceil((viewStart + span) * PEAKS_RATE) + 1);
-    const bars = columns(shown, span, Math.floor(width / 2));
+    // Only the stretch shown.
+    const bars = columns(levels, span, Math.floor(width / 2), viewStart);
     const seen = gaps.filter((g) => g.end > viewStart && g.start < viewStart + span);
     for (let i = 0; i < bars.length; i++) {
       // A column whose middle is in a gap is the gap's.

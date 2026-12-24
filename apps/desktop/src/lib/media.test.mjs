@@ -296,6 +296,17 @@ test("a column's level is the loudest of its stretch, at the peaks' rate", () =>
   assert.deepEqual(Array.from(columns(levels, 1, 2)), [0.2, 1].map(Math.fround));
 });
 
+/** media.ts `columns`: "from `start` on", which needn't be where a level starts. */
+test("a sound is in the column of its moment, wherever the view starts", () => {
+  // A minute, silent but for the tenth of a second at 30 s; ten seconds of it in 500 columns, 50 a second.
+  const levels = new Uint8Array(600);
+  levels[300] = 255;
+  for (const start of [25, 25.02, 25.09, 29.98]) {
+    const loud = Array.from(columns(levels, 10, 500, start)).findIndex((l) => l > 0);
+    assert.ok(Math.abs(loud - (30 - start) * 50) <= 1, `from ${start} s, it's in column ${loud}`);
+  }
+});
+
 /** media.ts `DEFAULT_FPS`: "The frame rate assumed until a player says (a site's player never does)". */
 test("until a player says its frame rate, 30 is assumed", () => {
   assert.equal(DEFAULT_FPS, 30);

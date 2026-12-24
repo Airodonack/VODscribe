@@ -23,15 +23,17 @@ export function cueAt(cues: Cue[], time: number): Cue | null {
 
 /**
  * The waveform squeezed into `columns` columns, each the loudest level (0 to 1)
- * in its stretch of `duration` seconds. Levels past the end of `levels` are 0.
+ * in its stretch of `duration` seconds, from `start` on. Levels past the end of
+ * `levels` are 0.
  */
-export function columns(levels: Uint8Array, duration: number, columns: number): Float32Array {
+export function columns(levels: Uint8Array, duration: number, columns: number, start = 0): Float32Array {
   const out = new Float32Array(Math.max(0, columns));
   if (!levels.length || !(duration > 0)) return out;
   const perColumn = (duration * PEAKS_RATE) / columns;
+  const first = start * PEAKS_RATE;
   for (let c = 0; c < columns; c++) {
-    const from = Math.floor(c * perColumn);
-    const to = Math.min(levels.length, Math.max(from + 1, Math.floor((c + 1) * perColumn)));
+    const from = Math.floor(first + c * perColumn);
+    const to = Math.min(levels.length, Math.max(from + 1, Math.floor(first + (c + 1) * perColumn)));
     let max = 0;
     for (let i = from; i < to; i++) if (levels[i] > max) max = levels[i];
     out[c] = max / 255;
