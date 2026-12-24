@@ -669,6 +669,7 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
         clips.join(format!(".{clip}-2.mp4.part")),
         paths.annotations_filter(),
         paths.annotations_filter().with_extension("etag"),
+        paths.root.join("library-kept-v41.sqlite"),
     ];
     files.iter().for_each(|f| write(f, "12345"));
     files

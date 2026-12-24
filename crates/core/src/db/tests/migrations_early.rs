@@ -92,6 +92,27 @@ fn only_the_two_newest_copies_are_kept() {
     assert_eq!(copies_beside(&path), ["library-v1.sqlite", "library-v9.sqlite"], "the one just made and 9");
 }
 
+/// The copy a newer version kept as it marked the library is the only way
+/// back to the versions before, and stays (db.rs `copy_named`), however old
+/// it is. An upgrade keeps the two newest of the others beside it.
+#[test]
+fn the_copy_a_newer_version_kept_for_good_stays() {
+    for days in [0, 31] {
+        let dir = crate::TempDir::new("kept-copy");
+        let path = dir.join("library.sqlite");
+        older(&path, 1, TRANSCRIBED);
+        let kept = dir.join("library-kept-v5.sqlite");
+        for (copy, days) in [(&dir.join("library-v3.sqlite"), 2), (&dir.join("library-v9.sqlite"), 1), (&kept, days)] {
+            std::fs::write(copy, b"copy").unwrap();
+            let made = SystemTime::now() - std::time::Duration::from_secs(days * 24 * 3600);
+            std::fs::File::options().write(true).open(copy).unwrap().set_modified(made).unwrap();
+        }
+        drop(Db::open(&path).unwrap());
+        assert!(kept.exists(), "gone, {days} days old");
+        assert_eq!(copies_beside(&path), ["library-v1.sqlite", "library-v9.sqlite"], "{days} days old");
+    }
+}
+
 /// A copy from before an upgrade goes after 30 days (CHANGELOG.md, 0.4.0:
 /// "A copy of your library is kept before each upgrade of its format (for
 /// 30 days)"; db.rs `COPIES_KEPT_FOR`: "time to find an upgrade gone wrong,

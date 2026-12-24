@@ -1290,10 +1290,31 @@ const KEPT_COPIES: usize = 2;
 /// (the privacy page says so).
 const COPIES_KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
 
-/// Whether `name` is a copy of the library from before an upgrade
-/// (`keep_before_upgrade`).
+/// The copy of the library from before an upgrade that a file named `name`
+/// is, if it is one: its format, and whether it's kept till its user deletes
+/// it.
+///
+/// - `library-v<format>.sqlite` goes in time (`keep_before_upgrade`,
+///   `tidy_copies`).
+/// - `library-kept-v<format>.sqlite` stays: a newer version made it as it
+///   marked the library (`newer`, "The mark"), so it's the only way back to
+///   the versions before. Those before 0.7.4 look at no mark: opened on that
+///   library they'd delete the way back as an old copy, if they knew its name.
+pub(crate) fn copy_named(name: &str) -> Option<(i32, bool)> {
+    let name = name.strip_prefix("library-")?.strip_suffix(".sqlite")?;
+    let (format, kept) = name.strip_prefix("kept-").map_or((name, false), |format| (format, true));
+    Some((format.strip_prefix('v')?.parse().ok()?, kept))
+}
+
+/// Whether `name` is a copy of the library from before an upgrade, of either
+/// kind.
 pub(crate) fn is_copy(name: &str) -> bool {
-    name.strip_prefix("library-v").and_then(|n| n.strip_suffix(".sqlite")).is_some_and(|v| v.parse::<i32>().is_ok())
+    copy_named(name).is_some()
+}
+
+/// Whether `name` is one that goes in time.
+fn is_passing_copy(name: &str) -> bool {
+    copy_named(name).is_some_and(|(_, kept)| !kept)
 }
 
 /// Takes away a link where SQLite keeps a file of its own beside the
@@ -1324,7 +1345,7 @@ fn keep_before_upgrade(conn: &Connection, path: &Path, version: i32) -> Result<(
     let mut copies: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)?
         .flatten()
         .filter_map(|e| {
-            is_copy(&e.file_name().to_string_lossy()).then_some(())?;
+            is_passing_copy(&e.file_name().to_string_lossy()).then_some(())?;
             Some((e.metadata().ok()?.modified().ok()?, e.path()))
         })
         .collect();
@@ -1342,7 +1363,7 @@ fn tidy_copies(path: &Path, max_age: std::time::Duration) {
     for entry in entries.flatten() {
         let old =
             entry.metadata().and_then(|m| m.modified()).is_ok_and(|made| made.elapsed().is_ok_and(|age| age > max_age));
-        if is_copy(&entry.file_name().to_string_lossy()) && old {
+        if is_passing_copy(&entry.file_name().to_string_lossy()) && old {
             let _ = std::fs::remove_file(entry.path());
         }
     }

@@ -99,13 +99,56 @@ fn a_library_that_cannot_be_read_is_not_taken_for_one_to_open() {
 fn the_copy_named_is_the_newest_from_before_the_upgrade() {
     let (_dir, paths) = library("newer-copy");
     let name = |format: i32| format!("library-v{format}.sqlite");
-    for format in [OURS - 1, OURS, OURS + 1] {
-        std::fs::copy(paths.db(), paths.root.join(name(format))).unwrap();
+    let copied = |format: i32| std::fs::copy(paths.db(), paths.root.join(name(format))).unwrap();
+    for format in [OURS - 1, OURS] {
+        copied(format);
     }
     newer_only(&paths.db(), "");
+    copied(OURS + 1);
     assert_eq!(refused(&paths).unwrap(), Some(Refused { copy: Some(name(OURS)) }));
     std::fs::remove_file(paths.root.join(name(OURS))).unwrap();
     assert_eq!(refused(&paths).unwrap(), Some(Refused { copy: Some(name(OURS - 1)) }));
+}
+
+/// The copy a newer version made as it marked the library is named too, by
+/// the name it has so older versions leave it (db.rs `copy_named`): the
+/// newest this version can open, "of either name", and of two of one format
+/// the one that stays.
+#[test]
+fn the_copy_named_is_the_one_kept_for_good_if_thats_the_newest() {
+    let (_dir, paths) = library("newer-kept-copy");
+    let [passing, kept] = ["library-v", "library-kept-v"].map(|start| move |n: i32| format!("{start}{n}.sqlite"));
+    let before = paths.root.join("before.sqlite");
+    std::fs::copy(paths.db(), &before).unwrap();
+    let put = |name: String| std::fs::copy(&before, paths.root.join(name)).unwrap();
+    newer_only(&paths.db(), "");
+    let named = || refused(&paths).unwrap().unwrap().copy;
+    assert_eq!(named(), None, "none is there");
+    put(kept(OURS - 2));
+    assert_eq!(named(), Some(kept(OURS - 2)));
+    put(passing(OURS - 1));
+    assert_eq!(named(), Some(passing(OURS - 1)));
+    put(kept(OURS - 1));
+    assert_eq!(named(), Some(kept(OURS - 1)));
+}
+
+/// Whether this version can open a copy, the copy says itself, as a library
+/// does (newer.rs `refused`: "as the copy itself says"): one of a later
+/// format is named if it has no mark, from before the upgrade that set one.
+/// One that's marked isn't, nor one that can't be read.
+#[test]
+fn a_copy_of_a_later_format_is_named_unless_its_marked() {
+    let (_dir, paths) = library("newer-later-copy");
+    let name = |format: i32| format!("library-kept-v{format}.sqlite");
+    let named = || refused(&paths).unwrap().unwrap().copy;
+    newer(&paths.db(), "");
+    std::fs::copy(paths.db(), paths.root.join(name(OURS + 1))).unwrap();
+    mark(&paths.db(), OURS + 1);
+    std::fs::copy(paths.db(), paths.root.join(name(OURS + 2))).unwrap();
+    std::fs::write(paths.root.join(name(OURS + 3)), b"not a library").unwrap();
+    assert_eq!(named(), Some(name(OURS + 1)));
+    std::fs::remove_file(paths.root.join(name(OURS + 1))).unwrap();
+    assert_eq!(named(), None);
 }
 
 /// The marks migration `sql` sets, as they're written there.

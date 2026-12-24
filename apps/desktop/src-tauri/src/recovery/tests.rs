@@ -94,10 +94,14 @@ fn a_library_set_aside_keeps_its_clips_at_the_next_start() {
 
 /// The same for the copies of its file kept from before an upgrade
 /// (`library-v<N>.sqlite`), often the way back from an upgrade that broke
-/// it: the new library's first open deletes those over 30 days old.
+/// it: the new library's first open deletes those over 30 days old. So does
+/// the one a newer version kept for good, which is of that library
+/// (`library-kept-v<N>.sqlite`).
 #[test]
 fn a_library_set_aside_keeps_its_copies_from_before_an_upgrade() {
-    let (_dir, paths, files) = broken_library("aside-copies", |p| vec![p.root.join("library-v40.sqlite")]);
+    let (_dir, paths, files) = broken_library("aside-copies", |p| {
+        ["library-v40.sqlite", "library-kept-v41.sqlite"].map(|name| p.root.join(name)).to_vec()
+    });
     let month_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 24 * 3600);
     std::fs::File::options().write(true).open(&files[0]).unwrap().set_modified(month_ago).unwrap();
     let aside = set_aside_and_start(&paths);
@@ -182,6 +186,7 @@ fn library_files(paths: &Paths) -> Vec<(String, Vec<u8>)> {
 fn a_library_marked_for_a_newer_version_is_left_as_it_is() {
     let folder = quit_with_a_vod();
     let paths = folder.paths();
+    std::fs::copy(paths.db(), paths.root.join("library-v21.sqlite")).unwrap();
     vodscribe_core::testkit::newer_only(&paths.db(), SOMEDAY);
     let mut left = left_to_tidy(&paths).to_vec();
     let theirs = [
@@ -199,7 +204,7 @@ fn a_library_marked_for_a_newer_version_is_left_as_it_is() {
     let before = library_files(&paths);
     let mut app = TestApp::on(folder);
     for _ in 0..2 {
-        assert_eq!(app.invoke("newer_library", json!({})).unwrap(), json!({ "copy": "library-v20.sqlite" }));
+        assert_eq!(app.invoke("newer_library", json!({})).unwrap(), json!({ "copy": "library-v21.sqlite" }));
         assert!(app.handle().try_state::<AppState>().is_none(), "the app runs on it");
         assert!(app.invoke("library_problem", json!({})).unwrap().is_null());
         assert!(app.invoke("set_library_aside", json!({})).is_err());

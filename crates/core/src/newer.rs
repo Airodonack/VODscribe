@@ -27,7 +27,7 @@ use crate::db::MIGRATIONS;
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
     /// The copy of it from before a newer version upgraded it, by its name
-    /// beside the library, if one is there.
+    /// beside the library, if one this version can open is there.
     pub copy: Option<String>,
 }
 
@@ -61,15 +61,21 @@ pub fn refused(paths: &Paths) -> Result<Option<Refused>> {
     if matches!(db.try_exists(), Ok(false)) || !look(&db)?.refuses() {
         return Ok(None);
     }
-    // The newest that this version can open (db.rs `keep_before_upgrade`).
-    let mut copies = (1..=MIGRATIONS.len()).rev().map(|format| format!("library-v{format}.sqlite"));
-    let copy = copies.find(|name| db.with_file_name(name).is_file());
-    Ok(Some(Refused { copy }))
+    // The newest that this version can open, as the copy itself says, and of
+    // two the one that stays.
+    let entries = db.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten();
+    let copies = entries.filter(|e| e.path().is_file()).filter_map(|e| {
+        let name = e.file_name().into_string().ok()?;
+        let named = crate::db::copy_named(&name).filter(|(format, _)| *format > 0)?;
+        look(&e.path()).is_ok_and(|header| !header.refuses()).then_some((named, name))
+    });
+    Ok(Some(Refused { copy: copies.max().map(|(_, name)| name) }))
 }
 
-/// What the library at `db` says of itself. Read on a connection that
-/// can only read; one left partway through a write by a crash may need that
-/// taken back before it can be read, which takes one that can write.
+/// What the library at `db`, or a copy of it, says of itself. Read on a
+/// connection that can only read; one left partway through a write by a crash
+/// may need that taken back before it can be read, which takes one that can
+/// write.
 fn look(db: &Path) -> Result<Header> {
     read(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .or_else(|_| read(db, OpenFlags::SQLITE_OPEN_READ_WRITE))
