@@ -452,7 +452,7 @@
 
 <!-- Only while it asks: each one listens to the whole window, and there can be thousands of rows. -->
 {#if canKeep && asking}
-  <Popover bind:open={asking} anchor={keepButton} label="Before downloading the video" width={340}>
+  <Popover bind:open={asking} anchor={keepButton} label="Before downloading the video" width={340} asks>
     <PermissionNote
       action="Download video"
       hideLabel="Don't ask again{pickedHeight !== height ? ` (and download at ${pickedHeight}p from now on)` : ''}"

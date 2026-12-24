@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { untrack, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import { opened } from "./overPage";
+  import { PanelFocus } from "./panelFocus";
   import { portal } from "./portal";
   import { swallowClick } from "./swallowClick";
 
@@ -23,6 +24,8 @@
   // coming to the front closes a menu opened that way.
   // Opened at a point instead (`at`, a streamer's card at the pointer), it
   // sits below and to the right of it, or above it, by the same rules.
+  // Opened by a key, or asking something (`asks`), it has the focus while
+  // it's open (panelFocus.ts).
   let {
     open = $bindable(),
     anchor,
@@ -34,6 +37,7 @@
     grow = false,
     closeOn = "click",
     onescape,
+    asks = false,
     children,
   }: {
     open: boolean;
@@ -52,6 +56,8 @@
     closeOn?: "click" | "press";
     /** Escape is about to close it. */
     onescape?: () => void;
+    /** It's a question, to be answered before anything goes on (the note before a download). */
+    asks?: boolean;
     children: Snippet;
   } = $props();
 
@@ -81,6 +87,14 @@
     void panel;
     void at;
     if (open) fit();
+  });
+
+  // Before the panel is drawn, and before it goes.
+  $effect.pre(() => {
+    if (!open) return;
+    const focus = untrack(() => new PanelFocus(asks));
+    void tick().then(() => focus.drawn(panel));
+    return () => focus.closing();
   });
 
   // A click is a press and its release: one whose press was held as the panel
@@ -159,6 +173,7 @@
 />
 
 {#if open}
+  <!-- svelte-ignore a11y_interactive_supports_focus (it can have the focus once it takes it: panelFocus.ts) -->
   <div
     use:portal
     bind:this={panel}
@@ -188,5 +203,9 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     box-shadow: var(--shadow);
+  }
+
+  .popover:focus {
+    outline: none;
   }
 </style>

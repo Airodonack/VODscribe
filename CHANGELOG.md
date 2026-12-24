@@ -73,6 +73,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - H.265 seeks show the right frame. In many H.265 videos, some of the app's own clips among them, a seek or step could show a frame up to a few later, and a clip could miss its first ones.
   - Downloaded videos keep their last moment. Sites give lengths in whole seconds, and a video from a site without its own player ended there; so did transcribing from the playhead to the end.
   - Timelines reach a downloaded video's end. What it had past the length its site gives couldn't be marked or clipped.
+  - The keyboard reaches every panel. A panel opened with a key, such as the search's filter, has the keyboard at once, and so has the note before a download, which could only be refused with it.
   - Videos added at launch keep thumbnails. A video added in the first moments after VODscribe started could lose the thumbnails shown when scrubbing its timeline.
   - The timeline stays sharp between screens. With the window moved to a screen of another scale, its waveform, the minimap and captions were blurred.
   - Newly fetched video gets its thumbnails. Video that came in while a VOD's other thumbnails were being made had none until you pointed at it again.

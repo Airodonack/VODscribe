@@ -844,6 +844,7 @@
         anchor={clipButton}
         label="Before downloading a clip"
         width={340}
+        asks
       >
         <PermissionNote action="Download clip" onanswer={(download, hide) => clips.answer(download, hide)} />
       </Popover>
@@ -863,7 +864,7 @@
         </button>
       </div>
     </div>
-    <Popover bind:open={askingDownload} anchor={playButton} label="Before downloading the video" width={340}>
+    <Popover bind:open={askingDownload} anchor={playButton} label="Before downloading the video" width={340} asks>
       <PermissionNote action="Download video" onanswer={answerDownload}>
         <p class="muted">
           {site} has no player VODscribe can show. The video plays here as it downloads, and stays until you delete it.
