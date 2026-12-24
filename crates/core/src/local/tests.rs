@@ -297,6 +297,47 @@ fn cover_art_is_not_a_picture() {
     assert!(!streams.audio && !streams.picture);
 }
 
+// ----------------------------------------------- a stream beside another
+
+/// Of a picture and sound read apart, the one ffmpeg found too little of to
+/// copy isn't asked for beside the other, which it would refuse to start on
+/// (core local.rs, `can_copy`). The lines are its own, of files with no
+/// packet of the picture, or none of the sound where it looks.
+#[test]
+fn a_stream_ffmpeg_cannot_copy_is_not_asked_for_beside_the_other() {
+    let of = |picture: &str, sound: &str| {
+        let copies = can_copy(&format!(
+            "  Stream #0:0[0x100]: Video: h264 ([27][0][0][0] / 0x001B), {picture}, 90k tbn
+  Stream #0:1[0x101]: Audio: aac ([15][0][0][0] / 0x000F), {sound}"
+        ));
+        (copies.picture, copies.sound)
+    };
+    let picture = "yuv420p(progressive), 64x36 [SAR 1:1 DAR 16:9], 30 fps, 30 tbr";
+    assert_eq!(of(picture, "48000 Hz, mono, fltp, 17 kb/s"), (true, true));
+    assert_eq!(of("none, 90k tbr", "48000 Hz, mono, fltp, 17 kb/s"), (false, true));
+    assert_eq!(of(picture, "0 channels"), (true, false));
+}
+
+/// Only an MPEG-TS file has its other stream asked for, and it's looked into
+/// once for all its seeks, till it changes (core local.rs, `COPIES`: "so that
+/// not each seek in one reads it again").
+#[test]
+fn an_mpeg_ts_file_is_looked_into_once_till_it_changes() {
+    let pc = Computer::new("local-beside");
+    let mp4 = pc.file("a.mp4", &Media::video(5.0));
+    assert!(picture_beside(pc.ffmpeg(), &mp4).is_empty() && sound_beside(pc.ffmpeg(), &mp4).is_empty());
+    assert_eq!(pc.ffmpeg.runs().len(), 0);
+    let ts = pc.file("a.ts", &Media::video(5.0));
+    for _ in 0..2 {
+        assert_eq!(picture_beside(pc.ffmpeg(), &ts), PICTURE_BESIDE);
+        assert_eq!(sound_beside(pc.ffmpeg(), &ts), SOUND_BESIDE);
+    }
+    assert_eq!(pc.ffmpeg.runs().len(), 1);
+    Media { audio: None, ..Media::video(5.0) }.write(&ts);
+    assert_eq!(picture_beside(pc.ffmpeg(), &ts), PICTURE_BESIDE);
+    assert!(sound_beside(pc.ffmpeg(), &ts).is_empty());
+}
+
 // ----------------------------------------------------------------- codecs
 
 /// "The codecs of `path`'s first video and audio streams, as ffmpeg names

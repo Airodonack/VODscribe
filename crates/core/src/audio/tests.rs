@@ -356,3 +356,120 @@ fn a_chunk_is_cut_in_the_middle_of_the_quietest_frame() {
     let chunks = Chunker::new(2.0, 3.0, 0.0).push(&audio);
     assert_eq!(chunks[0].samples.len(), silent + FRAME / 2);
 }
+
+/// What `Sound` makes of `seconds` of an ffmpeg's sound, a hundred samples
+/// each, that says `said`: stretches of sound (true) and silence, in
+/// samples, read `most` at a time; and what else it said.
+fn placed(said: &str, seconds: usize, most: usize) -> (Vec<(bool, usize)>, String) {
+    let pcm = 1i16.to_le_bytes().repeat(100 * seconds);
+    let mut sound = Sound::new(std::io::Cursor::new(pcm), std::io::Cursor::new(said.to_string()), 1, 100.0, most);
+    let mut stretches: Vec<(bool, usize)> = Vec::new();
+    while let Some(samples) = sound.read().unwrap() {
+        assert!(samples.len() <= most, "{} at a time", samples.len());
+        for heard in samples.into_iter().map(|s| s != 0) {
+            match stretches.last_mut().filter(|(of, _)| *of == heard) {
+                Some((_, long)) => *long += 1,
+                None => stretches.push((heard, 1)),
+            }
+        }
+    }
+    sound.finish();
+    (stretches, sound.errors())
+}
+
+/// What ffmpeg says of frames a second long, heard at `times`: each number
+/// with `who` says it before it.
+fn said(times: &[f64], who: &str) -> String {
+    times.iter().map(|t| format!("{who}[error] {t:.6}\n{who}[fatal] 1000000.000000\n")).collect()
+}
+
+/// Silence goes where the frames' times leave room for it: before the
+/// first, between two, before the last; and none where they're a few
+/// hundredths off, or start again from 0 (`audio.rs` `Sound`: "with silence
+/// where its file has none, so each sample is in its place"). It's the same
+/// with who says them before the numbers, and however few are read at once.
+#[test]
+fn silence_goes_where_the_frames_times_leave_room() {
+    let (sound, silence) = (|n: usize| (true, n), |n: usize| (false, n));
+    for who in ["", "[Eval @ 0x7f3e876f6510] "] {
+        for most in [1, 64, 100, 1000] {
+            let of = |times: &[f64]| placed(&said(times, who), times.len(), most).0;
+            assert_eq!(of(&[0.0, 1.0, 2.0]), [sound(300)], "{most} at a time");
+            assert_eq!(of(&[0.02, 1.05, 2.0]), [sound(300)], "{most} at a time");
+            assert_eq!(of(&[0.5, 1.5, 2.5]), [silence(50), sound(300)], "{most} at a time");
+            assert_eq!(of(&[0.0, 1.0, 5.0, 6.0]), [sound(200), silence(300), sound(200)], "{most} at a time");
+            assert_eq!(
+                of(&[0.5, 1.5, 4.5, 6.0]),
+                [silence(50), sound(200), silence(200), sound(100), silence(50), sound(100)],
+                "{most} at a time"
+            );
+            assert_eq!(of(&[0.0, 1.0, 0.0, 1.0]), [sound(400)], "{most} at a time");
+        }
+    }
+}
+
+/// A silence is believed only once the times after it leave room for it too:
+/// one that's wrong, high or low, puts none in, and what's missing for good
+/// is put in whole (`audio.rs` `BELIEVED`).
+#[test]
+fn one_wrong_time_puts_no_silence_in() {
+    let of = |times: &[f64]| placed(&said(times, ""), times.len(), 64).0;
+    assert_eq!(of(&[0.0, 1.0, 9.0, 3.0, 4.0]), [(true, 500)]);
+    assert_eq!(of(&[0.0, 1.0, 0.2, 3.0, 4.0]), [(true, 500)]);
+    assert_eq!(of(&[0.0, 1.0, 9.0, 10.0, 11.0]), [(true, 200), (false, 700), (true, 300)]);
+}
+
+/// Sound whose times slip against its samples plays on without a break, as
+/// far as they come apart (`audio.rs` `Sound::settle`: "A clock that slips
+/// is followed, with nothing put in").
+#[test]
+fn a_clock_that_slips_puts_no_silence_in() {
+    let times: Vec<f64> = (0..10).map(|n| n as f64 * 1.05).collect();
+    assert_eq!(placed(&said(&times, ""), 10, 64).0, [(true, 1000)]);
+}
+
+/// Where ffmpeg says that it moved the times on, nothing is missing; after
+/// that a silence is one as before (`audio.rs` `Sound::has_moved`). Its other
+/// warnings are left out, and its errors told.
+#[test]
+fn times_ffmpeg_moved_put_no_silence_in() {
+    let moved = "[aist#0:1/aac @ 0x1] [warning] timestamp discontinuity (stream id=257): -1500000, new offset= 1500000";
+    // Its second line has no level of its own.
+    let unknown = "[mpegts @ 0x2] [warning] Could not find codec parameters for stream 1 (Audio: aac, 0 channels)
+Consider increasing the value for the 'analyzeduration' (0) and 'probesize' (5000000) options";
+    let bad = "[aac @ 0x3] [error] Bad data";
+    let all = format!("{unknown}\n{}{moved}\n{}{bad}\n", said(&[0.0, 1.0], ""), said(&[3.5, 4.5, 9.5, 10.5], ""));
+    let (stretches, errors) = placed(&all, 6, 64);
+    assert_eq!(stretches, [(true, 400), (false, 400), (true, 200)]);
+    assert_eq!(errors, "[aac @ 0x3] Bad data\n");
+    // Of sound at 16 kHz it says so a second and a half before.
+    let half = |times: &[f64]| said(times, "").replace("1000000.0", "500000.0");
+    let early =
+        format!("{}{moved}\n{}", half(&[0.0, 0.5]), half(&[1.0, 1.5, 2.0, 4.0, 4.5, 5.0, 5.5, 10.0, 10.5, 11.0]));
+    assert_eq!(placed(&early, 6, 64).0, [(true, 450), (false, 400), (true, 150)]);
+}
+
+/// An ffmpeg that has ended without a word on its sound's times leaves the
+/// samples as they are (`audio.rs` `Sound`: "Where it says nothing that can
+/// be read, the samples as they come").
+#[test]
+fn sound_without_times_is_left_as_it_is() {
+    assert_eq!(placed("", 3, 64), (vec![(true, 300)], String::new()));
+}
+
+/// So does one that goes on running and says no more, or nothing that can be
+/// read, as numbers in a terminal's colours: its word isn't waited for
+/// without end (`audio.rs` `PATIENCE`).
+#[test]
+fn sound_whose_times_never_come_plays_on() {
+    let (stderr, mut open) = std::io::pipe().unwrap();
+    let coloured = b"\x1b[1;31m[error] \x1b[0m\x1b[1;31m0.000000\n\x1b[0m";
+    std::io::Write::write_all(&mut open, coloured).unwrap();
+    let mut sound = Sound::new(std::io::Cursor::new([1u8; 600]), stderr, 1, 100.0, 64);
+    let mut samples = Vec::new();
+    while let Some(more) = sound.read().unwrap() {
+        samples.extend(more);
+    }
+    assert_eq!(samples, [0x101; 300]);
+    drop(open);
+}

@@ -1,6 +1,7 @@
 //! What ffmpeg gives the player, from files made here by ffmpeg: video at
 //! the NTSC rates (23.976, 29.97 and 59.94 frames a second) frame by frame,
-//! and the sound at the slowest speeds. Skipped where there's no ffmpeg on PATH, except where
+//! the sound at the slowest speeds, and sound with a part missing or cut apart
+//! from its picture. Skipped where there's no ffmpeg on PATH, except where
 //! VODSCRIBE_TESTS_NEED_ALL is set (CI).
 
 mod common;
@@ -8,7 +9,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{Heard, ffmpeg, or_skip, run};
-use vodscribe_core::testkit::TempDir;
+use vodscribe_core::testkit::{TempDir, damage};
 use vodscribe_player::clock::Player;
 use vodscribe_player::decode::{self, Audio, Frame, Video};
 
@@ -105,4 +106,149 @@ fn the_sound_at_a_speed_is_the_files_at_that_speed_however_slow() {
         let want = (2.0 - from) / speed;
         assert!((seconds - want).abs() < want * 0.03, "at {speed}: {seconds:.3} s of sound, not {want:.3}");
     }
+}
+
+/// `seconds` of black at 30 fps, and at each whole second a flash and a beep
+/// a tenth of a second long, the sound through ffmpeg's filter `sound`; None
+/// without ffmpeg.
+fn beeping(dir: &Path, name: &str, seconds: u32, sound: &str) -> Option<PathBuf> {
+    let path = dir.join(name);
+    let flashes = format!(
+        "color=black:s=64x36:r=30:d={seconds},format=yuv420p,geq=lum='if(lt(mod(T,1),0.1),235,16)':cb=128:cr=128"
+    );
+    let beeps = format!("aevalsrc='if(lt(mod(t,1),0.1),0.5*sin(2*PI*440*t),0)':s=48000:d={seconds}");
+    let args = [
+        &["-f", "lavfi", "-i", flashes.as_str(), "-f", "lavfi", "-i", beeps.as_str(), "-af", sound][..],
+        &["-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p"][..],
+        &["-c:a", "aac", path.to_str().unwrap()][..],
+    ]
+    .concat();
+    run(&args).then_some(path)
+}
+
+/// When the beeps of `file` are heard, by its sound from `from` at `speed`:
+/// seconds into the file.
+fn beeps(file: &Path, from: f64, speed: f64) -> Vec<f64> {
+    let rate = 48_000;
+    let mut sound = Audio::new(ffmpeg(), file).from(from, rate, speed).unwrap();
+    let (mut heard, mut quiet) = (Vec::new(), 1.0);
+    while let Some(samples) = sound.recv() {
+        for (n, pair) in samples.pcm.chunks(decode::CHANNELS).enumerate() {
+            if pair[0].unsigned_abs() < 2_000 {
+                quiet += speed / rate as f64;
+                continue;
+            }
+            if quiet > 0.3 {
+                heard.push(samples.pts + n as f64 / rate as f64 * speed);
+            }
+            quiet = 0.0;
+        }
+    }
+    heard
+}
+
+/// Where a file has no sound, at its start (a recording whose sound starts
+/// after its picture) or partway (a part of a download missing), silence is
+/// played, so the rest is heard when it belongs, from the start and from a
+/// seek alike (decode.rs `Audio::from`: "Where the file has none (it starts
+/// late, a part is missing), silence").
+#[test]
+fn sound_that_starts_late_or_has_a_part_missing_is_heard_in_its_place() {
+    let dir = TempDir::new("late-sound");
+    for name in ["late.mp4", "late.mkv", "late.ts", "gap.mp4", "gap.mkv", "gap.ts"] {
+        // The first beep is missing, or the fourth.
+        let late = name.starts_with("late");
+        let (sound, missing) = if late { ("atrim=start=0.5", 0) } else { ("aselect='lt(t,2.9)+gte(t,3.9)'", 3) };
+        let Some(file) = or_skip(beeping(&dir, name, 8, sound), name) else { return };
+        for (from, speed) in [(0.0, 1.0), (0.2, 1.0), (3.5, 1.0), (0.0, 2.0)] {
+            let wanted: Vec<f64> = (0..8).filter(|&n| n != missing).map(f64::from).filter(|&t| t >= from).collect();
+            let heard = beeps(&file, from, speed);
+            let right = heard.len() == wanted.len() && heard.iter().zip(&wanted).all(|(h, w)| (h - w).abs() < 0.09);
+            assert!(right, "{name} from {from} at {speed}: beeps at {heard:.2?}, not {wanted:?}");
+        }
+    }
+}
+
+/// When `file` flashes, by its picture from `from`: seconds into the file.
+fn flashes(file: &Path, from: f64) -> Vec<f64> {
+    let picture = decode::probe(ffmpeg(), file).unwrap().picture.unwrap();
+    let mut frames = Video::new(ffmpeg(), file, picture).from(from).unwrap();
+    let (mut seen, mut lit) = (Vec::new(), false);
+    while let Some(frame) = frames.recv() {
+        let bright = frame.yuv[0] > 128;
+        if bright && !lit {
+            seen.push(frame.pts);
+        }
+        lit = bright;
+    }
+    seen
+}
+
+/// A stream cut into partway, whose sound and picture start apart in the
+/// MPEG-TS file, plays with the two together, from its start, from before
+/// the picture's first frame and from further in (core local.rs
+/// `SOUND_BESIDE`: "Asked for one alone, it would say that it starts at 0
+/// though it starts seconds after the other, and the two would play out of
+/// step").
+#[test]
+fn an_mpeg_ts_file_cut_partway_plays_its_picture_and_sound_together() {
+    let dir = TempDir::new("cut-apart");
+    let Some(whole) = or_skip(beeping(&dir, "whole.ts", 12, "anull"), "whole.ts") else { return };
+    let whole = std::fs::read(whole).unwrap();
+    for (name, sound, picture) in [("picture-late.ts", 2.5, 4.2), ("sound-late.ts", 4.2, 2.5)] {
+        let file = dir.join(name);
+        let gone = |of: u16, time: f64| time < if of == damage::SOUND { sound } else { picture };
+        std::fs::write(&file, damage::ts_without(&whole, gone)).unwrap();
+        for from in [0.0, 0.2, 6.0] {
+            let (heard, seen) = (beeps(&file, from, 1.0), flashes(&file, from));
+            // The last few: from there on there's both.
+            let (heard, seen) = (&heard[heard.len().saturating_sub(5)..], &seen[seen.len().saturating_sub(5)..]);
+            let near = heard.iter().zip(seen).all(|(h, s)| (h - s).abs() < 0.05);
+            let together = heard.len() >= 3 && heard.len() == seen.len() && near;
+            assert!(together, "{name} from {from}: beeps at {heard:.2?}, flashes at {seen:.2?}");
+        }
+    }
+}
+
+/// An MPEG-TS file plays its sound though ffmpeg can't tell what its picture
+/// is, as none of it is there, or what its sound is, which starts far in: all
+/// of it, in its place where there's a picture to go by (core local.rs
+/// `can_copy`: "It finds neither where the stream begins far into the file,
+/// and would refuse to start on the other too").
+#[test]
+fn an_mpeg_ts_file_without_its_picture_or_much_of_its_sound_is_heard() {
+    let dir = TempDir::new("cut-short");
+    let Some(whole) = or_skip(beeping(&dir, "whole.ts", 20, "anull"), "whole.ts") else { return };
+    let whole = std::fs::read(whole).unwrap();
+    let file = dir.join("no-picture.ts");
+    std::fs::write(&file, damage::ts_without(&whole, |of, _| of == damage::PICTURE)).unwrap();
+    let heard = beeps(&file, 0.0, 1.0);
+    let right = heard.len() == 20 && heard.iter().zip(0..).all(|(h, n)| (h - n as f64).abs() < 0.09);
+    assert!(right, "without a picture: beeps at {heard:.2?}");
+    let file = dir.join("late-sound.ts");
+    std::fs::write(&file, damage::ts_without(&whole, |of, time| of == damage::SOUND && time < 9.7)).unwrap();
+    let heard = beeps(&file, 0.0, 1.0);
+    let right = heard.len() == 10 && heard.iter().zip(10..).all(|(h, n)| (h - n as f64).abs() < 0.09);
+    assert!(right, "with sound from 10 s on: beeps at {heard:.2?}");
+}
+
+/// Sound that changes from stereo to mono partway, as an advert's in a
+/// recorded stream does, plays on: no silence goes between the two, though
+/// ffmpeg makes its filters anew there.
+#[test]
+fn sound_that_changes_format_partway_plays_on() {
+    let dir = TempDir::new("sound-changes");
+    let part = |name: &str, channels: &str| {
+        let path = dir.join(name);
+        let tone = ["-f", "lavfi", "-i", "sine=f=440:r=48000:d=4", "-ac", channels, "-c:a", "aac"];
+        run(&[&tone[..], &[path.to_str().unwrap()][..]].concat()).then(|| std::fs::read(&path).unwrap())
+    };
+    let Some(stereo) = or_skip(part("stereo.aac", "2"), "stereo sound") else { return };
+    let mono = part("mono.aac", "1").unwrap();
+    let file = dir.join("both.aac");
+    std::fs::write(&file, [stereo, mono].concat()).unwrap();
+    let mut sound = Audio::new(ffmpeg(), &file).from(0.0, 48_000, 1.0).unwrap();
+    let pairs: usize = std::iter::from_fn(|| sound.recv()).map(|s| s.pcm.len() / decode::CHANNELS).sum();
+    let seconds = pairs as f64 / 48_000.0;
+    assert!((seconds - 8.0).abs() < 0.2, "{seconds:.2} s of sound, not 8");
 }

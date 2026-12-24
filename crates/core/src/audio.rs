@@ -1,13 +1,286 @@
+use std::collections::VecDeque;
 use std::io::Read;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
 use crate::tools;
 
 pub const SAMPLE_RATE: usize = 16_000;
+
+/// Raw samples don't say when they're heard. Where a file has no sound for a
+/// while (a recording whose sound starts after its picture, a download with a
+/// part missing), all that comes after would be heard that much early. With
+/// this filter, and told `say_times`, ffmpeg says on its stderr, before it
+/// gives a frame of sound, the frame's time (as an error) and its length in
+/// microseconds (as a fatal one), for `Sound` to tell where the silence goes.
+/// The sound goes through as it is. (Not ffmpeg's own filling,
+/// `aresample=async=1:first_pts=0`: it holds the whole silence in memory,
+/// 1.5 GB for an hour's, and fills from the start again each time the sound
+/// changes format.)
+pub const SAY_TIMES: &str = "asetpts='PTS+0*(print(T,16)+print(S/SR*1000000,8))'";
+
+/// Has ffmpeg log so that `Sound` can read it: how grave each line is, a line
+/// the same as the one before too, and no colours, which it's asked for in
+/// some terminals.
+pub fn say_times(cmd: &mut Command) {
+    cmd.args(["-loglevel", "repeat+level+warning"]).env("AV_LOG_FORCE_NOCOLOR", "1");
+}
+
+/// Times this much off are taken as they come: ordinary files' sound starts a
+/// few hundredths of a second off their picture's, and times are rounded.
+const LEAST_SILENCE: f64 = 0.1;
+
+/// How many seconds of sound have to say the same before a silence is
+/// believed: in a damaged file one time alone can be wrong, by hours.
+const BELIEVED: f64 = 0.5;
+
+/// How long ffmpeg's word on samples it has given is waited for. It says it
+/// before it gives them, so that it hasn't come by now means it won't.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// How many seconds of sound off a frame ffmpeg can say that it moved the
+/// times from there on: it says it as it reads, with a number of frames still
+/// to give, which last 0.75 s at 48 kHz and twice that at 16.
+const NEAR: f64 = 2.0;
+
+/// A frame of sound ffmpeg has told of, in seconds of sound since it began.
+#[derive(Clone, Copy)]
+struct Frame {
+    from: f64,
+    to: f64,
+    /// How far its time is ahead of `from`: the silence missing before it.
+    ahead: f64,
+}
+
+/// The sound an ffmpeg given `SAY_TIMES` and `say_times` writes, as s16le,
+/// with silence where its file has none, so each sample is in its place.
+/// Where it says nothing that can be read, the samples as they come.
+pub struct Sound {
+    stdout: Box<dyn Read + Send>,
+    lines: Receiver<String>,
+    channels: usize,
+    /// Samples (of each channel) ffmpeg gives for a second of the file.
+    rate: f64,
+    /// The most samples (of each channel) read or given at a time.
+    most: usize,
+    /// Bytes read and not given yet; whether that's the last of them.
+    held: Vec<u8>,
+    ended: bool,
+    /// Samples (of each channel) given; how many can be before the next
+    /// silence, as far as is known; how long that silence is.
+    given: u64,
+    until: u64,
+    silence: usize,
+    /// The frames told of whose place isn't settled; the seconds of sound
+    /// told of in all; the time said last; whether nothing more will be.
+    frames: VecDeque<Frame>,
+    told: f64,
+    time: f64,
+    over: bool,
+    /// How far the file's time is ahead of the sound: the silence there has
+    /// been, and what the file's clock has slipped by.
+    ahead: f64,
+    /// By how much ffmpeg moved the times that follow, and what it had told
+    /// of by then.
+    moved: Vec<(f64, f64)>,
+    /// Whether its last line with a level was a warning, as the lines after
+    /// it are then too.
+    warning: bool,
+    errors: String,
+}
+
+impl Sound {
+    /// Of the ffmpeg these are the ends of, which gives `rate` samples of each
+    /// of `channels` for a second of its file; `most` of them at a time.
+    pub fn new(
+        stdout: impl Read + Send + 'static,
+        stderr: impl Read + Send + 'static,
+        channels: usize,
+        rate: f64,
+        most: usize,
+    ) -> Sound {
+        let (tx, lines) = mpsc::channel();
+        tools::send_lines(stderr, tx);
+        Sound {
+            stdout: Box::new(stdout),
+            lines,
+            channels,
+            rate,
+            most,
+            held: Vec::new(),
+            ended: false,
+            given: 0,
+            until: 0,
+            silence: 0,
+            frames: VecDeque::new(),
+            told: 0.0,
+            time: f64::NAN,
+            over: false,
+            ahead: 0.0,
+            moved: Vec::new(),
+            warning: false,
+            errors: String::new(),
+        }
+    }
+
+    /// The next samples, silence among them; None at the end.
+    pub fn read(&mut self) -> std::io::Result<Option<Vec<i16>>> {
+        let size = 2 * self.channels;
+        loop {
+            while self.silence == 0 && self.settle() {}
+            let held = self.held.len() / size;
+            let ready = (self.until - self.given).min(held.min(self.most) as u64) as usize;
+            if ready > 0 {
+                let samples = self.held[..ready * size].as_chunks::<2>().0;
+                let pcm = samples.iter().map(|b| i16::from_le_bytes(*b)).collect();
+                self.held.drain(..ready * size);
+                self.given += ready as u64;
+                return Ok(Some(pcm));
+            }
+            if self.given == self.until && self.silence > 0 {
+                let quiet = self.silence.min(self.most);
+                self.silence -= quiet;
+                return Ok(Some(vec![0; quiet * self.channels]));
+            }
+            // Read on, whatever is held till more is said: ffmpeg says no more
+            // while it waits for room in a full pipe.
+            if !self.ended {
+                let from = self.held.len();
+                self.held.resize(from + self.most * size, 0);
+                let got = self.stdout.read(&mut self.held[from..]);
+                self.held.truncate(from + got.as_ref().unwrap_or(&0));
+                self.ended = got? == 0;
+            } else if held == 0 {
+                return Ok(None);
+            }
+            self.listen();
+        }
+    }
+
+    /// What else ffmpeg has said, its errors, since this was last asked.
+    pub fn errors(&mut self) -> String {
+        std::mem::take(&mut self.errors)
+    }
+
+    /// Reads what ffmpeg says to its end, for `errors`.
+    pub fn finish(&mut self) {
+        while let Ok(line) = self.lines.recv_timeout(PATIENCE) {
+            self.hear(&line);
+        }
+    }
+
+    /// `seconds` of ffmpeg's sound, in samples.
+    fn samples(&self, seconds: f64) -> u64 {
+        (seconds * self.rate).round() as u64
+    }
+
+    /// Hears what ffmpeg says of the samples read. A few can be more than it
+    /// tells of (atempo gives some milliseconds over at a file's end): those
+    /// aren't waited for.
+    fn listen(&mut self) {
+        let read = self.given + (self.held.len() / (2 * self.channels)) as u64;
+        while !self.over && (self.ended || self.samples(self.told) < read) {
+            let wait = self.ended || self.samples(self.told + LEAST_SILENCE) < read;
+            match self.lines.recv_timeout(if wait { PATIENCE } else { Duration::ZERO }) {
+                Ok(line) => self.hear(&line),
+                Err(RecvTimeoutError::Timeout) if !wait => return,
+                // It has said all it will.
+                Err(_) => self.over = true,
+            }
+        }
+    }
+
+    /// Takes in a line of ffmpeg's: a frame's time or length, that it has
+    /// moved the times to come, or an error.
+    fn hear(&mut self, line: &str) {
+        // Some versions say first who's speaking: "[Eval @ 0x7f3e] [error] 0.021333".
+        let level = ["[error] ", "[fatal] ", "[warning] "].into_iter().find(|level| line.contains(level));
+        let (who, said) = level.and_then(|level| line.split_once(level)).unwrap_or(("", line));
+        self.warning = level.map_or(self.warning, |level| level == "[warning] ");
+        match (level, said.trim().parse::<f64>()) {
+            (Some("[error] "), Ok(time)) => self.time = time,
+            (Some("[fatal] "), Ok(length)) => {
+                let to = self.told + (length / 1e6).max(0.0);
+                self.frames.push_back(Frame { from: self.told, to, ahead: self.time - self.told });
+                self.told = to;
+            }
+            _ if self.warning => {
+                if let Some(by) = moved(said) {
+                    let next = self.frames.front().map_or(self.told, |frame| frame.from);
+                    self.moved.retain(|(_, at)| next - at < NEAR);
+                    self.moved.push((by, self.told));
+                }
+            }
+            _ => self.errors += &format!("{who}{said}\n"),
+        }
+    }
+
+    /// Puts the first frame that isn't yet in its place, after the sound
+    /// before it or after a silence (`silence`), if enough has been said to
+    /// tell; whether it has.
+    fn settle(&mut self) -> bool {
+        let Some(&frame) = self.frames.front() else {
+            // With nothing more to be said, the rest goes as it comes.
+            let rest = self.over && self.until < u64::MAX;
+            if rest {
+                self.until = u64::MAX;
+            }
+            return rest;
+        };
+        let off = frame.ahead - self.ahead;
+        if off.is_finite() && off.abs() > LEAST_SILENCE {
+            // The least that every time for a while from here is off by, the same way.
+            let (mut by, mut believed) = (off.abs(), self.over);
+            for next in self.frames.iter().skip(1) {
+                by = by.min((next.ahead - self.ahead) * off.signum());
+                if next.from - frame.from > BELIEVED {
+                    believed = true;
+                    break;
+                }
+            }
+            if by > LEAST_SILENCE {
+                if believed {
+                    self.ahead += by * off.signum();
+                    if off > 0.0 && !self.has_moved(frame.from, by) {
+                        self.silence = (by * self.rate).round() as usize;
+                    }
+                }
+                return believed;
+            }
+            // A time after it is back in step: its own is wrong.
+        } else if off.is_finite() {
+            // A clock that slips is followed, with nothing put in: a silence
+            // each time it came to a tenth of a second would be heard.
+            self.ahead = frame.ahead;
+        }
+        self.until = self.samples(frame.to);
+        self.frames.pop_front();
+        true
+    }
+
+    /// Whether it was ffmpeg that moved the times on by `by` at the frame
+    /// `from`, so that nothing is missing there. In an MPEG-TS file it takes a
+    /// time that goes back for a clock that starts again, and goes on from the
+    /// one before: after one that's wrong, all the rest are as late as it.
+    fn has_moved(&mut self, from: f64, by: f64) -> bool {
+        let here = |(moved, at): &(f64, f64)| (at - from).abs() < NEAR && (moved - by).abs() < LEAST_SILENCE;
+        let found = self.moved.iter().position(here);
+        found.map(|n| self.moved.remove(n)).is_some()
+    }
+}
+
+/// By how many seconds ffmpeg says it moves on the times of all that follows:
+/// "timestamp discontinuity (stream id=257): -1500000, new offset= 1500000".
+fn moved(said: &str) -> Option<f64> {
+    let (_, rest) = said.strip_prefix("timestamp discontinuity")?.split_once("): ")?;
+    let back: f64 = rest.split_once(',')?.0.parse().ok()?;
+    (back < 0.0).then_some(-back / 1e6)
+}
 
 /// Decodes any media file to 16 kHz mono with ffmpeg, from `start` seconds
 /// to `end` (None: its end), streaming samples to `on_samples` so a

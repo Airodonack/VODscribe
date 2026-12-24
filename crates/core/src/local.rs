@@ -2,8 +2,11 @@
 //! They're transcribed where they are: the app reads them but never copies,
 //! moves or deletes them.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 
@@ -221,8 +224,13 @@ pub fn media(ffmpeg: &Path, path: &Path) -> Result<Media> {
         .args(["-hide_banner", "-nostdin", "-i"])
         .arg(path)
         .stdin(Stdio::null());
+    let version = version(path);
     let out = tools::output(&mut cmd).context("run ffmpeg")?;
-    Ok(parse_media(&String::from_utf8_lossy(&out.stderr)))
+    let details = String::from_utf8_lossy(&out.stderr);
+    if seeks_late(path) {
+        COPIES.lock().unwrap().insert(path.to_path_buf(), (version, can_copy(&details)));
+    }
+    Ok(parse_media(&details))
 }
 
 fn parse_media(details: &str) -> Media {
@@ -324,6 +332,63 @@ pub fn seek(path: &Path, seconds: f64) -> Vec<String> {
     options
 }
 
+/// What to ask ffmpeg for besides the sound of `path`, or besides its picture,
+/// and keep nothing of: the other one. ffmpeg takes an MPEG-TS file to start
+/// where the first of the streams it's asked for does. Asked for one alone,
+/// it would say that it starts at 0 though it starts seconds after the other,
+/// and the two would play out of step. Nothing, for other files, and where
+/// ffmpeg can't copy the other (`can_copy`).
+pub(crate) const PICTURE_BESIDE: [&str; 9] = ["-map", "0:v:0", "-c", "copy", "-t", "0", "-f", "null", "-"];
+pub(crate) const SOUND_BESIDE: [&str; 9] = ["-map", "0:a:0", "-c", "copy", "-t", "0", "-f", "null", "-"];
+
+/// `PICTURE_BESIDE`, for ffmpeg reading the sound of `path`.
+pub fn picture_beside(ffmpeg: &Path, path: &Path) -> &'static [&'static str] {
+    if copies(ffmpeg, path).picture { &PICTURE_BESIDE } else { &[] }
+}
+
+/// `SOUND_BESIDE`, for ffmpeg reading the picture of `path`.
+pub fn sound_beside(ffmpeg: &Path, path: &Path) -> &'static [&'static str] {
+    if copies(ffmpeg, path).sound { &SOUND_BESIDE } else { &[] }
+}
+
+/// Which of a file's picture and sound ffmpeg can copy.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Copies {
+    picture: bool,
+    sound: bool,
+}
+
+/// Of a file's length and time of change, by which one that's changed is known.
+type Version = Option<(u64, Option<SystemTime>)>;
+
+/// What `media` found of the MPEG-TS files it read, so that not each seek in
+/// one reads it again.
+static COPIES: LazyLock<Mutex<HashMap<PathBuf, (Version, Copies)>>> = LazyLock::new(Default::default);
+
+fn version(path: &Path) -> Version {
+    std::fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()))
+}
+
+/// What ffmpeg can copy of `path`, an MPEG-TS file; nothing of any other.
+fn copies(ffmpeg: &Path, path: &Path) -> Copies {
+    if !seeks_late(path) {
+        return Copies::default();
+    }
+    let known = || {
+        let known = COPIES.lock().unwrap().get(path).copied();
+        known.filter(|(of, _)| *of == version(path)).map(|(_, copies)| copies)
+    };
+    known().or_else(|| media(ffmpeg, path).ok().and_then(|_| known())).unwrap_or_default()
+}
+
+/// What ffmpeg can copy, by its `details` of the file: a picture whose size
+/// it found, and sound whose rate it did. It finds neither where the stream
+/// begins far into the file, and would refuse to start on the other too.
+fn can_copy(details: &str) -> Copies {
+    let sound = details.lines().find(|l| l.trim_start().starts_with("Stream #") && l.contains(": Audio: "));
+    Copies { picture: parse_media(details).picture.is_some(), sound: sound.is_some_and(|l| l.contains(" Hz")) }
+}
+
 /// The frame showing at `time` seconds into `path`, as a JPEG `width` pixels
 /// wide, turned as its display matrix says.
 pub fn frame(ffmpeg: &Path, path: &Path, time: f64, width: u32) -> Result<Vec<u8>> {
@@ -345,6 +410,7 @@ pub fn frame(ffmpeg: &Path, path: &Path, time: f64, width: u32) -> Result<Vec<u8
         .args(self::seek(path, seek))
         .arg("-i")
         .arg(path)
+        .args(sound_beside(ffmpeg, path))
         .args(["-frames:v", "1", "-vf", &filters, "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
         .stdin(Stdio::null());
     let out = tools::output(&mut cmd).context("run ffmpeg")?;

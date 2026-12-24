@@ -115,6 +115,13 @@ impl Run {
         self.args.iter().any(|a| a == arg)
     }
 
+    /// Leaves `args` out of the arguments, where they come one after another.
+    pub fn leave_out(&mut self, args: &[&str]) {
+        if let Some(at) = self.args.windows(args.len()).position(|w| w.iter().zip(args).all(|(a, b)| a == b)) {
+            self.args.drain(at..at + args.len());
+        }
+    }
+
     /// The variable `name` as the app set it for this run, if it did.
     pub fn env(&self, name: &str) -> Option<String> {
         self.envs.iter().rev().find(|(k, _)| k == name)?.1.as_ref().map(|v| v.to_string_lossy().into_owned())

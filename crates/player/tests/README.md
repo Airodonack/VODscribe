@@ -4,7 +4,7 @@ Each test makes its videos with ffmpeg and reads back what was decoded or drawn,
 
 - `playing.rs`: where a seek lands, that it leaves playing or paused as it was, Play at the end, the speed, a timeline changed under it.
 - `resume.rs`: Play after a pause goes on with the decoder it had.
-- `decoding.rs`: video at 23.976, 29.97 and 59.94 fps frame by frame, and the sound at each speed.
+- `decoding.rs`: video at 23.976, 29.97 and 59.94 fps frame by frame, the sound at each speed, and sound that starts late, has a part missing or is cut apart from its picture.
 - `timeline.rs`: what plays when, for a VOD as it downloads and an edit's pieces.
 - `frames.rs`: seeks and steps land on exactly the frame asked for.
 - `colours.rs`: every common kind of YUV and RGB comes out the right colour.

@@ -25,6 +25,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::{audio, local};
+
 use super::media::{self, Media, Video};
 use super::tools::{self, Fake, Gate, Run};
 
@@ -169,6 +171,9 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
         run.out(&listed.map(|l| format!("{l}\n")).collect::<String>());
         return 0;
     }
+    // What's asked for only to tell when a file starts, and not kept.
+    run.leave_out(&local::PICTURE_BESIDE);
+    run.leave_out(&local::SOUND_BESIDE);
     let args = run.args();
     let mut inputs: Vec<Input> = Vec::new();
     // An -ss before an input is where that input is read from; one after
@@ -404,6 +409,8 @@ fn decode_video(run: &mut Run, first: &Media, seek: f64) -> i32 {
 /// -ar <rate>`, and an `atempo` chain to play it faster or slower) and the
 /// transcription's (`-ac 1 -ar 16000`, for `-t` seconds): silence, as many
 /// samples of as many channels as that much of the file takes at that speed.
+/// Asked when its sound is heard (`audio::SAY_TIMES`), it says so of each
+/// frame before it gives it, as ffmpeg does.
 fn decode_sound(run: &mut Run, first: &Media, seek: f64) -> i32 {
     let rate = run.after("-ar").and_then(|r| r.parse::<f64>().ok()).unwrap_or(48_000.0);
     let channels = run.after("-ac").and_then(|c| c.parse::<usize>().ok()).unwrap_or(2);
@@ -412,6 +419,8 @@ fn decode_sound(run: &mut Run, first: &Media, seek: f64) -> i32 {
         .map_or(1.0, |chain| chain.split(',').filter_map(|f| f.strip_prefix("atempo=")?.parse::<f64>().ok()).product());
     let available = (first.duration - seek).max(0.0);
     let length = run.after("-t").map_or(available, |t| number(Some(&t)).min(available));
+    let says = run.after("-af").is_some_and(|chain| chain.starts_with(audio::SAY_TIMES));
+    let mut time = 0.0;
     let mut left = ((length / speed * rate).round() as usize) * 2 * channels;
     let chunk = [0u8; 4096];
     while left > 0 {
@@ -419,6 +428,11 @@ fn decode_sound(run: &mut Run, first: &Media, seek: f64) -> i32 {
             return 255;
         }
         let n = left.min(chunk.len());
+        if says {
+            let frame = (n / (2 * channels)) as f64 / rate * speed;
+            run.err(&format!("[Eval @ 0x1] [error] {time:.6}\n[Eval @ 0x1] [fatal] {:.6}\n", frame * 1e6));
+            time += frame;
+        }
         run.out_bytes(&chunk[..n]);
         left -= n;
     }

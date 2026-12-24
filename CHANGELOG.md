@@ -20,6 +20,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Closing the player no longer stalls. Closing a VOD or switching to another while a timeline thumbnail loaded froze the window briefly, about a quarter second on some videos.
   - Paused seeks show the new time. Moving the playhead of a paused video could leave the time by Play at the frame before, though the picture had moved.
   - The new last frame is right. Dragging a piece's end in the editor could show the frame after it, the first one cut away.
+  - Late sound stays with its picture. Sound that starts after the picture, as in some recordings, or has a part missing was heard early from there on, until the next seek.
   - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.
   - Drag pictures show the right frame. The picture of a stretch dragged from a .ts file could be from seconds later.
   - Deleted videos play black in edits. Where a piece's video was gone or still coming, the last picture stayed on the screen.

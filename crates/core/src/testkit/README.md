@@ -8,6 +8,7 @@ Fakes for what's outside the app, and helpers to set up a library, so a unit or 
 - `nvidia_smi.rs`: a fake `nvidia-smi`: the graphics card the computer has, or none.
 - `worker.rs`: a fake transcription worker: the words it's told are said.
 - `media.rs`: the fake media files the fakes write and read, and the frames they decode.
+- `damage.rs`: MPEG-TS and FLV files with packets gone or a time wrong, made of whole ones a real ffmpeg wrote.
 - `net.rs`: the network: where a name resolves, and each request's answer, a range of a file and a body held partway among them.
 - `addon.rs`: the GPU add-on's pack, small, for a test to serve.
 - `sites.rs`: the sites' own APIs, answered as each site answers.

@@ -6,7 +6,7 @@
 //! file's own rate, each stamped with its time in the file; nothing here
 //! knows about edits or the clock.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use std::thread::JoinHandle;
 use anyhow::{Context, Result, bail};
 use vodscribe_core::local::{self, Colour, Matrix, Picture};
 pub(crate) use vodscribe_core::local::{SEEK_BACK, seeks_late};
-use vodscribe_core::tools;
+use vodscribe_core::{audio, tools};
 
 /// A file's picture, sound and length, as ffmpeg reads it.
 #[derive(Debug, Clone)]
@@ -203,7 +203,8 @@ impl<T> Drop for Stream<T> {
 /// ffmpeg reading `path` from `from` seconds, the stream `map`ped, writing
 /// to its stdout as `output` says; `read` turns what comes down the pipe
 /// into frames until it ends. A picture `turned` by a display matrix (a
-/// phone's upright video) comes out turned, before `output`'s filters.
+/// phone's upright video) comes out turned, before `output`'s filters. Of
+/// sound, `read` has its stderr too, for `audio::Sound`.
 fn start<T: Send + 'static>(
     ffmpeg: &Path,
     path: &Path,
@@ -211,26 +212,35 @@ fn start<T: Send + 'static>(
     turned: bool,
     map: &str,
     output: &[&str],
-    read: impl FnOnce(Box<dyn Read + Send>, SyncSender<T>) + Send + 'static,
+    read: impl FnOnce(Box<dyn Read + Send>, Option<Box<dyn Read + Send>>, SyncSender<T>) + Send + 'static,
 ) -> Result<Stream<T>> {
     let mut cmd = tools::command(ffmpeg);
+    let (beside, stderr) = if map.starts_with("0:a") {
+        audio::say_times(&mut cmd);
+        (local::picture_beside(ffmpeg, path), Stdio::piped())
+    } else {
+        cmd.args(["-loglevel", "error"]);
+        (local::sound_beside(ffmpeg, path), Stdio::inherit())
+    };
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
+        .args(["-hide_banner", "-nostdin"])
         // Turned only where the probe said so: the frame size is the probe's.
         .args((!turned).then_some("-noautorotate"))
         .args(local::seek(path, from.max(0.0)))
         .arg("-i")
         .arg(path)
+        .args(beside)
         .args(["-map", map])
         .args(output)
         .arg("pipe:1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stderr(stderr);
     let mut child = tools::spawn(&mut cmd).with_context(|| format!("run {}", tools::shown(ffmpeg)))?;
     let stdout = child.stdout.take().context("ffmpeg's output")?;
+    let stderr = child.stderr.take();
     let (tx, frames) = mpsc::sync_channel(AHEAD);
-    let reader = std::thread::Builder::new().name("decode".into()).spawn(move || read(stdout, tx))?;
+    let reader = std::thread::Builder::new().name("decode".into()).spawn(move || read(stdout, stderr, tx))?;
     let tracked = child.track();
     Ok(Stream { child, frames, _reader: reader, _tracked: tracked })
 }
@@ -285,17 +295,19 @@ impl Video {
         let scale = format!("scale={width}:{height}:out_range={range}");
         // An MPEG-TS file is read from further back and the frames before
         // `from` dropped (half a frame's leeway, for a time on a frame's
-        // own): see `SEEK_BACK`.
+        // own): see `SEEK_BACK`. Their times count from `from` on, not from
+        // the first frame's, which comes later where the picture starts late.
         let seek = if seeks_late(&self.path) { (from - SEEK_BACK).max(0.0) } else { from };
         let filters = if seek < from {
-            format!("trim=start={:.6},setpts=PTS-STARTPTS,{scale}", (from - seek - 0.5 / fps).max(0.0))
+            let back = from - seek;
+            format!("trim=start={:.6},setpts=PTS-{back:.6}/TB,{scale}", (back - 0.5 / fps).max(0.0))
         } else {
             scale
         };
         let output = ["-vf", &filters, "-fps_mode", "cfr", "-r", &rate, "-f", "rawvideo", "-pix_fmt", "yuv420p"];
         #[cfg(feature = "counts")]
         VIDEO_STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        start(&self.ffmpeg, &self.path, seek, turned, "0:v:0", &output, move |mut out, tx| {
+        start(&self.ffmpeg, &self.path, seek, turned, "0:v:0", &output, move |mut out, _, tx| {
             let (cw, ch) = chroma(width, height);
             let size = width as usize * height as usize + 2 * cw as usize * ch as usize;
             let mut n = 0u64;
@@ -344,36 +356,31 @@ impl Audio {
 
     /// The sound from `from` seconds on, in chunks, at `rate` samples a
     /// second, played `speed` times as fast at the same pitch (ffmpeg's
-    /// atempo): each second of it is `speed` seconds of the file.
+    /// atempo): each second of it is `speed` seconds of the file. Where the
+    /// file has none (it starts late, a part is missing), silence.
     pub fn from(&self, from: f64, rate: u32, speed: f64) -> Result<Stream<Samples>> {
         let rate_ = rate.to_string();
-        let tempo = tempo(speed);
-        let mut output = vec!["-f", "s16le", "-ac", "2", "-ar", &rate_];
+        let mut filters = audio::SAY_TIMES.to_string();
         if speed != 1.0 {
-            output.extend(["-af", &tempo]);
+            filters += &format!(",{}", tempo(speed));
         }
-        start(&self.ffmpeg, &self.path, from, false, "0:a:0", &output, move |mut out, tx| {
+        let output = ["-f", "s16le", "-ac", "2", "-ar", &rate_, "-af", &filters];
+        start(&self.ffmpeg, &self.path, from, false, "0:a:0", &output, move |out, stderr, tx| {
+            let Some(stderr) = stderr else { return };
+            let mut sound = audio::Sound::new(out, stderr, CHANNELS, rate as f64 / speed, CHUNK);
             let mut done = 0u64;
-            loop {
-                let mut bytes = vec![0u8; CHUNK * CHANNELS * 2];
-                let mut got = 0;
-                while got < bytes.len() {
-                    match out.read(&mut bytes[got..]) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => got += n,
-                    }
-                }
-                let got = got / (CHANNELS * 2) * (CHANNELS * 2);
-                if got == 0 {
+            while let Ok(Some(pcm)) = sound.read() {
+                let pts = from + done as f64 / rate as f64 * speed;
+                done += (pcm.len() / CHANNELS) as u64;
+                if tx.send(Samples { pts, pcm }).is_err() {
                     return;
                 }
-                let pcm: Vec<i16> = bytes[..got].as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
-                let samples = Samples { pts: from + done as f64 / rate as f64 * speed, pcm };
-                done += (got / (CHANNELS * 2)) as u64;
-                if tx.send(samples).is_err() {
-                    return;
-                }
+                let _ = std::io::stderr().write_all(sound.errors().as_bytes());
             }
+            // The end is told before the last of what ffmpeg says is waited for.
+            drop(tx);
+            sound.finish();
+            let _ = std::io::stderr().write_all(sound.errors().as_bytes());
         })
     }
 }

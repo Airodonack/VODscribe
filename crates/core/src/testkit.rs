@@ -23,6 +23,7 @@
 //! README.md beside this file says how a test uses them.
 
 pub mod addon;
+pub mod damage;
 pub mod ffmpeg;
 pub mod library;
 pub mod media;
