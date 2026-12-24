@@ -154,6 +154,11 @@ impl Drops {
                 return;
             }
             let items = received.offer().items.clone();
+            for item in items.iter().filter(|item| drops.target.takes(item.name())) {
+                if let Some(file) = received.file(item) {
+                    drops.target.saved(item.name(), file, received.may_be_cut(item));
+                }
+            }
             (drops.trace)(&format!(
                 "let go: {} file(s) saved for the app ({})",
                 items.len(),

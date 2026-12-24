@@ -12,7 +12,8 @@
 //! none is received.
 //! The page hears ("received") the first file of each drop to be added, which
 //! it opens, as it opens the first file of a drop with paths; and each file
-//! that failed, which it says. At the next start a crash's leftovers go
+//! that failed, or that an archive manager may have cut short, which it
+//! says. At the next start a crash's leftovers go
 //! (`tidy`), and a file received whole but not yet added is added
 //! (`take_up`); one still being received can't be carried on, its drop gone.
 //!
@@ -373,12 +374,15 @@ mod taking {
 
     /// What the page hears of a file received ("received"): the first of its
     /// drop to be added, to open; or one that failed, to say, with why in one
-    /// plain sentence (the whole error goes to the log).
+    /// plain sentence (the whole error goes to the log); or one received
+    /// whose end may be missing, to say.
     #[derive(Serialize, Clone)]
     #[serde(tag = "kind", rename_all = "lowercase")]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // Cut
     enum Received {
         Open { vod: i64 },
         Failed { name: Option<String>, why: &'static str },
+        Cut { name: String },
     }
 
     /// Why, for one of no type VODscribe uses.
@@ -510,6 +514,17 @@ mod taking {
                     }
                 })
                 .collect()
+        }
+
+        /// One its app was stopped on is received as any other, and only
+        /// said: it may be all there is of it, in the archive too. The file
+        /// itself may tell where its app's traces don't.
+        #[cfg(target_os = "linux")]
+        fn saved(&self, name: &str, file: &std::path::Path, cut: bool) {
+            if cut || vodscribe_core::local::ends_early(file).unwrap_or(false) {
+                eprintln!("{name} may have been cut short as it was saved.");
+                tell_page(&self.app, Received::Cut { name: name.to_string() });
+            }
         }
 
         #[cfg(target_os = "linux")]

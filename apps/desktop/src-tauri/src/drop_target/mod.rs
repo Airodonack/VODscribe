@@ -113,6 +113,11 @@ pub(crate) trait Target {
     /// manager) saves them first, or None to refuse such drops.
     #[cfg(target_os = "linux")]
     fn stage(&self) -> Option<PathBuf>;
+    /// Virtual file `name`, one it takes, is saved at `file` and received
+    /// from there next (Linux). `cut`: it looks as if the app that saved it
+    /// was stopped before its end.
+    #[cfg(target_os = "linux")]
+    fn saved(&self, name: &str, file: &std::path::Path, cut: bool);
     /// A drop's source gave nothing, and why (Linux: an archive manager
     /// that couldn't save, a portal transfer that didn't come).
     #[cfg(target_os = "linux")]

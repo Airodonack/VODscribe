@@ -737,5 +737,79 @@ pub fn source(path: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether the file at `path` ends before it says it does: a copy cut off,
+/// which ffmpeg gives the length of the whole, written at its start. An MP4
+/// or MOV says how long each of its parts is, an MKV or WebM how long all
+/// after its header is. Any other isn't asked, and one whose recorder never
+/// wrote its lengths doesn't know: false.
+pub fn ends_early(path: &Path) -> std::io::Result<bool> {
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let head = read_at(&mut file, 0, 64)?;
+    if head.starts_with(&EBML) {
+        return Ok(matroska_end(&head).is_some_and(|end| end > len));
+    }
+    if head.get(4..8) != Some(b"ftyp") {
+        return Ok(false);
+    }
+    let mut at = 0;
+    while at < len {
+        // A box: its length (1: it's in the eight bytes after its name; 0: to the end), its name.
+        let head = read_at(&mut file, at, 16)?;
+        let (Some(short), Some(name)) = (number(head.get(..4)), head.get(4..8)) else { return Ok(true) };
+        // (Not a box's name: something else follows the last one.)
+        if !name.iter().all(|b| (b' '..=b'~').contains(b) || *b == 0xa9) {
+            return Ok(false);
+        }
+        let long = match short {
+            1 => number(head.get(8..16)),
+            _ => Some(short),
+        };
+        match long {
+            Some(long) if long >= 8 => at = at.saturating_add(long),
+            Some(_) => return Ok(false),
+            None => return Ok(true),
+        }
+    }
+    Ok(at > len)
+}
+
+/// The names of a Matroska file's two parts: its header, and the segment that
+/// holds the rest.
+const EBML: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
+const SEGMENT: [u8; 4] = [0x18, 0x53, 0x80, 0x67];
+
+/// Where a Matroska file that starts with `head` ends, as it says, if it does.
+fn matroska_end(head: &[u8]) -> Option<u64> {
+    // The length written at `at`, and where it ends. Its first byte's leading zeros count the
+    // bytes that follow, and a one ends them; all ones after that is a length not known.
+    let length = |at: usize| {
+        let zeros = head.get(at)?.leading_zeros() as usize;
+        let bytes = head.get(at..at + zeros + 1).filter(|_| zeros < 8)?;
+        let all_ones = (1u64 << (7 * (zeros + 1))) - 1;
+        let value = number(Some(bytes))? & all_ones;
+        (value != all_ones).then_some((value, at + zeros + 1))
+    };
+    let (header, start) = length(EBML.len())?;
+    let segment = start.checked_add(usize::try_from(header).ok()?)?;
+    let start = segment.checked_add(SEGMENT.len())?;
+    let (rest, start) = length(start).filter(|_| head.get(segment..start) == Some(&SEGMENT[..]))?;
+    rest.checked_add(start as u64)
+}
+
+/// `bytes` as one number, the first the highest.
+fn number(bytes: Option<&[u8]>) -> Option<u64> {
+    Some(bytes?.iter().fold(0, |value, byte| value << 8 | u64::from(*byte)))
+}
+
+/// What's in `file` from `at` on, up to `most` bytes.
+fn read_at(file: &mut std::fs::File, at: u64, most: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(at))?;
+    file.take(most).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests;

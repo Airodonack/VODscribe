@@ -314,6 +314,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Dropped files save to network drives. On a Mac whose home folder is on one, a file from another app could be refused.
   - Drags from GIMP keep your work. On Linux, an unsaved image dragged onto VODscribe was taken by GIMP as saved, though no copy was kept, so closing it lost it unasked.
   - All videos picked come in. Of several dragged from a large archive on Linux, the later ones could be left out without a word, or one come cut short.
+  - Videos cut short say so. On Linux, one whose copy was stopped in the archive manager was added as if it were all there.
   - Drags from closing apps are safe. On Linux, an app that closed as its file was dropped on VODscribe closed VODscribe too.
   - Play and transcription share one download. On sites without their own player, the video comes down once.
   - Changing quality starts a download over. A video partway in when its Storage quality changed, and carried on after, could come out broken.

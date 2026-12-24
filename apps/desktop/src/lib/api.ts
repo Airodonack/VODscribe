@@ -358,8 +358,10 @@ export interface Job {
 
 /** What the page hears of a file dropped with no path (receive.rs `Received`):
  *  VOD `vod` to open, the first of its drop added; or `name` (unknown when
- *  its app gave nothing) not received, and why, in a sentence. */
-export type Received = { kind: "open"; vod: number } | { kind: "failed"; name: string | null; why: string };
+ *  its app gave nothing) not received, and why, in a sentence; or `name`
+ *  received, though its end may be missing. */
+export type Received =
+  { kind: "open"; vod: number } | { kind: "failed"; name: string | null; why: string } | { kind: "cut"; name: string };
 
 /** How the system's drag of files out of the window ended (clips.rs `DragEnded`):
  *  whether they went to another app; if they never came, why; and whether

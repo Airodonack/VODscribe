@@ -36,6 +36,10 @@
 //! source that answers "F" (it can't write there) is asked for
 //! application/octet-stream instead, if it has it.
 //!
+//! An archive manager stopped as it saves (in its own window, or by a full
+//! disk) leaves what it had written, and nothing says so to you:
+//! [`Received::may_be_cut`] tells such a file where it can be told.
+//!
 //! XDS is made for an editor that saves its document into a file manager's
 //! window, and marks it saved. So refuse in `drag-motion` a file you wouldn't
 //! keep ([`may_save`]): its user would lose their work with your copy. And
@@ -57,7 +61,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -198,6 +202,8 @@ pub struct Received {
     failure: Option<Error>,
     /// The folder the source saved into, and each item's file there.
     stage: Option<(PathBuf, Vec<PathBuf>)>,
+    /// Whether its source is an archive manager.
+    archive: bool,
 }
 
 impl Received {
@@ -211,12 +217,29 @@ impl Received {
         self.failure.as_ref()
     }
 
+    /// The file `item` was saved as, there till this is fetched or dropped.
+    pub fn file(&self, item: &Item) -> Option<&Path> {
+        self.stage.as_ref()?.1.get(item.index).map(PathBuf::as_path)
+    }
+
+    /// Whether `item` looks cut short: an archive manager's, stopped before
+    /// it was whole. It's no more than a sign: `item` is fetched like any.
+    pub fn may_be_cut(&self, item: &Item) -> bool {
+        self.archive && self.file(item).is_some_and(|file| cut_short(file).unwrap_or(false))
+    }
+
+    /// These are an archive manager's files, or not.
+    fn with_archive(mut self, archive: bool) -> Self {
+        self.archive = archive;
+        self
+    }
+
     fn paths(paths: Vec<PathBuf>) -> Self {
-        Received { offer: Offer { paths, items: vec![] }, failure: None, stage: None }
+        Received { offer: Offer { paths, items: vec![] }, failure: None, stage: None, archive: false }
     }
 
     fn failed(why: Error) -> Self {
-        Received { offer: Offer::default(), failure: Some(why), stage: None }
+        Received { offer: Offer::default(), failure: Some(why), stage: None, archive: false }
     }
 }
 
@@ -270,10 +293,11 @@ pub fn receive(
     }
     let stage = stage.into();
     if direct_save_name(context).is_some() {
-        return direct_save(context, time, stage, finish, done);
+        let archive = of_archive_manager(&formats(context));
+        return direct_save(context, time, stage, finish, move |received| done(received.with_archive(archive)));
     }
     if ark_offers(context) {
-        return ark(context, time, stage, finish, done);
+        return ark(context, time, stage, finish, move |received| done(received.with_archive(true)));
     }
     finish(false);
     done(Received::failed(Error::Source("it offers no files".into())))
@@ -646,6 +670,29 @@ fn failed(dir: &Path, why: &str) -> Received {
     Received::failed(Error::Source(why.into()))
 }
 
+/// Whether `file`, saved by an archive manager, looks cut short. One that's
+/// whole has the archive's date, given to it last: still dated by its last
+/// write, it was stopped there. (7z, told to stop, dates what it leaves too,
+/// and isn't found out.) Ark, stopped, dates it and makes it as long as the
+/// whole, with nothing in the rest.
+fn cut_short(file: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    const SECOND: i128 = 1_000_000_000;
+    const END: u64 = 4096;
+    let mut file = File::open(file)?;
+    let meta = file.metadata()?;
+    let nanos = |s: i64, rest: i64| i128::from(s) * SECOND + i128::from(rest);
+    // (Its change time is when it was dated, or else its last write's too.)
+    let since = nanos(meta.ctime(), meta.ctime_nsec()) - nanos(meta.mtime(), meta.mtime_nsec());
+    if since.abs() < SECOND {
+        return Ok(true);
+    }
+    file.seek(io::SeekFrom::Start(meta.len().saturating_sub(END)))?;
+    let mut end = vec![];
+    file.take(END).read_to_end(&mut end)?;
+    Ok(!end.is_empty() && end.iter().all(|&b| b == 0))
+}
+
 /// Waits, on this thread's main loop, for what a source that said it saves
 /// into `dir` to be whole: files there that have stayed as they are for
 /// [`QUIET`], and no process still at work there. `done` then hears them as
@@ -755,7 +802,7 @@ fn staged(dir: PathBuf) -> Received {
             index,
         })
         .collect();
-    Received { offer: Offer { paths: vec![], items }, failure: None, stage: Some((dir, files)) }
+    Received { offer: Offer { paths: vec![], items }, failure: None, stage: Some((dir, files)), archive: false }
 }
 
 /// An XDS source's answer.
@@ -1066,6 +1113,28 @@ mod tests {
         let items: Vec<_> = received.offer().items.iter().map(|i| (i.name().to_string(), i.size())).collect();
         assert_eq!(items, [("b.mp4".to_string(), Some(2)), ("a.mp4".to_string(), Some(1))]);
         assert!(received.offer().paths.is_empty() && received.failure().is_none());
+        std::fs::remove_dir_all(&stage).unwrap();
+    }
+
+    /// `cut_short`: "One that's whole has the archive's date, given to it last"; "Ark, stopped, dates it
+    /// and makes it as long as the whole, with nothing in the rest". `Received::may_be_cut` tells it of
+    /// an archive manager's files alone: another source gives a file no date.
+    #[test]
+    fn an_archive_managers_file_with_no_date_of_its_own_or_no_end_may_be_cut() {
+        let stage = fresh("linux-cut");
+        let received = saved(&stage, &[("no end.mp4", b"half"), ("undated.mp4", b"half"), ("whole.mp4", b"whole")]);
+        let items = received.offer().items.clone();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        for at in [0, 2] {
+            let file = File::options().write(true).open(received.file(&items[at]).unwrap()).unwrap();
+            if at == 0 {
+                file.set_len(10_000).unwrap();
+            }
+            file.set_modified(long_ago).unwrap();
+        }
+        let told = |received: &Received| items.iter().map(|i| received.may_be_cut(i)).collect::<Vec<_>>();
+        assert_eq!(told(&received), [false; 3], "told of a source that's no archive manager");
+        assert_eq!(told(&received.with_archive(true)), [true, true, false]);
         std::fs::remove_dir_all(&stage).unwrap();
     }
 

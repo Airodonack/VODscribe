@@ -42,6 +42,63 @@ fn refusal(result: Result<VodInfo>) -> String {
     result.expect_err("refused").to_string()
 }
 
+// ------------------------------------------------------------- files cut off
+
+/// A part of an MP4 named `name`: its length, its name, `len` bytes.
+fn mp4_part(name: &[u8; 4], len: u32) -> Vec<u8> {
+    [&(len + 8).to_be_bytes()[..], name, &vec![7; len as usize]].concat()
+}
+
+/// `ends_early`: "An MP4 or MOV says how long each of its parts is": a copy cut off in any of them ends
+/// early, and one cut between two doesn't show it.
+#[test]
+fn an_mp4_cut_off_within_a_part_ends_early() {
+    let dir = crate::TempDir::new("ends-early-mp4");
+    let path = dir.join("a.mp4");
+    // (The third part's length is written as a long one: 1, then eight bytes.)
+    let long = [&1u32.to_be_bytes()[..], b"mdat", &116u64.to_be_bytes(), &[7; 100]].concat();
+    let whole = [mp4_part(b"ftyp", 16), mp4_part(b"moov", 40), long].concat();
+    let ends = [24, 72, 188];
+    assert_eq!(whole.len(), ends[2]);
+    for len in 9..=whole.len() {
+        fs::write(&path, &whole[..len]).unwrap();
+        assert_eq!(ends_early(&path).unwrap(), !ends.contains(&len), "{len} bytes of {}", whole.len());
+    }
+}
+
+/// `ends_early`: "an MKV or WebM how long all after its header is".
+#[test]
+fn an_mkv_cut_off_ends_early() {
+    let dir = crate::TempDir::new("ends-early-mkv");
+    let path = dir.join("a.mkv");
+    // A header of 3 bytes, its length in one byte, then a segment of 200, its length in eight.
+    let whole = [&EBML[..], &[0x83, 1, 2, 3], &SEGMENT, &[0x01, 0, 0, 0, 0, 0, 0, 200], &[7; 200]].concat();
+    fs::write(&path, &whole).unwrap();
+    assert!(!ends_early(&path).unwrap());
+    for len in [20, 100, whole.len() - 1] {
+        fs::write(&path, &whole[..len]).unwrap();
+        assert!(ends_early(&path).unwrap(), "{len} bytes of {}", whole.len());
+    }
+}
+
+/// `ends_early`: "Any other isn't asked, and one whose recorder never wrote its lengths doesn't know:
+/// false."
+#[test]
+fn a_file_that_doesnt_know_its_length_never_ends_early() {
+    let dir = crate::TempDir::new("ends-early-unknown");
+    let live = [&EBML[..], &[0x80], &SEGMENT, &[0x01, 255, 255, 255, 255, 255, 255, 255], &[7; 9]].concat();
+    let to_the_end = [mp4_part(b"ftyp", 16), vec![0; 4], b"mdat".to_vec(), vec![7; 90]].concat();
+    let followed = [mp4_part(b"ftyp", 16), vec![0xff; 40]].concat();
+    for (name, bytes) in
+        [("a.webm", live), ("a.mp4", to_the_end), ("b.mp4", followed), ("a.ts", vec![0x47; 188]), ("empty.mp4", vec![])]
+    {
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        assert!(!ends_early(&path).unwrap(), "{name}");
+    }
+    assert!(ends_early(&dir.join("not there.mp4")).is_err());
+}
+
 // ------------------------------------------------------------ media types
 
 /// "The file types VODscribe adds and plays, by extension, with the media
@@ -1073,6 +1130,14 @@ fn the_real_ffmpegs_details_read_as_the_fakes_do() {
     assert!(held.audio);
     let streams = codecs(&ffmpeg, &video).unwrap();
     assert_eq!((streams.video.as_deref(), streams.audio.as_deref()), (Some("h264"), Some("aac")));
+
+    for whole in [&video, &silent, &film] {
+        assert!(!ends_early(whole).unwrap(), "{} is whole", whole.display());
+        let cut = dir.join(format!("cut {}", whole.file_name().unwrap().to_string_lossy()));
+        let bytes = fs::read(whole).unwrap();
+        fs::write(&cut, &bytes[..bytes.len() - 100]).unwrap();
+        assert!(ends_early(&cut).unwrap(), "{} is cut", whole.display());
+    }
 
     let broken = dir.join("broken.mp4");
     fs::write(&broken, b"not a video at all").unwrap();

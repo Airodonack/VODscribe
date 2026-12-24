@@ -877,6 +877,15 @@ impl TestApp {
         self.drop_target().nothing_given(&dragndrop_target::Error::Source(why.into()));
     }
 
+    /// An archive manager saved a file at `file` for the window, to be
+    /// received as `name` (Linux), `cut` if it looks stopped before its end,
+    /// as the window's drop target tells it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn drop_saved(&self, name: &str, file: &Path, cut: bool) {
+        use crate::drop_target::Target;
+        self.drop_target().saved(name, file, cut);
+    }
+
     /// The window's side of its drops, as the system's drop target is given it.
     fn drop_target(&self) -> impl crate::drop_target::Target {
         crate::receive::target(self.handle(), self.window.label())

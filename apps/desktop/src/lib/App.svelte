@@ -492,10 +492,15 @@
         }),
       ),
       // A file dropped with no path, received: the first of its drop opens,
-      // as a dropped file on disk does (the Adder); one that failed says so.
+      // as a dropped file on disk does (the Adder); one that failed, or may
+      // have been cut short, says so.
       await events.received(
         afterLoad((received) => {
           if (received.kind === "open") return pick(received.vod);
+          if (received.kind === "cut")
+            return toast.stay(
+              `“${received.name}” may be cut short. If the app it came from was stopped, drop it again.`,
+            );
           const what = received.name ? `“${received.name}”` : "the dropped file";
           toast.error(`Couldn't receive ${what}. ${received.why}`);
         }),

@@ -644,6 +644,28 @@ fn while_the_library_cannot_be_opened_a_drop_receives_nothing() {
     }
 }
 
+/// A file an archive manager was stopped on is said: "One its app was
+/// stopped on is received as any other, and only said", if it looks so to the
+/// drop target, or by itself (receive.rs `Window::saved`, core local.rs
+/// `ends_early`). A whole one isn't.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_its_app_was_stopped_on_is_said_to_be_cut_short() {
+    let app = TestApp::new();
+    let dir = app.paths().root.join("saved");
+    std::fs::create_dir(&dir).unwrap();
+    // Two boxes of an MP4, 16 bytes each.
+    let mp4 = [&[0, 0, 0, 16][..], b"ftypisom", &[0; 4], &[0, 0, 0, 16], b"mdat", &[7; 8]].concat();
+    let (whole, short) = (dir.join("whole.mp4"), dir.join("short.mp4"));
+    std::fs::write(&whole, &mp4).unwrap();
+    std::fs::write(&short, &mp4[..mp4.len() - 5]).unwrap();
+    app.drop_saved("Day 6.mp4", &whole, false);
+    app.drop_saved("Day 7.mp4", &short, false);
+    app.drop_saved("Day 8.ts", &whole, true);
+    let cut = |name: &str| json!({ "kind": "cut", "name": name });
+    assert_eq!(told(&app, 2), [cut("Day 7.mp4"), cut("Day 8.ts")]);
+}
+
 /// On Linux, the files an archive manager saves for the window are saved
 /// first in the kept videos' folder of received files: "on Linux the files
 /// an archive manager saves for the app (File Roller, Engrampa, Ark), first
