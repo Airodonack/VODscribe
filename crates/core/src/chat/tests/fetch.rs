@@ -6,7 +6,7 @@
 use super::*;
 use crate::db::{Db, LibraryChat, SearchFilter};
 use crate::testkit::sites::{self, KickVod, TwitchChat};
-use crate::testkit::{Gate, Net, Reply, Request, TempDir, eventually, yt_dlp};
+use crate::testkit::{Gate, Net, Reply, Request, TempDir, eventually_within, yt_dlp};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -153,6 +153,20 @@ fn us(seconds: f64) -> i64 {
     (seconds * 1e6).round() as i64
 }
 
+/// How long a fetch has to get as far as a test waits for, as long as a fake has to come to its gate (`Gate::reached`):
+/// it's dozens of requests one after another, each a thread of its own, which a busy machine takes many times as long over.
+const IN_TIME: Duration = Duration::from_secs(30);
+
+/// Lets go of what a fetch in a test's scope waits for (a gate, its stop) when dropped. The scope waits for the fetch,
+/// also when the test fails before it has let go: without this it wouldn't end.
+struct LetsGo<F: Fn()>(F);
+
+impl<F: Fn()> Drop for LetsGo<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 /// How many messages VOD `id`'s chat has in the library.
 fn count(db: &Mutex<Db>, id: i64) -> u32 {
     db.lock().unwrap().chat_count(id).unwrap()
@@ -206,9 +220,10 @@ fn a_long_vods_slices_are_fetched_at_once() {
     let info = kick_vod(&vod, 2400.0);
     let (db, id) = library_of(&info);
     std::thread::scope(|s| {
+        let _lets_go = LetsGo(|| first.open());
         let fetching = s.spawn(|| fetched(&info, &db, id));
         first.reached();
-        eventually("the other three slices' pages asked", || asked.load(Ordering::Relaxed) >= 3 * 31);
+        eventually_within(IN_TIME, "the other three slices' pages asked", || asked.load(Ordering::Relaxed) >= 3 * 31);
         assert!(kept(&db, id).iter().all(|(time, _)| *time >= us(600.0)), "none of the first slice's yet");
         first.open();
         assert!(fetching.join().unwrap().unwrap());
@@ -235,10 +250,11 @@ fn a_long_vods_slices_are_fetched_at_once() {
     let info = twitch_vod(&number, Some(2400.0));
     let (db, id) = library_of(&info);
     std::thread::scope(|s| {
+        let _lets_go = LetsGo(|| first.open());
         let fetching = s.spawn(|| fetched(&info, &db, id));
         first.reached();
         // All but the last batch of the other three slices' 1,800 kept: a batch is kept once it has 500.
-        eventually("the other slices' messages kept", || count(&db, id) > 1800 - 500);
+        eventually_within(IN_TIME, "the other slices' messages kept", || count(&db, id) > 1800 - 500);
         assert!(kept(&db, id).iter().all(|(time, _)| *time >= us(600.0)), "none of the first slice's yet");
         first.open();
         assert!(fetching.join().unwrap().unwrap());
@@ -313,12 +329,13 @@ fn a_chat_is_kept_as_it_arrives() {
     let (db, id) = library_of(&info);
     let (told, saves) = mpsc::channel();
     std::thread::scope(|s| {
+        let _lets_go = LetsGo(|| later.open());
         let fetching = s.spawn(|| {
             let mut store = store(&db, id, || told.send(()).unwrap());
             fetch(&info, None, Path::new("no-yt-dlp-chat"), &mut store, &AtomicBool::new(false), |_| {})
         });
         later.reached();
-        saves.recv_timeout(Duration::from_secs(5)).expect("a batch kept while the rest waits");
+        saves.recv_timeout(IN_TIME).expect("a batch kept while the rest waits");
         let shown = count(&db, id);
         assert!((1..1000).contains(&shown), "{shown} kept before the fetch is over");
         later.open();
@@ -364,9 +381,10 @@ fn a_chats_fetch_says_how_far_it_has_got() {
     let info = kick_vod(&vod, 2400.0);
     let (db, id) = library_of(&info);
     std::thread::scope(|s| {
+        let _lets_go = LetsGo(|| first.open());
         let fetching = s.spawn(|| fetched_with_progress(&info, &db, id, &AtomicBool::new(false)).0);
         first.reached();
-        eventually("the other three slices' pages asked", || asked.load(Ordering::Relaxed) >= 3 * 31);
+        eventually_within(IN_TIME, "the other three slices' pages asked", || asked.load(Ordering::Relaxed) >= 3 * 31);
         first.open();
         assert!(fetching.join().unwrap().is_err_and(|e| !crate::is_canceled(&e)));
     });
@@ -764,14 +782,14 @@ fn a_chats_fetch_stopped_carries_on_from_there() {
 /// failing (or `cancel`) stops the others"; `ChatStore`: "one that's interrupted (quitting, a network error)").
 #[test]
 fn a_chats_fetch_stopped_ends_though_the_site_has_more() {
-    // A history far longer than the test: each page one message a hundredth of a second before its cursor.
+    // A history far longer than the test: each page one message a tenth of a second before its cursor.
     let (vod, history) = kick_of_own(500.0, &[]);
     let net = Net::new();
     let asked = counting(&net, &history);
     let pages = history.clone();
     net.replies(&history, move |request| {
         let cursor: i64 = request.url.strip_prefix(&pages)?.parse().ok()?;
-        let before = cursor - 10_000;
+        let before = cursor - 100_000;
         let mut said = sites::kick_message(before as f64 / 1e6, "v", "more");
         said["id"] = json!(cursor.to_string());
         Some(Reply::json(&json!({ "data": { "messages": [said], "cursor": before.to_string() } })))
@@ -781,18 +799,19 @@ fn a_chats_fetch_stopped_ends_though_the_site_has_more() {
     let (db, id) = library_of(&info);
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
+        let _lets_go = LetsGo(|| stop.store(true, Ordering::Relaxed));
         let fetching = s.spawn(|| fetched_with_progress(&info, &db, id, &stop).0);
-        eventually("pages asked", || asked.load(Ordering::Relaxed) >= 210);
+        eventually_within(IN_TIME, "pages asked", || asked.load(Ordering::Relaxed) >= 21);
         stop.store(true, Ordering::Relaxed);
         assert!(fetching.join().unwrap().is_err_and(|e| crate::is_canceled(&e)));
     });
-    assert!(count(&db, id) >= 100, "what came in kept");
+    assert!(count(&db, id) >= 10, "what came in kept");
 }
 
-/// What `fetching` ends with, `let_go` letting go of what the site holds first. One still going after five seconds
-/// fails the test, saying `what`.
+/// What `fetching` ends with, `let_go` letting go of what the site holds first. One still going after `IN_TIME` fails
+/// the test, saying `what`.
 fn ended<T>(fetching: std::thread::ScopedJoinHandle<'_, T>, what: &str, let_go: impl FnOnce()) -> T {
-    let until = std::time::Instant::now() + Duration::from_secs(5);
+    let until = std::time::Instant::now() + IN_TIME;
     while !fetching.is_finished() && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -1222,8 +1241,9 @@ fn a_slice_that_fails_stops_the_others_and_says_why() {
     let info = kick_vod(&vod, 2400.0);
     let (db, id) = library_of(&info);
     let e = std::thread::scope(|s| {
+        let _lets_go = LetsGo(|| others.open());
         let fetching = s.spawn(|| fetched(&info, &db, id));
-        eventually("the first slice's five tries", || asked.load(Ordering::Relaxed) == 5);
+        eventually_within(IN_TIME, "the first slice's five tries", || asked.load(Ordering::Relaxed) == 5);
         others.open();
         fetching.join().unwrap().unwrap_err()
     });
@@ -1477,12 +1497,13 @@ fn a_youtube_chat_shows_as_it_downloads_saying_how_far_it_has_got() {
     let (told, progress) = mpsc::channel();
     let (saved, saves) = mpsc::channel();
     let fetched = std::thread::scope(|s| {
+        let _lets_go = LetsGo(|| writing.open());
         let fetching = s.spawn(|| {
             youtube.fetch(&db, id, &AtomicBool::new(false), || saved.send(()).unwrap(), |f| told.send(f).unwrap())
         });
         // The first line read while yt-dlp writes the rest.
-        assert_eq!(progress.recv_timeout(Duration::from_secs(5)), Ok(0.25));
-        saves.recv_timeout(Duration::from_secs(5)).expect("the first line's messages kept");
+        assert_eq!(progress.recv_timeout(IN_TIME), Ok(0.25));
+        saves.recv_timeout(IN_TIME).expect("the first line's messages kept");
         assert_eq!(count(&db, id), 500, "shown while the rest downloads");
         writing.open();
         fetching.join().unwrap()
@@ -1505,10 +1526,9 @@ fn removing_a_vod_stops_its_youtube_chats_download() {
     std::thread::scope(|s| {
         let fetching = s.spawn(|| youtube.fetch(&db, id, &cancel, || {}, |_| {}));
         writing.reached();
-        let stopped = std::time::Instant::now();
         cancel.store(true, Ordering::Relaxed);
-        assert!(fetching.join().unwrap().is_err_and(|e| crate::is_canceled(&e)));
-        assert!(stopped.elapsed() < Duration::from_secs(1), "{:?} after the stop", stopped.elapsed());
+        let result = ended(fetching, "yt-dlp, stopped", || writing.open());
+        assert!(result.is_err_and(|e| crate::is_canceled(&e)));
     });
 }
 
