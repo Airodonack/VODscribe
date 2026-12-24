@@ -129,12 +129,17 @@ impl Videos {
                     Some(format!("{e:#}"))
                 }
             };
-            // Over: no longer one for the next start to carry on, unless
-            // it's asked for again meanwhile (`keep_video`, under the same
-            // lock). A quit's stopped writes keep it asked.
+            // How it ended is told in the hold of the library that finds
+            // whether it's asked for again since it was stopped, as each ask
+            // and each stop is: that one is a new download, which this one's
+            // end mustn't show as over.
+            let done = error.is_none();
             {
                 let db = state.db.lock().unwrap();
-                if !state.videos.0.is_waiting(|(v, _)| *v == id) {
+                let again = state.videos.0.is_waiting(|(v, _)| *v == id);
+                // No longer one for the next start to carry on, unless it's
+                // asked for again. A quit's stopped writes keep it asked.
+                if !again {
                     let _ = db.set_video_wanted(id, None);
                 }
                 // Stopped: what was downloaded goes, rather than lie unseen in the kept videos.
@@ -152,16 +157,22 @@ impl Videos {
                 // Failed, or left for another, what it left whole is still its (`begin`).
                 let _ = pipeline::release_media(&db, &state.paths, id);
                 drop(turn);
+                // Done (the VOD now says it has its video), stopped or failed.
+                // The VOD first: told the download's over while the VOD doesn't
+                // say it has its video yet, the page of one from a site without a
+                // player would take it for unplayable, and take down its player.
+                if done {
+                    let _ = crate::emit_vod(&app, &db, id);
+                }
+                if !again {
+                    crate::page::emit(&app, "video-progress", VideoProgress::over(id, error));
+                } else if let Ok(Some(vod)) = db.vod(id) {
+                    waits_or_streams(&app, &vod, &state.paths);
+                }
             }
-            // Done (the VOD now says it has its video), stopped or failed.
-            // The VOD first: told the download's over while the VOD doesn't
-            // say it has its video yet, the page of one from a site without a
-            // player would take it for unplayable, and take down its player.
-            if error.is_none() {
-                let _ = crate::emit_vod(&app, &state.db.lock().unwrap(), id);
-            }
-            crate::page::emit(&app, "video-progress", VideoProgress::over(id, error.clone()));
-            if error.is_none() {
+            #[cfg(test)]
+            crate::testkit::video_ends(&state.paths);
+            if done {
                 state.storyboards.push(id);
             }
         })?;
@@ -186,20 +197,24 @@ impl Videos {
     pub(crate) fn stop_all(&self, app: &AppHandle) {
         // No longer asked, waiting or under way: a quit before the stopped
         // download ends doesn't bring it back at the next start. Under the
-        // library's lock with the queue's take, as `keep_video` asks.
+        // library's lock with the queue's take, the stop and what the page is
+        // told, as `keep_video` asks: one asked for after finds the download
+        // stopped, and is a new one (`Jobs::push_new`).
         let state = app.state::<AppState>();
-        let taken = {
-            let db = state.db.lock().unwrap();
-            for (id, _) in self.0.listed() {
-                let _ = db.set_video_wanted(id, None);
-            }
-            self.0.take_waiting(|_| true)
-        };
+        let db = state.db.lock().unwrap();
+        for (id, _) in self.0.listed() {
+            let _ = db.set_video_wanted(id, None);
+        }
+        let taken = self.0.take_waiting(|_| true);
+        for (id, _) in &taken {
+            unpass(&state.paths, *id);
+        }
+        #[cfg(test)]
+        crate::testkit::video_stops(&state.paths);
+        self.0.stop_running(|_| true);
         for (id, _) in taken {
-            unpass(&state.paths, id);
             crate::page::emit(app, "video-progress", VideoProgress::over(id, None));
         }
-        self.0.stop_running(|_| true);
     }
 }
 
@@ -678,45 +693,49 @@ pub(crate) fn waiting_progress(app: &AppHandle, id: i64, progress: f64) -> bool 
 /// takes it out of the queue.
 #[tauri::command]
 pub(crate) async fn stop_video(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    if !stop(&app, &state, id) {
-        crate::page::emit(&app, "video-progress", VideoProgress::over(id, None));
-    }
+    stop(&app, &state, id);
     Ok(())
 }
 
-/// `stop_video`'s work; whether VOD `id`'s download was running (it then
-/// deletes what it had itself).
-fn stop(app: &AppHandle, state: &AppState, id: i64) -> bool {
+/// `stop_video`'s work.
+fn stop(app: &AppHandle, state: &AppState, id: i64) {
     let AppState { db, videos, paths, .. } = state;
     let queued = |(v, _): &(i64, u32)| *v == id;
     let _files = videos.files();
-    // No longer asked, waiting or under way: a quit before the stopped
-    // download ends doesn't bring it back at the next start. Under the
-    // library's lock with the queue's take, as `keep_video` asks.
-    let taken = {
-        let db = db.lock().unwrap();
-        let _ = db.set_video_wanted(id, None);
-        !videos.0.take_waiting(queued).is_empty()
-    };
-    // Waiting, it has nothing of its own yet, but the VOD's files may be a
-    // video forgotten while it was queued (Delete all leaves those of a VOD
-    // queued again meanwhile) or a download's parts a quit left: without a
-    // video kept, they'd stay untracked.
-    // Not while all of it is asked to be transcribed, though: they're that
-    // download's, under way or to carry on.
-    if taken {
-        unpass(paths, id);
-    }
-    // Its turn taken under the library's lock, so transcribing all of it,
-    // asked since, waits till they're gone.
     let left = {
         let db = db.lock().unwrap();
+        // No longer asked, waiting or under way: a quit before the stopped
+        // download ends doesn't bring it back at the next start. Under the
+        // library's lock with the queue's take, the stop and what the page
+        // is told, as `keep_video` asks: one asked for after finds the
+        // download stopped, and is a new one (`Jobs::push_new`).
+        let _ = db.set_video_wanted(id, None);
+        let taken = !videos.0.take_waiting(queued).is_empty();
+        if taken {
+            unpass(paths, id);
+        }
+        #[cfg(test)]
+        crate::testkit::video_stops(paths);
+        // Running, it deletes what it had itself, and says when it's over;
+        // but one taken out of the queue, asked for again since another of
+        // it was stopped, is over now, whatever that other has yet to say.
+        let running = videos.0.stop_running(queued);
+        if taken || !running {
+            crate::page::emit(app, "video-progress", VideoProgress::over(id, None));
+        }
+        // Waiting, it has nothing of its own yet, but the VOD's files may be
+        // a video forgotten while it was queued (Delete all leaves those of
+        // a VOD queued again meanwhile) or a download's parts a quit left:
+        // without a video kept, they'd stay untracked.
+        // Not while all of it is asked to be transcribed, though: they're
+        // that download's, under way or to carry on. Asked for since, that
+        // waits till they're gone.
         (taken && no_ones(&db, id)).then(|| turn_to_delete(app, id))
     };
+    // Deleted with the library let go: it can be a big file.
     if let Some(_turn) = left {
         crate::vods::remove_media(db, paths, id);
     }
-    videos.0.stop_running(queued)
 }
 
 /// The VODs whose video is downloading or waiting to (the interface asks at start).

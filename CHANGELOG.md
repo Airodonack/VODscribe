@@ -80,6 +80,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Kept videos play without new gaps. A video whose download ended just as an edit fetched a piece of it could turn black past that piece until it was opened again.
   - Play after Delete video downloads again. A video deleted and played just as its download ended never came back.
   - Deleting videos spares a new transcription. A VOD transcribed again just as its video was deleted could lose what it was downloading.
+  - A video asked for again downloads. Play or Keep video, pressed just as the VOD's download was being stopped, did nothing.
   - Stopped video downloads show as stopped. One stopped, or that failed, as soon as it was asked for could go on showing as downloading.
   - Added back VODs play in edits again. A VOD removed with its video while an edit used it stayed a gap there, without its chat, after it was added back.
   - VODs no longer show another's picture. A VOD whose video isn't here could play and render another's, where a clip in its clip bar was changed to begin with that one.

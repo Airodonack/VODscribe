@@ -506,6 +506,19 @@ impl TestApp {
         self.holds(Held::VideoAsked, gate);
     }
 
+    /// Each stop of video downloads from now (Stop, Remove, Delete all
+    /// videos) waits at `gate`, those waiting taken out of the queue, before
+    /// the one running is stopped.
+    pub(crate) fn holds_video_stops(&self, gate: &Gate) {
+        self.holds(Held::VideoStops, gate);
+    }
+
+    /// Each video download from now waits at `gate` as it ends, the page told
+    /// it's over, before the queue is done with it, the library let go of.
+    pub(crate) fn holds_video_ends(&self, gate: &Gate) {
+        self.holds(Held::VideoEnds, gate);
+    }
+
     /// Each delete of a VOD's kept video from now, or of what a stopped
     /// download left of one (`vods::remove_media`), waits at `gate` with no
     /// video kept any more and its files not yet gone, the library let go
@@ -1247,6 +1260,12 @@ enum Held {
     /// A video asked for, the page not yet told
     /// (`TestApp::holds_video_asked`).
     VideoAsked,
+    /// Video downloads being stopped, the one running not yet
+    /// (`TestApp::holds_video_stops`).
+    VideoStops,
+    /// A video download over, the queue not yet done with it
+    /// (`TestApp::holds_video_ends`).
+    VideoEnds,
     /// No video kept any more, its files not yet deleted
     /// (`TestApp::holds_video_deletes`).
     VideoDeletes,
@@ -1350,6 +1369,19 @@ pub(crate) fn video_passed(app: &AppHandle) {
 /// holds that (`TestApp::holds_video_asked`).
 pub(crate) fn video_asked(app: &AppHandle) {
     hold(Held::VideoAsked, &app.state::<AppState>().paths.clips());
+}
+
+/// Video downloads of the library at `paths` are being stopped, the one
+/// running about to be: it waits there if its test holds that
+/// (`TestApp::holds_video_stops`).
+pub(crate) fn video_stops(paths: &vodscribe_core::Paths) {
+    hold(Held::VideoStops, &paths.clips());
+}
+
+/// A video download of the library at `paths` is over, the page told: its
+/// job waits there if its test holds that (`TestApp::holds_video_ends`).
+pub(crate) fn video_ends(paths: &vodscribe_core::Paths) {
+    hold(Held::VideoEnds, &paths.clips());
 }
 
 /// A video of the library at `paths` is no longer kept, its files about to

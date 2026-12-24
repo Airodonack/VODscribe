@@ -706,9 +706,8 @@ fn a_vod_whose_video_was_deleted_downloads_it_again_when_played_where_its_site_h
 fn a_vod_whose_video_was_deleted_as_its_download_ended_downloads_it_again_when_played() {
     let app = TestApp::new();
     let vod = app.add_site_vod("rumble", "v1", "A talk", 60.0);
-    let (gate, id) = (Gate::new(), vod.id);
-    // Its "over", sent on the queue's thread as the job ends.
-    app.holds_sent("video-progress", move |v| v["id"] == id && v["progress"].is_null(), &gate);
+    let gate = Gate::new();
+    app.holds_video_ends(&gate);
     keep_video(&app, vod.id);
     gate.reached();
     app.invoke("delete_video", json!({ "id": vod.id })).unwrap();

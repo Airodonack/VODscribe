@@ -697,6 +697,99 @@ fn a_video_stopped_as_it_is_asked_for_is_not_shown_downloading() {
     assert_eq!(last_told(&app, vod.id), Value::Null, "shown downloading after it was stopped");
 }
 
+/// A video asked for again just as its download is stopped (Stop, or Delete
+/// all videos) downloads: the ask finds the download still running, and
+/// waits till it's stopped, or finds it stopped, and is a new one (videos.rs
+/// `stop`: "one asked for after finds the download stopped, and is a new
+/// one"). The page goes on showing it, the stopped one's end told or not
+/// (`Videos::run`: "a new download, which this one's end mustn't show as
+/// over").
+#[test]
+fn a_video_asked_for_again_as_its_download_is_stopped_downloads() {
+    for command in ["stop_video", "delete_all_videos"] {
+        let app = TestApp::new();
+        let vod = a_youtube_vod(&app);
+        let (downloading, stops) = (Gate::new(), Gate::new());
+        app.yt_dlp.holds(&downloading);
+        keep(&app, vod.id).unwrap();
+        downloading.reached();
+        app.holds_video_stops(&stops);
+        let stopping = asking(&app, command, vod.id);
+        stops.reached();
+        // The library held till it's stopped: the ask comes after.
+        let held = app.state().db.try_lock().is_err();
+        let again = asking(&app, "keep_video", vod.id);
+        if !held {
+            assert_eq!(again.recv_timeout(WAIT).unwrap(), Ok(()), "{command}");
+        }
+        // Its download held till the command is done: once kept, Delete all
+        // would delete it with the others.
+        let done = Gate::new();
+        app.yt_dlp.holds(&done);
+        stops.open();
+        assert_eq!(stopping.recv_timeout(WAIT).unwrap(), Ok(()), "{command}");
+        if held {
+            assert_eq!(again.recv_timeout(WAIT).unwrap(), Ok(()), "{command}");
+        }
+        // It downloads, so the stopped one is over.
+        done.reached();
+        assert_ne!(last_told(&app, vod.id), Value::Null, "{command}: shown over as it downloads");
+        done.open();
+        kept(&app, vod.id);
+    }
+}
+
+/// A video asked for again as its last download ends, the queue not yet
+/// done with that one, then stopped: the page is told it's over (videos.rs
+/// `stop`: "asked for again since another of it was stopped, is over now,
+/// whatever that other has yet to say").
+#[test]
+fn a_video_asked_for_again_and_stopped_as_its_last_download_ends_is_not_shown_downloading() {
+    let app = TestApp::new();
+    let vod = a_youtube_vod(&app);
+    let ending = Gate::new();
+    app.holds_video_ends(&ending);
+    keep(&app, vod.id).unwrap();
+    ending.reached();
+    app.invoke("delete_video", json!({ "id": vod.id })).unwrap();
+    keep(&app, vod.id).unwrap();
+    assert_eq!(last_told(&app, vod.id), 0.0, "asked for again");
+    app.invoke("stop_video", json!({ "id": vod.id })).unwrap();
+    assert_eq!(last_told(&app, vod.id), Value::Null, "shown downloading after it was stopped");
+    ending.open();
+}
+
+/// A download's end, whether it was done, stopped or taken out of the
+/// queue, is told before the video can be asked for again: told after, it
+/// would show the new download as over (videos.rs `stop`: "Under the
+/// library's lock with the queue's take, the stop and what the page is
+/// told, as `keep_video` asks").
+#[test]
+fn a_downloads_end_is_told_before_its_video_can_be_asked_for_again() {
+    for command in ["keep_video", "stop_video", "delete_all_videos"] {
+        let app = TestApp::new();
+        let vod = a_youtube_vod(&app);
+        let (told, first) = (Gate::new(), Gate::new());
+        let id = vod.id;
+        app.holds_sent("video-progress", move |p| p["id"] == id && p["progress"].is_null(), &told);
+        if command != "keep_video" {
+            // Another's downloads, so it waits.
+            let other = app.add_site_vod("twitch", "2901646294", "Day 3", 60.0);
+            app.yt_dlp.holds(&first);
+            keep(&app, other.id).unwrap();
+            first.reached();
+            keep(&app, id).unwrap();
+        }
+        let asked = asking(&app, command, id);
+        told.reached();
+        let held = app.state().db.try_lock().is_err();
+        told.open();
+        assert_eq!(asked.recv_timeout(WAIT).unwrap(), Ok(()), "{command}");
+        assert!(held, "{command}: it could be asked for again before the page is told");
+        first.open();
+    }
+}
+
 /// Waits till transcribing all of VOD `id` has been passed over, another at
 /// its video's file, or has some of the video in.
 fn transcription_waits_or_downloads(app: &TestApp, id: i64) {
