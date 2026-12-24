@@ -130,6 +130,23 @@ test("a character keeps its name, and its wiki page only when it is https", () =
   ]);
 });
 
+/** streamers.ts `readStreamer` ("the card lists each once, and can't draw one twice"). */
+test("a link or a character listed twice is on the card once, as it came first", () => {
+  const got = read({
+    socials: [
+      { label: "Site", url: "https://quill.example" },
+      { label: "Bluesky", url: "https://bsky.app/profile/quill.example" },
+      { label: "Home", url: "https://quill.example/" },
+    ],
+    contexts: { nopixel: { characters: [{ name: "Ivy" }, { name: "Jo" }, { name: " Ivy " }] } },
+  });
+  assert.deepEqual(got?.socials, [
+    { label: "Site", url: "https://quill.example/" },
+    { label: "Bluesky", url: "https://bsky.app/profile/quill.example" },
+  ]);
+  assert.deepEqual(got?.contexts.nopixel.characters, [{ name: "Ivy" }, { name: "Jo" }]);
+});
+
 /** streamers.ts `MOST` ("The most a card brings of each, short of what would make it a page"). */
 test("a card brings at most fifty of each list", () => {
   const got = read({

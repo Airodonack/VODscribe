@@ -188,7 +188,8 @@
       </button>
       <Popover bind:open={castOpen} anchor={castAnchor} label="Cast" width={280}>
         <ul class="cast">
-          {#each cast as member (member.name)}
+          <!-- By place: two people can go by one name. -->
+          {#each cast as member, i (i)}
             {@const name = displayName(member)}
             {@const color = speakerColor(cast, member.name)}
             <!-- Their name and disc open their card, which has their links: their channel, and their

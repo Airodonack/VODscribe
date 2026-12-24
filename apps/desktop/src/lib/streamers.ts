@@ -130,7 +130,8 @@ export const accountKey = (account: Account): string => `${account.platform}/${a
  * `value` as card `id`: null when it isn't one (not a card, another format
  * or version, another person's id). What's in it that can't be read is left
  * out: a channel on a site not listed, a link that isn't `https`, a section
- * with no characters.
+ * with no characters; and so is a channel, an alias, a link or a character
+ * it has already (the card lists each once, and can't draw one twice).
  */
 export function readStreamer(value: unknown, id: string): Streamer | null {
   if (typeof value !== "object" || value === null) return null;
@@ -152,7 +153,7 @@ export function readStreamer(value: unknown, id: string): Streamer | null {
   for (const s of list(v.socials)) {
     const url = httpsUrl((s as Record<string, unknown> | null)?.url);
     const label = text((s as Record<string, unknown> | null)?.label);
-    if (url) socials.push(label ? { label, url } : { url });
+    if (url && !socials.some((o) => o.url === url)) socials.push(label ? { label, url } : { url });
   }
   const contexts: Streamer["contexts"] = {};
   if (typeof v.contexts === "object" && v.contexts !== null && !Array.isArray(v.contexts))
@@ -164,7 +165,7 @@ export function readStreamer(value: unknown, id: string): Streamer | null {
       for (const c of list(s.characters)) {
         const name = text((c as Record<string, unknown> | null)?.name);
         const wiki = httpsUrl((c as Record<string, unknown> | null)?.wiki);
-        if (name) characters.push(wiki ? { name, wiki } : { name });
+        if (name && !characters.some((o) => o.name === name)) characters.push(wiki ? { name, wiki } : { name });
       }
       if (characters.length)
         contexts[context] = { title: text(s.title) ?? CONTEXT_TITLES[context] ?? context, characters };
