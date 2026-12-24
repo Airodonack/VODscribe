@@ -378,6 +378,21 @@ fn a_file_its_app_fails_to_give_leaves_nothing_and_is_said() {
     assert_eq!(app.db().vods().unwrap().len(), 0);
 }
 
+/// A file whose app ends it before all it said of it came, as when that app
+/// loses its own connection, isn't taken for whole: nothing of it is left or
+/// added, and the page is told it wasn't handed over (dragndrop-target
+/// lib.rs `whole`).
+#[test]
+fn a_file_ended_before_all_of_it_came_is_not_added() {
+    let app = TestApp::new();
+    let media = Media::video(60.0).to_bytes();
+    let file = app.drop_files(&[("Day 4.ts", Some(media.len() as u64 + 1000))]).remove(0);
+    give_whole(file, &media);
+    app.threads_done();
+    assert_eq!(told(&app, 1), [failed("Day 4.ts", "The app it came from didn't hand it over.")]);
+    assert_eq!((app.db().vods().unwrap().len(), incoming(&app)), (0, vec![]));
+}
+
 /// A file let go of unfinished, as the window closing lets its drop go,
 /// leaves nothing and is no failure to say: "Canceled from the jobs, or the
 /// fetch let go of (the window closing): not a failure to tell" (receive.rs

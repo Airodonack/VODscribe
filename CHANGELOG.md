@@ -150,6 +150,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Large drops come in whole. Of several hundred videos dropped at once from a zip or another app, those past the system's limit on open files failed.
   - Drops tell of a full disk. A video from another app that didn't fit was blamed on that app, or only said not to be saved.
   - Files from Windows apps come whole. A video dropped from an app that hands it over read to its end came empty and was called unreadable.
+  - Files cut short aren't added. A video whose app on Windows stopped partway was added as if it were all there; VODscribe now says it didn't come.
   - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.
   - A full disk keeps library pictures. A changed video's old picture stays until its new one is saved.

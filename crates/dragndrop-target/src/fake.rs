@@ -56,10 +56,12 @@ impl Giving {
         }
     }
 
-    /// It's whole: what was given is all of it.
+    /// Its source says that was all of it: it's whole, unless it had said
+    /// it's longer.
     pub fn whole(mut self) {
         let got = self.fetch.progress().get(self.slot()).map_or(0, |p| p.got);
-        self.end(Ok(got));
+        let size = self.job.as_ref().and_then(|job| job.item.size);
+        self.end(crate::whole(got, size));
     }
 
     /// Its source doesn't give the rest, saying `why`.

@@ -153,7 +153,8 @@ pub trait Sink: Send {
 pub enum Error {
     /// The fetch was canceled ([`Fetch::cancel`], or the [`Fetch`] dropped).
     Canceled,
-    /// The source didn't give it: refused, let go of, or in a form not read.
+    /// The source didn't give it: refused, let go of, ended before all of it
+    /// came, or in a form not read.
     Source(String),
     /// It couldn't be written: the sink's error, or the folder's.
     Write(io::Error),
@@ -234,6 +235,17 @@ impl Fetch {
 impl Drop for Fetch {
     fn drop(&mut self) {
         self.cancel();
+    }
+}
+
+/// How an item ends whose source gave `read` bytes and then its end: whole,
+/// unless the source had said it's longer (`size`; 0 is of one it doesn't
+/// know). Longer than said is whole.
+#[cfg_attr(not(any(windows, feature = "fake")), allow(dead_code))]
+pub(crate) fn whole(read: u64, size: Option<u64>) -> Result<u64, Error> {
+    match size {
+        Some(size) if read < size => Err(Error::Source(format!("it ended after {read} of its {size} bytes"))),
+        _ => Ok(read),
     }
 }
 
@@ -371,6 +383,18 @@ mod tests {
         let (shared, mut jobs) = Shared::new(vec![(item("a.mp4", size), Destination::sink(kept.clone()))]);
         let fetch = shared.handle(false);
         (shared, jobs.remove(0), fetch, kept)
+    }
+
+    /// `whole`: an item is whole at the length its source said or past it, or at any length when it
+    /// said none or 0; short of it, it isn't.
+    #[test]
+    fn an_item_that_ends_short_of_the_length_said_is_not_whole() {
+        for (read, size) in [(4, Some(4)), (5, Some(4)), (4, Some(0)), (4, None), (0, None)] {
+            assert_eq!(whole(read, size).unwrap(), read, "{read} of {size:?}");
+        }
+        for (read, size) in [(3, Some(4)), (0, Some(4))] {
+            assert!(matches!(whole(read, size), Err(Error::Source(_))), "{read} of {size:?}");
+        }
     }
 
     /// `Item::name` and `Item::size`: "Its file name as the source gives it, without any folder: not
