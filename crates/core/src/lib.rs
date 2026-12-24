@@ -576,10 +576,7 @@ impl Paths {
     /// Whether the disk the library is on is full: tried, by writing a little
     /// beside it.
     pub(crate) fn no_room(&self) -> bool {
-        let file = self.root.join("room.tmp");
-        let written = fresh::write(&file, vec![0; 1 << 20]);
-        let _ = fresh::remove(&file);
-        written.is_err_and(|e| is_full(&e))
+        try_writing(&self.root, 1 << 20).is_err_and(|e| is_full(&e))
     }
 
     /// Makes the folders the app always needs. An error names the one that
@@ -592,10 +589,31 @@ impl Paths {
         #[cfg(unix)]
         for dir in [&self.root, &self.local] {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| not_had(dir, &e))?;
+            keep_private(dir, |dir| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))?;
         }
         Ok(())
     }
+}
+
+/// Makes folder `dir` private to this user, by `chmod`. Where that's refused
+/// (the folder is another account's, or its drive keeps no such thing) it's
+/// used as it is, if it can be written in.
+#[cfg(unix)]
+fn keep_private(dir: &std::path::Path, chmod: impl Fn(&std::path::Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    if let Err(e) = chmod(dir) {
+        try_writing(dir, 0).map_err(|_| not_had(dir, &e))?;
+        eprintln!("{} couldn't be made private to this user: {e}", dir.display());
+    }
+    Ok(())
+}
+
+/// Writes a file of `size` bytes in folder `dir`, and deletes it: whether
+/// the folder can be written in, and has that much room.
+fn try_writing(dir: &std::path::Path, size: usize) -> std::io::Result<()> {
+    let file = dir.join("room.tmp");
+    let written = fresh::write(&file, vec![0; size]);
+    let _ = fresh::remove(&file);
+    written
 }
 
 /// Whether `e` is that there's no room: on the disk, or in what the user may

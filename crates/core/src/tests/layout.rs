@@ -574,6 +574,25 @@ fn the_library_is_private_to_this_user() {
     }
 }
 
+/// A folder that can't be made private, as another account's can't, is used
+/// as it is if it can be written in (lib.rs `keep_private`), nothing left in
+/// it; one that can't, as on a drive that may only be read, can't be had.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cant_be_made_private_is_used_if_it_can_be_written_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("not-private");
+    let refused = |_: &std::path::Path| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    crate::keep_private(&dir, refused).unwrap();
+    assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
+    let mode = |mode| std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let had = crate::keep_private(&dir, refused);
+    mode(0o700);
+    let said = had.expect_err("it can't be written in").to_string();
+    assert!(said.contains(&crate::tools::shown(&*dir)), "the folder isn't named: {said}");
+}
+
 /// A folder that can't be had is named (lib.rs `ensure`), and so is where
 /// it leads if it's a link to nothing, as to a drive that's away: the one
 /// asked for, or one it's in.
