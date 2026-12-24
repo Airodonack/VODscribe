@@ -16,7 +16,13 @@ const fakes = {
     export const clearsMark = () => {};
     export const snippets = { clear() {} };
     export const stretchMade = () => {};`,
-  "./layers.svelte": `export const layers = { marks: { own: true, imported: true }, showMarks() {} };`,
+  // Read again once changed, as the app's own (what's shown is derived from it): the page's map, not node's plain one.
+  "./layers.svelte": `import { SvelteMap } from ${JSON.stringify(new URL("index-client.js", import.meta.resolve("svelte/reactivity")))};
+    const marks = new SvelteMap([["user", true], ["imported", true]]);
+    export const layers = {
+      get marks() { return Object.fromEntries(marks); },
+      showMarks(change) { for (const [source, on] of Object.entries(change)) marks.set(source, on); },
+    };`,
   "./toasts.svelte": `export const toast = { error: () => 0, drop() {} };`,
 };
 const hooks = `
@@ -42,6 +48,8 @@ register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 // The app: marks added get ids from 1 and are kept; nothing else is asked.
 /** @type {[string, number][]} */
 const sent = [];
+/** The titles and notes saved, and the marks just added taken away again. @type {[number, string | null][]} */
+const written = [];
 /** @type {(() => void)[] | null} */
 let held = null;
 /** Whether the app refuses the cuts asked for, and how many marks it has made. */
@@ -63,6 +71,10 @@ const fake = {
     /** @param {number} _id @param {number} start */
     moveMark: async (_id, start) => void sent.push(["move", start]),
     deleteMark: async () => {},
+    /** @param {number} id @param {string | null} text */
+    setMarkText: async (id, text) => void written.push([id, text]),
+    /** @param {number} id */
+    cancelMark: async (id) => void written.push([id, "cancelled"]),
   },
 };
 Object.assign(globalThis, { fake });
@@ -578,4 +590,68 @@ test("a chapter just added stays, its title open, when marks read before it come
   await settle();
   assert.deepEqual([cuts.all.map((m) => m.id), cuts.editing], [[id], id]);
   fake.api.editMarks = editMarks;
+});
+
+/** A VOD open with chapters at 1 and 2 s, the first one's title being written. Their ids. */
+async function writing() {
+  await fresh("vod");
+  await cuts.add("chapter", 1, 30);
+  await cuts.add("chapter", 2, 30);
+  written.length = 0;
+  const [first, second] = cuts.chapters.map((c) => c.id);
+  cuts.editing = first;
+  cuts.draft = " New title ";
+  return { first, second };
+}
+
+/** cuts.svelte.ts `editing`: "Whatever ends that keeps it". */
+test("a title being written is kept when another VOD or edit is opened", async () => {
+  const { first } = await writing();
+  cuts.openDoc({ kind: "edit", id: ++opened });
+  assert.deepEqual(written, [[first, "New title"]]);
+  assert.deepEqual([cuts.editing, cuts.draft], [null, ""]);
+  await settle();
+  assert.deepEqual(cuts.all, [], "the other's marks are its own");
+});
+
+test("a title being written is kept, on its own mark, when another mark's is opened", async () => {
+  const { first, second } = await writing();
+  await cuts.add("chapter", 2, 30);
+  assert.deepEqual(written, [[first, "New title"]]);
+  assert.deepEqual([cuts.editing, cuts.draft], [second, ""]);
+  cuts.editing = null;
+  assert.deepEqual(written, [[first, "New title"]], "the second's wasn't changed");
+});
+
+test("a title being written is kept when its mark is hidden", async () => {
+  const { first } = await writing();
+  cuts.setSources({ user: false });
+  cuts.setSources({ user: true });
+  assert.deepEqual(written, [[first, "New title"]]);
+  assert.equal(cuts.editing, null);
+});
+
+/** cuts.svelte.ts `dropText`: "without keeping it; a mark just added goes too (Escape)". */
+test("Escape keeps the title as it was, and takes away a mark just added", async () => {
+  const { first } = await writing();
+  cuts.dropText();
+  assert.deepEqual([written, cuts.editing], [[], null]);
+  await cuts.add("highlight", 5, 30);
+  const added = cuts.selected;
+  cuts.draft = "Pressed by mistake";
+  cuts.dropText();
+  assert.deepEqual(written, [[added, "cancelled"]]);
+  assert.ok(cuts.all.some((m) => m.id === first) && !cuts.all.some((m) => m.id === added));
+  // One there already isn't one just added.
+  written.length = 0;
+  await cuts.add("chapter", 1, 30);
+  cuts.dropText();
+  assert.deepEqual(written, []);
+  assert.ok(cuts.all.some((m) => m.id === first));
+});
+
+test("a mark deleted while its title is written saves none", async () => {
+  const { first } = await writing();
+  cuts.remove(first);
+  assert.deepEqual([written, cuts.editing], [[], null]);
 });

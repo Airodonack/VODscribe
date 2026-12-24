@@ -312,6 +312,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Typing no longer accepts a VODscription. Its offer came with Use selected, so a Space or Enter meant for what you were typing pressed it.
   - Don't ask again keeps your answer. After Use, closing a VODscription's offer while it was fetched saved Don't use it instead.
   - Streamer cards and Cast always open. A link listed twice on one card stopped every card after it, and two people of one name the Cast list.
+  - Titles being written are always kept. A chapter's title or a highlight's note was lost when you clicked another VOD, or closed the player, before pressing Enter.
   - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.
   - A full disk keeps library pictures. A changed video's old picture stays until its new one is saved.

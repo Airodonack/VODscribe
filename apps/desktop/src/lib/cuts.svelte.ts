@@ -50,8 +50,24 @@ class Cuts {
     this.acted();
     stretchMade();
   }
-  /** A chapter or highlight whose title or note is being written. */
-  editing = $state<number | null>(null);
+  /** A chapter or highlight whose title or note is being written, what's
+   *  written so far in `draft`. Whatever ends that keeps it: a click away,
+   *  another mark's opened, the VOD left for another. Only Escape doesn't
+   *  (`dropText`). */
+  #editing = $state<number | null>(null);
+  get editing() {
+    return this.#editing;
+  }
+  set editing(id: number | null) {
+    const was = this.#editing;
+    if (id === was) return;
+    const written = this.draft;
+    this.#editing = id;
+    this.fresh = null;
+    this.draft = this.#textOf(id);
+    if (was !== null) this.setText(was, written);
+  }
+  draft = $state("");
   /** The mark just added whose title or note is being written: Escape takes it away. */
   fresh: number | null = null;
   /** A stretch picked (in the transcript, or with I and O) but not cut yet,
@@ -153,6 +169,8 @@ class Cuts {
   /** Shows `doc`'s marks (a VOD's or an edit's). */
   openDoc(doc: Doc) {
     if (this.doc && docKey(this.doc) === docKey(doc)) return;
+    // While its mark is still here: what's written is saved.
+    this.editing = null;
     this.doc = doc;
     this.all = [];
     this.read = false;
@@ -161,8 +179,6 @@ class Cuts {
     this.playing = false;
     this.pointed = null;
     this.selected = null;
-    this.editing = null;
-    this.fresh = null;
     this.selection = null;
     this.selectedEdge = null;
     this.acted();
@@ -324,6 +340,16 @@ class Cuts {
     if (!mark || mark.text === clean) return;
     this.all = this.all.map((m) => (m.id === id ? changed(m, { text: clean }) : m));
     this.#save(api.setMarkText(id, clean));
+  }
+
+  /** Mark `id`'s title or note, as a box to write it in has it. */
+  #textOf = (id: number | null) => this.all.find((m) => m.id === id)?.text ?? "";
+
+  /** Ends writing the title or note without keeping it; a mark just added goes too (Escape). */
+  dropText() {
+    if (this.editing !== null && this.editing === this.fresh) return this.cancel(this.editing);
+    this.draft = this.#textOf(this.editing);
+    this.editing = null;
   }
 
   /** The chapter `time` is in, if any. */
