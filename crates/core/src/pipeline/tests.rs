@@ -400,6 +400,50 @@ fn a_download_under_way_is_its_part_file_and_none_once_finished() {
     assert_eq!(partial_download(&paths, &vod), None);
 }
 
+/// What downloads of a video left at other heights (lib.rs
+/// `Paths::source_video_part_stem`) goes when it's kept, whole files with the
+/// parts, as after a quit with the picture in and the sound still coming
+/// (pipeline.rs `remove_parts`: "a whole file but that one is no longer known
+/// to be the VOD's"). A file of someone's own put there meanwhile and another
+/// VOD's stay, and one with a height in its name put there since is no
+/// download's.
+#[test]
+fn what_downloads_at_other_heights_left_goes_when_a_video_is_kept() {
+    let mut site = Site::new();
+    let vod = site.vod("rumble", "v1");
+    let (paths, id) = (site.lib.paths.clone(), vod.id);
+    let media = paths.media();
+    fs::create_dir_all(&media).unwrap();
+    claim_media(&site.lib.db, &paths, id, None).unwrap();
+    let left = ["480p.f137.mp4", "480p.f140.m4a.part", "720p.mp4", "720p.temp.mp4", "720p.mp4.ytdl", "mp4.part"];
+    let theirs = [". My talk.mp4", ".final.mp4", ".720p.final.mp4", "0.720p.mp4.part"].map(|end| format!("{id}{end}"));
+    for name in left.iter().map(|end| format!("{id}.{end}")).chain(theirs.clone()) {
+        fs::write(media.join(name), b"x").unwrap();
+    }
+    let (found, _) = site.find(&vod, 0.0, None, Some(&Playable::default()));
+    let video = paths.source_video(id, "mp4");
+    assert_eq!(found.unwrap(), Source::Whole { path: video.clone(), downloaded: true });
+    let mut stay = theirs.to_vec();
+    stay.push(format!("{id}.mp4"));
+    stay.sort();
+    assert_eq!(names(&media), stay);
+    fs::write(media.join(format!("{id}.480p.mp4")), b"a wedding").unwrap();
+    assert_eq!(own_media(&site.lib.db, &paths, id).unwrap(), [video]);
+}
+
+/// A download so far is its part file, whatever height its name says
+/// (pipeline.rs `partial_download`: "the kept video's at whatever height").
+#[test]
+fn a_download_so_far_is_found_at_whatever_height() {
+    let site = Site::new();
+    let vod = site.vod("rumble", "v1");
+    let paths = &site.lib.paths;
+    fs::create_dir_all(paths.media()).unwrap();
+    let part = paths.media().join(format!("{}.720p.mp4.part", vod.id));
+    fs::write(&part, b"x").unwrap();
+    assert_eq!(partial_download(paths, &vod), Some(part));
+}
+
 /// All of a VOD from a site without its own player downloads its video,
 /// kept to play here when it plays on this computer (pipeline.rs
 /// `download`: "or, with `video`, its video to keep (sites without their
@@ -762,12 +806,23 @@ fn tidies_media_of_vods_gone() {
         "33.mp4.part",
         "0.mp4.part",
         "29. My talk.mp4.part",
+        "29.720p.mp4",
+        "29.720p.f137.mp4",
         ".29.mp4.ytdl",
         "-5.mp4.part",
         "notes.txt",
         "77",
     ];
-    let gone = [".29.mp4.part", "29.mp4.part-Frag65.part", "29.mp4.part-Frag65", "29.f137.mp4.part", "30.mp4.ytdl"];
+    let gone = [
+        ".29.mp4.part",
+        "29.mp4.part-Frag65.part",
+        "29.mp4.part-Frag65",
+        "29.f137.mp4.part",
+        "30.mp4.ytdl",
+        "29.720p.mp4.part",
+        "29.720p.f137.mp4.part-Frag65",
+        "30.720p.mp4.ytdl",
+    ];
     for name in kept.iter().chain(&gone) {
         fs::write(media.join(name), b"x").unwrap();
     }
@@ -816,10 +871,13 @@ fn a_vods_own_videos_are_those_its_row_knows() {
         media.join(name)
     };
     let mp4 = file(format!("{vod}.mp4"));
-    let webm = file(format!("{vod}.webm"));
-    let stream = file(format!("{vod}.f137.mp4"));
+    let tall = file(format!("{vod}.720p.mp4"));
+    let tall_stream = file(format!("{vod}.720p.f137.mp4"));
     let parts = [file(format!(".{vod}.mp4.part")), file(format!("{vod}.f251.webm.part"))];
-    for name in ["{}.txt", "{}.final.mp4", "0{}.mp4", "{}. My talk.mp4", "My talk [{}].mp4", "{}0.mp4"] {
+    let others = ["{}.txt", "{}.final.mp4", "0{}.mp4", "{}. My talk.mp4", "My talk [{}].mp4", "{}0.mp4"];
+    // Whole, and named as what an older version's download left.
+    let old = ["{}.webm", "{}.f137.mp4", "{}.temp.mp4"];
+    for name in others.iter().chain(&old).chain(&["{}.720p.final.mp4", "{}.tall.mp4", "{}.p.mp4"]) {
         file(name.replace("{}", &vod.to_string()));
     }
     let own = |db: &Db| {
@@ -837,11 +895,13 @@ fn a_vods_own_videos_are_those_its_row_knows() {
     assert_eq!(own(db), with_parts(&[&mp4]), "the one it has");
     db.set_media_path(vod, None).unwrap();
     assert_eq!(own(db), with_parts(&[&mp4]), "the one it had");
-    db.claim_video(vod).unwrap();
-    assert_eq!(own(db), with_parts(&[&mp4, &webm, &stream]), "what its download makes");
+    db.claim_video(vod, None).unwrap();
+    assert_eq!(own(db), with_parts(&[&tall, &tall_stream]), "what its download makes");
+    db.claim_video(vod, Some("mp4")).unwrap();
+    assert_eq!(own(db), with_parts(&[&mp4, &tall, &tall_stream]), "what it puts in its place");
     // The same file, had another VOD been added from it (the folder a link to one of the user's).
-    crate::testkit::library::add_file(db, &media, &format!("{vod}.webm"), &Media::video(10.0));
-    assert_eq!(own(db), with_parts(&[&mp4, &stream]), "a VOD was added from the other");
+    crate::testkit::library::add_file(db, &media, &format!("{vod}.720p.mp4"), &Media::video(10.0));
+    assert_eq!(own(db), with_parts(&[&mp4, &tall_stream]), "a VOD was added from the other");
     db.release_video(vod).unwrap();
     assert_eq!(own(db), with_parts(&[]));
 }
@@ -873,50 +933,111 @@ fn a_vod_knows_the_video_it_had_till_its_deleted() {
 }
 
 /// A download is refused a name that something of the user's has in the kept
-/// videos' folder (pipeline.rs `claim_media`), whatever it is, and goes on
-/// with what it left itself.
+/// videos' folder (pipeline.rs `claim_media`), whatever it is and at any
+/// height, and goes on with what it left itself.
 #[test]
 fn a_download_is_refused_a_name_that_is_taken() {
     let mut site = Site::new();
     let vod = site.vod("rumble", "v1");
     let media = site.lib.paths.media();
     fs::create_dir_all(&media).unwrap();
-    let video = site.lib.paths.source_video(vod.id, "webm");
-    fs::write(&video, b"a wedding").unwrap();
-    let (found, _) = site.find(&vod, 0.0, None, Some(&Playable::default()));
-    let refused = format!("{:#}", found.unwrap_err());
-    assert!(refused.contains(&format!("{}.webm", vod.id)), "{refused}");
-    assert_eq!(fs::read(&video).unwrap(), b"a wedding");
-    assert_eq!(site.lib.db.video_left(vod.id).unwrap(), None);
-    fs::remove_file(&video).unwrap();
+    // `find` downloads at 1080.
+    for end in ["webm", "1080p.mp4", "480p.mp4", "1080p.f137.mp4"] {
+        let name = format!("{}.{end}", vod.id);
+        let video = media.join(&name);
+        fs::write(&video, b"a wedding").unwrap();
+        let (found, _) = site.find(&vod, 0.0, None, Some(&Playable::default()));
+        let refused = format!("{:#}", found.unwrap_err());
+        assert!(refused.contains(&name), "{refused}");
+        assert_eq!(fs::read(&video).unwrap(), b"a wedding");
+        assert_eq!(site.lib.db.video_left(vod.id).unwrap(), None);
+        fs::remove_file(&video).unwrap();
+    }
     // A folder too, in any case: `71.MP4` is `71.mp4` on Windows and macOS.
-    let folder = media.join(format!("{}.MP4", vod.id));
-    fs::create_dir(&folder).unwrap();
-    assert!(claim_media(&site.lib.db, &site.lib.paths, vod.id).is_err());
-    fs::remove_dir(&folder).unwrap();
-    // Its own streams, left as yt-dlp was about to join them, are in no one's way.
-    fs::write(media.join(format!("{}.f137.mp4", vod.id)), b"x").unwrap();
-    claim_media(&site.lib.db, &site.lib.paths, vod.id).unwrap();
-    // Nor is the whole of it, once claimed.
-    fs::write(site.lib.paths.source_video(vod.id, "mp4"), b"x").unwrap();
-    claim_media(&site.lib.db, &site.lib.paths, vod.id).unwrap();
+    for end in ["MP4", "720P.MP4"] {
+        let folder = media.join(format!("{}.{end}", vod.id));
+        fs::create_dir(&folder).unwrap();
+        assert!(claim_media(&site.lib.db, &site.lib.paths, vod.id, None).is_err(), "{end}");
+        fs::remove_dir(&folder).unwrap();
+    }
+    // What it left itself on its way, once claimed, is in no one's way.
+    let (db, paths) = (&site.lib.db, &site.lib.paths);
+    claim_media(db, paths, vod.id, None).unwrap();
+    for end in ["1080p.mp4", "480p.f137.mp4"] {
+        fs::write(media.join(format!("{}.{end}", vod.id)), b"x").unwrap();
+    }
+    claim_media(db, paths, vod.id, None).unwrap();
+    // A file in its place is, put there since.
+    fs::write(paths.source_video(vod.id, "mp4"), b"a wedding").unwrap();
+    assert!(claim_media(db, paths, vod.id, None).is_err());
+    assert!(!remove_media(db, paths, vod.id).unwrap());
+    assert_eq!(names(&media), [format!("{}.mp4", vod.id)]);
+}
+
+/// A stream's name without a height is in no download's way (pipeline.rs
+/// `downloaded`: "no download reads or writes one, so nothing of the app's
+/// touches it"): the video is downloaded beside such files and deleted
+/// without them.
+#[test]
+fn a_stream_with_no_height_in_its_name_is_left_alone() {
+    let mut site = Site::new();
+    let vod = site.vod("rumble", "v1");
+    let media = site.lib.paths.media();
+    fs::create_dir_all(&media).unwrap();
+    let left = ["f1.mp4", "f137.mp4", "f251.webm", "temp.mp4"].map(|end| format!("{}.{end}", vod.id));
+    left.iter().for_each(|name| fs::write(media.join(name), b"a wedding").unwrap());
+    let (found, _) = site.find(&vod, 0.0, None, Some(&Playable::default()));
+    let video = site.lib.paths.source_video(vod.id, "mp4");
+    assert_eq!(found.unwrap(), Source::Whole { path: video.clone(), downloaded: true });
+    assert_eq!(own_media(&site.lib.db, &site.lib.paths, vod.id).unwrap(), [video]);
     assert!(!remove_media(&site.lib.db, &site.lib.paths, vod.id).unwrap());
-    assert_eq!(names(&media), Vec::<String>::new());
+    assert_eq!(names(&media), left);
+    assert!(left.iter().all(|name| fs::read(media.join(name)).unwrap() == b"a wedding"), "written to");
+}
+
+/// A video downloaded isn't put over a file that's there (pipeline.rs
+/// `place_video`: "it's someone's own, and a rename would replace it"): it
+/// waits where it is, the VOD's still, and goes there once that's moved.
+/// Killed once it's there and before it's recorded, it's the VOD's too, and
+/// the next download makes it again (`claim_media`: "goes, as this one goes
+/// there").
+#[test]
+fn a_video_is_never_put_over_a_file_that_is_there() {
+    let lib = Library::new();
+    let (db, paths) = (&lib.db, &lib.paths);
+    let vod = lib.add_site_vod("vimeo", "one", "A talk", 60.0).id;
+    fs::create_dir_all(paths.media()).unwrap();
+    claim_media(db, paths, vod, None).unwrap();
+    let (whole, kept) = (paths.source_video_part(vod, 720, "mp4"), paths.source_video(vod, "mp4"));
+    fs::write(&whole, b"a talk").unwrap();
+    fs::write(&kept, b"a wedding").unwrap();
+    let refused = format!("{:#}", place_video(db, paths, vod, &whole).unwrap_err());
+    assert!(refused.contains(&format!("{vod}.mp4")), "{refused}");
+    assert_eq!(fs::read(&kept).unwrap(), b"a wedding");
+    assert_eq!(own_media(db, paths, vod).unwrap(), std::slice::from_ref(&whole));
+    fs::remove_file(&kept).unwrap();
+    assert_eq!(place_video(db, paths, vod, &whole).unwrap(), kept);
+    assert_eq!(fs::read(&kept).unwrap(), b"a talk");
+    assert_eq!(own_media(db, paths, vod).unwrap(), [kept]);
+    claim_media(db, paths, vod, None).unwrap();
+    assert_eq!(names(&paths.media()), Vec::<String>::new());
 }
 
 /// At the start (pipeline.rs `finish_media`): a video being deleted is, one
 /// kept again since by an older version stays and is the VOD's own again,
 /// and one downloaded and not recorded stays only for a download or a
-/// transcription still asked for.
+/// transcription still asked for. A file of someone's own put in a video's
+/// place since stays, whether its download is asked for or not.
 #[test]
 fn the_start_finishes_what_was_left_of_kept_videos() {
     let lib = Library::new();
     let (db, paths) = (&lib.db, &lib.paths);
     fs::create_dir_all(paths.media()).unwrap();
-    let ids = ["deleting", "again", "asked", "transcribed", "stopped"]
+    let ids = ["deleting", "again", "asked", "transcribed", "stopped", "placed"]
         .map(|name| lib.add_site_vod("vimeo", name, "A talk", 60.0).id);
-    let [deleting, again, asked, transcribed, stopped] = ids;
+    let [deleting, again, asked, transcribed, stopped, placed] = ids;
     let video = |id: i64| paths.source_video(id, "mp4");
+    let whole = |id: i64| paths.source_video_part(id, 720, "mp4");
     for id in ids {
         fs::write(video(id), b"x").unwrap();
     }
@@ -926,17 +1047,21 @@ fn the_start_finishes_what_was_left_of_kept_videos() {
     }
     // As 0.7.3 records one: it doesn't know the other column.
     db.conn.execute("UPDATE vods SET video_ext = 'mp4' WHERE id = ?1", [again]).unwrap();
+    // (Their `video` someone's own.)
     for id in [asked, transcribed, stopped] {
-        db.claim_video(id).unwrap();
+        db.claim_video(id, None).unwrap();
+        fs::write(whole(id), b"x").unwrap();
     }
+    db.claim_video(placed, Some("mp4")).unwrap();
     db.set_video_wanted(asked, Some(720)).unwrap();
     db.request(transcribed, 0.0, None).unwrap();
     finish_media(db, paths).unwrap();
     let there = ids.map(|id| video(id).is_file());
-    assert_eq!(there, [false, true, true, true, false]);
+    assert_eq!(there, [false, true, true, true, true, false]);
+    assert_eq!([asked, transcribed, stopped].map(|id| whole(id).is_file()), [true, true, false]);
     let left = ids.map(|id| db.video_left(id).unwrap());
-    let downloading = Some(VideoLeft::Downloading);
-    assert_eq!(left, [None, None, downloading.clone(), downloading, None]);
+    let downloading = Some(VideoLeft::Downloading(None));
+    assert_eq!(left, [None, None, downloading.clone(), downloading, None, None]);
 }
 
 /// A VOD isn't given an id that a file in the kept videos' folder, or among

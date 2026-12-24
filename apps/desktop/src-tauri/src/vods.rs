@@ -646,11 +646,12 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
         let (new, out) = {
             let db = state.db.lock().unwrap();
             let new = db.add_realized(vod_id, start, end)?;
-            if let Err(e) = pipeline::claim_media(&db, &state.paths, new) {
+            let ext = clips::extension(vod.audio_only, encoding.format());
+            if let Err(e) = pipeline::claim_media(&db, &state.paths, new, Some(ext)) {
                 db.delete_vod(new)?;
                 return Err(e);
             }
-            (new, state.paths.source_video(new, clips::extension(vod.audio_only, encoding.format())))
+            (new, state.paths.source_video(new, ext))
         };
         let within = (start - source.offset, end - source.offset);
         // On the disk too, before what it was cut from is deleted.

@@ -156,7 +156,9 @@ fn each_kind_of_file_has_its_place_built_from_its_rows_id() {
     let local = |at: PathBuf| at.strip_prefix(&p.local).unwrap().to_path_buf();
     let table = [
         ("kept video", local(p.source_video(12, "mp4")), "media/12.mp4"),
-        ("kept video's parts", local(p.source_video_stem(12)), "media/12"),
+        ("kept video's parts, any", local(p.source_video_stem(12)), "media/12"),
+        ("kept video's parts, at a height", local(p.source_video_part_stem(12, 720)), "media/12.720p"),
+        ("kept video, not in its place yet", local(p.source_video_part(12, 720, "mp4")), "media/12.720p.mp4"),
         ("whole audio", local(p.source_audio(12, "m4a")), "work/12.m4a"),
         ("a section", local(p.source_section(12, 3, "m4a")), "work/12.s3.m4a"),
         ("a received file", local(p.source_received(12, "mkv")), "media/received/12.mkv"),

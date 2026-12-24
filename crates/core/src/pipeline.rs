@@ -194,11 +194,11 @@ fn download(
     let keep = video.filter(|_| keeps_video(&vod.info.platform));
     let yt_dlp = tools.yt_dlp.context(fetch::NO_YT_DLP)?;
     let info = fresh_info(yt_dlp, vod, paths, cancel)?;
-    let selector = keep.map(|(playable, height)| playable.selector(height));
+    let selector = keep.map(|(playable, height)| (playable.selector(height), height));
     let (out, wanted) = match &selector {
-        Some(selector) => {
+        Some((selector, height)) => {
             fs::create_dir_all(paths.media())?;
-            (paths.source_video_stem(vod.id), fetch::Wanted::Video { selector, ffmpeg: tools.ffmpeg })
+            (paths.source_video_part_stem(vod.id, *height), fetch::Wanted::Video { selector, ffmpeg: tools.ffmpeg })
         }
         None => (paths.source_audio_stem(vod.id), fetch::Wanted::Audio),
     };
@@ -208,7 +208,7 @@ fn download(
         })
     };
     let Some((playable, _)) = keep else { return fetched() };
-    claim_media(db, paths, vod.id)?;
+    claim_media(db, paths, vod.id, None)?;
     let kept = fetched().and_then(|file| keep_downloaded(db, vod, tools, paths, playable, file));
     // Kept, stopped or failed: only a whole file still there is the VOD's.
     let _ = release_media(db, paths, vod.id);
@@ -230,6 +230,8 @@ fn keep_downloaded(
     // with the rest of the work files after.
     let streams = crate::local::codecs(tools.ffmpeg, &file)?;
     if playable.plays(&streams) {
+        let file = place_video(db, paths, vod.id, &file)?;
+        remove_parts(db, paths, vod.id, &file)?;
         db.set_media_path(vod.id, Some(&file.to_string_lossy()))?;
         return Ok(file);
     }
@@ -274,7 +276,7 @@ fn owner(name: &str) -> Option<i64> {
 
 /// The VOD whose kept video's download left file `name` unfinished:
 /// `<id>.….part`, a fragment beside it (`….part-Frag7`) or yt-dlp's notes on
-/// one (`….ytdl`), at the name downloads have now (`Paths::source_video_stem`).
+/// one (`….ytdl`), at the names downloads have (`Paths::source_video_part_stem`).
 /// Or a video being copied or cut into its place there, `.<id>.<ext>.part`
 /// (`tools::encode`). Not `<title> [<id>]`, theirs till 0.7.1, which is also
 /// what yt-dlp names a download someone makes with it, nor a name with a
@@ -499,18 +501,44 @@ fn channel_by_api(vod: &fetch::VodInfo, cancel: &AtomicBool) -> Option<Result<(O
     }
 }
 
-/// The VOD whose download makes file `name` on its way to a kept video, whole
-/// as it is: `<id>.<ext>` itself, or before yt-dlp joins them the streams it's
-/// made of (`<id>.f137.mp4`, `<id>.f251.webm`) and what it joins them into
-/// (`<id>.temp.mp4`).
+/// The VOD whose kept video, or its download on the way there, has the name of
+/// file `name`, whole: `<id>.<ext>` itself; or with a height after the id
+/// (`Paths::source_video_part`), `<id>.720p.mp4`, and before yt-dlp joins them
+/// the streams that's made of (`<id>.720p.f137.mp4`, `<id>.720p.f251.webm`)
+/// and what it joins them into (`<id>.720p.temp.mp4`).
+///
+/// None for a stream's name without a height (`<id>.f137.mp4`): no download
+/// reads or writes one, so nothing of the app's touches it, whether a version
+/// before 0.7.4 left it, quit as it downloaded, or it's someone's own.
 fn downloaded(name: &str) -> Option<i64> {
     let (id, rest) = name.split_once('.')?;
+    let file = past_height(rest);
     let stream = |middle: &str| {
         let format = middle.strip_prefix('f').filter(|f| !f.contains(char::is_whitespace));
         middle == "temp" || format.is_some_and(|f| f.bytes().any(|b| b.is_ascii_digit()))
     };
-    let made = rest.rsplit_once('.').is_none_or(|(middle, _)| stream(middle));
+    let made = file.rsplit_once('.').is_none_or(|(middle, _)| file != rest && stream(middle));
     id.parse::<i64>().ok().filter(|n| made && n.to_string() == id && crate::local::is_media(Path::new(name)))
+}
+
+/// `rest`, a download's name after its VOD's id, past the height it says
+/// (`Paths::source_video_part_stem`), if it says one: `f137.mp4` of
+/// `720p.f137.mp4`.
+fn past_height(rest: &str) -> &str {
+    let height = |s: &str| {
+        let number = s.strip_suffix('p');
+        number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    rest.split_once('.').filter(|&(first, _)| height(first)).map_or(rest, |(_, after)| after)
+}
+
+/// The VOD whose download has file `name`, whole, on its way to a kept video:
+/// as `downloaded`, but only one that says its height, as each does till it's
+/// in its place (`place_video`). One that doesn't may be someone's own, put
+/// there since the download began.
+fn on_its_way(name: &str) -> Option<i64> {
+    let says_height = name.split_once('.').is_some_and(|(_, rest)| past_height(rest) != rest);
+    downloaded(name).filter(|_| says_height)
 }
 
 /// What a file among the kept videos is to its VOD (`own_files`).
@@ -530,14 +558,15 @@ fn own_files(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<(Own, PathBuf)>>
     let left = db.video_left(vod_id)?;
     let mut own: Vec<(Own, PathBuf)> = Vec::new();
     own.extend(db.media_path(vod_id)?.map(PathBuf::from).filter(is_file).map(|file| (Own::Kept, file)));
-    if let Some(VideoLeft::Deleting(ext)) = &left {
+    if let Some(VideoLeft::Deleting(ext) | VideoLeft::Downloading(Some(ext))) = &left {
         own.extend(Some(paths.source_video(vod_id, ext)).filter(is_file).map(|file| (Own::Left, file)));
     }
+    let downloading = matches!(left, Some(VideoLeft::Downloading(_)));
     for entry in fs::read_dir(paths.media()).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let what = if unfinished(&name) == Some(vod_id) {
             Own::Part
-        } else if left == Some(VideoLeft::Downloading) && downloaded(&name) == Some(vod_id) {
+        } else if downloading && on_its_way(&name) == Some(vod_id) {
             Own::Left
         } else {
             continue;
@@ -568,7 +597,8 @@ fn own_files(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<(Own, PathBuf)>>
 /// it may be someone's own, so no whole video is taken for the VOD's by its
 /// name: it's the one the VOD's row says it has, or had till its deletion
 /// began, or one made by a download that was recorded before it began
-/// (`claim_media`). Only what a download leaves unfinished is known by its
+/// (`claim_media`), on its way (`on_its_way`) or in its place
+/// (`place_video`). Only what a download leaves unfinished is known by its
 /// name (`unfinished`). Never a link or a folder, nor a file a VOD was added
 /// from.
 pub fn own_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<PathBuf>> {
@@ -586,27 +616,41 @@ pub fn remove_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<bool> {
     Ok(!own_media(db, paths, vod_id)?.is_empty())
 }
 
-/// VOD `vod_id`'s video is about to be made at its name among the kept ones
-/// (`Paths::source_video_stem`), downloaded or cut: recorded first, so a
-/// whole file there is known to be the VOD's, killed before it's recorded as
-/// kept or not. Fails if a file, folder or link that isn't the VOD's has the
-/// name: a download would take it for its video, finished, and a video moved
-/// into place would replace it.
-pub fn claim_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
-    let own = own_media(db, paths, vod_id)?;
+/// VOD `vod_id`'s video is about to be made among the kept ones, downloaded
+/// or cut: recorded first, so a whole file it leaves is known to be the
+/// VOD's, killed before it's recorded as kept or not. One that isn't put in
+/// its place by `place_video` but made there, by a cut, says its extension,
+/// `ext`.
+///
+/// Fails if a file, folder or link that isn't the VOD's has the name of its
+/// kept video, or one a download has on its way there, at any height
+/// (`downloaded`): a download would take it for its video, finished, or
+/// delete it as another's. What an earlier download of the VOD's left on its
+/// way stays, to carry on from; one it had put in its place, or one being
+/// deleted, goes, as this one goes there.
+pub fn claim_media(db: &Db, paths: &Paths, vod_id: i64, ext: Option<&str>) -> Result<()> {
+    let own = own_files(db, paths, vod_id)?;
     for entry in fs::read_dir(paths.media()).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let (name, path) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
         // `71.MP4` too, the same file as `71.mp4` on Windows and macOS.
-        let lower = name.to_ascii_lowercase();
-        let whole = lower.split('.').count() == 2 && downloaded(&lower) == Some(vod_id);
-        if whole && !own.contains(&entry.path()) {
-            bail!(
-                "There's already a file named {name} in the videos folder. \
-                 Open the folder from Settings and move the file somewhere else."
-            );
+        if downloaded(&name.to_ascii_lowercase()) != Some(vod_id) {
+            continue;
+        }
+        let left = own.iter().any(|(what, file)| *what == Own::Left && *file == path);
+        if !left || (on_its_way(&name).is_none() && fs::remove_file(&path).is_err()) {
+            return Err(taken(&name));
         }
     }
-    db.claim_video(vod_id)
+    db.claim_video(vod_id, ext)
+}
+
+/// What a download says when something else in the videos' folder, `name`,
+/// has the name its VOD's video goes by.
+fn taken(name: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "There's already a file named {name} in the videos folder. \
+         Open the folder from Settings and move the file somewhere else."
+    )
 }
 
 /// VOD `vod_id`'s download or deletion is over: no whole video but the one
@@ -621,12 +665,13 @@ pub fn release_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
 /// At the start, before anything runs on the library: finishes what an end
 /// partway left of the VODs' kept videos (`VideoLeft`). A video being
 /// deleted is deleted. One downloaded and not recorded yet stays for the
-/// download asked for, which finds it whole; it's deleted when none is. Not
-/// those of VODs removed, which their erasure deletes.
+/// download asked for, which finds it whole at its height, or makes it again
+/// if it was in its place already (`claim_media`); it's deleted when none is.
+/// Not those of VODs removed, which their erasure deletes.
 pub fn finish_media(db: &Db, paths: &Paths) -> Result<()> {
     let wanted = db.wanted_videos()?;
     for id in db.videos_left()? {
-        let deleting = db.video_left(id)? != Some(VideoLeft::Downloading);
+        let deleting = !matches!(db.video_left(id)?, Some(VideoLeft::Downloading(_)));
         let asked = wanted.iter().any(|&(vod, _)| vod == id) || !db.requests(id)?.is_empty();
         if db.media_path(id)?.is_some() {
             // Kept again since, by an older version.
@@ -640,11 +685,54 @@ pub fn finish_media(db: &Db, paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+/// Puts `file`, all of VOD `vod_id`'s video just downloaded
+/// (`Paths::source_video_part`), where its kept video goes
+/// (`Paths::source_video`), for it to be recorded; returns it there. The row
+/// says so first (`Db::claim_video`), so killed in between, the file is still
+/// known to be the VOD's.
+///
+/// Fails if something is there already, put there since the download began
+/// (`claim_media`): it's someone's own, and a rename would replace it. `file`
+/// then stays where it is, for the next download to find whole.
+pub fn place_video(db: &Db, paths: &Paths, vod_id: i64, file: &Path) -> Result<PathBuf> {
+    let ext = file.extension().context("no extension for the video")?.to_string_lossy();
+    let kept = paths.source_video(vod_id, &ext);
+    // (A link that leads nowhere is there too.)
+    if fs::symlink_metadata(&kept).is_ok() {
+        return Err(taken(&format!("{vod_id}.{ext}")));
+    }
+    db.claim_video(vod_id, Some(&ext))?;
+    if let Err(e) = fs::rename(file, &kept) {
+        db.claim_video(vod_id, None)?;
+        return Err(e).context("put the video in its place");
+    }
+    Ok(kept)
+}
+
+/// Deletes what downloads of VOD `vod_id`'s video left (`own_media`), at any
+/// height or none, but `kept`, its video just put in its place
+/// (`place_video`). Before that's recorded: once it is, a whole file but
+/// that one is no longer known to be the VOD's (`Db::set_media_path`), and
+/// would stay for good.
+pub fn remove_parts(db: &Db, paths: &Paths, vod_id: i64, kept: &Path) -> Result<()> {
+    // `71.MP4` is `71.mp4` on Windows and macOS.
+    let is_kept = |file: &Path| {
+        let names = file.file_name().zip(kept.file_name());
+        names.is_some_and(|(name, kept)| name.eq_ignore_ascii_case(kept))
+    };
+    for file in own_media(db, paths, vod_id)? {
+        if !is_kept(&file) {
+            let _ = fs::remove_file(file);
+        }
+    }
+    Ok(())
+}
+
 /// The file VOD `vod`'s download is being written to, as it is: the biggest
 /// of yt-dlp's part files (`fetch::part_files`) at either of `download`'s
-/// stems, the kept video's (`Paths::source_video_stem`) and the audio's
-/// (`Paths::source_audio_stem`). None when no download has begun, or it has
-/// finished.
+/// stems, the kept video's at whatever height (`Paths::source_video_stem`)
+/// and the audio's (`Paths::source_audio_stem`). None when no download has
+/// begun, or it has finished.
 pub fn partial_download(paths: &Paths, vod: &Vod) -> Option<PathBuf> {
     let stems = [paths.source_video_stem(vod.id), paths.source_audio_stem(vod.id)];
     stems.iter().flat_map(|stem| fetch::part_files(stem)).max_by_key(|(_, len)| *len).map(|(path, _)| path)

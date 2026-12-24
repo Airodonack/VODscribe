@@ -888,9 +888,10 @@ const MIGRATE_V48: &str = "-- kept_lines";
 /// doesn't say it has it (`VideoLeft`): the extension of one being deleted,
 /// written as its record is cleared, so a deletion that didn't finish still
 /// knows its file; or `*` while its video downloads, written before the
-/// download begins, when no file had the name. Any other file named as the
-/// VOD's would be isn't the app's (`pipeline::own_media`). None for what an
-/// older version left. An older version never reads it.
+/// download begins, when no file had the name, and `*mp4`, its extension
+/// after it, before it's put in its place. Any other file named as the VOD's
+/// would be isn't the app's (`pipeline::own_media`). None for what an older
+/// version left. An older version never reads it.
 const MIGRATE_V49: &str = "ALTER TABLE vods ADD COLUMN video_left TEXT;";
 
 /// Version 39: no path to a file of the library's own is read from the
@@ -1830,8 +1831,10 @@ pub(crate) fn ext_of(ext: Option<String>) -> Option<String> {
 pub enum VideoLeft {
     /// The one it had, with this extension, not known to be deleted yet.
     Deleting(String),
-    /// The one its download makes, whatever its extension.
-    Downloading,
+    /// The one its download makes, whatever its extension, on its way
+    /// (`pipeline::on_its_way`); and with an extension, the one in its place
+    /// too, about to be put there or just put there.
+    Downloading(Option<String>),
 }
 
 /// Clip `id`'s file as its render row has it: built from its extension
@@ -2741,14 +2744,19 @@ impl Db {
     pub fn video_left(&self, id: i64) -> Result<Option<VideoLeft>> {
         let sql = "SELECT video_left FROM vods WHERE id = ?1";
         let left: Option<String> = self.conn.query_row(sql, [id], |r| r.get(0)).optional()?.flatten();
-        let downloading = left.as_deref() == Some("*");
-        Ok(if downloading { Some(VideoLeft::Downloading) } else { ext_of(left).map(VideoLeft::Deleting) })
+        let Some(left) = left else { return Ok(None) };
+        Ok(match left.strip_prefix('*') {
+            Some(placed) => Some(VideoLeft::Downloading(ext_of(Some(placed.into())))),
+            None => ext_of(Some(left)).map(VideoLeft::Deleting),
+        })
     }
 
     /// VOD `id`'s video is about to download: the whole file that makes is
-    /// its (`pipeline::claim_media`).
-    pub(crate) fn claim_video(&self, id: i64) -> Result<()> {
-        self.conn.execute("UPDATE vods SET video_left = '*' WHERE id = ?1", [id])?;
+    /// its (`pipeline::claim_media`). With `ext`, it's about to be put in its
+    /// place, with that extension: the one there is its too.
+    pub(crate) fn claim_video(&self, id: i64, ext: Option<&str>) -> Result<()> {
+        let left = format!("*{}", ext.unwrap_or_default());
+        self.conn.execute("UPDATE vods SET video_left = ?2 WHERE id = ?1", params![id, left])?;
         Ok(())
     }
 

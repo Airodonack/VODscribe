@@ -6,12 +6,13 @@
 //!
 //! Stated elsewhere, cited here and not repeated:
 //! - A download a quit stopped carries on at the next start, at the height
-//!   asked; one that failed, one stopped by removing its VOD or by Delete
-//!   all videos, and one a whole transcription downloads aren't
-//!   (CHANGELOG.md, 0.7.4: "Unfinished work resumes after a restart."):
+//!   asked, and with a whole transcription beside it the video comes down
+//!   once; one that failed, and one stopped by removing its VOD or by Delete
+//!   all videos, don't (CHANGELOG.md, 0.7.4: "Unfinished work resumes after a
+//!   restart."):
 //!   tests/start.rs `a_video_download_a_quit_stopped_carries_on_at_the_next_start`,
 //!   `a_video_download_that_failed_is_not_started_again_at_the_next_start`,
-//!   `a_video_a_whole_transcription_downloads_is_left_to_it_at_the_next_start`,
+//!   `a_video_asked_beside_a_whole_transcription_comes_down_once_at_the_next_start`,
 //!   `a_video_asked_beside_a_failed_whole_transcription_is_carried_on_at_the_next_start`,
 //!   `a_video_download_stopped_by_removing_its_vod_is_not_asked_after_a_quit`,
 //!   `a_video_download_stopped_by_delete_all_videos_is_not_asked_after_a_quit`,
@@ -726,7 +727,7 @@ fn a_video_deleted_as_its_download_ends_is_deleted() {
     let (end, ends) = mpsc::channel::<()>();
     let ends = Mutex::new(ends);
     s.run(move |s, stop| {
-        let file = s.file("mp4");
+        let file = s.paths.source_video_part(s.id, 720, "mp4");
         std::fs::write(&file, b"video").unwrap();
         record(&s.db, &s.videos, &s.paths, s.id, &file, stop).unwrap();
         recorded.send(()).unwrap();

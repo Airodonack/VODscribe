@@ -473,28 +473,28 @@ pub const NO_FFMPEG: &str = "ffmpeg isn't installed. VODscribe needs it to read 
 
 /// Ends request `stretch_id`, keeping the lines it wrote: it's done as far
 /// as it reached (`Db::end_request`). Its section of audio goes. With no
-/// other request of its VOD left, the VOD's work files go too, and, if it
-/// asked for all of the VOD, so does a partly downloaded video where
-/// downloading it is part of transcribing; a video kept whole, or downloaded
-/// on request (videos.rs), stays, as do the files of one downloading on
-/// request now (`videos::played`). A stretch's own section never downloads
-/// the video: a download there is "Keep video"'s, or Play's. A stretch
-/// already done isn't a request: it's left as it is.
+/// other request of its VOD left, the VOD's work files go too. Other
+/// requests left or not, if it asked for all of the VOD, so does a partly
+/// downloaded video where downloading it is part of transcribing
+/// (`videos::let_go_parts`); a video kept whole, or downloaded on request
+/// (videos.rs), stays, as do the files of one downloading on request now
+/// (`videos::played`), or waiting to, which carries them on. A stretch's own
+/// section never downloads the video: a download there is "Keep video"'s, or
+/// Play's. A stretch already done isn't a request: it's left as it is.
 pub fn cancel(db: &Db, paths: &Paths, stretch_id: i64) -> Result<()> {
     let Some(stretch) = db.stretch(stretch_id)?.filter(|s| s.status != Status::Done) else { return Ok(()) };
     let vod_id = stretch.vod_id;
     let whole = stretch.is_whole();
     pipeline::remove_section(paths, stretch.vod_id, stretch.id);
     db.end_request(stretch_id)?;
+    if whole {
+        crate::videos::let_go_parts(db, paths, vod_id)?;
+    }
     if !db.requests(vod_id)?.is_empty() {
         return Ok(());
     }
     pipeline::remove_work_files(&paths.work(), vod_id);
     db.set_audio_path(vod_id, None)?;
-    let partly = db.vod(vod_id)?.is_some_and(|v| pipeline::keeps_video(&v.info.platform) && !v.media);
-    if whole && partly && !crate::videos::played(paths, vod_id) {
-        pipeline::remove_media(db, paths, vod_id)?;
-    }
     Ok(())
 }
 
@@ -527,10 +527,6 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
     // A kept video (sites without embeds) in a format this computer plays, as tall as the settings allow.
     let height = Settings::load(&ctx.paths.settings()).video_height();
     let playable = vodscribe_core::playable::Playable::load(&ctx.paths.playable());
-    // Its turn at the kept video's file, if it downloads that (`next_job`).
-    if let Some(turn) = &ctx.turn {
-        turn.begin();
-    }
     // Play of it waiting for this download shows how far it is.
     let relays = ctx.turn.is_some();
     let paths = ctx.paths.clone();
@@ -578,7 +574,14 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
         pipeline::Source::Section { path, .. } => {
             ctx.db.set_stretch_audio(stretch.id, Some(&path.to_string_lossy()))?
         }
-        pipeline::Source::Whole { path, .. } => ctx.db.set_audio_path(vod.id, Some(&path.to_string_lossy()))?,
+        pipeline::Source::Whole { path, .. } => {
+            ctx.db.set_audio_path(vod.id, Some(&path.to_string_lossy()))?;
+            // Its video isn't kept, if it doesn't play here: a part another
+            // download left has no one to carry it on.
+            if stretch.is_whole() {
+                crate::videos::let_go_parts(&ctx.db, &ctx.paths, vod.id)?;
+            }
+        }
     }
     ctx.db.set_stretch_status(stretch.id, Status::Ready, 0.0, None)?;
     Ok(())

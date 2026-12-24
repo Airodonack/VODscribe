@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use vodscribe_core::db::{ClipStatus, Db};
+use vodscribe_core::db::{ClipStatus, Db, Status};
 use vodscribe_core::testkit::{Gate, PowerCut, eventually};
 
 use crate::testkit::{Folder, TestApp};
@@ -462,37 +462,56 @@ fn a_video_download_that_failed_is_not_started_again_at_the_next_start() {
     assert!(!video_queue_took(&app, vod.id), "a download that failed was started again, unasked");
 }
 
-/// A video asked to download whose VOD's whole transcription will download
-/// it into the same file, from a site without its own player, is left to
-/// that transcription at the next start (videos.rs `left_unfinished`: "Not
-/// one that transcribing all of it will download into the same file"). The
-/// worker's start sets its request back to queued
-/// (`Db::requeue_interrupted`); held, it comes after the video queue's
-/// start, as on a busy start.
+/// A video asked to download beside a transcription of all of its VOD, from
+/// a site without its own player, is carried on at the next start as well as
+/// that transcription, and comes down once: whichever begins second uses the
+/// first's file (videos.rs `left_unfinished`: "shares that download, as
+/// before the quit"). Here the worker's start is held, as on a busy start, so
+/// the video's download begins first, as a section; what the transcription
+/// left unfinished isn't left beside the video kept, whether both asked for
+/// one height or two (`record`: "What other downloads of it left goes in between").
 #[test]
-fn a_video_a_whole_transcription_downloads_is_left_to_it_at_the_next_start() {
+fn a_video_asked_beside_a_whole_transcription_comes_down_once_at_the_next_start() {
+    comes_down_once_beside_a_whole_transcription(720);
+    comes_down_once_beside_a_whole_transcription(1080);
+}
+
+/// The above, the video asked at `height`, the transcription's at 1080.
+fn comes_down_once_beside_a_whole_transcription(height: u32) {
     let app = TestApp::new();
     let vod = app.add_site_vod("rumble", "r", "Day 3", 60.0);
     let folder = app.quit();
-    {
+    let whole = {
         let db = library_of(&folder);
-        db.set_video_wanted(vod.id, Some(720)).unwrap();
+        db.set_video_wanted(vod.id, Some(height)).unwrap();
         let whole = db.request(vod.id, 0.0, None).unwrap().id;
-        db.set_stretch_status(whole, vodscribe_core::db::Status::Downloading, 0.1, None).unwrap();
-    }
+        db.set_stretch_status(whole, Status::Downloading, 0.1, None).unwrap();
+        whole
+    };
     let paths = folder.paths();
-    std::fs::create_dir_all(paths.media()).unwrap();
-    std::fs::write(paths.media().join(format!("{}.mp4.part", vod.id)), b"half").unwrap();
+    // Its part file, a fragment and yt-dlp's notes on it.
+    let left = ["1080p.mp4.part", "1080p.mp4.part-Frag3", "1080p.mp4.ytdl"]
+        .map(|end| paths.media().join(format!("{}.{end}", vod.id)));
+    write(&[&left[0], &left[1], &left[2]]);
     let worker = Gate::new();
     folder.holds_worker_start(&worker);
     let app = TestApp::on(folder);
-    assert!(!video_queue_took(&app, vod.id), "the video queue downloads it too, beside its transcription");
+    assert!(video_queue_took(&app, vod.id), "the asked video download wasn't carried on");
+    eventually("its video kept", || app.db().vod(vod.id).unwrap().unwrap().media);
+    let kept = app.db().media_path(vod.id).unwrap().expect("its video");
+    eventually("what the transcription left gone", || left.iter().all(|file| !file.exists()));
+    let written = || std::fs::metadata(&kept).unwrap().modified().unwrap();
+    let first = written();
+    worker.open();
+    eventually("the transcription's sound taken", || app.db().stretch(whole).unwrap().unwrap().status == Status::Ready);
+    assert_eq!(app.db().audio_path(vod.id).unwrap(), Some(kept.clone()), "its sound from the video kept");
+    assert_eq!(written(), first, "it came down again");
 }
 
 /// A video asked to download beside a whole transcription that failed (its
 /// request stays, in error) is carried on at the next start: that
-/// transcription downloads nothing (videos.rs `transcribing_all`: "One
-/// failed or paused downloads nothing").
+/// transcription downloads nothing (videos.rs `asked_all`: "one paused or
+/// failed, once it's resumed or retried").
 #[test]
 fn a_video_asked_beside_a_failed_whole_transcription_is_carried_on_at_the_next_start() {
     let app = TestApp::new();

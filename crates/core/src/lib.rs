@@ -240,14 +240,30 @@ impl Paths {
     // `clip_`: a clip's or an edit's; `temp_`: emptied at every start), so
     // a new layout changes only these bodies.
 
-    /// Where VOD `vod_id`'s kept video downloads to, before its extension
-    /// (`pipeline::keeps_video`); its part files start the same. The name a
-    /// user sees is given only where it's handed out. Videos kept from 0.4.0
-    /// to 0.7.1 were named `<title> [<id>]`, and are renamed at the start
-    /// (`library::settle`). A name alone doesn't say a file is the VOD's
-    /// (`pipeline::own_media`).
+    /// What VOD `vod_id`'s kept video is named, before its extension
+    /// (`pipeline::keeps_video`); what downloads of it write starts the same
+    /// (`source_video_part_stem`). The name a user sees is given only where
+    /// it's handed out. Videos kept from 0.4.0 to 0.7.1 were named
+    /// `<title> [<id>]`, and are renamed at the start (`library::settle`). A
+    /// name alone doesn't say a file is the VOD's (`pipeline::own_media`).
     pub fn source_video_stem(&self, vod_id: i64) -> PathBuf {
         self.media().join(vod_id.to_string())
+    }
+
+    /// Where VOD `vod_id`'s whole video, at most `height` tall, downloads to,
+    /// before its extension; its part files start the same. Whole, it's
+    /// renamed to `source_video` (`pipeline::place_video`). The height is in
+    /// the name because yt-dlp carries on a part file of that name, whatever
+    /// it holds: a part of another height, or of none in its name (a version
+    /// before 0.7.4's), isn't carried on.
+    pub fn source_video_part_stem(&self, vod_id: i64, height: u32) -> PathBuf {
+        with_ext(self.source_video_stem(vod_id), &format!("{height}p"))
+    }
+
+    /// All of VOD `vod_id`'s video, at most `height` tall, here and not in
+    /// its place yet (`pipeline::place_video`).
+    pub fn source_video_part(&self, vod_id: i64, height: u32, ext: &str) -> PathBuf {
+        with_ext(self.source_video_part_stem(vod_id, height), ext)
     }
 
     /// VOD `vod_id`'s kept video, once it's here (`Db::set_video`).

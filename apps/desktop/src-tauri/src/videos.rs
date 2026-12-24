@@ -113,27 +113,15 @@ impl Videos {
         };
         self.0.run_when("videos", take, told, move |(id, height), turn: Turn, stop| {
             let state = app.state::<AppState>();
-            // Its turn held till what it downloaded is dealt with.
-            turn.begin();
+            // Its turn is held till what it downloaded is dealt with.
             let result = download(&app, id, height, stop);
             // Over, whatever came of it: Play asked for again from here (the
             // page is told it's over below) is a new download (`record`).
             stop.store(true, Ordering::Relaxed);
+            let stopped = result.as_ref().is_err_and(vodscribe_core::is_canceled);
             let error = match result {
                 Ok(()) => None,
-                // Stopped: what was downloaded goes, rather than lie unseen in the kept videos.
-                // Unless the app is quitting: left as after a crash, for the
-                // next start to carry on from (`left_unfinished`).
-                Err(e) if vodscribe_core::is_canceled(&e) => {
-                    let (kept, quitting) = {
-                        let db = state.db.lock().unwrap();
-                        (db.media_path(id).ok().flatten().is_some(), db.writes_stopped())
-                    };
-                    if !kept && !quitting {
-                        crate::vods::remove_media(&state.db, &state.paths, id);
-                    }
-                    None
-                }
+                Err(_) if stopped => None,
                 Err(e) => {
                     eprintln!("VOD {id}: its video: {e:#}");
                     Some(format!("{e:#}"))
@@ -147,10 +135,22 @@ impl Videos {
                 if !state.videos.0.is_waiting(|(v, _)| *v == id) {
                     let _ = db.set_video_wanted(id, None);
                 }
-                // Failed, what it left whole is still its (`begin`).
+                // Stopped: what was downloaded goes, rather than lie unseen in the kept videos.
+                // Unless the app is quitting: left as after a crash, for the
+                // next start to carry on from (`left_unfinished`). Its turn
+                // ends under the same lock: a transcription canceled before
+                // this look, or after, deletes what's no one's (worker.rs `cancel`).
+                if stopped
+                    && !db.writes_stopped()
+                    && no_ones(&db, id)
+                    && let Err(e) = pipeline::remove_media(&db, &state.paths, id)
+                {
+                    eprintln!("VOD {id}: what was downloaded of its video: {e:#}");
+                }
+                // Failed, or left for another, what it left whole is still its (`begin`).
                 let _ = pipeline::release_media(&db, &state.paths, id);
+                drop(turn);
             }
-            drop(turn);
             // Done (the VOD now says it has its video), stopped or failed.
             // The VOD first: told the download's over while the VOD doesn't
             // say it has its video yet, the page of one from a site without a
@@ -205,23 +205,21 @@ impl Videos {
 /// start in the order they were asked (`Db::in_asked_order`), each at the
 /// height it was asked at (`Db::wanted_videos`): yt-dlp
 /// carries on from the part files it left (`download`); a section of all
-/// of a VOD from a site without its own player starts again. Not one that
-/// transcribing all of it will download into the same file: the
-/// transcription carries that on, and keeps the video.
+/// of a VOD from a site without its own player starts again. One that
+/// transcribing all of it will download into the same file shares that
+/// download, as before the quit (`try_turn`): whichever begins second waits
+/// for the first, and whichever begins first carries on the part file of
+/// its height, if there is one (`Paths::source_video_part_stem`).
 fn left_unfinished(app: &AppHandle) -> Vec<(i64, u32)> {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
     let Ok(wanted) = db.wanted_videos() else { return Vec::new() };
-    let left: Vec<(i64, u32)> = wanted
-        .into_iter()
-        .filter(|&(id, _)| db.vod(id).ok().flatten().is_some_and(|vod| !transcribing_all(&db, &vod).unwrap_or(true)))
-        .collect();
-    db.ordered_as_asked(Queue::Video, left, |&(id, _)| id)
+    db.ordered_as_asked(Queue::Video, wanted, |&(id, _)| id)
 }
 
 /// Downloads VOD `id`'s whole video, at most `height` tall, into
-/// `Paths::media`, resuming any part already there, and records it as the
-/// VOD's kept video.
+/// `Paths::media`, resuming any part already there of that height
+/// (`Paths::source_video_part_stem`), and records it as the VOD's kept video.
 fn download(app: &AppHandle, id: i64, height: u32, stop: &AtomicBool) -> Result<()> {
     let state = app.state::<AppState>();
     let paths = &state.paths;
@@ -267,8 +265,9 @@ fn download(app: &AppHandle, id: i64, height: u32, stop: &AtomicBool) -> Result<
     download_whole(app, &vod, height, (&yt_dlp, &ffmpeg), stop)
 }
 
-/// Downloads all of VOD `vod`'s video with `yt_dlp` into the file it's kept
-/// in, resuming any part already there, telling the page how far it is, and
+/// Downloads all of VOD `vod`'s video with `yt_dlp`, at most `height` tall,
+/// resuming any part already there of that height
+/// (`Paths::source_video_part_stem`), telling the page how far it is, and
 /// records it (`record`); it plays once it's all in. Fails, with nothing
 /// kept, where it came in a format that doesn't play here.
 fn download_whole(
@@ -295,7 +294,7 @@ fn download_whole(
     };
     let result = (|| {
         fetch::probe(yt_dlp, &vod.info.url, &info, stop)?;
-        let out = paths.source_video_stem(id);
+        let out = paths.source_video_part_stem(id, height);
         fetch::download_or_reprobe(yt_dlp, &vod.info.url, &info, &out, wanted, stop, &mut report)
     })();
     let _ = std::fs::remove_file(&info);
@@ -313,9 +312,7 @@ fn download_whole(
     }
     record(&state.db, &state.videos, paths, id, &file, stop)?;
     // A player waiting for it plays it now.
-    if let Some(duration) = vod.info.duration {
-        crate::player::refile(app, id, &file, duration);
-    }
+    refile_kept(app, id);
     Ok(())
 }
 
@@ -354,10 +351,10 @@ fn stream_then_keep(
     if !playable.plays(&streams) {
         anyhow::bail!("its section came in a format that doesn't play here ({streams:?})");
     }
-    let out = paths.source_video(vod.id, "mp4");
+    let out = paths.source_video_part(vod.id, height, "mp4");
     vodscribe_core::clips::remux(&ffmpeg, &section.path, &out, duration, stop, |p| report(0.95 + p * 0.05))?;
     record(&state.db, &state.videos, paths, vod.id, &out, stop)?;
-    crate::player::refile(app, vod.id, &out, duration);
+    refile_kept(app, vod.id);
     // It's the kept video now.
     crate::footage::drop_section(&section.path);
     Ok(())
@@ -372,7 +369,7 @@ fn begin(db: &Mutex<Db>, videos: &Videos, id: i64) -> Result<Option<Vod>> {
     let _files = videos.files();
     let db = db.lock().unwrap();
     let Some(vod) = db.vod(id)?.filter(|vod| !vod.media) else { return Ok(None) };
-    pipeline::claim_media(&db, db.files(), id)?;
+    pipeline::claim_media(&db, db.files(), id, None)?;
     Ok(Some(vod))
 }
 
@@ -390,7 +387,9 @@ fn refile_kept(app: &AppHandle, id: i64) {
     }
 }
 
-/// Records `file`, just downloaded, as VOD `id`'s kept video.
+/// Records `file`, just downloaded, as VOD `id`'s kept video, put in its
+/// place first (`pipeline::place_video`). What other downloads of it left
+/// goes in between (`pipeline::remove_parts`).
 fn record(db: &Mutex<Db>, videos: &Videos, paths: &Paths, id: i64, file: &Path, stop: &AtomicBool) -> Result<()> {
     let _files = videos.files();
     let db = db.lock().unwrap();
@@ -406,6 +405,8 @@ fn record(db: &Mutex<Db>, videos: &Videos, paths: &Paths, id: i64, file: &Path, 
         pipeline::remove_media(&db, paths, id)?;
         return Ok(());
     }
+    let file = pipeline::place_video(&db, paths, id, file)?;
+    pipeline::remove_parts(&db, paths, id, &file)?;
     db.set_media_path(id, Some(&file.to_string_lossy()))?;
     // Recorded, the download is only ending: Play asked for again, once
     // Delete video has forgotten it, is a new download (`Jobs::push_new`
@@ -458,15 +459,40 @@ pub(crate) async fn keep_video(
     Ok(())
 }
 
-/// Whether transcribing all of VOD `vod` will download its video into the
-/// kept videos' folder (a site without its own player): its request is
-/// waiting to download, or downloading. A start leaves that file to the
-/// transcription, whose download sets its request back to queued
-/// (`Db::requeue_interrupted`). One failed or paused downloads nothing.
-fn transcribing_all(db: &Db, vod: &Vod) -> Result<bool> {
-    use vodscribe_core::db::Status;
-    let downloads = |s: &Stretch| s.is_whole() && matches!(s.status, Status::Queued | Status::Downloading);
-    Ok(pipeline::keeps_video(&vod.info.platform) && db.requests(vod.id)?.iter().any(downloads))
+/// Whether a request to transcribe all of VOD `vod` downloads its video into
+/// the kept videos' folder (a site without its own player), now or once its
+/// turn comes; one paused or failed, once it's resumed or retried. Not once
+/// the VOD has its sound (its video came in a format that doesn't play here):
+/// it's transcribed from that. Without its video kept, a part file there may
+/// be the request's to carry on.
+fn asked_all(db: &Db, vod: &Vod) -> Result<bool> {
+    Ok(pipeline::keeps_video(&vod.info.platform)
+        && !db.audio_path(vod.id)?.is_some_and(|sound| Path::new(&sound).is_file())
+        && db.requests(vod.id)?.iter().any(Stretch::is_whole))
+}
+
+/// Whether VOD `id`'s files in the kept videos' folder are no one's, Play's
+/// download of it stopped: no video is kept, and no transcription may carry
+/// them on (`asked_all`).
+fn no_ones(db: &Db, id: i64) -> bool {
+    db.media_path(id).ok().flatten().is_none()
+        && !db.vod(id).ok().flatten().is_some_and(|vod| asked_all(db, &vod).unwrap_or(true))
+}
+
+/// A request for all of VOD `id` no longer downloads its video: it ended, or
+/// has its sound (worker.rs `cancel`, `download`). What's downloaded of it
+/// goes, where downloading it is part of transcribing (a site without its
+/// own player), unless another carries it on (`no_ones`), or Play, which is
+/// asked or downloading it (`played`). Play stopped meanwhile is no longer
+/// asked first, then looks for the request (`stop`), so one of the two finds
+/// the other over.
+pub(crate) fn let_go_parts(db: &Db, paths: &Paths, id: i64) -> Result<()> {
+    let transcribed = db.vod(id)?.is_some_and(|vod| pipeline::keeps_video(&vod.info.platform));
+    let asked = db.wanted_videos()?.iter().any(|&(vod, _)| vod == id);
+    if transcribed && !asked && !played(paths, id) && no_ones(db, id) {
+        pipeline::remove_media(db, paths, id)?;
+    }
+    Ok(())
 }
 
 /// Who writes each VOD's kept video file (`Paths::source_video_stem`) now,
@@ -500,31 +526,6 @@ pub(crate) struct Turn {
     app: AppHandle,
     media: PathBuf,
     id: i64,
-    /// It waited for the other's turn (`try_turn`).
-    after_other: bool,
-}
-
-impl Turn {
-    /// The download with this turn begins: having waited for the other,
-    /// done, it finds the video kept (`begin`, `audio_for` then use it), or
-    /// the other was stopped, failed or removed, and what it left (a failed
-    /// or paused download's part file) goes, so this one downloads the
-    /// video itself, whole, as with no other. Unless the app is quitting:
-    /// those are left for the next start, as after a crash.
-    pub(crate) fn begin(&self) {
-        if !self.after_other {
-            return;
-        }
-        let state = self.app.state::<AppState>();
-        let _files = state.videos.files();
-        let db = state.db.lock().unwrap();
-        if !db.writes_stopped()
-            && db.media_path(self.id).ok().flatten().is_none()
-            && let Err(e) = pipeline::remove_media(&db, &state.paths, self.id)
-        {
-            eprintln!("VOD {}: what its other download left: {e:#}", self.id);
-        }
-    }
 }
 
 impl Drop for Turn {
@@ -554,10 +555,9 @@ fn try_turn(app: &AppHandle, id: i64, who: Writer) -> std::result::Result<Turn, 
         }
         return Err(newly);
     }
-    let after_other = turns.passed.iter().any(here);
     turns.passed.retain(|t| !here(t));
     turns.writing.push((media.clone(), id, who));
-    Ok(Turn { app: app.clone(), media, id, after_other })
+    Ok(Turn { app: app.clone(), media, id })
 }
 
 /// Transcribing all of VOD `id`, from a site without its own player,
@@ -646,14 +646,13 @@ fn stop(db: &Mutex<Db>, videos: &Videos, paths: &Paths, id: i64) -> bool {
     // video forgotten while it was queued (Delete all leaves those of a VOD
     // queued again meanwhile) or a download's parts a quit left: without a
     // video kept, they'd stay untracked.
-    // Not while transcribing all of it downloads them, though: they're its.
+    // Not while all of it is asked to be transcribed, though: they're that
+    // download's, under way or to carry on. Under the library's lock till
+    // they're gone, so it isn't asked meanwhile.
     if taken {
         unpass(paths, id);
-    }
-    if taken {
         let db = db.lock().unwrap();
-        if db.media_path(id).ok().flatten().is_none()
-            && !transcribing(paths, id)
+        if no_ones(&db, id)
             && let Err(e) = pipeline::remove_media(&db, paths, id)
         {
             eprintln!("VOD {id}: what was left of its video: {e:#}");

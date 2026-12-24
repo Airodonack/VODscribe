@@ -35,11 +35,12 @@ fn theirs(app: &TestApp, id: i64) -> Vec<PathBuf> {
 }
 
 /// `theirs`, and beside VOD `id`'s kept `.mp4` a file with its very name but
-/// for the extension.
+/// for the extension, and one with a height in its name, as a download has.
 fn beside_a_kept_video(app: &TestApp, id: i64) -> Vec<PathBuf> {
     let mut files = theirs(app, id);
-    files.push(app.paths().source_video(id, "webm"));
-    std::fs::write(files.last().unwrap(), THEIRS).unwrap();
+    let named = [app.paths().source_video(id, "webm"), app.paths().media().join(format!("{id}.720p.mp4"))];
+    named.iter().for_each(|file| std::fs::write(file, THEIRS).unwrap());
+    files.extend(named);
     files
 }
 
@@ -232,53 +233,188 @@ fn canceling_a_transcription_that_downloads_the_video_leaves_the_users_files() {
     untouched(&files, "canceled");
 }
 
-/// A file of the user's with the very name a VOD's video would download to
-/// isn't taken for that video, nor replaced by it: Keep video says it's in
-/// the way (core pipeline.rs `claim_media`), and works once it's moved.
+/// A file of the user's with the very name a VOD's video is kept under, or
+/// downloads to at some height, isn't taken for that video, nor replaced by
+/// it: Keep video says it's in the way (core pipeline.rs `claim_media`), and
+/// works once it's moved.
 #[test]
 fn a_file_with_the_name_a_download_would_have_is_not_taken_for_it() {
-    for platform in ["youtube", "rumble"] {
+    let ends = ["mp4", "1080p.mp4", "480p.mp4"];
+    for (platform, end) in ["youtube", "rumble"].into_iter().flat_map(|platform| ends.map(|end| (platform, end))) {
         let app = TestApp::new();
         let vod = app.add_site_vod(platform, "noa29qsTc4g", "A talk", 60.0).id;
-        let file = app.paths().source_video(vod, "mp4");
+        let file = app.paths().media().join(format!("{vod}.{end}"));
         Media::video(30.0).write(&file);
         let was = std::fs::read(&file).unwrap();
         app.invoke("keep_video", json!({ "id": vod })).unwrap();
         eventually("its download over", || over(&app, vod).is_some());
-        assert_eq!(std::fs::read(&file).ok(), Some(was), "{platform}: the user's file deleted or replaced");
-        assert!(!app.vod(vod).media, "{platform}: the user's file taken for its video");
+        assert_eq!(std::fs::read(&file).ok(), Some(was), "{platform}, {end}: the user's file deleted or replaced");
+        assert!(!app.vod(vod).media, "{platform}, {end}: the user's file taken for its video");
         let error = over(&app, vod).unwrap();
-        assert!(error.as_str().is_some_and(|e| e.contains(&format!("{vod}.mp4"))), "{platform}: {error}");
+        assert!(error.as_str().is_some_and(|e| e.contains(&format!("{vod}.{end}"))), "{platform}: {error}");
         std::fs::rename(&file, file.with_file_name("Mine.mp4")).unwrap();
         app.invoke("keep_video", json!({ "id": vod })).unwrap();
         eventually("its video kept", || app.vod(vod).media);
     }
 }
 
+/// Fails if one of `streams`, named as streams of VOD `vod`'s video would be
+/// without a height, isn't as it was: after its video is downloaded, as
+/// already asked for (Keep video), once that's deleted, and once the VOD is
+/// removed, each with a start after it. None of them is in the video.
+fn streams_left_alone(app: TestApp, vod: i64, streams: &[PathBuf]) {
+    let was: Vec<Vec<u8>> = streams.iter().map(|file| std::fs::read(file).unwrap()).collect();
+    let as_they_were = |after: &str| {
+        for (file, was) in streams.iter().zip(&was) {
+            assert_eq!(std::fs::read(file).ok().as_ref(), Some(was), "{file:?}, {after}");
+        }
+    };
+    eventually("its download over", || over(&app, vod).is_some());
+    assert_eq!(over(&app, vod), Some(Value::Null), "refused, or failed");
+    let video = app.db().media_path(vod).unwrap().map(PathBuf::from).unwrap();
+    // The site's is a minute long, what was there is half.
+    assert!(Media::read(&video).unwrap().duration > 59.0, "made of what was there");
+    as_they_were("downloaded");
+    let app = TestApp::on(app.quit());
+    app.invoke("delete_video", json!({ "id": vod })).unwrap();
+    assert!(!video.exists(), "its video stays");
+    as_they_were("its video deleted");
+    let app = TestApp::on(app.quit());
+    app.invoke("delete_vod", json!({ "id": vod })).unwrap();
+    app.erasures_done();
+    let app = TestApp::on(app.quit());
+    app.erasures_done();
+    assert!(app.db().vod(vod).unwrap().is_none(), "they keep its row");
+    as_they_were("removed");
+}
+
+/// Files of the user's named as yt-dlp names the streams it makes a video of,
+/// with a VOD's number and no height, are in no one's way: the VOD's video
+/// downloads beside them and goes without them (core pipeline.rs
+/// `downloaded`: "nothing of the app's touches it").
+#[test]
+fn a_users_file_named_as_a_stream_of_a_vod_is_left_alone() {
+    for platform in ["youtube", "rumble"] {
+        let app = TestApp::new();
+        let vod = app.add_site_vod(platform, "noa29qsTc4g", "A talk", 60.0).id;
+        let files = ["f1.mp4", "temp.mp4"].map(|end| app.paths().media().join(format!("{vod}.{end}")));
+        files.iter().for_each(|file| Media::video(30.0).write(file));
+        app.invoke("keep_video", json!({ "id": vod })).unwrap();
+        streams_left_alone(app, vod, &files);
+    }
+}
+
+/// What 0.7.3 leaves, quit in the middle of a download: the picture whole,
+/// with no height in its name, and the sound's part file. The download it
+/// was asked for is made at the next start from the beginning, not refused,
+/// and never of that picture, which stays as it was (core pipeline.rs
+/// `downloaded`, as above); the part file goes.
+#[test]
+fn a_picture_0_7_3_left_whole_is_left_alone_and_its_download_made_again() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 60.0).id;
+    let folder = app.quit();
+    library_of(&folder).set_video_wanted(vod, Some(1080)).unwrap();
+    let left = |end: &str| folder.paths().media().join(format!("{vod}.{end}"));
+    let (picture, sound) = (left("f137.mp4"), left("f140.m4a.part"));
+    Media::video(30.0).write(&picture);
+    std::fs::write(&sound, b"half").unwrap();
+    streams_left_alone(TestApp::on(folder), vod, &[picture]);
+    assert!(!sound.exists(), "the sound's part stays");
+}
+
+/// The folder of an app that quit as a VOD's video downloaded (Keep video),
+/// still asked for if it's `asked`, and the VOD.
+fn quit_as_it_downloads(asked: bool) -> (Folder, i64) {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 60.0).id;
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    app.invoke("keep_video", json!({ "id": vod })).unwrap();
+    begun.reached();
+    let folder = app.quit();
+    if !asked {
+        library_of(&folder).set_video_wanted(vod, None).unwrap();
+    }
+    (folder, vod)
+}
+
 /// A video downloaded whole when the app was killed, before it was recorded
-/// as kept: the next start finds it for the download still asked for, and
+/// as kept: the next start uses it for the download still asked for, and
 /// deletes it when none is (core pipeline.rs `finish_media`).
 #[test]
 fn a_video_downloaded_but_not_recorded_is_found_again_or_deleted() {
     for asked in [true, false] {
+        let (folder, vod) = quit_as_it_downloads(asked);
+        let video = folder.paths().source_video(vod, "mp4");
+        let whole = video.with_file_name(format!("{vod}.1080p.mp4"));
+        // Not the length the site's is, so it's known from one downloaded again.
+        Media::video(30.0).write(&whole);
+        let was = std::fs::read(&whole).unwrap();
+        let app = TestApp::on(folder);
+        if asked {
+            eventually("its video kept", || app.vod(vod).media);
+            assert_eq!(app.db().media_path(vod).unwrap().map(PathBuf::from), Some(video.clone()));
+            assert_eq!(std::fs::read(&video).unwrap(), was, "downloaded again");
+        }
+        assert_eq!(video.is_file(), asked, "asked for still: {asked}");
+        assert!(!whole.exists(), "left beside it, asked for still: {asked}");
+    }
+}
+
+/// Files of the user's put where a VOD's video goes, and named as a stream
+/// of it with no height, while the app was closed, are theirs, though it quit
+/// as that video downloaded: the next start neither takes one for the video
+/// nor deletes it, whether that's still asked for or not (core pipeline.rs
+/// `on_its_way`: "One that doesn't may be someone's own, put there since the
+/// download began").
+#[test]
+fn a_file_put_where_a_video_goes_while_the_app_was_closed_stays() {
+    for asked in [true, false] {
+        let (folder, vod) = quit_as_it_downloads(asked);
+        let files = ["mp4", "f1.mp4"].map(|end| folder.paths().media().join(format!("{vod}.{end}")));
+        files.iter().for_each(|file| Media::video(30.0).write(file));
+        let was = std::fs::read(&files[0]).unwrap();
+        let app = TestApp::on(folder);
+        if asked {
+            eventually("its download over", || over(&app, vod).is_some());
+            let error = over(&app, vod).unwrap();
+            assert!(error.as_str().is_some_and(|e| e.contains(&format!("{vod}.mp4"))), "{error}");
+        }
+        assert!(!app.vod(vod).media, "taken for its video, asked for still: {asked}");
+        for file in &files {
+            assert_eq!(std::fs::read(file).ok().as_ref(), Some(&was), "{file:?}, asked for still: {asked}");
+        }
+    }
+}
+
+/// A file of the user's put where a VOD's video goes as that downloads isn't
+/// replaced by it (core pipeline.rs `place_video`: "it's someone's own, and a
+/// rename would replace it"): the download says it's in the way, and once
+/// it's moved, what was downloaded is kept.
+#[test]
+fn a_file_put_where_a_video_goes_as_it_downloads_is_not_replaced() {
+    for platform in ["youtube", "rumble"] {
         let app = TestApp::new();
-        let vod = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 60.0).id;
+        let vod = app.add_site_vod(platform, "noa29qsTc4g", "A talk", 60.0).id;
         let begun = Gate::new();
         app.yt_dlp.holds(&begun);
         app.invoke("keep_video", json!({ "id": vod })).unwrap();
         begun.reached();
-        let folder = app.quit();
-        let file = folder.paths().source_video(vod, "mp4");
-        Media::video(60.0).write(&file);
-        if !asked {
-            library_of(&folder).set_video_wanted(vod, None).unwrap();
-        }
-        let app = TestApp::on(folder);
-        if asked {
-            eventually("its video kept", || app.vod(vod).media);
-            assert_eq!(app.db().media_path(vod).unwrap().map(PathBuf::from), Some(file.clone()));
-        }
-        assert_eq!(file.is_file(), asked, "asked for still: {asked}");
+        let file = app.paths().source_video(vod, "mp4");
+        std::fs::write(&file, THEIRS).unwrap();
+        begun.open();
+        eventually("its download over", || over(&app, vod).is_some());
+        untouched(std::slice::from_ref(&file), platform);
+        let error = over(&app, vod).unwrap();
+        assert!(error.as_str().is_some_and(|e| e.contains(&format!("{vod}.mp4"))), "{platform}: {error}");
+        assert!(!app.vod(vod).media, "{platform}: the user's file taken for its video");
+        let whole = file.with_file_name(format!("{vod}.1080p.mp4"));
+        assert!(whole.is_file(), "{platform}: what was downloaded went");
+        std::fs::rename(&file, file.with_file_name("Mine.mp4")).unwrap();
+        app.invoke("keep_video", json!({ "id": vod })).unwrap();
+        eventually("its video kept", || app.vod(vod).media);
+        assert!(file.is_file() && !whole.exists(), "{platform}: not put in its place");
     }
 }
 
