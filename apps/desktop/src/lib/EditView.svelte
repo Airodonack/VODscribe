@@ -155,6 +155,26 @@
     `Empty for now. Carry clips onto this edit's row in the list on the left (drag a clip's pill, or ${os === "mac" ? "Option" : "Alt"}-drag a ` +
     "stretch of a VOD's timeline). What's put in an edit is its own copy.";
 
+  // Another edit opened in this view: the one playing pauses, and the new one
+  // starts where its playhead was left this session (nav.svelte.ts), paused.
+  // Before the plan opens the new one in the player: from then on nothing is
+  // sent to the one before, which would play on till that's open, or for good
+  // if it can't be.
+  let bringTime: number | null = null;
+  /** The edit the player's playhead is of: none while it still shows the one before. */
+  let playsEdit: number | null = null;
+  $effect(() => {
+    const id = editId;
+    untrack(() => player?.playing() && player.togglePlay());
+    // A clip of a clip bar, till it's loaded.
+    if (id === undefined) return;
+    edits.unfetched.clear();
+    playsEdit = null;
+    const doc = { kind: "edit" as const, id };
+    const left = untrack(() => nav.bringBack(doc));
+    // (An edit not seen yet starts at its start, not where the last one was.)
+    bringTime = left?.time ?? untrack(() => nav.lastSeen(doc))?.time ?? 0;
+  });
   // The player's plan, asked for again whenever the pieces change, footage
   // of their VODs comes in, or what's downloading reaches more of them.
   let planSeq = 0;
@@ -163,7 +183,7 @@
     void segments;
     void reached;
     // Where it opens, the first time (it plays on from wherever it is after).
-    const from = untrack(() => now);
+    const from = bringTime ?? untrack(() => now);
     for (const piece of pieces) void edits.footage.get(piece.vod_id);
     const p = player;
     const id = editId;
@@ -183,22 +203,6 @@
       },
       (e) => (edits.error = String(e)),
     );
-  });
-  // Another edit opened in this view: the one playing pauses, and the new one
-  // starts where its playhead was left this session (nav.svelte.ts), paused.
-  let bringTime: number | null = null;
-  /** The edit the player's playhead is of: none while it still shows the one before. */
-  let playsEdit: number | null = null;
-  $effect(() => {
-    const id = editId;
-    if (id === undefined) return;
-    untrack(() => player?.playing() && player.togglePlay());
-    edits.unfetched.clear();
-    playsEdit = null;
-    const doc = { kind: "edit" as const, id };
-    const left = untrack(() => nav.bringBack(doc));
-    // (An edit not seen yet starts at its start, not where the last one was.)
-    bringTime = left?.time ?? untrack(() => nav.lastSeen(doc))?.time ?? 0;
   });
   drivePlayer(reading, () => (edit ? { kind: "edit", id: edit.id } : undefined), {
     player: () => player,

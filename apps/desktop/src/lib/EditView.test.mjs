@@ -7,7 +7,7 @@ import { register } from "node:module";
 import { afterEach, test } from "node:test";
 
 /** What a spec looks at in it. */
-const look = `{ lane: () => lane }`;
+const look = `{ lane: () => lane, togglePlay, seekTo }`;
 const component = "export default function Part() {}";
 const fakes = {
   "@tauri-apps/api/core": `export const invoke = (...a) => globalThis.shell.invoke(...a);
@@ -76,12 +76,26 @@ const edit = (id) => ({
 });
 /** Whether VOD 7's footage is here. */
 let here = true;
+/** The edit the app can't open in its player. @type {number | null} */
+let wontOpen = null;
+/** What the page has asked the app's player to do, in order. @type {string[]} */
+const asked = [];
+let seq = 0;
+/** What the player says. @param {number} time @param {boolean} playing */
+const status = (time, playing) => ({ seq: ++seq, time, playing, running: playing, speed: 1, shown: time, fps: 30 });
 /** @type {Record<string, (args: any) => unknown>} */
 const commands = {
   list_edits: () => Object.keys(app).map((id) => edit(Number(id))),
   get_edit: ({ id }) => ({ edit: edit(id), pieces: app[id] }),
   player_available: () => true,
-  player_open_edit: () => ({ fps: 30, duration: 60, status: null }),
+  player_open_edit({ id, at }) {
+    asked.push(`open ${id} at ${at}`);
+    if (id === wontOpen) throw "The library couldn't be read.";
+    return { fps: 30, duration: 60, status: status(at, false) };
+  },
+  player_play: () => (asked.push("play"), status(0, true)),
+  player_pause: () => (asked.push("pause"), status(0, false)),
+  player_seek: ({ time, play }) => (asked.push(`seek ${time}`), status(time, play)),
   player_plan: ({ id }) => app[id].map((p, i) => ({ at: i * 60, length: 60, piece_id: p.id, footage: here })),
   get_timeline: () => ({ layers: [], events: [], marks: { user: true, imported: true } }),
 };
@@ -101,6 +115,7 @@ const tell = (name, payload) => listeners.get(name)?.forEach((handler) => handle
 
 const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
 const { edits } = await import("./edits.svelte.ts");
+const { nav } = await import("./nav.svelte.ts");
 const { default: EditView } = await import("./EditView.svelte");
 edits.start();
 await settle();
@@ -139,4 +154,31 @@ test("a piece whose footage couldn't be downloaded stops saying it's downloading
   await settle();
   assert.deepEqual(loading(), [0], "opened, it's asked for");
   here = true;
+});
+
+// Source: EditView.svelte: "Another edit opened in this view: the one playing pauses ... from then on nothing is sent
+// to the one before, which would play on till that's open, or for good if it can't be".
+for (const opens of [true, false])
+  test(`an edit playing pauses as another is opened, ${opens ? "before that's open" : "though that one can't be"}`, async () => {
+    const look = await open(1);
+    look.togglePlay();
+    await settle();
+    asked.length = 0;
+    wontOpen = opens ? null : 2;
+    edits.openEdit(2);
+    await settle();
+    wontOpen = null;
+    assert.deepEqual(asked.slice(0, 2), ["pause", "open 2 at 0"]);
+    assert.ok(!asked.includes("play"));
+  });
+
+// Source: EditView.svelte: "the new one starts where its playhead was left this session".
+test("another edit opens where its own playhead was left, not at that of the one before", async () => {
+  const look = await open(1);
+  look.seekTo(40);
+  nav.note({ kind: "edit", id: 2 }, { time: 25 });
+  asked.length = 0;
+  edits.openEdit(2);
+  await settle();
+  assert.equal(asked[0], "open 2 at 25");
 });
