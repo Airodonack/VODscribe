@@ -12,7 +12,7 @@ Builds, release packaging and checks, run by hand and by CI.
 - `check-pinned-downloads.py`: checks every pinned download is still there, at its size.
 - `check-nsis-template.py`: fails when Tauri's installer template moved on from our copy.
 - `check-workflows.mjs`: checks every workflow file's shape.
-- `check-linux-packages.mjs`: checks `packaging/`'s files against the rest of the repository.
+- `check-linux-packages.mjs`: checks `packaging/`'s files against the rest of the repository, and that the .deb and .rpm ask for nothing new.
 - `check-linux-packages.test.mjs`: its tests.
 - `export-demo-chat.py`: exports a VOD's chat for the website's demo, with made-up names.
 - `unicode61.py`: writes the tables of how the search index's tokenizer treats each character, for the app's search terms and the website demo's; `--check` fails when they're out of date or differ.

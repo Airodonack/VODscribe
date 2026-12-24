@@ -43,6 +43,26 @@ test("a version the changelog hasn't released is found", () => {
   );
 });
 
+test("a package the app's own update couldn't fetch is found", () => {
+  const conf = "apps/desktop/src-tauri/tauri.conf.json";
+  assert.match(
+    withChange(conf, '["libasound2"]', '["libasound2", "libmpv2"]'),
+    /^tauri\.conf\.json's \.deb asks for libmpv2, which/,
+  );
+  assert.match(
+    withChange(conf, '["alsa-lib", ', '["alsa-lib", "mpv-libs", '),
+    /^tauri\.conf\.json's \.rpm asks for mpv-libs, which/,
+  );
+  assert.match(
+    withChange(
+      conf.replace("tauri.", "tauri.linux."),
+      '"rpm": {',
+      '"rpm": { "depends": ["mpv-libs"],',
+    ),
+    /^tauri\.linux\.conf\.json's \.rpm asks for mpv-libs, which/,
+  );
+});
+
 test("the file that turns updates off, misnamed or no longer read, is found", () => {
   assert.match(
     withChange(
