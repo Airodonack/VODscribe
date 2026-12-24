@@ -331,10 +331,10 @@ fn discarding_or_removing_a_model_deletes_its_files() {
     assert!(!staging_dir(&root, spec).exists() && !model_dir(&root, spec).exists());
 }
 
-/// Removing the others deletes the model folders not kept, such as the
-/// sherpa-onnx release earlier versions used, and leaves the kept, a folder
-/// an install is staging in, and anything that isn't a folder (`model.rs`
-/// `remove_others`: "Deletes model dirs that aren't in `keep`").
+/// Removing the others deletes the sherpa-onnx release earlier versions
+/// used, and leaves the kept, a folder an install is staging in, a model the
+/// user put there, and anything that isn't a folder (`model.rs`
+/// `remove_others`: "Any other folder there is the user's own").
 #[test]
 fn removing_the_others_keeps_the_models_asked_for() {
     let root = TempDir::new("model-others");
@@ -343,7 +343,7 @@ fn removing_the_others_keeps_the_models_asked_for() {
         "others-cpu",
         "others-gpu",
         "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
-        "something-else",
+        "whisper-large-v3",
         ".others-cpu.partial",
     ] {
         fs::create_dir_all(root.join(dir)).unwrap();
@@ -354,8 +354,10 @@ fn removing_the_others_keeps_the_models_asked_for() {
     let mut left: Vec<String> =
         fs::read_dir(&*root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     left.sort();
-    assert_eq!(left, [".others-cpu.partial", "notes.txt", "others-cpu", "others-gpu"]);
-    assert!(root.join("others-cpu/file").exists(), "a kept model keeps its files");
+    assert_eq!(left, [".others-cpu.partial", "notes.txt", "others-cpu", "others-gpu", "whisper-large-v3"]);
+    for dir in ["others-cpu", "whisper-large-v3"] {
+        assert!(root.join(dir).join("file").exists(), "{dir} keeps its files");
+    }
 }
 
 /// A models folder that's a link to one other apps share keeps their

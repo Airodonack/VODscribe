@@ -216,20 +216,21 @@ pub fn uninstall(models_root: &Path, spec: &ModelSpec) -> std::io::Result<()> {
     crate::remove_folder(&model_dir(models_root, spec))
 }
 
-/// Deletes model dirs that aren't in `keep`, such as the sherpa-onnx int8
-/// release earlier versions used, which drops stretches of speech. None
-/// when `models_root` is a link to another folder (a junction on Windows
-/// too): other apps may keep their models there.
+/// The models earlier versions used, by their folders' names: a model no
+/// longer used is added here, for `remove_others`. The sherpa-onnx int8
+/// release drops stretches of speech.
+const EARLIER: [&str; 1] = ["sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"];
+
+/// Deletes the model dirs of earlier versions (`EARLIER`) that aren't in
+/// `keep`. Any other folder there is the user's own. None when `models_root`
+/// is a link to another folder (a junction on Windows too): other apps may
+/// keep their models there.
 pub fn remove_others(models_root: &Path, keep: &[&ModelSpec]) {
     if !fs::symlink_metadata(models_root).is_ok_and(|m| m.is_dir()) {
         return;
     }
-    let Ok(entries) = fs::read_dir(models_root) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with('.') && keep.iter().all(|s| s.id != name) && entry.path().is_dir() {
-            let _ = fs::remove_dir_all(entry.path());
-        }
+    for id in EARLIER.into_iter().filter(|id| keep.iter().all(|s| s.id != *id)) {
+        let _ = crate::remove_folder(&models_root.join(id));
     }
 }
 

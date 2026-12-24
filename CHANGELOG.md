@@ -289,6 +289,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A linked models folder is left alone. VODscribe deleted the other models in it at start, when its models folder was a link to one other apps share.
   - Uninstalling deletes nothing through links. With the box for VODscribe's data ticked, the Windows uninstaller also deleted files in other folders that VODscribe's had links to.
   - The Windows uninstaller says what goes. Its box called your library, clips and downloaded videos just the application data.
+  - Other models in VODscribe's folder stay. A folder of yours beside its speech models was deleted at start.
   - Handing out clips follows no links. A clip dragged out or shown in its folder could be written outside the library, through a link in it.
   - Remove says its clips are deleted. It said their files stayed in your Videos folder.
   - Remove says when clips use a VOD. One used only by a clip in an edit's clip bar was said to be erased, though its video stayed.
