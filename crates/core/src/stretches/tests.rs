@@ -634,6 +634,35 @@ fn a_request_about_to_transcribe_leaves_the_lines_written_across_its_edges() {
     assert_eq!(db.stretch(paused).unwrap().unwrap().from(), 118.0);
 }
 
+/// Once a VOD, or a part of it, is transcribed, a request for it that had
+/// failed or was paused goes: the VOD said "Failed" over its whole
+/// transcript, and Retry did all of it again (stretches.rs
+/// `Db::finish_stretch`: "A paused or failed request for a part of that
+/// range goes"). One for more than was transcribed stays, as does one that
+/// waits its turn.
+#[test]
+fn a_failed_or_paused_request_goes_once_its_range_is_transcribed() {
+    for status in [Status::Error, Status::Paused] {
+        let (db, vod) = vod_of(600.0);
+        let stopped = |start: f64, end: Option<f64>| {
+            let id = db.request(vod, start, end).unwrap().id;
+            db.set_stretch_status(id, status, 0.0, None).unwrap();
+            id
+        };
+        let left = |db: &Db| db.requests(vod).unwrap().iter().map(|s| s.id).collect::<Vec<_>>();
+        let (whole, part, across) = (stopped(0.0, None), stopped(100.0, Some(200.0)), stopped(150.0, Some(300.0)));
+        let waits = db.request(vod, 110.0, Some(120.0)).unwrap().id;
+        db.finish_stretch(db.request(vod, 100.0, Some(200.0)).unwrap().id).unwrap();
+        assert_eq!(left(&db), [whole, across, waits], "{status:?}, of {part}'s range");
+        // To the VOD's end, by its length as its site gives it.
+        db.finish_stretch(db.request(vod, 0.0, Some(599.8)).unwrap().id).unwrap();
+        assert_eq!(left(&db), [waits], "{status:?}");
+        db.delete_stretch(waits).unwrap();
+        let shown = db.vod(vod).unwrap().unwrap();
+        assert_eq!((shown.status, shown.transcribed), (Status::Done, Transcribed::All), "{status:?}");
+    }
+}
+
 /// A request whose site couldn't be reached waits in its place, its VOD's
 /// row saying so till the site answers or the app starts again
 /// (stretches.rs `Stretch::error`: "waiting to download, that its site

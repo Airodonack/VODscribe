@@ -575,10 +575,25 @@ impl Db {
         })
     }
 
-    /// Request `id` is done: its range is transcribed, over whatever was there.
+    /// Request `id` is done: its range is transcribed, over whatever was
+    /// there. A paused or failed request for a part of that range goes: it
+    /// has nothing left to do, and would say so of a VOD that's transcribed.
     pub fn finish_stretch(&self, id: i64) -> Result<()> {
         self.atomically(|db| {
             let Some(stretch) = db.stretch(id)? else { return Ok(()) };
+            let duration: Option<f64> =
+                db.conn.query_row("SELECT duration FROM vods WHERE id = ?1", [stretch.vod_id], |r| r.get(0))?;
+            // An end of None is the VOD's; so is one as far as its length goes.
+            let end_of = |s: &Stretch| match (s.end, duration.filter(|d| *d > 0.0)) {
+                (Some(end), Some(duration)) if end >= duration - EDGE => f64::INFINITY,
+                (end, _) => end.unwrap_or(f64::INFINITY),
+            };
+            for other in db.requests(stretch.vod_id)?.iter().filter(|s| s.id != id) {
+                let within = other.start >= stretch.start - EDGE && end_of(other) <= end_of(&stretch) + EDGE;
+                if within && matches!(other.status, Status::Paused | Status::Error) {
+                    db.delete_stretch(other.id)?;
+                }
+            }
             db.conn.execute(
                 "UPDATE stretches SET status = 'done', progress = 1, error = NULL, audio_ext = NULL, audio = NULL WHERE id = ?1",
                 [id],

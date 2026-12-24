@@ -79,6 +79,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Short connection drops don't stop downloads. A few seconds without a network could fail a video, audio or clip being fetched.
   - VODs wait out a lost connection. Without one, every VOD waiting to be transcribed failed in turn; now they wait, say so and go on by themselves.
   - Overlapping stretches keep every word. Two asked for together could lose or repeat the words where they met.
+  - Transcribed VODs no longer say Failed. A part that had failed or was paused stayed when all of it was transcribed later, and Retry did it again.
   - Search finds Korean, Greek and emoji. In Japanese and Chinese, a word is found only where a run without spaces begins.
   - Results stay under their own search. While the next one ran, the last one's results were shown for the new words, or as if from the VOD just opened.
   - Searches say what they couldn't cover. With all VODs searched, those partly transcribed weren't mentioned, and a search of the audio alone said chat was searched.
