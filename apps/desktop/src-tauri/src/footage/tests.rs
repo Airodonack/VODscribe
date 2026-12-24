@@ -32,6 +32,7 @@ use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use vodscribe_core::db::{ClipStatus, Vod};
+use vodscribe_core::testkit::library::beside;
 use vodscribe_core::testkit::{Gate, Media, Theirs, eventually};
 
 use crate::testkit::{Folder, TestApp};
@@ -658,14 +659,15 @@ fn a_download_stopped_partway_leaves_nothing_behind() {
     assert_eq!(work_files_of(&app, vod.id), Vec::<std::ffi::OsString>::new(), "what was downloaded stayed");
 }
 
-/// At the start, only the edits with a piece in a section a quit left
-/// downloading have their footage asked for again; an edit whose piece
-/// only meets that section's end doesn't (footage.rs `left_unfinished`:
-/// "the footage missing of each edit with a piece in a section that was
-/// downloading"; CHANGELOG.md, 0.7.4: "edits being rendered and the
-/// footage they need start again").
+/// At the first start after an older version, which kept no order, the
+/// edits with a piece in a section its quit left downloading have their
+/// footage asked for again; an edit whose piece only meets that section's
+/// end doesn't (footage.rs `left_unfinished`: "the footage lacking of each
+/// edit with a piece in a section that was downloading (`left`), which a
+/// version before the asked order left"; CHANGELOG.md, 0.7.4: "Unfinished
+/// work resumes after a restart.").
 #[test]
-fn at_the_start_only_edits_in_a_section_left_downloading_fetch_again() {
+fn after_an_older_versions_quit_only_edits_in_the_section_left_downloading_fetch_again() {
     let app = TestApp::new();
     app.with_screen();
     let vod = a_site_vod(&app);
@@ -678,7 +680,12 @@ fn at_the_start_only_edits_in_a_section_left_downloading_fetch_again() {
     app.yt_dlp.holds(&begun);
     open_edit(&app, left);
     begun.reached();
-    let app = TestApp::on(app.quit());
+    let folder = app.quit();
+    // As an older version left it: the edit it was asked for isn't said.
+    let conn = beside(&folder.paths().db());
+    assert_eq!(conn.execute("DELETE FROM asked WHERE queue = 'footage'", []).unwrap(), 1);
+    drop(conn);
+    let app = TestApp::on(folder);
     app.with_screen();
     eventually("the left section downloaded again", || !fetched(&app, vod.id).is_empty());
     queue_through(&app, other.id);

@@ -270,6 +270,32 @@ fn two_drags_keep_the_order_the_second_left_whichever_write_lands_last() {
     assert_eq!(listed, (Some(ids[0]), order));
 }
 
+/// Footage downloading at a quit, and footage waiting behind it, is fetched
+/// at the next start, in the order the edits were opened, not the
+/// library's (footage.rs `left_unfinished`: "What the queue was fetching or
+/// had waiting when the app last stopped"; "in the order the edits asked").
+#[test]
+fn footage_downloading_and_waiting_is_fetched_in_the_order_the_edits_were_opened() {
+    let app = TestApp::new();
+    app.with_screen();
+    let a = app.add_site_vod("twitch", "2901646294", "Day 3", 600.0);
+    let b = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    let [first, second] = [a.id, b.id].map(|vod| app.edit_of(&[(vod, 60.0, 90.0)]));
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    // Opened against the library's order: the first opened downloads, held,
+    // and the other's waits.
+    for edit in [second, first] {
+        app.invoke("player_open_edit", json!({ "id": edit, "at": 0.0, "play": false })).unwrap();
+    }
+    begun.reached();
+    assert_eq!(app.db().asked(Queue::Footage).unwrap(), [second, first]);
+    let app = TestApp::on(app.quit());
+    eventually("both edits' footage fetched", || app.heard("footage").len() == 2);
+    let fetched: Vec<_> = app.heard("footage").iter().map(|f| (f["vod_id"].clone(), f["error"].clone())).collect();
+    assert_eq!(fetched, [(json!(b.id), json!(null)), (json!(a.id), json!(null))]);
+}
+
 /// The footage an opened edit lacks that can't be fetched isn't asked for
 /// again at every start: the failed fetch takes its edit's place away, and
 /// it waits for the edit to ask again, opened, as a failed video download
