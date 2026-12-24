@@ -290,6 +290,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A snap's ffmpeg no longer counts. One installed as a snap on Ubuntu can't open your library, so nothing played, transcribed or rendered; setup now downloads its own.
   - An old Node no longer replaces Deno. With the one Debian and Ubuntu have, setup left Deno out, and some YouTube VODs couldn't be downloaded.
   - Settings' buttons keep the keyboard's place. After Check for updates or Update video downloader, Tab began again at the top.
+  - Emote providers name their move keys. Settings says that Alt+← and → (Option on a Mac) put them in order.
   - Long messages show their reason. A message at the bottom of the window wraps to three lines, and one with Undo stays while the pointer or the keyboard is on it.
   - Screen readers name each row's buttons. A row's buttons come with its title, a layer's with its name, and a site's player is no longer only a frame.
   - Resuming a finished stretch stops there. A transcription of part of a video, paused just as it finished, went on to the end of the video when resumed.

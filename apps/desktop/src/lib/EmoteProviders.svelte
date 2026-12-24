@@ -6,6 +6,7 @@
   import bttvLogo from "./logos/bttv.png";
   import ffzLogo from "./logos/ffz.png";
   import { settings } from "./appSettings.svelte";
+  import { os } from "./platform";
 
   // The emote providers chat's word emotes come from (crates/core
   // `word_emotes`), in one row: click one to turn it on or off, drag it (or
@@ -126,6 +127,7 @@
   }
 
   let anyOn = $derived(order.some((p) => p.on));
+  const KEYS = `${os === "mac" ? "Option" : "Alt"}+←/→`;
 </script>
 
 <div class="row" bind:this={row} role="group" aria-label="Chat emote providers, first one wins">
@@ -141,7 +143,7 @@
       style:transform={held ? `translateX(${drag?.dx ?? 0}px)` : null}
       aria-pressed={p.on}
       title={p.on
-        ? `On: VODscribe asks ${about?.host} for each Kick or Twitch channel's emotes. Click to turn off; drag to reorder.`
+        ? `On: VODscribe asks ${about?.host} for each Kick or Twitch channel's emotes. Click to turn off; drag to reorder (${KEYS}).`
         : `Off. Turning it on lets VODscribe contact ${about?.host} for each Kick or Twitch channel's emotes and their images.`}
       onpointerdown={(e) => onDown(e, p.id)}
       onpointermove={onMove}
@@ -170,7 +172,7 @@
 <p class="muted hint">
   {#if anyOn}
     <Icon name="external" size={12} /> VODscribe contacts the providers turned on for each Kick or Twitch channel's emotes,
-    once a day. When two have an emote of the same name, the one further left wins. Drag to reorder.
+    once a day. When two have an emote of the same name, the one further left wins. Drag to reorder ({KEYS}).
   {:else}
     Off. Turning a provider on lets VODscribe contact it for the emotes Kick and Twitch chat types as words, and show
     them as images.
