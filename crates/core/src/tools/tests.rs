@@ -124,6 +124,15 @@ fn lines_survive_bytes_that_arent_utf8() {
     assert_eq!(lines, ["C:\\Users\\J\u{fffd}rgen\\a.m4a", "next"]);
 }
 
+/// A program's errors are kept where a byte of them isn't UTF-8 (a file's
+/// name in Latin-1, a message in Windows' code page): the message said
+/// nothing of why (tools.rs `drain`: "replaced, as in `send_lines`").
+#[test]
+fn errors_survive_bytes_that_arent_utf8() {
+    let errors: &[u8] = b"/videos/J\xfcrgen.mp4: No space left on device\n";
+    assert_eq!(drain(errors).join().unwrap(), "/videos/J\u{fffd}rgen.mp4: No space left on device\n");
+}
+
 /// A tool's error lines, as a message gives them: the last that aren't
 /// blank, the home folder written `~` (tools.rs `last_lines`; CHANGELOG.md,
 /// 0.4.0 Fixes: "Error messages showed your home folder's full path.").

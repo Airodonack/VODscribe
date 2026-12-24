@@ -382,9 +382,11 @@ pub fn update_yt_dlp(bin_dir: &Path, on_progress: impl FnMut(Progress)) -> Resul
 /// can't block on a full pipe; join the handle for the text.
 pub fn drain(mut stream: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stream.read_to_string(&mut s);
-        s
+        // Bytes that aren't UTF-8 are replaced, as in `send_lines`: one of
+        // them would otherwise lose the rest of the text.
+        let mut bytes = Vec::new();
+        let _ = stream.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
     })
 }
 
