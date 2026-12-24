@@ -236,12 +236,19 @@ pub struct Preview {
     pub exact: bool,
 }
 
-/// Where a seek to `time` lands: on the frame showing there, at `fps`,
-/// within `duration`; but not back out of a stretch with footage that
-/// starts at `start`, off the frame grid, into the gap before it.
+/// Where the last frame of `duration` seconds at `fps` shows (what's over a
+/// whole number of frames by a hundredth of one is a length rounded up).
+fn last_frame(duration: f64, fps: f64) -> f64 {
+    (((duration * fps - 0.01).ceil() - 1.0) / fps).max(0.0)
+}
+
+/// Where a seek to `time` lands: on the frame showing there, at `fps`, the
+/// last one from there to the end of `duration`; but not back out of a stretch
+/// with footage that starts at `start`, off the frame grid, into the gap
+/// before it.
 fn snap(time: f64, fps: f64, duration: f64, start: Option<f64>) -> f64 {
     let time = time.max(0.0);
-    let snapped = ((time * fps + 1e-6).floor() / fps).min(duration);
+    let snapped = ((time * fps + 1e-6).floor() / fps).min(last_frame(duration, fps));
     match start {
         Some(start) if snapped < start && time >= start => start,
         _ => snapped,
@@ -439,7 +446,8 @@ impl Player {
         let longer = s.ended && duration > time + 1e-6;
         if !same || longer {
             s.ended = false;
-            s.restart(time.min(duration));
+            // Cut short of where it is: on the last frame left.
+            s.restart(if time < duration { time } else { self.inner.snap(duration) });
         }
         // Nothing left to play (its last piece taken out): paused.
         if duration <= 0.0 && s.playing {
@@ -508,13 +516,16 @@ impl Player {
     }
 
     pub fn play(&self) {
+        let fps = self.fps().unwrap_or(DEFAULT_FPS);
         let mut s = self.inner.state.lock().unwrap();
+        let duration = self.inner.duration();
         // Nothing to play (an edit with no pieces): it stays paused.
-        if s.playing || self.inner.duration() <= 0.0 {
+        if s.playing || duration <= 0.0 {
             return;
         }
         s.playing = true;
-        if s.ended {
+        // Sought to the end, it stands on the last frame.
+        if s.ended || s.at >= last_frame(duration, fps) - 1e-6 {
             // From the start again: the decoders start over.
             s.ended = false;
             s.restart(0.0);
@@ -1039,6 +1050,10 @@ fn run(inner: &Inner) {
                     break;
                 }
             }
+            // None there (sound longer than the picture, a file cut short):
+            // the file's last one, if that's not far back, stands for them.
+            let none = decoder.frames.is_empty();
+            let last = if none { last_before(inner, epoch, &stretch, picture, walk.from) } else { None };
             if !inner.is_now(epoch) {
                 // Sought while it waited for a frame: a decoder that hasn't
                 // given one stops now, rather than decode on beside the next.
@@ -1061,7 +1076,13 @@ fn run(inner: &Inner) {
                 prefetch(inner, stretch.end(), stretch.end(), &mut next, |s| picture_of(inner, s));
             }
             skipped = false;
-            mark_ready(inner, epoch, false);
+            if none && last.is_none() {
+                show_nothing(inner);
+            }
+            mark_ready(inner, epoch, last.is_some());
+            if let Some(last) = last {
+                show(inner, last, walk.from);
+            }
             // The file ran out before the stretch's end: the time passes the rest.
             if !wait_until(inner, epoch, stretch.end()) {
                 continue 'start;
@@ -1072,6 +1093,28 @@ fn run(inner: &Inner) {
         }
         end(inner, epoch);
     }
+}
+
+/// How far back a file's last frame is looked for, in seconds: near first.
+const BACK: [f64; 2] = [1.0, 8.0];
+
+/// The last frame of `stretch`'s file (of `picture`) before `time` in the
+/// timeline, from where on it has none; within the stretch, and `BACK`. None
+/// too once it's no longer epoch `epoch`.
+fn last_before(inner: &Inner, epoch: u64, stretch: &Stretch, picture: Picture, time: f64) -> Option<Arc<Frame>> {
+    let source = stretch.source.as_ref()?;
+    for back in BACK {
+        let from = (time - back).max(stretch.at);
+        let mut stream = Video::new(&inner.ffmpeg, &source.path, picture).from(stretch.file_time(from)).ok()?;
+        let mut last = None;
+        while let Some(frame) = stream.recv_while(|| inner.is_now(epoch)) {
+            last = Some(frame);
+        }
+        if last.is_some() || from <= stretch.at || !inner.is_now(epoch) {
+            return last;
+        }
+    }
+    None
 }
 
 /// Where a decoder that has fallen behind the time is to go on: `lead` seconds

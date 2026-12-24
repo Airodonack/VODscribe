@@ -933,15 +933,13 @@ fn cut_short(kind: Kind) {
     let last = said(opened.player.frame().unwrap().planes().0, 256, 144, Bars::Across);
     assert!((last - reaches).abs() < 1e-6, "ended showing {last} s, not the last frame there, {reaches} s");
     assert!((opened.player.time() - duration).abs() < 1e-6, "ended at {}", opened.player.time());
-    // A seek past the cut: no frame there, so the one showing stays,
-    // and the time stands where it was sent. (A limit: the picture isn't
-    // of that time, and the page isn't told. The file's own length would
-    // be read only by decoding it to its end.)
-    let shown = opened.player.shown();
-    opened.player.seek(duration - 0.5);
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(opened.player.shown(), shown, "a frame shown past the cut");
-    assert!((opened.player.time() - opened.player.snap(duration - 0.5)).abs() < 1e-6);
+    // A seek past the cut shows the last frame there is too, and the time
+    // stands where it was sent.
+    opened.seek(0.0);
+    let (frame, landed) = opened.seek(duration - 0.05);
+    let last = said(frame.planes().0, 256, 144, Bars::Across);
+    assert!((last - reaches).abs() < 1e-6, "{last} s past the cut, not the last frame there, {reaches} s");
+    assert!((opened.player.time() - landed).abs() < 1e-6);
     drop(opened);
 
     // The storyboard: a slot past the cut has the last keyframe there

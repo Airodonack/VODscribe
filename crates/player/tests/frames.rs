@@ -53,23 +53,27 @@ fn seeks_and_steps_show_exactly_the_frame_asked_for() {
         let _ = tx.send(event);
     }));
     // The number of the frame showing, as drawn and read back.
-    let mut showing = || {
-        while rx.recv_timeout(Duration::from_secs(10)).is_ok_and(|e| e != Event::Frame) {}
+    let mut showing = |what: &str| {
+        while rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("no frame came {what}"))
+            != Event::Frame
+        {}
         while rx.try_recv().is_ok() {}
         let frame = player.frame().expect("a frame showing");
         let image = compositor.render((frame.width, frame.height), Some(&frame), None).unwrap();
         number(&image)
     };
 
-    assert_eq!(showing(), 0, "the first frame on opening");
+    assert_eq!(showing("on opening"), 0, "the first frame on opening");
     // 4.0 is the very end: the last frame shows there.
-    for (time, want) in [(2.0, 60), (1.0 / FPS * 7.5, 7), (3.999, 119), (4.0, 119), (0.5, 15), (1.0, 30)] {
+    for (time, want) in [(2.0, 60), (1.0 / FPS * 7.5, 7), (3.999, 119), (1.0, 30), (4.0, 119), (0.5, 15), (1.0, 30)] {
         player.seek(time);
-        assert_eq!(showing(), want, "after a seek to {time:.3} s");
+        let what = format!("after a seek to {time:.3} s");
+        assert_eq!(showing(&what), want, "{what}");
     }
     for (frames, want) in [(1, 31), (1, 32), (-1, 31), (5, 36), (-6, 30)] {
         player.step(frames);
-        assert_eq!(showing(), want, "after a step of {frames}");
+        let what = format!("after a step of {frames}");
+        assert_eq!(showing(&what), want, "{what}");
     }
 }
 
@@ -139,8 +143,8 @@ fn a_replanned_next_stretch_plays_its_own_footage() {
     }
 }
 
-/// Play from the last frame, with sound: it plays out and ends, rather than
-/// standing "playing" with the time stopped. (Needs a sound output to show
+/// Play from the last frame but one, with sound: it plays out and ends, rather
+/// than standing "playing" with the time stopped. (Needs a sound output to show
 /// anything; passes without one.)
 /// (CHANGELOG.md, 0.4.1 Fixes: "On Linux, a sound-only file played from
 /// its last second could stay "playing" for good instead of ending.").
@@ -164,9 +168,10 @@ fn play_from_the_last_frame_ends() {
     player.on_frame(Box::new(move |event| {
         let _ = tx.send(event);
     }));
-    // Give the sound thread its output, then stand on the last frame.
+    // Give the sound thread its output, then stand on the last frame but one
+    // (from the last, Play starts over).
     std::thread::sleep(Duration::from_millis(500));
-    player.seek(player.duration() - 0.01);
+    player.seek(player.duration() - 1.5 / FPS);
     while rx.recv_timeout(Duration::from_secs(10)).is_ok_and(|e| e != Event::Frame) {}
     player.play();
     let ended = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok()).any(|e| e == Event::Ended);

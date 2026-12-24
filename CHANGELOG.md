@@ -36,6 +36,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - The volume slider returns the keys. Once it was dragged, Space and the other keys did nothing and the arrows changed the volume, even after a click on the timeline.
   - The picture no longer freezes. On a computer too slow for a video, it stopped a few seconds after Play while the sound went on; it now skips ahead to keep up.
   - Sound stays while a video downloads. A video played as it came in went silent for good where the download was about as fast as playing.
+  - The end shows the last frame. The playhead dragged there went back to where it was, and the first Play did nothing.
   - The new last frame is right. Dragging a piece's end in the editor could show the frame after it, the first one cut away.
   - Stretches carry over a site's player. Alt-dragged (Option-dragged on a Mac) from the timeline of a YouTube, Twitch or Kick VOD, a stretch stopped where the pointer met the player.
   - Shift and the wheel pan on a Mac. Over the timeline zoomed in, a mouse's wheel turned with Shift held did nothing.

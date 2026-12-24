@@ -43,7 +43,7 @@ fn a_seek_lands_on_the_start_of_the_frame_showing_there() {
     assert_eq!(player.snap(1.51), 1.5);
     // A frame's start, a hair below in floating point, is that frame.
     assert_eq!(player.snap(52.0 / FPS - 1e-9), 52.0 / FPS);
-    assert_eq!(player.snap(9.0), 4.0, "within the timeline");
+    assert_eq!((player.snap(9.0), player.snap(4.0)), (119.0 / FPS, 119.0 / FPS), "the last frame at the end");
     assert_eq!(player.snap(-1.0), 0.0);
     // Footage from 0.067 s, as Twitch's first frame shows, after a gap.
     let timeline = Timeline::from_stretches(vec![gap(0.0, 0.067), stretch(&file, 0.067, 3.0, 0.067)]);
@@ -259,10 +259,11 @@ fn a_seek_while_playing_holds_the_time_there_until_its_frame_is_decoded() {
 
 /// Paused, a seek's picture is said to be still to come until its frame is
 /// decoded, however long that takes, the frame before it showing meanwhile;
-/// and where there's no frame to come (the file cut short since it was
-/// opened), that's told too, the last frame still showing (clock.rs
-/// `Player::settling`: "Whether the picture of the last seek is still to
-/// come"; `Event::Settled`: "a seek has no frame to come").
+/// where there's no frame (the file cut short since it was opened), the file's
+/// last stands for it; and where that's far back, that there's none to come
+/// is told too, and none shows (clock.rs `Player::settling`: "Whether the
+/// picture of the last seek is still to come"; `Event::Settled`: "a seek has
+/// no frame to come"; `last_before`).
 #[test]
 fn a_paused_seek_settles_once_its_frame_is_decoded_or_none_is_to_come() {
     let dir = TempDir::new("seek-settles");
@@ -274,7 +275,7 @@ fn a_paused_seek_settles_once_its_frame_is_decoded_or_none_is_to_come() {
         media
     };
     let file = dir.join("a.mp4");
-    media(10.0).write(&file);
+    media(20.0).write(&file);
     let heard = Heard::new(Player::open_file(fake.path(), &file).unwrap());
     let player = &heard.player;
     heard.until("the first frame", |p| p.shown() == Some(0.0));
@@ -292,9 +293,12 @@ fn a_paused_seek_settles_once_its_frame_is_decoded_or_none_is_to_come() {
 
     media(6.0).write(&file);
     player.seek(8.0);
+    heard.until("the last frame, for 0:08", |p| p.shown() == Some(8.0));
+    assert!((player.frame().unwrap().pts - 179.0 / 30.0).abs() < 1e-6, "{}", player.frame().unwrap().pts);
+    player.seek(18.0);
     heard.settled();
     assert!(!player.settling(), "no frame to come");
-    assert_eq!((player.time(), player.shown()), (8.0, Some(5.0)));
+    assert_eq!((player.time(), player.shown(), player.frame().is_none()), (18.0, None, true));
 }
 
 /// A seek made while the one before it is still being decoded (a long run of
