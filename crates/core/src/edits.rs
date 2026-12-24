@@ -994,6 +994,17 @@ impl Db {
         Ok(self.edit(id, ClipEncoding::default())?.expect("just inserted"))
     }
 
+    /// Edit `id`, deleted, in the library again under its own id, empty and
+    /// titled `title`: at the top of its list, as a new one goes. For the
+    /// redo of what undo took it away with.
+    pub fn bring_back_edit(&self, id: i64, title: &str) -> Result<()> {
+        self.atomically(|db| {
+            let back = db.new_clip_as(title, Place::Listed, Some(id))?;
+            anyhow::ensure!(back == id, "That edit is still there.");
+            Ok(())
+        })
+    }
+
     pub fn rename_edit(&self, id: i64, title: &str) -> Result<()> {
         self.change(id, None, |db| {
             db.conn.execute("UPDATE clips SET title = ?2 WHERE id = ?1", params![id, title])?;

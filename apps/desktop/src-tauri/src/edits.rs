@@ -386,14 +386,18 @@ pub(crate) async fn list_edits(app: AppHandle) -> CmdResult<Vec<Edit>> {
     crate::with_reads(app, move |db| db.edits(now)).await
 }
 
-/// A new, empty edit, named "Edit 1", "Edit 2" and so on.
+/// A new, empty edit, named "Edit 1", "Edit 2" and so on. The page makes one
+/// for what it then puts in it: undoing that takes the edit away too
+/// (`History::made`).
 #[tauri::command]
 pub(crate) async fn create_edit(state: State<'_, AppState>) -> CmdResult<Edit> {
     let db = state.db.lock().unwrap();
     let now = Settings::load(&state.paths.settings()).clip_encoding();
     let taken: Vec<String> = db.edits(now).map_err(err)?.into_iter().map(|e| e.title).collect();
     let name = (1..).map(|n| format!("Edit {n}")).find(|n| !taken.contains(n)).expect("a free name");
-    db.add_edit(&name).map_err(err)
+    let edit = db.add_edit(&name).map_err(err)?;
+    state.history.made(edit.id);
+    Ok(edit)
 }
 
 #[tauri::command]
@@ -453,16 +457,31 @@ pub(crate) async fn delete_edit(app: AppHandle, state: State<'_, AppState>, id: 
         state.history.forget(Doc::Edit(id));
         gone
     };
+    after_delete(&app, id, gone);
+    Ok(())
+}
+
+/// Deletes edit `id` as `delete_edit` does, but for its history, which has
+/// the way back: undo took out what it was made for (`history::goes`).
+pub(crate) fn remove(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
+    let gone = delete_edit_in(db, id, |clip| app.state::<AppState>().clips.stop(clip))?;
+    after_delete(app, id, gone);
+    Ok(())
+}
+
+/// What's left of edit `id` once it's gone from the library (`gone`): its
+/// files and its clips' deleted, and the page told.
+fn after_delete(app: &AppHandle, id: i64, gone: EditGone) {
+    let state = app.state::<AppState>();
     // Its render stops (one that ends now finds it gone, and deletes its file).
     state.clips.cancel(id);
     crate::clips::let_go_files(&state.paths, id, gone.file.as_deref(), gone.handed_out);
     // Its clips' files once they're out of the library, as `clips::remove`
     // does for one.
     for (clip, handed_out) in gone.clips {
-        crate::clips::after_delete(&app, clip.id, clip.file_path, handed_out);
+        crate::clips::after_delete(app, clip.id, clip.file_path, handed_out);
     }
-    crate::page::emit(&app, "edit-removed", id);
-    Ok(())
+    crate::page::emit(app, "edit-removed", id);
 }
 
 /// What `delete_edit` takes away with an edit: its video's file, whether

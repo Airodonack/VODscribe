@@ -6,13 +6,19 @@
 //! hasn't changed since; redo puts back what was undone last, the same way.
 //! Renders, downloads and deleting a VOD or an edit aren't undone.
 //!
+//! An edit made for what's put in it ("New edit" in "Add to edit…", a drop
+//! on "Make new edit") goes with the undo of that, and comes back with its
+//! redo, under its own id: the two are one step. One that has been given a
+//! name first is the user's, and stays, empty; so does one that's open, or
+//! with anything else to its name (`goes`).
+//!
 //! A document is a clip (an edit, or a VOD's own clip with its marks and
 //! clip bar), and every change to one is a revision of it (`Db::change`):
 //! each change here records the revision it left, and undo and redo say
 //! which they leave. A snapshot is the whole document, so putting one back
 //! is right whatever revision the clip is at.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
@@ -63,8 +69,10 @@ impl Made for EditState {
 /// What a document holds at one moment.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Snapshot {
-    /// An edit, and the clips on its clip bar, each as it is.
-    Edit { state: EditState, bar: Vec<BarClip<EditState>> },
+    /// An edit, and the clips on its clip bar, each as it is. `just_made` as
+    /// it was before the first thing was put in it, if nothing else had been
+    /// done to it since it was made (`History::made`): put back so, it goes.
+    Edit { state: EditState, bar: Vec<BarClip<EditState>>, just_made: bool },
     /// A VOD's marks, and the clips on its clip bar, each as it is: a
     /// clip's whole state, as one changed in the editor holds more than
     /// its first piece's stretch.
@@ -93,6 +101,8 @@ struct Stacks {
     /// The view open (set by the page), the origin of changes made now.
     view: Option<Doc>,
     count: u64,
+    /// The edits just made, nothing done to them yet.
+    made: HashSet<i64>,
     undo: HashMap<Doc, Vec<Entry>>,
     redo: HashMap<Doc, Vec<Entry>>,
 }
@@ -130,7 +140,7 @@ pub(crate) fn revision(db: &Db, doc: Doc) -> i64 {
 pub(crate) fn snapshot(db: &Db, doc: Doc) -> Result<Option<Snapshot>> {
     Ok(match doc {
         Doc::Edit(id) => match db.edit_state(id)? {
-            Some(state) => Some(Snapshot::Edit { state, bar: edit_bar(db, id)? }),
+            Some(state) => Some(Snapshot::Edit { state, bar: edit_bar(db, id)?, just_made: false }),
             None => None,
         },
         Doc::Vod(id) => Some(Snapshot::Vod { marks: db.mark_states(id)?, clips: vod_bar(db, id)? }),
@@ -186,15 +196,26 @@ impl History {
         Ok(out)
     }
 
+    /// Edit `id` was made just now, empty: undoing the first change to it
+    /// takes it away again, if that change put something in it (`record`).
+    pub(crate) fn made(&self, id: i64) {
+        self.0.lock().unwrap().made.insert(id);
+    }
+
     /// Records a change to `doc` (`label`), from `before` to what it holds now;
     /// nothing if it didn't change. Takes back what could be redone of it.
     pub(crate) fn record(&self, db: &Db, doc: Doc, label: &'static str, before: Option<Snapshot>) {
-        let (Some(before), Ok(Some(after))) = (before, snapshot(db, doc)) else { return };
+        let (Some(mut before), Ok(Some(after))) = (before, snapshot(db, doc)) else { return };
         if before == after {
             return;
         }
         let revision = revision(db, doc);
         let mut s = self.0.lock().unwrap();
+        if let (Doc::Edit(id), Snapshot::Edit { just_made, .. }, Snapshot::Edit { state, bar, .. }) =
+            (doc, &mut before, &after)
+        {
+            *just_made = s.made.remove(&id) && !(state.items.is_empty() && bar.is_empty());
+        }
         let origin = s.view.filter(|v| *v != doc);
         s.add(doc, origin, label, before, after, revision);
     }
@@ -218,6 +239,9 @@ impl History {
         let mut s = self.0.lock().unwrap();
         s.undo.remove(&doc);
         s.redo.remove(&doc);
+        if let Doc::Edit(id) = doc {
+            s.made.remove(&id);
+        }
     }
 
     /// Takes the newest change to step back (`undo`) or forward from `stacks`,
@@ -285,6 +309,8 @@ pub(crate) trait BarQueue {
     fn unhold(&self, _db: &Db, _doc: Doc, _id: i64, _made: &EditState) -> Result<bool> {
         Ok(false)
     }
+    /// Edit `id`, which an undo took away (`goes`), is in the library again.
+    fn edit_back(&self, _db: &Db, _id: i64) {}
 }
 
 impl BarQueue for AppHandle {
@@ -310,6 +336,10 @@ impl BarQueue for AppHandle {
     fn unhold(&self, db: &Db, doc: Doc, id: i64, made: &EditState) -> Result<bool> {
         crate::clipboard::unhold(self, db, doc, id, made)
     }
+
+    fn edit_back(&self, db: &Db, id: i64) {
+        crate::edits::emit(self, db, id);
+    }
 }
 
 /// Puts back in `doc` what one change did to it, taking it from `from` (as
@@ -318,14 +348,25 @@ impl BarQueue for AppHandle {
 /// without a change of its own (its file deleted outside the app) stays gone.
 /// A clip is made again unless its file is as clips are made `now`. A clip
 /// made anew keeps the id it had in `to` (`Db::bring_back_bar_clip`), so
-/// every step and holder that names it by that id finds it.
+/// every step and holder that names it by that id finds it. An edit that went
+/// with what was first put in it (`goes`) is brought back first, under its own
+/// id too.
 fn restore(queue: &impl BarQueue, db: &Db, now: ClipEncoding, doc: Doc, from: &Snapshot, to: &Snapshot) -> Result<()> {
     let remake = |db: &Db, clip: i64, want: &BarClip<EditState>| remake_clip(db, now, clip, want);
     match (doc, from, to) {
-        (Doc::Edit(id), Snapshot::Edit { state: was, bar: had }, Snapshot::Edit { state, bar }) => {
-            if was != state {
-                db.restore_edit(id, state)?;
-            }
+        (
+            Doc::Edit(id),
+            Snapshot::Edit { state: was, bar: had, just_made: made_for },
+            Snapshot::Edit { state, bar, .. },
+        ) => {
+            let back = *made_for && db.revision(id)?.is_none();
+            // One change: the edit isn't back without what goes in it.
+            db.atomically(|db| {
+                if back {
+                    db.bring_back_edit(id, &was.title)?;
+                }
+                if was != state { db.restore_edit(id, state) } else { Ok(()) }
+            })?;
             let add = |db: &Db, want: &BarClip<EditState>| {
                 if queue.unhold(db, doc, want.id, &want.made)? {
                     return Ok(None);
@@ -333,7 +374,13 @@ fn restore(queue: &impl BarQueue, db: &Db, now: ClipEncoding, doc: Doc, from: &S
                 db.bring_back_bar_clip(id, Some(want.id), &want.made).map(Some)
             };
             restore_bar(queue, db, had, bar, &edit_bar(db, id)?, remake, add)?;
-            order_bar(db, id, bar, &edit_bar(db, id)?)
+            order_bar(db, id, bar, &edit_bar(db, id)?)?;
+            // (Even if it's here: a try that failed after bringing it back
+            // told nobody.)
+            if *made_for {
+                queue.edit_back(db, id);
+            }
+            Ok(())
         }
         (Doc::Vod(id), Snapshot::Vod { marks: was, clips: had }, Snapshot::Vod { marks, clips }) => {
             if was != marks {
@@ -352,6 +399,36 @@ fn restore(queue: &impl BarQueue, db: &Db, now: ClipEncoding, doc: Doc, from: &S
             }
             Ok(())
         }
+        _ => Ok(()),
+    }
+}
+
+/// Whether edit `id` goes with `entry`, just undone: the first thing put in
+/// it, which it was made for (`Snapshot::Edit`'s `just_made`). Not while it's
+/// the view open, nor with later changes to it undone before: its history is
+/// reached from it alone, so the way back to them would go with it. Not with
+/// anything in it still, nor with a video, made or being made (a render isn't
+/// undone). Nor while a clip off its bar is still being made for the app it
+/// was dragged to, or is held by the clipboard, for a paste of its file.
+fn goes(app: &AppHandle, db: &Db, s: &Stacks, id: i64, entry: &Entry) -> Result<bool> {
+    let made_for = matches!(entry.before, Snapshot::Edit { just_made: true, .. });
+    let later = s.redo.get(&entry.doc).is_some_and(|later| !later.is_empty());
+    if !made_for || later || s.view == Some(entry.doc) {
+        return Ok(false);
+    }
+    // (How clips are made now doesn't come into it.)
+    let Some(edit) = db.edit(id, ClipEncoding::default())? else { return Ok(false) };
+    let unmade = |status: ClipStatus| matches!(status, ClipStatus::Waiting | ClipStatus::Cutting);
+    Ok(edit.pieces == 0
+        && edit.file_path.is_none()
+        && edit.status != ClipStatus::Cutting
+        && !db.bar_clips(id)?.iter().any(|c| c.shown || unmade(c.status) || crate::clipboard::held_by_cut(app, c.id)))
+}
+
+/// Takes away the edit that goes with `entry`, just undone, if one does.
+fn take_along(app: &AppHandle, db: &Db, s: &Stacks, entry: &Entry) -> Result<()> {
+    match entry.doc {
+        Doc::Edit(id) if goes(app, db, s, id, entry)? => crate::edits::remove(app, db, id),
         _ => Ok(()),
     }
 }
@@ -522,6 +599,10 @@ fn step(app: &AppHandle, view: Doc, undo: bool) -> CmdResult<Option<Done>> {
         stacks.entry(entry.doc).or_default().push(entry);
         return Err(err(e));
     }
+    if undo && let Err(e) = take_along(app, &db, &s, &entry) {
+        // What was asked is undone: the edit stays, empty.
+        eprintln!("a new edit, undone: {e:#}");
+    }
     s.count += 1;
     entry.at = s.count;
     entry.revision = revision(&db, entry.doc);
@@ -531,7 +612,11 @@ fn step(app: &AppHandle, view: Doc, undo: bool) -> CmdResult<Option<Done>> {
     let other = if undo { &mut s.redo } else { &mut s.undo };
     other.entry(entry.doc).or_default().push(entry);
     changed(app, &db, done.doc);
-    crate::page::emit(app, "restored", Restored { doc: done.doc, revision: done.revision });
+    // An edit that went with what was put in it (`goes`) has nothing to load
+    // again: the page has heard it's gone.
+    if !matches!(done.doc, Doc::Edit(id) if db.revision(id).ok().flatten().is_none()) {
+        crate::page::emit(app, "restored", Restored { doc: done.doc, revision: done.revision });
+    }
     Ok(Some(done))
 }
 

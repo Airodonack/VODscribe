@@ -1338,6 +1338,26 @@ fn an_edit_is_put_back_as_it_was() {
     assert_eq!(db.edit_state(9999).unwrap(), None);
 }
 
+/// A deleted edit brought back is itself, by its id, empty and on top of the
+/// library's list; one still there isn't made twice (edits.rs
+/// `Db::bring_back_edit`: "in the library again under its own id, empty and
+/// titled `title`: at the top of its list, as a new one goes").
+#[test]
+fn an_edit_brought_back_has_its_own_id_and_goes_on_top() {
+    let (db, vod, edit) = with_edit();
+    db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
+    assert!(db.delete_edit(edit).unwrap());
+    let newer = db.add_edit("newer").unwrap().id;
+    assert_ne!(newer, edit, "its id given to another");
+    db.bring_back_edit(edit, "Edit 1").unwrap();
+    let back = db.edit(edit, at_first()).unwrap().unwrap();
+    assert_eq!((back.title.as_str(), back.pieces), ("Edit 1", 0));
+    use LibraryItem::Edit;
+    assert_eq!(db.library_order().unwrap()[..2], [Edit(edit), Edit(newer)]);
+    assert!(db.bring_back_edit(edit, "again").is_err());
+    assert_eq!(db.edits(at_first()).unwrap().len(), 2, "made twice");
+}
+
 /// Undo puts an edit's groups back with what's in them (edits.rs
 /// `EditState::items`: "Its items in the clip's order, each group before
 /// what's in it").

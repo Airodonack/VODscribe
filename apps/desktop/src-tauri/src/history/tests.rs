@@ -344,6 +344,182 @@ fn a_deleted_edits_history_goes_with_it() {
     assert!(app.invoke("get_edit", json!({ "id": edit })).is_err(), "still deleted");
 }
 
+/// A new edit made for `items` of what's picked, as "Add to edit… › New
+/// edit" makes it: the edit, then what goes in it. On its clip bar if `bar`.
+fn new_edit_with(app: &TestApp, items: Value, bar: bool) -> i64 {
+    let edit = app.invoke("create_edit", json!({})).unwrap()["id"].as_i64().unwrap();
+    app.invoke("put_in_edit", json!({ "editId": edit, "items": items, "bar": bar })).unwrap();
+    edit
+}
+
+/// The edits in the library's list, each its id and title.
+fn listed(app: &TestApp) -> Vec<(i64, String)> {
+    let edits = app.invoke("list_edits", json!({})).unwrap();
+    let edits = edits.as_array().unwrap().iter();
+    edits.map(|e| (e["id"].as_i64().unwrap(), e["title"].as_str().unwrap().to_string())).collect()
+}
+
+/// Undoing what was put in an edit made for it takes the edit away too, and
+/// redo brings it back with what was in it, from the VOD's view it was made
+/// from and by the edit itself, as the toast's buttons ask it (CHANGELOG.md,
+/// 0.7.4 Fixes: "Undo removes a new edit too."; history.rs, its module doc:
+/// "goes with the undo of that, and comes back with its redo, under its own
+/// id").
+#[test]
+fn undoing_what_a_new_edit_was_made_for_takes_the_edit_away_and_redo_brings_it_back() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let older = app.edit_of(&[(vod, 0.0, 10.0)]);
+    open(&app, Some(vod_view(vod)));
+    let items = json!([
+        { "kind": "range", "vodId": vod, "start": 20.0, "end": 30.0 },
+        { "kind": "range", "vodId": vod, "start": 40.0, "end": 45.0 },
+    ]);
+    let edit = new_edit_with(&app, items, false);
+    let before = [(older, "Best of".to_string())];
+    let with_it = [(edit, "Edit 1".to_string()), before[0].clone()];
+    assert_eq!(listed(&app), with_it);
+    for view in [vod_view(vod), edit_view(edit)] {
+        assert_eq!(undo(&app, view.clone()).as_deref(), Some("Pieces added"), "{view}");
+        assert_eq!(listed(&app), before, "{view}: the new edit left in the library, empty");
+        assert_eq!(redo(&app, view.clone()).as_deref(), Some("Pieces added"), "{view}");
+        assert_eq!(listed(&app), with_it, "{view}: not back where it was, as it was named");
+        assert_eq!(pieces(&app, edit), [(20.0, 30.0), (40.0, 45.0)], "{view}");
+    }
+}
+
+/// The page hears that an edit undone so is gone, as when one is deleted,
+/// and nothing of it to load again; redone, it hears of the edit before it's
+/// told to load it (history.rs `step`: "has nothing to load again: the page
+/// has heard it's gone"; `BarQueue::edit_back`).
+#[test]
+fn the_page_hears_that_a_new_edit_went_with_its_undo_and_is_back_with_its_redo() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = new_edit_with(&app, json!([{ "kind": "range", "vodId": vod, "start": 20.0, "end": 30.0 }]), false);
+    undo(&app, edit_view(edit));
+    assert_eq!(app.heard("edit-removed"), [json!(edit)]);
+    assert_eq!(app.heard("restored"), [] as [Value; 0], "told to load an edit that's gone");
+    let told = app.heard("edit").len();
+    redo(&app, edit_view(edit));
+    let news = app.heard("edit");
+    assert_eq!(news.len(), told + 1, "not told it's back");
+    assert_eq!((&news[told]["id"], &news[told]["pieces"]), (&json!(edit), &json!(1)));
+    assert_eq!(app.heard("restored").len(), 1);
+}
+
+/// Clips put on a new edit's clip bar go with the edit, their files too, and
+/// redo makes them again (history.rs `Snapshot::Edit`: "put back so, it
+/// goes"; `restore`: "A clip made anew keeps the id it had").
+#[test]
+fn a_new_edits_clips_go_with_it_and_are_made_again_by_redo() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = new_edit_with(&app, json!([{ "kind": "range", "vodId": vod, "start": 20.0, "end": 30.0 }]), true);
+    let on_bar = || app.db().bar_clips(edit).unwrap();
+    let clip = app.made(on_bar()[0].id);
+    let file = std::path::PathBuf::from(clip.file_path.unwrap());
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Clip added"));
+    assert_eq!(listed(&app), []);
+    assert!(!file.exists(), "its clip's file left behind");
+    assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Clip added"));
+    assert_eq!(on_bar().iter().map(|c| c.id).collect::<Vec<_>>(), [clip.id]);
+    assert_eq!(app.made(clip.id).status, ClipStatus::Ready);
+}
+
+/// A new edit changed since stays, empty, when all of it is undone from
+/// elsewhere (a toast's Undo): its later changes can still be redone, and only
+/// in it (history.rs `goes`: "Not ... with later changes to it undone before:
+/// ... the way back to them would go with it").
+#[test]
+fn a_new_edit_with_later_changes_to_redo_stays_when_its_first_is_undone() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = new_edit_with(&app, json!([{ "kind": "range", "vodId": vod, "start": 20.0, "end": 30.0 }]), false);
+    rename_edit(&app, edit, "Highlights");
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Edit renamed"));
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Piece added"));
+    assert_eq!(listed(&app), [(edit, "Edit 1".to_string())], "gone, and its redo with it");
+    assert!(pieces(&app, edit).is_empty());
+    assert_eq!(undo_in(&app, edit_view(edit)), Ok(Value::Null), "a step for its making");
+    assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Piece added"));
+    assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Edit renamed"));
+    assert_eq!(listed(&app), [(edit, "Highlights".to_string())]);
+    assert_eq!(pieces(&app, edit), [(20.0, 30.0)]);
+}
+
+/// A new edit that's open stays, empty, when what was put in it is undone
+/// there, for redo to find (history.rs `goes`: "Not while it's the view
+/// open").
+#[test]
+fn a_new_edit_open_stays_when_its_first_change_is_undone() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = new_edit_with(&app, json!([{ "kind": "range", "vodId": vod, "start": 20.0, "end": 30.0 }]), false);
+    open(&app, Some(edit_view(edit)));
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Piece added"));
+    assert_eq!(listed(&app), [(edit, "Edit 1".to_string())], "gone while it was open");
+    assert_eq!(app.heard("edit-removed"), [] as [Value; 0]);
+    assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Piece added"));
+    assert_eq!(pieces(&app, edit), [(20.0, 30.0)]);
+}
+
+/// A new edit stays while the clipboard holds a clip of its bar, so a paste
+/// still has the clip's file (history.rs `goes`: "or is held by the
+/// clipboard, for a paste of its file").
+#[test]
+fn a_new_edit_whose_clip_was_copied_stays_with_the_clips_file() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = new_edit_with(&app, json!([{ "kind": "range", "vodId": vod, "start": 20.0, "end": 30.0 }]), true);
+    let clip = app.db().bar_clips(edit).unwrap()[0].id;
+    let clip = app.made(clip);
+    let file = std::path::PathBuf::from(clip.file_path.unwrap());
+    app.invoke("copy_items", json!({ "items": [{ "kind": "clip", "id": clip.id }] })).unwrap();
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Clip added"));
+    assert!(file.is_file(), "the file a paste takes was deleted");
+    assert_eq!(listed(&app), [(edit, "Edit 1".to_string())]);
+    assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Clip added"));
+    let back = app.db().clip(clip.id).unwrap().unwrap();
+    assert_eq!((back.shown, back.status), (true, ClipStatus::Ready), "made again");
+}
+
+/// An edit given a name before anything is in it is the user's: it stays,
+/// empty, when what was put in it is undone (history.rs, its module doc:
+/// "One that has been given a name first is the user's, and stays, empty").
+#[test]
+fn an_edit_named_before_anything_is_in_it_stays_when_that_is_undone() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.invoke("create_edit", json!({})).unwrap()["id"].as_i64().unwrap();
+    rename_edit(&app, edit, "Highlights");
+    app.invoke("add_range_to_edit", json!({ "editId": edit, "vodId": vod, "start": 20.0, "end": 30.0 })).unwrap();
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Piece added"));
+    assert_eq!(listed(&app), [(edit, "Highlights".to_string())]);
+    assert!(pieces(&app, edit).is_empty());
+}
+
+/// A new edit rendered since stays, with its video, when what was put in it
+/// is undone (history.rs, its module doc: "Renders, downloads and deleting a
+/// VOD or an edit aren't undone"; `goes`: "nor with a video, made or being
+/// made").
+#[test]
+fn a_new_edit_with_a_video_stays_when_what_was_put_in_it_is_undone() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = new_edit_with(&app, json!([{ "kind": "range", "vodId": vod, "start": 20.0, "end": 30.0 }]), false);
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    let now = crate::edits::made_now(app.handle());
+    let rendered = || app.db().edit(edit, now).unwrap().filter(|e| e.status == ClipStatus::Ready);
+    let video = || rendered().and_then(|e| e.file_path);
+    vodscribe_core::testkit::eventually("the edit rendered", || video().is_some());
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Piece added"));
+    assert!(pieces(&app, edit).is_empty());
+    assert!(std::path::Path::new(&video().expect("its video taken away")).is_file());
+    assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Piece added"));
+    assert_eq!(pieces(&app, edit), [(20.0, 30.0)]);
+}
+
 /// A render isn't a change undo takes back: undo after it takes back the
 /// change before it (history.rs, its module doc: "Renders, downloads and
 /// deleting a VOD or an edit aren't undone").

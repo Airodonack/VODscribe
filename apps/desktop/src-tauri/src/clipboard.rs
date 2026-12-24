@@ -155,8 +155,9 @@ pub(crate) fn hold(app: &AppHandle, ids: &[i64]) {
     }
 }
 
-/// Whether clip `id` is one a cut (Ctrl+X) took, and still held.
-fn held_by_cut(app: &AppHandle, id: i64) -> bool {
+/// Whether clip `id` is one a cut (Ctrl+X) took, and still held, or holds
+/// since an undo or redo took it off its bar (`hold_again`).
+pub(crate) fn held_by_cut(app: &AppHandle, id: i64) -> bool {
     let state = app.state::<AppState>();
     let clipboard = state.clipboard.lock().unwrap();
     clipboard.as_ref().is_some_and(|c| c.cut.contains(&id) || c.before.contains(&id))
