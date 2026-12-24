@@ -235,6 +235,45 @@ fn a_provider_that_cant_be_reached_gives_its_older_list() {
     assert_eq!(providers.shown(&info, &["7tv"]), ["KEKW old/1x.webp"]);
 }
 
+/// A provider that refuses to say (to slow down, a block) isn't one with no
+/// emotes: the lists it gave before are shown, and kept as they were, the
+/// channel's and the global one (word_emotes.rs `get_json`: "Any other
+/// refusal (to slow down, a block) says nothing of the channel").
+#[test]
+fn a_provider_that_refuses_gives_its_older_lists_and_they_stay_kept() {
+    let providers = Providers::new("word-emotes-refused");
+    for (n, status) in [(12, 429), (13, 403), (14, 400)] {
+        let channel = format!("10{n}");
+        let info = twitch_vod(&providers, &n.to_string(), &channel);
+        let (own, global) = (format!("twitch-{channel}.7tv.json"), "global-twitch.7tv.json");
+        providers.kept(&own, DAY, vec![emote("KEKW", "old")]);
+        providers.kept(global, DAY, vec![emote("EZ", "global")]);
+        FAILED.lock().unwrap().remove(&providers.dir.join(global));
+        let refusing = Net::new();
+        refusing.answers("https://7tv.io/v3/", status);
+        assert_eq!(providers.shown(&info, &["7tv"]), ["KEKW old/1x.webp", "EZ global/1x.webp"], "{status}");
+        assert_eq!(providers.kept_in(&own), ["KEKW old/1x.webp"], "{status}");
+        assert_eq!(providers.kept_in(global), ["EZ global/1x.webp"], "{status}");
+    }
+}
+
+/// A provider's global list not there (its address moved, say) is a provider
+/// that can't be reached too: the older one is shown and stays kept
+/// (word_emotes.rs `NO_GLOBAL`: "Every provider has global emotes").
+#[test]
+fn a_global_list_not_there_leaves_the_older_one() {
+    let providers = Providers::new("word-emotes-global-gone");
+    let info = twitch_vod(&providers, "15", "1015");
+    for provider in PROVIDER_IDS {
+        providers.kept(&format!("global-twitch.{provider}.json"), DAY, vec![emote(provider, "old")]);
+    }
+    assert_eq!(providers.shown(&info, PROVIDER_IDS), ["7tv old/1x.webp", "bttv old/1x.webp", "ffz old/1x.webp"]);
+    for provider in PROVIDER_IDS {
+        let kept = providers.kept_in(&format!("global-twitch.{provider}.json"));
+        assert_eq!(kept, [format!("{provider} old/1x.webp")]);
+    }
+}
+
 /// A provider that couldn't be reached isn't asked again straight away: a
 /// VOD opened next goes without it, though it's back (0.3.0: "a provider
 /// that can't be reached isn't waited on again for a few minutes";

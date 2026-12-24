@@ -273,13 +273,19 @@ fn read_json(mut resp: ureq::http::Response<ureq::Body>) -> Result<Value> {
 }
 
 /// The JSON at `url`; None if it isn't there (a channel with no account).
+/// Any other refusal (to slow down, a block) says nothing of the channel, so
+/// it's an error, as a provider that can't be reached is.
 fn get_json(url: &str) -> Result<Option<Value>> {
     match net::get_bytes(url, MAX_BYTES, &AtomicBool::new(false)) {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).with_context(|| format!("unreadable {url}"))?)),
-        Err(e) if net::is_client_error(&e) => Ok(None),
+        Err(e) if net::refused_with(&e) == Some(404) => Ok(None),
         Err(e) => Err(e),
     }
 }
+
+/// Every provider has global emotes: their list not there is a provider that
+/// can't be reached, not one with none.
+const NO_GLOBAL: &str = "the provider's global emotes weren't there";
 
 /// An image URL as https, whether given with a scheme or as `//host/path`.
 fn https(url: &str) -> Option<String> {
@@ -299,7 +305,7 @@ fn seven_tv_channel(channel: &Channel) -> Result<Vec<WordEmote>> {
 }
 
 fn seven_tv_global(_platform: &str) -> Result<Vec<WordEmote>> {
-    Ok(get_json("https://7tv.io/v3/emote-sets/global")?.map(|j| seven_tv_emotes(j.get("emotes"))).unwrap_or_default())
+    Ok(seven_tv_emotes(get_json("https://7tv.io/v3/emote-sets/global")?.context(NO_GLOBAL)?.get("emotes")))
 }
 
 fn seven_tv_emotes(list: Option<&Value>) -> Vec<WordEmote> {
@@ -325,7 +331,7 @@ fn bttv_channel(channel: &Channel) -> Result<Vec<WordEmote>> {
 }
 
 fn bttv_global(_platform: &str) -> Result<Vec<WordEmote>> {
-    Ok(bttv_emotes(get_json("https://api.betterttv.net/3/cached/emotes/global")?.as_ref()))
+    Ok(bttv_emotes(Some(&get_json("https://api.betterttv.net/3/cached/emotes/global")?.context(NO_GLOBAL)?)))
 }
 
 fn bttv_emotes(list: Option<&Value>) -> Vec<WordEmote> {
@@ -355,7 +361,7 @@ fn ffz_channel(channel: &Channel) -> Result<Vec<WordEmote>> {
 }
 
 fn ffz_global(_platform: &str) -> Result<Vec<WordEmote>> {
-    let Some(j) = get_json("https://api.frankerfacez.com/v1/set/global")? else { return Ok(Vec::new()) };
+    let j = get_json("https://api.frankerfacez.com/v1/set/global")?.context(NO_GLOBAL)?;
     // Only the default sets are everyone's; the others belong to some users.
     let defaults: Vec<String> = j
         .get("default_sets")

@@ -87,6 +87,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Kick chats stay in time. When Kick failed for a moment as a chat began, the whole chat could end up a few seconds early, or not come at all.
   - Refused YouTube chats keep Try again. One YouTube wouldn't give, showing a consent page instead, counted as fetched with no messages, and what was fetched before was lost.
   - Late chat replays can be fetched. A stream or a Twitch clip added before its site had the chat ready said No chat replay for good; now Try again is beside it.
+  - Chat keeps its 7TV emotes. When 7TV, BetterTTV or FrankerFaceZ refused for a moment, a channel's emotes showed as words for a day.
   - Stopping a render keeps the last one. An edit rendered before showed as not rendered, without its video to drag out or show, until it was rendered again.
   - Stop ends a render asked twice. An edit asked to render again while it rendered went on after Stop, and its last video was replaced.
   - Renders fetch pieces added meanwhile. A piece put in an edit while its render was downloading video failed the render.
