@@ -934,18 +934,21 @@ pub(crate) fn ensure_as(
 /// (`player::edit_timeline`); and, after, the footage lacking of each edit
 /// with a piece in a section that was downloading (`left`), which a
 /// version before the asked order left. Clips, renders, transcriptions and
-/// videos fetch their own as their queues take them up again.
+/// videos fetch their own as their queues take them up again. What can't be
+/// read (in a library a newer version changed, say) is only logged: the queue
+/// still fetches what an edit asks for as it's opened.
 fn left_unfinished(app: &AppHandle, left: &[Ask]) -> Vec<(i64, Vec<Ask>)> {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
-    let Ok(edits) = db.edits(crate::edits::made_now(app)) else { return Vec::new() };
-    let asked = db.asked(Queue::Footage).unwrap_or_default();
+    let unread = |e: &anyhow::Error| eprintln!("the footage left to fetch: {e:#}");
+    let Ok(edits) = db.edits(crate::edits::made_now(app)).inspect_err(unread) else { return Vec::new() };
+    let asked = db.asked(Queue::Footage).inspect_err(unread).unwrap_or_default();
     let mut lacking: Vec<(i64, Vec<Ask>)> = Vec::new();
     for edit in edits {
         if !asked.contains(&edit.id) && left.is_empty() {
             continue;
         }
-        let Ok(pieces) = crate::edits::pieces(app, &db, edit.id) else { continue };
+        let Ok(pieces) = crate::edits::pieces(app, &db, edit.id).inspect_err(unread) else { continue };
         let in_left = |p: &vodscribe_core::edits::EditPiece| {
             left.iter().any(|&(vod, from, to)| vod == p.vod_id && p.start < to && p.end > from)
         };

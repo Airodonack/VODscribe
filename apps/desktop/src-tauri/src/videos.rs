@@ -99,7 +99,7 @@ impl Videos {
     /// Starts the queue's thread, once the app's state is in place, with
     /// the downloads the app was making when it last stopped (`left_unfinished`).
     pub(crate) fn run(&self, app: AppHandle) -> Result<()> {
-        let unfinished = left_unfinished(&app);
+        let unfinished = left_unfinished(&app)?;
         // A download begins with its turn at its VOD's kept video file; one
         // whose turn a transcription has waits in its place, the next going
         // ahead (`Jobs::run_when`), and begins once that's done (`Turn`'s drop).
@@ -272,14 +272,14 @@ pub(crate) fn look_for_kept(app: &AppHandle, id: i64) -> bool {
 /// its height, if there is one (`Paths::source_video_part_stem`). The page is
 /// told those in place of a missing video without it from the first
 /// (`lacks_video`).
-fn left_unfinished(app: &AppHandle) -> Vec<(i64, u32)> {
+fn left_unfinished(app: &AppHandle) -> Result<Vec<(i64, u32)>> {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
-    let Ok(wanted) = db.wanted_videos() else { return Vec::new() };
+    let wanted = db.wanted_videos()?;
     for vod in wanted.iter().filter_map(|&(id, _)| db.vod(id).ok().flatten()) {
         lacks_video(&state.videos, &db, &vod);
     }
-    db.ordered_as_asked(Queue::Video, wanted, |&(id, _)| id)
+    Ok(db.ordered_as_asked(Queue::Video, wanted, |&(id, _)| id))
 }
 
 /// Downloads VOD `id`'s whole video, at most `height` tall, into

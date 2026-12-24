@@ -1214,6 +1214,24 @@ fn a_library_whose_removed_vods_cannot_be_read_starts_saying_so() {
     assert_eq!(app.made(clip.id).status, ClipStatus::Ready);
 }
 
+/// A library a newer version changed, so that this one can't read which video
+/// downloads a quit stopped, starts without them, and the page is told
+/// (lib.rs `start_queues`: "One that can't start, as when it can't read what
+/// was left ... is no reason for the others or the app not to: it's logged,
+/// and listed for the page to say"). Clips are made.
+#[test]
+fn a_library_whose_video_downloads_cannot_be_read_starts_saying_so() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let folder = app.quit();
+    changed_by_a_newer_version(&folder, "ALTER TABLE vods RENAME COLUMN video_height TO kept_height;");
+    let app = TestApp::on(folder);
+    assert!(app.db().wanted_videos().is_err(), "what was left can be read");
+    assert_eq!(not_started(&app), json!(["downloading videos"]));
+    let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap();
+    assert_eq!(app.made(clip.id).status, ClipStatus::Ready);
+}
+
 // Quitting.
 
 /// The jobs a quit stops record no failure, and carry on at the next start:
