@@ -71,7 +71,9 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--surface-2);
-    white-space: pre;
+    /* Its spaces as typed; a long phrase goes on to more lines in it. */
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .chip.not {

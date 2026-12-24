@@ -75,6 +75,9 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Search finds Korean, Greek and emoji. In Japanese and Chinese, a word is found only where a run without spaces begins.
   - Results stay under their own search. While the next one ran, the last one's results were shown for the new words, or as if from the VOD just opened.
   - Searches say what they couldn't cover. With all VODs searched, those partly transcribed weren't mentioned, and a search of the audio alone said chat was searched.
+  - Within takes what you type. A number typed in the search filter could be read in seconds with min beside it.
+  - Names in search work by keyboard. In the filter's From whom, ↑, ↓ and Enter choose one.
+  - Long searches stay in the window. Typed with a filter, a long phrase ran out of the line that says how it was read.
   - Search results always show. The list could fail to appear when two matches began in the same transcript line.
   - A zero window finds nothing. A search with within:0 runs and finds nothing, instead of asking for a length of time.
   - Escape keeps the search's words. In the search box it emptied the box and left the results, and the words couldn't be cleared.
