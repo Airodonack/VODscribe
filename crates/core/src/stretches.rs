@@ -236,7 +236,8 @@ impl Db {
     /// transcribed: a request at the back of the queue. The same stretch
     /// asked for again while it waits or runs is that request (Transcribe
     /// pressed twice mustn't transcribe it twice), in its place in the line;
-    /// one paused or failed is asked for anew.
+    /// one paused or failed is asked for anew. Its id is no earlier
+    /// request's (`new_id`).
     pub fn request(&self, vod_id: i64, start: f64, end: Option<f64>) -> Result<Stretch> {
         let waiting: Option<i64> = self
             .conn
@@ -251,14 +252,28 @@ impl Db {
             return Ok(self.stretch(id)?.expect("just found"));
         }
         self.atomically(|db| {
+            let id = db.new_id()?;
             db.conn.execute(
-                "INSERT INTO stretches (vod_id, start, end, status) VALUES (?1, ?2, ?3, 'queued')",
-                params![vod_id, start, end],
+                "INSERT INTO stretches (id, vod_id, start, end, status) VALUES (?1, ?2, ?3, ?4, 'queued')",
+                params![id, vod_id, start, end],
             )?;
-            let id = db.conn.last_insert_rowid();
             db.keep_place(Queue::Transcribe, id);
             Ok(db.stretch(id)?.expect("just inserted"))
         })
+    }
+
+    /// The id a stretch made now takes: after every stretch's and after
+    /// every request's since the app started, gone or not (`asked` keeps
+    /// their places till the next start). One whose VOD was erased may still
+    /// be stopping: what it writes as it ends, by its id, mustn't land on
+    /// another.
+    fn new_id(&self) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT 1 + max(coalesce((SELECT max(id) FROM stretches), 0),
+                            coalesce((SELECT max(job) FROM asked WHERE queue = ?1), 0))",
+            [Queue::Transcribe.as_str()],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn stretch(&self, id: i64) -> Result<Option<Stretch>> {
@@ -419,11 +434,13 @@ impl Db {
     /// Records `start`..`end` of VOD `vod_id` as transcribed by `model`, as
     /// is (`merge_done` makes the done stretches apart again).
     pub(crate) fn insert_done(&self, vod_id: i64, start: f64, end: Option<f64>, model: Option<&str>) -> Result<i64> {
+        let id = self.new_id()?;
         self.conn.execute(
-            "INSERT INTO stretches (vod_id, start, end, status, progress, model) VALUES (?1, ?2, ?3, 'done', 1, ?4)",
-            params![vod_id, start, end, model],
+            "INSERT INTO stretches (id, vod_id, start, end, status, progress, model)
+             VALUES (?1, ?2, ?3, ?4, 'done', 1, ?5)",
+            params![id, vod_id, start, end, model],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        Ok(id)
     }
 
     /// Widens request `id` outwards to the edges of any line its start or
@@ -458,7 +475,10 @@ impl Db {
     /// the lines that start from `from` to before `to` (None: on to the
     /// end), which it has transcribed over, and records that it reached
     /// `reached`: all in one transaction, so a stop never leaves both lines
-    /// or neither. Returns how many lines it replaced.
+    /// or neither. Returns how many lines it replaced. `Canceled`, nothing
+    /// written, once the request is gone: its VOD was erased as it ran, and
+    /// may be back in the list by now (`Db::clear_gone`), transcribed anew by
+    /// a request of another id (`new_id`).
     pub fn replace_segments(
         &mut self,
         vod_id: i64,
@@ -468,6 +488,9 @@ impl Db {
         reached: f64,
     ) -> Result<usize> {
         let tx = self.conn.transaction()?;
+        if tx.execute("UPDATE stretches SET reached = ?2 WHERE id = ?1", params![stretch_id, reached])? == 0 {
+            return Err(crate::Canceled.into());
+        }
         let replaced = tx.execute(
             "DELETE FROM segments WHERE vod_id = ?1 AND start >= ?2 AND (?3 IS NULL OR start < ?3)",
             params![vod_id, from, to],
@@ -483,7 +506,6 @@ impl Db {
                 stmt.execute(params![vod_id, s.start, s.end, s.text, serde_json::to_string(&s.words)?, speaker])?;
             }
         }
-        tx.execute("UPDATE stretches SET reached = ?2 WHERE id = ?1", params![stretch_id, reached])?;
         tx.commit()?;
         Ok(replaced)
     }

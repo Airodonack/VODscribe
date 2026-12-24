@@ -483,6 +483,51 @@ fn a_requests_lines_replace_those_that_start_in_its_range_and_it_records_how_far
     assert_eq!(db.stretch(asked).unwrap().unwrap().reached, Some(40.0));
 }
 
+/// A transcription slow to stop, its VOD removed with its video meanwhile
+/// and added back (an edit uses it), writes none of its last lines there:
+/// the VOD added back has nothing of what it had (stretches.rs
+/// `Db::replace_segments`: "`Canceled`, nothing written, once the request
+/// is gone").
+#[test]
+fn a_transcription_writes_no_lines_once_its_request_is_gone() {
+    let (mut db, vod) = vod_of(600.0);
+    let edit = db.add_edit("e").unwrap().id;
+    db.add_piece(edit, vod, (1.0, 2.0), "b", None).unwrap();
+    let asked = db.request(vod, 0.0, None).unwrap().id;
+    db.replace_segments(vod, asked, (0.0, Some(10.0)), &[line("first", 1.0, 5.0)], 10.0).unwrap();
+    db.remove_entry(vod).unwrap();
+    db.set_gone(vod).unwrap();
+    // Added back.
+    db.clear_gone(vod).unwrap();
+    let last = db.replace_segments(vod, asked, (10.0, Some(10.0)), &[line("held", 9.0, 12.0)], 10.0);
+    assert!(last.is_err_and(|e| crate::is_canceled(&e)));
+    assert_eq!(texts(&db, vod), Vec::<String>::new(), "lines in a VOD that isn't transcribed");
+}
+
+/// The same, the VOD added back and transcribed anew before the old one has
+/// stopped: what the old one writes as it ends is by its own id, which the
+/// new request doesn't have (stretches.rs `Db::new_id`: "after every
+/// request's since the app started, gone or not").
+#[test]
+fn a_transcription_stopping_leaves_alone_the_one_asked_after_its_vod_came_back() {
+    let (mut db, vod) = vod_of(600.0);
+    let edit = db.add_edit("e").unwrap().id;
+    db.add_piece(edit, vod, (1.0, 2.0), "b", None).unwrap();
+    let old = db.request(vod, 0.0, None).unwrap().id;
+    db.remove_entry(vod).unwrap();
+    db.set_gone(vod).unwrap();
+    db.clear_gone(vod).unwrap();
+    let new = db.request(vod, 0.0, None).unwrap().id;
+    assert_ne!(new, old, "the id of the one still stopping");
+    db.replace_segments(vod, new, (0.0, Some(10.0)), &[line("new", 1.0, 5.0)], 10.0).unwrap();
+    let last = db.replace_segments(vod, old, (0.0, Some(10.0)), &[line("held", 1.0, 12.0)], 30.0);
+    assert!(last.is_err_and(|e| crate::is_canceled(&e)));
+    db.end_request(old).unwrap();
+    assert_eq!(texts(&db, vod), ["new"]);
+    let kept = db.stretch(new).unwrap().expect("ended by the old one");
+    assert_eq!((kept.status, kept.reached), (Status::Queued, Some(10.0)));
+}
+
 /// stretches.rs `Db::clear_stretches`: "Forgets all of VOD `vod_id`'s
 /// stretches, done and asked for."
 #[test]

@@ -14,6 +14,10 @@
 //! (but footage a quit left downloading: the app's footage.rs
 //! `left_unfinished`). Nothing is lost then: the edit asks for its footage
 //! when it's opened, and an install asked again goes on from what it had.
+//!
+//! A transcription request's row outlives it till the next start, which
+//! alone takes rows of jobs that ended: a new request's id is after them all
+//! (stretches.rs `new_id`).
 
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
