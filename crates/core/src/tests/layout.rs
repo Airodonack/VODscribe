@@ -408,9 +408,9 @@ fn files_being_received_wait_in_a_folder_of_their_own_under_part_names() {
     assert!(p.source_received(1, "mp4").starts_with(p.received()));
 }
 
-/// The kept videos are counted apart from the cache: `media_size` is what
-/// the folder of kept videos holds, nothing more (lib.rs, `media_size`:
-/// "Bytes used by the kept videos (`media`)").
+/// The videos downloaded are counted apart from the cache and from the
+/// files received from other apps, which Delete all downloaded videos
+/// leaves (lib.rs, `media_size`: "Bytes used by the videos downloaded").
 #[test]
 fn the_kept_videos_are_counted_apart_from_the_cache() {
     let dir = TempDir::new("media-size");
@@ -420,7 +420,7 @@ fn the_kept_videos_are_counted_apart_from_the_cache() {
     std::fs::write(paths.source_video(1, "mp4"), b"12345").unwrap();
     std::fs::write(paths.source_received(2, "mkv"), b"123").unwrap();
     std::fs::write(paths.work().join("1.m4a"), b"1234567").unwrap();
-    assert_eq!(paths.media_size(), 8);
+    assert_eq!(paths.media_size(), 5);
     assert_eq!(paths.cache_size(), 7);
 }
 

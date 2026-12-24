@@ -557,9 +557,11 @@ impl Paths {
         self.cache_dirs().iter().map(|d| size_on_disk(d)).sum()
     }
 
-    /// Bytes used by the kept videos (`media`).
+    /// Bytes used by the videos downloaded (`media`), which Delete all
+    /// downloaded videos deletes: not the files received from other apps
+    /// (`received`), which it leaves.
     pub fn media_size(&self) -> u64 {
-        size_on_disk(&self.media())
+        size_on_disk(&self.media()).saturating_sub(size_on_disk(&self.received()))
     }
 
     /// Deletes `cache_dirs`, up to one that can't be, which the error names.
