@@ -474,6 +474,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Failed links say which they were. Of several added at once, the error didn't name the one.
   - VODs no longer show another's picture. A VOD whose video isn't here could play and render another's, where a clip in its clip bar was changed to begin with that one.
   - The transcript keeps its place. Going back to it from Chapters & highlights with the arrow keys could scroll it up a few lines.
+  - Chapter titles go above both speakers. Where two lines start together, as when two people talk at once, a chapter's title came between them.
   - Tab goes to lines in view. From the last button above the transcript, it went to a line far above and scrolled there.
   - Letter shortcuts work on non-Latin keyboards. On a Russian, Greek, Hebrew or Arabic layout, Ctrl+Z and the others did nothing.
   - ⌥⌘B hides the column on Macs. The key for the chapters and highlights column did nothing there.

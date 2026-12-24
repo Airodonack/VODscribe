@@ -249,6 +249,21 @@ test("a line starting exactly between two others goes to the earlier one", () =>
   assert.equal(nearestLine([line(0), line(10), line(20)], 15), 1);
 });
 
+// Source: rows.ts `nearestLine` ("the first of those that start together").
+test("a chapter that starts with two lines has its heading over the first of them", () => {
+  const lines = [0, 10, 10, 20].map(line);
+  for (const [time, over] of [
+    [4, 0],
+    [9, 1],
+    [10, 1],
+    [14, 1],
+    [16, 3],
+  ])
+    assert.equal(nearestLine(lines, time), over, `at ${time} s`);
+  assert.equal(nearestLine([line(5), line(5)], 0), 0, "before the first");
+  assert.equal(nearestLine([line(5), line(5)], 9), 0, "after the last");
+});
+
 test("a row past the VOD's end holds the messages of the bins it covers", () => {
   assert.equal(messagesIn([10, 0, 4, 2], 40, 25, 500), 4 * 0.5 + 2);
   assert.equal(messagesIn([10, 0, 4, 2], 40, 45, 50), 0);

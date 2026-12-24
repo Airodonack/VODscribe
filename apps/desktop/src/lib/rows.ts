@@ -165,7 +165,8 @@ export function linesFrom(lines: Line[], a: number, b: number): [number, number]
 export const HEAD_HEIGHT = 44;
 
 /** The index of the line in `lines` (in time order, at least one) that starts
- *  nearest `time`; of anything else with a start, likewise (rows with a line or a gap). */
+ *  nearest `time`, the first of those that start together; of anything else
+ *  with a start, likewise (rows with a line or a gap). */
 export function nearestLine(lines: { start: number }[], time: number): number {
   let lo = 0;
   let hi = lines.length - 1;
@@ -177,7 +178,9 @@ export function nearestLine(lines: { start: number }[], time: number): number {
   }
   // ...or the one after it, if that starts nearer.
   const next = lines[lo + 1];
-  return next && next.start - time < Math.abs(time - lines[lo].start) ? lo + 1 : lo;
+  let at = next && next.start - time < Math.abs(time - lines[lo].start) ? lo + 1 : lo;
+  while (at > 0 && lines[at - 1].start === lines[at].start) at--;
+  return at;
 }
 
 /** About how many chat messages a row from `from` to `to` holds, from a
