@@ -67,7 +67,7 @@ fn progress_of(app: &TestApp, id: i64) -> Vec<Value> {
 }
 
 /// Waits till the page hears VOD `id`'s video download is over, and gives
-/// what it heard then.
+/// what it heard then. The queue is done with it a moment later (`downloads`).
 fn over(app: &TestApp, id: i64) -> Value {
     eventually("its download over", || progress_of(app, id).iter().any(|p| p["progress"].is_null()));
     progress_of(app, id).into_iter().rfind(|p| p["progress"].is_null()).unwrap()
@@ -207,6 +207,7 @@ fn keep_video_on_a_vod_whose_video_is_kept_downloads_nothing_again() {
     let vod = a_youtube_vod(&app);
     keep(&app, vod.id).unwrap();
     over(&app, vod.id);
+    eventually("none listed", || downloads(&app).is_empty());
     let file = app.db().media_path(vod.id).unwrap().unwrap();
     let had = std::fs::read(&file).unwrap();
     let heard = progress_of(&app, vod.id).len();
@@ -488,7 +489,7 @@ fn a_video_download_the_site_refuses_keeps_nothing_and_says_why() {
     assert!(error.contains("The site refused the download."), "{error}");
     assert!(!app.db().vod(vod.id).unwrap().unwrap().media);
     assert_eq!(app.db().media_path(vod.id).unwrap(), None);
-    assert_eq!(downloads(&app), Vec::<i64>::new());
+    eventually("none listed", || downloads(&app).is_empty());
 }
 
 /// A video download that failed while another waited behind it is no
@@ -604,7 +605,7 @@ fn stopping_a_video_download_discards_what_it_had() {
     assert_eq!(over(&app, vod.id)["error"], Value::Null);
     eventually("what it had discarded", || !has_files(&app, vod.id));
     assert!(!app.db().vod(vod.id).unwrap().unwrap().media);
-    assert_eq!(downloads(&app), Vec::<i64>::new());
+    eventually("none listed", || downloads(&app).is_empty());
     assert_eq!(app.db().wanted_videos().unwrap(), [], "still asked for");
 }
 
