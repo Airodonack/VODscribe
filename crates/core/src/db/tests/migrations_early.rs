@@ -137,8 +137,8 @@ fn a_copy_from_before_an_upgrade_goes_after_thirty_days() {
 }
 
 /// A copy reads as the version it was, so put back in the library's place
-/// it's upgraded again (db.rs `keep_before_upgrade`: "VACUUM INTO doesn't
-/// carry the format's number over").
+/// it's upgraded again (db.rs `keep_before_upgrade`: "whole and as it
+/// stands", its format's number too, by which it's known).
 #[test]
 fn a_copy_reads_as_the_version_it_was() {
     let dir = crate::TempDir::new("copy-version");
@@ -172,6 +172,51 @@ fn no_copy_no_upgrade() {
     let db = Db::open(&path).unwrap();
     let vod = db.vods().unwrap().remove(0);
     assert_eq!(db.lines(vod.id).unwrap()[0].text, "the eagle has landed");
+}
+
+/// A copy that can't be made whole, here as part of the library can't be
+/// read, as with no room for it on the disk, leaves nothing of it, and the
+/// library isn't upgraded (db.rs `keep_before_upgrade`: "One that can't be
+/// made whole leaves nothing"; `Db::open`: "no copy, no upgrade").
+#[test]
+fn a_copy_that_cant_be_made_whole_leaves_nothing() {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+    let dir = crate::TempDir::new("copy-part");
+    let path = dir.join("library.sqlite");
+    let mut rows = String::from(TRANSCRIBED);
+    for i in 0..300 {
+        let text = ".".repeat(2000);
+        rows +=
+            &format!("INSERT INTO segments (vod_id, start, end, text, words) VALUES (1, {i}, {i}.5, '{text}', '[]');");
+    }
+    older(&path, 1, &rows);
+    // A page in its middle, of those lines, spoiled.
+    let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let middle = file.metadata().unwrap().len() / 2 / 4096 * 4096;
+    file.seek(SeekFrom::Start(middle)).unwrap();
+    file.write_all(&[0xff; 4096]).unwrap();
+    drop(file);
+    assert!(Db::open(&path).is_err());
+    assert_eq!(copies_beside(&path), [] as [&str; 0]);
+    assert_eq!(format_of(&Connection::open(&path).unwrap()), 1);
+}
+
+/// A library in a folder whose name isn't UTF-8, as Linux allows, upgrades,
+/// its copy beside it (db.rs `keep_before_upgrade`: "The path's bytes, which
+/// may not be UTF-8").
+#[cfg(target_os = "linux")]
+#[test]
+fn a_library_in_a_folder_not_named_in_utf_8_upgrades() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = crate::TempDir::new("copy-bytes");
+    let folder = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("library.sqlite");
+    older(&path, 1, TRANSCRIBED);
+    let db = Db::open(&path).unwrap();
+    let vod = db.vods().unwrap().remove(0);
+    assert_eq!(db.lines(vod.id).unwrap()[0].text, "the eagle has landed");
+    assert_eq!(copies_beside(&path), ["library-v1.sqlite"]);
 }
 
 /// A link where SQLite keeps a file of its own beside the library, or beside

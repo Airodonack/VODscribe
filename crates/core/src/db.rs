@@ -1347,16 +1347,24 @@ fn clear_links_beside(path: &Path) -> std::io::Result<()> {
 
 /// Copies the library at `path` (format `version`, open on `conn`) to
 /// `library-v<version>.sqlite` beside it before it's upgraded, whole and as
-/// it stands (VACUUM INTO), and removes all but the newest copies.
+/// it stands (VACUUM INTO), and removes all but the newest copies. One that
+/// can't be made whole leaves nothing: on a full disk, the part of it there
+/// was room for would keep it full.
 fn keep_before_upgrade(conn: &Connection, path: &Path, version: i32) -> Result<()> {
     let Some(dir) = path.parent().filter(|_| path.is_file()) else { return Ok(()) };
     let copy = dir.join(format!("library-v{version}.sqlite"));
     let _ = std::fs::remove_file(&copy);
     clear_links_beside(&copy)?;
-    let made = conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()]).and_then(|_| {
-        // VACUUM INTO doesn't carry the format's number over.
-        Connection::open(&copy)?.execute_batch(&format!("PRAGMA user_version = {version};"))
-    });
+    // The path's bytes, which may not be UTF-8: a name made from a lossy copy
+    // of it isn't the file's. VACUUM INTO takes nothing but text.
+    let made = conn.execute("VACUUM INTO CAST(?1 AS TEXT)", [copy.as_os_str().as_encoded_bytes()]);
+    if made.is_err() {
+        let mut journal = copy.clone().into_os_string();
+        journal.push("-journal");
+        for part in [copy.as_path(), Path::new(&journal)] {
+            let _ = std::fs::remove_file(part);
+        }
+    }
     made.with_context(|| format!("keep a copy of the library at {} before upgrading it", crate::tools::shown(&copy)))?;
     // The newest kept, by when they were made (the one just made among them).
     let mut copies: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)?
