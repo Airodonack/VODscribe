@@ -2102,16 +2102,15 @@ impl Db {
         }
         // New VODs go to the top of the library: their own clip does (`add_vod_clip`).
         let id = self.atomically(|db| {
+            let id = db.id_for_vod()?;
             db.conn.execute(
                 "INSERT INTO vods (id, platform, platform_id, url, title, channel, channel_login, channel_url, duration, thumbnail, published, started_at, status, added_at)
-                 VALUES ((SELECT max(next, (SELECT coalesce(max(id), 0) + 1 FROM vods)) FROM vod_ids),
-                         ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12)",
+                 VALUES (?13, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12)",
                 params![
                     info.platform, info.platform_id, info.url, info.title, info.channel, info.channel_login, info.channel_url,
-                    info.duration, info.thumbnail, info.published, info.started_at, now()
+                    info.duration, info.thumbnail, info.published, info.started_at, now(), id
                 ],
             )?;
-            let id = db.conn.last_insert_rowid();
             db.add_vod_clip(id, &info.title)?;
             Ok(id)
         })?;
@@ -2647,6 +2646,28 @@ impl Db {
             params![id, rate.map(|r| r.num), rate.map(|r| r.den)],
         )?;
         Ok(())
+    }
+
+    /// The id the next VOD added is given (`MIGRATE_V14`): no VOD of this
+    /// library, there or removed, has had one as high.
+    pub fn next_vod_id(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT next FROM vod_ids", [], |r| r.get(0))?)
+    }
+
+    /// The id to give a VOD being added: the next one, past any a file among
+    /// the kept videos or the work files has for a name already. Such a file
+    /// is someone's own, put in that folder, or left of a VOD of another copy
+    /// of the library: a download would take it for the VOD's video, finished,
+    /// and a video copied into place would replace it.
+    pub(crate) fn id_for_vod(&self) -> Result<i64> {
+        let sql = "SELECT max(next, (SELECT coalesce(max(id), 0) + 1 FROM vods)) FROM vod_ids";
+        let mut id: i64 = self.conn.query_row(sql, [], |r| r.get(0))?;
+        let mut taken = crate::pipeline::numbered(&self.files.media());
+        taken.extend(crate::pipeline::numbered(&self.files.work()));
+        while taken.contains(&id) {
+            id += 1;
+        }
+        Ok(id)
     }
 
     /// The file VOD `id` plays from here, if any: its file on this computer,

@@ -58,6 +58,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.
   - A full disk keeps library pictures. A changed video's old picture stays until its new one is saved.
+  - Your own files stay put. A file of yours in VODscribe's folders, such as a video in its videos folder with a number for a name, could be deleted at start.
   - Remove says its clips are deleted. It said their files stayed in your Videos folder.
   - Edits keep downloading removed VODs' footage. Removing a VOD stopped it, even what an edit still used, until the edit was opened again.
   - Undo no longer loses kept stretches. An edit undone after its VOD was removed with its video plays what was kept, not nothing.

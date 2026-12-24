@@ -40,11 +40,7 @@ impl Db {
     /// times, and how soon after one another, the same stretch is kept.
     pub fn add_realized(&self, vod_id: i64, start: f64, end: f64) -> Result<i64> {
         self.atomically(|db| {
-            let id: i64 = db.conn.query_row(
-                "SELECT max(next, (SELECT coalesce(max(id), 0) + 1 FROM vods)) FROM vod_ids",
-                [],
-                |r| r.get(0),
-            )?;
+            let id = db.id_for_vod()?;
             db.conn.execute(
                 "INSERT INTO vods (id, platform, platform_id, url, title, channel, channel_login, channel_url, duration, thumbnail, published,
                                    status, progress, added_at, model, chat)

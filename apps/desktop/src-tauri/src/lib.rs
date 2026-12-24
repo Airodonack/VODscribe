@@ -297,10 +297,12 @@ fn tidy_at_start(paths: &Paths, db: &Db) -> Vec<(i64, f64, f64)> {
     let files: Option<Vec<String>> =
         vods.as_ref().ok().map(|v| v.iter().filter_map(|v| v.source_path.clone()).collect());
     receive::tidy(&paths.received(), &paths.received_incoming(), files.as_deref());
-    // Kept videos' leftovers from VODs no longer in the library.
+    // What downloads of kept videos left of VODs no longer in the library.
     if let Ok(vods) = vods {
         let library: Vec<i64> = vods.iter().map(|v| v.id).collect();
-        vodscribe_core::pipeline::tidy_media(paths, &library);
+        if let Ok(next) = db.next_vod_id() {
+            vodscribe_core::pipeline::tidy_media(paths, &vods, next);
+        }
         // What VODs added before the library kept their channel's login and
         // page lack, from their info where it's still kept.
         vodscribe_core::pipeline::fill_channels(db, paths, &vods);

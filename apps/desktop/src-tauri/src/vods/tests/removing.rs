@@ -260,6 +260,39 @@ fn an_erasure_erases_the_vods_files_footage_and_pictures() {
     assert!(files_of(other.id).iter().all(|f| f.is_file()), "another VOD's files went");
 }
 
+/// A removed VOD whose video can't be deleted (on Windows, something has it
+/// open) keeps its row, gone, till a start deletes the video, however many
+/// that takes: the row is what says the file is the app's (vods.rs
+/// `erase_source`; core pipeline.rs `tidy_media`: "a removed VOD's is deleted
+/// by its row, which is kept till its files are gone"). A folder it can't
+/// write to holds the file here, as Windows holds one open.
+#[cfg(unix)]
+#[test]
+fn a_removed_vod_whose_video_cant_be_deleted_is_erased_once_it_can_be() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let video = app.paths().source_video(vod.id, "mp4");
+    std::fs::create_dir_all(video.parent().unwrap()).unwrap();
+    std::fs::write(&video, b"made").unwrap();
+    let media = app.paths().media();
+    let mode = |m| std::fs::set_permissions(&media, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    remove(&app, vod.id);
+    app.erasures_done();
+    let app = TestApp::on(app.quit());
+    app.erasures_done();
+    let row = app.db().vod(vod.id).unwrap();
+    // Let go before anything can fail: the test's folder is deleted with it.
+    mode(0o755);
+    assert!(video.is_file(), "deleted after all");
+    assert!(row.is_some_and(|v| !v.listed), "its row went before its video, or it's back in the list");
+    let app = TestApp::on(app.quit());
+    app.erasures_done();
+    assert!(!video.exists(), "its video stays for good");
+    assert!(app.db().vod(vod.id).unwrap().is_none(), "its row stays for good");
+}
+
 /// A removed VOD an edit uses is kept as a source, its transcript and all,
 /// till nothing uses it; then it goes, at the next start (vods.rs
 /// `delete_vod`: "What other clips use of it stays, a source only, until

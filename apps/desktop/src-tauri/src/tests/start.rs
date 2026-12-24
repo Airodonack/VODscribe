@@ -126,18 +126,18 @@ fn at_start_files_a_quit_left_being_received_go() {
     assert!(Path::new(&kept).is_file(), "the file VOD {} arrived with went", arriving.id);
 }
 
-/// "Kept videos' leftovers from VODs no longer in the library" go at the
-/// start; those of VODs still there stay, "as a paused download carries on
-/// from its parts" (lib.rs `tidy_at_start`; core pipeline.rs `tidy_media`).
+/// "What downloads of kept videos left of VODs no longer in the library"
+/// goes at the start; that of VODs still there stays, "as a paused download
+/// carries on from its parts" (lib.rs `tidy_at_start`; core pipeline.rs
+/// `tidy_media`).
 #[test]
-fn at_start_kept_videos_of_vods_no_longer_in_the_library_go() {
+fn at_start_downloads_left_of_vods_no_longer_in_the_library_go() {
     let app = TestApp::new();
+    let gone = an_id_once_given(&app);
     let vod = app.add_site_vod("twitch", "2901646294", "Day 3", 600.0);
     let folder = app.quit();
     let media = folder.paths().media();
-    // Ids are never used again: one past the last is a VOD removed.
-    let gone = vod.id + 1;
-    let leftovers = [media.join(format!("{gone}.mp4")), media.join(format!("{gone}.f399.mp4.part"))];
+    let leftovers = [media.join(format!("{gone}.mp4.ytdl")), media.join(format!("{gone}.f399.mp4.part"))];
     let kept = media.join(format!("{}.f399.mp4.part", vod.id));
     write(&[&leftovers[0], &leftovers[1], &kept]);
     let _app = TestApp::on(folder);
@@ -145,6 +145,85 @@ fn at_start_kept_videos_of_vods_no_longer_in_the_library_go() {
         assert!(!file.exists(), "{} was kept", file.display());
     }
     assert!(kept.is_file(), "a paused download's part of VOD {} went", vod.id);
+}
+
+/// The id of a VOD added to the library and removed since, its row erased.
+fn an_id_once_given(app: &TestApp) -> i64 {
+    let id = app.add_site_vod("twitch", "2901646294", "Day 2", 600.0).id;
+    app.db().delete_vod(id).unwrap();
+    id
+}
+
+/// A video of the user's in the kept videos' folder, added to the library
+/// from there, stays at the start and still plays, though it's named as a
+/// removed VOD's kept video or download was (lib.rs `tidy_at_start`; core
+/// pipeline.rs `tidy_media`: "Nor does a file a VOD was added from").
+#[test]
+fn at_start_a_video_added_from_the_kept_videos_folder_stays() {
+    let app = TestApp::new();
+    let gone = an_id_once_given(&app);
+    let media = app.paths().media();
+    let names =
+        ["71.mp4".to_string(), format!("{gone}.mp4"), format!("My talk [{gone}].mp4"), format!("{gone}.mp4.part")];
+    let video = vodscribe_core::testkit::Media::video(60.0);
+    let added = names.map(|name| vodscribe_core::testkit::library::add_file(&app.db(), &media, &name, &video));
+    let app = TestApp::on(app.quit());
+    for vod in added {
+        let file = vod.source_path.unwrap();
+        assert!(Path::new(&file).is_file(), "{file}, added as VOD {}, was deleted", vod.id);
+        assert_eq!(app.db().playable_path(vod.id).unwrap(), Some(file));
+    }
+}
+
+/// A file of the user's only lying in the kept videos' folder stays at the
+/// start, whatever number is in its name: one the library never gave a
+/// VOD, or one it did (lib.rs `tidy_at_start`; core pipeline.rs
+/// `tidy_media`: "A whole video stays").
+#[test]
+fn at_start_a_file_only_lying_in_the_kept_videos_folder_stays() {
+    let app = TestApp::new();
+    let gone = an_id_once_given(&app);
+    let media = app.paths().media();
+    let folder = app.quit();
+    let names = [
+        "71.mp4".to_string(),
+        "71.mp4.part".to_string(),
+        "My talk [2901646294].mp4".to_string(),
+        format!("{gone}.mp4"),
+        format!("{gone}.notes.txt"),
+        format!("My talk [{gone}].mp4"),
+        format!("My talk [{gone}].mp4.part"),
+    ];
+    let theirs = names.map(|name| media.join(name));
+    write(&theirs.each_ref().map(PathBuf::as_path));
+    let _app = TestApp::on(folder);
+    let deleted: Vec<_> = theirs.iter().filter(|f| !f.is_file()).collect();
+    assert!(deleted.is_empty(), "deleted: {deleted:?}");
+}
+
+/// A link of the user's in the kept videos' folder stays at the start, and
+/// so does the file it leads to (lib.rs `tidy_at_start`; core pipeline.rs
+/// `tidy_media`: "nor a link, which no download leaves").
+#[cfg(unix)]
+#[test]
+fn at_start_a_link_in_the_kept_videos_folder_stays() {
+    let outside = vodscribe_core::testkit::TempDir::new("outside");
+    let theirs = outside.join("wedding.mp4");
+    write(&[&theirs]);
+    let app = TestApp::new();
+    let gone = an_id_once_given(&app);
+    let media = app.paths().media();
+    let folder = app.quit();
+    std::fs::create_dir_all(&media).unwrap();
+    let links = [format!("{gone}.mp4"), format!("{gone}.mp4.part")].map(|name| media.join(name));
+    for link in &links {
+        std::os::unix::fs::symlink(&theirs, link).unwrap();
+    }
+    let _app = TestApp::on(folder);
+    assert!(theirs.is_file(), "the file linked to was deleted");
+    for link in &links {
+        assert!(std::fs::symlink_metadata(link).is_ok(), "{} was deleted", link.display());
+    }
 }
 
 /// VODs added before the library kept their channel's login and page get

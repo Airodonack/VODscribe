@@ -253,15 +253,55 @@ fn owner(name: &str) -> Option<i64> {
     found.or_else(|| name.split_once('.').and_then(|(id, _)| digits(id)))
 }
 
-/// Removes files in `Paths::media` (named `<vod id>.…` or `<vod id> …`) of VODs not in `library`:
-/// left by a crash, say, mid-way through removing one. Files of VODs still
-/// there stay, as a paused download carries on from its parts.
-pub fn tidy_media(paths: &Paths, library: &[i64]) {
+/// The VOD whose kept video's download left file `name` unfinished:
+/// `<id>.….part`, a fragment beside it (`….part-Frag7`) or yt-dlp's notes on
+/// one (`….ytdl`), at the name downloads have now (`Paths::source_video_stem`).
+/// Or a video being copied or cut into its place there, `.<id>.<ext>.part`
+/// (`tools::encode`). Not `<title> [<id>]`, theirs till 0.7.1, which is also
+/// what yt-dlp names a download someone makes with it, nor a name with a
+/// space (`12. My talk.mp4.part`): the app's have none.
+fn unfinished(name: &str) -> Option<i64> {
+    let hidden = name.strip_prefix('.');
+    let (id, rest) = hidden.unwrap_or(name).split_once('.')?;
+    if rest.contains(char::is_whitespace) || (hidden.is_some() && !rest.ends_with(".part")) {
+        return None;
+    }
+    let fragment = |end: &str| {
+        let number = end.strip_prefix("part-Frag");
+        number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let (_, end) = rest.rsplit_once('.')?;
+    if !matches!(end, "part" | "ytdl") && !fragment(end) {
+        return None;
+    }
+    id.parse::<i64>().ok().filter(|n| n.to_string() == id)
+}
+
+/// Removes from `Paths::media` what downloads left unfinished (`unfinished`)
+/// for VODs no longer in the library, whose VODs are `vods` and whose next
+/// one gets id `next` (`Db::next_vod_id`): left by a crash, say, as one was
+/// removed. Files of VODs still there stay, as a paused download carries on
+/// from its parts.
+///
+/// The folder can be opened from Settings, so what's in it may be someone's
+/// own, and only what's shown to be a download's goes. A whole video stays:
+/// nothing in it or its name says who put it there, and a removed VOD's is
+/// deleted by its row, which is kept till its files are gone (the app's
+/// `erase_source`). So does a file with an id the library never gave a VOD.
+/// Nor does a link go, which no download leaves, nor a file a VOD was added
+/// from (none should be named as these are: adding one is refused).
+pub fn tidy_media(paths: &Paths, vods: &[Vod], next: i64) {
     let Ok(entries) = fs::read_dir(paths.media()) else { return };
+    let sources = vods.iter().filter_map(|v| fs::canonicalize(v.source_path.as_ref()?).ok());
+    let sources: std::collections::HashSet<PathBuf> = sources.collect();
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let id = owner(&name);
-        if id.is_some_and(|id| !library.contains(&id)) && entry.path().is_file() {
+        let Some(id) = unfinished(&entry.file_name().to_string_lossy()) else { continue };
+        // (An entry's type is its own, not its target's.)
+        let removed = (1..next).contains(&id) && vods.iter().all(|v| v.id != id);
+        if removed
+            && entry.file_type().is_ok_and(|t| t.is_file())
+            && fs::canonicalize(entry.path()).is_ok_and(|path| !sources.contains(&path))
+        {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -562,6 +602,18 @@ pub fn remove_work_files(work_dir: &Path, vod_id: i64) {
 pub fn file_owners(dir: &Path) -> std::collections::HashSet<i64> {
     let Ok(entries) = fs::read_dir(dir) else { return Default::default() };
     entries.flatten().filter_map(|e| owner(&e.file_name().to_string_lossy())).collect()
+}
+
+/// The numbers files or folders in `dir` are named with as a VOD's are
+/// (`<id>.…`, or `.<id>.…` while one is made), whoever put them there: ids
+/// not to give a VOD (`Db::id_for_vod`).
+pub fn numbered(dir: &Path) -> std::collections::HashSet<i64> {
+    let Ok(entries) = fs::read_dir(dir) else { return Default::default() };
+    let id = |name: &str| {
+        let (id, _) = name.strip_prefix('.').unwrap_or(name).split_once('.')?;
+        id.parse::<i64>().ok().filter(|n| n.to_string() == id)
+    };
+    entries.flatten().filter_map(|e| id(&e.file_name().to_string_lossy())).collect()
 }
 
 /// Deletes the files in `work_dir` named `prefix` and then a dot or a dash

@@ -570,7 +570,10 @@ pub(crate) fn end_unlisted_requests(app: &AppHandle) {
 
 /// Erases VOD `id`'s files, footage and pictures (its transcript and chat
 /// erased already); then the VOD itself if nothing uses it and it isn't to
-/// be `kept`, or else it's gone (`Db::set_gone`), its pieces holes.
+/// be `kept`, or else it's gone (`Db::set_gone`), its pieces holes. So it is
+/// while a video or work file of it is still here (on Windows one that's open
+/// can't be deleted): its row is what says the file is the app's, and the next
+/// start erases it again (`Sweeper::run`).
 fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result<()> {
     let paths = &app.state::<AppState>().paths;
     pipeline::remove_work_files(&paths.work(), id);
@@ -583,7 +586,8 @@ fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result
     vodscribe_core::peaks::remove(&paths.peaks(), id);
     crate::storyboards::remove(app, id);
     crate::footage::remove(app, id);
-    if kept || db.uses(id)? > 0 {
+    let left = [paths.work(), paths.media()].iter().any(|dir| pipeline::file_owners(dir).contains(&id));
+    if kept || left || db.uses(id)? > 0 {
         db.set_gone(id)?;
         db.clear_segments(id)?;
         db.clear_stretches(id)?;

@@ -737,28 +737,56 @@ fn refreshing_details_takes_the_channel_the_site_names() {
     assert!(refresh_details(&db, &yt_dlp, &paths, file.id, &no).is_err());
 }
 
-/// Kept videos of VODs no longer in the library go at the start, and those
-/// of VODs still there stay (pipeline.rs `tidy_media`: "Files of VODs still
-/// there stay, as a paused download carries on from its parts"; `remove_media`).
+/// What downloads left of VODs no longer in the library goes at the start,
+/// and nothing else (pipeline.rs `tidy_media`: "Files of VODs still there
+/// stay, as a paused download carries on from its parts", "A whole video
+/// stays", "So does a file with an id the library never gave a VOD"). A
+/// VOD's own files go with it, whole or not (`remove_media`).
 #[test]
 fn tidies_media_of_vods_gone() {
     let root = crate::TempDir::new("tidy-media");
     let paths = Paths::new(root.to_path_buf());
     let media = paths.media();
     fs::create_dir_all(&media).unwrap();
-    for name in
-        ["3.mp4", "A title [4].mp4.part-Frag7.part", "29.mp4.part-Frag65.part", "Gone [30].m4a", "notes.txt", "77"]
-    {
+    let lib = Library::new();
+    let ids = ["one", "two", "three", "four"].map(|id| lib.add_site_vod("vimeo", id, "A talk", 60.0).id);
+    assert_eq!(ids, [1, 2, 3, 4]);
+    let kept = [
+        "3.mp4",
+        "3.f1.mp4.part",
+        "A title [4].mp4.part-Frag7.part",
+        "29.mp4",
+        "29.particle",
+        "029.mp4.part",
+        "Gone [30].m4a",
+        "Gone [30].mp4.part",
+        "33.mp4.part",
+        "0.mp4.part",
+        "29. My talk.mp4.part",
+        ".29.mp4.ytdl",
+        "-5.mp4.part",
+        "notes.txt",
+        "77",
+    ];
+    let gone = [".29.mp4.part", "29.mp4.part-Frag65.part", "29.mp4.part-Frag65", "29.f137.mp4.part", "30.mp4.ytdl"];
+    for name in kept.iter().chain(&gone) {
         fs::write(media.join(name), b"x").unwrap();
     }
     // Folders stay, even named as a VOD's file would be.
     fs::create_dir_all(media.join("31.mp4")).unwrap();
     fs::create_dir_all(media.join("Folder [32]")).unwrap();
-    tidy_media(&paths, &[3, 4]);
+    fs::create_dir_all(media.join("31.mp4.part")).unwrap();
+    tidy_media(&paths, &lib.db.vods().unwrap(), 33);
     let mut left: Vec<String> =
         fs::read_dir(&media).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     left.sort();
-    assert_eq!(left, ["3.mp4", "31.mp4", "77", "A title [4].mp4.part-Frag7.part", "Folder [32]", "notes.txt"]);
+    let mut stay: Vec<&str> = kept.iter().copied().chain(["31.mp4", "31.mp4.part", "Folder [32]"]).collect();
+    stay.sort();
+    assert_eq!(left, stay);
+    for name in kept.iter().filter(|name| !["3.mp4", "77", "notes.txt"].contains(name)) {
+        fs::remove_file(media.join(name)).unwrap();
+    }
+    fs::write(media.join("3.f1.mp4.part"), b"x").unwrap();
     // And a VOD's own go, named either way, but not another's with its digits.
     fs::write(media.join("Version 3.1 [3].f137.mp4"), b"x").unwrap();
     fs::write(media.join("Other [34].mp4"), b"x").unwrap();
@@ -766,7 +794,40 @@ fn tidies_media_of_vods_gone() {
     let mut left: Vec<String> =
         fs::read_dir(&media).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     left.sort();
-    assert_eq!(left, ["31.mp4", "77", "A title [4].mp4.part-Frag7.part", "Folder [32]", "Other [34].mp4", "notes.txt"]);
+    assert_eq!(left, ["31.mp4", "31.mp4.part", "77", "Folder [32]", "Other [34].mp4", "notes.txt"]);
+}
+
+/// A VOD isn't given an id that a file in the kept videos' folder, or among
+/// the work files, has for a name (db.rs `Db::id_for_vod`): its download
+/// would take a file of the user's for its video, finished, and a stretch
+/// kept of a VOD removed would replace it. It gets one of its own, and the
+/// file stays as it is.
+#[test]
+fn a_vod_is_not_given_the_number_a_file_there_is_named_with() {
+    let mut site = Site::new();
+    let (media, work) = (site.lib.paths.media(), site.lib.paths.work());
+    fs::create_dir_all(&media).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    // The first of a new library.
+    let next = 1;
+    let theirs = media.join(format!("{next}.mp4"));
+    fs::write(&theirs, b"a wedding").unwrap();
+    // These have no VOD's name, so they hold none back.
+    fs::write(media.join(format!("My talk [{}].mp4", next + 3)), b"x").unwrap();
+    fs::write(media.join(format!("0{}.mp4", next + 3)), b"x").unwrap();
+    fs::write(media.join(format!(".{}.mp4.part", next + 1)), b"x").unwrap();
+    fs::write(work.join(format!("{}.m4a.part", next + 2)), b"x").unwrap();
+    let vod = site.vod("rumble", "v1");
+    let (found, _) = site.find(&vod, 0.0, None, Some(&Playable::default()));
+    found.unwrap();
+    assert_eq!(vod.id, next + 3);
+    assert_eq!(fs::read(&theirs).unwrap(), b"a wedding", "the user's file was taken for the VOD's video");
+    let video = site.lib.paths.source_video(vod.id, "mp4");
+    assert_eq!(site.lib.db.media_path(vod.id).unwrap(), Some(video.to_string_lossy().into_owned()));
+    assert!(video.is_file());
+    // Nor is a stretch of a VOD kept as it's removed.
+    fs::write(media.join(format!("{}.mp4", vod.id + 1)), b"a wedding").unwrap();
+    assert_eq!(site.lib.db.add_realized(vod.id, 10.0, 20.0).unwrap(), vod.id + 2);
 }
 
 /// What was downloaded for VODs not in the library goes from the work and
