@@ -10,8 +10,9 @@ import { test } from "node:test";
 const fakes = {
   "@tauri-apps/api/core": `export const invoke = (cmd) => globalThis.fake.invoke(cmd);`,
   "@tauri-apps/api/event": `export const listen = async () => () => {};`,
-  "@tauri-apps/plugin-dialog": `export const confirm = async () => true; export const message = async () => "";`,
-  "@tauri-apps/plugin-process": `export const relaunch = async () => {};`,
+  "@tauri-apps/api/window": `export const getCurrentWindow = () => globalThis.fake.window;`,
+  "@tauri-apps/plugin-dialog": `export const confirm = async () => true; export const message = (text) => globalThis.fake.message(text);`,
+  "@tauri-apps/plugin-process": `export const relaunch = () => globalThis.fake.relaunch();`,
   "@tauri-apps/plugin-updater": `export const check = () => globalThis.fake.newer();`,
 };
 // A build's `import.meta.env.DEV` is false.
@@ -21,6 +22,10 @@ import { readFile } from "node:fs/promises";
 import { compileModule } from ${JSON.stringify(import.meta.resolve("svelte/compiler"))};
 const fakes = ${JSON.stringify(fakes)};
 export async function resolve(specifier, context, next) {
+  if (specifier === "./platform") {
+    const os = new URL(context.parentURL).searchParams.get("os");
+    return { url: "data:text/javascript," + encodeURIComponent("export const os = " + JSON.stringify(os)), shortCircuit: true };
+  }
   if (fakes[specifier]) return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
   if (specifier.startsWith("./") && !/\\.[a-z]+$/.test(specifier) && context.parentURL?.startsWith("file:"))
     return next(specifier + ".ts", context);
@@ -41,25 +46,44 @@ const settle = () => new Promise((r) => setImmediate(r));
 let answers = {};
 /** How many times the server was asked for what's newer. */
 let asked = 0;
-/** What the server says is newer. @type {() => { version: string } | null} */
+/** What the server says is newer. @type {() => object | null} */
 let newer = () => null;
+/** What installing the version found does. @type {() => Promise<void>} */
+let install = async () => {};
+/** Whether the window is on the screen. */
+let visible = true;
+/** What the user saw and the app did, in order. @type {string[]} */
+let done = [];
 globalThis.fake = {
   /** @param {string} cmd */
   invoke: async (cmd) => answers[cmd],
   newer: async () => (asked++, newer()),
+  window: {
+    isVisible: async () => visible,
+    show: async () => {
+      visible = true;
+      done.push("window shown");
+    },
+  },
+  /** @param {string} text */
+  message: async (text) => (done.push(text), "Ok"),
+  relaunch: async () => void done.push("restarted"),
 };
 
 let copies = 0;
 /**
  * The page's updates on a copy that answers `app`, with version 9.9.9 out.
  * @param {{ self_updatable: boolean, updates_from: string | null }} app
+ * @param {"windows" | "mac" | "linux"} [os]
  * @returns {Promise<typeof import("./updates.svelte.ts").updates>}
  */
-async function on(app) {
+async function on(app, os = "windows") {
   answers = app;
   asked = 0;
-  newer = () => ({ version: "9.9.9" });
-  return (await import(`./updates.svelte.ts?${copies++}`)).updates;
+  newer = () => ({ version: "9.9.9", downloadAndInstall: () => install() });
+  visible = true;
+  done = [];
+  return (await import(`./updates.svelte.ts?os=${os}&${copies++}`)).updates;
 }
 
 test("a copy that updates itself asks at start and each day, and offers what's newer", async (t) => {
@@ -122,4 +146,53 @@ test("a daily check that finds a version takes back what the button said before"
   await settle();
   assert.deepEqual([updates.available?.version, updates.error], ["9.9.9", null]);
   stop();
+});
+
+test("an update that doesn't download says so and leaves the app as it was", async () => {
+  const updates = await on({ self_updatable: true, updates_from: null });
+  await updates.check(false);
+  install = async () => {
+    throw "offline";
+  };
+  await updates.install();
+  assert.equal(
+    updates.error,
+    "The update couldn't be installed (offline). You can download it from vodscribe.com instead.",
+  );
+  assert.equal(updates.installing, false);
+  assert.deepEqual(done, []);
+});
+
+test("a window that's out of sight on a Mac or Linux stays so when an update fails", async () => {
+  for (const os of /** @type {const} */ (["mac", "linux"])) {
+    const updates = await on({ self_updatable: true, updates_from: null }, os);
+    await updates.check(false);
+    visible = false;
+    install = async () => {
+      throw "offline";
+    };
+    await updates.install();
+    assert.equal(
+      updates.error,
+      "The update couldn't be installed (offline). You can download it from vodscribe.com instead.",
+    );
+    assert.equal(updates.installing, false);
+    assert.deepEqual(done, []);
+  }
+});
+
+test("an installer that can't start gives the window back, says why, and starts the app again", async () => {
+  const updates = await on({ self_updatable: true, updates_from: null });
+  await updates.check(false);
+  // On Windows the updater hides the window, then starts the installer.
+  install = async () => {
+    visible = false;
+    throw "Access is denied.";
+  };
+  await updates.install();
+  assert.deepEqual(done, [
+    "window shown",
+    "The update couldn't be installed (Access is denied.). You can download it from vodscribe.com instead.",
+    "restarted",
+  ]);
 });

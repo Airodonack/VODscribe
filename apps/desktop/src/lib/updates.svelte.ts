@@ -2,10 +2,12 @@
 // says so. Each update is signed; the updater refuses one that doesn't match
 // the public key in tauri.conf.json (plugins.updater).
 
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { api } from "./api";
-import { ask } from "./ask";
+import { ask, tell } from "./ask";
+import { os } from "./platform";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -93,7 +95,19 @@ class Updates {
       // Windows has already closed the app to run the installer by now.
       await relaunch();
     } catch (e) {
-      this.error = `The update couldn't be installed (${e}). You can download it from vodscribe.com instead.`;
+      const why = `The update couldn't be installed (${e}). You can download it from vodscribe.com instead.`;
+      const main = getCurrentWindow();
+      // On Windows the updater hides the window and gives up the lock that
+      // keeps a second copy from starting, then starts the installer. If that
+      // can't start, the app is still here without either: it starts again.
+      // (On a Mac a window in the Dock isn't visible either.)
+      if (os === "windows" && !(await main.isVisible())) {
+        await main.show();
+        await tell(why, "Restart VODscribe");
+        await relaunch();
+        return;
+      }
+      this.error = why;
       this.installing = false;
     }
   }

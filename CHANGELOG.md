@@ -439,6 +439,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Showing the library doesn't freeze VODscribe. When your library couldn't be opened, a slow file manager on Linux held up the window.
   - Settings says when updates are checked. VODscribe looks at every start as well as once a day, which Settings and the privacy page left out.
   - Settings names everything VODscribe asks for. It left out streamers' cards and emotes, and the privacy page the cards.
+  - A refused update brings VODscribe back. On Windows, when the installer couldn't start, the window was gone while VODscribe went on running.
   - Cut clips always reach their paste. Pasted while other clips were being made, one could be lost for good if its site no longer had the VOD.
   - Busy disks freeze VODscribe less often. Every change waited for the disk to finish writing, which could stop the window for seconds; now few do.
   - License notices cover the transcription worker. The libraries inside it were left out, and a few of the window's own code.
