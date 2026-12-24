@@ -9,8 +9,16 @@
 //! Where there's no GPU (a VM, CI), wgpu's software adapters draw the same
 //! (WARP, lavapipe), slowly. `Gpu::Software` asks for one only: tests use it,
 //! so they never take a machine's real GPU.
+//!
+//! wgpu ends the program on an error nothing takes: a picture larger than the
+//! GPU draws, or no memory left for one. Here that costs the picture alone.
+//! Every device is made by `open_device`, which has such errors written out,
+//! and what's drawn is `watched`, so whoever asked for it hears that it failed.
 
-use anyhow::{Context, Result};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::Overlay;
 use crate::decode::{self, Frame};
@@ -134,8 +142,13 @@ impl Compositor {
             ..Default::default()
         }))
         .context("no GPU adapter (nor a software one)")?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
-        Ok(Compositor::with_device(device, queue, OFFSCREEN, adapter.get_info()))
+        let (device, queue) = open_device(&adapter)?;
+        let (compositor, wrong) =
+            watched(&device.clone(), || Compositor::with_device(device, queue, OFFSCREEN, adapter.get_info()));
+        if let Some(wrong) = wrong {
+            bail!(wrong);
+        }
+        Ok(compositor)
     }
 
     /// A compositor on `device`, drawing into targets of `format`.
@@ -253,6 +266,7 @@ impl Compositor {
 
     /// Draws `frame` fitted in `target` (`size` pixels) on black, and
     /// `overlay` over it (its box in CSS pixels, `scale` device pixels each).
+    /// An overlay larger than the GPU draws is left out.
     pub fn draw(
         &mut self,
         target: &wgpu::TextureView,
@@ -276,6 +290,14 @@ impl Compositor {
             let uniform = [clip(fx, fy, fw, fh), r, g, b].concat();
             self.queue.write_buffer(&self.picture.as_ref().unwrap().uniform, 0, &bytes(&uniform));
         }
+        let largest = self.device.limits().max_texture_dimension_2d;
+        let overlay = overlay.filter(|(overlay, _)| {
+            let fits = overlay.size.0.max(overlay.size.1) <= largest;
+            if !fits {
+                say("what goes over it is larger than the GPU draws");
+            }
+            fits
+        });
         if let Some((overlay, scale)) = overlay {
             if self.over.as_ref().is_none_or(|q| q.id != overlay.id) {
                 let quad = self.over.take();
@@ -323,6 +345,21 @@ impl Compositor {
         overlay: Option<(&Overlay, f64)>,
     ) -> Result<Image> {
         anyhow::ensure!(self.format == OFFSCREEN, "this compositor draws for a window");
+        let (image, wrong) = watched(&self.device.clone(), || self.read_back(size, frame, overlay));
+        if let Some(wrong) = wrong {
+            self.forget();
+            bail!(wrong);
+        }
+        image
+    }
+
+    /// `render`, whose errors are the caller's to take.
+    fn read_back(
+        &mut self,
+        size: (u32, u32),
+        frame: Option<&Frame>,
+        overlay: Option<(&Overlay, f64)>,
+    ) -> Result<Image> {
         let (width, height) = (size.0.max(1), size.1.max(1));
         let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -374,6 +411,12 @@ impl Compositor {
         drop(mapped);
         buffer.unmap();
         Ok(Image { width, height, rgba })
+    }
+
+    /// Lets go of the pictures it holds, which are no good if there was no
+    /// memory for them: the next `draw` makes them anew.
+    fn forget(&mut self) {
+        (self.picture, self.over) = (None, None);
     }
 
     /// `quad` (made anew if there's none or its size differs) holding
@@ -496,33 +539,134 @@ impl Compositor {
     }
 }
 
+/// How many paints in a row may fail before the GPU is given up: a third of a
+/// second of playing.
+const FAILURES: u32 = 10;
+
+/// Paints failed since the last one that drew.
+#[derive(Default)]
+struct FailedPaints(u32);
+
+/// What came of trying to paint.
+enum Tried {
+    Drew,
+    /// The window is hidden, busy or out of date: the next paint draws.
+    Skipped,
+    /// What was wrong.
+    Failed(String),
+    /// The GPU is lost, and why.
+    Gone(String),
+}
+
+impl FailedPaints {
+    /// Counts a paint in. An error once the GPU is to be given up: at once
+    /// when it's gone, as a lost device never comes back, or when so many
+    /// paints have failed in a row.
+    fn count(&mut self, tried: Tried) -> Result<()> {
+        match tried {
+            Tried::Drew => self.0 = 0,
+            Tried::Skipped => {}
+            Tried::Failed(wrong) => {
+                self.0 += 1;
+                ensure!(self.0 < FAILURES, wrong);
+            }
+            Tried::Gone(why) => bail!("the GPU is gone: {why}"),
+        }
+        Ok(())
+    }
+}
+
 /// The compositor drawing into a window's wgpu surface (Linux's and
 /// Windows' screens; each makes the surface and sets it up its own way).
 pub struct SurfacePainter {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     compositor: Compositor,
+    /// The largest side the GPU draws, in pixels.
+    largest: u32,
+    failed: FailedPaints,
+    /// Why the device is lost, once it is.
+    lost: Arc<OnceLock<String>>,
 }
 
 impl SurfacePainter {
-    /// Draws on `surface` with `device`, configured as `config` says.
+    /// Draws on `surface` with `device` (`open_device`), configured as
+    /// `config` says. An error if the GPU can't.
     pub fn new(
         surface: wgpu::Surface<'static>,
-        config: wgpu::SurfaceConfiguration,
+        mut config: wgpu::SurfaceConfiguration,
         (device, queue): (wgpu::Device, wgpu::Queue),
         info: wgpu::AdapterInfo,
-    ) -> SurfacePainter {
-        surface.configure(&device, &config);
-        let compositor = Compositor::with_device(device, queue, config.format, info);
-        SurfacePainter { surface, config, compositor }
+    ) -> Result<SurfacePainter> {
+        let largest = device.limits().max_texture_dimension_2d;
+        (config.width, config.height) = decode::within(config.width, config.height, largest);
+        // Painting on a surface that was never set up panics, whatever takes
+        // wgpu's errors, and a device lost here is no error to it.
+        let lost = Arc::new(OnceLock::new());
+        let gone = lost.clone();
+        device.set_device_lost_callback(move |_, why| {
+            let _ = gone.set(why);
+        });
+        let (compositor, wrong) = watched(&device.clone(), || {
+            surface.configure(&device, &config);
+            Compositor::with_device(device, queue, config.format, info)
+        });
+        if let Some(wrong) = wrong {
+            bail!(wrong);
+        }
+        if let Some(why) = lost.get() {
+            bail!("the GPU is gone: {why}");
+        }
+        Ok(SurfacePainter { surface, config, compositor, largest, failed: FailedPaints::default(), lost })
+    }
+
+    /// The largest side it draws, in pixels: the picture of a larger window is
+    /// drawn that large, and Windows stretches it over the window.
+    pub fn largest(&self) -> u32 {
+        self.largest
+    }
+
+    /// Whether the GPU is lost (`paint` has given an error for it).
+    pub fn is_lost(&self) -> bool {
+        self.lost.get().is_some()
     }
 
     /// Draws `frame` fitted in the window of `size` pixels, on black, and
     /// `overlay` over it (its box in CSS pixels, `scale` device pixels
-    /// each). A surface out of date (the window's display or size changed
-    /// under it) is set up again, and the next frame draws.
-    pub fn paint(&mut self, size: (u32, u32), frame: Option<&Frame>, overlay: Option<(&Overlay, f64)>) {
-        let (width, height) = (size.0.max(1), size.1.max(1));
+    /// each). A paint that fails is written out once and the next one starts
+    /// afresh; an error once the GPU is of no use (`FailedPaints::count`).
+    pub fn paint(&mut self, size: (u32, u32), frame: Option<&Frame>, overlay: Option<(&Overlay, f64)>) -> Result<()> {
+        let mut tried = self.watched_paint(size, frame, overlay);
+        if matches!(tried, Tried::Failed(_)) {
+            // Once more at once: a paused picture has no next paint.
+            tried = self.watched_paint(size, frame, overlay);
+        }
+        self.failed.count(tried)
+    }
+
+    /// `try_paint`, with what wgpu had to say against it.
+    fn watched_paint(&mut self, size: (u32, u32), frame: Option<&Frame>, overlay: Option<(&Overlay, f64)>) -> Tried {
+        let device = self.compositor.device().clone();
+        let (tried, wrong) = watched(&device, || self.try_paint(size, frame, overlay));
+        // That the device is lost is no error to wgpu, and says more than one
+        // that came of it.
+        if let Some(why) = self.lost.get() {
+            return Tried::Gone(why.clone());
+        }
+        let Some(wrong) = wrong else { return tried };
+        say(&wrong);
+        // The surface is set up again too.
+        self.config.width = 0;
+        self.compositor.forget();
+        Tried::Failed(wrong)
+    }
+
+    /// Paints, or leaves it to the next paint where the window is hidden,
+    /// busy or out of date (its display or size changed under it: it's set up
+    /// again).
+    fn try_paint(&mut self, size: (u32, u32), frame: Option<&Frame>, overlay: Option<(&Overlay, f64)>) -> Tried {
+        let (width, height) = decode::within(size.0.max(1), size.1.max(1), self.largest);
+        let overlay = overlay.map(|(o, scale)| (o, scale * width as f64 / size.0.max(1) as f64));
         if (self.config.width, self.config.height) != (width, height) {
             self.config.width = width;
             self.config.height = height;
@@ -532,15 +676,57 @@ impl SurfacePainter {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(self.compositor.device(), &self.config);
-                return;
+                return Tried::Skipped;
             }
+            // For an error, which is told, or a lost device.
+            wgpu::CurrentSurfaceTexture::Validation => return Tried::Gone("nothing to draw in".into()),
             // Hidden, or the screen is busy: the next frame draws.
-            _ => return,
+            _ => return Tried::Skipped,
         };
         let view = output.texture.create_view(&Default::default());
         let drawn = self.compositor.draw(&view, (width, height), frame, overlay);
         self.compositor.submit(drawn);
         self.compositor.present(output);
+        Tried::Drew
+    }
+}
+
+/// A device of `adapter`'s to draw with, for pictures as large as it draws.
+/// What goes wrong on it is written out, where wgpu would end the program.
+pub fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue)> {
+    let required_limits =
+        wgpu::Limits { max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d, ..Default::default() };
+    let wanted = wgpu::DeviceDescriptor { required_limits, ..Default::default() };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wanted))?;
+    device.on_uncaptured_error(Arc::new(|error: wgpu::Error| say(&cause(&error))));
+    Ok((device, queue))
+}
+
+/// What `work` gives, and what wgpu had to say against it, if anything. Only
+/// what this thread does is watched.
+fn watched<T>(device: &wgpu::Device, work: impl FnOnce() -> T) -> (T, Option<String>) {
+    let kinds = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::Validation];
+    let scopes = kinds.map(|kind| device.push_error_scope(kind));
+    let done = work();
+    // The last one opened is the first to close.
+    let wrong: Vec<_> = scopes.into_iter().rev().filter_map(|scope| pollster::block_on(scope.pop())).collect();
+    // What there was no memory for is refused wherever it's used next, so the
+    // want of memory, which comes last here, is why.
+    (done, wrong.last().map(cause))
+}
+
+/// The last line of a wgpu error, which is where the reason is: the lines
+/// before say which call it was in.
+fn cause(error: &wgpu::Error) -> String {
+    let text = error.to_string();
+    text.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("no reason given").to_string()
+}
+
+/// Writes what's wrong to the error output, once and not for every frame.
+fn say(wrong: &str) {
+    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if SAID.lock().unwrap().insert(wrong.to_string()) {
+        eprintln!("The player's picture: {wrong}");
     }
 }
 
@@ -551,6 +737,12 @@ pub fn fit(frame: &Frame, size: (f64, f64)) -> (f64, f64, f64, f64) {
     let fit = (w / frame.width as f64).min(h / frame.height as f64);
     let (fw, fh) = ((frame.width as f64 * fit).round(), (frame.height as f64 * fit).round());
     (((w - fw) / 2.0).round(), ((h - fh) / 2.0).round(), fw, fh)
+}
+
+/// How many pixels a surface of `size` has to each of the page's: `scale`, or
+/// the most at which neither side is over `largest`.
+pub fn scale_within(size: (i32, i32), scale: i32, largest: u32) -> i32 {
+    scale.min(largest as i32 / size.0.max(size.1).max(1)).max(1)
 }
 
 /// Floats as bytes, for a uniform buffer.

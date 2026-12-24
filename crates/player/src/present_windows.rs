@@ -3,6 +3,9 @@
 //! through wgpu. Where Direct3D has only WARP (software: a VM, a remote
 //! session, a CI runner), it's drawn with GDI instead: WARP took 160 ms a
 //! 720p frame in a VM, a GDI blit a few. VODSCRIBE_DRAW=gpu or gdi picks.
+//! GDI also takes over where Direct3D fails for good, in a window of its own
+//! (`Inner::spare`): once Direct3D has shown a picture in a window, GDI's
+//! doesn't show there any more, even with the swap chain gone.
 //! The window is layered and transparent to the pointer (`layer`), so it's
 //! composed over WebView2 and clicks and the pointer go through to the page.
 //! Under the page (`set_under`: a site's player in the page stays on top) it's
@@ -24,14 +27,14 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetWindowLongPtrW, HTTRANSPARENT,
-    HWND_BOTTOM, HWND_TOP, LWA_ALPHA, RegisterClassW, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-    WINDOW_EX_STYLE, WM_ERASEBKGND, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS,
-    WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_VISIBLE,
+    HWND_BOTTOM, HWND_TOP, LWA_ALPHA, PostMessageW, RegisterClassW, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_ERASEBKGND, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WNDCLASSW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
 
-use crate::compose::SurfacePainter;
+use crate::compose::{self, SurfacePainter};
 use crate::decode::{Frame, Layout};
 use crate::{Overlay, Rect};
 
@@ -44,6 +47,11 @@ pub struct Screen {
 struct Inner {
     /// The child window (an HWND, kept as a number: it's used from any thread).
     hwnd: isize,
+    /// A second one, hidden, for GDI to go on in should Direct3D fail.
+    spare: Option<isize>,
+    /// The one Direct3D failed in, and Direct3D's drawing there if it's to be
+    /// let go of, till GDI's takes its place (`take_over`).
+    left: Option<(isize, Option<Draw>)>,
     parent: isize,
     /// Under the page, not over it.
     under: bool,
@@ -51,7 +59,9 @@ struct Inner {
     overlay: Option<Arc<Overlay>>,
     /// None once closed (`Screen::close`): nothing is painted again.
     painter: Option<Draw>,
-    /// The window's size in pixels, as last set.
+    /// Where the window is in its parent, in pixels (none: hidden), and its
+    /// size, as last set.
+    at: Option<(i32, i32)>,
     size: (u32, u32),
     /// Paints done, and the time they took in all (for measuring).
     painted: (u64, std::time::Duration),
@@ -59,6 +69,9 @@ struct Inner {
 
 /// The class the surface's windows are of, registered once.
 static CLASS: AtomicIsize = AtomicIsize::new(0);
+
+/// Our own message to the window GDI goes on in, to take the other's place.
+const TAKE_OVER: u32 = WM_APP;
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
@@ -80,6 +93,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             }
             // SAFETY: the paint begun above.
             let _ = unsafe { EndPaint(hwnd, &ps) };
+            LRESULT(0)
+        }
+        TAKE_OVER => {
+            // SAFETY: one of the screen's windows (only they have this procedure).
+            if let Some(inner) = unsafe { screen_of(hwnd) } {
+                let left = inner.lock().unwrap().take_over();
+                // Without the lock: a GPU's device can take long to go.
+                drop(left);
+            }
             LRESULT(0)
         }
         WM_NCDESTROY => {
@@ -164,43 +186,58 @@ fn class() -> Result<PCWSTR> {
     Ok(name)
 }
 
+/// A window for the surface in the window `parent`, a pixel in size.
+fn child(parent: isize, visible: WINDOW_STYLE) -> Result<HWND> {
+    let class = class()?;
+    // SAFETY: a child of a window the app owns; the class is registered.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            w!("VODscribe screen"),
+            WS_CHILD | WS_CLIPSIBLINGS | visible,
+            -1,
+            -1,
+            1,
+            1,
+            Some(HWND(parent as *mut _)),
+            None,
+            Some(GetModuleHandleW(None)?.into()),
+            None,
+        )
+    }?;
+    layer(hwnd);
+    Ok(hwnd)
+}
+
 impl Screen {
     /// Puts a surface in the window `parent` (an HWND), a pixel in size
     /// until there's a box to cover. Call on the window's thread.
     pub fn attach(parent: isize) -> Result<Screen> {
-        let class = class()?;
-        // SAFETY: a child of a window the app owns; the class is registered.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                class,
-                w!("VODscribe screen"),
-                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-                -1,
-                -1,
-                1,
-                1,
-                Some(HWND(parent as *mut _)),
-                None,
-                Some(GetModuleHandleW(None)?.into()),
-                None,
-            )
-        }?;
-        layer(hwnd);
-        let painter = Draw::new(hwnd.0 as isize)?;
+        let hwnd = child(parent, WS_VISIBLE)?;
+        let painter = Draw::new(hwnd.0 as isize);
+        let spare = match painter {
+            Draw::Gpu(_) => child(parent, WINDOW_STYLE(0)).ok(),
+            Draw::Gdi(_) => None,
+        };
         let inner = Inner {
             hwnd: hwnd.0 as isize,
+            spare: spare.map(|hwnd| hwnd.0 as isize),
+            left: None,
             parent,
             under: false,
             frame: None,
             overlay: None,
             painter: Some(painter),
+            at: Some((-1, -1)),
             size: (1, 1),
             painted: Default::default(),
         };
         let inner = Arc::new(Mutex::new(inner));
-        // SAFETY: the window's own data, taken back at WM_NCDESTROY.
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, Weak::into_raw(Arc::downgrade(&inner)) as isize) };
+        for hwnd in spare.into_iter().chain([hwnd]) {
+            // SAFETY: the window's own data, taken back at WM_NCDESTROY.
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, Weak::into_raw(Arc::downgrade(&inner)) as isize) };
+        }
         Ok(Screen { inner })
     }
 
@@ -215,28 +252,30 @@ impl Screen {
             return;
         }
         inner.under = under;
-        let hwnd = HWND(inner.hwnd as *mut _);
-        // SAFETY: the screen's own window: its styles, then its place among
-        // its siblings, with the frame told of the change.
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            if under {
-                unlayer(hwnd);
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_CLIPSIBLINGS.0 as isize));
-            } else {
-                layer(hwnd);
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CLIPSIBLINGS.0 as isize);
+        for hwnd in inner.spare.into_iter().chain([inner.hwnd]) {
+            let hwnd = HWND(hwnd as *mut _);
+            // SAFETY: the screen's own window: its styles, then its place among
+            // its siblings, with the frame told of the change.
+            unsafe {
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                if under {
+                    unlayer(hwnd);
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_CLIPSIBLINGS.0 as isize));
+                } else {
+                    layer(hwnd);
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CLIPSIBLINGS.0 as isize);
+                }
+                let order = if under { HWND_BOTTOM } else { HWND_TOP };
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(order),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+                );
             }
-            let order = if under { HWND_BOTTOM } else { HWND_TOP };
-            let _ = SetWindowPos(
-                hwnd,
-                Some(order),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
-            );
         }
         inner.paint();
     }
@@ -249,6 +288,7 @@ impl Screen {
         let scale = unsafe { GetDpiForWindow(HWND(inner.parent as *mut _)) } as f64 / 96.0;
         let Some(r) = rect else {
             // Nowhere: hidden, till a box comes.
+            inner.at = None;
             // SAFETY: hiding a window the screen made; fine from any thread.
             let _ = unsafe {
                 SetWindowPos(
@@ -274,6 +314,7 @@ impl Screen {
         let _ = unsafe {
             SetWindowPos(HWND(inner.hwnd as *mut _), Some(order), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)
         };
+        inner.at = Some((x, y));
         inner.size = (w as u32, h as u32);
         inner.paint();
     }
@@ -303,7 +344,8 @@ impl Screen {
     /// painting: its thread isn't stopped, and a paint into a window and
     /// GPU driver torn down under it crashed NVIDIA's driver on Linux.
     pub fn close(&self) {
-        self.inner.lock().unwrap().painter = None;
+        let mut inner = self.inner.lock().unwrap();
+        (inner.painter, inner.left) = (None, None);
     }
 }
 
@@ -316,13 +358,68 @@ impl Inner {
         let overlay = overlay.as_deref().map(|o| (o, scale));
         let began = std::time::Instant::now();
         match &mut self.painter {
-            Some(Draw::Gpu(painter)) => painter.paint(size, frame.as_deref(), overlay),
+            Some(Draw::Gpu(painter)) => {
+                if let Err(e) = painter.paint(size, frame.as_deref(), overlay) {
+                    without_direct3d(&e);
+                    return self.turn_to_gdi();
+                }
+            }
             Some(Draw::Gdi(gdi)) => gdi.paint(self.hwnd, size, frame.as_deref(), overlay),
             None => return,
         }
         self.painted.0 += 1;
         self.painted.1 += began.elapsed();
     }
+
+    /// Goes on with GDI, in the spare window. This can be the player's thread,
+    /// with the windows' waiting for the lock to move or hide the box, so that
+    /// one puts the window in place when it gets to it (`take_over`).
+    fn turn_to_gdi(&mut self) {
+        let direct3d = match self.painter.replace(Draw::Gdi(Gdi::default())) {
+            // Kept till the program ends. With the device lost, wgpu takes all
+            // drawing for done and lets go of what's drawn with, while
+            // Direct3D's software adapter goes on with it: that crashed. While
+            // it's kept Direct3D makes no other device on that GPU; nothing
+            // asks for one.
+            Some(Draw::Gpu(painter)) if painter.is_lost() => {
+                std::mem::forget(painter);
+                None
+            }
+            painter => painter,
+        };
+        let Some(spare) = self.spare.take() else { return };
+        self.left = Some((std::mem::replace(&mut self.hwnd, spare), direct3d));
+        // SAFETY: a message to the screen's own window, whose procedure takes it.
+        if let Err(e) = unsafe { PostMessageW(Some(HWND(spare as *mut _)), TAKE_OVER, WPARAM(0), LPARAM(0)) } {
+            eprintln!("The player's screen can't go on in another window: {e}");
+        }
+    }
+
+    /// Puts GDI's window where the box is by now, if anywhere, in place of the
+    /// one Direct3D failed in. Gives Direct3D's drawing, if it's to be let go
+    /// of, which is done without the lock. On the windows' thread.
+    fn take_over(&mut self) -> Option<Draw> {
+        // None once closed.
+        let (old, direct3d) = self.left.take()?;
+        if let Some((x, y)) = self.at {
+            let order = if self.under { HWND_BOTTOM } else { HWND_TOP };
+            let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+            // SAFETY: placing a window the screen made.
+            let _ = unsafe {
+                SetWindowPos(HWND(self.hwnd as *mut _), Some(order), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)
+            };
+            self.paint();
+        }
+        let hide = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_HIDEWINDOW;
+        // SAFETY: hiding a window the screen made.
+        let _ = unsafe { SetWindowPos(HWND(old as *mut _), None, 0, 0, 0, 0, hide) };
+        direct3d
+    }
+}
+
+/// Says why GDI draws where Direct3D should.
+fn without_direct3d(why: &anyhow::Error) {
+    eprintln!("The player's screen goes on without Direct3D: {why:#}");
 }
 
 /// How the window is drawn.
@@ -332,10 +429,10 @@ enum Draw {
 }
 
 impl Draw {
-    fn new(hwnd: isize) -> Result<Draw> {
+    fn new(hwnd: isize) -> Draw {
         let choice = std::env::var("VODSCRIBE_DRAW").unwrap_or_default();
         if choice == "gdi" {
-            return Ok(Draw::Gdi(Gdi::default()));
+            return Draw::Gdi(Gdi::default());
         }
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::DX12;
@@ -343,9 +440,15 @@ impl Draw {
         let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
         let hardware = adapters.iter().any(|a| a.get_info().device_type != wgpu::DeviceType::Cpu);
         if !hardware && choice != "gpu" {
-            return Ok(Draw::Gdi(Gdi::default()));
+            return Draw::Gdi(Gdi::default());
         }
-        Ok(Draw::Gpu(Box::new(painter(instance, hwnd, (1, 1)).context("the screen's Direct3D")?)))
+        match painter(instance, hwnd, (1, 1)) {
+            Ok(painter) => Draw::Gpu(Box::new(painter)),
+            Err(e) => {
+                without_direct3d(&e);
+                Draw::Gdi(Gdi::default())
+            }
+        }
     }
 }
 
@@ -493,8 +596,8 @@ fn painter(instance: wgpu::Instance, hwnd: isize, size: (u32, u32)) -> Result<Su
             compatible_surface: Some(&surface),
             ..Default::default()
         }))?;
-    let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+    let device = compose::open_device(&adapter)?;
     let mut config = surface.get_default_config(&adapter, size.0.max(1), size.1.max(1)).context("no surface")?;
     config.format = config.format.remove_srgb_suffix();
-    Ok(SurfacePainter::new(surface, config, device, adapter.get_info()))
+    SurfacePainter::new(surface, config, device, adapter.get_info())
 }

@@ -40,7 +40,7 @@ use wayland_client::protocol::{
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
 use x11_dl::xlib;
 
-use crate::compose::SurfacePainter;
+use crate::compose::{self, SurfacePainter};
 use crate::decode::Frame;
 use crate::{Overlay, Rect};
 
@@ -245,7 +245,7 @@ impl Inner {
         // toplevel are its surface's (decorations and shadow included).
         let (ax, ay) = anchor.translate_coordinates(&toplevel, 0, 0).context("the anchor isn't in its window")?;
         let scale = toplevel.scale_factor().max(1);
-        let place = Place {
+        let mut place = Place {
             x: ax + rect.x.round() as i32,
             y: ay + rect.y.round() as i32,
             width: rect.width.round() as i32,
@@ -259,6 +259,13 @@ impl Inner {
                 self.hidden = false;
             }
         }
+        // Where that's more pixels than the GPU draws, the surface has fewer
+        // to each of the page's, and the system scales it up. X11 doesn't:
+        // there the picture is as large as the GPU draws it.
+        if let Some(Drawn { painter, native: Native::Wayland(w) }) = &mut self.drawn {
+            place.scale = compose::scale_within((place.width, place.height), scale, painter.largest());
+            w.place(place);
+        }
         self.placed = Some(place);
         self.keep_window_clear(&toplevel);
         if let Some(Native::Wayland(w)) = self.drawn.as_ref().map(|d| &d.native) {
@@ -268,7 +275,7 @@ impl Inner {
             // A subsurface's position takes effect when its parent commits.
             toplevel.queue_draw();
         }
-        self.size = ((place.width * scale) as u32, (place.height * scale) as u32);
+        self.size = ((place.width * place.scale) as u32, (place.height * place.scale) as u32);
         self.paint();
         Ok(())
     }
@@ -301,7 +308,10 @@ impl Inner {
         let scale = self.rect.map_or(1.0, |r| self.size.0 as f64 / r.width.max(1.0));
         let overlay = self.overlay.as_deref().map(|o| (o, scale));
         if let Err(e) = drawn.paint(self.size, self.frame.as_deref(), overlay) {
+            // Nothing shows in the box till it's next placed, when the
+            // surface is made anew.
             eprintln!("The player's screen couldn't draw: {e:#}");
+            self.drawn = None;
             return;
         }
         self.painted.0 += 1;
@@ -345,7 +355,7 @@ impl Drawn {
     }
 
     fn paint(&mut self, size: (u32, u32), frame: Option<&Frame>, overlay: Option<(&Overlay, f64)>) -> Result<()> {
-        self.painter.paint(size, frame, overlay);
+        self.painter.paint(size, frame, overlay)?;
         if let Native::Wayland(w) = &mut self.native {
             // Our queue only gets the surface's own news (outputs it enters).
             let _ = w.queue.dispatch_pending(&mut Ignore);
@@ -405,7 +415,7 @@ fn painter(native: &Native, size: (u32, u32)) -> Result<SurfacePainter> {
                 continue;
             }
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+        let (device, queue) = compose::open_device(&adapter)?;
         let caps = surface.get_capabilities(&adapter);
         let mut config = surface.get_default_config(&adapter, size.0, size.1).context("no surface format")?;
         config.format = config.format.remove_srgb_suffix();
@@ -420,7 +430,10 @@ fn painter(native: &Native, size: (u32, u32)) -> Result<SurfacePainter> {
         } else {
             caps.alpha_modes[0]
         };
-        return Ok(SurfacePainter::new(surface, config, (device, queue), adapter.get_info()));
+        match SurfacePainter::new(surface, config, (device, queue), adapter.get_info()) {
+            Ok(painter) => return Ok(painter),
+            Err(e) => last = Some(e),
+        }
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("no GPU adapter"))).context("the screen's GPU")
 }

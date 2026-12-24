@@ -1,6 +1,6 @@
 //! The compositor's drawing, read back from a software adapter: YUV turned
 //! into the colours meant, as the CPU turns it (decode/tests.rs), and a frame
-//! fitted on black with an overlay over it.
+//! fitted on black with an overlay over it. And pictures too large for it.
 
 use super::*;
 use crate::Rect;
@@ -116,4 +116,77 @@ fn a_frame_is_fitted_on_black_and_the_overlay_blended_over_it() {
     let image = c.render((40, 40), Some(&f), Some((&overlay, 2.0))).unwrap();
     assert!(near(at(&image, 5, 15), [228, 178, 153], 2), "{:?}", at(&image, 5, 15));
     assert!(near(at(&image, 30, 15), [200, 100, 50], 1), "outside it, as it was");
+}
+
+/// A picture larger than the GPU draws is an error, and the next one is drawn
+/// as ever (compose.rs: "wgpu ends the program on an error nothing takes: a
+/// picture larger than the GPU draws ... Here that costs the picture alone").
+#[test]
+fn a_picture_too_large_for_the_gpu_costs_that_picture_alone() {
+    let Some(mut c) = compositor() else { return };
+    let largest = c.device().limits().max_texture_dimension_2d;
+    let f = flat(6, (40, 20), JPEG, [124, 86, 182]);
+    assert!(c.render((largest + 1, 20), Some(&f), None).is_err());
+    let image = c.render((40, 20), Some(&f), None).unwrap();
+    assert!(near(at(&image, 20, 10), [200, 100, 50], 1), "{:?}", at(&image, 20, 10));
+}
+
+/// An overlay larger than the GPU draws is left out, and the picture under it
+/// shows (compose.rs `draw`: "An overlay larger than the GPU draws is left
+/// out").
+#[test]
+fn an_overlay_too_large_for_the_gpu_leaves_the_picture() {
+    let Some(mut c) = compositor() else { return };
+    let wide = c.device().limits().max_texture_dimension_2d + 1;
+    let f = flat(8, (40, 20), JPEG, [124, 86, 182]);
+    let whole = Rect { x: 0.0, y: 0.0, width: 40.0, height: 20.0 };
+    let overlay = Overlay::new(whole, (wide, 1), vec![255; wide as usize * 4]);
+    let image = c.render((40, 20), Some(&f), Some((&overlay, 1.0))).unwrap();
+    assert!(near(at(&image, 20, 10), [200, 100, 50], 1), "{:?}", at(&image, 20, 10));
+}
+
+/// A picture over 8192 pixels wide, as in a window across three 4K screens, is
+/// drawn whole where the GPU can (compose.rs `open_device`: "for pictures as
+/// large as it draws").
+#[test]
+fn a_picture_wider_than_8192_pixels_is_drawn_whole() {
+    let Some(mut c) = compositor() else { return };
+    let f = flat(7, (40, 20), JPEG, [124, 86, 182]);
+    let image = c.render((10_000, 20), Some(&f), None).unwrap();
+    assert_eq!((image.width, image.height), (10_000, 20));
+    assert_eq!(at(&image, 4_970, 10), [0, 0, 0, 255], "beside it");
+    assert!(near(at(&image, 5_000, 10), [200, 100, 50], 1), "in the middle: {:?}", at(&image, 5_000, 10));
+}
+
+/// A surface with more pixels than the GPU draws has fewer to each of the
+/// page's, one at least (compose.rs `scale_within`: "the most at which neither
+/// side is over `largest`").
+#[test]
+fn a_surface_too_large_has_fewer_pixels_to_each_of_the_pages() {
+    assert_eq!(scale_within((1920, 1080), 3, 16_384), 3, "it fits as it is");
+    assert_eq!(scale_within((8192, 1080), 2, 16_384), 2, "just");
+    assert_eq!(scale_within((8192, 1080), 3, 16_384), 2);
+    assert_eq!(scale_within((1080, 8192), 3, 16_384), 2, "upright too");
+    assert_eq!(scale_within((8192, 1080), 2, 4096), 1);
+}
+
+/// The GPU is given up once ten paints in a row have failed, those that had
+/// nothing to do not counted, and at once when it's gone (compose.rs
+/// `FailedPaints::count`: "at once when it's gone, as a lost device never comes
+/// back, or when so many paints have failed in a row").
+#[test]
+fn the_gpu_is_given_up_after_ten_failures_in_a_row_or_once_its_gone() {
+    let failed = || Tried::Failed("no memory".into());
+    let mut paints = FailedPaints::default();
+    for _ in 0..9 {
+        paints.count(failed()).unwrap();
+    }
+    paints.count(Tried::Drew).unwrap();
+    for _ in 0..9 {
+        paints.count(failed()).unwrap();
+        paints.count(Tried::Skipped).unwrap();
+    }
+    assert_eq!(paints.count(failed()).unwrap_err().to_string(), "no memory");
+    let gone = FailedPaints::default().count(Tried::Gone("Device is lost".into()));
+    assert_eq!(gone.unwrap_err().to_string(), "the GPU is gone: Device is lost");
 }

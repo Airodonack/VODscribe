@@ -22,6 +22,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - The new last frame is right. Dragging a piece's end in the editor could show the frame after it, the first one cut away.
   - Late sound stays with its picture. Sound that starts after the picture, as in some recordings, or has a part missing was heard early from there on, until the next seek.
   - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.
+  - Huge windows no longer crash VODscribe. A picture more than 8192 pixels wide or tall, as in a window across several 4K monitors, closed it.
+  - Driver updates no longer freeze video. On Windows, once the graphics driver had restarted, the player showed one still, with the sound going on, until VODscribe was started again.
   - Drag pictures show the right frame. The picture of a stretch dragged from a .ts file could be from seconds later.
   - Deleted videos play black in edits. Where a piece's video was gone or still coming, the last picture stayed on the screen.
   - Unmuting brings back your volume. After the volume was dragged down to 0, it went to full, or took two presses.
