@@ -72,3 +72,13 @@ pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
     clear_link(to)?;
     fs::copy(from, to)
 }
+
+/// Whether what's at `path` is another account's of this computer: a link is
+/// whose made it, wherever it leads. Nothing there is nobody's.
+#[cfg(unix)]
+pub fn another_accounts(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: it only asks, and can't fail.
+    let own = unsafe { libc::geteuid() };
+    fs::symlink_metadata(path).is_ok_and(|there| there.uid() != own)
+}

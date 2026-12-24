@@ -490,13 +490,33 @@ fn or_say_why(
     }
 }
 
+/// The plugin that keeps the app to one copy: a second one tells the first and
+/// ends, and the first's window comes to the front.
+fn one_copy() -> tauri::plugin::TauriPlugin<Rt> {
+    // On a Mac the plugin's socket is one for the whole computer. Whoever
+    // listens there is taken for this account's copy, so another account's
+    // program could end every start of the app without a word. No plugin
+    // then: the app starts as it does while another account runs VODscribe,
+    // whose socket can't be opened from here.
+    #[cfg(unix)]
+    if cfg!(target_os = "macos") && vodscribe_core::fresh::another_accounts(MAC_SOCKET.as_ref()) {
+        return tauri::plugin::Builder::new("single-instance").build();
+    }
+    tauri_plugin_single_instance::init(|app, _args, _cwd| opened_again(app))
+}
+
+/// The single-instance plugin's socket on a Mac, as it names it (its
+/// macos.rs `socket_path`): from the app's identifier.
+#[cfg(unix)]
+const MAC_SOCKET: &str = "/tmp/app_vodscribe_si.sock";
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::<Rt>::new()
         // One copy at a time: two would share the library and the queue, and on Linux
         // a second copy's window stays blank. Launching again focuses the open window.
         // (First, so a second copy exits before setting anything up.)
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| opened_again(app)))
+        .plugin(one_copy())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())

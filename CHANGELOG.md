@@ -209,6 +209,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Paused requests show their whole waveform. A request paused or failed after its audio came showed levels only up to where it stopped.
   - VODscribe starts on a newer library. A library a later version changed no longer keeps it from opening, and it says what doesn't work.
   - Macs need macOS 12.3 or later. On 12.0 to 12.2 VODscribe opened to an error; such a Mac is now asked to update macOS first.
+  - Another Mac account can't block VODscribe. A program run by another account on the same Mac could keep it from opening.
   - A damaged library's page isn't busy. When the library couldn't be opened, the pointer over the buttons said VODscribe was still working.
   - A damaged library's page says what fails. Show the file, Try again and Report the problem did nothing, without a word, when they couldn't work.
   - Unreadable settings are kept, not overwritten. A damaged settings file is set aside beside your library, one that can't be read for now stays where it is, and VODscribe says so.

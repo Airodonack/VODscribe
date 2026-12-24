@@ -1264,3 +1264,28 @@ fn files_left_to_delete_are_tried_again_as_the_app_quits() {
     let _folder = app.quit();
     assert!(!file.exists(), "left after the quit");
 }
+
+/// On a Mac the socket a second copy finds the first by is one for the whole
+/// computer, and "whoever listens there is taken for this account's copy"
+/// (lib.rs `one_copy`): one another account made isn't asked, or its program
+/// could end each start of the app.
+#[cfg(unix)]
+#[test]
+fn what_another_account_put_at_the_macs_socket_is_never_taken_for_this_ones() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    use vodscribe_core::fresh::another_accounts;
+    let dir = vodscribe_core::testkit::TempDir::new("one-copy");
+    let (own, link) = (dir.join("own.sock"), dir.join("link.sock"));
+    std::fs::write(&own, b"").unwrap();
+    symlink("/", &link).unwrap();
+    assert!(!another_accounts(&dir.join("none.sock")), "nobody's");
+    assert!(!another_accounts(&own) && !another_accounts(&link), "this account's");
+    // "/" is root's. (Root itself, as in a container, has it for its own.)
+    if std::fs::metadata("/").unwrap().uid() != std::fs::metadata(&own).unwrap().uid() {
+        assert!(another_accounts(Path::new("/")), "another account's");
+    }
+    // Named as the plugin names it, from the app's identifier.
+    let config: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+    let identifier = config["identifier"].as_str().unwrap().replace(['.', '-'], "_");
+    assert_eq!(crate::MAC_SOCKET, format!("/tmp/{identifier}_si.sock"));
+}
