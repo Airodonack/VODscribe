@@ -190,9 +190,15 @@ class Cuts {
     const doc = this.doc;
     if (doc === null) return;
     const mine = ++this.#seq;
-    (doc.kind === "vod" ? api.listMarks(doc.id) : api.editMarks(doc.id)).then(
+    const changes = this.#changes;
+    const read = () => (doc.kind === "vod" ? api.listMarks(doc.id) : api.editMarks(doc.id));
+    // Read without a change made on screen (a mark moved on, its key held),
+    // they'd put it back: read once those made are saved, and again if one
+    // was made meanwhile.
+    this.#saved.then(read).then(
       (list) => {
         if (mine !== this.#seq) return;
+        if (changes !== this.#changes) return this.#reload();
         this.all = list;
         this.read = true;
         // A mark gone (undone, or a save that failed) is selected or open no more.
@@ -209,14 +215,20 @@ class Cuts {
     );
   }
 
+  /** How many changes were made on screen (`#save`, `#put`), and those sent all saved, or failed. */
+  #changes = 0;
+  #saved: Promise<unknown> = Promise.resolve();
+
   /** Saves a change made on screen already; on failure, shows what's saved. */
   #save(change: Promise<unknown>) {
     this.acted();
     this.error = null;
-    saving(change).catch((e) => {
+    this.#changes++;
+    const done = saving(change).catch((e) => {
       this.error = String(e);
       this.#reload();
     });
+    this.#saved = Promise.all([this.#saved, done]);
   }
 
   #sorted(list: Mark[]) {
@@ -238,6 +250,7 @@ class Cuts {
 
   /** Lists `mark`, unless it's listed already (a reload since may have it). */
   #put(mark: Mark) {
+    this.#changes++;
     if (!this.all.some((m) => m.id === mark.id)) this.all = this.#sorted([...this.all, mark]);
   }
 

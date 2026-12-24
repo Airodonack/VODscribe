@@ -406,3 +406,87 @@ test(", and . move the selected mark, not a selection whose edge isn't selected"
   assert.equal(cuts.nudgeSelected(1, 30, 60), 121 / 30);
   assert.deepEqual(cuts.selection, { start: 10, end: 12 });
 });
+
+/**
+ * A cut at 4 s of the edit open, selected, and its app: a move is saved when
+ * the test says (`save`, the earliest sent), and what `editMarks` reads is
+ * what's saved by then, answered when the test says (`answerReads`).
+ */
+async function movingACut() {
+  await fresh();
+  await cuts.toggle(4, 30);
+  const { id } = cuts.list[0];
+  let saved = 4;
+  /** @type {(() => void)[]} */
+  const moves = [];
+  /** @type {(() => void)[]} */
+  const reads = [];
+  const { moveMark, editMarks } = fake.api;
+  fake.api.moveMark = (_id, start) => new Promise((resolve) => moves.push(() => ((saved = start), resolve(undefined))));
+  fake.api.editMarks = () => {
+    const list = [{ id, start: saved, kind: "cut", text: null }];
+    return new Promise((resolve) => reads.push(() => resolve(/** @type {never[]} */ (list))));
+  };
+  return {
+    save: () => (moves.shift()?.(), settle()),
+    answerReads: () => (reads.splice(0).forEach((go) => go()), settle()),
+    /** News of the edit came, as after each change to it: its marks are read again (EditView.svelte). */
+    news: () => (cuts.reload({ kind: "edit", id: opened }), settle()),
+    done: () => Object.assign(fake.api, { moveMark, editMarks }),
+  };
+}
+
+/** cuts.svelte.ts's doc: "changes show at once and are saved after", so with , or . held the marks read again after
+ *  one move are from before the next. */
+test("a mark moved on while its last move is saved isn't put back where that left it", async () => {
+  const app = await movingACut();
+  cuts.nudgeSelected(1, 30, 60);
+  cuts.nudgeSelected(1, 30, 60);
+  await app.save();
+  await app.news();
+  await app.answerReads();
+  assert.equal(cuts.list[0].start, 122 / 30, "back where the first move left it");
+  assert.equal(cuts.nudgeSelected(1, 30, 60), 123 / 30, "moved on from where it was");
+  await app.save();
+  await app.save();
+  await app.answerReads();
+  assert.equal(cuts.list[0].start, 123 / 30);
+  app.done();
+});
+
+/** cuts.svelte.ts's doc: "changes show at once and are saved after", so marks asked for before a move are from before
+ *  it. Once it's saved they're read again, for what else had changed. */
+test("a mark moved while the marks are read stays there, and they're read again once it's saved", async () => {
+  const app = await movingACut();
+  await app.news();
+  cuts.nudgeSelected(1, 30, 60);
+  await app.answerReads();
+  assert.equal(cuts.list[0].start, 121 / 30, "back where it was read");
+  await app.save();
+  cuts.all = [];
+  await app.answerReads();
+  assert.deepEqual(
+    cuts.list.map((m) => m.start),
+    [121 / 30],
+    "not read again",
+  );
+  app.done();
+});
+
+/** cuts.svelte.ts `add`: "Puts a chapter or highlight on the frame showing at `time`, selected, and opens its title to
+ *  write": marks read before it was made, answered after, don't take it away and its title with it. */
+test("a chapter just added stays, its title open, when marks read before it come after", async () => {
+  await fresh();
+  const { editMarks } = fake.api;
+  /** @type {(list: never[]) => void} */
+  let answerRead = () => {};
+  fake.api.editMarks = () => new Promise((resolve) => (answerRead = resolve));
+  cuts.reload({ kind: "edit", id: opened });
+  await settle();
+  await cuts.add("chapter", 4, 30);
+  const [{ id }] = cuts.all;
+  answerRead([]);
+  await settle();
+  assert.deepEqual([cuts.all.map((m) => m.id), cuts.editing], [[id], id]);
+  fake.api.editMarks = editMarks;
+});
