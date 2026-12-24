@@ -471,6 +471,23 @@ fn at_start_files_the_app_didnt_make_stay_in_its_other_folders() {
     assert!(deleted.is_empty(), "deleted: {deleted:?}");
 }
 
+/// At the start the picture of a clip no longer in the library goes, and
+/// those of the clips it has stay (clips.rs `tidy_pictures`: "the pictures of
+/// clips no longer in `db`").
+#[test]
+fn at_start_a_deleted_clips_picture_goes_and_the_others_stay() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let [gone, kept] = [("0:10", "0:20"), ("0:30", "0:40")].map(|(from, to)| app.make_clip(vod.id, from, to).id);
+    // From the library alone, as when the app ends before its files go.
+    app.db().delete_clip(gone).unwrap();
+    let folder = app.quit();
+    let [gone, kept] = [gone, kept].map(|id| folder.paths().clip_thumb(id));
+    write(&[&gone, &kept]);
+    let _app = TestApp::on(folder);
+    assert_eq!((gone.is_file(), kept.is_file()), (false, true), "the deleted clip's, and the other's");
+}
+
 /// A folder of the user's that the waveforms' or the clips' pictures'
 /// folder is a link to keeps its files at the start, those named as the
 /// app's are too (core peaks.rs `tidy`, clips.rs `tidy_pictures`: "where the

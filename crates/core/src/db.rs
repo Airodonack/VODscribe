@@ -1201,12 +1201,17 @@ pub(crate) const CLIP_COLUMNS: &str =
 /// Joins a clip (`c`) to its first piece (`i`) and its render (`r`). The
 /// first piece in timeline order, inside a group if its timeline starts with
 /// one (a clip pasted or dropped at its start): a group has no stretch to read.
+///
+/// A piece's own pieces are looked up in its clip, as `items_by_clip` leads
+/// with that: by their parent alone, SQLite read every piece in the library
+/// for each clip. The CROSS JOIN keeps `walk` first, or it reads all of the
+/// clip's pieces again for each of them.
 pub(crate) const CLIP_JOIN: &str = "JOIN items i ON i.id = (
        WITH RECURSIVE walk(id, vod_id, path) AS (
          SELECT id, vod_id, printf('%010d.%015d', position, id) FROM items WHERE clip_id = c.id AND parent IS NULL
          UNION ALL
          SELECT t.id, t.vod_id, walk.path || '/' || printf('%010d.%015d', t.position, t.id)
-         FROM items t JOIN walk ON t.parent = walk.id
+         FROM walk CROSS JOIN items t ON t.clip_id = c.id AND t.parent = walk.id
        )
        SELECT id FROM walk WHERE vod_id IS NOT NULL ORDER BY path LIMIT 1)
      JOIN renders r ON r.clip_id = c.id";
@@ -2333,6 +2338,13 @@ impl Db {
             .optional()?
             .map(|c| self.measured(c))
             .transpose()
+    }
+
+    /// The id of every clip there is: the clips on a clip bar, the edits and
+    /// the VODs' own.
+    pub fn clip_ids(&self) -> Result<HashSet<i64>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM clips")?;
+        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
     /// `clip` with its length: what all its pieces play. One as it came

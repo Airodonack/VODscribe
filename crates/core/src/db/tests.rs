@@ -4,6 +4,7 @@ use super::*;
 use crate::transcript::{Segment, Segmenter};
 
 mod chat_store;
+mod costs;
 mod library;
 mod migrations_early;
 mod migrations_late;

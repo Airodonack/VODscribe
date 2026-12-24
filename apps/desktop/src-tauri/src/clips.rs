@@ -1307,7 +1307,9 @@ fn picture_again(app: &AppHandle, clips: Vec<(i64, String)>) {
 /// too, and all of them where the folder itself is a link, to one of the
 /// user's (`3.png` is what a camera or a scan may be named).
 fn tidy_pictures(dir: &Path, db: &Db) {
-    let Ok(next) = db.next_clip_id() else { return };
+    // The clips read at once: a library can have thousands, and the window
+    // waits for this.
+    let (Ok(next), Ok(clips)) = (db.next_clip_id(), db.clip_ids()) else { return };
     if dir.is_symlink() {
         return;
     }
@@ -1317,7 +1319,7 @@ fn tidy_pictures(dir: &Path, db: &Db) {
         let again = stem.strip_suffix(".again");
         let id = again.unwrap_or(stem);
         let Some(id) = id.parse::<i64>().ok().filter(|n| n.to_string() == id) else { continue };
-        let done_with = (1..next).contains(&id) && (again.is_some() || matches!(db.clip(id), Ok(None)));
+        let done_with = (1..next).contains(&id) && (again.is_some() || !clips.contains(&id));
         if done_with && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(entry.path());
         }

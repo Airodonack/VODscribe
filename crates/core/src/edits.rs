@@ -2143,7 +2143,7 @@ impl Db {
     fn remove_empty_groups(&self, clip: i64) -> Result<()> {
         while self.conn.execute(
             "DELETE FROM items WHERE clip_id = ?1 AND kind = 'group'
-             AND NOT EXISTS (SELECT 1 FROM items i WHERE i.parent = items.id)",
+             AND NOT EXISTS (SELECT 1 FROM items i WHERE i.clip_id = items.clip_id AND i.parent = items.id)",
             [clip],
         )? > 0
         {}
