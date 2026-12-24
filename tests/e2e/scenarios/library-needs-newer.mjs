@@ -39,7 +39,8 @@ export default {
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     const copy = `library-v${ours}.sqlite`;
     copyFileSync(libraryPath(), path.join(dataDirs()[0], copy));
-    db.exec(`PRAGMA user_version = ${ours + 1}; PRAGMA application_id = ${ours + 1}; CREATE TABLE tracks (id INTEGER)`);
+    db.exec(`PRAGMA user_version = ${ours + 1}; PRAGMA application_id = ${ours + 1}`);
+    db.exec("CREATE TABLE from_a_newer_version (id INTEGER)"); // a name no version will give a table
     db.close();
     const before = libraryFiles();
 

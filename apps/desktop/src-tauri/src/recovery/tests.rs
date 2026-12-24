@@ -185,9 +185,9 @@ fn write_left(file: &Path) {
 }
 
 /// What a newer version changed: a table this one doesn't know, a row in it,
-/// and the ids given since.
-const SOMEDAY: &str = "CREATE TABLE tracks (what TEXT); INSERT INTO tracks VALUES ('an extra track');
-    UPDATE vod_ids SET next = 99;";
+/// and the ids given since. (The table has a name no version will give one.)
+const SOMEDAY: &str = "CREATE TABLE from_a_newer_version (what TEXT);
+    INSERT INTO from_a_newer_version VALUES ('something new'); UPDATE vod_ids SET next = 99;";
 
 /// The library's file and what's kept beside it, by name, with what each
 /// holds: not what SQLite needs while it reads one (`-shm`, and a `-wal`
