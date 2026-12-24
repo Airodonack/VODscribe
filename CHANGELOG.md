@@ -60,6 +60,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Unreadable settings are kept, not overwritten. A settings file that can't be read is set aside beside your library, and VODscribe says so.
   - Unreadable layers are kept, not overwritten. Timeline layers that can't be read are set aside beside your library, and VODscribe says so.
   - Settings from a newer version load. A choice this version doesn't have, such as a newer codec, falls back alone, and the newer version still finds it.
+  - Settings says why something didn't work. Repair, Delete all downloaded videos, Delete fetched video and Open folder gave the reason only in Transcription.
   - Resuming a finished stretch stops there. A transcription of part of a video, paused just as it finished, went on to the end of the video when resumed.
   - Captions show a stretch just transcribed. Captions read just before a stretch finished no longer replace the newer ones.
   - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.

@@ -6,6 +6,7 @@
   import Controls from "./Controls.svelte";
   import EmoteProviders from "./EmoteProviders.svelte";
   import { settings as appSettings } from "./appSettings.svelte";
+  import { Attempt } from "./attempt.svelte";
   import { onDestroy, onMount } from "svelte";
   import { ask } from "./ask";
   import {
@@ -117,21 +118,13 @@
   ] as const;
   // The video clips and edits fetched from sites: how much is kept (mostly what edits use).
   let footageBytes = $state<number | null>(null);
-  let clearingFootage = $state(false);
-  async function clearFootage() {
-    clearingFootage = true;
-    try {
-      await api.clearFootage();
-      footageBytes = await api.footageBytes();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      clearingFootage = false;
-    }
-  }
-  let clearing = $state(false);
+  const deleteFootage = new Attempt(async () => {
+    await api.clearFootage();
+    footageBytes = await api.footageBytes();
+  });
   let gpu = $state<GpuStatus | null>(null);
   let step = $state<DownloadProgress | null>(null);
+  // The GPU add-on's, in Transcription; what else can fail says why beside its own button (`Attempt`).
   let error = $state<string | null>(null);
   const unlisten: UnlistenFn[] = [];
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -158,8 +151,17 @@
     footageBytes = footage;
   }
 
-  let deletingVideos = $state(false);
+  const openVideos = new Attempt(() => api.openVideosDir());
+  const openData = new Attempt(() => api.openDataDir());
+
   let videosNote = $state<string | null>(null);
+  const deleteVideos = new Attempt(async () => {
+    videosNote = null;
+    const kept = await api.deleteAllVideos();
+    if (kept)
+      videosNote = `${kept} kept: ${kept === 1 ? "its transcription is" : "their transcriptions are"} still stopping. Try again in a moment.`;
+    mediaBytes = await api.mediaSize();
+  });
   async function deleteAllVideos() {
     const ok = await ask(
       `Delete all downloaded videos${mediaBytes ? ` (${formatBytes(mediaBytes)})` : ""}? Transcripts and clips stay; ` +
@@ -167,20 +169,7 @@
       "Delete videos",
       "Keep",
     );
-    if (!ok) return;
-    deletingVideos = true;
-    error = null;
-    videosNote = null;
-    try {
-      const kept = await api.deleteAllVideos();
-      if (kept)
-        videosNote = `${kept} kept: ${kept === 1 ? "its transcription is" : "their transcriptions are"} still stopping. Try again in a moment.`;
-      mediaBytes = await api.mediaSize();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      deletingVideos = false;
-    }
+    if (ok) await deleteVideos.run();
   }
 
   // Every setting back as it starts; the library and everything in it stay.
@@ -193,6 +182,7 @@
     if (ok) await appSettings.reset();
   }
 
+  const repair = new Attempt(() => api.clearCache());
   async function clearCache() {
     const amount = cacheBytes ? ` ${formatBytes(cacheBytes)}` : "";
     const ok = await ask(
@@ -202,17 +192,8 @@
       "Repair",
     );
     if (!ok) return;
-    clearing = true;
-    error = null;
-    try {
-      await api.clearCache();
-      oncleared();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      clearing = false;
-      await refresh();
-    }
+    if (await repair.run()) oncleared();
+    await refresh();
   }
 
   // Settings can close before this async setup finishes; anything set up
@@ -304,6 +285,11 @@
   let offerPack = $derived(gpu?.supported && gpu.worker && gpu.gpu);
 </script>
 
+<!-- Why `attempt` didn't work, under its button. -->
+{#snippet failure(attempt: Attempt)}
+  {#if attempt.error}<p class="error-text hint">{attempt.error}</p>{/if}
+{/snippet}
+
 <div class="settings">
   <nav aria-label="Settings sections">
     {#each SECTIONS as s (s.id)}
@@ -355,8 +341,8 @@
         {/if}
 
         {#if offerPack}
-          <!-- Not while clearing: that holds the add-on's busy flag without downloading. -->
-          {#if (step || gpu?.installing) && !clearing}
+          <!-- Not while repairing: that holds the add-on's busy flag without downloading. -->
+          {#if (step || gpu?.installing) && !repair.running}
             <div class="progress">
               <!-- The exact component, for the people who chose the GPU add-on. -->
               <DownloadStep
@@ -440,11 +426,13 @@
           downloaded from now on.
         </p>
         <div class="row-buttons">
-          <button onclick={() => api.openVideosDir().catch((e) => (error = String(e)))}>Open folder</button>
-          <button class="danger-outline" onclick={deleteAllVideos} disabled={deletingVideos || !mediaBytes}>
-            {deletingVideos ? "Deleting…" : "Delete all downloaded videos…"}
+          <button onclick={() => openVideos.run()}>Open folder</button>
+          <button class="danger-outline" onclick={deleteAllVideos} disabled={deleteVideos.running || !mediaBytes}>
+            {deleteVideos.running ? "Deleting…" : "Delete all downloaded videos…"}
           </button>
         </div>
+        {@render failure(openVideos)}
+        {@render failure(deleteVideos)}
         {#if videosNote}<p class="muted hint">{videosNote}</p>{/if}
         <p class="label">Fetched video</p>
         <p class="muted hint">
@@ -452,9 +440,14 @@
           use is kept, as the site may not have it any more; the rest goes about an hour after its last use, and is
           fetched again if needed.{footageBytes ? ` Fetched video takes ${formatBytes(footageBytes)} now.` : ""}
         </p>
-        <button class="danger-outline" onclick={clearFootage} disabled={clearingFootage || !footageBytes}>
-          {clearingFootage ? "Deleting…" : "Delete fetched video"}
+        <button
+          class="danger-outline"
+          onclick={() => deleteFootage.run()}
+          disabled={deleteFootage.running || !footageBytes}
+        >
+          {deleteFootage.running ? "Deleting…" : "Delete fetched video"}
         </button>
+        {@render failure(deleteFootage)}
       </section>
     {:else if settingsWindow.section === "encoding"}
       <section>
@@ -604,8 +597,9 @@
           <code class="path">{dataDir}</code>
         {/if}
         <div class="row-buttons">
-          <button onclick={() => api.openDataDir().catch((e) => (error = String(e)))}>Open folder</button>
+          <button onclick={() => openData.run()}>Open folder</button>
         </div>
+        {@render failure(openData)}
         <div class="row-buttons">
           <button class="link" onclick={() => openUrl(PRIVACY)}
             >More about privacy <Icon name="external" size={12} /></button
@@ -628,9 +622,14 @@
         <p class="muted hint">
           Puts every setting back as it was when VODscribe was new. Your library, transcripts, clips and videos stay.
         </p>
-        <button class="danger-outline" onclick={clearCache} disabled={clearing || step !== null || gpu?.installing}>
-          {clearing ? "Repairing VODscribe…" : "Repair VODscribe…"}
+        <button
+          class="danger-outline"
+          onclick={clearCache}
+          disabled={repair.running || step !== null || gpu?.installing}
+        >
+          {repair.running ? "Repairing VODscribe…" : "Repair VODscribe…"}
         </button>
+        {@render failure(repair)}
         <p class="muted hint">
           Repair deletes the speech model, tools and unfinished downloads{cacheBytes !== null
             ? ` (${formatBytes(cacheBytes)} in all)`
