@@ -732,6 +732,23 @@ fn a_second_refresh_of_a_vod_under_way_does_nothing_and_another_vods_goes_ahead(
     assert_eq!(refresh(&app, vod.id).unwrap().map(|v| v.id), Some(vod.id), "its next, once the first ended");
 }
 
+/// Sound alone in a video's file type (a browser's recording, a call's) is
+/// added as sound, from the start: it plays as a song does, and a clip of it
+/// is a sound file, where taken for a video it did neither (core db.rs
+/// `Vod::audio_only`: "or a file with no picture in it (`thumb`): the player
+/// needs none").
+#[test]
+fn sound_alone_in_a_videos_file_type_is_added_as_sound() {
+    let app = TestApp::new();
+    let names = ["Call.webm", "Call.mp4", "Call.mkv", "Call.mov"];
+    let (_dir, sound) = user_files(&names, &Media::sound(60.0));
+    let (_other, film) = user_files(&["Film.webm"], &Media::video(60.0));
+    let added = add_files(&app, &[sound, film].concat());
+    assert_eq!(added.errors, Vec::<String>::new());
+    let audio_only: Vec<_> = added.vods.iter().map(|v| (v.info.title.as_str(), v.audio_only)).collect();
+    assert_eq!(audio_only, [("Call", true), ("Call", true), ("Call", true), ("Call", true), ("Film", false)]);
+}
+
 /// The file picker offers the extensions VODscribe plays, and a file of each
 /// is added (vods.rs `media_extensions`: "The file extensions VODscribe
 /// accepts, for the file picker"). Decided for 0.7.4: the test pins

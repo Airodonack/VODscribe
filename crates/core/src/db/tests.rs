@@ -273,6 +273,30 @@ fn audio_alone_by_file_type() {
     assert!(db.set_media_path(kept, Some("/data/media/3.mp4")).is_err(), "only where it goes");
 }
 
+/// A file found to have no picture is audio alone though its type is a
+/// video's (`Vod::audio_only`: "or a file with no picture in it"), one added
+/// by an older version too, whose empty `thumb` says so. Not one whose length
+/// isn't known, which got no thumbnail either way, nor a site's VOD without
+/// an image.
+#[test]
+fn audio_alone_by_what_the_file_holds() {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let vod = |name: &str, duration| db.add_vod(&VodInfo { duration, ..info(name) }).unwrap().0.id;
+    let (call, film, endless, site) =
+        (vod("a", Some(60.0)), vod("b", Some(60.0)), vod("c", None), vod("d", Some(60.0)));
+    for (id, path) in [(call, "/calls/call.webm"), (film, "/videos/film.webm"), (endless, "/videos/endless.webm")] {
+        db.set_source_path(id, path).unwrap();
+    }
+    let audio_only = |id| db.vod(id).unwrap().unwrap().audio_only;
+    assert!(!audio_only(call), "not looked at yet");
+    for id in [call, endless, site] {
+        db.set_thumb(id, "").unwrap();
+    }
+    db.set_thumb(film, "2.jpg").unwrap();
+    assert!(audio_only(call));
+    assert!(!audio_only(film) && !audio_only(endless) && !audio_only(site));
+}
+
 #[test]
 fn marks_come_in_time_order_and_go_with_their_vod() {
     let db = Db::open(Path::new(":memory:")).unwrap();

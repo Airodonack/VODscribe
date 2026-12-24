@@ -82,6 +82,7 @@ pub(crate) fn is_remote(path: &Path) -> bool {
 /// nothing to transcribe).
 /// The file's absolute path is its id, so adding it twice finds the first one.
 /// One no other try would read is refused as `Unreadable`.
+/// Its `thumbnail` is empty if there's no picture in it to take one from.
 pub fn probe(ffmpeg: &Path, path: &Path) -> Result<VodInfo> {
     if is_remote(path) {
         bail!("{} is on another computer. Copy it to this one first.", tools::shown(path));
@@ -126,7 +127,7 @@ pub fn probe(ffmpeg: &Path, path: &Path) -> Result<VodInfo> {
         channel_login: None,
         channel_url: None,
         duration: streams.duration,
-        thumbnail: None,
+        thumbnail: (!streams.picture).then(String::new),
         published: None,
         started_at: None,
     })

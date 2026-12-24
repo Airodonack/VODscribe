@@ -81,7 +81,7 @@ pub struct Vod {
     pub note: Option<String>,
     /// File name of the local thumbnail copy in `Paths::thumbs` (the UI fetches it
     /// with the `thumbnail` command). `None` until fetched; `""` if the VOD has no
-    /// usable image, so it isn't tried again.
+    /// usable image, so it isn't tried again (a file on this computer: no picture).
     pub thumb: Option<String>,
     /// For a file on this computer, its path. It's read in place, never
     /// changed: the user's own file where it is, or the app's copy of one
@@ -95,7 +95,7 @@ pub struct Vod {
     /// Twitch and Kick (`Paths::media`); the app plays it like a local file.
     pub media: bool,
     /// What plays here (a local file, or the kept video) is audio alone, by its
-    /// file type: the player needs no picture.
+    /// file type, or a file with no picture in it (`thumb`): the player needs none.
     pub audio_only: bool,
     /// Has transcript segments from a model this version no longer uses (or
     /// from before models were recorded): a stretch done, or begun, with one.
@@ -951,6 +951,10 @@ pub(crate) fn vod_from_row(r: &Row, files: &crate::Paths) -> rusqlite::Result<Vo
     // What plays here, by its file type.
     let played = source_path.clone().or_else(|| video.as_ref().map(|ext| format!("video.{ext}")));
     let duration: Option<f64> = r.get("duration")?;
+    let thumb: Option<String> = r.get("thumb")?;
+    // Sound alone in a video's file type, as browsers and calls record it. A
+    // file whose length isn't known has no thumbnail either, picture or not.
+    let no_picture = source_path.is_some() && duration.is_some() && thumb.as_deref() == Some("");
     let stretches = crate::stretches::from_json(&r.get::<_, String>("stretches")?)
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into()))?;
     let shown = crate::stretches::summarize(&stretches, duration, r.get("has_segments")?);
@@ -977,13 +981,14 @@ pub(crate) fn vod_from_row(r: &Row, files: &crate::Paths) -> rusqlite::Result<Vo
         waiting: shown.waiting,
         added_at: r.get("added_at")?,
         note: r.get("note")?,
-        thumb: r.get("thumb")?,
+        thumb,
         source_path,
         received: received.is_some(),
         media: video.is_some(),
-        audio_only: played
-            .and_then(|p| crate::local::media_type(Path::new(&p)))
-            .is_some_and(|mime| mime.starts_with("audio/")),
+        audio_only: no_picture
+            || played
+                .and_then(|p| crate::local::media_type(Path::new(&p)))
+                .is_some_and(|mime| mime.starts_with("audio/")),
         outdated: shown.outdated,
         chat: ChatStatus::parse(r.get::<_, Option<String>>("chat")?.as_deref()),
         chat_error: r.get("chat_error")?,
@@ -2167,7 +2172,8 @@ impl Db {
 
     /// Inserts a VOD, or returns the existing row if it was already added;
     /// with whether it's new to the library: inserted, or one removed with
-    /// its video added back with nothing of what it had (`clear_gone`).
+    /// its video added back with nothing of what it had (`clear_gone`). One
+    /// with an empty `thumbnail` is known to have none (`Vod::thumb`).
     pub fn add_vod(&self, info: &VodInfo) -> Result<(Vod, bool)> {
         if let Some(existing) = self.find_vod(&info.platform, &info.platform_id)? {
             if existing.listed {
@@ -2202,8 +2208,8 @@ impl Db {
         let id = self.atomically(|db| {
             let id = db.id_for_vod()?;
             db.conn.execute(
-                "INSERT INTO vods (id, platform, platform_id, url, title, channel, channel_login, channel_url, duration, thumbnail, published, started_at, status, added_at)
-                 VALUES (?13, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12)",
+                "INSERT INTO vods (id, platform, platform_id, url, title, channel, channel_login, channel_url, duration, thumbnail, thumb, published, started_at, status, added_at)
+                 VALUES (?13, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CASE ?9 WHEN '' THEN '' END, ?10, ?11, 'queued', ?12)",
                 params![
                     info.platform, info.platform_id, info.url, info.title, info.channel, info.channel_login, info.channel_url,
                     duration, info.thumbnail, info.published, info.started_at, now(), id

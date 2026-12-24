@@ -44,7 +44,7 @@ export interface Vod {
   source_path: string | null;
   /** A video kept to play here, from a site without an embed (crates/core `Vod::media`). */
   media: boolean;
-  /** What plays here is audio alone (by its file type): no picture to show. */
+  /** What plays here is audio alone (by its file type, or with no picture in it): none to show. */
   audio_only: boolean;
   /** Its download, begun and not finished, has a part file here, which Show in folder shows as it is (crates/core `Vod::partial`). */
   partial: boolean;
