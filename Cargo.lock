@@ -6685,6 +6685,7 @@ dependencies = [
  "unicode-segmentation",
  "ureq 3.5.0",
  "which",
+ "windows-sys 0.61.2",
  "zip 9.1.3",
 ]
 

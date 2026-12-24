@@ -43,3 +43,11 @@ zip = { version = "9.0.1", default-features = false, features = ["deflate"] }
 # Already in the build: stopping a tool's whole process group (tools::kill_tree).
 libc = "0.2.190"
 
+[target.'cfg(windows)'.dependencies]
+# Already in the build: what the app starts ends with it (tools.rs `job`).
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }

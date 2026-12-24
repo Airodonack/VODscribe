@@ -639,8 +639,71 @@ impl Tracked {
 }
 
 /// Tracks `child` (made by `command`) until the returned guard is dropped.
+/// On Windows it also ends with the app however that ends (`job`).
 pub fn track(child: &std::process::Child) -> Tracked {
+    #[cfg(windows)]
+    if let Some(app) = &*job::APP {
+        // (One that's over already can't be put in it.)
+        let _ = app.add(child);
+    }
     track_in(&TRACKED, child)
+}
+
+/// Windows' own way to end processes with the one that started them, which
+/// nothing has to run for: an update's installer ends the app at once, with
+/// none of its quit's work, and so do a crash and Task Manager. An encode
+/// that ran on held its file, and the same one asked again at the next start
+/// failed.
+#[cfg(windows)]
+mod job {
+    use std::io::{Error, Result};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::sync::LazyLock;
+
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+
+    /// What the processes this one tracks are in, and what those start: the
+    /// system closes it as this process ends, which ends them.
+    pub(super) static APP: LazyLock<Option<Job>> = LazyLock::new(|| {
+        Job::new().inspect_err(|e| eprintln!("What the app starts may outlive it, should it end at once: {e}")).ok()
+    });
+
+    /// Ends the processes in it once it's closed.
+    pub(super) struct Job(OwnedHandle);
+
+    impl Job {
+        fn new() -> Result<Job> {
+            // SAFETY: a plain call, with neither attributes nor a name.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return Err(Error::last_os_error());
+            }
+            // SAFETY: just made, and no one else's.
+            let job = Job(unsafe { OwnedHandle::from_raw_handle(handle) });
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: `limits` is what this kind of information is, of the
+            // size given, and is only read.
+            let set = unsafe {
+                SetInformationJobObject(
+                    job.0.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    size_of_val(&limits) as u32,
+                )
+            };
+            if set == 0 { Err(Error::last_os_error()) } else { Ok(job) }
+        }
+
+        pub(super) fn add(&self, child: &std::process::Child) -> Result<()> {
+            // SAFETY: a plain call; both handles are open while borrowed.
+            let added = unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) };
+            if added == 0 { Err(Error::last_os_error()) } else { Ok(()) }
+        }
+    }
 }
 
 fn track_in(registry: &'static std::sync::Mutex<Registry>, child: &std::process::Child) -> Tracked {

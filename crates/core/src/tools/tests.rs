@@ -89,6 +89,58 @@ fn quitting_doesnt_wait_for_a_stopped_process_no_one_waits_for() {
     assert!(took < std::time::Duration::from_millis(500), "the quit waited {took:?} for it");
 }
 
+/// On Windows what's tracked ends with the app however that ends (tools.rs
+/// `track`): at once, with nothing of `stop_tracked` run, as an update's
+/// installer ends it. An encode doesn't run on with its file held, which the
+/// same encode at the next start would fail on.
+#[cfg(windows)]
+#[test]
+fn what_is_tracked_ends_with_an_app_that_ends_at_once() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+    // This test runs itself twice more: as the app, which starts the encode
+    // and ends, and as the encode, which holds its file till it's ended.
+    const NAME: &str = "tools::tests::what_is_tracked_ends_with_an_app_that_ends_at_once";
+    const ROLE: &str = "VODSCRIBE_TEST_ROLE";
+    const FILE: &str = "VODSCRIBE_TEST_FILE";
+    let run = |role: &str, file: &Path| {
+        let mut run = command(&std::env::current_exe().unwrap());
+        run.args(["--exact", NAME]).env(ROLE, role).env(FILE, file);
+        run.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        run
+    };
+    // As ffmpeg has the file it writes: no one else may open it meanwhile.
+    let hold = |file: &Path| std::fs::File::options().write(true).share_mode(0).open(file);
+    let until = |done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        done()
+    };
+    let (role, file) = (std::env::var(ROLE).unwrap_or_default(), std::env::var_os(FILE).map(PathBuf::from));
+    match (role.as_str(), file) {
+        ("encode", Some(file)) => {
+            let held = std::cell::OnceCell::new();
+            assert!(until(&|| held.get().is_some() || hold(&file).is_ok_and(|f| held.set(f).is_ok())));
+            std::thread::sleep(Duration::from_secs(60));
+        }
+        ("app", Some(file)) => {
+            let encode = run("encode", &file).spawn().unwrap();
+            let _tracked = track(&encode);
+            let begun = until(&|| hold(&file).is_err());
+            std::process::exit(if begun { 0 } else { 1 });
+        }
+        _ => {
+            let dir = crate::TempDir::new("ends-at-once");
+            let file = dir.join("1.mp4.part");
+            std::fs::write(&file, b"").unwrap();
+            assert!(run("app", &file).status().unwrap().success(), "the encode didn't begin");
+            assert!(until(&|| hold(&file).is_ok()), "the encode ran on after the app");
+        }
+    }
+}
+
 /// Like the managed yt-dlp: a launcher whose child does the work. Once
 /// stopped, nothing more is written (tools.rs `kill_tree`: "Stops `child`
 /// and everything it started").
