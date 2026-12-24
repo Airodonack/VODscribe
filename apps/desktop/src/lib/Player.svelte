@@ -97,10 +97,16 @@
   /** Downloads its video and plays it as it comes in: the app's own player
    *  takes it from now (embed.ts), waiting where it hasn't come yet. */
   async function startDownload() {
+    cantStream = false;
     void videoDownloads.keep(vod.id);
     await tick();
-    if (canEmbed(vod)) activate(from);
+    activate(from);
   }
+  // Coming in, and none of it plays till it's all in: the app's own player
+  // streams only a video whose length is known (player.rs `so_far`), or it
+  // has said it can't stream this one (`activate`'s `failed`).
+  let cantStream = $state(false);
+  const onceIn = $derived(download && downloading !== undefined && (!vod.duration || cantStream));
 
   // Collapsing hides the video but keeps the player loaded; a jump reopens it.
   // In short mode (shortMode.svelte.ts) the player and the transcript take
@@ -139,19 +145,52 @@
   let active = $state(false);
   let host = $state<HTMLDivElement>();
   let player = $state.raw<EmbeddedPlayer | null>(null);
-  // A jump requested while the player is still loading, applied once it's ready.
-  let pending: { time: number; play: boolean } | null = null;
+  // What's asked of the player while there's none to take it: it's loading
+  // (`active`), or its video plays only once it's in (`onceIn`). Play, pause
+  // and jumps change it, and the player takes it as it comes.
+  let pending = $state.raw<{ time: number; play: boolean } | null>(null);
   let destroyed = false;
+  // Counts the players asked for: an older one, taken down as it loaded, has no say.
+  let asked = 0;
 
+  /** Starts the player at `time`. With none to start (a site without one, its
+   *  video not asked for), that's where Play starts it. */
   async function activate(time: number, play = true) {
     if (active) return;
+    from = time;
+    pending = canEmbed(vod) ? { time, play } : null;
+    if (!pending || onceIn) return;
     active = true;
+    error = null;
+    const mine = ++asked;
+    const gone = () => destroyed || mine !== asked;
+    // It didn't start, or its file can't go on: Play starts another, from
+    // where this one was (to be). Its video still coming in, it starts once
+    // that's in.
+    const failed = (e: unknown) => {
+      const wanted = pending ?? { time: player?.time() ?? time, play: play || !!player?.playing() };
+      stop(wanted.time);
+      error = e instanceof Error ? e.message : String(e);
+      if (!download || downloading === undefined) return;
+      cantStream = true;
+      pending = wanted;
+    };
+    const file = playsHere(vod);
     await tick();
-    if (!host || destroyed) return;
-    createPlayer(host, vod, time, play, (e) => (error = e))?.then(
+    if (gone()) return;
+    const making =
+      host &&
+      createPlayer(host, vod, time, play, (e) => {
+        if (gone()) return;
+        // A site's player may go on by itself, or at the next Play (embed.ts `videoPlayer`).
+        if (file && e !== null) failed(e);
+        else error = e;
+      });
+    if (!making) return stop(pending?.time ?? time);
+    making.then(
       (p) => {
         // Closed while loading: don't leave an invisible player running.
-        if (destroyed) return p.destroy();
+        if (gone()) return p.destroy();
         player = p;
         // Now, not at the next frame's reading: a strip shown for a frame would move what's under it.
         drawsCaptions = p.drawsCaptions?.() ?? false;
@@ -159,20 +198,51 @@
         // and speed it takes from what was set, playerPrefs.svelte.ts).
         if (firstMuted) p.volume?.setMuted(true);
         firstMuted = false;
-        if (pending) p.seek(pending.time, pending.play);
+        const wanted = pending ?? { time, play };
+        pending = null;
+        if (wanted.time !== time) p.seek(wanted.time, wanted.play);
+        if (wanted.play !== play && wanted.play !== p.playing()) p.togglePlay();
         const video = host?.querySelector("video, audio");
         video?.addEventListener("loadedmetadata", () => {
           if (video instanceof HTMLVideoElement && video.videoWidth === 0) detected = true;
         });
       },
-      (e) => (error = String(e)),
+      (e) => gone() || failed(e),
     );
+  }
+
+  /** Takes the player down, or the one loading: Play starts another at `time`. */
+  function stop(time: number) {
+    asked++;
+    if (player) firstMuted = player.volume?.muted() ?? false;
+    player?.destroy();
+    player = null;
+    active = false;
+    pending = null;
+    from = time;
+  }
+
+  // Its video in now, what waited for that starts; its download failed or
+  // stopped, Play asks for it again.
+  $effect(() => {
+    if (!pending || active || onceIn) return;
+    const { time, play } = pending;
+    untrack(() => activate(time, play));
+  });
+
+  /** Moves the playhead, playing there if `play`, else as it was, starting
+   *  the player if it isn't yet. */
+  function go(time: number, play: boolean) {
+    reading.at(time);
+    if (player) player.seek(time, play);
+    else if (pending) pending = { time, play: play || pending.play };
+    else activate(time, play);
   }
 
   // Opened by a jump (a search result or transcript line): start straight away.
   // Later jumps arrive as a new `at` object.
   let handled = untrack(() => at);
-  if (handled?.play && untrack(() => canEmbed(vod))) activate(handled.time);
+  untrack(() => handled?.play && activate(handled.time));
   // A file or a kept video opens in the app's own player at once, paused:
   // the stage shows the frame at the playhead, and Play starts from the
   // frames already decoded, with no wait. One VOD is open at a time, so
@@ -187,11 +257,8 @@
     handled = at;
     if (!at) return;
     const { time, play } = at;
-    from = time;
     collapsed = false;
-    if (!active) activate(time, play);
-    else if (player) player.seek(time, play);
-    else pending = { time, play };
+    untrack(() => go(time, play));
   });
 
   cuts.open(untrack(() => vod.id));
@@ -203,14 +270,21 @@
   /** Plays from `time` (a clip's play button), starting the player if it isn't yet. */
   function playFrom(time: number) {
     collapsed = false;
-    reading.at(time);
-    if (!active) activate(time);
-    else if (player) player.seek(time, true);
-    else pending = { time, play: true };
+    go(time, true);
   }
 
+  // Its clips are cut from its file once that's here (or downloaded again,
+  // once it's deleted).
+  const fromSite = $derived(!playsFromFile(vod));
+  $effect(() => {
+    const site = fromSite;
+    untrack(() => clips.open(vod.id, site));
+  });
+
   // A VOD whose video has just been downloaded switches to the app's own
-  // player, where it was and as it was (playing or not).
+  // player, where it was and as it was (playing or not). Its video deleted,
+  // it goes on in its site's only if it was playing: nothing of the site's
+  // loads before Play.
   let here = untrack(() => playsHere(vod));
   $effect(() => {
     const now = playsHere(vod);
@@ -218,17 +292,16 @@
     if (active && !player) return;
     if (now === here) return;
     here = now;
-    // Its clips are cut from the file now (or downloaded again, once it's deleted).
-    clips.open(vod.id, !playsFromFile(vod));
-    if (!active || !player) return;
+    // Till the new player says: not as the one before it did.
+    drawsCaptions = now;
+    // Nothing left to show here: neither the bar nor the keys to leave full screen with.
+    if (!canEmbed(vod)) fullscreen = false;
+    if (!player) return;
     const time = player.time();
     const play = player.playing();
-    firstMuted = player.volume?.muted() ?? false;
-    player.destroy();
-    player = null;
-    active = false;
+    stop(time);
     error = null;
-    activate(time, play);
+    if (now || play) untrack(() => activate(time, play));
   });
 
   // A VOD played in the app's own player shows its sound and speed on the
@@ -324,7 +397,8 @@
   const now = $derived(reading.now);
   // The chapter playing, named in the header where there's room for it.
   const chapterNow = $derived(cuts.isOf({ kind: "vod", id: vod.id }) ? cuts.chapterAt(now) : undefined);
-  const playing = $derived(reading.playing);
+  // (Asked to play and still loading, it plays, as far as the bar is concerned.)
+  const playing = $derived(player ? reading.playing : !!pending?.play);
   const fps = $derived(reading.fps);
   // The VOD's length as the site said, or as the player found when the site didn't say.
   const duration = $derived(vod.duration || playerDuration);
@@ -334,17 +408,14 @@
   });
 
   /** Moves the playhead, starting the player there (paused) if it isn't yet. */
-  function seekTo(time: number) {
-    reading.at(time);
-    if (player) player.seek(time, false);
-    else if (active) pending = { time, play: false };
-    else activate(time, false);
-  }
+  const seekTo = (time: number) => go(time, false);
 
   function togglePlay() {
     if (player) player.togglePlay();
-    else if (!active) activate(now);
+    else if (pending) pending = { ...pending, play: !pending.play };
+    else activate(from);
   }
+  const pause = () => (player ? player.playing() : pending?.play) && togglePlay();
 
   // What a pill hovered in the clip bar (ClipStrip.svelte) is of this VOD: a
   // clip's stretch, or what an edit plays of it; or, with neither, what the
@@ -616,7 +687,6 @@
       return;
     }
     // The selected mark (or the selection's edge): renamed, moved, taken away.
-    const pause = () => player?.playing() && player.togglePlay();
     if (markKey(e, { fps, length: duration, pause, seekTo })) {
       e.preventDefault();
       return;
@@ -628,21 +698,17 @@
       e.preventDefault();
       return;
     }
-    if (!active && is(e, "play.toggle")) {
-      activate(from);
-      e.preventDefault();
-      return;
-    }
     const p = player;
-    // No player yet (loading, or failed): only full screen is for us; Space
-    // and the arrows keep their usual meaning (a focused button, scrolling).
-    if (!p && !is(e, "fullscreen.toggle") && !(isEscape(e) && fullscreen)) return;
+    // No player, nor one loading (not played yet, or it failed): only Play,
+    // which starts it, and full screen are for us; the arrows keep their
+    // usual meaning (scrolling).
+    if (!p && !pending && !is(e, "play.toggle") && !is(e, "fullscreen.toggle") && !(isEscape(e) && fullscreen)) return;
     const done = transportKey(
       e,
       {
-        togglePlay: () => p?.togglePlay(),
+        togglePlay,
         // As every other move of the playhead: the time shown goes there at once.
-        seekBy: (s) => p && seekTo(Math.max(0, p.time() + s)),
+        seekBy: (s) => seekTo(Math.max(0, (p?.time() ?? pending?.time ?? 0) + s)),
         step: p?.step && ((n) => p.step!(n)),
         fullscreen,
         setFullscreen,
@@ -736,13 +802,13 @@
         {#if active}
           <div class="host" bind:this={host}></div>
         {:else if audioOnly}
-          <button class="poster bar" onclick={() => activate(from)} aria-label="Play {vod.title}">
-            <Icon name="play" size={16} /> Play from {formatTime(from)}
+          <button class="poster bar" onclick={togglePlay} aria-label="Play {vod.title}" disabled={!!pending?.play}>
+            <Icon name={pending?.play ? "download" : "play"} size={16} /> Play from {formatTime(from)}
           </button>
         {:else}
-          <button class="poster" onclick={() => activate(from)} aria-label="Play {vod.title}">
+          <button class="poster" onclick={togglePlay} aria-label="Play {vod.title}" disabled={!!pending?.play}>
             {#if vod.thumb}<Thumb name={vod.thumb} />{/if}
-            <span class="play"><Icon name="play" size={26} /></span>
+            <span class="play"><Icon name={pending?.play ? "download" : "play"} size={26} /></span>
           </button>
         {/if}
       </div>
@@ -815,7 +881,7 @@
       current={between ? stretch : null}
       ownPlayer={playsFromFile(vod)}
       pending={notIn}
-      onpause={() => player?.playing() && player.togglePlay()}
+      onpause={pause}
       onseek={seekTo}
     />
   {/if}
