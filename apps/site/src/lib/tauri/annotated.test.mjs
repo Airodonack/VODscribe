@@ -57,6 +57,16 @@ test("?src= takes the place of the host, the chat and waveform beside it, relati
   assert.equal(peaksBeside("https://dl.vodscribe.com/a/b.json?v=2"), "https://dl.vodscribe.com/a/b.peaks?v=2");
 });
 
+test("a ?src= that's no address is asked for as it is, for the page to say it couldn't be loaded", () => {
+  for (const src of ["http://%", "https://", "http://["])
+    assert.deepEqual(pickSource("twitch", "1", new URLSearchParams({ src }), PAGE), {
+      annotations: src,
+      chat: src,
+      peaks: src,
+      custom: true,
+    });
+});
+
 test("files dropped: the .chat.json is the chat, the other the annotations", () => {
   const a = { name: "v2901646294.json" };
   const c = { name: "v2901646294.chat.json" };
@@ -69,10 +79,10 @@ test("files dropped: the .chat.json is the chat, the other the annotations", () 
   assert.match(refused([]), /No file/);
 });
 
-test("the transcript in the demo's shape, keeping the words' starts and the lines' ends", () => {
+test("the transcript in the demo's shape, keeping the words' starts and ends and the lines' ends", () => {
   const segments = segmentsOf(annotations);
   assert.equal(segments.length, 4);
-  const [text, start, starts, end] = segments[1];
+  const [text, start, starts, end, , ends] = segments[1];
   assert.equal(text, "the pelican skip saves us eight seconds");
   assert.equal(start, 7);
   assert.equal(end, 14);
@@ -80,12 +90,16 @@ test("the transcript in the demo's shape, keeping the words' starts and the line
     starts,
     annotations.transcript.segments[1].words.map((w) => w.start),
   );
+  assert.deepEqual(
+    ends,
+    annotations.transcript.segments[1].words.map((w) => w.end),
+  );
   // Its speaker, where the file names one; none where it doesn't.
   assert.equal(segments[1][4], "airodonack");
-  assert.equal(segments[0].length, 4);
+  assert.equal(segments[0][4], undefined);
 });
 
-test("a line whose words don't match its text gets the nearest word's start for each", () => {
+test("a line whose words don't match its text gets the nearest word's start and end for each", () => {
   /** @param {string} text @param {import("desktop/lib/annotations.ts").AnnotatedWord[]} words */
   const one = (text, words) =>
     segmentsOf({
@@ -99,9 +113,12 @@ test("a line whose words don't match its text gets the nearest word's start for 
   ];
   assert.deepEqual(one("x y", words)[2], [10, 12]);
   assert.deepEqual(one("v w x y z", words)[2], [10, 11, 11, 12, 12]);
+  assert.deepEqual(one("x y", words)[5], [11, 13]);
   // Doubled spaces don't make empty words; no timed words, no starts (each the line's).
   assert.deepEqual(one("x  y", [])[0], "x y");
   assert.deepEqual(one("x  y", [])[2], []);
+  // Each is said somewhere in the line, as far as the file tells.
+  assert.deepEqual(one("x  y", [])[5], [13, 13]);
   // Lines come in time order.
   const out = segmentsOf({
     ...annotations,
@@ -143,6 +160,16 @@ test("the chat file as the chat commands give it", () => {
   for (const [value, said] of cases)
     assert.throws(() => chatOf(value), { message: `This chat file is too big: ${said}.` });
   assert.equal(chatOf([{ ...message, author: "é".repeat(10_000) }]).length, 1);
+});
+
+test("a chat file with a message that can't be read is refused, not left to break the page's search", () => {
+  const message = { time: 1, author: "Ada", parts: [{ type: "text", text: "hi" }] };
+  const emote = { type: "emote", name: "Pog", url: "https://example.com/pog.png" };
+  assert.equal(chatOf([{ ...message, parts: [...message.parts, emote] }]).length, 1);
+  for (const part of [null, "hi", {}, { type: "text" }, { type: "emote", url: emote.url }, { type: "gif", name: "a" }])
+    assert.throws(() => chatOf([message, { ...message, parts: [part] }]), {
+      message: "This isn't a VODscribe chat file: part of a message is neither text nor an emote.",
+    });
 });
 
 test("the library's one VOD", () => {

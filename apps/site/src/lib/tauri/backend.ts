@@ -21,7 +21,7 @@ import { authorSuggestions as suggest, searchLibrary, terms, type LibraryVod } f
 interface Word {
   text: string;
   start: number;
-  /** The demo's words have no ends: each ends where it starts. */
+  /** The demo's own words have no ends: each ends where it starts. */
   end: number;
   terms: string[];
 }
@@ -113,10 +113,10 @@ export async function reorder(ids: number[]) {
 /** The segments of VOD `vodId`: its page's, or the demo's file of them. */
 function segments(vodId: number): Promise<Indexed[]> {
   const indexed = (segs: Segment[]) =>
-    segs.map(([text, start, starts, end, speaker], i) => {
+    segs.map(([text, start, starts, end, speaker, ends], i) => {
       const words = text.split(" ").map((w, j) => {
         const at = starts[j] ?? start;
-        return { text: w, start: at, end: at, terms: terms(w) };
+        return { text: w, start: at, end: ends?.[j] ?? at, terms: terms(w) };
       });
       // Segment ids only need to be unique and stable within a visit.
       return { id: vodId * 100_000 + i, start, end: end ?? words.at(-1)?.start ?? start, text, words, speaker };
@@ -210,8 +210,10 @@ export async function chatWindows(vodId: number, ranges: [number, number][], cap
 
 export async function chatEmotes(vodId: number): Promise<[string, string][]> {
   const seen = new Map<string, string>();
-  for (const { line } of await chat(vodId)) for (const p of line.parts) if (p.type === "emote") seen.set(p.name, p.url);
-  return [...seen];
+  for (const { line } of await chat(vodId))
+    for (const p of line.parts) if (p.type === "emote" && !seen.has(p.name)) seen.set(p.name, p.url);
+  // By name, each with the first picture it came with, as the app lists them.
+  return [...seen].sort(([a], [b]) => (a < b ? -1 : 1));
 }
 
 /** For each list of terms, the [id, time] of messages with any of them as whole words, in order. */

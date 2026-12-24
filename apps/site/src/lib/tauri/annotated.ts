@@ -9,8 +9,15 @@ import type { ChatLine, Vod } from "desktop/lib/api.ts";
 import { LIMITS, count, hasLongText, utcSecond, type Annotations } from "desktop/lib/annotations.ts";
 import { DOWNLOAD_HOST } from "../downloads.ts";
 
-/** A line as the demo's transcripts have it: text, start, each word's start; and here, its end and speaker. */
-export type Segment = [text: string, start: number, wordStarts: number[], end?: number, speaker?: string];
+/** A line as the demo's transcripts have it: text, start, each word's start; and here, its end and speaker, and each word's end. */
+export type Segment = [
+  text: string,
+  start: number,
+  wordStarts: number[],
+  end?: number,
+  speaker?: string,
+  wordEnds?: number[],
+];
 
 /** The platforms a VOD page can be for. */
 export const PLATFORMS = ["twitch", "youtube", "kick"];
@@ -82,8 +89,13 @@ export function pickSource(
 ): Source | null {
   const src = search.get("src");
   if (src) {
-    const annotations = new URL(src, page).toString();
-    return { annotations, chat: chatBeside(annotations), peaks: peaksBeside(annotations), custom: true };
+    try {
+      const annotations = new URL(src, page).toString();
+      return { annotations, chat: chatBeside(annotations), peaks: peaksBeside(annotations), custom: true };
+    } catch {
+      // No address at all: it can't be fetched either, and the page says so of it (VodView.svelte).
+      return { annotations: src, chat: src, peaks: src, custom: true };
+    }
   }
   if (!PLATFORMS.includes(platform) || !id) return null;
   const path = `annotations/${encodeURIComponent(platform)}/${encodeURIComponent(storedId(platform, id))}`;
@@ -112,9 +124,11 @@ export function pickDropped<F extends { name: string }>(
 
 /**
  * The transcript in the demo's shape. A line's words are its text split on
- * spaces (the backend reads them so), each with its start: the file's words'
- * starts where they're as many, else the nearest word's by position (a
- * corrected line may have more or fewer words than were timed).
+ * spaces (the backend reads them so), each with its start and end: the file's
+ * words' where they're as many, else the nearest word's by position (a
+ * corrected line may have more or fewer words than were timed). A line with no
+ * timed words has no starts, and each of its words ends with it, as the app
+ * reads one.
  */
 export function segmentsOf(annotations: Annotations): Segment[] {
   return [...annotations.transcript.segments]
@@ -122,14 +136,19 @@ export function segmentsOf(annotations: Annotations): Segment[] {
     .map((seg) => {
       const tokens = seg.text.split(" ").filter(Boolean);
       const timed = seg.words ?? [];
-      const starts = !timed.length
+      const words = !timed.length
         ? []
         : tokens.length === timed.length
-          ? timed.map((w) => w.start)
-          : tokens.map((_, j) => timed[Math.round((j * (timed.length - 1)) / Math.max(1, tokens.length - 1))].start);
-      const line: Segment = [tokens.join(" "), seg.start, starts, seg.end];
-      if (seg.speaker) line.push(seg.speaker);
-      return line;
+          ? timed
+          : tokens.map((_, j) => timed[Math.round((j * (timed.length - 1)) / Math.max(1, tokens.length - 1))]);
+      return [
+        tokens.join(" "),
+        seg.start,
+        words.map((w) => w.start),
+        seg.end,
+        seg.speaker || undefined,
+        words.length ? words.map((w) => w.end) : tokens.map(() => seg.end),
+      ];
     });
 }
 
@@ -149,6 +168,13 @@ export function chatOf(value: unknown): ChatLine[] {
   if (value.some((m) => Array.isArray(m?.parts) && m.parts.length > LIMITS.parts))
     tooBig(`a message has more than ${count(LIMITS.parts)} parts`);
   if (hasLongText(value)) tooBig(`a text in it is longer than ${count(LIMITS.text)} characters`);
+  // As the app, which reads all of a file or none of it.
+  const reads = (part: { type?: unknown; text?: unknown; name?: unknown; url?: unknown } | null) =>
+    part?.type === "text"
+      ? typeof part.text === "string"
+      : part?.type === "emote" && typeof part.name === "string" && typeof part.url === "string";
+  if (value.some((m) => Array.isArray(m?.parts) && !m.parts.every(reads)))
+    throw new Error("This isn't a VODscribe chat file: part of a message is neither text nor an emote.");
   return value
     .filter((m) => typeof m?.time === "number" && Array.isArray(m?.parts))
     .sort((a, b) => a.time - b.time)

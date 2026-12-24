@@ -95,6 +95,31 @@ test("the page words a file with no format or no version as the app does", () =>
   assert.equal(refused({ format: ANNOTATIONS_FORMAT }), "This isn't a VODscribe annotations file: it has no version.");
 });
 
+test("the page refuses a file missing what the app can't read it without, and says what", () => {
+  const cases = /** @type {[(string | number)[], unknown, string][]} */ ([
+    [["source", "recorded_at"], 1760000000, "its recorded_at isn't a text"],
+    [["source", "title"], {}, "its title isn't a text"],
+    [["transcript", "segments", 0, "text"], undefined, "a line has no text"],
+    [["transcript", "segments", 0], null, "a line has no text"],
+    [["transcript", "segments", 0, "start"], "1", "a line has no start"],
+    [["transcript", "segments", 0, "words"], [null], "a word has no text"],
+    [["chapters", 0], null, "a chapter has no title"],
+    [["chapters", 0, "start"], null, "a chapter has no start"],
+    [["highlights", 0, "end"], undefined, "a highlight has no end"],
+    [["cast", 0, "name"], 5, "a cast member has no name"],
+    [["activity"], [{ start: 0, end: 5 }], "an activity has no kind"],
+  ]);
+  for (const [path, value, said] of cases)
+    assert.equal(refused(fileWith(path, value)), `This isn't a VODscribe annotations file: ${said}.`);
+  // What may be left out, or be null, still may.
+  const none = /** @type {[(string | number)[], unknown][]} */ ([
+    [["source", "recorded_at"], null],
+    [["source", "channel"], undefined],
+    [["transcript", "segments", 0, "words"], null],
+  ]);
+  for (const [path, value] of none) parseAnnotations(fileWith(path, value));
+});
+
 /**
  * annotations.rs `within_limits` ("The page's `withinLimits` (annotations.ts) is the same rule"): the limits are the app's,
  * each list and text one past its limit is refused in the app's words, at its limit it is read.

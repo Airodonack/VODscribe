@@ -148,9 +148,13 @@ const commands: Record<string, (args: Args) => unknown> = {
   set_timeline: ({ timeline: next }) => void (timeline = next as typeof timeline),
   // Clips are made in the app only; marks on the timeline last this visit.
   list_clips: () => [],
+  forget_gone_clips: () => {},
+  // The transcript is beside the player here: no captions over it.
+  captions: () => [],
   list_marks: ({ vodId }) => {
     seedMarks(vodId as number);
-    return marks.filter((m) => m.vod_id === vodId);
+    // In time order, as the app gives them.
+    return marks.filter((m) => m.vod_id === vodId).sort((a, b) => a.start - b.start || a.id - b.id);
   },
   // The cast's pictures come from the app's own server, unless the build names another.
   avatar_base: () => __AVATAR_BASE__,
