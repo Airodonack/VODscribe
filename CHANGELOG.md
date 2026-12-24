@@ -22,6 +22,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.
   - Drag pictures show the right frame. The picture of a stretch dragged from a .ts file could be from seconds later.
   - Deleted videos play black in edits. Where a piece's video was gone or still coming, the last picture stayed on the screen.
+  - A row's links follow the playhead. For the VOD that's open, the right-click menu's Open on its site and Copy link went to the start.
   - Videos added at launch keep thumbnails. A video added in the first moments after VODscribe started could lose the thumbnails shown when scrubbing its timeline.
   - Newly fetched video gets its thumbnails. Video that came in while a VOD's other thumbnails were being made had none until you pointed at it again.
   - Chapters in removed stretches still show. A chapter whose start was taken out of an edit with Remove now starts where the next piece begins.

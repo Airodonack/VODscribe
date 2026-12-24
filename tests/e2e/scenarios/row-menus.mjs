@@ -9,7 +9,8 @@
 // row and in its menu, beside Open on its site, Copy link and Refresh
 // details; the menu is
 // as wide as its longest item, and a click on the row closes it without
-// opening or picking the row. So has one
+// opening or picking the row. Open and paused 2 s in, the menu's Copy link
+// is to that moment. So has one
 // whose download is paused part way, for the part file as it is; with no
 // part file, neither, and the app says there's no file.
 
@@ -220,6 +221,32 @@ export default {
     log(
       `a downloaded site VOD's menu: ${siteItems.join(", ")}; as wide as its items, closed by a click on the row, which stays ${after}`,
     );
+
+    // The same VOD open, its playhead at 2 s: its menu's link is to there.
+    await app.openPaused(vod.id);
+    await app.toStart();
+    for (const s of [1, 2]) {
+      await app.key("ArrowRight", { shift: true });
+      await app.standsAt(s);
+    }
+    // What the page asks the clipboard to hold, noted as the command goes out.
+    await app.js(`
+      window.__copied = [];
+      const fetch = window.fetch;
+      window.fetch = (url, init) => {
+        const command = decodeURIComponent(String(url)).split("/").pop();
+        if (command === "plugin:clipboard-manager|write_text") window.__copied.push(JSON.parse(init.body).text);
+        return fetch(url, init);
+      };`);
+    await app.rowMenu(vod.id);
+    const openItems = await menu("VOD menu");
+    if (!openItems.includes("Copy link to this moment"))
+      throw new Error(`the open VOD's menu, 2 s in, has ${JSON.stringify(openItems)}, no Copy link to this moment`);
+    await pick("VOD menu", "Copy link");
+    const link = await until("the link copied", () => app.js(`return window.__copied.at(-1)`), 10_000);
+    if (new URL(link).searchParams.get("t") !== "2")
+      throw new Error(`the open VOD's menu, 2 s in, copied ${link}, not a link to 2 s`);
+    log(`the open VOD's menu, 2 s in, copied ${link}`);
 
     // A YouTube VOD whose transcription is paused while its audio downloads.
     // With no part file yet: no Show in folder, and the app says so if asked.

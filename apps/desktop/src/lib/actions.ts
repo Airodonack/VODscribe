@@ -8,16 +8,19 @@
 
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { untrack } from "svelte";
 import { api, type Edit, type Vod } from "./api";
 import { ask, choose } from "./ask";
+import { cuts } from "./cuts.svelte";
 import { edits } from "./edits.svelte";
 import type { MenuItem } from "./Menu.svelte";
-import { chaptersText, linksHaveTime, listed, siteName, watchUrl } from "./platform";
+import { chaptersText, listed, siteName, watchUrl } from "./platform";
 import { DELETE, REMOVE, removeVod } from "./removal.svelte";
 import { count } from "./selection.svelte";
 import { toast } from "./toasts.svelte";
 
-/** What the actions are of. A VOD's link is to `at` seconds in (its start if not given). */
+/** What the actions are of. A VOD's link is to `at` seconds in: if not given,
+ *  the playhead of the one open, any other's start. */
 export type Target = { kind: "vod"; vod: Vod; at?: number } | { kind: "edit"; edit: Edit };
 
 /** One action: a menu's item, with the name a surface finds it by. */
@@ -34,6 +37,10 @@ export type Hooks = {
   /** Told before a VOD goes: it may be the one open. */
   onremove?: (vodId: number) => void;
 };
+
+/** Where VOD `vod` is played to, if it's the one open. As it is now: a menu
+ *  that's open doesn't change as the VOD plays on. */
+const playedTo = (vod: Vod) => untrack(() => (cuts.vodId === vod.id ? cuts.now : 0));
 
 /** Whether `vod` has a file here, so its folder can be shown: a file's
  *  own, the video downloaded for a site's VOD (`media`), or its download
@@ -74,7 +81,7 @@ export async function copyChapters(chapters: { start: number; text: string | nul
 export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
   const out: Action[] = [];
   if (target.kind === "vod") {
-    const { vod, at = 0 } = target;
+    const { vod, at = playedTo(vod) } = target;
     if (hasFile(vod)) out.push({ id: "folder", label: "Show in folder", icon: "folder", run: () => showVodFile(vod) });
     // A site's VOD, its video downloaded or not, links to its site.
     if (vod.source_path === null) {
@@ -83,7 +90,8 @@ export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
       out.push({ id: "open", label: `Open on ${site}`, icon: "external", href, run: () => openUrl(href) });
       out.push({
         id: "copy",
-        label: linksHaveTime(vod.platform) && at > 0 ? "Copy link to this moment" : "Copy link",
+        // Some links can't say a time (Kick's, a Twitch clip's).
+        label: href !== watchUrl(vod, 0) ? "Copy link to this moment" : "Copy link",
         icon: "copy",
         run: () => copyVodLink(vod, at).then((done) => toast.show(done ? "Link copied" : "Couldn't copy the link")),
       });
