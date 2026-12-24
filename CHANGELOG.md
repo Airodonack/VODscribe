@@ -323,6 +323,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - The window always returns to VODscribe. Open Link, in the menu a right-click on a link opens, took it to the site, with no way back.
   - Titles being written are always kept. A chapter's title or a highlight's note was lost when you clicked another VOD, or closed the player, before pressing Enter.
   - Highlights show without chapters. With those before a VOD's first chapter hidden, a VOD with no chapters showed none of its highlights.
+  - Spaces no longer hide a speaker. One whose name in a VODscription's cast had a space around it had no colour, picture or card.
   - Moved marks in edits stay yours. A VODscription's chapter or highlight you moved in an edit still counted as imported, and was hidden with those.
   - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.

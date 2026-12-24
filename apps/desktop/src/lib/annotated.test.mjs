@@ -53,6 +53,12 @@ test("a speaker is found in the cast by name or alias, any case", () => {
   assert.equal(castIndex(cast, "mar"), 0);
   assert.equal(castIndex(cast, "M"), 0);
   assert.equal(castIndex(cast, " ADA "), 1);
+  const spaced = [{ name: "Bo ", aliases: [" B"], role: "guest" }];
+  assert.deepEqual(
+    ["Bo", "Bo ", "b"].map((n) => castIndex(spaced, n)),
+    [0, 0, 0],
+    "spaces around the cast's own names too",
+  );
 });
 
 /** annotated.ts `castIndex` ("-1 if none"). */
@@ -141,6 +147,8 @@ test("an activity's colour is by its kind, any case; another kind is gray", () =
   assert.equal(activityColor("something else"), "#8c8c86");
   assert.equal(activityColor("another"), activityColor("something else"));
   assert.equal(activityColor("toString"), "#8c8c86", "nothing but the table's own kinds");
+  assert.equal(activityColor("constructor"), "#8c8c86");
+  assert.equal(activityColor(" game"), ACTIVITY_COLORS.game);
 });
 
 /** annotated.ts `activityLabel` ("\"Game: Chess\", \"Just chatting\""). */
@@ -149,6 +157,8 @@ test("an activity reads as its kind, and its name when it has one", () => {
   assert.equal(activityLabel({ start: 0, end: 1, kind: "game", name: "Chess" }), "Game: Chess");
   assert.equal(activityLabel({ start: 0, end: 1, kind: "game", name: " Chess " }), "Game: Chess");
   assert.equal(activityLabel({ start: 0, end: 1, kind: "game", name: " " }), "Game");
+  assert.equal(activityLabel({ start: 0, end: 1, kind: " game", name: "Chess" }), "Game: Chess");
+  assert.equal(activityLabel({ start: 0, end: 1, kind: " ", name: "Chess" }), "Chess", "of no kind");
 });
 
 /** CHANGELOG 0.7.0 "Highlights show on the timeline." ("several close together show as one with how many"); `crowds`. */

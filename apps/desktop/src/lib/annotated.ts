@@ -23,11 +23,12 @@ export const ACTIVITY_COLORS: Record<string, string> = {
 
 const OTHER = "#8c8c86";
 
-/** The place in `cast` of whoever `name` is: by their name or one of their aliases, any case; -1 if none. */
+/** The place in `cast` of whoever `name` is: by their name or one of their aliases, any case, spaces around either aside; -1 if none. */
 export function castIndex(cast: CastMember[], name: string | null | undefined): number {
   const key = name?.trim().toLowerCase();
   if (!key) return -1;
-  return cast.findIndex((m) => m.name.toLowerCase() === key || m.aliases.some((a) => a.toLowerCase() === key));
+  const is = (n: string) => n.trim().toLowerCase() === key;
+  return cast.findIndex((m) => is(m.name) || m.aliases.some(is));
 }
 
 /** The colour of `name`'s lines, by their place in the cast; null for someone not in it. */
@@ -37,15 +38,17 @@ export function speakerColor(cast: CastMember[], name: string | null | undefined
 }
 
 /** An activity's colour, by its kind. */
-export const activityColor = (kind: string): string => ACTIVITY_COLORS[kind.toLowerCase()] ?? OTHER;
+export function activityColor(kind: string): string {
+  const key = kind.trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(ACTIVITY_COLORS, key) ? ACTIVITY_COLORS[key] : OTHER;
+}
 
 /** Words with their first letter a capital: "just chatting" → "Just chatting". */
 const sentence = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
-/** What an activity says on the timeline: "Game: Chess", "Just chatting". */
+/** What an activity says on the timeline: "Game: Chess", "Just chatting"; its name alone for one of no kind. */
 export function activityLabel(a: Activity): string {
-  const name = a.name?.trim();
-  return name ? `${sentence(a.kind)}: ${name}` : sentence(a.kind);
+  return [sentence(a.kind.trim()), a.name?.trim()].filter(Boolean).join(": ");
 }
 
 /** Whether a cast member is a text-to-speech voice (role "tts"): no one's channel, so never a link. */
