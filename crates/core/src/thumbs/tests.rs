@@ -208,6 +208,23 @@ fn removing_a_vods_thumbnail_leaves_the_others() {
     assert_eq!(kept(&dir), ["1.part", "12-5.webp", "notes.txt"]);
 }
 
+/// A picture that was being written when the app was killed goes once the
+/// VOD's is saved again, as it is at the next start, or with the VOD
+/// (thumbs.rs `save`: "One the app was killed while writing goes now";
+/// `remove`: "and any half written"): VOD 12's isn't VOD 1's or 2's.
+#[test]
+fn a_picture_half_written_when_the_app_was_killed_goes() {
+    let dir = crate::TempDir::new("thumbs-killed");
+    for name in ["12-5.part", "12-5.png", "1-5.part", "2-5.part", "12-mine.part"] {
+        fs::write(dir.join(name), JPEG).unwrap();
+    }
+    let new = save(&dir, 12, "jpg", JPEG).unwrap();
+    let new = new.as_str();
+    assert_eq!(kept(&dir), ["1-5.part", new, "12-5.png", "12-mine.part", "2-5.part"]);
+    remove(&dir, 1);
+    assert_eq!(kept(&dir), [new, "12-5.png", "12-mine.part", "2-5.part"]);
+}
+
 /// An image's kind is read from its first bytes (thumbs.rs `image_ext`).
 #[test]
 fn an_images_kind_is_read_from_its_bytes() {

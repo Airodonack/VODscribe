@@ -44,9 +44,11 @@ pub fn fetch(url: &str, dir: &Path, id: i64) -> Result<Option<String>> {
 
 /// Writes image `bytes` into `dir` as VOD `id`'s, `<id>-<stamp>.<ext>`, whole
 /// or not at all, and returns that file name. What the VOD had stays, for the
-/// caller to delete once the library names this one.
+/// caller to delete once the library names this one. One the app was killed
+/// while writing goes now: nothing names it.
 pub fn save(dir: &Path, id: i64, ext: &str, bytes: &[u8]) -> Result<String> {
     fs::create_dir_all(dir)?;
+    delete(dir, |name| half_written(name, id));
     // A fresh name each time, so the webview never shows a cached image for a
     // reused VOD id (SQLite can reuse the id of the last VOD removed).
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
@@ -60,16 +62,27 @@ pub fn save(dir: &Path, id: i64, ext: &str, bytes: &[u8]) -> Result<String> {
     Ok(name)
 }
 
-/// Deletes VOD `id`'s thumbnail, if any.
+/// Deletes VOD `id`'s thumbnail, if any, and any half written.
 pub fn remove(dir: &Path, id: i64) {
+    let of = id.to_string();
+    delete(dir, |name| mime(name).is_some() && name.split(['-', '.']).next() == Some(&of) || half_written(name, id));
+}
+
+/// Deletes the files in `dir` whose name is one of `these`.
+fn delete(dir: &Path, these: impl Fn(&str) -> bool) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if mime(&name).is_some() && name.split(['-', '.']).next() == Some(&id.to_string()) {
+        if these(&entry.file_name().to_string_lossy()) {
             let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+/// Whether `name` is VOD `id`'s thumbnail being written (`save`):
+/// "<id>-<stamp>.part".
+fn half_written(name: &str, id: i64) -> bool {
+    let stamp = name.strip_suffix(".part").and_then(|stem| stem.strip_prefix(&format!("{id}-")));
+    stamp.is_some_and(digits)
 }
 
 /// The extensions `image_ext` gives, each with its MIME type in `ext_mime`.
@@ -98,12 +111,15 @@ pub(crate) fn image_ext(bytes: &[u8]) -> Option<&'static str> {
 /// anything else (so the app serves nothing else as a thumbnail).
 pub fn mime(name: &str) -> Option<&'static str> {
     let (stem, ext) = name.split_once('.')?;
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     // "<id>-<stamp>", or "<id>" from before names were stamped.
     if !stem.split('-').all(digits) || stem.split('-').count() > 2 {
         return None;
     }
     IMAGE_EXTS.contains(&ext).then(|| ext_mime(ext))
+}
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[cfg(test)]
