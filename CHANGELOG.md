@@ -239,6 +239,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Short pieces trim by a frame. In an edit, dragging or nudging the edge of one shorter than half a second made it half a second long.
   - Dragged clips keep their real format. A clip still being made as you switched between MP4 and MOV could land under the other's name, and DaVinci Resolve could be given an MP4.
   - Dragging a pill takes that clip. With two clips of the same stretch in a VOD's clip bar, one of them changed in the editor, the later one dragged out gave the other's file.
+  - Hidden players no longer block clips. On a VOD from a site, a highlight dragged out of the window with the player hidden did nothing, and no clip could be made after it.
   - Clips dragged back land where dropped. On a Retina Mac or a scaled Linux screen, one dragged out of the window and back wasn't put where the pointer was.
   - Drops work after dragging clips out. Files and links dropped on the window were ignored while a clip dragged into another app was still being made or copied.
   - A failed drag spares an earlier one. Files still being made for the first drag were lost if the second shared a stretch with it and couldn't be made.

@@ -442,6 +442,8 @@
   // Clip (C): the stretch the playhead is in becomes a clip, a pill in the clip
   // bar. Hovering the button lights the stretch up on the timeline.
   let clipButton = $state<HTMLElement>();
+  /** The header's name of the VOD: always there, where the button isn't. */
+  let heading = $state<HTMLElement>();
   let clipHover = $state(false);
   const stretch = $derived(duration ? stretchAt(now, duration) : undefined);
 
@@ -644,11 +646,6 @@
     clips.answer(false);
   });
 
-  // The note is shown with the controls.
-  $effect(() => {
-    if (hidden) untrack(() => clips.answer(false));
-  });
-
   // Keyboard control for whichever player is open. Keys pressed while the
   // player's own iframe has focus go to that player instead. Which key does
   // what is the map's (keys.svelte.ts); Escape is always Escape.
@@ -744,7 +741,7 @@
   {below}
 >
   {#snippet head()}
-    <div class="info">
+    <div class="info" bind:this={heading}>
       <strong title={vod.title}>{vod.title}</strong>
       <span class="meta muted">
         <span class="platform {vod.platform}">{site}</span>
@@ -808,6 +805,19 @@
   {/snippet}
 </PlayerPanel>
 
+<!-- Up whenever a clip waits for its answer, as no other is made meanwhile
+     (clips.svelte.ts `make`): one can be asked for with no Clip button to show
+     it at, by a highlight pulled out of the window with the player hidden. -->
+<Popover
+  bind:open={() => !!clips.asking, (open) => !open && clips.answer(false)}
+  anchor={clipButton ?? heading}
+  label="Before downloading a clip"
+  width={340}
+  asks
+>
+  <PermissionNote action="Download clip" onanswer={(download, hide) => clips.answer(download, hide)} />
+</Popover>
+
 {#snippet stage()}
   {#if canEmbed(vod)}
     <div class="stage" class:collapsed={hidden} class:audio={audioOnly}>
@@ -842,17 +852,6 @@
       <!-- A site's player can't be drawn over: its captions show under it,
            a line kept for them (so nothing below moves as they change). -->
       <p class="caption-strip" aria-live="off">{stripCue}</p>
-    {/if}
-    {#if !hidden}
-      <Popover
-        bind:open={() => !!clips.asking, (open) => !open && clips.answer(false)}
-        anchor={clipButton}
-        label="Before downloading a clip"
-        width={340}
-        asks
-      >
-        <PermissionNote action="Download clip" onanswer={(download, hide) => clips.answer(download, hide)} />
-      </Popover>
     {/if}
   {:else if download}
     <div class="stage">
