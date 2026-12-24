@@ -53,15 +53,18 @@ fn as_given(path: &Path) -> (Vec<u8>, Option<u64>) {
     (std::fs::read(path).unwrap_or_default(), inode)
 }
 
-/// Edit `edit`'s video once it's rendered anew (another file than `before`).
+/// Edit `edit`'s video, another file than `before`, once the queue is done
+/// with its render: the edit is ready before `before` is let go of
+/// (`let_go_make`), so a look then would find that still there, whether it's
+/// to go or to stay.
 fn rendered(app: &TestApp, edit: i64, before: Option<&Path>) -> PathBuf {
-    let ready = || {
-        let now = crate::edits::made_now(app.handle());
-        let edit = app.db().edit(edit, now).unwrap().filter(|e| e.status == ClipStatus::Ready)?;
-        edit.file_path.map(PathBuf::from).filter(|f| Some(f.as_path()) != before && f.is_file())
-    };
-    vodscribe_core::testkit::eventually("the edit rendered", || ready().is_some());
-    ready().unwrap()
+    app.made(edit);
+    let now = crate::edits::made_now(app.handle());
+    let edit = app.db().edit(edit, now).unwrap().expect("the edit");
+    assert_eq!((edit.status, edit.error.as_deref()), (ClipStatus::Ready, None));
+    let video = PathBuf::from(edit.file_path.expect("its video"));
+    assert!(video.is_file() && Some(video.as_path()) != before, "not rendered anew: {}", video.display());
+    video
 }
 
 /// An edit of `vod`'s first 30 s, rendered, and its video shown where no
