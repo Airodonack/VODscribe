@@ -228,10 +228,21 @@ fn emit_vod_noting(app: &AppHandle, db: &Db, id: i64, note: Option<&str>) -> Cmd
 /// with it too (testkit.rs), on any library.
 fn open_at_start(app: &AppHandle, paths: &Paths) -> Option<Db> {
     erase::at_start(app, paths);
-    app.manage(choices::Kept::load(paths.choices()));
     // Before anything is written: a newer version's folders aren't this one's
     // to change, nor what's in them.
-    match vodscribe_core::newer::refused(paths) {
+    let mut refused = vodscribe_core::newer::refused(paths);
+    let mut had = Ok(());
+    if refused.is_err() {
+        // Perhaps as the folder lost its permissions, which this gives back
+        // (it changes nothing else that's there).
+        had = paths.ensure();
+        refused = vodscribe_core::newer::refused(paths);
+    }
+    app.manage(choices::Kept::load(paths.choices()));
+    if let Err(e) = had {
+        return no_folders(app, paths, e);
+    }
+    match refused {
         Ok(None) => {}
         Ok(Some(refused)) => {
             app.manage(recovery::Problem::refused(refused, paths.db()));
@@ -240,9 +251,7 @@ fn open_at_start(app: &AppHandle, paths: &Paths) -> Option<Db> {
         Err(e) => return will_not_open(app, paths, &e),
     }
     if let Err(e) = paths.ensure() {
-        eprintln!("The app's folders couldn't be had: {e}");
-        app.manage(recovery::Problem::no_folders(&e.into(), paths));
-        return None;
+        return no_folders(app, paths, e);
     }
     // Upgrades: drop models this version no longer uses.
     if model::is_installed(&paths.model_dir(), &model::CPU_MODEL) {
@@ -281,6 +290,13 @@ fn open_to_run(paths: &Paths) -> anyhow::Result<Db> {
 fn will_not_open(app: &AppHandle, paths: &Paths, e: &anyhow::Error) -> Option<Db> {
     eprintln!("The library couldn't be opened: {e:#}");
     app.manage(recovery::Problem::new(e, paths));
+    None
+}
+
+/// The same, as the app's folders can't be had: `e` says which.
+fn no_folders(app: &AppHandle, paths: &Paths, e: std::io::Error) -> Option<Db> {
+    eprintln!("The app's folders couldn't be had: {e}");
+    app.manage(recovery::Problem::no_folders(&e.into(), paths));
     None
 }
 

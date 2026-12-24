@@ -232,6 +232,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Unreadable layers are kept, not overwritten. Timeline layers that can't be read are set aside beside your library, and VODscribe says so.
   - Holding Backspace spares a layer's words. In the Timeline panel, held to clear a word being typed, it went on to delete those saved.
   - VODscribe starts with a damaged library. Damage past the start of the library's file kept its window from opening, or left the list empty; it now says so and can start a new one.
+  - VODscribe restores its folder's permissions. With its own folder closed to your account, no window opened.
   - VODscribe's folder can be another account's. When it could be written in but not made private, no window opened.
   - A full disk is named at start. VODscribe's window didn't open, or offered to start a new library; it now says to free up some space.
   - An unreachable library isn't replaced. For one linked to a drive that wasn't connected, or that your account can't read, VODscribe offered to start a new library.

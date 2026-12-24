@@ -586,16 +586,17 @@ impl Paths {
     /// Makes the folders the app always needs. An error names the one that
     /// can't be had.
     pub fn ensure(&self) -> std::io::Result<()> {
-        for dir in [self.root.clone(), self.local.clone(), self.bin(), self.models(), self.work(), self.thumbs()] {
-            std::fs::create_dir_all(&dir).map_err(|e| not_had(&dir, &e))?;
-        }
-        // The library is private to this user: other accounts can't list or read it.
+        let made = |dir: PathBuf| std::fs::create_dir_all(&dir).map_err(|e| not_had(&dir, &e));
+        [self.root.clone(), self.local.clone()].into_iter().try_for_each(made)?;
+        // The library is private to this user: other accounts can't list or
+        // read it. Before the folders in it, which couldn't be made or seen in
+        // one that this user had lost the permissions of.
         #[cfg(unix)]
         for dir in [&self.root, &self.local] {
             use std::os::unix::fs::PermissionsExt;
             keep_private(dir, |dir| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))?;
         }
-        Ok(())
+        [self.bin(), self.models(), self.work(), self.thumbs()].into_iter().try_for_each(made)
     }
 }
 

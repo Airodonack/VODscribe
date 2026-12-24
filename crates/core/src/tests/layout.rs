@@ -574,6 +574,27 @@ fn the_library_is_private_to_this_user() {
     }
 }
 
+/// A library's folder that lost its permissions has them again once the
+/// folders are made (lib.rs `ensure`), what's in it there and in reach.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_lost_its_permissions_gets_them_back() {
+    use std::os::unix::fs::PermissionsExt;
+    for lost in [0o500, 0o600, 0o000] {
+        let dir = TempDir::new("lost");
+        let paths = Paths::new(dir.join("data"));
+        paths.ensure().unwrap();
+        std::fs::write(paths.db(), b"a library").unwrap();
+        std::fs::set_permissions(&paths.root, std::fs::Permissions::from_mode(lost)).unwrap();
+        let had = paths.ensure();
+        let mode = std::fs::metadata(&paths.root).unwrap().permissions().mode() & 0o777;
+        // For the folder to be deleted, whatever it has.
+        std::fs::set_permissions(&paths.root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!((had.map_err(|e| e.to_string()), mode), (Ok(()), 0o700), "{lost:04o}");
+        assert_eq!(std::fs::read(paths.db()).unwrap(), b"a library", "{lost:04o}");
+    }
+}
+
 /// A folder that can't be made private, as another account's can't, is used
 /// as it is if it can be written in (lib.rs `keep_private`), nothing left in
 /// it; one that can't, as on a drive that may only be read, can't be had.

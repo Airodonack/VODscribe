@@ -247,6 +247,34 @@ fn the_window_needs_none_of_the_folders_that_are_away() {
     assert_eq!(super::web_folder(app.handle()), None);
 }
 
+/// A data folder that lost its permissions, though it's the user's own, gets
+/// them back before the start reads what's in it (lib.rs `open_at_start`):
+/// the library opens, and the choices kept there aren't taken for none, which
+/// the next one kept would write over them.
+#[cfg(unix)]
+#[test]
+fn a_data_folder_that_lost_its_permissions_opens_with_all_thats_in_it() {
+    use std::os::unix::fs::PermissionsExt;
+    for lost in [0o500, 0o000] {
+        let app = TestApp::new();
+        app.add_video_file("Day 3.mp4", 60.0);
+        app.invoke("keep_choice", json!({ "key": "volume", "value": "0.5" })).unwrap();
+        let folder = app.quit();
+        let paths = folder.paths();
+        let mode = |mode| std::fs::set_permissions(&paths.root, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(lost);
+        // Not `TestApp::on`, which reads the folder first, for its fakes.
+        let app = tauri::test::mock_app();
+        let db = crate::open_at_start(app.handle(), &paths);
+        // For the folder to be deleted, whatever it has.
+        mode(0o700);
+        let vods = db.map(|db| db.vods().unwrap().len());
+        assert_eq!(vods, Some(1), "{lost:04o}: the library didn't open");
+        let kept = crate::choices::kept_choices(app.state());
+        assert_eq!(kept.get("volume").map(String::as_str), Some("0.5"), "{lost:04o}: {kept:?}");
+    }
+}
+
 // A library marked for a newer version.
 
 /// The folder of an app that quit with one VOD in its library.
