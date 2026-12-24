@@ -223,7 +223,11 @@ impl KickVod {
         if (self.fails)(n) {
             return Reply::status(500);
         }
-        let sent = |m: &Value| m["created_at"].as_str().and_then(crate::chat::parse_time).unwrap_or(0.0);
+        // The moment, which Kick pages by though it says only the second.
+        let sent = |m: &mut Value| match m.as_object_mut().and_then(|m| m.remove(SENT)).and_then(|at| at.as_i64()) {
+            Some(at) => at,
+            None => (m["created_at"].as_str().and_then(crate::chat::parse_time).unwrap_or(0.0) * 1e6).round() as i64,
+        };
         let mut older: Vec<(i64, Value)> = self
             .history
             .iter()
@@ -233,7 +237,7 @@ impl KickVod {
                 if m.get("id").is_none() {
                     m["id"] = json!(format!("{}-{i}", self.channel));
                 }
-                ((sent(&m) * 1e6).round() as i64, m)
+                (sent(&mut m), m)
             })
             .filter(|(at, _)| *at < cursor)
             .collect();
@@ -246,14 +250,15 @@ impl KickVod {
 }
 
 /// A message as Kick's chat history gives it: sent at `at` (Unix seconds,
-/// to the microsecond) by `sender`, in Kick's green.
+/// of which Kick says the whole ones) by `sender`, in Kick's green.
 pub fn kick_message(at: f64, sender: &str, content: &str) -> Value {
-    let whole = at.floor();
-    let micros = ((at - whole) * 1e6).round() as i64;
-    let sent = crate::db::utc_time(whole).replace('Z', &format!(".{micros:06}Z"));
-    json!({ "content": content, "created_at": sent,
+    json!({ "content": content, "created_at": crate::db::utc_time(at.floor()), SENT: (at * 1e6).round() as i64,
         "sender": { "username": sender, "identity": { "color": "#53FC18" } } })
 }
+
+/// Where a `kick_message` keeps the moment it was sent, in microseconds, for
+/// `KickVod` to page by; not in what it answers.
+const SENT: &str = "sent";
 
 impl Net {
     /// Twitch's GraphQL API has VOD `id`'s chat (its number, without
@@ -313,8 +318,11 @@ impl Net {
             vod.playlist("360p30")
         );
         self.serves(&vod.master(), master);
-        let date =
-            vod.started.map_or(String::new(), |at| format!("#EXT-X-PROGRAM-DATE-TIME:{}\n", crate::db::utc_time(at)));
+        let date = vod.started.map_or(String::new(), |at| {
+            let millis = ((at - at.floor()) * 1e3).round() as i64;
+            let whole = crate::db::utc_time(at.floor()).replace('Z', &format!(".{millis:03}Z"));
+            format!("#EXT-X-PROGRAM-DATE-TIME:{whole}\n")
+        });
         for quality in ["1080p60", "360p30"] {
             self.serves(&vod.playlist(quality), format!("#EXTM3U\n{date}#EXTINF:10.000,\n0.ts\n"));
         }

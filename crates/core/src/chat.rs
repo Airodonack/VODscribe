@@ -476,9 +476,10 @@ fn host(url: &str) -> &str {
 // of 25. The history is the whole channel's, so the VOD's span is worked out
 // from when it started (see `kick::chat_origin`) and its length.
 
-// Each slice pages back from its end, saved as it goes with its next page's
-// cursor as its position: a page holds only messages older than its cursor, so
-// carrying on from it repeats none.
+// Each slice pages back from its end, saved as it goes, a whole second at a
+// time, with the end of the second it hasn't all of as its position: a page
+// holds only messages older than its cursor, so carrying on from it repeats
+// none.
 
 /// A Kick history page: (Unix time, id, message with time 0, and for a
 /// celebration, when its sub happened), and the cursor for the page before it.
@@ -517,11 +518,22 @@ fn kick_into(
     on_progress: &mut dyn FnMut(f64),
 ) -> Result<()> {
     let end = start + duration;
-    // Slice i covers [from, to) in Unix time; the last one includes the end.
-    let bounds =
-        |i: usize| (start + duration * i as f64 / slices as f64, start + duration * (i + 1) as f64 / slices as f64);
+    // Slice i covers [from, to) in Unix time, in whole seconds: Kick says only
+    // the second a message was sent in, but pages by the moment. The last one
+    // includes the end.
+    let at = |i: usize| (start + duration * i as f64 / slices as f64).floor();
+    let bounds = |i: usize| (at(i), if i + 1 == slices { end } else { at(i + 1) });
     let positions = match store.resume()? {
-        Some(p) if p.len() == slices => p,
+        Some(p) if p.len() == slices => {
+            // Before 0.7.4 a slice began partway through a second, and the one
+            // before it kept what was sent up to there, which comes again.
+            for (i, &from) in p.iter().enumerate() {
+                if from != DONE_BACKWARD {
+                    store.drop_range(bounds(i).0 - start, (from / 1e6).floor() - start)?;
+                }
+            }
+            p
+        }
         _ => {
             store.clear()?;
             (0..slices).map(|i| bounds(i).1 * 1e6).collect()
@@ -535,31 +547,54 @@ fn kick_into(
         let last = slice + 1 == slices;
         let mut cursor = from as i64;
         let mut seen = HashSet::new();
+        // The oldest second's messages, newest first and each with when it was
+        // sent, held until the page before brings the rest of that second.
+        let mut held: Vec<(f64, ChatMessage)> = Vec::new();
         loop {
             let (messages, next) = retrying(stop, || page(cursor, stop))?;
             let mut oldest = (cursor as f64 / 1e6).min(hi);
-            let mut keep = Vec::new();
             for (at, id, msg, subbed_at) in messages {
-                oldest = oldest.min(at);
+                oldest = oldest.min(at.floor());
                 if at >= lo && (at < hi || last && at <= end) && seen.insert(id) {
-                    let event_time = subbed_at.map(|t| t - start);
-                    keep.push(ChatMessage { time: at - start, event_time, at: Some(at), ..msg });
+                    held.push((at, ChatMessage { event_time: subbed_at.map(|t| t - start), ..msg }));
                 }
             }
             let progress = ((hi - oldest) / (hi - lo)).clamp(0.0, 1.0);
             // Stop at the slice's start, or when the history runs out or stops moving back.
             match next {
                 Some(next) if next < cursor && oldest >= lo => {
-                    send(Fetched { slice, messages: keep, position: next as f64, progress });
+                    let (now, later) = held.into_iter().partition(|(at, _)| at.floor() > oldest);
+                    held = later;
+                    let held_to = held.iter().fold(next as f64, |to, (at, _)| to.max((at.floor() + 1.0) * 1e6));
+                    let position = held_to.min(hi * 1e6);
+                    send(Fetched { slice, messages: in_their_seconds(now, start, end), position, progress });
                     cursor = next;
                 }
                 _ => {
-                    send(Fetched { slice, messages: keep, position: DONE_BACKWARD, progress: 1.0 });
+                    let messages = in_their_seconds(held, start, end);
+                    send(Fetched { slice, messages, position: DONE_BACKWARD, progress: 1.0 });
                     return Ok(());
                 }
             }
         }
     })
+}
+
+/// Kick's messages, newest first and each with when it was sent, at their
+/// times in a VOD from `start` to `end` (Unix seconds). Kick says only the
+/// second, in the order they were sent: those of one second are put at even
+/// steps through it (what of it is in the VOD), so that their times say the
+/// order too.
+fn in_their_seconds(mut sent: Vec<(f64, ChatMessage)>, start: f64, end: f64) -> Vec<ChatMessage> {
+    for second in sent.chunk_by_mut(|(a, _), (b, _)| a == b) {
+        let (from, to) = (second[0].0.max(start), (second[0].0.floor() + 1.0).min(end));
+        let step = (to - from) / second.len() as f64;
+        for (i, (_, msg)) in second.iter_mut().rev().enumerate() {
+            let at = from + step * i as f64;
+            (msg.time, msg.at) = (at - start, Some(at));
+        }
+    }
+    sent.into_iter().map(|(_, msg)| msg).collect()
 }
 
 /// A history page (see `KickPage`).

@@ -86,6 +86,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Escape keeps the search's words. In the search box it emptied the box and left the results, and the words couldn't be cleared.
   - Stalled chats no longer block others. A chat whose site went quiet halfway, as when the computer slept, kept every other VOD's from coming until the next start.
   - Kick chats stay in time. When Kick failed for a moment as a chat began, the whole chat could end up a few seconds early, or not come at all.
+  - Kick chats read in order. Messages sent in the same second were shown newest first. Chats fetched before stay as they are.
+  - Long Kick chats lose no messages. Those of a second could be missing in up to three places of a VOD over 20 minutes long, and at its start.
   - Refused YouTube chats keep Try again. One YouTube wouldn't give, showing a consent page instead, counted as fetched with no messages, and what was fetched before was lost.
   - Late chat replays can be fetched. A stream or a Twitch clip added before its site had the chat ready said No chat replay for good; now Try again is beside it.
   - Chat keeps its 7TV emotes. When 7TV, BetterTTV or FrankerFaceZ refused for a moment, a channel's emotes showed as words for a day.

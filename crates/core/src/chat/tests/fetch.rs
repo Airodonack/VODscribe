@@ -129,21 +129,21 @@ fn fetched(info: &VodInfo, db: &Mutex<Db>, id: i64) -> Result<bool> {
     fetched_with_progress(info, db, id, &AtomicBool::new(false)).0
 }
 
-/// VOD `id`'s chat in the library: each message's time (to the
-/// microsecond, as Kick's are) and text, in time order.
+/// VOD `id`'s chat in the library: each message's second (all Kick says of
+/// when, here in microseconds) and text, in time order.
 fn kept(db: &Mutex<Db>, id: i64) -> Vec<(i64, String)> {
     let lines = db.lock().unwrap().chat(id).unwrap();
     in_time_order(lines.iter().map(|l| ChatMessage { parts: l.parts.clone(), ..message(l.time, "", 0.0) }))
 }
 
-/// Every message of `all`: its time (to the microsecond) and text, in time order.
+/// Every message of `all`: its second and text, in time order.
 fn every(all: &[(String, ChatMessage)]) -> Vec<(i64, String)> {
     in_time_order(all.iter().map(|(_, m)| m.clone()))
 }
 
-/// Messages' times and texts, by time, then text ("message 9" before "message 10").
+/// Messages' seconds and texts, by second, then text ("message 9" before "message 10").
 fn in_time_order(messages: impl Iterator<Item = ChatMessage>) -> Vec<(i64, String)> {
-    let mut out: Vec<(i64, String)> = messages.map(|m| (us(m.time), m.text())).collect();
+    let mut out: Vec<(i64, String)> = messages.map(|m| (us(m.time.floor()), m.text())).collect();
     out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(&b.1)));
     out
 }
@@ -280,8 +280,7 @@ fn a_chat_fetched_in_slices_has_every_message_once() {
     assert_eq!(kept(&db, id), every(&all), "Kick");
 }
 
-/// A Kick message sent at the VOD's very end is kept (chat.rs `kick_into`: "Slice i covers [from, to) in Unix time;
-/// the last one includes the end").
+/// A Kick message sent at the VOD's very end is kept (chat.rs `kick_into`: "The last one includes the end").
 #[test]
 #[ignore = "disagreement: the last slice is first asked for messages older than the VOD's end, so one at the end is never asked for"]
 fn a_kick_message_at_the_vods_very_end_is_kept() {
@@ -303,13 +302,13 @@ fn a_kick_message_at_the_vods_very_end_is_kept() {
 /// in the background, shows as it arrives").
 #[test]
 fn a_chat_is_kept_as_it_arrives() {
-    // 1,000 messages, 25 to a page: the 21st page waits.
+    // 1,000 messages, 25 to a page: the 22nd page waits.
     let all = spread(1000, 500.0);
     let (vod, history) = kick_of_own(500.0, &all);
     let net = Net::new();
     net.kick_vod(&vod);
     let later = Gate::new();
-    net.holds(&format!("{history}{}", cursor_at(&all[500].1)), &later);
+    net.holds(&format!("{history}{}", cursor_at(&all[475].1)), &later);
     let info = kick_vod(&vod, 500.0);
     let (db, id) = library_of(&info);
     let (told, saves) = mpsc::channel();
@@ -426,6 +425,123 @@ fn a_kick_fetch_stops_at_the_vods_start() {
     assert_eq!(count(&db, id), 1);
 }
 
+// Kick's seconds.
+
+/// The texts of VOD `id`'s chat, in the order the library gives it.
+fn read_in_order(db: &Mutex<Db>, id: i64) -> Vec<String> {
+    let lines = db.lock().unwrap().chat(id).unwrap();
+    lines.into_iter().map(|l| ChatMessage { parts: l.parts, ..message(0.0, "", 0.0) }.text()).collect()
+}
+
+/// Messages sent at `times` into the VOD, in time order, each saying which it is.
+fn sent_at(mut times: Vec<f64>) -> Vec<(String, ChatMessage)> {
+    times.sort_by(f64::total_cmp);
+    let sent = |(n, time): (usize, f64)| (format!("{n}"), message(time, &format!("message {n}"), FAKE_START + time));
+    times.into_iter().enumerate().map(sent).collect()
+}
+
+/// The texts of `all`, in its order.
+fn texts(all: &[(String, ChatMessage)]) -> Vec<String> {
+    all.iter().map(|(_, m)| m.text()).collect()
+}
+
+/// A Kick chat reads in the order it was written, also within a second, which is all Kick says of when, and where a
+/// page ends partway through one, or the fetch stopped there and was carried on; each message is in its own second
+/// (CHANGELOG.md, 0.2.0: "the chat replay sits beside the transcript, each line with the messages sent while it was
+/// said"; chat.rs `in_their_seconds`: "so that their times say the order too").
+#[test]
+fn a_kick_chat_reads_in_the_order_it_was_written() {
+    // 25 to a page: ten a second in one slice, and 40 in three seconds now and then in four.
+    let bursts = (0..3000).map(|n| (n / 40) as f64 * 32.0 + (n % 40) as f64 * 0.07).collect();
+    for (all, duration) in [(spread(1000, 100.0), 100.0), (sent_at(bursts), 2400.0)] {
+        let n = own();
+        let (vod, _) = kick_numbered(n, duration, &all);
+        let info = kick_vod(&vod, duration);
+        let net = Net::new();
+        net.kick_vod(&vod);
+        let (db, id) = library_of(&info);
+        assert!(fetched(&info, &db, id).unwrap());
+        drop(net);
+        assert!(read_in_order(&db, id) == texts(&all), "{duration} s: not in order");
+        assert_eq!(kept(&db, id), every(&all), "{duration} s");
+
+        // Stopped at each of a few places, then carried on.
+        for pages in 11..14 {
+            let (db, id) = library_of(&info);
+            let net = Net::new();
+            net.kick_vod(&kick_numbered(n, duration, &all).0.failing(move |n| n >= pages));
+            assert!(fetched(&info, &db, id).is_err());
+            drop(net);
+            let net = Net::new();
+            net.kick_vod(&vod);
+            assert!(fetched(&info, &db, id).unwrap());
+            assert!(read_in_order(&db, id) == texts(&all), "{duration} s, carried on after {pages} pages");
+        }
+    }
+}
+
+/// A long Kick VOD whose start and slices' ends fall within a second has every message once, also those sent in these
+/// seconds, none before its start or after its end (chat.rs `kick_into`: "Slice i covers [from, to) in Unix time, in
+/// whole seconds"; CHANGELOG.md, 0.3.0: "Kick and Twitch chats download 3 to 5 times faster.").
+#[test]
+fn a_kick_chat_loses_nothing_where_its_slices_meet() {
+    // Started at …00.45 s and 2401.8 s long: the slices meet at …00.90, …01.35 and …01.80 s.
+    let (late, duration) = (0.45, 2401.8);
+    let mut times: Vec<f64> = (0..1000).map(|n| n as f64 * 2.4).collect();
+    for edge in [600.45, 1200.9, 1801.35] {
+        times.extend([-0.2, -0.05, 0.0, 0.04, 0.09, 0.15].map(|by| edge + by));
+    }
+    times.extend([0.2, 0.5, 0.6, 2401.4, 2401.7]);
+    let all = sent_at(times);
+    let sent: Vec<_> =
+        all.iter().map(|(id, m)| (id.clone(), ChatMessage { time: m.time + late, ..m.clone() })).collect();
+    let (vod, _) = kick_of_own(duration, &sent);
+    let vod = vod.started(FAKE_START + late);
+    let net = Net::new();
+    net.kick_vod(&vod);
+    let info = kick_vod(&vod, duration);
+    let (db, id) = library_of(&info);
+    assert!(fetched(&info, &db, id).unwrap());
+    let read = read_in_order(&db, id);
+    assert_eq!(read.len(), all.len());
+    assert!(read == texts(&all), "not in order");
+    let lines = db.lock().unwrap().chat(id).unwrap();
+    for (line, (_, m)) in lines.iter().zip(&all) {
+        assert!(
+            (line.time - m.time).abs() < 1.0 && (0.0..=duration).contains(&line.time),
+            "{} for {}",
+            line.time,
+            m.time
+        );
+    }
+}
+
+/// A fetch 0.7.3 left unfinished ends with every message once: it kept what was sent up to where a slice ended, partway
+/// through a second (chat.rs `kick_into`: "the one before it kept what was sent up to there, which comes again").
+#[test]
+fn a_kick_fetch_an_older_version_began_has_each_message_once() {
+    // Slices of 600.45 s; the first done, the others not begun.
+    let duration = 2401.8;
+    let mut times: Vec<f64> = (0..1000).map(|n| n as f64 * 2.4).collect();
+    times.extend([600.1, 600.4, 600.44, 600.46, 600.7, 600.9]);
+    let all = sent_at(times);
+    let (vod, _) = kick_of_own(duration, &all);
+    let net = Net::new();
+    net.kick_vod(&vod);
+    let info = kick_vod(&vod, duration);
+    let (db, id) = library_of(&info);
+    let first: Vec<ChatMessage> = all
+        .iter()
+        .rev()
+        .filter(|(_, m)| m.time < 600.45)
+        .map(|(_, m)| ChatMessage { time: m.time.floor(), ..m.clone() })
+        .collect();
+    let ends = [2.0, 3.0, 4.0].map(|n| (FAKE_START + 600.45 * n) * 1e6);
+    db.lock().unwrap().add_chat(id, &first, &[&[DONE_BACKWARD][..], &ends].concat()).unwrap();
+    assert!(fetched(&info, &db, id).unwrap());
+    assert_eq!(kept(&db, id), every(&all));
+}
+
 // Carrying on where a fetch stopped.
 
 /// A chat whose fetch stops partway, the network failing, keeps what came in, and where each slice got to, on Twitch
@@ -532,13 +648,13 @@ fn a_kick_fetch_carries_on_where_it_stopped() {
 /// (chat.rs `ChatStore`: "so one that's interrupted (quitting, a network error) carries on from there").
 #[test]
 fn a_chats_fetch_stopped_carries_on_from_there() {
-    // 1,000 messages, 25 to a page: stopped while the 21st page is asked.
+    // 1,000 messages, 25 to a page: stopped while the 22nd page is asked.
     let all = spread(1000, 500.0);
     let (vod, history) = kick_of_own(500.0, &all);
     let net = Net::new();
     net.kick_vod(&vod);
     let later = Gate::new();
-    net.holds(&format!("{history}{}", cursor_at(&all[500].1)), &later);
+    net.holds(&format!("{history}{}", cursor_at(&all[475].1)), &later);
     let info = kick_vod(&vod, 500.0);
     let (db, id) = library_of(&info);
     let stop = AtomicBool::new(false);
@@ -552,30 +668,31 @@ fn a_chats_fetch_stopped_carries_on_from_there() {
     drop(net);
     assert!(count(&db, id) >= 500, "what came in kept");
 
-    // The last 500: 20 pages, and the one past the VOD's start.
+    // The last 475, and what of the second they end in wasn't kept: 20 pages, and the one past the VOD's start.
     let net = Net::new();
     let rest = counting(&net, &history);
     net.kick_vod(&vod);
     assert!(fetched(&info, &db, id).unwrap());
     assert_eq!(kept(&db, id), every(&all));
     let rest = rest.load(Ordering::Relaxed);
-    assert!(rest <= 21, "{rest} pages asked for the last 500 messages");
+    assert!(rest <= 21, "{rest} pages asked for the last 475 messages");
 }
 
 /// A chat's fetch stopped, as quitting stops it, ends though the site has more to give (chat.rs `in_slices`: "A slice
 /// failing (or `cancel`) stops the others"; `ChatStore`: "one that's interrupted (quitting, a network error)").
 #[test]
 fn a_chats_fetch_stopped_ends_though_the_site_has_more() {
-    // A history that never runs out: each page one message a microsecond before its cursor.
+    // A history far longer than the test: each page one message a hundredth of a second before its cursor.
     let (vod, history) = kick_of_own(500.0, &[]);
     let net = Net::new();
     let asked = counting(&net, &history);
     let pages = history.clone();
     net.replies(&history, move |request| {
         let cursor: i64 = request.url.strip_prefix(&pages)?.parse().ok()?;
-        let mut said = sites::kick_message((cursor - 1) as f64 / 1e6, "v", "more");
+        let before = cursor - 10_000;
+        let mut said = sites::kick_message(before as f64 / 1e6, "v", "more");
         said["id"] = json!(cursor.to_string());
-        Some(Reply::json(&json!({ "data": { "messages": [said], "cursor": (cursor - 1).to_string() } })))
+        Some(Reply::json(&json!({ "data": { "messages": [said], "cursor": before.to_string() } })))
     });
     net.kick_vod(&vod);
     let info = kick_vod(&vod, 500.0);
@@ -583,11 +700,11 @@ fn a_chats_fetch_stopped_ends_though_the_site_has_more() {
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
         let fetching = s.spawn(|| fetched_with_progress(&info, &db, id, &stop).0);
-        eventually("pages asked", || asked.load(Ordering::Relaxed) >= 10);
+        eventually("pages asked", || asked.load(Ordering::Relaxed) >= 210);
         stop.store(true, Ordering::Relaxed);
         assert!(fetching.join().unwrap().is_err_and(|e| crate::is_canceled(&e)));
     });
-    assert!(count(&db, id) >= 9, "what came in kept");
+    assert!(count(&db, id) >= 100, "what came in kept");
 }
 
 /// What `fetching` ends with, `let_go` letting go of what the site holds first. One still going after five seconds
@@ -738,7 +855,7 @@ fn an_import_overtakes(
         held.open();
         fetching.join().unwrap()
     });
-    assert_eq!(kept(db, id), [(us(2.5), "first!".to_string())], "stopped: {stopped}");
+    assert_eq!(kept(db, id), [(us(2.0), "first!".to_string())], "stopped: {stopped}");
     assert_eq!(slices_kept(db, id), None, "stopped: {stopped}");
     assert!(fetched.is_err_and(|e| crate::is_canceled(&e)), "stopped: {stopped}");
 }
@@ -997,7 +1114,8 @@ fn a_page_refused_five_times_stops_the_fetch_saying_why() {
     drop(net);
     assert_eq!(format!("{e:#}"), "web.kick.com answered 500 when asked for the chat.");
     assert_eq!(asked.load(Ordering::Relaxed), 10 + 5, "Kick: the 11th asked five times");
-    assert_eq!(count(&db, id), 250, "Kick: the ten pages kept");
+    let partial = count(&db, id);
+    assert!((240..=250).contains(&partial), "Kick: the ten pages kept, but for the second they end in: {partial}");
     let net = Net::new();
     net.kick_vod(&vod);
     assert!(fetched(&info, &db, id).unwrap());
