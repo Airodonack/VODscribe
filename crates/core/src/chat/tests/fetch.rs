@@ -6,7 +6,7 @@
 use super::*;
 use crate::db::{Db, LibraryChat, SearchFilter};
 use crate::testkit::sites::{self, KickVod, TwitchChat};
-use crate::testkit::{Gate, Net, Reply, TempDir, eventually, yt_dlp};
+use crate::testkit::{Gate, Net, Reply, Request, TempDir, eventually, yt_dlp};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -588,6 +588,133 @@ fn a_chats_fetch_stopped_ends_though_the_site_has_more() {
         assert!(fetching.join().unwrap().is_err_and(|e| crate::is_canceled(&e)));
     });
     assert!(count(&db, id) >= 9, "what came in kept");
+}
+
+/// What `fetching` ends with, `let_go` letting go of what the site holds first. One still going after five seconds
+/// fails the test, saying `what`.
+fn ended<T>(fetching: std::thread::ScopedJoinHandle<'_, T>, what: &str, let_go: impl FnOnce()) -> T {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while !fetching.is_finished() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let in_time = fetching.is_finished();
+    let_go();
+    let result = fetching.join().unwrap();
+    assert!(in_time, "still going: {what}");
+    result
+}
+
+/// A chat's fetch stopped, as removing its VOD stops it, ends while the site still hasn't answered, whatever it was
+/// asked: the next VOD's chat waits for it (CHANGELOG.md, 0.3.0: "removing the VOD stops it."; chat.rs `api`: "`cancel`
+/// ends it, whether it waits its turn or for the site"; chats.rs: "fetched one VOD at a time").
+#[test]
+fn a_chats_fetch_stopped_ends_though_the_site_has_not_answered() {
+    let stops = |info: &VodInfo, held: &Gate, what: &str| {
+        let (db, id) = library_of(info);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let fetching = s.spawn(|| fetched_with_progress(info, &db, id, &stop).0);
+            held.reached();
+            stop.store(true, Ordering::Relaxed);
+            let result = ended(fetching, what, || held.open());
+            assert!(result.is_err_and(|e| crate::is_canceled(&e)), "{what}");
+        });
+    };
+    let kick = |held_at: &dyn Fn(&KickVod, &str) -> String, what: &str| {
+        let (vod, history) = kick_of_own(500.0, &[]);
+        let (net, held) = (Net::new(), Gate::new());
+        net.kick_vod(&vod).holds(&held_at(&vod, &history), &held);
+        stops(&kick_vod(&vod, 500.0), &held, what);
+    };
+    kick(&|_, history| history.into(), "a page of Kick's");
+    kick(
+        &|vod, _| format!("https://web.kick.com/api/v1/stream/{}/playback", kick_vod(vod, 500.0).platform_id),
+        "which channel Kick's is on",
+    );
+    kick(&|vod, _| vod.master(), "Kick's playlist");
+    kick(&|vod, _| vod.playlist("1080p60"), "when Kick's started");
+
+    for (asked, clip, what) in [
+        ("comments(", false, "a page of Twitch's"),
+        ("cheerConfig", false, "Twitch's cheermotes"),
+        ("durationSeconds", true, "which broadcast a clip is of"),
+    ] {
+        let (net, held, number) = (Net::new(), Gate::new(), own_twitch_number());
+        let slug = format!("AClipOf{number}");
+        let (waits, ours, our_clip) = (held.clone(), number.clone(), slug.clone());
+        net.replies(TWITCH_GQL, move |request| {
+            let body = request.json()?;
+            let about = &body["variables"];
+            if (about["id"] == ours.as_str() || about["slug"] == our_clip.as_str())
+                && body["query"].as_str()?.contains(asked)
+            {
+                waits.wait();
+            }
+            None
+        });
+        net.twitch_chat(&number, &[(5.0, "bo", "o7")]).twitch_clip(&slug, Some((&number, 0.0)), 30.0);
+        let vod = twitch_vod(&number, Some(30.0));
+        stops(&if clip { VodInfo { platform_id: slug, ..vod } } else { vod }, &held, what);
+    }
+}
+
+// A site gone quiet.
+
+/// A page whose answer stops halfway, the network gone without a word, is given up on and asked again, and the chat is
+/// whole, on Twitch and Kick (net.rs `ask`: "An error once nothing has come for `STALL_TIMEOUT`"; chat.rs `retrying`:
+/// "asked again … while it fails for a moment"; CHANGELOG.md, 0.6.0 Fixes: "Chat downloads retry a refused part.").
+#[test]
+fn a_page_that_stops_halfway_is_asked_again() {
+    /// The first request that's `ours`.
+    fn first(
+        ours: impl Fn(&Request) -> bool + Send + Sync + 'static,
+    ) -> impl Fn(&Request) -> bool + Send + Sync + 'static {
+        let asked = AtomicBool::new(false);
+        move |request| ours(request) && !asked.swap(true, Ordering::Relaxed)
+    }
+    let whole = |net: &Net, info: &VodInfo, all: &[(String, ChatMessage)]| {
+        let (db, id) = library_of(info);
+        std::thread::scope(|s| {
+            let fetching = s.spawn(|| fetched(info, &db, id));
+            assert!(ended(fetching, &info.platform, || net.let_go()).unwrap(), "{}", info.platform);
+        });
+        assert_eq!(kept(&db, id), every(all), "{}", info.platform);
+    };
+
+    let all = spread(1000, 500.0);
+    let (vod, history) = kick_of_own(500.0, &all);
+    let net = Net::new();
+    net.kick_vod(&vod).goes_quiet(&history, first(|_| true));
+    whole(&net, &kick_vod(&vod, 500.0), &all);
+
+    let all: Vec<_> = (0..500).map(|n| fake(n, 1)).collect();
+    let number = own_twitch_number();
+    let net = Net::new();
+    let ours = number.clone();
+    let page = move |request: &Request| {
+        request.json().is_some_and(|body| {
+            body["variables"]["id"] == ours.as_str() && body["query"].as_str().is_some_and(|q| q.contains("comments("))
+        })
+    };
+    net.twitch_comments(&number, &TwitchChat::of(comments(&all))).goes_quiet(TWITCH_GQL, first(page));
+    whole(&net, &twitch_vod(&number, Some(500.0)), &all);
+}
+
+/// A site that goes quiet each time it's asked ends the fetch, saying so, and the next VOD's chat has its turn (net.rs
+/// `ask`: "An error once nothing has come for `STALL_TIMEOUT`"; chat.rs `PAGE_RETRIES`: "five tries over about half a
+/// minute, then the fetch stops").
+#[test]
+fn a_site_that_stays_quiet_ends_the_fetch_saying_so() {
+    let (vod, history) = kick_of_own(500.0, &spread(100, 500.0));
+    let net = Net::new();
+    net.kick_vod(&vod).goes_quiet(&history, |_| true);
+    let info = kick_vod(&vod, 500.0);
+    let (db, id) = library_of(&info);
+    std::thread::scope(|s| {
+        let fetching = s.spawn(|| fetched(&info, &db, id));
+        let e = ended(fetching, "a quiet site's chat", || net.let_go()).unwrap_err();
+        assert_eq!(format!("{e:#}"), "contact web.kick.com: no answer in time");
+    });
 }
 
 // A chat imported during a fetch.

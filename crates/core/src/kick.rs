@@ -98,16 +98,8 @@ fn playback(id: &str) -> Result<(u16, Value)> {
         "video_session": {},
         "user_session": { "non_personalised_ads": true },
     });
-    let mut resp = crate::net::agent()
-        .post(format!("https://web.kick.com/api/v1/stream/{id}/playback"))
-        .header("Content-Type", "application/json")
-        .config()
-        .http_status_as_error(false)
-        .build()
-        .send(body.to_string())
-        .context("contact Kick")?;
-    let status = resp.status().as_u16();
-    let text = resp.body_mut().with_config().limit(API_MAX_BYTES).read_to_string().unwrap_or_default();
+    let url = format!("https://web.kick.com/api/v1/stream/{id}/playback");
+    let (status, text) = crate::net::ask(&url, Some(body.to_string()), &[], API_MAX_BYTES).context("contact Kick")?;
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
 }
 

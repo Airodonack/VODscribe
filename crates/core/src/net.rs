@@ -20,6 +20,62 @@ pub fn is_client_error(e: &anyhow::Error) -> bool {
     e.chain().any(|c| matches!(c.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(400..=499))))
 }
 
+/// `ask`'s answer, or `Canceled` within `CANCEL_POLL` of `cancel` being set.
+/// A request blocks till the site answers, so it's made on a thread of its
+/// own, which a stop leaves to end with the request, at its answer or its
+/// limits.
+pub(crate) fn unless_canceled<T: Send + 'static>(
+    cancel: &AtomicBool,
+    ask: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = tx.send(ask());
+    });
+    while !cancel.load(Ordering::Relaxed) {
+        match rx.recv_timeout(CANCEL_POLL) {
+            Ok(answer) => return answer,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => bail!("the request crashed"),
+        }
+    }
+    Err(crate::Canceled.into())
+}
+
+/// What a site's API answers at `url`, POSTed `json` (or a GET, without): its
+/// status, and its body, at most `max` bytes. An error once nothing has come
+/// for `STALL_TIMEOUT`: the shared client's own limit on a body is for
+/// downloads, and a site gone quiet halfway would hold whoever asked for hours.
+pub(crate) fn ask(url: &str, json: Option<String>, headers: &[(&str, &str)], max: u64) -> Result<(u16, String)> {
+    let answer = match json {
+        Some(json) => {
+            let mut request = agent().post(url).header("Content-Type", "application/json");
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            let request = request.config().http_status_as_error(false).timeout_per_read(Some(STALL_TIMEOUT)).build();
+            request.send(json)
+        }
+        None => {
+            let mut request = agent().get(url);
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            request.config().http_status_as_error(false).timeout_per_read(Some(STALL_TIMEOUT)).build().call()
+        }
+    };
+    let read = answer.and_then(|mut answer| {
+        let status = answer.status().as_u16();
+        let body = answer.body_mut().with_config().limit(max).read_to_string();
+        // A refusal is told by its status; its body may say more.
+        Ok((status, if status == 200 { body? } else { body.unwrap_or_default() }))
+    });
+    read.map_err(|e| match e {
+        ureq::Error::Timeout(_) => anyhow::anyhow!("no answer in time"),
+        e => e.into(),
+    })
+}
+
 /// `url` without its query string, which can hold signed tokens, for error messages.
 fn redact(url: &str) -> &str {
     url.split_once('?').map_or(url, |(base, _)| base)
@@ -246,8 +302,9 @@ fn is_public(ip: std::net::IpAddr) -> bool {
 }
 
 /// Opens a streaming GET request. Returns the body reader and its length, if
-/// known. Reads fail when `cancel` is set (within `CANCEL_POLL`) or when no
-/// data arrives for `STALL_TIMEOUT`, rather than blocking on a dead connection.
+/// known. It fails when `cancel` is set (within `CANCEL_POLL`), before the
+/// server answers or while reading, and reads fail when no data arrives for
+/// `STALL_TIMEOUT`, rather than blocking on a dead connection.
 pub fn get<'a>(url: &str, cancel: &'a AtomicBool) -> Result<(impl Read + 'a, Option<u64>)> {
     let body = get_from(url, 0, cancel)?;
     Ok((body.reader, body.len))
@@ -285,7 +342,8 @@ pub fn get_from<'a>(url: &str, from: u64, cancel: &'a AtomicBool) -> Result<Body
     #[cfg(any(test, feature = "testkit"))]
     {
         let headers: Vec<(String, String)> = range.iter().map(|r| ("Range".to_string(), r.clone())).collect();
-        if let Some(answer) = crate::testkit::net::answer(url, &headers) {
+        let asked = url.to_string();
+        if let Some(answer) = unless_canceled(cancel, move || Ok(crate::testkit::net::answer(&asked, &headers)))? {
             let answer = answer.with_context(|| format!("GET {}", redact(url)))?;
             let (len, ranged, start) = (Some(answer.body.len() as u64), answer.status == 206, answer.start);
             let (tx, rx) = mpsc::sync_channel::<io::Result<Vec<u8>>>(2);
@@ -311,7 +369,8 @@ pub fn get_from<'a>(url: &str, from: u64, cancel: &'a AtomicBool) -> Result<Body
     if let Some(range) = &range {
         request = request.header("Range", range);
     }
-    let resp = request.call().with_context(|| format!("GET {}", redact(url)))?;
+    // A site that takes its time to answer mustn't hold a stop.
+    let resp = unless_canceled(cancel, move || Ok(request.call()?)).with_context(|| format!("GET {}", redact(url)))?;
     let ranged = resp.status().as_u16() == 206;
     let start = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(range_start);
     let len = resp.body().content_length();
@@ -747,6 +806,21 @@ mod tests {
         body.read_to_end(&mut out).unwrap();
         assert_eq!((out.as_slice(), len), (&b"hello world"[..], Some(11)));
         assert_eq!(body.read(&mut [0u8; 8]).unwrap(), 0, "end of body repeats");
+    }
+
+    /// A download stopped while its server hasn't answered yet ends then
+    /// (`get`: "It fails when `cancel` is set …, before the server answers").
+    #[test]
+    fn cancel_ends_a_download_the_server_has_not_answered() {
+        let (net, asked) = (crate::testkit::Net::new(), crate::testkit::Gate::new());
+        net.serves("https://net-unanswered.example/", "late").holds("https://net-unanswered.example/", &asked);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let getting = std::thread::spawn(move || get_bytes("https://net-unanswered.example/x", 100, &flag));
+        asked.reached();
+        cancel.store(true, Ordering::Relaxed);
+        crate::testkit::eventually("the download ends, the server still quiet", || getting.is_finished());
+        assert!(crate::is_canceled(&getting.join().unwrap().unwrap_err()));
     }
 
     #[test]

@@ -135,7 +135,9 @@ pub fn probe(yt_dlp: &YtDlp, url: &str, info_path: &Path, cancel: &AtomicBool) -
         // yt-dlp can't read Kick's current VOD links yet. Resolve those
         // ourselves and have yt-dlp treat the manifest as a plain HLS stream.
         Err(e) if kick::parse_vod_url(url).is_some() && !crate::is_canceled(&e) => {
-            let (info, manifest) = kick::resolve(url).map_err(|kick_err| e.context(kick_err))?;
+            let link = url.to_string();
+            let resolved = crate::net::unless_canceled(cancel, move || kick::resolve(&link));
+            let (info, manifest) = resolved.map_err(|k| if crate::is_canceled(&k) { k } else { e.context(k) })?;
             // Checked like any link, which leaves a plain host to compare exactly.
             let manifest = crate::net::public_url(&manifest)?;
             if !is_kick_host(&manifest) {

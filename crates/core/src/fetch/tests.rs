@@ -437,6 +437,25 @@ fn a_lookup_stops_when_canceled() {
     });
 }
 
+/// A Kick VOD's lookup, which goes on to Kick itself, stops when canceled
+/// too, while Kick hasn't answered (fetch.rs `probe`: "`cancel` stops it").
+#[test]
+fn a_kick_vods_lookup_stops_when_canceled() {
+    let dir = TempDir::new("probe-kick-cancel");
+    let fake = crate::testkit::YtDlp::at(dir.join("yt-dlp"));
+    let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
+    let (net, asked) = (crate::testkit::Net::new(), crate::testkit::Gate::new());
+    let vod = crate::testkit::sites::KickVod::new("01a0e9a8-a9e0-797e-9648-000000000002", 7_000_002, 60.0);
+    net.kick_vod(&vod).holds("https://web.kick.com/api/v1/stream/01a0e9a8-a9e0-797e-9648-000000000002/", &asked);
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let (stop, info) = (cancel.clone(), dir.join("info.json"));
+    let probing = std::thread::spawn(move || probe(&yt_dlp, &vod.url(), &info, &stop));
+    asked.reached();
+    cancel.store(true, Ordering::Relaxed);
+    crate::testkit::eventually("the lookup ends, Kick still quiet", || probing.is_finished());
+    assert!(probing.join().unwrap().is_err_and(|e| crate::is_canceled(&e)));
+}
+
 #[test]
 fn kick_streams_only_from_kick() {
     assert!(is_kick_host("https://web.kick.com/api/v1/stream/manifest.m3u8?init=x"));

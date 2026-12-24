@@ -5,14 +5,14 @@
 
 use super::*;
 use crate::testkit::sites::KickVod;
-use crate::testkit::{Net, Reply};
+use crate::testkit::{Net, Reply, eventually};
 
 /// When the VODs here started, in Unix seconds: 2026-09-28T21:30:00Z.
 const STARTED: f64 = 1790631000.0;
 
-/// Kick VOD `n` of these tests', an hour long, on channel `6_000_000 + n`.
+/// Kick VOD `n` of these tests', an hour long, on channel `8_000_000 + n`.
 fn a_kick_vod(n: u64) -> KickVod {
-    KickVod::new(&format!("01a0e9a8-a9e0-797e-9647-{n:012x}"), 6_000_000 + n, 3600.0)
+    KickVod::new(&format!("01a0e9a8-a9e0-797e-9647-{n:012x}"), 8_000_000 + n, 3600.0)
 }
 
 /// Its playback answer for a VOD of these tests' is `status` with `body`.
@@ -150,6 +150,20 @@ fn a_kick_vod_kick_does_not_have_or_does_not_answer_for_is_not_resolved() {
     assert_eq!(format!("{down:#}"), "Kick isn't responding right now (503 unavailable). Try again later.");
 }
 
+/// A VOD Kick starts to answer for and then says nothing more of isn't
+/// waited on for good: it isn't resolved, and why is said (net.rs `ask`:
+/// "An error once nothing has come for `STALL_TIMEOUT`").
+#[test]
+fn a_kick_vod_kick_goes_quiet_over_is_not_resolved() {
+    let net = Net::new();
+    let vod = a_kick_vod(9);
+    net.kick_vod(&vod);
+    net.goes_quiet("https://web.kick.com/api/v1/stream/01a0e9a8-a9e0-797e-9647-000000000009/", |_| true);
+    let resolving = std::thread::spawn(move || resolve(&vod.url()));
+    eventually("it's given up on", || resolving.is_finished());
+    assert_eq!(format!("{:#}", resolving.join().unwrap().unwrap_err()), "contact Kick: no answer in time");
+}
+
 /// A Kick VOD's qualities are those its master playlist lists, each with
 /// its own playlist, and a VOD whose playlist lists none can't be played
 /// (kick.rs `variants`: "Lists a VOD's quality levels, for playback",
@@ -181,12 +195,12 @@ fn a_kick_vods_chat_is_its_channels_from_when_it_started() {
     let vod = a_kick_vod(6).started(STARTED);
     net.kick_vod(&vod);
     let (_, id) = parse_vod_url(&vod.url()).unwrap();
-    assert_eq!(chat_origin(&id).unwrap(), ChatOrigin { channel: 6_000_006, start: STARTED });
+    assert_eq!(chat_origin(&id).unwrap(), ChatOrigin { channel: 8_000_006, start: STARTED });
     let undated = a_kick_vod(7);
     net.kick_vod(&undated);
     let (_, id) = parse_vod_url(&undated.url()).unwrap();
     // 01a0e9a8-a9e0 is 2026-09-28T20:15:40Z.
-    assert_eq!(chat_origin(&id).unwrap(), ChatOrigin { channel: 6_000_007, start: 1790626540.0 });
+    assert_eq!(chat_origin(&id).unwrap(), ChatOrigin { channel: 8_000_007, start: 1790626540.0 });
     playback_answers(&net, 8, 500, json!({}));
     let (_, id) = parse_vod_url(&a_kick_vod(8).url()).unwrap();
     assert_eq!(

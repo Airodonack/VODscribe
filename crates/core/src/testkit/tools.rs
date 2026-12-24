@@ -200,10 +200,10 @@ impl Stop {
 
 /// A point a fake waits at (`Run::hold`) until the test opens it. Clones
 /// are the same gate.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Gate(Arc<(Mutex<GateState>, Condvar)>);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct GateState {
     open: bool,
     arrived: usize,

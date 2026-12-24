@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
+use std::time::Duration;
 
 use super::*;
 use crate::settings::ClipEncoding;
@@ -983,6 +984,35 @@ fn a_request_held_at_the_fakes_gate_is_answered_once_let_go() {
     assert!(!asking.is_finished(), "answered while held");
     gate.open();
     assert_eq!(asking.join().unwrap(), b"late");
+}
+
+/// A site gone quiet halfway through an answer (`Net::goes_quiet`) is given
+/// up on at once by a client with a limit on a silence, by that limit's
+/// name, and waited on by one without till the test lets go. A request the
+/// test doesn't pick is answered whole.
+#[test]
+fn a_site_gone_quiet_is_waited_on_only_by_a_client_without_a_limit() {
+    let net = Net::new();
+    net.serves("https://kit-quiet.example/", "all of it");
+    let (tell, picked) = mpsc::channel();
+    net.goes_quiet("https://kit-quiet.example/", move |asked| !asked.url.ends_with("/whole") && tell.send(()).is_ok());
+    let read = |url: &str, limit: Option<Duration>| {
+        let asked = net::agent().get(url).config().timeout_per_read(limit).build().call();
+        asked.and_then(|mut answer| answer.body_mut().read_to_string())
+    };
+    let a_minute = Some(Duration::from_secs(60));
+    assert_eq!(read("https://kit-quiet.example/whole", None).unwrap(), "all of it");
+    let quiet = read("https://kit-quiet.example/x", a_minute);
+    assert!(matches!(quiet, Err(ureq::Error::Timeout(ureq::Timeout::PerRead))), "{quiet:?}");
+    picked.recv().unwrap();
+    std::thread::scope(|s| {
+        let waiting = s.spawn(|| read("https://kit-quiet.example/x", None));
+        picked.recv_timeout(Duration::from_secs(5)).expect("the second asked");
+        let waited = !waiting.is_finished();
+        net.let_go();
+        assert!(waited, "ended while the site was quiet");
+        assert!(waiting.join().unwrap().is_err(), "half an answer read as whole");
+    });
 }
 
 fn a_video(platform: &str, id: &str, url: &str, duration: f64) -> fetch::VodInfo {

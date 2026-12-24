@@ -424,7 +424,13 @@ const RATE_LIMIT_WAIT: Duration = Duration::from_secs(5);
 static SLOW_DOWN: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// GETs or POSTs JSON, waiting and retrying a few times when rate limited.
-pub(crate) fn api(url: &str, body: Option<&Value>, headers: &[(&str, &str)], cancel: &AtomicBool) -> Result<Value> {
+/// `cancel` ends it, whether it waits its turn or for the site.
+pub(crate) fn api(
+    url: &str,
+    body: Option<&Value>,
+    headers: &[(&'static str, &'static str)],
+    cancel: &AtomicBool,
+) -> Result<Value> {
     for attempt in 0.. {
         loop {
             if cancel.load(Ordering::Relaxed) {
@@ -436,26 +442,16 @@ pub(crate) fn api(url: &str, body: Option<&Value>, headers: &[(&str, &str)], can
                 _ => break,
             }
         }
-        let agent = crate::net::agent();
-        let resp = match body {
-            Some(body) => {
-                let mut req = agent.post(url).header("Content-Type", "application/json");
-                for (k, v) in headers {
-                    req = req.header(*k, *v);
-                }
-                req.config().http_status_as_error(false).build().send(body.to_string())
-            }
-            None => {
-                let mut req = agent.get(url);
-                for (k, v) in headers {
-                    req = req.header(*k, *v);
-                }
-                req.config().http_status_as_error(false).build().call()
-            }
-        };
+        let (asked, json, headers) = (url.to_string(), body.map(Value::to_string), headers.to_vec());
+        let answer =
+            crate::net::unless_canceled(cancel, move || crate::net::ask(&asked, json, &headers, PAGE_MAX_BYTES));
         // The network or the site failing for a moment is asked again (`retrying`).
-        let mut resp = resp.map_err(|e| Transient(format!("contact {}: {e}", host(url))))?;
-        let status = resp.status().as_u16();
+        let (status, text) = match answer {
+            Err(e) if !crate::is_canceled(&e) => {
+                return Err(Transient(format!("contact {}: {e:#}", host(url))).into());
+            }
+            answer => answer?,
+        };
         if status == 429 && attempt < 5 {
             *SLOW_DOWN.lock().unwrap() = Some(std::time::Instant::now() + RATE_LIMIT_WAIT);
             continue;
@@ -466,12 +462,6 @@ pub(crate) fn api(url: &str, body: Option<&Value>, headers: &[(&str, &str)], can
         if status != 200 {
             bail!("{} answered {status} when asked for the chat.", host(url));
         }
-        let text = resp
-            .body_mut()
-            .with_config()
-            .limit(PAGE_MAX_BYTES)
-            .read_to_string()
-            .map_err(|e| Transient(format!("read the chat from {}: {e}", host(url))))?;
         return serde_json::from_str(&text).with_context(|| format!("unreadable chat from {}", host(url)));
     }
     unreachable!()
@@ -499,7 +489,8 @@ fn fetch_kick(
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(f64),
 ) -> Result<()> {
-    let origin = kick::chat_origin(&info.platform_id)?;
+    let id = info.platform_id.clone();
+    let origin = crate::net::unless_canceled(cancel, move || kick::chat_origin(&id))?;
     let duration = info.duration.filter(|d| *d > 0.0).context("Kick didn't say how long this VOD is.")?;
     let page = |cursor: i64, stop: &AtomicBool| {
         let url = format!("https://web.kick.com/api/v1/chat/{}/history?cursor={cursor}", origin.channel);
@@ -721,7 +712,8 @@ pub fn fetch_twitch_from(
 ) -> Result<bool> {
     // A clip's chat is its broadcast's over the clip's stretch, at the clip's times.
     let (id, span) = if crate::twitch::is_clip(&info.platform_id) {
-        let clip = crate::twitch::clip(&info.platform_id)?;
+        let slug = info.platform_id.clone();
+        let clip = crate::net::unless_canceled(cancel, move || crate::twitch::clip(&slug))?;
         let Some((video, offset)) = clip.source else { return Ok(false) };
         (video, Span { start: offset, duration: Some(clip.duration), end: Some(offset + clip.duration) })
     } else {

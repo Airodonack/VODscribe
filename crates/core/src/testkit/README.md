@@ -188,6 +188,7 @@ Fake media files hold what a file would (length, picture, sound) and what they w
 - `serves(prefix, body)` and `answers(prefix, 404)` answer the links starting with `prefix`, whatever is asked.
 - `replies(prefix, |request| …)` reads each request as the site does (`method`, `url`, `header(…)`, `json()`) and answers with a `Reply` (`Reply::json(&value)`, `Reply::status(429)`, `.with_header("ETag", …)`), or None for a request that isn't the test's, which the next answer is asked.
 - `holds(prefix, &gate)` holds each request to those links at the gate before it's answered.
+- `goes_quiet(prefix, |request| …)` gives the HTTP clients' requests it picks half their answer and then nothing, as when the network goes without a word. A client that ends a silence ends this one at once, without the wait; one that doesn't waits till the test lets go.
 - `twitch_chat("2901646294", &[(10.0, "ada", "hello")])` is Twitch's API with that VOD's chat (sites.rs). `twitch_comments(id, &TwitchChat::of(comments))` serves comments as Twitch gives them (`sites::twitch_comment`), with its cheermotes (`listing`, `listing_none`), pages past the VOD's end refused (`ending_at`), pages refused now and then (`failing`), and the pages asked counted (`pages_asked`). `twitch_clip(slug, Some((vod, offset)), duration)` is a clip.
 - `kick_vod(&KickVod::new(id, channel, duration).started(at).chat(messages))` is Kick's API with that VOD: its playback answer, its playlists, and its channel's chat history (`sites::kick_message`), paged back as Kick pages it.
 

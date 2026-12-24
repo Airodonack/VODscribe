@@ -494,7 +494,8 @@ fn channel_by_api(vod: &fetch::VodInfo, cancel: &AtomicBool) -> Option<Result<(O
     let id = vod.platform_id.as_str();
     match vod.platform.as_str() {
         "kick" if crate::kick::parse_vod_url(&vod.url).is_some() => {
-            Some(crate::kick::resolve(&vod.url).and_then(|(info, _)| {
+            let link = vod.url.clone();
+            Some(crate::net::unless_canceled(cancel, move || crate::kick::resolve(&link)).and_then(|(info, _)| {
                 anyhow::ensure!(info.platform_id == id, "The site answered with another video, so nothing changed.");
                 Ok((info.channel_login, info.channel_url))
             }))

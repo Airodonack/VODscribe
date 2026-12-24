@@ -21,6 +21,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde_json::Value;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs};
@@ -95,6 +96,9 @@ enum What {
     Partway(String, u64, Gate),
     /// Requests to links starting with the prefix are kept, as asked.
     Record(String, Arc<Mutex<Vec<Request>>>),
+    /// The HTTP clients' requests to links starting with the prefix that
+    /// this picks get half their answer and then nothing, till the gate opens.
+    Quiet(String, Arc<Picker>, Gate),
 }
 
 #[derive(Clone)]
@@ -109,6 +113,7 @@ enum Answer {
 }
 
 type Replier = dyn Fn(&Request) -> Option<Reply> + Send + Sync;
+type Picker = dyn Fn(&Request) -> bool + Send + Sync;
 
 /// A request as the site gets it.
 #[derive(Clone, Debug)]
@@ -279,12 +284,22 @@ impl Net {
         self.add(What::Hold(prefix.into(), gate.clone()))
     }
 
+    /// The HTTP clients' requests (`net::agent`) to links starting with
+    /// `prefix` that `picked` says get half their answer and then nothing,
+    /// the connection still open, as when the network goes without a word.
+    /// No test waits a silence out: a client that ends one within five
+    /// minutes ends it at once, and one that would wait on waits till this
+    /// is dropped (`let_go`).
+    pub fn goes_quiet(&self, prefix: &str, picked: impl Fn(&Request) -> bool + Send + Sync + 'static) -> &Self {
+        self.add(What::Quiet(prefix.into(), Arc::new(picked), Gate::new()))
+    }
+
     /// Lets go of the requests its holds keep, and holds none from now
     /// (`holds`), as its drop does: for the end of a test whose app waits
     /// for what it asked.
     pub fn let_go(&self) {
         rules().retain(|r| match &r.what {
-            What::Hold(_, gate) | What::Partway(_, _, gate) if r.owner == self.owner => {
+            What::Hold(_, gate) | What::Partway(_, _, gate) | What::Quiet(_, _, gate) if r.owner == self.owner => {
                 gate.open();
                 false
             }
@@ -310,9 +325,11 @@ impl Rule {
     fn prefix(&self) -> Option<&str> {
         match &self.what {
             What::Host(..) => None,
-            What::Hold(prefix, _) | What::Answer(prefix, _) | What::Partway(prefix, ..) | What::Record(prefix, _) => {
-                Some(prefix)
-            }
+            What::Hold(prefix, _)
+            | What::Answer(prefix, _)
+            | What::Partway(prefix, ..)
+            | What::Record(prefix, _)
+            | What::Quiet(prefix, ..) => Some(prefix),
         }
     }
 }
@@ -354,8 +371,22 @@ fn faked(url: &str) -> bool {
     rules().iter().any(|r| match &r.what {
         What::Host(h, _) => *h == host,
         What::Answer(prefix, _) => starts(url, prefix),
-        What::Hold(..) | What::Partway(..) | What::Record(..) => false,
+        What::Hold(..) | What::Partway(..) | What::Record(..) | What::Quiet(..) => false,
     })
+}
+
+/// The gate `request`'s answer goes quiet at halfway, if a test says
+/// (`Net::goes_quiet`).
+fn quiet(request: &Request) -> Option<Gate> {
+    // Taken out first, as `respond`'s answers are.
+    let rules: Vec<(Arc<Picker>, Gate)> = rules()
+        .iter()
+        .filter_map(|r| match &r.what {
+            What::Quiet(prefix, picked, gate) if starts(&request.url, prefix) => Some((picked.clone(), gate.clone())),
+            _ => None,
+        })
+        .collect();
+    rules.into_iter().find(|(picked, _)| picked(request)).map(|(_, gate)| gate)
 }
 
 /// The fake's answer to `request`, once any hold on it lets go: the first
@@ -489,6 +520,7 @@ impl ureq::unversioned::transport::Connector for Connector {
             sent: Vec::new(),
             answer: None,
             given: 0,
+            quiet: None,
         })))
     }
 }
@@ -527,7 +559,13 @@ struct Connection {
     answer: Option<Vec<u8>>,
     /// How much of the answer the client has.
     given: usize,
+    /// Where in the answer it goes quiet, and till when (`Net::goes_quiet`).
+    quiet: Option<(usize, Gate)>,
 }
+
+/// A client's wait on a silence it's sure to end: no longer than this. One
+/// that would wait longer waits for the test (`Net::goes_quiet`).
+const SILENCE: Duration = Duration::from_secs(5 * 60);
 
 impl Transport for Connection {
     fn buffers(&mut self) -> &mut dyn Buffers {
@@ -539,14 +577,27 @@ impl Transport for Connection {
         Ok(())
     }
 
-    fn await_input(&mut self, _timeout: NextTimeout) -> Result<bool, ureq::Error> {
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
         if self.answer.is_none() {
             let request = read_request(&self.origin, &self.sent)
                 .ok_or_else(|| ureq::Error::Io(std::io::Error::other("the fake site couldn't read the request")))?;
             let reply = respond(&request).unwrap_or_else(|| Reply::status(404));
-            self.answer = Some(written(&request, &reply));
+            let answer = written(&request, &reply);
+            self.quiet = quiet(&request).map(|gate| (answer.len() - reply.body.len() / 2, gate));
+            self.answer = Some(answer);
         }
-        let answer = self.answer.as_deref().unwrap_or_default();
+        let mut answer = self.answer.as_deref().unwrap_or_default();
+        if let Some((at, gate)) = &self.quiet {
+            if self.given >= *at {
+                let limit = timeout.for_read();
+                if *limit.after <= SILENCE {
+                    return Err(ureq::Error::Timeout(limit.reason));
+                }
+                gate.wait();
+                return Err(ureq::Error::Io(std::io::ErrorKind::UnexpectedEof.into()));
+            }
+            answer = &answer[..*at];
+        }
         let input = self.buffers.input_append_buf();
         let n = input.len().min(answer.len() - self.given);
         if n == 0 {
