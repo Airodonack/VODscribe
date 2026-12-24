@@ -103,7 +103,7 @@ pub fn check_public_url(url: &str) -> Result<()> {
 /// (`ⓛocalhost`, `127。0。0。1`) is checked, and then fetched, as what it
 /// really names, so whatever fetches it next can't read it differently.
 pub fn public_url(url: &str) -> Result<String> {
-    let (scheme, rest) = url.split_once("://").context("That isn't a link.")?;
+    let (scheme, rest) = url.split_once("://").ok_or(NotPublic("That isn't a link."))?;
     if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
         return Err(NotPublic("VODscribe only follows web links (https://…).").into());
     }

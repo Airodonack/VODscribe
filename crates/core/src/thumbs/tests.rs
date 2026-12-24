@@ -120,7 +120,6 @@ fn a_name_that_does_not_resolve_is_an_error_to_try_again() {
 /// (thumbs.rs `fetch`: "`None` when there's no usable image there …; an error
 /// only for failures worth retrying (network, server errors)").
 #[test]
-#[ignore = "disagreement: a thumbnail link with no scheme is an error to retry, not no image"]
 fn a_thumbnail_link_that_is_no_link_gives_none() {
     let dir = crate::TempDir::new("thumbs-nolink");
     assert_eq!(fetch("not a link", &dir, 1).unwrap(), None);
