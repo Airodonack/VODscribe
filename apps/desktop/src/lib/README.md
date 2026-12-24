@@ -70,6 +70,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `media.ts`: the arithmetic of captions, waveforms, frame steps and cuts.
 - `captions.svelte.ts`: each VOD's captions, read once for all its players.
 - `editCaptions.svelte.ts`: the open edit's captions.
+- `editWaveform.svelte.ts`: the open edit's waveform.
 - `hold.svelte.ts`: a bar button right-clicked or held opens its menu.
 - `TranscribeFrom.svelte`: the Transcribe menu.
 - `Shortcuts.svelte`: a player's keyboard legend.

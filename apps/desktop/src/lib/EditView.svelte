@@ -28,8 +28,9 @@
   import { cuts, edgeNudged, markKey } from "./cuts.svelte";
   import { EditCaptions } from "./editCaptions.svelte";
   import { edits } from "./edits.svelte";
+  import { EditWaveform } from "./editWaveform.svelte";
   import Icon from "./Icon.svelte";
-  import { PEAKS_RATE, cueAt, frameStart, playedLength, playedSpans, stretchIn } from "./media";
+  import { cueAt, frameStart, playedLength, playedSpans, stretchIn } from "./media";
   import { prefs } from "./playerPrefs.svelte";
   import PlayerBar, { toggleMute } from "./PlayerBar.svelte";
   import PlayerPanel from "./PlayerPanel.svelte";
@@ -103,37 +104,9 @@
   // The real splits: wherever what plays jumps, between pieces.
   const joins = $derived(segments.slice(1).map((s) => s.at));
 
-  // The waveform: each segment's stretch of its VOD's, end to end.
-  const peaksOf = new Map<number, Promise<Uint8Array>>();
-  let waveform = $state.raw<Uint8Array>(new Uint8Array());
-  let waveSeq = 0;
-  $effect(() => {
-    const segs = segments;
-    const mine = ++waveSeq;
-    Promise.all(
-      segs.map((s) => {
-        const vodId = s.piece.vod_id;
-        let got = peaksOf.get(vodId);
-        if (!got) peaksOf.set(vodId, (got = api.peaks(vodId).catch(() => new Uint8Array())));
-        return got.then((levels) => {
-          const n = Math.max(0, Math.round(s.length * PEAKS_RATE));
-          const first = Math.floor(s.vodFrom * PEAKS_RATE);
-          const part = new Uint8Array(n);
-          part.set(levels.subarray(first, first + n));
-          return part;
-        });
-      }),
-    ).then((parts) => {
-      if (mine !== waveSeq) return;
-      const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-      let at = 0;
-      for (const p of parts) {
-        all.set(p, at);
-        at += p.length;
-      }
-      waveform = all.some((l) => l > 0) ? all : new Uint8Array();
-    });
-  });
+  const waveform = new EditWaveform(() =>
+    segments.map((s) => ({ vodId: s.piece.vod_id, from: s.vodFrom, length: s.length })),
+  );
 
   // Captions, on the edit's timeline.
   const captions = new EditCaptions();
@@ -958,7 +931,7 @@
     <div class="drop-in" use:dropsInEdit={insertionAt}>
       <Scrubber
         memo={edit ? { kind: "edit", id: edit.id } : undefined}
-        {waveform}
+        waveform={waveform.levels}
         pieces={lane}
         {pending}
         selectedPiece={atNow ? unitOf(atNow.piece) : null}
