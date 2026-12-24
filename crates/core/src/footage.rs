@@ -2,10 +2,11 @@
 //! a VOD from a site and edits as they play (the app's own player), edits as
 //! they're rendered (`edits::render_pieces`), and clips cut from sites.
 //! First the VOD's own file, where it plays from one here (a file on this
-//! computer, or its video downloaded); then any clip's file covering the
-//! stretch; then a section downloaded for edits into the footage folder
-//! (`section`), a little longer than asked, so a piece grown a little needs
-//! no new download. Sections are named for the VOD and the stretch they hold.
+//! computer, or its video downloaded); then the file of any clip on its clip
+//! bar whose first piece covers the stretch; then a section downloaded for
+//! edits into the footage folder (`section`), a little longer than asked, so
+//! a piece grown a little needs no new download. Sections are named for the
+//! VOD and the stretch they hold.
 //! One still downloading (`Growing`) plays as far as it's in.
 
 use std::fs;
@@ -15,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::Result;
 
 use crate::db::{ClipStatus, Db};
+use crate::edits::spans;
 
 /// How much more of the VOD a section holds than asked, either side.
 pub const MARGIN: f64 = 30.0;
@@ -87,8 +89,8 @@ fn picture_from(from: f64) -> f64 {
 enum Here {
     /// Its own file: a file's, or its kept video. It has all of it.
     Own(PathBuf),
-    /// Else each clip's file of it, then each section: from where it can
-    /// play to where it ends (the VOD's time), and what it is.
+    /// Else each clip's file that begins with it, then each section: from
+    /// where it can play to where it ends (the VOD's time), and what it is.
     Files(Vec<(f64, f64, Source)>),
 }
 
@@ -101,10 +103,14 @@ fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
     }
     let mut files: Vec<(f64, f64, Source)> = Vec::new();
     for clip in db.clips(vod_id)? {
+        // Its first piece is what's at the file's 0, if long enough to play:
+        // a clip can begin with another VOD's piece.
+        let first = spans(clip.start, clip.end).pop().filter(|_| clip.vod_id == vod_id);
         if clip.status == ClipStatus::Ready
+            && let Some((from, to)) = first
             && let Some(path) = clip.file_path.map(PathBuf::from).filter(|p| p.is_file())
         {
-            files.push((clip.start, clip.end, Source { path, offset: clip.start, section: None }));
+            files.push((from, to, Source { path, offset: from, section: None }));
         }
     }
     for (path, from, to) in sections(dir, vod_id) {

@@ -10,8 +10,9 @@ use crate::edits::tests::info;
 /// Footage is the VOD's own file first, then a clip's file covering the
 /// stretch, then a section downloaded for edits, never a part file
 /// (footage.rs's module doc: "First the VOD's own file, where it plays from
-/// one here (a file on this computer, or its video downloaded); then any
-/// clip's file covering the stretch; then a section downloaded for edits").
+/// one here (a file on this computer, or its video downloaded); then the
+/// file of any clip on its clip bar whose first piece covers the stretch;
+/// then a section downloaded for edits").
 #[test]
 fn footage_is_the_vods_file_a_clips_or_a_section() {
     let dir = crate::TempDir::new("footage");
@@ -44,6 +45,57 @@ fn footage_is_the_vods_file_a_clips_or_a_section() {
     fs::write(&own, b"x").unwrap();
     db.set_media_path(vod, Some(&own.to_string_lossy())).unwrap();
     assert_eq!(find(&db, &dir, vod, 20.0, 30.0).unwrap(), Some(Source { path: own, offset: 0.0, section: None }));
+}
+
+/// Clip `clip`'s file, made of it as it is now.
+fn made(db: &Db, clip: i64) -> PathBuf {
+    let file = db.files().clip_file(clip, "mp4");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"x").unwrap();
+    db.set_edit_render(clip, ClipStatus::Ready, Some(&file.to_string_lossy()), None, None).unwrap();
+    file
+}
+
+/// A clip that begins with another VOD's piece is no footage of the VOD whose
+/// clip bar it's on, neither to play nor to render (footage.rs `here`: "a
+/// clip can begin with another VOD's piece").
+#[test]
+fn a_clip_beginning_with_another_vod_is_no_footage_of_its_bars_vod() {
+    let dir = crate::TempDir::new("footage-other");
+    let db = Db::open(&dir.join("library.sqlite")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let other = db.add_vod(&info("y")).unwrap().0.id;
+    let clip = db.add_clip(vod, 10.0, 20.0, "c", true).unwrap().id;
+    db.add_piece(clip, other, (100.0, 130.0), "other", Some(0)).unwrap();
+    made(&db, clip);
+    assert_eq!(find(&db, &dir, vod, 110.0, 120.0).unwrap(), None);
+    assert_eq!(cover(&db, &dir, vod, 0.0, 600.0, None).unwrap(), [], "what the player plays of it");
+    let edit = db.add_edit("e").unwrap().id;
+    db.add_piece(edit, vod, (110.0, 120.0), "a", None).unwrap();
+    let render = |vod, a, b| cover(&db, &dir, vod, a, b, None).unwrap();
+    let pieces = crate::edits::render_pieces(&db.edit_pieces(edit).unwrap(), render).map_err(|e| e.to_string());
+    assert!(pieces.as_ref().is_err_and(|e| e.contains("isn't here yet")), "rendered from it: {pieces:?}");
+
+    // One beginning with its own VOD's piece is footage of that piece, and
+    // of nothing after it in the file.
+    let own = db.add_clip(vod, 200.0, 210.0, "d", true).unwrap().id;
+    db.add_piece(own, vod, (300.0, 310.0), "later", None).unwrap();
+    let file = made(&db, own);
+    let source = Source { path: file, offset: 200.0, section: None };
+    assert_eq!(cover(&db, &dir, vod, 0.0, 600.0, None).unwrap(), [(200.0, 210.0, source)]);
+}
+
+/// A first piece too short to play isn't in its clip's file, so the file is
+/// no footage of it (edits.rs `spans`: "or nothing if it's a sliver").
+#[test]
+fn a_clip_beginning_with_a_sliver_is_no_footage_of_it() {
+    let dir = crate::TempDir::new("footage-sliver");
+    let db = Db::open(&dir.join("library.sqlite")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let clip = db.add_clip(vod, 10.0, 20.0, "c", true).unwrap().id;
+    db.add_piece(clip, vod, (300.0, 300.03), "sliver", Some(0)).unwrap();
+    made(&db, clip);
+    assert_eq!(cover(&db, &dir, vod, 0.0, 600.0, None).unwrap(), []);
 }
 
 /// A stretch plays from the file reaching furthest at each point, and

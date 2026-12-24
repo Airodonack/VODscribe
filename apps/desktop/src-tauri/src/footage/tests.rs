@@ -381,6 +381,52 @@ fn a_fetch_in_tells_the_page_all_of_its_section_plays() {
     assert_eq!((last["progress"].as_f64(), last["usable"].as_f64()), (Some(1.0), Some(50.0)), "{last}");
 }
 
+/// A clip on the clip bar of site VOD `vod`, made, that begins with 1:40 to
+/// 2:10 of another VOD, a file here.
+fn clip_beginning_with_another(app: &TestApp, vod: &Vod) {
+    let other = app.add_video_file("Other.mp4", 600.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let range =
+        json!({ "editId": clip.id, "vodId": other.id, "start": 100.0, "end": 130.0, "title": "Other", "index": 0 });
+    app.invoke("add_range_to_edit", range).unwrap();
+    let clip = app.made(clip.id);
+    assert_eq!((clip.status, clip.vod_id, clip.start), (ClipStatus::Ready, other.id, 100.0), "{:?}", clip.error);
+}
+
+/// The player waits for a VOD's own footage where a clip on its bar begins
+/// with the same moments of another VOD, rather than play that one's (core
+/// footage.rs `here`: "a clip can begin with another VOD's piece").
+#[test]
+fn the_player_never_plays_another_vods_footage_from_a_clip_on_the_bar() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    clip_beginning_with_another(&app, &vod);
+    let edit = app.edit_of(&[(vod.id, 110.0, 120.0)]);
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    open_edit(&app, edit);
+    let plan = app.invoke("player_plan", json!({ "id": edit })).unwrap();
+    begun.open();
+    assert_eq!(plan[0]["footage"], false, "the other VOD's: {plan}");
+    eventually("its own footage fetched", || !fetched(&app, vod.id).is_empty());
+    assert_eq!(fetched(&app, vod.id)[0]["error"], Value::Null);
+}
+
+/// An edit's piece is rendered from its own VOD, fetched for it, where a
+/// clip on that VOD's bar begins with the same moments of another VOD (core
+/// footage.rs `here`: "a clip can begin with another VOD's piece").
+#[test]
+fn a_render_never_takes_another_vods_footage_from_a_clip_on_the_bar() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    clip_beginning_with_another(&app, &vod);
+    let edit = app.edit_of(&[(vod.id, 110.0, 120.0)]);
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    let video = app.clip_media(&app.made(edit));
+    assert_eq!(video.cut_from.map(|(from, _)| from), Some(vod.info.url), "not of its piece's VOD");
+}
+
 /// A fetch that fails tells the page why, and its last word is that none of
 /// it plays (footage.rs `Fetched`'s `error`: "Why it couldn't be fetched,
 /// if it couldn't"; `ensure_as`: "all of it plays now, or none of it does").
