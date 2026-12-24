@@ -35,35 +35,36 @@ export function load(key: string): string | null {
   return kept.get(key) ?? null;
 }
 
-// Sent one at a time, in order, so the last value given is the one kept;
-// one changed again while waiting (the volume dragged) is sent once, as it is then.
+// Each is sent as it's made, not after another is answered: once sent, the app
+// has it (choices.rs), though the page is loaded again or the app quits right
+// after. One changed again before its own answer (the volume dragged) waits for
+// that, and is sent once, as it is then, so the last value given is the one kept.
 const unsent = new Map<string, string>();
-// What the app couldn't write: chosen again as it is, it's sent again.
-const unwritten = new Set<string>();
-let sending = false;
+const sending = new Set<string>();
+// What the app couldn't keep: chosen again as it is, it's sent again.
+const unkept = new Set<string>();
 
-async function send() {
-  if (sending) return;
-  sending = true;
+async function send(key: string) {
+  if (sending.has(key)) return;
+  sending.add(key);
   try {
-    for (const [key, value] of unsent) {
+    for (let value = unsent.get(key); value !== undefined; value = unsent.get(key)) {
       unsent.delete(key);
       await invoke("keep_choice", { key, value }).then(
-        () => unwritten.delete(key),
+        () => unkept.delete(key),
         // Not remembered this time.
-        () => unwritten.add(key),
+        () => unkept.add(key),
       );
     }
   } finally {
-    sending = false;
+    sending.delete(key);
   }
 }
 
 /** Keeps `value` under `key`, if it can. */
 export function save(key: string, value: string) {
-  if (kept.get(key) === value && !unwritten.has(key)) return;
+  if (kept.get(key) === value && !unkept.has(key)) return;
   kept.set(key, value);
-  unsent.delete(key);
   unsent.set(key, value);
-  void send();
+  void send(key);
 }

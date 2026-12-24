@@ -126,6 +126,34 @@ fn two_saves_at_once_leave_a_whole_file_of_the_last() {
     assert!(!app.paths().settings().with_extension("tmp").exists(), "a save left half done");
 }
 
+/// "a change just made isn't lost because the disk is busy" (core settings.rs,
+/// `finish_saves`): the app quits while it's being saved, and it's in the file
+/// as the process ends.
+#[test]
+fn a_quit_waits_for_the_disk_to_have_a_change_being_saved() {
+    let app = TestApp::new();
+    let mut light = settings(&app);
+    light["theme"] = json!("light");
+    let file = app.paths().settings();
+    let disk = Gate::new();
+    app.holds_writes(&file, &disk);
+    let handle = app.handle().clone();
+    let saving = std::thread::spawn(move || {
+        let settings = serde_json::from_value(light).unwrap();
+        tauri::async_runtime::block_on(crate::setup::set_settings(handle.state(), settings))
+    });
+    disk.reached();
+    let going_on = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        disk.open();
+    });
+    crate::quit(app.handle());
+    let left = Settings::load(&file);
+    going_on.join().unwrap();
+    saving.join().unwrap().unwrap();
+    assert_eq!(serde_json::to_value(left).unwrap()["theme"], "light");
+}
+
 /// Reset settings puts every setting back as it started, answering them,
 /// and so they stay after a restart; a second Reset, with nothing changed,
 /// does the same (CHANGELOG.md, 0.4.1: "Settings → Help has Reset settings:

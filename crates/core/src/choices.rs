@@ -47,25 +47,26 @@ pub fn load(path: &Path) -> Result<Choices> {
     Ok(choices)
 }
 
-/// Keeps `value` under `key` in `choices` and writes them all to `path`, on
-/// the disk itself (settings.rs `write_over`), one call at a time; refused
-/// (and nothing changed) if it doesn't fit (`MAX_KEY`, `MAX_VALUE`,
-/// `MAX_CHOICES`).
-pub fn keep(path: &Path, choices: &mut Choices, key: &str, value: &str) -> Result<()> {
+/// Keeps `value` under `key` in `choices`, for `write` to write: whether that
+/// changed them. Refused (and nothing changed) if it doesn't fit (`MAX_KEY`,
+/// `MAX_VALUE`, `MAX_CHOICES`).
+pub fn keep(choices: &mut Choices, key: &str, value: &str) -> Result<bool> {
     if !fits(choices, key, value) {
         bail!("a choice too long, or one too many, to keep ({} bytes under a {}-byte key)", value.len(), key.len());
     }
     if choices.get(key).map(String::as_str) == Some(value) {
-        return Ok(());
+        return Ok(false);
     }
-    let mut with = choices.clone();
-    with.insert(key.to_string(), value.to_string());
+    choices.insert(key.to_string(), value.to_string());
+    Ok(true)
+}
+
+/// Writes `choices` over the file at `path`, on the disk itself (settings.rs
+/// `write_over`). It waits for the disk, seconds if that's busy, so call it
+/// with no lock held, and one call at a time.
+pub fn write(path: &Path, choices: &Choices) -> Result<()> {
     // Whole or not at all: a quit halfway through a write leaves the old file.
-    crate::settings::write_over(path, &serde_json::to_string_pretty(&with)?)?;
-    // Only once it's written: a choice that couldn't be isn't taken for kept,
-    // so the same one again is written.
-    *choices = with;
-    Ok(())
+    crate::settings::write_over(path, &serde_json::to_string_pretty(choices)?)
 }
 
 #[cfg(test)]

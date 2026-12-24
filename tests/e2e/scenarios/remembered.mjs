@@ -6,9 +6,11 @@
 // (localStorage) was a new, empty one every time; the app keeps them in its
 // data folder instead.
 
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { MINUTE, until } from "../lib/app.mjs";
+import { dataDirs } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
 const SPEED = ".bar button.speed";
@@ -74,8 +76,9 @@ export default {
       10_000,
     );
     ctx.log(`set: ${JSON.stringify(want)}`);
-    // Written by the app one at a time after the page shows them (stored.ts):
-    // the restart waits for the last, as a quit that soon would lose it.
+    // Written by the app beside the page (choices.rs), and by its quit at the
+    // latest; but a driver may end the app from outside, so the restart waits
+    // for them to be in the file.
     const kept = {
       "vodscribe.speed": "1.25",
       "vodscribe.volume": "0",
@@ -85,7 +88,7 @@ export default {
     await until(
       "the choices kept",
       async () => {
-        const all = await app.invoke("kept_choices");
+        const all = JSON.parse(readFileSync(path.join(dataDirs()[0], "choices.json"), "utf8"));
         return Object.entries(kept).every(([key, value]) => all[key] === value);
       },
       10_000,

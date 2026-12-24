@@ -11,6 +11,15 @@ fn load(path: &Path) -> Choices {
     super::load(path).unwrap()
 }
 
+/// Keeps `value` under `key` in `choices`, and writes them to `path` if that
+/// changed them, as the app does (the desktop's choices.rs).
+fn keep(path: &Path, choices: &mut Choices, key: &str, value: &str) -> Result<()> {
+    if super::keep(choices, key, value)? {
+        write(path, choices)?;
+    }
+    Ok(())
+}
+
 /// A folder of its own and the choices file in it.
 fn file(name: &str) -> (crate::TempDir, std::path::PathBuf) {
     let dir = crate::TempDir::new(name);
@@ -69,7 +78,7 @@ fn a_file_that_cannot_be_read_is_not_taken_for_none() {
     assert!(path.is_dir(), "set aside, though it may be whole");
 }
 
-/// "on the disk itself (settings.rs `write_over`)" (choices.rs, `keep`): a
+/// "on the disk itself (settings.rs `write_over`)" (choices.rs, `write`): a
 /// power cut just after leaves the choices, not an empty file.
 #[test]
 fn choices_just_kept_outlast_a_power_cut() {
@@ -78,21 +87,6 @@ fn choices_just_kept_outlast_a_power_cut() {
     let cut = PowerCut::coming(&library.paths);
     keep(&path, &mut Choices::new(), "vodscribe.volume", "0.4").unwrap();
     cut.reaches(&path);
-    assert_eq!(load(&path)["vodscribe.volume"], "0.4");
-}
-
-/// "a choice that couldn't be isn't taken for kept, so the same one again is
-/// written" (choices.rs, `keep`). A folder where the file is written first
-/// has the write fail, as a full disk does.
-#[test]
-fn a_choice_that_could_not_be_written_is_written_when_kept_again() {
-    let (_dir, path) = file("choices-full");
-    let mut choices = Choices::new();
-    let first = path.with_extension("tmp");
-    fs::create_dir(&first).unwrap();
-    assert!(keep(&path, &mut choices, "vodscribe.volume", "0.4").is_err());
-    fs::remove_dir(&first).unwrap();
-    keep(&path, &mut choices, "vodscribe.volume", "0.4").unwrap();
     assert_eq!(load(&path)["vodscribe.volume"], "0.4");
 }
 
@@ -166,7 +160,7 @@ fn a_file_with_more_than_the_most_keeps_only_that_many() {
 }
 
 /// "Whole or not at all: a quit halfway through a write leaves the old file"
-/// (choices.rs, `keep`): the file is written beside itself and moved over, so
+/// (choices.rs, `write`): the file is written beside itself and moved over, so
 /// no half-written copy stays in the folder.
 #[test]
 fn a_kept_choice_leaves_only_the_file_in_the_folder() {
@@ -178,8 +172,8 @@ fn a_kept_choice_leaves_only_the_file_in_the_folder() {
     assert_eq!(names, ["choices.json"]);
 }
 
-/// "Keeps `value` under `key` ... and writes them all" (choices.rs, `keep`):
-/// a choice kept again as it is changes nothing, the file untouched.
+/// "whether that changed them" (choices.rs, `keep`): a choice kept again as it
+/// is changes nothing, the file untouched.
 #[test]
 fn a_choice_kept_as_it_is_writes_nothing() {
     let (_dir, path) = file("choices-same");

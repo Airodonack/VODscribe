@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -457,6 +458,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// A save's turn (`SAVING`), held till it's dropped.
 pub(crate) fn turn() -> std::sync::MutexGuard<'static, ()> {
     lock(&SAVING)
+}
+
+/// Waits for the save under way, the settings' or the layers', if one is, till
+/// `until` at the latest: as the app quits, a change just made isn't lost
+/// because the disk is busy.
+pub fn finish_saves(until: Instant) {
+    while matches!(SAVING.try_lock(), Err(TryLockError::WouldBlock)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// Writes `text` over the file at `path`, in a save's turn: whole in a file

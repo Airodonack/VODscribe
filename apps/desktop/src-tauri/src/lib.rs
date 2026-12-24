@@ -45,6 +45,7 @@ mod webview;
 mod worker;
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use tauri::Manager;
@@ -136,7 +137,7 @@ fn err(e: impl Into<anyhow::Error>) -> String {
 /// with the process's end as seen from outside.
 fn trace_exit(step: &str) {
     use std::sync::{LazyLock, OnceLock};
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{SystemTime, UNIX_EPOCH};
     static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VODSCRIBE_TRACE_EXIT").is_some());
     static BEGAN: OnceLock<Instant> = OnceLock::new();
     if !*ON {
@@ -640,7 +641,7 @@ pub fn run() {
                 let _ = main.as_ref().window().set_background_color(Some(bg));
             }
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(5));
+                std::thread::sleep(Duration::from_secs(5));
                 if !main.is_visible().unwrap_or(true) {
                     let _ = main.show();
                 }
@@ -879,14 +880,20 @@ fn ended(app: &AppHandle) {
     trace_exit("quit's work done: the process ends");
 }
 
+/// How long into a quit it still waits for the disk to have the choices and the
+/// settings just made: less than the few seconds a system shutting down gives an app.
+const DISK_WAIT: Duration = Duration::from_secs(3);
+
 /// As the app quits: what it started (downloads, transcription, encodes,
 /// a removed VOD's erasure) stops with it rather than running on without
 /// it. The library's writes stop first, so the jobs whose processes stop
 /// don't record that as a failure: they carry on at the next start as
 /// after any quit (an erasure too: `vods::Sweeper`). A clip cut and not
 /// pasted goes at the next start (`clips::tidy_at_start`): it's to wait for
-/// the disk, and quitting isn't.
+/// the disk, and quitting isn't, but for the choices and the settings just
+/// made, small and lost otherwise (`DISK_WAIT`).
 fn quit(app: &AppHandle) {
+    let until = Instant::now() + DISK_WAIT;
     app.manage(Quitting);
     // First: the player may be painting, and must stop before the program ends.
     screen::close(app);
@@ -924,6 +931,12 @@ fn quit(app: &AppHandle) {
         dragndrop_source::linux::stop_copies();
         trace_exit("copies for Dolphin stopped");
     }
+    // Last: they're being written meanwhile.
+    if let Some(kept) = app.try_state::<choices::Kept>() {
+        kept.finish(until);
+    }
+    vodscribe_core::settings::finish_saves(until);
+    trace_exit("choices and settings on the disk");
 }
 
 /// Quits, as closing the window does (Ctrl+Q, ⌘Q): the event loop ends and

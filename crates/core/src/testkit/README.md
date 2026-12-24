@@ -87,6 +87,7 @@ assert_eq!(media.cut_from.unwrap().0, vod.source_path.unwrap());
 - `holds_sent("received", |_| true, &gate)` holds the next such event the closure says yes to at the gate as it's sent, once: heard, its sender not yet gone on.
 - `holds_searches(&gate)` holds each search once it's asked, before it has its connection, so a search typed after it can go first.
 - `holds_settings_reads(&gate)` holds a read of an unreadable settings file before it sets the file aside, and `holds_settings_saves(&gate)` each save before its turn.
+- `holds_writes(&file, &gate)` holds each write of the settings, the layers or the page's choices (`app.paths().choices()`) once it's written beside that file, before it's on the disk itself and in its place, as on a busy disk.
 - Each `holds_…` takes the place of the gate it held at before: `Gate::opened()` holds no more.
 - `worker()` is the transcription worker the app runs, faked, with its model installed: `app.worker().hears(said(10.0, "The Eagle has landed"))`, and the queue transcribes what's asked. The words are at the VOD's seconds, a section downloaded for a stretch included. A start on its library again has the worker from the start, hearing nothing till told.
 - `says_as(vod.id, 12.0, "Hello", "Ada")` is a line someone says, as a VODscription names them; `add_site_vod_of(…, "Ada Plays")` a VOD on that channel.

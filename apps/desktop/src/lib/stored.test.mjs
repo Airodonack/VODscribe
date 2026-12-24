@@ -154,27 +154,16 @@ test("a choice saved as it already is isn't sent", async () => {
   assert.deepEqual(sent(), []);
 });
 
-/** stored.ts: "Sent one at a time, in order, so the last value given is the
- *  one kept". */
-test("choices are sent one at a time, in the order they were saved", async () => {
+/** stored.ts: "Each is sent as it's made, not after another is answered":
+ *  at once, so a page loaded again or a quit right after loses none. */
+test("choices are sent as they're made, not after the one before is answered", async () => {
   const s = await stored();
   await s.start();
   holding = true;
   s.save("a", "1");
   s.save("b", "2");
   s.save("c", "3");
-  await settle();
-  assert.deepEqual(sent(), [["a", "1"]], "the next waits for the one under way");
-  held.get("a")?.();
-  await settle();
-  assert.deepEqual(sent(), [
-    ["a", "1"],
-    ["b", "2"],
-  ]);
-  held.get("b")?.();
-  await settle();
-  held.get("c")?.();
-  await settle();
+  // (With nothing awaited: the page may be gone the next moment.)
   assert.deepEqual(sent(), [
     ["a", "1"],
     ["b", "2"],
@@ -182,23 +171,24 @@ test("choices are sent one at a time, in the order they were saved", async () =>
   ]);
 });
 
-/** stored.ts: "one changed again while waiting (the volume dragged) is sent
- *  once, as it is then." */
-test("a choice changed again while it waits is sent once, as it is then", async () => {
+/** stored.ts: "One changed again before its own answer (the volume dragged)
+ *  waits for that, and is sent once, as it is then, so the last value given is
+ *  the one kept." */
+test("a choice changed again before its answer is sent once, as it is then", async () => {
   const s = await stored();
   await s.start();
   holding = true;
-  s.save("a", "1");
   s.save("volume", "0.1");
   s.save("volume", "0.2");
   s.save("volume", "0.3");
   await settle();
-  held.get("a")?.();
+  assert.deepEqual(sent(), [["volume", "0.1"]], "a later one could land first");
+  held.get("volume")?.();
   await settle();
   held.get("volume")?.();
   await settle();
   assert.deepEqual(sent(), [
-    ["a", "1"],
+    ["volume", "0.1"],
     ["volume", "0.3"],
   ]);
   assert.equal(s.load("volume"), "0.3");
@@ -230,8 +220,8 @@ test("a choice the app can't keep doesn't stop the next", async () => {
   );
 });
 
-/** stored.ts: "What the app couldn't write: chosen again as it is, it's sent
- *  again", and once it's written it isn't any more. */
+/** stored.ts: "What the app couldn't keep: chosen again as it is, it's sent
+ *  again", and once it's kept it isn't any more. */
 test("a choice the app couldn't keep is sent when it's saved again", async () => {
   const s = await stored();
   await s.start();

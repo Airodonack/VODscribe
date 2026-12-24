@@ -270,6 +270,8 @@ impl Drop for TestApp {
         // What the library's own code was held at lets go, as the app's
         // below; and a quit's stop of its folder's runs is forgotten.
         vodscribe_core::testkit::tools::let_go(&self.app.state::<Ending>().folder);
+        // The choices still being written, before their folder goes.
+        self.app.state::<crate::choices::Kept>().finish(Instant::now() + Duration::from_secs(30));
         if started {
             self.state().searches.lets_go();
         }
@@ -452,6 +454,11 @@ impl TestApp {
         self.app.state::<AppState>()
     }
 
+    /// The page's choices, for a test to have them written (`Kept::finish`).
+    pub(crate) fn choices(&self) -> tauri::State<'_, crate::choices::Kept> {
+        self.app.state()
+    }
+
     /// The library's disk takes no hard links, as exFAT and FAT don't: a link
     /// made in its clips folder fails (`clips::hard_link`), as the system's
     /// does there.
@@ -609,6 +616,13 @@ impl TestApp {
     /// before it takes its turn and writes: a save asked later can go first.
     pub(crate) fn holds_settings_saves(&self, gate: &Gate) {
         fakes::hold_at(At::SettingsSave, &self.paths().settings(), gate);
+    }
+
+    /// Each write of `file` from now, the settings', the layers' or the
+    /// choices' (core settings.rs `write_over`), waits at `gate` once it's
+    /// written beside it, before it's on the disk itself, as on a busy disk.
+    pub(crate) fn holds_writes(&self, file: &Path, gate: &Gate) {
+        fakes::hold_at(At::FileFlush, &file.with_extension("tmp"), gate);
     }
 
     /// The app's own code waits at `gate` at `at` from now, in place of any

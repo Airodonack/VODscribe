@@ -2089,7 +2089,10 @@ fn flush_log(path: &Path) -> Result<()> {
 pub fn flush_file(path: &Path) -> Result<()> {
     // As with the library (`flush`), a test only keeps that it was.
     #[cfg(any(test, feature = "testkit"))]
-    crate::testkit::library::file_flushed(path);
+    {
+        crate::testkit::tools::held_at(crate::testkit::tools::At::FileFlush, path);
+        crate::testkit::library::file_flushed(path);
+    }
     #[cfg(not(any(test, feature = "testkit")))]
     sync_file(path)?;
     Ok(())
