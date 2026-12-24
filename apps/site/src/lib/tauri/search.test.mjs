@@ -605,6 +605,19 @@ test("whatever is typed is searched for or refused with a message", () => {
   );
 });
 
+test("a match as long as the window is found by either of its words", () => {
+  for (const rarer of ["first", "last"]) {
+    const db = library();
+    const v = db.vod("s");
+    // 20 s in all, though 1024.07 less 20 comes out a hair over 1004.07.
+    db.say(v, 1004.07, "first");
+    db.say(v, 1023.82, "last");
+    for (let i = 0; i < 3; i++) db.say(v, 2000 + i * 60, rarer === "first" ? "last" : "first");
+    const times = db.find('"first" "last"').hits.map((h) => h.time);
+    assert.deepEqual(times, [1004.07], `"${rarer}" the rarer`);
+  }
+});
+
 test("the filter's window is at most an hour too", () => {
   const db = library();
   const v = db.vod("s");

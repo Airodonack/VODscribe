@@ -301,11 +301,13 @@ class Stream {
     fixed: Range,
     within: number,
   ): { span: number; set: Range[] } | null {
+    // Times are seconds as floats: a hair over the window is in it.
+    const most = within + 1e-9;
     const [fixedStart, fixedEnd] = this.span(places, fixed);
     const firsts = found
       .flat()
       .map((r) => this.span(places, r)[0])
-      .filter((s) => s < fixedStart && s >= fixedEnd - within);
+      .filter((s) => s < fixedStart && s >= fixedEnd - most);
     firsts.push(fixedStart);
     // Each piece's occurrences with their times, soonest-ending first.
     const byEnd = found.map((occurrences) =>
@@ -322,8 +324,7 @@ class Stream {
       chosen[k] = fixed;
       const soonest: { end: number; set: Range[] | null } = { end: Infinity, set: null };
       const budget = { left: MOST_TRIES };
-      // Times are seconds as floats: a hair over the window is in it.
-      const window = { start: first, end: first + within + 1e-9 };
+      const window = { start: first, end: first + most };
       const assign = (j: number, end: number) => {
         if (j === byEnd.length) {
           if (soonest.set === null || end < soonest.end) {

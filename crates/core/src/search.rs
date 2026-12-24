@@ -1028,6 +1028,8 @@ impl Stream {
         fixed: &Range<usize>,
         within: f64,
     ) -> Option<(f64, Vec<Range<usize>>)> {
+        // Times are seconds as floats: a hair over the window is in it.
+        let within = within + 1e-9;
         let (fixed_start, fixed_end) = self.span(places, fixed);
         let mut firsts: Vec<f64> = found
             .iter()
@@ -1057,8 +1059,7 @@ impl Stream {
             chosen[k] = Some(fixed.clone());
             let mut soonest = None;
             let mut budget = MOST_TRIES;
-            // Times are seconds as floats: a hair over the window is in it.
-            let window = Window { start: first, end: first + within + 1e-9 };
+            let window = Window { start: first, end: first + within };
             self.assign(places, &by_end, &mut chosen, 0, fixed_end, window, &mut soonest, &mut budget);
             if let Some((end, set)) = soonest {
                 let span = end - first;

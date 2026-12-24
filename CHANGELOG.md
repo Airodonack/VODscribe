@@ -109,6 +109,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Edits show each channel's own emotes. In an edit of several channels' VODs, one's 7TV, BetterTTV and FrankerFaceZ emotes showed in the others' chat too.
   - Deleted Twitch VODs show their emotes. With 7TV, BetterTTV or FrankerFaceZ turned on after Twitch had deleted a VOD, its chat showed none of theirs, not even those every channel has.
   - Only real cheers count as bits. An emote named like one, such as goal1, or a word like Cheer99999999 did too, which could make every other sub, gift and tip in the timeline look faint.
+  - Search windows include their last moment. Words exactly as far apart as within: allows could be missed.
   - Stopping a render keeps the last one. An edit rendered before showed as not rendered, without its video to drag out or show, until it was rendered again.
   - Stop ends a render asked twice. An edit asked to render again while it rendered went on after Stop, and its last video was replaced.
   - Renders fetch pieces added meanwhile. A piece put in an edit while its render was downloading video failed the render.

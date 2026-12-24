@@ -406,6 +406,26 @@ fn a_match_spanning_exactly_the_window_is_in_it() {
     assert_eq!(times("\"first\" \"last\""), [(0.0, 20.0)], "20 s exactly, and 20.25 s");
 }
 
+/// Whichever of its words is the rarer and so looked up first, a match exactly
+/// as long as the window is in it, though 1024.07 less 20 comes out a hair
+/// over 1004.07 (search.rs, the module doc: "the last matched word's end minus
+/// the first's start at most `within:`"; its `tightest`: "a hair over the
+/// window is in it").
+#[test]
+fn a_match_as_long_as_the_window_is_found_by_either_of_its_words() {
+    for rarer in ["first", "last"] {
+        let mut db = library();
+        let v = vod(&db, "a", "s");
+        say(&mut db, v, 1004.07, "first");
+        say(&mut db, v, 1023.82, "last"); // to 1024.07
+        for i in 0..3 {
+            say(&mut db, v, 2000.0 + i as f64 * 60.0, if rarer == "first" { "last" } else { "first" });
+        }
+        let times: Vec<f64> = find(&db, "\"first\" \"last\"").hits.iter().map(|h| h.time).collect();
+        assert_eq!(times, [1004.07], "\"{rarer}\" the rarer");
+    }
+}
+
 /// A minus phrase said across two lines leaves out the match near it, as
 /// the windows move on through the lines (CHANGELOG.md, 0.6.0: "A minus
 /// leaves out matches.": "Put it before a word or a quoted phrase"; search.rs,
