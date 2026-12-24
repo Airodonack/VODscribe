@@ -492,6 +492,28 @@ fn a_librarys_commits_wait_on_no_flush_to_the_disk() {
     assert_eq!(reader.vod(vod.id).unwrap().map(|v| v.id), Some(vod.id), "seen at once by another connection");
 }
 
+/// A power cut takes what was committed since the library was last flushed,
+/// and only that (testkit/library.rs `PowerCut`: it "undoes its commits
+/// since it was last flushed (`db::flush`) and leaves its files as they
+/// are").
+#[test]
+fn a_power_cut_undoes_the_commits_since_the_library_was_last_flushed() {
+    let library = Library::new();
+    let add = |name: &str| library.add_file(name, &Media::video(60.0)).id;
+    let before = add("Day 1.mp4");
+    let cut = PowerCut::coming(&library.paths);
+    let flushed = add("Day 2.mp4");
+    crate::db::flush(&library.paths).unwrap();
+    add("Day 3.mp4");
+    drop(library.db);
+    cut.strikes();
+    let mut left: Vec<i64> =
+        crate::db::Db::open_in(&library.paths).unwrap().vods().unwrap().into_iter().map(|v| v.id).collect();
+    left.sort();
+    assert_eq!(left, [before, flushed]);
+    assert!(library.files.join("Day 3.mp4").is_file(), "a file went with the commits");
+}
+
 /// The schema of the library at `path`: each table's, index's, view's and
 /// trigger's SQL, by name.
 fn schema(path: &Path) -> Vec<(String, Option<String>)> {

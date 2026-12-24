@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, ffi};
 
-use super::{Media, TempDir};
+use super::{Gate, Media, TempDir};
 use crate::Paths;
 use crate::db::{Db, Vod};
 use crate::fetch::VodInfo;
@@ -65,6 +65,123 @@ pub(crate) fn waits_till_stopped(conn: &Connection, path: &Path) -> rusqlite::Re
     // outlives it; `wait` only reads it.
     let set = unsafe { ffi::sqlite3_busy_handler(conn.handle(), Some(wait), flag.cast_mut().cast()) };
     if set == ffi::SQLITE_OK { Ok(()) } else { Err(rusqlite::Error::SqliteFailure(ffi::Error::new(set), None)) }
+}
+
+/// The libraries a power cut is coming to (`PowerCut::coming`), each with
+/// the copy kept of it as it was last flushed.
+static FLUSHED: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
+
+/// A power cut to come to a library, which undoes its commits since it was
+/// last flushed (`db::flush`) and leaves its files as they are. The commits
+/// made before `coming` stay: they're on the disk by then. A checkpoint
+/// flushes the library too, and isn't counted here, so this may undo more
+/// than a real power cut would, never less.
+pub struct PowerCut {
+    db: PathBuf,
+    kept: TempDir,
+}
+
+impl PowerCut {
+    /// From now, the library at `paths` is kept as it's flushed.
+    pub fn coming(paths: &Paths) -> Self {
+        let cut = PowerCut { db: paths.db(), kept: TempDir::new("flushed") };
+        copy_library(&cut.db, &cut.kept_db());
+        flushed_ones().push((cut.db.clone(), cut.kept_db()));
+        cut
+    }
+
+    /// It strikes: the library is as it was last flushed. Nothing may have
+    /// it open.
+    pub fn strikes(self) {
+        // What readers share of the log is of the log it was.
+        let _ = std::fs::remove_file(beside_it(&self.db, "-shm"));
+        copy_library(&self.kept_db(), &self.db);
+    }
+
+    fn kept_db(&self) -> PathBuf {
+        self.kept.join("library.sqlite")
+    }
+}
+
+impl Drop for PowerCut {
+    fn drop(&mut self) {
+        flushed_ones().retain(|(_, kept)| *kept != self.kept_db());
+    }
+}
+
+fn flushed_ones() -> std::sync::MutexGuard<'static, Vec<(PathBuf, PathBuf)>> {
+    FLUSHED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The library `paths` lays out was flushed (`db::flush`), as the disk it's
+/// on lets it be (`disk_is`): kept as it is now if a power cut is coming to
+/// it (`PowerCut`).
+pub fn flushed(paths: &Paths) -> anyhow::Result<()> {
+    let disk = disks().iter().find(|(db, _)| *db == paths.db()).map(|(_, disk)| disk.clone());
+    // (With nothing locked: another library's flush goes on.)
+    match disk {
+        Some(Disk::Busy(gate)) => gate.wait(),
+        Some(Disk::Failing) => anyhow::bail!("the disk is failing"),
+        None => {}
+    }
+    for (_, kept) in flushed_ones().iter().filter(|(db, _)| *db == paths.db()) {
+        copy_library(&paths.db(), kept);
+    }
+    Ok(())
+}
+
+/// What the disk a library is on makes of its flushes (`db::flush`).
+#[derive(Clone)]
+pub enum Disk {
+    /// Each waits at the gate till the test opens it, as seconds go by on a
+    /// busy disk.
+    Busy(Gate),
+    /// Each fails.
+    Failing,
+}
+
+/// The libraries whose disk isn't well (`disk_is`).
+static DISKS: Mutex<Vec<(PathBuf, Disk)>> = Mutex::new(Vec::new());
+
+fn disks() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Disk)>> {
+    DISKS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// From now the disk of the library at `paths` is `disk`, or well again with
+/// none: the flushes waiting on it as it was go on then, and with another
+/// `disk` still wait at their gate.
+pub fn disk_is(paths: &Paths, disk: Option<Disk>) {
+    let well = disk.is_none();
+    let mut disks = disks();
+    disks.retain(|(db, was)| {
+        let its = *db == paths.db();
+        if let Disk::Busy(gate) = was
+            && its
+            && well
+        {
+            gate.open();
+        }
+        !its
+    });
+    disks.extend(disk.map(|disk| (paths.db(), disk)));
+}
+
+/// The file SQLite keeps beside the library at `db`, named with `suffix`.
+fn beside_it(db: &Path, suffix: &str) -> PathBuf {
+    let mut name = db.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// The library at `from`, its log with it, copied over the one at `to`.
+fn copy_library(from: &Path, to: &Path) {
+    for suffix in ["", "-wal"] {
+        let (from, to) = (beside_it(from, suffix), beside_it(to, suffix));
+        let _ = std::fs::remove_file(&to);
+        if from.is_file() {
+            std::fs::copy(&from, &to).unwrap();
+        }
+    }
 }
 
 /// A library in a folder that goes when it's dropped.

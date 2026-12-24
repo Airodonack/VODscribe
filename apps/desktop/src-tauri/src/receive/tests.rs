@@ -23,7 +23,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use vodscribe_core::db::Vod;
-use vodscribe_core::testkit::{Gate, Media, eventually};
+use vodscribe_core::testkit::{Disk, Gate, Media, PowerCut, eventually, library};
 
 use crate::testkit::{Folder, Giving, TestApp};
 
@@ -148,6 +148,60 @@ fn a_file_received_whole_is_added_as_a_vod_kept_in_the_library_and_opened() {
     assert_eq!(Path::new(vod.source_path.as_deref().unwrap()), app.paths().source_received(vod.id, "mp4"));
     assert_eq!(length(&vod), Some(60.0));
     assert_eq!(incoming(&app), Vec::<String>::new(), "left where it arrived");
+}
+
+/// A power cut just after a file is received and added leaves it in the
+/// library, as a VOD: it's moved to its place only once its VOD is on the disk
+/// (vods.rs `add_local`), so the next start never finds it there with no VOD
+/// and removes it (receive.rs `tidy`).
+#[test]
+fn a_file_received_is_in_the_library_after_a_power_cut() {
+    let app = TestApp::new();
+    let cut = PowerCut::coming(&app.paths());
+    let file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
+    give_whole(file, &Media::video(60.0).to_bytes());
+    opened(&app, 1);
+    app.threads_done();
+    let folder = app.kill();
+    cut.strikes();
+    let next = TestApp::on(folder);
+    let vods = next.db().vods().unwrap();
+    let [vod] = &vods[..] else { panic!("{} VODs, not the one received", vods.len()) };
+    assert_eq!((vod.info.title.as_str(), length(vod)), ("Day 3", Some(60.0)));
+}
+
+/// A power cut just after a received file's VOD is removed with its video
+/// leaves the stretch an edit uses: the VOD's files go only once that stretch,
+/// kept as a video of its own, is the edit's on the disk (vods.rs
+/// `realize_all`). Nothing could bring it back: the file was the app's own
+/// copy. The same where Remove is asked again after the disk failed it, the
+/// stretch kept already: "an earlier try may have moved them and failed here".
+#[test]
+fn a_stretch_kept_of_a_received_file_removed_with_its_video_is_there_after_a_power_cut() {
+    for tries in [1, 2] {
+        let app = TestApp::new();
+        let file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
+        give_whole(file, &Media::video(60.0).to_bytes());
+        let vod = opened(&app, 1);
+        app.threads_done();
+        let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+        let cut = PowerCut::coming(&app.paths());
+        let remove = || app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true })).unwrap();
+        if tries == 2 {
+            library::disk_is(&app.paths(), Some(Disk::Failing));
+            assert!(remove().is_string(), "removed though the disk failed");
+            library::disk_is(&app.paths(), None);
+        }
+        assert_eq!(remove(), Value::Null);
+        let folder = app.kill();
+        cut.strikes();
+        let next = TestApp::on(folder);
+        let pieces = next.invoke("get_edit", json!({ "id": edit })).unwrap()["pieces"].clone();
+        let of = pieces[0]["vod_id"].as_i64().unwrap();
+        let video = next.db().playable_path(of).unwrap().and_then(|file| Media::read(Path::new(&file)));
+        let long = video.map(|v| v.duration.round());
+        assert_eq!(long, Some(10.0), "tries {tries}: the edit's stretch has no video: {pieces}");
+    }
 }
 
 /// A file being received is listed with the jobs as it comes, by its name,

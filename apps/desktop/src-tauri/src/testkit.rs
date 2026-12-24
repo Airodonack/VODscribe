@@ -231,6 +231,7 @@ impl Drop for TestApp {
         self.drags().end();
         self.net.let_go();
         self.app.state::<Heard>().let_go();
+        library::disk_is(&self.paths(), None);
         // The rest is the state of a library that opened: none on the
         // recovery screen.
         let started = self.app.try_state::<AppState>().is_some();
@@ -393,11 +394,10 @@ impl TestApp {
         }
     }
 
-    /// Quits, as closing the window does (`lib.rs`'s `quit`): the library's
-    /// part of it (`quit_library`: a cut not pasted goes, then nothing more
-    /// is written), what the app started stopped (its own, as the test's
-    /// fakes: `stop_tracked`), the files left to delete tried again, then
-    /// the app ends: what its jobs still write is refused at once
+    /// Quits, as closing the window does (`lib.rs`'s `quit`): nothing more
+    /// is written to the library, what the app started stopped (its own, as
+    /// the test's fakes: `stop_tracked`), the files left to delete tried
+    /// again, then the app ends: what its jobs still write is refused at once
     /// (`library::set_stopped`), as nothing is written once the process is
     /// gone. Its folder is the test's from now, to start the app on again (`on`).
     pub(crate) fn quit(mut self) -> Folder {

@@ -11,7 +11,7 @@ Fakes for what's outside the app, and helpers to set up a library, so a unit or 
 - `net.rs`: the network: where a name resolves, and each request's answer, a range of a file and a body held partway among them.
 - `addon.rs`: the GPU add-on's pack, small, for a test to serve.
 - `sites.rs`: the sites' own APIs, answered as each site answers.
-- `library.rs`: a library in a folder of its own, VODs and words put in it, and a connection of its own beside the app's; older libraries: one at any format, one taken back to a format, and those releases left; and one a newer version changed.
+- `library.rs`: a library in a folder of its own, VODs and words put in it, a connection of its own beside the app's, and a power cut that undoes its last commits; older libraries: one at any format, one taken back to a format, and those releases left; and one a newer version changed.
 - `testkit.rs`, beside this folder: `TempDir`, `eventually`, and `Theirs`, a file of the user's that a library's links lead to and nothing may write to.
 - `tests.rs`: the kit's own tests, each fake beside the real program where it's installed.
 
@@ -68,6 +68,8 @@ assert_eq!(media.cut_from.unwrap().0, vod.source_path.unwrap());
 - `addon()` is the GPU add-on's pack for the app's library, small and faked, its GPU model installed: `addon.served_by(&app.net)` serves it, `app.net.holds_partway(url, 1_000, &gate)` holds a file after its first thousand bytes, and `app.net.records(prefix)` keeps the requests, their `Range` among them. Hold on to it across a quit, and serve it to the next start in `on_with` (`fakes.net`).
 - `takes_no_hard_links()` puts the library on a disk without hard links, as exFAT is.
 - `holds_copies(&gate)` holds a pasted clip's copy of its file at the gate once it's written, as a slow disk would.
+- `PowerCut::coming(&app.paths())`, then `cut.strikes()` once the app was killed or has quit, before `TestApp::on(folder)`: a power cut, which undoes what the library was told since it was last flushed (`db::flush`) and leaves the files as they are.
+- `library::disk_is(&app.paths(), Some(Disk::Busy(gate)))` holds the library's flushes to the disk (`db::flush`) at the gate, as a busy disk would, and `Some(Disk::Failing)` fails them; `None` is a well disk again.
 - `folder.holds_worker_start(&gate)`, before `TestApp::on(folder)`: that start's transcription waits at the gate while the other queues take up what was left, as on a busy start.
 - `holds_cut_ends(&gate)` holds a clip's cut at the gate once its encode is over, before the library records it: the moment a clip is made just as it's canceled.
 - `holds_erasures(&gate)` holds each erasure of a removed VOD between its parts, the library let go of; `holds_erasure_parts(&gate)` holds it in a part, the library still held. `folder.holds_erasures(&gate)`, before `TestApp::on(folder)`, holds those of that start.

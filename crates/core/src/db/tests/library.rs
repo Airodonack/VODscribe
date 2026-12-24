@@ -1,4 +1,4 @@
-//! The library file itself: a broken one set aside.
+//! The library file itself: a broken one set aside, and its log flushed.
 
 use super::*;
 
@@ -147,6 +147,25 @@ fn a_library_that_cannot_be_set_aside_stays_whole() {
         std::fs::read_dir(d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("library-broken-"))
     };
     assert!(!left(&dir.join("roaming")) && !left(&dir.join("local")), "a folder left");
+}
+
+/// The library's log is flushed while the library is open and written to, on
+/// every system, and one with no log has nothing to flush (db.rs `flush_log`:
+/// "with no log there's nothing to flush").
+#[test]
+fn a_librarys_log_is_flushed_while_it_is_open_and_none_is_no_error() {
+    let dir = crate::TempDir::new("flush");
+    let path = dir.join("library.sqlite");
+    let db = Db::open(&path).unwrap();
+    db.add_vod(&crate::edits::tests::info("x")).unwrap();
+    let log = dir.join("library.sqlite-wal");
+    assert!(log.is_file(), "no log to flush");
+    flush_log(&path).unwrap();
+    db.add_vod(&crate::edits::tests::info("y")).unwrap();
+    assert_eq!(db.vods().unwrap().len(), 2);
+    drop(db);
+    assert!(!log.exists(), "a log left by a library closed");
+    flush_log(&path).unwrap();
 }
 
 /// On Windows a clip another app has open stops the move: nothing moves,

@@ -335,7 +335,9 @@ fn clips_keep_their_order_and_follow_their_range() {
     assert!(!db.clip_handed_out(c.id).unwrap());
     db.hand_out_clip(c.id).unwrap();
     assert!(db.clip_handed_out(c.id).unwrap());
+    assert!(db.has_hidden_clips().unwrap());
     assert_eq!(db.forget_hidden_clips().unwrap(), [(c.id, None, true)]);
+    assert!(!db.has_hidden_clips().unwrap());
     assert_eq!(titles(&db), ["renamed"]);
     // They go with their VOD.
     db.delete_vod(vod).unwrap();

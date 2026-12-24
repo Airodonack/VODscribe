@@ -233,7 +233,15 @@ fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vo
     // One transaction, so a file never shows up as an online VOD with a path for a link.
     // One received is always new: its name may be one a VOD received before arrived under.
     let (vod, created) = match received {
-        true => (state.db.lock().unwrap().add_received(&info)?, true),
+        true => {
+            // Where it arrived as the library's own paths write it, not as the
+            // system resolves them (a folder on the way a link, a short name
+            // on Windows): a start that finds it moved and its row not yet
+            // changed knows it for a received file by that (`library::settle`).
+            let named = canonical.file_name().map(|name| state.paths.received_incoming().join(name));
+            let url = named.filter(|p| p.is_file()).map_or(info.url.clone(), |p| p.to_string_lossy().into_owned());
+            (state.db.lock().unwrap().add_received(&fetch::VodInfo { url, ..info.clone() })?, true)
+        }
         false => add_to_library(app, &info, Some(&info.url))?,
     };
     let Some(ext) = canonical.extension().and_then(|e| e.to_str()).filter(|_| received) else {
@@ -242,10 +250,15 @@ fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vo
     // The app's own copy goes where the library keeps a received file, named
     // for its VOD, before anything reads it (nothing's asked of it yet).
     let to = state.paths.source_received(vod.id, ext);
+    // Moved only once its VOD is on the disk: a power cut that undid the add
+    // would leave it to no VOD, deleted at the next start (`receive::tidy`),
+    // where one still among those that arrived is added (`receive::take_up`).
     // Never over another file (one a VOD has, or an older VOD's leftover).
-    if let Err(e) = crate::receive::rename_new(canonical, &to) {
+    let moved = vodscribe_core::db::flush(&state.paths)
+        .and_then(|()| crate::receive::rename_new(canonical, &to).map_err(Into::into));
+    if let Err(e) = moved {
         // Played where it arrived, moved by `library::settle` at the next start.
-        eprintln!("VOD {}: its received file stays where it arrived: {e}", vod.id);
+        eprintln!("VOD {}: its received file stays where it arrived: {e:#}", vod.id);
         return Ok((vod, created));
     }
     let db = state.db.lock().unwrap();
@@ -587,9 +600,14 @@ fn realize_all(app: &AppHandle, id: i64) -> anyhow::Result<()> {
     let _using = crate::footage::using(app, id);
     loop {
         // Each realized piece leaves the list.
-        let Some(piece) = state.db.lock().unwrap().pieces_using(id)?.first().map(|p| p.id) else { return Ok(()) };
+        let Some(piece) = state.db.lock().unwrap().pieces_using(id)?.first().map(|p| p.id) else { break };
         realize(app, &ffmpeg, id, piece, &stop)?;
     }
+    // The VOD's files go next (`delete_vod`): a power cut that undid a piece's
+    // move would leave it to files that are gone, and its own to no VOD. None
+    // left to realize, too: an earlier try may have moved them and failed here,
+    // or been killed.
+    vodscribe_core::db::flush(&state.paths)
 }
 
 /// Makes the stretch of VOD `vod_id` that piece `piece` is into a source of

@@ -718,10 +718,8 @@ export default {
     await until("the toast dismissed", async () => (await app.toastSays()) === "", 10_000);
 
     // 13. The pasted pill cut, then the app quit: at the next start it's
-    // gone, its file too. On Linux WebDriver ends the app from outside, so
-    // its quit never runs and this is the start-up sweep's work
-    // (forget_hidden_clips); through the test hook (Windows, macOS) the quit
-    // lets it go first. The kit's spec covers the quit itself.
+    // gone, its file too: the start's work (clips.rs, tidy_at_start), however
+    // the app ended.
     await app.click(`section.edit-view .clip-bar .chip[data-clip="${back.id}"]`);
     await until("the pasted pill picked", async () => (await picked()).join() === String(back.id), 10_000);
     before = (await written()).length;

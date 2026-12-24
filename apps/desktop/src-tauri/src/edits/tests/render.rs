@@ -14,7 +14,7 @@ use super::*;
 
 use serde_json::{Value, json};
 use vodscribe_core::settings::{ClipCodec, ClipQuality};
-use vodscribe_core::testkit::{Gate, Media, eventually};
+use vodscribe_core::testkit::{Gate, Media, PowerCut, eventually};
 
 use crate::testkit::{Folder, LetGo, Receiver, TestApp};
 
@@ -540,6 +540,24 @@ fn a_video_replaced_as_the_app_was_killed_goes_at_the_next_start() {
     assert_eq!(renders_of(&next, edit_id), [name], "the video it replaced stayed");
     let names = std::fs::read_dir(next.paths().clip_names(edit_id)).map(|d| d.count()).unwrap_or(0);
     assert_eq!(names, 0, "the name of the video it replaced stayed");
+}
+
+/// A power cut just after an edit is rendered again leaves it with a video:
+/// the one before goes only once the new one's record is on the disk
+/// (clips.rs `let_go_make`).
+#[test]
+fn an_edit_rendered_again_has_a_video_after_a_power_cut() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    rendered_now(&app, edit_id);
+    add_piece(&app, edit_id, vod.id);
+    let cut = PowerCut::coming(&app.paths());
+    rendered_now(&app, edit_id);
+    let folder = app.kill();
+    cut.strikes();
+    let next = TestApp::on(folder);
+    assert!(video_of(&next, edit_id).is_file(), "the library names a video that's gone");
 }
 
 /// … but one another app was given stays, under the name it was given or,

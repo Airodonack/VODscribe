@@ -28,12 +28,12 @@ impl Leftover {
 /// File `file` of clip (or edit) `clip`, listed while the library is told of
 /// the one that replaces it (`by`), until it's deleted (`clips::replacing`).
 /// One still listed at start is where the app was killed in between: it goes
-/// then only if the library has the one that was replacing it, as it was
-/// (`clips::let_go_replaced`). Any other the clip has came later, made
-/// perhaps by a version before 0.7.4, which knows nothing of these and may
-/// have given `file` itself to another app since. They're kept in a file of
-/// their own (`Paths::replaced`): such a version deletes whatever the
-/// leftovers' list names, and one entry it can't read loses it the list.
+/// then only if the library has the one that was replacing it, as it was, or
+/// one that replaced that (`clips::let_go_replaced`). Any other the clip has
+/// came later, made perhaps by a version before 0.7.4, which knows nothing of
+/// these and may have given `file` itself to another app since. They're kept
+/// in a file of their own (`Paths::replaced`): such a version deletes whatever
+/// the leftovers' list names, and one entry it can't read loses it the list.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct Replaced {
     pub(crate) clip: i64,
@@ -52,13 +52,16 @@ impl Replaced {
     }
 
     /// Whether `now` is the file that was replacing it, unchanged, and not
-    /// left empty as a power cut may leave one.
-    pub(crate) fn is_by(&self, now: &Path) -> bool {
-        self.by.as_ref().zip(Leftover::of(now)).is_some_and(|(by, now)| {
-            by.path.file_name() == now.path.file_name()
-                && (by.size, by.modified) == (now.size, now.modified)
-                && now.size > 0
-        })
+    /// left empty as a power cut may leave one; or replaced that one in turn,
+    /// as the entries listed after this one say (`later`).
+    pub(crate) fn is_by(&self, now: &Path, later: &[Replaced]) -> bool {
+        let is = |file: &Leftover| {
+            self.by.as_ref().is_some_and(|by| {
+                by.path.file_name() == file.path.file_name() && (by.size, by.modified) == (file.size, file.modified)
+            })
+        };
+        Leftover::of(now).is_some_and(|now| is(&now) && now.size > 0)
+            || later.iter().enumerate().any(|(i, next)| is(&next.file) && next.is_by(now, &later[i + 1..]))
     }
 }
 
@@ -153,9 +156,14 @@ impl Leftovers {
         }
     }
 
-    /// `path` is no longer being replaced: it was, or it stays.
+    /// `path` is no longer being replaced: it was, or it stays. Its entry stays
+    /// while the file it replaced is listed too (`Replacing::keep_listed`): it
+    /// says which came after (`Replaced::is_by`).
     fn no_longer_replacing(&mut self, path: &Path) {
-        self.replaced.retain(|r| r.path() != path);
+        let after = |r: &Replaced| r.by.as_ref().is_some_and(|by| by.path.file_name() == path.file_name());
+        if !self.replaced.iter().any(after) {
+            self.replaced.retain(|r| r.path() != path);
+        }
         self.save();
     }
 
@@ -277,8 +285,17 @@ pub(crate) fn delete_leftovers() {
     with_leftovers(None, |l| l.retry());
 }
 
-/// A file listed as being replaced (`replacing`) till this is dropped.
+/// A file listed as being replaced (`replacing`) till this is dropped, or
+/// till the next start (`keep_listed`).
 pub(crate) struct Replacing(PathBuf);
+
+impl Replacing {
+    /// The file stays for now, its new one not on the disk yet: still listed,
+    /// so the next start lets go of it (`clips::let_go_replaced`).
+    pub(crate) fn keep_listed(self) {
+        std::mem::forget(self);
+    }
+}
 
 impl Drop for Replacing {
     fn drop(&mut self) {
@@ -295,18 +312,28 @@ pub(crate) fn replacing(clip: i64, path: &Path, by: &Path, names: bool) -> Repla
     Replacing(path.to_path_buf())
 }
 
+/// At start, after `keep_leftovers_in`: whether any file was being replaced
+/// when the app last stopped, for `settle_replaced`.
+pub(crate) fn any_replaced(paths: &vodscribe_core::Paths) -> bool {
+    with_leftovers(Some(&paths.clips()), |l| !l.replaced.is_empty())
+}
+
 /// At start, after `keep_leftovers_in`: `settle` is given each file that was
-/// being replaced when the app was killed, if it's still the file listed.
-pub(crate) fn settle_replaced(paths: &vodscribe_core::Paths, settle: impl Fn(&Replaced)) {
+/// being replaced when the app was killed, if it's still the file listed, with
+/// the entries listed after it (`Replaced::is_by`).
+pub(crate) fn settle_replaced(paths: &vodscribe_core::Paths, settle: impl Fn(&Replaced, &[Replaced])) {
     let replaced = with_leftovers(Some(&paths.clips()), |l| l.replaced.clone());
-    for file in &replaced {
+    for (i, file) in replaced.iter().enumerate() {
         if Leftover::of(file.path()).as_ref() == Some(&file.file) {
-            settle(file);
+            settle(file, &replaced[i + 1..]);
         }
     }
     // Only now, so a start killed meanwhile leaves them for the next.
-    for file in &replaced {
-        with_leftovers(Some(file.path()), |l| l.no_longer_replacing(file.path()));
+    if !replaced.is_empty() {
+        with_leftovers(Some(&paths.clips()), |l| {
+            l.replaced.clear();
+            l.save();
+        });
     }
 }
 

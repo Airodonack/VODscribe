@@ -12,9 +12,9 @@
 //! Ctrl+X is a cut, meant to be pasted: the clips it takes off their bar
 //! are held (`cut_clips`), still in the library with their files but in no
 //! clip bar, so every paste of the cut gets their frames. They go as Delete
-//! takes a clip once the copy is over: at the next copy or cut, or as the
-//! app quits (and at the next start, for one it didn't quit cleanly:
-//! `Db::forget_hidden_clips`). Undo of the cut puts the held clip itself
+//! takes a clip once the copy is over: at the next copy or cut
+//! (`let_go_once_kept`), or, once the app has quit, at its next start
+//! (`clips::tidy_at_start`). Undo of the cut puts the held clip itself
 //! back on its bar (`unhold`); an undo or redo that takes a clip off while
 //! the last copy has its file holds it rather than deleting it
 //! (`hold_again`), so a redone cut is held again.
@@ -42,6 +42,12 @@ pub(crate) struct Clipboard {
     /// The clips a cut of this copy took off their bar, kept for its
     /// pastes: held while they're off it.
     cut: Vec<i64>,
+    /// Those the cuts of the copies before it took, held on till what was
+    /// pasted of them is on the disk (`let_go_once_kept`). Never one that's in
+    /// `cut` too: a clip undone and cut again is this copy's.
+    before: Vec<i64>,
+    /// How many copies came before this one.
+    nth: u64,
 }
 
 #[derive(Clone)]
@@ -105,12 +111,21 @@ pub(crate) async fn copy_items(app: AppHandle, items: Vec<Put>) -> CmdResult<Vec
         Ok((held, said))
     })
     .await?;
-    let new = Clipboard { items: held, text: String::new(), cut: Vec::new() };
-    let old = app.state::<AppState>().clipboard.lock().unwrap().replace(new);
-    // The copy before is over: what its cut held goes.
-    if let Some(old) = old {
+    // What the copies before had cut goes, now they're over, but only once
+    // what was pasted of it is on the disk: held on meanwhile, so an undo of
+    // the cut still puts it back (`unhold`).
+    let let_go = {
         let state = app.state::<AppState>();
-        let_go(&app, &state.db.lock().unwrap(), old);
+        let mut clipboard = state.clipboard.lock().unwrap();
+        let last = clipboard.take();
+        let nth = last.as_ref().map_or(0, |last| last.nth + 1);
+        let before: Vec<i64> = last.into_iter().flat_map(|last| last.before.into_iter().chain(last.cut)).collect();
+        let any = !before.is_empty();
+        *clipboard = Some(Clipboard { items: held, text: String::new(), cut: Vec::new(), before, nth });
+        any.then_some(nth)
+    };
+    if let Some(nth) = let_go {
+        let_go_once_kept(&app, nth);
     }
     Ok(said)
 }
@@ -128,6 +143,7 @@ pub(crate) fn copied_files(app: &AppHandle) -> Vec<PathBuf> {
 pub(crate) fn hold(app: &AppHandle, ids: &[i64]) {
     if let Some(clipboard) = app.state::<AppState>().clipboard.lock().unwrap().as_mut() {
         for &id in ids {
+            clipboard.before.retain(|&b| b != id);
             if !clipboard.cut.contains(&id) {
                 clipboard.cut.push(id);
             }
@@ -135,16 +151,19 @@ pub(crate) fn hold(app: &AppHandle, ids: &[i64]) {
     }
 }
 
-/// Whether clip `id` is one the cut (Ctrl+X) of what was copied last took.
+/// Whether clip `id` is one a cut (Ctrl+X) took, and still held.
 fn held_by_cut(app: &AppHandle, id: i64) -> bool {
-    app.state::<AppState>().clipboard.lock().unwrap().as_ref().is_some_and(|c| c.cut.contains(&id))
+    let state = app.state::<AppState>();
+    let clipboard = state.clipboard.lock().unwrap();
+    clipboard.as_ref().is_some_and(|c| c.cut.contains(&id) || c.before.contains(&id))
 }
 
-/// Clip `id` is gone from the library: not held any more, so a cut lets go
-/// of only the clips still in it.
+/// Clip `id` is gone from the library, or back on its bar: not held any more,
+/// so a cut lets go of only the clips still in it.
 pub(crate) fn forget(app: &AppHandle, id: i64) {
     if let Some(clipboard) = app.state::<AppState>().clipboard.lock().unwrap().as_mut() {
         clipboard.cut.retain(|&c| c != id);
+        clipboard.before.retain(|&c| c != id);
     }
 }
 
@@ -163,6 +182,7 @@ pub(crate) fn unhold(app: &AppHandle, db: &Db, doc: Doc, id: i64, made: &EditSta
         return Ok(false);
     }
     db.show_clip(id)?;
+    forget(app, id);
     crate::clips::emit(app, db, id);
     Ok(true)
 }
@@ -182,24 +202,42 @@ pub(crate) fn hold_again(app: &AppHandle, db: &Db, id: i64) -> Result<bool> {
     Ok(true)
 }
 
-/// The clips `old`'s cut holds, deleted as Delete takes a clip: those back
-/// on a bar (undone, or made again there) stay.
-fn let_go(app: &AppHandle, db: &Db, old: Clipboard) {
-    for id in old.cut {
-        if db.clip(id).ok().flatten().is_some_and(|c| !c.shown)
-            && let Err(e) = crate::clips::remove(app, db, id)
-        {
-            eprintln!("clip {id}, cut and not pasted: {e:#}");
+/// Lets go of what the copies before the `nth` had cut (`Clipboard::before`),
+/// once what was pasted of it is on the disk: a power cut that undid the cut
+/// and its paste would put a clip back on its bar with its file gone. From a
+/// thread of its own, so the copy after doesn't wait for the disk. Each is
+/// deleted as Delete takes a clip, unless it was undone, or undone and cut
+/// again, by then. If the disk fails they're held on, till the next copy or
+/// the next start (`clips::tidy_at_start`).
+fn let_go_once_kept(app: &AppHandle, nth: u64) {
+    let handle = app.clone();
+    let thread = std::thread::spawn(move || {
+        let app = handle;
+        let state = app.state::<AppState>();
+        if let Err(e) = vodscribe_core::db::flush(&state.paths) {
+            eprintln!("the clips cut stay for now: {e:#}");
+            return;
         }
-    }
-}
-
-/// As the app quits (`db` held): the copy is over, and what its cut holds goes.
-pub(crate) fn quit(app: &AppHandle, db: &Db) {
-    let old = app.state::<AppState>().clipboard.lock().unwrap().take();
-    if let Some(old) = old {
-        let_go(app, db, old);
-    }
+        let db = state.db.lock().unwrap();
+        // A copy made meanwhile lets go of these as well, with its own flush:
+        // what was pasted of them since this one began may not be on the disk.
+        let ids = match state.clipboard.lock().unwrap().as_mut() {
+            Some(clipboard) if clipboard.nth == nth => std::mem::take(&mut clipboard.before),
+            _ => Vec::new(),
+        };
+        for id in ids {
+            if db.clip(id).ok().flatten().is_some_and(|c| !c.shown)
+                && let Err(e) = crate::clips::remove(&app, &db, id)
+            {
+                eprintln!("clip {id}, cut and not pasted: {e:#}");
+            }
+        }
+    });
+    // A test's app waits for it before it ends.
+    #[cfg(test)]
+    crate::testkit::started(app, thread);
+    #[cfg(not(test))]
+    drop(thread);
 }
 
 /// What the page wrote to the system's clipboard for the last copy.

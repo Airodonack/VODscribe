@@ -1870,6 +1870,64 @@ pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Has every commit made so far to the library `paths` lays out on the disk
+/// itself, where a power cut or a crash of the system undoes none of them.
+/// For what's about to delete or move a file because of a commit just made:
+/// the library isn't flushed at each one (`Db::open_inner`), and with the
+/// commit undone and the file gone, a clip or an edit has no file, or a file
+/// no VOD. The app's own end, a crash or a kill, undoes no commit, so nothing
+/// else needs this.
+///
+/// It waits for the disk, seconds if that's busy, so call it with the
+/// library's lock let go of. It takes none of SQLite's either: what's written
+/// meanwhile goes on.
+pub fn flush(paths: &crate::Paths) -> Result<()> {
+    // A test's library is never flushed; what would have been is kept for
+    // its power cut.
+    #[cfg(any(test, feature = "testkit"))]
+    crate::testkit::library::flushed(paths)?;
+    #[cfg(not(any(test, feature = "testkit")))]
+    flush_log(&paths.db())?;
+    Ok(())
+}
+
+/// Flushes the log of the library at `path`, as SQLite does after each commit
+/// with `synchronous` at FULL. The commits no longer in the log are in the
+/// library itself, which SQLite flushed as it moved them there: with no log
+/// there's nothing to flush. SQLite's locks are on the library and its
+/// `-shm`, never on the log, so closing this handle on it lets go of none.
+#[cfg(any(test, not(feature = "testkit")))]
+fn flush_log(path: &Path) -> Result<()> {
+    // If `path` is a link to the library, SQLite has the log beside the library
+    // itself, but on Windows beside the link.
+    let library = if cfg!(unix) { std::fs::canonicalize(path).ok() } else { None };
+    let mut log = library.unwrap_or_else(|| path.to_path_buf()).into_os_string();
+    log.push("-wal");
+    // Opened to write: Windows flushes no file opened only to be read.
+    match std::fs::File::options().write(true).open(&log) {
+        Ok(log) => sync(&log).context("flush the library to the disk"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).context("open the library's log to flush it"),
+    }
+}
+
+/// `File::sync_all`, and on macOS, where that asks the disk to empty its own
+/// cache, a plain flush on a disk that can't (a network one), as SQLite does.
+#[cfg(any(test, not(feature = "testkit")))]
+fn sync(file: &std::fs::File) -> std::io::Result<()> {
+    let synced = file.sync_all();
+    #[cfg(target_os = "macos")]
+    if synced.is_err() {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the file is open for as long as it's borrowed.
+        return match unsafe { libc::fsync(file.as_raw_fd()) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        };
+    }
+    synced
+}
+
 impl Db {
     /// Opens (making or upgrading it) the library at `path`, its files in
     /// the folder it's in.
@@ -1942,10 +2000,12 @@ impl Db {
         // The app's library isn't flushed at each commit either, only when its
         // log is moved into it (a checkpoint): with WAL that keeps it whole
         // through a power cut or a crash of the system, which may undo the
-        // last commits before it but never loses the library. A flush at each
-        // commit waited on the disk with the library's lock held: on a busy
-        // disk every command and the page's news waited behind it for
-        // seconds, and the process, waiting in the kernel, couldn't be ended.
+        // last commits before it but never loses the library. Where a file
+        // deleted or moved because of a commit would then be lost for good,
+        // the commit is flushed first (`flush`). A flush at each commit waited
+        // on the disk with the library's lock held: on a busy disk every
+        // command and the page's news waited behind it for seconds, and the
+        // process, waiting in the kernel, couldn't be ended.
         // The commit that moves the log, about one in each 4 MB written,
         // still waits so.
         #[cfg(not(any(test, feature = "testkit")))]
@@ -2207,6 +2267,13 @@ impl Db {
         let out =
             self.conn.query_row("SELECT handed_out FROM renders WHERE clip_id = ?1", [id], |r| r.get(0)).optional()?;
         Ok(out.unwrap_or(false))
+    }
+
+    /// Whether any clip isn't in the clip bar: what `forget_hidden_clips`
+    /// would forget.
+    pub fn has_hidden_clips(&self) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM clips WHERE bar_of IS NOT NULL AND shown = 0)";
+        Ok(self.conn.query_row(sql, [], |r| r.get(0))?)
     }
 
     /// Forgets the clips not in the clip bar (made only to be dragged out);

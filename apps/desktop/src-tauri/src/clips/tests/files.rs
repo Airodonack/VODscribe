@@ -2,7 +2,7 @@ use super::*;
 
 use serde_json::{Value, json};
 use vodscribe_core::db::Vod;
-use vodscribe_core::testkit::{Gate, Media, eventually, yt_dlp};
+use vodscribe_core::testkit::{Disk, Gate, Media, PowerCut, eventually, library, yt_dlp};
 
 use crate::testkit::{Folder, TestApp, at};
 
@@ -927,6 +927,7 @@ fn a_cut_clip_pasted_gets_its_own_file_without_being_made_again() {
     let pasted = app.made(id);
     assert_ne!(file_of(&pasted), file_of(&clip), "the cut clip's file shared");
     ctrl_c(&app, &[other.id]);
+    app.threads_done();
     assert!(!file_of(&clip).exists(), "the cut clip's file left");
     assert_eq!(app.clip_media(&app.made(id)), media, "the pasted clip's file went with it");
 }
@@ -985,6 +986,7 @@ fn a_cut_clip_not_pasted_goes_at_the_next_copy() {
     ctrl_x(&app, &[clip.id]);
     let file = file_of(&app.clip(clip.id).expect("held with its file"));
     ctrl_c(&app, &[other.id]);
+    app.threads_done();
     assert!(app.clip(clip.id).is_none(), "still in the library");
     assert!(!file.exists(), "its file left");
     assert!(app.heard("clip-removed").contains(&json!(clip.id)), "the page not told");
@@ -994,18 +996,128 @@ fn a_cut_clip_not_pasted_goes_at_the_next_copy() {
     assert_eq!(app.made(back.id).status, ClipStatus::Ready);
 }
 
-/// A cut clip not pasted goes when the app quits, its file with it (0.7.3:
-/// "until you paste it, copy or cut again, or quit").
+/// The copy after a cut takes its place at once, however long the disk is
+/// over what was pasted of the cut (clipboard.rs `let_go_once_kept`: "so the
+/// copy after doesn't wait for the disk"), and what the cut held goes once
+/// that's over.
 #[test]
-fn a_cut_clip_not_pasted_goes_when_the_app_quits() {
+fn a_copy_after_a_cut_is_what_pastes_while_the_disk_is_busy() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let other = app.make_clip(vod.id, "0:30", "0:40");
     ctrl_x(&app, &[clip.id]);
-    let file = file_of(&app.clip(clip.id).expect("held with its file"));
-    crate::clipboard::quit(app.handle(), &app.db());
+    let busy = Gate::new();
+    library::disk_is(&app.paths(), Some(Disk::Busy(busy.clone())));
+    ctrl_c(&app, &[other.id]);
+    busy.reached();
+    assert!(app.clip(clip.id).is_some_and(|c| has_file(&c)), "let go of before the disk was done");
+    ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }));
+    assert_eq!(bar(&app, vod.id), [(30.0, 40.0), (30.0, 40.0)], "not what was copied last");
+    busy.open();
+    app.threads_done();
     assert!(app.clip(clip.id).is_none(), "still in the library");
-    assert!(!file.exists(), "its file left");
+}
+
+/// A cut undone after the next copy, while the disk is still busy with it,
+/// brings back the clip itself with its file, and it stays (clipboard.rs
+/// `copy_items`: "held by this one meanwhile, so an undo of the cut still puts
+/// it back").
+#[test]
+fn a_cut_undone_while_the_disk_is_busy_brings_its_clip_back() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let other = app.make_clip(vod.id, "0:30", "0:40");
+    ctrl_x(&app, &[clip.id]);
+    let busy = Gate::new();
+    library::disk_is(&app.paths(), Some(Disk::Busy(busy.clone())));
+    ctrl_c(&app, &[other.id]);
+    busy.reached();
+    undo(&app, vod.id);
+    assert_eq!(pills(&app, vod.id), [clip.id, other.id], "not the clip itself, where it was");
+    busy.open();
+    app.threads_done();
+    assert_eq!(pills(&app, vod.id), [clip.id, other.id], "gone again once the disk was done");
+    assert!(app.clip(clip.id).is_some_and(|c| has_file(&c)), "its file deleted");
+}
+
+/// A clip cut, undone and cut again while the disk is still busy with the
+/// copies before is held with its file by the last cut, however the copies
+/// came, and pastes it (clipboard.rs `let_go_once_kept`: "unless it was
+/// undone, or undone and cut again, by then").
+#[test]
+fn a_clip_cut_again_while_the_disk_is_busy_is_held_with_its_file() {
+    for copied_between in [false, true] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let clip = app.make_clip(vod.id, "0:10", "0:20");
+        let other = app.make_clip(vod.id, "0:30", "0:40");
+        let media = app.clip_media(&clip);
+        let busy = Gate::new();
+        ctrl_x(&app, &[clip.id]);
+        library::disk_is(&app.paths(), Some(Disk::Busy(busy.clone())));
+        if copied_between {
+            ctrl_c(&app, &[other.id]);
+            busy.reached();
+        }
+        undo(&app, vod.id);
+        ctrl_x(&app, &[clip.id]);
+        busy.open();
+        app.threads_done();
+        let held = app.clip(clip.id);
+        assert!(held.is_some_and(|c| has_file(&c)), "copied between: {copied_between}: the clip cut last let go of");
+        let pasted = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }));
+        let [id] = pasted[..] else { panic!("pasted {pasted:?}") };
+        assert_eq!(app.clip_media(&app.made(id)), media, "copied between: {copied_between}: not its frames");
+    }
+}
+
+/// What a cut held goes only with a flush begun after its last paste: the one
+/// a copy before that paste is still waiting for leaves it to the copy since
+/// (clipboard.rs `let_go_once_kept`: "what was pasted of them since this one
+/// began may not be on the disk"), whose disk fails here.
+#[test]
+fn a_clip_cut_again_is_not_let_go_of_by_a_flush_begun_before_its_paste() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let other = app.make_clip(vod.id, "0:30", "0:40");
+    ctrl_x(&app, &[clip.id]);
+    let busy = Gate::new();
+    library::disk_is(&app.paths(), Some(Disk::Busy(busy.clone())));
+    ctrl_c(&app, &[other.id]);
+    busy.reached();
+    undo(&app, vod.id);
+    ctrl_x(&app, &[clip.id]);
+    let pasted = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }));
+    let [id] = pasted[..] else { panic!("pasted {pasted:?}") };
+    app.made(id);
+    library::disk_is(&app.paths(), Some(Disk::Failing));
+    ctrl_c(&app, &[other.id]);
+    busy.open();
+    app.threads_done();
+    assert!(app.clip(clip.id).is_some_and(|c| has_file(&c)), "let go of, its paste not on the disk");
+}
+
+/// What a cut held is kept while the disk fails, and goes at the copy after
+/// (clipboard.rs `let_go_once_kept`: "If the disk fails they're held on, till
+/// the next copy or the next start").
+#[test]
+fn what_a_cut_held_is_kept_while_the_disk_fails() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let other = app.make_clip(vod.id, "0:30", "0:40");
+    ctrl_x(&app, &[clip.id]);
+    library::disk_is(&app.paths(), Some(Disk::Failing));
+    ctrl_c(&app, &[other.id]);
+    app.threads_done();
+    assert!(app.clip(clip.id).is_some_and(|c| has_file(&c)), "let go of, its paste not on the disk");
+    library::disk_is(&app.paths(), None);
+    ctrl_c(&app, &[other.id]);
+    app.threads_done();
+    assert!(app.clip(clip.id).is_none(), "still in the library");
 }
 
 /// A cut undone brings the pill back with its clip and file, and it stays
@@ -1024,6 +1136,7 @@ fn a_cut_undone_brings_the_pill_back_with_its_clip() {
     assert_eq!(pills(&app, vod.id), [clip.id, other.id], "the same clip, where it was");
     assert_eq!(app.clip_media(&app.made(clip.id)), media, "its file, not made again");
     ctrl_c(&app, &[other.id]);
+    app.threads_done();
     assert_eq!(app.clip_media(&app.made(clip.id)), media, "taken at the next copy");
 }
 
@@ -1042,6 +1155,7 @@ fn a_cut_redone_holds_the_clip_again() {
     let held = app.clip(clip.id).expect("the clip deleted");
     assert!(has_file(&held), "its file deleted");
     ctrl_c(&app, &[other.id]);
+    app.threads_done();
     assert!(app.clip(clip.id).is_none(), "kept past the next copy");
 }
 
@@ -1123,23 +1237,8 @@ fn a_cut_redone_after_the_clip_was_copied_again_keeps_its_file() {
     let [id] = pasted[..] else { panic!("pasted {pasted:?}") };
     assert_eq!(app.clip_media(&app.made(id)), media);
     ctrl_c(&app, &[other.id]);
+    app.threads_done();
     assert!(app.clip(clip.id).is_none(), "kept past the next copy");
-}
-
-/// Quitting lets a cut not pasted go while the library still takes writes
-/// (lib.rs `quit`, through `quit_library`): its clip and file go.
-#[test]
-fn quitting_lets_a_cut_go_before_the_library_stops_writing() {
-    let app = TestApp::new();
-    let vod = app.add_video_file("Day 3.mp4", 60.0);
-    let clip = app.make_clip(vod.id, "0:10", "0:20");
-    ctrl_x(&app, &[clip.id]);
-    let file = file_of(&app.clip(clip.id).expect("held with its file"));
-    crate::quit_library(app.handle(), &app.db());
-    assert!(!file.exists(), "its file left");
-    // As the next start reads it: what's written after the writes stop is never kept.
-    let kept = app.state().reads.lock().unwrap().clip(clip.id).unwrap();
-    assert!(kept.is_none(), "still in the library");
 }
 
 /// A library set aside (recovery.rs: starting a new library "sets the old one
@@ -1222,6 +1321,100 @@ fn a_clip_s_file_replaced_as_the_app_was_killed_goes_at_the_next_start() {
     assert_eq!(file, next.paths().clip_make(clip.id, 2, "mp4"), "not the new file");
     assert!(file.is_file(), "the new file went");
     assert!(!next.paths().clip_make(clip.id, 1, "mp4").exists(), "the file it replaced stayed");
+}
+
+/// A power cut just after a clip is made again leaves it on its bar with a
+/// file: the one before goes only once the new one's record is on the disk
+/// (clips.rs `let_go_make`), so the library never comes back naming a file
+/// that's gone, which would take the clip off its bar (`forget_gone_clips`).
+#[test]
+fn a_clip_made_again_has_a_file_after_a_power_cut() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let cut = PowerCut::coming(&app.paths());
+    resize(&app, clip.id, "0:10", "0:15");
+    let folder = app.kill();
+    cut.strikes();
+    let next = TestApp::on(folder);
+    assert!(file_of(&next.made(clip.id)).is_file(), "the library names a file that's gone");
+    back_in_the_window(&next, json!({ "vodId": vod.id }));
+    assert_eq!(pills(&next, vod.id), [clip.id], "off its bar");
+}
+
+/// A power cut just after a cut clip, pasted, is let go of (at the next copy,
+/// or at the start after the app quit), or after a quit that leaves it for
+/// that start, leaves the clip on the bar with its file, the pasted one: what
+/// the cut held goes only once the paste is on the disk (clipboard.rs
+/// `let_go_once_kept`; clips.rs `tidy_at_start`).
+#[test]
+fn a_clip_cut_and_pasted_has_a_file_after_a_power_cut() {
+    for after in ["the next copy", "a quit", "the next start"] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let clip = app.make_clip(vod.id, "0:10", "0:20");
+        let cut = PowerCut::coming(&app.paths());
+        ctrl_x(&app, &[clip.id]);
+        let [pasted] = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }))[..] else { panic!("pasted not one") };
+        app.made(pasted);
+        let folder = match after {
+            "the next copy" => {
+                ctrl_c(&app, &[pasted]);
+                app.threads_done();
+                app.kill()
+            }
+            "a quit" => app.quit(),
+            _ => TestApp::on(app.quit()).kill(),
+        };
+        cut.strikes();
+        let next = TestApp::on(folder);
+        assert_eq!(bar(&next, vod.id), [(10.0, 20.0)], "after {after}");
+        for clip in all_made(&next, vod.id) {
+            assert!(file_of(&clip).is_file(), "after {after}: the library names a file that's gone");
+        }
+    }
+}
+
+/// A clip made again while the disk fails keeps the file it had before as
+/// well, which the next start deletes (clips.rs `let_go_make`: "If the disk
+/// fails, `old` stays listed as `replacing` has it, for the next start to
+/// delete").
+#[test]
+fn the_file_a_clip_had_goes_at_the_next_start_if_the_disk_failed() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    library::disk_is(&app.paths(), Some(Disk::Failing));
+    let again = resize(&app, clip.id, "0:10", "0:15");
+    let folder = app.quit();
+    assert!(file_of(&clip).is_file(), "deleted before the new one was on the disk");
+    let next = TestApp::on(folder);
+    assert!(!file_of(&clip).exists(), "the file it had before stays for good");
+    assert!(file_of(&next.made(again.id)).is_file(), "its new file went");
+}
+
+/// So do all it had since the disk began to fail, however often it was made
+/// again, and whether or not the disk was well by the last (files.rs
+/// `Replaced::is_by`: "or replaced that one in turn").
+#[test]
+fn every_file_a_clip_had_goes_at_the_next_start_if_the_disk_failed() {
+    for well_at_last in [false, true] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let first = app.make_clip(vod.id, "0:10", "0:20");
+        library::disk_is(&app.paths(), Some(Disk::Failing));
+        let second = resize(&app, first.id, "0:10", "0:15");
+        if well_at_last {
+            library::disk_is(&app.paths(), None);
+        }
+        let last = resize(&app, first.id, "0:10", "0:12");
+        let folder = app.quit();
+        assert!(file_of(&first).is_file(), "deleted before the one after it was on the disk");
+        let next = TestApp::on(folder);
+        let left: Vec<_> = [&first, &second].into_iter().map(file_of).filter(|file| file.exists()).collect();
+        assert!(left.is_empty(), "well at last: {well_at_last}: these stay for good: {left:?}");
+        assert!(file_of(&next.made(last.id)).is_file(), "its last file went");
+    }
 }
 
 /// A clip's file listed as being replaced, killed before its new one was

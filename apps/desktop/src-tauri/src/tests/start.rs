@@ -731,13 +731,13 @@ fn jobs_stopped_by_a_quit_record_no_failure_and_carry_on_at_the_next_start() {
     assert_eq!((made.status, made.error), (ClipStatus::Ready, None));
 }
 
-/// A clip cut and not pasted goes as the app quits, its file with it: the
-/// library it quit with has neither (lib.rs `quit_library`: "a cut not
-/// pasted goes with the copy"; 0.7.3: "Cut clips wait for a paste. Ctrl+X
-/// ... keeps the clip and its file until you paste it, copy or cut again,
-/// or quit").
+/// A clip cut and not pasted goes at the start after the app quit, its file
+/// with it: the quit leaves it, as quitting doesn't wait for the disk (lib.rs
+/// `quit`; clips.rs `tidy_at_start`; 0.7.3: "Cut clips wait for a paste.
+/// Ctrl+X ... keeps the clip and its file until you paste it, copy or cut
+/// again, or quit").
 #[test]
-fn a_cut_not_pasted_goes_as_the_app_quits() {
+fn a_cut_not_pasted_goes_at_the_start_after_the_quit() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
@@ -747,7 +747,9 @@ fn a_cut_not_pasted_goes_as_the_app_quits() {
     app.invoke("cut_clips", json!({ "ids": [clip.id] })).unwrap();
     let file = PathBuf::from(app.clip(clip.id).expect("held by the cut").file_path.expect("its file"));
     let folder = app.quit();
-    assert!(library_of(&folder).clip(clip.id).unwrap().is_none(), "the cut clip is still in the library");
+    assert!(file.is_file(), "deleted as it quit");
+    let next = TestApp::on(folder);
+    assert!(next.clip(clip.id).is_none(), "the cut clip is still in the library");
     assert!(!file.exists(), "the cut clip's file was kept");
 }
 

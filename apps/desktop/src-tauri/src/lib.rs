@@ -720,7 +720,9 @@ fn ended(app: &AppHandle) {
 /// a removed VOD's erasure) stops with it rather than running on without
 /// it. The library's writes stop first, so the jobs whose processes stop
 /// don't record that as a failure: they carry on at the next start as
-/// after any quit (an erasure too: `vods::Sweeper`).
+/// after any quit (an erasure too: `vods::Sweeper`). A clip cut and not
+/// pasted goes at the next start (`clips::tidy_at_start`): it's to wait for
+/// the disk, and quitting isn't.
 fn quit(app: &AppHandle) {
     // First: the player may be painting, and must stop before the program ends.
     screen::close(app);
@@ -736,7 +738,7 @@ fn quit(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
         trace_exit("library's lock taken");
-        quit_library(app, &db);
+        let _ = db.stop_writes();
         trace_exit("library's writes stopped");
         // Held till the process ends. A test's app lets go, so it can end:
         // what its jobs still write is in the transaction `stop_writes`
@@ -752,14 +754,6 @@ fn quit(app: &AppHandle) {
     trace_exit("started processes stopped");
     files::delete_leftovers();
     trace_exit("leftover files deleted");
-}
-
-/// `quit`'s work in the library (`db`, its lock taken): a cut not pasted
-/// goes with the copy (`clipboard::quit`), then nothing more is written.
-pub(crate) fn quit_library(app: &AppHandle, db: &vodscribe_core::db::Db) {
-    clipboard::quit(app, db);
-    trace_exit("clips cut and not pasted deleted");
-    let _ = db.stop_writes();
 }
 
 /// Quits, as closing the window does (Ctrl+Q, ⌘Q): the event loop ends and
