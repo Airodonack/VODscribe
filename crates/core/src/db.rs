@@ -877,6 +877,12 @@ const MIGRATE_V47: &str = "
 CREATE TABLE asked (queue TEXT NOT NULL, job INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (queue, job));
 CREATE INDEX asked_order ON asked (queue, at);";
 
+/// Version 48: the transcribed lines of kept stretches (`add_realized`) are
+/// as they'd be kept now, the spaces between their words back and a line not
+/// said in its stretch gone, by `kept_lines`, which `Db::open` runs right
+/// after this.
+const MIGRATE_V48: &str = "-- kept_lines";
+
 /// Version 39: no path to a file of the library's own is read from the
 /// library; each is built from its kind and its row's id (`Paths`), and the
 /// row keeps what can't be derived: the extension, which says too that the
@@ -1259,6 +1265,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATE_V45,
     MIGRATE_V46,
     MIGRATE_V47,
+    MIGRATE_V48,
 ];
 
 /// How many copies of the library from before upgrades are kept.
@@ -1476,6 +1483,59 @@ pub fn utc_time(secs: f64) -> String {
     let secs = secs.round() as i64;
     let of_day = secs.rem_euclid(86400);
     format!("{}T{:02}:{:02}:{:02}Z", date_of(secs), of_day / 3600, of_day / 60 % 60, of_day % 60)
+}
+
+/// v48: 0.5.0 to 0.7.3 wrote a kept stretch's lines with their words run
+/// together ("Youknowwhat"). A transcribed line is its words with a space
+/// between (transcript.rs `Segmenter`), so one that is exactly its words run
+/// together was written so, and is made what it was. A stretch any of which
+/// was imported is left as it is, and so is a line that names its speaker,
+/// as only an import's does: an import's text needn't be its words (another
+/// language's spaces, a corrected line), and the VOD that had it is gone.
+///
+/// They also gave a stretch within a pause of a line the whole line, without
+/// its words, as if it were said there. A transcribed line always has words,
+/// and a pause in one is `MAX_GAP` at most, so under the same guards a line
+/// without any, over all of so short a stretch and alone in it, is such a
+/// line, and goes.
+fn kept_lines(conn: &Connection) -> Result<()> {
+    let transcribed = "platform = 'realized'
+        AND NOT EXISTS (SELECT 1 FROM stretches s WHERE s.vod_id = vods.id AND s.model = ?1)";
+    conn.execute(
+        &format!(
+            "DELETE FROM segments WHERE words = '[]' AND speaker IS NULL AND start = 0
+               AND vod_id IN (SELECT id FROM vods WHERE {transcribed} AND duration <= ?2)
+               AND end >= (SELECT duration FROM vods WHERE id = segments.vod_id) - 1e-6
+               AND NOT EXISTS (SELECT 1 FROM segments o WHERE o.vod_id = segments.vod_id AND o.id <> segments.id)"
+        ),
+        params![crate::model::IMPORTED_MODEL, crate::transcript::MAX_GAP + 1e-6],
+    )?;
+    let mut joined: Vec<(i64, String, String)> = Vec::new();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, text, words FROM segments
+         WHERE vod_id IN (SELECT id FROM vods WHERE {transcribed}) AND speaker IS NULL"
+    ))?;
+    let mut rows = stmt.query([crate::model::IMPORTED_MODEL])?;
+    while let Some(row) = rows.next()? {
+        let (id, text, words): (i64, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        let words: Vec<Word> = serde_json::from_str(&words).unwrap_or_default();
+        let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        // A transcribed word has no space of its own (`tokens_to_words`).
+        let bare = words.iter().all(|w| !w.is_empty() && !w.contains(char::is_whitespace));
+        if words.len() > 1 && bare && words.concat() == text {
+            joined.push((id, text, words.join(" ")));
+        }
+    }
+    // The search index is told by hand: no trigger does as a line changes.
+    let mut out = conn.prepare("INSERT INTO segments_fts (segments_fts, rowid, text) VALUES ('delete', ?1, ?2)")?;
+    let mut update = conn.prepare("UPDATE segments SET text = ?2 WHERE id = ?1")?;
+    let mut index = conn.prepare("INSERT INTO segments_fts (rowid, text) VALUES (?1, ?2)")?;
+    for (id, was, text) in joined {
+        out.execute(params![id, was])?;
+        update.execute(params![id, text])?;
+        index.execute(params![id, text])?;
+    }
+    Ok(())
 }
 
 /// v22: the struck stretches, kept as JSON pairs of seconds till then, as
@@ -1880,6 +1940,7 @@ impl Db {
                 match done + 1 {
                     22 => struck_to_flicks(&conn)?,
                     46 => struck_to_splits(&conn)?,
+                    48 => kept_lines(&conn)?,
                     _ => {}
                 }
             }

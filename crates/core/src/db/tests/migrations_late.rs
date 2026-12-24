@@ -1715,3 +1715,135 @@ fn a_library_back_and_forth_with_0_7_3_loses_no_work() {
     db.requeue_interrupted().unwrap();
     assert_eq!(db.asked(Queue::Transcribe).unwrap(), [second, third], "0.7.3's after; the ended one's place gone");
 }
+
+/// A kept stretch as 0.7.3 left one: a source realized from a VOD, its lines
+/// (from a transcription, or an import as `model` says) written as `lines`
+/// say, each its text and its words, half a second each.
+fn kept_as_0_7_3_wrote(db: &mut Db, model: &str, lines: &[(&str, &str)]) -> i64 {
+    let vod = db.add_vod(&info(model)).unwrap().0.id;
+    db.insert_done(vod, 0.0, None, Some(model)).unwrap();
+    let kept = db.add_realized(vod, 0.0, 600.0).unwrap();
+    let lines: Vec<Segment> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, (text, words))| {
+            let line = crate::testkit::library::line(crate::testkit::said(i as f64 * 10.0, words));
+            Segment { text: text.to_string(), ..line }
+        })
+        .collect();
+    db.insert_segments(kept, &lines).unwrap();
+    kept
+}
+
+/// The lines of source `id`'s transcript, as text.
+fn texts(db: &Db, id: i64) -> Vec<String> {
+    db.lines(id).unwrap().into_iter().map(|l| l.text).collect()
+}
+
+/// "A transcribed line is its words with a space between, so one that is
+/// exactly its words run together was written so, and is made what it was"
+/// (db.rs `kept_lines`): 0.7.3 wrote a kept stretch's lines so. The search
+/// index has the words apart too, and matches the lines.
+#[test]
+fn v48_kept_stretches_get_back_the_spaces_between_their_words() {
+    let (_dir, path) = library("migrate-v48");
+    let kept = {
+        let mut db = Db::open(&path).unwrap();
+        let lines = [
+            ("Youknowwhat.", "You know what."),
+            ("Yes.", "Yes."),
+            // Transcribed since, so written as it should be.
+            ("All right then.", "All right then."),
+            // Not its words: left as it is.
+            ("Thatsall", "That's all"),
+        ];
+        kept_as_0_7_3_wrote(&mut db, crate::model::CPU_MODEL.id, &lines)
+    };
+    back_to(&path, 47);
+    let db = upgraded(&path);
+    assert_eq!(texts(&db, kept), ["You know what.", "Yes.", "All right then.", "Thatsall"]);
+    let found = |word: &str| -> i64 {
+        db.conn
+            .query_row("SELECT count(*) FROM segments_fts WHERE segments_fts MATCH ?1", [word], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!((found("know"), found("youknowwhat")), (1, 0), "the index has the line as it was");
+    // Fails if the index isn't of the lines as they are.
+    db.conn.execute("INSERT INTO segments_fts (segments_fts, rank) VALUES ('integrity-check', 1)", []).unwrap();
+}
+
+/// "A stretch any of which was imported is left as it is, and so is a line
+/// that names its speaker, as only an import's does" (db.rs `kept_lines`);
+/// and a VOD's own lines are never touched, whatever they say.
+#[test]
+fn v48_leaves_imported_lines_and_a_vods_own_as_they_are() {
+    let (_dir, path) = library("migrate-v48-others");
+    let joined = [("Youknowwhat.", "You know what.")];
+    let (imported, spoken, vod) = {
+        let mut db = Db::open(&path).unwrap();
+        let imported = kept_as_0_7_3_wrote(&mut db, crate::model::IMPORTED_MODEL, &joined);
+        let spoken = kept_as_0_7_3_wrote(&mut db, crate::model::CPU_MODEL.id, &joined);
+        db.conn.execute("UPDATE segments SET speaker = 'Marlowe' WHERE vod_id = ?1", [spoken]).unwrap();
+        let vod = db.add_vod(&info("own")).unwrap().0.id;
+        let line = crate::testkit::library::line(crate::testkit::said(0.0, "You know what."));
+        db.insert_segments(vod, &[Segment { text: "Youknowwhat.".into(), ..line }]).unwrap();
+        (imported, spoken, vod)
+    };
+    back_to(&path, 47);
+    let db = upgraded(&path);
+    for id in [imported, spoken, vod] {
+        assert_eq!(texts(&db, id), ["Youknowwhat."]);
+    }
+}
+
+/// "A line without any, over all of so short a stretch and alone in it, is
+/// such a line, and goes" (db.rs `kept_lines`): 0.7.3 gave a stretch within
+/// a pause of a line the whole line. Its words go from the search index too.
+/// Left as they are: an imported stretch's, one that names its speaker, one
+/// over a stretch longer than a pause can be, one that isn't over all of its
+/// stretch, one with another line beside it, and a VOD's own.
+#[test]
+fn v48_a_line_kept_over_its_pause_goes_and_no_other() {
+    let (_dir, path) = library("migrate-v48-pause");
+    let (gone, left) = {
+        let mut db = Db::open(&path).unwrap();
+        let bare = |start: f64, end: f64| Segment { start, end, text: "Wait for it.".into(), words: Vec::new() };
+        // A stretch `length` long kept of a VOD `model` made the lines of.
+        let mut kept = |id: &str, model: &str, length: f64, lines: &[Segment]| {
+            let vod = db.add_vod(&info(id)).unwrap().0.id;
+            db.insert_done(vod, 0.0, None, Some(model)).unwrap();
+            let kept = db.add_realized(vod, 20.0, 20.0 + length).unwrap();
+            db.insert_segments(kept, lines).unwrap();
+            kept
+        };
+        let cpu = crate::model::CPU_MODEL.id;
+        let gone = kept("pause", cpu, 1.0, &[bare(0.0, 1.0)]);
+        let named = kept("named", cpu, 1.0, &[bare(0.0, 1.0)]);
+        let mut left = vec![
+            named,
+            kept("imported", crate::model::IMPORTED_MODEL, 1.0, &[bare(0.0, 1.0)]),
+            kept("long", cpu, 5.0, &[bare(0.0, 5.0)]),
+            kept("part", cpu, 1.0, &[bare(0.0, 0.5)]),
+            kept(
+                "beside",
+                cpu,
+                1.0,
+                &[bare(0.0, 1.0), crate::testkit::library::line(crate::testkit::said(0.5, "Yes."))],
+            ),
+        ];
+        db.conn.execute("UPDATE segments SET speaker = 'Marlowe' WHERE vod_id = ?1", [named]).unwrap();
+        let vod = db.add_vod(&info("own")).unwrap().0.id;
+        db.insert_segments(vod, &[bare(0.0, 1.0)]).unwrap();
+        left.push(vod);
+        (gone, left)
+    };
+    back_to(&path, 47);
+    let db = upgraded(&path);
+    assert_eq!(texts(&db, gone), Vec::<String>::new());
+    for id in left {
+        assert_eq!(texts(&db, id)[0], "Wait for it.", "source {id}'s line");
+    }
+    let found = "SELECT count(*) FROM segments_fts WHERE segments_fts MATCH 'wait'";
+    assert_eq!(db.conn.query_row(found, [], |r| r.get::<_, i64>(0)).unwrap(), 6);
+    db.conn.execute("INSERT INTO segments_fts (segments_fts, rank) VALUES ('integrity-check', 1)", []).unwrap();
+}
