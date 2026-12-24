@@ -278,6 +278,18 @@ impl History {
         self.0.lock().unwrap().take_back(doc, &now)
     }
 
+    /// Gives back what `doc`'s newest change, just recorded, took from redo:
+    /// for one the user didn't make in the app (a clip's file deleted outside
+    /// it), which leaves what they undid before it theirs to redo.
+    pub(crate) fn keep_redo(&self, doc: Doc) {
+        let mut s = self.0.lock().unwrap();
+        let Some(newest) = s.undo.get_mut(&doc).and_then(|steps| steps.last_mut()) else { return };
+        let cleared = std::mem::take(&mut newest.cleared);
+        if !cleared.is_empty() {
+            s.redo.insert(doc, cleared);
+        }
+    }
+
     /// How many changes to `doc` undo can take back.
     #[cfg(test)]
     pub(crate) fn steps(&self, doc: Doc) -> usize {

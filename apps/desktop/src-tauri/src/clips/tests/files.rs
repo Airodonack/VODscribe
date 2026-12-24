@@ -798,6 +798,33 @@ fn a_clip_whose_file_went_is_its_own_step_and_undone_is_made_again() {
     assert_eq!(bar(&app, vod.id), [(10.0, 20.0)], "the clip undone with the chapter");
 }
 
+/// A clip whose file went leaves what was undone before it to redo (history.rs
+/// `keep_redo`: "for one the user didn't make in the app ..., which leaves what
+/// they undid before it theirs to redo"), and undo brings the clip back still.
+#[test]
+fn a_clip_whose_file_went_leaves_what_was_undone_to_redo() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    for (time, text) in [(30.0, "Landing"), (40.0, "Walking")] {
+        let chapter = json!({ "vodId": vod.id, "time": time, "kind": "chapter", "text": text });
+        app.invoke("add_mark", chapter).unwrap();
+    }
+    let chapters = || app.invoke("list_marks", json!({ "vodId": vod.id })).unwrap().as_array().unwrap().len();
+    undo(&app, vod.id);
+    undo(&app, vod.id);
+    std::fs::remove_file(file_of(&clip)).unwrap();
+    back_in_the_window(&app, json!({ "vodId": vod.id }));
+    assert_eq!(redo(&app, vod.id)["label"], "Chapter added", "nothing to redo");
+    assert_eq!(redo(&app, vod.id)["label"], "Chapter added");
+    assert_eq!((chapters(), pills(&app, vod.id)), (2, vec![]), "the clip redone with the chapters");
+    for _ in 0..3 {
+        undo(&app, vod.id);
+    }
+    assert_eq!((chapters(), pills(&app, vod.id)), (0, vec![clip.id]), "the clip not brought back");
+    all_made(&app, vod.id);
+}
+
 /// A clip being made again isn't taken for gone, while it's made or waits its
 /// turn: its file not there is no file deleted outside the app (clips.rs, in
 /// `forget_gone_clips`: "Only those as they were when looked at (not made again

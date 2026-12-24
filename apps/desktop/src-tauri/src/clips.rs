@@ -1673,7 +1673,11 @@ pub(crate) async fn forget_gone_clips(
         }
     }
     let label = if taken.len() == 1 { "Clip's file deleted" } else { "Clips' files deleted" };
-    history::change(&app, &db, doc, label, |db| taken.iter().try_for_each(|&id| remove(&app, db, id))).map_err(err)
+    history::change(&app, &db, doc, label, |db| taken.iter().try_for_each(|&id| remove(&app, db, id))).map_err(err)?;
+    if !taken.is_empty() {
+        state.history.keep_redo(doc);
+    }
+    Ok(())
 }
 
 /// Deletes clip `id` (taking it out of the queue, or stopping its cut), and its file unless that was
