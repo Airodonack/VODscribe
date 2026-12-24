@@ -330,6 +330,29 @@ fn a_job_stopped_and_waited_for_has_ended() {
     assert_eq!(*queue.ended.lock().unwrap(), [(1, true)], "returned before the job ended");
 }
 
+/// A job that asks for itself again just before it's stopped, as a
+/// storyboard's does to let another go first, isn't left waiting for its
+/// turn once it has been waited for (`stop_and_wait`: "None is left waiting
+/// either"): its file is deleted then.
+#[test]
+fn a_job_that_asks_for_itself_again_as_its_stopped_doesnt_run_again() {
+    let queue = held();
+    queue.running(1);
+    queue.jobs.push(2);
+    // As a storyboard's is let go of (`Storyboards::let_go`).
+    queue.jobs.take_waiting(|&j| j == 1);
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| queue.jobs.stop_and_wait(|&j| j == 1, Duration::from_secs(5)));
+        eventually("stopped", || !queue.jobs.is_wanted(|&j| j == 1));
+        queue.jobs.push(1);
+        eventually("taken out again", || !queue.jobs.is_waiting(|&j| j == 1));
+        queue.gate.open();
+        assert!(waiting.join().unwrap(), "returned with the job still running");
+    });
+    assert!(!queue.jobs.is_wanted(|&j| j == 1), "it waits to run again");
+    assert_eq!(queue.done(2), [(1, true), (2, false)]);
+}
+
 /// The wait for a job to end gives up after its time, and says the job is
 /// still running (`stop_and_wait`: "waits up to `timeout` for it to end;
 /// whether none is running now").

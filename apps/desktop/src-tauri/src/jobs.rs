@@ -189,22 +189,33 @@ impl<J: Clone + Send + 'static> Jobs<J> {
     }
 
     /// Stops the job running if it's one `which` finds, and waits up to
-    /// `timeout` for it to end; whether none is running now. Not from a job.
+    /// `timeout` for it to end; whether none is running now. None is left
+    /// waiting either: a job may ask for itself again as it ends (a
+    /// storyboard's, to let another go first). Not from a job.
     pub(crate) fn stop_and_wait(&self, which: impl Fn(&J) -> bool, timeout: std::time::Duration) -> bool {
         let (queue, wake) = &*self.shared;
         let deadline = std::time::Instant::now() + timeout;
         let mut queue = queue.lock().unwrap();
-        loop {
+        let mut taken = false;
+        let ended = loop {
+            let waited = queue.waiting.len();
+            queue.waiting.retain(|j| !which(j));
+            taken |= queue.waiting.len() < waited;
             match &queue.running {
                 Some((job, stop)) if which(job) => stop.store(true, Ordering::Relaxed),
-                _ => return true,
+                _ => break true,
             }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
-                return false;
+                break false;
             }
             queue = wake.wait_timeout(queue, left).unwrap().0;
+        };
+        drop(queue);
+        if taken {
+            self.changed();
         }
+        ended
     }
 
     /// The job running, if one is, and those waiting, in order.
