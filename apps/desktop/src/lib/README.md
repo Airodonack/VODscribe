@@ -167,6 +167,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `keymap.ts`: every keyboard control and its default keys.
 - `keys.svelte.ts`: the keys in force, with the user's own over the defaults.
 - `stored.ts`: small choices kept in the data folder.
+- `uncaught.ts`: what nothing on the page catches, to the app's log.
 - `DownloadStep.svelte`: a download's current step.
 - `Modal.svelte`: a window over the app.
 - `Popover.svelte`: a panel opened from a button, or at the pointer.

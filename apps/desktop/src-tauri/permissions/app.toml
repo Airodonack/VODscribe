@@ -165,6 +165,7 @@ permissions = [
   "allow-get-settings",
   "allow-kept-choices",
   "allow-keep-choice",
+  "allow-page-error",
   "allow-set-settings",
   "allow-settings-set-aside",
   "allow-missing-clip-codecs",

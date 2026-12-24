@@ -1,4 +1,5 @@
-//! Events for the page, sent from any thread.
+//! Events for the page, sent from any thread; and what went wrong on it, to
+//! the log (`page_error`).
 //!
 //! Tauri sends an event from the main thread at once, and one from another
 //! thread through its event loop's queue, which it reads only between its own
@@ -12,6 +13,8 @@
 //!
 //! In the tests, what the page is sent is kept as it's sent (`sent`), for
 //! the test to read (`TestApp::heard`).
+
+use std::io::Write;
 
 use serde::Serialize;
 use tauri::Emitter;
@@ -37,6 +40,14 @@ pub(crate) fn emit<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: 
         return;
     }
     let _ = app.emit(event, payload);
+}
+
+/// Logs what went wrong on the page with nothing there to catch it
+/// (uncaught.ts). A log that can't be written, its terminal gone, is no
+/// reason to end the app, as `eprintln!` would.
+#[tauri::command]
+pub(crate) fn page_error(error: String) {
+    let _ = writeln!(std::io::stderr(), "on the page: {error}");
 }
 
 /// Keeps `event` for the test as it's sent (`testkit::Heard`): every way

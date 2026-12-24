@@ -861,6 +861,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         setup::get_settings,
         choices::kept_choices,
         choices::keep_choice,
+        page::page_error,
         setup::set_settings,
         setup::settings_set_aside,
         setup::missing_clip_codecs,
