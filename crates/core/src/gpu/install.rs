@@ -171,3 +171,48 @@ fn a_download_left_after_its_part_is_listed_never_reaches_the_pack() {
     names.sort();
     assert_eq!(names, ["installed", "lib"]);
 }
+
+/// Links left where the install writes in its staging, to files of the
+/// user's, are taken away, never written through: at the pack's marker and
+/// at the list of what's unpacked (`install`: "a link in it is never
+/// written through").
+#[cfg(unix)]
+#[test]
+fn links_in_staging_are_not_written_through() {
+    for name in ["installed", "unpacked.next"] {
+        let (dir, pack, addon, net, _recorded) = served("gpu-links");
+        let gate = Gate::new();
+        net.holds_partway(&addon.files()[4].0, 10, &gate);
+        stopped_at(&pack, &gate, 0);
+        net.let_go();
+        let theirs = dir.join("theirs");
+        std::fs::write(&theirs, b"precious").unwrap();
+        let link = staging_dir(&pack).join(name);
+        std::os::unix::fs::symlink(&theirs, &link).unwrap();
+        install(&pack, &never(), |_| {}).unwrap();
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"precious", "{name}: written through the link");
+        assert!(is_installed(&pack));
+        assert!(!std::fs::symlink_metadata(marker(&pack)).unwrap().file_type().is_symlink(), "{name}");
+    }
+}
+
+/// Staging whose libraries' folder is a link to one of the user's starts
+/// over with a folder of its own, and theirs is left as it was
+/// (`unpacked_parts`: "or if it or its libraries' folder is a link").
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_in_staging_is_not_written_into() {
+    let (dir, pack, addon, net, _recorded) = served("gpu-linked-folder");
+    let gate = Gate::new();
+    net.holds_partway(&addon.files()[4].0, 10, &gate);
+    stopped_at(&pack, &gate, 0);
+    net.let_go();
+    let theirs = dir.join("theirs");
+    let libs = lib_dir(&staging_dir(&pack));
+    std::fs::rename(&libs, &theirs).unwrap();
+    std::fs::write(theirs.join("libcudnn.so.9"), b"precious").unwrap();
+    std::os::unix::fs::symlink(&theirs, &libs).unwrap();
+    install(&pack, &never(), |_| {}).unwrap();
+    assert_eq!(std::fs::read(theirs.join("libcudnn.so.9")).unwrap(), b"precious", "written into their folder");
+    assert!(std::fs::symlink_metadata(lib_dir(&pack)).unwrap().is_dir(), "the pack's libraries are elsewhere");
+}

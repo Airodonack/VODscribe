@@ -238,9 +238,19 @@ fn done_list(staging: &Path) -> PathBuf {
     staging.join("unpacked")
 }
 
+/// Whether folder `dir` is a link, to one elsewhere.
+fn is_link(dir: &Path) -> bool {
+    fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink())
+}
+
 /// The parts of this pack version unpacked into `staging` so far, or None
-/// if it holds no such list (an older version's staging, or another pack's).
+/// if it holds no such list (an older version's staging, or another pack's),
+/// or if it or its libraries' folder is a link, which would have the install
+/// write into a folder elsewhere.
 fn unpacked_parts(staging: &Path) -> Option<Vec<usize>> {
+    if is_link(staging) || is_link(&lib_dir(staging)) {
+        return None;
+    }
     let list = fs::read_to_string(done_list(staging)).ok()?;
     let mut lines = list.lines();
     (lines.next()? == PACK_VERSION).then(|| lines.filter_map(|n| n.parse().ok()).collect())
@@ -259,7 +269,7 @@ fn record_unpacked(staging: &Path, parts: &[usize]) -> io::Result<()> {
         sync_folder(&lib_dir(staging))?;
     }
     let next = staging.join("unpacked.next");
-    let mut file = File::create(&next)?;
+    let mut file = create_fresh(&next)?;
     io::Write::write_all(&mut file, list.as_bytes())?;
     if FLUSHES {
         file.sync_all()?;
@@ -365,7 +375,9 @@ pub fn install(pack_dir: &Path, cancel: &AtomicBool, mut on_progress: impl FnMut
             record_unpacked(&staging, &unpacked)?;
             fs::remove_file(&archive)?;
         }
-        fs::write(marker(&staging), PACK_VERSION)?;
+        // Staging can be one from an earlier start: a link in it is never
+        // written through, here or by the list and the libraries.
+        io::Write::write_all(&mut create_fresh(&marker(&staging))?, PACK_VERSION.as_bytes())?;
         Ok(())
     })();
     if let Err(e) = result {
