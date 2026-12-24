@@ -294,6 +294,13 @@ fn exact_rate(shown: f64) -> f64 {
 /// up to this much more decoding at each seek, in those files only.
 pub const SEEK_BACK: f64 = 5.0;
 
+/// The same for a clip or an edit's piece: further, since a picture that
+/// starts late there is lost for good (with no keyframe inside, all of it),
+/// and a few seconds more of decoding matter less than at a seek. The
+/// default of x264, and of OBS with it, is a keyframe every 250 frames: 8.3
+/// seconds at 30 fps, 10.4 at 24.
+pub const CUT_BACK: f64 = 12.0;
+
 /// Whether ffmpeg's seek in `path` can land after a keyframe it should
 /// have started from: MPEG-TS, the one format the app takes without an
 /// index of its keyframes (`SEEK_BACK`).

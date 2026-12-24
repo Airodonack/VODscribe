@@ -1,0 +1,247 @@
+//! Clips and edits made from an MPEG-TS file, which has no index: ffmpeg's
+//! seek in one lands past the keyframe it should have started from
+//! (`local::SEEK_BACK`). Made with the real ffmpeg from files that say their
+//! own time, the picture in bars and the sound in its pitch, and read back.
+//! Skipped where there's no ffmpeg on PATH, except where
+//! VODSCRIBE_TESTS_NEED_ALL is set (CI).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+
+use vodscribe_core::clips::cut;
+use vodscribe_core::render::{Piece, render};
+use vodscribe_core::settings::ClipEncoding;
+
+const WIDTH: usize = 256;
+const HEIGHT: usize = 144;
+const RATE: usize = 48_000;
+
+/// Sixteen bars across the picture, white or black: the frame's time in
+/// 600ths of a second, in binary.
+const BARCODE: &str = "geq=lum='if(mod(floor(round(T*600)/pow(2\\,15-floor(X*16/W)))\\,2)\\,235\\,16)':cb=128:cr=128";
+
+/// A tone 300 Hz high at 0 and 100 Hz higher each second.
+const SWEEP: &str = "aevalsrc=0.5*sin(2*PI*(300*t+50*t*t)):s=48000:d=20";
+
+/// A folder of files, gone with it.
+struct Files(PathBuf);
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Files {
+    /// None to skip the test: no ffmpeg (or it has no x264).
+    fn new(name: &str) -> Option<Files> {
+        let dir = std::env::temp_dir().join(format!("vodscribe-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = Files(dir);
+        if files.source("tried.ts", "60", "60", "0", &[]).is_none() {
+            assert!(std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_none(), "ffmpeg couldn't make a file");
+            eprintln!("skipped: no ffmpeg (or no x264)");
+            return None;
+        }
+        Some(files)
+    }
+
+    /// 20 s at `rate` fps with a keyframe each `gop` frames, its picture
+    /// starting `late` seconds after its sound.
+    fn source(&self, name: &str, rate: &str, gop: &str, late: &str, rest: &[&str]) -> Option<PathBuf> {
+        let path = self.0.join(name);
+        let picture = format!("color=black:s={WIDTH}x{HEIGHT}:r={rate}:d=20,format=yuv420p,{BARCODE}");
+        Command::new("ffmpeg")
+            .args(["-hide_banner", "-nostdin", "-v", "error", "-y"])
+            .args(["-itsoffset", late, "-f", "lavfi", "-i", &picture, "-f", "lavfi", "-i", SWEEP])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-sc_threshold", "0", "-g", gop, "-keyint_min", gop])
+            .args(["-c:a", "aac"])
+            .args(rest)
+            .arg(&path)
+            .status()
+            .is_ok_and(|s| s.success())
+            .then_some(path)
+    }
+
+    /// A clip of `source`, which has `rate` fps.
+    fn cut(&self, source: &Path, rate: f64, (start, end): (f64, f64)) -> Made {
+        let out = self.0.join("clip.mp4");
+        let never = AtomicBool::new(false);
+        cut(ffmpeg(), source, &out, (start, end), false, ClipEncoding::default(), &never, |_| {}).unwrap();
+        Made::read(&out, rate)
+    }
+
+    /// An edit of `pieces`, the first of which has `rate` fps.
+    fn render(&self, rate: f64, pieces: &[(&Path, f64, f64)]) -> Made {
+        let pieces: Vec<Piece> =
+            pieces.iter().map(|&(path, start, end)| Piece { source: Some(path.into()), start, end }).collect();
+        let (out, never) = (self.0.join("edit.mp4"), AtomicBool::new(false));
+        render(ffmpeg(), &pieces, None, &[], ClipEncoding::default(), &out, &never, |_| {}).unwrap();
+        Made::read(&out, rate)
+    }
+}
+
+fn ffmpeg() -> &'static Path {
+    Path::new("ffmpeg")
+}
+
+/// What a file holds: each frame's bars as luma, from its 0 on (the first
+/// held till it shows), and its sound, from its 0 on.
+struct Made {
+    rate: f64,
+    frames: Vec<u8>,
+    samples: Vec<i16>,
+}
+
+impl Made {
+    fn read(path: &Path, rate: f64) -> Made {
+        let out = |args: &[&str]| {
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-hide_banner", "-nostdin", "-v", "error", "-i"]).arg(path).args(args).arg("pipe:1");
+            cmd.output().unwrap().stdout
+        };
+        let picture = format!("fps={rate}:start_time=0");
+        let frames = out(&["-map", "0:v:0?", "-vf", &picture, "-f", "rawvideo", "-pix_fmt", "gray"]);
+        let sound = out(&["-map", "0:a:0", "-af", "aresample=48000:first_pts=0", "-ac", "1", "-f", "s16le"]);
+        let samples = sound.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+        Made { rate, frames, samples }
+    }
+
+    /// The time in its source of the picture showing `at` seconds in.
+    fn seen(&self, at: f64) -> Option<f64> {
+        self.said((at * self.rate + 0.01) as usize)
+    }
+
+    /// The time in its source that frame `frame` says.
+    fn said(&self, frame: usize) -> Option<f64> {
+        let row = &self.frames.get(frame * WIDTH * HEIGHT..)?.get(HEIGHT / 2 * WIDTH..)?[..WIDTH];
+        let ticks = (0..16).fold(0u32, |n, i| (n << 1) | u32::from(row[i * 16 + 8] > 125));
+        Some(ticks as f64 / 600.0)
+    }
+
+    /// The time in its source of the sound heard `at` seconds in, by its
+    /// pitch over the tenth of a second from there.
+    fn heard(&self, at: f64) -> Option<f64> {
+        let from = (at * RATE as f64) as usize;
+        let part = self.samples.get(from..from + RATE / 10)?;
+        // Where it rises through 0, between samples.
+        let rises: Vec<f64> = (1..part.len())
+            .filter(|&i| part[i - 1] < 0 && part[i] >= 0)
+            .map(|i| {
+                let (a, b) = (part[i - 1] as f64, part[i] as f64);
+                i as f64 - b / (b - a)
+            })
+            .collect();
+        let (first, last) = (rises.first()?, rises.last()?);
+        let pitch = (rises.len() - 1) as f64 * RATE as f64 / (last - first);
+        Some((pitch - 300.0) / 100.0 - (first + last) / 2.0 / RATE as f64)
+    }
+
+    /// `length` seconds from `at` on are the source's from `start` on, in
+    /// picture (which began `late` seconds after the sound there, and is
+    /// looked at from `seen_from` seconds in) and in sound. Near enough:
+    /// ffmpeg's .ts file starts with the 21 ms AAC puts before the sound, so
+    /// all in it is that much later than in its source, and a picture shows
+    /// for a frame.
+    fn holds(&self, what: &str, at: f64, start: f64, length: f64, late: f64, seen_from: f64) {
+        for t in [seen_from, length / 2.0, length - 0.05] {
+            let seen = self.seen(at + t).unwrap_or_else(|| panic!("{what}: no picture {t} s in"));
+            assert!((seen + late - (start + t)).abs() < 0.03 + 1.0 / self.rate, "{what}: {t} s in shows {seen}");
+        }
+        for t in [0.05, length / 2.0, length - 0.15] {
+            let heard = self.heard(at + t).unwrap_or_else(|| panic!("{what}: no sound {t} s in"));
+            assert!((heard - (start + t)).abs() < 0.05, "{what}: {t} s in sounds as {heard}");
+        }
+    }
+}
+
+/// Spans of a file with a keyframe every 5 s: from its start, between
+/// keyframes, on one, over one and with none inside.
+const SPANS: [(f64, f64); 6] = [(0.0, 1.5), (2.0, 4.0), (5.0, 7.0), (7.3, 10.3), (6.0, 8.0), (12.05, 14.05)];
+
+/// "they start and end on the exact frame asked for" (core clips.rs's module
+/// doc), of a .ts file as of any other: its picture all there, in step with
+/// its sound, wherever its keyframes and whatever its first timestamp.
+#[test]
+fn a_clip_of_a_ts_file_has_its_picture_and_sound_from_its_start() {
+    let Some(files) = Files::new("ts-clip") else { return };
+    // An MP4 to compare with; a .ts file from ffmpeg starts at 1.4 s, one
+    // recorded partway into a stream anywhere.
+    let kinds: [(&str, &[&str]); 3] = [("a.mp4", &[]), ("b.ts", &[]), ("c.ts", &["-output_ts_offset", "3600.123"])];
+    for (name, rest) in kinds {
+        let source = files.source(name, "60", "300", "0", rest).unwrap();
+        for (start, end) in SPANS {
+            files.cut(&source, 60.0, (start, end)).holds(
+                &format!("{name}, {start}"),
+                0.0,
+                start,
+                end - start,
+                0.0,
+                0.05,
+            );
+        }
+    }
+}
+
+/// "Each piece is trimmed to the frame" (core render.rs's module doc), of a
+/// .ts file as of any other, alone and among others.
+#[test]
+fn an_edit_s_pieces_of_a_ts_file_have_their_picture_and_sound() {
+    let Some(files) = Files::new("ts-edit") else { return };
+    let ts = files.source("a.ts", "60", "300", "0", &[]).unwrap();
+    let mp4 = files.source("b.mp4", "60", "300", "0", &[]).unwrap();
+    let mut pieces: Vec<(&Path, f64, f64)> = SPANS.iter().map(|&(start, end)| (ts.as_path(), start, end)).collect();
+    pieces.insert(3, (mp4.as_path(), 3.0, 4.0));
+    let made = files.render(60.0, &pieces);
+    let mut at = 0.0;
+    for (path, start, end) in pieces {
+        made.holds(&format!("{}, {start}", path.display()), at, start, end - start, 0.0, 0.05);
+        at += end - start;
+    }
+}
+
+/// One stretch of a .ts file split in place has each of its frames once, in
+/// order, and ends in step: "Each piece is trimmed to the frame" (core
+/// render.rs's module doc), at the rates files have. ffmpeg's own have their
+/// picture 21 ms after their sound, more than half a frame at 24 to 30 fps.
+#[test]
+fn an_edit_split_in_place_has_each_frame_of_a_ts_file_once() {
+    let Some(files) = Files::new("ts-touching") else { return };
+    for (name, rate) in [("24", 24.0), ("25", 25.0), ("30000/1001", 30000.0 / 1001.0), ("30", 30.0), ("60", 60.0)] {
+        let ts = files.source(&format!("{}.ts", name.replace('/', "-")), name, "30", "0", &[]).unwrap();
+        // Frames 48 to 144, in six pieces.
+        let marks = [48.0, 60.0, 75.0, 90.0, 111.0, 130.0, 144.0].map(|frame| frame / rate);
+        let pieces: Vec<_> = marks.windows(2).map(|m| (ts.as_path(), m[0], m[1])).collect();
+        let made = files.render(rate, &pieces);
+        let said: Vec<f64> = (0..).map_while(|frame| made.said(frame)).collect();
+        assert_eq!(said.len(), 96, "{name} fps: {said:?}");
+        for two in said.windows(2) {
+            assert!((two[1] - two[0] - 1.0 / rate).abs() < 0.004, "{name} fps: {} then {}", two[0], two[1]);
+        }
+        let what = format!("{name} fps, the last piece");
+        made.holds(&what, marks[5] - marks[0], marks[5], marks[6] - marks[5], 0.0, 0.0);
+    }
+}
+
+/// Keyframes 250 frames apart, x264's default and so OBS's, are reached
+/// too: over ten seconds at 24 fps (core local.rs, `CUT_BACK`).
+#[test]
+fn a_ts_file_s_keyframes_may_be_ten_seconds_apart() {
+    let Some(files) = Files::new("ts-far-keyframes") else { return };
+    let ts = files.source("a.ts", "24", "250", "0", &[]).unwrap();
+    files.cut(&ts, 24.0, (10.2, 11.2)).holds("clip", 0.0, 10.2, 1.0, 0.0, 0.05);
+    files.render(24.0, &[(ts.as_path(), 10.2, 11.2)]).holds("edit", 0.0, 10.2, 1.0, 0.0, 0.05);
+}
+
+/// From the start of a .ts file whose sound comes before its first picture,
+/// a clip and an edit have that sound, in step with the picture (core
+/// clips.rs, `cut`; render.rs, `graph`).
+#[test]
+fn a_ts_file_s_sound_before_its_first_picture_is_kept_in_step() {
+    let Some(files) = Files::new("ts-late-picture") else { return };
+    let ts = files.source("a.ts", "60", "300", "0.4", &[]).unwrap();
+    files.cut(&ts, 60.0, (0.0, 2.0)).holds("clip", 0.0, 0.0, 2.0, 0.4, 0.5);
+    files.render(60.0, &[(ts.as_path(), 0.0, 2.0)]).holds("edit", 0.0, 0.0, 2.0, 0.4, 0.5);
+}

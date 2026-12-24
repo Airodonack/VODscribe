@@ -40,6 +40,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Late pastes leave other clips picked. Opening another VOD or edit before a paste finished lost the clips picked there.
   - Cutting leaves what you select next. A clip picked, or a stretch selected with I and O, just after Ctrl+X (⌘X) was let go, and a stretch cut just before opening another VOD or edit stayed in its edit.
   - Quick cuts take the right footage. Ctrl+X (⌘X), Delete, Split or Clip pressed before a cut in an edit finished could act on the wrong stretch.
+  - Clips from .ts files keep their picture. A clip or edit made from one could have no picture at first, or none at all.
   - Clips deleted while finishing leave nothing. A clip deleted just as its file was finished kept that file in the library's folder for good.
   - Replaced files go after a crash. A crash just as a clip or edit was made again could leave its old file in the library's folder for good.
   - A crash no longer mislabels videos. A crash just as a clip or edit was finished could show it as changed since when it wasn't, or as up to date when it wasn't.

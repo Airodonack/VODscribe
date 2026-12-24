@@ -172,7 +172,7 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
     let args = run.args();
     let mut inputs: Vec<Input> = Vec::new();
     // An -ss before an input is where that input is read from; one after
-    // the last is the output's, and changes nothing here.
+    // the last is the output's: a cut drops that much more (`skip`).
     let (mut seek, mut format) = (0.0, None);
     let mut i = 0;
     while i < args.len() {
@@ -192,6 +192,7 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
         }
         i += 2;
     }
+    let skip = seek;
     let mut read = Vec::new();
     for input in &inputs {
         match Media::read(Path::new(&input.path)) {
@@ -290,7 +291,7 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
         run.err("Output file does not contain any stream\n");
         return 1;
     }
-    let available = (first.duration - inputs[0].seek).max(0.0);
+    let available = (first.duration - inputs[0].seek - skip).max(0.0);
     let duration = run.after("-t").map_or(available, |t| number(Some(&t)).min(available));
     let codec = |flag: &str, was: Option<&str>| match run.after(flag).as_deref() {
         None | Some("copy") => was.map(str::to_string),
@@ -315,8 +316,8 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
     });
     let audio = if sound { codec("-c:a", first.audio.as_deref()) } else { None };
     let cut_from = match &first.cut_from {
-        Some((source, start)) => (source.clone(), start + inputs[0].seek),
-        None => (inputs[0].path.clone(), inputs[0].seek),
+        Some((source, start)) => (source.clone(), start + inputs[0].seek + skip),
+        None => (inputs[0].path.clone(), inputs[0].seek + skip),
     };
     let container = run.after("-f").unwrap_or_else(|| "mp4".into());
     let made = Media { duration, video, audio, container, cut_from: Some(cut_from) };

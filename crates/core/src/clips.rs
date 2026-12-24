@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
 
+use crate::local;
 use crate::settings::{ClipCodec, ClipEncoding, ClipFormat, ClipQuality};
 use crate::tools;
 use crate::transcript::Word;
@@ -330,15 +331,27 @@ pub fn cut(
     // nor a container's time base puts the first frame before the seek point
     // (and drops it). That's under half a frame up to 1000 fps.
     let seek = (start - 0.0005).max(0.0);
+    // An MPEG-TS file is read from further back (`local::CUT_BACK`), and
+    // what's before the cut dropped on the way out.
+    let late = local::seeks_late(source);
+    let from = if late { (seek - local::CUT_BACK).max(0.0) } else { seek };
     let dir = out.parent().context("no folder for the clip")?;
     fs::create_dir_all(dir)?;
     let name = out.file_name().context("no file name for the clip")?.to_string_lossy();
     let part = dir.join(format!(".{name}.part"));
     let mut cmd = tools::command(ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", &format!("{seek:.6}")]);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
+    // Nor is there a seek to an MPEG-TS file's start: it would land on its
+    // first picture, past any sound before it.
+    if from > 0.0 || !late {
+        cmd.args(["-ss", &format!("{from:.6}")]);
+    }
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
         .arg("-i")
         .arg(source);
+    if from < seek {
+        cmd.args(["-ss", &format!("{:.6}", seek - from)]);
+    }
     cmd.args(["-t", &format!("{length:.6}")]);
     if audio_only {
         cmd.args(["-map", "0:a:0", "-vn"]);

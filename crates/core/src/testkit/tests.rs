@@ -43,6 +43,23 @@ fn a_fake_ffmpegs_cut_is_the_stretch_asked_for_of_its_source() {
 }
 
 #[test]
+fn a_cut_of_a_ts_file_is_the_stretch_asked_for_too() {
+    let dir = TempDir::new("kit-cut-ts");
+    let ffmpeg = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let source = dir.join("vod.ts");
+    Media::video(60.0).write(&source);
+    // Read from further back, what's before the cut dropped from what's made.
+    for (start, end) in [(30.0, 35.0), (4.0, 6.0), (55.0, 70.0)] {
+        let out = dir.join("clip.mp4");
+        clips::cut(ffmpeg.path(), &source, &out, (start, end), false, ClipEncoding::default(), &never(), |_| {})
+            .unwrap();
+        let made = Media::read(&out).unwrap();
+        assert!((made.duration - (end.min(60.0) - start)).abs() < 1e-3, "{}", made.duration);
+        assert!((made.cut_from.unwrap().1 - start).abs() < 1e-3);
+    }
+}
+
+#[test]
 fn a_cut_of_a_cut_says_where_it_is_in_the_first() {
     let dir = TempDir::new("kit-cut-of-cut");
     let ffmpeg = Ffmpeg::at(dir.join("bin/ffmpeg"));

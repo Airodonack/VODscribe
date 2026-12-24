@@ -37,6 +37,7 @@ pub fn picture_of(sources: &[Media], given: Option<Picture>) -> Option<Picture> 
 
 /// How far before a piece its file is read from: the seek there needs no
 /// decoding of what's before it, and the trim from there is to the frame.
+/// (An MPEG-TS file's is from further back: `local::CUT_BACK`.)
 const READ_BEFORE: f64 = 1.0;
 
 /// Seconds a cut's time is moved earlier, so neither rounding nor a time base
@@ -45,33 +46,54 @@ const EARLY: f64 = 0.0005;
 
 /// ffmpeg's filtergraph for `pieces`, each `(input, start, end)` (no input:
 /// a hole), of inputs holding `inputs`, at `picture` (None: sound alone).
-/// Its outputs are [v] (with a picture) and [a].
-pub fn graph(pieces: &[(Option<usize>, f64, f64)], inputs: &[Media], picture: Option<Picture>) -> String {
+/// Its outputs are [v] (with a picture) and [a]. Of the inputs in `late`
+/// (MPEG-TS files, `local::seeks_late`), picture and sound keep their times
+/// from the piece's start: one that starts after it (the file's own does,
+/// or no keyframe was reached) stays in step with the other, its first
+/// frame held till then, or silence. But a picture that starts within a
+/// frame of it starts with it, as any other file's: frames fall anywhere
+/// between two times (ffmpeg's own files have them 21 ms after the sound's),
+/// and one held for part of a frame would be shown twice.
+pub fn graph(
+    pieces: &[(Option<usize>, f64, f64)],
+    inputs: &[Media],
+    late: &[bool],
+    picture: Option<Picture>,
+) -> String {
     const HOLE: Media = Media { picture: None, audio: false, duration: None };
     let mut g = String::new();
     for (i, &(input, start, end)) in pieces.iter().enumerate() {
         let media = input.map_or(HOLE, |n| inputs[n]);
+        let late = input.is_some_and(|n| late[n]);
         let input = input.unwrap_or(0);
         let (from, to) = ((start - EARLY).max(0.0), end - EARLY);
         let length = end - start;
         if let Some(p) = picture {
             let (w, h, fps) = (p.width, p.height, p.fps);
-            if media.picture.is_some() {
+            if let Some(source) = media.picture {
+                let (pts, first) = if late {
+                    let frame = from + 1.0 / if source.fps > 0.0 { source.fps } else { 30.0 };
+                    (format!("'PTS-if(lt(STARTPTS*TB,{frame:.6}),STARTPTS,{from:.6}/TB)'"), ":start_time=0")
+                } else {
+                    ("PTS-STARTPTS".to_string(), "")
+                };
                 let _ = write!(
                     g,
-                    "[{input}:v:0]trim=start={from:.6}:end={to:.6},setpts=PTS-STARTPTS,\
+                    "[{input}:v:0]trim=start={from:.6}:end={to:.6},setpts={pts},\
                      scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,\
-                     setsar=1,fps={fps},format=yuv420p[v{i}];"
+                     setsar=1,fps={fps}{first},format=yuv420p[v{i}];"
                 );
             } else {
                 let _ = write!(g, "color=c=black:s={w}x{h}:r={fps}:d={length:.6},format=yuv420p[v{i}];");
             }
         }
         if media.audio {
+            let (pts, first) =
+                if late { (format!("PTS-{from:.6}/TB"), ":first_pts=0") } else { ("PTS-STARTPTS".to_string(), "") };
             let _ = write!(
                 g,
-                "[{input}:a:0]atrim=start={from:.6}:end={to:.6},asetpts=PTS-STARTPTS,\
-                 aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}];"
+                "[{input}:a:0]atrim=start={from:.6}:end={to:.6},asetpts={pts},\
+                 aresample=48000{first},aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}];"
             );
         } else {
             let _ = write!(
@@ -170,6 +192,7 @@ fn encode_pieces(
     // read from a little before it, so a piece hours into a file starts at once.
     let mut read: Vec<(&Path, Media)> = Vec::new();
     let mut inputs = Vec::new();
+    let mut late = Vec::new();
     let mut files = Vec::new();
     let mut at = Vec::new();
     for p in pieces {
@@ -185,9 +208,11 @@ fn encode_pieces(
                 m
             }
         };
-        let seek = (p.start - READ_BEFORE).max(0.0);
+        let seeks_late = local::seeks_late(source);
+        let seek = (p.start - if seeks_late { local::CUT_BACK } else { READ_BEFORE }).max(0.0);
         at.push((Some(inputs.len()), p.start - seek, p.end - seek));
         inputs.push(media);
+        late.push(seeks_late);
         files.push((source, seek));
     }
     let picture = picture_of(&inputs, given);
@@ -211,9 +236,13 @@ fn encode_pieces(
     // any format and decoder ffmpeg has.
     let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
     let sources = files.len();
-    for (source, seek) in files {
+    for ((source, seek), &late) in files.into_iter().zip(&late) {
         tools::ffmpeg_allow_for(&mut cmd, &decoders, source);
-        cmd.args(["-ss", &format!("{seek:.6}")]).arg("-i").arg(source);
+        // (No seek to an MPEG-TS file's start, as in `clips::cut`.)
+        if seek > 0.0 || !late {
+            cmd.args(["-ss", &format!("{seek:.6}")]);
+        }
+        cmd.arg("-i").arg(source);
     }
     // The chapters, from a metadata file of their own read as the last input
     // (a WAV keeps none).
@@ -225,7 +254,7 @@ fn encode_pieces(
         cmd.args(["-format_whitelist", "ffmetadata", "-protocol_whitelist", "file", "-f", "ffmetadata", "-i"])
             .arg(&marks);
     }
-    cmd.args(["-filter_complex", &graph(&at, &inputs, picture)]);
+    cmd.args(["-filter_complex", &graph(&at, &inputs, &late, picture)]);
     if picture.is_some() {
         cmd.args(["-map", "[v]"]);
     }
@@ -290,6 +319,7 @@ mod tests {
         let g = graph(
             &[(Some(0), 1.0, 2.5), (Some(1), 0.0, 1.0), (Some(2), 3.0, 4.0), (None, 0.0, 2.0)],
             &[VIDEO, SILENT, SOUND],
+            &[false; 3],
             p,
         );
         assert!(g.starts_with("[0:v:0]trim=start=0.999500:end=2.499500,setpts=PTS-STARTPTS,scale=1920:1080:"));
@@ -298,7 +328,7 @@ mod tests {
         assert!(g.contains("color=c=black:s=1920x1080:r=30:d=1.000000"), "a picture for sound alone");
         assert!(g.contains("color=c=black:s=1920x1080:r=30:d=2.000000,format=yuv420p[v3];anullsrc"), "a hole");
         assert!(g.ends_with("[v0][a0][v1][a1][v2][a2][v3][a3]concat=n=4:v=1:a=1[v][a]"));
-        let sound = graph(&[(Some(0), 0.0, 1.0)], &[SOUND], None);
+        let sound = graph(&[(Some(0), 0.0, 1.0)], &[SOUND], &[false], None);
         assert_eq!(
             sound,
             "[0:a:0]atrim=start=0.000000:end=0.999500,asetpts=PTS-STARTPTS,aresample=48000,\
