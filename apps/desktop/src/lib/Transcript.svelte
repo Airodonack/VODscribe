@@ -17,7 +17,8 @@
   import TranscriptHead, { type PaneTabs } from "./TranscriptHead.svelte";
   import { layers } from "./layers.svelte";
   import { eventColor } from "./events";
-  import { followTarget } from "./follow";
+  import { followTarget, thirdDown } from "./follow";
+  import { glides } from "./glide";
   import { Marks } from "./marks.svelte";
   import { firstPlays, playedLength } from "./media";
   import { formatTime } from "./platform";
@@ -274,9 +275,10 @@
 
   let root: HTMLDivElement;
 
-  // Makes `change`, keeping the row at the top of the view where it was:
-  // showing or hiding chat changes every row's height. (Heights that change
-  // as rows are measured or their chat arrives are kept in place by `remeasure`.)
+  // Makes `change`, which may change any row's height (chat shown or hidden,
+  // rows measured, their chat come), keeping the row at the top of the view
+  // where it was: what's being read stays put (WebKit has no scroll anchoring
+  // of its own). Just after a seek, the moment sought stays centered instead.
   function keepPlace(change: () => void) {
     // A pixel's leeway: scroll positions are rounded, so the row at the top
     // can otherwise read as the one ending just above it.
@@ -284,11 +286,27 @@
     const index = rowAtY(y + 1);
     const within = y - offsets[index];
     const key = rows[index] ? rows[index].key : null;
-    flushSync(change);
-    if (!scroller || key === null) return;
-    const now = rows.findIndex((r) => r.key === key);
-    if (now >= 0) scroller.scrollTop = listTop + offsets[now] + within - headHeight;
+    keeping = true;
+    try {
+      flushSync(change);
+    } finally {
+      keeping = false;
+    }
+    if (aimed()) place();
+    else if (scroller && key !== null) {
+      const now = rows[index]?.key === key ? index : rows.findIndex((r) => r.key === key);
+      const top = listTop + offsets[now] + within - headHeight;
+      // Only if it moves: a glide goes on otherwise. One that can't, ends where it was going.
+      if (now >= 0 && Math.abs(top - scroller.scrollTop) >= 1) {
+        if (following && nowRow >= 0 && glide.to() !== null) glide.put(restFor(nowRow));
+        else glide.put(top);
+      }
+    }
+    keepUp();
+    caughtUp();
   }
+  /** While `keepPlace` changes the rows, before it has put the view back: what follows the playhead waits for it. */
+  let keeping = false;
 
   function toggleChat() {
     keepPlace(() => (chatOpen = !chatOpen));
@@ -459,7 +477,7 @@
   function toRow(i: number) {
     if (!scroller || i < 0 || i >= rows.length) return;
     aim = null;
-    scroller.scrollTop = listTop + offsets[i] - headHeight - reserve(i);
+    glide.put(listTop + offsets[i] - headHeight - reserve(i));
   }
 
   // A line focused from the keyboard is scrolled clear of the header and the
@@ -473,13 +491,10 @@
     return () => void (s.style.scrollPaddingTop = "");
   });
 
-  // Measures rows as they're laid out or change size. A row above the view
-  // that turns out taller or shorter than thought moves the view by as much, so
-  // what's being read stays put (WebKit has no scroll anchoring of its own).
+  // Measures rows as they're laid out or change size: one above the view may
+  // turn out taller or shorter than thought (`keepPlace`).
   let resizes: ResizeObserver | undefined;
   function remeasure(entries: ResizeObserverEntry[]) {
-    const y = viewY();
-    let shift = 0;
     let changed = false;
     for (const entry of entries) {
       const el = entry.target as HTMLElement;
@@ -499,7 +514,6 @@
       if (height === before) continue;
       measured.set(key, height);
       changed = true;
-      if (offsets[index] + before <= y) shift += height - before;
     }
     // Rows laid out at the height they were thought to be change nothing, but
     // just after a seek, the one sought may be among them.
@@ -508,11 +522,7 @@
       caughtUp();
       return;
     }
-    flushSync(() => measuredGen++);
-    // Just after a seek, the moment sought stays centered; otherwise what's read stays put.
-    if (aimed()) place();
-    else if (shift && scroller) scroller.scrollTop += shift;
-    caughtUp();
+    keepPlace(() => measuredGen++);
   }
   /** Where the view is, now: measuring runs after the frame's scroll
    *  events, just before it's painted, so a move it makes would otherwise
@@ -628,10 +638,7 @@
         );
         // Rows fetched above the view grow (their estimates now count their
         // messages), which would push the view down.
-        if (aimed()) {
-          flushSync(() => (windows = next));
-          place();
-        } else keepPlace(() => (windows = next));
+        keepPlace(() => (windows = next));
       },
       (e) => {
         chatIn = true;
@@ -978,13 +985,13 @@
       const box = target.getBoundingClientRect();
       // A match's middle goes to the view's; a message's top, as the minimap places it.
       const top = box.top - scroller.getBoundingClientRect().top + (hit ? box.height / 2 : 0);
-      scroller.scrollTop += top - middle;
+      glide.put(scroller.scrollTop + top - middle);
       if (hit && !aim.lit) {
         aim.lit = true;
         light(target);
       }
     } else {
-      scroller.scrollTop = listTop + yAtTime(aim.time) - middle;
+      glide.put(listTop + yAtTime(aim.time) - middle);
     }
   }
 
@@ -1108,41 +1115,51 @@
     return "view";
   });
 
-  /** The view gliding there itself, from `from` to `to`, until `until` at the latest. A
-   *  scroll anywhere else meanwhile (back up, say) isn't its own. */
-  let ownScroll: { from: number; to: number; until: number } | null = null;
-  const ownScrolling = () => {
-    if (!ownScroll || !scroller || performance.now() >= ownScroll.until) return false;
-    const { from, to } = ownScroll;
-    const at = scroller.scrollTop;
-    return at >= Math.min(from, to) - 1 && at <= Math.max(from, to) + 1 && Math.abs(at - to) > 1;
-  };
+  /** The view's own moves (glide.ts). A glide's time up, the line playing is looked for again. */
+  const glide = glides(
+    () => scroller,
+    () => keepUp(),
+  );
+  $effect(() => glide.end);
+
+  /** The scroll position with row `i` a third of the way down the view, below
+   *  the headings pinned with it there: near the list's end, as far as it scrolls. */
+  function restFor(i: number): number {
+    const pin = reserve(i);
+    const most = scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
+    return Math.max(0, Math.min(most, listTop + thirdDown(offsets[i], viewHeight() - pin) - pin - headHeight));
+  }
 
   /** Brings row `i` into view a third of the way down, unless it's well in view already. */
   function bring(i: number) {
     if (!scroller || i < 0 || i >= rows.length) return;
-    // In view means below the headings pinned at the top, not under them.
+    // In view means below the headings pinned at the top, not under them;
+    // and, the view gliding, where it's going rather than where it's got to.
     const pin = reserve(i);
-    const go = followTarget(offsets[i], offsets[i + 1], viewY() + pin, viewHeight() - pin);
-    if (!go) return;
-    const target = Math.max(0, listTop + go.top - pin - headHeight);
+    const top = (glide.to() ?? scroller.scrollTop) + headHeight - listTop + pin;
+    const go = followTarget(offsets[i], offsets[i + 1], top, viewHeight() - pin);
+    // (Nor where it can't come further up: a glide going nowhere would be begun again each time it's over.)
+    if (!go || Math.abs(restFor(i) - (glide.to() ?? scroller.scrollTop)) <= 1) return;
     // Nearby, it glides there, so the eye can keep its place; far (a jump), it's there at once.
-    ownScroll = go.far ? null : { from: scroller.scrollTop, to: target, until: performance.now() + 1000 };
-    scroller.scrollTo({ top: target, behavior: go.far ? "auto" : "smooth" });
+    if (go.far) glide.put(restFor(i));
+    else glide.start(restFor(i));
+  }
+  /** Keeps the line playing in view, while the view follows it; a seek or a search match being centered (`place`) goes first. */
+  function keepUp() {
+    if (following && mine && nowRow >= 0 && !keeping && !aimed()) bring(nowRow);
   }
 
   // Playing or paused: a move of the playhead while paused (a click on the
   // timeline, a search match, the arrow keys) is followed as one playing is.
   $effect(() => {
-    const i = nowRow;
-    if (!following || !mine || i < 0) return;
+    void nowRow;
+    if (!following || !mine) return;
     // Again as rows are measured or the view resizes: where the row is changes.
     void offsets;
     void railHeight;
     void headHeight;
     void listTop;
-    // A seek or a search match being centred (`place`) goes first.
-    untrack(() => !aimed() && bring(i));
+    untrack(keepUp);
   });
 
   // The line playing scrolled out of view by anything but following (the
@@ -1162,7 +1179,7 @@
         top !== was.top &&
         was.place === "view" &&
         place !== "view" &&
-        !ownScrolling() &&
+        glide.to() === null &&
         // A search match being centred (`reveal`) is the view's own too.
         !(aimed() && aim?.hit)
       )

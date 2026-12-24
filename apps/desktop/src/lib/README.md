@@ -128,6 +128,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `pinned.ts`: headings pinned at the top while their lines show.
 - `tabToView.ts`: Tab from the transcript's header to the first line in view.
 - `follow.ts`: the transcript following the playhead.
+- `glide.ts`: its view gliding there, and what would end the glide.
 - `ChatMessage.svelte`: one chat message.
 - `chatParts.ts`: a chat message's text and emotes.
 - `Emote.svelte`: one emote image.
