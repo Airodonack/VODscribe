@@ -237,6 +237,48 @@ fn a_file_being_received_is_listed_with_the_jobs_till_it_is_opened() {
     eventually("the page told it's off the list", || app.heard("jobs").last() == Some(&json!([])));
 }
 
+/// A drop may be of more files than the system lets the app have open: only
+/// those whose bytes are coming are ("open from its first bytes till it
+/// ends", receive.rs `Sink::file`). All have their names from the start.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_files_of_a_drop_are_open_only_as_their_bytes_come() {
+    let app = TestApp::new();
+    let names: Vec<String> = (1..=20).map(|n| format!("Clip {n}.mp4")).collect();
+    let mut given = app.drop_files(&names.iter().map(|name| (name.as_str(), None)).collect::<Vec<_>>());
+    assert_eq!((given.len(), incoming(&app).len()), (20, 20));
+    let at = app.paths().received_incoming().canonicalize().unwrap();
+    let open = || {
+        let files = std::fs::read_dir("/proc/self/fd").unwrap().flatten();
+        files.filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|file| file.starts_with(&at))).count()
+    };
+    assert_eq!(open(), 0, "open before any byte came");
+    given[0].give(b"FAKE").unwrap();
+    assert_eq!(open(), 1);
+}
+
+/// Files that have come whole are added one at a time (receive.rs
+/// `Receives::adding`); one waiting its turn is still listed, and Cancel
+/// still takes it out.
+#[test]
+fn files_come_whole_are_added_one_at_a_time() {
+    let app = TestApp::new();
+    let probed = Gate::new();
+    app.ffmpeg.holds_details(&probed);
+    let media = Media::video(60.0).to_bytes();
+    let mut given = app.drop_files(&[("Day 3.mp4", None), ("Day 4.mp4", None)]);
+    let (day4, day3) = (given.pop().unwrap(), given.pop().unwrap());
+    give_whole(day3, &media);
+    probed.reached();
+    give_whole(day4, &media);
+    let listed = jobs(&app);
+    app.invoke("cancel_job", json!({ "kind": "receive", "id": listed[0]["id"] })).unwrap();
+    probed.open();
+    app.threads_done();
+    assert_eq!(listed[0]["label"], "Day 4.mp4", "not waiting: {listed}");
+    assert_eq!((titles(&app), incoming(&app)), (vec!["Day 3".to_string()], vec![]));
+}
+
 /// How far a file is shows in the jobs list only when its app says how long
 /// it is: "Each file being received: its id, name and how far it is (0..1;
 /// None while that isn't known)" (receive.rs `Receives::listed`); never past

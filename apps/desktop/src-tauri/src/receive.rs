@@ -33,6 +33,9 @@ pub(crate) struct Receives {
     #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
     next: AtomicI64,
     list: Mutex<Vec<Arc<Receiving>>>,
+    /// Held while one that has come whole is added: one at a time, each an
+    /// ffmpeg's run.
+    adding: Mutex<()>,
 }
 
 /// A file being received, as listed with the jobs.
@@ -48,7 +51,7 @@ struct Receiving {
 
 impl Receives {
     pub(crate) fn new() -> Self {
-        Receives { next: AtomicI64::new(1), list: Mutex::default() }
+        Receives { next: AtomicI64::new(1), list: Mutex::default(), adding: Mutex::default() }
     }
 
     /// Each file being received: its id, name and how far it is (0..1; None
@@ -513,8 +516,12 @@ mod taking {
         job: Arc<Receiving>,
         /// Its name once whole.
         to: PathBuf,
-        /// Until it's done.
+        /// Its part file (`part_of`), open from its first bytes till it
+        /// ends: a drop's files come one after another, and more may wait
+        /// than the system lets the app have open.
         file: Option<BufWriter<File>>,
+        /// Whole or not, it's no longer being received (`finish`).
+        ended: bool,
         told: Instant,
         /// Whether a file of its drop was opened: the first added is.
         opened: Arc<AtomicBool>,
@@ -529,7 +536,8 @@ mod taking {
             let receives = &state.receives;
             let mut list = receives.list.lock().unwrap();
             let to = free_name(&dir, &shown);
-            let file = File::create_new(part_of(&to))?;
+            // Made now, so the name is its own; opened at its first bytes.
+            File::create_new(part_of(&to))?;
             let job = Arc::new(Receiving {
                 id: receives.next.fetch_add(1, Ordering::SeqCst),
                 name: shown,
@@ -540,14 +548,7 @@ mod taking {
             list.push(job.clone());
             drop(list);
             crate::job_list::changed(app);
-            Ok(Sink {
-                app: app.clone(),
-                job,
-                to,
-                file: Some(BufWriter::with_capacity(1 << 20, file)),
-                told: Instant::now(),
-                opened,
-            })
+            Ok(Sink { app: app.clone(), job, to, file: None, ended: false, told: Instant::now(), opened })
         }
 
         /// Its file, whole at `part`, under the name it was written for; or,
@@ -585,7 +586,13 @@ mod taking {
             if self.job.canceled.load(Ordering::SeqCst) {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Canceled."));
             }
-            let Some(file) = self.file.as_mut() else { return Err(std::io::ErrorKind::BrokenPipe.into()) };
+            let file = match &mut self.file {
+                Some(file) => file,
+                None => {
+                    let part = File::options().write(true).open(part_of(&self.to))?;
+                    self.file.insert(BufWriter::with_capacity(1 << 20, part))
+                }
+            };
             file.write_all(bytes)?;
             self.job.got.fetch_add(bytes.len() as u64, Ordering::Relaxed);
             if self.told.elapsed() >= TELL_EVERY {
@@ -601,6 +608,7 @@ mod taking {
                 self.job.name,
                 result.as_ref().map(|n| format!("{n} bytes read")).unwrap_or_else(|e| e.to_string())
             ));
+            self.ended = true;
             let file = self.file.take();
             let part = part_of(&self.to);
             // Canceled from the jobs, or the fetch let go of (the window
@@ -613,10 +621,10 @@ mod taking {
                 false => result.as_ref().map(|_| ()).map_err(|e| e.to_string()),
             }
             .and_then(|()| {
-                let file = file.ok_or("Not written.")?.into_inner().map_err(|e| e.error().to_string())?;
-                file.sync_all().map_err(|e| e.to_string())?;
-                drop(file);
-                Ok(())
+                // (None: it came whole with no bytes.)
+                let Some(file) = file else { return Ok(()) };
+                let file = file.into_inner().map_err(|e| e.error().to_string())?;
+                file.sync_all().map_err(|e| e.to_string())
             })
             .and_then(|()| self.keep(&part).map_err(|e| e.to_string()));
             if let Err(why) = whole {
@@ -637,13 +645,17 @@ mod taking {
             // Added off the reading thread (it may be the window's).
             let app = self.app.clone();
             let adding = std::thread::spawn(move || {
+                let state = self.app.state::<AppState>();
+                let turn = state.receives.adding.lock().unwrap_or_else(|e| e.into_inner());
                 // Off the jobs first: nothing cancels it once it's being
                 // added, and the page opens it with its job gone.
                 if !self.end() {
                     let _ = std::fs::remove_file(&self.to);
                     return;
                 }
-                match crate::vods::add_received(&self.app, &self.to) {
+                let added = crate::vods::add_received(&self.app, &self.to);
+                drop(turn);
+                match added {
                     Ok(vod) => {
                         if !self.opened.swap(true, Ordering::SeqCst) {
                             tell_page(&self.app, Received::Open { vod });
@@ -672,7 +684,9 @@ mod taking {
     impl Drop for Sink {
         /// Never finished (dropped unread): what was written goes.
         fn drop(&mut self) {
-            if self.file.take().is_some() {
+            if !self.ended {
+                // (Closed before it goes: Windows keeps an open one.)
+                drop(self.file.take());
                 let _ = std::fs::remove_file(part_of(&self.to));
                 self.end();
             }
