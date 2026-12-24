@@ -669,6 +669,81 @@ fn at_the_start_only_edits_in_a_section_left_downloading_fetch_again() {
     assert!(froms.iter().all(|&from| from == 30.0), "another section of it fetched: {froms:?}");
 }
 
+/// One stretch of an edit's footage failing doesn't lose the edit's place
+/// for the others: one still waiting when the app quits is fetched at the
+/// next start (footage.rs `Footage::over`: "it keeps it while another of its
+/// stretches waits"). The one under way at the quit is no longer the edit's,
+/// so nothing but its place has the edit's footage asked for again.
+#[test]
+fn footage_waiting_at_a_quit_is_fetched_at_the_next_start_though_another_of_its_edit_failed() {
+    let app = TestApp::new();
+    app.with_screen();
+    let refused = a_site_vod(&app);
+    let held = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    let waiting = app.add_site_vod("kick", "k1", "Day 4", 600.0);
+    app.yt_dlp.refuses(&refused.info.url);
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    let edit = app.edit_of(&[(refused.id, 10.0, 20.0), (held.id, 10.0, 20.0), (waiting.id, 10.0, 20.0)]);
+    open_edit(&app, edit);
+    eventually("the first fetch ended", || !fetched(&app, refused.id).is_empty());
+    assert!(fetched(&app, refused.id)[0]["error"].is_string(), "the first fetch didn't fail");
+    begun.reached();
+    {
+        let db = app.db();
+        let piece = db.edit_pieces(edit).unwrap().into_iter().find(|p| p.vod_id == held.id).unwrap();
+        db.remove_piece(piece.id).unwrap();
+    }
+    let app = TestApp::on(app.quit());
+    eventually("the footage that waited fetched", || !fetched(&app, waiting.id).is_empty());
+    assert_eq!(fetched(&app, waiting.id)[0]["error"], Value::Null);
+}
+
+/// Once the last of an edit's fetches is over, one of them having failed,
+/// its place goes: what failed isn't asked for again at each start
+/// (footage.rs `Footage::over`: "loses it with the last if any of them
+/// failed").
+#[test]
+fn an_edit_with_a_failed_fetch_loses_its_place_once_the_rest_are_in() {
+    let app = TestApp::new();
+    app.with_screen();
+    let refused = a_site_vod(&app);
+    let other = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    app.yt_dlp.refuses(&refused.info.url);
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    let edit = app.edit_of(&[(refused.id, 10.0, 20.0), (other.id, 10.0, 20.0)]);
+    open_edit(&app, edit);
+    begun.reached();
+    assert!(app.db().is_asked(Queue::Footage, edit).unwrap(), "its place gone with one still downloading");
+    begun.open();
+    eventually("the other's footage fetched", || !fetched(&app, other.id).is_empty());
+    assert!(!app.db().is_asked(Queue::Footage, edit).unwrap(), "asked for again at the next start");
+}
+
+/// An edit that needs footage already waiting for another edit has a place
+/// of its own: the other edit deleted, then a quit, it's still fetched at
+/// the next start (footage.rs `Footage::ask`: "whether any was new: not
+/// waiting, or not asked for this edit").
+#[test]
+fn footage_waiting_for_two_edits_is_fetched_at_the_next_start_though_the_first_is_deleted() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    let held = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    open_edit(&app, app.edit_of(&[(held.id, 10.0, 20.0)]));
+    begun.reached();
+    let first = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    open_edit(&app, first);
+    open_edit(&app, app.edit_of(&[(vod.id, 10.0, 20.0)]));
+    app.invoke("delete_edit", json!({ "id": first })).unwrap();
+    let app = TestApp::on(app.quit());
+    eventually("the footage the second edit needs fetched", || !fetched(&app, vod.id).is_empty());
+    assert_eq!(fetched(&app, vod.id)[0]["error"], Value::Null);
+}
+
 /// A section done with (its VOD's video kept from it) while the player
 /// still reads it, as it does for a moment after `player::refile`, or the
 /// preview's decoder longer: deleted, or else gone at the next tidying
