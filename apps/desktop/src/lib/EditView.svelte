@@ -863,7 +863,11 @@
         class="title"
         bind:value={title}
         onblur={rename}
-        onkeydown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        onkeydown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          // Escape lets go of the field too (textFocus.ts): the name stays as it was.
+          else if (e.key === "Escape") title = edit?.title ?? "";
+        }}
         aria-label={snippet ? "Clip name" : "Edit name"}
         autocorrect="off"
         autocapitalize="off"

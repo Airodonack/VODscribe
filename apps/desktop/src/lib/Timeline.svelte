@@ -57,6 +57,10 @@
     if (e.key === "Enter" || e.key === ",") {
       e.preventDefault();
       addTerm(layer, input);
+    } else if (e.key === "Escape") {
+      // Closes the panel; what's half typed isn't added as the field lets go
+      // of the focus, nor as it goes with the panel (its onblur).
+      input.value = "";
     } else if (e.key === "Backspace" && !e.repeat && input.value === "" && layer.terms.length > 0) {
       // A press of its own: held to clear a word being typed, it stops there.
       layer.terms.pop();
@@ -212,7 +216,7 @@
               class="add-term"
               placeholder={layer.terms.length ? "Add…" : "Add a word or emote…"}
               onkeydown={(e) => onTermKey(e, layer)}
-              onblur={(e) => addTerm(layer, e.currentTarget)}
+              onblur={(e) => open && addTerm(layer, e.currentTarget)}
               aria-label="Add a term to {layer.name}"
               autocorrect="off"
               autocapitalize="off"
