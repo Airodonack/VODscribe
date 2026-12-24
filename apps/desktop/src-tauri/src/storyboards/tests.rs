@@ -5,6 +5,7 @@
 use super::*;
 
 use serde_json::{Value, json};
+use vodscribe_core::db::Db;
 use vodscribe_core::testkit::{Gate, Media, eventually, media};
 
 use crate::testkit::TestApp;
@@ -395,6 +396,24 @@ fn at_the_start_a_storyboard_of_a_file_gone_goes_but_not_one_on_a_drive_that_is_
     assert!(!deleted_board.exists(), "the storyboard of a file that's gone was kept");
     assert!(away_board.exists(), "the storyboard of a file on a drive that's away was deleted");
     drop(app);
+}
+
+/// While a VOD's files are looked at, which takes as long as a drive that's
+/// away takes to answer, the library is free for all else (storyboards.rs
+/// `files_of`: "They're looked at without the library held"). The start's
+/// sweep looks at every VOD's.
+#[test]
+fn the_library_is_free_while_a_vods_files_are_looked_at() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 1.mp4", 60.0);
+    let looks = Gate::new();
+    app.holds_file_looks(&looks);
+    app.state().storyboards.push(vod.id);
+    looks.reached();
+    crate::testkit::checked_then(
+        || eventually("the library is free", || app.state().db.try_lock().is_ok()),
+        || looks.open(),
+    );
 }
 
 /// At the start, the storyboards missing, and those of files changed since,

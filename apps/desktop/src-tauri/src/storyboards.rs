@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::Manager;
-use vodscribe_core::db::Db;
 use vodscribe_core::{thumbs, tools};
 use vodscribe_player::storyboard::{self, Fingerprint, Storyboard};
 use vodscribe_player::timeline::Timeline;
@@ -137,18 +136,28 @@ fn vod_of(name: &str) -> Option<i64> {
 }
 
 /// VOD `vod_id`'s files on this computer: its own (a file added, or a
-/// video kept), its clips' files and the sections of it fetched.
-fn files_of(app: &AppHandle, db: &Db, vod_id: i64) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = db.playable_path(vod_id).ok().flatten().map(PathBuf::from).into_iter().collect();
-    for clip in db.clips(vod_id).unwrap_or_default() {
-        if clip.status == vodscribe_core::db::ClipStatus::Ready
-            && let Some(path) = clip.file_path
-        {
-            files.push(path.into());
+/// video kept), its clips' files and the sections of it fetched. They're
+/// looked at without the library held, for which the rest of the start and
+/// most commands wait: one may be on a drive that's slow or away.
+fn files_of(app: &AppHandle, vod_id: i64) -> Vec<PathBuf> {
+    let state = app.state::<AppState>();
+    let mut files: Vec<PathBuf> = Vec::new();
+    {
+        let db = state.db.lock().unwrap();
+        files.extend(db.playable_path(vod_id).ok().flatten().map(PathBuf::from));
+        for clip in db.clips(vod_id).unwrap_or_default() {
+            if clip.status == vodscribe_core::db::ClipStatus::Ready
+                && let Some(path) = clip.file_path
+            {
+                files.push(path.into());
+            }
         }
     }
-    let footage = app.state::<AppState>().paths.source_footage();
+    let footage = state.paths.source_footage();
     files.extend(vodscribe_core::footage::sections(&footage, vod_id).into_iter().map(|(path, _, _)| path));
+    // (A test holds it here, as a drive that's away would.)
+    #[cfg(test)]
+    crate::testkit::looks_at_files(app);
     files.retain(|f| f.is_file());
     files
 }
@@ -165,12 +174,8 @@ fn made(file: &Path, source: &Path) -> bool {
 fn make(app: &AppHandle, id: i64, stop: &AtomicBool) {
     let state = app.state::<AppState>();
     let Some(ffmpeg) = tools::find_ffmpeg(&state.paths.bin()) else { return };
-    let (files, vod) = {
-        let db = state.db.lock().unwrap();
-        (files_of(app, &db, id), db.vod(id).ok().flatten())
-    };
-    let Some(vod) = vod else { return };
-    for source in files {
+    let Some(vod) = state.db.lock().unwrap().vod(id).ok().flatten() else { return };
+    for source in files_of(app, id) {
         let own = vod.source_path.as_deref().is_some_and(|p| Path::new(p) == source);
         let mut pictured = false;
         let file = file(app, id, &source);
@@ -335,7 +340,7 @@ pub(crate) fn sweep(app: &AppHandle) {
     });
     for vod in vods {
         let id = vod.id;
-        let files = files_of(app, &state.db.lock().unwrap(), id);
+        let files = files_of(app, id);
         let own = vod.source_path.map(PathBuf::from);
         // A new picture that couldn't be saved, or a crash before the
         // library named it.

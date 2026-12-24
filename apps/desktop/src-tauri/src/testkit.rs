@@ -700,6 +700,12 @@ impl TestApp {
         self.holds(Held::GoneLooks, gate);
     }
 
+    /// The storyboards' queue, about to look at a VOD's files, waits at
+    /// `gate`, as it would for a drive that's away.
+    pub(crate) fn holds_file_looks(&self, gate: &Gate) {
+        self.holds(Held::FileLooks, gate);
+    }
+
     /// The app's clock (`Clock`): it stands still till the test moves it.
     pub(crate) fn clock(&self) -> &Clock {
         self.app.state::<Clock>().inner()
@@ -1260,6 +1266,8 @@ enum Held {
     Growth,
     /// The storyboards' sweep, the library read (`Folder::holds_sweeps`).
     Sweep,
+    /// The storyboards, about to look at a VOD's files (`TestApp::holds_file_looks`).
+    FileLooks,
     /// The worker's start (`Folder::holds_worker_start`).
     WorkerStart,
     /// A wait for a VOD's work to stop, the work still running
@@ -1437,6 +1445,12 @@ pub(crate) fn growth_read(app: &AppHandle) {
 /// its test holds sweeps (`Folder::holds_sweeps`).
 pub(crate) fn sweep_read(app: &AppHandle) {
     hold(Held::Sweep, &app.state::<AppState>().paths.clips());
+}
+
+/// The storyboards are about to look at a VOD's files: they wait there if
+/// the test holds that (`TestApp::holds_file_looks`).
+pub(crate) fn looks_at_files(app: &AppHandle) {
+    hold(Held::FileLooks, &app.state::<AppState>().paths.clips());
 }
 
 /// The gate the worker's start waits at in the library whose clips folder
