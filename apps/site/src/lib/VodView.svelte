@@ -77,13 +77,26 @@
     }
   }
 
+  // The load under way. The next one ends it, and so does leaving the page:
+  // coming late, its VOD would be the one open on the page shown by then.
+  let loading = new AbortController();
+  function startLoading(): AbortSignal {
+    loading.abort();
+    loading = new AbortController();
+    return loading.signal;
+  }
+
   async function fromUrls(source: Source) {
+    const signal = startLoading();
     view = { kind: "loading" };
     const where = source.custom ? source.annotations : "VODscribe";
     let res: Response;
+    let text = "";
     try {
-      res = await fetch(source.annotations);
+      res = await fetch(source.annotations, { signal });
+      if (res.ok) text = await res.text();
     } catch {
+      if (signal.aborted) return;
       // A failed request, or one the browser kept from the page: the page's
       // policy reaches only this site and the download host, and a host's
       // answer without CORS headers (a missing file's, say) can't be read.
@@ -101,11 +114,11 @@
         kind: "error",
         message: `Couldn't load the ${source.custom ? "annotations file" : "VODscription"} (${res.status}).`,
       });
-    const id = open(await res.text(), "The annotations file", undefined, source.peaks, where);
+    const id = open(text, "The annotations file", undefined, source.peaks, where);
     if (id === null) return;
     // The chat comes after: the transcript and player are usable meanwhile.
     try {
-      const chat = await fetch(source.chat);
+      const chat = await fetch(source.chat, { signal });
       if (chat.ok && !chat.headers.get("content-type")?.startsWith("text/html")) {
         let value: unknown;
         try {
@@ -124,9 +137,11 @@
   async function fromFiles(list: FileList | File[]) {
     const files = [...list];
     if (!files.length) return;
+    const signal = startLoading();
     const picked = pickDropped(files);
     if ("error" in picked) return void (view = { kind: "error", message: picked.error });
     const [text, chat] = await Promise.all([picked.annotations.text(), picked.chat?.text() ?? null]);
+    if (signal.aborted) return;
     open(text, picked.annotations.name, chat, null, picked.annotations.name);
   }
 
@@ -142,6 +157,7 @@
     if (!idle) siteBar.pick = () => picker?.click();
   });
   onDestroy(() => {
+    loading.abort();
     closeAnnotations();
     siteBar.pick = null;
     siteBar.note = "";
