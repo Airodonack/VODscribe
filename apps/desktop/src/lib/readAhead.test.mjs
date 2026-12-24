@@ -40,7 +40,8 @@ globalThis.fake = {
 };
 
 const { readAhead } = await import("./readAhead.ts");
-const { CHAT_BINS, CHAT_SHOWN } = await import("./rows.ts");
+const { CHAT_BINS, CHAT_OPEN, CHAT_SHOWN } = await import("./rows.ts");
+const { save } = await import("./stored.ts");
 
 let nextId = 1000;
 /** A VOD of its own (reads are kept per VOD id), with `chat` as given.
@@ -111,6 +112,18 @@ test("a VOD whose chat isn't fetched has none of it read, and its lines still ar
     app({ transcript: () => lines(3) });
     await readAhead(vod({ chat: /** @type {any} */ (chat) }));
     assert.deepEqual(names().sort(), ["list_marks", "transcript", "transcript_stretches"], chat);
+  }
+});
+
+test("with the chat column hidden, the chat's counts are read and no row's messages", async () => {
+  app({ transcript: () => lines(3), keep_choice: () => null });
+  save(CHAT_OPEN, "false");
+  try {
+    await readAhead(vod());
+    assert.ok(names().includes("chat_overview"));
+    assert.ok(!names().includes("chat_windows"));
+  } finally {
+    save(CHAT_OPEN, "true");
   }
 });
 

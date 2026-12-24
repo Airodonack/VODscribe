@@ -25,6 +25,7 @@
   import { pressToDrag } from "./pressToDrag";
   import {
     CHAT_BINS,
+    CHAT_OPEN,
     CHAT_SHOWN,
     HEAD_HEIGHT,
     buildRows,
@@ -264,7 +265,6 @@
   // view never holds it all: it asks for the counts and events it draws on the
   // minimap (`overview`), and for each row it shows, that row's first messages
   // (`windows`). Both catch up as a fetch saves more.
-  const CHAT_OPEN = "vodscribe.chatOpen";
   let chatError = $state<string | null>(null);
   let chatProgress = $state<number | null>(null);
   let chatOpen = $state(load(CHAT_OPEN) !== "false");

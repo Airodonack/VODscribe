@@ -198,3 +198,6 @@ export function messagesIn(histogram: number[], duration: number, from: number, 
 export const CHAT_BINS = 1000;
 /** A row shows this many messages at first, so a burst of chat doesn't push the transcript apart. */
 export const CHAT_SHOWN = 8;
+
+/** Where whether the chat column shows is kept (stored.ts): "false" while it's hidden. */
+export const CHAT_OPEN = "vodscribe.chatOpen";
