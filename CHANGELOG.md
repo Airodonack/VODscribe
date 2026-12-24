@@ -309,6 +309,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Video downloads check who sends them. With an FFmpeg of your system's older than version 9, someone in control of the network could put their own footage in clips, edits and transcripts; VODscribe now downloads its own for these.
   - Encrypted streams reach no local addresses. A site's stream could send VODscribe to addresses on your computer or local network as its video was downloaded.
   - A transcript made here isn't replaced unasked. Refresh details did that when Settings › Privacy says Use it; now it asks first.
+  - Search results show a new transcript. A search open while a VODscription was used kept the lines it replaced.
   - Typing no longer accepts a VODscription. Its offer came with Use selected, so a Space or Enter meant for what you were typing pressed it.
   - Don't ask again keeps your answer. After Use, closing a VODscription's offer while it was fetched saved Don't use it instead.
   - Streamer cards and Cast always open. A link listed twice on one card stopped every card after it, and two people of one name the Cast list.

@@ -494,6 +494,9 @@
           if (vod) void offers.offer(vod, true);
         }),
       ),
+      // One used replaced the VOD's transcript, though it was transcribed whole
+      // before too (`changed`, above): its old lines are in no search now.
+      await events.annotationsImported(afterLoad(() => void runSearch())),
       // A file dropped with no path, received: the first of its drop opens,
       // as a dropped file on disk does (the Adder); one that failed, or may
       // have been cut short, says so.
