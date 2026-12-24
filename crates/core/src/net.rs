@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -74,6 +75,7 @@ fn plainly(e: &ureq::Error) -> Option<String> {
         ureq::Error::ConnectProxyFailed(_) => "The proxy this computer is set to use didn't let VODscribe through.",
         ureq::Error::StatusCode(429) => "The site is limiting downloads right now. Try again in a little while.",
         ureq::Error::StatusCode(500..=599) => "The site is having problems right now. Try again later.",
+        ureq::Error::Other(e) if e.is::<UnusableProxy>() => return Some(e.to_string()),
         _ => return None,
     };
     Some(says.into())
@@ -142,7 +144,7 @@ fn redact(url: &str) -> &str {
 pub fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
-        let config = ureq::Agent::config_builder()
+        let config = config(|name| std::env::var_os(name))
             .timeout_connect(Some(Duration::from_secs(30)))
             .timeout_recv_response(Some(Duration::from_secs(60)))
             .timeout_recv_body(Some(Duration::from_secs(6 * 60 * 60)))
@@ -151,6 +153,59 @@ pub fn agent() -> &'static ureq::Agent {
             .build();
         client(config)
     })
+}
+
+/// What every HTTP client's settings start from. Requests go through the proxy
+/// that `var`, the environment, names, an HTTP or a SOCKS one, if any. One
+/// that can't be used fails them all (`UnusableProxy`): the client would go
+/// past it, and connect directly.
+pub(crate) fn config(
+    var: impl Fn(&str) -> Option<OsString>,
+) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    let config = ureq::Agent::config_builder();
+    match unusable_proxy(var) {
+        Some(proxy) => config.middleware(proxy),
+        None => config,
+    }
+}
+
+/// The variable whose proxy the client would take, if it can't be used. The
+/// client takes the first of these that it can (`ureq::Proxy::try_from_env`),
+/// so the first that's set has to be one it can.
+fn unusable_proxy(var: impl Fn(&str) -> Option<OsString>) -> Option<UnusableProxy> {
+    const NAMES: [&str; 6] = ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+    let set = |name| Some((name, var(name).filter(|proxy| !proxy.is_empty())?));
+    let (name, proxy) = NAMES.into_iter().find_map(set)?;
+    let usable = proxy.to_str().is_some_and(|proxy| ureq::Proxy::new(proxy).is_ok());
+    (!usable).then_some(UnusableProxy(name))
+}
+
+/// The environment names a proxy, in the variable given, that the HTTP
+/// client can't use. As its middleware, it fails every request.
+#[derive(Clone, Copy, Debug)]
+struct UnusableProxy(&'static str);
+
+impl std::fmt::Display for UnusableProxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "VODscribe can't use the proxy set in {}, and doesn't connect without it. It has to look like \
+             http://proxy.example:8080 or socks5://proxy.example:1080.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnusableProxy {}
+
+impl ureq::middleware::Middleware for UnusableProxy {
+    fn handle(
+        &self,
+        _: ureq::http::Request<ureq::SendBody>,
+        _: ureq::middleware::MiddlewareNext,
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        Err(ureq::Error::Other(Box::new(*self)))
+    }
 }
 
 /// An HTTP client with `config`.
@@ -877,6 +932,57 @@ mod tests {
         assert!(e.to_string().starts_with("Something else answered in the site's place"), "{e:#}");
         let said = "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate";
         assert_eq!(e.to_string(), as_yt_dlp(said));
+    }
+
+    /// The environment's one variable `name`, set to `proxy`.
+    fn set(name: &'static str, proxy: &'static str) -> impl Fn(&str) -> Option<OsString> {
+        move |asked| (asked == name).then(|| proxy.into())
+    }
+
+    /// A proxy that can't be used is said so, and nothing goes past it
+    /// (`config`: "One that can't be used fails them all").
+    #[test]
+    fn a_proxy_that_cant_be_used_is_never_gone_past() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = format!("http://{}/", listener.local_addr().unwrap());
+        let client = client(config(set("HTTPS_PROXY", "quic://proxy.example:8080")).build());
+        let e = failed("GET it", client.get(&link).call().unwrap_err());
+        assert!(e.to_string().starts_with("VODscribe can't use the proxy set in HTTPS_PROXY, and"), "{e:#}");
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock, "connected directly");
+        for usable in ["http://user:pass@proxy.example:8080", "proxy.example:8080", "socks5h://127.0.0.1:1080", ""] {
+            assert!(unusable_proxy(set("all_proxy", usable)).is_none(), "{usable}");
+        }
+        // The first that's set is the one that counts.
+        let both = |name: &str| set("ALL_PROXY", "no proxy")(name).or(set("http_proxy", "http://proxy.example")(name));
+        assert_eq!(unusable_proxy(both).map(|proxy| proxy.0), Some("ALL_PROXY"));
+        assert!(unusable_proxy(|_| None).is_none());
+    }
+
+    /// Requests go through a SOCKS proxy, which used to be left out
+    /// (`config`: "an HTTP or a SOCKS one").
+    #[test]
+    fn requests_go_through_a_socks_proxy() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = ureq::Proxy::new(&format!("socks5://{}", listener.local_addr().unwrap())).unwrap();
+        let asked = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            // Its version and one way to log in: none.
+            conn.read_exact(&mut [0u8; 3]).unwrap();
+            conn.write_all(&[5, 0]).unwrap();
+            // "Connect to", an IPv4 address and its port.
+            let mut connect = [0u8; 10];
+            conn.read_exact(&mut connect).unwrap();
+            conn.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+            let _ = conn.read(&mut [0u8; 1024]);
+            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello").unwrap();
+            connect
+        });
+        let client = client(config(|_| None).proxy(Some(proxy)).build());
+        // Nothing listens there: only the proxy answers.
+        let mut answer = client.get("http://127.0.0.1:9/").call().unwrap();
+        assert_eq!(answer.body_mut().read_to_string().unwrap(), "hello");
+        assert_eq!(asked.join().unwrap(), [5, 1, 0, 1, 127, 0, 0, 1, 0, 9]);
     }
 
     #[test]

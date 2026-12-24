@@ -599,7 +599,7 @@ pub fn can_be_published(platform: &str) -> bool {
 pub(crate) fn agent() -> &'static ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     AGENT.get_or_init(|| {
-        let config = ureq::Agent::config_builder()
+        let config = crate::net::config(|name| std::env::var_os(name))
             .timeout_connect(Some(std::time::Duration::from_secs(10)))
             .timeout_recv_response(Some(std::time::Duration::from_secs(20)))
             .timeout_recv_body(Some(std::time::Duration::from_secs(120)))

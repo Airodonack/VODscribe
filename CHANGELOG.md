@@ -175,6 +175,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Errors no longer come without a reason. One with a letter in an older text encoding, as in some file names, said only that a clip couldn't be made.
   - Cancel works at a clip's end. As the last of a long clip or edit was written, Cancel and Stop did nothing for seconds.
   - More VODs have their picture. One a site linked to without https never came.
+  - Downloads go through a SOCKS proxy. With one set in ALL_PROXY, setup, chat, emotes and VODscriptions connected directly, past it.
+  - An unusable proxy is never bypassed. VODscribe says which setting it can't use, instead of connecting directly.
   - Setup says plainly what went wrong. Without a connection, it, the GPU add-on, Update video downloader and playing a Kick VOD showed a web address and an error code.
   - Settings says why something didn't work. Repair, Delete all downloaded videos, Delete fetched video and Open folder gave the reason only in Transcription.
   - Settings names both folders on Windows. Your clips and videos aren't in the library's folder there, the only one Settings › Privacy showed.
