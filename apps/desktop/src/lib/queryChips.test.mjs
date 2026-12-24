@@ -210,6 +210,20 @@ test("a filter is taken out only as a whole word", () => {
   assert.equal(removeFilter("in:chatty", "in:chat"), "in:chatty");
 });
 
+/** queryChips.ts removeFilter ("as a whole word outside quotes"): a quote ends a word, and what's in quotes is a phrase. */
+test("a filter beside a quoted phrase is taken out, and the phrase left as it is", () => {
+  assert.equal(removeFilter('"hello there"from:bob', "from:bob"), '"hello there"');
+  assert.equal(removeFilter('from:bob"hello there"', "from:bob"), '"hello there"');
+  assert.equal(removeFilter('"say from:bob now" from:bob', "from:bob"), '"say from:bob now"');
+  assert.equal(removeFilter('from:"Some One"nice', 'from:"Some One"'), "nice");
+  assert.equal(removeFilter('from:"bob",ada from:bob', "from:bob"), 'from:"bob",ada');
+});
+
+/** queryChips.ts lowered ("each character as long as it was"): İ in lower case is two characters. */
+test("a filter is taken out after a letter whose lower case is longer", () => {
+  assert.equal(removeFilter("İstanbul FROM:Bob nice", "from:Bob"), "İstanbul nice");
+});
+
 /** queryChips.ts removeFilter ("the first time it's there ... quoted or not"): the first of the two spellings, wherever it is. */
 test("the first time a filter is there is taken out, whichever way it was spelled", () => {
   assert.equal(removeFilter('from:bob hi from:"bob"', "from:bob"), 'hi from:"bob"');

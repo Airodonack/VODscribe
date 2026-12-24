@@ -61,24 +61,33 @@ export function chipsOf(tree: QueryNode): Chip[] {
   return out;
 }
 
+/** `text` in lower case, each character as long as it was (İ stays), so a place in one is the same in the other. */
+const lowered = (text: string) =>
+  [...text].map((c) => (c.toLowerCase().length === c.length ? c.toLowerCase() : c)).join("");
+
 /**
  * `query` with the filter `text` taken out (the first time it's there, as a
- * whole word, any case, its value quoted or not: `from:"bob"` is the core's
- * from:bob) and the spaces round it tidied; as it was if it isn't there.
+ * whole word outside quotes, any case, its value quoted or not: `from:"bob"`
+ * is the core's from:bob) and the spaces round it tidied; as it was if it
+ * isn't there.
  */
 export function removeFilter(query: string, text: string): string {
-  const lower = query.toLowerCase();
+  const lower = lowered(query);
   const colon = text.indexOf(":");
   const spellings = [
     text,
     ...(colon > 0 && !text.includes('"') ? [`${text.slice(0, colon + 1)}"${text.slice(colon + 1)}"`] : []),
   ];
-  const edge = (c: string | undefined) => c === undefined || /[\s()]/.test(c);
+  // What ends a word for the core (query.rs `ends_word`): a quote does too.
+  const edge = (c: string | undefined) => c === undefined || /[\s()"]/.test(c);
+  const inQuotes = (at: number) => query.slice(0, at).split('"').length % 2 === 0;
   let found: { at: number; end: number } | null = null;
-  for (const want of spellings.map((t) => t.toLowerCase())) {
+  for (const want of spellings.map(lowered)) {
     for (let at = lower.indexOf(want); at !== -1; at = lower.indexOf(want, at + 1)) {
       const end = at + want.length;
-      if (!edge(query[at - 1]) || !edge(query[end])) continue;
+      // Its own closing quote ends it too, but for a comma: another name.
+      const ends = edge(query[end]) || (want.endsWith('"') && query[end] !== ",");
+      if (inQuotes(at) || !edge(query[at - 1]) || !ends) continue;
       if (!found || at < found.at) found = { at, end };
       break;
     }
