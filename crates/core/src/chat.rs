@@ -1053,9 +1053,14 @@ fn fetch_youtube(
     file.push(".live_chat.json");
     let file = PathBuf::from(file);
     let part = file.with_extension("json.part");
+    // yt-dlp's pieces too (`….json.part-Frag1`), which it leaves when it gives up.
     let remove = || {
-        let _ = fs::remove_file(&file);
-        let _ = fs::remove_file(&part);
+        let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { return };
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&*name.to_string_lossy()) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     };
     remove();
     let mut cmd = yt_dlp.command();
@@ -1119,6 +1124,12 @@ fn fetch_youtube(
         let _ = stderr.join();
         if !child.wait()?.success() {
             bail!("{}", crate::fetch::clean_error(&log.join("\n")));
+        }
+        // yt-dlp says it's done though YouTube gave it another page than the
+        // chat's (a consent page, say), or no more of it: only a whole chat
+        // gets its own name.
+        if part.exists() {
+            bail!("YouTube didn't give the whole chat.");
         }
         read(&mut tail, true)
     })();

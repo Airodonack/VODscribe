@@ -44,6 +44,8 @@ struct Site {
     chats: HashMap<String, Vec<String>>,
     /// Each chat replay's download waits here once its first line is written.
     chat_hold: Option<Gate>,
+    /// Each chat replay's download is given up on after this many lines.
+    chat_ends: Option<usize>,
     /// Links whose downloads the site refuses (403).
     refuses: Vec<String>,
     /// Each download waits here once this far in (0 to 1), before it says so.
@@ -62,6 +64,7 @@ impl Default for Site {
             refuses: Vec::new(),
             hold: None,
             chat_hold: None,
+            chat_ends: None,
             details_hold: None,
             version: VERSION.into(),
         }
@@ -114,6 +117,13 @@ impl YtDlp {
     /// line is written, as a long chat takes its time.
     pub fn holds_chat(&self, gate: &Gate) {
         self.site.lock().unwrap().chat_hold = Some(gate.clone());
+    }
+
+    /// Each chat replay's download from now gets `lines` lines and then a
+    /// page that isn't the chat's: yt-dlp gives up without a word, leaving
+    /// its part files, and says it's done.
+    pub fn gives_up_on_chat(&self, lines: usize) {
+        self.site.lock().unwrap().chat_ends = Some(lines);
     }
 
     /// The site refuses downloads of `url` from now (HTTP 403), its details
@@ -314,7 +324,10 @@ fn write_part(part: &Path, bytes: u64) {
 }
 
 /// A chat replay's download: its lines to `<-o>.live_chat.json.part` as
-/// they come, renamed once whole. None at all for a video without one.
+/// they come, renamed once whole. None at all for a video without one. One
+/// given up on (`YtDlp::gives_up_on_chat`) ends as yt-dlp 2026.10.21's did
+/// for a consent page: exit 0, the part file under its own name and the
+/// page beside it.
 fn write_chat(run: &mut Run, site: &Site) -> i32 {
     let url = run.args().last().cloned().unwrap_or_default();
     let Some(lines) = site.chats.get(&url) else {
@@ -324,7 +337,7 @@ fn write_chat(run: &mut Run, site: &Site) -> i32 {
     let file = PathBuf::from(format!("{}.live_chat.json", run.after("-o").unwrap_or_default()));
     let part = PathBuf::from(format!("{}.part", file.display()));
     let mut out = std::fs::File::create(&part).unwrap();
-    for (i, line) in lines.iter().enumerate() {
+    for (i, line) in lines.iter().enumerate().take(site.chat_ends.unwrap_or(usize::MAX)) {
         std::io::Write::write_all(&mut out, format!("{line}\n").as_bytes()).unwrap();
         if i == 0
             && let Some(gate) = &site.chat_hold
@@ -337,6 +350,10 @@ fn write_chat(run: &mut Run, site: &Site) -> i32 {
         }
     }
     drop(out);
+    if site.chat_ends.is_some() {
+        std::fs::write(format!("{}-Frag0", part.display()), "<html>Before you continue</html>").unwrap();
+        return 0;
+    }
     if let Err(e) = std::fs::rename(&part, &file) {
         run.err(&format!("ERROR: Unable to rename file: {e}\n"));
         return 1;

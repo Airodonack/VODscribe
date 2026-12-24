@@ -1418,6 +1418,29 @@ fn a_youtube_fetch_that_fails_keeps_the_chat_fetched_before() {
     assert_eq!(count(&db, id), 3, "the chat fetched before");
 }
 
+/// A YouTube chat yt-dlp gave up on, though it says it's done (YouTube gave it a consent page, say), isn't taken for a
+/// chat with no messages: the fetch fails, for Try again, the chat fetched before is kept, and no file is left (chat.rs
+/// `fetch_youtube`, its comments: "Until a line is read, the store keeps the last fetch's chat", "only a whole chat gets
+/// its own name").
+#[test]
+fn a_youtube_chat_given_up_on_keeps_the_chat_fetched_before() {
+    let youtube = YouTube::new();
+    youtube.serves_three();
+    let (db, id) = library_of(&youtube.info);
+    assert!(youtube.fetched(&db, id).unwrap());
+
+    youtube.fake.gives_up_on_chat(0);
+    let e = youtube.fetched(&db, id).unwrap_err();
+    assert_eq!(format!("{e:#}"), "YouTube didn't give the whole chat.");
+    assert_eq!(count(&db, id), 3, "the chat fetched before");
+    assert_eq!(youtube.left(), 0, "no file left");
+
+    // Given up on partway: not whole either.
+    youtube.fake.gives_up_on_chat(2);
+    assert!(youtube.fetched(&db, id).is_err());
+    assert_eq!(youtube.left(), 0, "no file left");
+}
+
 /// A file another program is still writing is read a whole line at a time, the last one at the end [fn: what yt-dlp
 /// writes can't be cut mid-line through the fake] (chat.rs `Tail`: "Reads a file another program is still writing, a
 /// whole line at a time"; `Tail::read`: "with `last`, also the final one with no newline").
