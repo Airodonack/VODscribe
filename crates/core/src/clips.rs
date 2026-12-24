@@ -394,6 +394,8 @@ pub fn thumbnail(ffmpeg: &Path, clip: &Path, out: &Path) -> Result<()> {
         .arg(out)
         .stdin(Stdio::null())
         .stdout(Stdio::null());
+    // Never through a link there.
+    crate::fresh::clear_link(out)?;
     let status = tools::status(&mut cmd).context("run ffmpeg")?;
     if !status.success() {
         bail!("ffmpeg couldn't read the clip's first frame");

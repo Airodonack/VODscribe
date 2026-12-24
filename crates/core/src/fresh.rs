@@ -1,0 +1,54 @@
+//! Writing a file where something may be already. The library's folder can
+//! have come from elsewhere, holding a link under a name the app is about
+//! to write to (`clips/.5-1.mp4.part`); written to, it would overwrite the
+//! file it leads to, one of the user's outside the library.
+//!
+//! What the app writes itself is a new file, never one opened there
+//! (`create_fresh`, `write`). A program is given a name to write to, which
+//! it opens itself: a link there is taken away just before it starts
+//! (`clear_link`), or any file there if the program never carries on from
+//! one (`remove`). That leaves the moment between the two, which only
+//! something running on this computer could use, not a folder that came
+//! with a link in it.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::Path;
+
+/// Takes away what's at `path`: a link itself, never what it leads to.
+/// Nothing there is no error; a folder is. A hard link looks like any other
+/// file, so only this keeps a program from writing through one.
+pub fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        // Windows takes away a link to a folder as it does a folder.
+        Err(_) if cfg!(windows) && path.is_symlink() => fs::remove_dir(path),
+        removed => removed,
+    }
+}
+
+/// Creates `path` afresh, so an earlier entry can't redirect the write elsewhere.
+pub fn create_fresh(path: &Path) -> io::Result<File> {
+    remove(path)?;
+    fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// Writes `bytes` to a new file at `path`, in place of what's there
+/// (`create_fresh`).
+pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    create_fresh(path)?.write_all(bytes.as_ref())
+}
+
+/// Takes away what's at `path` if it's neither a file nor a folder: a link,
+/// above all. For a program about to write there, which would write through
+/// it; a file stays, for a download to carry on from.
+pub fn clear_link(path: &Path) -> io::Result<()> {
+    let odd = fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir());
+    if odd { remove(path) } else { Ok(()) }
+}
+
+/// Copies file `from` to `to`, never through a link there.
+pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
+    clear_link(to)?;
+    fs::copy(from, to)
+}

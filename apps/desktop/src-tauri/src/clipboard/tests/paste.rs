@@ -6,7 +6,7 @@
 use crate::testkit::TestApp;
 use serde_json::{Value, json};
 use vodscribe_core::edits::EditState;
-use vodscribe_core::testkit::Media;
+use vodscribe_core::testkit::{Media, Theirs};
 use vodscribe_core::time::Flicks;
 
 use super::*;
@@ -243,6 +243,32 @@ fn a_copied_clip_pasted_gets_a_copy_of_its_file_not_made_again() {
     assert_eq!(app.clip_media(&pasted), media);
     app.invoke("delete_clip", json!({ "id": copied.id })).unwrap();
     assert_eq!(app.clip_media(&app.made(id)), media, "its file went with the clip copied");
+}
+
+/// A pasted clip's copy of the file is a file of its own: a link where it or
+/// its picture goes (a library brought from elsewhere can hold one) is taken
+/// away, never written through (core fresh.rs, `copy`: "never through a
+/// link there").
+#[test]
+fn a_link_where_a_pasted_clip_s_file_goes_is_not_written_through() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let copied = app.make_clip(vod, "0:10", "0:20");
+    let media = app.clip_media(&copied);
+    ctrl_c(&app, &[clip(copied.id)]);
+    // The ids the paste may give its clip.
+    let theirs = Theirs::new();
+    let next = copied.id + 1..copied.id + 5;
+    for id in next.clone() {
+        if !theirs.linked_at(&app.paths().clip_make(id, 1, "mp4")) || !theirs.linked_at(&app.paths().clip_thumb(id)) {
+            return;
+        }
+    }
+    let pasted = on_bar(&app, vod);
+    let [id] = made(&app, &pasted, "clips")[..] else { panic!("pasted {pasted}") };
+    assert!(next.contains(&id), "no link was where clip {id}'s file went");
+    assert_eq!(app.clip_media(&app.made(id)), media);
+    theirs.untouched();
 }
 
 /// A copied clip whose file changed since the copy is made again when

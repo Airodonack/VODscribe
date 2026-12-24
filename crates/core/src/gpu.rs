@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
+use crate::fresh::create_fresh;
 use crate::{Progress, net, tools};
 
 /// Free VRAM needed before a job is sent to the GPU (the smallest batch).
@@ -498,12 +499,6 @@ fn keep_lib<'a>(path: &'a Path, exts: &[&str]) -> Option<&'a str> {
     // Matches "libfoo.so", "libfoo.so.12" and "foo.dll".
     let is_lib = exts.iter().any(|ext| name.ends_with(ext) || name.contains(&format!("{ext}.")));
     (is_lib && !name.contains("tensorrt")).then_some(name)
-}
-
-/// Creates `path` afresh, so an earlier entry can't redirect the write elsewhere.
-fn create_fresh(path: &Path) -> io::Result<File> {
-    let _ = fs::remove_file(path);
-    fs::OpenOptions::new().write(true).create_new(true).open(path)
 }
 
 /// Whether a library from the sherpa-onnx archive is ONNX Runtime (the runtime

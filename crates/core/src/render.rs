@@ -221,7 +221,7 @@ fn encode_pieces(
     let marks = dir.join(format!(".{name}.chapters"));
     let with_chapters = !chapters.is_empty() && !wav;
     if with_chapters {
-        std::fs::write(&marks, chapters_file(chapters, length))?;
+        crate::fresh::write(&marks, chapters_file(chapters, length))?;
         cmd.args(["-format_whitelist", "ffmetadata", "-protocol_whitelist", "file", "-f", "ffmetadata", "-i"])
             .arg(&marks);
     }
@@ -310,6 +310,33 @@ mod tests {
             Some(Picture { width: 1080, height: 1920, turned: false, fps: 30.0, colour: Colour::UNTAGGED })
         );
         assert_eq!(picture_of(&[SOUND], Some(odd)), None, "no picture to make");
+    }
+
+    /// A link where ffmpeg writes a render, or where its chapters are
+    /// written, is taken away, never written through (`tools::encode`:
+    /// "Whatever file is at `part` is taken away first, so a link there, a
+    /// hard one too, is never written through."; fresh.rs, `write`).
+    #[test]
+    fn a_link_where_an_edit_is_rendered_is_not_written_through() {
+        use crate::testkit::{Ffmpeg, Theirs};
+        let dir = crate::TempDir::new("render-link");
+        let ffmpeg = Ffmpeg::at(dir.join("bin/ffmpeg"));
+        let source = dir.join("vod.mp4");
+        crate::testkit::Media::video(60.0).write(&source);
+        let clips = dir.join("clips");
+        let pieces = [Piece { source: Some(source), start: 10.0, end: 20.0 }];
+        let chapters = [(0.0, "Intro".to_string())];
+        for name in [".5-1.mp4.part", ".5-1.mp4.chapters"] {
+            let theirs = Theirs::new();
+            if !theirs.linked_at(&clips.join(name)) {
+                return;
+            }
+            let (out, never) = (clips.join("5-1.mp4"), AtomicBool::new(false));
+            let made =
+                render(ffmpeg.path(), &pieces, None, &chapters, ClipEncoding::default(), &out, &never, |_| {}).unwrap();
+            theirs.untouched();
+            assert!(made.is_file() && !made.is_symlink(), "{name}");
+        }
     }
 
     /// Two files (one without sound, at another size and rate) joined: as

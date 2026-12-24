@@ -705,6 +705,8 @@ pub fn status(cmd: &mut Command) -> std::io::Result<std::process::ExitStatus> {
 /// Runs ffmpeg's `cmd`, which writes to `part` and was given `-progress
 /// pipe:1`, reporting how far it is through `length` seconds of output from 0
 /// to 1; once done, `part` becomes `out` (so `out` is never half written).
+/// Whatever file is at `part` is taken away first, so a link there, a hard
+/// one too, is never written through.
 /// `what` says what it was making, for its error.
 pub fn encode(
     mut cmd: Command,
@@ -718,6 +720,7 @@ pub fn encode(
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     use std::sync::atomic::Ordering;
+    crate::fresh::remove(part)?;
     let mut child =
         spawn(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).context("start ffmpeg")?;
     let _tracked = child.track();

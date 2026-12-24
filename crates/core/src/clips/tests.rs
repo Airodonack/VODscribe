@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::testkit::media::Video;
-use crate::testkit::{Ffmpeg, Gate, Media};
+use crate::testkit::{Ffmpeg, Gate, Media, Theirs};
 
 // ---------------------------------------------------------------- titles
 
@@ -729,6 +729,50 @@ fn a_thumbnail_is_a_png_of_the_clip_s_first_frame() {
     let real_png = cuts.dir.join("pictures/real.png");
     thumbnail(&real.ffmpeg, &real_clip, &real_png).unwrap();
     assert!(fs::read(&real_png).unwrap().starts_with(b"\x89PNG"));
+}
+
+/// A link where ffmpeg writes a clip, a kept video or a clip's picture (a
+/// library brought from elsewhere can hold one) is taken away, never written
+/// through (`tools::encode`: "Whatever file is at `part` is taken away
+/// first, so a link there, a hard one too, is never written through."; core
+/// clips.rs, `thumbnail`: "Never through a link there.").
+#[test]
+fn a_link_where_a_clip_is_made_is_not_written_through() {
+    let cuts = Cuts::new("cut-link");
+    let theirs = Theirs::new();
+    let (clip, kept, picture) = (cuts.out("5-1.mp4"), cuts.out("kept.mp4"), cuts.dir.join("pictures/5.png"));
+    for at in [cuts.out(".5-1.mp4.part"), cuts.out(".kept.mp4.part"), picture.clone()] {
+        if !theirs.linked_at(&at) {
+            return;
+        }
+    }
+    cuts.cut(&clip, (10.0, 20.0)).unwrap();
+    theirs.untouched();
+    remux(cuts.ffmpeg.path(), &cuts.source, &kept, 60.0, &AtomicBool::new(false), |_| {}).unwrap();
+    theirs.untouched();
+    thumbnail(cuts.ffmpeg.path(), &clip, &picture).unwrap();
+    theirs.untouched();
+    for made in [&clip, &kept, &picture] {
+        assert!(!made.is_symlink(), "{} is still a link", made.display());
+    }
+    assert!((Media::read(&clip).unwrap().duration - 10.0).abs() < 1e-3, "made all the same");
+    assert_eq!(cuts.left_in_clips(), ["5-1.mp4", "kept.mp4"]);
+}
+
+/// A hard link where ffmpeg writes a clip looks like a part file a crash
+/// left, and isn't written through either (`tools::encode`: "Whatever file
+/// is at `part` is taken away first, so a link there, a hard one too, is
+/// never written through.").
+#[test]
+fn a_hard_link_where_a_clip_is_made_is_not_written_through() {
+    let cuts = Cuts::new("cut-hard-link");
+    let theirs = Theirs::new();
+    theirs.hard_linked_at(&cuts.out(".5-1.mp4.part"));
+    let clip = cuts.out("5-1.mp4");
+    cuts.cut(&clip, (10.0, 20.0)).unwrap();
+    theirs.untouched();
+    assert!((Media::read(&clip).unwrap().duration - 10.0).abs() < 1e-3, "made all the same");
+    assert_eq!(cuts.left_in_clips(), ["5-1.mp4"]);
 }
 
 /// The fake against the real ffmpeg: a cut is as long as asked, H.264 and

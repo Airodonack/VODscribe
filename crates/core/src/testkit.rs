@@ -84,6 +84,57 @@ impl Drop for TempDir {
     }
 }
 
+/// A file of the user's, outside any library, that nothing the app writes
+/// may change: a library brought from elsewhere can hold links to it.
+pub struct Theirs(TempDir);
+
+impl Theirs {
+    const HOLDS: &'static [u8] = b"a file of the user's";
+
+    pub fn new() -> Self {
+        let dir = TempDir::new("theirs");
+        std::fs::write(dir.join("notes.txt"), Self::HOLDS).unwrap();
+        Theirs(dir)
+    }
+
+    /// Puts a link to it at `at`. False where the system doesn't let this
+    /// user make links (Windows, but for an administrator or in developer
+    /// mode), for the test to end there.
+    #[must_use]
+    pub fn linked_at(&self, at: &Path) -> bool {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(self.0.join("notes.txt"), at).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_file(self.0.join("notes.txt"), at) {
+            const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+            assert_eq!(e.raw_os_error(), Some(ERROR_PRIVILEGE_NOT_HELD), "{e}");
+            eprintln!("skipped: this user can't make links");
+            return false;
+        }
+        true
+    }
+
+    /// Puts a hard link to it at `at`, which any user can make.
+    pub fn hard_linked_at(&self, at: &Path) {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::hard_link(self.0.join("notes.txt"), at).unwrap();
+    }
+
+    /// Fails the test if it was written to.
+    #[track_caller]
+    pub fn untouched(&self) {
+        let now = std::fs::read(self.0.join("notes.txt")).unwrap();
+        assert!(now == Self::HOLDS, "a file outside the library was written through a link");
+    }
+}
+
+impl Default for Theirs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Waits up to five seconds for `done`, checking it every few milliseconds;
 /// panics with `what` if it never is. For what a test can only see happen
 /// (a queue's job ending); never a wait for time to pass.

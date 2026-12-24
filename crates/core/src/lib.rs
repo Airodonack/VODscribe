@@ -18,6 +18,7 @@ pub mod edits;
 pub mod emotes;
 pub mod fetch;
 pub mod footage;
+pub mod fresh;
 pub mod gpu;
 pub mod kick;
 pub mod layers;

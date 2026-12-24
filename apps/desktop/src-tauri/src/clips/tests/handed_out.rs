@@ -19,7 +19,7 @@ use super::*;
 use serde_json::json;
 use vodscribe_core::settings::ClipCodec;
 
-use vodscribe_core::testkit::Media;
+use vodscribe_core::testkit::{Media, Theirs};
 
 use crate::testkit::{TestApp, at};
 
@@ -162,6 +162,32 @@ fn a_clip_shown_where_the_disk_takes_no_links_is_a_copy_that_stays() {
     app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
     assert!(shown.is_file(), "the copy shown");
     assert!(!file_of(&clip).exists(), "the clip's own file stayed");
+}
+
+/// A copy written for Show in folder is a file of its own: a link where it's
+/// written first (a library brought from elsewhere can hold one) is taken
+/// away, never written through (core fresh.rs, `copy`: "never through a
+/// link there").
+#[test]
+fn a_link_where_a_clip_s_copy_is_written_is_not_written_through() {
+    let app = TestApp::new();
+    app.takes_no_hard_links();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let show = || {
+        app.invoke("show_clip", json!({ "id": clip.id })).unwrap();
+        app.desktop().shown().pop().expect("shown in the file manager")
+    };
+    let copy = show();
+    std::fs::remove_file(&copy).unwrap();
+    let theirs = Theirs::new();
+    let part = copy.with_file_name(format!(".{}.part", copy.file_name().unwrap().to_string_lossy()));
+    if !theirs.linked_at(&part) {
+        return;
+    }
+    assert_eq!(show(), copy, "shown by the same name again");
+    theirs.untouched();
+    assert_eq!(Media::read(&copy), Media::read(&file_of(&clip)), "a copy of the clip");
 }
 
 /// A stretch dragged straight out of the window is a clip made only for the

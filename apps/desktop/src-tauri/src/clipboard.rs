@@ -358,7 +358,7 @@ pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile) -> Result<b
         (db.next_clip_file(id, ext)?, whole, clip, db.made_of_now(id)?, db.revision(id)?)
     };
     crate::files::writing(&out);
-    if let Err(e) = std::fs::copy(&file.path, &out) {
+    if let Err(e) = vodscribe_core::fresh::copy(&file.path, &out) {
         eprintln!("clip {id}: copying {}: {e}", file.path.display());
         crate::files::delete_file(&out);
         return Ok(false);
@@ -391,7 +391,7 @@ pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile) -> Result<b
         return Ok(db.clip(id)?.is_none());
     }
     if let Some(thumb) = &file.thumb
-        && let Err(e) = std::fs::copy(thumb, crate::clips::thumb_path(app, id))
+        && let Err(e) = vodscribe_core::fresh::copy(thumb, &crate::clips::thumb_path(app, id))
     {
         eprintln!("clip {id}: its picture: {e}");
     }

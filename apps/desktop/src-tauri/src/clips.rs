@@ -475,7 +475,7 @@ fn named(paths: &vodscribe_core::Paths, id: i64, file: &Path, name: &str, may_co
             // Copied under a name of its own first, so a copy cut short is
             // never handed out; its time kept, so it's known as this file.
             let part = dir.join(format!(".{}.part", at.file_name().unwrap_or_default().to_string_lossy()));
-            std::fs::copy(file, &part)?;
+            vodscribe_core::fresh::copy(file, &part)?;
             if let Ok(modified) = std::fs::metadata(file).and_then(|m| m.modified()) {
                 std::fs::File::options().write(true).open(&part)?.set_modified(modified)?;
             }

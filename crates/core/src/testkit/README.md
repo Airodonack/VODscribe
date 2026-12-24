@@ -12,6 +12,7 @@ Fakes for what's outside the app, and helpers to set up a library, so a unit or 
 - `addon.rs`: the GPU add-on's pack, small, for a test to serve.
 - `sites.rs`: the sites' own APIs, answered as each site answers.
 - `library.rs`: a library in a folder of its own, VODs and words put in it, and a connection of its own beside the app's; older libraries: one at any format, one taken back to a format, and those releases left; and one a newer version changed.
+- `testkit.rs`, beside this folder: `TempDir`, `eventually`, and `Theirs`, a file of the user's that a library's links lead to and nothing may write to.
 - `tests.rs`: the kit's own tests, each fake beside the real program where it's installed.
 
 ## Writing a test
