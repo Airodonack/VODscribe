@@ -17,6 +17,14 @@ export const statusLabel: Record<Status, string> = {
   none: "",
 };
 
+/** `statusLabel` for a request of VOD `vod`: one whose file is on this
+ *  computer, its own or its video kept, has nothing to wait to download. */
+export const statusOf = (status: Status, vod: Pick<Vod, "platform" | "media"> | null) =>
+  statusLabel[status === "queued" && vod && onDisk(vod) ? "ready" : status];
+
+/** Whether transcribing `vod` downloads nothing (crates/core pipeline.rs `audio_for`). */
+export const onDisk = (vod: Pick<Vod, "platform" | "media">) => vod.platform === "local" || !!vod.media;
+
 /** Ranges this close count as touching (crates/core stretches.rs `EDGE`):
  *  a VOD's length from its site and the end of its audio differ by a little. */
 const EDGE = 0.5;

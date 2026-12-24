@@ -9,6 +9,7 @@ import {
   showsProgress,
   shownGaps,
   statusLabel,
+  statusOf,
   transcribeChoices,
   transcribeRest,
   transcribeStretchOf,
@@ -280,6 +281,19 @@ test("a request's status is said in words, and a done one or none asked says not
     error: "Failed",
     none: "",
   });
+});
+
+/**
+ * stretches.ts `statusOf`: "one whose file is on this computer, its own or its
+ * video kept, has nothing to wait to download"; pipeline.rs `audio_for`: "A
+ * local file is transcribed where it is: there's nothing to download."
+ */
+test("a request waiting its turn doesn't wait to download what's on this computer", () => {
+  const site = { platform: /** @type {const} */ ("twitch"), media: false };
+  assert.equal(statusOf("queued", site), "Waiting to download");
+  assert.equal(statusOf("queued", { ...site, media: true }), "Waiting to transcribe", "its video is kept");
+  assert.equal(statusOf("queued", { platform: "local", media: false }), "Waiting to transcribe", "a file");
+  assert.equal(statusOf("downloading", { ...site, media: true }), "Downloading", "what it's doing is said as it is");
 });
 
 /**

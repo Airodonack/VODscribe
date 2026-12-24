@@ -16,7 +16,7 @@
   import { DEFAULT_HEIGHT, HEIGHTS, formatTime, hasSitePlayer, os, siteName, videoSize } from "./platform";
   import Progress from "./Progress.svelte";
   import Spinner from "./Spinner.svelte";
-  import { covered as coveredBy, requestDetail, statusLabel } from "./stretches";
+  import { covered as coveredBy, onDisk, requestDetail, statusOf, statusLabel } from "./stretches";
   import { inEdits as inEditsOf, removing as removals } from "./removal.svelte";
   import { refreshing } from "./refresh.svelte";
   import Thumb from "./Thumb.svelte";
@@ -54,7 +54,8 @@
   // Its stretches, read when the row says something of them: how much is
   // transcribed (for "some"), or the range of the request it shows. Read
   // again when what's asked changes, not at each progress event.
-  let stretches = $state.raw<Stretch[]>([]);
+  // Null until they have been.
+  let stretches = $state.raw<Stretch[] | null>(null);
   const wanted = $derived(vod.stretch !== null || (untouched && vod.transcribed === "some"));
   const asked = $derived(`${vod.stretch} ${vod.status === "none"} ${vod.transcribed} ${vod.waiting}`);
   $effect(() => {
@@ -69,11 +70,11 @@
   });
   const covered = $derived.by(() => {
     const end = vod.duration ?? Infinity;
-    return coveredBy(stretches).reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, end) - a), 0);
+    return coveredBy(stretches ?? []).reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, end) - a), 0);
   });
   // After the request's state: its range, unless it's all of it, and how many more wait.
   const detail = $derived(
-    requestDetail(stretches.find((s) => s.id === vod.stretch) ?? null, vod.duration, vod.waiting, formatTime),
+    requestDetail(stretches?.find((s) => s.id === vod.stretch) ?? null, vod.duration, vod.waiting, formatTime),
   );
   const active = $derived(vod.status === "downloading" || vod.status === "transcribing");
   // Being transcribed, or waiting to be.
@@ -139,12 +140,14 @@
     action.catch((e) => onerror(String(e)));
   }
 
+  const mayDownload = $derived(onDisk(vod) ? "" : ", and the audio may need to download again");
+
   // Only some of it transcribed, some of that by an older version: those
   // parts again, each a request, their lines replaced as the new ones come.
   async function retranscribeOutdated() {
     if (
       await ask(
-        `Transcribe the parts of “${vod.title}” made with an older version again? Their lines will be replaced, and the audio may need to download again.`,
+        `Transcribe the parts of “${vod.title}” made with an older version again? Their lines will be replaced${mayDownload}.`,
         "Transcribe again",
       )
     ) {
@@ -156,7 +159,7 @@
   async function retranscribe() {
     if (
       await ask(
-        `Transcribe “${vod.title}” again? Its current transcript will be replaced, and the audio may need to download again.`,
+        `Transcribe “${vod.title}” again? Its current transcript will be replaced${mayDownload}.`,
         "Transcribe again",
       )
     ) {
@@ -187,7 +190,7 @@
   async function cancel() {
     if (
       await ask(
-        `Stop transcribing “${vod.title}”? What's transcribed so far is kept; what's downloaded for the rest is deleted.`,
+        `Stop transcribing “${vod.title}”? What's transcribed so far is kept${onDisk(vod) ? "" : "; what's downloaded for the rest is deleted"}.`,
         "Stop",
         "Keep going",
       )
@@ -246,7 +249,7 @@
   <div class="status-area">
     {#if untouched}
       <span class="status muted">
-        {vod.transcribed === "some" && vod.duration
+        {vod.transcribed === "some" && vod.duration && stretches
           ? `Transcribed ${formatTime(covered)} of ${formatTime(vod.duration)}`
           : vod.transcribed === "some"
             ? "Partly transcribed"
@@ -256,7 +259,7 @@
       <span class="status" class:active class:error-text={vod.status === "error"}>
         {#if active}<span class="pulse" aria-hidden="true"></span>{/if}
         {#if vod.status === "error"}<Icon name="error" size={13} />{/if}
-        {statusLabel[vod.status]}{#if showBar}<span class="pct">{Math.round(vod.progress * 100)}%</span>{/if}{detail}
+        {statusOf(vod.status, vod)}{#if showBar}<span class="pct">{Math.round(vod.progress * 100)}%</span>{/if}{detail}
       </span>
     {/if}
     {#if showBar}

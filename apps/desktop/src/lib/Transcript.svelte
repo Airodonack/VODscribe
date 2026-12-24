@@ -33,7 +33,7 @@
     nearestLine,
     type Row,
   } from "./rows";
-  import { shownGaps, statusLabel, type Gap } from "./stretches";
+  import { statusOf, shownGaps, type Gap } from "./stretches";
   import TranscribeFrom from "./TranscribeFrom.svelte";
   import { cuts } from "./cuts.svelte";
   import { edits } from "./edits.svelte";
@@ -221,7 +221,7 @@
   /** Request `request`'s state, as far as it's got: the VOD's own events have the latest of the one it shows. */
   function requestLabel(request: Stretch): string {
     const live = vod?.stretch === request.id ? vod : request;
-    const label = statusLabel[live.status];
+    const label = statusOf(live.status, vod);
     const busy = live.status === "downloading" || live.status === "transcribing";
     return busy ? `${label} ${Math.round(live.progress * 100)}%` : label;
   }
