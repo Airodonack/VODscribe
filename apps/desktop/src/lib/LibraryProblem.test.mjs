@@ -56,7 +56,7 @@ test("on Windows the page names both folders the old library moves to", async ()
   const text = await said("windows");
   assert.match(
     text,
-    /The old library moves to folders named library-broken- with today's date, so it can be recovered or sent with a bug report: its file to the one in AppData\\Roaming, its videos and clips to the one in AppData\\Local\./,
+    /The old library moves to folders named library-broken- with the date, so it can be recovered or sent with a bug report: its file to the one in AppData\\Roaming, its videos and clips to the one in AppData\\Local\./,
   );
   assert.doesNotMatch(text, /with it/);
 });
@@ -66,7 +66,7 @@ for (const os of ["mac", "linux"]) {
     const text = await said(os);
     assert.match(
       text,
-      /The old library moves to a folder beside it, named library-broken- with today's date, its videos and clips with it, so it can be recovered or sent with a bug report\./,
+      /The old library moves to a folder beside it, named library-broken- with the date, its videos and clips with it, so it can be recovered or sent with a bug report\./,
     );
     assert.doesNotMatch(text, /AppData/);
   });

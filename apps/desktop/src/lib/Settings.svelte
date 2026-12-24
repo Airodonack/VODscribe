@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { CODEC_NAMES, QUALITY_NAMES } from "./dragout";
-  import { codecChoices } from "./codecs";
   // Settings, a section at a time; which one is shown, and the list of them,
   // are settingsWindow.svelte.ts's, so a section can be opened from elsewhere.
+  import { CODEC_NAMES, QUALITY_NAMES } from "./dragout";
+  import { codecChoices } from "./codecs";
   import Controls from "./Controls.svelte";
   import EmoteProviders from "./EmoteProviders.svelte";
   import { settings as appSettings } from "./appSettings.svelte";
@@ -439,7 +439,7 @@
         <p class="label">Downloaded videos</p>
         <p class="muted hint">
           Videos kept here to play and clip: those of VODs from sites other than Kick, Twitch and YouTube, and of those
-          three when downloaded with the button at the left of their row{mediaBytes
+          three when downloaded with the download button on their row{mediaBytes
             ? `. They use ${formatBytes(mediaBytes)}`
             : ""}. Delete one with the crossed-out camera in its row to free up space; its transcript stays.
         </p>
@@ -578,9 +578,10 @@
         <p class="muted hint">
           VODscribe only goes online to get the VODs you add, to play them, to download the parts it needs to run{updates.from
             ? ""
-            : ", to check for updates"} and, unless you turn them off below, to look for VODscriptions and to show the pictures
-          of the streamers they name. Those parts{updates.from ? "" : " and updates"} are checked before they're used, to
-          make sure they haven't been tampered with. Video files from your computer never leave it.
+            : ", to check for updates"}, to show the emotes of the providers you turn on in Appearance and, unless you
+          turn them off below, to look for VODscriptions and to show the pictures of the streamers they name. Those
+          parts{updates.from ? "" : " and updates"} are checked before they're used, to make sure they haven't been tampered
+          with. Video files from your computer never leave it.
         </p>
         <label class="toggle">
           <input
@@ -673,7 +674,8 @@
         </button>
         {@render failure(repair)}
         <p class="muted hint">
-          Repair deletes the speech model, tools and unfinished downloads{cacheBytes !== null
+          Repair deletes the speech model,{gpu?.downloaded_bytes ? " the GPU add-on," : ""} tools and unfinished downloads{cacheBytes !==
+          null
             ? ` (${formatBytes(cacheBytes)} in all)`
             : ""}, then sets VODscribe up again. Your library, transcripts, chats and videos stay.
         </p>

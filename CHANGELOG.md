@@ -216,6 +216,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Pointing at a cut title shows it whole. In the library, over a VOD's search results and in the messages at the window's bottom, the rest couldn't be read.
   - Removing the GPU add-on isn't shown as downloading. Settings showed a download with a Cancel that did nothing while it was removed.
   - Deleted videos' size doesn't come back. After Delete all downloaded videos, Settings could show the old size again for a few seconds.
+  - Settings' words match what happens. The download button's place, the emote providers VODscribe asks and the GPU add-on that Repair deletes were wrong or missing.
   - A new version isn't called up to date. With VODscribe left open, Settings could offer an update beside what an earlier check had said.
   - The GPU stays chosen with its add-on. Remove GPU add-on, refused while a VOD was transcribed with it, switched to the processor all the same.
   - Settings says why something didn't work. Repair, Delete all downloaded videos, Delete fetched video and Open folder gave the reason only in Transcription.

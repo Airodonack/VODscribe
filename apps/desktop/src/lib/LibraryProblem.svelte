@@ -97,14 +97,14 @@
         <button class="primary" onclick={startNew} disabled={busy}>Start a new library</button>
         {#if os === "windows"}
           <p class="muted">
-            Starts empty. The old library moves to folders named <code>library-broken-</code> with today's date, so it
-            can be recovered or sent with a bug report: its file to the one in <code>AppData\Roaming</code>, its videos
-            and clips to the one in <code>AppData\Local</code>.
+            Starts empty. The old library moves to folders named <code>library-broken-</code> with the date, so it can
+            be recovered or sent with a bug report: its file to the one in <code>AppData\Roaming</code>, its videos and
+            clips to the one in <code>AppData\Local</code>.
           </p>
         {:else}
           <p class="muted">
-            Starts empty. The old library moves to a folder beside it, named <code>library-broken-</code> with today's date,
-            its videos and clips with it, so it can be recovered or sent with a bug report.
+            Starts empty. The old library moves to a folder beside it, named <code>library-broken-</code> with the date, its
+            videos and clips with it, so it can be recovered or sent with a bug report.
           </p>
         {/if}
       </div>
