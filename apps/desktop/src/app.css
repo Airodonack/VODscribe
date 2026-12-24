@@ -395,6 +395,8 @@ kbd {
 .chat-author,
 .cast-name {
   color: var(--text);
+  /* A name in Hebrew or Arabic doesn't take the number after it to its other side. */
+  unicode-bidi: isolate;
 }
 
 @supports (color: oklch(from red l c h)) {
