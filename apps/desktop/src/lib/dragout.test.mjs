@@ -1,6 +1,7 @@
 // The carry engine (dragout.ts), with the page and the app faked: pointer
 // events come when the test says. node --test apps/desktop/src/lib/dragout.test.mjs
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import { test } from "node:test";
 
@@ -241,6 +242,8 @@ const {
   backLeft,
   dragEditOut,
   madeAsWanted,
+  CODEC_NAMES,
+  QUALITY_NAMES,
   finishedOnly,
   making,
   downloading,
@@ -1004,6 +1007,33 @@ test("sound alone is as wanted in any codec of its format", () => {
   );
   assert.equal(madeAsWanted(madeClip("/c/1.m4a"), wanted("mov", "dnxhr", "proxy")), false, "but in its format");
   assert.equal(madeAsWanted(madeClip("/c/1.wav"), wanted("mp4", "h264", "standard")), false, "but in its format");
+});
+
+/**
+ * The page and the app give the same answer on whether a file is as clips are
+ * made now, for every codec and quality Settings › Encoding offers
+ * (crates/core clips.rs `made_as`: "The page asks the same (dragout.ts
+ * `madeAsWanted`)"). One table, crates/core/tests/data/made-as.json, is read
+ * here and by the core's tests.
+ */
+test("a file is as wanted for the page exactly when it is for the app", () => {
+  /** @type {{ file: string, made: string | null, as_wanted: string[] }[]} */
+  const table = JSON.parse(
+    readFileSync(new URL("../../../../crates/core/tests/data/made-as.json", import.meta.url), "utf8"),
+  );
+  assert.ok(table.length > 0);
+  for (const { file, made, as_wanted } of table) {
+    const [madeCodec, madeQuality] = made?.split(" ") ?? [];
+    const clip = madeClip(file, made ? { codec: madeCodec, quality: madeQuality } : undefined);
+    for (const codec of Object.keys(CODEC_NAMES)) {
+      const format = codec === "dnxhr" || codec === "prores" ? "mov" : "mp4";
+      for (const quality of Object.keys(QUALITY_NAMES)) {
+        const now = `${codec} ${quality}`;
+        const answer = madeAsWanted(clip, wanted(format, codec, quality));
+        assert.equal(answer, as_wanted.includes(now), `${file} made as ${made}, clips now ${now}`);
+      }
+    }
+  }
 });
 
 /**

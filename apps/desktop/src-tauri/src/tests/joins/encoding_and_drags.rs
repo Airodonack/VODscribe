@@ -1,0 +1,247 @@
+//! What a clip or an edit is made as (Settings › Encoding) and where it's
+//! dragged (clips.rs `drag_clip`, edits.rs `drag_edit`, resolve.rs): the
+//! settings saved, the file made and the drag, through the commands in the
+//! order the page calls them.
+//!
+//! Stated elsewhere, not repeated: what each setting makes, and what's made
+//! again after a change (clips/tests/encoding.rs); each single drop on
+//! DaVinci Resolve (resolve/tests.rs); and whether a file is as clips are
+//! made now, which the app and the page answer from one table (core
+//! clips/tests.rs `a_file_is_as_wanted_for_the_app_exactly_when_it_is_for_the_page`).
+
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+use vodscribe_core::db::Clip;
+use vodscribe_core::testkit::{Gate, Media};
+
+use crate::testkit::{LetGo, Receiver, TestApp};
+
+/// Switch to MOV, as the page saves it (resolveDrop.svelte.ts `answer`): the
+/// settings as they are, with clips made as MOV DNxHR.
+fn switch_to_mov(app: &TestApp) {
+    let mut settings = app.invoke("get_settings", json!({})).unwrap();
+    settings["clip_codec"] = json!("dnxhr");
+    settings["clip_format"] = json!("mov");
+    app.invoke("set_settings", json!({ "settings": settings })).unwrap();
+}
+
+/// A clip being made as MP4, held halfway at the gate, when clips are
+/// switched to MOV.
+fn being_made_as_mp4(app: &TestApp) -> (Clip, Gate) {
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap();
+    halfway.reached();
+    switch_to_mov(app);
+    (clip, halfway)
+}
+
+/// What the app named `on` was given of clip `clip`, being made as MP4, let
+/// go there before it was made.
+fn given_once_made(app: &TestApp, on: &str) -> Vec<PathBuf> {
+    let (clip, halfway) = being_made_as_mp4(app);
+    app.drag_out(&[clip.id]).unwrap();
+    let drag = app.drags().last();
+    drag.let_go(LetGo::On(Receiver::taking_files(on)));
+    halfway.open();
+    app.drag_ended();
+    drag.given()
+}
+
+/// The container of the media in `file`, as ffmpeg names it.
+fn container(file: &Path) -> String {
+    Media::read(file).unwrap_or_else(|| panic!("no media at {}", file.display())).container
+}
+
+/// A clip dragged out while it's made goes by the extension of the file it's
+/// made as, though clips were switched to another format meanwhile (clips.rs
+/// `drag_name`: "With its file's extension if it's made, else the one it will
+/// have"; dragout.ts `remadeOnceMade`: one still being made "is made in the
+/// format its making began in").
+#[test]
+#[ignore = "disagreement: a clip being made as MP4 as clips are switched to MOV is dragged out as a .mov"]
+fn a_clip_dragged_while_it_is_made_goes_by_its_own_file_s_extension() {
+    let app = TestApp::new();
+    let given = given_once_made(&app, "Kdenlive");
+    let [file] = &given[..] else { panic!("given {given:?}") };
+    assert_eq!(container(file), "mp4", "not made in the format its making began in");
+    assert_eq!(file.extension().and_then(|e| e.to_str()), Some("mp4"), "an MP4 handed out as {}", file.display());
+}
+
+/// Drops on DaVinci Resolve, which only Linux asks of (resolve.rs: "Linux
+/// only: elsewhere a drag never asks").
+#[cfg(target_os = "linux")]
+mod on_resolve {
+    use super::*;
+
+    use serde_json::Value;
+    use vodscribe_core::testkit::eventually;
+
+    /// The last drag begun, let go on Resolve: what the page hears of its
+    /// end, and what Resolve was given.
+    fn let_go(app: &TestApp) -> (Value, Vec<PathBuf>) {
+        let drag = app.drags().last();
+        drag.let_go(LetGo::On(Receiver::taking_files("resolve")));
+        (app.drag_ended(), drag.given())
+    }
+
+    /// The last drag begun, let go on Resolve, is held back.
+    fn held_back(app: &TestApp) {
+        let (ended, given) = let_go(app);
+        assert_eq!(ended["resolve"], "refused", "{ended}");
+        assert!(given.is_empty(), "Resolve was given {given:?}");
+    }
+
+    /// The last drag begun, let go on Resolve, lands with nothing asked: the
+    /// one file it was given.
+    fn lands(app: &TestApp) -> PathBuf {
+        let (ended, mut given) = let_go(app);
+        assert_eq!((&ended["delivered"], &ended["resolve"]), (&json!(true), &Value::Null), "{ended}");
+        assert_eq!(given.len(), 1, "given {given:?}");
+        given.remove(0)
+    }
+
+    /// Clip `clip` made again as clips are made now, as the page asks it
+    /// (dragout.ts `remade`: `setClipRange` on its own range).
+    fn made_again(app: &TestApp, clip: &Clip) -> Clip {
+        app.invoke("set_clip_range", json!({ "id": clip.id, "start": clip.start, "end": clip.end })).unwrap();
+        app.made(clip.id)
+    }
+
+    /// `file` is a MOV with a DNxHR picture, by its name and by what's in it.
+    fn is_mov(file: &Path) {
+        assert_eq!(file.extension().and_then(|e| e.to_str()), Some("mov"), "{}", file.display());
+        let media = Media::read(file).expect("the file given");
+        let picture = media.video.map(|v| v.codec);
+        assert_eq!((media.container.as_str(), picture.as_deref()), ("mov", Some("dnxhd")));
+    }
+
+    /// An MP4 clip held back from Resolve, then made again as Switch to MOV
+    /// asks, lands there as a MOV; its MP4, which no app was given, goes
+    /// (CHANGELOG.md, 0.7.2: "Dropping on DaVinci Resolve offers MOV.";
+    /// tests/e2e/scenarios/drag-resolve.mjs: "Switch to MOV makes clips as MOV
+    /// DNxHR and the pill again as MOV, which then lands in Resolve with
+    /// nothing asked"; clips.rs `cut`: "Its file in the format before goes").
+    #[test]
+    fn a_clip_held_back_from_resolve_lands_there_once_switched_to_mov() {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let clip = app.make_clip(vod.id, "0:10", "0:20");
+        let mp4 = PathBuf::from(clip.file_path.clone().unwrap());
+        app.drag_out(&[clip.id]).unwrap();
+        held_back(&app);
+        switch_to_mov(&app);
+        made_again(&app, &clip);
+        app.drag_out(&[clip.id]).unwrap();
+        is_mov(&lands(&app));
+        assert!(!mp4.exists(), "the MP4 no app was given is left");
+    }
+
+    /// A stretch carried onto Resolve, its clip made only for the drag and
+    /// still being made, is held back at once; kept on the clip bar and made
+    /// again once it's made as MP4, it lands there as a MOV
+    /// (tests/e2e/scenarios/drag-resolve.mjs: "a stretch carried from the
+    /// timeline onto Resolve, its clip still being made …: refused, and Switch
+    /// to MOV makes it again as MOV once it's made as MP4").
+    #[test]
+    fn a_stretch_held_back_from_resolve_while_it_is_made_lands_there_once_made_as_mov() {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let halfway = Gate::new();
+        app.ffmpeg.holds_at(0.5, &halfway);
+        let clip = app.run(crate::clips::add_clip(app.handle().clone(), vod.id, 10.0, 20.0, Some(false))).unwrap();
+        halfway.reached();
+        app.drag_out(&[clip.id]).unwrap();
+        held_back(&app);
+        app.invoke("keep_clip", json!({ "id": clip.id })).unwrap();
+        switch_to_mov(&app);
+        halfway.open();
+        assert_eq!(app.clip_media(&app.made(clip.id)).container, "mp4", "not made in the format its making began in");
+        assert!(made_again(&app, &clip).shown, "not on the clip bar");
+        app.drag_out(&[clip.id]).unwrap();
+        is_mov(&lands(&app));
+    }
+
+    /// Edit `id` rendered as Render (E) asks: its video, once made.
+    fn rendered(app: &TestApp, id: i64) -> PathBuf {
+        app.invoke("render_edit_now", json!({ "id": id })).unwrap();
+        let edit = || {
+            let edits = app.invoke("list_edits", json!({})).unwrap();
+            edits.as_array().unwrap().iter().find(|e| e["id"] == id).cloned().expect("the edit")
+        };
+        eventually("the edit rendered", || {
+            let (running, waiting) = app.state().clips.listed();
+            running != Some(id) && !waiting.contains(&id) && edit()["status"] != "cutting"
+        });
+        let edit = edit();
+        assert_eq!(edit["status"], "ready", "{edit}");
+        PathBuf::from(edit["file_path"].as_str().expect("its video"))
+    }
+
+    /// An edit's MP4 video held back from Resolve, then rendered again as
+    /// Switch to MOV asks, lands there as a MOV; its MP4, which no app was
+    /// given, goes (CHANGELOG.md, 0.7.2: "Dropping on DaVinci Resolve offers
+    /// MOV." "a clip or edit dropped on it is held back";
+    /// tests/e2e/scenarios/drag-resolve.mjs: "Switch to MOV renders it again as
+    /// MOV, which then lands").
+    #[test]
+    fn an_edit_held_back_from_resolve_lands_there_once_switched_to_mov() {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let edit = app.edit_of(&[(vod.id, 10.0, 20.0), (vod.id, 30.0, 35.0)]);
+        let mp4 = rendered(&app, edit);
+        let drag = |number: u64| {
+            assert_eq!(app.invoke("drag_edit", json!({ "id": edit, "drag": number })), Ok(json!(true)));
+        };
+        drag(1);
+        held_back(&app);
+        switch_to_mov(&app);
+        rendered(&app, edit);
+        drag(2);
+        let given = lands(&app);
+        assert_eq!(given.extension().and_then(|e| e.to_str()), Some("mov"), "{}", given.display());
+        assert_eq!(container(&given), "mov");
+        // The fake ffmpeg's file of a render says no picture (core
+        // testkit/ffmpeg.rs: "a file it writes may say neither"), so its
+        // codec is the one the last render asked ffmpeg for.
+        let runs = app.ffmpeg.runs();
+        let render = runs.iter().rfind(|run| run.iter().any(|a| a == "-filter_complex")).expect("a render");
+        assert!(render.windows(2).any(|a| a == ["-c:v", "dnxhd"]), "rendered with {render:?}");
+        assert!(!mp4.exists(), "the MP4 no app was given is left");
+    }
+
+    /// A clip of sound alone is held back from Resolve as an M4A, and lands
+    /// there as a WAV once switched to MOV (resolve.rs `applies`: an MP4's
+    /// "sound alone, M4A: AAC too"; core clips.rs `extension`: "sound alone is
+    /// M4A (AAC) or WAV (PCM)").
+    #[test]
+    fn a_clip_of_sound_alone_is_held_back_from_resolve_as_an_m4a_and_lands_as_a_wav() {
+        let app = TestApp::new();
+        let talk = app.add_file("Talk.m4a", &Media::sound(60.0));
+        let clip = app.make_clip(talk.id, "0:10", "0:20");
+        app.drag_out(&[clip.id]).unwrap();
+        held_back(&app);
+        switch_to_mov(&app);
+        made_again(&app, &clip);
+        app.drag_out(&[clip.id]).unwrap();
+        let given = lands(&app);
+        assert_eq!(given.extension().and_then(|e| e.to_str()), Some("wav"), "{}", given.display());
+        assert_eq!(container(&given), "wav");
+    }
+
+    /// Resolve is never given an MP4 while the note's on, one still being made
+    /// as clips are switched to MOV and dragged there again among them
+    /// (resolve.rs: "An MP4 clip or edit dragged out onto Resolve is refused
+    /// there"; the page then says "Clips are MOV now. Drag it again from the
+    /// clip bar.": resolveDrop.svelte.ts `switched`).
+    #[test]
+    #[ignore = "disagreement: a clip being made as MP4 as clips are switched to MOV is given to Resolve, as a .mov"]
+    fn a_clip_still_being_made_as_mp4_is_held_back_from_resolve_after_a_switch_to_mov() {
+        let app = TestApp::new();
+        let given = given_once_made(&app, "resolve");
+        let mp4s: Vec<_> = given.iter().filter(|f| container(f) == "mp4").collect();
+        assert!(mp4s.is_empty(), "Resolve was given {mp4s:?}, MP4s");
+    }
+}

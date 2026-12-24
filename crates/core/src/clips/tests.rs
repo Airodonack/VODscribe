@@ -305,6 +305,41 @@ fn sound_alone_is_as_wanted_in_any_codec_of_its_format() {
     assert!(!made_as(wav, None, encoding(H264, Standard)), "sound alone of the other format is not as wanted");
 }
 
+/// The app and the page give the same answer on whether a file is as clips
+/// are made now, for every codec and quality Settings › Encoding offers
+/// (core clips.rs, `made_as`: "The page asks the same (dragout.ts
+/// `madeAsWanted`)"). One table, crates/core/tests/data/made-as.json, is
+/// read here and by dragout.test.mjs.
+#[test]
+fn a_file_is_as_wanted_for_the_app_exactly_when_it_is_for_the_page() {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        file: String,
+        made: Option<String>,
+        as_wanted: Vec<String>,
+    }
+    /// An encoding as the table says it: "h264 standard".
+    fn said(encoding: ClipEncoding) -> String {
+        let name = |v: serde_json::Value| v.as_str().unwrap().to_string();
+        let (codec, quality) = (serde_json::to_value(encoding.codec), serde_json::to_value(encoding.quality));
+        format!("{} {}", name(codec.unwrap()), name(quality.unwrap()))
+    }
+    let offered: Vec<ClipEncoding> = ClipCodec::ALL
+        .into_iter()
+        .flat_map(|codec| [ClipQuality::Proxy, ClipQuality::Standard, ClipQuality::High].map(|q| encoding(codec, q)))
+        .collect();
+    let named = |name: &String| *offered.iter().find(|e| said(**e) == *name).unwrap_or_else(|| panic!("no {name}"));
+    let table: Vec<Row> = serde_json::from_str(include_str!("../../tests/data/made-as.json")).unwrap();
+    assert!(!table.is_empty());
+    for Row { file, made, as_wanted } in &table {
+        let wanted: Vec<ClipEncoding> = as_wanted.iter().map(named).collect();
+        for &now in &offered {
+            let answer = made_as(Path::new(file), made.as_ref().map(named), now);
+            assert_eq!(answer, wanted.contains(&now), "{file} made as {made:?}, clips now {}", said(now));
+        }
+    }
+}
+
 /// What each codec and quality asks ffmpeg for: the encoder and the one
 /// setting that makes the step, and the container and sound (core clips.rs,
 /// `output_args`). Decided: CRF 23/18/14 for H.264, 26/22/18 for H.265, and

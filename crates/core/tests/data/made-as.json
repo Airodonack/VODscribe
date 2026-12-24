@@ -1,0 +1,22 @@
+[
+  {"file": "/c/1.mp4", "made": null, "as_wanted": ["h264 standard"]},
+  {"file": "/c/1.mp4", "made": "h264 proxy", "as_wanted": ["h264 proxy"]},
+  {"file": "/c/1.mp4", "made": "h264 standard", "as_wanted": ["h264 standard"]},
+  {"file": "/c/1.mp4", "made": "h264 high", "as_wanted": ["h264 high"]},
+  {"file": "/c/1.mp4", "made": "h265 proxy", "as_wanted": ["h265 proxy"]},
+  {"file": "/c/1.mp4", "made": "h265 standard", "as_wanted": ["h265 standard"]},
+  {"file": "/c/1.mp4", "made": "h265 high", "as_wanted": ["h265 high"]},
+  {"file": "/c/1.mov", "made": null, "as_wanted": ["dnxhr proxy"]},
+  {"file": "/c/1.mov", "made": "dnxhr proxy", "as_wanted": ["dnxhr proxy"]},
+  {"file": "/c/1.mov", "made": "dnxhr standard", "as_wanted": ["dnxhr standard"]},
+  {"file": "/c/1.mov", "made": "dnxhr high", "as_wanted": ["dnxhr high"]},
+  {"file": "/c/1.mov", "made": "prores proxy", "as_wanted": ["prores proxy"]},
+  {"file": "/c/1.mov", "made": "prores standard", "as_wanted": ["prores standard"]},
+  {"file": "/c/1.mov", "made": "prores high", "as_wanted": ["prores high"]},
+  {"file": "/c/1.MOV", "made": "prores high", "as_wanted": ["prores high"]},
+  {"file": "/c/1.m4a", "made": null, "as_wanted": ["h264 proxy", "h264 standard", "h264 high", "h265 proxy", "h265 standard", "h265 high"]},
+  {"file": "/c/1.m4a", "made": "h264 standard", "as_wanted": ["h264 proxy", "h264 standard", "h264 high", "h265 proxy", "h265 standard", "h265 high"]},
+  {"file": "/c/1.wav", "made": null, "as_wanted": ["dnxhr proxy", "dnxhr standard", "dnxhr high", "prores proxy", "prores standard", "prores high"]},
+  {"file": "/c/1.WAV", "made": "dnxhr proxy", "as_wanted": ["dnxhr proxy", "dnxhr standard", "dnxhr high", "prores proxy", "prores standard", "prores high"]},
+  {"file": "/c/take.m4a.mp4", "made": "h264 standard", "as_wanted": ["h264 standard"]}
+]
