@@ -10,6 +10,10 @@ const LEVEL = "vodscribe.volumeLevel";
 const SPEED = "vodscribe.speed";
 const CAPTIONS = "vodscribe.captions";
 
+/** How long the volume slider stands at a level that's left there, not passed
+ *  on the way to another, in milliseconds: an arrow key moves it a step a press. */
+const STOOD = 1000;
+
 /** The number kept under `key`, if it's one between `least` and `most`. */
 function kept(key: string, least: number, most: number): number | null {
   const saved = load(key);
@@ -24,10 +28,10 @@ class PlayerPrefs {
   captions = $state(load(CAPTIONS) !== "false");
   #volume = $state(kept(VOLUME, 0, 1));
   #speed = $state(kept(SPEED, 0.25, 4));
-  /** The last volume above 0 the slider was left at; before it's been moved, the volume kept, or full. */
-  #level = kept(LEVEL, 0, 1) || this.#volume || 1;
-  /** Where the slider was last dragged to. */
-  #slid = 0;
+  /** The last volume above 0 the slider was moved from, or full. */
+  #level = kept(LEVEL, 0, 1) || 1;
+  /** When the slider was last let go; null while it's dragged. */
+  #letGo: number | null = -Infinity;
 
   /** The volume last set (0 to 1), or null if none was. */
   volume(): number | null {
@@ -39,28 +43,35 @@ class PlayerPrefs {
     save(VOLUME, String(volume));
   }
 
-  /** The volume slider dragged to `volume`, a step of the way: `sound` is set to it. */
+  /** The volume slider moved to `volume`, a step of the way: `sound` is set to
+   *  it. What `toggleMute` comes back to is the volume it's moved from, if above
+   *  0 and it stood there a moment (`STOOD`): on the way down to 0 a drag passes
+   *  every level, and so do the arrow keys, which let go at each, and it's the
+   *  one before them that's wanted back. The player's volume, which a site's
+   *  own controls may have changed since it was set here: it may say late that
+   *  it's at a level on the way (embed.ts), but not a moment after. */
   slide(sound: Sound, volume: number) {
-    this.#slid = volume;
+    const from = sound.get();
+    if (from && this.#letGo !== null && Date.now() - this.#letGo >= STOOD) {
+      this.#level = from;
+      save(LEVEL, String(this.#level));
+    }
+    this.#letGo = null;
     sound.set(volume);
   }
 
-  /** The volume slider let go: what `toggleMute` comes back to is where it was
-   *  dragged to, if above 0. Not each step (`slide`): a drag down to 0 passes
-   *  every level, and it's the one before it that's wanted back. Nor what the
-   *  slider shows by now: a site's player may say only then that it's at a
-   *  level on the way (embed.ts), and the slider shows what the player says. */
+  /** The volume slider let go, or moved a step by an arrow key. */
   slideEnd() {
-    if (this.#slid <= 0) return;
-    this.#level = this.#slid;
-    save(LEVEL, String(this.#slid));
+    this.#letGo = Date.now();
   }
 
   /** Mutes or unmutes `sound`. With its volume at 0 there's nothing to unmute
    *  to, whether the player calls that muted or not (a site's doesn't, nor
-   *  the web view's after a restart): back to the level it was left at before. */
+   *  the web view's after a restart): back to the volume last set, where a
+   *  site's own controls took it to 0, or else the level the slider was moved
+   *  from (`slide`). */
   toggleMute(sound: Sound) {
-    if (sound.get() === 0) sound.set(this.#level);
+    if (sound.get() === 0) sound.set(this.#volume || this.#level);
     else sound.setMuted(!sound.muted());
   }
 

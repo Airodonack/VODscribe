@@ -8,6 +8,7 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { dataDirs } from "../lib/data.mjs";
@@ -63,6 +64,8 @@ export default {
         steps,
       );
     await drag("0.7", "0.4");
+    // Left there a moment, or it's a level on the way to 0 (playerPrefs.svelte.ts `STOOD`).
+    await sleep(1500);
     await drag("0.25", "0.05", "0");
     await app.click(TOGGLE);
     const want = { speed: "1.25×", volume: "0", library: "false" };

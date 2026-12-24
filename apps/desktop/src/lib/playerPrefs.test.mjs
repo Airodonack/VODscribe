@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { register } from "node:module";
-import { beforeEach, test } from "node:test";
+import { beforeEach, mock, test } from "node:test";
 
 const hooks = `
 import { stripTypeScriptTypes } from "node:module";
@@ -31,6 +31,8 @@ register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 const kept = new Map();
 Object.assign(globalThis, { kept });
 beforeEach(() => kept.clear());
+// How long the slider stood at a level is told by the clock.
+mock.timers.enable({ apis: ["Date"] });
 
 let pages = 0;
 /** A page just started: the preferences as it reads them. @returns {Promise<typeof import("./playerPrefs.svelte.ts").prefs>} */
@@ -92,10 +94,21 @@ function slide(prefs, sound, ...steps) {
 /** The slider let go: by now it shows what the player says. @param {any} prefs @param {Sound} sound */
 const letGo = (prefs, sound) =>
   onchange({ volume: sound }, prefs)({ currentTarget: { value: String(sound.muted() ? 0 : sound.get()) } });
-/** The slider dragged through `steps` and let go. @param {any} prefs @param {Sound} sound @param {number[]} steps */
+/** The slider dragged through `steps`, let go and left there. @param {any} prefs @param {Sound} sound @param {number[]} steps */
 function drag(prefs, sound, ...steps) {
   slide(prefs, sound, ...steps);
   letGo(prefs, sound);
+  mock.timers.tick(1000);
+}
+/** The slider moved through `steps` by an arrow key, which lets go at each, the last left there.
+ *  @param {any} prefs @param {Sound} sound @param {number[]} steps */
+function press(prefs, sound, ...steps) {
+  for (const step of steps) {
+    mock.timers.tick(150);
+    slide(prefs, sound, step);
+    letGo(prefs, sound);
+  }
+  mock.timers.tick(1000);
 }
 /** What's heard. @param {{ get(): number, muted(): boolean }} sound */
 const heard = (sound) => (sound.muted() ? 0 : sound.get());
@@ -116,6 +129,22 @@ for (const [name, make] of Object.entries(PLAYERS)) {
     assert.equal(heard(sound), 0.6);
   });
 
+  // Source: playerPrefs.svelte.ts `slide`: "so do the arrow keys, which let go at each".
+  test(`${name} player, taken down to 0 by the arrow keys and unmuted, is as loud as before them`, async () => {
+    const prefs = await page();
+    const sound = make(prefs);
+    drag(prefs, sound, 0.6);
+    press(prefs, sound, 0.55, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05, 0);
+    prefs.toggleMute(sound);
+    assert.equal(heard(sound), 0.6);
+    press(prefs, sound, 0.55, 0.5);
+    press(prefs, sound, 0.3, 0.1, 0);
+    const next = await page();
+    const again = make(next);
+    next.toggleMute(again);
+    assert.equal(heard(again), 0.5, "the level left there, after a restart too");
+  });
+
   test(`${name} player, at 0 as VODscribe quit, comes back to the volume before that`, async () => {
     const before = await page();
     const was = make(before);
@@ -129,7 +158,8 @@ for (const [name, make] of Object.entries(PLAYERS)) {
   });
 }
 
-// Source: playerPrefs.svelte.ts `slideEnd`: "Nor what the slider shows by now".
+// Source: playerPrefs.svelte.ts `slide`: "it may say late that it's at a level
+// on the way (embed.ts), but not a moment after".
 test("a level on the way to 0, said late by a site's player, isn't what's come back to", async () => {
   const prefs = await page();
   const sound = PLAYERS["a site's"](prefs);
@@ -140,6 +170,35 @@ test("a level on the way to 0, said late by a site's player, isn't what's come b
   sound.says?.(0);
   prefs.toggleMute(sound);
   assert.equal(heard(sound), 0.6);
+});
+
+// Source: playerPrefs.svelte.ts `toggleMute`: "back to the volume last set,
+// where a site's own controls took it to 0".
+test("a site's player, taken to 0 by its own controls, comes back to the volume last set", async () => {
+  const prefs = await page();
+  const sound = PLAYERS["a site's"](prefs);
+  drag(prefs, sound, 0.2);
+  sound.says?.(0);
+  prefs.toggleMute(sound);
+  assert.equal(heard(sound), 0.2);
+});
+
+// Source: playerPrefs.svelte.ts `slide`: "The player's volume, which a site's own
+// controls may have changed since it was set here".
+test("a site's player, turned down by its own controls, then to 0 by the slider, is no louder unmuted", async () => {
+  const ways = {
+    drag: () => drag(prefs, sound, 0.2, 0),
+    keys: () => press(prefs, sound, 0.25, 0.2, 0.15, 0.1, 0.05, 0),
+  };
+  const prefs = await page();
+  const sound = PLAYERS["a site's"](prefs);
+  for (const [name, down] of Object.entries(ways)) {
+    drag(prefs, sound, 1);
+    sound.says?.(0.3);
+    down();
+    prefs.toggleMute(sound);
+    assert.equal(heard(sound), 0.3, name);
+  }
 });
 
 test("the volume kept before the slider was moved is what a drag to 0 comes back to", async () => {
