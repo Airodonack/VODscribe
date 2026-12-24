@@ -498,9 +498,15 @@ pub(crate) fn let_go_parts(db: &Db, paths: &Paths, id: i64) -> Result<()> {
 /// Who writes each VOD's kept video file (`Paths::source_video_stem`) now,
 /// by the media folder it's in (`Paths::media`): Play's download (or Keep
 /// video's), or transcribing all of a VOD from a site without its own
-/// player, which downloads the same file (`pipeline::audio_for`); and which
-/// of them were passed over for it, waiting. One for the process, since the
-/// tests open many libraries at once.
+/// player, which downloads the same file (`pipeline::audio_for`), or a
+/// delete of it (`turn_to_delete`); and which of them were passed over for
+/// it, waiting. One for the process, since the tests open many libraries at
+/// once.
+///
+/// The locks around a video are taken in this order: `Videos::files`, the
+/// library's, the worker's queue's, the videos' queue's, then this one. It's
+/// waited for with each of the others held, so it's held for a look or a
+/// change only: no other lock is taken under it, and no file deleted.
 static TURNS: Mutex<Turns> = Mutex::new(Turns { writing: Vec::new(), passed: Vec::new() });
 
 /// `TURNS`: each a media folder, a VOD, and what writes its file or waits to.
@@ -518,6 +524,9 @@ fn turns() -> MutexGuard<'static, Turns> {
 enum Writer {
     Play,
     Transcription,
+    /// Deletes it: a transcription waits for that. Play's download waits as
+    /// it begins (`Videos::files`).
+    Delete,
 }
 
 /// A VOD's turn to write its kept video file, till it's dropped; its queues
@@ -526,11 +535,19 @@ pub(crate) struct Turn {
     app: AppHandle,
     media: PathBuf,
     id: i64,
+    who: Writer,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        turns().writing.retain(|(media, id, _)| !(*media == self.media && *id == self.id));
+        {
+            // One, its own: two deletes may each have a turn at the file.
+            let mut turns = turns();
+            let own = |(m, v, w): &(PathBuf, i64, Writer)| *m == self.media && *v == self.id && *w == self.who;
+            if let Some(at) = turns.writing.iter().position(own) {
+                turns.writing.swap_remove(at);
+            }
+        }
         if let Some(state) = self.app.try_state::<AppState>() {
             state.videos.wake();
             state.worker.wake();
@@ -543,12 +560,14 @@ impl Drop for Turn {
 /// file starts second waits for the first and uses its file. One that
 /// can't is passed over, waiting in its queue as others go ahead, and
 /// begins once the other's turn is done (`Turn`'s drop wakes both queues):
-/// `Err`, saying whether it's newly passed over.
+/// `Err`, saying whether it's newly passed over. A transcription waits so
+/// for a delete of the file too (`turn_to_delete`).
 fn try_turn(app: &AppHandle, id: i64, who: Writer) -> std::result::Result<Turn, bool> {
     let media = app.state::<AppState>().paths.media();
     let mut turns = turns();
     let here = |(m, v, w): &(PathBuf, i64, Writer)| *m == media && *v == id && *w == who;
-    if turns.writing.iter().any(|(m, v, _)| *m == media && *v == id) {
+    let in_the_way = |w: Writer| !(who == Writer::Play && w == Writer::Delete);
+    if turns.writing.iter().any(|(m, v, w)| *m == media && *v == id && in_the_way(*w)) {
         let newly = !turns.passed.iter().any(here);
         if newly {
             turns.passed.push((media.clone(), id, who));
@@ -557,7 +576,18 @@ fn try_turn(app: &AppHandle, id: i64, who: Writer) -> std::result::Result<Turn, 
     }
     turns.passed.retain(|t| !here(t));
     turns.writing.push((media.clone(), id, who));
-    Ok(Turn { app: app.clone(), media, id })
+    Ok(Turn { app: app.clone(), media, id, who })
+}
+
+/// A delete's turn at VOD `id`'s kept video file, from before it looks
+/// whether the VOD is transcribed till its files are gone: transcribing all
+/// of it, asked meanwhile, waits in its queue (`try_turn`), rather than have
+/// what it downloads there deleted under it. A transcription's download
+/// under way isn't waited for: the look finds it.
+pub(crate) fn turn_to_delete(app: &AppHandle, id: i64) -> Turn {
+    let media = app.state::<AppState>().paths.media();
+    turns().writing.push((media.clone(), id, Writer::Delete));
+    Turn { app: app.clone(), media, id, who: Writer::Delete }
 }
 
 /// Transcribing all of VOD `id`, from a site without its own player,
@@ -623,7 +653,7 @@ pub(crate) fn waiting_progress(app: &AppHandle, id: i64, progress: f64) {
 /// takes it out of the queue.
 #[tauri::command]
 pub(crate) async fn stop_video(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    if !stop(&state.db, &state.videos, &state.paths, id) {
+    if !stop(&app, &state, id) {
         crate::page::emit(&app, "video-progress", VideoProgress::over(id, None));
     }
     Ok(())
@@ -631,7 +661,8 @@ pub(crate) async fn stop_video(app: AppHandle, state: State<'_, AppState>, id: i
 
 /// `stop_video`'s work; whether VOD `id`'s download was running (it then
 /// deletes what it had itself).
-fn stop(db: &Mutex<Db>, videos: &Videos, paths: &Paths, id: i64) -> bool {
+fn stop(app: &AppHandle, state: &AppState, id: i64) -> bool {
+    let AppState { db, videos, paths, .. } = state;
     let queued = |(v, _): &(i64, u32)| *v == id;
     let _files = videos.files();
     // No longer asked, waiting or under way: a quit before the stopped
@@ -647,16 +678,18 @@ fn stop(db: &Mutex<Db>, videos: &Videos, paths: &Paths, id: i64) -> bool {
     // queued again meanwhile) or a download's parts a quit left: without a
     // video kept, they'd stay untracked.
     // Not while all of it is asked to be transcribed, though: they're that
-    // download's, under way or to carry on. Under the library's lock till
-    // they're gone, so it isn't asked meanwhile.
+    // download's, under way or to carry on.
     if taken {
         unpass(paths, id);
+    }
+    // Its turn taken under the library's lock, so transcribing all of it,
+    // asked since, waits till they're gone.
+    let left = {
         let db = db.lock().unwrap();
-        if no_ones(&db, id)
-            && let Err(e) = pipeline::remove_media(&db, paths, id)
-        {
-            eprintln!("VOD {id}: what was left of its video: {e:#}");
-        }
+        (taken && no_ones(&db, id)).then(|| turn_to_delete(app, id))
+    };
+    if let Some(_turn) = left {
+        crate::vods::remove_media(db, paths, id);
     }
     videos.0.stop_running(queued)
 }
@@ -697,7 +730,11 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
                 crate::vods::forget_video(&db, vod.id).map_err(err)?;
                 crate::emit_vod(&app, &db, vod.id)?;
             }
-            gone.push(vod.id);
+            // Its turn taken with the library held, so transcribing all of
+            // it, asked since, waits till its files are gone; on a site whose
+            // VODs' transcriptions download them.
+            let turn = pipeline::keeps_video(&vod.info.platform).then(|| turn_to_delete(&app, vod.id));
+            gone.push((vod.id, turn));
         }
     }
     // Deleted with the library let go: many big files can take a while.
@@ -706,7 +743,7 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
     // a kept video go too (a download paused by quitting leaves its parts).
     // No download begins meanwhile (`Videos::files`).
     let _files = state.videos.files();
-    for id in gone {
+    for (id, _turn) in gone {
         if !state.videos.wanted(id) {
             crate::vods::remove_kept(&state.storyboards, &state.db, &state.paths, id);
         }

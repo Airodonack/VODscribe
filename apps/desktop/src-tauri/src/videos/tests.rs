@@ -44,7 +44,7 @@ use vodscribe_core::db::Status;
 use vodscribe_core::fetch::VodInfo;
 use vodscribe_core::testkit::{Gate, Media, eventually, library::said};
 
-use crate::testkit::{TestApp, near};
+use crate::testkit::{TestApp, checked_then, near};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -601,6 +601,148 @@ fn delete_all_videos_leaves_a_transcription_not_reading_a_video_to_go_on() {
     assert_eq!(lines, ["The Eagle has landed", "Later on"], "not transcribed on past its first minute");
 }
 
+/// `command` (keep_video, stop_video, delete_video, delete_all_videos) asked
+/// for VOD `id` on a thread of its own, as the page awaits it while it goes
+/// on: its answer, once it's done. The app's end waits for it.
+fn asking(app: &TestApp, command: &'static str, id: i64) -> mpsc::Receiver<CmdResult<()>> {
+    let handle = app.handle().clone();
+    let (answer, answered) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        let done = tauri::async_runtime::block_on(async {
+            match command {
+                "keep_video" => keep_video(handle.clone(), state, id, None).await,
+                "stop_video" => stop_video(handle.clone(), state, id).await,
+                "delete_video" => crate::vods::delete_video(handle.clone(), state, id).await,
+                "delete_all_videos" => delete_all_videos(handle.clone(), state).await.map(|_| ()),
+                other => panic!("not one of these: {other}"),
+            }
+        });
+        let _ = answer.send(done);
+    });
+    crate::testkit::started(app.handle(), thread);
+    answered
+}
+
+/// Transcribe pressed for all of VOD `id`, as the page asks.
+fn transcribe_all(app: &TestApp, id: i64) {
+    app.invoke("transcribe_stretch", json!({ "vodId": id, "start": 0.0, "end": null })).unwrap();
+}
+
+/// Waits till transcribing all of VOD `id` has been passed over, another at
+/// its video's file, or has some of the video in.
+fn transcription_waits_or_downloads(app: &TestApp, id: i64) {
+    let media = app.paths().media();
+    let waits = |(m, v, w): &(PathBuf, i64, Writer)| *m == media && *v == id && *w == Writer::Transcription;
+    eventually("the transcription waits, or downloads", || {
+        turns().passed.iter().any(waits) || !parts(app, id).is_empty()
+    });
+}
+
+/// Transcribing all of a VOD from a site without its own player, asked as
+/// its video is being deleted (Delete video, or Delete all videos): what it
+/// downloads into the kept video's file isn't deleted under it. It waits
+/// till the old video's files are gone, then downloads, and its video is
+/// kept (videos.rs `turn_to_delete`: "rather than have what it downloads
+/// there deleted under it").
+#[test]
+fn a_whole_transcription_asked_while_its_video_is_deleted_keeps_what_it_downloads() {
+    for command in ["delete_all_videos", "delete_video"] {
+        let app = TestApp::new();
+        let vod = a_rumble_vod(&app, "r");
+        keep(&app, vod.id).unwrap();
+        kept(&app, vod.id);
+        let (deleting, downloading) = (Gate::new(), Gate::new());
+        app.holds_video_deletes(&deleting);
+        let deleted = asking(&app, command, vod.id);
+        deleting.reached();
+        assert!(app.db().media_path(vod.id).unwrap().is_none(), "{command}: not forgotten yet");
+
+        // Its download held once its first quarter is written.
+        app.yt_dlp.holds(&downloading);
+        transcribe_all(&app, vod.id);
+        transcription_waits_or_downloads(&app, vod.id);
+        deleting.open();
+        assert_eq!(deleted.recv_timeout(WAIT).unwrap(), Ok(()), "{command}");
+        eventually("what it downloads is there once the old video is gone", || !parts(&app, vod.id).is_empty());
+        downloading.open();
+        kept(&app, vod.id);
+        let kept = app.db().media_path(vod.id).unwrap().unwrap();
+        assert!(Path::new(&kept).is_file(), "{command}: its video isn't there");
+    }
+}
+
+/// Two deletes of one VOD's video at once (Delete video still at work as
+/// Delete all videos comes): transcribing all of it waits for both, not for
+/// the first to end, or the second would delete what it downloads (videos.rs
+/// `Turn`'s drop: "One, its own: two deletes may each have a turn at the
+/// file").
+#[test]
+fn a_whole_transcription_waits_for_every_delete_of_its_video() {
+    let app = TestApp::new();
+    let (vod, other) = (a_rumble_vod(&app, "r"), a_youtube_vod(&app));
+    for id in [vod.id, other.id] {
+        keep(&app, id).unwrap();
+        kept(&app, id);
+    }
+    let (one, all, downloading) = (Gate::new(), Gate::new(), Gate::new());
+    app.holds_video_deletes(&one);
+    let deleted = asking(&app, "delete_video", vod.id);
+    one.reached();
+    app.holds_video_deletes(&all);
+    let all_deleted = asking(&app, "delete_all_videos", vod.id);
+    // It goes through all the VODs in one hold of the library, then waits
+    // for the delete under way.
+    checked_then(
+        || eventually("Delete all videos at work", || app.db().media_path(other.id).unwrap().is_none()),
+        || one.open(),
+    );
+    assert_eq!(deleted.recv_timeout(WAIT).unwrap(), Ok(()));
+    all.reached();
+    app.yt_dlp.holds(&downloading);
+    transcribe_all(&app, vod.id);
+    transcription_waits_or_downloads(&app, vod.id);
+    all.open();
+    assert_eq!(all_deleted.recv_timeout(WAIT).unwrap(), Ok(()));
+    eventually("what it downloads is there once both deletes are over", || !parts(&app, vod.id).is_empty());
+    downloading.open();
+    kept(&app, vod.id);
+}
+
+/// VOD `id`'s video being deleted, the app goes on (nothing it waits for is
+/// held), but transcribing all of the VOD waits.
+fn nothing_held_as_it_is_deleted(app: &TestApp, id: i64) {
+    // (Others take them too, for a moment: the app's queues, other tests'.)
+    eventually("the library let go of", || app.state().db.try_lock().is_ok());
+    eventually("the turns let go of", || !matches!(TURNS.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+    assert!(turn_to_transcribe(app.handle(), id).is_none(), "it downloads as the files there go");
+}
+
+/// Stop on a download waiting its turn deletes what a quit left of it with
+/// nothing held that the app waits for: that can be many GB on a slow disk
+/// (videos.rs `TURNS`: "held for a look or a change only: no other lock is
+/// taken under it, and no file deleted"). Transcribing all of the VOD,
+/// asked meanwhile, waits till it's gone.
+#[test]
+fn a_waiting_download_stopped_is_deleted_with_the_app_going_on() {
+    let app = TestApp::new();
+    let (first, vod) = (a_youtube_vod(&app), a_rumble_vod(&app, "r"));
+    let (begun, deleting) = (Gate::new(), Gate::new());
+    app.yt_dlp.holds(&begun);
+    keep(&app, first.id).unwrap();
+    begun.reached();
+    keep(&app, vod.id).unwrap();
+    std::fs::write(app.paths().source_video(vod.id, "mp4.part"), b"half").unwrap();
+    app.holds_video_deletes(&deleting);
+    let stopping = asking(&app, "stop_video", vod.id);
+    deleting.reached();
+    checked_then(|| nothing_held_as_it_is_deleted(&app, vod.id), || deleting.open());
+    assert_eq!(stopping.recv_timeout(WAIT).unwrap(), Ok(()));
+    assert!(!has_files(&app, vod.id), "left untracked");
+    assert!(turn_to_transcribe(app.handle(), vod.id).is_some(), "it waits for no one");
+    begun.open();
+}
+
 // The kept videos' folder.
 
 /// Settings › Storage opens the kept videos' folder in the file manager,
@@ -771,19 +913,35 @@ fn a_download_started_during_a_delete_keeps_its_files() {
     assert!(s.file("mp4.part").exists(), "the new download's part stays");
 }
 
-/// "Delete video" with a "Keep video" queued (it lands between the
-/// forget and the check: keep_video checks the record, then queues),
-/// then that download stopped before it began: no file is left behind
-/// with no record of it (videos.rs `stop`: "the VOD's files may be a video
-/// forgotten while it was queued").
+/// "Keep video" asked while "Delete all videos" is at work leaves that VOD's
+/// old file to the new download; stopped before its turn came, no file is
+/// left behind with no record of it (videos.rs `stop`: "the VOD's files may
+/// be a video forgotten while it was queued"). The first VOD's download, held
+/// once begun, keeps the second's waiting.
 #[test]
 fn a_redownload_stopped_while_waiting_leaves_no_file() {
-    let s = Setup::new();
-    let old = s.kept();
-    // No queue thread: the download waits.
-    s.keep_video();
-    s.delete_video();
-    assert!(!stop(&s.db, &s.videos, &s.paths, s.id), "it was waiting");
-    assert_eq!(s.media_path(), None);
-    assert!(!old.exists(), "not left untracked");
+    let app = TestApp::new();
+    a_youtube_vod(&app);
+    app.add_site_vod("twitch", "2901646294", "Day 3", 60.0);
+    // In the order Delete all goes through them.
+    let vods: Vec<i64> = app.db().vods().unwrap().iter().map(|v| v.id).collect();
+    let (first, second) = (vods[0], vods[1]);
+    keep(&app, second).unwrap();
+    over(&app, second);
+    let (deleting, begun) = (Gate::new(), Gate::new());
+    app.holds_video_deletes(&deleting);
+    app.yt_dlp.holds(&begun);
+    let deleted = asking(&app, "delete_all_videos", second);
+    deleting.reached();
+    keep(&app, first).unwrap();
+    keep(&app, second).unwrap();
+    deleting.open();
+    assert_eq!(deleted.recv_timeout(WAIT).unwrap(), Ok(()));
+    begun.reached();
+    assert_eq!(downloads(&app), [first, second]);
+    assert!(app.db().media_path(second).unwrap().is_none() && has_files(&app, second), "not left to the download");
+    app.invoke("stop_video", json!({ "id": second })).unwrap();
+    assert_eq!(downloads(&app), [first]);
+    assert!(!has_files(&app, second), "left untracked");
+    begun.open();
 }

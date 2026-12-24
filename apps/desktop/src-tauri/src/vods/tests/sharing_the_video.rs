@@ -13,7 +13,7 @@ use vodscribe_core::settings::Settings;
 use vodscribe_core::testkit::{Gate, Media, eventually};
 
 use super::*;
-use crate::testkit::{Folder, TestApp};
+use crate::testkit::{Folder, TestApp, checked_then};
 
 /// A VOD from a site without its own player, a minute long.
 fn site_vod(app: &TestApp, id: &str) -> i64 {
@@ -307,16 +307,6 @@ fn stopping_a_whole_transcription_that_waits_for_play_keeps_plays_video() {
     assert!(last_heard(&app, vod)["error"].is_null(), "{}", last_heard(&app, vod));
     assert!(file.is_file(), "Play's video was deleted");
     assert_eq!(app.db().media_path(vod).unwrap(), Some(file.to_string_lossy().into_owned()));
-}
-
-/// Runs `check`, then `then`, then fails as `check` did, if it did: a gate
-/// left closed by a failed check is opened first, so the app can end.
-fn checked_then(check: impl FnOnce(), then: impl FnOnce()) {
-    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check));
-    then();
-    if let Err(failed) = checked {
-        std::panic::resume_unwind(failed);
-    }
 }
 
 /// Play of the VOD, queued behind another VOD's video, stopped while

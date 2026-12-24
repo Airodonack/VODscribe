@@ -931,8 +931,12 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
 pub(crate) async fn delete_video(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || cancel_and_wait(&handle, id)).await.map_err(err)??;
-    let remove = |paths: &Paths, id| remove_kept(&state.storyboards, &state.db, paths, id);
-    delete_kept_video(&state.db, &state.videos, &state.paths, id, remove)?;
+    {
+        // Transcribing all of it, asked from here, waits till its files are gone.
+        let _turn = crate::videos::turn_to_delete(&app, id);
+        let remove = |paths: &Paths, id| remove_kept(&state.storyboards, &state.db, paths, id);
+        delete_kept_video(&state.db, &state.videos, &state.paths, id, remove)?;
+    }
     crate::storyboards::forget_gone(&app, id);
     emit_vod(&app, &state.db.lock().unwrap(), id)
 }
@@ -951,6 +955,8 @@ pub(crate) fn remove_kept(storyboards: &crate::storyboards::Storyboards, db: &Mu
 /// deleted (a big video can take a moment). What can't be deleted now is at
 /// the next start (`pipeline::finish_media`).
 pub(crate) fn remove_media(db: &Mutex<Db>, paths: &Paths, id: i64) {
+    #[cfg(test)]
+    crate::testkit::deletes_video(paths);
     let removed = (|| -> anyhow::Result<()> {
         let (own, left) = {
             let db = db.lock().unwrap();

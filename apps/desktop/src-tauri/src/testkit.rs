@@ -493,6 +493,14 @@ impl TestApp {
         self.holds(Held::VideoWaits, gate);
     }
 
+    /// Each delete of a VOD's kept video from now, or of what a stopped
+    /// download left of one (`vods::remove_media`), waits at `gate` with no
+    /// video kept any more and its files not yet gone, the library let go
+    /// of: a "Keep video" asked meanwhile finds none kept.
+    pub(crate) fn holds_video_deletes(&self, gate: &Gate) {
+        self.holds(Held::VideoDeletes, gate);
+    }
+
     /// Each install of the GPU add-on from now, once it's over (done, failed
     /// or canceled), waits at `gate` before what's left of it is settled
     /// (`setup::settle_addon`), as one canceled while it unpacks a large file
@@ -1083,6 +1091,16 @@ pub(crate) fn started(app: &AppHandle, thread: std::thread::JoinHandle<()>) {
     }
 }
 
+/// Runs `check`, then `then`, then fails as `check` did, if it did: a gate
+/// left closed by a failed check is opened first, so the app can end.
+pub(crate) fn checked_then(check: impl FnOnce(), then: impl FnOnce()) {
+    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check));
+    then();
+    if let Err(failed) = checked {
+        std::panic::resume_unwind(failed);
+    }
+}
+
 /// The details the fake site serves of site VOD `vod` (`yt_dlp::details`),
 /// its channel among them.
 fn details(vod: &Vod) -> Value {
@@ -1210,6 +1228,9 @@ enum Held {
     /// A queue passing over a download of a VOD's kept video, the other
     /// writing it (`TestApp::holds_video_waits`).
     VideoWaits,
+    /// No video kept any more, its files not yet deleted
+    /// (`TestApp::holds_video_deletes`).
+    VideoDeletes,
     /// The GPU add-on's install over, not yet settled
     /// (`TestApp::holds_addon_ends`).
     AddonEnds,
@@ -1297,6 +1318,13 @@ pub(crate) fn video_waits(app: &AppHandle) {
 /// test holds those ends (`TestApp::holds_addon_ends`).
 pub(crate) fn addon_settles(app: &AppHandle) {
     hold(Held::AddonEnds, &app.state::<AppState>().paths.clips());
+}
+
+/// A video of the library at `paths` is no longer kept, its files about to
+/// be deleted: it waits there if its test holds those deletes
+/// (`TestApp::holds_video_deletes`).
+pub(crate) fn deletes_video(paths: &vodscribe_core::Paths) {
+    hold(Held::VideoDeletes, &paths.clips());
 }
 
 /// An edit's plan is worked out: it waits there if its test holds plans

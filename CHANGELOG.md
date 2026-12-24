@@ -79,6 +79,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Opening mid-download no longer stalls playback. A video opened just as the last of it came in could wait where it had got to, though the rest was there.
   - Kept videos play without new gaps. A video whose download ended just as an edit fetched a piece of it could turn black past that piece until it was opened again.
   - Play after Delete video downloads again. A video deleted and played just as its download ended never came back.
+  - Deleting videos spares a new transcription. A VOD transcribed again just as its video was deleted could lose what it was downloading.
   - Added back VODs play in edits again. A VOD removed with its video while an edit used it stayed a gap there, without its chat, after it was added back.
   - VODs no longer show another's picture. A VOD whose video isn't here could play and render another's, where a clip in its clip bar was changed to begin with that one.
   - The transcript keeps its place. Going back to it from Chapters & highlights with the arrow keys could scroll it up a few lines.
