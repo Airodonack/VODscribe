@@ -875,6 +875,23 @@ fn clips_stretches_and_groups_bring_their_marks() {
     assert_eq!(placed(&db, other).iter().map(|m| m.1).collect::<Vec<_>>(), [2.0, 5.0]);
 }
 
+/// The same part of a VOD put in an edit again brings no second of its
+/// chapters, and leaves the edit's as it was renamed there (edits.rs
+/// `Db::copy_vod_marks`: "Not one `into` has already, by whatever name: its
+/// own stays as it is there").
+#[test]
+fn a_part_put_in_again_leaves_the_edit_s_chapters_as_they_are() {
+    let (db, vod, edit) = with_edit();
+    db.add_mark(vod, "chapter", 12.0, Some("Intro")).unwrap();
+    db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
+    let chapter = db.clip_marks(edit).unwrap()[0].0;
+    db.set_mark_text(chapter, Some("Cold open")).unwrap();
+    db.add_piece(edit, vod, (5.0, 15.0), "again", None).unwrap();
+    db.add_stretch_group(edit, vod, (11.0, 13.0), "a highlight", None).unwrap();
+    let marks: Vec<_> = db.clip_marks(edit).unwrap().into_iter().map(|(_, m)| m.text).collect();
+    assert_eq!(marks, [Some("Cold open".to_string())]);
+}
+
 /// An imported chapter or highlight keeps what it brings (its end, kind,
 /// note, who's in it, its emoji) wherever it goes into an edit, and a
 /// highlight runs as long as it's in the edit (CHANGELOG.md, 0.7.0:
@@ -1306,7 +1323,7 @@ fn a_highlight_put_in_an_edit_is_one_piece_named_for_it() {
         ]
     );
     let chapters = db.clip_marks(lit).unwrap().into_iter().filter(|(_, m)| m.kind == "chapter").count();
-    assert_eq!(chapters, 2, "each group brings the chapter in its stretch");
+    assert_eq!(chapters, 1, "the chapter in the stretch both groups are, once");
     let made = db.put(lit, &[highlight], Onto::Bar).unwrap();
     assert_eq!(db.clip(made[0]).unwrap().unwrap().title, "Close call");
 }

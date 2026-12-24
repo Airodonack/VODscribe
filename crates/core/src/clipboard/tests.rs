@@ -176,6 +176,34 @@ fn an_edits_stretch_copied_brings_its_chapters_and_highlights_inside_it() {
     assert_eq!(texts, [Some("in".to_string()), Some("the edit's own".to_string())]);
 }
 
+/// A stretch cut out of an edit and pasted back brings each of its chapters
+/// and highlights once, in the file too, and so does one pasted beside
+/// itself: they stay in the edit as its footage goes, and showed twice at one
+/// moment (edits.rs `Db::bring_marks`: "but for one it has already").
+#[test]
+fn a_stretch_cut_out_of_an_edit_and_pasted_back_brings_its_marks_once() {
+    let (db, vod) = library();
+    db.add_mark(vod, "chapter", 12.0, Some("Boss")).unwrap();
+    db.add_mark(vod, "highlight", 15.0, Some("wow")).unwrap();
+    let edit = db.add_edit("e").unwrap().id;
+    db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
+    db.add_piece(edit, vod, (30.0, 40.0), "b", None).unwrap();
+    let copy = db.copy_of(&Put::Span { clip: edit, from: 0.0, to: 10.0 }).unwrap();
+    db.remove_edit_stretch(edit, 0.0, 10.0).unwrap();
+    db.paste(Paste::Timeline { clip: edit, at: 10.0 }, std::slice::from_ref(&copy)).unwrap();
+    assert_eq!(shape(&db, edit), [(vod, 30.0, 40.0, None), (vod, 10.0, 20.0, None)]);
+    let once = [Some("Boss".to_string()), Some("wow".to_string())];
+    assert_eq!(mark_texts(&db, edit), once);
+    let chapters = db.file_chapters(edit, &db.edit_pieces(edit).unwrap()).unwrap();
+    assert_eq!(chapters, [(12.0, "Boss".to_string())]);
+    // Pasted again, and a clip of it dropped in.
+    db.paste(Paste::Timeline { clip: edit, at: 20.0 }, &[copy]).unwrap();
+    let pill = db.add_clip(vod, 10.0, 20.0, "Hello", true).unwrap().id;
+    db.add_group(edit, pill, None).unwrap();
+    assert_eq!(db.edit_pieces(edit).unwrap().len(), 4);
+    assert_eq!(mark_texts(&db, edit), once);
+}
+
 /// A highlight copied goes in a timeline as a clip's pill does, one band
 /// named for it (`Db::copy_of`: "A highlight goes in a timeline as a clip's
 /// pill does: a band named for it").

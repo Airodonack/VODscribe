@@ -15,6 +15,8 @@
 //! Rendered with `crate::render`, from the footage of each stretch
 //! (`crate::footage`).
 
+use std::collections::HashSet;
+
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -1161,9 +1163,7 @@ impl Db {
         )?;
         let group = self.conn.last_insert_rowid();
         self.insert_items(into, state, Some(group))?;
-        for m in &state.marks {
-            self.insert_mark_with(into, m.vod_id, &m.kind, m.at, m.text.as_deref(), &m.detail)?;
-        }
+        self.bring_marks(into, &state.marks)?;
         self.place(into, group, index)?;
         Ok(group)
     }
@@ -1841,14 +1841,32 @@ impl Db {
         })
     }
 
+    /// Copies `marks` into clip `into`, with the footage they come with, but
+    /// for one it has already, of the same moment, kind and name (a stretch
+    /// cut out of it and pasted back, or put in twice): a mark shows once,
+    /// where its moment is first played, so two would show there together.
+    pub(crate) fn bring_marks(&self, into: i64, marks: &[MarkAt]) -> Result<()> {
+        let which = |m: &MarkAt| (m.vod_id, m.kind.clone(), m.at, m.text.clone());
+        let mut has: HashSet<_> = self.clip_marks(into)?.iter().map(|(_, m)| which(m)).collect();
+        for m in marks {
+            if has.insert(which(m)) {
+                self.insert_mark_with(into, m.vod_id, &m.kind, m.at, m.text.as_deref(), &m.detail)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Copies VOD `vod_id`'s chapters and highlights from `start` to `end`
     /// into clip `into`: a stretch of it made a clip, or put in one, brings
-    /// them with it.
+    /// them with it. Not one `into` has already, by whatever name: its own
+    /// stays as it is there.
     pub(crate) fn copy_vod_marks(&self, into: i64, vod_id: i64, start: Flicks, end: Flicks) -> Result<()> {
         self.conn.execute(
             "INSERT INTO marks (clip_id, vod_id, kind, at, text, end_at, category, note, source, people, icon, created_at)
-             SELECT ?1, vod_id, kind, at, text, end_at, category, note, source, people, icon, ?5 FROM marks
-             WHERE clip_id = (SELECT id FROM clips WHERE whole_of = ?2) AND kind != 'cut' AND at >= ?3 AND at < ?4",
+             SELECT ?1, vod_id, kind, at, text, end_at, category, note, source, people, icon, ?5 FROM marks m
+             WHERE clip_id = (SELECT id FROM clips WHERE whole_of = ?2) AND kind != 'cut' AND at >= ?3 AND at < ?4
+               AND NOT EXISTS (SELECT 1 FROM marks o WHERE o.clip_id = ?1 AND o.at = m.at AND o.kind = m.kind
+                               AND o.vod_id = m.vod_id)",
             params![into, vod_id, start.0, end.0, now()],
         )?;
         Ok(())

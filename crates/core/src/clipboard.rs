@@ -300,9 +300,7 @@ impl Db {
                         self.place(clip, id, Some(index))?;
                         index += 1;
                     }
-                    for m in &c.state.marks {
-                        self.insert_mark_with(clip, m.vod_id, &m.kind, m.at, m.text.as_deref(), &m.detail)?;
-                    }
+                    self.bring_marks(clip, &c.state.marks)?;
                 }
             }
         }
