@@ -16,7 +16,7 @@
 
 <script lang="ts">
   import { tick } from "svelte";
-  import { api, type CastMember, type Stretch, type Vod } from "./api";
+  import { api, type CastMember, type Mark, type Stretch, type Vod } from "./api";
   import { castDetail, isVoice, speakerColor } from "./annotated";
   import { showCard } from "./streamers.svelte";
   import { cuts } from "./cuts.svelte";
@@ -32,7 +32,8 @@
 
   // The transcript view's header (Transcript.svelte), across the transcript and
   // the minimap: how far transcription is, the chat's status and its Chat
-  // button, and the Timeline button. On a window too narrow for the chapters
+  // button, and the Timeline button (without chat, once there are chapters or
+  // highlights to hide and show). On a window too narrow for the chapters
   // and highlights' column, its label is the switch between the transcript
   // and them. An edit's (no `vod`) has its line count,
   // its Chat button, and the Timeline button of the VOD with most time in it.
@@ -53,6 +54,7 @@
     emotes,
     counts,
     eventCounts,
+    named,
     height = $bindable(),
     tabs = null,
   }: {
@@ -80,6 +82,8 @@
     emotes: Map<string, string>;
     counts: Map<string, number>;
     eventCounts: Map<EventKind, number>;
+    /** The chapters and highlights on it, hidden ones too: with some, there's a Timeline button without chat as well. */
+    named: Mark[];
     /** The header's height, for what's laid out below it. */
     height: number;
     tabs?: PaneTabs | null;
@@ -248,8 +252,10 @@
       >
         <Icon name="message" size={14} /> Chat <Icon name={showChat ? "chevron-up" : "chevron-down"} size={14} />
       </button>
-      {#if timelineVod}<Timeline vod={timelineVod} {emotes} {counts} {eventCounts} />{/if}
+      {#if timelineVod}<Timeline vod={timelineVod} {emotes} {counts} {eventCounts} {named} />{/if}
     </div>
+  {:else if timelineVod && named.length}
+    <Timeline vod={timelineVod} chat={false} {emotes} {counts} {eventCounts} {named} />
   {/if}
 </div>
 

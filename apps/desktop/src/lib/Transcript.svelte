@@ -294,6 +294,8 @@
   // Whether the marks open (cuts.svelte.ts) are this VOD's or edit's: then
   // so are the playhead and the moment pointed at on the timeline there.
   const mine = $derived(vod ? cuts.vodId === vod.id : cuts.doc?.kind === "edit" && cuts.doc.id === edit);
+  // Its chapters and highlights, the hidden ones too: the Timeline panel counts them, and shows them again.
+  const titled = $derived(mine ? cuts.all.filter((m) => m.kind !== "cut") : []);
 
   // Each chapter's title (cuts.svelte.ts) as a divider over the row that
   // starts nearest its start: a line's, or a part not transcribed.
@@ -1279,6 +1281,7 @@
     emotes={marks.emotes}
     counts={marks.counts}
     eventCounts={marks.eventCounts}
+    named={titled}
     bind:height={headHeight}
     {tabs}
   />

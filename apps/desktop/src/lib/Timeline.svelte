@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Layer, Vod } from "./api";
+  import type { Layer, Mark, Vod } from "./api";
   import Emote from "./Emote.svelte";
   import Icon from "./Icon.svelte";
   import { EVENTS, eventColor, eventName, eventRgb, type EventKind } from "./events";
@@ -13,17 +13,23 @@
   // the layers, saved chat searches, each a list of terms shown as pills.
   let {
     vod,
+    chat = true,
     emotes,
     counts,
     eventCounts,
+    named,
   }: {
     vod: Vod;
+    /** Whether there's chat: without, the panel is only the marks'. */
+    chat?: boolean;
     /** Emote images in this VOD's chat, by lowercase name, to show terms as their emote. */
     emotes: Map<string, string>;
     /** How many of this VOD's messages each shown layer matched, by layer id. */
     counts: Map<string, number>;
     /** How many of each event this VOD's chat has. */
     eventCounts: Map<EventKind, number>;
+    /** The chapters and highlights on the timeline shown (the VOD's, or the open edit's), hidden ones too. */
+    named: Mark[];
   } = $props();
 
   let open = $state(false);
@@ -32,12 +38,6 @@
   let elsewhere = $derived(layers.list.length - mine.length);
   let shown = $derived(layers.shownFor(vod));
 
-  // This VOD's chapters and highlights, the user's and those imported (once its marks are in).
-  const named = $derived(
-    cuts.isOf({ kind: "vod", id: vod.id })
-      ? cuts.all.filter((m) => m.kind === "chapter" || m.kind === "highlight")
-      : [],
-  );
   const MARKS = [
     { key: "user", label: "Your marks", icon: "star" },
     { key: "imported", label: "Imported marks", icon: "gift" },
@@ -84,16 +84,20 @@
       if (open) void layers.load();
     }}
     aria-expanded={open}
-    title="Layers on the timeline: chat words and emotes to look for"
+    title={chat
+      ? "Layers on the timeline: chat words and emotes to look for"
+      : "Show or hide chapters and highlights on the timeline"}
   >
     <Icon name="layers" size={14} /> Timeline
-    <!-- The events: the platform's color when any are on, gray when none are. -->
-    <span
-      class="dot"
-      class:off={layers.events.length === 0}
-      style:background={layers.events.length > 0 ? eventColor(vod.platform) : null}
-    ></span>
-    {#each shown as layer (layer.id)}<span class="dot" style:background={layer.color}></span>{/each}
+    {#if chat}
+      <!-- The events: the platform's color when any are on, gray when none are. -->
+      <span
+        class="dot"
+        class:off={layers.events.length === 0}
+        style:background={layers.events.length > 0 ? eventColor(vod.platform) : null}
+      ></span>
+      {#each shown as layer (layer.id)}<span class="dot" style:background={layer.color}></span>{/each}
+    {/if}
   </button>
   <Popover bind:open {anchor} label="Timeline layers" width={352}>
     <!-- Whose chapters and highlights: on the timeline, in the pane and in the transcript.
@@ -118,15 +122,17 @@
         {/each}
       </section>
     {/if}
-    <p class="intro muted">
-      Events and words to look for in chat, drawn on the timeline with their messages highlighted. Up to {MAX_VISIBLE}
-      layers show at once, besides the events.
-    </p>
+    {#if chat}
+      <p class="intro muted">
+        Events and words to look for in chat, drawn on the timeline with their messages highlighted. Up to {MAX_VISIBLE}
+        layers show at once, besides the events.
+      </p>
+    {/if}
     {#if layers.error}<p class="error-text">{layers.error}</p>{/if}
     <!-- Editable once the saved layers are in, so an edit can't be lost to them or overwrite them. -->
     {#if !layers.loaded}
       {#if !layers.error}<p class="muted">Loading your layers…</p>{/if}
-    {:else}
+    {:else if chat}
       <section class="events" aria-label="Events">
         {#each EVENTS as event (event.kind)}
           {@const on = layers.events.includes(event.kind)}

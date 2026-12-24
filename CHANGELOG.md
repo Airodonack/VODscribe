@@ -118,6 +118,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - macOS 12 shows readable chat names. A name in a very light or very dark color could hardly be seen, and is now in the text's color.
   - Layers color their messages on macOS 12. A message a layer matched was tinted pink, whatever the layer's color.
   - Speakers' names are easier to read. With a VODscription, their colors were too light on the light theme and too dark on the dark one.
+  - Hidden marks can always be shown again. A video file had no Timeline button to do it with, and an edit's counted none.
   - Stopping a render keeps the last one. An edit rendered before showed as not rendered, without its video to drag out or show, until it was rendered again.
   - Stop ends a render asked twice. An edit asked to render again while it rendered went on after Stop, and its last video was replaced.
   - Renders fetch pieces added meanwhile. A piece put in an edit while its render was downloading video failed the render.
