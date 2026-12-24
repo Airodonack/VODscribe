@@ -205,6 +205,21 @@ fn a_requests_progress_is_within_it_and_the_page_hears_whose_it_is() {
     assert_eq!(heard.first(), Some(&json!([vod, id, Status::Transcribing, 0.0])), "{heard:?}");
 }
 
+/// worker.rs `reporter`: "A transcription's come a few at once, then none
+/// for a while: each is sent, or the page would go on showing the first."
+/// Here all three minutes come at once.
+#[test]
+fn the_page_hears_each_step_of_a_transcription_though_they_come_together() {
+    let app = transcribing();
+    let vod = file(&app, "Three minutes.mp4", 3.0);
+    ask(&app, vod, 0.0, None);
+    settled(&app, vod);
+    let heard = app.heard("vod-progress");
+    let steps: Vec<f64> =
+        heard.iter().filter(|e| e[2] == json!(Status::Transcribing)).map(|e| e[3].as_f64().unwrap()).collect();
+    assert_eq!(steps, [0.0, 60.0 / 180.0, 120.0 / 180.0, 1.0]);
+}
+
 /// 0.6.0: "Adding a VOD doesn't transcribe it." ("its row says "Not
 /// transcribed" until you click Transcribe there. One partly transcribed
 /// says how much"): once a request is done, the page hears the VOD's row as

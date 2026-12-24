@@ -636,7 +636,9 @@ pub(crate) fn let_audio_go(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// A progress reporter that throttles events and remembers the last value.
+/// A progress reporter that remembers the last value, and throttles a
+/// download's events. A transcription's come a few at once, then none for a
+/// while: each is sent, or the page would go on showing the first.
 /// The event says which request of which VOD, and its progress within it.
 fn reporter<'a>(
     app: &'a AppHandle,
@@ -648,7 +650,7 @@ fn reporter<'a>(
     move |status, p| {
         *progress = p;
         let now = Instant::now();
-        if status != last.0 || now - last.1 >= PROGRESS_INTERVAL {
+        if status != last.0 || status == Status::Transcribing || now - last.1 >= PROGRESS_INTERVAL {
             last = (status, now);
             crate::page::emit(app, "vod-progress", (vod_id, stretch_id, status, p));
         }
