@@ -16,7 +16,9 @@
 // - Linux (X11): the video inside a zip, open in an archive manager (File
 //   Roller before 43, Engrampa or Ark, lib/archives.mjs), which saves it
 //   where the app says once it's let go; where there's none, a stand-in that
-//   saves it the same way (XdndDirectSave). Then, where the document portal
+//   saves it the same way (XdndDirectSave). Then an unsaved image, which its
+//   editor offers that way too: it's never asked for, as the editor would
+//   hold it for saved. Then, where the document portal
 //   can run, a file from a stand-in for a sandboxed app, sent through the
 //   portal: it's a file on disk, so it's played where it is, as a file
 //   dropped from a file manager is, and nothing is received.
@@ -25,7 +27,7 @@
 // Linux; Explorer has no way to fail one, so Windows has no failure step.
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -40,6 +42,8 @@ const NAME = process.platform === "darwin" ? "promised landing.mp4" : "zipped la
 const SENT = "portal landing.mp4";
 /** The name of the video its app fails to give. */
 const MISSING = "missing landing.mp4";
+/** The name an image editor suggests for an image not saved yet. */
+const DOCUMENT = "Untitled.xcf";
 /** The names of the promise and the plain file dragged together (macOS). */
 const MIXED = { promised: "promised beside.mp4", plain: "plain beside.mp4" };
 
@@ -68,7 +72,10 @@ export default {
     }
     if (process.platform === "darwin") await promiseAndFile(app, ctx, work, received);
     await failedReceive(app, ctx, work, received);
-    if (process.platform === "linux") await fromSandbox(app, ctx, work, received);
+    if (process.platform === "linux") {
+      await documentRefused(app, ctx, work, received);
+      await fromSandbox(app, ctx, work, received);
+    }
   },
 };
 
@@ -186,9 +193,17 @@ async function fromArchiveManager(app, ctx, work) {
       throw e;
     });
     offered(app, ctx);
+    if (source.said) await stillUnsaved(source);
   } finally {
     source?.close();
   }
+}
+
+/** The stand-in's drag over, its file not held for saved: what the app is given to keep is the app's to let go of. */
+async function stillUnsaved(source) {
+  const said = () => source.said().find((l) => l.includes("drag ends")) ?? false;
+  const end = await until("the drag's end at its app", async () => said(), 30_000);
+  if (!end.endsWith("isn't saved")) throw new Error(`its app holds the file for saved: ${source.said().join(" | ")}`);
 }
 
 /** What the app said each drag offered, where it says (its builds for the tests, through the bridge). */
@@ -334,6 +349,27 @@ async function failedReceive(app, ctx, work, received) {
     await until("nothing of it left", () => left().length === 0, 10_000).catch(() => {
       throw new Error(`left in ${received}: ${left().join(", ")}`);
     });
+  } finally {
+    source.close();
+  }
+}
+
+/** Linux: an editor's document dragged over the window and let go: not asked for, so its app keeps it as unsaved. */
+async function documentRefused(app, ctx, work, received) {
+  const archives = await import("../lib/archives.mjs");
+  const no = archives.noStandIn();
+  if (no) return ctx.log(`no document dragged: ${no} for the stand-in`);
+  const document = path.join(work, DOCUMENT);
+  writeFileSync(document, "an image");
+  const source = await archives.openStandIn(app, ctx, "xds", document, work);
+  try {
+    await dragOntoLibrary(app, source.from);
+    await stillUnsaved(source);
+    const asked = source.said().filter((l) => l.includes("asked for"));
+    if (asked.length) throw new Error(`its app was asked for it: ${source.said().join(" | ")}`);
+    const left = inReceived(received).filter((f) => f.startsWith(".dragndrop-"));
+    if (left.length) throw new Error(`left in ${received}: ${left.join(", ")}`);
+    ctx.log("an unsaved image: refused, and still unsaved at its app");
   } finally {
     source.close();
   }

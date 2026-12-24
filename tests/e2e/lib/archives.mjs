@@ -225,6 +225,12 @@ TEXT = gdk.gdk_atom_intern(b"text/plain", 0)
 def window_of(ctx):
     return ctypes.pythonapi.PyCapsule_GetPointer(ctx.get_source_window().__gpointer__, None)
 
+# What XDS's property on the drag's window says: where to save, once the target has said.
+def told(ctx):
+    kind_, fmt, length, at = ctypes.c_void_p(), ctypes.c_int(), ctypes.c_int(), ctypes.c_void_p()
+    ok = gdk.gdk_property_get(window_of(ctx), XDS, TEXT, 0, 4096, 0, ctypes.byref(kind_), ctypes.byref(fmt), ctypes.byref(length), ctypes.byref(at))
+    return ctypes.string_at(at, length.value).decode() if ok and length.value else ""
+
 win = Gtk.Window(title=f"stand-in-{kind}")
 button = Gtk.Button(label=name)
 win.add(button)
@@ -236,17 +242,19 @@ def begin(w, ctx):
     if kind == "xds":
         gdk.gdk_property_change(window_of(ctx), XDS, TEXT, 8, 0, name.encode(), len(name.encode()))
 
+written = False
+
 def get(w, ctx, data, info, t):
+    global written
     say(f"asked for {data.get_target().name()}")
     if kind == "xds":
-        kind_, fmt, length, at = ctypes.c_void_p(), ctypes.c_int(), ctypes.c_int(), ctypes.c_void_p()
-        ok = gdk.gdk_property_get(window_of(ctx), XDS, TEXT, 0, 4096, 0, ctypes.byref(kind_), ctypes.byref(fmt), ctypes.byref(length), ctypes.byref(at))
-        uri = ctypes.string_at(at, length.value).decode() if ok else ""
+        uri = told(ctx)
         say(f"saving at {uri}")
         try:
             with open(path, "rb") as f, open(unquote(urlparse(uri).path), "wb") as out:
                 out.write(f.read())
             data.set(data.get_target(), 8, b"S")
+            written = True
         except OSError as e:
             say(f"couldn't: {e}")
             data.set(data.get_target(), 8, b"E")
@@ -264,9 +272,13 @@ def get(w, ctx, data, info, t):
     say(f"sent as transfer {key}")
     data.set(data.get_target(), 8, key.encode())
 
+# (An editor's document it has written, with its address left in the property, is saved: so XDS has it.)
+def end(w, ctx):
+    say("drag ends, its file " + ("counts as saved" if written and told(ctx) else "isn't saved"))
+
 button.connect("drag-begin", begin)
 button.connect("drag-data-get", get)
-button.connect("drag-end", lambda w, ctx: say("drag ends"))
+button.connect("drag-end", end)
 win.connect("destroy", Gtk.main_quit)
 win.show_all()
 Gtk.main()

@@ -2,11 +2,11 @@
 //! files its source saves for you.
 //!
 //! Call these on GTK's thread, from your widget's drag handlers: [`saves`]
-//! and [`items`] (and [`offers`]) in `drag-motion` to decide whether to take
-//! the drag, [`paths`] in `drag-data-received` if you ask for text/uri-list
-//! yourself, and [`receive`] in `drag-drop`, which asks the source for
-//! everything and hands you a [`Received`]; then [`fetch`] with the items you
-//! take.
+//! or [`may_save`], and [`items`] (and [`offers`]), in `drag-motion` to
+//! decide whether to take the drag, [`paths`] in `drag-data-received` if you
+//! ask for text/uri-list yourself, and [`receive`] in `drag-drop`, which asks
+//! the source for everything and hands you a [`Received`]; then [`fetch`]
+//! with the items you take.
 //!
 //! Four kinds of offer are read:
 //!
@@ -34,6 +34,12 @@
 //! one open, then gives each as an item with its own name and size. An XDS
 //! source that answers "F" (it can't write there) is asked for
 //! application/octet-stream instead, if it has it.
+//!
+//! XDS is made for an editor that saves its document into a file manager's
+//! window, and marks it saved. So refuse in `drag-motion` a file you wouldn't
+//! keep ([`may_save`]): its user would lose their work with your copy. And
+//! [`receive`] empties the source's property before the drag ends, which
+//! tells an editor that follows the protocol that its document isn't saved.
 //!
 //! Progress and cancel: the portal's files and the paths have nothing to
 //! fetch. A source saves in its own process, so that part has no progress
@@ -78,6 +84,9 @@ pub const ARK_PATH: &str = "application/x-kde-ark-dndextract-path";
 
 /// What an XDS source falls back to giving when it can't write ("F").
 const OCTET_STREAM: &str = "application/octet-stream";
+/// What the archive managers that save by XDS offer beside it, for drags
+/// between their own windows: File Roller, Engrampa.
+const ARCHIVE_MANAGERS: [&str; 2] = ["XdndFileRoller0", "XdndEngrampa0"];
 /// The XDS property's type, as the protocol names it.
 const TEXT_PLAIN: &str = "text/plain";
 /// How much of a file is copied at a time.
@@ -138,7 +147,33 @@ pub fn paths(data: &gtk::SelectionData) -> Option<Vec<PathBuf>> {
 /// (XDS on X11, or Ark's): files with no path yet, to be had through
 /// [`receive`].
 pub fn saves(context: &gdk::DragContext) -> bool {
-    direct_save_name(context).is_some() || (offers(context, ARK_SERVICE) && offers(context, ARK_PATH))
+    direct_save_name(context).is_some() || ark_offers(context)
+}
+
+/// Whether drag `context`'s source would save files for you ([`saves`]) that
+/// you may take, `takes` saying so by name. Refuse the drag in `drag-motion`
+/// if not: an editor that offers its document (GIMP an image, suggesting
+/// "Untitled.xcf") marks it saved once it has written it where you say, and
+/// closes it unasked, though your copy is all there is. An archive manager's
+/// drag always may: the name it suggests is nothing's ("xds.txt") or only the
+/// first file's.
+pub fn may_save(context: &gdk::DragContext, takes: impl Fn(&str) -> bool) -> bool {
+    ark_offers(context) || direct_save_name(context).is_some_and(|name| worth_asking(&formats(context), &name, takes))
+}
+
+/// Whether an XDS source that offers `formats` and suggests `name` may save a
+/// file you take (`takes`, by name).
+fn worth_asking(formats: &[String], name: &str, takes: impl Fn(&str) -> bool) -> bool {
+    takes(name) || of_archive_manager(formats)
+}
+
+/// Whether an XDS source that offers `formats` is an archive manager.
+fn of_archive_manager(formats: &[String]) -> bool {
+    formats.iter().any(|f| ARCHIVE_MANAGERS.contains(&f.as_str()))
+}
+
+fn ark_offers(context: &gdk::DragContext) -> bool {
+    offers(context, ARK_SERVICE) && offers(context, ARK_PATH)
 }
 
 /// The virtual files drag `context` offers before it's let go: its XDS offer,
@@ -232,7 +267,7 @@ pub fn receive(
     if direct_save_name(context).is_some() {
         return direct_save(context, time, stage, finish, done);
     }
-    if offers(context, ARK_SERVICE) && offers(context, ARK_PATH) {
+    if ark_offers(context) {
         return ark(context, time, stage, finish, done);
     }
     finish(false);
@@ -466,8 +501,8 @@ fn suggested_name(window: &gdk::Window) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Tells an XDS source's window `window` where to save: `uri`. False if it's
-/// gone (`suggested_name`).
+/// Tells an XDS source's window `window` where to save: `uri`, or, empty,
+/// that nothing is saved. False if it's gone (`suggested_name`).
 fn suggest_place(window: &gdk::Window, uri: &str) -> bool {
     let atom = gdk::Atom::intern;
     let uri = gdk::ChangeData::UChars(uri.as_bytes());
@@ -496,14 +531,21 @@ fn direct_save(
             let _ = std::fs::remove_dir(&dir);
             return Err(cant());
         }
-        Ok((dir, file))
+        Ok((window, dir, file))
     };
-    let (dir, file) = match named() {
+    let (window, dir, file) = match named() {
         Ok(named) => named,
         Err(why) => {
             finish(false);
             return done(Received::failed(why));
         }
+    };
+    // Emptied before the drag ends, whatever the answer was: an editor that
+    // finds its address there takes its document for saved, and what's saved
+    // here is yours, to move or let go of.
+    let finish = move |ok: bool| {
+        suggest_place(&window, "");
+        finish(ok)
     };
     let asked = context.clone();
     ask(context, DIRECT_SAVE, time, move |data| match answer(data) {
@@ -850,6 +892,30 @@ mod tests {
         assert_eq!(args.type_().as_str(), "(sa{sv})");
         assert_eq!(args.child_value(0).str(), Some("a-key"));
         assert_eq!(args.child_value(1).n_children(), 0);
+    }
+
+    /// `may_save`: "Refuse the drag in `drag-motion` if not: an editor that offers its document ...
+    /// marks it saved once it has written it": only one named as a file to take is asked for.
+    #[test]
+    fn an_editors_document_is_asked_for_only_if_it_is_a_file_to_take() {
+        let takes = |name: &str| name.ends_with(".mp4");
+        let editor = [DIRECT_SAVE, "image/png"].map(String::from);
+        assert!(worth_asking(&editor, "Day 3.mp4", takes));
+        for name in ["Untitled.xcf", "Untitled", "xds.txt"] {
+            assert!(!worth_asking(&editor, name, takes), "{name}");
+        }
+    }
+
+    /// `may_save`: "An archive manager's drag always may: the name it suggests is nothing's
+    /// ("xds.txt") or only the first file's."
+    #[test]
+    fn an_archive_managers_files_are_asked_for_whatever_name_it_suggests() {
+        for own in ["XdndFileRoller0", "XdndEngrampa0"] {
+            let offered = [own, DIRECT_SAVE].map(String::from);
+            for name in ["xds.txt", "notes.txt", "Season 1"] {
+                assert!(worth_asking(&offered, name, |_| false), "{own}: {name}");
+            }
+        }
     }
 
     /// `fresh_folder`: "A new empty folder inside `stage` (made if needed)", each one new.

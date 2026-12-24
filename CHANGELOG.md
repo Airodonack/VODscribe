@@ -312,6 +312,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Linux's file picker shows capital extensions. A video whose name ends in .MP4 or .MOV, as cameras write them, was hidden.
   - Removing deletes a dropped video's copy. A video received from another app and removed with its file could stay on this computer until the next start.
   - Dropped files save to network drives. On a Mac whose home folder is on one, a file from another app could be refused.
+  - Drags from GIMP keep your work. On Linux, an unsaved image dragged onto VODscribe was taken by GIMP as saved, though no copy was kept, so closing it lost it unasked.
   - Drags from closing apps are safe. On Linux, an app that closed as its file was dropped on VODscribe closed VODscribe too.
   - Play and transcription share one download. On sites without their own player, the video comes down once.
   - Changing quality starts a download over. A video partway in when its Storage quality changed, and carried on after, could come out broken.
