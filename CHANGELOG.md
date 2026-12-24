@@ -175,6 +175,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Paused requests show their whole waveform. A request paused or failed after its audio came showed levels only up to where it stopped.
   - VODscribe starts on a newer library. A library a later version changed no longer keeps it from opening, and it says what doesn't work.
   - Unreadable settings are kept, not overwritten. A damaged settings file is set aside beside your library, one that can't be read for now stays where it is, and VODscribe says so.
+  - New libraries never take old files. Start a new library, cut short by a crash, could leave the old one's videos and clips where the new one's replace them.
   - Unreadable layers are kept, not overwritten. Timeline layers that can't be read are set aside beside your library, and VODscribe says so.
   - Holding Backspace spares a layer's words. In the Timeline panel, held to clear a word being typed, it went on to delete those saved.
   - VODscribe starts with a damaged library. Damage past the start of the library's file kept its window from opening, or left the list empty; it now says so and can start a new one.

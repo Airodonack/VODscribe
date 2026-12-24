@@ -1426,7 +1426,10 @@ fn sqlite_code(e: &anyhow::Error) -> Option<rusqlite::ErrorCode> {
 /// All or nothing: if one can't be moved, what was goes back, and the
 /// error names a file another app has open (`in_use`), the one reason
 /// Windows refuses, or, if something couldn't go back, what's left set
-/// aside. Returns the folder its file went to.
+/// aside. Its file goes last, so killed partway, the next start finds the
+/// library still, and it can be set aside again: with that gone first, a new
+/// one was made among the old one's videos and clips. Returns the folder its
+/// file went to.
 pub fn set_aside(paths: &crate::Paths) -> Result<PathBuf> {
     set_aside_with(paths, &|from, to| std::fs::rename(from, to), &in_use)
 }
@@ -1450,15 +1453,14 @@ fn set_aside_with(
         name.push(suffix);
         PathBuf::from(name)
     };
-    let mut moves = vec![(paths.db(), aside.db())];
-    moves.extend(["-wal", "-shm"].map(|suffix| (side(&paths.db(), suffix), side(&aside.db(), suffix))));
+    let mut moves: Vec<_> = paths.library_files().into_iter().zip(aside.library_files()).collect();
     let copies = paths.db().parent().and_then(|dir| std::fs::read_dir(dir).ok());
     for entry in copies.into_iter().flatten().flatten() {
         if is_copy(&entry.file_name().to_string_lossy()) {
             moves.push((entry.path(), aside.db().with_file_name(entry.file_name())));
         }
     }
-    moves.extend(paths.library_files().into_iter().zip(aside.library_files()));
+    moves.extend(["-wal", "-shm", ""].map(|suffix| (side(&paths.db(), suffix), side(&aside.db(), suffix))));
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     // The file another app has open, if that's what stopped a move.
     let mut open = None;

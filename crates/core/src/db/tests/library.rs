@@ -55,6 +55,26 @@ fn a_broken_library_is_set_aside_not_deleted() {
     assert_eq!(date_of(1790632794), "2026-09-28");
 }
 
+/// Whenever the app is killed as it sets a library aside, the library's own
+/// file is there for the next start, which then makes no new one among what's
+/// left of it (db.rs `set_aside`: "Its file goes last").
+#[test]
+fn a_librarys_file_is_the_last_of_it_set_aside() {
+    let dir = crate::TempDir::new("set-aside-killed");
+    let paths = crate::Paths::new(dir.join("data"));
+    paths.ensure().unwrap();
+    std::fs::write(paths.db(), b"not a database").unwrap();
+    std::fs::write(dir.join("data/library.sqlite-wal"), b"wal").unwrap();
+    std::fs::create_dir_all(paths.clips()).unwrap();
+    std::fs::write(paths.clip_make(1, 1, "mp4"), b"a clip").unwrap();
+    let rename = |from: &Path, to: &Path| {
+        assert!(paths.db().is_file(), "gone with {} still there", from.display());
+        std::fs::rename(from, to)
+    };
+    let aside = crate::Paths::new(set_aside_with(&paths, &rename, &in_use).unwrap());
+    assert!(aside.db().is_file() && aside.clip_make(1, 1, "mp4").is_file() && !paths.db().exists());
+}
+
 /// A move that fails and then can't all go back says what's left in the
 /// set-aside folder, instead of asking to try again.
 #[test]
