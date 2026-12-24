@@ -1,7 +1,8 @@
 //! The specs of `mkv::written`: how far a Matroska file, whole or still being
-//! written, can be read, at once or look after look (`Reading`). The files are built
-//! here byte by byte, as ffmpeg lays them out; one test checks a file ffmpeg
-//! itself writes, where it's installed.
+//! written, can be read, at once or look after look (`Reading`); and of
+//! `mkv::length`: where one ends whose header doesn't say. The files are
+//! built here byte by byte, as ffmpeg lays them out and as a browser does; a
+//! test of each checks files ffmpeg itself writes, where it's installed.
 
 use super::*;
 use crate::testkit::real;
@@ -293,4 +294,115 @@ fn a_file_ffmpeg_writes_reads_as_far_as_is_whole() {
 
     std::fs::write(&half, &bytes[..200]).unwrap();
     assert_eq!(written(&half), None, "no cluster yet");
+}
+
+/// A cluster as a browser records it, of no known size: it ends where the
+/// next begins, or the file does.
+fn endless(at: u32, frames: &[(u8, i16)]) -> Vec<u8> {
+    let mut out = vec![0x1F, 0x43, 0xB6, 0x75, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+    out.extend(el(&[0xE7], &at.to_be_bytes()));
+    for &(track, offset) in frames {
+        out.extend(el(&[0xA3], &frame(track, offset)));
+    }
+    out
+}
+
+/// What `length` reads of a file holding `bytes`.
+fn ends(bytes: &[u8]) -> Option<f64> {
+    let dir = crate::TempDir::new("mkv-length");
+    let path = dir.join("recording.webm");
+    std::fs::write(&path, bytes).unwrap();
+    length(&path)
+}
+
+/// A browser's recording ends at its latest frame, whichever track's, and by
+/// its own scale (mkv.rs `length`: "When the last frame of Matroska file
+/// `path` is, in its seconds").
+#[test]
+fn a_browsers_recording_ends_at_its_latest_frame() {
+    let clusters = [endless(0, &[(1, 0), (2, 3)]), endless(5000, &[(1, 0), (2, 660), (1, 640), (2, 620)])];
+    assert_eq!(ends(&being_written(&[&[info(1_000_000)][..], &clusters].concat())), Some(5.66));
+    assert_eq!(ends(&being_written(&[&[info(100_000)][..], &clusters].concat())), Some(0.566));
+    assert_eq!(ends(&being_written(&clusters)), Some(5.66), "no scale: milliseconds");
+}
+
+/// A recording whose program was killed ends at the last frame there: in the
+/// cluster cut off, or in the one before if it holds none yet (mkv.rs
+/// `length`: "to its last cluster with a frame in it").
+#[test]
+fn a_recording_cut_off_ends_at_the_last_frame_there() {
+    let mut file = being_written(&[info(1_000_000), cluster(0, &[(1, 0)]), cluster(1000, &[(1, 0), (1, 500)])]);
+    assert_eq!(ends(&file), Some(1.5));
+    let last = cluster(2000, &[(1, 0), (1, 250), (1, 500)]);
+    file.extend(&last[..11]);
+    assert_eq!(ends(&file), Some(1.5), "its time, and no frame yet");
+    // A frame is 7 bytes: the second is there, the third isn't.
+    file.extend(&last[11..last.len() - 7]);
+    assert_eq!(ends(&file), Some(2.25));
+}
+
+/// The bytes a cluster begins with, by chance in a picture's, are no cluster
+/// (mkv.rs `length`: "no frame follows them").
+#[test]
+fn a_clusters_first_bytes_in_a_picture_are_no_cluster() {
+    let mut last = endless(3000, &[(1, 0)]);
+    let mut picture = frame(1, 40);
+    picture.extend([0x1F, 0x43, 0xB6, 0x75, 0x00, 0x00, 0xA3, 0x12, 0x1F, 0x43, 0xB6, 0x75]);
+    last.extend(el(&[0xA3], &picture));
+    assert_eq!(ends(&being_written(&[info(1_000_000), endless(0, &[(1, 0)]), last])), Some(3.04));
+}
+
+/// The last cluster is found however far back it begins, and where the parts
+/// the file is read in meet (mkv.rs `length`: "With what an ID begun in it
+/// needs of the part after it").
+#[test]
+fn the_last_cluster_is_found_where_two_parts_read_meet() {
+    let before = [info(1_000_000), endless(0, &[(1, 0)])];
+    // A frame that ends the file, sized so that the cluster begins this many
+    // bytes before the last MiB: its four first bytes in one part, the other, or both.
+    for early in 0..6 {
+        let mut last = endless(7000, &[]);
+        let mut picture = frame(1, 5);
+        // The block's ID and its size (8 bytes) before it.
+        picture.resize((1 << 20) + early - last.len() - 9, 0);
+        last.extend(el(&[0xA3], &picture));
+        assert_eq!(last.len(), (1 << 20) + early);
+        assert_eq!(ends(&being_written(&[&before[..], &[last]].concat())), Some(7.005), "{early} bytes before");
+    }
+}
+
+/// A file that isn't Matroska, isn't there, or holds no frame, ends nowhere
+/// (mkv.rs `length`: "None if it isn't Matroska, or holds no frame").
+#[test]
+fn what_holds_no_frame_ends_nowhere() {
+    assert_eq!(ends(b"not matroska at all"), None);
+    assert_eq!(ends(b""), None);
+    assert_eq!(ends(&being_written(&[info(1_000_000)])), None);
+    assert_eq!(ends(&being_written(&[info(1_000_000), endless(2000, &[])])), None);
+    let dir = crate::TempDir::new("mkv-length-none");
+    assert_eq!(length(&dir.join("missing.mkv")), None);
+}
+
+/// A file ffmpeg writes where it can't go back to its header (down a pipe, as
+/// it's left when killed) ends where it does, as long as its header doesn't
+/// say (mkv.rs's module doc). Skipped where ffmpeg isn't installed.
+#[test]
+fn a_file_ffmpeg_couldnt_finish_ends_where_it_does() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("mkv-piped");
+    let piped = dir.join("piped.mkv");
+    let ok = std::process::Command::new(&ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=20"])
+        .args(["-f", "lavfi", "-i", "sine=duration=20", "-c:v", "mpeg4", "-c:a", "aac", "-f", "matroska", "pipe:1"])
+        .stdout(File::create(&piped).unwrap())
+        .status();
+    assert!(ok.unwrap().success());
+    let said = std::process::Command::new(&ffmpeg).arg("-i").arg(&piped).output().unwrap().stderr;
+    assert!(String::from_utf8_lossy(&said).contains("Duration: N/A"), "its header says how long it is");
+    let all = length(&piped).unwrap();
+    assert!((19.9..=20.1).contains(&all), "{all}");
+    let bytes = std::fs::read(&piped).unwrap();
+    std::fs::write(&piped, &bytes[..bytes.len() / 2]).unwrap();
+    let half = length(&piped).unwrap();
+    assert!((6.0..14.0).contains(&half), "{half}");
 }

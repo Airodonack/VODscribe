@@ -327,6 +327,22 @@ fn a_vod_opened_on_a_longer_video_kept_is_as_long_as_that() {
     assert_eq!(told["duration"], 60.6);
 }
 
+/// A recording whose header doesn't say how long it is (a browser's, one
+/// whose program was killed) opens and plays to its end (core local.rs
+/// `length`), whether its row says how long it is or not.
+#[test]
+fn a_recording_that_doesnt_say_its_length_plays() {
+    let app = TestApp::new();
+    app.with_screen();
+    let mut media = Media { no_length: true, container: "matroska".into(), ..Media::video(60.0) };
+    media.video.iter_mut().for_each(|v| (v.width, v.height) = (32, 18));
+    let vod = app.add_file("Recording.webm", &media);
+    let opened = open(&app, vod.id, 59.0, false);
+    assert_eq!(opened["duration"], 60.0);
+    assert_eq!(opened["status"]["time"], 59.0);
+    assert_eq!(app.screen().frame_shown(), 1770, "the frame at 0:59");
+}
+
 /// A file that isn't where it was (moved, renamed, or its drive unplugged) is
 /// said to be gone when it's opened, not to hold nothing (player.rs
 /// `player_open`: "Fails … if the file isn't where it was, saying so: to

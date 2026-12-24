@@ -749,6 +749,21 @@ fn sound_alone_in_a_videos_file_type_is_added_as_sound() {
     assert_eq!(audio_only, [("Call", true), ("Call", true), ("Call", true), ("Call", true), ("Film", false)]);
 }
 
+/// A recording whose header doesn't say how long it is (a browser's, one
+/// whose program was killed) is added with its length, which the player, a cut
+/// and an edit go by (core local.rs `length`).
+#[test]
+fn a_recording_that_doesnt_say_its_length_is_added_with_it() {
+    let app = TestApp::new();
+    let recorded = |media: Media| Media { no_length: true, container: "matroska".into(), ..media };
+    let (_dir, film) = user_files(&["Recording.webm"], &recorded(Media::video(60.0)));
+    let (_other, sound) = user_files(&["Call.webm"], &recorded(Media::sound(90.0)));
+    let added = add_files(&app, &[film, sound].concat());
+    assert_eq!(added.errors, Vec::<String>::new());
+    let rows: Vec<_> = added.vods.iter().map(|v| (v.info.duration, v.audio_only)).collect();
+    assert_eq!(rows, [(Some(60.0), false), (Some(90.0), true)]);
+}
+
 /// The file picker offers the extensions VODscribe plays, and a file of each
 /// is added (vods.rs `media_extensions`: "The file extensions VODscribe
 /// accepts, for the file picker"). Decided for 0.7.4: the test pins

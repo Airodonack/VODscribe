@@ -23,7 +23,7 @@ use vodscribe_player::timeline::Timeline;
 use crate::AppHandle;
 use crate::history::Doc;
 use crate::jobs::Jobs;
-use crate::{AppState, thumbnails};
+use crate::{AppState, emit_vod, thumbnails};
 
 /// How long a deletion waits for a storyboard's batch to end (`Storyboards::let_go`):
 /// a batch of a big file on a slow computer takes a few seconds.
@@ -71,7 +71,10 @@ impl Storyboards {
     /// crash) left unmade.
     pub(crate) fn run(&self, app: AppHandle) -> anyhow::Result<()> {
         let sweeping = app.clone();
-        self.jobs.run("storyboards", move |id, stop| make(&app, id, stop))?;
+        self.jobs.run("storyboards", move |id, stop| {
+            learn_length(&app, id);
+            make(&app, id, stop);
+        })?;
         let thread = std::thread::Builder::new().name("storyboards-sweep".into()).spawn(move || sweep(&sweeping))?;
         #[cfg(test)]
         {
@@ -182,6 +185,23 @@ fn files_of(app: &AppHandle, vod_id: i64) -> Vec<PathBuf> {
 fn made(file: &Path, source: &Path) -> bool {
     let Ok(fingerprint) = Fingerprint::of(source) else { return true };
     Storyboard::open(file).is_ok_and(|b| b.of(&fingerprint) && b.complete() && !b.older())
+}
+
+/// How long VOD `id`, a file, is, if its row doesn't say: one added by a
+/// version that couldn't tell where a recording without a length ends
+/// (`local::media`). Without it, it goes in no edit whole, and its picture and
+/// its storyboard aren't made.
+fn learn_length(app: &AppHandle, id: i64) {
+    let state = app.state::<AppState>();
+    let vod = state.db.lock().unwrap().vod(id).ok().flatten();
+    let Some(file) = vod.filter(|v| v.info.duration.is_none()).and_then(|v| v.source_path) else { return };
+    let Some(ffmpeg) = tools::find_ffmpeg(&state.paths.bin()) else { return };
+    let Ok(media) = vodscribe_core::local::media(&ffmpeg, Path::new(&file)) else { return };
+    let Some(length) = media.duration else { return };
+    let db = state.db.lock().unwrap();
+    if db.set_length(id, length, media.picture.is_some()).unwrap_or(false) {
+        let _ = emit_vod(app, &db, id);
+    }
 }
 
 /// The job: VOD `id`'s files' storyboards made, its own file's picture (a

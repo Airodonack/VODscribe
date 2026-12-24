@@ -51,6 +51,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.
   - Huge windows no longer crash VODscribe. A picture more than 8192 pixels wide or tall, as in a window across several 4K monitors, closed it.
   - Driver updates no longer freeze video. On Windows, once the graphics driver had restarted, the player showed one still, with the sound going on, until VODscribe was started again.
+  - Recordings without a length open. One from a browser, or from a program that was closed or crashed while recording, couldn't be played, cut or put in an edit.
   - Recordings without picture play as sound. A browser's or a call's in a .webm, .mp4, .mkv or .mov file, with no video in it, neither played nor made clips.
   - Missing files say they're missing. A video moved, renamed or on an unplugged drive was said to have no picture and no sound when opened.
   - Drag pictures show the right frame. The picture of a stretch dragged from a .ts file could be from seconds later.

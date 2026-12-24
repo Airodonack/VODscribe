@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 /// How a fake media file begins.
 const MAGIC: &str = "FAKE MEDIA\n";
 
+/// How a real Matroska file begins (EBML), as one with `no_length` does.
+const MATROSKA: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
+
 /// What a fake media file holds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Media {
@@ -30,6 +33,12 @@ pub struct Media {
     /// What it's a cut of: the first file or link of the chain it was cut
     /// from, and the second of that its own 0 is. None for one made whole.
     pub cut_from: Option<(String, f64)>,
+    /// Its header doesn't say how long it is, as that of a browser's
+    /// recording or of one whose program was killed. It's a real Matroska file
+    /// around the same few lines, its one frame at its end, so the app finds
+    /// there how long it is (`mkv::length`).
+    #[serde(default)]
+    pub no_length: bool,
 }
 
 /// A fake file's picture.
@@ -73,6 +82,7 @@ impl Media {
             audio: Some("aac".into()),
             container: "mp4".into(),
             cut_from: None,
+            no_length: false,
         }
     }
 
@@ -92,7 +102,17 @@ impl Media {
     /// What its file holds, as `write` writes it: for a file given another
     /// way (a drop's bytes).
     pub fn to_bytes(&self) -> Vec<u8> {
-        format!("{MAGIC}{}\n", serde_json::to_string(self).unwrap()).into_bytes()
+        let said = format!("{MAGIC}{}\n", serde_json::to_string(self).unwrap()).into_bytes();
+        if !self.no_length {
+            return said;
+        }
+        // An empty header, a segment of no known size, and a cluster at the
+        // end's time (in milliseconds) with a frame of track 1.
+        let at = ((self.duration * 1000.0).round() as u32).to_be_bytes();
+        let segment = [0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        let cluster =
+            [0x1F, 0x43, 0xB6, 0x75, 0x8C, 0xE7, 0x84, at[0], at[1], at[2], at[3], 0xA3, 0x84, 0x81, 0, 0, 0x80];
+        [&MATROSKA[..], &[0x80], &segment, &cluster, &said].concat()
     }
 
     /// As much of a real Matroska file as `mkv::written` reads: a header, and
@@ -109,9 +129,9 @@ impl Media {
     /// The fake media file at `path`; None if there's none, or it isn't one.
     pub fn read(path: &Path) -> Option<Self> {
         let bytes = std::fs::read(path).ok()?;
-        let real = Media::matroska_to(0.0);
-        let begins = if bytes.starts_with(&real[..4]) { real.len() } else { 0 };
-        let text = std::str::from_utf8(bytes.get(begins..)?).ok()?.strip_prefix(MAGIC)?;
+        let begins = |at: usize| bytes[at..].starts_with(MAGIC.as_bytes());
+        let at = if bytes.starts_with(&MATROSKA) { (0..bytes.len()).find(|&at| begins(at))? } else { 0 };
+        let text = std::str::from_utf8(&bytes[at..]).ok()?.strip_prefix(MAGIC)?;
         serde_json::from_str(text).ok()
     }
 
@@ -125,9 +145,12 @@ impl Media {
         };
         let total = (self.duration.max(0.0) * 100.0).round() as u64;
         let (h, m, s, cs) = (total / 360_000, total / 6000 % 60, total / 100 % 60, total % 100);
-        let mut text = format!(
-            "Input #0, {demuxer}, from '{path}':\n  Duration: {h:02}:{m:02}:{s:02}.{cs:02}, start: 0.000000, bitrate: 6192 kb/s\n"
-        );
+        let (length, rate) = match self.no_length {
+            true => ("N/A".to_string(), "N/A"),
+            false => (format!("{h:02}:{m:02}:{s:02}.{cs:02}"), "6192 kb/s"),
+        };
+        let mut text =
+            format!("Input #0, {demuxer}, from '{path}':\n  Duration: {length}, start: 0.000000, bitrate: {rate}\n");
         let mut stream = 0;
         if let Some(v) = &self.video {
             text += &format!(

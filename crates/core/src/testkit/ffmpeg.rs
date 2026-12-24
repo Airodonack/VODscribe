@@ -367,7 +367,7 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
         None => (inputs[0].path.clone(), inputs[0].seek + skip),
     };
     let container = run.after("-f").unwrap_or_else(|| "mp4".into());
-    let made = Media { duration, video, audio, container, cut_from: Some(cut_from) };
+    let made = Media { duration, video, audio, container, cut_from: Some(cut_from), no_length: false };
 
     let progress = run.after("-progress").as_deref() == Some("pipe:1");
     let us = |fraction: f64| (duration * fraction * 1e6).round() as u64;

@@ -403,6 +403,24 @@ fn the_app_reads_a_file_but_never_changes_it() {
 
 // ---------------------------------------------------------------- lengths
 
+/// A recording whose header doesn't say how long it is, as a browser's or one
+/// whose program was killed, is as long as it goes on (core local.rs,
+/// `length`: "for a Matroska file whose header doesn't say, by where it
+/// ends"), counted from its first timestamp, the app's 0.
+#[test]
+fn a_recording_that_doesnt_say_its_length_is_as_long_as_it_goes_on() {
+    let pc = Computer::new("local-no-length");
+    let path = pc.file("Recording.webm", &Media { no_length: true, ..Media::video(3723.5) });
+    assert_eq!(pc.probe(&path).unwrap().duration, Some(3723.5));
+    assert_eq!(media(pc.ffmpeg(), &path).unwrap().duration, Some(3723.5));
+    let details = |start: &str| format!("  Duration: N/A, start: {start}, bitrate: N/A\n");
+    assert_eq!(length_said(&details("3600.000000"), &path), Some(123.5));
+    assert_eq!(length_said(&details("-0.500000"), &path), Some(3724.0));
+    assert_eq!(length_said("  Duration: N/A, bitrate: N/A\n", &path), Some(3723.5), "no start either");
+    // None to find: not Matroska.
+    assert_eq!(length_said(&details("0.000000"), &pc.file("a.flac", &Media::sound(3.0))), None);
+}
+
 /// A file's length is "as ffmpeg reads it": its details' "Duration" in
 /// hours, minutes and seconds, or none where ffmpeg says N/A (core local.rs,
 /// `Media::duration`, `probe`).

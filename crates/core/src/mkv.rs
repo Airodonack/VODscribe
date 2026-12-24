@@ -2,10 +2,11 @@
 //! Footage sections download as Matroska (`fetch::Wanted::Section`), which
 //! ffmpeg writes a cluster at a time, each with its size, so what's there of
 //! one can be read, up to its last whole cluster, while the rest comes in.
+//! And where one ends whose header doesn't say (`length`).
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 const EBML: u32 = 0x1A45_DFA3;
@@ -211,6 +212,69 @@ impl Reader {
         }
         Some(())
     }
+}
+
+/// How far from its end a file's last cluster is looked for (`length`): one
+/// begins every few seconds, or every few MB.
+const SEARCHED: u64 = 64 << 20;
+
+/// When the last frame of Matroska file `path` is, in its seconds: how long
+/// it plays, where its header doesn't say. That's written once a recording
+/// ends: never by a browser, nor by a program that was killed (what .mkv is
+/// recorded to for). Read from its end back, to its last cluster with a frame
+/// in it, as reading all of a long recording would take minutes. None if it
+/// isn't Matroska, or holds no frame.
+pub fn length(path: &Path) -> Option<f64> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut r = Reader { inner: BufReader::with_capacity(64 << 10, File::open(path).ok()?), pos: 0, len };
+    let (id, size) = r.header()?;
+    if id != EBML {
+        return None;
+    }
+    r.skip(size?)?;
+    if r.header()?.0 != SEGMENT {
+        return None;
+    }
+    // Its info comes before its clusters.
+    let mut scale = None;
+    let clusters = loop {
+        let at = r.pos;
+        let (id, size) = r.header()?;
+        if id == CLUSTER {
+            break at;
+        }
+        let end = r.pos + size?;
+        if id == INFO {
+            r.info(end, &mut scale)?;
+        }
+        r.to(end)?;
+    };
+    let id = CLUSTER.to_be_bytes();
+    let mut end = len;
+    while end > clusters && len - end < SEARCHED {
+        let from = end.saturating_sub(1 << 20).max(clusters);
+        // With what an ID begun in it needs of the part after it, read before.
+        let mut part = vec![0; ((end + 3).min(len) - from) as usize];
+        file.seek(SeekFrom::Start(from)).ok()?;
+        file.read_exact(&mut part).ok()?;
+        for at in (0..part.len().saturating_sub(3)).rev().filter(|&at| part[at..at + 4] == id) {
+            // Its frames, up to where the file is cut off or something else
+            // follows: a browser's doesn't say its size. By chance those four
+            // bytes can be a picture's: no frame follows them.
+            let mut last = HashMap::new();
+            r.to(from + at as u64)?;
+            if let Some((_, size)) = r.header() {
+                let end = size.map_or(len, |size| (r.pos + size).min(len));
+                let _ = r.cluster(end, &mut last);
+            }
+            if let Some(latest) = last.values().max() {
+                return Some(*latest as f64 * scale.unwrap_or(1_000_000) as f64 / 1e9);
+            }
+        }
+        end = from;
+    }
+    None
 }
 
 #[cfg(test)]

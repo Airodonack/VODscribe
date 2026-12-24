@@ -2807,6 +2807,15 @@ impl Db {
         Ok(())
     }
 
+    /// Records how long VOD `id` is, whose length wasn't known, as its file
+    /// says now; whether it wasn't. If the file has a `picture`, it's not
+    /// known any more to have none (`thumb`): without a length none was taken.
+    pub fn set_length(&self, id: i64, length: f64, picture: bool) -> Result<bool> {
+        let sql = "UPDATE vods SET duration = ?2, thumb = CASE WHEN ?3 THEN nullif(thumb, '') ELSE thumb END
+                   WHERE id = ?1 AND duration IS NULL";
+        Ok(self.conn.execute(sql, params![id, length, picture])? > 0)
+    }
+
     /// The id the next VOD added is given (`MIGRATE_V14`): no VOD of this
     /// library, there or removed, has had one as high.
     pub fn next_vod_id(&self) -> Result<i64> {

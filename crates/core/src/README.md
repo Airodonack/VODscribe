@@ -71,7 +71,7 @@ One module per subject.
 - [`sources`](sources): its tests.
 - `kept.rs`: the stretches kept of VODs removed with their videos, found again for undo, redo and paste.
 - [`kept`](kept): its tests.
-- `mkv.rs`: how much of a Matroska file still being written is whole.
+- `mkv.rs`: how much of a Matroska file still being written is whole, and where one ends whose header doesn't say.
 - [`mkv`](mkv): its tests.
 - `mp4.rs`: how far before a time an MP4 file has to be read from for its frame.
 - [`mp4`](mp4): its tests.

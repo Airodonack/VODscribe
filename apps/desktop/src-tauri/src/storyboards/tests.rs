@@ -712,6 +712,31 @@ fn a_picture_there_or_known_to_be_none_is_not_taken_again() {
     assert!(app.paths().source_thumb(&again).is_file(), "{again}");
 }
 
+/// A recording added when the app couldn't tell how long it is, its header
+/// not saying, gets its length once its storyboard is asked for, as each start
+/// does, and with it its storyboard and its picture (storyboards.rs
+/// `learn_length`: "How long VOD `id`, a file, is, if its row doesn't say").
+/// One of sound alone is known for that.
+#[test]
+fn a_recording_added_without_its_length_gets_it_with_its_picture() {
+    let app = TestApp::new();
+    let recorded = |media: Media| Media { no_length: true, container: "matroska".into(), ..media };
+    let film = app.add_file("Recording.webm", &recorded(Media::video(60.0)));
+    let call = app.add_file("Call.webm", &recorded(Media::sound(90.0)));
+    let beside = vodscribe_core::testkit::library::beside(&app.paths().db());
+    beside.execute_batch("UPDATE vods SET duration = NULL, thumb = ''").unwrap();
+    let row = |id| app.db().vod(id).unwrap().unwrap();
+    assert!(!row(film.id).audio_only && !row(call.id).audio_only, "not known yet");
+    for id in [film.id, call.id] {
+        app.state().storyboards.push(id);
+    }
+    eventually("the queue is done", || storyboards_idle(&app));
+    assert_eq!((row(film.id).info.duration, row(film.id).audio_only), (Some(60.0), false));
+    assert!(row(film.id).thumb.is_some_and(|name| app.paths().source_thumb(&name).is_file()), "its picture");
+    assert_eq!((row(call.id).info.duration, row(call.id).audio_only), (Some(90.0), true));
+    assert!(app.heard("vod").iter().any(|v: &Value| v["id"] == film.id && v["duration"] == 60.0), "the page was told");
+}
+
 /// A VOD whose video was deleted is asked for again, for what's left of it
 /// (storyboards.rs `forget_gone`: "what's still here of it is made on"), the
 /// queue holding it once, whatever else waits.

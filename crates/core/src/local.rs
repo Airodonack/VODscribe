@@ -128,7 +128,7 @@ pub fn probe(ffmpeg: &Path, path: &Path) -> Result<VodInfo> {
         channel: None,
         channel_login: None,
         channel_url: None,
-        duration: streams.duration,
+        duration: length_said(&details, &path),
         thumbnail: (!streams.picture).then(String::new),
         published: None,
         started_at: None,
@@ -195,7 +195,7 @@ pub struct Media {
     /// Its first video stream's size and frame rate, if it has a picture.
     pub picture: Option<Picture>,
     pub audio: bool,
-    /// Its length in seconds, as ffmpeg reads it.
+    /// Its length in seconds (`length`).
     pub duration: Option<f64>,
 }
 
@@ -285,7 +285,7 @@ pub fn media(ffmpeg: &Path, path: &Path) -> Result<Media> {
     if seeks_late(path) {
         COPIES.lock().unwrap().insert(path.to_path_buf(), (version, can_copy(&details)));
     }
-    Ok(parse_media(&details))
+    Ok(Media { duration: length_said(&details, path), ..parse_media(&details) })
 }
 
 fn parse_media(details: &str) -> Media {
@@ -313,6 +313,19 @@ fn parse_media(details: &str) -> Media {
         })
     });
     Media { picture, audio: streams().any(|l| l.contains(": Audio: ")), duration: parse_streams(details).duration }
+}
+
+/// How long `path` is, by ffmpeg's `details` of it; for a Matroska file whose
+/// header doesn't say, by where it ends (`mkv::length`). Of the others the app
+/// takes ffmpeg works it out, but for a FLAC file sent down a pipe as it was
+/// made.
+fn length_said(details: &str, path: &Path) -> Option<f64> {
+    parse_streams(details).duration.or_else(|| {
+        // The app's 0 is the file's first timestamp (`seek`).
+        let said = details.lines().find_map(|l| l.trim().strip_prefix("Duration: N/A, start: "));
+        let start = said.and_then(|rest| rest.split(',').next()?.parse::<f64>().ok()).unwrap_or(0.0);
+        Some(crate::mkv::length(path)? - start).filter(|length| *length > 0.0)
+    })
 }
 
 /// How far a stream's display matrix turns it, in degrees, in what ffmpeg
