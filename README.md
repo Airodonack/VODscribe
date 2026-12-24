@@ -75,7 +75,7 @@ VODscribe is a Tauri 2 app: a Svelte 5 page in the system's web view, a Rust she
 - [`tests`](tests): the end-to-end harness.
 - [`third_party`](third_party): patched copies of crates.
 - [`tools`](tools): the speech model's export.
-- [`packaging`](packaging): notes for packagers.
+- [`packaging`](packaging): notes for packagers, and an Arch Linux package, not published yet.
 - [`licenses`](licenses): what the third-party notices are made from.
 - [`.github`](.github): CI workflows, Dependabot and the issue forms.
 - [`.githooks`](.githooks): checks before a commit.

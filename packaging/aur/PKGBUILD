@@ -1,0 +1,55 @@
+# Maintainer: Airodonack <support at vodscribe dot com>
+pkgname=vodscribe-bin
+pkgver=0.7.3
+pkgrel=1
+pkgdesc='Searchable transcripts and clips of Kick, Twitch, YouTube and other VODs'
+arch=('x86_64')
+url='https://vodscribe.com'
+license=('FSL-1.1-ALv2')
+depends=(
+  'alsa-lib'
+  'cairo'
+  'dbus'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gst-libav'
+  'gst-plugins-bad'
+  'gst-plugins-base'
+  'gst-plugins-good'
+  'gtk3'
+  'hicolor-icon-theme'
+  'libglvnd'
+  'libgcc'
+  'libsoup3'
+  'libstdc++'
+  'libx11'
+  'libxfixes'
+  'vulkan-icd-loader'
+  'wayland'
+  'webkit2gtk-4.1'
+  'xdg-utils'
+)
+optdepends=(
+  'ffmpeg: used instead of downloading one at setup'
+  'nvidia-utils: transcription on an NVIDIA graphics card'
+)
+provides=('vodscribe')
+conflicts=('vodscribe')
+options=('!strip' '!debug')
+source=(
+  "https://dl.vodscribe.com/releases/$pkgver/VODscribe-$pkgver-linux-x64.deb"
+  "LICENSE-$pkgver.md::https://raw.githubusercontent.com/Airodonack/VODscribe/v$pkgver/LICENSE.md"
+)
+sha256sums=(
+  'bd2b9a1a32cef9bd021cded370997ffc8b98f414458a2a2e702351ffce5fa397'
+  '9743dc9f8644b5e02f63058a95966964f01e4b7fc7478a0ff91cc64b536e6cef'
+)
+
+package() {
+  bsdtar -xf data.tar.gz -C "$pkgdir"
+  # The program is the .deb's, which offers its own updates and would install
+  # them with dpkg. This turns that off, and Settings names the AUR instead.
+  echo 'the AUR' > "$pkgdir/usr/lib/vodscribe/updates-from"
+  install -Dm644 "LICENSE-$pkgver.md" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.md"
+}

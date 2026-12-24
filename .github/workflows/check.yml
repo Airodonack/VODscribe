@@ -68,6 +68,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # The workflow files parse as workflows (after pnpm install: the checker needs the yaml package; a dropped indent ran no Checks job at all once).
       - run: node scripts/check-workflows.mjs
+      # The Arch package's files against each other, the changelog and the app.
+      - run: node scripts/check-linux-packages.mjs
+      - run: node --test scripts/check-linux-packages.test.mjs
+      # (makepkg reads a PKGBUILD's variables, and gives it srcdir and pkgdir.)
+      - run: shellcheck --shell=bash --exclude=SC2034,SC2154 packaging/aur/PKGBUILD
       - run: pnpm lint
       - run: pnpm check
       # Our copy of Tauri's installer template still matches the CLI in use.

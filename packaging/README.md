@@ -2,6 +2,10 @@
 
 For those who package VODscribe beyond the .deb and .rpm that Tauri's bundler makes.
 
+- [`aur`](aur): `vodscribe-bin` for Arch Linux, made from the released .deb. Not published.
+
+`node scripts/check-linux-packages.mjs` checks these files against the rest of the repository; the Checks workflow runs it.
+
 ## Turning the app's updates off
 
 The released program offers its own updates and installs them itself, with `dpkg` or `rpm` on Linux. A package that something else updates turns that off by adding one file, `updates-from`, to the app's folder:
