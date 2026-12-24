@@ -42,10 +42,14 @@ export function pressLetsGoOfText(target: Place | null, focused: Focused | null)
 }
 
 /** Escape in a text field (`target`, the key's): the field lets go of the
- *  focus. True if it did. */
-export function escapeLetsGoOfText(e: { key: string; target: unknown; defaultPrevented: boolean }): boolean {
+ *  focus and keeps its words, as the key's default would empty a search box
+ *  without an input event to say so. True if it did. */
+export function escapeLetsGoOfText(
+  e: Pick<KeyboardEvent, "key" | "defaultPrevented" | "preventDefault"> & { target: unknown },
+): boolean {
   const field = e.target as Focused | null;
   if (e.key !== "Escape" || e.defaultPrevented || !isTextField(field)) return false;
+  e.preventDefault();
   field.blur();
   return true;
 }

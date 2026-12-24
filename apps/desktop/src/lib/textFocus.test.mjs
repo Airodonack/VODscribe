@@ -23,6 +23,15 @@ function element(within, type) {
   return el;
 }
 
+/**
+ * `key` pressed in `target`, which some other handler `took` already or not.
+ * @param {string} key @param {unknown} target @param {boolean} [took]
+ */
+const press = (key, target, took = false) => {
+  const e = { key, target, defaultPrevented: took, preventDefault: () => void (e.defaultPrevented = true) };
+  return e;
+};
+
 // Source: textFocus.ts header; 0.7.1 Fixes ("Search lets go of the keys.").
 test("a press on the timeline lets go of the search box, and the keys are the timeline's", () => {
   const search = element([AREAS, ".toolbar", "input"], "search");
@@ -64,12 +73,24 @@ test("a press in the toolbar, on another field, in a dialog or a menu keeps the 
 // Source: textFocus.ts `escapeLetsGoOfText`.
 test("Escape in a field lets go of it, unless the field took it", () => {
   const search = element([AREAS, ".toolbar", "input"], "search");
-  assert.equal(escapeLetsGoOfText({ key: "a", target: search, defaultPrevented: false }), false);
-  assert.equal(escapeLetsGoOfText({ key: "Escape", target: search, defaultPrevented: true }), false);
+  assert.equal(escapeLetsGoOfText(press("a", search)), false);
+  assert.equal(escapeLetsGoOfText(press("Escape", search, true)), false);
   assert.equal(search.focused, true);
-  assert.equal(escapeLetsGoOfText({ key: "Escape", target: search, defaultPrevented: false }), true);
+  assert.equal(escapeLetsGoOfText(press("Escape", search)), true);
   assert.equal(search.focused, false);
-  assert.equal(escapeLetsGoOfText({ key: "Escape", target: element([AREAS]), defaultPrevented: false }), false);
+  assert.equal(escapeLetsGoOfText(press("Escape", element([AREAS]))), false);
+});
+
+// Source: textFocus.ts `escapeLetsGoOfText` ("keeps its words, as the key's
+// default would empty a search box without an input event to say so").
+test("Escape in the search box leaves its words, a letter's default is the box's", () => {
+  const search = element([AREAS, ".toolbar", "input"], "search");
+  const letter = press("a", search);
+  escapeLetsGoOfText(letter);
+  assert.equal(letter.defaultPrevented, false);
+  const escape = press("Escape", search);
+  escapeLetsGoOfText(escape);
+  assert.equal(escape.defaultPrevented, true);
 });
 
 // Source: textFocus.ts `pressLetsGoOfText` ("or a slider").
@@ -100,9 +121,9 @@ test("a text input, a textarea and an editable element are text fields; a button
 
 test("Escape in a checkbox or a plain element keeps the focus", () => {
   const box = element(["input"], "checkbox");
-  assert.equal(escapeLetsGoOfText({ key: "Escape", target: box, defaultPrevented: false }), false);
+  assert.equal(escapeLetsGoOfText(press("Escape", box)), false);
   assert.equal(box.focused, true);
-  assert.equal(escapeLetsGoOfText({ key: "Escape", target: null, defaultPrevented: false }), false);
+  assert.equal(escapeLetsGoOfText(press("Escape", null)), false);
 });
 
 test("a press with no target lets go of nothing, and a field focused stays so", () => {
