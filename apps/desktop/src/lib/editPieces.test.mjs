@@ -1,0 +1,157 @@
+// What's done with the open edit's pieces on its timeline: pulled off.
+// EditView.svelte as it is but for its markup, there being no page to draw it
+// on here, with the real stores and api.ts; the shell is faked, and the carry itself (dragout.ts).
+// node --test apps/desktop/src/lib/editPieces.test.mjs
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { afterEach, test } from "node:test";
+
+// The component's own script, and what a spec reaches in it (`look`).
+const looks = {
+  "/EditView.svelte": `{ onpiece, lane: () => lane }`,
+};
+const component = "export default function Part() {}";
+const fakes = {
+  "@tauri-apps/api/core": `export const invoke = (...a) => globalThis.shell.invoke(...a);
+    export const convertFileSrc = (path) => path, isTauri = () => true;`,
+  "@tauri-apps/api/event": `export const listen = (...a) => globalThis.shell.listen(...a);`,
+  "./theme.svelte": `export const theme = { dark: false };`,
+  "./dragout": `export const carry = (one) => void globalThis.carried.push(one), carrySet = carry;
+    export const stretchSaid = (start, end) => start + "-" + end, stretchAt = () => null, holdToCarry = () => ({ stop() {} });
+    export const dragEditOut = () => {}, dropsInEdit = dragEditOut, rectOf = dragEditOut, pullStretch = dragEditOut,
+      exportStretches = dragEditOut;`,
+};
+const hooks = `
+import { existsSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { readFile } from "node:fs/promises";
+import { compile, compileModule } from ${JSON.stringify(import.meta.resolve("svelte/compiler"))};
+const fakes = ${JSON.stringify(fakes)}, looks = ${JSON.stringify(looks)}, component = ${JSON.stringify(component)};
+export async function resolve(specifier, context, next) {
+  if (fakes[specifier])
+    return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
+  // Svelte's own as in a window: its effects don't run in the one for a server.
+  const at = { ...context, conditions: ["browser", ...context.conditions] };
+  if (!/^\\.\\.?\\//.test(specifier) || !context.parentURL?.includes("/src/lib/")) return next(specifier, at);
+  const url = new URL(specifier, context.parentURL);
+  return next(/\\.(ts|mjs)$/.test(specifier) || existsSync(url) ? specifier : specifier + ".ts", at);
+}
+export async function load(url, context, next) {
+  if (!url.includes("/src/lib/")) return next(url, context);
+  const module = (source) => ({ format: "module", source, shortCircuit: true });
+  if (url.endsWith(".svelte")) {
+    const source = await readFile(new URL(url), "utf8");
+    const look = Object.keys(looks).find((name) => url.endsWith(name));
+    const script = source.match(/<script lang="ts">([^]*?)<\\/script>/)[1];
+    const parts = (source.match(/<script (lang="ts" module|module lang="ts")>[^]*?<\\/script>/) ?? [""])[0];
+    if (!look && !parts) return module(component);
+    const text = parts + '<script lang="ts">' + (look ? script + "\\nexport const look = " + looks[look] : "") + "</script>";
+    return module(compile(text, { filename: url, generate: "client" }).js.code);
+  }
+  if (!url.endsWith(".ts")) return next(url, context);
+  const source = stripTypeScriptTypes(await readFile(new URL(url), "utf8"), { mode: "transform" });
+  return module(url.endsWith(".svelte.ts") ? compileModule(source, { filename: url, generate: "client" }).js.code : source);
+}`;
+register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+/** The page's window, as far as the scripts use it: no frame is ever drawn. @type {any} */
+const page = globalThis;
+page.requestAnimationFrame = () => 0;
+page.cancelAnimationFrame = () => {};
+page.window = { addEventListener() {}, removeEventListener() {} };
+
+/** @typedef {{ id: number, vod_id: number, start: number, end: number, group: null }} Piece */
+/** The pieces of edit 1 as the app has them. @type {Piece[]} */
+let pieces = [];
+const edit = () => ({
+  id: 1,
+  title: "Best of",
+  status: "waiting",
+  file_path: null,
+  revision: 1,
+  pieces: pieces.length,
+  length: pieces.reduce((sum, p) => sum + p.end - p.start, 0),
+  vod_ids: [...new Set(pieces.map((p) => p.vod_id))].sort((a, b) => a - b),
+  ranges: pieces.map(({ vod_id, start, end }) => ({ vod_id, start, end })),
+  snippet_of: null,
+});
+const view = () => ({ edit: edit(), pieces: [...pieces] });
+/** What the page has asked the app for of the edit: [what, its arguments]. @type {[string, any][]} */
+const asked = [];
+/** @type {Map<string, Set<(e: { payload: unknown }) => void>>} */
+const listeners = new Map();
+page.shell = {
+  /** @param {string} name @param {any} args */
+  async invoke(name, args) {
+    if (name === "list_edits") return [edit()];
+    if (name === "get_edit") {
+      asked.push([name, args]);
+      return view();
+    }
+    if (name === "get_timeline") return { layers: [], events: [], marks: { user: true, imported: true } };
+    return name === "player_available" ? false : [];
+  },
+  /** @param {string} name @param {(e: { payload: unknown }) => void} handler */
+  async listen(name, handler) {
+    listeners.set(name, (listeners.get(name) ?? new Set()).add(handler));
+    return () => listeners.get(name)?.delete(handler);
+  },
+};
+/** The app says `name` of `payload`. @param {string} name @param {unknown} payload */
+const tell = (name, payload) => listeners.get(name)?.forEach((handler) => handler({ payload }));
+/** What the carry was given, each time one began. @type {any[]} */
+const carried = [];
+page.carried = carried;
+
+const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
+const { edits } = await import("./edits.svelte.ts");
+const { default: EditView } = await import("./EditView.svelte");
+edits.start();
+await settle();
+
+/** Ends what the spec shows, last first. @type {(() => void)[]} */
+const ends = [];
+afterEach(() => {
+  while (ends.length) ends.pop()?.();
+  asked.length = carried.length = 0;
+});
+/** `component` shown: what a spec reaches in it. @param {any} component @param {object} props */
+function shown(component, props) {
+  /** @type {any} */
+  let part;
+  ends.push(effect_root(() => void (part = component(null, props))));
+  return part.look;
+}
+/** The view of edit 1, holding `held`, open with VODs `library` in the library. @param {Piece[]} held @param {number[]} library */
+async function opened(held, library = [7]) {
+  pieces = held;
+  tell("edit", edit());
+  edits.openEdit(1);
+  const vods = new Map(library.map((id) => [id, { id, title: `VOD ${id}`, platform: "youtube", source_path: null }]));
+  const look = shown(EditView, { vods, onopenvod() {} });
+  await settle();
+  asked.length = 0;
+  return look;
+}
+/** A piece of ten seconds, `id`, from second `start` of VOD `vod_id`.
+ *  @param {number} id @param {{ vod_id?: number, start?: number }} [more] @returns {Piece} */
+const ten = (id, { vod_id = 7, start = id } = {}) => ({
+  id,
+  vod_id,
+  start,
+  end: start + 10,
+  group: null,
+});
+
+// Source: CHANGELOG.md, 0.7.4 Fixes: "Removed VODs' pieces drag out too. …"; ClipStrip.svelte carries such a clip so.
+test("a piece whose VOD was removed is pulled off the timeline as a stretch of the edit", async () => {
+  const look = await opened([ten(1), ten(2, { vod_id: 9, start: 0 })]);
+  look.onpiece.carry(2, 50, 90, {});
+  assert.deepEqual(
+    carried.map((c) => c.items),
+    [[{ kind: "span", clip: 1, from: 10, to: 20 }]],
+  );
+  look.onpiece.carry(1, 50, 90, {});
+  assert.deepEqual([carried[1].vod.id, carried[1].start, carried[1].end], [7, 1, 11], "one in the library, as before");
+});

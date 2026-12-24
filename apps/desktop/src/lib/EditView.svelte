@@ -763,7 +763,12 @@
       const band = lane.find((b) => b.id === id);
       const picked = band && snippets.has({ kind: "segment", start: band.start, end: band.end });
       if (picked && (snippets.size > 1 || !piece || !vod)) return void carryChosen(from, x, y, home);
-      if (!piece || !vod) return;
+      if (!piece || !band) return;
+      // Its VOD out of the library, it goes as a stretch of this edit.
+      if (!vod) {
+        if (!snippet) void carrySnippets([{ kind: "segment", start: band.start, end: band.end }], from, x, y, home);
+        return;
+      }
       const { start, end } = piece;
       carry({ vod, start, end, title: nameOf(piece), ownPlayer: playsFromFile(vod), from, x, y, home });
     },
