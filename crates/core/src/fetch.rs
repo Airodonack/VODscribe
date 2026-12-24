@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -309,12 +310,12 @@ fn section_protocols(proxy: Option<&std::ffi::OsStr>) -> &'static str {
 /// Downloads what's `wanted`, reporting a 0..1 fraction. Returns the path of
 /// the downloaded file, which is all of it: a whole download that comes in
 /// pieces fails at the first it can't get, unless that's one the site hasn't
-/// got (`pieces::Lacking`), and a section that comes in with some missing is
-/// downloaded once more, then fails, unless that's how the site has it
-/// (`section::Missing::is_the_sites`). An interrupted download resumes, and
-/// a finished one is reused, when called again with the same `out_stem`; a
-/// section starts over. A link among its files is taken away first, never
-/// written through.
+/// got (`pieces::Lacking`), and a section that comes in with some missing,
+/// breaks off or stops coming in is downloaded once more, then fails, unless
+/// that's how the site has it (`section::Missing::is_the_sites`). An interrupted
+/// download resumes, and a finished one is reused, when called again with
+/// the same `out_stem`; a section starts over. A link among its files is
+/// taken away first, never written through.
 pub fn download(
     yt_dlp: &YtDlp,
     info_path: &Path,
@@ -338,14 +339,24 @@ fn download_with(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(f64),
 ) -> Result<PathBuf> {
-    let mut cut_off = false;
     // How often each piece the site may lack couldn't be got.
     let mut lacking = HashMap::new();
     let mut count = None;
     // What the section before lacked.
     let mut before: Option<section::Missing> = None;
+    let mut cut_off = false;
     loop {
         let ran = run(yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress)?;
+        if ran.stalled {
+            // Stopped as it ended, it may have left a file, which isn't whole.
+            if let Some(file) = finished_file(out_stem) {
+                crate::fresh::remove(&file)?;
+            }
+            if std::mem::replace(&mut cut_off, true) {
+                bail!(CUT_OFF);
+            }
+            continue;
+        }
         if ran.ended_well {
             // The printed path is the reliable way to find the file; if it got lost,
             // the finished download is still the one file named after `out_stem`.
@@ -405,6 +416,9 @@ struct Ran {
     pieces: Option<u32>,
     /// What ffmpeg said, downloading a section.
     heard: section::Heard,
+    /// Stopped, with nothing more of the section coming in, or some of it
+    /// lost on the way.
+    stalled: bool,
 }
 
 /// Runs yt-dlp once for `download`.
@@ -508,6 +522,8 @@ fn run(
     let mut log = Vec::new();
     let mut count = None;
     let mut heard = section::Heard::default();
+    let mut coming = section::Coming::new(Instant::now());
+    let mut stalled = false;
     loop {
         // Wake regularly so a stop takes effect even while yt-dlp is quiet.
         let line = match rx.recv_timeout(tools::STOP_POLL) {
@@ -524,6 +540,11 @@ fn run(
             if written > 0 {
                 on_progress((written as f64 / bytes).min(0.98));
             }
+        }
+        if heard.broke_off(Instant::now()) {
+            child.kill_tree();
+            stalled = true;
+            break;
         }
         if line.is_empty() {
             continue;
@@ -547,6 +568,11 @@ fn run(
             // Not kept: a stream with something wrong in it can have it say
             // so of each frame.
             heard.hear(said);
+            if coming.stalls(said, Instant::now(), || part_bytes(out_stem)) {
+                child.kill_tree();
+                stalled = true;
+                break;
+            }
         } else {
             log.push(line);
         }
@@ -554,7 +580,7 @@ fn run(
     for r in readers {
         let _ = r.join();
     }
-    Ok(Ran { ended_well: child.wait()?.success(), file, log, pieces: count, heard })
+    Ok(Ran { ended_well: child.wait()?.success(), file, log, pieces: count, heard, stalled })
 }
 
 /// Whether a file `has` seconds long, meant to be `of` seconds, lacks some:

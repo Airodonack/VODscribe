@@ -160,3 +160,41 @@ fn the_same_missing_again_is_the_sites() {
     assert!(!the_sites((112, &[SKIPS]), (112, &[SKIPS])), "it doesn't say");
     assert!(!the_sites((200, &[RESET]), (200, &[RESET])), "a connection that keeps breaking");
 }
+
+/// A connection that broke with a piece coming in is known for that a moment
+/// later, and one reset between pieces never is (section.rs `MOMENT`).
+#[test]
+fn a_section_breaks_off_once_ffmpeg_does_not_take_it_back() {
+    let start = Instant::now();
+    let at = |millis: u64| start + Duration::from_millis(millis);
+    let mut heard = Heard::default();
+    assert!(!heard.broke_off(at(0)));
+    heard.hear("IO error: Connection reset by peer");
+    assert!(!heard.broke_off(at(100)), "it may say more");
+    heard.hear(
+        "keepalive request failed for 'https://example.com/a007.ts' with error: 'Connection reset by peer' when \
+         opening url, retrying with new connection",
+    );
+    assert!(!heard.broke_off(at(10_000)), "it was between pieces");
+    heard.hear("IO error: Connection reset by peer");
+    assert!(!heard.broke_off(at(10_100)), "another, as new");
+    assert!(heard.broke_off(at(12_100)));
+}
+
+/// A download that only fails to get more is given up on after a minute;
+/// one that still comes in isn't, nor one that has nothing to say of the
+/// site (section.rs `Coming::stalls`: "whether it's been failing to get more
+/// for too long").
+#[test]
+fn a_download_failing_for_a_minute_with_nothing_more_in_stalls() {
+    let start = Instant::now();
+    let at = |seconds: u64| start + Duration::from_secs(seconds);
+    let quiet = "IO error: Connection timed out";
+    let mut coming = Coming::new(start);
+    assert!(!coming.stalls(quiet, at(300), || 5_000), "it had come in till then");
+    assert!(!coming.stalls("Connection to tcp://example.com:443 failed: Connection timed out", at(330), || 5_000));
+    assert!(!coming.stalls("corrupt input packet in stream 1", at(400), || 5_000));
+    assert!(!coming.stalls(quiet, at(405), || 9_000), "more came in");
+    assert!(!coming.stalls("Failed to open segment 7 of playlist 0", at(435), || 9_000));
+    assert!(coming.stalls("Failed to open segment 8 of playlist 0", at(465), || 9_000));
+}

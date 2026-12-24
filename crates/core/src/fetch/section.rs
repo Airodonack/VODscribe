@@ -10,6 +10,12 @@
 //! time, it's what the site has (`Missing::is_the_sites`): a VOD that ends
 //! before its site says so, or a piece the site hasn't got.
 //!
+//! ffmpeg waits for a site that says nothing for good, and one section
+//! downloading holds up all others, so it's given a limit (`OPTIONS`), and
+//! stopped once nothing more comes in for a while (`Coming`), or a connection
+//! broke with a piece coming in, after which the rest is no use
+//! (`Heard::broke_off`).
+//!
 //! What ffmpeg says was tried with versions 7.1 and 9.0 on Linux, and read in
 //! its source for the rest. Its `-xerror` isn't used instead: it lets pieces
 //! that couldn't be opened pass, and refuses streams that play, as one joined
@@ -17,11 +23,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-/// More options for the ffmpeg fetching a section: to say what goes wrong.
-/// yt-dlp, quiet itself (`--print`), begins with `-loglevel quiet`, and the
-/// later one counts.
-pub(super) const OPTIONS: &str = "-loglevel warning";
+/// More options for the ffmpeg fetching a section: to say what goes wrong
+/// (yt-dlp, quiet itself (`--print`), begins with `-loglevel quiet`, and the
+/// later one counts), and to wait at most half a minute (in microseconds)
+/// for the site to answer or go on.
+pub(super) const OPTIONS: &str = "-loglevel warning -rw_timeout 30000000";
+
+/// How long a section's download may go on failing with nothing more in.
+/// Where the network's gone, ffmpeg asks for one piece after another, half a
+/// minute each, which for a video of hours is hours.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// How long after a connection broke ffmpeg may still say that nothing was
+/// lost by it. It does so at once.
+const MOMENT: Duration = Duration::from_secs(2);
 
 /// What a line of ffmpeg's says, without the part of it that says it
 /// (`[hls @ 0x55e8b99705c0] `); None if it isn't one of its lines, or only
@@ -60,6 +77,8 @@ pub(super) struct Heard {
     gone: Option<bool>,
     /// It couldn't open the stream, so nothing came in.
     shut_out: bool,
+    /// Since when it's known that one broke (`broke_off`).
+    since: Option<Instant>,
     /// The last thing it said was that one broke.
     breaking: bool,
 }
@@ -116,6 +135,16 @@ impl Heard {
         !self.shut_out && (self.broken > 0 || ends())
     }
 
+    /// Whether, as of `now`, a connection broke with a piece coming in, so
+    /// this section won't be used, however much more comes.
+    pub fn broke_off(&mut self, now: Instant) -> bool {
+        if self.broken == 0 || self.shut_out {
+            self.since = None;
+            return false;
+        }
+        now.duration_since(*self.since.get_or_insert(now)) >= MOMENT
+    }
+
     /// What's missing of the section of `length` seconds in `file`; None if
     /// it's all there, as far as can be told.
     pub fn missing(self, file: &Path, length: f64) -> Option<Missing> {
@@ -124,6 +153,33 @@ impl Heard {
         let (broke, gone) = (self.broken > 0, self.gone == Some(true));
         let missing = Missing { past: self.past, broke, gone, written, short };
         (missing.short || missing.broke || !missing.past.is_empty()).then_some(missing)
+    }
+}
+
+/// How much of a section had come in when it last failed to get more, and
+/// since when it hasn't got any.
+pub(super) struct Coming {
+    bytes: u64,
+    since: Instant,
+}
+
+impl Coming {
+    pub fn new(now: Instant) -> Self {
+        Coming { bytes: 0, since: now }
+    }
+
+    /// ffmpeg `said` this at `now`, with `bytes` of the section in: whether
+    /// it's been failing to get more for too long.
+    pub fn stalls(&mut self, said: &str, now: Instant, bytes: impl FnOnce() -> u64) -> bool {
+        let fails = ["Failed to open segment ", "Connection to ", "Failed to resolve hostname "];
+        if !breaks(said) && !fails.iter().any(|fails| said.starts_with(fails)) {
+            return false;
+        }
+        let bytes = bytes();
+        if bytes != self.bytes {
+            *self = Coming { bytes, since: now };
+        }
+        now.duration_since(self.since) >= PATIENCE
     }
 }
 

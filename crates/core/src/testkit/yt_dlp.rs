@@ -180,6 +180,8 @@ impl YtDlp {
     /// The next section downloaded, after any this was said of before, is
     /// `long` seconds long at most, ffmpeg saying `says` of it, a line each
     /// as its https reader does (`Stream ends prematurely at 10, should be 30`).
+    /// That its connection timed out it says only if it has a limit
+    /// (`-rw_timeout`), and else waits for good.
     pub fn cuts_sections(&self, long: f64, says: &str) {
         self.site.lock().unwrap().cuts.lock().unwrap().push_back((long, says.into()));
     }
@@ -334,6 +336,10 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
     }
     if let Some((long, says)) = section.and_then(|_| site.cuts.lock().unwrap().pop_front()) {
         media.duration = media.duration.min(long);
+        if says.contains("timed out") && !args.iter().any(|a| a.contains("-rw_timeout ")) {
+            run.hold(&Gate::new());
+            return 255;
+        }
         if args.iter().any(|a| a.starts_with("ffmpeg_i:") && a.contains("-loglevel warning")) {
             for line in says.lines() {
                 run.err(&format!("[https @ 0x55e8b99705c0] {line}\n"));

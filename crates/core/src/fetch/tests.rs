@@ -4,7 +4,7 @@
 //! The tests after them are the rest of `fetch.rs`'s, as they were.
 
 use super::*;
-use crate::testkit::{Media, TempDir, yt_dlp};
+use crate::testkit::{Media, TempDir, eventually, yt_dlp};
 use serde_json::json;
 use std::fs;
 
@@ -411,6 +411,25 @@ fn a_section_that_breaks_off_with_an_error_is_downloaded_again() {
     }
 }
 
+/// One whose connection broke with a piece coming in, no use however it ends,
+/// is stopped there, not downloaded to its end first (section.rs
+/// `Heard::broke_off`: "so this section won't be used, however much more
+/// comes").
+#[test]
+fn a_section_is_stopped_where_its_connection_broke() {
+    let site = std::sync::Arc::new(Site::new("fetch-section-stopped"));
+    let rest = crate::testkit::Gate::new();
+    site.fake.cuts_sections(30.0, "IO error: Connection reset by peer");
+    site.fake.holds(&rest);
+    let asked = site.clone();
+    let downloading = std::thread::spawn(move || Media::read(&section(&asked).unwrap()).unwrap().duration);
+    rest.reached();
+    // The rest of the first never comes; the next isn't held.
+    site.fake.holds(&crate::testkit::Gate::opened());
+    eventually("it's in", || downloading.is_finished());
+    assert_eq!(downloading.join().unwrap(), 30.0);
+}
+
 /// One that breaks off each time fails, leaving nothing that would be used
 /// as it is the next time (fetch.rs `download`: "then fails").
 #[test]
@@ -422,6 +441,18 @@ fn a_section_that_breaks_off_each_time_fails() {
     let left: Vec<_> = fs::read_dir(site.out.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
     assert!(!left.iter().any(|name| name.to_string_lossy().starts_with("audio.")), "{left:?}");
     assert_eq!(Media::read(&section(&site).unwrap()).unwrap().duration, 30.0, "asked again, with the site well");
+}
+
+/// One whose connection goes quiet partway doesn't wait for it for good, with
+/// all other footage waiting behind it (section.rs `OPTIONS`: "to wait at most
+/// half a minute"): it's downloaded again.
+#[test]
+fn a_section_whose_connection_goes_quiet_is_downloaded_again() {
+    let site = Site::new("fetch-section-quiet");
+    site.fake.cuts_sections(12.0, "IO error: Connection timed out");
+    let downloading = std::thread::spawn(move || Media::read(&section(&site).unwrap()).unwrap().duration);
+    eventually("it's in", || downloading.is_finished());
+    assert_eq!(downloading.join().unwrap(), 30.0);
 }
 
 /// One that lacks the same piece again is as the site has it, and is used:
