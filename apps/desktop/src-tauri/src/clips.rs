@@ -492,6 +492,12 @@ fn linked_out(paths: &vodscribe_core::Paths, id: i64, file: &Path, name: &str) -
 
 fn named(paths: &vodscribe_core::Paths, id: i64, file: &Path, name: &str, may_copy: bool) -> std::io::Result<PathBuf> {
     let dir = paths.clip_names(id);
+    // A link there (a library from elsewhere may hold one) leads out of the
+    // clips folder: no name is written through it, as none is deleted
+    // (`delete_names`).
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) {
+        return Err(std::io::Error::other(format!("{} isn't a folder", vodscribe_core::tools::shown(&dir))));
+    }
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
     let names = std::iter::once(name.to_string()).chain((2..).map(|n| format!("{stem} ({n}).{ext}")));
     for candidate in names {

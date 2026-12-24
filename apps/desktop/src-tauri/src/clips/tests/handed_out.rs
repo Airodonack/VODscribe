@@ -146,6 +146,26 @@ fn a_clip_shown_where_no_name_can_be_made_keeps_that_file_when_deleted() {
     assert!(shown.is_file(), "the file shown was deleted with its clip");
 }
 
+/// Show in folder where the clip's names' folder is a link to a folder of
+/// the user's (a library from elsewhere may hold one) writes nothing there
+/// and shows the clip's own file: names are "beside the clip's own file"
+/// (`handed_out`), and a link "would lead out of the clips folder"
+/// (`delete_names`).
+#[cfg(unix)]
+#[test]
+fn a_clip_handed_out_writes_nothing_through_a_link() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let outside = vodscribe_core::testkit::TempDir::new("names-outside");
+    std::os::unix::fs::symlink(&*outside, app.paths().clip_names(clip.id)).unwrap();
+    app.invoke("show_clip", json!({ "id": clip.id })).unwrap();
+    let written: Vec<_> = std::fs::read_dir(&*outside).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(written.is_empty(), "written outside the library: {written:?}");
+    let shown = app.desktop().shown().pop().expect("shown in the file manager");
+    assert_eq!(shown, file_of(&clip), "no name could be made");
+}
+
 /// Show in folder on a disk that takes no hard links shows a copy under the
 /// clip's name ("a copy where it doesn't"), which stays; the clip's own file
 /// goes with it (`handed_out`).
