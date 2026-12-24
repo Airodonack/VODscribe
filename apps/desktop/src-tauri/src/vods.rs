@@ -495,7 +495,8 @@ fn stretches_used(db: &Db, id: i64) -> anyhow::Result<Vec<(f64, f64)>> {
 /// stays, a source only, until nothing does, and what they show of it
 /// carries on downloading: its footage, and its chat (`chats::shows_chat`).
 /// If nothing does now, it's erased at once, a job beside the encodes
-/// (`Sweeper`).
+/// (`Sweeper`). Refused by the library (a full disk), nothing is removed, and
+/// a download of its video begins again.
 ///
 /// With `delete_video`, it's erased now: first each stretch other clips use
 /// is realized (`realize_all`); if one can't be (offline, a full disk),
@@ -528,7 +529,6 @@ pub(crate) async fn delete_vod(
             return Ok(Some(format!("{e:#}")));
         }
     }
-    state.history.forget(crate::history::Doc::Vod(id));
     // What other clips still play of it carries on downloading; erased with
     // its video, none of it does. Failing to tell, it all stops: an edit
     // asks for what it lacks again when it's opened.
@@ -540,23 +540,30 @@ pub(crate) async fn delete_vod(
     crate::testkit::removes(&app);
     let removed = (|| {
         let db = state.db.lock().unwrap();
-        for clip in db.clips(id)? {
-            crate::clips::remove(&app, &db, clip.id)?;
-        }
-        // Those an undo put back as it was being kept, too.
-        if delete_video && !anyway {
-            db.use_kept(id)?;
-        }
-        db.remove_entry(id)?;
-        // With its video, gone at once, its pieces holes: so it's still
-        // erased if the app quits first or its work outlasts the waits for
-        // it (the next start's `Sweeper::run`), what its work writes as it
-        // ends goes (`worker::forget_if_erased`), and added back meanwhile
-        // it's a VOD like any other (`add_to_library`). Failing, its erasure
-        // below, or the sweeper's job, has it gone once it's erased.
-        if delete_video && let Err(e) = db.set_gone(id) {
-            eprintln!("VOD {id} gone: {e:#}");
-        }
+        // All of it or none: refused partway (a full disk), the VOD stays as
+        // it was, its clips with it.
+        let gone = db.atomically(|db| {
+            let mut gone = Vec::new();
+            for clip in db.clips(id)? {
+                gone.extend(crate::clips::delete_in(db, clip.id)?);
+            }
+            // Those an undo put back as it was being kept, too.
+            if delete_video && !anyway {
+                db.use_kept(id)?;
+            }
+            db.remove_entry(id)?;
+            // With its video, gone at once, its pieces holes: so it's still
+            // erased if the app quits first or its work outlasts the waits for
+            // it (the next start's `Sweeper::run`), what its work writes as it
+            // ends goes (`worker::forget_if_erased`), and added back meanwhile
+            // it's a VOD like any other (`add_to_library`).
+            if delete_video {
+                db.set_gone(id)?;
+            }
+            Ok(gone)
+        })?;
+        crate::clips::let_go(&app, gone);
+        state.history.forget(crate::history::Doc::Vod(id));
         // Its chat's fetch ends with it, unless an edit still shows it.
         if delete_video || db.uses(id).unwrap_or(0) <= 0 {
             state.chat.stop(id);
@@ -564,6 +571,10 @@ pub(crate) async fn delete_vod(
         anyhow::Ok(())
     })();
     state.clips.vod_removed(&state.db.lock().unwrap(), id);
+    if let (Err(_), Some((_, height))) = (&removed, downloading) {
+        // It stays: its video downloads as before, from its start.
+        let _ = crate::videos::keep_video(app.clone(), state.clone(), id, Some(height)).await;
+    }
     removed.map_err(err)?;
     #[cfg(test)]
     crate::testkit::removed(&app);
@@ -572,13 +583,21 @@ pub(crate) async fn delete_vod(
     if state.videos.wanted(id) {
         crate::videos::stop_unlisted(&app, &state, id);
     }
-    let listed = |db: &Db| -> CmdResult<bool> { Ok(db.vod(id).map_err(err)?.is_some_and(|v| v.listed)) };
+    // It's out of the library from here: what goes wrong below is only said in
+    // the log, and what's left of it is the sweeper's, or the next start's.
+    let listed = |db: &Db| match db.vod(id) {
+        Ok(vod) => vod.is_some_and(|v| v.listed),
+        Err(e) => {
+            eprintln!("VOD {id}, removed: {e:#}");
+            false
+        }
+    };
     let (mut erased, mut added_back) = (false, false);
     {
         // Added back since it was taken out, its requests are the VOD's
         // listed now: looked at in the same hold of the library.
         let db = state.db.lock().unwrap();
-        if listed(&db)? {
+        if listed(&db) {
             added_back = true;
         } else if let Err(e) = cancel_requests_in(&state, &db, id, |_| true) {
             // It's out of the list all the same: no stage takes a request of
@@ -598,40 +617,49 @@ pub(crate) async fn delete_vod(
         let handle = app.clone();
         let stopped = tauri::async_runtime::spawn_blocking(move || cancel_and_wait_while(&handle, id, unlisted))
             .await
-            .map_err(err)?;
+            .unwrap_or_else(|e| Err(err(e)));
         match stopped {
             Ok(false) => added_back = true,
             Ok(true) => {
-                // Its chat and transcript a part at a time, then the rest.
-                let part = move |db: &Db| if unlisted(db)? { db.delete_some_of(id, ERASE_PART) } else { Ok(0) };
-                let handle = app.clone();
-                tauri::async_runtime::spawn_blocking(move || erase_in_parts(&handle, part))
-                    .await
-                    .map_err(err)?
-                    .map_err(err)?;
-                // Its storyboard's ffmpeg lets go of its video first (`erase_unused`).
-                let handle = app.clone();
-                let let_go = move || handle.state::<AppState>().storyboards.let_go(id);
-                tauri::async_runtime::spawn_blocking(let_go).await.map_err(err)?;
-                let db = state.db.lock().unwrap();
-                state
-                    .worker
-                    .control_vod(id, Stop::Pause, |running| {
-                        added_back = !unlisted(&db)?;
-                        erased = !added_back && running.is_empty();
-                        if erased { erase_source(&app, &db, id, false) } else { Ok(()) }
-                    })
-                    .map_err(err)?;
+                let erase = async {
+                    // Its chat and transcript a part at a time, then the rest.
+                    let part = move |db: &Db| if unlisted(db)? { db.delete_some_of(id, ERASE_PART) } else { Ok(0) };
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || erase_in_parts(&handle, part))
+                        .await
+                        .map_err(err)?
+                        .map_err(err)?;
+                    // Its storyboard's ffmpeg lets go of its video first (`erase_unused`).
+                    let handle = app.clone();
+                    let let_go = move || handle.state::<AppState>().storyboards.let_go(id);
+                    tauri::async_runtime::spawn_blocking(let_go).await.map_err(err)?;
+                    let db = state.db.lock().unwrap();
+                    state
+                        .worker
+                        .control_vod(id, Stop::Pause, |running| {
+                            added_back = !unlisted(&db)?;
+                            if added_back || !running.is_empty() {
+                                return Ok(());
+                            }
+                            erase_source(&app, &db, id, false)?;
+                            erased = true;
+                            Ok(())
+                        })
+                        .map_err(err)
+                };
+                if let Err(e) = erase.await {
+                    eprintln!("erasing VOD {id}: {e}");
+                }
             }
             // Still stopping: added back meanwhile, the sweeper's job isn't
             // needed either.
-            Err(_) => added_back = !unlisted(&state.db.lock().unwrap()).map_err(err)?,
+            Err(_) => added_back = !unlisted(&state.db.lock().unwrap()).unwrap_or(true),
         }
     }
     // The look and what the page is told in one hold of the library: added
     // back after it, the page hears of that after.
     let db = state.db.lock().unwrap();
-    if added_back || listed(&db)? {
+    if added_back || listed(&db) {
         // The page keeps its row, as it is now (`removeVod` ends its
         // "removing" with the answer): told it was removed, it would drop it,
         // and close it if it's open.
@@ -641,7 +669,8 @@ pub(crate) async fn delete_vod(
     if delete_video && !erased {
         // Whatever uses it: with `anyway`, clips may still.
         state.sweeper.removed_anyway(&db, id);
-    } else if !delete_video && db.uses(id).map_err(err)? <= 0 {
+    } else if !delete_video && db.uses(id).unwrap_or(0) <= 0 {
+        // (The sweeper looks for itself.)
         state.sweeper.removed(&db, id);
     }
     crate::page::emit(&app, "vod-removed", id);

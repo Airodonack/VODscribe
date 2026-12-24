@@ -23,7 +23,7 @@ use vodscribe_core::db::ChatStatus;
 use vodscribe_core::db::ClipStatus;
 use vodscribe_core::settings::ClipCodec;
 use vodscribe_core::testkit::sites::{self, KickVod, TwitchChat};
-use vodscribe_core::testkit::{Gate, Media, PowerCut, WAIT, eventually, yt_dlp};
+use vodscribe_core::testkit::{Gate, Media, PowerCut, WAIT, eventually, library, yt_dlp};
 use vodscribe_core::transcript::Segment;
 
 use crate::testkit::{TestApp, checked_then, near};
@@ -187,6 +187,74 @@ fn a_removed_vods_clips_go_with_their_files_unless_another_app_took_them() {
     assert_eq!((app.clip(taken.id), app.clip(left.id)), (None, None), "its clips are still there");
     assert!(!Path::new(left.file_path.as_deref().unwrap()).exists(), "a clip's file stayed");
     assert!(given.is_file(), "the file another app took was deleted");
+}
+
+/// A removal the library refuses partway (its disk full) takes nothing: the
+/// VOD is still in the list with its clips and their files, and what was done
+/// to it can still be undone (vods.rs `delete_vod`: "All of it or none:
+/// refused partway (a full disk), the VOD stays as it was, its clips with
+/// it.").
+#[test]
+fn a_removal_refused_partway_leaves_the_vod_and_its_clips_as_they_were() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let refusing = library::refuses(&app.paths().db(), "DELETE ON clips WHEN OLD.whole_of IS NOT NULL");
+    assert!(app.invoke("delete_vod", json!({ "id": vod.id })).is_err(), "the page isn't told");
+    refusing.takes();
+    assert_eq!(listed(&app), [vod.id]);
+    assert_eq!(app.clip(clip.id).as_ref(), Some(&clip), "its clip went");
+    assert!(Path::new(clip.file_path.as_deref().unwrap()).is_file(), "its clip's file went");
+    assert_eq!(app.heard("clip-removed"), Vec::<Value>::new());
+    let undone = app.invoke("undo", json!({ "view": { "kind": "vod", "id": vod.id } })).unwrap();
+    assert_eq!(undone["label"], "Clip added", "its history went");
+}
+
+/// A removal the library refuses (its disk full) leaves the VOD's video
+/// downloading too, at the height it was asked at (vods.rs `delete_vod`:
+/// "Refused by the library (a full disk), nothing is removed, and a download
+/// of its video begins again.").
+#[test]
+fn a_refused_removal_has_its_vods_video_downloading_again() {
+    for delete_video in [false, true] {
+        let app = TestApp::new();
+        let vod = a_site_vod(&app);
+        let (begun, again) = (Gate::new(), Gate::new());
+        app.yt_dlp.holds(&begun);
+        app.invoke("keep_video", json!({ "id": vod.id, "height": 480 })).unwrap();
+        begun.reached();
+        app.yt_dlp.holds(&again);
+        let refusing = library::refuses(&app.paths().db(), "DELETE ON clips WHEN OLD.whole_of IS NOT NULL");
+        let answer = app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": delete_video }));
+        refusing.takes();
+        assert!(answer.is_err(), "removed after all: {answer:?}");
+        assert_eq!(app.db().wanted_videos().unwrap(), [(vod.id, 480)], "its download is gone");
+        again.open();
+        eventually("its video kept", || app.db().vod(vod.id).unwrap().unwrap().media);
+    }
+}
+
+/// Removed with its video when the library then refuses to erase its
+/// transcript (its disk full), a VOD is out of the list and the page hears it
+/// went, not that it couldn't be removed; what's left of it goes once the
+/// library takes that, at the next start at the latest (vods.rs `delete_vod`:
+/// "It's out of the library from here: what goes wrong below is only said in
+/// the log, and what's left of it is the sweeper's, or the next start's.").
+#[test]
+fn a_vod_whose_erasure_is_refused_is_removed_and_erased_later() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    app.says(vod.id, 12.0, "The Eagle has landed");
+    let refusing = library::refuses(&app.paths().db(), "DELETE ON segments");
+    let answer = app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true }));
+    assert_eq!(listed(&app), Vec::<i64>::new());
+    assert_eq!(answer, Ok(Value::Null), "said it couldn't be removed");
+    assert_eq!(app.heard("vod-removed"), [json!(vod.id)]);
+    app.erasures_done();
+    refusing.takes();
+    let app = TestApp::on(app.quit());
+    app.erasures_done();
+    assert!(app.db().vod(vod.id).unwrap().is_none(), "what's left of it stays for good");
 }
 
 /// A removed VOD's download stops where it is: its erasure, which waits for
