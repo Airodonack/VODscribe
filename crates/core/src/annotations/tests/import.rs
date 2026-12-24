@@ -41,6 +41,25 @@ fn a_files_recorded_at_is_when_the_vod_started_only_if_nothing_better_says() {
     assert_eq!(odd.info.started_at, None);
 }
 
+/// A line corrected after it was timed comes in with the words its text has, at the times they were heard
+/// (transcript.rs `words_of`), so its captions say what the transcript shows. One whose words are its
+/// text's own parts keeps them, each with its time, where the language has no spaces too.
+#[test]
+fn a_corrected_line_comes_in_with_its_texts_words() {
+    let db = library();
+    let mut corrected = file("twitch", "v123");
+    let [first, second] = &mut corrected.transcript.segments[..] else { panic!("two lines") };
+    first.text = "Hello, Theo.".into();
+    let word = |text: &str, start: f64| Word { text: text.into(), start, end: start + 0.5 };
+    (second.text, second.words) = ("今日は。".into(), vec![word("今日", 10.0), word("は", 10.5)]);
+    let (vod, _) = db.import_annotations(&corrected, None).unwrap();
+    let lines = db.segments(vod.id).unwrap();
+    let words = |i: usize| lines[i].words.iter().map(|w| (w.text.as_str(), w.start, w.end)).collect::<Vec<_>>();
+    assert_eq!(words(0), [("Hello,", 1.0, 1.5), ("Theo.", 1.6, 3.0)]);
+    assert_eq!(words(1), [("今日", 10.0, 10.5), ("は", 10.5, 11.0)]);
+    assert_eq!(crate::transcript::cues(&lines)[0].text, "Hello, Theo.");
+}
+
 /// CHANGELOG.md, 0.7.0: "A VOD can come with annotations." ("They bring its transcript, chapters,
 /// highlights, who's speaking, what the stream is doing, and its chat"); `annotations.rs`'s module doc
 /// ("its transcript, all of it transcribed; its chapters and highlights as marks from the import …; its

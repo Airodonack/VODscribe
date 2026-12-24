@@ -176,6 +176,15 @@ pub(crate) fn says(text: &str, words: &[Word]) -> bool {
     (joined && rest.is_empty()) || words.iter().flat_map(|w| terms(&w.text)).eq(terms(text))
 }
 
+/// A line's words as its `text` has them, for a line to be saved: `words`
+/// themselves, or where they aren't its parts (`parts_of`), as in one whose
+/// text was corrected after they were timed, its own at their times. What
+/// goes by the words then says what the transcript does: captions, a clip's
+/// name, what's left of a line cut in an edit.
+pub(crate) fn words_of(text: &str, words: &[Word]) -> Vec<Word> {
+    if words.is_empty() || parts_of(text, words).is_some() { words.to_vec() } else { retimed(text, words) }
+}
+
 /// The words of `text`, as its spaces part them, at the times of `words`,
 /// which there are some of: for a line they aren't what it says (`says`).
 /// One for one where they're as many, else each at its share of theirs, in

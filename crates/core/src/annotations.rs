@@ -29,7 +29,7 @@ use crate::chat::ChatMessage;
 use crate::db::{Availability, Db, MarkDetail, Status, Vod, now};
 use crate::fetch::VodInfo;
 use crate::time::Flicks;
-use crate::transcript::Word;
+use crate::transcript::{Word, words_of};
 
 /// The file's `format` field, and the version of its shape this reads.
 pub const FORMAT: &str = "vodscribe-annotations";
@@ -866,7 +866,7 @@ impl Db {
                 s.start,
                 s.end.max(s.start),
                 s.text,
-                serde_json::to_string(&s.words)?,
+                serde_json::to_string(&words_of(&s.text, &s.words))?,
                 speaker
             ])?;
         }

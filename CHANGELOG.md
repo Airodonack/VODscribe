@@ -268,6 +268,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Transcribing survives a hung graphics driver. It goes on with the processor, where it waited for the card for good.
   - The graphics card isn't blamed wrongly. After a full disk, an unreadable file or a removed VOD, the processor tried again and the VOD said the card had a problem.
   - Failed transcriptions no longer look unfinished. One that failed or was paused while nothing could be saved showed as transcribing until a restart.
+  - Captions show a VODscription's corrected words. They, a clip's name and lines cut in an edit had the words as first heard; importing it again puts them right.
   - Captions show a stretch just transcribed. Captions read just before a stretch finished no longer replace the newer ones.
   - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.
   - Open edits show new waveforms. A YouTube, Twitch or Kick VOD transcribed while an edit of it was open stayed without its waveform there.
