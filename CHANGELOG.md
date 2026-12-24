@@ -43,6 +43,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A zero window finds nothing. A search with within:0 runs and finds nothing, instead of asking for a length of time.
   - Stopping a render keeps the last one. An edit rendered before showed as not rendered, without its video to drag out or show, until it was rendered again.
   - Stop ends a render asked twice. An edit asked to render again while it rendered went on after Stop, and its last video was replaced.
+  - Renders fetch pieces added meanwhile. A piece put in an edit while its render was downloading video failed the render.
   - Stop works on an open clip. Stopped in the editor, a clip kept showing as being made until it was changed or VODscribe restarted.
   - The editor sees a clip finish. Opened while it was being made, a clip still showed as rendering once it was done.
   - Edits asked again show as rendering. An edit asked to render again just as a render of it ended showed as done while it waited its turn.

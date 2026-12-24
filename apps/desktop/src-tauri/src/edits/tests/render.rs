@@ -905,6 +905,31 @@ fn an_edit_of_a_site_s_vod_fetches_the_footage_it_needs_then_renders() {
     assert_eq!(from.as_deref(), Some(vod.info.url.as_str()), "not of its VOD");
 }
 
+/// A piece put in an edit while its render downloads another's footage is
+/// fetched too, and in the video; one taken out by then isn't fetched
+/// (edits.rs `render_edit`: "What it lacks is asked again after each download
+/// ... an edit changed meanwhile is rendered as it is by then").
+#[test]
+fn a_piece_added_while_a_render_fetches_footage_is_fetched_and_rendered_too() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "Test video", 600.0);
+    let edit_id = app.edit_of(&[(vod.id, 60.0, 90.0), (vod.id, 300.0, 310.0)]);
+    let fetching = Gate::new();
+    app.yt_dlp.holds(&fetching);
+    render(&app, edit_id);
+    fetching.reached();
+    let taken_out = app.db().edit_pieces(edit_id).unwrap()[1].id;
+    app.invoke("remove_piece", json!({ "id": taken_out })).unwrap();
+    let range = json!({ "editId": edit_id, "vodId": vod.id, "start": 450.0, "end": 460.0, "title": "More" });
+    app.invoke("add_range_to_edit", range).unwrap();
+    fetching.open();
+    video_of(&app, edit_id);
+    assert_eq!(edit(&app, edit_id)["current"], true, "rendered as it was before the change");
+    let fetched = vodscribe_core::footage::sections(&app.paths().source_footage(), vod.id);
+    let has = |t: f64| fetched.iter().any(|&(_, from, to)| from <= t && t < to);
+    assert_eq!((has(75.0), has(455.0), has(305.0)), (true, true, false), "fetched {fetched:?}");
+}
+
 /// A piece of a VOD whose footage is gone for good still renders from what's
 /// kept of it here, not as a hole (edits.rs `pieces`: "each a hole if its
 /// footage is gone for good: its VOD is gone …, and what's kept here doesn't

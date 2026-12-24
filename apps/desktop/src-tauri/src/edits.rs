@@ -206,24 +206,33 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
         let audio_only = |db: &Db, pieces: &[EditPiece]| {
             pieces.iter().all(|p| p.hole || db.vod(p.vod_id).ok().flatten().is_some_and(|v| v.audio_only))
         };
-        let (missing, sound_alone) = {
+        let sound_alone = {
             let db = state.db.lock().unwrap();
             db.set_edit_render(id, ClipStatus::Cutting, None, None, None)?;
             emit(app, &db, id);
-            let pieces = pieces(app, &db, id)?;
-            (missing(app, &db, &pieces), audio_only(&db, &pieces))
+            audio_only(&db, &pieces(app, &db, id)?)
         };
         // Before its footage is fetched, and with the library let go: the
         // first ask of an ffmpeg runs it.
         let ffmpeg = ffmpeg?;
         let encoding = crate::clips::encoding_to_make(app, id, &ffmpeg, !sound_alone)?;
-        for (vod_id, start, end) in missing {
+        // What it lacks is asked again after each download, which can take
+        // minutes: an edit changed meanwhile is rendered as it is by then. A
+        // stretch is fetched once: one still lacking after that fails the
+        // render (`render_pieces`).
+        let mut fetched: Vec<crate::footage::Ask> = Vec::new();
+        let (db, edit_pieces) = loop {
+            let db = state.db.lock().unwrap();
+            let pieces = pieces(app, &db, id)?;
+            let lacks = missing(app, &db, &pieces).into_iter().find(|ask| !fetched.contains(ask));
+            let Some(ask) = lacks else { break (db, pieces) };
+            drop(db);
+            let (vod_id, start, end) = ask;
             crate::footage::ensure(app, vod_id, start, end, stop, &|_| {})?;
-        }
-        let db = state.db.lock().unwrap();
+            fetched.push(ask);
+        };
         let edit = db.edit(id, made_now(app))?.context("That edit is gone.")?;
         let version = db.revision(id)?;
-        let edit_pieces = pieces(app, &db, id)?;
         // A clip's video may have gone since it was looked at (`settled`),
         // as another piece's was fetched.
         if edit.snippet_of.is_some()
