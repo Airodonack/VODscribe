@@ -212,6 +212,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Settings knows too small graphics cards. One with under 4 GB was offered the GPU add-on, then said to be busy with something else, as was any card while VODscribe itself transcribed with it.
   - Small choices aren't forgotten. The volume, the speed, which columns show and the like could be, after a power cut, a full disk, or a start that couldn't read them.
   - Delete all videos says what's still coming. A VOD being transcribed from its downloaded video goes on downloading it, and Settings didn't say so.
+  - macOS 12 shows when VODscribe is working. The small ring that turns beside what's under way couldn't be seen there.
   - Signs show in the dark theme. The first screen's tick, the disc of a speaker with no color and an error's sign were pale on pale.
   - Row buttons look off when they are. While a VODscription was looked for, the gift button looked pressable on every row and did nothing.
   - Tab shows which button it's on. Its outline was cut away in Settings' rows of choices, the search filter's units and clips, and a layer's color had none.

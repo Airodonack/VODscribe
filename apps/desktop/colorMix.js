@@ -1,7 +1,7 @@
 // Fallbacks for color-mix(), for a web view without it (macOS 12's system
-// WKWebView, though its Safari 17.6 has it). For each rule that
-// uses it, a copy follows inside `@supports not (color-mix)` with each mix
-// replaced: a mix with transparent by the same colour at that alpha,
+// WKWebView, though its Safari 17.6 has it). For each rule that uses it, a
+// copy from its first mix on follows inside `@supports not (color-mix)` with
+// each mix replaced: a mix with transparent by the same colour at that alpha,
 // `rgb(var(--x-rgb) / a)`; a mix of two colours by the larger share. The
 // `--x-rgb` triplets are made here from every `--x: #hex` token, so they
 // can't drift from the colours. A plain earlier declaration wouldn't do:
@@ -102,8 +102,8 @@ function fallbackOf(value) {
 export function colorMixFallbacks(css) {
   if (!css.includes("color-mix(") && !/--[\w-]+\s*:\s*(#|var\()/.test(css)) return css;
   const root = postcss.parse(css);
-  /** @type {Map<import("postcss").Rule, import("postcss").Declaration[]>} */
-  const fallbacks = new Map();
+  /** @type {Set<import("postcss").Rule>} */
+  const rules = new Set();
   /** @type {Set<import("postcss").AtRule>} */
   const keyframes = new Set();
   root.walkDecls((decl) => {
@@ -114,16 +114,22 @@ export function colorMixFallbacks(css) {
       if (rgb) decl.cloneAfter({ prop: `${decl.prop}-rgb`, value: rgb });
     }
     if (!decl.value.includes("color-mix(") || decl.parent?.type !== "rule") return;
-    const value = fallbackOf(decl.value);
-    if (value === null) return;
+    if (fallbackOf(decl.value) === null) return;
     const rule = /** @type {import("postcss").Rule} */ (decl.parent);
     const around = /** @type {import("postcss").AtRule | undefined} */ (rule.parent);
     if (around?.type === "atrule" && around.name === "keyframes") keyframes.add(around);
-    else fallbacks.set(rule, [...(fallbacks.get(rule) ?? []), decl.clone({ value })]);
+    else rules.add(rule);
   });
-  for (const [rule, decls] of fallbacks) {
+  for (const rule of rules) {
+    const decls = rule.nodes.filter((node) => node.type === "decl");
+    // The lines after the first mix too, unmixed as they are: one may set part
+    // of the same again (`border-top-color` after `border`), and still must.
+    const lines = decls.slice(decls.findIndex((decl) => decl.value.includes("color-mix("))).flatMap((decl) => {
+      const value = fallbackOf(decl.value);
+      return value === null ? [] : [decl.clone({ value })];
+    });
     const supports = postcss.atRule({ name: "supports", params: `not ${SUPPORTED}` });
-    supports.append(postcss.rule({ selector: rule.selector }).append(decls));
+    supports.append(postcss.rule({ selector: rule.selector }).append(lines));
     rule.after(supports);
   }
   for (const steps of keyframes) {

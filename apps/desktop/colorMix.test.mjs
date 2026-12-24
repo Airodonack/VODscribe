@@ -6,9 +6,25 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import postcss from "postcss";
 import { compile, preprocess } from "svelte/compiler";
-import { colorMixFallbacks, colorMixStyles } from "./colorMix.js";
+import { colorMix, colorMixFallbacks, colorMixStyles } from "./colorMix.js";
 
 const SUPPORTS = "@supports not (color: color-mix(in srgb, red, red))";
+
+/** What a web view without color-mix goes by after the first rule of `css`: the rule in the @supports that follows it.
+ * @param {string} css @returns {{ selector: string, lines: string[] }} */
+function fallback(css) {
+  const [, supports] = postcss.parse(colorMixFallbacks(css)).nodes;
+  assert.ok(supports?.type === "atrule" && `@supports ${supports.params}` === SUPPORTS, String(supports));
+  const [rule, more] = supports.nodes ?? [];
+  assert.ok(rule?.type === "rule" && !more, String(supports));
+  return { selector: rule.selector, lines: rule.nodes.map(String) };
+}
+
+/** The fallback of `value`, a color's. @param {string} value */
+const colorFor = (value) =>
+  fallback(`.a { color: ${value}; }`)
+    .lines.join()
+    .replace(/^color: /, "");
 
 test("colour tokens get rgb triplets beside them", () => {
   const out = colorMixFallbacks(":root { --accent: #4f46e5; --white: #fff; --gap: 4px; }");
@@ -47,15 +63,41 @@ test("rules inside @media keep their fallback inside it", () => {
   const out = colorMixFallbacks(
     "@media (max-width: 9px) { .b { color: color-mix(in srgb, var(--accent) 60%, transparent); } }",
   );
-  const media = out.indexOf("@media");
-  const supports = out.indexOf(SUPPORTS);
-  assert.ok(media >= 0 && supports > media, out);
-  assert.ok(out.lastIndexOf("}") > supports);
+  const [media, more] = postcss.parse(out).nodes;
+  assert.ok(media.type === "atrule" && media.name === "media" && !more, out);
+  const [rule, supports] = (media.nodes ?? []).map(String);
+  assert.match(rule, /^\.b \{ color: color-mix/);
+  assert.ok(supports.startsWith(SUPPORTS), out);
+});
+
+test("what a rule says after a mix still goes over it in the fallback", () => {
+  // The spinner's ring (Spinner.svelte): its top, which turns, after the faded border.
+  const { lines } = fallback(
+    ".s { width: 9px; border: 2px solid color-mix(in srgb, currentColor 22%, transparent); border-top-color: currentColor; }",
+  );
+  assert.deepEqual(lines, ["border: 2px solid transparent", "border-top-color: currentColor"]);
+});
+
+test("a fallback keeps every selector, every mix of a value, and !important", () => {
+  const { selector, lines } = fallback(
+    ".a:hover, .b { background: linear-gradient(color-mix(in srgb, #000 10%, transparent), color-mix(in srgb, #fff 20%, transparent)) !important; }",
+  );
+  assert.equal(selector, ".a:hover, .b");
+  assert.deepEqual(lines, ["background: linear-gradient(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.2)) !important"]);
+});
+
+test("the shares of a mix are told whichever colour has one", () => {
+  assert.equal(colorFor("color-mix(in srgb, var(--a), var(--b))"), "var(--a)", "an even mix: the first");
+  assert.equal(colorFor("color-mix(in srgb, var(--a), var(--b) 80%)"), "var(--b)");
+  assert.equal(colorFor("color-mix(in srgb, var(--a), var(--b) 20%)"), "var(--a)");
+  assert.equal(colorFor("color-mix(in srgb, transparent 80%, var(--b))"), "rgb(var(--b-rgb) / 0.2)");
+  assert.equal(colorFor("color-mix(in srgb, transparent, var(--b) 70%)"), "rgb(var(--b-rgb) / 0.7)");
 });
 
 test("a colour that can't be faded falls back to transparent below half", () => {
   const out = colorMixFallbacks(".s { border: 2px solid color-mix(in srgb, currentColor 22%, transparent); }");
   assert.match(out, /border: 2px solid transparent;/);
+  assert.equal(colorFor("color-mix(in srgb, currentColor 60%, transparent)"), "currentColor", "itself from half up");
 });
 
 test("stylesheets without color-mix or tokens come back unchanged", () => {
@@ -66,6 +108,17 @@ test("stylesheets without color-mix or tokens come back unchanged", () => {
 test("a token that's another token takes that one's triplet", () => {
   const out = colorMixFallbacks(":root { --accent: #3366ff; --chapter: var(--accent); }");
   assert.match(out, /--chapter: var\(--accent\);\s*--chapter-rgb: var\(--accent-rgb\);/);
+  // In a stylesheet with nothing else to do too.
+  assert.match(colorMixFallbacks(".a { --event: var(--accent); }"), /--event-rgb: var\(--accent-rgb\);/);
+});
+
+test("the build gives the fallbacks to the stylesheets it loads, and to nothing else", () => {
+  const css = ".a { color: color-mix(in srgb, #000 10%, transparent); }";
+  const transform = /** @type {(code: string, id: string) => { code: string } | null} */ (colorMix().transform);
+  for (const id of ["/src/app.css", "/src/app.css?used"])
+    assert.equal(transform(css, id)?.code, colorMixFallbacks(css));
+  for (const id of ["/src/lib/cuts.ts", "/src/css.js", "/node_modules/x/x.css"])
+    assert.equal(transform(css, id), null, id);
 });
 
 test("a step of @keyframes gets its fallback in a whole copy after them", () => {
