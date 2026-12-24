@@ -488,6 +488,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - New shortcuts wait for their key. In Settings › Controls, Super, Caps Lock or Num Lock was taken as the key itself.
   - Turkish İ works as a shortcut. Given to an action in Settings › Controls, it was dropped.
   - Menus close when you press Tab. They stayed open behind the focus.
+  - Edits offer only chat they have. Where one plays a moment twice, chat beside the transcript could offer more messages, and none came.
   - Stopping a transcription no longer freezes VODscribe. It could freeze while another VOD was being removed.
   - Source builds say where updates are. Check for updates said a copy built from source didn't come from a package, even where one had installed it.
   - Resizing keeps to your theme's colors. With Light or Dark chosen in Settings, the window's edge could flash the other one's as it grew.

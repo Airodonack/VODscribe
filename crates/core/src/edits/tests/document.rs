@@ -1917,14 +1917,15 @@ fn a_clip_reads_only_the_lines_it_plays() {
 }
 
 /// A moment an edit plays twice shows its chat once beside its transcript,
-/// where it's first played (edits.rs `Db::edit_chat_windows`: "A moment
-/// played twice in the window: its messages once, where first played").
+/// where it's first played, and is counted once: more counted than shown is
+/// offered as "more" (edits.rs `Db::edit_chat_windows`: "A moment played twice
+/// in the window: its messages once, where first played").
 #[test]
 fn a_moment_played_twice_in_an_edit_shows_its_chat_once() {
     use crate::chat::{ChatMessage, ChatPart, Kind};
     let (mut db, vod, edit) = with_edit();
-    let message = ChatMessage {
-        time: 15.0,
+    let message = |time| ChatMessage {
+        time,
         author: "ada".into(),
         color: None,
         parts: vec![ChatPart::Text { text: "hi".into() }],
@@ -1933,11 +1934,18 @@ fn a_moment_played_twice_in_an_edit_shows_its_chat_once() {
         event_time: None,
         at: None,
     };
-    db.add_chat(vod, &[message], &[]).unwrap();
+    db.add_chat(vod, &[message(8.0), message(15.0), message(22.0)], &[]).unwrap();
     db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
     db.add_piece(edit, vod, (12.0, 18.0), "again", None).unwrap();
-    let windows = db.edit_chat_windows(edit, &[(0.0, 16.0)], 10).unwrap();
-    assert_eq!(windows[0].messages.iter().map(|m| m.time).collect::<Vec<_>>(), [5.0]);
+    // The first ten seconds again, with two before and four after.
+    db.add_piece(edit, vod, (8.0, 24.0), "around", None).unwrap();
+    let shown = |to: f64, cap: usize| {
+        let window = db.edit_chat_windows(edit, &[(0.0, to)], cap).unwrap().remove(0);
+        (window.messages.iter().map(|m| m.time).collect::<Vec<_>>(), window.total)
+    };
+    assert_eq!(shown(16.0, 10), (vec![5.0], 1));
+    assert_eq!(shown(32.0, 10), (vec![5.0, 16.0, 30.0], 3), "what the last play adds");
+    assert_eq!(shown(32.0, 2), (vec![5.0, 16.0], 3), "the rest is still to come");
 }
 
 // Answers to the mutation run: what the specs above left unpinned.

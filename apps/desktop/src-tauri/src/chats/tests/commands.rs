@@ -416,6 +416,7 @@ fn a_moment_an_edit_plays_twice_shows_its_messages_once() {
     let edit = app.edit_of(&[(vod.id, 10.0, 20.0), (vod.id, 10.0, 20.0)]);
     let windows = ask(&app, "edit_chat_windows", json!({ "id": edit, "ranges": [[0.0, 20.0]], "cap": 5 }));
     assert_eq!(times(&lines(&windows, 0)), [5.0]);
+    assert_eq!(windows[0]["total"], 1, "\"1 more\" would bring none");
 }
 
 // The emotes a VOD's chat shows.

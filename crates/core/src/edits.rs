@@ -1667,6 +1667,7 @@ impl Db {
         for &(from, to) in ranges {
             let mut messages = Vec::new();
             let mut total = 0;
+            let mut had: Vec<(i64, f64, f64)> = Vec::new();
             for span in played(&pieces) {
                 let (s, e) = (from.max(span.at), to.min(span.end()));
                 if e <= s {
@@ -1674,21 +1675,24 @@ impl Db {
                 }
                 let vod = span.piece.vod_id;
                 let (src, end) = (span.from + s - span.at, span.from + e - span.at);
-                let [w]: [crate::db::ChatWindow; 1] =
-                    self.chat_windows(vod, &[(src, end)], cap)?.try_into().expect("one range");
-                total += w.total;
+                // A moment played twice in the window: its messages once, where first played.
+                let mut new = vec![(src, end)];
+                for &(_, a, b) in had.iter().filter(|(of, ..)| *of == vod) {
+                    let apart = new.iter().flat_map(|&(from, to)| [(from, to.min(a)), (from.max(b), to)]);
+                    new = apart.filter(|(from, to)| from < to).collect();
+                }
+                had.push((vod, src, end));
                 if let std::collections::hash_map::Entry::Vacant(e) = platforms.entry(vod) {
                     e.insert(self.vod(vod)?.map(|v| v.info.platform));
                 }
-                for mut m in w.messages {
-                    // A moment played twice in the window: its messages once, where first played.
-                    if messages.iter().any(|seen: &crate::db::ChatLine| seen.id == m.id) {
-                        continue;
+                for w in self.chat_windows(vod, &new, cap)? {
+                    total += w.total;
+                    for mut m in w.messages {
+                        m.time = s + m.time - src;
+                        m.platform = platforms[&vod].clone();
+                        m.vod_id = Some(vod);
+                        messages.push(m);
                     }
-                    m.time = s + m.time - src;
-                    m.platform = platforms[&vod].clone();
-                    m.vod_id = Some(vod);
-                    messages.push(m);
                 }
             }
             messages.truncate(cap);
