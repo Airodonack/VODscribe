@@ -213,6 +213,20 @@ fn a_new_download_replaces_the_copy_before() {
     assert_eq!(files_in(&bin), [format!("ffmpeg{EXE}")]);
 }
 
+/// A power cut just after a program was downloaded leaves it whole (deps.rs
+/// `install_executable`: "It's flushed to the disk first").
+#[test]
+fn a_program_downloaded_just_before_a_power_cut_is_whole_after_it() {
+    let (lib, net) = (crate::testkit::Library::new(), Net::new());
+    let bytes = zip_of(RELEASE);
+    let dep = dep("ffmpeg", Archive::Zip, "/bin/ffmpeg", &bytes, &net, &bytes);
+    let _runs = runs(&lib.paths.bin());
+    let cut = crate::testkit::PowerCut::coming(&lib.paths);
+    let ffmpeg = install(&dep, &lib.paths.bin(), &AtomicBool::new(false), |_| {}).unwrap();
+    cut.reaches_renamed(&ffmpeg.with_extension("new"), &ffmpeg);
+    assert_eq!(fs::read(&ffmpeg).unwrap(), b"the program");
+}
+
 /// An archive without its program where it should be says so, leaving
 /// nothing (deps.rs `unpack`: "wasn't where expected in its download").
 #[test]

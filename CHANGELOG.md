@@ -281,6 +281,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Cut clips always reach their paste. Pasted while other clips were being made, one could be lost for good if its site no longer had the VOD.
   - Busy disks freeze VODscribe less often. Every change waited for the disk to finish writing, which could stop the window for seconds; now few do.
   - License notices cover the transcription worker. The libraries inside it were left out, and a few of the window's own code.
+  - Power cuts no longer spoil downloads. The speech model or a program downloaded just before one could be damaged, and was taken as good until Repair.
 
 ## 0.7.3 — 2026-11-08
 

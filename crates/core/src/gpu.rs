@@ -458,6 +458,9 @@ pub fn install(pack_dir: &Path, cancel: &AtomicBool, mut on_progress: impl FnMut
         // Staging can be one from an earlier start: a link in it is never
         // written through, here or by the list and the libraries.
         io::Write::write_all(&mut create_fresh(&marker(&staging))?, PACK_VERSION.as_bytes())?;
+        // On the disk before the pack is in its place: found there without
+        // its marker after a power cut, all of it is downloaded again.
+        crate::db::flush_file(&marker(&staging))?;
         Ok(())
     })();
     if let Err(e) = result {

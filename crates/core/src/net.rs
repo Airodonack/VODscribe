@@ -618,7 +618,8 @@ fn copy_hashed(
 
 /// Downloads `url` to `dest`, checking it against a pinned SHA-256 (and size,
 /// when known). Nothing appears at `dest` unless it matches. `on_progress`
-/// receives bytes so far.
+/// receives bytes so far. It isn't flushed to the disk: the program made of
+/// it is (`deps::install_executable`).
 pub fn download_verified(
     url: &str,
     dest: &Path,
@@ -712,7 +713,9 @@ fn open_part(part: &Path) -> io::Result<File> {
 /// as they come. A 206 whose `Content-Range` doesn't start there isn't
 /// used: the whole file is asked for again. Reads stop at the file's size.
 /// Its size and SHA-256 are checked over the whole file before it's renamed
-/// to `dest`, so nothing at `dest` was ever unchecked. A `dest` already
+/// to `dest`, so nothing at `dest` was ever unchecked. It's flushed to the
+/// disk before too: renamed first, it could be there after a power cut at its
+/// size but all zeros, and a file there is taken for whole. A `dest` already
 /// there is checked again the same way, as if it were the part. A server
 /// that sends the whole file again has it written from the start. A body
 /// that ends before the file does keeps what came, for the next try to
@@ -739,7 +742,10 @@ pub fn download_resumable(
         result = resume(url, &part, size, sha256, cancel, &mut on_progress);
     }
     match result {
-        Ok(()) => Ok(fs::rename(&part, dest)?),
+        Ok(()) => {
+            crate::db::flush_file(&part)?;
+            Ok(fs::rename(&part, dest)?)
+        }
         Err(e) if e.is::<Damaged>() => {
             let _ = fs::remove_file(&part);
             Err(e)

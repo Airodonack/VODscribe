@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::testkit::{Addon, Gate, Net, Recorded, TempDir};
+use crate::testkit::{Addon, Gate, Library, Net, PowerCut, Recorded, TempDir};
 
 fn never() -> AtomicBool {
     AtomicBool::new(false)
@@ -41,6 +41,21 @@ fn stopped_at(pack: &Path, gate: &Gate, had: u64) {
     crate::testkit::eventually("what came before the gate written", || done.load(Ordering::Relaxed) >= had);
     cancel.store(true, Ordering::Relaxed);
     assert!(crate::is_canceled(&install.join().unwrap().unwrap_err()));
+}
+
+/// A power cut just after an install leaves the pack installed (`install`:
+/// "found there without its marker after a power cut, all of it is
+/// downloaded again").
+#[test]
+fn a_pack_installed_just_before_a_power_cut_is_installed_after_it() {
+    let (lib, net) = (Library::new(), Net::new());
+    let pack = lib.paths.gpu_pack();
+    let addon = Addon::at(&pack);
+    addon.served_by(&net);
+    let cut = PowerCut::coming(&lib.paths);
+    install(&pack, &never(), |_| {}).unwrap();
+    cut.reaches_renamed(&marker(&staging_dir(&pack)), &marker(&pack));
+    assert!(is_installed(&pack));
 }
 
 /// Stopped partway through a file, the next install carries on: the parts

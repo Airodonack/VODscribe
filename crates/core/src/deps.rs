@@ -153,9 +153,12 @@ pub fn try_out(new: &Path, what: &str, version_flag: &str, cancel: &AtomicBool) 
 }
 
 /// Moves the program at `new`, which runs here (`try_out`), to `dest`,
-/// replacing any older copy in one step. Windows refuses that while the older
-/// one runs (yt-dlp, downloading something): it's moved aside then.
+/// replacing any older copy in one step. It's flushed to the disk first: from
+/// then on whatever is there is taken for the program. Windows refuses the
+/// move while the older one runs (yt-dlp, downloading something): it's moved
+/// aside then.
 pub fn install_executable(new: &Path, dest: &Path) -> Result<()> {
+    crate::db::flush_file(new)?;
     let placed = match fs::rename(new, dest) {
         Err(_) if cfg!(windows) && dest.is_file() => replace_running(new, dest),
         placed => placed.map_err(Into::into),

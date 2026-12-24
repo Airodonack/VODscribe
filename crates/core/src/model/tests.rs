@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::testkit::Gate;
 use crate::testkit::net::{Net, Reply};
+use crate::testkit::{Gate, Library, PowerCut};
 use crate::{TempDir, is_canceled};
 
 /// A model of these files, as the real ones are specced: each pinned by its
@@ -118,6 +118,23 @@ fn a_model_is_installed_when_every_file_is_there_at_its_size() {
     fs::write(dir.join("tokens.txt"), b"a b c").unwrap();
     fs::remove_file(dir.join("encoder.int8.onnx")).unwrap();
     assert!(!is_installed(&dir, spec), "a file missing");
+}
+
+/// A power cut just after a model was downloaded leaves its files whole: from
+/// then on they're known by their sizes alone (`net.rs` `download_resumable`:
+/// "It's flushed to the disk before too").
+#[test]
+fn a_model_installed_just_before_a_power_cut_is_whole_after_it() {
+    let (lib, net) = (Library::new(), Net::new());
+    let spec = model("installed-before-a-power-cut", FILES);
+    serving(&net, spec, FILES);
+    let root = lib.paths.models();
+    let cut = PowerCut::coming(&lib.paths);
+    let dir = install(&root, spec, &never(), |_| {}).unwrap();
+    for (name, bytes) in FILES {
+        cut.reaches_renamed(&crate::net::part_of(&staging_dir(&root, spec).join(name)), &dir.join(name));
+        assert_eq!(fs::read(dir.join(name)).unwrap(), *bytes, "{name}, installed: {}", is_installed(&dir, spec));
+    }
 }
 
 /// Only sizes are looked at once it's there: "Hashes are checked when
