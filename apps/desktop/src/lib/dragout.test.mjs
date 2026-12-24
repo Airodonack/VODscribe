@@ -1277,9 +1277,58 @@ test("a drag's own files coming back are not added to the library", async () => 
   await dotted;
   assert.equal(isOutgoing(["/lib/v1.2/clips/9/Day 3 0-5.mp4"]), true, "a name, under a dotted folder");
   assert.equal(isOutgoing(["/lib/v1.2/other.mp4"]), false, "a file beside, not of it");
-  // Over: the drag is no longer outgoing once its end is heard and a moment passed.
+  // (Its own no longer a moment after it's over: the next spec.)
   fake.ended?.({ delivered: true, failed: null, finished_only: false, receiver: null });
   await tick();
+});
+
+/**
+ * However a drag out ends, a moment later the window takes what's dropped on
+ * it again, the drag's own files too (0.6.0: files and links dropped anywhere
+ * are added; dragout.ts `out`, `isOutgoing`). Left as it was, every file and
+ * link dropped would be taken for the drag's till the app is started again.
+ */
+test("however a drag out ends, files dropped on the window are added again a moment later", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const heard = async () => {
+    for (let i = 0; i < 60; i++) await Promise.resolve();
+  };
+  const nothing = { delivered: false, failed: null, finished_only: false, receiver: null };
+  /** Each end the app tells (clips.rs `DragEnded`), and a drag it couldn't begin. @type {[string, () => void][]} */
+  const ends = [
+    ["taken by another app", () => fake.ended({ ...nothing, delivered: true })],
+    ["called off, refused, or let go on nothing", () => fake.ended(nothing)],
+    ["brought back to the window", () => (backOver(300, 300), backDropped(300, 300), fake.ended(nothing))],
+    ["let go on an app that takes finished files only", () => fake.ended({ ...nothing, finished_only: true })],
+    ["never made", () => fake.ended({ ...nothing, failed: "the download was blocked" })],
+    ["refused to DaVinci Resolve", () => fake.ended({ ...nothing, resolve: "refused" })],
+    ["let go before it began", () => {}],
+    ["one that couldn't begin", () => {}],
+  ];
+  for (const [how, end] of ends) {
+    reset();
+    if (how === "let go before it began") fake.begins = () => false;
+    if (how === "one that couldn't begin")
+      fake.begins = () => {
+        throw new Error("The drag couldn't start.");
+      };
+    const file = "/lib/clips/7.mp4";
+    const done = carriedSet(true, async () => [
+      { id: 7, start: 0, end: 5, shown: false, status: "ready", file_path: file },
+    ]);
+    move(120, 120);
+    move(0, 300);
+    await done;
+    assert.equal(draggingOut(), true, how);
+    end();
+    await heard();
+    t.mock.timers.tick(999);
+    assert.equal(draggingOut(), true, `${how}: its own drop, heard a moment late, would be added`);
+    t.mock.timers.tick(1);
+    assert.equal(draggingOut(), false, `${how}: what's dropped next is taken for this drag's`);
+    assert.equal(isOutgoing([file]), false, `${how}: its file still is`);
+    assert.equal(fake.listeners.size, 0, `${how}: still listening for its end`);
+  }
 });
 
 /** A carried stretch is said as its length, then its times (dragout.ts `stretchSaid`: "0:05  1:00–1:05"). */
