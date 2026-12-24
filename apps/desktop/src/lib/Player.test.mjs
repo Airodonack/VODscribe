@@ -533,6 +533,75 @@ test("paused again while a site's player loads, it comes up paused", async () =>
   assert.equal(player.seen().plays, false);
 });
 
+// Source: starting.ts ("made to play, YouTube's says it's unstarted ... and each starts a moment later all the same").
+test("paused and moved while a site's player loads, it's paused there though it says it hasn't started", async () => {
+  const player = await open(vod(youtube));
+  await player.play();
+  await player.click(30);
+  await player.key(" ");
+  await says({ event: "initialDelivery", info: { playerState: -1, currentTime: 0 } });
+  assert.deepEqual(told, ["seekTo 30", "pauseVideo"]);
+  await says({ event: "infoDelivery", info: { playerState: 1, currentTime: 30 } });
+  assert.deepEqual(told, ["seekTo 30", "pauseVideo", "pauseVideo"]);
+  assert.equal(player.seen().plays, false);
+  await says({ event: "infoDelivery", info: { playerState: 2, currentTime: 30 } });
+  assert.deepEqual([player.seen().plays, Math.floor(player.seen().at)], [false, 30]);
+});
+
+// Source: Player.svelte `playing` ("Asked to play and still loading, it plays, as far as the bar is concerned.").
+test("the bar goes on saying Pause as a file's player comes, before a frame is drawn or its video starts", async () => {
+  const { ask } = ownPlayer;
+  ownPlayer.ask = async () => false;
+  const { play } = Video.prototype;
+  // Asked to play it isn't paused, though nothing plays yet (the HTML spec's play()).
+  Video.prototype.play = function () {
+    this.paused = false;
+    return new Promise(() => {});
+  };
+  /** Let go of by the spec: when its address comes. @type {(url: string) => void} */
+  let comes = () => {};
+  commands.media_url = () => new Promise((resolve) => (comes = resolve));
+  const draw = page.requestAnimationFrame;
+  try {
+    for (const paused of [false, true]) {
+      web = [];
+      const player = await open(vod(file));
+      await player.play();
+      if (paused) await player.key(" ");
+      page.requestAnimationFrame = () => 0;
+      await settle(); // The frame asked for before that.
+      comes("http://127.0.0.1:1/a.mp4");
+      await settle();
+      assert.equal(web.length, 1);
+      assert.deepEqual([player.seen().plays, web[0].paused], [!paused, paused]);
+      page.requestAnimationFrame = draw;
+      end();
+    }
+  } finally {
+    Object.assign(page, { requestAnimationFrame: draw });
+    Video.prototype.play = play;
+    ownPlayer.ask = ask;
+    delete commands.media_url;
+  }
+});
+
+// Source: Player.svelte `go`: "Now, as the time is, not at the next frame's reading". A script (or a quick hand) that
+// saw the time move and found no Pause took the video for paused.
+test("a line clicked says Pause with the time it goes to, before a frame is drawn", async () => {
+  const player = await open(vod(file));
+  const draw = page.requestAnimationFrame;
+  try {
+    page.requestAnimationFrame = () => 0;
+    await settle(); // The frame asked for before that.
+    await player.click(12);
+    assert.deepEqual([player.seen().at, player.seen().plays], [12, false], "moved, it's paused still");
+    await player.line(25);
+    assert.deepEqual([player.seen().at, player.seen().plays], [25, true]);
+  } finally {
+    page.requestAnimationFrame = draw;
+  }
+});
+
 // Source: Player.svelte `onKey` ("Held down, it's one press.").
 test("captions and mute held down are one press", async () => {
   prefs.captions = true;

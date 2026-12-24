@@ -387,6 +387,8 @@
       else {
         reading.at(wanted.time);
         player.seek(wanted.time, wanted.play ?? true);
+        // Now, as the time is (Player.svelte `go`).
+        reading.playing = player.playing();
       }
     });
   });

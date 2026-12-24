@@ -9,7 +9,8 @@ import { afterEach, test } from "node:test";
 
 /** What a spec looks at in each. */
 const looks = {
-  EditView: `{ lane: () => lane, getting: () => getting, pending: () => pending, togglePlay, seekTo, moveCurrent, onKey, onpiece,
+  EditView: `{ lane: () => lane, getting: () => getting, pending: () => pending,
+  seen: () => ({ at: reading.now, plays: reading.playing }), togglePlay, seekTo, moveCurrent, onKey, onpiece,
   sized: () => (hostSize = { width: 640, height: 360 }),
   // The picture's frame, there once the edit is (its markup's \`{#if edit}\`).
   drawn: () => void (host = edit ? {} : undefined) }`,
@@ -274,6 +275,15 @@ for (const opens of [true, false])
     assert.deepEqual(asked.slice(0, 2), ["pause", "open 2 at 0"]);
     assert.ok(!asked.includes("play"));
   });
+
+// Source: EditView.svelte: "Now, as the time is (Player.svelte `go`)."
+test("a line of the edit's transcript clicked says Pause with the time it goes to, before a frame is drawn", async () => {
+  const look = await open(1); // (No frame is ever drawn here.)
+  assert.equal(look.seen().plays, false);
+  edits.wanted = { time: 25 };
+  await settle();
+  assert.deepEqual(look.seen(), { at: 25, plays: true });
+});
 
 // Source: EditView.svelte: "the new one starts where its playhead was left this session".
 test("another edit opens where its own playhead was left, not at that of the one before", async () => {

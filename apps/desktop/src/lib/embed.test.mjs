@@ -277,6 +277,159 @@ test("YouTube, playing or about to: a seek without play leaves it playing", asyn
   player.destroy();
 });
 
+/** starting.ts: "made to play, YouTube's says it's unstarted ... and each starts a moment later all the same". The states as YouTube's frame said them (Chrome). */
+test("YouTube, made to play: it plays though it says it hasn't started, and a pause meanwhile holds", async () => {
+  const { made, frame, says } = await youtube(58, true);
+  says("initialDelivery", { playerState: 3, currentTime: 0 });
+  says("onReady");
+  const player = await made;
+  says("infoDelivery", { playerState: -1, currentTime: 58 });
+  assert.equal(player.playing(), true, "the bar says Pause");
+  frame.said.length = 0;
+  player.togglePlay();
+  assert.deepEqual([player.playing(), frame.said], [false, ["pauseVideo"]]);
+  // It starts all the same.
+  says("infoDelivery", { playerState: 1, currentTime: 58 });
+  assert.deepEqual([player.playing(), frame.said], [false, ["pauseVideo", "pauseVideo"]]);
+  says("infoDelivery", { playerState: 2, currentTime: 58 });
+  assert.equal(player.playing(), false);
+  // Paused, it's at its word: a click on its picture plays it, and another pauses it.
+  frame.said.length = 0;
+  says("infoDelivery", { playerState: 1, currentTime: 58 });
+  assert.deepEqual([player.playing(), frame.said], [true, []]);
+  says("infoDelivery", { playerState: 2, currentTime: 60 });
+  assert.equal(player.playing(), false);
+  player.togglePlay();
+  assert.deepEqual([player.playing(), frame.said], [true, ["playVideo"]]);
+  player.destroy();
+});
+
+/** starting.ts `STARTS_MS`: "One that won't start (its web view allows no autoplay) is then taken at its word." */
+test("YouTube, made to play, that never starts: Play is on the bar again after five seconds", async (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const { made, frame, says } = await youtube(0, true);
+  says("initialDelivery", { playerState: -1, currentTime: 0 });
+  const player = await made;
+  now += 4900;
+  assert.equal(player.playing(), true);
+  now += 200;
+  assert.equal(player.playing(), false);
+  frame.said.length = 0;
+  // Asked again, it has five more.
+  player.togglePlay();
+  assert.deepEqual(frame.said, ["playVideo"]);
+  now += 4900;
+  assert.equal(player.playing(), true);
+  now += 200;
+  assert.equal(player.playing(), false);
+  player.destroy();
+});
+
+/** starting.ts `STARTS_MS`: "A pause stands till it's done: on a slow connection the player may start long after." */
+test("YouTube, paused while it starts, stays paused however slow it is to", async (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  // Paused as it loads; once it has buffered for long; and once it was given up on, then buffered.
+  for (const [states, wait] of /** @type {[number[], number][]} */ ([
+    [[], 1000],
+    [[3], 7000],
+    [[-1, 3], 7000],
+  ])) {
+    const { made, frame, says } = await youtube(0, true);
+    says("initialDelivery", { playerState: -1, currentTime: 0 });
+    const player = await made;
+    for (const playerState of states) {
+      now += playerState === 3 ? 1000 : 6000;
+      player.playing(); // As a frame reads it.
+      says("infoDelivery", { playerState, currentTime: 0 });
+    }
+    now += wait;
+    assert.equal(player.playing(), true, `${states}: the bar says Pause`);
+    player.togglePlay();
+    frame.said.length = 0;
+    now += 7000;
+    assert.equal(player.playing(), false);
+    says("infoDelivery", { playerState: 3, currentTime: 0 });
+    says("infoDelivery", { playerState: 1, currentTime: 0 });
+    assert.deepEqual([player.playing(), frame.said], [false, ["pauseVideo", "pauseVideo"]], `${states}`);
+    player.destroy();
+  }
+});
+
+/** embed.ts `EmbeddedPlayer.seek`: "`play`: to play there" (a line clicked). */
+test("YouTube, paused while it starts, plays from a line clicked meanwhile", async () => {
+  const { made, frame, says } = await youtube(58, true);
+  says("initialDelivery", { playerState: -1, currentTime: 0 });
+  const player = await made;
+  player.togglePlay();
+  frame.said.length = 0;
+  player.seek(30, true);
+  says("infoDelivery", { playerState: -1, currentTime: 0 });
+  assert.equal(player.playing(), true);
+  says("infoDelivery", { playerState: 1, currentTime: 30 });
+  assert.deepEqual([player.playing(), frame.said], [true, ["seekTo 30 true", "playVideo"]]);
+  player.destroy();
+});
+
+/** starting.ts `stopped`: "It says it's paused, or at its end, which it never does for loading." */
+test("YouTube, paused in its own player while it buffers, or at its end: the bar says Play at once", async () => {
+  for (const playerState of [2, 0]) {
+    const { made, says } = await youtube(58, true);
+    says("initialDelivery", { playerState: 3, currentTime: 58 });
+    const player = await made;
+    says("infoDelivery", { playerState, currentTime: 58 });
+    assert.equal(player.playing(), false);
+    player.destroy();
+  }
+});
+
+/** starting.ts: a player opened paused is at its word: a click on its picture plays it. */
+test("YouTube, opened paused, plays by a click on its picture", async () => {
+  const { made, frame, says } = await youtube(10, false);
+  says("initialDelivery", { playerState: 5, currentTime: 10 });
+  const player = await made;
+  frame.said.length = 0;
+  says("infoDelivery", { playerState: 1, currentTime: 10 });
+  assert.deepEqual([player.playing(), frame.said], [true, []]);
+  player.destroy();
+});
+
+/** starting.ts: "Twitch's idle". Its first word makes the player, before it's ready to be told anything. */
+test("Twitch, paused as it loads, is paused again when it starts", async () => {
+  const { made, host } = open("twitch", "2500000000", 58, true);
+  await settle();
+  const frame = host.children[0];
+  /** What it was told: 3 is Play, 2 is Pause (embed.ts). @type {number[]} */
+  const told = [];
+  frame.contentWindow.postMessage = (/** @type {any} */ m) => void told.push(m.eventName);
+  const says = (/** @type {string} */ playback) =>
+    page.dispatchEvent(
+      Object.assign(new Event("message"), {
+        source: frame.contentWindow,
+        origin: "https://player.twitch.tv",
+        data: {
+          namespace: "twitch-embed-player-proxy",
+          eventName: "UPDATE_STATE",
+          params: { playback, currentTime: 58 },
+        },
+      }),
+    );
+  says("Idle");
+  const player = await made;
+  assert.equal(player.playing(), true, "loading: its Idle isn't a pause");
+  player.togglePlay();
+  says("Ready");
+  assert.deepEqual([player.playing(), told], [false, [2]]);
+  says("Playing");
+  assert.deepEqual([player.playing(), told], [false, [2, 2]]);
+  says("Idle");
+  player.togglePlay();
+  says("Playing");
+  assert.deepEqual([player.playing(), told], [true, [2, 2, 3]]);
+  player.destroy();
+});
+
 /** embed.ts `connect`: "after a timeout so commands still go through if the ready message never comes". */
 test("YouTube's frame loaded after more than ten seconds is heard all the same", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });

@@ -17,6 +17,7 @@ import { landingSeeks } from "./mediaSeek";
 import { OwnStatus } from "./ownStatus";
 import { HeldMute } from "./heldMute";
 import { StartWatch } from "./startWatch";
+import { Starting } from "./starting";
 import { settling } from "./settle";
 import { Clock } from "./playerClock";
 import { mount, unmount } from "svelte";
@@ -163,6 +164,7 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
       )
     : null;
   const clock = new Clock(time, play, { waitsForPlayer: true });
+  const starting = new Starting(play);
   // Its sound as last set in any player, till it says (`remembered`).
   const sound = { volume: prefs.volume() ?? 1, muted: false, rate: 1 };
   const post = (message: object) =>
@@ -180,6 +182,10 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
   // Whether it's to play: as last asked, or as it was last seen (playing,
   // paused, at its end). What it says as it loads or buffers is neither.
   let plays = play;
+  const pause = () => {
+    plays = false;
+    command("pauseVideo");
+  };
   // Whether their captions module has loaded, and whether it was turned
   // off since (or since ours last came on).
   let captionsLoaded = false;
@@ -218,8 +224,12 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
       const state = data.info?.playerState;
       const moving = typeof state === "number" ? state === 1 : undefined;
       if (state === 1) plays = true;
-      else if (state === 2 || state === 0) plays = false;
-      heard(clock, data.info?.currentTime, moving, typeof state === "number" ? [1, 3].includes(state) : undefined);
+      else if (state === 2 || state === 0) {
+        plays = false;
+        starting.stopped();
+      }
+      const playing = typeof state === "number" ? [1, 3].includes(state) : undefined;
+      heard(clock, starting, pause, data.info?.currentTime, moving, playing);
       if (typeof data.info?.volume === "number") sound.volume = data.info.volume / 100;
       if (typeof data.info?.muted === "boolean") sound.muted = data.info.muted;
       if (typeof data.info?.playbackRate === "number") {
@@ -265,11 +275,9 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
             plays = true;
             command("playVideo");
           },
-          pause: () => {
-            plays = false;
-            command("pauseVideo");
-          },
+          pause,
         },
+        starting,
         bridged,
       ),
       volume: {
@@ -321,11 +329,22 @@ function remembered(tell: (volume: number) => void) {
 }
 
 /** What a site's player reported, told to its clock: where it is (if it
- *  said), whether it's moving, and whether it's playing (buffering counts). */
-function heard(clock: Clock, at: unknown, moving: boolean | undefined, playing: boolean | undefined) {
+ *  said), whether it's moving, and whether it's playing (buffering counts).
+ *  One paused as it loaded that starts all the same is told to `pause` again. */
+function heard(
+  clock: Clock,
+  starting: Starting,
+  pause: () => void,
+  at: unknown,
+  moving: boolean | undefined,
+  playing: boolean | undefined,
+) {
   // The state first: a position said with a change of it is judged as after
   // the change (taken exactly, not as agreeing with where it ran to).
-  if (playing !== undefined) clock.playing = playing;
+  if (playing !== undefined) {
+    clock.playing = starting.heard(playing, !!moving);
+    if (playing && !clock.playing) pause();
+  }
   if (typeof at === "number") clock.heardAt(at, moving);
   else if (moving !== undefined) clock.heardMoving(moving);
 }
@@ -338,10 +357,12 @@ function heard(clock: Clock, at: unknown, moving: boolean | undefined, playing: 
 function clocked(
   clock: Clock,
   tell: { seek(seconds: number, play: boolean): void; play(): void; pause(): void },
+  starting: Starting,
   bridged: ReturnType<typeof bridge> | null,
 ) {
   return {
     seek(seconds: number, play: boolean) {
+      if (play) starting.ask(true);
       tell.seek(seconds, play);
       if (play) tell.play();
       clock.asked(seconds, play);
@@ -355,8 +376,12 @@ function clocked(
     // ends a moment after the app's player answered the seek, as for the
     // app's own player (playerReading.svelte.ts `holds`).
     settled: () => (bridged?.drawing() ? bridged.settled() : undefined),
-    playing: () => clock.playing,
+    playing() {
+      if (starting.lapsed()) clock.playing = false;
+      return clock.playing;
+    },
     togglePlay() {
+      starting.ask(!clock.playing);
       if (clock.playing) tell.pause();
       else tell.play();
       clock.set(clock.now());
@@ -412,6 +437,7 @@ async function twitch(
       )
     : null;
   const clock = new Clock(time, play, { waitsForPlayer: true });
+  const starting = new Starting(play);
   // Opened at `time`, as if sought there: as it loads, it says it's at the
   // start (0) for a second or so, set aside till it's seen at `time`, so the
   // playhead and I and O stay where the page put it.
@@ -431,6 +457,10 @@ async function twitch(
   if (play) start.play();
   const command = (eventName: number, params: unknown = null) =>
     frame.contentWindow?.postMessage({ eventName, params, namespace: TWITCH_PROXY }, TWITCH);
+  const pause = () => {
+    start.pause();
+    command(TWITCH_PAUSE);
+  };
 
   return connect(
     frame,
@@ -456,6 +486,8 @@ async function twitch(
         const moving = playback ? playback === "Playing" : undefined;
         heard(
           clock,
+          starting,
+          pause,
           data.params?.currentTime,
           moving,
           playback ? ["Playing", "Buffering"].includes(playback) : undefined,
@@ -488,11 +520,9 @@ async function twitch(
             start.play();
             command(TWITCH_PLAY);
           },
-          pause: () => {
-            start.pause();
-            command(TWITCH_PAUSE);
-          },
+          pause,
         },
+        starting,
         bridged,
       ),
       refused: () => start.refused(),

@@ -28,7 +28,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Downloaded VODs without a length play. One whose site gives no length said it plays once it's in, and didn't.
   - A finished download keeps your place. As a YouTube, Twitch or Kick VOD's video came in, the player could jump back to a line clicked earlier and start playing.
   - Play works while a player loads. On YouTube, Twitch and Kick, Play or Space pressed after a click on the timeline, before the site's player was there, did nothing.
-  - Space pauses a file while it opens. Pressed right after a search result or a line opened a file or a kept video, it did nothing, and the video played on.
+  - Space pauses a video while it opens. Pressed right after a search result or a line opened a file or a kept video, or as YouTube or Twitch started, it did nothing, and the video played on.
   - Play tries again after an error. After a file whose drive was unplugged, or a Kick VOD that didn't load, it did nothing until the VOD was opened again.
   - Delete video doesn't load the site. With the VOD open, YouTube's, Twitch's or Kick's player loaded though Play wasn't pressed.
   - Clips use the video just downloaded. A clip made from a VOD that had played as it downloaded still asked before downloading.

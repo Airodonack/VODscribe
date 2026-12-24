@@ -214,6 +214,9 @@
         pending = null;
         if (wanted.time !== time) p.seek(wanted.time, wanted.play);
         if (wanted.play !== play && wanted.play !== p.playing()) p.togglePlay();
+        // Now, not at the next frame's reading: the bar said Play for that
+        // frame (longer on a busy machine), though it's to play.
+        reading.read(p);
         const video = host?.querySelector("video, audio");
         video?.addEventListener("loadedmetadata", () => {
           if (video instanceof HTMLVideoElement && video.videoWidth === 0) detected = true;
@@ -246,8 +249,12 @@
    *  the player if it isn't yet. */
   function go(time: number, play: boolean) {
     reading.at(time);
-    if (player) player.seek(time, play);
-    else if (pending) pending = { time, play: play || pending.play };
+    if (player) {
+      player.seek(time, play);
+      // Now, as the time is, not at the next frame's reading: the bar said
+      // Play for that frame (longer on a busy machine), though it plays.
+      reading.playing = player.playing();
+    } else if (pending) pending = { time, play: play || pending.play };
     else activate(time, play);
   }
 
