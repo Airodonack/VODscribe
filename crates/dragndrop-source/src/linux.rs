@@ -66,6 +66,10 @@ use crate::{Ending, Event, Failure, Item, Outcome, State, settled, trace};
 /// How often a hold looks at the files.
 pub(crate) const TICK: Duration = Duration::from_millis(100);
 
+/// How long the app a drag was let go on has to end it once it can't be
+/// given its files (`Drag::end_if_left`).
+const LEFT: Duration = Duration::from_millis(500);
+
 thread_local! {
     /// Asks for a drag's files being held, one inside another.
     static HOLDING: Cell<u32> = const { Cell::new(0) };
@@ -266,6 +270,7 @@ impl Drag {
             Some(Err(why)) => {
                 trace(&format!("ask {n}: not answered, a file couldn't be made: {why}"));
                 *drag.failure.borrow_mut() = Some(why);
+                self.end_if_left(context);
             }
             None => trace(&format!("ask {n}: not answered, the wait is over")),
         }
@@ -308,6 +313,36 @@ impl Drag {
         self.0.over_own.set(over);
     }
 
+    /// Let go on an app of GTK 4's kind that was told a file couldn't be made
+    /// (as the drag was over it, or since), it's ended here unless that app
+    /// does within a moment ([`LEFT`]). Told so while the drag was still over
+    /// it, it doesn't: it forgets the drag, then takes no notice of the drop
+    /// (Files), and GTK gives up on its answer only after five minutes. It
+    /// ends as if that app had said it was done, and cuts nothing off: not one
+    /// given the files, or whose ask is held.
+    ///
+    /// Only for the apps whose ask is held as the drag goes over them (GTK
+    /// 4's, or not known: `holds_ask`), and on X11: the others say they're
+    /// done, late perhaps, and on Wayland the compositor tells the end of a
+    /// drop that's forgotten.
+    fn end_if_left(&self, context: &gtk::gdk::DragContext) {
+        let drag = &self.0;
+        if !drag.dropped.get()
+            || drag.failure.borrow().is_none()
+            || other_window(context).is_none()
+            || !holds_ask(context, false)
+        {
+            return;
+        }
+        let (drag, context) = (drag.clone(), context.clone());
+        glib::timeout_add_local_once(LEFT, move || {
+            if !drag.ended.get() && !drag.given.get() && drag.holding.get() == 0 {
+                trace("not ended by the app it was let go on: ended here");
+                context.emit_by_name::<()>("dnd-finished", &[]);
+            }
+        });
+    }
+
     /// It was let go: call it from the drag context's `drop-performed`
     /// (connected in your `drag-begin`). Let go on another app, `on` hears
     /// [`Event::LetGo`]; one whose ask is held already (asked as the drag
@@ -320,6 +355,7 @@ impl Drag {
             if drag.holding.get() > 0 {
                 drag.waited();
             }
+            self.end_if_left(context);
         }
     }
 

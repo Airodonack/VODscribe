@@ -14,7 +14,8 @@
 // and let go: it lands too. Called off (Escape)
 // while the file is waited for: nothing lands, and the app's file goes too.
 // One whose encode fails: nothing lands, and the app says it couldn't make
-// the clip. Two pills picked and carried together, both being made again
+// the clip; on Nautilus also one that fails before it's let go. Two pills
+// picked and carried together, both being made again
 // (in the other format, picked meanwhile): both land, Dolphin's one by one
 // in their order. A pill still being made, dragged alone: it lands too.
 // Carried in the window, a stretch's clip is made from the press, hidden
@@ -484,6 +485,23 @@ exec '${real}' "$@"
       await settle();
       if (droppedIn(dest).length) throw new Error(`a clip that failed left ${droppedIn(dest).join(", ")}`);
       ctx.log(`its encode failed: nothing landed, the toast says "${toast}"`);
+      // The same, failed while it's still held over Nautilus, then let go
+      // where it is: Nautilus, told as it asked, takes no notice of the drop
+      // and never says it's done, and the drag is over all the same.
+      if (!copies) {
+        await toStart();
+        await carryOut();
+        await until("its clip failed", async () => (await hidden())[0]?.status === "error", 30_000, { every: 50 });
+        await sleep(1500);
+        await os.gesture([["letgo", drop.x + 16, drop.y + 8]]);
+        const letGo = Date.now();
+        const late = await ended();
+        if (late.delivered || !late.failed)
+          throw new Error(`the page heard ${JSON.stringify(late)} of a clip failed before it was let go`);
+        await settle();
+        if (droppedIn(dest).length) throw new Error(`a clip failed over it left ${droppedIn(dest).join(", ")}`);
+        ctx.log(`failed before it was let go: over ${late.at - letGo} ms after, nothing landed`);
+      }
 
       // 5. Two pills picked and carried together (three on macOS), all made
       // again as they go (MP4 picked since they were made): all land;
