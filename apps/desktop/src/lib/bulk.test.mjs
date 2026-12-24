@@ -246,6 +246,19 @@ test("before the pointer has moved, Ctrl+A goes by the focus", () => {
   assert.equal(bulk.whereKeys(), "timeline");
 });
 
+// bulk.ts `whereKeys`: "A player in full screen, its clip bar with it, lies over the library, whose pane keeps its place behind".
+test("Ctrl+A in full screen selects in the player, never the library behind it", () => {
+  fresh();
+  withVodOpen();
+  page.boxes["section.fullscreen"] = { left: 0, right: 1400, top: 0, bottom: 900 };
+  page.focusIn = ".library-list";
+  assert.equal(bulk.whereKeys(), "timeline", "the focus still in the library, the pointer not moved yet");
+  bulk.pointerAt(100, 300);
+  assert.equal(bulk.whereKeys(), "timeline", "the pointer over where the library is");
+  bulk.pointerAt(800, 630);
+  assert.equal(bulk.whereKeys(), "clips");
+});
+
 // bulk.ts `chosenSegments`: "The stretches selected (or of `items`), in the order they were."
 // CHANGELOG 0.6.0: "C (or Clip) makes a clip of each [stretch] in the order you picked them".
 test("the stretches chosen are those picked, in the order picked, clips left out", () => {

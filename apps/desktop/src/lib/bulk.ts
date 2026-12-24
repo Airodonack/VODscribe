@@ -296,13 +296,17 @@ export function pointerAt(x: number, y: number) {
 
 /** What Ctrl+A selects and Ctrl+V pastes into now, the page as it is (where.ts). */
 export function whereKeys(): Where | null {
+  // A player in full screen, its clip bar with it, lies over the library,
+  // whose pane keeps its place behind.
+  const covered = !!document.querySelector("section.fullscreen");
   const box = (selector: string) => document.querySelector(selector)?.getBoundingClientRect() ?? null;
   const focused = document.activeElement;
+  const inLibrary = !covered && !!focused?.closest(".library-list");
   return where({
     pointer,
-    pane: box(".library-pane"),
+    pane: covered ? null : box(".library-pane"),
     bar: box(".clip-bar"),
-    focus: focused?.closest(".library-list") ? "library" : focused?.closest(".clip-bar") ? "clips" : "other",
+    focus: inLibrary ? "library" : focused?.closest(".clip-bar") ? "clips" : "other",
     timeline: !!document.querySelector(".scrubber") && cuts.doc !== null && cuts.length > 0,
   });
 }
