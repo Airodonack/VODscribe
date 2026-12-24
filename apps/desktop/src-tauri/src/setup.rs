@@ -352,7 +352,7 @@ pub(crate) async fn reset_settings(state: State<'_, AppState>) -> CmdResult<Sett
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(err(e)),
+        Err(e) => return Err(format!("Your settings can't be reset: {e}")),
     }
     Ok(Settings::load(&path))
 }

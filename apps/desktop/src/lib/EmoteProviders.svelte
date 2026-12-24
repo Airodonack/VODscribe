@@ -176,7 +176,6 @@
     them as images.
   {/if}
 </p>
-{#if settings.error}<p class="error-text hint">{settings.error}</p>{/if}
 
 <style>
   .row {

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -360,9 +360,7 @@ impl Settings {
             Some(written) => serde_json::to_string_pretty(&written)?,
         };
         let tmp = path.with_extension("tmp");
-        crate::fresh::write(&tmp, text)?;
-        fs::rename(tmp, path)?;
-        Ok(())
+        crate::fresh::write(&tmp, text).and_then(|()| fs::rename(tmp, path)).context("Your settings can't be saved")
     }
 }
 

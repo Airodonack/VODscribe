@@ -11,6 +11,8 @@ import { test } from "node:test";
 const fakes = {
   "@tauri-apps/api/core": `export const invoke = (cmd, args) => globalThis.fake.invoke(cmd, args);`,
   "@tauri-apps/api/event": `export const listen = async () => () => {};`,
+  "./settingsWindow.svelte": `export const settingsWindow = globalThis.fake.settingsWindow;`,
+  "./toasts.svelte": `export const toast = globalThis.fake.toast;`,
 };
 const hooks = `
 import { stripTypeScriptTypes } from "node:module";
@@ -50,11 +52,21 @@ let asked = [];
 let has = { settings: {}, choices: {} };
 /** How many times the page has asked for the settings (`get_settings`). */
 let loads = 0;
+/** Whether Settings is open (settingsWindow.svelte.ts). */
+const settingsWindow = { open: false };
+/** Why the settings can't be read, while they can't. @type {string | null} */
+let unread = null;
+/** The error toasts shown, none hidden since. @type {{ seq: number, message: string, action?: { label: string, run: () => void } }[]} */
+let toasts = [];
+let shown = 0;
+/** What the toasts say. */
+const said = () => toasts.map((t) => t.message);
 const settle = () => new Promise((r) => setTimeout(r, 0));
 globalThis.fake = {
   /** @param {string} cmd @param {any} args */
   invoke(cmd, args) {
-    if (cmd === "get_settings") return (loads++, Promise.resolve(structuredClone(has.settings)));
+    if (cmd === "get_settings")
+      return (loads++, unread ? Promise.reject(unread) : Promise.resolve(structuredClone(has.settings)));
     if (cmd === "kept_choices") return Promise.resolve({ ...has.choices });
     return new Promise((resolve, reject) =>
       asked.push({
@@ -64,6 +76,13 @@ globalThis.fake = {
         fail: (why) => (reject(why), settle()),
       }),
     );
+  },
+  settingsWindow,
+  toast: {
+    /** One at a time, as the page's. @param {string} message @param {any} action */
+    error: (message, action) => ((toasts = [{ seq: ++shown, message, action }]), shown),
+    /** @param {number} seq */
+    drop: (seq) => void (toasts = toasts.filter((t) => t.seq !== seq)),
   },
 };
 
@@ -75,6 +94,9 @@ let made = 0;
 async function page(settings, choices = {}) {
   has = { settings, choices };
   asked = [];
+  toasts = [];
+  unread = null;
+  settingsWindow.open = false;
   await stored.start();
   const { settings: kept } = await import(new URL(`./appSettings.svelte.ts?${++made}`, import.meta.url).href);
   return kept;
@@ -196,4 +218,131 @@ test("a note stopped before it was a setting is brought over, its old key marked
   await next("set_settings").fail("the disk is full");
   await settle();
   assert.deepEqual(waiting(), [], "the old key marked though the save failed");
+});
+
+test("a change that can't be saved is undone and says why, and what's saved next says no more", async () => {
+  // appSettings.svelte.ts `#kept`: "A change that can't be saved is undone in `value`: the app goes by the file,
+  // and so does the next launch"; `#failed`.
+  const settings = await page({ ...DEFAULTS, video_height: 1080 });
+  await settings.load();
+  const full = "Your settings can't be saved: No space left on device (os error 28)";
+  const height = settings.update({ video_height: 480 });
+  await settle();
+  assert.equal(settings.value.video_height, 480, "shown at once");
+  await next("set_settings").fail(full);
+  await height;
+  assert.equal(settings.value.video_height, 1080, "shown as chosen though videos still come at 1080p");
+  assert.equal(settings.error, full);
+  assert.deepEqual(said(), [full]);
+
+  const dark = settings.update({ theme: "dark" });
+  await settle();
+  const sent = next("set_settings");
+  assert.deepEqual(sent.args.settings, { ...DEFAULTS, video_height: 1080, theme: "dark" }, "the change undone, saved");
+  await sent.answer();
+  await dark;
+  assert.equal(settings.error, null);
+  assert.deepEqual(said(), []);
+});
+
+test("a change made while another can't be saved is kept", async () => {
+  // `update`: "it's worked out again, as its turn comes, over whatever was saved before it".
+  const settings = await page({ ...DEFAULTS });
+  await settings.load();
+  const height = settings.update({ video_height: 480 });
+  const dark = settings.update({ theme: "dark" });
+  await settle();
+  await next("set_settings").fail("No space left on device (os error 28)");
+  assert.deepEqual([settings.value.theme, settings.value.video_height], ["dark", null]);
+  const sent = next("set_settings");
+  assert.deepEqual(sent.args.settings, { ...DEFAULTS, theme: "dark" });
+  await sent.answer();
+  await Promise.all([height, dark]);
+  assert.deepEqual(settings.value, { ...DEFAULTS, theme: "dark" });
+});
+
+test("a Reset that fails says why and changes nothing", async () => {
+  // `error`: "Why ... the last change of them (or the last Reset) saved" wasn't.
+  const settings = await page({ ...DEFAULTS, theme: "dark" });
+  await settings.load();
+  const reset = settings.reset();
+  await settle();
+  await next("reset_settings").fail("Your settings can't be reset: Permission denied (os error 13)");
+  await reset;
+  assert.equal(settings.value.theme, "dark");
+  assert.deepEqual(said(), ["Your settings can't be reset: Permission denied (os error 13)"]);
+});
+
+test("while Settings is open it says why itself, with no toast behind it", async () => {
+  // `#failed`: "in Settings while it's open (Settings.svelte), over which no toast shows, else in one".
+  const settings = await page({ ...DEFAULTS });
+  await settings.load();
+  settingsWindow.open = true;
+  const dark = settings.update({ theme: "dark" });
+  await settle();
+  await next("set_settings").fail("No space left on device (os error 28)");
+  await dark;
+  assert.equal(settings.error, "No space left on device (os error 28)");
+  assert.deepEqual(said(), []);
+});
+
+test("three quick changes of one setting never show an earlier one again", async () => {
+  // `value`: "as saved, with the changes on their way to be saved over them".
+  const settings = await page({ ...DEFAULTS });
+  await settings.load();
+  const all = ["light", "system", "dark"].map((theme) => settings.update({ theme }));
+  await settle();
+  for (const theme of ["light", "system", "dark"]) {
+    assert.equal(settings.value.theme, "dark");
+    const sent = next("set_settings");
+    assert.equal(sent.args.settings.theme, theme);
+    await sent.answer();
+  }
+  await Promise.all(all);
+  assert.equal(settings.value.theme, "dark");
+});
+
+test("what's told as saved is what was saved, not the changes still waiting", async () => {
+  // `onSaved`: "the app reads the settings as saved from then on".
+  const settings = await page({ ...DEFAULTS });
+  await settings.load();
+  /** @type {unknown[]} */
+  const told = [];
+  settings.onSaved((/** @type {any} */ saved) => told.push([saved.theme, saved.video_height]));
+  const both = [settings.update({ theme: "dark" }), settings.update({ video_height: 480 })];
+  await settle();
+  await next("set_settings").answer();
+  assert.deepEqual(told, [["dark", null]]);
+  await next("set_settings").answer();
+  await Promise.all(both);
+  assert.deepEqual(told.at(-1), ["dark", 480]);
+});
+
+test("settings that can't be read are said with Try again, and nothing is saved over them", async () => {
+  // `load`: "the same reason isn't said each time"; `update` changes nothing it hasn't read.
+  const settings = await page({ ...DEFAULTS, theme: "dark" });
+  const why = "Your settings can't be read: Permission denied (os error 13)";
+  unread = why;
+  await settings.load();
+  assert.equal(settings.value, null);
+  assert.deepEqual(said(), [why]);
+  toasts = [];
+  await settings.load();
+  assert.deepEqual(said(), [], "said again though nothing was asked for");
+  await settings.update({ theme: "light" });
+  assert.deepEqual(waiting(), [], "saved over settings that weren't read");
+  assert.deepEqual(said(), [why], "a change that came to nothing, and no word of it");
+
+  const [{ action }] = toasts;
+  assert.equal(action?.label, "Try again");
+  toasts = [];
+  action?.run();
+  await settle();
+  assert.deepEqual(said(), [why]);
+  unread = null;
+  toasts[0].action?.run();
+  await settle();
+  assert.equal(settings.value.theme, "dark");
+  assert.equal(settings.error, null);
+  assert.deepEqual(said(), []);
 });

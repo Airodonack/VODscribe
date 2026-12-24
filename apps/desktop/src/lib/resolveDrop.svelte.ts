@@ -101,7 +101,8 @@ class ResolveNote {
       ...(hide ? { suggest_mov_for_resolve: false } : {}),
       ...(switching ? { clip_codec: "dnxhr" as const, clip_format: "mov" as const } : {}),
     });
-    if (!switching) return;
+    // Not saved, clips are made as before: the settings have said so.
+    if (!switching || settings.error) return;
     shown.remake();
     toast.showUnlessUp(switched(shown.how, shown.count, shown.what));
   }

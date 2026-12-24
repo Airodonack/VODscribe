@@ -303,6 +303,8 @@
     {/each}
   </nav>
   <div class="pane">
+    <!-- A change or Reset that wasn't saved, or settings that can't be read: whichever section it was asked in. -->
+    {#if appSettings.error}<p class="error-text unsaved" role="alert">{appSettings.error}</p>{/if}
     {#if settingsWindow.section === "transcription"}
       <section>
         <span class="eyebrow">Transcribe with</span>
@@ -683,6 +685,18 @@
 
   .pane {
     overflow-y: auto;
+  }
+
+  /* Stays in sight wherever the section is scrolled to. */
+  .unsaved {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 0;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 12px;
   }
 
   /* A narrow window: the list becomes a row of icons over the section. */

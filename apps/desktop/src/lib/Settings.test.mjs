@@ -19,7 +19,8 @@ const page = globalThis;
 const component = "export default function Part() {}";
 const fakes = {
   "@tauri-apps/plugin-opener": `export const openUrl = () => {};`,
-  "./appSettings.svelte": `export const settings = { value: null };`,
+  "./appSettings.svelte": `
+    export const settings = { value: null, get error() { return globalThis.unsaved; } };`,
   "./ask": `export const ask = async () => true;`,
   "./attempt.svelte": `
     import { Attempt as Real } from ${JSON.stringify(import.meta.resolve("./attempt.svelte.ts"))};
@@ -122,4 +123,27 @@ test("the library's Open folder says why it didn't open under its button, in Pri
 test("with nothing refused, no section says anything of it", async () => {
   for (const section of ["transcription", "storage", "privacy", "help"])
     assert.doesNotMatch(await refused(section, "", "nothing"), /Refused/, section);
+});
+
+test("a setting that couldn't be saved says why in the section it was changed in, above it", async () => {
+  // appSettings.svelte.ts `error`, of any change and of Reset settings.
+  page.unsaved = "Your settings can't be saved: No space left on device (os error 28)";
+  try {
+    for (const section of [
+      "transcription",
+      "appearance",
+      "controls",
+      "storage",
+      "encoding",
+      "updates",
+      "privacy",
+      "help",
+    ]) {
+      const text = await refused(section, "", "nothing");
+      assert.ok(text.startsWith(page.unsaved), `${section}: ${text}`);
+      assert.equal(text.split(page.unsaved).length, 2, `said twice in ${section}`);
+    }
+  } finally {
+    page.unsaved = null;
+  }
 });
