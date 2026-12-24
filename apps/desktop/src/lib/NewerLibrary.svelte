@@ -8,6 +8,7 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { api } from "./api";
+  import Icon from "./Icon.svelte";
   import Logo from "./Logo.svelte";
   import { SITE, SUPPORT } from "./links";
   import { theme } from "./theme.svelte";
@@ -15,6 +16,14 @@
   /** `copy`: the library's copy from before the upgrade, by name, if there's one.
    *  `from`: where this copy of VODscribe gets its updates, if not from us (`api.updatesFrom`). */
   let { copy, from }: { copy: string | null; from: string | null } = $props();
+
+  let failed = $state<string | null>(null);
+
+  /** Does what a button says, or says why it can't. */
+  const tried = (what: Promise<unknown>) => {
+    failed = null;
+    what.catch((e) => (failed = String(e)));
+  };
 
   onMount(() => {
     // The library's settings wait with it, so the system's theme.
@@ -42,12 +51,12 @@
       <p class="from">Quit VODscribe, update it from {from}, then start it again. Your library opens as you left it.</p>
     {:else}
       <div class="choice">
-        <button class="primary" onclick={() => openUrl(SITE)}>Get the newest version</button>
+        <button class="primary" onclick={() => tried(openUrl(SITE))}>Get the newest version</button>
         <p class="muted">Quit VODscribe, install it, then start it again. Your library opens as you left it.</p>
       </div>
     {/if}
     <div class="choice">
-      <button onclick={() => api.quit()}>Quit</button>
+      <button onclick={() => tried(api.quit())}>Quit</button>
       <p class="muted">Leaves the library as it is, for the newer version.</p>
     </div>
   </div>
@@ -57,9 +66,13 @@
     <p class="muted">
       A copy from before the upgrade, {copy}, is kept in the library's folder. Don't put it in the library's place
       yourself, as that can spoil both.
-      <button class="link accent ask" onclick={() => openUrl(`${SUPPORT}#older-version`)}>Ask us how.</button>
+      <button class="link accent ask" onclick={() => tried(openUrl(`${SUPPORT}#older-version`))}>Ask us how.</button>
     </p>
-    <button class="link" onclick={() => api.showLibrary()}>Show the folder</button>
+    <button class="link" onclick={() => tried(api.showLibrary())}>Show the folder</button>
+  {/if}
+
+  {#if failed}
+    <p class="error-text"><Icon name="error" size={14} /> {failed}</p>
   {/if}
 </div>
 

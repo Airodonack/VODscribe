@@ -11,6 +11,7 @@ const fakes = {
   "@tauri-apps/api/window": `export const getCurrentWindow = () => ({ show: async () => {} });`,
   "@tauri-apps/plugin-opener": `export const openUrl = () => {};`,
   "./api": `export const api = {};`,
+  "./Icon.svelte": `export default function Icon() {}`,
   "./Logo.svelte": `export default function Logo() {}`,
   "./links": `export const SITE = "", SUPPORT = "";`,
   "./theme.svelte": `export const theme = { apply() {} };`,

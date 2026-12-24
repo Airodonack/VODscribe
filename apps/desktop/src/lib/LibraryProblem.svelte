@@ -72,10 +72,11 @@
     }
   }
 
-  async function showFile() {
+  /** Does what a button says, or says why it can't. */
+  const tried = (what: Promise<unknown>) => {
     failed = null;
-    await api.showLibrary().catch((e) => (failed = String(e)));
-  }
+    what.catch((e) => (failed = String(e)));
+  };
 </script>
 
 <div class="problem">
@@ -89,7 +90,7 @@
 
   <div class="choices">
     <div class="choice">
-      <button class:primary={!aside} onclick={() => relaunch()} disabled={busy}>Try again</button>
+      <button class:primary={!aside} onclick={() => tried(relaunch())} disabled={busy}>Try again</button>
       <p class="muted">{says.retry}</p>
     </div>
     {#if aside}
@@ -116,8 +117,8 @@
   {/if}
 
   <div class="links">
-    <button class="link" onclick={showFile}>Show the file</button>
-    <button class="link" onclick={() => openUrl(SUPPORT)}>Report the problem</button>
+    <button class="link" onclick={() => tried(api.showLibrary())}>Show the file</button>
+    <button class="link" onclick={() => tried(openUrl(SUPPORT))}>Report the problem</button>
   </div>
 </div>
 
