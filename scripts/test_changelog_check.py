@@ -59,6 +59,23 @@ class WholeFile(unittest.TestCase):
         self.assertIn("entry for 0.8.0", found[0])
 
 
+class Headings(unittest.TestCase):
+    def test_a_heading_written_another_way_is_refused(self):
+        for heading in ["## 0.7.4 (Unreleased)", "## 0.7.4 \u2014 unreleased", "##0.7.4 (unreleased)", "## 0.7.4", "## 0.7.4 - 2026-12-30"]:
+            with self.subTest(heading=heading):
+                found = check.problems(log("- New.\n").replace("## 0.7.4 (unreleased)", heading))
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(f'CHANGELOG.md:5: "{heading}"', found[0])
+
+    def test_a_version_has_one_entry(self):
+        found = check.problems(log("- New.\n") + "\n## 0.7.4 (unreleased)\n\n- Other.\n")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("0.7.4 already has an entry", found[0])
+
+    def test_no_entry_at_all_is_refused(self):
+        self.assertEqual(check.problems(""), ["CHANGELOG.md has no version's entry"])
+
+
 class EntryShape(unittest.TestCase):
     def test_fixes_last_as_sub_bullets(self):
         self.assertEqual(check.entry_problems("- New.\n- Also new.\n- Fixes:\n  - A fix.\n  - Another."), [])

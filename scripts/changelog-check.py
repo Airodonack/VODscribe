@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks the shape of CHANGELOG.md's "(unreleased)" entries.
+"""Checks the shape of CHANGELOG.md's headings and "(unreleased)" entries.
 
     python3 -I scripts/changelog-check.py [CHANGELOG.md]
     git show :CHANGELOG.md | python3 -I scripts/changelog-check.py -
@@ -18,7 +18,12 @@ What this checks, in every entry whose heading says "(unreleased)":
   with nothing else under it (no heading, no other kind of bullet, no
   prose), and no sub-bullet sits above it;
 
-and, anywhere in the file, no merge conflict's marker is left in.
+and, anywhere in the file:
+
+- no merge conflict's marker is left in;
+- each version has one heading, written "## 0.7.4 (unreleased)" or
+  "## 0.7.4 — 2026-12-30": the check above, release.py and the releases page
+  each find an entry by it.
 
 The releases page shows a headline plain and the rest muted, and reads the
 fixes from the "- Fixes:" bullet, so an entry that breaks these shows wrong
@@ -35,6 +40,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HEADLINE_WORDS = 8
 MARKER = re.compile(r"\s*(<{7}|\|{7}|={7}|>{7})( |$)")
+HEADING = re.compile(r"## (\d+\.\d+\.\d+) (\(unreleased\)|\u2014 \d{4}-\d{2}-\d{2})")
 SUB_BULLET = re.compile(r"  +- ")
 # A wrapped line of a sub-bullet: indented past the "  - ", and not a list
 # item or a heading of its own.
@@ -118,14 +124,27 @@ def entry_problems(body: str) -> list[str]:
 
 
 def problems(changelog: str) -> list[str]:
-    """Every problem in the changelog: its "(unreleased)" entries' shape, and
-    a conflict's marker on any line (named by line, so the entries' own
-    report of it is left out)."""
+    """Every problem in the changelog: its headings, its "(unreleased)"
+    entries' shape, and a conflict's marker on any line (named by line, so
+    the entries' own report of it is left out)."""
     found = [
         f"CHANGELOG.md:{n}: a merge conflict's marker is left in"
         for n, line in enumerate(changelog.split("\n"), 1)
         if MARKER.match(line)
     ]
+    versions = set()
+    for n, line in enumerate(changelog.split("\n"), 1):
+        if not re.match(r"##(?!#)", line):
+            continue
+        heading = HEADING.fullmatch(line)
+        if not heading:
+            found.append(f'CHANGELOG.md:{n}: "{line}" isn\'t "## <version> (unreleased)" or "## <version> \u2014 <date>"')
+        elif heading[1] in versions:
+            found.append(f"CHANGELOG.md:{n}: {heading[1]} already has an entry above")
+        else:
+            versions.add(heading[1])
+    if not versions:
+        found.append("CHANGELOG.md has no version's entry")
     for section in ("\n" + changelog).split("\n## ")[1:]:
         heading, _, body = section.partition("\n")
         if "(unreleased)" in heading:
