@@ -1156,7 +1156,12 @@
       // Nothing to go to: no lines, and chat hidden.
       if (rows.length === 0) return;
       aim = { time: hit.time, until: performance.now() + SETTLE_MS, hit };
-      if (hit.source === "chat" && showChat) showUpTo(hit);
+      if (hit.source === "chat" && showChat) {
+        // It stays to be read, with what was said around it, as the VOD plays on: the
+        // line playing would soon take the view, and is a press of the button away.
+        following = false;
+        showUpTo(hit);
+      }
       place();
     });
   });
@@ -1214,8 +1219,9 @@
   // view moves so that it's a third of the way down, with what's coming below
   // it. Moving once a screenful rather than with every line keeps the text
   // still to read. Scrolling away stops it (above, or by any other way the
-  // line playing leaves the view, as the minimap does); playing from the
-  // transcript, or the button that then shows, starts it again.
+  // line playing leaves the view, as the minimap does), and so does a search
+  // match in chat, opened; playing from the transcript, or the button that
+  // then shows, starts it again.
   let following = $state(left?.following ?? true);
   /** Just after playing from the transcript, the moment played from, until
    *  the player says it's there: the line followed meanwhile, not the one before. */

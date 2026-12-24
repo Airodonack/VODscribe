@@ -7,10 +7,10 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { afterEach, test } from "node:test";
 
-// What a spec sees of the transcript, and the button over it: `playing` is
-// how far below the view's top the line playing is.
+// What a spec sees of the transcript, and the button over it: `at` is how far
+// below the view's top a moment is, `playing` the line playing.
 const look = `{
-    top: () => timeAtY(viewY()), height: () => offsets[rows.length], follow: followAgain,
+    top: () => timeAtY(viewY()), at: (time) => yAtTime(time) - viewY(), height: () => offsets[rows.length], follow: followAgain,
     playing: () => offsets[nowRow] - viewY() };
   root = { closest: () => globalThis.scroller, clientWidth: 600, getClientRects: () => [{}], querySelector: () => null };`;
 const fakes = {
@@ -132,14 +132,15 @@ const search = { query: "", all: false, audio: true, chat: true, within: 20, fro
 /** The transcript shown, ended after the spec, with nothing open then. @type {() => void} */
 let end = () => {};
 afterEach(() => (end(), nav.arrived(null, search)));
-/** The VOD's transcript, the playhead at `now`. @param {number} now */
-async function transcript(now) {
+/** The VOD's transcript, the playhead at `now`, a search match opened in it if there's one. @param {number} now
+ *  @param {object | null} [reveal] */
+async function transcript(now, reveal = null) {
   const scroller = (page.scroller = new Scroller());
   nav.arrived(here, search);
   cuts.open(vod.id);
   cuts.now = now;
   end = effect_root(() => {
-    scroller.look = /** @type {any} */ (Transcript)(null, { vod, onplay() {} }).look;
+    scroller.look = /** @type {any} */ (Transcript)(null, { vod, reveal, onplay() {} }).look;
   });
   await settle();
   return { look: scroller.look, scroller };
@@ -177,4 +178,39 @@ test("at the end of a VOD nothing glides, its last line as far up as it comes", 
     await settle();
   }
   assert.equal(scroller.glides, 0, "glides begun in 5 s, paused");
+});
+
+// Source: Transcript.svelte's search match ("It stays to be read, with what was said around it, as the VOD plays on")
+// and `followAgain`.
+test("a chat match opened stays in view as the VOD plays on, till Follow along; a spoken one is followed", async (t) => {
+  let later = 0;
+  const now = performance.now.bind(performance);
+  t.mock.method(performance, "now", () => now() + later);
+  /** The match at 20:02 opened, and 30 s played on from it. @param {"chat" | "speech"} source */
+  const played = async (source) => {
+    const { look } = await transcript(1202, {
+      vod_id: vod.id,
+      source,
+      id: 1,
+      time: 1202,
+      end: 1202,
+      lines: 1,
+      parts: [],
+    });
+    assert.ok(inView(look.at(1202)), "opened out of view");
+    for (let second = 1; second <= 30; second++) {
+      later += 1000;
+      cuts.now = 1202 + second;
+      await settle();
+    }
+    return look;
+  };
+  const chat = await played("chat");
+  assert.ok(inView(chat.at(1202)), `the message is ${Math.round(chat.at(1202))} px below the view's top`);
+  assert.ok(!inView(chat.playing()), "too short a play to tell");
+  chat.follow();
+  await settle();
+  assert.ok(inView(chat.playing()));
+  end();
+  assert.ok(inView((await played("speech")).playing()));
 });
