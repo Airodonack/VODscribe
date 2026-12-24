@@ -70,6 +70,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Undo doesn't change which piece trims. After an undo in an edit, the , and . keys could trim another piece than the one whose edge was selected.
   - Opening another edit pauses the first. One playing went on until the other was open, and for good if that couldn't be opened.
   - Edits being opened aren't called empty. One said so until it was read, with the captions of the edit before on it.
+  - An edit's waveform follows its pieces. With many it drifted off them, and a long video still being read left all of them without one.
   - Moved chapters no longer jump back. In a clip of several pieces open in the editor, one moved with , or . held could go back a few frames.
   - Pasted stretches bring chapters once. One cut out of an edit and pasted back, or put in twice, doubled its chapters and highlights, in the rendered video too.
   - Late pastes leave other clips picked. Opening another VOD or edit before a paste finished lost the clips picked there.

@@ -1,6 +1,7 @@
 // The open edit's waveform (EditView.svelte): each stretch it plays, of its
-// VOD's levels, end to end. A VOD's levels are read once, and again as it
-// changes: a site's come with the audio fetched to transcribe it.
+// VOD's levels, where it is on the edit's timeline. A VOD's levels are read
+// once, and again as it changes: a site's come with the audio fetched to
+// transcribe it.
 
 import { api, events } from "./api";
 import { PEAKS_RATE } from "./media";
@@ -18,6 +19,8 @@ export class EditWaveform {
   /** Reads them for as long as the component (or effect) it's made in lasts;
    *  `heard`, what the edit plays, is followed as it changes. */
   constructor(heard: () => Heard[]) {
+    // Each VOD's levels as last read, and the newest read of them.
+    const read = new Map<number, Uint8Array>();
     const peaksOf = new Map<number, Promise<Uint8Array>>();
     // The changes to VODs whose levels were read.
     let news = $state(0);
@@ -27,32 +30,38 @@ export class EditWaveform {
       });
       return () => void listening.then((stop) => stop());
     });
-    let asked = 0;
+    let stretches: Heard[] = [];
     $effect(() => {
       void news;
-      const mine = ++asked;
-      Promise.all(
-        heard().map(({ vodId, from, length }) => {
-          let got = peaksOf.get(vodId);
-          if (!got) peaksOf.set(vodId, (got = api.peaks(vodId).catch(() => new Uint8Array())));
-          return got.then((levels) => {
-            const n = Math.max(0, Math.round(length * PEAKS_RATE));
-            const first = Math.floor(from * PEAKS_RATE);
-            const part = new Uint8Array(n);
-            part.set(levels.subarray(first, first + n));
-            return part;
-          });
-        }),
-      ).then((parts) => {
-        if (mine !== asked) return;
-        const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-        let at = 0;
-        for (const p of parts) {
-          all.set(p, at);
-          at += p.length;
-        }
-        this.levels = all.some((l) => l > 0) ? all : new Uint8Array();
-      });
+      stretches = heard();
+      for (const { vodId } of stretches) {
+        if (peaksOf.has(vodId)) continue;
+        const got = api.peaks(vodId).catch(() => new Uint8Array());
+        peaksOf.set(vodId, got);
+        got.then((levels) => {
+          if (peaksOf.get(vodId) !== got) return;
+          read.set(vodId, levels);
+          show();
+        });
+      }
+      show();
     });
+    // What's read so far: a long recording's, minutes to read the first
+    // time, holds up no other's.
+    const show = () => {
+      const total = stretches.reduce((sum, s) => sum + s.length, 0);
+      const all = new Uint8Array(Math.round(total * PEAKS_RATE));
+      let at = 0;
+      for (const { vodId, from, length } of stretches) {
+        // From its own time to the next one's: each length rounded by itself
+        // would add up, and draw the last pieces' seconds away from them.
+        const start = Math.round(at * PEAKS_RATE);
+        at += length;
+        const first = Math.floor(from * PEAKS_RATE);
+        const levels = read.get(vodId)?.subarray(first, first + Math.round(at * PEAKS_RATE) - start);
+        if (levels) all.set(levels, start);
+      }
+      this.levels = all.some((l) => l > 0) ? all : new Uint8Array();
+    };
   }
 }

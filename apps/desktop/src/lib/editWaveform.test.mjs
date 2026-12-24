@@ -137,3 +137,30 @@ test("a VOD changed while no piece plays it is read again once one does", async 
   assert.deepEqual(levels(), [9, 9, 5]);
   end();
 });
+
+// Source: editWaveform.svelte.ts: "a long recording's ... holds up no other's".
+test("each VOD's levels show as they're read, and another edit's none of them", async () => {
+  const { waveform, end, plays } = mount(PLAYS);
+  await settle();
+  const [seven, eight] = asked.splice(0);
+  await eight.answer(5);
+  assert.deepEqual([...waveform.levels], [0, 0, 5]);
+  await seven.answer(9);
+  assert.deepEqual([...waveform.levels], [9, 9, 5]);
+  plays([{ vodId: 9, from: 0, length: 0.3 }]);
+  await settle();
+  assert.deepEqual([...waveform.levels], [], "none of its own are read yet");
+  end();
+});
+
+// Source: editWaveform.svelte.ts: "From its own time to the next one's".
+test("many short pieces' levels stay on their pieces", async () => {
+  const piece = (/** @type {number} */ vodId) => ({ vodId, from: 0, length: 0.14 });
+  const { waveform, end } = mount([7, 8, 7, 8].map(piece));
+  await settle();
+  await asked.shift()?.answer(9);
+  await asked.shift()?.answer(5);
+  // 0.56 s of them, the last from 0.42 s.
+  assert.deepEqual([...waveform.levels], [9, 5, 5, 9, 5, 5]);
+  end();
+});
