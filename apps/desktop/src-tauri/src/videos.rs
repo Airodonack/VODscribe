@@ -105,6 +105,8 @@ impl Videos {
         };
         // Each passed over is shown downloading, to play once it's in.
         let told = move || {
+            #[cfg(test)]
+            crate::testkit::video_passed(&teller);
             for id in std::mem::take(&mut *newly_passed.lock().unwrap()) {
                 waiting_progress(&teller, id, 0.0);
             }
@@ -447,16 +449,26 @@ pub(crate) async fn keep_video(
             Ok(())
         })
         .map_err(err)?;
+        // Told with the library held, which each stop takes, and the download
+        // as it begins: how either ends is told after this.
+        #[cfg(test)]
+        crate::testkit::video_asked(&app);
+        waits_or_streams(&app, &vod, &state.paths);
     }
+    Ok(())
+}
+
+/// The page is told VOD `vod`'s video was asked for, none of it in yet.
+fn waits_or_streams(app: &AppHandle, vod: &Vod, paths: &Paths) {
+    let id = vod.id;
     // As `download` begins: a site without its own player streams it, if it
     // says how long it is. Unless transcribing all of it has the file: then
     // it waits for that (`try_turn`), and plays once it's in. A transcription
     // taking the file after this look has it shown so as it's passed over.
     let streamed = pipeline::keeps_video(&vod.info.platform)
         && vod.info.duration.is_some_and(|d| d > 0.0)
-        && !transcribing(&state.paths, id);
-    crate::page::emit(&app, "video-progress", VideoProgress { id, progress: Some(0.0), error: None, streamed });
-    Ok(())
+        && !transcribing(paths, id);
+    crate::page::emit(app, "video-progress", VideoProgress { id, progress: Some(0.0), error: None, streamed });
 }
 
 /// Whether a request to transcribe all of VOD `vod` downloads its video into
@@ -506,7 +518,8 @@ pub(crate) fn let_go_parts(db: &Db, paths: &Paths, id: i64) -> Result<()> {
 /// The locks around a video are taken in this order: `Videos::files`, the
 /// library's, the worker's queue's, the videos' queue's, then this one. It's
 /// waited for with each of the others held, so it's held for a look or a
-/// change only: no other lock is taken under it, and no file deleted.
+/// change only: no other lock is taken under it, and no file deleted. The
+/// page is sent word under it (`waiting_progress`), which waits for nothing.
 static TURNS: Mutex<Turns> = Mutex::new(Turns { writing: Vec::new(), passed: Vec::new() });
 
 /// `TURNS`: each a media folder, a VOD, and what writes its file or waits to.
@@ -620,6 +633,7 @@ fn transcribing(paths: &Paths, id: i64) -> bool {
 
 /// Whether Play of VOD `id` waits for transcribing all of it to download
 /// its video (`try_turn`), in the library at `paths`.
+#[cfg(test)]
 pub(crate) fn play_waits(paths: &Paths, id: i64) -> bool {
     let media = paths.media();
     turns().passed.iter().any(|(m, v, w)| *m == media && *v == id && *w == Writer::Play)
@@ -636,17 +650,28 @@ pub(crate) fn forget_turns(paths: &Paths) {
     turns.passed.retain(|(m, _, _)| *m != media);
 }
 
-/// Play of VOD `id` no longer waits: taken out of the queue.
+/// Play of VOD `id` no longer waits: taken out of the queue. The page is
+/// told it's over after this, and nothing of its waiting since
+/// (`waiting_progress`).
 fn unpass(paths: &Paths, id: i64) {
     let media = paths.media();
     turns().passed.retain(|(m, v, w)| !(*m == media && *v == id && *w == Writer::Play));
 }
 
 /// Play of VOD `id`, waiting for transcribing all of it to download its
-/// video, is shown that download's `progress`, to play once it's in.
-pub(crate) fn waiting_progress(app: &AppHandle, id: i64, progress: f64) {
-    let waiting = VideoProgress { id, progress: Some(progress), error: None, streamed: false };
-    crate::page::emit(app, "video-progress", waiting);
+/// video, is shown that download's `progress`, to play once it's in;
+/// whether it waits: stopped meanwhile (`unpass`), it's told nothing, or the
+/// page would show it downloading again. The turns are held as it's told, so
+/// a stop comes before the look, or tells the page it's over after this.
+pub(crate) fn waiting_progress(app: &AppHandle, id: i64, progress: f64) -> bool {
+    let media = app.state::<AppState>().paths.media();
+    let turns = turns();
+    let waits = turns.passed.iter().any(|(m, v, w)| *m == media && *v == id && *w == Writer::Play);
+    if waits {
+        let waiting = VideoProgress { id, progress: Some(progress), error: None, streamed: false };
+        crate::page::emit(app, "video-progress", waiting);
+    }
+    waits
 }
 
 /// Stops VOD `id`'s video download, discarding what's downloaded so far, or

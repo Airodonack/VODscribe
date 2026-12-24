@@ -629,6 +629,74 @@ fn transcribe_all(app: &TestApp, id: i64) {
     app.invoke("transcribe_stretch", json!({ "vodId": id, "start": 0.0, "end": null })).unwrap();
 }
 
+/// How far the page was last told VOD `id`'s video download is: null once
+/// it's over.
+fn last_told(app: &TestApp, id: i64) -> Value {
+    progress_of(app, id).pop().expect("heard of its video")["progress"].clone()
+}
+
+/// A VOD from a site without its own player, all of it being transcribed:
+/// its download, of the kept video's file, held at its first quarter till
+/// `gate` opens.
+fn downloading_to_transcribe(app: &TestApp, gate: &Gate) -> Vod {
+    let vod = a_rumble_vod(app, "r");
+    app.yt_dlp.holds(gate);
+    transcribe_all(app, vod.id);
+    gate.reached();
+    vod
+}
+
+/// Play of a VOD whose transcription downloads the same file, stopped just
+/// as it's passed over to wait for that: the page, told it's over, isn't
+/// told it waits after that, which would show it downloading till it's
+/// stopped again (videos.rs `waiting_progress`: "stopped meanwhile
+/// (`unpass`), it's told nothing").
+#[test]
+fn a_play_stopped_as_it_starts_to_wait_is_not_shown_downloading() {
+    let app = TestApp::new();
+    let (downloading, passed, waits) = (Gate::new(), Gate::new(), Gate::new());
+    let vod = downloading_to_transcribe(&app, &downloading);
+    app.holds_video_passed(&passed);
+    app.holds_video_waits(&waits);
+    app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+    passed.reached();
+    app.invoke("stop_video", json!({ "id": vod.id })).unwrap();
+    assert_eq!(last_told(&app, vod.id), Value::Null, "told it's over");
+    passed.open();
+    waits.reached();
+    assert_eq!(last_told(&app, vod.id), Value::Null, "shown downloading after it was stopped");
+    // Nor by how far the transcription's download is, looked at as it was
+    // stopped (worker.rs `download`).
+    waiting_progress(app.handle(), vod.id, 0.5);
+    assert_eq!(last_told(&app, vod.id), Value::Null, "shown how far it is after it was stopped");
+}
+
+/// A video asked for and stopped at once: the page is told it's asked for
+/// first, then that it's over (videos.rs `keep_video`: "how either ends is
+/// told after this"). Asked of a VOD whose transcription downloads the same
+/// file, so nothing but the two commands takes the library meanwhile.
+#[test]
+fn a_video_stopped_as_it_is_asked_for_is_not_shown_downloading() {
+    let app = TestApp::new();
+    let (downloading, asked) = (Gate::new(), Gate::new());
+    let vod = downloading_to_transcribe(&app, &downloading);
+    app.holds_video_asked(&asked);
+    let keeping = asking(&app, "keep_video", vod.id);
+    asked.reached();
+    // The library held till the page is told: the stop comes after.
+    let held = app.state().db.try_lock().is_err();
+    let stopping = asking(&app, "stop_video", vod.id);
+    if !held {
+        assert_eq!(stopping.recv_timeout(WAIT).unwrap(), Ok(()));
+        asked.open();
+    } else {
+        asked.open();
+        assert_eq!(stopping.recv_timeout(WAIT).unwrap(), Ok(()));
+    }
+    assert_eq!(keeping.recv_timeout(WAIT).unwrap(), Ok(()));
+    assert_eq!(last_told(&app, vod.id), Value::Null, "shown downloading after it was stopped");
+}
+
 /// Waits till transcribing all of VOD `id` has been passed over, another at
 /// its video's file, or has some of the video in.
 fn transcription_waits_or_downloads(app: &TestApp, id: i64) {

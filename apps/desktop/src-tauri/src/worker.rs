@@ -529,15 +529,13 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
     let playable = vodscribe_core::playable::Playable::load(&ctx.paths.playable());
     // Play of it waiting for this download shows how far it is.
     let relays = ctx.turn.is_some();
-    let paths = ctx.paths.clone();
     let mut last_relayed: Option<Instant> = None;
     let mut report = reporter(&app, vod.id, stretch.id, progress);
     let report = |status: Status, p: f64| {
         report(status, p);
         let due = last_relayed.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL);
-        if relays && status == Status::Downloading && due && crate::videos::play_waits(&paths, vod.id) {
+        if relays && status == Status::Downloading && due && crate::videos::waiting_progress(&app, vod.id, p) {
             last_relayed = Some(Instant::now());
-            crate::videos::waiting_progress(&app, vod.id, p);
         }
     };
     let found =

@@ -493,6 +493,19 @@ impl TestApp {
         self.holds(Held::VideoWaits, gate);
     }
 
+    /// The videos' queue, having passed over downloads whose VOD's kept
+    /// video file a transcription writes, waits at `gate` with the queue let
+    /// go of, before the page is told (`holds_video_waits`: after).
+    pub(crate) fn holds_video_passed(&self, gate: &Gate) {
+        self.holds(Held::VideoPassed, gate);
+    }
+
+    /// Each "Keep video" (or Play that downloads) from now waits at `gate`
+    /// once its download is queued, before the page is told.
+    pub(crate) fn holds_video_asked(&self, gate: &Gate) {
+        self.holds(Held::VideoAsked, gate);
+    }
+
     /// Each delete of a VOD's kept video from now, or of what a stopped
     /// download left of one (`vods::remove_media`), waits at `gate` with no
     /// video kept any more and its files not yet gone, the library let go
@@ -1228,6 +1241,12 @@ enum Held {
     /// A queue passing over a download of a VOD's kept video, the other
     /// writing it (`TestApp::holds_video_waits`).
     VideoWaits,
+    /// Downloads passed over, the page not yet told
+    /// (`TestApp::holds_video_passed`).
+    VideoPassed,
+    /// A video asked for, the page not yet told
+    /// (`TestApp::holds_video_asked`).
+    VideoAsked,
     /// No video kept any more, its files not yet deleted
     /// (`TestApp::holds_video_deletes`).
     VideoDeletes,
@@ -1318,6 +1337,19 @@ pub(crate) fn video_waits(app: &AppHandle) {
 /// test holds those ends (`TestApp::holds_addon_ends`).
 pub(crate) fn addon_settles(app: &AppHandle) {
     hold(Held::AddonEnds, &app.state::<AppState>().paths.clips());
+}
+
+/// The videos' queue has passed over what waits for a transcription's
+/// download: it waits there if its test holds that
+/// (`TestApp::holds_video_passed`).
+pub(crate) fn video_passed(app: &AppHandle) {
+    hold(Held::VideoPassed, &app.state::<AppState>().paths.clips());
+}
+
+/// A video was asked for, its download queued: it waits there if its test
+/// holds that (`TestApp::holds_video_asked`).
+pub(crate) fn video_asked(app: &AppHandle) {
+    hold(Held::VideoAsked, &app.state::<AppState>().paths.clips());
 }
 
 /// A video of the library at `paths` is no longer kept, its files about to
