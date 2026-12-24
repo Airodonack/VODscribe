@@ -221,6 +221,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Clips no longer wait for nothing. One could show as waiting or being made with nothing making it, until VODscribe restarted; clipping its stretch again or dragging it now makes it.
   - A failed delete keeps the clip. One the library couldn't record, on a full disk say, brought the clip back without its file.
   - Clips deleted while finishing leave nothing. A clip deleted just as its file was finished kept that file in the library's folder for good.
+  - Failed clips and renders say so. Why shows at the bottom of the window wherever you are by then, not only as a sign on the clip or a line in the edit.
   - Replaced files go after a crash. A crash just as a clip or edit was made again could leave its old file in the library's folder for good.
   - Clips survive an update on Windows. A clip or edit being made as VODscribe updated itself could fail after the restart; now it's made again.
   - Remade clips survive a power cut. A clip or edit made again just before one could be left with neither its new file nor the old.

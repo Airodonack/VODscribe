@@ -14,7 +14,7 @@ const fakes = {
     export const docKey = (doc) => doc.kind + ":" + doc.id;`,
   "./permission": `export const hideNote = () => {}; export const noteHidden = () => globalThis.fake.noteHidden;`,
   "./selection.svelte": `export const snippets = { items: [], set() {} };`,
-  "./toasts.svelte": `export const toast = { error: () => 0, drop() {} };`,
+  "./toasts.svelte": `export const toast = { error: (said) => globalThis.fake.said.push(said), drop() {} };`,
 };
 // dragout.ts's, but for the store (the real one above) and pressToDrag (the .ts file it is).
 const dragFakes = {
@@ -103,8 +103,11 @@ const added = [];
 const dragged = [];
 /** What listens for the system's drags to end. @type {Set<(e: any) => void>} */
 const dragEnds = new Set();
+/** What went wrong, as it was said. @type {string[]} */
+const said = [];
 globalThis.fake = {
   noteHidden: true,
+  said,
   api: {
     addClip: (/** @type {unknown[]} */ ...asked) => (added.push(asked), later("addClip")()),
     addPieceClip: (/** @type {unknown[]} */ ...asked) => (added.push(["piece", ...asked]), later("addPieceClip")()),
@@ -183,6 +186,30 @@ test("an answer with no news since is shown", async () => {
     clips.list.map((c) => c.title),
     ["Renamed"],
   );
+});
+
+test("a clip that can't be made is said once, on another clip bar too", async () => {
+  clips.open(20, false);
+  await settle();
+  answer("listClips", []);
+  await settle();
+  said.length = 0;
+  const made = clips.make(1, 2);
+  answer("addClip", { ...clip(40, "waiting"), vod_id: 20 });
+  await made;
+  clips.open(21, false);
+  await settle();
+  answer("listClips", [clip(41, "error")]);
+  await settle();
+  const failed = { ...clip(40, "error"), vod_id: 20, error: "The site has no such video." };
+  heard.clip(failed);
+  assert.deepEqual(said, ["Couldn't make the clip “Clip”: The site has no such video."]);
+  heard.clip({ ...failed, title: "Renamed" });
+  heard.clip({ ...clip(41, "error"), vod_id: 21, title: "Renamed" });
+  assert.equal(said.length, 1, "news of a clip that failed before");
+  heard.clip(clip(42, "cutting"));
+  heard.clip({ ...clip(42, "error"), error: "Canceled" });
+  assert.equal(said.length, 1, "a clip the user canceled");
 });
 
 test("C on the stretch a changed clip is listed at asks the app for that clip, with no note", async () => {

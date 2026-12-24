@@ -13,7 +13,7 @@ const fakes = {
   "./clips.svelte": `export const clips = { reload() {} };`,
   "./cuts.svelte": `export const cuts = globalThis.fake.cuts;`,
   "./selection.svelte": `export const snippets = { keep() {} };`,
-  "./toasts.svelte": `export const toast = { error: () => 0, drop() {} };`,
+  "./toasts.svelte": `export const toast = { error: (said) => globalThis.fake.said.push(said), drop() {} };`,
 };
 const hooks = `
 import { stripTypeScriptTypes } from "node:module";
@@ -63,10 +63,13 @@ const cuts = {
 };
 /** The stretches taken out of edits, in order. @type {[number, number, number][]} */
 const taken = [];
+/** What went wrong, as it was said. @type {string[]} */
+const said = [];
 globalThis.fake = {
   cuts,
   /** What back and forward were told is gone. @type {{ kind: string, id: number }[]} */
   forgot: [],
+  said,
   api: {
     listEdits: later("listEdits"),
     renameEdit: later("renameEdit"),
@@ -124,6 +127,17 @@ test("a rename's answer that comes after the render's ready doesn't show it rend
     [["ready", "Renamed"]],
     "the row shows rendering with no progress",
   );
+});
+
+test("a render that fails is said once", async () => {
+  heard.edit(edit(30, "cutting", "Best of"));
+  said.length = 0;
+  const failed = { ...edit(30, "error", "Best of"), error: "The disk is full." };
+  heard.edit(failed);
+  assert.deepEqual(said, ["Couldn't render “Best of”: The disk is full."]);
+  heard.edit({ ...failed, title: "Renamed" });
+  assert.equal(said.length, 1);
+  heard.editRemoved(30);
 });
 
 test("an answer that comes after the edit's deletion doesn't bring its row back", async () => {

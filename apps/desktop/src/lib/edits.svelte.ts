@@ -110,6 +110,10 @@ class Edits {
     events.edit((edit) => {
       if (edit.status !== "cutting") this.progress.delete(edit.id);
       this.#heard(edit.id);
+      // A render that fails is said wherever the user is by then, as a clip's.
+      const was = this.list.find((e) => e.id === edit.id)?.status;
+      if (edit.status === "error" && (was === "waiting" || was === "cutting"))
+        this.error = `Couldn't render “${edit.title}”: ${edit.error ?? "unknown error"}`;
       this.#put(edit);
       this.#readMoved(edit);
     });

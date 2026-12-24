@@ -312,7 +312,7 @@
       {#if clip.status === "cutting"}
         <Spinner size={11} />
       {:else if clip.status === "error"}
-        <span class="bad"><Icon name="error" size={13} /></span>
+        <span class="bad" role="img" aria-label={describe(clip)}><Icon name="error" size={13} /></span>
       {/if}
       <!-- One that couldn't be made again still has the file it had. -->
       {#if clip.status === "ready" || (clip.status === "error" && clip.file_path)}
