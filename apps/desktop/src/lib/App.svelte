@@ -374,13 +374,16 @@
     // One save at a time, in order: holding Alt+↓ sends many.
     const all: LibraryItem[] = order.map(docOfKey);
     reordering = reordering.then(() =>
-      api.reorderLibrary(all).catch(async (e) => {
-        console.error("reorder failed", e);
-        // If reloading fails too, the chain must still go on for the next reorder.
-        await reload().catch(() => {});
-      }),
+      api
+        .reorderLibrary(all)
+        .catch(async (e) => {
+          console.error("reorder failed", e);
+          // If reloading fails too, the chain must still go on for the next reorder.
+          await reload().catch(() => {});
+        })
+        // Results come in the library's order as saved: once it is.
+        .then(() => void runSearch()),
     );
-    runSearch();
   }
 
   // Events that arrive while the list loads (at the start, or again after a
