@@ -87,6 +87,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.
   - Open edits show new waveforms. A YouTube, Twitch or Kick VOD transcribed while an edit of it was open stayed without its waveform there.
   - An edit's chat stays put. Renaming the edit, or undoing a chapter or highlight in it, took the chat off its transcript for a moment and closed the rows opened.
+  - VODscriptions replace a failed transcription. One was refused as if the VOD were still being transcribed, and so was one for a paused VOD, which now says to cancel first.
   - Files missing a format say so. A VODscription file with no format or version is refused saying it has none, not "undefined" or "null".
   - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.

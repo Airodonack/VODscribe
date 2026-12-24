@@ -490,11 +490,16 @@ pub fn cancel(db: &Db, paths: &Paths, stretch_id: i64) -> Result<()> {
     if whole {
         crate::videos::let_go_parts(db, paths, vod_id)?;
     }
-    if !db.requests(vod_id)?.is_empty() {
-        return Ok(());
+    let_audio_go(db, paths, vod_id)
+}
+
+/// Deletes VOD `vod_id`'s work files, its whole audio among them, unless a
+/// request of it left may use them.
+pub(crate) fn let_audio_go(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
+    if db.requests(vod_id)?.is_empty() {
+        pipeline::remove_work_files(&paths.work(), vod_id);
+        db.set_audio_path(vod_id, None)?;
     }
-    pipeline::remove_work_files(&paths.work(), vod_id);
-    db.set_audio_path(vod_id, None)?;
     Ok(())
 }
 

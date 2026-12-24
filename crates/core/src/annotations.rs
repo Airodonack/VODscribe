@@ -25,7 +25,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::ChatMessage;
-use crate::db::{Availability, Db, MarkDetail, Vod, now};
+use crate::db::{Availability, Db, MarkDetail, Status, Vod, now};
 use crate::fetch::VodInfo;
 use crate::time::Flicks;
 use crate::transcript::Word;
@@ -796,8 +796,13 @@ impl Db {
                     (db.add_vod(&info)?.0.id, true)
                 }
             };
-            if !db.requests(vod_id)?.is_empty() {
+            // One that failed is over: the import's transcript takes its place.
+            let requests = db.requests(vod_id)?;
+            if requests.iter().any(|r| !matches!(r.status, Status::Error | Status::Paused)) {
                 bail!("That VOD is being transcribed, or waits to be: stop that first, then import its annotations.");
+            }
+            if requests.iter().any(|r| r.status == Status::Paused) {
+                bail!("That VOD's transcription is paused: cancel it first, then import its annotations.");
             }
             db.conn.execute(
                 "UPDATE vods SET duration = ?2 WHERE id = ?1 AND duration IS NULL",

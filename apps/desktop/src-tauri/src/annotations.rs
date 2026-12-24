@@ -53,17 +53,28 @@ async fn import(
     let brings_chat = chat.is_some();
     let (vod, created) = tauri::async_runtime::spawn_blocking(move || {
         let state = task_app.state::<AppState>();
-        let Some(id) = onto else {
-            let source = &annotations.source;
-            return crate::vods::add_with(&task_app, &source.platform, &source.id, |db| {
-                db.import_annotations(&annotations, chat.as_deref())
-            });
+        let imported = match onto {
+            None => {
+                let source = &annotations.source;
+                crate::vods::add_with(&task_app, &source.platform, &source.id, |db| {
+                    db.import_annotations(&annotations, chat.as_deref())
+                })?
+            }
+            Some(id) => {
+                let db = state.db.lock().unwrap();
+                if !db.vod(id)?.is_some_and(|vod| vod.listed) {
+                    anyhow::bail!("That VOD is gone.");
+                }
+                db.import_annotations(&annotations, chat.as_deref())?
+            }
         };
+        // A transcription that failed kept its audio for Retry, which the
+        // import took away. It's imported whether that goes or not.
         let db = state.db.lock().unwrap();
-        if !db.vod(id)?.is_some_and(|vod| vod.listed) {
-            anyhow::bail!("That VOD is gone.");
+        if let Err(e) = crate::worker::let_audio_go(&db, &state.paths, imported.0.id) {
+            eprintln!("VOD {}: the audio of its failed transcription stays: {e:#}", imported.0.id);
         }
-        db.import_annotations(&annotations, chat.as_deref())
+        Ok(imported)
     })
     .await
     .map_err(err)?

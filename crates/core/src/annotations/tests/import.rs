@@ -366,6 +366,35 @@ fn unstated_an_import_is_refused_while_the_vod_is_transcribed_or_waits_to_be() {
     assert!(db.marks(vod.id).unwrap().is_empty(), "nothing imported");
 }
 
+/// A transcription that failed has nothing to stop: the import's transcript takes its place
+/// (`import_annotations`: "One that failed is over").
+#[test]
+fn a_vod_whose_transcription_failed_takes_an_import() {
+    let db = library();
+    let (vod, _) = db.add_vod(&crate::edits::tests::info("abc")).unwrap();
+    let failed = db.request(vod.id, 0.0, None).unwrap();
+    db.set_stretch_status(failed.id, Status::Error, 0.4, Some("The sound couldn't be downloaded.")).unwrap();
+    let (vod, _) = db.import_annotations(&file("youtube", "abc"), None).unwrap();
+    assert_eq!((vod.status, vod.transcribed), (Status::Done, Transcribed::All));
+    assert_eq!(db.lines(vod.id).unwrap().len(), 2);
+    assert!(db.requests(vod.id).unwrap().is_empty(), "the failed one still offers Retry");
+}
+
+/// A paused transcription isn't being made, and there's no Stop on it: the refusal says it's paused, and to
+/// cancel it, as its row offers. One waiting beside it is to be stopped first.
+#[test]
+fn an_import_onto_a_paused_transcription_says_to_cancel_it() {
+    let db = library();
+    let (vod, _) = db.add_vod(&crate::edits::tests::info("abc")).unwrap();
+    let paused = db.request(vod.id, 0.0, Some(20.0)).unwrap();
+    db.set_stretch_status(paused.id, Status::Paused, 0.4, None).unwrap();
+    let refused = |db: &Db| db.import_annotations(&file("youtube", "abc"), None).unwrap_err().to_string();
+    assert_eq!(refused(&db), "That VOD's transcription is paused: cancel it first, then import its annotations.");
+    assert!(db.marks(vod.id).unwrap().is_empty(), "nothing imported");
+    db.request(vod.id, 30.0, Some(40.0)).unwrap();
+    assert!(refused(&db).starts_with("That VOD is being transcribed, or waits to be: stop that first"));
+}
+
 /// `annotations.rs`'s module doc ("and its chat, if given"): imported again with no chat, the VOD keeps
 /// the chat it has, and its status.
 #[test]

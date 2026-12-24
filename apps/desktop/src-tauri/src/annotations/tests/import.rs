@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use vodscribe_core::chat::{ChatMessage, ChatPart, Kind};
-use vodscribe_core::db::ChatStatus;
+use vodscribe_core::db::{ChatStatus, Status};
 use vodscribe_core::testkit::sites::TwitchChat;
 use vodscribe_core::testkit::{Gate, Reply, TempDir, eventually, yt_dlp};
 
@@ -270,6 +270,30 @@ fn use_fetches_the_vodscription_and_imports_it_in_place_of_the_last_keeping_the_
         ]
     );
     assert_eq!(app.heard("annotations-imported"), [json!(vod.id), json!(vod.id)]);
+}
+
+/// app annotations.rs `import` ("A transcription that failed kept its audio for Retry, which the import took
+/// away"): Use on a VOD whose transcription failed imports the file, and the audio goes with the request.
+#[test]
+fn use_after_a_failed_transcription_imports_and_its_audio_goes() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "a1failed001", "A stream", 60.0);
+    published(&app, &vodscription("a1failed001", "Middle"), "\"v1\"");
+    let audio = app.paths().source_audio(vod.id, "m4a");
+    std::fs::create_dir_all(audio.parent().unwrap()).unwrap();
+    std::fs::write(&audio, "the VOD's sound").unwrap();
+    {
+        // In one hold of the library, or the worker would take the request up.
+        let db = app.db();
+        let failed = db.request(vod.id, 0.0, None).unwrap();
+        db.set_stretch_status(failed.id, Status::Error, 0.0, Some("The disk is full.")).unwrap();
+        db.set_audio_path(vod.id, Some(audio.to_str().unwrap())).unwrap();
+    }
+
+    app.invoke("fetch_annotations", json!({ "vodId": vod.id })).unwrap();
+    assert_eq!(lines(&app, vod.id), ["hello there", "general kenobi"]);
+    assert!(!audio.exists(), "audio nothing will use again takes up the disk");
+    assert_eq!(app.db().audio_path(vod.id).unwrap(), None);
 }
 
 /// app annotations.rs `fetch_annotations` (it keeps the version brought in, `set_annotations_imported`);
