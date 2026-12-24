@@ -61,7 +61,8 @@ impl Receives {
     /// Cancels receiving file `id` (the jobs' Cancel): it's off the list at
     /// once, and stops at its next bytes; what was written goes, and so does
     /// what its app still gives (a promise on macOS comes when its app has
-    /// written it). Whether it was listed.
+    /// written it). One that has come whole goes too, while it's listed: it's
+    /// taken off to be added (`Sink::end`). Whether it was listed.
     pub(crate) fn cancel(&self, id: i64) -> bool {
         let mut list = self.list.lock().unwrap();
         let Some(at) = list.iter().position(|r| r.id == id) else { return false };
@@ -553,11 +554,18 @@ mod taking {
             }
         }
 
-        /// Its job off the list.
-        fn end(&self) {
+        /// Its job off the list; whether it was still there, not canceled
+        /// (`Receives::cancel`).
+        fn end(&self) -> bool {
             let state = self.app.state::<AppState>();
-            state.receives.list.lock().unwrap().retain(|r| r.id != self.job.id);
+            let mut list = state.receives.list.lock().unwrap();
+            let at = list.iter().position(|r| r.id == self.job.id);
+            if let Some(at) = at {
+                list.remove(at);
+            }
+            drop(list);
             crate::job_list::changed(&self.app);
+            at.is_some()
         }
     }
 
@@ -618,10 +626,14 @@ mod taking {
             // Added off the reading thread (it may be the window's).
             let app = self.app.clone();
             let adding = std::thread::spawn(move || {
+                // Off the jobs first: nothing cancels it once it's being
+                // added, and the page opens it with its job gone.
+                if !self.end() {
+                    let _ = std::fs::remove_file(&self.to);
+                    return;
+                }
                 match crate::vods::add_received(&self.app, &self.to) {
-                    // Off the jobs first, so the page opens it with its job gone.
                     Ok(vod) => {
-                        self.end();
                         if !self.opened.swap(true, Ordering::SeqCst) {
                             tell_page(&self.app, Received::Open { vod });
                         }
@@ -634,7 +646,6 @@ mod taking {
                         } else {
                             NOT_ADDED
                         };
-                        self.end();
                         tell_page(&self.app, Received::Failed { name: Some(self.job.name.clone()), why });
                     }
                 }

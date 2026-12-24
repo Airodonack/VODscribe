@@ -209,8 +209,9 @@ fn a_stretch_kept_of_a_received_file_removed_with_its_video_is_there_after_a_pow
 /// A file being received is listed with the jobs as it comes, by its name,
 /// and is off the list by the time the page opens it: "meanwhile it's
 /// listed with the jobs ("Receiving", how far, and Cancel)" (receive.rs's
-/// module doc); "Off the jobs first, so the page opens it with its job
-/// gone" (receive.rs `Sink::finish`).
+/// module doc); "Off the jobs first: nothing cancels it once it's being
+/// added, and the page opens it with its job gone" (receive.rs
+/// `Sink::finish`).
 #[test]
 fn a_file_being_received_is_listed_with_the_jobs_till_it_is_opened() {
     let app = TestApp::new();
@@ -296,6 +297,27 @@ fn cancel_in_the_jobs_list_stops_only_its_file_and_leaves_nothing_of_it() {
     give_whole(day3, &media[4..]);
     opened(&app, 1);
     assert_eq!(app.db().vods().unwrap().len(), 1);
+}
+
+/// Cancel pressed once a file's last bytes are in, before it's off the list
+/// to be added, cancels it: it isn't added, and nothing of it is left or said
+/// ("One that has come whole goes too, while it's listed", receive.rs
+/// `Receives::cancel`). The list is the test's from its last bytes to the
+/// cancel, so that comes between.
+#[test]
+fn cancel_once_a_file_has_come_whole_leaves_nothing_of_it() {
+    let app = TestApp::new();
+    let file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
+    let state = app.state();
+    let mut list = state.receives.list.lock().unwrap();
+    give_whole(file, &Media::video(60.0).to_bytes());
+    // As `Receives::cancel` does it.
+    list.remove(0).canceled.store(true, std::sync::atomic::Ordering::SeqCst);
+    drop(list);
+    app.threads_done();
+    assert_eq!(app.db().vods().unwrap().len(), 0, "added though it was canceled");
+    assert_eq!(incoming(&app), Vec::<String>::new());
+    assert_eq!(app.heard("received"), Vec::<Value>::new());
 }
 
 /// A file its app fails to give leaves nothing, and the page is told which,
