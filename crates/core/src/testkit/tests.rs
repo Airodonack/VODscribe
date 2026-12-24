@@ -109,8 +109,6 @@ fn a_fake_ffmpeg_held_at_a_gate_is_stopped_by_a_cancel() {
     });
     gate.reached();
     cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-    // The cut sees the stop at ffmpeg's next line, written once the gate opens.
-    gate.open();
     let err = result.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap_err();
     assert!(crate::is_canceled(&err), "{err:#}");
     assert!(!out.exists() && !dir.join(".clip.mp4.part").exists());

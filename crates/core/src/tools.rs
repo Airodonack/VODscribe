@@ -868,22 +868,31 @@ pub fn encode(
     mut progress: impl FnMut(f64),
     what: &str,
 ) -> Result<()> {
-    use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
     crate::fresh::remove(part)?;
     let mut child =
         spawn(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).context("start ffmpeg")?;
     let _tracked = child.track();
     let errors = drain(child.stderr.take().context("ffmpeg's errors")?);
+    let (tx, lines) = mpsc::channel();
+    send_lines(child.stdout.take().context("ffmpeg's progress")?, tx);
     let mut canceled = false;
-    for line in BufReader::new(child.stdout.take().context("ffmpeg's progress")?).lines() {
+    // It can say nothing for seconds: at the end of a long video it writes the
+    // whole file again to put its index at the start.
+    loop {
+        let line = match lines.recv_timeout(STOP_POLL) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => String::new(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         if cancel.load(Ordering::Relaxed) {
             canceled = true;
             child.kill_tree();
             break;
         }
-        if let Some(us) = line?.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
+        if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
             progress((us / 1e6 / length).clamp(0.0, 1.0));
         }
     }

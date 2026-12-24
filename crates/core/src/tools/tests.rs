@@ -264,8 +264,8 @@ fn an_ffmpeg_that_fails_listing_its_encoders_cant_say_and_is_asked_again() {
 
 // Finding the programs, and installing yt-dlp.
 
-use crate::testkit::Net;
 use crate::testkit::tools::{Fake, Run, fake, path_for};
+use crate::testkit::{Gate, Net};
 
 /// A program `name` in `dir` that a PATH lookup takes: an executable file.
 fn program(dir: &Path, name: &str) -> PathBuf {
@@ -509,6 +509,40 @@ fn a_missing_helper_program_says_it_is_missing() {
     let error = sidecar("vodscribe-no-such-helper").unwrap_err().to_string();
     assert!(error.ends_with("is missing"), "{error}");
     assert!(error.contains("vodscribe-no-such-helper"), "{error}");
+}
+
+/// A cancel ends ffmpeg while it says nothing, as when it moves a long
+/// video's index to its start: Cancel seemed dead till that was done (tools.rs
+/// `encode`: "It can say nothing for seconds"). It comes as the last line it
+/// said is read: with one still to read, the cancel was seen there.
+#[test]
+fn a_cancel_ends_ffmpeg_while_it_says_nothing() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let dir = crate::TempDir::new("encode-silent");
+    let (part, out) = (dir.join("clip.part"), dir.join("clip.mp4"));
+    let silent = Gate::new();
+    let ffmpeg = fake(dir.join("ffmpeg"), {
+        let silent = silent.clone();
+        move |run| {
+            run.out("progress=continue\nout_time_us=1000000\n");
+            i32::from(!run.hold(&silent))
+        }
+    });
+    let cancel = AtomicBool::new(false);
+    let (tx, ended) = std::sync::mpsc::channel();
+    let encoded = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let read = |_| cancel.store(true, Relaxed);
+            tx.send(encode(command(ffmpeg.path()), &part, &out, 1.0, &cancel, read, "the clip"))
+        });
+        let encoded = ended.recv_timeout(Duration::from_secs(10));
+        // One not canceled goes on from here, for the test to end.
+        silent.open();
+        encoded
+    });
+    let error = encoded.expect("it waited for ffmpeg to say something").unwrap_err();
+    assert!(crate::is_canceled(&error), "{error:#}");
+    assert!(!out.exists());
 }
 
 /// ffmpeg reads files, and the app's own media server over HTTP, and
