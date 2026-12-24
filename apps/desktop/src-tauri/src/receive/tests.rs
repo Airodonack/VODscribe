@@ -515,6 +515,28 @@ fn a_file_that_cannot_be_saved_is_said_and_not_listed() {
     assert_eq!(jobs(&app), json!([]));
 }
 
+/// A full disk is said as one (receive.rs `unsaved`), wherever it shows: in a
+/// file's last bytes, which are kept back and written only as it ends, or
+/// before an archive manager could save any.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_is_said_as_one_at_a_files_end_and_before_its_first_byte() {
+    use crate::drop_target::Target;
+    let app = TestApp::new();
+    let file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
+    // Its part is opened at its first bytes: from here one no byte fits in.
+    let part = app.paths().received_incoming().join("Day 3.mp4.part");
+    std::fs::remove_file(&part).unwrap();
+    std::os::unix::fs::symlink("/dev/full", &part).unwrap();
+    give_whole(file, b"FAKE");
+    let full = "There's no room to save it.";
+    assert_eq!(told(&app, 1), [failed("Day 3.mp4", full)]);
+    assert_eq!(incoming(&app), Vec::<String>::new());
+    let unsaved = dragndrop_target::Error::Write(std::io::ErrorKind::StorageFull.into());
+    crate::receive::target(app.handle(), "main").nothing_given(&unsaved);
+    assert_eq!(told(&app, 2)[1], json!({ "kind": "failed", "name": null, "why": full }));
+}
+
 /// A drop with no file the window takes, which it learns only as an archive
 /// manager on Linux has saved them (drop_target `Target::incoming`: "for it
 /// to say so"), says so by the first's name; one with a video among them

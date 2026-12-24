@@ -282,7 +282,7 @@ mod taking {
     use tauri::{Emitter, Manager};
 
     use super::{Receiving, file_name, free_name, part_of, rename_new};
-    use dragndrop_target::{Destination, Item};
+    use dragndrop_target::{Destination, Error, Item};
 
     use crate::AppHandle;
     use crate::AppState;
@@ -400,6 +400,15 @@ mod taking {
         }
     }
 
+    /// Why, for one that didn't come whole (`e`).
+    fn not_received(e: &Error) -> &'static str {
+        match e {
+            Error::Source(_) => NOT_GIVEN,
+            Error::Write(e) => unsaved(Some(e)),
+            _ => unsaved(None),
+        }
+    }
+
     /// Whether ffmpeg is here, which reads each file received as it's added.
     fn has_ffmpeg(state: &AppState) -> bool {
         vodscribe_core::tools::find_ffmpeg(&state.paths.bin()).is_some()
@@ -504,9 +513,9 @@ mod taking {
         }
 
         #[cfg(target_os = "linux")]
-        fn nothing_given(&self, why: &dragndrop_target::Error) {
+        fn nothing_given(&self, why: &Error) {
             eprintln!("A dropped file wasn't received: {why}");
-            tell_page(&self.app, Received::Failed { name: None, why: NOT_GIVEN });
+            tell_page(&self.app, Received::Failed { name: None, why: not_received(why) });
         }
     }
 
@@ -602,7 +611,7 @@ mod taking {
             Ok(())
         }
 
-        fn finish(mut self: Box<Self>, result: Result<u64, dragndrop_target::Error>) {
+        fn finish(mut self: Box<Self>, result: Result<u64, Error>) {
             trace(&format!(
                 "{}: {}",
                 self.job.name,
@@ -614,30 +623,23 @@ mod taking {
             // Canceled from the jobs, or the fetch let go of (the window
             // closing): not a failure to tell.
             let job = self.job.clone();
-            let canceled =
-                || job.canceled.load(Ordering::SeqCst) || matches!(result, Err(dragndrop_target::Error::Canceled));
+            let canceled = || job.canceled.load(Ordering::SeqCst);
             let whole = match canceled() {
-                true => Err("Canceled.".to_string()),
-                false => result.as_ref().map(|_| ()).map_err(|e| e.to_string()),
+                true => Err(Error::Canceled),
+                false => result,
             }
-            .and_then(|()| {
+            .and_then(|_| {
                 // (None: it came whole with no bytes.)
-                let Some(file) = file else { return Ok(()) };
-                let file = file.into_inner().map_err(|e| e.error().to_string())?;
-                file.sync_all().map_err(|e| e.to_string())
-            })
-            .and_then(|()| self.keep(&part).map_err(|e| e.to_string()));
+                let flushed = file.map_or(Ok(()), |file| file.into_inner().map_err(|e| e.into_error())?.sync_all());
+                flushed.and_then(|()| self.keep(&part)).map_err(Error::Write)
+            });
             if let Err(why) = whole {
                 // (The file is closed before it goes: Windows keeps an open one.)
                 let _ = std::fs::remove_file(&part);
-                if !canceled() {
+                if !canceled() && !matches!(why, Error::Canceled) {
                     eprintln!("{} wasn't received: {why}", self.job.name);
-                    let why = match &result {
-                        Err(dragndrop_target::Error::Source(_)) => NOT_GIVEN,
-                        Err(dragndrop_target::Error::Write(e)) => unsaved(Some(e)),
-                        _ => unsaved(None),
-                    };
-                    tell_page(&self.app, Received::Failed { name: Some(self.job.name.clone()), why });
+                    let name = Some(self.job.name.clone());
+                    tell_page(&self.app, Received::Failed { name, why: not_received(&why) });
                 }
                 self.end();
                 return;
