@@ -20,7 +20,7 @@
   import { onMount, tick, untrack } from "svelte";
   import { flip } from "svelte/animate";
   import { api, type Put, type Vod } from "./api";
-  import { dragPoint, fromSite } from "./platform";
+  import { asDropped, dragPoint, fromSite } from "./platform";
   import { DEMO, demoOff } from "./demo";
   import Icon from "./Icon.svelte";
   import { AUTHOR, SITE, releaseNotes } from "./links";
@@ -261,7 +261,7 @@
         } else if (payload.type === "drop") {
           filesOver = false;
           const paths = inside.drop(payload.paths);
-          if (!draggingOut() && !isOutgoing(paths)) adder.items(paths, true);
+          if (!draggingOut() && !isOutgoing(paths)) adder.items(paths.map(asDropped), true);
         }
       })
       .then(

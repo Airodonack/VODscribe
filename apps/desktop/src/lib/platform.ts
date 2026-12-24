@@ -109,6 +109,13 @@ export function siteName(vod: Vod): string {
   }
 }
 
+/** `item` of a drop, a path or a link, as it was before the web view on Linux
+ *  decoded it: a link's spaces are encoded again, or it would end at the
+ *  first. (Which other characters were encoded isn't known.) */
+export function asDropped(item: string): string {
+  return /^https?:\/\//i.test(item) ? item.replace(/\s/g, (space) => encodeURIComponent(space)) : item;
+}
+
 /** Whether `vod` is from a site whose own player plays it here (YouTube, Twitch, Kick). */
 // Both lists are checked against crates/core (pipeline::SITE_PLAYERS,
 // settings::DEFAULT_VIDEO_HEIGHT) by its tests.

@@ -31,7 +31,7 @@ const fakes = {
   "./keys.svelte": nothing("keyHint"),
   "./links": `export const AUTHOR = "", SITE = ""; ${nothing("releaseNotes")}`,
   "./offers.svelte": `export const offers = {};`,
-  "./platform": nothing("dragPoint", "fromSite"),
+  "./platform": nothing("asDropped", "dragPoint", "fromSite"),
   "./pressToDrag": nothing("pressToDrag"),
   "./readAhead": nothing("readAhead"),
   "./refresh.svelte": nothing("refreshDetails"),

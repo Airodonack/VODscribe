@@ -15,6 +15,7 @@ import {
   formatSpan,
   formatTime,
   isTwitchClip,
+  asDropped,
   labelOf,
   linksHaveTime,
   listed,
@@ -233,6 +234,14 @@ test("a time shows its hours only from an hour on, with two digits for minutes a
   assert.equal(formatTime(0), "0:00");
   assert.equal(formatTime(3600), "1:00:00");
   assert.equal(formatTime(3599), "59:59");
+});
+
+/** "a link's spaces are encoded again, or it would end at the first" (platform.ts `asDropped`'s doc
+ *  comment); a path keeps its own. */
+test("a dropped link the web view decoded gets its spaces back encoded, and a path stays as it is", () => {
+  assert.equal(asDropped("https://site.example/a b/video"), "https://site.example/a%20b/video");
+  assert.equal(asDropped("HTTPS://site.example/a%20b?t=1"), "HTTPS://site.example/a%20b?t=1");
+  assert.equal(asDropped("/home/me/My videos/a talk.mp4"), "/home/me/My videos/a talk.mp4");
 });
 
 /** "From `start` to `end`: 65, 130 -> "1:05–2:10"" (platform.ts `formatSpan`'s doc comment). */
