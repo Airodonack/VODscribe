@@ -35,6 +35,8 @@ export class NativeDriver {
   private open = false;
   private wanted: { time: number; play: boolean } | null = null;
   private wantedSpeed: number | null = null;
+  /** Whether what's opening plays once it's open, unless it's paused before. */
+  private starts: boolean;
   private loud = 1;
   private quiet = false;
   /** How long what's open is, once known (the time stays within it). */
@@ -62,8 +64,9 @@ export class NativeDriver {
    *  out (`pending`). One made after the reply is taken then. */
   private held: PlayerStatus | null = null;
 
-  constructor(start = 0) {
+  constructor(start = 0, playing = false) {
     this.clock = new Clock(start, false);
+    this.isPlaying = this.starts = playing;
     events
       .playerTime((s) => {
         if (this.gone) return;
@@ -150,6 +153,7 @@ export class NativeDriver {
     this.pending = 0;
     this.held = null;
     this.wanted = null;
+    this.starts = false;
     this.guess(time, false);
   }
 
@@ -165,6 +169,8 @@ export class NativeDriver {
     this.length = duration;
     api.playerSetVolume(this.quiet ? 0 : this.loud).catch(() => {});
     if (this.wantedSpeed !== null) this.speed.set(this.wantedSpeed);
+    // Opened playing, but paused meanwhile: a seek alone would let it play on.
+    if (this.wanted && !this.wanted.play && this.isPlaying) this.togglePlay();
     if (this.wanted) this.seek(this.wanted.time, this.wanted.play);
     this.wanted = null;
     this.wantedSpeed = null;
@@ -210,7 +216,7 @@ export class NativeDriver {
     if (!this.open) {
       // Not open, what it says of playing may be the last file's (a late
       // event): only what's been asked of this one counts.
-      const asked = play || (this.wanted?.play ?? false);
+      const asked = play || (this.wanted?.play ?? this.starts);
       this.guess(seconds, asked);
       this.wanted = { time: seconds, play: asked };
       return;

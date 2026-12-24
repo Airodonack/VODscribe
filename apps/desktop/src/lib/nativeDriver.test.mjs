@@ -244,12 +244,12 @@ test("the next view's open is sent only once the last one's close is answered", 
 });
 
 /** A driver not opened yet, with nothing sent so far. */
-function closed(start = 0) {
+function closed(start = 0, plays = false) {
   fakeApp.listeners.length = 0;
   fakeApp.asked.length = 0;
   fakeApp.log.length = 0;
   fakeApp.unlistened = 0;
-  return new NativeDriver(start);
+  return new NativeDriver(start, plays);
 }
 
 /** Decided for 0.7.4: seek never changes play state (nativeDriver.ts `seek`: "one that plays goes on playing (the player doesn't pause for a seek: player.rs)"). */
@@ -517,6 +517,26 @@ test("a seek asked not to play, before it opens, of a player not playing, is pau
   assert.equal(driver.playing(), false);
   driver.opened({ fps: 30, duration: 60 });
   assert.ok(fakeApp.log.includes("playerSeek(5, false)"), fakeApp.log.join());
+});
+
+/** nativeDriver.ts `starts`: "Whether what's opening plays once it's open, unless it's paused before." */
+test("one that opens playing plays from the first, and is paused as it opens if that was asked before", () => {
+  const driver = closed(0, true);
+  assert.equal(driver.playing(), true);
+  driver.togglePlay();
+  assert.equal(driver.playing(), false);
+  driver.opened({ fps: 30, duration: 60, status: status(0) });
+  assert.ok(fakeApp.log.includes("playerPause()"), fakeApp.log.join());
+  assert.equal(driver.playing(), false);
+});
+
+test("a seek asked before one that opens playing is open leaves it to play", () => {
+  const driver = closed(0, true);
+  driver.seek(5, false);
+  assert.equal(driver.playing(), true);
+  driver.opened({ fps: 30, duration: 60, status: status(0) });
+  assert.equal(fakeApp.log.includes("playerPause()"), false, fakeApp.log.join());
+  assert.equal(driver.playing(), true);
 });
 
 /** nativeDriver.ts `held`: "The newest of the player's events while this opens", taken once it opens. */

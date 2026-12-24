@@ -361,6 +361,46 @@ test("paused before it's in, it opens there and waits for Play", async () => {
   assert.deepEqual(own.opened, [[shown.id, 30, false]]);
 });
 
+// Source: Player.svelte `pending` ("Play, pause and jumps change it, and the player takes it as it comes").
+test("a file opened to play and paused before the app's own player is made opens paused", async () => {
+  const { ask } = ownPlayer;
+  /** @type {(draws: boolean) => void} */
+  let say = () => {};
+  ownPlayer.ask = () => new Promise((resolve) => (say = resolve));
+  try {
+    const player = await open(vod(file), { time: 30, play: true });
+    await player.key(" ");
+    assert.equal(player.seen().plays, false);
+    ownPlayer.ask = async () => true;
+    say(true);
+    await settle();
+    assert.deepEqual([own.opened.length, own.playing, player.seen().plays], [1, false, false]);
+  } finally {
+    ownPlayer.ask = ask;
+  }
+});
+
+// Source: nativeDriver.ts `opened` ("what was asked meanwhile is done now").
+test("a file that's slow to open says Pause meanwhile, and paused then it opens paused", async () => {
+  const { player_open } = commands;
+  let read = () => {};
+  commands.player_open = async (args) => {
+    await new Promise((resolve) => (read = () => resolve(null)));
+    return player_open(args);
+  };
+  try {
+    const player = await open(vod(file), { time: 30, play: true });
+    assert.equal(player.seen().plays, true);
+    await player.key(" ");
+    assert.equal(player.seen().plays, false);
+    read();
+    await settle();
+    assert.deepEqual([own.opened.length, own.playing, player.seen().plays], [1, false, false]);
+  } finally {
+    commands.player_open = player_open;
+  }
+});
+
 test("its download failing takes back the Play that waited for it", async () => {
   const shown = vod({ duration: null });
   const player = await open(shown);

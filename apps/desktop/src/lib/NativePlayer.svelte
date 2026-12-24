@@ -32,7 +32,10 @@
   } = $props();
 
   // What the player says, and what's asked of it (nativeDriver.ts).
-  const driver = new NativeDriver(untrack(() => start));
+  const driver = new NativeDriver(
+    untrack(() => start),
+    untrack(() => autoplay),
+  );
   const now = () => driver.time();
 
   let time = $state(untrack(() => start));
