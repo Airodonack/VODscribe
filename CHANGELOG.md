@@ -41,6 +41,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Removing keeps a stretch two edits share. Remove and delete the video failed, removing nothing, when two edits used the same moments of a VOD.
   - Removing during transcription deletes the video. A VOD an edit used, removed with its video while being transcribed, kept its video and files.
   - Play and transcription share one download. On sites without their own player, the video comes down once.
+  - Opening mid-download no longer stalls playback. A video opened just as the last of it came in could wait where it had got to, though the rest was there.
   - Kept videos play without new gaps. A video whose download ended just as an edit fetched a piece of it could turn black past that piece until it was opened again.
   - Play after Delete video downloads again. A video deleted and played just as its download ended never came back.
   - Added back VODs play in edits again. A VOD removed with its video while an edit used it stayed a gap there, without its chat, after it was added back.

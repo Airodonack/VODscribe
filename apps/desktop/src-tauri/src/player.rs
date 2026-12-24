@@ -31,6 +31,10 @@ pub(crate) struct Native {
     /// are made off the main thread, so an older one can be done last.
     plans: AtomicU64,
     planned: Mutex<u64>,
+    /// Held by `footage_grew` from its read of what's in till the player has
+    /// it, so an older read never goes over a newer one. Taken before the
+    /// library's lock and the player's, never with either held.
+    growing: Mutex<()>,
 }
 
 struct Open {
@@ -185,6 +189,9 @@ pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) ->
     let opened = open_with(app.clone(), Doc::Vod(id), at, play, None, make).await?;
     let state = app.state::<AppState>();
     catch_up(&state.player, &state.db, id);
+    // And what came in while it opened, which found no player to tell: the
+    // player is in place, so what comes from here on finds it.
+    footage_grew(&app, id);
     Ok(opened)
 }
 
@@ -241,9 +248,11 @@ fn so_far(app: &AppHandle, db: &Db, vod: &Vod) -> Option<Timeline> {
 
 /// More of VOD `vod_id`'s footage is in (or it's moved): if the player
 /// open plays it as it downloads (`Open::streams`: not a site's player, and
-/// no file of its own yet), it plays on into what came.
+/// no file of its own yet), it plays on into what came. Called with neither
+/// the library's lock nor the player's held (`Native::growing`).
 pub(crate) fn footage_grew(app: &AppHandle, vod_id: i64) {
     let state = app.state::<AppState>();
+    let _one_at_a_time = state.player.growing.lock().unwrap();
     if !state.player.open.lock().unwrap().as_ref().is_some_and(|o| o.streams(vod_id)) {
         return;
     }

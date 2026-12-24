@@ -75,6 +75,39 @@ fn a_vod_opened_as_its_video_is_kept_plays_the_video_kept() {
     shows(&app, 1350, 1920);
 }
 
+/// A VOD from a site without its own player, opened just as the last of
+/// its video comes in, plays all of it (player.rs `streamed`: the time
+/// stands "till more comes in (`footage_grew`) and it plays on"; 0.6.0:
+/// "Other sites' VODs play by downloading." ("it plays in VODscribe as it
+/// comes in, waiting where it hasn't yet")). The open is held while it
+/// probes what was in (`holds_details`); all of it comes in meanwhile, and
+/// its copy into the video kept is held (`holds_at`), so nothing but what
+/// came in can play.
+#[test]
+fn a_vod_opened_as_the_last_of_it_comes_in_plays_all_of_it() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = site_vod_with(&app, (0.0, 30.0));
+    let (probe, keeping) = (Gate::new(), Gate::new());
+    app.ffmpeg.holds_details(&probe);
+    let handle = app.handle().clone();
+    std::thread::scope(|s| {
+        let opening = s.spawn(|| tauri::async_runtime::block_on(player_open(handle, vod.id, 10.0, false)));
+        probe.reached();
+        app.ffmpeg.holds_details(&Gate::opened());
+        app.ffmpeg.holds_at(0.5, &keeping);
+        app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+        keeping.reached();
+        probe.open();
+        opening.join().unwrap().unwrap();
+    });
+    // Playing: paused, it's never waiting.
+    let sought = seek(&app, 45.0, true);
+    keeping.open();
+    assert_eq!(sought["playing"], true);
+    assert_eq!(sought["waiting"], false, "0:45 came in while it opened");
+}
+
 /// Frames are scaled down for the page by mixing the pixels under each,
 /// or, more than halved, by their mean (player.rs `scale_rgba`: "each pixel the
 /// bilinear mix at its centre (at half size, the mean of four); more than
@@ -157,13 +190,18 @@ fn small_video(app: &TestApp, duration: f64) -> Vod {
 /// the footage queue leaves one (footage.rs `ensure_as`).
 fn site_vod_with(app: &TestApp, (from, to): (f64, f64)) -> Vod {
     let vod = app.add_site_vod("vimeo", "x", "Day 3", 60.0);
+    section_in(app, vod.id, (from, to));
+    vod
+}
+
+/// `from`..`to` of VOD `id`'s video, downloaded as a section (64 by 36).
+fn section_in(app: &TestApp, id: i64, (from, to): (f64, f64)) {
     let mut section = Media::video(to - from);
     let video = section.video.as_mut().unwrap();
     (video.width, video.height) = (64, 36);
     section.container = "matroska".into();
-    let name = vodscribe_core::footage::section_stem(vod.id, from, to);
+    let name = vodscribe_core::footage::section_stem(id, from, to);
     section.write(&app.paths().source_footage().join(format!("{name}.mkv")));
-    vod
 }
 
 /// The page's open of VOD `id` at `at`, playing if `play`: its answer.
@@ -395,6 +433,41 @@ fn footage_read_before_the_video_is_kept_leaves_the_kept_video_playing() {
     // 0:45 is in the video kept only.
     seek(&app, 45.0, false);
     shows(&app, 1350, 32);
+}
+
+/// Two growths of a VOD at once (one told by its download, one read as it
+/// opens) leave the player on the newer: one read before more came in never
+/// goes over one read after (player.rs `Native::growing`: "an older read
+/// never goes over a newer one"). The first is held once it has read the
+/// library, more comes in, and the second is told.
+#[test]
+fn an_older_reading_of_what_is_in_never_goes_over_a_newer_one() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = site_vod_with(&app, (0.0, 30.0));
+    open(&app, vod.id, 10.0, false);
+    let read = Gate::new();
+    app.holds_growth(&read);
+    let grow = || {
+        let (handle, id) = (app.handle().clone(), vod.id);
+        std::thread::spawn(move || crate::player::footage_grew(&handle, id))
+    };
+    let older = grow();
+    read.reached();
+    app.holds_growth(&Gate::opened());
+    section_in(&app, vod.id, (30.0, 60.0));
+    let newer = grow();
+    // The newer waits for the older; were it not to, it would be done well
+    // within this, and the older's go over it.
+    let begun = std::time::Instant::now();
+    while !newer.is_finished() && begun.elapsed() < std::time::Duration::from_millis(500) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    read.open();
+    older.join().unwrap();
+    newer.join().unwrap();
+    // Playing: paused, it's never waiting.
+    assert_eq!(seek(&app, 45.0, true)["waiting"], false, "0:45 is in");
 }
 
 /// An edit plays its pieces one after the other, each from its own VOD's
