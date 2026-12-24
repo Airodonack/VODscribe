@@ -1071,7 +1071,8 @@ impl GiftBombs {
     }
 }
 
-/// Twitch emote ids are digits, or `emotesv2_` and hex.
+/// Twitch emote ids are letters, digits and `_`: `25`, `emotesv2_3a2f…`, and
+/// `25_SG` for one modified (in sunglasses). Nothing else goes in a link.
 fn is_emote_id(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }

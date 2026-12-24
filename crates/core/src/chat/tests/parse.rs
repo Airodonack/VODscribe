@@ -103,8 +103,8 @@ fn a_name_colour_that_is_not_rrggbb_is_none() {
 }
 
 /// CHANGELOG.md, 0.2.0: "Chat: … emotes and all"; chat.rs `ChatPart::Emote` ("`url` is the image on the emote
-/// provider's CDN; `name` is what it reads as, which search matches") and `is_emote_id` ("Twitch emote ids are digits,
-/// or `emotesv2_` and hex").
+/// provider's CDN; `name` is what it reads as, which search matches") and `is_emote_id` ("Twitch emote ids are letters,
+/// digits and `_`: `25`, `emotesv2_3a2f…`, and `25_SG` for one modified").
 #[test]
 fn a_twitch_emote_is_its_image_on_twitchs_cdn_read_by_its_name() {
     let chat = twitch_chat(vec![comment(
@@ -115,6 +115,7 @@ fn a_twitch_emote_is_its_image_on_twitchs_cdn_read_by_its_name() {
             { "text": "monkaS", "emote": { "emoteID": "emotesv2_3a2f" } },
             { "text": " ", "emote": null },
             { "text": "Kappa", "emote": { "emoteID": "25" } },
+            { "text": "Kappa_SG", "emote": { "emoteID": "25_SG" } },
         ]),
     )]);
     assert_eq!(
@@ -124,27 +125,18 @@ fn a_twitch_emote_is_its_image_on_twitchs_cdn_read_by_its_name() {
             ChatPart::Emote { name: "monkaS".into(), url: twitch_emote("emotesv2_3a2f") },
             ChatPart::Text { text: " ".into() },
             ChatPart::Emote { name: "Kappa".into(), url: twitch_emote("25") },
+            ChatPart::Emote { name: "Kappa_SG".into(), url: twitch_emote("25_SG") },
         ]
     );
-    assert_eq!(chat[0].text(), "scary monkaS Kappa");
+    assert_eq!(chat[0].text(), "scary monkaS Kappa Kappa_SG");
 }
 
-/// chat.rs `is_emote_id` ("Twitch emote ids are digits, or `emotesv2_` and hex") with `ChatPart::Emote` (an emote's
-/// `url` "is the image on the emote provider's CDN"): a fragment whose id has other characters is its text, so no image
-/// comes from anywhere but Twitch's emotes.
+/// chat.rs `is_emote_id` ("Twitch emote ids are letters, digits and `_` …. Nothing else goes in a link") with
+/// `ChatPart::Emote` (an emote's `url` "is the image on the emote provider's CDN"): a fragment whose id has other
+/// characters is its text, so no image comes from anywhere but Twitch's emotes.
 #[test]
 fn a_twitch_emote_id_of_other_characters_is_text() {
     for id in ["../../x", "", "25?x=1", "25/../26"] {
-        let chat = twitch_chat(vec![comment(1.0, "v", json!([{ "text": "monkaS", "emote": { "emoteID": id } }]))]);
-        assert_eq!(chat[0].parts, [ChatPart::Text { text: "monkaS".into() }], "{id:?}");
-    }
-}
-
-/// chat.rs `is_emote_id` ("Twitch emote ids are digits, or `emotesv2_` and hex"): an id of other letters isn't one.
-#[test]
-#[ignore = "disagreement: is_emote_id takes any letters, digits and _, not only digits or emotesv2_ and hex"]
-fn a_twitch_emote_id_neither_digits_nor_emotesv2_and_hex_is_text() {
-    for id in ["Kappa", "emotesv2_xyz", "_"] {
         let chat = twitch_chat(vec![comment(1.0, "v", json!([{ "text": "monkaS", "emote": { "emoteID": id } }]))]);
         assert_eq!(chat[0].parts, [ChatPart::Text { text: "monkaS".into() }], "{id:?}");
     }
