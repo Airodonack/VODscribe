@@ -646,7 +646,7 @@
       cuts.setEdge(drag.edge, frameStart(t, fps));
       drag.edge = cuts.selectedEdge ?? drag.edge;
       // The picture shows what the edge keeps: for an end, the frame before it.
-      onseek(inFrame(edgeShows(drag.edge, frameStart(t, fps), fps)));
+      onseek(inFrame(edgeShows(drag.edge, cuts.selection?.[drag.edge] ?? frameStart(t, fps), fps)));
     } else if (drag.kind === "mark") {
       // Pulled well off the timeline, up or down: let go there, it's removed.
       const box = bar!.getBoundingClientRect();

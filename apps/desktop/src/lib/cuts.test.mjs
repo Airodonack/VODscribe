@@ -226,6 +226,18 @@ test("an edge of the selection dragged past the other becomes that other edge", 
   assert.deepEqual([cuts.selection, cuts.selectedEdge], [{ start: 1, end: 7 }, "end"]);
 });
 
+/** cuts.svelte.ts `setEdge`: "a frame short of the other edge if that's on its frame". */
+test("an edge of the selection dragged onto the other's frame leaves a frame selected", async () => {
+  await fresh();
+  cuts.fps = 30;
+  cuts.selection = { start: 2, end: 5 };
+  cuts.setEdge("end", 2);
+  assert.deepEqual([cuts.selection, cuts.selectedEdge], [{ start: 2, end: 2 + 1 / 30 }, "end"]);
+  cuts.selection = { start: 2, end: 5 };
+  cuts.setEdge("start", 5);
+  assert.deepEqual([cuts.selection, cuts.selectedEdge], [{ start: 5 - 1 / 30, end: 5 }, "start"]);
+});
+
 /** cuts.svelte.ts `toggle`'s doc: "Puts a mark on the frame showing at `time` (selected, if `select`)". */
 test("a cut put by Split is selected, but the cuts a selection's Split makes are not", async () => {
   await fresh("vod");

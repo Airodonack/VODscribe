@@ -25,6 +25,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Zooming out stays where you're looking. With a VOD playing and the timeline zoomed in and panned away, a notch of the wheel jumped back to the playhead.
   - A zoomed timeline follows after Back. A VOD come back to with Back or Forward let the playhead run out of view.
   - A clip's underline stays on the timeline. Zoomed in on a long clip, its line ran across the library and the pane beside the player.
+  - A selection's edges can't meet. Dragged onto the other's frame, an edge left a stretch of nothing, which couldn't be clipped, cut or deleted.
   - Timeline drags no longer leap ahead. Zoomed in, a drag near the timeline's right end jumped nearly a whole view with every move, and a cut or chapter could land far from where you let go.
   - Late sound stays with its picture. Sound that starts after the picture, as in some recordings, or has a part missing was heard early from there on, until the next seek.
   - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.

@@ -379,11 +379,14 @@ class Cuts {
     this.piece = id;
   }
 
-  /** Moves the selection's `edge` to `time`; dragged past the other edge, it becomes that one. */
+  /** Moves the selection's `edge` to `time`, a frame short of the other edge
+   *  if that's on its frame; dragged past the other edge, it becomes that one. */
   setEdge(edge: "start" | "end", time: number) {
     const s = this.selection;
     if (!s) return;
     const other = edge === "start" ? s.end : s.start;
+    // A selection of nothing could be neither cut, clipped nor deleted.
+    if (Math.abs(time - other) < 0.5 / this.fps) time = other + (edge === "start" ? -1 : 1) / this.fps;
     if ((edge === "start" && time > other) || (edge === "end" && time < other)) {
       edge = edge === "start" ? "end" : "start";
     }
