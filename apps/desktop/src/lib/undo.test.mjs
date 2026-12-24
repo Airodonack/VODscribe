@@ -43,7 +43,10 @@ const answer = (what) => (/** @type {{ kind: string, id: number }} */ doc) =>
   });
 globalThis.fake = {
   api: { undo: answer("undo"), redo: answer("redo") },
-  toast: { show: (/** @type {string} */ message, /** @type {any} */ action) => shown.push({ message, action }) },
+  toast: {
+    show: (/** @type {string} */ message, /** @type {any} */ action) => shown.push({ message, action }),
+    changed() {},
+  },
 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const fresh = () => {
@@ -54,7 +57,7 @@ const fresh = () => {
 /** The messages shown, each with its button's label. */
 const said = () => shown.map((s) => [s.message, s.action?.label]);
 
-const { undoRedo, undoIn } = await import("./undo.ts");
+const { undoRedo, undoOf } = await import("./undo.ts");
 
 // undo.ts `undoRedo`: "in line with the changes still being saved (writes.ts),
 // so it's never one from before them"; 0.7.1 Fixes: "Undo undoes the latest change."
@@ -124,13 +127,13 @@ test("with nothing to undo or redo, the message says so and offers nothing", asy
   ]);
 });
 
-// undo.ts `undoIn`: "Undoes the newest change in `doc`'s history (a toast's
-// Undo)"; 0.7.0 Fixes: "After removing pieces, lines, clips or stretches,
+// undo.ts `undoOf`: "A message's Undo of the change to `doc` it tells of";
+// 0.7.0 Fixes: "After removing pieces, lines, clips or stretches,
 // Undo in the message offers Redo once used".
 test("a removal's Undo undoes in its document and then offers Redo", async () => {
   fresh();
   answers.undo = { doc: { kind: "edit", id: 9 }, label: "Lines removed", revision: 2 };
-  undoIn({ kind: "edit", id: 9 });
+  undoOf({ kind: "edit", id: 9 })?.run();
   await settle();
   assert.deepEqual(asked, ["undo edit 9"]);
   assert.deepEqual(said(), [["Undone: Lines removed", "Redo"]]);
@@ -144,7 +147,7 @@ test("on the website's demo, undo and redo do nothing", async () => {
   const demo = await import(copy);
   demo.undoRedo(false, { kind: "vod", id: 1 });
   demo.undoRedo(true, { kind: "vod", id: 1 });
-  demo.undoIn({ kind: "edit", id: 2 });
+  demo.undoOf({ kind: "edit", id: 2 })?.run();
   await settle();
   assert.deepEqual(asked, []);
   assert.deepEqual(shown, []);

@@ -19,7 +19,7 @@ const both = {
     export const library = globalThis.fake.library;
     export const count = (parts) => parts.filter(([n]) => n > 0).map(([n, one, many]) => n + " " + (n === 1 ? one : many)).join(" and ");`,
   "./toasts.svelte": `export const toast = globalThis.fake.toast;`,
-  "./undo": `export const undoIn = (doc) => void globalThis.fake.undone.push(doc);`,
+  "./undo": `export const undoOf = (doc) => ({ label: "Undo", run: () => void globalThis.fake.undone.push(doc) });`,
 };
 const fakes = {
   "/copyPaste.ts": {

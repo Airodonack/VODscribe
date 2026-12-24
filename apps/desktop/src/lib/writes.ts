@@ -31,14 +31,23 @@ export function saving<T>(change: Promise<T>): Promise<T> {
 /** The last change asked for, over once it's answered, and how many are waited for. */
 let last: Promise<unknown> = Promise.resolve();
 let waiting = 0;
+/** Told as a change is asked for (`onChange`). */
+const told: (() => void)[] = [];
 
 /** Sends a change (`send`) once those asked for before it are answered, at
  *  once if they are: the app makes them in the order asked for. */
 export function inOrder<T>(send: () => Promise<T>): Promise<T> {
+  for (const tell of told) tell();
   const change = (waiting++ ? last.then(send) : send()).finally(() => waiting--);
   last = change.catch(() => {});
   return saving(change);
 }
+
+/** Whether a change asked for isn't answered yet. */
+export const changing = () => waiting > 0;
+
+/** Tells `tell` each time a change is asked for. */
+export const onChange = (tell: () => void) => void told.push(tell);
 
 /** Runs `act` once what's in `before` is over (at once, if nothing is), itself an act till it's over. */
 function after<T>(before: Set<Promise<unknown>>, act: () => Promise<T>): Promise<T> {

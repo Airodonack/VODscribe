@@ -8,8 +8,8 @@ import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
 import { DEMO } from "./demo";
 import { edits } from "./edits.svelte";
-import { toast } from "./toasts.svelte";
-import { inLine } from "./writes";
+import { toast, type Shown } from "./toasts.svelte";
+import { changing, inLine, onChange } from "./writes";
 
 /** Undoes (or redoes) the newest change in `doc`'s history, and says what it
  *  was; in line with the changes still being saved (writes.ts), so it's never
@@ -26,7 +26,7 @@ export function undoRedo(redo: boolean, doc: Doc | null) {
       toast.show(
         done ? `${redo ? "Redone" : "Undone"}: ${done.label}` : redo ? "Nothing to redo" : "Nothing to undo",
         // The toast's button: on what was undone, whatever's open by then.
-        done ? { label: redo ? "Undo" : "Redo", run: () => undoRedo(!redo, doc) } : undefined,
+        done ? offer(redo ? "Undo" : "Redo", () => undoRedo(!redo, doc)) : undefined,
       ),
     (e) => toast.show(`Couldn't ${redo ? "redo" : "undo"}: ${e}`),
   );
@@ -47,5 +47,11 @@ export function readAgain(doc: Doc & { revision: number }): Promise<unknown> {
   return reading.done;
 }
 
-/** Undoes the newest change in `doc`'s history (a toast's Undo). */
-export const undoIn = (doc: Doc) => undoRedo(false, doc);
+/** A message's Undo of the change to `doc` it tells of, while that's the
+ *  newest: none if another was asked for already, and gone once one is
+ *  (`toast.changed`), as undo would take that one back instead. */
+export const undoOf = (doc: Doc) => offer("Undo", () => undoRedo(false, doc));
+
+const offer = (label: string, run: () => void): Shown["action"] =>
+  changing() ? undefined : { label, run, newest: true };
+onChange(() => toast.changed());

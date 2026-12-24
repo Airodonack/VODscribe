@@ -9,8 +9,9 @@ const SHOWN_FOR = 6000;
 
 export interface Shown {
   message: string;
-  /** A button in it: its label, and what it does. */
-  action?: { label: string; run: () => void };
+  /** A button in it: its label, and what it does; `newest` if that's to the
+   *  newest change (Undo, Redo), so not once there's a newer (`changed`). */
+  action?: { label: string; run: () => void; newest?: boolean };
   /** Counts what's shown, so an older one's timer leaves a newer one alone. */
   seq: number;
   /** Whether it's something that went wrong. */
@@ -61,6 +62,11 @@ class Toasts {
    *  it said no longer holds (what went wrong was put right, say). */
   drop(seq: number) {
     if (this.shown?.seq === seq) this.hide();
+  }
+
+  /** Something is being changed: the button for the change before it (Undo) goes, its words stay. */
+  changed() {
+    if (this.shown?.action?.newest) this.shown = { ...this.shown, action: undefined };
   }
 
   hide() {

@@ -39,7 +39,7 @@
   import Scrubber, { type LanePiece } from "./Scrubber.svelte";
   import Spinner from "./Spinner.svelte";
   import { toast } from "./toasts.svelte";
-  import { undoIn } from "./undo";
+  import { undoOf } from "./undo";
   import { removeEntries, showEditFile } from "./actions";
   import { nav } from "./nav.svelte";
   import * as overlay from "./screenOverlay";
@@ -274,8 +274,7 @@
   async function removeCurrent() {
     const id = edit?.id;
     if (!atNow || id === undefined) return;
-    if (await edits.removePiece(unitOf(atNow.piece)))
-      toast.show("Piece removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) });
+    if (await edits.removePiece(unitOf(atNow.piece))) toast.show("Piece removed", undoOf({ kind: "edit", id }));
   }
 
   /** The selection, or else the stretch at the playhead (between split
@@ -323,8 +322,7 @@
       const s = stretchNow;
       if (id === undefined || !s) return;
       if (s.whole) return removeCurrent();
-      if (await edits.removeStretch(s.start, s.end))
-        toast.show("Stretch removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) });
+      if (await edits.removeStretch(s.start, s.end)) toast.show("Stretch removed", undoOf({ kind: "edit", id }));
     });
 
   /** What's picked on the timeline and in the clip bar (selection.svelte.ts)
@@ -350,7 +348,7 @@
         [clipIds.length, "clip", "clips"],
       ]);
       if (await edits.removeFrom(units, stretches, clipIds))
-        toast.show(`${what} removed`, { label: "Undo", run: () => undoIn({ kind: "edit", id }) });
+        toast.show(`${what} removed`, undoOf({ kind: "edit", id }));
     });
 
   /** The lines selected in the transcript: their slice of the timeline out
@@ -359,7 +357,7 @@
     void onSelected(async () => {
       const id = edit?.id;
       if (id !== undefined && (await edits.removeSelection()))
-        toast.show("Lines removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) });
+        toast.show("Lines removed", undoOf({ kind: "edit", id }));
     });
 
   // The edit's chapters and highlights (cuts.svelte.ts), on its timeline:

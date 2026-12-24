@@ -23,7 +23,7 @@ import { inEdit } from "./media";
 import { isEscape } from "./playerKeys";
 import { count, library, snippets, type Entry, type Snippet } from "./selection.svelte";
 import { toast } from "./toasts.svelte";
-import { undoIn } from "./undo";
+import { undoOf } from "./undo";
 import { where, type Where } from "./where";
 
 /** The stretches selected (or of `items`), in the order they were. */
@@ -67,7 +67,7 @@ export async function removeChosenClips(ids = chosenClips(), doc = clips.doc) {
   clips.hovered = null;
   try {
     await api.deleteClips(ids);
-    toast.show(`${count([[ids.length, "clip", "clips"]])} deleted`, { label: "Undo", run: () => undoIn(doc) });
+    toast.show(`${count([[ids.length, "clip", "clips"]])} deleted`, undoOf(doc));
   } catch (e) {
     clips.error = String(e);
   }
@@ -224,10 +224,7 @@ export async function addTo(editId: number, title: string, bar: boolean, items: 
   );
   if (!take.length) return;
   if (await edits.put(editId, take, bar))
-    toast.show(`Added to “${title}”${bar ? ", on its clip bar" : ""}`, {
-      label: "Undo",
-      run: () => undoIn({ kind: "edit", id: editId }),
-    });
+    toast.show(`Added to “${title}”${bar ? ", on its clip bar" : ""}`, undoOf({ kind: "edit", id: editId }));
   else if (edits.error) toast.show(`Couldn't add to “${title}”: ${edits.error}`);
 }
 

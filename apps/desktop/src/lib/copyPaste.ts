@@ -43,7 +43,7 @@ import { bindingsOf, is } from "./keys.svelte";
 import type { ActionId } from "./keymap";
 import { count, library, snippets } from "./selection.svelte";
 import { toast } from "./toasts.svelte";
-import { undoIn } from "./undo";
+import { undoOf } from "./undo";
 import { insertionPoint, type Where } from "./where";
 import { inTurn } from "./writes";
 
@@ -198,7 +198,7 @@ async function cutOut(
     cuts.justCut = cuts.acts === picked.acts && cuts.isOf(doc) && !cuts.selection && !snippets.size;
     if (!(await taken)) return void (cuts.justCut = false);
     if (stretches.length && cuts.isOf(doc)) moveSelected(stretches);
-    toast.show(`Cut ${what}`, { label: "Undo", run: () => undoIn(doc) });
+    toast.show(`Cut ${what}`, undoOf(doc));
     return;
   }
   if (picked.clips.length && doc) return void (await cutClips(picked.clips, doc));
@@ -235,7 +235,7 @@ async function cutClips(ids: number[], doc: Doc) {
   clips.hovered = null;
   try {
     await api.cutClips(ids);
-    toast.show(`Cut ${count([[ids.length, "clip", "clips"]])}`, { label: "Undo", run: () => undoIn(doc) });
+    toast.show(`Cut ${count([[ids.length, "clip", "clips"]])}`, undoOf(doc));
   } catch (e) {
     clips.error = String(e);
   }
@@ -313,7 +313,7 @@ async function pasteHere(text: string, into: Where | null) {
       cuts.selection = { start, end };
       edits.wanted = { time: start, play: false };
     }
-    toast.show(pastedSaid({ ...pasted, clips: pasted.clips.length }), { label: "Undo", run: () => undoIn(target) });
+    toast.show(pastedSaid({ ...pasted, clips: pasted.clips.length }), undoOf(target));
   } catch (e) {
     toast.error(String(e));
   }

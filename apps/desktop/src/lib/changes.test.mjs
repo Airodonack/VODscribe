@@ -159,7 +159,7 @@ const { cuts, markKey } = await import("./cuts.svelte.ts");
 const { clips } = await import("./clips.svelte.ts");
 const { edits } = await import("./edits.svelte.ts");
 const { toast } = await import("./toasts.svelte.ts");
-const { readAgain, undoRedo } = await import("./undo.ts");
+const { readAgain, undoOf, undoRedo } = await import("./undo.ts");
 const { events } = await import("./api.ts");
 // As App.svelte hears it.
 await events.restored((doc) => readAgain(doc));
@@ -210,6 +210,33 @@ for (const [what, label, change] of /** @type {[string, string, () => unknown][]
     assert.equal(toast.shown?.message, `Undone: ${label}`);
     assert.deepEqual(library, before);
   });
+
+// undo.ts `undoOf`: "none if another was asked for already, and gone once one is ..., as undo would take that one back
+// instead."
+test("a message's Undo goes once a later change is made, its words staying", async () => {
+  await clips.remove(8);
+  toast.show("1 clip deleted", undoOf(VOD));
+  assert.equal(toast.shown?.action?.label, "Undo");
+  cuts.move(5, 4);
+  assert.deepEqual([toast.shown?.message, toast.shown?.action], ["1 clip deleted", undefined]);
+  await settle();
+  // Asked for before the message came, and not saved yet.
+  cuts.move(5, 5);
+  toast.show("1 clip deleted", undoOf(VOD));
+  assert.equal(toast.shown?.action, undefined);
+  await settle();
+});
+
+// The same for what an undo offers.
+test("an undo's Redo goes once a later change is made, which leaves nothing to redo", async () => {
+  await clips.remove(8);
+  undoRedo(false, VOD);
+  await settle();
+  assert.equal(toast.shown?.action?.label, "Redo");
+  cuts.move(5, 4);
+  assert.deepEqual([toast.shown?.message, toast.shown?.action], ["Undone: Clip deleted", undefined]);
+  await settle();
+});
 
 // writes.ts `inLine`: "it takes its place in line at once, before what's changed after it's asked for".
 test("a change made right after Ctrl+Z is made after it, and stays", async () => {

@@ -14,7 +14,7 @@ const fakes = {
   "./edits.svelte": `export const edits = globalThis.fake.edits;`,
   "./keys.svelte": `export const is = (e, id) => e.id === id;`,
   "./toasts.svelte": `export const toast = globalThis.fake.toast;`,
-  "./undo": `export const undoIn = (doc) => void globalThis.fake.undone.push(doc);`,
+  "./undo": `export const undoOf = (doc) => ({ label: "Undo", run: () => void globalThis.fake.undone.push(doc) });`,
   "./actions": `export const removeEntries = async (vods, gone, o) => void globalThis.fake.removed.push({ vods, gone, o });`,
   "./dragout": `export const carrySet = (o) => void globalThis.fake.carried.push(o);
     export const pullStretch = (start, end, shown) => globalThis.fake.pull(start, end, shown);
