@@ -39,7 +39,7 @@
     },
     {
       q: "Which VODs can it transcribe?",
-      a: "Kick, Twitch and YouTube past broadcasts, highlights, clips and uploads, and video and audio files on your computer. Links from over a thousand other sites work too, from Rumble and Dailymotion to SoundCloud, their video kept on your computer to play.",
+      a: "Kick, Twitch and YouTube past broadcasts, highlights and uploads, Twitch clips, and video and audio files on your computer. Links from over a thousand other sites work too, from Rumble and Dailymotion to SoundCloud, their video kept on your computer to play.",
     },
     {
       q: "Can I use the clips in my editor?",
