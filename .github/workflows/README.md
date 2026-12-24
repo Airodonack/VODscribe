@@ -15,7 +15,7 @@ GitHub Actions for this repository.
 
 A last job merges the shards' results into one summary, which names the skipped scenarios, and fails on a failed scenario or a shard that never reported.
 
-The full lane also updates the last release to the new build on Linux, as the app updates itself.
+The full lane also updates the last release to the new build on Linux and Windows, as the app updates itself.
 
 ```sh
 gh workflow run build.yml                        # the full lane by hand; -f lane=fast for the fast one

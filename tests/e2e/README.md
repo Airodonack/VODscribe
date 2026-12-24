@@ -15,6 +15,7 @@ These tests drive a built VODscribe through its page, as a person would: a file 
 - `verify.mjs`: has a model judge the checkpoints' pictures.
 - `profile-setup.sh`: readies a Debian system for profiled runs.
 - `update-package.sh`: updates a release to a new .deb or .rpm as the app does, in a container.
+- `update-installer.sh`: the same on Windows, with the installers.
 - `*.test.mjs`: unit tests of the harness, run with `node --test`.
 - `.gitignore`: results, `runners.json`, and SQLite's side files.
 - [`scenarios`](scenarios): the scenarios.

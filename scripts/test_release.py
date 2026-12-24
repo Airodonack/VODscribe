@@ -13,6 +13,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("release", Path(__file__).with_name("release.py"))
 assert spec is not None and spec.loader is not None
@@ -330,6 +331,33 @@ class Prepared(unittest.TestCase):
         self.assertIn("linux-x64.deb: couldn't ask whether it's published", self.problems())
         self.answers["latest.json"] = "busy"
         self.assertIn("Couldn't ask which version is out", self.problems())
+
+
+class Signed(unittest.TestCase):
+    """verify-release.py --signed, on a file downloaded from a release."""
+
+    def test_only_what_latest_json_signs_with_the_updater_key_passes(self):
+        name = "VODscribe-9.9.8-windows-x64-setup.exe"
+        ours, others = b"\x07" * 32, b"\x08" * 32
+
+        def said(data: bytes, by: bytes = ours, named: str = name) -> str:
+            signature = base64.b64encode(minisign(by, b"the installer")[1].encode()).decode()
+            of = {"url": f"{release.BASE}/9.9.8/{named}", "signature": signature}
+            manifest = {"version": "9.9.8", "platforms": {"windows-x86_64": of, "windows-x86_64-nsis": of}}
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+                file = Path(tmp) / name
+                file.write_bytes(data)
+                with mock.patch.object(verify, "updater_key", return_value=minisign(ours, b"")[0]):
+                    try:
+                        verify.signed(file, manifest)
+                    except SystemExit as e:
+                        return str(e)
+            return ""
+
+        self.assertEqual(said(b"the installer"), "")
+        self.assertIn("signature doesn't match the file", said(b"another"))
+        self.assertIn("signature doesn't match the file", said(b"the installer", by=others))
+        self.assertIn("latest.json names 9.9.8 and has no signature of it", said(b"the installer", named="VODscribe-9.9.7-windows-x64-setup.exe"))
 
 
 class SignatureTest(unittest.TestCase):

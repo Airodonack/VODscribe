@@ -15,6 +15,12 @@ uploaded. Fails (listing every problem) unless:
                they never change, since the app that installed one is not offered
                the version again and winget has its hash
 
+    python3 scripts/verify-release.py --signed <file> <latest.json>
+
+Run by the end-to-end tests on the last release's packages before they install
+one. Fails unless the latest.json has a signature of <file>, which keeps the name
+it's released under, and it verifies as below.
+
     python3 scripts/verify-release.py <version>
 
 Run by the publish job once the upload is done, and by hand any time. Fails
@@ -232,6 +238,18 @@ def prepared(out: Path, version: str) -> None:
     print(f"{version}: every update file is signed, and none is published with other bytes")
 
 
+def signed(file: Path, manifest: dict) -> None:
+    signatures = {p["signature"] for p in manifest["platforms"].values() if p["url"].endswith(f"/{file.name}")}
+    if not signatures:
+        sys.exit(f"{file.name}: latest.json names {manifest['version']} and has no signature of it")
+    with file.open("rb") as f:
+        file_hash, _ = read_hash(f)
+    for signature in signatures:
+        if problem := update_problem(signature, file_hash):
+            sys.exit(f"{file.name}: {problem}")
+    print(f"{file.name}: signed")
+
+
 def main(version: str) -> None:
     problems: list[str] = []
     # A query the edge cache hasn't seen, so this reads what was just uploaded.
@@ -291,9 +309,11 @@ def main(version: str) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 4) or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[-1]):
+    if len(sys.argv) == 4 and sys.argv[1] == "--signed":
+        signed(Path(sys.argv[2]), json.loads(Path(sys.argv[3]).read_bytes()))
+    elif len(sys.argv) not in (2, 4) or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[-1]):
         sys.exit(__doc__)
-    if len(sys.argv) == 2:
+    elif len(sys.argv) == 2:
         main(sys.argv[1])
     elif sys.argv[1] == "--prepared":
         prepared(Path(sys.argv[2]), sys.argv[3])

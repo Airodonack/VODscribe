@@ -17,7 +17,7 @@ Builds, release packaging and checks, run by hand and by CI.
 - `export-demo-chat.py`: exports a VOD's chat for the website's demo, with made-up names.
 - `unicode61.py`: writes the tables of how the search index's tokenizer treats each character, for the app's search terms and the website demo's; `--check` fails when they're out of date or differ.
 - `release.py`: names the build's files, writes `latest.json` and the winget manifests; `--check` fails when the version and the changelog are out of step, `--version` prints the version a commit carries, `--previous` the one released before.
-- `verify-release.py`: checks a release before its upload, and once published as the app and the website see it.
+- `verify-release.py`: checks a release before its upload, and once published as the app and the website see it; `--signed` checks one downloaded file of it.
 - `test_release.py`: tests of the two release scripts.
 - `changelog-check.py`: checks the shape of `CHANGELOG.md`'s headings and unreleased entries.
 - `test_changelog_check.py`: its tests.
