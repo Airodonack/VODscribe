@@ -5,7 +5,8 @@
 // Then, in that edit, its pieces taken out behind the page's back (as by
 // another window): N (a chapter) says it has to be within the edit, and C
 // (a clip) that nothing of the edit plays there; each was silent in an edit,
-// or shown only in its own bar. An error stays until it's dismissed.
+// or shown only in its own bar. An error stays until it's dismissed, and
+// shows in full screen too.
 
 import { rmSync } from "node:fs";
 import { MINUTE, until } from "../lib/app.mjs";
@@ -49,6 +50,23 @@ export default {
       throw new Error("the VOD isn't the one open");
     await app.js(`document.querySelector(arguments[0]).click()`, folder);
     log(`Show in folder, its file gone: "${await toastOf("the toast that it isn't rendered", /isn't rendered/)}"`);
+    // In full screen it shows over the player's panel, which covers the page.
+    const full = (on) =>
+      until(
+        on ? "full screen" : "out of full screen",
+        () => app.js(`return !!document.querySelector("section.fullscreen") === arguments[0]`, on),
+        10_000,
+      );
+    await app.key("f");
+    await full(true);
+    const over = await app.js(`
+      const r = document.querySelector(".toast").getBoundingClientRect();
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return top?.closest(".toast") ? null : (top?.className ?? "nothing")`);
+    await app.key("Escape");
+    await full(false);
+    if (over !== null) throw new Error(`in full screen the toast is under the player's panel (${over})`);
+    log("in full screen the toast shows over the panel");
     await dismiss();
 
     // The edit open, its pieces taken out behind the page's back.

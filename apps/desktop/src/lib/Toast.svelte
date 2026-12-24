@@ -34,7 +34,9 @@
     left: 50%;
     bottom: 20px;
     transform: translateX(-50%);
-    z-index: 50;
+    /* As the full-screen panel (PlayerPanel.svelte), which it comes after
+       and so shows over; the dialogs and menus come after both (portal.ts). */
+    z-index: 1000;
     display: flex;
     align-items: center;
     gap: 10px;
