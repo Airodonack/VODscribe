@@ -20,6 +20,8 @@ use vodscribe_core::{Paths, fetch, gpu, model, pipeline, tools};
 use crate::AppHandle;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+/// How long until the end of a job the library didn't take is written again.
+const FINISH_AGAIN: Duration = Duration::from_secs(1);
 /// How many downloaded requests may wait for the transcriber before the
 /// downloader pauses, so finished audio doesn't pile up on disk.
 const MAX_READY: usize = 2;
@@ -42,6 +44,9 @@ struct Job {
     vod_id: i64,
     flag: Arc<AtomicBool>,
     reason: Arc<Mutex<Option<Stop>>>,
+    /// Its work is over, its files let go of, but the library hasn't taken
+    /// how it ended yet (`run`).
+    over: bool,
 }
 
 /// Queue state shared by the stages and the commands. Stages pick and
@@ -251,19 +256,21 @@ impl Worker {
     }
 
     /// Stops new jobs from starting, pauses the running ones, and waits up to
-    /// `timeout` for them to exit. The queue stays held until the returned
-    /// guard is dropped, so nothing starts while e.g. files are deleted.
+    /// `timeout` for them to exit; one whose end is still to be written has
+    /// (Repair may be what makes room for it on the disk). The queue stays
+    /// held until the returned guard is dropped, so nothing starts while e.g.
+    /// files are deleted.
     pub fn hold(&self, timeout: Duration) -> Result<Hold<'_>> {
         {
             let mut queue = self.queue.lock().unwrap();
             queue.held = true;
-            for job in &queue.jobs {
+            for job in queue.jobs.iter().filter(|job| !job.over) {
                 job.stop(Stop::Pause);
             }
         }
         let hold = Hold(self);
         let deadline = Instant::now() + timeout;
-        while !self.queue.lock().unwrap().jobs.is_empty() {
+        while self.queue.lock().unwrap().jobs.iter().any(|job| !job.over) {
             if Instant::now() >= deadline {
                 anyhow::bail!("Something was still running. Try again in a moment.");
             }
@@ -347,7 +354,7 @@ impl Worker {
     #[cfg(any(test, feature = "e2e"))]
     pub fn busy_while(&self, vod_id: i64, busy: impl FnOnce() + Send + 'static) {
         let flag = Arc::new(AtomicBool::new(false));
-        let job = Job { stretch_id: -1, vod_id, flag: flag.clone(), reason: Arc::default() };
+        let job = Job { stretch_id: -1, vod_id, flag: flag.clone(), reason: Arc::default(), over: false };
         self.queue.lock().unwrap().jobs.push(job);
         let queue = self.queue.clone();
         std::thread::spawn(move || {
@@ -410,9 +417,13 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
                 .map(|(vod, stretch, turn)| {
                     let flag = Arc::new(AtomicBool::new(false));
                     let reason = Arc::new(Mutex::new(None));
-                    let job =
-                        Job { stretch_id: stretch.id, vod_id: vod.id, flag: flag.clone(), reason: reason.clone() };
-                    queue.jobs.push(job);
+                    queue.jobs.push(Job {
+                        stretch_id: stretch.id,
+                        vod_id: vod.id,
+                        flag: flag.clone(),
+                        reason: reason.clone(),
+                        over: false,
+                    });
                     (vod, stretch, turn, flag, reason)
                 });
             let waits = stage == Stage::Download && !queue.away.is_empty();
@@ -459,20 +470,41 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
             waited = ctx.queue.lock().unwrap().heard(&vod.info.platform, stretch.id, &result, now);
         }
         // Finish and unregister under the queue lock, so a stop can't land
-        // after its reason has been read.
-        let finished = {
-            let mut queue = ctx.queue.lock().unwrap();
-            let stop = *reason.lock().unwrap();
-            let finished = finish(stage, &ctx.db, &ctx.paths, stretch.id, result, stop, progress)
-                .and_then(|()| if was_gone { Ok(()) } else { forget_if_erased(&ctx.db, vod.id) });
-            queue.jobs.retain(|j| !Arc::ptr_eq(&j.flag, &flag));
-            finished
-        };
+        // after its reason has been read. An end the library doesn't take
+        // (the disk full, another program writing to it) is written again
+        // till it does: unregistered before, the request would go on saying
+        // it's transcribing, with nothing running it for a stop to reach. No
+        // other job could be recorded meanwhile either.
+        let mut tried = false;
+        loop {
+            {
+                let mut queue = ctx.queue.lock().unwrap();
+                if tried && queue.closed {
+                    return;
+                }
+                let stop = *reason.lock().unwrap();
+                let finished = finish(stage, &ctx.db, &ctx.paths, stretch.id, &result, stop, progress)
+                    .and_then(|()| if was_gone { Ok(()) } else { forget_if_erased(&ctx.db, vod.id) });
+                let Err(e) = finished else {
+                    queue.jobs.retain(|j| !Arc::ptr_eq(&j.flag, &flag));
+                    break;
+                };
+                if !tried {
+                    eprintln!("queue: {e:#}");
+                }
+                tried = true;
+                for job in queue.jobs.iter_mut().filter(|j| Arc::ptr_eq(&j.flag, &flag)) {
+                    job.over = true;
+                }
+            }
+            // Or as soon as there's news: the next job is looked for after
+            // this one's end in any case.
+            if rx.recv_timeout(FINISH_AGAIN) == Err(mpsc::RecvTimeoutError::Disconnected) {
+                return;
+            }
+        }
         // Its files dealt with (`cancel`): Play's download may write them now.
         ctx.turn = None;
-        if let Err(e) = finished {
-            eprintln!("queue: {e:#}");
-        }
         ctx.emit_vod(vod.id);
         // They wait for their turn alone now.
         for id in waited {
@@ -570,12 +602,13 @@ fn next_job(stage: Stage, ctx: &Ctx, away: &[Away]) -> Result<Picked> {
 }
 
 /// Records how a job ended: success, a stop the user asked for, or an error.
+/// Failing, it can be called again.
 fn finish(
     stage: Stage,
     db: &Db,
     paths: &Paths,
     stretch_id: i64,
-    result: Result<()>,
+    result: &Result<()>,
     stop: Option<Stop>,
     progress: f64,
 ) -> Result<()> {
@@ -587,17 +620,16 @@ fn finish(
         (_, Some(Stop::Cancel)) => cancel(db, paths, stretch_id)?,
         (Ok(()), None) => {}
         // Stopped without a recorded reason: keep the work, as a pause would.
-        (Err(e), None) if vodscribe_core::is_canceled(&e) => {
+        (Err(e), None) if vodscribe_core::is_canceled(e) => {
             db.set_stretch_status(stretch_id, Status::Paused, progress, None)?
         }
         // Its site couldn't be reached (`Away`): it waits in its place, saying so.
-        (Err(e), None) if stage == Stage::Download && fetch::is_offline(&e) => {
+        (Err(e), None) if stage == Stage::Download && fetch::is_offline(e) => {
             db.set_stretch_status(stretch_id, Status::Queued, 0.0, Some(fetch::NO_CONNECTION))?
         }
-        (Err(e), None) => {
-            // The VOD may have been deleted while running; ignore that case.
-            let _ = db.set_stretch_status(stretch_id, Status::Error, 0.0, Some(&format!("{e:#}")));
-        }
+        // The VOD may have been deleted while running; ignore that case. (No
+        // row to change is no error.)
+        (Err(e), None) => db.set_stretch_status(stretch_id, Status::Error, 0.0, Some(&format!("{e:#}")))?,
     }
     Ok(())
 }

@@ -637,6 +637,35 @@ fn a_vod_deleted_while_its_request_runs_leaves_the_queue_going() {
     assert_eq!(lines(&app, deleted), [], "its worker's last lines kept");
 }
 
+/// worker.rs `run`: "An end the library doesn't take (the disk full, another
+/// program writing to it) is written again till it does". Meanwhile its work
+/// is over, so Repair, which may make the room, isn't held up by it
+/// (`Worker::hold`).
+#[test]
+fn a_request_whose_end_the_library_refused_says_how_it_ended_once_it_takes_it() {
+    let app = transcribing();
+    app.worker().fails_at(30.0, "Error: the model couldn't be read");
+    let vod = file(&app, "Ten minutes.mp4", 10.0);
+    let library = vodscribe_core::testkit::library::beside(&app.paths().db());
+    library
+        .execute_batch(
+            "CREATE TABLE tries (at);
+             CREATE TRIGGER full BEFORE UPDATE ON stretches WHEN NEW.status IN ('error', 'paused') BEGIN
+               INSERT INTO tries VALUES (1);
+               SELECT RAISE(FAIL, 'database or disk is full');
+             END;",
+        )
+        .unwrap();
+    let id = ask(&app, vod, 0.0, None);
+    let tries = || library.query_row("SELECT count(*) FROM tries", [], |r| r.get::<_, i64>(0)).unwrap();
+    eventually("its end refused", || tries() > 0);
+    assert_eq!(request(&app, id).status, Status::Transcribing, "the library took its end");
+    app.state().worker.hold(Duration::from_secs(5)).expect("Repair waits for what's over");
+    library.execute_batch("DROP TRIGGER full").unwrap();
+    assert_eq!(settled(&app, vod).status, Status::Error);
+    assert_eq!(request(&app, id).error.as_deref(), Some("Error: the model couldn't be read"));
+}
+
 // A stopped request's files.
 
 /// worker.rs `Stop::Cancel`: "End the request, keeping the lines it wrote;
@@ -1138,7 +1167,7 @@ fn a_stop_counts_for_a_request_sent_back_to_download() {
     for (stop, left) in [(Stop::Pause, vec![Status::Paused]), (Stop::Cancel, vec![])] {
         let (db, work, id) = setup(Status::Queued);
         let vod = vod_of(&db, id);
-        finish(Stage::Transcribe, &db, &work.paths, id, Ok(()), Some(stop), 0.0).unwrap();
+        finish(Stage::Transcribe, &db, &work.paths, id, &Ok(()), Some(stop), 0.0).unwrap();
         let requests: Vec<_> = db.requests(vod).unwrap().iter().map(|s| s.status).collect();
         assert_eq!(requests, left, "{stop:?}");
     }
@@ -1165,7 +1194,7 @@ fn a_stage_ending_on_a_vod_erased_meanwhile_leaves_nothing_of_it() {
         if stop.is_none() {
             db.finish_stretch(id).unwrap();
         }
-        finish(Stage::Transcribe, &db, &work.paths, id, result, stop, 0.4).unwrap();
+        finish(Stage::Transcribe, &db, &work.paths, id, &result, stop, 0.4).unwrap();
         forget_if_erased(&db, vod).unwrap();
         assert_eq!(db.stretches(vod).unwrap(), [], "{stop:?}");
         assert_eq!(db.lines(vod).unwrap(), [], "{stop:?}");
@@ -1177,8 +1206,7 @@ fn a_stage_ending_on_a_vod_erased_meanwhile_leaves_nothing_of_it() {
 /// which mustn't turn a cancel on its way into a pause."
 #[test]
 fn stops_never_become_less_final() {
-    let job =
-        Job { stretch_id: 1, vod_id: 1, flag: Arc::new(AtomicBool::new(false)), reason: Arc::new(Mutex::new(None)) };
+    let job = Job { stretch_id: 1, vod_id: 1, flag: Arc::default(), reason: Arc::default(), over: false };
     job.stop(Stop::Pause);
     assert_eq!(*job.reason.lock().unwrap(), Some(Stop::Pause));
     job.stop(Stop::Cancel);
@@ -1193,7 +1221,7 @@ fn stops_never_become_less_final() {
 #[test]
 fn a_stop_with_no_reason_is_a_pause() {
     let (db, work, id) = setup(Status::Downloading);
-    finish(Stage::Download, &db, &work.paths, id, Err(vodscribe_core::Canceled.into()), None, 0.3).unwrap();
+    finish(Stage::Download, &db, &work.paths, id, &Err(vodscribe_core::Canceled.into()), None, 0.3).unwrap();
     let stretch = db.stretch(id).unwrap().unwrap();
     assert_eq!((stretch.status, stretch.progress), (Status::Paused, 0.3));
 }
