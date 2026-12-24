@@ -59,7 +59,7 @@ fn otherwise_the_time_passes_where_there_is_no_footage() {
 }
 
 /// Playing into footage not here yet, a site's VOD's player stops where
-/// what's here ends and waits there (clock.rs `run`: "it stands at the
+/// what's here ends and waits there (clock.rs `wait_for_footage`: "it stands at the
 /// stretch's start (begun again there if it ran into it)").
 #[test]
 fn running_into_footage_not_here_it_stops_there_and_waits() {
@@ -92,7 +92,7 @@ fn running_into_footage_not_here_it_stops_there_and_waits() {
 }
 
 /// Footage coming in while it waits plays on from where it stood, to the
-/// new end, and a seek past what's in waits there too (clock.rs `run`:
+/// new end, and a seek past what's in waits there too (clock.rs `wait_for_footage`:
 /// "till a timeline with the footage, or a seek, starts over"; CHANGELOG.md,
 /// 0.6.0: "it plays in VODscribe as it comes in, waiting where it hasn't
 /// yet").

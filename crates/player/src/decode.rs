@@ -276,10 +276,6 @@ impl Video {
         Video { ffmpeg: ffmpeg.into(), path: path.into(), picture }
     }
 
-    pub fn picture(&self) -> Picture {
-        self.picture
-    }
-
     /// The frame showing at `from` seconds and every one after, at the
     /// file's rate (`Picture::fps`). ffmpeg is told that rate: left to
     /// itself it makes a variable-rate file constant at the stream's nominal

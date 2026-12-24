@@ -916,27 +916,12 @@ fn run(inner: &Inner) {
         let mut next: Option<(Stretch, Stream<Arc<Frame>>)> = None;
         loop {
             let stretch = walk.stretch().clone();
-            let video = stretch
-                .source
-                .as_ref()
-                .and_then(|s| inner.info(&s.path)?.picture.map(|p| Video::new(&inner.ffmpeg, &s.path, p)));
+            let picture = stretch.source.as_ref().and_then(|s| inner.info(&s.path)?.picture);
             if stretch.source.is_none() && inner.waits_for_footage.load(Ordering::Acquire) {
-                // Footage not here yet, and the time waits for it: it stands
-                // at the stretch's start (begun again there if it ran into
-                // it) till a timeline with the footage, or a seek, starts over.
-                *inner.shown.lock().unwrap() = None;
-                if !first {
-                    let mut s = inner.state.lock().unwrap();
-                    if s.epoch == epoch {
-                        s.restart(walk.from.max(stretch.at));
-                        inner.wake.notify_all();
-                    }
-                    continue 'start;
-                }
-                wait_until(inner, epoch, f64::INFINITY);
+                wait_for_footage(inner, &walk, first);
                 continue 'start;
             }
-            let Some(video) = video else {
+            let Some(picture) = picture else {
                 // No footage, or no picture: nothing shows while the time passes it.
                 *inner.shown.lock().unwrap() = None;
                 mark_ready(inner, epoch);
@@ -949,16 +934,8 @@ fn run(inner: &Inner) {
                 }
                 continue;
             };
-            let file_time = stretch.file_time(walk.from);
-            let picture = video.picture();
-            let (decoder, adopted) = match walk.readied(next.take()) {
-                Some(stream) if !first => (Some(Decoder::new(stretch.clone(), picture, stream)), false),
-                // The preview decoder, if it holds the frame here; else a new one.
-                _ => match inner.adopt(&stretch, picture, file_time) {
-                    Some(decoder) => (Some(decoder), true),
-                    None => (Decoder::start(&inner.ffmpeg, &stretch, picture, file_time), false),
-                },
-            };
+            let readied = walk.readied(next.take()).filter(|_| !first);
+            let (decoder, adopted) = decoder_for(inner, &walk, picture, readied);
             let old = std::mem::replace(&mut current, decoder);
             inner.decoding.store(current.is_some(), Ordering::Release);
             if let Some(old) = old.filter(|_| adopted) {
@@ -978,16 +955,8 @@ fn run(inner: &Inner) {
                 if time >= stretch.end() - 1e-6 {
                     break;
                 }
-                if next.is_none()
-                    && stretch.end() - time <= PREFETCH
-                    && let Some(coming) = walk.next()
-                    && let Some(source) = coming.source.as_ref()
-                    && let Some(picture) = inner.info(&source.path).and_then(|i| i.picture)
-                {
-                    next = Video::new(&inner.ffmpeg, &source.path, picture)
-                        .from(coming.from)
-                        .ok()
-                        .map(|stream| (coming.clone(), stream));
+                if next.is_none() {
+                    next = prefetch(inner, &walk, time);
                 }
                 match moment(inner, epoch, time, first) {
                     Moment::Gone => continue 'start,
@@ -1011,6 +980,59 @@ fn run(inner: &Inner) {
         }
         end(inner, epoch);
     }
+}
+
+/// `walk`'s stretch has no footage here yet, and the time waits for it: it
+/// stands at the stretch's start (begun again there if it ran into it) till
+/// a timeline with the footage, or a seek, starts over. `first`: it began
+/// there, so it stands already.
+fn wait_for_footage(inner: &Inner, walk: &Walk, first: bool) {
+    *inner.shown.lock().unwrap() = None;
+    if first {
+        wait_until(inner, walk.epoch, f64::INFINITY);
+        return;
+    }
+    let mut s = inner.state.lock().unwrap();
+    if s.epoch == walk.epoch {
+        s.restart(walk.from.max(walk.stretch().at));
+        inner.wake.notify_all();
+    }
+}
+
+/// The decoder of `walk`'s stretch (its file of `picture`) from where it
+/// plays, and whether it was the preview's: the one `readied` for it, else
+/// the preview decoder if it holds the frame there, else a new one (None:
+/// ffmpeg wouldn't start).
+fn decoder_for(
+    inner: &Inner,
+    walk: &Walk,
+    picture: Picture,
+    readied: Option<Stream<Arc<Frame>>>,
+) -> (Option<Decoder>, bool) {
+    let stretch = walk.stretch();
+    if let Some(stream) = readied {
+        return (Some(Decoder::new(stretch.clone(), picture, stream)), false);
+    }
+    let file_time = stretch.file_time(walk.from);
+    match inner.adopt(stretch, picture, file_time) {
+        Some(decoder) => (Some(decoder), true),
+        None => (Decoder::start(&inner.ffmpeg, stretch, picture, file_time), false),
+    }
+}
+
+/// The next stretch's pictures, started once `time` is within `PREFETCH` of
+/// the end of `walk`'s stretch, so the join costs no wait: with the stretch
+/// they're for (`Walk::readied`). None before that, or where the next has
+/// no picture here.
+fn prefetch(inner: &Inner, walk: &Walk, time: f64) -> Option<(Stretch, Stream<Arc<Frame>>)> {
+    if walk.stretch().end() - time > PREFETCH {
+        return None;
+    }
+    let coming = walk.next()?;
+    let source = coming.source.as_ref()?;
+    let picture = inner.info(&source.path)?.picture?;
+    let stream = Video::new(&inner.ffmpeg, &source.path, picture).from(coming.from).ok()?;
+    Some((coming.clone(), stream))
 }
 
 /// No frame shows (nothing to play).
