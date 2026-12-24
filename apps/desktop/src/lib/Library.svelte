@@ -17,7 +17,6 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount, tick, untrack } from "svelte";
-  import { flip } from "svelte/animate";
   import { api, type Put, type Vod } from "./api";
   import { asDropped, dragPoint, fromSite } from "./platform";
   import { DEMO, demoOff } from "./demo";
@@ -613,7 +612,7 @@
         data-key={key}
         style:transform={reorder.transform(key)}
         bind:this={reorder.rows[key]}
-        animate:flip={{ duration: reorder.flipDuration(key) }}
+        animate:reorder.glide={key}
         onclickcapture={(e) => {
           reorder.clickCapture(e);
           if (!e.defaultPrevented) onRowClick(e, row);

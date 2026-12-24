@@ -8,7 +8,7 @@
   import { edits } from "./edits.svelte";
   // The contents of one library row: thumbnail, title, status and actions. The
   // row element itself (selection, dragging) belongs to Library, since
-  // animate:flip has to sit directly inside its keyed list.
+  // its animate: has to sit directly inside its keyed list.
   import { api, type Stretch, type Vod } from "./api";
   import { demoOff } from "./demo";
   import { ask } from "./ask";

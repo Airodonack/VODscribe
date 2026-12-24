@@ -9,7 +9,6 @@
   // edits waiting can be dragged into another order. Shown only while
   // there's something to show.
   import { onMount } from "svelte";
-  import { flip } from "svelte/animate";
   import { api, events, type Job } from "./api";
   import { DEMO } from "./demo";
   import Icon from "./Icon.svelte";
@@ -149,7 +148,7 @@
           title="Drag to make it sooner or later"
           style:transform={reorder.transform(job.id)}
           bind:this={reorder.rows[job.id]}
-          animate:flip={{ duration: reorder.flipDuration(job.id) }}
+          animate:reorder.glide={job.id}
           onclickcapture={reorder.clickCapture}
           onpointerdown={(e) => {
             if (!(e.target as HTMLElement).closest("button")) reorder.start(e, job.id);

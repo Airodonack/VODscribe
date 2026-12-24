@@ -3,11 +3,13 @@
 //
 // The list reorders live as the dragged row passes its neighbours' midpoints,
 // and the dragged row follows the pointer. Layout positions come from
-// offsetTop, which ignores the transforms of rows that are still animating
-// (the list uses animate:flip). offsetTop is measured from the nearest
-// positioned ancestor, so the list must be positioned (e.g. relative). Items can be added or removed mid-drag: new
+// offsetTop, which ignores the transforms of rows that are still gliding
+// (the list uses animate:reorder.glide). offsetTop is measured from the
+// nearest positioned ancestor, so the list must be positioned (e.g.
+// relative). Items can be added or removed mid-drag: new
 // ones go on top, as they do in the library.
 
+import { flip } from "svelte/animate";
 import { tick } from "svelte";
 
 interface Drag {
@@ -18,6 +20,8 @@ interface Drag {
   dy: number;
 }
 
+/** How long a row that's moved takes to its new place, in ms. */
+const GLIDE = 150;
 /** Pointer travel before a press counts as a drag rather than a click. */
 const THRESHOLD = 4;
 /** Distance from the list's edge at which dragging scrolls it. */
@@ -30,6 +34,9 @@ export class Reorder {
   rows: Record<number, HTMLElement | null> = {};
   #drag = $state<Drag | null>(null);
   #suppressClick = false;
+  /** The rows a drag or key press has moved, till the last of them has its place. */
+  #moved = new Set<number>();
+  #settled: ReturnType<typeof setTimeout> | undefined;
 
   /**
    * @param ids the items' ids in their current order
@@ -55,9 +62,21 @@ export class Reorder {
     return this.lifted(id) ? `translateY(${this.#drag!.dy}px)` : null;
   }
 
-  /** animate:flip duration: the dragged row follows the pointer, not an animation. */
-  flipDuration(id: number) {
-    return this.#drag?.id === id ? 0 : 150;
+  /**
+   * The list's animation (`animate:reorder.glide={id}`): the rows a drag or key
+   * press moves glide to their places. The others go there at once: when a row
+   * grows, comes or goes, all those under it move, and each one still gliding
+   * at the next such change costs a layout of the whole list.
+   */
+  glide = (row: Element, places: { from: DOMRect; to: DOMRect }, id: number) =>
+    // The dragged row follows the pointer.
+    this.#moved.has(id) && !this.lifted(id) ? flip(row, places, { duration: GLIDE }) : { duration: 0 };
+
+  /** Rows `ids` are being moved: they glide. */
+  #moves(...ids: number[]) {
+    for (const id of ids) this.#moved.add(id);
+    clearTimeout(this.#settled);
+    this.#settled = setTimeout(() => this.#moved.clear(), GLIDE);
   }
 
   /** Swallows the click that ends a drag, so it doesn't also select the row (use as onclickcapture). */
@@ -112,8 +131,10 @@ export class Reorder {
       const o = drag.order;
       const i = o.indexOf(drag.id);
       if (i > 0 && top < mid(o[i - 1])) {
+        this.#moves(o[i - 1]);
         [o[i - 1], o[i]] = [o[i], o[i - 1]];
       } else if (i < o.length - 1 && bottom > mid(o[i + 1])) {
+        this.#moves(o[i + 1]);
         [o[i + 1], o[i]] = [o[i], o[i + 1]];
       }
       tick().then(() => {
@@ -143,6 +164,8 @@ export class Reorder {
       if (drag?.moved) {
         this.#suppressClick = true;
         setTimeout(() => (this.#suppressClick = false));
+        // Let go of between two places, it glides to its own.
+        this.#moves(drag.id);
         const order = this.#reconcile(drag.order);
         const ids = this.ids();
         if (order.some((x, i) => x !== ids[i])) this.commit(order);
@@ -164,6 +187,7 @@ export class Reorder {
     const j = e.key === "ArrowUp" ? i - 1 : i + 1;
     if (j < 0 || j >= order.length) return false;
     [order[i], order[j]] = [order[j], order[i]];
+    this.#moves(order[i], order[j]);
     this.commit(order);
     return true;
   }
