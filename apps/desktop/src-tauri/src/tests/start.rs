@@ -1211,6 +1211,20 @@ fn a_cut_not_pasted_goes_at_the_start_after_the_quit() {
     assert!(!file.exists(), "the cut clip's file was kept");
 }
 
+/// Opened again while it runs, the app goes on. "If this one is quitting ...
+/// its window has gone, so it starts again once it has, or nothing would
+/// open" (lib.rs `opened_again`).
+#[test]
+fn opened_again_as_it_quits_the_app_starts_again() {
+    let app = TestApp::new();
+    crate::opened_again(app.handle());
+    assert!(!app.db().writes_stopped(), "it quit, opened again as it ran");
+    crate::quit(app.handle());
+    crate::opened_again(app.handle());
+    let (code, _folder) = app.exited();
+    assert_eq!(code, tauri::RESTART_EXIT_CODE, "it quit for good");
+}
+
 /// A file the app couldn't delete as it ran is tried again as it quits
 /// (lib.rs `quit`, `files::delete_leftovers`; 0.4.1 Fixes: "On Windows, a clip
 /// deleted while an edit was rendering from it kept its file"). A folder it

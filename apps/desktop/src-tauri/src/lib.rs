@@ -486,13 +486,7 @@ pub fn run() {
         // One copy at a time: two would share the library and the queue, and on Linux
         // a second copy's window stays blank. Launching again focuses the open window.
         // (First, so a second copy exits before setting anything up.)
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| opened_again(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -812,6 +806,24 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
     ]
 }
 
+/// VODscribe was opened again while this copy runs, and the other ends, having
+/// said so: this one's window comes to the front. If this one is quitting
+/// (`quit`, which can take seconds) its window has gone, so it starts again
+/// once it has, or nothing would open. (On Windows the other's word waits for
+/// the thread that quits, and is lost.)
+fn opened_again(app: &AppHandle) {
+    if app.try_state::<Quitting>().is_some() {
+        restart(app);
+    } else if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Part of the app's state from when it quits.
+struct Quitting;
+
 /// The app's end, once its event loop has: `quit`'s work, then the process
 /// ends.
 fn ended(app: &AppHandle) {
@@ -828,6 +840,7 @@ fn ended(app: &AppHandle) {
 /// pasted goes at the next start (`clips::tidy_at_start`): it's to wait for
 /// the disk, and quitting isn't.
 fn quit(app: &AppHandle) {
+    app.manage(Quitting);
     // First: the player may be painting, and must stop before the program ends.
     screen::close(app);
     trace_exit("screen closed");
