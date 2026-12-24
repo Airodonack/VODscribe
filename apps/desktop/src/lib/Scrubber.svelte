@@ -971,7 +971,8 @@
         {/if}
       {/each}
       {#if insertAt !== null}
-        <span class="insert" style:left={pct(insertAt)}></span>
+        <!-- Out of view, at that side. -->
+        <span class="insert" style:left={pct(Math.min(Math.max(insertAt, viewStart), viewStart + span))}></span>
       {/if}
     </div>
   {/if}
@@ -1128,13 +1129,13 @@
         ></div>
       {/if}
     {/each}
-    {#each marking ? clips.list : [] as clip (clip.id)}
+    {#each marking ? clips.shown : [] as clip (clip.id)}
       {#if clip.end > viewStart && clip.start < viewStart + span}
-        <!-- A clip made: an underline along its stretch. -->
+        <!-- A clip on the clip bar: an underline along its stretch. -->
         <span
           class="made {clip.status}"
-          style:left={pct(clip.start)}
-          style:width={widthPct(clip.start, clip.end)}
+          style:left={pct(Math.max(clip.start, viewStart))}
+          style:width={widthPct(Math.max(clip.start, viewStart), Math.min(clip.end, viewStart + span))}
           title="Clip: {clip.title}"
         ></span>
       {/if}
