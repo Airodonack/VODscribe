@@ -69,7 +69,7 @@ pub fn is_gone(paths: &Paths, file: &Path) -> bool {
 }
 
 /// Whether folder `dir` can be read and holds anything not hidden.
-fn has_files(dir: &Path) -> bool {
+pub fn has_files(dir: &Path) -> bool {
     let hidden = |e: &std::fs::DirEntry| e.file_name().to_string_lossy().starts_with('.');
     std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| !hidden(&e)))
 }

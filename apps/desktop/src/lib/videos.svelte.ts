@@ -66,7 +66,7 @@ export function videosLeft({ stopping, coming, unkept }: VideosLeft): string | n
     );
   if (unkept)
     notes.push(
-      `${unkept} kept: what your edits use of ${unkept === 1 ? "it" : "them"} couldn't be kept (a full disk, say). Try again in a moment.`,
+      `${unkept} kept: what your edits use of ${unkept === 1 ? "it" : "them"} couldn't be kept (a full disk, say, or one that isn't connected). Try again later.`,
     );
   if (coming)
     notes.push(

@@ -87,6 +87,6 @@ test("the videos Delete all left are told, those still to come too", () => {
   );
   assert.equal(
     videosLeft({ stopping: 0, coming: 0, unkept: 1 }),
-    "1 kept: what your edits use of it couldn't be kept (a full disk, say). Try again in a moment.",
+    "1 kept: what your edits use of it couldn't be kept (a full disk, say, or one that isn't connected). Try again later.",
   );
 });

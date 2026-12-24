@@ -755,6 +755,59 @@ fn delete_all_videos_keeps_what_edits_use_and_a_video_it_cant_be_kept_from() {
     assert!(footage.is_some(), "what the edit uses is gone");
 }
 
+/// With the kept videos' disk away, Delete video asks about what edits use
+/// of one, and Delete all leaves it, as it may be back (footage.rs
+/// `keep_used`: "An error if some of it can't be kept, as with the video on a
+/// disk that's away"); back, it goes, and what the edit uses stays. The disk
+/// is one the folder is on, or one mounted on the folder, which stays empty.
+#[test]
+fn a_video_on_a_disk_thats_away_isnt_forgotten_with_what_edits_use_of_it() {
+    for mounted in [false, true] {
+        let app = TestApp::new();
+        let vod = a_youtube_vod(&app);
+        app.edit_of(&[(vod.id, 40.0, 50.0)]);
+        keep(&app, vod.id).unwrap();
+        kept(&app, vod.id);
+        app.yt_dlp.refuses(&vod.info.url);
+        let folder = app.paths().media();
+        let away = folder.with_extension("away");
+        std::fs::rename(&folder, &away).unwrap();
+        if mounted {
+            std::fs::create_dir(&folder).unwrap();
+        }
+        let why = json!("Its video isn't there. Its disk may not be connected.");
+        assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(why), "mounted: {mounted}");
+        let left = json!({ "stopping": 0, "coming": 0, "unkept": 1 });
+        assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(left), "mounted: {mounted}");
+        if mounted {
+            std::fs::remove_dir(&folder).unwrap();
+        }
+        std::fs::rename(&away, &folder).unwrap();
+        let file = app.db().media_path(vod.id).unwrap();
+        assert!(file.is_some_and(|file| Path::new(&file).is_file()), "its video is lost, mounted: {mounted}");
+        assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(Value::Null));
+        assert_eq!(app.db().media_path(vod.id).unwrap(), None);
+        let footage = crate::footage::find(app.handle(), &app.db(), vod.id, 40.0, 50.0);
+        assert!(footage.is_some(), "what the edit uses is gone, mounted: {mounted}");
+    }
+}
+
+/// A video deleted outside the app, others beside it still there, has
+/// nothing left to keep: Delete video only forgets it.
+#[test]
+fn a_video_deleted_by_hand_is_forgotten_without_asking() {
+    let app = TestApp::new();
+    let vod = a_youtube_vod(&app);
+    app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    keep(&app, vod.id).unwrap();
+    kept(&app, vod.id);
+    let file = std::path::PathBuf::from(app.db().media_path(vod.id).unwrap().unwrap());
+    std::fs::write(file.with_file_name("99.mp4"), b"another").unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(Value::Null));
+    assert_eq!(app.db().media_path(vod.id).unwrap(), None);
+}
+
 /// Delete all videos stops the download under way and empties the queue,
 /// deleting what each had; the page hears each is over, and neither is kept
 /// (videos.rs `delete_all_videos`: "Downloads under way stop"; videos.rs

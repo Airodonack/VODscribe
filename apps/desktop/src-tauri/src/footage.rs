@@ -18,8 +18,9 @@ use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Db, Vod};
 pub(crate) use vodscribe_core::footage::lost;
 use vodscribe_core::footage::{self, Growing, Source};
+use vodscribe_core::looks::{self, Seen};
 use vodscribe_core::settings::Settings;
-use vodscribe_core::{clips, fetch, mkv, tools};
+use vodscribe_core::{clips, fetch, gone, mkv, tools};
 use vodscribe_player::timeline::Timeline;
 
 use crate::AppHandle;
@@ -118,13 +119,14 @@ pub(crate) fn here_only(vod: &Vod) -> bool {
 /// Keeps what edits play of VOD `vod_id`'s downloaded video, and what clips
 /// still to be made are made from, as footage (`footage::keep`): the video's
 /// about to be deleted, and its site may not have the VOD any more. An error
-/// if some of it can't be kept.
+/// if some of it can't be kept, as with the video on a disk that's away: it
+/// may be back.
 pub(crate) fn keep_used(app: &AppHandle, vod_id: i64) -> Result<()> {
     let state = app.state::<AppState>();
     let (vod, video, used) = {
         let db = state.db.lock().unwrap();
         let Some(vod) = db.vod(vod_id)? else { return Ok(()) };
-        let Some(video) = db.media_path(vod_id)?.map(PathBuf::from).filter(|p| p.is_file()) else { return Ok(()) };
+        let Some(video) = db.media_path(vod_id)?.map(PathBuf::from) else { return Ok(()) };
         let mut used = db.piece_ranges()?;
         used.extend(db.unmade_ranges()?);
         (vod, video, used)
@@ -134,6 +136,12 @@ pub(crate) fn keep_used(app: &AppHandle, vod_id: i64) -> Result<()> {
     // (A kept stretch is that video: nothing else is looked for.)
     if used.is_empty() || footage::is_kept(&vod) {
         return Ok(());
+    }
+    match looks::at(&video) {
+        Seen::File => {}
+        // (A disk mounted on the videos' folder leaves it empty.)
+        Seen::Gone if video.parent().is_some_and(gone::has_files) => return Ok(()),
+        Seen::Gone | Seen::Away => bail!("Its video isn't there. Its disk may not be connected."),
     }
     let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).context(crate::worker::NO_FFMPEG)?;
     footage::keep(&ffmpeg, &video, &dir(app), vod_id, &used, vod.info.duration)
