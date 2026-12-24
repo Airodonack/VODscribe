@@ -922,8 +922,8 @@ fn run(inner: &Inner) {
                 continue 'start;
             }
             let Some(picture) = picture else {
-                // No footage, or no picture: nothing shows while the time passes it.
-                *inner.shown.lock().unwrap() = None;
+                // No footage, or no picture: black while the time passes it.
+                show_nothing(inner);
                 mark_ready(inner, epoch);
                 next = None;
                 if !wait_until(inner, epoch, stretch.end()) {
@@ -1035,7 +1035,8 @@ fn prefetch(inner: &Inner, walk: &Walk, time: f64) -> Option<(Stretch, Stream<Ar
     Some((coming.clone(), stream))
 }
 
-/// No frame shows (nothing to play).
+/// No frame shows, nor the last one still: there's nothing to play, or no
+/// picture where it plays.
 fn show_nothing(inner: &Inner) {
     *inner.shown.lock().unwrap() = None;
     if inner.frame.lock().unwrap().take().is_some()

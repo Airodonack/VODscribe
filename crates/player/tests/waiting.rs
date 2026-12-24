@@ -1,9 +1,14 @@
 // Footage not here yet: a site VOD's player waits for it (the time stands,
 // and it says it's waiting), where an edit's passes it in black.
 
+mod common;
+
 use std::path::Path;
 use std::time::Duration;
 
+use common::{Heard, ffmpeg, number, numbered, or_skip};
+use vodscribe_core::footage::Source;
+use vodscribe_core::testkit::TempDir;
 use vodscribe_player::clock::Player;
 use vodscribe_player::timeline::{Stretch, Timeline};
 
@@ -56,6 +61,37 @@ fn otherwise_the_time_passes_where_there_is_no_footage() {
     player.play();
     until("the time to run on", 10, || player.time() > 0.3);
     assert!(!player.waiting_for_footage());
+}
+
+/// Where an edit has no footage its picture is black, sought there paused or
+/// played into, with nothing left on it of the piece before; then the next
+/// piece's frames show (CHANGELOG.md, 0.5.0: "a piece whose video file you
+/// deleted outside VODscribe ... plays and renders as black and silence").
+#[test]
+fn an_edits_picture_is_black_where_there_is_no_footage() {
+    let dir = TempDir::new("black");
+    let Some(file) = or_skip(numbered(&dir), "a numbered video") else { return };
+    let source = Source { path: file, offset: 0.0, section: None };
+    let stretch =
+        |at: f64, length: f64, source, from: f64| Stretch { at, length, piece_id: None, source, from, sound: None };
+    // A second of the video, ten with no footage, then its last second.
+    let timeline = Timeline::from_stretches(vec![
+        stretch(0.0, 1.0, Some(source.clone()), 0.0),
+        stretch(1.0, 10.0, None, 0.0),
+        stretch(11.0, 1.0, Some(source), 3.0),
+    ]);
+    let heard = Heard::new(Player::open(ffmpeg(), timeline).unwrap());
+    let player = &heard.player;
+    assert_eq!(heard.number_at(0.0), 0, "the first piece's first frame");
+    player.seek(5.0);
+    heard.until("black where it was sought, paused", |p| p.frame().is_none());
+    player.seek(0.5);
+    assert_eq!(heard.number_at(0.5), 15, "the first piece's frame there");
+    player.play();
+    heard.until("black where it played into", |p| p.frame().is_none());
+    // On to the end of it, rather than wait it out.
+    player.seek(10.8);
+    heard.until("the next piece's frames", |p| p.frame().is_some_and(|f| number(&f) >= 90));
 }
 
 /// Playing into footage not here yet, a site's VOD's player stops where

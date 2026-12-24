@@ -406,7 +406,7 @@ async fn open_with(
                 let open = state.player.open.lock().unwrap();
                 let Some(open) = open.as_ref() else { return };
                 if event == Event::Frame {
-                    // None when there's nothing to play: black.
+                    // None when there's nothing to play, or no picture there: black.
                     crate::screen::show(&shown, open.player.frame());
                 }
                 crate::page::emit(&told, "player-time", status(&open.player));
