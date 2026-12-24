@@ -688,7 +688,11 @@ pub(crate) fn ensure_as(
             // while), then into place, only while the VOD's still there
             // (removing it deletes its footage, a part file too).
             let part = dir.join(format!("{name}.part.mkv"));
-            std::fs::rename(&file, &part).or_else(|_| vodscribe_core::fresh::copy(&file, &part).map(|_| ()))?;
+            if std::fs::rename(&file, &part).is_err() {
+                vodscribe_core::fresh::copy(&file, &part)?;
+                // The copy too, as the download was (`fetch::download_or_reprobe`).
+                vodscribe_core::db::flush_file(&part)?;
+            }
             let db = state.db.lock().unwrap();
             if db.vod(vod_id)?.is_none() || db.is_gone(vod_id)? {
                 let _ = std::fs::remove_file(&part);

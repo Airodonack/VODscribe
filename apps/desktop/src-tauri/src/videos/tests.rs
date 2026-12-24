@@ -42,7 +42,7 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 use vodscribe_core::db::Status;
 use vodscribe_core::fetch::VodInfo;
-use vodscribe_core::testkit::{Gate, Media, eventually, library::said};
+use vodscribe_core::testkit::{Gate, Media, PowerCut, eventually, library::said};
 
 use crate::testkit::{TestApp, checked_then, near};
 
@@ -342,6 +342,26 @@ fn a_video_shorter_than_its_site_says_leaves_the_vods_length() {
     keep(&app, vod.id).unwrap();
     assert_eq!(over(&app, vod.id)["error"], Value::Null);
     assert_eq!(app.db().vod(vod.id).unwrap().unwrap().info.duration, Some(60.0));
+}
+
+/// A power cut just after leaves the VOD that MP4, whole: the section goes
+/// only once the video and its record are on the disk (videos.rs
+/// `stream_then_keep`: "Till then the section is all there is to go back to").
+#[test]
+fn a_video_kept_from_its_section_is_there_after_a_power_cut() {
+    let app = TestApp::new();
+    let vod = a_rumble_vod(&app, "r1");
+    let height = Settings::load(&app.paths().settings()).video_height();
+    let made = app.paths().source_video_part(vod.id, height, "mp4");
+    let cut = PowerCut::coming(&app.paths());
+    keep(&app, vod.id).unwrap();
+    assert_eq!(over(&app, vod.id)["error"], Value::Null);
+    let folder = app.kill();
+    cut.reaches_renamed(&made, &folder.paths().source_video(vod.id, "mp4"));
+    cut.strikes();
+    let next = TestApp::on(folder);
+    let file = next.db().media_path(vod.id).unwrap().expect("its video, whose section is gone");
+    assert!(Media::read(Path::new(&file)).is_some(), "its video isn't whole");
 }
 
 /// Delete fetched video, pressed as a video that came as a section is copied

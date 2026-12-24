@@ -4,7 +4,7 @@
 //! The tests after them are the rest of `fetch.rs`'s, as they were.
 
 use super::*;
-use crate::testkit::{Ffmpeg, Media, TempDir, eventually, yt_dlp};
+use crate::testkit::{Ffmpeg, Library, Media, PowerCut, TempDir, eventually, yt_dlp};
 use serde_json::json;
 use std::fs;
 
@@ -618,6 +618,20 @@ fn a_link_among_a_download_s_files_is_not_written_through() {
     assert!(links.iter().all(|at| !at.is_symlink()), "a link was left for yt-dlp to write through");
     assert!(beside("audiobook.m4a").is_symlink(), "another's file went");
     assert_eq!(fs::read(beside("audio.f251.webm.part")).unwrap(), b"half", "the part to carry on from");
+}
+
+/// A download is on the disk whole by the time it's said to be there, so a
+/// power cut soon after leaves it so (fetch.rs `download_or_reprobe`: "The
+/// file is on the disk itself, whole").
+#[test]
+fn a_finished_download_is_whole_after_a_power_cut() {
+    let library = Library::new();
+    let site = Site { out: library.paths.work().join("audio"), ..Site::new("fetch-power-cut") };
+    probe(&site.yt_dlp, site.url, &site.info, &AtomicBool::new(false)).unwrap();
+    let cut = PowerCut::coming(&library.paths);
+    let file = site.download().unwrap();
+    cut.reaches(&file);
+    assert!(Media::read(&file).is_some(), "said to be there, but not on the disk");
 }
 
 /// A download the site refuses again is reported as refused, saying an

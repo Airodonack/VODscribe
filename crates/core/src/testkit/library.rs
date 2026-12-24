@@ -73,7 +73,7 @@ pub(crate) fn waits_till_stopped(conn: &Connection, path: &Path) -> rusqlite::Re
 static FLUSHED: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
 
 /// The files flushed (`db::flush_file`) in the folder of a library a power
-/// cut is coming to.
+/// cut is coming to, by the name each had.
 static FILES_FLUSHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// A power cut to come to a library, which undoes its commits since it was
@@ -111,6 +111,16 @@ impl PowerCut {
         let before = file.with_extension("tmp");
         if !files_flushed().iter().any(|f| f == file || *f == before) {
             std::fs::write(file, b"").unwrap();
+        }
+    }
+
+    /// `reaches` for a file made as `made` and renamed to `file` since: the
+    /// rename lasts, and the file is there at its size, but all zeros unless
+    /// it was flushed before.
+    pub fn reaches_renamed(&self, made: &Path, file: &Path) {
+        if !files_flushed().iter().any(|f| f == made) {
+            let size = std::fs::metadata(file).unwrap_or_else(|e| panic!("{}: {e}", file.display())).len();
+            std::fs::write(file, vec![0; size as usize]).unwrap();
         }
     }
 

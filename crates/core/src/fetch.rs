@@ -346,7 +346,8 @@ const PROXY_NOT_HTTP: &str = "VODscribe can download part of a VOD only through 
 /// `download`, probing `url` again (into `info_path`) and trying once more if
 /// the site refuses: the probe's media URLs are tied to a session the site may
 /// have soured on (YouTube answers 403 past the first kilobyte of such URLs),
-/// and a new probe is a new session.
+/// and a new probe is a new session. The file is on the disk itself, whole
+/// (`db::flush_file`: seconds, perhaps, so call it with no lock held).
 pub fn download_or_reprobe(
     yt_dlp: &YtDlp,
     url: &str,
@@ -356,13 +357,18 @@ pub fn download_or_reprobe(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(f64),
 ) -> Result<PathBuf> {
-    match download_with(false, yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress) {
+    let file = match download_with(false, yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress) {
         Err(e) if is_refused(&e) => {
             probe(yt_dlp, url, info_path, cancel)?;
             download(yt_dlp, info_path, out_stem, wanted, cancel, on_progress)
         }
         result => result,
-    }
+    }?;
+    // Before the library or the file's name says it's there: what's there is
+    // taken as whole from then on, and a power cut in the half minute the
+    // system may take to write it out left it empty or cut short.
+    crate::db::flush_file(&file)?;
+    Ok(file)
 }
 
 /// How yt-dlp waits before it asks again after a connection failed (or the

@@ -423,11 +423,17 @@ fn stream_then_keep(
     }
     let out = paths.source_video_part(vod.id, height, "mp4");
     vodscribe_core::clips::remux(&ffmpeg, &section.path, &out, duration, stop, |p| report(0.95 + p * 0.05))?;
+    vodscribe_core::db::flush_file(&out)?;
     lengthen(&state.db, &ffmpeg, vod.id, &out)?;
     record(&state.db, &state.videos, paths, vod.id, &out, stop)?;
     refile_kept(app, vod.id);
-    // It's the kept video now.
-    crate::footage::drop_section(&section.path);
+    // It's the kept video now, and stays so whatever happens once the library
+    // says so on the disk too. Till then the section is all there is to go
+    // back to, so it stays if the disk fails: it's tidied as any other.
+    match vodscribe_core::db::flush(paths) {
+        Ok(()) => crate::footage::drop_section(&section.path),
+        Err(e) => eprintln!("VOD {}: the section its video came as stays for now: {e:#}", vod.id),
+    }
     Ok(())
 }
 
