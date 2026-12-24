@@ -4,8 +4,9 @@
 //! so all of a VOD's go with it). They're made one at a time on a queue of
 //! VODs, each job making those of the VOD's files that aren't made yet;
 //! the queue waits while the player plays other footage (another VOD, or
-//! an edit not made of this one), so playing stays smooth. A file's library
-//! picture is a frame of its storyboard.
+//! an edit not made of this one), so playing stays smooth, but not with
+//! what's playing next in it: that's made first (`wait_turn`). A file's
+//! library picture is a frame of its storyboard.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -172,15 +173,16 @@ fn make(app: &AppHandle, id: i64, stop: &AtomicBool) {
     for source in files {
         let own = vod.source_path.as_deref().is_some_and(|p| Path::new(p) == source);
         let mut pictured = false;
-        let made = storyboard::make(&ffmpeg, &source, &file(app, id, &source), stop, |board| {
+        let file = file(app, id, &source);
+        // Begun before: no batch more of it before its turn.
+        if Storyboard::open(&file).is_ok_and(|b| b.made() > 0 && !b.complete()) && !wait_turn(app, id, stop) {
+            return;
+        }
+        let made = storyboard::make(&ffmpeg, &source, &file, stop, |board| {
             if own && !pictured {
                 pictured = picture(app, id, board);
             }
-            // Playing something else (not this VOD, nor an edit of it): it waits.
-            while !stop.load(Ordering::Relaxed) && state.player.playing_other(&state.db, id) {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            !stop.load(Ordering::Relaxed)
+            wait_turn(app, id, stop)
         });
         match made {
             // Made before: its picture is taken again only if it's missing,
@@ -197,6 +199,24 @@ fn make(app: &AppHandle, id: i64, stop: &AtomicBool) {
             Err(e) => eprintln!("VOD {id}: storyboard of {}: {e:#}", tools::shown(&source)),
         }
     }
+}
+
+/// Waits while the player plays something else (not VOD `id`, nor an edit of
+/// it); whether its job is to go on. Not once it's stopped, nor once the
+/// next one waiting is what's playing, which would wait behind this one till
+/// it stops playing: that goes first, and this is asked for again.
+fn wait_turn(app: &AppHandle, id: i64, stop: &AtomicBool) -> bool {
+    let state = app.state::<AppState>();
+    let playing_other = |vod| state.player.playing_other(&state.db, vod);
+    while !stop.load(Ordering::Relaxed) && playing_other(id) {
+        let (_, waiting) = state.storyboards.jobs.snapshot();
+        if waiting.first().is_some_and(|&next| !playing_other(next)) && !stop.load(Ordering::Relaxed) {
+            state.storyboards.push(id);
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    !stop.load(Ordering::Relaxed)
 }
 
 /// Whether VOD `id` has its picture (or is known to have none).

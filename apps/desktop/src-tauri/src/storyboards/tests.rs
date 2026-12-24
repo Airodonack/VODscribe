@@ -768,6 +768,32 @@ fn storyboards_wait_while_other_footage_plays_and_go_on_when_it_stops() {
     eventually("the rest is made", || made(&file, &source));
 }
 
+/// A VOD opened and played while another's storyboard waits for the playing
+/// to stop gets its own at once, and the other's is made on after, once
+/// nothing plays (storyboards.rs `wait_turn`: "that goes first, and this is
+/// asked for again"; CHANGELOG.md, 0.7.4: "Thumbnails come first for what's
+/// playing.").
+#[test]
+fn what_is_playing_gets_its_storyboard_while_anothers_waits() {
+    let app = TestApp::new();
+    app.with_screen();
+    let mut small = Media::video(60.0);
+    let picture = small.video.as_mut().unwrap();
+    (picture.width, picture.height) = (64, 36);
+    let (playing, other) = (app.add_file("Playing.mp4", &small), app.add_file("Other.mp4", &small));
+    let source = |vod: &vodscribe_core::db::Vod| PathBuf::from(vod.source_path.clone().unwrap());
+    app.invoke("player_open", json!({ "id": playing.id, "at": 10.0, "play": true })).unwrap();
+    app.invoke("set_view", json!({ "view": vod_doc(other.id) })).unwrap();
+    eventually("the other's first batch is made", || slots_made(&app, other.id, &source(&other)) >= FIRST_BATCH);
+    app.invoke("set_view", json!({ "view": vod_doc(playing.id) })).unwrap();
+    let board = |vod| app.paths().source_storyboard(vod, &source(if vod == other.id { &other } else { &playing }));
+    eventually("what's playing has its own", || made(&board(playing.id), &source(&playing)));
+    eventually("the other's job is back", || app.state().storyboards.jobs.snapshot() == (Some(other.id), Vec::new()));
+    assert_eq!(slots_made(&app, other.id, &source(&other)), FIRST_BATCH, "it went on while another played");
+    app.invoke("player_pause", json!({})).unwrap();
+    eventually("the rest is made", || made(&board(other.id), &source(&other)));
+}
+
 /// A file's old picture goes only once the library names the new one, as a
 /// site's does (thumbnails.rs `set`: "The one it had goes only then"). The
 /// library is held here, the new one written and not yet named, as a crash
