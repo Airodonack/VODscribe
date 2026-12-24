@@ -57,7 +57,8 @@
     if (e.key === "Enter" || e.key === ",") {
       e.preventDefault();
       addTerm(layer, input);
-    } else if (e.key === "Backspace" && input.value === "" && layer.terms.length > 0) {
+    } else if (e.key === "Backspace" && !e.repeat && input.value === "" && layer.terms.length > 0) {
+      // A press of its own: held to clear a word being typed, it stops there.
       layer.terms.pop();
       layers.save();
     }
