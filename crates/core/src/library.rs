@@ -34,7 +34,8 @@
 //!   copied or moved: the rows say the old folder). This library's own copy
 //!   is taken over the other's, so a copied library holds each file once.
 //!   Not one the row has in this library or in 0.7.1's clip folder: gone from
-//!   one of these folders, it isn't one of its name in another.
+//!   one of these folders, it isn't one of its name in another. A received
+//!   file still where it arrived is looked for in that folder (`waiting_here`).
 //! - Nowhere, the row forgets it, as the app does a file gone missing; a
 //!   clip's or an edit's row is left as it was, so the app sees its file
 //!   gone, as before 0.7.2 (`forget_gone_clips`). Not known to be gone (its
@@ -188,10 +189,19 @@ pub fn settle(db: &Db) -> Result<()> {
     let mut failed = 0;
     for kind in &KINDS {
         let rows: Vec<Row> = select(db, kind.rows, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-        for row in rows {
+        for mut row in rows {
             let (id, vod_id) = (row.0, row.1);
             let done = (|| {
                 let none: Option<String> = None;
+                // Recorded first, as its place may be taken for good (`Placed::Taken`).
+                if kind.what == "received file"
+                    && let Some(old) = row.2.as_deref()
+                    && let Some(here) = waiting_here(db, id, Path::new(old))?
+                {
+                    let here = crate::db::shown(&here);
+                    db.conn.execute(kind.write, params![id, none, here])?;
+                    row.2 = Some(here);
+                }
                 // The row as it was, read as unknown: not the file its
                 // extension builds, which 0.7.1 replaced since.
                 let keep = |old: &str| -> Result<()> {
@@ -512,6 +522,35 @@ pub fn delete_received(db: &Db, id: i64) -> Result<bool> {
         db.forget_received(id)?;
     }
     Ok(gone)
+}
+
+/// VOD `id`'s received file, still where it arrived when the library was
+/// moved here from the folder its row names (`old`, not there any more):
+/// the file of that name where files arrive in this library. Only a VOD a
+/// drop added, and only a file no newer than it: one dropped since may have
+/// been given the same name, and isn't this VOD's.
+fn waiting_here(db: &Db, id: i64, old: &Path) -> Result<Option<PathBuf>> {
+    let files = db.files();
+    let folder = old.parent();
+    let received = folder.and_then(Path::parent);
+    let named = |p: Option<&Path>, name: &str| p.and_then(|p| p.file_name()).is_some_and(|n| n == name);
+    if !named(received, "received") || !named(received.and_then(Path::parent), "media") {
+        return Ok(None);
+    }
+    let arrivals = [files.received_incoming(), files.received_incoming_before()];
+    let same = arrivals.into_iter().find(|dir| folder.and_then(Path::file_name) == dir.file_name());
+    let Some(here) = same.zip(old.file_name()).map(|(dir, name)| dir.join(name)) else { return Ok(None) };
+    if crate::local::is_remote(old) || !here.is_file() || !arrived(&here, files) || old.is_file() {
+        return Ok(None);
+    }
+    let sql = "SELECT added_at FROM vods WHERE id = ?1 AND platform = ?2 AND platform_id = ?3";
+    let dropped = format!("received:{id}");
+    let added: Option<i64> =
+        db.conn.query_row(sql, params![id, crate::local::PLATFORM, dropped], |r| r.get(0)).optional()?;
+    let written = std::fs::metadata(&here)?.modified()?.duration_since(std::time::UNIX_EPOCH);
+    let written = written.map_or(0, |d| d.as_secs() as i64);
+    // (FAT keeps a file's time to two seconds.)
+    Ok(added.is_some_and(|added| written <= added + 2).then_some(here))
 }
 
 /// Whether the file a VOD's row recorded at `old` is one received from

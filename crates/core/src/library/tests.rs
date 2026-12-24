@@ -922,6 +922,51 @@ fn a_received_file_of_a_moved_library_is_known_by_its_folders_name() {
     assert_eq!(text(paths.source_received(vod, "mkv")), "dropped");
 }
 
+/// A library moved while a received file was still where it arrived, there
+/// or where files arrived till 0.7.3: the file is found in the same folder
+/// of this library and is its VOD's still, moved to its place, or waiting
+/// where it is while that's taken (library.rs `waiting_here`).
+#[test]
+fn a_received_file_still_where_it_arrived_is_found_in_a_moved_library() {
+    for folder in ["arriving", "incoming"] {
+        for taken in [false, true] {
+            let (root, paths) = new_library("settle-waiting-moved");
+            let db = settled(Db::open_in(&paths).unwrap());
+            let here = paths.received().join(folder).join("Day 6.mp4");
+            write(&here, b"dropped");
+            let gone = root.join("old home/lib/media/received").join(folder).join("Day 6.mp4");
+            let vod = dropped_at(&db, &gone);
+            let place = paths.source_received(vod, "mp4");
+            if taken {
+                write(&place, b"someone's own");
+            }
+            let db = settled(db);
+            let kept = if taken { &here } else { &place };
+            let path = db.vod(vod).unwrap().unwrap().source_path;
+            assert_eq!(path, Some(crate::db::shown(kept)), "{folder}, its place taken: {taken}");
+            assert_eq!(text(kept), "dropped", "{folder}, its place taken: {taken}");
+        }
+    }
+}
+
+/// A file dropped since under the same name isn't a moved library's VOD's,
+/// whose own didn't come with it: neither is touched (library.rs
+/// `waiting_here`: "only a file no newer than it").
+#[test]
+fn a_file_received_since_is_not_taken_for_a_moved_librarys() {
+    let (root, paths) = new_library("settle-received-since");
+    let db = settled(Db::open_in(&paths).unwrap());
+    let gone = root.join("old home/lib/media/received/arriving/Day 6.mp4");
+    let vod = dropped_at(&db, &gone);
+    let since = paths.received_incoming().join("Day 6.mp4");
+    write(&since, b"another");
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    fs::File::options().write(true).open(&since).unwrap().set_modified(later).unwrap();
+    let db = settled(db);
+    assert_eq!(text(&since), "another");
+    assert_eq!(db.vod(vod).unwrap().unwrap().source_path, Some(gone.to_string_lossy().into_owned()));
+}
+
 /// A video of the user's on another computer, in a folder named like the one
 /// for received files, stays theirs, its path never looked at: a file of its
 /// name in this library's own isn't taken for it ("a network path ... its

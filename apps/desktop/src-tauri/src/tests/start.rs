@@ -215,6 +215,29 @@ fn at_start_a_received_file_is_moved_over_no_file_of_the_users() {
     assert_eq!(changed(&theirs), Vec::<PathBuf>::new(), "gone with the VOD, or at the start after");
 }
 
+/// A library moved while a received file was still where it arrived has it
+/// as its VOD's still, not as a second VOD (core library.rs `waiting_here`;
+/// receive.rs `take_up`, which adds what no VOD has).
+#[test]
+fn at_start_a_file_waiting_where_it_arrived_in_a_moved_library_is_not_added_again() {
+    let app = TestApp::new();
+    let mut file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
+    file.give(&vodscribe_core::testkit::Media::video(60.0).to_bytes()).unwrap();
+    file.whole();
+    app.threads_done();
+    let vod = app.db().vods().unwrap().remove(0);
+    // As it is before it's moved to its place, and the library moved then.
+    let arrived = app.paths().received_incoming().join("Day 3.mp4");
+    std::fs::rename(vod.source_path.unwrap(), &arrived).unwrap();
+    let gone = app.paths().root.join("old home/media/received/arriving/Day 3.mp4");
+    app.db().set_source_path(vod.id, &gone.to_string_lossy()).unwrap();
+    let app = TestApp::on(app.quit());
+    let vods: Vec<_> = app.db().vods().unwrap().into_iter().map(|v| (v.id, v.source_path.map(PathBuf::from))).collect();
+    let place = app.paths().source_received(vod.id, "mp4");
+    assert_eq!(vods, [(vod.id, Some(place.clone()))], "added again, or its file lost");
+    assert!(place.is_file(), "its file went");
+}
+
 /// A link to an empty folder of the user's where files are received isn't
 /// noted as the app's, so files put in that folder stay, once it's moved in
 /// the link's place too (receive.rs `make_incoming`: "as good as made,

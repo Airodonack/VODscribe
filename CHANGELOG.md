@@ -95,6 +95,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - VODscriptions without lines keep your transcript. One with no lines to read deleted the transcript made on your computer, and the VOD showed as transcribed.
   - Files missing a format say so. A VODscription file with no format or version is refused saying it has none, not "undefined" or "null".
   - A dropped video is never overwritten. After a crash just as it was added, the next start could put another received video in its place when their names matched.
+  - Moved libraries keep videos just received. A video dropped from another app was lost to its VOD if the library's folder was moved before the video was in its place.
   - Clips titled with numbers stay apart. Upgrading from 0.7.1 could give a clip's file to an edit titled with that clip's number, or replace it with another clip's.
   - Upgrading keeps videos it can't reach. A video 0.7.1 kept in a folder that couldn't be read at the first start, as on a disk that's away, was forgotten for good.
   - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
