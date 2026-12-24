@@ -81,14 +81,46 @@ const EVENTS: &[&str] = &[
 
 /// What the page has been sent, by event, kept by the app as it sends it
 /// (`page::sent`): by the time a send returns, the test reads it, in the
-/// order sent.
+/// order sent. A send a test holds (`TestApp::holds_sent`) waits here.
 #[derive(Default)]
-pub(crate) struct Heard(Mutex<HashMap<String, Vec<Value>>>);
+pub(crate) struct Heard {
+    sent: Mutex<HashMap<String, Vec<Value>>>,
+    holds: Mutex<Vec<SendHeld>>,
+}
+
+/// A send to wait for (`TestApp::holds_sent`): its event, which of them, and
+/// the gate it waits at.
+struct SendHeld {
+    event: String,
+    which: Box<dyn Fn(&Value) -> bool + Send>,
+    gate: Gate,
+    /// Its send has come: it holds no other.
+    begun: bool,
+}
 
 impl Heard {
     pub(crate) fn keep(&self, event: &str, payload: &impl serde::Serialize) {
         let payload = serde_json::to_value(payload).unwrap_or(Value::Null);
-        self.0.lock().unwrap().entry(event.into()).or_default().push(payload);
+        let held = {
+            let mut holds = self.holds.lock().unwrap();
+            holds.iter_mut().find(|held| !held.begun && held.event == event && (held.which)(&payload)).map(|held| {
+                held.begun = true;
+                held.gate.clone()
+            })
+        };
+        self.sent.lock().unwrap().entry(event.into()).or_default().push(payload);
+        // Kept first, and with nothing locked: the test reads what's heard
+        // while the send waits.
+        if let Some(gate) = held {
+            gate.wait();
+        }
+    }
+
+    /// Lets go of the sends held, and holds none from now: the test's end.
+    fn let_go(&self) {
+        for held in self.holds.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            held.gate.open();
+        }
     }
 }
 
@@ -194,6 +226,7 @@ impl Drop for TestApp {
         // `respond`), so a test that fails with it held fails rather than hangs.
         self.drags().end();
         self.net.let_go();
+        self.app.state::<Heard>().let_go();
         // The rest is the state of a library that opened: none on the
         // recovery screen.
         let started = self.app.try_state::<AppState>().is_some();
@@ -766,7 +799,16 @@ impl TestApp {
     /// The payloads of the events `event` the page has heard so far, in order.
     pub(crate) fn heard(&self, event: &str) -> Vec<Value> {
         assert!(EVENTS.contains(&event), "no event {event} is sent (testkit::EVENTS)");
-        self.app.state::<Heard>().0.lock().unwrap().get(event).cloned().unwrap_or_default()
+        self.app.state::<Heard>().sent.lock().unwrap().get(event).cloned().unwrap_or_default()
+    }
+
+    /// The next event `event` that `which` says yes to waits at `gate` as
+    /// it's sent, once: heard, its sender not yet gone on, so the test sees
+    /// what the app has done by then.
+    pub(crate) fn holds_sent(&self, event: &str, which: impl Fn(&Value) -> bool + Send + 'static, gate: &Gate) {
+        assert!(EVENTS.contains(&event), "no event {event} is sent (testkit::EVENTS)");
+        let held = SendHeld { event: event.into(), which: Box::new(which), gate: gate.clone(), begun: false };
+        self.app.state::<Heard>().holds.lock().unwrap().push(held);
     }
 
     /// A file on this computer, `name` (with its extension), holding

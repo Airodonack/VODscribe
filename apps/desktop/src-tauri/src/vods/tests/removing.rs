@@ -550,21 +550,11 @@ fn a_vod_whose_video_was_deleted_downloads_it_again_when_played_where_its_site_h
 /// vods.rs `delete_video`: "elsewhere is downloaded again when played").
 #[test]
 fn a_vod_whose_video_was_deleted_as_its_download_ended_downloads_it_again_when_played() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use tauri::Listener;
     let app = TestApp::new();
     let vod = app.add_site_vod("rumble", "v1", "A talk", 60.0);
-    let gate = Gate::new();
-    {
-        let (held, first, id) = (gate.clone(), AtomicBool::new(true), vod.id);
-        // Its "over", sent on the queue's thread as the job ends.
-        app.handle().listen_any("video-progress", move |e| {
-            let v: Value = serde_json::from_str(e.payload()).unwrap_or(Value::Null);
-            if v["id"] == id && v["progress"].is_null() && first.swap(false, Ordering::SeqCst) {
-                held.wait();
-            }
-        });
-    }
+    let (gate, id) = (Gate::new(), vod.id);
+    // Its "over", sent on the queue's thread as the job ends.
+    app.holds_sent("video-progress", move |v| v["id"] == id && v["progress"].is_null(), &gate);
     keep_video(&app, vod.id);
     gate.reached();
     app.invoke("delete_video", json!({ "id": vod.id })).unwrap();

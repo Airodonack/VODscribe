@@ -7,9 +7,7 @@
 //! what it says the app does and cites where that's said.
 //!
 //! Every read of something the page must have been told waits for it
-//! (`told`): the page's events are sent from the receiving threads and the
-//! jobs list's at once, and one sent while another is being heard reaches
-//! the listeners a moment later.
+//! (`told`): the page's events are sent from the receiving threads.
 //!
 //! Elsewhere: the start's tidying of a quit's part files, the folders an
 //! archive manager saved into and a file it can't add (tests/start.rs
@@ -22,14 +20,11 @@
 //! given nothing on Linux (testkit/tests.rs `a_drop_given_nothing_is_told_to_the_page`).
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use tauri::{Listener, Manager};
 use vodscribe_core::db::Vod;
-use vodscribe_core::testkit::{Media, eventually};
+use vodscribe_core::testkit::{Gate, Media, eventually};
 
-use crate::AppState;
 use crate::testkit::{Folder, Giving, TestApp};
 
 /// What the page has heard of `event`, once it has heard it `n` times:
@@ -163,14 +158,9 @@ fn a_file_received_whole_is_added_as_a_vod_kept_in_the_library_and_opened() {
 #[test]
 fn a_file_being_received_is_listed_with_the_jobs_till_it_is_opened() {
     let app = TestApp::new();
-    // What's being received as the page hears it's to open it.
-    let listed_when_opened: Arc<Mutex<Option<usize>>> = Arc::default();
-    {
-        let (handle, listed) = (app.handle().clone(), listed_when_opened.clone());
-        app.handle().listen_any("received", move |_| {
-            *listed.lock().unwrap() = Some(handle.state::<AppState>().receives.listed().len());
-        });
-    }
+    // Held as the page is told to open it.
+    let opening = Gate::new();
+    app.holds_sent("received", |_| true, &opening);
     let media = Media::video(60.0).to_bytes();
     let mut file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
     file.give(&media[..4]).unwrap();
@@ -183,9 +173,10 @@ fn a_file_being_received_is_listed_with_the_jobs_till_it_is_opened() {
     // The page hears the list's news too, as it changes.
     eventually("the page told it's listed", || app.heard("jobs").last() == Some(&listed));
     give_whole(file, &media[4..]);
+    opening.reached();
+    assert_eq!(jobs(&app), json!([]), "still listed as the page opened it");
+    opening.open();
     opened(&app, 1);
-    assert_eq!(*listed_when_opened.lock().unwrap(), Some(0), "still listed as the page opened it");
-    assert_eq!(jobs(&app), json!([]));
     eventually("the page told it's off the list", || app.heard("jobs").last() == Some(&json!([])));
 }
 

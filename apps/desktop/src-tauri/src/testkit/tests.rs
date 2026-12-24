@@ -76,6 +76,34 @@ fn an_event_sent_while_another_is_being_heard_is_heard_once_sent() {
     assert_eq!(heard, (true, vec![json!({ "id": 1 }), json!({ "id": 2 })]));
 }
 
+/// A send held (`TestApp::holds_sent`) is heard, its sender waiting till the
+/// gate opens; only the first the test asks for, and others are sent
+/// meanwhile. A test that fails with one held ends.
+#[test]
+fn a_send_held_is_heard_and_its_sender_waits() {
+    let app = TestApp::new();
+    let gate = Gate::new();
+    app.holds_sent("vod", |vod| vod["id"] == 2, &gate);
+    crate::page::emit(app.handle(), "vod", json!({ "id": 1 }));
+    let handle = app.handle().clone();
+    let sending = std::thread::spawn(move || crate::page::emit(&handle, "vod", json!({ "id": 2 })));
+    gate.reached();
+    crate::page::emit(app.handle(), "vod", json!({ "id": 2 }));
+    assert_eq!(app.heard("vod"), [json!({ "id": 1 }), json!({ "id": 2 }), json!({ "id": 2 })]);
+    assert!(!sending.is_finished(), "its sender went on");
+    gate.open();
+    sending.join().unwrap();
+    ends_failed(|| {
+        let app = TestApp::new();
+        let vod = app.add_site_vod("rumble", "v1", "A talk", 60.0);
+        let over = Gate::new();
+        app.holds_sent("video-progress", |v| v["progress"].is_null(), &over);
+        app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+        over.reached();
+        panic!("a test failing while a send is held");
+    });
+}
+
 /// How much of the disk the file at `path` takes, in bytes.
 fn room_taken(path: &std::path::Path) -> u64 {
     #[cfg(unix)]

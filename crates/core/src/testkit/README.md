@@ -53,7 +53,7 @@ assert_eq!(media.cut_from.unwrap().0, vod.source_path.unwrap());
 - `make_clip` makes a clip and waits for its file; `add_clip` only asks for it, and `made` waits.
 - `clips`, `clip` and `db` tell what the library has.
 - `invoke("cancel_job", json!({ "kind": "clip", "id": id }))` calls a command as the page does, with its arguments in camelCase; `invoke_bytes` for one that answers in bytes (`player_still`). Call the command's Rust function through `app.run(...)` when the test needs its typed answer.
-- `heard("clip")` gives the events the app has sent the page, in order: each is there once its send returns, so one sent from a thread of the app's own is waited for (`eventually`).
+- `heard("clip")` gives the events the app has sent the page, in order: each is there once its send returns, so one sent from a thread of the app's own is waited for (`eventually`). Read these, not a Tauri listener: one can hear an event late, when another is being heard as it's sent.
 - `desktop()` tells what the file manager was asked to show or open.
 - `quit()` quits as closing the window does (lib.rs `quit`, which stops what this test's app started and nothing of another test's), and `kill()` ends the app as if it were killed. Each gives back its `Folder`, and `TestApp::on(folder)` starts the app on it again, as after that quit: the start's own steps (lib.rs `open_at_start`: the library opened and settled), its tidying, then the queues taking up what was left, the storyboards' sweep among them.
 - `TestApp::on(folder)` starts on any library: one that won't open starts on the recovery screen, with no state but `library_problem`'s, and one it can't read in full starts saying what didn't (`invoke("not_started")`).
@@ -73,6 +73,7 @@ assert_eq!(media.cut_from.unwrap().0, vod.source_path.unwrap());
 - `folder.holds_sweeps(&gate)`, before `TestApp::on(folder)`: that start's storyboards' sweep waits at the gate once it has read the library's VODs, before it goes through the storyboards, and `on` returns with it held, so a VOD can be added meanwhile.
 - `holds_gone_looks(&gate)` holds the forgetting of clips whose files went once it has looked at their files, before it takes the library.
 - `holds_plans(&gate)` holds each plan of an edit the page asks for once it's worked out, before it's played.
+- `holds_sent("received", |_| true, &gate)` holds the next such event the closure says yes to at the gate as it's sent, once: heard, its sender not yet gone on.
 - `holds_searches(&gate)` holds each search once it's asked, before it has its connection, so a search typed after it can go first.
 - `holds_settings_reads(&gate)` holds a read of an unreadable settings file before it sets the file aside, and `holds_settings_saves(&gate)` each save before its turn.
 - Each `holds_…` takes the place of the gate it held at before: `Gate::opened()` holds no more.
