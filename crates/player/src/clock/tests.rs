@@ -118,3 +118,17 @@ fn a_closed_player_waits_for_no_frame() {
     eventually("nothing left of it", || inner.strong_count() == 0);
     assert!(!preview.join().unwrap(), "and no frame previewed");
 }
+
+/// A timeline made longer just as the old one's end is reached plays on from
+/// there, not ended at the new end with what was added unplayed (clock.rs
+/// `end`: "Made longer just then, it plays on from there").
+#[test]
+fn a_timeline_made_longer_as_it_ends_plays_on() {
+    let gap = |at: f64| Stretch { at, length: 1.0, piece_id: None, source: None, from: 0.0, sound: None };
+    let player = Player::open(Path::new("ffmpeg"), Timeline::from_stretches(vec![gap(0.0), gap(1.0)])).unwrap();
+    let epoch = player.inner.state.lock().unwrap().epoch;
+    // Its thread came to the end of the first alone.
+    end(&player.inner, epoch, 1.0);
+    let s = player.inner.state.lock().unwrap();
+    assert_eq!((s.at, s.ended, s.epoch), (1.0, false, epoch + 1));
+}

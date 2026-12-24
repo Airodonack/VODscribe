@@ -1036,8 +1036,12 @@ fn run(inner: &Inner) {
             // Nothing to play (an edit emptied): no frame shows. Then wait
             // for a timeline, or to quit.
             show_nothing(inner);
+            let empty = |_: &mut State| {
+                let none = inner.timeline.lock().unwrap().stretches().is_empty();
+                none && !inner.quit.load(Ordering::Acquire)
+            };
             let s = inner.state.lock().unwrap();
-            let _ = inner.wake.wait_timeout(s, Duration::from_millis(100));
+            drop(inner.wake.wait_while(s, empty).unwrap());
             continue;
         };
         let epoch = walk.epoch;
@@ -1046,7 +1050,7 @@ fn run(inner: &Inner) {
         // The picture fell too far behind, and was taken on ahead of the time
         // (`BEHIND`); how long a decoder has taken to give its first frame.
         let (mut skipped, mut lead) = (false, LEAD.0);
-        loop {
+        let reached = loop {
             let stretch = walk.stretch().clone();
             let picture = stretch.source.as_ref().and_then(|s| inner.info(&s.path)?.picture);
             if first && inner.land(epoch) {
@@ -1065,7 +1069,7 @@ fn run(inner: &Inner) {
                     continue 'start;
                 }
                 if walk.advance(inner).is_none() {
-                    break;
+                    break stretch.end();
                 }
                 first = false;
                 continue;
@@ -1160,11 +1164,11 @@ fn run(inner: &Inner) {
                 continue 'start;
             }
             if walk.advance(inner).is_none() {
-                break;
+                break stretch.end();
             }
             first = false;
-        }
-        end(inner, epoch);
+        };
+        end(inner, epoch, reached);
     }
 }
 
@@ -1329,14 +1333,21 @@ fn show(inner: &Inner, frame: Arc<Frame>, time: f64) {
     }
 }
 
-/// The timeline of epoch `epoch` ended: the time stays at its end, paused,
-/// until a seek, a new timeline or quitting.
-fn end(inner: &Inner, epoch: u64) {
+/// The timeline of epoch `epoch` ended, at `reached`: the time stays at its
+/// end, paused, until a seek, a new timeline or quitting. Made longer just
+/// then, it plays on from there.
+fn end(inner: &Inner, epoch: u64, reached: f64) {
     let mut s = inner.state.lock().unwrap();
     if s.epoch != epoch {
         return;
     }
-    s.at = inner.duration();
+    let duration = inner.duration();
+    if duration > reached + 1e-6 {
+        s.restart(reached);
+        inner.wake.notify_all();
+        return;
+    }
+    s.at = duration;
     s.playing = false;
     s.sound = None;
     s.ended = true;
@@ -1604,10 +1615,10 @@ fn still_playing(inner: &Inner, out: &Output, epoch: u64, started: bool) -> bool
 
 /// Lets the sound queued out, if the picture's ready, and the time follows
 /// it from now (told as `Event::Running`); whether it did, or None if it's
-/// no longer epoch `epoch`.
+/// no longer epoch `epoch`, or paused.
 fn let_out(inner: &Inner, out: &Output, epoch: u64, rate: u32) -> Option<bool> {
     let mut s = inner.state.lock().unwrap();
-    if s.epoch != epoch {
+    if s.epoch != epoch || !s.playing {
         return None;
     }
     if !s.ready {
