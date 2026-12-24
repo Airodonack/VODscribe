@@ -10,8 +10,8 @@
 //!
 //! The surface takes no input (an empty input region), so clicks, the
 //! pointer and the wheel go to the page under it. It's made on the main
-//! thread when a box is first set (and the window is on screen), dropped
-//! when the box goes, and painted from any thread.
+//! thread when a box is first set (and the window is on screen), taken off
+//! the screen while there's no box, and painted from any thread.
 //!
 //! It goes before the window does (`attach` drops it as the anchor is
 //! unrealized), and for good before the program ends (`close`). The player's
@@ -56,16 +56,17 @@ struct Inner {
     rect: Option<Rect>,
     /// The page when it measured `rect`, if it said.
     measured_in: Option<View>,
-    /// Where the surface is, in the window's surface.
+    /// Where the surface is, in the window's surface; none without a box.
     placed: Option<Place>,
-    /// Taken off the screen, as it would cover the whole window (Wayland:
-    /// `Inner::keep_window_clear`); shown again when placed where it doesn't.
+    /// Taken off the screen (`Inner::hide`): there's no box, or it would
+    /// cover the whole window (`Inner::keep_window_clear`).
     hidden: bool,
     /// Under the window's surface, not over it (Wayland only).
     under: bool,
     frame: Option<Arc<Frame>>,
     overlay: Option<Arc<Overlay>>,
-    /// The surface and its drawing, while there's a box (and the window is shown).
+    /// The surface and its drawing, from the first box on, while the window
+    /// is shown.
     drawn: Option<Drawn>,
     /// The surface's size in pixels.
     size: (u32, u32),
@@ -97,12 +98,10 @@ impl Screen {
         // A box set before the window was on screen is placed once it is.
         let again = screen.clone();
         anchor.connect_map(move |_| {
-            again.place_soon();
+            // The window has its surface once this is over.
+            let again = again.clone();
+            glib::idle_add_local_once(move || again.place_soon());
         });
-        // The surface is a child of the window's: it goes, under the lock,
-        // before the window's does (the window closed), so a paint from the
-        // player's thread never draws into a surface whose parent is gone.
-        // Mapped again, it's made again.
         // The page's view resized (the window did): placed again, so a box
         // left out for the size the view had (`Inner::place`) goes in once
         // the view has it, and a surface left over the whole window goes.
@@ -114,8 +113,17 @@ impl Screen {
                 inner.drawn = None;
             }
         });
+        // The surface is a child of the window's: it goes, under the lock,
+        // before the window's does (the window closed), so a paint from the
+        // player's thread never draws into a surface whose parent is gone.
+        // Mapped again, it's made again.
         let gone = screen.clone();
         anchor.connect_unrealize(move |_| {
+            gone.inner.lock().unwrap().drawn = None;
+        });
+        // Under Wayland GDK's hidden window loses its surface too.
+        let gone = screen.clone();
+        anchor.connect_unmap(move |_| {
             gone.inner.lock().unwrap().drawn = None;
         });
         screen
@@ -218,7 +226,11 @@ impl Inner {
     /// Puts the surface where the box is (on the main thread).
     fn place(&mut self, anchor: &gtk::Widget) -> Result<()> {
         let Some(rect) = self.rect.filter(|r| r.width >= 1.0 && r.height >= 1.0 && !self.closed) else {
-            self.drawn = None;
+            // Kept for the next box, off the screen: making one takes a GPU's
+            // driver up to half a second, with the window standing still, and
+            // the box goes and comes back with each dialog over it.
+            self.placed = None;
+            self.hide(true);
             return Ok(());
         };
         if !anchor.is_mapped() {
@@ -245,6 +257,7 @@ impl Inner {
         // toplevel are its surface's (decorations and shadow included).
         let at = anchor.translate_coordinates(&toplevel, 0, 0).context("the anchor isn't in its window")?;
         let mut place = Place::of(rect, zoom, at, scale);
+        let kept = self.drawn.is_some();
         match self.drawn.as_mut() {
             Some(drawn) => drawn.native.place(place),
             None => {
@@ -269,8 +282,15 @@ impl Inner {
             toplevel.queue_draw();
         }
         self.size = ((place.width * place.scale) as u32, (place.height * place.scale) as u32);
-        self.paint();
-        Ok(())
+        match self.draw() {
+            // Made before the GPU was lost, as its driver restarting does:
+            // once more with one made now.
+            Err(e) if kept => {
+                say(format!("The player's screen is made anew: {e:#}"));
+                self.place(anchor)
+            }
+            drew => drew,
+        }
     }
 
     /// Under Wayland, takes the surface off the screen while it would cover
@@ -280,38 +300,57 @@ impl Inner {
     /// picture stayed over the screen, cropped, without the controls, or
     /// filled the window when full screen was left.
     fn keep_window_clear(&mut self, toplevel: &gtk::Widget) {
-        let Some(Native::Wayland(w)) = self.drawn.as_ref().map(|d| &d.native) else { return };
+        // Nowhere, it's off the screen already.
+        let Some(p) = self.placed else { return };
         let (width, height) = (toplevel.allocated_width(), toplevel.allocated_height());
-        let covers =
-            self.placed.is_some_and(|p| p.x <= 0 && p.y <= 0 && p.x + p.width >= width && p.y + p.height >= height);
-        if covers && !self.hidden {
-            w.hide();
-        }
-        // Shown again by its next paint.
-        self.hidden = covers;
+        let covers = matches!(self.drawn, Some(Drawn { native: Native::Wayland(_), .. }))
+            && p.x <= 0
+            && p.y <= 0
+            && p.x + p.width >= width
+            && p.y + p.height >= height;
+        self.hide(covers);
     }
 
-    fn paint(&mut self) {
-        if self.hidden {
-            return;
+    /// Takes the surface off the screen, or lets it back there with its next
+    /// paint. Off the screen, nothing is painted on it.
+    fn hide(&mut self, hidden: bool) {
+        if let Some(drawn) = &self.drawn
+            && hidden != self.hidden
+        {
+            if hidden { drawn.native.hide() } else { drawn.native.show() }
         }
-        let Some(drawn) = self.drawn.as_mut() else { return };
+        self.hidden = hidden;
+    }
+
+    /// Draws what's to show now.
+    fn paint(&mut self) {
+        if let Err(e) = self.draw() {
+            // Nothing shows in the box till it's next placed, when the
+            // surface is made anew.
+            say(format!("The player's screen couldn't draw: {e:#}"));
+        }
+    }
+
+    /// As `paint`; an error if the GPU can't any more, with the surface gone.
+    fn draw(&mut self) -> Result<()> {
+        if self.hidden {
+            return Ok(());
+        }
+        let Some(drawn) = self.drawn.as_mut() else { return Ok(()) };
         let began = std::time::Instant::now();
         // Device pixels to the page's CSS pixels.
         let scale = self.placed.map_or(1.0, |p| p.scale as f64 * p.zoom);
         let overlay = self.overlay.as_deref().map(|o| (o, scale));
         let drew = drawn.paint(self.size, self.frame.as_deref(), overlay);
         if let Err(e) = drew {
-            // Nothing shows in the box till it's next placed, when the
-            // surface is made anew.
-            say(format!("The player's screen couldn't draw: {e:#}"));
             if let Some(drawn) = self.drawn.take() {
                 drawn.abandon();
             }
-            return;
+            return Err(e);
         }
         self.painted.0 += 1;
         self.painted.1 += began.elapsed();
+        Ok(())
     }
 }
 
@@ -488,6 +527,15 @@ impl Native {
         match self {
             Native::Wayland(w) => w.hide(),
             Native::X11(x) => x.map(false),
+        }
+    }
+
+    /// Back on it.
+    fn show(&self) {
+        match self {
+            // The next frame drawn on it shows it.
+            Native::Wayland(_) => {}
+            Native::X11(x) => x.map(true),
         }
     }
 }
