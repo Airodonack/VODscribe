@@ -513,7 +513,7 @@
             This copy gets its updates from {updates.from}, so VODscribe doesn't check for them.
           </p>
         {:else}
-          <p class="muted hint">VODscribe checks once a day, and asks before installing anything.</p>
+          <p class="muted hint">VODscribe checks at every start and once a day, and asks before installing anything.</p>
           {#if updates.available}
             <button class="primary" onclick={() => updates.install()} disabled={updates.installing}>
               {updates.installing ? "Updating…" : `Update to ${updates.available.version} and restart`}

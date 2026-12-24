@@ -83,8 +83,8 @@
       checked against a known fingerprint before it's used.
     </li>
     <li>
-      <strong>Check for updates.</strong> Once a day it fetches a small file from dl.vodscribe.com that names the latest version.
-      Updates install only when you say so, and only if they're signed with VODscribe's key.
+      <strong>Check for updates.</strong> At every start and once a day it fetches a small file from dl.vodscribe.com that
+      names the latest version. Updates install only when you say so, and only if they're signed with VODscribe's key.
     </li>
   </ul>
   <p>
