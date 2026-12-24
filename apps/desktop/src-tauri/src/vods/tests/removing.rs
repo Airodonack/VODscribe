@@ -404,6 +404,30 @@ fn removed_anyway_the_pieces_other_clips_have_of_it_are_holes() {
     assert_eq!((&pieces[0]["vod_id"], &pieces[0]["hole"]), (&json!(vod.id), &json!(true)));
 }
 
+/// Delete fetched video, pressed as a stretch only a clip of an edit's clip
+/// bar uses is kept from a VOD being removed with its video, leaves the
+/// footage it's made from (vods.rs `realize_all`: "Its footage stays till
+/// every stretch is made, though no edit uses it (a clip's)").
+#[test]
+fn delete_fetched_video_leaves_the_footage_a_stretch_is_being_kept_from() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let (edit, piece) = an_edit(&app, vod.id, 40.0, 50.0);
+    let made = app.invoke("add_edit_clip", json!({ "editId": edit, "from": 0.0, "to": 10.0 })).unwrap();
+    app.made(made["id"].as_i64().unwrap());
+    // The clip alone uses the VOD now, its own file made.
+    app.db().remove_piece(piece).unwrap();
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    let removing = removing_with_video(&app, vod.id);
+    halfway.reached();
+    app.invoke("clear_footage", json!({})).unwrap();
+    let left = vodscribe_core::footage::sections(&app.paths().source_footage(), vod.id).len();
+    halfway.open();
+    assert_eq!(removing.join().unwrap(), Ok(None));
+    assert_eq!(left, 1, "the footage went as it was read");
+}
+
 /// A stretch being kept from a VOD removed with its video, whose piece is
 /// changed meanwhile, is made again as it is now (vods.rs `realize`:
 /// "Made from the clip at one revision and moved against it: if the clip

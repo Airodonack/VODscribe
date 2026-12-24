@@ -566,6 +566,8 @@ fn realize_all(app: &AppHandle, id: i64) -> anyhow::Result<()> {
     let state = app.state::<AppState>();
     let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).context(worker::NO_FFMPEG)?;
     let stop = AtomicBool::new(false);
+    // Its footage stays till every stretch is made, though no edit uses it (a clip's).
+    let _using = crate::footage::using(app, id);
     loop {
         // Each realized piece leaves the list.
         let Some(piece) = state.db.lock().unwrap().pieces_using(id)?.first().map(|p| p.id) else { return Ok(()) };

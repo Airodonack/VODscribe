@@ -162,6 +162,118 @@ fn delete_fetched_video_deletes_at_once_what_edits_dont_use() {
     assert_eq!(footage_bytes(&app), std::fs::metadata(&used).unwrap().len(), "takes what's kept");
 }
 
+/// Delete fetched video leaves what clips are made from: the footage of the
+/// one being made and of the one waiting, so they're made though the site no
+/// longer has the VOD; once they are, it goes (footage.rs `tidy`: "Not those
+/// a clip being made, or waiting to be, is made from").
+#[test]
+fn delete_fetched_video_leaves_what_clips_are_made_from_till_they_are() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let paths = app.paths();
+    section(&paths, vod.id, (70.0, 160.0), Duration::ZERO);
+    section(&paths, vod.id, (300.0, 400.0), Duration::ZERO);
+    section(&paths, vod.id, (500.0, 560.0), Duration::ZERO);
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    let making = app.add_clip(vod.id, "1:40", "1:50").unwrap();
+    let waiting = app.add_clip(vod.id, "5:20", "5:30").unwrap();
+    halfway.reached();
+    app.yt_dlp.refuses(&vod.info.url);
+    clear_footage(&app);
+    let mut left = sections_of(&app, vod.id);
+    left.sort_by(|a, b| a.0.total_cmp(&b.0));
+    halfway.open();
+    for clip in [making, waiting] {
+        let clip = app.made(clip.id);
+        assert_eq!((clip.status, clip.error.as_deref()), (ClipStatus::Ready, None), "clip at {}", clip.start);
+    }
+    assert_eq!(left, [(70.0, 160.0), (300.0, 400.0)], "the clips' kept, the rest gone");
+    clear_footage(&app);
+    assert_eq!(sections_of(&app, vod.id), [], "kept once its clips were made");
+}
+
+/// A piece whose times can't be read keeps all of its VOD's footage, since
+/// it may use any of it, and another VOD's goes as ever (core edits.rs
+/// `Db::piece_ranges`: "a piece whose times can't be read is all of its
+/// VOD").
+#[test]
+fn a_piece_that_cant_be_read_keeps_its_vods_footage_only() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let other = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    app.edit_of(&[(vod.id, 100.0, 130.0)]);
+    section(&app.paths(), vod.id, (70.0, 160.0), Duration::ZERO);
+    section(&app.paths(), other.id, (0.0, 60.0), Duration::ZERO);
+    let beside = vodscribe_core::testkit::library::beside(&app.paths().db());
+    beside
+        .execute(
+            "UPDATE items SET start = 'later' WHERE vod_id = ?1 AND kind = 'piece'
+               AND clip_id IN (SELECT id FROM clips WHERE whole_of IS NULL)",
+            [vod.id],
+        )
+        .unwrap();
+    clear_footage(&app);
+    assert_eq!(sections_of(&app, vod.id), [(70.0, 160.0)], "the edit's footage was deleted");
+    assert_eq!(sections_of(&app, other.id), [], "another VOD's was kept");
+}
+
+/// A library that can't say what edits use (as one a later version changed)
+/// has none of its footage deleted, as what an edit uses may be the only
+/// copy left, and Delete fetched video says so (footage.rs `clear_footage`:
+/// "an error if the library can't say what that is, and nothing's deleted").
+#[test]
+fn a_library_that_cant_say_what_edits_use_loses_no_footage_and_says_so() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    app.edit_of(&[(vod.id, 100.0, 130.0)]);
+    section(&app.paths(), vod.id, (70.0, 160.0), Duration::ZERO);
+    let beside = vodscribe_core::testkit::library::beside(&app.paths().db());
+    beside.execute_batch("ALTER TABLE items RENAME COLUMN start TO begins").unwrap();
+    let answer = app.invoke("clear_footage", json!({}));
+    assert_eq!(sections_of(&app, vod.id), [(70.0, 160.0)], "the edit's footage was deleted");
+    assert!(answer.is_err_and(|e| e.as_str().is_some_and(|e| e.contains("wasn't deleted"))), "nothing said");
+}
+
+/// The section a wanted video is to be kept from stays, though its download
+/// hasn't begun again since a quit (footage.rs `tidy`: "nor those of a VOD
+/// whose video is wanted, which may be about to be kept from one").
+#[test]
+fn the_footage_of_a_vod_whose_video_is_wanted_stays() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("rumble", "r1", "A talk", 60.0);
+    section(&app.paths(), vod.id, (0.0, 60.0), Duration::ZERO);
+    app.db().set_video_wanted(vod.id, Some(720)).unwrap();
+    clear_footage(&app);
+    assert_eq!(sections_of(&app, vod.id), [(0.0, 60.0)], "the section was deleted");
+    app.db().set_video_wanted(vod.id, None).unwrap();
+    clear_footage(&app);
+    assert_eq!(sections_of(&app, vod.id), []);
+}
+
+/// What a tidying cut short by a quit had still to delete goes at the start,
+/// and nothing else in the folder does, however like it it's named
+/// (core footage.rs `delete_left_aside`: "plain files named exactly as it
+/// names a section's, and nothing else").
+#[test]
+fn at_the_start_what_a_tidying_left_goes_and_nothing_else() {
+    let app = TestApp::new();
+    let folder = app.quit();
+    let dir = folder.paths().source_footage();
+    std::fs::create_dir_all(&dir).unwrap();
+    let left = dir.join(format!("{}.part.gone", footage::section_stem(7, 0.0, 60.0)));
+    let others = ["holiday.part.gone", "7-0-60000.part.gone.txt", "7-0-060000.part.gone", "notes.txt"]
+        .map(|name| dir.join(name));
+    for path in others.iter().chain([&left]) {
+        std::fs::write(path, b"x").unwrap();
+    }
+    let app = TestApp::on(folder);
+    eventually("what was left gone", || !left.exists());
+    clear_footage(&app);
+    let gone: Vec<_> = others.iter().filter(|p| !p.exists()).collect();
+    assert!(gone.is_empty(), "not the app's to delete: {gone:?}");
+}
+
 /// Fetched video deleted is fetched again when a clip needs it (CHANGELOG.md,
 /// 0.5.0: "and fetched again if a clip needs it later").
 #[test]

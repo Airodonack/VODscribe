@@ -321,6 +321,8 @@ fn stream_then_keep(
     let ffmpeg = tools::find_ffmpeg(&paths.bin()).context(crate::worker::NO_FFMPEG)?;
     let playable = Playable::load(&paths.playable());
     let selector = playable.selector(height);
+    // The section stays till it's kept as the VOD's video.
+    let _using = crate::footage::using(app, vod.id);
     crate::footage::ensure_as(app, vod.id, (0.0, duration), Some(&selector), stop, &|p| report(p * 0.95))?;
     let section = {
         let db = state.db.lock().unwrap();

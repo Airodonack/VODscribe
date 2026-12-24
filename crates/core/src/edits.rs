@@ -1593,14 +1593,41 @@ impl Db {
     /// Every piece of every edit (listed clips other than VODs' own), as
     /// (VOD, start, end) in seconds: the footage edits use, kept however old.
     /// Not snippets': once made, a snippet's own file is its stretch's footage.
+    /// More than it uses rather than less: a piece whose times can't be read
+    /// is all of its VOD, one whose end isn't known goes on for good.
     pub fn piece_ranges(&self) -> Result<Vec<(i64, f64, f64)>> {
+        self.ranges_in("SELECT id FROM clips WHERE position IS NOT NULL AND whole_of IS NULL")
+    }
+
+    /// Every piece of every snippet whose file is being made or still to be,
+    /// as `piece_ranges` gives edits': the footage they're made from, kept
+    /// till they are.
+    pub fn unmade_ranges(&self) -> Result<Vec<(i64, f64, f64)>> {
+        self.ranges_in(
+            "SELECT c.id FROM clips c JOIN renders r ON r.clip_id = c.id
+             WHERE c.bar_of IS NOT NULL AND r.status IN ('waiting', 'cutting')",
+        )
+    }
+
+    /// The pieces of the clips `clips` (a query) finds, as (VOD, start, end) in seconds.
+    fn ranges_in(&self, clips: &str) -> Result<Vec<(i64, f64, f64)>> {
         let sql = format!(
-            "SELECT {PIECE_COLUMNS} FROM items WHERE kind = 'piece'
-               AND clip_id IN (SELECT id FROM clips WHERE position IS NOT NULL AND whole_of IS NULL)"
+            "SELECT i.vod_id, i.start, coalesce(i.end, -1), v.duration FROM items i LEFT JOIN vods v ON v.id = i.vod_id
+             WHERE i.kind = 'piece' AND i.clip_id IN ({clips}) ORDER BY i.id"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows: Vec<PieceRow> = stmt.query_map([], piece_from_row)?.collect::<rusqlite::Result<_>>()?;
-        rows.into_iter().map(|p| Ok((p.vod_id, p.start.seconds(), self.piece_end(&p)?))).collect()
+        let rows = stmt.query_map([], |r| {
+            let vod: i64 = r.get(0)?;
+            let (start, end): (rusqlite::Result<i64>, rusqlite::Result<i64>) = (r.get(1), r.get(2));
+            let (Ok(start), Ok(end)) = (start, end) else { return Ok((vod, 0.0, f64::INFINITY)) };
+            let end = match end {
+                // Its VOD's end.
+                -1 => r.get::<_, Option<f64>>(3).ok().flatten().unwrap_or(f64::INFINITY),
+                end => Flicks(end).seconds(),
+            };
+            Ok((vod, Flicks(start).seconds(), end))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The clip piece `id` is in, if it's there.

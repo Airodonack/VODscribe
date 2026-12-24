@@ -132,6 +132,23 @@ fn tidying_keeps_the_newest_within_the_cap() {
     assert_eq!(left, [false, false, true], "too old, then over the cap");
 }
 
+/// Tidying takes a section out of use at once and leaves its deletion to the
+/// caller: found no more, its file is there under the name given back, which
+/// removing its VOD still deletes (footage.rs `tidy`: "Each is only renamed
+/// ... returns them, for the caller to delete").
+#[test]
+fn tidying_takes_sections_out_of_use_for_the_caller_to_delete() {
+    let dir = crate::TempDir::new("footage-tidy-aside");
+    let name = section_stem(7, 0.0, 60.0);
+    fs::write(dir.join(format!("{name}.mkv")), b"x").unwrap();
+    let gone = tidy(&dir, Duration::ZERO, 0, |_| false);
+    assert_eq!(gone, [dir.join(format!("{name}.part.gone"))]);
+    assert!(gone[0].exists(), "deleted already");
+    assert_eq!(sections(&dir, 7), []);
+    remove(&dir, 7);
+    assert!(!gone[0].exists());
+}
+
 /// Tidying never removes what an edit uses (footage.rs `tidy`: "never
 /// those `kept` says to keep (footage an edit uses: its site may not have
 /// the VOD any more)").

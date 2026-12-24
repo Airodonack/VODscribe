@@ -226,12 +226,22 @@ pub fn remove(dir: &Path, vod_id: i64) {
     }
 }
 
-/// Removes files in `dir` not used for `max_age` (`touch`), then the least recently
-/// used until they take at most `max_bytes` (the app passes no limit, or 0
-/// to remove all at once); never those `kept` says to keep (footage an edit
-/// uses: its site may not have the VOD any more).
-pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) -> bool) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+/// Takes out of use the files in `dir` not used for `max_age` (`touch`), then the
+/// least recently used until they take at most `max_bytes` (the app passes no
+/// limit, or 0 to remove all at once); never those `kept` says to keep (footage
+/// an edit uses: its site may not have the VOD any more). Each is only renamed
+/// (`<stem>.part.gone`, which nothing looks for), quick however big it is;
+/// returns them, for the caller to delete. One that can't be renamed (open on
+/// Windows) stays as it is.
+pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut gone = Vec::new();
+    let mut set_aside = |path: &Path| {
+        let aside = path.with_extension(ASIDE);
+        if fs::rename(path, &aside).is_ok() {
+            gone.push(aside);
+        }
+    };
     let mut files: Vec<(PathBuf, SystemTime, u64)> = entries
         .flatten()
         .filter_map(|e| {
@@ -246,7 +256,7 @@ pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) 
     files.retain(|(path, used, _)| {
         let old = now.duration_since(*used).unwrap_or_default() > max_age;
         if old {
-            let _ = fs::remove_file(path);
+            set_aside(path);
         }
         !old
     });
@@ -255,7 +265,28 @@ pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) 
     for (path, _, size) in files {
         total += size;
         if total > max_bytes {
-            let _ = fs::remove_file(path);
+            set_aside(&path);
+        }
+    }
+    gone
+}
+
+/// What a section `tidy` takes out of use has after its stem.
+const ASIDE: &str = "part.gone";
+
+/// Deletes the sections in `dir` that `tidy` took out of use and a quit or a
+/// crash left undeleted: plain files named exactly as it names a section's,
+/// and nothing else.
+pub fn delete_left_aside(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let named = section_of(&entry.path()).is_some_and(|(vod_id, from, to)| {
+            let name = format!("{}.{ASIDE}", section_stem(vod_id, from, to));
+            entry.file_name().to_str().is_some_and(|n| n == name)
+        });
+        // (Not a link: `file_type` doesn't follow one.)
+        if named && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(entry.path());
         }
     }
 }

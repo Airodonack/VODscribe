@@ -1295,6 +1295,24 @@ fn undo_leaves_out_pieces_of_a_vod_deleted_since() {
 
 // The VODs edits use.
 
+/// The footage of snippets still to be made is known apart from edits', till
+/// each is made or fails; an edit's isn't among it, made or not (edits.rs
+/// `Db::unmade_ranges`: "Every piece of every snippet whose file is being
+/// made or still to be").
+#[test]
+fn the_footage_of_snippets_still_to_be_made_is_known() {
+    let (db, vod, edit) = with_edit();
+    db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
+    let waiting = db.add_clip(vod, 1.0, 2.0, "s", true).unwrap().id;
+    let making = db.add_clip(vod, 3.0, 4.0, "t", false).unwrap().id;
+    db.set_edit_render(making, ClipStatus::Cutting, None, None, None).unwrap();
+    assert_eq!(db.unmade_ranges().unwrap(), [(vod, 1.0, 2.0), (vod, 3.0, 4.0)]);
+    let file = db.files().clip_file(making, "mp4");
+    db.set_edit_render(making, ClipStatus::Ready, Some(&file.to_string_lossy()), None, None).unwrap();
+    db.set_edit_render(waiting, ClipStatus::Error, None, Some("no"), None).unwrap();
+    assert_eq!(db.unmade_ranges().unwrap(), []);
+}
+
 /// A VOD is a source while any piece of any clip uses it, its own clip's
 /// included; out of the list, it's a source only until nothing does; added
 /// back, it's the same VOD listed again (edits.rs `Db::uses`: "How many

@@ -3,7 +3,7 @@
 //! that edits need, into the app's data (`footage/`), telling the page how far each is (`footage-progress`)
 //! and when it's in (`footage`). What's in of the one downloading plays
 //! already (`footage::Growing`). Sections no edit uses go about an hour after
-//! their last use (`tidy`).
+//! their last use (`tidy`), but never while something is made from them.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -52,6 +52,9 @@ pub(crate) struct Footage {
     current: Mutex<Option<(Ask, Arc<AtomicBool>)>>,
     /// The section downloading, and how far it's in.
     growing: Mutex<Option<Growing>>,
+    /// The VODs whose sections something reads outside the clips' queue
+    /// (`using`), once for each: `tidy` leaves theirs.
+    using: Mutex<Vec<i64>>,
     /// Ended (`close`): its threads stop; the tidying waits on `ended`.
     closed: Mutex<bool>,
     ended: Condvar,
@@ -116,16 +119,67 @@ pub(crate) fn find(app: &AppHandle, db: &Db, vod_id: i64, start: f64, end: f64) 
     })
 }
 
+/// Keeps VOD `vod_id`'s sections from `tidy` till it's dropped: for what's
+/// made from them outside the clips' queue. Taken before its footage is
+/// looked for (`find`).
+pub(crate) fn using(app: &AppHandle, vod_id: i64) -> Using {
+    app.state::<AppState>().footage.using.lock().unwrap().push(vod_id);
+    Using { app: app.clone(), vod_id }
+}
+
+/// A use of a VOD's sections, till it's dropped (`using`).
+pub(crate) struct Using {
+    app: AppHandle,
+    vod_id: i64,
+}
+
+impl Drop for Using {
+    fn drop(&mut self) {
+        let state = self.app.state::<AppState>();
+        let mut using = state.footage.using.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = using.iter().position(|&v| v == self.vod_id) {
+            using.swap_remove(at);
+        }
+    }
+}
+
 /// Deletes the sections no edit uses (its site may not have the VOD any
-/// more) once unused for `UNUSED_FOR`, or all of them if `now`.
-fn tidy(app: &AppHandle, now: bool) {
+/// more) once unused for `UNUSED_FOR`, or all of them if `now`. Not those a
+/// clip being made, or waiting to be, is made from (`Db::unmade_ranges`),
+/// nor those in use elsewhere (`using`), nor those of a VOD whose video is
+/// wanted, which may be about to be kept from one. An error, and none
+/// deleted, if the library can't say what's used: an edit's may be the only
+/// copy left. A file that's no section isn't touched.
+fn tidy(app: &AppHandle, now: bool) -> Result<()> {
     let state = app.state::<AppState>();
-    let used = state.db.lock().unwrap().piece_ranges().unwrap_or_default();
-    let (age, cap) = if now { (Duration::ZERO, 0) } else { (UNUSED_FOR, u64::MAX) };
-    footage::tidy(&dir(app), age, cap, |path| {
-        footage::section_of(path)
-            .is_some_and(|(vod, from, to)| used.iter().any(|&(v, start, end)| v == vod && from < end && to > start))
-    });
+    let gone = {
+        // Held till they're out of use: what's to read a section finds it
+        // under the same lock (`find`), so it's either counted here, or
+        // looks after and finds the section gone.
+        let db = state.db.lock().unwrap();
+        let mut used = db.piece_ranges()?;
+        used.extend(db.unmade_ranges()?);
+        let mut using = state.footage.using.lock().unwrap().clone();
+        using.extend(db.wanted_videos()?.into_iter().map(|(id, _)| id));
+        let (age, cap) = if now { (Duration::ZERO, 0) } else { (UNUSED_FOR, u64::MAX) };
+        footage::tidy(&dir(app), age, cap, |path| {
+            footage::section_of(path).is_none_or(|(vod, from, to)| {
+                using.contains(&vod) || used.iter().any(|&(v, start, end)| v == vod && from < end && to > start)
+            })
+        })
+    };
+    // Deleted with the library let go: many big files can take a while.
+    for path in gone {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
+}
+
+/// `tidy`, now and then or after a fetch: a failure is only said.
+fn tidy_unused(app: &AppHandle) {
+    if let Err(e) = tidy(app, false) {
+        eprintln!("fetched video not tidied: {e:#}");
+    }
 }
 
 /// How many bytes the footage kept takes.
@@ -143,10 +197,14 @@ pub(crate) async fn footage_bytes(app: AppHandle) -> u64 {
     .unwrap_or(0)
 }
 
-/// Deletes the footage kept, but what edits use.
+/// Deletes the footage kept, but what edits use and what's being made from;
+/// an error if the library can't say what that is, and nothing's deleted.
 #[tauri::command]
-pub(crate) async fn clear_footage(app: AppHandle) {
-    let _ = tauri::async_runtime::spawn_blocking(move || tidy(&app, true)).await;
+pub(crate) async fn clear_footage(app: AppHandle) -> crate::CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || tidy(&app, true)).await.map_err(crate::err)?.map_err(|e| {
+        eprintln!("fetched video not deleted: {e:#}");
+        "The fetched video wasn't deleted: VODscribe couldn't read what your edits use of it.".into()
+    })
 }
 
 /// Where the footage of `start`..`end` of VOD `vod_id` is here, stretch by
@@ -239,7 +297,12 @@ impl Footage {
     pub(crate) fn run(&self, app: AppHandle, left: Vec<Ask>) -> Result<()> {
         let thread = std::thread::Builder::new().name("footage".into()).spawn(move || {
             let state = app.state::<AppState>();
-            tidy(&app, false);
+            // What a tidying cut short left; not through a link, where the
+            // files would be the user's.
+            if crate::receive::own_folder(&dir(&app)) {
+                footage::delete_left_aside(&dir(&app));
+            }
+            tidy_unused(&app);
             for (edit, stretches) in left_unfinished(&app, &left) {
                 state.footage.ask(stretches, edit);
             }
@@ -252,7 +315,7 @@ impl Footage {
                     if *footage.ended.wait_timeout_while(closed, TIDY_EVERY, |closed| !*closed).unwrap().0 {
                         return;
                     }
-                    tidy(&every, false);
+                    tidy_unused(&every);
                 }
             });
             #[cfg(test)]
@@ -283,7 +346,7 @@ impl Footage {
                 *state.footage.current.lock().unwrap() = None;
                 let askers = state.footage.askers_of((vod_id, start, end));
                 // What's done with goes, after each.
-                tidy(&app, false);
+                tidy_unused(&app);
                 // Stopped (the VOD removed) is no failure.
                 let error = result.err().filter(|e| !vodscribe_core::is_canceled(e));
                 if let Some(e) = &error {

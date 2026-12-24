@@ -281,6 +281,26 @@ fn a_video_that_came_as_a_section_is_kept_as_an_mp4_and_the_section_goes() {
     assert!(!footage.iter().any(|name| name.starts_with(&section)), "its section stays: {footage:?}");
 }
 
+/// Delete fetched video, pressed as a video that came as a section is copied
+/// into its kept file, leaves that section to it (videos.rs
+/// `stream_then_keep`: "The section stays till it's kept as the VOD's
+/// video").
+#[test]
+fn delete_fetched_video_leaves_the_section_a_video_is_being_kept_from() {
+    let app = TestApp::new();
+    let vod = a_rumble_vod(&app, "r1");
+    let copying = Gate::new();
+    app.ffmpeg.holds_at(0.5, &copying);
+    keep(&app, vod.id).unwrap();
+    copying.reached();
+    app.invoke("clear_footage", json!({})).unwrap();
+    let left = vodscribe_core::footage::sections(&app.paths().source_footage(), vod.id).len();
+    copying.open();
+    assert_eq!(over(&app, vod.id)["error"], Value::Null);
+    assert_eq!(left, 1, "the section went as it was read");
+    kept(&app, vod.id);
+}
+
 /// A video that arrives in a format this computer doesn't play isn't kept,
 /// and the page is told why (videos.rs `download`: "Sites only claim their
 /// codecs: kept only if what arrived plays here"; CHANGELOG.md, 0.3.0:

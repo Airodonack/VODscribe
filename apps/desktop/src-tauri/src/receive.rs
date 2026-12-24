@@ -149,7 +149,7 @@ pub(crate) fn tidy(received: &std::path::Path, incoming: &std::path::Path, kept:
 /// elsewhere (a library restored or shared with one, or a junction on
 /// Windows, which `symlink_metadata` reports as a link too); a link is left
 /// alone, and said.
-fn own_folder(dir: &std::path::Path) -> bool {
+pub(crate) fn own_folder(dir: &std::path::Path) -> bool {
     match std::fs::symlink_metadata(dir) {
         Ok(found) if found.file_type().is_dir() => true,
         Ok(_) => {
