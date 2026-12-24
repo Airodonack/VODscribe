@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{E_ABORT, HGLOBAL, S_OK};
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize, DATADIR_GET, DVASPECT_CONTENT, FORMATETC,
-    IDataObject, IStream, STGMEDIUM, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM,
+    IDataObject, IStream, STGMEDIUM, STREAM_SEEK_SET, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM,
 };
 use windows::Win32::System::DataExchange::{GetClipboardFormatNameW, RegisterClipboardFormatW};
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
@@ -263,7 +263,12 @@ fn read_one(data: &IDataObject, contents: u16, shared: &Shared, job: &mut Job) -
     }
 }
 
+/// Reads all of `stream` for `job`, from its start: a source may have written
+/// it just before, and left it at its end. One that can't seek is read from
+/// where it is.
 fn read_stream(stream: &IStream, shared: &Shared, job: &mut Job) -> Result<u64, Error> {
+    // SAFETY: a plain call on the source's stream.
+    let _ = unsafe { stream.Seek(0, STREAM_SEEK_SET, None) };
     let mut buf = vec![0u8; CHUNK];
     let mut total = 0;
     loop {
@@ -298,7 +303,33 @@ fn read_block(block: HGLOBAL, shared: &Shared, job: &mut Job) -> Result<u64, Err
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::Shell::{FD_ATTRIBUTES, FD_FILESIZE, FILEDESCRIPTORW};
+    use crate::testkit::Kept;
+    use windows::Win32::System::Com::STREAM_SEEK_END;
+    use windows::Win32::UI::Shell::{FD_ATTRIBUTES, FD_FILESIZE, FILEDESCRIPTORW, SHCreateMemStream};
+
+    /// What reading an item of `size` bytes, as its source says, tells of it by
+    /// `read`, and the bytes it gave.
+    fn read_as(
+        size: Option<u64>,
+        read: impl FnOnce(&Shared, &mut Job) -> Result<u64, Error>,
+    ) -> (Result<u64, Error>, Vec<u8>) {
+        let kept = Kept::default();
+        let item = Item { name: "a.mp4".into(), size, index: 0 };
+        let (shared, mut jobs) = Shared::new(vec![(item, Destination::sink(kept.clone()))]);
+        let told = read(&shared, &mut jobs[0]);
+        (told, kept.given().0)
+    }
+
+    /// `read_stream`: "from its start: a source may have written it just before, and left it at its
+    /// end".
+    #[test]
+    fn a_stream_left_at_its_end_is_read_from_its_start() {
+        // SAFETY: a stream in memory of the test's own.
+        let stream = unsafe { SHCreateMemStream(Some(b"0123456789")) }.unwrap();
+        unsafe { stream.Seek(0, STREAM_SEEK_END, None) }.unwrap();
+        let (told, bytes) = read_as(None, |shared, job| read_stream(&stream, shared, job));
+        assert_eq!((told.unwrap(), bytes), (10, b"0123456789".to_vec()));
+    }
 
     /// The hand-read layout is Windows' own.
     #[test]
