@@ -235,13 +235,15 @@ fn a_worker_given_an_end_stops_there() {
 }
 
 /// An audio file that isn't there fails the run with ffmpeg's words, after
-/// ready (`main.rs`: "Exits non-zero on error.").
+/// ready, and with a code of its own, so the app doesn't take it for the
+/// graphics card's failure (`main.rs`: "with `pipeline::AUDIO_FAILED` when
+/// the audio couldn't be read").
 #[test]
 fn a_worker_given_audio_that_is_not_there_fails() {
     let (Some(ffmpeg), Some(model)) = (ffmpeg(), model_dir()) else { return };
     let dir = TempDir::new("worker-no-audio");
     let out = transcribe(model, &ffmpeg, &dir.join("gone.mp3"), &[]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(vodscribe_core::pipeline::AUDIO_FAILED));
     assert_eq!(lines(&out), [json!({ "ready": true })]);
     assert!(stderr(&out).starts_with("error: ffmpeg failed"), "{}", stderr(&out));
 }
@@ -419,10 +421,10 @@ fn twice_the_chunks_in_hand_are_kept_ready() {
 
 /// The kit's fake worker gives the lines the real one does: an `end` and its
 /// `words` each (text, start, end), the words in the file's seconds from the
-/// start asked for to the end, and a failure on stderr with exit code 1 for
-/// audio that isn't there. (The real one prints `{"ready":true}` first,
-/// which `pipeline`'s reader ignores, and its batches follow the audio's
-/// chunks where the fake's are a minute.)
+/// start asked for to the end, and a failure on stderr with an exit code of
+/// its own for audio that isn't there. (The real one prints `{"ready":true}`
+/// first, which `pipeline`'s reader ignores, and its batches follow the
+/// audio's chunks where the fake's are a minute.)
 #[test]
 fn the_fake_worker_gives_the_lines_the_real_worker_gives() {
     use vodscribe_core::testkit::media::Media;
@@ -462,7 +464,7 @@ fn the_fake_worker_gives_the_lines_the_real_worker_gives() {
     let fake_end = fake_lines.last().unwrap()["end"].as_f64().unwrap();
     assert!((fake_end - EAGLE_SECONDS).abs() < 0.1, "ends at the audio's end, as the real one: {fake_end}");
 
-    // Audio that isn't there: exit 1 with something on stderr, in both.
+    // Audio that isn't there: the same exit code with something on stderr, in both.
     let gone = dir.join("gone.m4a");
     let mut cmd = tools::command(fake.path());
     cmd.arg(&gone);

@@ -23,8 +23,8 @@ pub struct Worker {
 struct Plan {
     /// What's said, in the seconds of what each file is cut from.
     words: Vec<Word>,
-    /// Fails once it reaches this second, saying this.
-    fail: Option<(f64, String)>,
+    /// Fails once it reaches this second, saying this, with this exit code.
+    fail: Option<(f64, String, i32)>,
     /// Waits at the gate after its first batch.
     hold: Option<Gate>,
     /// Hangs after its first batch, till the gate opens.
@@ -68,7 +68,13 @@ impl Worker {
     /// From now it fails once it reaches second `at`, with `message` as the
     /// last of its errors.
     pub fn fails_at(&self, at: f64, message: &str) {
-        self.plan.lock().unwrap().fail = Some((at, message.into()));
+        self.plan.lock().unwrap().fail = Some((at, message.into(), 1));
+    }
+
+    /// From now it can't read the audio past second `at`, and fails there
+    /// with `message`, as the worker does when the file's drive goes.
+    pub fn loses_audio_at(&self, at: f64, message: &str) {
+        self.plan.lock().unwrap().fail = Some((at, message.into(), crate::pipeline::AUDIO_FAILED));
     }
 
     /// From now it waits at `gate` after its first batch.
@@ -91,7 +97,7 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
     let file = run.args().last().cloned().unwrap_or_default();
     let Some(media) = Media::read(Path::new(&file)) else {
         run.err(&format!("Error: couldn't read {file}: No such file or directory\n"));
-        return 1;
+        return crate::pipeline::AUDIO_FAILED;
     };
     let start = run.after("--start").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
     let end = run.after("--end").and_then(|s| s.parse::<f64>().ok()).unwrap_or(media.duration).min(media.duration);
@@ -103,11 +109,11 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
     let mut first = true;
     while at < end {
         let to = (at + BATCH).min(end);
-        if let Some((fail, message)) = &plan.fail
+        if let Some((fail, message, code)) = &plan.fail
             && *fail < to
         {
             run.err(&format!("{message}\n"));
-            return 1;
+            return *code;
         }
         let words: Vec<&Word> = words.iter().filter(|w| w.start >= at && w.start < to).collect();
         let line = serde_json::json!({ "end": to, "words": words });

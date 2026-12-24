@@ -1,11 +1,12 @@
 //! The specs of a speech process that fails as a stretch is transcribed
-//! (`transcribe`, `run_worker`), one that hangs, and a stop meanwhile. The process and ffmpeg are the kit's.
+//! (`transcribe`, `run_worker`): whose failure it was, one that hangs, and a
+//! stop meanwhile. The process and ffmpeg are the kit's.
 
 use std::sync::Arc;
 
 use super::*;
 use crate::testkit::tools::limit_for;
-use crate::testkit::{Ffmpeg, Gate, Library, Media, TempDir, Worker, said};
+use crate::testkit::{Ffmpeg, Gate, Library, Media, TempDir, Worker, library, said};
 
 /// What the VOD's note says when the card failed.
 const CARD_FAILED: &str = "The graphics card ran into a problem, so the rest was transcribed with the processor.";
@@ -92,7 +93,7 @@ fn never() -> Arc<AtomicBool> {
     Arc::default()
 }
 
-/// "Used if `worker` fails, e.g. the GPU runs out of memory"
+/// "Used if `worker` itself fails, e.g. the GPU runs out of memory"
 /// (`Transcription::fallback`): the processor goes on from there, and the
 /// VOD's note says so.
 #[test]
@@ -162,4 +163,49 @@ fn a_stop_is_heard_while_the_files_drive_hangs() {
     stop.store(true, Ordering::Relaxed);
     assert!(ended(&job).error.is_some_and(|e| crate::is_canceled(&e)));
     drive.open();
+}
+
+/// "as it isn't for the audio's failure" (`WorkerFailed`): a file that can't
+/// be read on (its drive unplugged) says so, once, and nothing of the card.
+#[test]
+fn audio_that_cant_be_read_is_not_blamed_on_the_graphics_card() {
+    let job = Job::new();
+    job.card.loses_audio_at(90.0, "error: ffmpeg failed: Day 1.m4a: Input/output error");
+    let went = ended(&job.begins(true, &never()));
+    assert_eq!(went.notices, [""; 0]);
+    let error = went.error.expect("done, with half of it not transcribed").to_string();
+    assert_eq!(error, "error: ffmpeg failed: Day 1.m4a: Input/output error");
+}
+
+/// "nor the library's" (`WorkerFailed`): a library that takes no lines (the
+/// disk full) is the reason said, and nothing of the card.
+#[test]
+fn a_library_that_takes_no_lines_is_not_blamed_on_the_graphics_card() {
+    let job = Job::new();
+    library::beside(&job.lib.paths.db())
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON segments
+             BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;",
+        )
+        .unwrap();
+    let went = ended(&job.begins(true, &never()));
+    assert_eq!(went.notices, [""; 0]);
+    let error = format!("{:#}", went.error.expect("done, with none of its lines written"));
+    assert!(error.contains("database or disk is full"), "{error}");
+}
+
+/// "or a stop" (`WorkerFailed`): a request gone as it was transcribed, its
+/// VOD removed, ends there, and nothing is said of the card.
+#[test]
+fn a_request_gone_meanwhile_is_not_blamed_on_the_graphics_card() {
+    let (job, gate) = (Job::new(), Gate::new());
+    job.card.holds(&gate);
+    let (db, id) = (job.lib.paths.db(), job.stretch.id);
+    let job = job.begins(true, &never());
+    gate.reached();
+    assert_eq!(library::beside(&db).execute("DELETE FROM stretches WHERE id = ?1", [id]).unwrap(), 1);
+    gate.open();
+    let went = ended(&job);
+    assert_eq!(went.notices, [""; 0]);
+    assert!(went.error.is_some_and(|e| crate::is_canceled(&e)));
 }

@@ -34,6 +34,25 @@ const SILENCE: Duration = Duration::from_secs(20 * 60);
 /// for one stuck in the graphics card's driver, which is left behind.
 const STOPPING: Duration = Duration::from_secs(10);
 
+/// What the speech process exits with when it's the audio that couldn't be
+/// read, which no other device would help with; 1 for all else.
+pub const AUDIO_FAILED: i32 = 66;
+
+/// The speech process itself failed: it didn't start, crashed, ended with an
+/// error of its own, hung, or wrote what can't be read. It may be the
+/// graphics card's, so another device is tried (`transcribe`), as it isn't
+/// for the audio's failure, the library's or a stop.
+#[derive(Debug)]
+struct WorkerFailed(String);
+
+impl std::fmt::Display for WorkerFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WorkerFailed {}
+
 pub struct Tools<'a> {
     /// Not needed for local files.
     pub yt_dlp: Option<&'a YtDlp>,
@@ -57,7 +76,7 @@ pub struct WorkerSpec {
 
 pub struct Transcription {
     pub worker: WorkerSpec,
-    /// Used if `worker` fails, e.g. the GPU runs out of memory.
+    /// Used if `worker` itself fails, e.g. the GPU runs out of memory.
     pub fallback: Option<WorkerSpec>,
 }
 
@@ -899,7 +918,7 @@ pub fn transcribe(
         Ok(replaced) => replaced,
         Err(e) => {
             let Some(fallback) = &transcription.fallback else { return Err(e) };
-            if cancel.load(Ordering::Relaxed) {
+            if !e.is::<WorkerFailed>() || cancel.load(Ordering::Relaxed) {
                 return Err(e);
             }
             eprintln!("GPU transcription failed: {e:#}");
@@ -976,7 +995,8 @@ struct WorkerLine {
 /// where it reached, writing segments as they stream in over the lines
 /// there (`Db::replace_segments`). Returns how many lines it replaced. One
 /// that says nothing for `SILENCE` is stopped, as a stop asked for (`cancel`)
-/// stops it; either way it isn't waited for past `STOPPING`.
+/// stops it; either way it isn't waited for past `STOPPING`. The error is a
+/// `WorkerFailed` where the worker is to blame.
 #[allow(clippy::too_many_arguments)]
 fn run_worker(
     db: &mut Db,
@@ -1013,10 +1033,11 @@ fn run_worker(
         // An empty entry would mean the working directory to the loader.
         let paths =
             spec.lib_dirs.iter().cloned().chain(std::env::split_paths(&existing)).filter(|p| !p.as_os_str().is_empty());
-        cmd.env(var, std::env::join_paths(paths)?);
+        cmd.env(var, std::env::join_paths(paths).map_err(|e| WorkerFailed(e.to_string()))?);
     }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = tools::spawn(&mut cmd).with_context(|| format!("start {}", tools::shown(&spec.program)))?;
+    let mut child =
+        tools::spawn(&mut cmd).with_context(|| WorkerFailed(format!("start {}", tools::shown(&spec.program))))?;
     let _tracked = child.track();
     // Never written to: the worker stops when it closes, which it does
     // however this process ends, even where quitting's `stop_tracked` never
@@ -1060,12 +1081,14 @@ fn run_worker(
             let Some(line) = line else {
                 silent += waited;
                 if silent >= limit {
-                    bail!("The speech model stopped answering. Try again: it carries on from where it stopped.");
+                    let hung = "The speech model stopped answering. Try again: it carries on from where it stopped.";
+                    return Err(WorkerFailed(hung.into()).into());
                 }
                 continue;
             };
             silent = Duration::ZERO;
-            let line: WorkerLine = serde_json::from_str(&line).context("unreadable worker output")?;
+            let line: WorkerLine =
+                serde_json::from_str(&line).context(WorkerFailed("unreadable worker output".into()))?;
             if let Some(batch_end) = line.end {
                 let batch_end = batch_end + audio.offset;
                 let words = line
@@ -1104,7 +1127,11 @@ fn run_worker(
     let stderr = stderr_thread.join().unwrap_or_default();
     if !status.success() {
         let msg = tools::last_lines(&stderr, 3);
-        bail!("{}", if msg.is_empty() { format!("worker exited with {status}") } else { msg });
+        let msg = if msg.is_empty() { format!("worker exited with {status}") } else { msg };
+        if status.code() == Some(AUDIO_FAILED) {
+            bail!("{msg}");
+        }
+        return Err(WorkerFailed(msg).into());
     }
     let last: Vec<Segment> = segmenter.finish().into_iter().collect();
     let reached = end.unwrap_or_else(|| last.last().map_or(over, |s| s.end.max(over)));

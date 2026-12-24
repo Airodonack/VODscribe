@@ -211,6 +211,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Retry replaces audio that's damaged. A transcription whose downloaded audio couldn't be read failed the same way each time.
   - Stuck transcriptions can be stopped. Pause and Cancel did nothing while the speech model or the video's drive didn't answer, and a model silent for 20 minutes now ends by itself.
   - Transcribing survives a hung graphics driver. It goes on with the processor, where it waited for the card for good.
+  - The graphics card isn't blamed wrongly. After a full disk, an unreadable file or a removed VOD, the processor tried again and the VOD said the card had a problem.
   - Captions show a stretch just transcribed. Captions read just before a stretch finished no longer replace the newer ones.
   - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.
   - Open edits show new waveforms. A YouTube, Twitch or Kick VOD transcribed while an edit of it was open stayed without its waveform there.
