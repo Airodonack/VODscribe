@@ -764,6 +764,20 @@ fn a_request_whose_download_went_missing_is_downloaded_again() {
     assert_eq!(lines(&app, vod), said_lines(&[(10.0, "The Eagle has landed.")]));
 }
 
+/// `start`..`end` of a YouTube VOD asked for and downloaded, its file waiting
+/// for the transcriber, which another VOD holds till the gate given back
+/// opens: the VOD, the request and the file.
+fn downloaded_and_waiting(app: &TestApp, start: f64, end: Option<f64>) -> (i64, i64, PathBuf, Gate) {
+    let busy = file(app, "Ten minutes.mp4", 10.0);
+    let gate = Gate::new();
+    held_from_start(app, busy, &gate);
+    let vod = site_vod(app, "noa29qsTc4g");
+    let id = ask(app, vod, start, end);
+    ready(app, id);
+    let audio = request(app, id).audio.map(PathBuf::from).or_else(|| downloaded(app, vod)).unwrap();
+    (vod, id, audio, gate)
+}
+
 /// A download that can't be read, damaged on the disk since it came, isn't
 /// read again at every Retry: that downloads it again (worker.rs `transcribe`:
 /// "A download damaged on the disk since it came goes"). All of a site's VOD
@@ -773,13 +787,7 @@ fn retry_downloads_again_what_could_not_be_read() {
     for (start, end, all) in [(0.0, None, Transcribed::All), (60.0, Some(120.0), Transcribed::Some)] {
         let app = transcribing();
         hears(&app, &[(70.0, "The Eagle has landed.")]);
-        let busy = file(&app, "Ten minutes.mp4", 10.0);
-        let gate = Gate::new();
-        held_from_start(&app, busy, &gate);
-        let vod = site_vod(&app, "noa29qsTc4g");
-        let id = ask(&app, vod, start, end);
-        ready(&app, id);
-        let audio = request(&app, id).audio.map(PathBuf::from).or_else(|| downloaded(&app, vod)).unwrap();
+        let (vod, _, audio, gate) = downloaded_and_waiting(&app, start, end);
         std::fs::write(&audio, vec![0; 1000]).unwrap();
         gate.open();
         let failed = settled(&app, vod);
@@ -789,6 +797,53 @@ fn retry_downloads_again_what_could_not_be_read() {
         assert_eq!((done.transcribed, done.error), (all, None), "from {start}");
         assert_eq!(lines(&app, vod), said_lines(&[(70.0, "The Eagle has landed.")]));
     }
+}
+
+/// ... but not one that ffmpeg couldn't look at, as it can't start or can't
+/// open the file just then (core local.rs `codecs_until`: "the file may be
+/// whole, and is to be kept"): Retry transcribes it once ffmpeg works, though
+/// the site has the VOD no more.
+#[test]
+fn a_download_ffmpeg_could_not_look_at_is_kept_for_retry() {
+    for says in
+        ["ffmpeg: error while loading shared libraries: libavdevice.so.61", "Error opening input: Permission denied"]
+    {
+        let app = transcribing();
+        hears(&app, &[(70.0, "The Eagle has landed.")]);
+        let (id, _, audio, gate) = downloaded_and_waiting(&app, 0.0, None);
+        app.ffmpeg.refuses(says);
+        gate.open();
+        let failed = settled(&app, id);
+        assert!(failed.error.as_deref().is_some_and(|e| e.ends_with(says)), "{:?}", failed.error);
+        assert!(audio.is_file(), "deleted, though nothing is wrong with it: {says}");
+        app.ffmpeg.works();
+        app.yt_dlp.refuses(&vod(&app, id).info.url);
+        on(&app, "retry_vod", id);
+        let done = settled(&app, id);
+        assert_eq!((done.status, done.error), (Status::Done, None), "{says}");
+        assert_eq!(lines(&app, id), said_lines(&[(70.0, "The Eagle has landed.")]));
+    }
+}
+
+/// ... nor one the app quit in the middle of the look at ("is stopped
+/// partway, as a quit stops it", the same): the next start transcribes it
+/// from the file that's there.
+#[test]
+fn a_quit_as_ffmpeg_looks_at_a_download_keeps_it() {
+    let app = transcribing();
+    let (id, asked, audio, gate) = downloaded_and_waiting(&app, 0.0, None);
+    let look = Gate::new();
+    app.ffmpeg.holds_details(&look);
+    let looks = || app.ffmpeg.runs().iter().filter(|run| run.last().is_some_and(|at| Path::new(at) == audio)).count();
+    let before = looks();
+    gate.open();
+    eventually("ffmpeg looks at it", || running(&app).contains(&asked) && looks() > before);
+    let url = vod(&app, id).info.url;
+    let folder = app.quit();
+    assert!(audio.is_file(), "deleted as the app quit");
+    let app = TestApp::on_with(folder, |fakes| fakes.yt_dlp.refuses(&url));
+    let done = settled(&app, id);
+    assert_eq!((done.status, done.error), (Status::Done, None));
 }
 
 /// ... but a file on this computer that can't be read stays where it is (the

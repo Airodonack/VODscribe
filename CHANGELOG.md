@@ -209,6 +209,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - An old Node no longer replaces Deno. With the one Debian and Ubuntu have, setup left Deno out, and some YouTube VODs couldn't be downloaded.
   - Resuming a finished stretch stops there. A transcription of part of a video, paused just as it finished, went on to the end of the video when resumed.
   - Retry replaces audio that's damaged. A transcription whose downloaded audio couldn't be read failed the same way each time.
+  - Stuck transcriptions can be stopped. Pause and Cancel did nothing while the speech model or the video's drive didn't answer, and a model silent for 20 minutes now ends by itself.
   - Transcribing survives a hung graphics driver. It goes on with the processor, where it waited for the card for good.
   - Captions show a stretch just transcribed. Captions read just before a stretch finished no longer replace the newer ones.
   - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.

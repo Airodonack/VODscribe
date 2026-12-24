@@ -5,8 +5,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
 use std::sync::{LazyLock, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 
@@ -129,6 +130,25 @@ pub fn probe(ffmpeg: &Path, path: &Path) -> Result<VodInfo> {
         published: None,
         started_at: None,
     })
+}
+
+/// `codecs`, given up once `cancel` is set (`Canceled`): ffmpeg waits for
+/// ever for a file on a drive that's gone, such as a network one. It finds no
+/// stream only in a file ffmpeg read (`NOTHING_IN_IT`). An ffmpeg that can't
+/// start, can't open the file just now or is stopped partway, as a quit stops
+/// it, is an error: the file may be whole, and is to be kept.
+pub fn codecs_until(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<crate::playable::Streams> {
+    let mut cmd = tools::command(ffmpeg);
+    tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO).args(["-hide_banner", "-nostdin", "-i"]).arg(path);
+    let out = tools::output_within(&mut cmd, Duration::MAX, cancel).context("run ffmpeg")?.ok_or(crate::Canceled)?;
+    let details = String::from_utf8_lossy(&out.stderr);
+    let streams = parse_codecs(&details);
+    let found = streams.video.is_some() || streams.audio.is_some();
+    if !found && !NOTHING_IN_IT.iter().any(|said| details.contains(said)) {
+        let why = details.trim().lines().last().unwrap_or("ffmpeg stopped without a word");
+        bail!("{} couldn't be read: {why}", tools::shown(path));
+    }
+    Ok(streams)
 }
 
 /// The codecs of `path`'s first video and audio streams, as ffmpeg names them

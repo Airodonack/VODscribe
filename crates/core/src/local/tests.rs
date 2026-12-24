@@ -207,6 +207,37 @@ fn only_a_file_no_try_would_read_is_unreadable() {
     }
 }
 
+/// A look before transcribing finds no stream "only in a file ffmpeg read"
+/// (core local.rs, `codecs_until`): "An ffmpeg that can't start, can't open
+/// the file just now or is stopped partway, as a quit stops it, is an error".
+#[test]
+fn a_look_that_failed_is_not_a_file_with_nothing_in_it() {
+    let pc = Computer::new("local-look");
+    let look = |ffmpeg: &Path, path: &Path| {
+        codecs_until(ffmpeg, path, &AtomicBool::new(false)).map(|s| (s.video.is_some(), s.audio.is_some()))
+    };
+    let video = pc.file("clip.mp4", &Media::video(2.0));
+    let mute = pc.file("mute.mp4", &Media { audio: None, ..Media::video(2.0) });
+    let nothing = pc.file("nothing.mp4", &Media { video: None, audio: None, ..Media::video(2.0) });
+    let broken = pc.dir.join("broken.mp4");
+    fs::write(&broken, b"not a video at all").unwrap();
+    for (file, has) in
+        [(&video, (true, true)), (&mute, (true, false)), (&nothing, (false, false)), (&broken, (false, false))]
+    {
+        assert_eq!(look(pc.ffmpeg(), file).unwrap(), has, "{}", file.display());
+    }
+    assert!(look(&pc.dir.join("no-ffmpeg"), &video).is_err(), "no ffmpeg to run");
+    for says in [
+        "",
+        "ffmpeg: error while loading shared libraries: libavdevice.so.61",
+        "Error opening input: Permission denied",
+    ] {
+        pc.ffmpeg.refuses(says);
+        let error = look(pc.ffmpeg(), &video).expect_err(says).to_string();
+        assert!(error.contains("clip.mp4 couldn't be read: ") && error.ends_with(says), "{error}");
+    }
+}
+
 /// "a video without sound is kept to play and edit, with nothing to
 /// transcribe" (core local.rs, `probe`); CHANGELOG.md, 0.4.0: "Videos without
 /// sound can be added."
@@ -1053,5 +1084,16 @@ fn the_real_ffmpegs_details_read_as_the_fakes_do() {
         let refused = probe(&ffmpeg, file).expect_err("refused");
         assert!(refused.to_string().contains("has no picture and no sound"), "{refused:#}");
         assert!(refused.is::<Unreadable>(), "{} might be read another time", file.display());
+        let found = codecs_until(&ffmpeg, file, &AtomicBool::new(false)).unwrap();
+        assert!(found.video.is_none() && found.audio.is_none(), "{}: {found:?}", file.display());
+    }
+    // A file that's well, but can't be opened just now, isn't one of them.
+    // (As root it can be, and is read.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&video, fs::Permissions::from_mode(0o0)).unwrap();
+        let look = codecs_until(&ffmpeg, &video, &AtomicBool::new(false));
+        assert!(look.is_err() || look.is_ok_and(|found| found.video.is_some()), "taken for one with nothing in it");
     }
 }

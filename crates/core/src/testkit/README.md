@@ -6,7 +6,7 @@ Fakes for what's outside the app, and helpers to set up a library, so a unit or 
 - `ffmpeg.rs`: a fake ffmpeg: details, cuts and renders with progress, stills, the player's and the storyboards' decoding, and its failures.
 - `yt_dlp.rs`: a fake yt-dlp: a VOD's details, its downloads and its chat replay, as the site serves them, and its version.
 - `nvidia_smi.rs`: a fake `nvidia-smi`: the graphics card the computer has, or none, or a driver that hangs.
-- `worker.rs`: a fake transcription worker: the words it's told are said.
+- `worker.rs`: a fake transcription worker: the words it's told are said, or it fails, waits or hangs partway.
 - `media.rs`: the fake media files the fakes write and read, and the frames they decode.
 - `real.rs`: the real ffmpeg and ffprobe, for the specs that hold a fake or the app's calls against them; such a spec is skipped without them, except where `VODSCRIBE_TESTS_NEED_ALL` is set, as on CI.
 - `damage.rs`: MPEG-TS and FLV files with packets gone or a time wrong, made of whole ones a real ffmpeg wrote.
@@ -107,6 +107,7 @@ Times are written as a clock shows them (`"1:02:03.5"`), and `at` reads them. Ru
 Each fake answers as its program does, failures included. A test changes how it behaves:
 
 - `app.ffmpeg.fails_at(0.5, "message")`: each file it makes fails halfway, as ffmpeg does when a source breaks off.
+- `app.ffmpeg.refuses("message")`: each run ends at once, saying only that, as one that misses a library, or can't open its file just then, does.
 - `app.ffmpeg.lacks("libx265")`: a build without that encoder, left out of its `-encoders` list too.
 - `app.ffmpeg.holds_list(&gate)`: its list of encoders waits at the gate, as a slow first run does.
 - `app.ffmpeg.holds_stills(&gate)`: each still it makes (a clip's picture) waits at the gate, its input read, as ffmpeg has the file open while it decodes.

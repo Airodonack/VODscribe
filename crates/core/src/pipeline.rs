@@ -20,6 +20,20 @@ use crate::transcript::{Segment, Segmenter, Word};
 /// sooner), so a download that starts later than this probes the VOD again.
 const INFO_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 
+/// How long the speech process may go without an answer (`run_worker`)
+/// before it's taken to hang. Far longer than any takes: the first comes once
+/// the model has loaded and half a minute of sound is transcribed, a quarter
+/// of a minute on one core of a desktop computer and a few minutes on the
+/// slowest, and each after it sooner. What can take longer is reading up to
+/// where it resumes, in a big file without an index on a slow drive. Better
+/// late than wrong: a run stopped for being slow would be stopped at every
+/// try, while one that hangs can be paused or canceled meanwhile.
+const SILENCE: Duration = Duration::from_secs(20 * 60);
+
+/// How long a speech process told to stop is waited for: it ends at once but
+/// for one stuck in the graphics card's driver, which is left behind.
+const STOPPING: Duration = Duration::from_secs(10);
+
 pub struct Tools<'a> {
     /// Not needed for local files.
     pub yt_dlp: Option<&'a YtDlp>,
@@ -858,7 +872,7 @@ pub fn transcribe(
 ) -> Result<()> {
     // A video without sound has nothing to transcribe: done, with no lines.
     // Nothing found at all is a file ffmpeg couldn't read, not a silent one.
-    let streams = crate::local::codecs(ffmpeg, &audio.path)?;
+    let streams = crate::local::codecs_until(ffmpeg, &audio.path, cancel)?;
     if streams.audio.is_none() && streams.video.is_none() {
         return Err(Unreadable(tools::shown(&audio.path)).into());
     }
@@ -960,7 +974,9 @@ struct WorkerLine {
 
 /// Runs one worker over request `stretch_id`'s stretch of `audio`, from
 /// where it reached, writing segments as they stream in over the lines
-/// there (`Db::replace_segments`). Returns how many lines it replaced.
+/// there (`Db::replace_segments`). Returns how many lines it replaced. One
+/// that says nothing for `SILENCE` is stopped, as a stop asked for (`cancel`)
+/// stops it; either way it isn't waited for past `STOPPING`.
 #[allow(clippy::too_many_arguments)]
 fn run_worker(
     db: &mut Db,
@@ -1019,17 +1035,36 @@ fn run_worker(
     // The old lines from here on are still to be transcribed over.
     let mut over = start;
     let mut replaced = 0;
-    let result = (|| -> Result<()> {
+    let limit = tools::limit_of(&spec.program, SILENCE);
+    // Since its last line, counted in waits: a clock would count the time the
+    // computer slept too (Windows' does).
+    let mut silent = Duration::ZERO;
+    let result = (|| -> Result<std::process::ExitStatus> {
         loop {
-            let line = match rx.recv_timeout(tools::STOP_POLL) {
-                Ok(line) => Some(line),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            let (line, waited) = match rx.recv_timeout(tools::STOP_POLL) {
+                Ok(line) => (Some(line), Duration::ZERO),
+                Err(mpsc::RecvTimeoutError::Timeout) => (None, tools::STOP_POLL),
+                // Its output is closed: it has ended, or is about to.
+                Err(mpsc::RecvTimeoutError::Disconnected) => match child.try_wait()? {
+                    Some(status) => return Ok(status),
+                    None => {
+                        let moment = tools::STOP_POLL / 20;
+                        std::thread::sleep(moment);
+                        (None, moment)
+                    }
+                },
             };
             if cancel.load(Ordering::Relaxed) {
                 return Err(crate::Canceled.into());
             }
-            let Some(line) = line else { continue };
+            let Some(line) = line else {
+                silent += waited;
+                if silent >= limit {
+                    bail!("The speech model stopped answering. Try again: it carries on from where it stopped.");
+                }
+                continue;
+            };
+            silent = Duration::ZERO;
             let line: WorkerLine = serde_json::from_str(&line).context("unreadable worker output")?;
             if let Some(batch_end) = line.end {
                 let batch_end = batch_end + audio.offset;
@@ -1050,20 +1085,22 @@ fn run_worker(
             }
         }
     })();
-    if result.is_err() {
-        child.kill_tree();
-        // On a stop, the words held back are written too (the lines they
-        // replace already went), so it ends, or resumes, where the audio
-        // was transcribed to. Failing to (the app quitting) loses nothing:
-        // it resumes from them.
-        if let Some(held) = segmenter.finish().filter(|_| cancel.load(Ordering::Relaxed)) {
-            let _ = db.replace_segments(vod.id, stretch_id, (over, Some(over)), &[held], over);
+    let status = match result {
+        Ok(status) => status,
+        Err(e) => {
+            child.kill_within(limit.min(STOPPING));
+            // On a stop, the words held back are written too (the lines they
+            // replace already went), so it ends, or resumes, where the audio
+            // was transcribed to. Failing to (the app quitting) loses nothing:
+            // it resumes from them.
+            if let Some(held) = segmenter.finish().filter(|_| cancel.load(Ordering::Relaxed)) {
+                let _ = db.replace_segments(vod.id, stretch_id, (over, Some(over)), &[held], over);
+            }
+            // Don't wait for the stderr reader: a process the worker started may
+            // still hold the pipe open, and the error at hand is what matters.
+            return Err(e);
         }
-        // Don't wait for the stderr reader: a process the worker started may
-        // still hold the pipe open, and the error at hand is what matters.
-        return result.map(|()| replaced);
-    }
-    let status = child.wait()?;
+    };
     let stderr = stderr_thread.join().unwrap_or_default();
     if !status.success() {
         let msg = tools::last_lines(&stderr, 3);
@@ -1079,3 +1116,6 @@ fn run_worker(
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(test)]
+mod worker;

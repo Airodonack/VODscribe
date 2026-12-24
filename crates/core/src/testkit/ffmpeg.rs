@@ -44,6 +44,8 @@ pub struct Ffmpeg {
 /// What a run that writes a file does, besides its work.
 #[derive(Clone, Default)]
 struct Plan {
+    /// Ends at once, saying this.
+    refuse: Option<String>,
     /// Fails once this far through (0 to 1), saying this.
     fail: Option<(f64, String)>,
     /// Waits at the gate once this far through.
@@ -99,6 +101,12 @@ impl Ffmpeg {
         self.plan.lock().unwrap().fail = Some((at, message.into()));
     }
 
+    /// Each run from now ends at once, saying only `message`: as one that
+    /// misses a library, or can't open its file just then, does.
+    pub fn refuses(&self, message: &str) {
+        self.plan.lock().unwrap().refuse = Some(message.into());
+    }
+
     /// Each file it makes from now waits `at` (0 to 1) of the way until
     /// `gate` opens, or the app stops it.
     pub fn holds_at(&self, at: f64, gate: &Gate) {
@@ -146,7 +154,8 @@ impl Ffmpeg {
         self.updated();
     }
 
-    /// From now it works as it should: no failure, hold or missing encoder.
+    /// From now it works as it should: no failure, refusal, hold or missing
+    /// encoder.
     pub fn works(&self) {
         *self.plan.lock().unwrap() = Plan::default();
     }
@@ -172,6 +181,10 @@ struct Input {
 
 /// ffmpeg's answer to `run`.
 fn answer(run: &mut Run, plan: &Plan) -> i32 {
+    if let Some(message) = &plan.refuse {
+        run.err(message);
+        return 127;
+    }
     if run.after("-h").as_deref() == Some("protocol=tls") {
         run.out("tls AVOptions:\n  -ca_file           <string>     ED......... Certificate Authority database file\n");
         run.out(match plan.trusts_anyone {
