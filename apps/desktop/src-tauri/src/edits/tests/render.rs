@@ -304,6 +304,35 @@ fn stop_on_an_edit_rendered_before_leaves_its_video_as_it_was() {
     halfway.open();
 }
 
+/// Stop on an edit being rendered and asked again since stops both: the two
+/// are one job to see (app job_list.rs `arrange`: "one asked for again while
+/// it runs is made again after: it's the same job to see"), and it's left as
+/// it was, its video the one before (edits.rs `render_edit`: "Stopped, or
+/// deleted: as it was before"), as Cancel in the list of jobs leaves it (app
+/// clips.rs `settle_canceled`: "as Stop render leaves it").
+#[test]
+fn stop_on_an_edit_being_rendered_and_asked_again_stops_both() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    for how in ["stop", "cancel"] {
+        let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+        let before = rendered_now(&app, edit_id);
+        add_piece(&app, edit_id, vod.id);
+        let halfway = held_halfway(&app, edit_id);
+        render(&app, edit_id);
+        assert_eq!(app.state().clips.listed(), (Some(edit_id), vec![edit_id]), "{how}: not asked again");
+        match how {
+            "stop" => stop(&app, edit_id),
+            _ => app.invoke("cancel_job", json!({ "kind": "edit", "id": edit_id })).map(drop).unwrap(),
+        }
+        halfway.open();
+        eventually(&format!("{how}: the queue done with it"), || app.state().clips.listed() == (None, Vec::new()));
+        let after = rendered(&app, edit_id);
+        assert_eq!((after["status"].clone(), after["file_path"].as_str()), (json!("ready"), before.to_str()), "{how}");
+        assert_eq!(after["current"], false, "{how}");
+    }
+}
+
 /// An edit whose render is over as Stop, or Cancel in the list of jobs, is
 /// pressed, before the library is told, stays rendered: nothing was left to
 /// stop (app clips.rs `settle_canceled`: "What a clip or edit canceled from

@@ -567,9 +567,12 @@ pub(crate) async fn render_edit_now(app: AppHandle, state: State<'_, AppState>, 
     Ok(())
 }
 
+/// Stops edit `id`'s render, and the one asked for since, if it was: the
+/// edit is as it was before (`unasked`), its video the one it had.
 #[tauri::command]
 pub(crate) async fn stop_render(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    // Not begun: as it was before it was asked for.
+    // Not begun: as it was before it was asked for. (One running says so as
+    // it ends: `render_edit`.)
     if state.clips.cancel(id) {
         let db = state.db.lock().unwrap();
         unasked(&db, id).map_err(err)?;

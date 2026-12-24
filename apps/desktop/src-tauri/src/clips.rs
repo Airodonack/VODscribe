@@ -253,14 +253,12 @@ impl Cutter {
         self.jobs.is_waiting(|&j| j == id)
     }
 
-    /// Takes clip `id` out of the queue, or stops it if it's being made;
-    /// true if it was waiting, not begun.
+    /// Takes clip `id` out of the queue, and stops it if it's being made
+    /// (both, if it was asked for again meanwhile); true if it was waiting.
     pub(crate) fn cancel(&self, id: i64) -> bool {
-        if !self.jobs.take_waiting(|&j| j == id).is_empty() {
-            return true;
-        }
+        let taken = !self.jobs.take_waiting(|&j| j == id).is_empty();
         self.jobs.stop_running(|&j| j == id);
-        false
+        taken
     }
 
     /// Stops the cut of a clip of VOD `vod_id`, if one's being cut, and cuts
