@@ -30,9 +30,10 @@ export function formatBytes(bytes: number): string {
   return mb >= 1000 ? `${(bytes / 1e9).toFixed(1)} GB` : `${bytes > 0 ? Math.max(1, mb) : 0} MB`;
 }
 
-/** 3725 -> "1:02:05", 65 -> "1:05" */
+/** 3725 -> "1:02:05", 65 -> "1:05". Cut to the second, not rounded, but not
+ *  just under: from one frame's time to another's lands a hair below. */
 export function formatTime(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds));
+  const s = Math.max(0, Math.floor(seconds + 1e-6));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const sec = String(s % 60).padStart(2, "0");

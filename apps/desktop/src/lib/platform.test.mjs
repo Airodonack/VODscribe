@@ -103,6 +103,17 @@ test("a time to a tenth or hundredth shows a frame's own start, not just under i
     }
 });
 
+test("a stretch from frame to frame reads as long as it is", () => {
+  // 1:03:44.97 to 1:12:22.97 at 30 fps: 517.9999999999995 in floating point.
+  assert.equal(formatTime(130289 / 30 - 114749 / 30), "8:38");
+  let short = 0;
+  for (const fps of [24, 25, 30, 50, 60])
+    for (let k = 1; k < 100_000; k += 7) if (formatTime((k + 518 * fps) / fps - k / fps) !== "8:38") short++;
+  assert.equal(short, 0, "stretches of 8:38 that read shorter");
+  // The last frame before a second is still before it.
+  assert.equal(formatTime(59 + 239 / 240), "0:59");
+});
+
 test("sites are named, by their host where they aren't known", () => {
   const vod = (/** @type {string} */ platform, /** @type {string} */ url) => /** @type {any} */ ({ platform, url });
   assert.equal(siteName(vod("twitch", "https://www.twitch.tv/videos/1")), "Twitch");

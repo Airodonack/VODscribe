@@ -17,6 +17,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 - Delete all VODscribe data at once. The button in Settings › Help lists what goes, and video files you added from your computer stay.
 - Fixes:
   - Marks can't go past the end. A cut, chapter or highlight made as a site's player plays on past the length the site gives goes at the end.
+  - Selections show their right length. One from frame to frame could read a second short, 8:37 for 8:38.
   - Closing the player no longer stalls. Closing a VOD or switching to another while a timeline thumbnail loaded froze the window briefly, about a quarter second on some videos.
   - Paused seeks show the new time. Moving the playhead of a paused video could leave the time by Play at the frame before, or take it back there for a moment on a busy computer.
   - Damaged videos no longer stall seeks. On Linux, a seek in one, or in a .ts file, could stand still while a message about it was written to a busy disk.
