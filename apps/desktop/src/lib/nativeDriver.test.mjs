@@ -283,6 +283,19 @@ test("a seek, play and speed asked before it opens are done when it opens, speed
   assert.deepEqual(fakeApp.log, ["playerSetVolume(1)", "playerSetSpeed(2)", "playerSeek(9, true)"]);
 });
 
+/** nativeDriver.ts `wantedSpeed`: "told to each player that opens, as a new one plays at 1". CHANGELOG.md, 0.7.4 Fixes: "Edits keep the speed set." */
+test("a speed set stays for the next edit opened in the same view", async () => {
+  const driver = playing();
+  driver.speed.set(2);
+  fakeApp.asked[0].answer({ ...status(6), speed: 2 });
+  await new Promise((r) => setTimeout(r, 0));
+  driver.opening(0);
+  fakeApp.log.length = 0;
+  driver.opened({ fps: 30, duration: 60, status: { ...status(0, false), speed: 1 } });
+  assert.equal(driver.speed.get(), 2, "the speed shown");
+  assert.deepEqual(fakeApp.log, ["playerSetVolume(1)", "playerSetSpeed(2)"]);
+});
+
 test("a play asked before it opens isn't cancelled by a later seek asked not to play", () => {
   const driver = closed();
   driver.seek(5, true);

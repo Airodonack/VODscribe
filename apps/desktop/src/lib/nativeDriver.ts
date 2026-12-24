@@ -34,6 +34,8 @@ export class NativeDriver {
   private gone = false;
   private open = false;
   private wanted: { time: number; play: boolean } | null = null;
+  /** The speed asked last, if any: told to each player that opens, as a new
+   *  one plays at 1 (an edit's view has one driver for all it opens). */
   private wantedSpeed: number | null = null;
   /** Whether what's opening plays once it's open, unless it's paused before. */
   private starts: boolean;
@@ -173,7 +175,6 @@ export class NativeDriver {
     if (this.wanted && !this.wanted.play && this.isPlaying) this.togglePlay();
     if (this.wanted) this.seek(this.wanted.time, this.wanted.play);
     this.wanted = null;
-    this.wantedSpeed = null;
   }
 
   time() {
@@ -249,12 +250,9 @@ export class NativeDriver {
   speed = {
     get: () => this.clock.speed,
     set: (speed: number) => {
+      this.wantedSpeed = speed;
       this.guess(this.time(), this.isPlaying, speed);
-      if (!this.open) {
-        this.wantedSpeed = speed;
-        return;
-      }
-      this.command(api.playerSetSpeed(speed));
+      if (this.open) this.command(api.playerSetSpeed(speed));
     },
   };
 
