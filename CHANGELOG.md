@@ -369,7 +369,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Remove says when clips use a VOD. One used only by a clip in an edit's clip bar was said to be erased, though its video stayed.
   - Deleting an edit names its clips too. They went with it unsaid, as did what was kept for it of a removed VOD.
   - Edits keep downloading removed VODs' footage. Removing a VOD stopped it, even what an edit still used, until the edit was opened again.
-  - Failed footage isn't fetched without end. An edit kept asking for a video its site refused, or one on a drive that's away, for as long as it was open. It now asks again when it's opened again.
+  - Failed footage isn't fetched without end. An edit kept asking for a video its site refused, or one on a drive that's away, for as long as it was open. Try again, or a click on its row, now asks again.
   - Undo no longer loses kept stretches. An edit undone after its VOD was removed with its video plays what was kept, not nothing.
   - Edits keep the chapters of removed VODs. Removing a VOD with its video took the chapters, highlights and cuts out of the edits that used it.
   - Rendered edits stay rendered. One whose VOD was removed with its video showed as changed since, though it plays the same.

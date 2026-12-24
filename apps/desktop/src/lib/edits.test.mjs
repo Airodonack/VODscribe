@@ -74,6 +74,7 @@ globalThis.fake = {
     listEdits: later("listEdits"),
     renameEdit: later("renameEdit"),
     getEdit: later("getEdit"),
+    retryFootage: async () => {},
     removeStretch: async (/** @type {[number, number, number]} */ ...stretch) => (
       taken.push(stretch),
       { edit: edit(stretch[0], "none"), pieces: [] }

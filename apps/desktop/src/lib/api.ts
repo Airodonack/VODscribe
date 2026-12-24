@@ -873,6 +873,8 @@ export const api = {
   playerOpenEdit: (id: number, at: number, play: boolean) => invoke<PlayerOpened>("player_open_edit", { id, at, play }),
   /** Edit `id`'s stretches as its pieces and footage are now; the player open for it plays them from here on. */
   playerPlan: (id: number) => invoke<PlayerStretch[]>("player_plan", { id }),
+  /** Asks again for what couldn't be downloaded of the footage of edit `id`, open already. */
+  retryFootage: (id: number) => invoke<void>("retry_footage", { id }),
   playerClose: () => invoke<void>("player_close"),
   /** How many bytes the video fetched from sites for clips and edits takes (mostly what edits keep). */
   footageBytes: () => invoke<number>("footage_bytes"),

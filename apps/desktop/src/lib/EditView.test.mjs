@@ -125,6 +125,7 @@ const commands = {
   player_pause: () => (asked.push("pause"), status(0, false)),
   player_seek: ({ time, play }) => (asked.push(`seek ${time}`), status(time, play)),
   player_plan: ({ id }) => app[id].map((p, i) => ({ at: i * 60, length: 60, piece_id: p.id, footage: here })),
+  retry_footage: ({ id }) => void asked.push(`fetch ${id} again`),
   get_timeline: () => ({ layers: [], events: [], marks: { user: true, imported: true } }),
 };
 /** @type {Map<string, Set<(e: { payload: unknown }) => void>>} */
@@ -144,6 +145,7 @@ const tell = (name, payload) => listeners.get(name)?.forEach((handler) => handle
 const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
 const { edits } = await import("./edits.svelte.ts");
 const { nav } = await import("./nav.svelte.ts");
+const { toast } = await import("./toasts.svelte.ts");
 const { default: EditView } = await import("./EditView.svelte");
 const { default: Scrubber } = await import("./Scrubber.svelte");
 edits.start();
@@ -177,14 +179,38 @@ test("a piece whose footage couldn't be downloaded stops saying it's downloading
   await settle();
   assert.deepEqual(loading(), [0.5], "downloading after all, for something else");
   tell("footage", { vod_id: 7, error: "HTTP Error 403: Forbidden" });
-  edits.openEdit(1);
-  await settle();
-  assert.deepEqual(loading(), [undefined], "its player still open, it isn't asked for again");
   edits.openEdit(2);
   await settle();
   assert.deepEqual(loading(), [0], "opened, it's asked for");
   here = true;
 });
+
+// Source: player.rs `retry_footage`: "the user opened it again, or said to try again"; edits.svelte.ts `openEdit`:
+// "Its player has it open already, so opening it there asks for nothing."
+for (const [how, again] of /** @type {[string, () => void][]} */ ([
+  ["the open edit's row is clicked", () => edits.openEdit(1)],
+  ["Try again is pressed", () => (toast.shown?.action?.run(), toast.hide())],
+]))
+  test(`footage that couldn't be downloaded is asked for again as ${how}`, async () => {
+    here = false;
+    const look = await open(1);
+    look.togglePlay();
+    await settle();
+    tell("footage", { vod_id: 7, error: "The site is having problems right now. Try again later." });
+    await settle();
+    assert.equal(toast.shown?.action?.label, "Try again");
+    asked.length = 0;
+    again();
+    await settle();
+    assert.deepEqual(asked, ["fetch 1 again"], "and it plays on");
+    assert.equal(toast.shown, null);
+    assert.deepEqual(
+      look.lane().map((/** @type {{ loading?: number }} */ band) => band.loading),
+      [0],
+      "waiting for it",
+    );
+    here = true;
+  });
 
 // Source: EditView.svelte: "Another edit opened in this view: the one playing pauses ... from then on nothing is sent
 // to the one before, which would play on till that's open, or for good if it can't be".

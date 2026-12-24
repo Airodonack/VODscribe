@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-retry-footage"
+description = "Enables the retry_footage command without any pre-configured scope."
+commands.allow = ["retry_footage"]
+
+[[permission]]
+identifier = "deny-retry-footage"
+description = "Denies the retry_footage command without any pre-configured scope."
+commands.deny = ["retry_footage"]

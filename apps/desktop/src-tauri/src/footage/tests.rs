@@ -503,6 +503,22 @@ fn footage_that_fails_is_tried_once_each_time_its_edit_is_opened() {
     eventually("tried again as it's opened again", || fetched(&app, vod.id).len() == 2);
 }
 
+/// Footage that failed is asked for again when its edit, still open, is
+/// opened again or the user says to try again (player.rs `retry_footage`):
+/// the player that has it open isn't opened anew.
+#[test]
+fn footage_that_failed_is_tried_again_when_the_open_edit_is_asked_to() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    app.yt_dlp.refuses(&vod.info.url);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    open_edit(&app, edit);
+    eventually("its fetch ended", || fetched(&app, vod.id).len() == 1);
+    app.invoke("retry_footage", json!({ "id": edit })).unwrap();
+    eventually("tried again", || fetched(&app, vod.id).len() == 2);
+}
+
 /// A file on a drive that's away is looked for once each time an edit with
 /// it is opened, not over and over (as above: it fails at once, with nothing
 /// to wait for).

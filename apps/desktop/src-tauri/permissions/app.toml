@@ -93,6 +93,7 @@ permissions = [
   "allow-player-open",
   "allow-player-open-edit",
   "allow-player-plan",
+  "allow-retry-footage",
   "allow-player-close",
   "allow-embed-takeover",
   "allow-embed-open",

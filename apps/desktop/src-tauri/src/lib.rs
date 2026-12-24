@@ -771,6 +771,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         player::player_open,
         player::player_open_edit,
         player::player_plan,
+        player::retry_footage,
         player::player_close,
         embed::embed_takeover,
         embed::embed_open,

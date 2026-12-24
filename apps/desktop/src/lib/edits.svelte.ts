@@ -13,7 +13,7 @@ import { api, events, type Edit, type EditPiece, type EditView, type Fetching, t
 import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
 import { snippets } from "./selection.svelte";
-import { toast } from "./toasts.svelte";
+import { toast, type Shown } from "./toasts.svelte";
 import { inTurn } from "./writes";
 
 /** A stretch of a VOD dropped on an edit, and its name if it was a clip's;
@@ -56,8 +56,9 @@ class Edits {
    *  as its video downloads, videos.rs), and how far it is. */
   fetching = new SvelteMap<number, Fetching>();
   /** The VODs whose footage last failed to download since the edit open was
-   *  opened in its player (EditView.svelte), which is when it's asked for
-   *  again (footage.rs `opened`): till then none of it is on its way. */
+   *  opened (EditView.svelte) or tried again (`retryFootage`), which is when
+   *  it's asked for again (footage.rs `opened`): till then none of it is on
+   *  its way. */
   unfetched = new SvelteSet<number>();
   /** How far each edit being rendered is, 0..1. */
   progress = new SvelteMap<number, number>();
@@ -71,8 +72,12 @@ class Edits {
     return this.#error;
   }
   set error(message: string | null) {
+    this.#tell(message);
+  }
+  /** Sets `error`, its toast offering `action`. */
+  #tell(message: string | null, action?: Shown["action"]) {
     this.#error = message;
-    if (message) this.#errorShown = toast.error(message);
+    if (message) this.#errorShown = toast.error(message, action);
     else toast.drop(this.#errorShown);
   }
   /** The edit whose link in a clip bar is hovered: what it plays of that VOD lights up. */
@@ -146,7 +151,8 @@ class Edits {
       this.footage.set(vod_id, (this.footage.get(vod_id) ?? 0) + 1);
       if (error) this.unfetched.add(vod_id);
       else this.unfetched.delete(vod_id);
-      if (error && this.open?.vod_ids.includes(vod_id)) this.error = `Couldn't download the footage: ${error}`;
+      if (error && this.open?.vod_ids.includes(vod_id))
+        this.#tell(`Couldn't download the footage: ${error}`, { label: "Try again", run: () => this.retryFootage() });
     });
     events.vodRemoved(() => {
       this.#reloadList();
@@ -331,7 +337,15 @@ class Edits {
     }
   }
 
+  /** Asks again for what couldn't be downloaded of the open edit's footage. */
+  retryFootage() {
+    if (this.openId === null) return;
+    this.unfetched.clear();
+    api.retryFootage(this.openId).catch((e) => (this.error = String(e)));
+  }
+
   openEdit(id: number | null) {
+    const again = id !== null && id === this.openId;
     // Here too, for the same edit opened again: its marks never closed (cuts.svelte.ts `openDoc`).
     cuts.acted();
     this.hovered = null;
@@ -344,6 +358,8 @@ class Edits {
     this.wanted = null;
     this.error = null;
     if (id !== null) this.#load(id);
+    // Its player has it open already, so opening it there asks for nothing.
+    if (again) this.retryFootage();
   }
 
   /** How long the open edit plays: its pieces' played stretches end to end. */

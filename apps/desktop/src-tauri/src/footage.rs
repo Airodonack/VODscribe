@@ -55,8 +55,9 @@ pub(crate) struct Footage {
     failed: Mutex<Vec<i64>>,
     /// The stretches that couldn't be fetched, each with an edit it was asked
     /// for: not asked for again by that edit (`ask_for`) till it's opened
-    /// again (`opened`). Its plan is made again at the news of each fetch, so
-    /// one that fails would otherwise be fetched over and over.
+    /// again, or the user says to try again (`opened`). Its plan is made
+    /// again at the news of each fetch, so one that fails would otherwise be
+    /// fetched over and over.
     refused: Mutex<Vec<(Ask, i64)>>,
     wake: Condvar,
     /// Held while a section downloads, so the queue and a render don't fetch the same one.
@@ -593,8 +594,9 @@ impl Footage {
         }
     }
 
-    /// Edit `edit` is being opened: what of its footage couldn't be fetched
-    /// before is asked for again.
+    /// Edit `edit` is being opened, or tried again while it's open
+    /// (`player::retry_footage`): what of its footage couldn't be fetched
+    /// before can be asked for again.
     pub(crate) fn opened(&self, edit: i64) {
         self.refused.lock().unwrap().retain(|&(_, e)| e != edit);
     }

@@ -331,13 +331,30 @@ pub(crate) async fn player_open_edit(app: AppHandle, id: i64, at: f64, play: boo
 /// Edit `id`'s timeline as its pieces and the footage here are now, and
 /// its stretches for the page. The footage missing is asked for.
 fn edit_timeline(app: &AppHandle, id: i64) -> anyhow::Result<(Timeline, Vec<PlannedStretch>)> {
-    let state = app.state::<AppState>();
-    {
-        let db = state.db.lock().unwrap();
-        let pieces = crate::edits::pieces(app, &db, id)?;
-        state.footage.ask_for(&db, id, crate::edits::missing(app, &db, &pieces));
-    }
+    ask_for_missing(app, id)?;
     clip_timeline(app, id)
+}
+
+/// Asks for the footage edit `id` lacks.
+fn ask_for_missing(app: &AppHandle, id: i64) -> anyhow::Result<()> {
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    let pieces = crate::edits::pieces(app, &db, id)?;
+    state.footage.ask_for(&db, id, crate::edits::missing(app, &db, &pieces));
+    Ok(())
+}
+
+/// What couldn't be fetched of the footage of edit `id`, open already, is
+/// asked for again: the user opened it again, or said to try again.
+#[tauri::command]
+pub(crate) async fn retry_footage(app: AppHandle, id: i64) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>().footage.opened(id);
+        ask_for_missing(&app, id)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
 
 /// Clip `id`'s timeline (an edit's) as its pieces and the footage here are
