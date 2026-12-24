@@ -295,6 +295,25 @@ test("the full screen key toggles it, and Escape leaves it even with the key reb
   assert.deepEqual(set, [true, false, false]);
 });
 
+/** playerKeys.ts `transportKey`: "Held down, a toggle is one press; the seeks and frame steps go on." */
+test("a held Space, K or F toggles once; held arrows and frame keys go on", () => {
+  /** @type {string[]} */
+  const did = [];
+  /** @type {import("./playerKeys.ts").Transport} */
+  const t = {
+    togglePlay: () => did.push("play"),
+    seekBy: (s) => did.push(`seek ${s}`),
+    step: (n) => did.push(`step ${n}`),
+    fullscreen: false,
+    setFullscreen: (on) => did.push(`full ${on}`),
+  };
+  for (const key of [" ", "k", "f", "ArrowRight", "."]) {
+    assert.ok(transportKey({ ...press(key), repeat: false }, t, is), key);
+    assert.ok(transportKey({ ...press(key), repeat: true }, t, is), `${key} held is still the player's`);
+  }
+  assert.deepEqual(did, ["play", "play", "full true", "seek 5", "seek 5", "step 1", "step 1"]);
+});
+
 /** playerKeys.ts `inOut`: a cut within a millionth of a second of the playhead is the playhead's own, not the next stop. */
 test("a cut where the playhead is isn't a stop for I or O", () => {
   assert.deepEqual(inOut("i", 30, null, [30 + 1e-9, 50], 100), { start: 30, end: 50 });

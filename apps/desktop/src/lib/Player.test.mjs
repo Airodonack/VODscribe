@@ -13,7 +13,7 @@ const look = `{
     seen: () => ({ open: active, plays: canEmbed(vod) && playing, at: now, error }),
     play: () => (canEmbed(vod) ? togglePlay() : playByDownloading()),
     click: seekTo, key: onKey, full: () => fullscreen, captions: () => stripShown,
-    starts: () => from };
+    starts: () => from, muted: () => controls?.volume?.muted() };
   host = globalThis.host();`;
 // What the web view's player has on the page, and its error, for a spec to say when.
 const webVideo = "video = globalThis.webVideo(onError);";
@@ -466,6 +466,17 @@ test("paused again while a site's player loads, it comes up paused", async () =>
   await says({ event: "onReady" });
   assert.deepEqual(told, ["pauseVideo"]);
   assert.equal(player.seen().plays, false);
+});
+
+// Source: Player.svelte `onKey` ("Held down, it's one press.").
+test("captions and mute held down are one press", async () => {
+  prefs.captions = true;
+  const player = await open(vod(file));
+  await player.play();
+  for (const repeat of [false, true]) assert.equal(await player.key("C", { shiftKey: true, repeat }), true);
+  assert.equal(prefs.captions, false);
+  for (const repeat of [false, true]) await player.key("M", { shiftKey: true, repeat });
+  assert.equal(player.muted(), true);
 });
 
 test("Space and the arrows are the player's while it loads, not the page's", async () => {

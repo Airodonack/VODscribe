@@ -27,6 +27,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Play tries again after an error. After a file whose drive was unplugged, or a Kick VOD that didn't load, it did nothing until the VOD was opened again.
   - Delete video doesn't load the site. With the VOD open, YouTube's, Twitch's or Kick's player loaded though Play wasn't pressed.
   - Clips use the video just downloaded. A clip made from a VOD that had played as it downloaded still asked before downloading.
+  - A held key acts once. Held a moment too long, Space, K, F, F11, Shift+C and Shift+M went on and off over and over.
   - The new last frame is right. Dragging a piece's end in the editor could show the frame after it, the first one cut away.
   - Stretches carry over a site's player. Alt-dragged (Option-dragged on a Mac) from the timeline of a YouTube, Twitch or Kick VOD, a stretch stopped where the pointer met the player.
   - Shift and the wheel pan on a Mac. Over the timeline zoomed in, a mouse's wheel turned with Shift held did nothing.

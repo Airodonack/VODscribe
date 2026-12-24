@@ -672,6 +672,7 @@
     }
     // Shift with a letter is the player's own: captions (C) and mute (M).
     if (is(e, "captions.toggle") || is(e, "mute.toggle")) {
+      if (e.repeat) return e.preventDefault();
       if (is(e, "captions.toggle")) prefs.toggleCaptions();
       else toggleMute(controls);
       e.preventDefault();
