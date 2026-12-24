@@ -735,6 +735,31 @@ fn removing_a_vod_stops_its_footage_downloading_and_waiting() {
     assert!(left.is_empty(), "what was downloaded stayed: {left:?}");
 }
 
+/// Repair stops an edit's footage downloading, and what of it waits, rather
+/// than wait for it: nothing in the app shows it or stops it, and a yt-dlp
+/// that hangs, as this one does, would keep Repair from putting it right
+/// (setup.rs `clear_cache`; footage.rs `Footage::let_go`). It's no failure,
+/// so the edit asks for it again.
+#[test]
+fn repair_stops_an_edits_footage_downloading_and_waiting() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0), (vod.id, 300.0, 310.0)]);
+    let hung = Gate::new();
+    app.yt_dlp.holds(&hung);
+    open_edit(&app, edit);
+    hung.reached();
+    app.invoke("clear_cache", json!({})).unwrap();
+    assert!(!app.yt_dlp.path().is_file(), "the tools are still there");
+    eventually("the page told", || !fetched(&app, vod.id).is_empty());
+    let heard = fetched(&app, vod.id);
+    assert_eq!(heard.len(), 1, "what waited was fetched too: {heard:?}");
+    assert_eq!(heard[0]["error"], Value::Null, "stopped is no failure");
+    let left = work_files_of(&app, vod.id);
+    assert!(left.is_empty(), "what was downloaded stayed: {left:?}");
+}
+
 /// Removing a VOD leaves the footage an edit still uses downloading, what of
 /// it is under way and what waits; what only a deleted edit asked for stops
 /// (footage.rs `Footage::stop_vod`: "A stretch with some of `used` in it ...

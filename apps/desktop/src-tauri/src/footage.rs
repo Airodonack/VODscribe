@@ -35,6 +35,9 @@ const TIDY_EVERY: Duration = Duration::from_secs(600);
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 /// How long what the site said of a VOD is used for its sections.
 const INFO_FOR: Duration = Duration::from_secs(20 * 60);
+/// How long a download stopped is waited for (`Footage::let_go`): yt-dlp is
+/// ended, not asked, so a moment.
+const LET_GO_WITHIN: Duration = Duration::from_secs(5);
 
 /// A stretch to fetch: VOD, start, end.
 pub(crate) type Ask = (i64, f64, f64);
@@ -339,10 +342,27 @@ pub(crate) async fn vod_frame(
 }
 
 impl Footage {
-    /// Whether the queue is fetching a stretch, or has one waiting.
-    pub(crate) fn busy(&self) -> bool {
-        let waiting = self.waiting.lock().unwrap();
-        !waiting.is_empty() || self.current.lock().unwrap().is_some()
+    /// Drops what the queue has waiting, stops its download and waits (a
+    /// while at most) for it to end: what it's made with is about to be
+    /// deleted. None begins while what's returned is held. An edit asks again
+    /// for what it lacks once it's opened.
+    pub(crate) fn let_go(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let end = Instant::now() + LET_GO_WITHIN;
+        loop {
+            // Each time round: an edit that's open asks again as its download stops.
+            self.stop(|_| true);
+            match self.fetching.try_lock() {
+                Ok(held) => return Some(held),
+                Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) if Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    eprintln!("A section of footage is still downloading");
+                    return None;
+                }
+            }
+        }
     }
 
     /// Starts fetching what's asked, once the app's state is in place;
@@ -458,7 +478,12 @@ impl Footage {
     /// waiting, and the download under way. A stretch with some of `used` in
     /// it (seconds of the VOD that other clips still play) carries on.
     pub(crate) fn stop_vod(&self, vod_id: i64, used: &[(f64, f64)]) {
-        let stops = |&(v, from, to): &Ask| v == vod_id && !used.iter().any(|&(start, end)| start < to && end > from);
+        self.stop(|&(v, from, to)| v == vod_id && !used.iter().any(|&(start, end)| start < to && end > from));
+    }
+
+    /// Stops fetching the stretches `stops` finds: what's waiting, and the
+    /// download under way.
+    fn stop(&self, stops: impl Fn(&Ask) -> bool) {
         self.waiting.lock().unwrap().retain(|ask| !stops(ask));
         self.askers.lock().unwrap().retain(|(ask, _)| !stops(ask));
         if let Some((ask, stop)) = &*self.current.lock().unwrap()

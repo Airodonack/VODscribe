@@ -672,7 +672,7 @@ pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> C
     };
     // These can't be paused, as a transcription is: with the tools gone each
     // would fail, one waiting too as its turn came.
-    if state.clips.busy() || state.videos.busy() || state.footage.busy() {
+    if state.clips.busy() || state.videos.busy() {
         return Err("Wait for the clips, edits and video downloads to finish first, or stop them.".into());
     }
     let app2 = app.clone();
@@ -684,6 +684,9 @@ pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> C
         // paused too) or a storyboard: on Windows it couldn't be deleted.
         crate::player::close(&app2);
         state.storyboards.let_go_all();
+        // And no footage may download for an edit, which nothing shows or
+        // stops: it's asked for again.
+        let _none_fetched = state.footage.let_go();
         state.paths.clear_cache().map_err(err)?;
         state.db.lock().unwrap().forget_downloads().map_err(err)
     })
