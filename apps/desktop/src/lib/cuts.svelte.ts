@@ -462,30 +462,31 @@ export const cuts = new Cuts();
  * its repeats); Escape lets go of it, or of the selection. True if `e` was
  * one of them, done. The keys are the map's (keys.svelte.ts), Escape aside.
  */
-/** The shortest a piece is trimmed to by its edge, in seconds (as Scrubber.svelte drags it). */
+/** The shortest a piece is trimmed to by its edge, in seconds. */
 const SHORTEST_PIECE = 0.5;
 
-/** A piece's `range` of its VOD (`max`: the VOD's length, if known) with its
- *  `edge` moved `frames` frames at `fps`, on the frame grid, inside the VOD
- *  and half a second long at least: what , and . do to a piece's edge
- *  just handled (`Cuts.edgeHandled`). */
+/** A piece's stretch of its VOD, and the VOD's length, if known. */
+type PieceRange = { start: number; end: number; max: number | null };
+
+/** A piece's `range` with its `edge` at `to`, dragged (Scrubber.svelte) or
+ *  moved by a key: inside the VOD and half a second long at least, or as long
+ *  as it is if that's shorter (one left between two cuts). */
+export function trimmed(range: PieceRange, edge: "start" | "end", to: number): { start: number; end: number } {
+  const { start, end, max } = range;
+  if (edge === "start") return { start: Math.min(Math.max(start, end - SHORTEST_PIECE), Math.max(0, to)), end };
+  return { start, end: Math.max(Math.min(end, start + SHORTEST_PIECE), Math.min(max ?? Infinity, to)) };
+}
+
+/** A piece's `range` with its `edge` moved `frames` frames at `fps`, on the
+ *  frame grid, as far as it goes (`trimmed`): what , and . do to a piece's
+ *  edge just handled (`Cuts.edgeHandled`). */
 export function edgeNudged(
-  range: { start: number; end: number; max: number | null },
+  range: PieceRange,
   edge: "start" | "end",
   frames: number,
   fps: number,
 ): { start: number; end: number } {
-  const onFrame = (t: number) => Math.round(t * fps) / fps;
-  if (edge === "start")
-    return {
-      start: Math.min(range.end - SHORTEST_PIECE, Math.max(0, onFrame(range.start + frames / fps))),
-      end: range.end,
-    };
-  const end = Math.max(
-    range.start + SHORTEST_PIECE,
-    Math.min(range.max ?? Infinity, onFrame(range.end + frames / fps)),
-  );
-  return { start: range.start, end };
+  return trimmed(range, edge, Math.round((range[edge] + frames / fps) * fps) / fps);
 }
 
 export function markKey(

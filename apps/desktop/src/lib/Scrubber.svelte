@@ -51,7 +51,7 @@
   import { onDestroy, onMount, untrack } from "svelte";
   import { api, events, type Stretch, type Vod } from "./api";
   import { clips } from "./clips.svelte";
-  import { cuts } from "./cuts.svelte";
+  import { cuts, trimmed } from "./cuts.svelte";
   import {
     columns,
     edgeIndex,
@@ -618,10 +618,8 @@
       drag.moved = true;
       // As far as the pointer went, in seconds of the view, on a frame.
       const by = ((e.clientX - drag.x) / bar!.getBoundingClientRect().width) * span;
-      const { start, end, max } = drag.from;
-      const onFrame = (t: number) => edgeIndex(t, fps) / fps;
-      if (drag.side === "start") drag.start = Math.min(end - SHORTEST_PIECE, Math.max(0, onFrame(start + by)));
-      else drag.end = Math.max(start + SHORTEST_PIECE, Math.min(max ?? Infinity, onFrame(end + by)));
+      const to = edgeIndex(drag.from[drag.side] + by, fps) / fps;
+      Object.assign(drag, trimmed(drag.from, drag.side, to));
       onpiece?.resizing?.(drag.id, drag.side, drag.side === "start" ? drag.start : drag.end);
       return;
     }
@@ -711,8 +709,6 @@
 
   /** How far above or below an edit's timeline a piece is pulled to carry it out. */
   const CARRY_OFF = 40;
-  /** The shortest a piece is resized to, in seconds. */
-  const SHORTEST_PIECE = 0.5;
 
   // While an edge is dragged, the pieces past it move aside by as much as it
   // moved (later ones for an end, earlier ones for a start), in pixels.

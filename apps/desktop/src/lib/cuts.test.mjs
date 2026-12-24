@@ -413,7 +413,16 @@ test("a selection's selected edge moves a frame away from the other edge", async
   assert.deepEqual(cuts.selection, { start: 31 / 30, end: 149 / 30 });
 });
 
-/** cuts.svelte.ts `edgeNudged`: "inside the VOD and half a second long at least". */
+/** cuts.svelte.ts `trimmed`: "half a second long at least, or as long as it is if that's shorter". */
+test("the edge of a piece shorter than half a second moves by its frames, and only longer", () => {
+  const short = { start: 10, end: 10.2, max: 60 };
+  assert.deepEqual(edgeNudged(short, "end", 1, 25), { start: 10, end: 10.24 });
+  assert.deepEqual(edgeNudged(short, "start", -1, 25), { start: 9.96, end: 10.2 });
+  assert.deepEqual(edgeNudged(short, "end", -1, 25), { start: 10, end: 10.2 });
+  assert.deepEqual(edgeNudged(short, "start", 1, 25), { start: 10, end: 10.2 });
+});
+
+/** cuts.svelte.ts `trimmed`: "inside the VOD and half a second long at least". */
 test(", on a piece's end never leaves it shorter than half a second", () => {
   assert.deepEqual(edgeNudged({ start: 10, end: 20, max: 20.5 }, "end", -1000, 25), { start: 10, end: 10.5 });
 });
