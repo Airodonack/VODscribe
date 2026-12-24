@@ -172,7 +172,7 @@ const fake = {
   edits: {
     /** @type {number | null} */
     openId: null,
-    /** @type {{ id: number, snippet_of: number | null } | null} */
+    /** @type {{ id: number, snippet_of: { kind: string, id: number } | null, ranges?: unknown[] } | null} */
     open: null,
     /** The library's edits, with what each plays. @type {{ id: number, ranges: unknown[] }[]} */
     list: [],
@@ -314,7 +314,7 @@ test("Ctrl+X holds the clips it takes off a VOD's bar for a paste, not deleted",
 
 test("Ctrl+X holds the clips it takes off an edit's bar for a paste, not deleted", async () => {
   reset([2]);
-  fake.clips.doc = { kind: "edit", id: 5 };
+  fake.clips.doc = fake.cuts.doc = { kind: "edit", id: 5 };
   fake.edits.openId = 5;
   cut();
   await copied();
@@ -478,6 +478,74 @@ test("Ctrl+X on an edit's timeline copies the stretch selected, then takes it ou
   assert.equal(fake.toasts.at(-1)?.message, "Cut 1 stretch");
   fake.toasts.at(-1)?.action?.run();
   assert.deepEqual(fake.undone, [EDIT]);
+});
+
+/** Clip 5 of VOD 1's clip bar open in the editor, two of its stretches picked: the bar is still the VOD's. */
+function openClip() {
+  openEdit();
+  fake.clips.doc = { kind: "vod", id: 1 };
+  fake.edits.open = { id: 5, snippet_of: { kind: "vod", id: 1 }, ranges: [{ vod_id: 1, start: 20, end: 30 }] };
+  fake.snippets.items = [
+    { kind: "segment", start: 1, end: 2 },
+    { kind: "segment", start: 4, end: 5 },
+  ];
+}
+
+// Source: bulk.ts `stretchPut`: "The timeline's own document (`cuts.doc`), not the clip bar's".
+test("Ctrl+C in a clip open in the editor copies the clip's stretches picked, not the VOD's at those times", async () => {
+  openClip();
+  press("edit.copy");
+  await copied();
+  assert.deepEqual(fake.copies, [
+    [
+      { kind: "span", clip: 5, from: 1, to: 2 },
+      { kind: "span", clip: 5, from: 4, to: 5 },
+    ],
+  ]);
+  assert.deepEqual(fake.removed, []);
+});
+
+// Source: copyPaste.ts `copyPicked`: "a clip open in the editor is an edit there".
+test("Ctrl+X in a clip open in the editor takes what's picked or selected out of the clip, with Undo for it", async () => {
+  openClip();
+  press("edit.cut");
+  await copied();
+  assert.deepEqual(fake.removed, [
+    [
+      [],
+      [
+        [1, 2],
+        [4, 5],
+      ],
+      [],
+      true,
+      5,
+    ],
+  ]);
+  openClip();
+  fake.snippets.items = [];
+  fake.cuts.selection = { start: 3, end: 4 };
+  press("edit.cut");
+  await copied();
+  fake.toasts.at(-1)?.action?.run();
+  assert.deepEqual(fake.undone, [EDIT]);
+  assert.deepEqual(fake.removed, [[[], [[3, 4]], [], true, 5]]);
+});
+
+// Source: copyPaste.ts `cutOut`: "Nor has a clip closed meanwhile".
+test("Ctrl+X takes nothing out of a clip changed or closed while the copy was made, and says so", async () => {
+  for (const [ranges, why] of /** @type {const} */ ([
+    [[{ vod_id: 1, start: 22, end: 30 }], "the edit changed"],
+    [null, "it was closed"],
+  ])) {
+    openClip();
+    press("edit.cut");
+    if (ranges) fake.edits.open = { id: 5, snippet_of: { kind: "vod", id: 1 }, ranges: [...ranges] };
+    else fake.edits.open = null;
+    await copied();
+    assert.deepEqual(fake.removed, []);
+    assert.ok(fake.toasts.at(-1)?.message.endsWith(`, but not cut: ${why} meanwhile`), why);
+  }
 });
 
 // Source: copyPaste.ts `copyPicked`: "clips picked off their bar, and in an edit its stretches too".
@@ -759,7 +827,7 @@ test("a stretch pasted on a bar where it's a clip already is that clip, picked, 
 test("Ctrl+V with a clip open in the editor goes in its timeline, wherever the pointer is", async () => {
   openEdit();
   await copyStretch();
-  fake.edits.open = { id: 5, snippet_of: 1 };
+  fake.edits.open = { id: 5, snippet_of: { kind: "vod", id: 1 } };
   fake.where = "clips";
   pasteOf(fake.clipboard);
   await pasted();

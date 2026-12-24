@@ -73,25 +73,32 @@ export async function removeChosenClips(ids = chosenClips(), doc = clips.doc) {
   }
 }
 
+/** `s`, a stretch of the open timeline, as an edit takes it; none with none
+ *  open. The timeline's own document (`cuts.doc`), not the clip bar's: with a
+ *  clip open in the editor, the bar is still that of the VOD or edit it's on. */
+export function stretchPut(s: { start: number; end: number }): Put[] {
+  const doc = cuts.doc;
+  if (!doc) return [];
+  return [
+    doc.kind === "vod"
+      ? { kind: "range", vodId: doc.id, start: s.start, end: s.end }
+      : { kind: "span", clip: doc.id, from: s.start, to: s.end },
+  ];
+}
+
 /** What's picked on the timeline and in the clip bar, in the order picked, as
  *  an edit takes it: of a VOD, its stretches (a clip's, with its name; one
  *  changed in the editor as it is); of an edit, stretches of its timeline and
  *  the clips of its clip bar as they are. */
 export function chosenPuts(items = snippets.items): Put[] {
-  const doc = clips.doc;
-  if (!doc) return [];
+  const bar = clips.doc;
   return items.flatMap((i): Put[] => {
-    if (i.kind === "segment")
-      return [
-        doc.kind === "vod"
-          ? { kind: "range", vodId: doc.id, start: i.start, end: i.end }
-          : { kind: "span", clip: doc.id, from: i.start, to: i.end },
-      ];
+    if (i.kind === "segment") return stretchPut(i);
     const clip = clips.shown.find((c) => c.id === i.id);
-    if (!clip) return [];
+    if (!clip || !bar) return [];
     return [
-      doc.kind === "vod" && clip.plain !== false
-        ? { kind: "range", vodId: doc.id, start: clip.start, end: clip.end, title: clip.title }
+      bar.kind === "vod" && clip.plain !== false
+        ? { kind: "range", vodId: bar.id, start: clip.start, end: clip.end, title: clip.title }
         : { kind: "clip", id: clip.id },
     ];
   });
@@ -129,11 +136,11 @@ async function chosenFiles(items: Snippet[]): Promise<Clip[]> {
 /** How `item` (a stretch of the open timeline, a clip of its clip bar) looks
  *  carried: the stretch of its VOD it starts with. */
 function faceOf(item: Snippet): Face | undefined {
-  const doc = clips.doc;
   if (item.kind === "clip") {
     const clip = clips.shown.find((c) => c.id === item.id);
     return clip && { vodId: clip.vod_id, start: clip.start, end: clip.end };
   }
+  const doc = cuts.doc;
   if (doc?.kind === "vod") return { vodId: doc.id, start: item.start, end: item.end };
   return doc && edits.openId === doc.id ? inEdit(edits.pieces, item.start, item.end) : undefined;
 }
@@ -150,17 +157,19 @@ export function carryChosen(from: DOMRect, x: number, y: number, home?: CarryHom
  *  Alt-dragged goes this way, as itself rather than its whole piece. */
 export function carrySnippets(list: Snippet[], from: DOMRect, x: number, y: number, home?: CarryHome): Promise<void> {
   const items = chosenPuts(list);
-  const doc = clips.doc;
+  const doc = cuts.doc;
   if (!items.length || !doc) return Promise.resolve();
   const faces = list.slice(0, 3).flatMap((i) => faceOf(i) ?? []);
   // One alone is said as a stretch carried by itself is; several, by how many.
   const one = items.length === 1 && faces[0];
+  // A clip open in the editor has no clip bar to make its stretches' files on.
+  const inClip = doc.kind === "edit" && edits.open?.id === doc.id && edits.open.snippet_of !== null;
   return carrySet({
     items,
     label: one ? stretchSaid(one.start, one.end ?? one.start) : chosenSaid(list),
     faces,
     stretches: doc.kind === "vod" ? chosenSegments(list).map((s) => ({ start: s.start, end: s.end })) : [],
-    files: () => chosenFiles(list),
+    files: inClip ? undefined : () => chosenFiles(list),
     // Made as the carry begins where the footage is here: a VOD playing from
     // a file here, an edit whose pieces all do. A site's is downloaded only
     // once the carry leaves the window, not for one dropped inside it.

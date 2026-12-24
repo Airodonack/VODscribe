@@ -130,6 +130,8 @@ const fake = {
   },
   edits: {
     openId: /** @type {number | null} */ (null),
+    /** @type {{ id: number, snippet_of: Doc | null } | null} */
+    open: null,
     pieces: [],
     footageHere: false,
     error: /** @type {string | null} */ (null),
@@ -188,6 +190,12 @@ const shown = (/** @type {number[]} */ ids) =>
 const key = (/** @type {string} */ id, /** @type {object} */ over = {}) =>
   /** @type {KeyboardEvent} */ (/** @type {unknown} */ ({ id, key: id, repeat: false, ...over }));
 
+/** `doc` open: its timeline, and its own clip bar. @param {{ kind: "vod" | "edit", id: number } | null} doc */
+function opened(doc) {
+  fake.clips.doc = fake.cuts.doc = doc;
+  fake.edits.open = null;
+}
+
 /** Everything as at the start: nothing picked, nothing selected, nothing asked, a VOD open with no clips. */
 function fresh() {
   library.follow(() => null);
@@ -203,7 +211,7 @@ function fresh() {
   fake.edits.error = null;
   fake.clips.fromSite = false;
   fake.refuses = [];
-  fake.clips.doc = { kind: "vod", id: 1 };
+  opened({ kind: "vod", id: 1 });
   fake.clips.shown = [];
   fake.clips.error = null;
   fake.cuts.editing = null;
@@ -220,7 +228,7 @@ const bar = { left: 300, right: 1400, top: 600, bottom: 660 };
 /** The page as with a VOD open: library pane, clip bar, timeline, and a clip bar of clips 1 and 2. */
 function withVodOpen() {
   fake.clips.shown = shown([1, 2]);
-  fake.cuts.doc = {};
+  fake.cuts.doc = { kind: "vod", id: 1 };
   fake.cuts.length = 120;
   page.boxes = { ".library-pane": pane, ".clip-bar": bar, ".scrubber": pane };
 }
@@ -284,7 +292,7 @@ test("a VOD's clip changed in the editor goes into an edit as it is, not as the 
 
 test("what's picked on an edit goes in as spans of its timeline and the clips of its bar as they are", () => {
   fresh();
-  fake.clips.doc = { kind: "edit", id: 4 };
+  opened({ kind: "edit", id: 4 });
   fake.clips.shown = shown([2]);
   snippets.set([segment(1, 3), clip(2)]);
   assert.deepEqual(bulk.chosenPuts(), [
@@ -295,9 +303,34 @@ test("what's picked on an edit goes in as spans of its timeline and the clips of
 
 test("with nothing open, nothing is chosen to put", () => {
   fresh();
-  fake.clips.doc = null;
+  opened(null);
   snippets.set([segment(1, 3)]);
   assert.deepEqual(bulk.chosenPuts(), []);
+});
+
+// bulk.ts `stretchPut`: "The timeline's own document (`cuts.doc`), not the clip bar's".
+test("stretches picked in a clip open in the editor are of the clip, not of the VOD or edit whose bar it's on", async () => {
+  for (const kind of /** @type {const} */ (["vod", "edit"])) {
+    fresh();
+    fake.clips.doc = { kind, id: 1 };
+    fake.cuts.doc = { kind: "edit", id: 5 };
+    fake.edits.openId = 5;
+    fake.edits.open = { id: 5, snippet_of: { kind, id: 1 } };
+    snippets.set([segment(1, 3), segment(6, 8)]);
+    const items = [
+      { kind: "span", clip: 5, from: 1, to: 3 },
+      { kind: "span", clip: 5, from: 6, to: 8 },
+    ];
+    assert.deepEqual(bulk.chosenPuts(), items, kind);
+    // Carried, they look and go as the clip's own; with no file, since a clip has no bar to make one on.
+    await bulk.carryChosen(box, 0, 0);
+    const [carried] = fake.carried;
+    assert.deepEqual(
+      [carried.items, carried.stretches, carried.vodId, carried.files],
+      [items, [], undefined, undefined],
+    );
+    assert.deepEqual(carried.faces[0], { inEdit: true, start: 1, end: 3 });
+  }
 });
 
 // bulk.ts `chosenEntries`: "What's picked in the library, in the order picked, as an edit takes it: each VOD whole, each edit as it is."
@@ -384,7 +417,7 @@ test("C with no stretch picked makes nothing and leaves the clips picked", async
 
 test("in an edit the clips are made on its clip bar", async () => {
   fresh();
-  fake.clips.doc = { kind: "edit", id: 4 };
+  opened({ kind: "edit", id: 4 });
   snippets.set([segment(1, 2)]);
   await bulk.clipSegments();
   assert.deepEqual(fake.madeAll, [[{ start: 1, end: 2 }]]);
@@ -416,7 +449,7 @@ test("Delete with no clip picked, or nothing open, deletes nothing", async () =>
   fresh();
   snippets.set([segment(1, 2)]);
   await bulk.removeChosenClips();
-  fake.clips.doc = null;
+  opened(null);
   fake.clips.shown = shown([1]);
   snippets.set([clip(1)]);
   await bulk.removeChosenClips();
@@ -664,7 +697,7 @@ test("only the first three are shown as the pile's faces, a VOD's by its stretch
 // bulk.ts `faceOf`: of an edit's stretch, the piece of the edit it starts in, only while that edit is open.
 test("on an edit a stretch's face is where the edit puts it, and none once the edit isn't open", async () => {
   fresh();
-  fake.clips.doc = { kind: "edit", id: 4 };
+  opened({ kind: "edit", id: 4 });
   fake.edits.openId = 4;
   await bulk.carrySnippets([segment(1, 2)], box, 0, 0);
   assert.deepEqual(fake.carried[0].faces, [{ inEdit: true, start: 1, end: 2 }]);
@@ -685,7 +718,7 @@ test("a VOD's clips are made at once when its video is here, an edit's when all 
   fake.clips.fromSite = true;
   await bulk.carrySnippets([segment(1, 2)], box, 0, 0);
   assert.equal(fake.carried[1].early, false);
-  fake.clips.doc = { kind: "edit", id: 4 };
+  opened({ kind: "edit", id: 4 });
   fake.edits.footageHere = true;
   await bulk.carrySnippets([segment(1, 2)], box, 0, 0);
   assert.equal(fake.carried[2].early, true);
@@ -697,7 +730,7 @@ test("a VOD's clips are made at once when its video is here, an edit's when all 
 test("carrying nothing, or with nothing open, carries nothing", async () => {
   fresh();
   await bulk.carrySnippets([], box, 0, 0);
-  fake.clips.doc = null;
+  opened(null);
   await bulk.carrySnippets([segment(1, 2)], box, 0, 0);
   snippets.set([]);
   await bulk.carryChosen(box, 0, 0);
@@ -733,7 +766,7 @@ test("the files carried are each clip's own and each stretch's made for the drag
 
 test("on an edit a stretch's file is made on its clip bar's account, not shown there", async () => {
   fresh();
-  fake.clips.doc = { kind: "edit", id: 4 };
+  opened({ kind: "edit", id: 4 });
   await bulk.carrySnippets([segment(5, 6)], box, 0, 0);
   const files = await fake.carried[0].files();
   assert.deepEqual(fake.made, [[5, 6, false]]);
@@ -743,7 +776,7 @@ test("on an edit a stretch's file is made on its clip bar's account, not shown t
 // bulk.ts `chosenFiles`: "None if one of them can't be made (those made go again)."
 test("if one file can't be made none are carried, and the ones made for the drag go again", async () => {
   fresh();
-  fake.clips.doc = { kind: "edit", id: 4 };
+  opened({ kind: "edit", id: 4 });
   fake.clips.shown = shown([2]);
   await bulk.carrySnippets([segment(5, 6), clip(2), segment(99, 100)], box, 0, 0);
   assert.deepEqual(await fake.carried[0].files(), []);

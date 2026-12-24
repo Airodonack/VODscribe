@@ -33,7 +33,7 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { tick } from "svelte";
 import { api, type Doc, type Put, type Vod } from "./api";
-import { chosenClips, chosenEntries, chosenSegments, selectedNow, whereKeys } from "./bulk";
+import { chosenClips, chosenEntries, chosenSegments, selectedNow, stretchPut, whereKeys } from "./bulk";
 import { copiedSaid, copiedText, pastedSaid } from "./clipboardText";
 import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
@@ -99,30 +99,20 @@ const ifStillOpen = (word: string, act: () => Promise<void>) => {
   });
 };
 
-/** What an edit plays, to tell whether its timeline has changed. */
-const playedBy = (id: number) => JSON.stringify(edits.list.find((e) => e.id === id)?.ranges);
+/** What an edit plays, to tell whether its timeline has changed. A clip of a
+ *  clip bar isn't on the list, only known while it's open in the editor. */
+const playedBy = (id: number) =>
+  JSON.stringify((edits.list.find((e) => e.id === id) ?? (edits.open?.id === id ? edits.open : undefined))?.ranges);
 
 /** What Ctrl+C takes, as an edit would: the selection, else what's picked
  *  on the timeline and the clip bar (in the order picked), else the
  *  library's rows picked; [] if nothing is. */
 function copied(): Put[] {
-  const doc = cuts.doc;
-  const s = cuts.selection;
-  if (s && doc)
-    return [
-      doc.kind === "vod"
-        ? { kind: "range", vodId: doc.id, start: s.start, end: s.end }
-        : { kind: "span", clip: doc.id, from: s.start, to: s.end },
-    ];
-  const bar = clips.doc;
-  if (snippets.size && bar)
+  if (cuts.selection && cuts.doc) return stretchPut(cuts.selection);
+  if (snippets.size && cuts.doc)
     return snippets.items.flatMap((i): Put[] => {
-      if (i.kind === "clip") return clips.shown.some((c) => c.id === i.id) ? [{ kind: "clip", id: i.id }] : [];
-      return [
-        bar.kind === "vod"
-          ? { kind: "range", vodId: bar.id, start: i.start, end: i.end }
-          : { kind: "span", clip: bar.id, from: i.start, to: i.end },
-      ];
+      if (i.kind === "segment") return stretchPut(i);
+      return clips.shown.some((c) => c.id === i.id) ? [{ kind: "clip", id: i.id }] : [];
     });
   return library.picking ? chosenEntries() : [];
 }
@@ -146,7 +136,8 @@ async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined, 
   const items = copied();
   if (!items.length) return void toast.show(NOTHING);
   // What's picked now, to take out once it's copied (the set may change meanwhile).
-  const doc = clips.doc;
+  // Of the open timeline: a clip open in the editor is an edit there, its bar still its owner's.
+  const doc = cuts.doc;
   const inEdit = doc?.kind === "edit" && edits.openId === doc.id;
   const played = inEdit ? playedBy(doc.id) : undefined;
   const picked = { segments: chosenSegments(), clips: chosenClips(), selection: cuts.selection, acts };
@@ -170,7 +161,8 @@ async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined, 
  *  picked while the copy was made stays, on the same footage; one of
  *  footage taken out goes. An edit that plays something else by now
  *  (`played`: `playedBy` when copied) has nothing taken out: the
- *  stretches' times are other footage's. */
+ *  stretches' times are other footage's. Nor has a clip closed meanwhile,
+ *  which can't be told to play the same. */
 async function cutOut(
   doc: Doc | null,
   inEdit: boolean,
@@ -188,8 +180,9 @@ async function cutOut(
       ? [[picked.selection.start, picked.selection.end]]
       : picked.segments.map((s) => [s.start, s.end]);
     if (!stretches.length && !picked.clips.length) return void toast.show(said);
-    if (stretches.length && playedBy(doc.id) !== played)
-      return void toast.show(`${said}, but not cut: the edit changed meanwhile`);
+    const now = playedBy(doc.id);
+    if (stretches.length && now !== played)
+      return void toast.show(`${said}, but not cut: ${now ? "the edit changed" : "it was closed"} meanwhile`);
     letGoOf(picked.clips);
     if (cuts.isOf(doc)) {
       snippets.keep((i) => i.kind !== "segment" || !stretches.some(([a, b]) => a === i.start && b === i.end));
