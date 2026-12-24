@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::db::{CHAT_COLUMNS, Db, SEGMENT_COLUMNS, now};
 use crate::edits::{PIECE_COLUMNS, PieceRow, piece_from_row};
 use crate::time::Flicks;
-use crate::transcript::Word;
+use crate::transcript::{Word, text_of};
 
 impl Db {
     /// The pieces of VOD `vod_id` in clips other than its own and its clip
@@ -31,7 +31,8 @@ impl Db {
     /// A new source for `start`..`end` seconds of VOD `vod_id`, which is to
     /// be made into a file (`set_media_path`, once it is): the VOD's title,
     /// link and channel, and its transcript and chat in that stretch, moved
-    /// to the new source's time (from 0). Not listed. Its id.
+    /// to the new source's time (from 0), a line cut at an edge reading as
+    /// what's left of it did (`text_of`). Not listed. Its id.
     ///
     /// Its `platform_id` is `<vod>:<start>-<end>:<id>`: the new source's own
     /// id, never given again (`vod_ids`), keeps it unique however many
@@ -62,17 +63,21 @@ impl Db {
                 .collect::<rusqlite::Result<_>>()?
             };
             for (a, b, text, words, speaker) in segments {
-                let words: Vec<Word> = serde_json::from_str::<Vec<Word>>(&words)
-                    .unwrap_or_default()
+                let words: Vec<Word> = serde_json::from_str(&words).unwrap_or_default();
+                let kept = |w: &Word| w.end > start && w.start < end;
+                // Whole in the stretch, it's as it was, whatever times its
+                // words have (an import's aren't checked).
+                let whole = a >= start - 1e-6 && b <= end + 1e-6;
+                // A stretch within a pause of the line's has none of it.
+                if !whole && !words.is_empty() && !words.iter().any(kept) {
+                    continue;
+                }
+                let text = if whole { text.trim().to_string() } else { text_of(&text, &words, kept) };
+                let words: Vec<Word> = words
                     .into_iter()
-                    .filter(|w| w.end > start && w.start < end)
+                    .filter(kept)
                     .map(|w| Word { start: (w.start - start).max(0.0), end: (w.end - start).min(end - start), ..w })
                     .collect();
-                let text = if words.is_empty() {
-                    text
-                } else {
-                    words.iter().map(|w| w.text.as_str()).collect::<String>().trim().to_string()
-                };
                 db.conn.execute(
                     &format!("INSERT INTO segments ({SEGMENT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"),
                     params![

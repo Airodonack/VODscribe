@@ -6,6 +6,7 @@ use std::path::Path;
 use super::*;
 use crate::chat::{ChatMessage, ChatPart, Kind};
 use crate::edits::tests::info;
+use crate::testkit::library::{says, spoken};
 use crate::transcript::Segment;
 
 fn word(text: &str, start: f64, end: f64) -> Word {
@@ -105,6 +106,137 @@ fn a_kept_stretch_has_the_words_said_in_it_in_its_own_time() {
         words.iter().map(|w| (w.text.as_str(), w.start, w.end)).collect::<Vec<_>>(),
         [(" b", 0.0, 2.0), (" c", 2.5, 4.0), (" i", 4.5, 5.0)]
     );
+}
+
+/// The lines of `source`'s transcript, as text.
+fn texts(db: &Db, source: i64) -> Vec<String> {
+    db.lines(source).unwrap().into_iter().map(|l| l.text).collect()
+}
+
+/// A transcribed line kept keeps the spaces between its words, and so does
+/// what's left of one cut at the stretch's edge (sources.rs `add_realized`:
+/// "a line cut at an edge reading as what's left of it did"; transcript.rs
+/// `Segmenter` puts a space between words).
+#[test]
+fn a_kept_stretchs_lines_keep_the_spaces_between_their_words() {
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    // A word a second: this line's last two are in the stretch.
+    says(&mut db, vod, spoken(7.0, "So what do you mean?", 1.0, 0.8));
+    says(&mut db, vod, spoken(12.0, "You know what.", 0.3, 0.2));
+    says(&mut db, vod, spoken(13.0, "Right, that one there.", 1.0, 0.8));
+    let new = db.add_realized(vod, 10.0, 15.0).unwrap();
+    assert_eq!(texts(&db, new), ["you mean?", "You know what.", "Right, that"]);
+}
+
+/// An edit reads the same once its VOD is removed with its video: its
+/// transcript and its captions, on the stretch kept, say what they did on
+/// the VOD (sources.rs module doc: "the stretch, exactly, is made into a
+/// source of its own (... with that stretch's transcript and chat ...)").
+#[test]
+fn an_edits_transcript_and_captions_read_the_same_on_the_stretch_kept() {
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    says(&mut db, vod, spoken(7.0, "So what do you mean?", 1.0, 0.8));
+    says(&mut db, vod, spoken(12.0, "You know what.", 0.3, 0.2));
+    let (edit, piece) = an_edit(&db, vod, 10.0, 15.0);
+    let read = |db: &Db| {
+        let pieces = db.edit_pieces(edit).unwrap();
+        let lines = crate::edits::clip_segments(&pieces, |vod| db.segments(vod)).unwrap();
+        let cues = crate::edits::clip_cues(&pieces, |vod| db.segments(vod)).unwrap();
+        (lines.into_iter().map(|l| l.text).collect::<Vec<_>>(), cues.into_iter().map(|c| c.text).collect::<Vec<_>>())
+    };
+    let before = read(&db);
+    let new = db.add_realized(vod, 10.0, 15.0).unwrap();
+    assert!(db.realize_piece(piece, new, db.revision(edit).unwrap().unwrap()).unwrap());
+    db.delete_vod(vod).unwrap();
+    assert_eq!(before.0, ["you mean?", "You know what."]);
+    assert_eq!(read(&db), before);
+}
+
+/// An imported line kept is as its file wrote it: whole, its text, though
+/// the words timed for it differ (a corrected line's do); cut, what's left
+/// of its text, with its punctuation, and without spaces in a language
+/// that has none (transcript.rs `text_of`: "so it's spaced and punctuated
+/// as it was in any language").
+#[test]
+fn a_kept_stretchs_imported_lines_read_as_their_file_wrote_them() {
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let lines = [
+        // Cut at the stretch's start, after "said" and after 今日.
+        (
+            "He said: “well, no”.",
+            vec![word("He", 9.0, 9.5), word("said", 9.5, 10.0), word("well", 10.1, 10.5), word("no", 10.5, 11.0)],
+        ),
+        (
+            "今日は、いい天気。",
+            vec![word("今日", 9.1, 9.9), word("は", 10.2, 10.4), word("いい", 10.4, 10.8), word("天気", 10.8, 11.1)],
+        ),
+        (
+            "彼は「いい」と",
+            vec![word("彼", 9.2, 9.5), word("は", 9.5, 9.9), word("いい", 10.2, 10.8), word("と", 10.8, 11.0)],
+        ),
+        // Whole, its text not the words timed.
+        ("The Eagle has landed.", vec![word("the", 12.0, 12.2), word("angle", 12.2, 12.6), word("landed", 12.6, 13.0)]),
+        // Cut at the stretch's end, its text not the words timed.
+        (
+            "Tranquility Base here.",
+            vec![word("tranguelity", 14.0, 14.5), word("base", 14.5, 14.9), word("hear", 15.2, 15.5)],
+        ),
+        // The same, its words with spaces of their own.
+        (
+            "We don't go.",
+            vec![word(" we", 14.2, 14.4), word(" don", 14.4, 14.6), word("'t", 14.6, 14.7), word(" goh", 15.1, 15.3)],
+        ),
+    ];
+    let lines = lines.map(|(text, words)| Segment {
+        start: words[0].start,
+        end: words[words.len() - 1].end,
+        text: text.into(),
+        words,
+    });
+    db.insert_segments(vod, &lines).unwrap();
+    let new = db.add_realized(vod, 10.0, 15.0).unwrap();
+    assert_eq!(
+        texts(&db, new),
+        ["“well, no”.", "は、いい天気。", "「いい」と", "The Eagle has landed.", "tranguelity base", "we don't"]
+    );
+}
+
+/// An imported line whole in the stretch keeps its text whatever times its
+/// words have, which an import doesn't check (sources.rs `add_realized`:
+/// "Whole in the stretch, it's as it was"): untimed, timed from the line's
+/// own start, or one of them untimed.
+#[test]
+fn a_line_whole_in_a_kept_stretch_keeps_its_text_whatever_its_words_times() {
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let line = |start: f64, text: &str, words: Vec<Word>| Segment { start, end: start + 1.0, text: text.into(), words };
+    let lines = [
+        line(11.0, "Hello there.", vec![word("Hello", 0.0, 0.0), word("there.", 0.0, 0.0)]),
+        line(12.0, "Hello again.", vec![word("Hello", 0.0, 0.4), word("again.", 0.4, 0.8)]),
+        line(
+            13.0,
+            "In 2026 we won.",
+            vec![word("In", 13.0, 13.2), word("2026", 0.0, 0.0), word("we", 13.4, 13.6), word("won.", 13.6, 14.0)],
+        ),
+    ];
+    db.insert_segments(vod, &lines).unwrap();
+    let new = db.add_realized(vod, 10.0, 15.0).unwrap();
+    assert_eq!(texts(&db, new), ["Hello there.", "Hello again.", "In 2026 we won."]);
+}
+
+/// A stretch within a pause of a line, none of its words in it, has none of
+/// that line (sources.rs `add_realized`: "its transcript and chat in that
+/// stretch"): not all of it, as if it were said there.
+#[test]
+fn a_kept_stretch_within_a_pause_of_a_line_has_none_of_it() {
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    says(&mut db, vod, vec![word("Wait", 9.0, 9.5), word("for", 11.0, 11.2), word("it", 11.2, 11.4)]);
+    let new = db.add_realized(vod, 9.8, 10.8).unwrap();
+    assert_eq!(texts(&db, new), Vec::<String>::new());
 }
 
 /// A stretch kept has the chat sent in it, in its own time from 0 (sources.rs

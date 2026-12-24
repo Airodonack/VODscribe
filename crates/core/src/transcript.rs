@@ -51,7 +51,8 @@ pub struct Segmenter {
 }
 
 const MAX_WORDS: usize = 40;
-const MAX_GAP: f64 = 1.5;
+/// A pause longer than this ends a line.
+pub(crate) const MAX_GAP: f64 = 1.5;
 
 impl Segmenter {
     pub fn new() -> Self {
@@ -99,6 +100,52 @@ impl Default for Segmenter {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// What's left of a line, `text`, with only those of its `words` that are
+/// `kept`: `text` itself with all of them, or its own parts (`parts_of`), so
+/// it's spaced and punctuated as it was in any language. A line whose words
+/// aren't what it says (an import may correct the text and not the words)
+/// has the words, apart if its own are and they bring no space themselves.
+pub(crate) fn text_of(text: &str, words: &[Word], kept: impl Fn(&Word) -> bool) -> String {
+    if words.iter().all(&kept) {
+        return text.trim().to_string();
+    }
+    let left = match parts_of(text, words) {
+        Some(parts) => words.iter().zip(parts).filter(|&(w, _)| kept(w)).map(|(_, part)| part).collect::<String>(),
+        None => {
+            let bare = words.iter().all(|w| w.text.trim() == w.text);
+            let between = if bare && text.trim().contains(char::is_whitespace) { " " } else { "" };
+            words.iter().filter(|&w| kept(w)).map(|w| w.text.as_str()).collect::<Vec<_>>().join(between)
+        }
+    };
+    left.trim().to_string()
+}
+
+/// `text` in as many parts as `words`, each a word of it with the
+/// punctuation that touches it (an opening bracket goes with the word
+/// after) and the space before. None if it isn't those
+/// words in order, with only space and punctuation around them.
+fn parts_of<'a>(text: &'a str, words: &[Word]) -> Option<Vec<&'a str>> {
+    let mut parts = Vec::with_capacity(words.len());
+    // Where the part being read starts, and where its word ends.
+    let (mut start, mut end) = (0, 0);
+    for (i, word) in words.iter().enumerate() {
+        let word = word.text.trim();
+        let at = end + text[end..].find(word)?;
+        let gap = &text[end..at];
+        if gap.contains(char::is_alphanumeric) {
+            return None;
+        }
+        if i > 0 {
+            let next = end + gap.find(|c: char| c.is_whitespace() || "「『（《【([{".contains(c)).unwrap_or(gap.len());
+            parts.push(&text[start..next]);
+            start = next;
+        }
+        end = at + word.len();
+    }
+    parts.push(&text[start..]);
+    (!text[end..].contains(char::is_alphanumeric)).then_some(parts)
 }
 
 /// Splits text into the terms the search index makes of it: SQLite's
