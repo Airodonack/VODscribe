@@ -15,6 +15,7 @@ pub mod clock;
 pub mod compose;
 pub mod decode;
 pub mod present;
+mod say;
 pub mod sound;
 pub mod storyboard;
 pub mod timeline;

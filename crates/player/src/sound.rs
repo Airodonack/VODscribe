@@ -18,6 +18,8 @@ use std::time::Instant;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 
+use crate::say::say;
+
 /// What the output stream shares with the player: the queue, the count of
 /// stereo sample pairs played, whether it's running, and the loudness.
 type Shared = (Arc<Mutex<VecDeque<i16>>>, Arc<Played>, Arc<AtomicBool>, Arc<AtomicU32>);
@@ -98,7 +100,7 @@ fn build<T: SizedSample + FromSample<f32>>(
                 cpal::ErrorKind::Xrun => {
                     underruns.fetch_add(1, Ordering::Relaxed);
                 }
-                _ => eprintln!("sound: {e}"),
+                _ => say(format!("sound: {e}")),
             },
             None,
         )
@@ -157,7 +159,7 @@ impl Stream {
         match self {
             Stream::Device(stream) => {
                 if let Err(e) = stream.play() {
-                    eprintln!("sound: {e}");
+                    say(format!("sound: {e}"));
                 }
             }
             #[cfg(feature = "counts")]
@@ -264,7 +266,7 @@ impl Output {
     pub fn set_running(&self, running: bool) {
         let was = self.running.swap(running, Ordering::AcqRel);
         if let Some(n) = told(&self.underruns, was, running) {
-            eprintln!("sound: {n} buffer underrun{} while playing", if n == 1 { "" } else { "s" });
+            say(format!("sound: {n} buffer underrun{} while playing", if n == 1 { "" } else { "s" }));
         }
     }
 

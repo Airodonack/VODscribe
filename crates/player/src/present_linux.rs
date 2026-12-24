@@ -42,6 +42,7 @@ use x11_dl::xlib;
 
 use crate::compose::{self, SurfacePainter};
 use crate::decode::Frame;
+use crate::say::say;
 use crate::{Overlay, Rect};
 
 /// The surface in the app's window, to tell what to show.
@@ -109,7 +110,7 @@ impl Screen {
         anchor.connect_size_allocate(move |anchor, _| {
             let mut inner = resized.inner.lock().unwrap();
             if let Err(e) = inner.place(anchor) {
-                eprintln!("The player's screen: {e:#}");
+                say(format!("The player's screen: {e:#}"));
                 inner.drawn = None;
             }
         });
@@ -145,7 +146,7 @@ impl Screen {
             let Some(anchor) = anchor.upgrade() else { return };
             let mut inner = inner.lock().unwrap();
             if let Err(e) = inner.place(&anchor) {
-                eprintln!("The player's screen: {e:#}");
+                say(format!("The player's screen: {e:#}"));
                 inner.drawn = None;
             }
         });
@@ -310,7 +311,7 @@ impl Inner {
         if let Err(e) = drawn.paint(self.size, self.frame.as_deref(), overlay) {
             // Nothing shows in the box till it's next placed, when the
             // surface is made anew.
-            eprintln!("The player's screen couldn't draw: {e:#}");
+            say(format!("The player's screen couldn't draw: {e:#}"));
             self.drawn = None;
             return;
         }

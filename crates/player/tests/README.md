@@ -22,5 +22,5 @@ Each test makes its videos with ffmpeg and reads back what was decoded or drawn,
 - `empty.rs`: an edit with no pieces plays nothing and doesn't spin.
 - `fake_decode.rs`: the test kit's fake ffmpeg decodes frames, sound and storyboards as the real one does.
 - `diagnosis.rs`: what the player reports of itself for a stall.
-- `held_stderr.rs`: seeks and sound go on while the app's stderr takes nothing, and what ffmpeg says gets there (not on Windows).
+- `held_stderr.rs`: seeks, sound, painting and a dragged clip's picture go on while the app's stderr takes nothing, and what ffmpeg says gets there (not on Windows).
 - [`common`](common): what the tests share.

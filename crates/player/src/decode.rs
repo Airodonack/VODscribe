@@ -6,17 +6,19 @@
 //! file's own rate, each stamped with its time in the file; nothing here
 //! knows about edits or the clock.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, bail};
 use vodscribe_core::local::{self, Colour, Matrix, Picture};
 pub(crate) use vodscribe_core::local::{SEEK_BACK, seeks_late};
 use vodscribe_core::{audio, tools};
+
+use crate::say::say;
 
 /// A file's picture, sound and length, as ffmpeg reads it.
 #[derive(Debug, Clone)]
@@ -245,29 +247,6 @@ fn start<T: Send + 'static>(
     Ok(Stream { child, frames, _reader: reader, _tracked: tracked })
 }
 
-/// How many of the ffmpegs' messages wait to be written, at most (`say`).
-const UNSAID: usize = 256;
-
-/// Writes `said`, by an ffmpeg, on the app's stderr, from a thread of its own.
-/// A file on a busy disk takes it seconds later, a full pipe that nobody reads
-/// never: an ffmpeg that wrote there itself waited in its decoder, and the
-/// frame a seek asked for with it. Nothing that plays waits for this; past
-/// `UNSAID` messages waiting, the next aren't written.
-fn say(said: Vec<u8>) {
-    static SAY: LazyLock<Option<SyncSender<Vec<u8>>>> = LazyLock::new(|| {
-        let (tx, unsaid) = mpsc::sync_channel::<Vec<u8>>(UNSAID);
-        let write = move || {
-            for said in unsaid {
-                let _ = std::io::stderr().write_all(&said);
-            }
-        };
-        std::thread::Builder::new().name("say".into()).spawn(write).ok().map(|_| tx)
-    });
-    if let Some(tx) = SAY.as_ref().filter(|_| !said.is_empty()) {
-        let _ = tx.try_send(said);
-    }
-}
-
 /// Has each line an ffmpeg writes on its `stderr` said (`say`), till it ends.
 fn pass_on(stderr: impl Read + Send + 'static) {
     let read = move || {
@@ -418,12 +397,12 @@ impl Audio {
                 if tx.send(Samples { pts, pcm }).is_err() {
                     return;
                 }
-                say(sound.errors().into_bytes());
+                say(sound.errors());
             }
             // The end is told before the last of what ffmpeg says is waited for.
             drop(tx);
             sound.finish();
-            say(sound.errors().into_bytes());
+            say(sound.errors());
         })
     }
 }

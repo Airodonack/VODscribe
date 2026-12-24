@@ -722,11 +722,12 @@ fn cause(error: &wgpu::Error) -> String {
     text.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("no reason given").to_string()
 }
 
-/// Writes what's wrong to the error output, once and not for every frame.
+/// Says what's wrong, once and not for every frame. A paint does, with the
+/// screen's lock held, so it mustn't wait for that to be written (`say.rs`).
 fn say(wrong: &str) {
     static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     if SAID.lock().unwrap().insert(wrong.to_string()) {
-        eprintln!("The player's picture: {wrong}");
+        crate::say::say(format!("The player's picture: {wrong}"));
     }
 }
 

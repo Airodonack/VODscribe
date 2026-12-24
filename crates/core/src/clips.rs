@@ -409,9 +409,14 @@ pub fn thumbnail(ffmpeg: &Path, clip: &Path, out: &Path) -> Result<()> {
         .stdout(Stdio::null());
     // Never through a link there.
     crate::fresh::clear_link(out)?;
-    let status = tools::status(&mut cmd).context("run ffmpeg")?;
-    if !status.success() {
-        bail!("ffmpeg couldn't read the clip's first frame");
+    // What ffmpeg says is read, not left to the app's stderr: it would wait
+    // for that to take it.
+    let run = tools::output(&mut cmd).context("run ffmpeg")?;
+    if !run.status.success() {
+        bail!(
+            "ffmpeg couldn't make the clip's picture: {}",
+            tools::last_lines(&String::from_utf8_lossy(&run.stderr), 3)
+        );
     }
     Ok(())
 }
