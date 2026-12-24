@@ -73,6 +73,35 @@ fn two_writers_at_once_leave_a_whole_file() {
     assert!(saved == a || saved == b, "{} bytes, a mix", saved.len());
 }
 
+/// Levels saved are a file's while it hasn't changed since: not once it's
+/// newer, but still if it's gone, or dated ahead of the clock, which would
+/// have it read at every look (peaks.rs `are_of`: "none it has changed
+/// since"; "A file that can't be looked at, or dated ahead of the clock,
+/// says nothing against them").
+#[test]
+fn saved_levels_are_a_files_until_it_changes() {
+    let dir = crate::TempDir::new("peaks-of");
+    let file = dir.join("kept.mp4");
+    fs::write(&file, b"video").unwrap();
+    assert!(!are_of(&dir, 3, &file), "none saved");
+    save(&dir, 3, &[1, 2, 3]).unwrap();
+    let dated =
+        |path: &Path, at: SystemTime| fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+    let minute = std::time::Duration::from_secs(60);
+    let saved = SystemTime::now() - minute * 10;
+    dated(&path(&dir, 3), saved);
+    let of_a_file_from = |at| {
+        dated(&file, at);
+        are_of(&dir, 3, &file)
+    };
+    assert!(of_a_file_from(saved - minute), "there before them");
+    assert!(of_a_file_from(saved), "as they were saved");
+    assert!(!of_a_file_from(saved + minute), "changed since");
+    assert!(of_a_file_from(SystemTime::now() + minute * 60), "from the future");
+    fs::remove_file(&file).unwrap();
+    assert!(are_of(&dir, 3, &file), "gone");
+}
+
 /// Removing a VOD deletes its levels (peaks.rs `remove`).
 #[test]
 fn a_removed_vods_loudness_is_deleted() {

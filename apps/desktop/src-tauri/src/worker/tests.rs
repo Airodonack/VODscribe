@@ -998,8 +998,29 @@ fn a_vods_waveform_is_read_as_its_audio_comes() {
     gate.open();
 }
 
-/// worker.rs `download`: "a file or kept video only if there's none (the
-/// page reads theirs)". A file with no waveform has its own once it's
+/// worker.rs `download`: "Its video kept since the section was asked for:
+/// the page reads all of it from that". A site's VOD whose video is kept
+/// while a stretch's audio downloads has its whole waveform, not the
+/// stretch's.
+#[test]
+fn a_video_kept_while_a_stretchs_audio_downloads_has_its_whole_waveform() {
+    let app = transcribing();
+    let vod = site_vod(&app, "noa29qsTc4g");
+    let downloading = Gate::new();
+    app.yt_dlp.holds(&downloading);
+    ask(&app, vod, 100.0, Some(160.0));
+    downloading.reached();
+    let kept = app.paths().source_video(vod, "mp4");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    vodscribe_core::testkit::Media::video(600.0).write(&kept);
+    app.db().set_media_path(vod, Some(&kept.to_string_lossy())).unwrap();
+    downloading.open();
+    settled(&app, vod);
+    assert_eq!(waveform(&app, vod).len(), 6000, "levels to the VOD's end");
+}
+
+/// worker.rs `download`: "a file or kept video only if there's none of it as
+/// it is (the page reads theirs)". A file with no waveform has its own once it's
 /// transcribed; one whose waveform the page already has keeps it.
 #[test]
 fn a_files_waveform_is_read_as_it_is_transcribed_unless_it_has_one() {

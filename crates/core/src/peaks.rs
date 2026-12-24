@@ -3,11 +3,13 @@
 //! their own players don't keep it after transcribing), and saved as
 //! `<vod id>.peaks`: one byte per tenth of a second, so ten hours is 360 KB.
 //! A stretch transcribed from a section of its own adds that section's
-//! levels at their place (`merge`), with zeros where nothing was read.
+//! levels at their place (`merge`), with zeros where nothing was read. A
+//! file that plays here is read again if it came or changed since (`are_of`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use anyhow::Result;
 
@@ -112,6 +114,17 @@ pub fn merge(dir: &Path, vod_id: i64, at: f64, levels: &[u8]) -> Result<()> {
 /// VOD `vod_id`'s saved levels, if any.
 pub fn load(dir: &Path, vod_id: i64) -> Option<Vec<u8>> {
     fs::read(path(dir, vod_id)).ok()
+}
+
+/// Whether VOD `vod_id`'s saved levels are of `file`, which it plays from, as
+/// the file is now: none it has changed since. Levels from before its video
+/// was kept can be only some stretches', and a file replaced sounds unlike
+/// them. A file that can't be looked at, or dated ahead of the clock, says
+/// nothing against them.
+pub fn are_of(dir: &Path, vod_id: i64, file: &Path) -> bool {
+    let changed = |path: &Path| fs::metadata(path).and_then(|m| m.modified());
+    let Ok(saved) = changed(&path(dir, vod_id)) else { return false };
+    !changed(file).is_ok_and(|at| at > saved && at <= SystemTime::now())
 }
 
 pub fn remove(dir: &Path, vod_id: i64) {

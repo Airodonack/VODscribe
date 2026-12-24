@@ -108,21 +108,23 @@ pub(crate) fn playable_file(db: &Db, id: i64) -> Option<String> {
 }
 
 /// VOD `id`'s loudness over time (`peaks`), ten levels a second; empty if it
-/// was never read. One that plays from a file here is read now if need be.
+/// was never read. One that plays from a file here is read now if need be:
+/// never read, or not of the file as it is (`peaks::are_of`).
 #[tauri::command]
 pub(crate) async fn peaks(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<tauri::ipc::Response> {
     let dir = state.paths.peaks();
-    if let Some(levels) = peaks::load(&dir, id) {
-        return Ok(tauri::ipc::Response::new(levels));
-    }
     let file = playable_file(&state.db.lock().unwrap(), id);
     let (Some(file), Some(ffmpeg)) = (file, tools::find_ffmpeg(&state.paths.bin())) else {
-        return Ok(tauri::ipc::Response::new(Vec::new()));
+        return Ok(tauri::ipc::Response::new(peaks::load(&dir, id).unwrap_or_default()));
     };
+    let saved = move |dir: &Path, file: &Path| peaks::load(dir, id).filter(|_| peaks::are_of(dir, id, file));
+    if let Some(levels) = saved(&dir, Path::new(&file)) {
+        return Ok(tauri::ipc::Response::new(levels));
+    }
     let levels = tauri::async_runtime::spawn_blocking(move || {
         let (levels, _turn) = loop {
             let turn = turn(&app, &dir, id);
-            if let Some(levels) = peaks::load(&dir, id) {
+            if let Some(levels) = saved(&dir, Path::new(&file)) {
                 return Ok(levels);
             }
             match peaks::read(&ffmpeg, Path::new(&file), &turn.0.stopped) {

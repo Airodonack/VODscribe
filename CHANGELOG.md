@@ -221,6 +221,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Failed copies in Dolphin leave nothing. A clip whose copy into a folder was cut short, by a full disk or by quitting, left a hidden file there.
   - A crash no longer mislabels videos. A crash just as a clip or edit was finished could show it as changed since when it wasn't, or as up to date when it wasn't.
   - Paused requests show their whole waveform. A request paused or failed after its audio came showed levels only up to where it stopped.
+  - Kept videos show their whole waveform. One transcribed in part before its video was kept had none elsewhere, and a file replaced by another kept the old one's.
   - VODscribe starts on a newer library. A library a later version changed no longer keeps it from opening, and it says what doesn't work.
   - Macs need macOS 12.3 or later. On 12.0 to 12.2 VODscribe opened to an error; such a Mac is now asked to update macOS first.
   - Another Mac account can't block VODscribe. A program run by another account on the same Mac could keep it from opening.

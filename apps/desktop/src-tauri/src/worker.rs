@@ -771,20 +771,24 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
     // The waveform, read while the audio is here: a VOD from a site with its
     // own player doesn't keep it once transcribed. A section's levels go at
     // their place; whole audio just downloaded is read anew over them; a
-    // file or kept video only if there's none (the page reads theirs).
-    // Only a stop fails the stage.
+    // file or kept video only if there's none of it as it is (the page reads
+    // theirs). Only a stop fails the stage.
     let peaks = ctx.paths.peaks();
     let (path, at) = match &found {
         pipeline::Source::Section { path, start } => (path, Some(*start)),
         pipeline::Source::Whole { path, downloaded } => {
-            let read = *downloaded || !vodscribe_core::peaks::path(&peaks, vod.id).is_file();
+            let read = *downloaded || !vodscribe_core::peaks::are_of(&peaks, vod.id, path);
             (path, read.then_some(0.0))
         }
     };
     if let Some(at) = at {
         match vodscribe_core::peaks::read(&ffmpeg, path, flag) {
             Ok(levels) => {
+                // Its video kept since the section was asked for: the page
+                // reads all of it from that, and these would pass for it.
+                let kept = matches!(ctx.db.media_path(vod.id), Ok(Some(p)) if std::path::Path::new(&p).is_file());
                 let saved = match found {
+                    pipeline::Source::Section { .. } if kept => Ok(()),
                     pipeline::Source::Section { .. } => vodscribe_core::peaks::merge(&peaks, vod.id, at, &levels),
                     pipeline::Source::Whole { .. } => vodscribe_core::peaks::save(&peaks, vod.id, &levels),
                 };

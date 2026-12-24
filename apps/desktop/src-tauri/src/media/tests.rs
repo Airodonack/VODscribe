@@ -491,6 +491,47 @@ fn a_file_vods_loudness_is_read_when_asked_and_kept() {
     assert_eq!(app.ffmpeg.runs().len(), runs, "read again");
 }
 
+/// Dates `path` a minute back.
+fn a_minute_old(path: &Path) {
+    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+}
+
+/// A site's VOD transcribed in part, whose video is kept after, has its
+/// loudness read from that video, all of it, once, not left blank where it
+/// wasn't transcribed (media.rs `peaks`: "read now if need be: never read, or
+/// not of the file as it is"; CHANGELOG.md, 0.7.4: "Kept videos show their
+/// whole waveform.").
+#[test]
+fn a_video_kept_after_a_stretch_was_transcribed_has_its_whole_loudness() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "x", "Their stream", 60.0);
+    let dir = app.paths().peaks();
+    peaks::merge(&dir, vod.id, 10.0, &[9; 50]).unwrap();
+    a_minute_old(&peaks::path(&dir, vod.id));
+    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap().len(), 150, "the stretch's, to its end");
+    let kept = app.paths().source_video(vod.id, "mp4");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    Media::video(60.0).write(&kept);
+    app.db().set_media_path(vod.id, Some(&kept.to_string_lossy())).unwrap();
+    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap(), vec![0u8; 600]);
+    let runs = app.ffmpeg.runs().len();
+    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap(), vec![0u8; 600]);
+    assert_eq!(app.ffmpeg.runs().len(), runs, "read again");
+}
+
+/// A file replaced by another in its place has that one's loudness
+/// (peaks.rs `are_of`: "a file replaced sounds unlike them").
+#[test]
+fn a_file_replaced_has_its_loudness_read_again() {
+    let app = TestApp::new();
+    let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
+    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap().len(), 125);
+    a_minute_old(&peaks::path(&app.paths().peaks(), vod.id));
+    Media::video(20.0).write(Path::new(vod.source_path.as_deref().unwrap()));
+    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap().len(), 200);
+}
+
 /// A VOD that plays from no file here has no loudness to give: empty,
 /// nothing kept (0.6.0: "Site waveforms show only where transcribed.
 /// Elsewhere on the timeline of a VOD from a site it's a flat line."; media.rs
