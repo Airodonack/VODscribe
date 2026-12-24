@@ -356,7 +356,7 @@ fn a_vodscription_taken_down_since_it_was_found_is_offered_no_more() {
     assert_eq!(available(), "available", "only out of reach");
     status.store(404, Ordering::SeqCst);
     let said = uses();
-    assert!(said.as_str().unwrap().contains("aren't there any more"), "{said}");
+    assert_eq!(said, "There's no VODscription for this VOD any more.");
     assert_eq!(available(), "none");
     assert_eq!(app.heard("vod").last().map(|v| v["annotations"].clone()), Some(json!("none")), "its gift goes");
 }

@@ -684,7 +684,7 @@ fn a_published_file_larger_than_the_app_reads_is_refused() {
     net.public("dl.vodscribe.com");
     downloaded_of(&net, "underlimit1", MAX_FILE_BYTES - 1).unwrap();
     let err = downloaded_of(&net, "pastlimit01", MAX_FILE_BYTES + 1).unwrap_err();
-    assert!(format!("{err:#}").starts_with("Couldn't get the annotations for this VOD"), "{err:#}");
+    assert!(format!("{err:#}").starts_with("Couldn't get the VODscription for this VOD"), "{err:#}");
 }
 
 /// `MAX_FILTER_BYTES` ("The largest set read") and `annotations.rs` `MAX_FILE_BYTES` ("The largest published file

@@ -652,7 +652,7 @@ pub struct Unpublished;
 
 impl std::fmt::Display for Unpublished {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The annotations for this VOD aren't there any more.")
+        f.write_str("There's no VODscription for this VOD any more.")
     }
 }
 
@@ -668,7 +668,7 @@ fn download_from(base: &str, platform: &str, id: &str) -> Result<(Annotations, O
     let mut response = match agent().get(file_url(base, platform, id)).call() {
         Ok(r) => r,
         Err(ureq::Error::StatusCode(403 | 404 | 410)) => bail!(Unpublished),
-        Err(e) => return Err(e).context("Couldn't get the annotations for this VOD"),
+        Err(e) => return Err(e).context("Couldn't get the VODscription for this VOD"),
     };
     let version = version_of(&response);
     let json = response
@@ -676,10 +676,15 @@ fn download_from(base: &str, platform: &str, id: &str) -> Result<(Annotations, O
         .with_config()
         .limit(MAX_FILE_BYTES + 1) // ureq refuses a body of the limit's size, so one more lets the largest through
         .read_to_string()
-        .context("Couldn't get the annotations for this VOD")?;
-    let annotations = parse(&json)?;
+        .context("Couldn't get the VODscription for this VOD")?;
+    let annotations = parse(&json).map_err(|e| {
+        // `parse` opens with what a file picked by hand is ("This isn't a VODscribe annotations file: …").
+        let said = e.to_string();
+        let why = said.split_once(": ").map_or(said.as_str(), |(_, why)| why);
+        anyhow::anyhow!("This VODscription can't be read by this version of VODscribe: {why}")
+    })?;
     if annotations.source.platform != platform || annotations.source.id != id {
-        bail!("The annotations found are of another VOD.");
+        bail!("The VODscription found is of another VOD.");
     }
     Ok((annotations, version))
 }
@@ -812,10 +817,10 @@ impl Db {
             // takes its place.
             let requests = db.requests(vod_id)?;
             if requests.iter().any(|r| !matches!(r.status, Status::Error | Status::Paused)) {
-                bail!("That VOD is being transcribed, or waits to be: stop that first, then import its annotations.");
+                bail!("That VOD is being transcribed, or waits to be: stop that first, then use its VODscription.");
             }
             if requests.iter().any(|r| r.status == Status::Paused) {
-                bail!("That VOD's transcription is paused: cancel it first, then import its annotations.");
+                bail!("That VOD's transcription is paused: cancel it first, then use its VODscription.");
             }
             db.conn.execute(
                 "UPDATE vods SET duration = ?2 WHERE id = ?1 AND duration IS NULL",

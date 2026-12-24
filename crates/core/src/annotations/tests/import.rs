@@ -469,7 +469,7 @@ fn a_vod_removed_and_erased_is_added_anew_by_an_import() {
 }
 
 /// Unstated: no source says an import is refused while the VOD is transcribed or waits to be (only the
-/// refusal's own words, "stop that first, then import its annotations"). Kept from before as what the app
+/// refusal's own words, "stop that first, then use its VODscription"). Kept from before as what the app
 /// does, for the owner to decide.
 #[test]
 fn unstated_an_import_is_refused_while_the_vod_is_transcribed_or_waits_to_be() {
@@ -504,7 +504,7 @@ fn an_import_onto_a_paused_transcription_says_to_cancel_it() {
     let paused = db.request(vod.id, 0.0, Some(20.0)).unwrap();
     db.set_stretch_status(paused.id, Status::Paused, 0.4, None).unwrap();
     let refused = |db: &Db| db.import_annotations(&file("youtube", "abc"), None).unwrap_err().to_string();
-    assert_eq!(refused(&db), "That VOD's transcription is paused: cancel it first, then import its annotations.");
+    assert_eq!(refused(&db), "That VOD's transcription is paused: cancel it first, then use its VODscription.");
     assert!(db.marks(vod.id).unwrap().is_empty(), "nothing imported");
     db.request(vod.id, 30.0, Some(40.0)).unwrap();
     assert!(refused(&db).starts_with("That VOD is being transcribed, or waits to be: stop that first"));
@@ -771,11 +771,32 @@ fn a_download_is_the_vods_own_file_with_its_version() {
     assert_eq!((annotations.source.id.as_str(), version.as_deref()), ("abc", Some("\"v2\"")));
     // A file whose source is another VOD isn't this one's.
     let err = download_from(&base, "youtube", "xyz").unwrap_err();
-    assert_eq!(err.to_string(), "The annotations found are of another VOD.");
+    assert_eq!(err.to_string(), "The VODscription found is of another VOD.");
     let (_, _) = download_from(&base, "twitch", "abc").unwrap();
     let (gone, _) = host(|_| ("HTTP/1.1 404 Not Found".into(), String::new()));
     let err = download_from(&gone, "youtube", "abc").unwrap_err();
-    assert_eq!(err.to_string(), "The annotations for this VOD aren't there any more.");
+    assert_eq!(err.to_string(), "There's no VODscription for this VOD any more.");
+}
+
+/// annotations.rs `download_from`: a file this version can't read is told of as a VODscription, with why, and not
+/// as a file the user picked.
+#[test]
+fn a_download_that_cant_be_read_says_so_of_the_vodscription() {
+    let (base, _) = host(|line| {
+        let mut json = serde_json::to_value(file("youtube", "abc")).unwrap();
+        if line.contains("/newer.json") {
+            json["version"] = 2.into();
+        } else {
+            json["contexts"] = vec!["x".repeat(MAX_TEXT + 1)].into();
+        }
+        ("HTTP/1.1 200 OK".into(), json.to_string())
+    });
+    let said = |id| download_from(&base, "youtube", id).unwrap_err().to_string();
+    assert_eq!(said("newer"), "This VODscription can't be read by this version of VODscribe: version 2 isn't 1.");
+    assert_eq!(
+        said("long"),
+        "This VODscription can't be read by this version of VODscribe: a text in it is longer than 10,000 characters."
+    );
 }
 
 #[test]
