@@ -7,6 +7,14 @@
 
 import { api } from "./api";
 import { labelOf } from "./platform";
+import { toast } from "./toasts.svelte";
+
+/** The library's pane, which shows what's being added and what couldn't be:
+ *  hidden, toasts say it instead (files dropped anywhere still add), with a way to it. */
+export interface Pane {
+  hidden: () => boolean;
+  show: () => void;
+}
 
 /** Something being added, shown as a stand-in row until its VOD arrives. */
 export interface Pending {
@@ -25,7 +33,7 @@ export class Adder {
   #nextKey = Math.floor(Math.random() * 2 ** 40);
   /** Something is being added: the form waits. */
   adding = $state(false);
-  /** What went wrong, one line per failure; also set by the library's other actions. */
+  /** What couldn't be added, one line per failure, until it's dismissed or the next add. */
   error = $state<string | null>(null);
 
   #queue: Promise<void> = Promise.resolve();
@@ -34,9 +42,13 @@ export class Adder {
 
   /** Told the id of the first VOD each add brings in. */
   #onadded: (id: number) => void;
+  #pane: Pane;
+  /** The toast saying something's being added, while there's one. */
+  #saying: number | null = null;
 
-  constructor(onadded: (id: number) => void = () => {}) {
+  constructor(onadded: (id: number) => void = () => {}, pane: Pane = { hidden: () => false, show: () => {} }) {
     this.#onadded = onadded;
+    this.#pane = pane;
   }
 
   /** Runs `job` after what's queued, collecting its failures with `early` (found before it ran). */
@@ -45,11 +57,16 @@ export class Adder {
     this.#errors.push(...early);
     this.adding = true;
     this.error = null;
+    if (this.#pane.hidden()) this.#saying = toast.stay("Adding…");
     const done = this.#queue.then(() => job(this.#errors));
     this.#queue = done.finally(() => {
       if (--this.#queued > 0) return;
       this.adding = false;
       this.error = this.#errors.length ? this.#errors.join("\n") : null;
+      if (this.#saying !== null) toast.drop(this.#saying);
+      this.#saying = null;
+      if (this.error && this.#pane.hidden())
+        toast.error(this.error, { label: "Show the library", run: this.#pane.show });
     });
     return this.#queue;
   }
@@ -76,7 +93,8 @@ export class Adder {
   /**
    * Cancels adding the stand-in `key`: one waiting is skipped; a link being
    * looked up is stopped (its lookup can take a while). A file being read
-   * finishes (in a second or so) and is added.
+   * finishes (in a second or so) and is added, but not opened: whoever
+   * canceled it has gone on to something else.
    */
   cancel(key: number) {
     this.#canceled.add(key);
@@ -84,7 +102,7 @@ export class Adder {
     void api.cancelAdd(key).catch(() => {});
   }
 
-  /** Adds link `p.label` came from; its VOD's id, or null if it failed or was canceled. */
+  /** Adds link `p.label` came from; its VOD's id, or null if it failed or was canceled (even as it came in). */
   async #addLink(url: string, p: Pending, failed: string[]): Promise<number | null> {
     if (this.#canceled.has(p.key)) {
       this.#done(p);
@@ -98,8 +116,9 @@ export class Adder {
         return null;
       },
     );
+    const canceled = this.#canceled.has(p.key);
     this.#done(p);
-    return id;
+    return canceled ? null : id;
   }
 
   /** Adds a pasted link, and opens it; true if it was added. */
@@ -147,7 +166,7 @@ export class Adder {
           await api.addFiles([file]).then(
             (r) => {
               failed.push(...r.errors);
-              added(r.vods[0]?.id);
+              if (!this.#canceled.has(p.key)) added(r.vods[0]?.id);
             },
             (e) => failed.push(String(e)),
           );

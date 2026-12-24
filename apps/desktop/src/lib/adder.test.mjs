@@ -59,12 +59,12 @@ function shell() {
 
 let copies = 0;
 /** An adder of its own, and the ids it was told to open. */
-async function adder() {
+async function adder(/** @type {import("./adder.svelte.ts").Pane | undefined} */ pane = undefined) {
   const { Adder } = await import(`./adder.svelte.ts?copy=${copies++}`);
   /** @type {number[]} */
   const opened = [];
   /** @type {import("./adder.svelte.ts").Adder} */
-  const a = new Adder((/** @type {number} */ id) => opened.push(id));
+  const a = new Adder((/** @type {number} */ id) => opened.push(id), pane);
   return { a, opened };
 }
 const labels = (/** @type {import("./adder.svelte.ts").Adder} */ a) => a.pending.map((p) => p.label);
@@ -253,8 +253,8 @@ test("a link being looked up is stopped when canceled, and its stopping isn't an
   assert.equal(a.adding, false);
 });
 
-// adder.svelte.ts `Adder.cancel`: "A file being read finishes (in a second or so) and is added."
-test("a file being read when canceled still finishes and is added", async () => {
+// adder.svelte.ts `Adder.cancel`: "A file being read finishes (in a second or so) and is added, but not opened".
+test("a file being read when canceled still finishes and is added, but isn't opened", async () => {
   const s = shell();
   const { a, opened } = await adder();
   a.items(["/videos/one.mp4"], true);
@@ -263,7 +263,51 @@ test("a file being read when canceled still finishes and is added", async () => 
   assert.deepEqual(a.pending, [], "its stand-in is gone at once");
   await s.read("/videos/one.mp4", [8]);
   await idle();
-  assert.deepEqual(opened, [8]);
+  assert.deepEqual(opened, []);
+  assert.equal(a.error, null);
+});
+
+test("a link that comes in as it's canceled isn't opened", async () => {
+  const s = shell();
+  const { a, opened } = await adder();
+  const added = a.link("https://a.example/1");
+  await started(a);
+  const { key } = a.pending[0];
+  await s.found("https://a.example/1", 4);
+  a.cancel(key);
+  assert.equal(await added, false);
+  assert.deepEqual(opened, []);
+});
+
+// CHANGELOG 0.3.0: "Drop files and links anywhere". adder.svelte.ts `Pane`:
+// "hidden, toasts say it instead (files dropped anywhere still add), with a way to it".
+test("with the library hidden, a file dropped says it's being added, and why it couldn't be", async () => {
+  const { toast } = await import("./toasts.svelte.ts");
+  toast.hide();
+  const s = shell();
+  let hidden = true;
+  const { a } = await adder({ hidden: () => hidden, show: () => void (hidden = false) });
+  a.items(["/videos/notes.pdf"], true);
+  assert.equal(toast.shown?.message, "Adding…");
+  await s.read("/videos/notes.pdf", [], ["notes.pdf isn't a video."]);
+  await idle();
+  assert.deepEqual([toast.shown?.message, toast.shown?.error], ["notes.pdf isn't a video.", true]);
+  toast.shown?.action?.run();
+  assert.equal(hidden, false, "its button shows the library, where the error is too");
+  assert.equal(a.error, "notes.pdf isn't a video.");
+
+  hidden = true;
+  toast.hide();
+  a.items(["/videos/one.mp4"], true);
+  await s.read("/videos/one.mp4", [1]);
+  await idle();
+  assert.equal(toast.shown, null, "one that's added opens: nothing more to say");
+
+  hidden = false;
+  a.items(["/videos/notes.pdf"], true);
+  await s.read("/videos/notes.pdf", [], ["notes.pdf isn't a video."]);
+  await idle();
+  assert.equal(toast.shown, null, "with the library there, it's said in it");
 });
 
 // adder.svelte.ts `Adder.items`: "A file at a time, so one canceled before its turn is skipped."

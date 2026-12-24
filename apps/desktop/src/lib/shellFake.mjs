@@ -24,6 +24,8 @@ export async function resolve(specifier, context, next) {
     return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
   if (specifier.startsWith("./") && !/\\.[a-z]+$/.test(specifier) && context.parentURL?.startsWith("file:"))
     return next(specifier + ".ts", context);
+  // A store: a component's name has a capital.
+  if (/^\\.\\/[a-z]\\w*\\.svelte$/.test(specifier)) return next(specifier + ".ts", context);
   return next(specifier, context);
 }
 export async function load(url, context, next) {

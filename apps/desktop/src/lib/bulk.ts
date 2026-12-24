@@ -248,10 +248,16 @@ export function chosenToTranscribe(rows: Row[]): Vod[] {
 }
 
 /** Asks for each of `vods` to be transcribed, in order: they queue (one
- *  download and one transcription run at a time). The set then goes. */
+ *  download and one transcription run at a time). The set then goes, so
+ *  `onerror` is told of all that couldn't be asked for so far, a line each. */
 export async function transcribeChosen(vods: Vod[], onerror: (message: string) => void) {
   library.clear();
-  for (const vod of vods) await transcribe(vod).catch((e) => onerror(`Couldn't transcribe “${vod.title}”: ${e}`));
+  const failed: string[] = [];
+  for (const vod of vods)
+    await transcribe(vod).catch((e) => {
+      failed.push(`Couldn't transcribe “${vod.title}”: ${e}`);
+      onerror(failed.join("\n"));
+    });
 }
 
 /** A row of the library's list, as Library.svelte has them. */

@@ -58,12 +58,17 @@
   let {
     rows,
     selectedId,
+    hidden = false,
+    onshow = () => {},
     onselect,
     onreorder,
     onopenedit,
   }: {
     rows: LibraryRow[];
     selectedId: number | null;
+    /** Whether the pane is hidden (its drops still add), and showing it again. */
+    hidden?: boolean;
+    onshow?: () => void;
     onselect: (id: number | null) => void;
     onreorder: (items: LibraryItem[]) => void;
     onopenedit: (id: number) => void;
@@ -110,10 +115,12 @@
   });
 
   let url = $state("");
-  // Adding links and files, one after another (adder.svelte.ts). Its error is
-  // also where a row's failed action shows, under the form.
+  // Adding links and files, one after another (adder.svelte.ts). What it
+  // couldn't add shows under the form, and so does a row's action that failed
+  // (`failed`), each until it's dismissed or its like is tried again.
   // What's added is opened, paused, to watch, clip or transcribe.
-  const adder = new Adder((id) => onselect(id));
+  const adder = new Adder((id) => onselect(id), { hidden: () => hidden, show: () => onshow() });
+  let failed = $state<string | null>(null);
 
   async function add(event: SubmitEvent) {
     event.preventDefault();
@@ -121,13 +128,17 @@
   }
 
   async function pickFiles() {
+    failed = null;
     const extensions = await api.mediaExtensions().catch(() => []);
     const picked = await open({
       multiple: true,
       directory: false,
       // No list (it failed to load) means no filter: an empty one would hide every file.
       filters: extensions.length ? [{ name: "Video and audio", extensions }] : [],
-    }).catch(() => null);
+    }).catch((e) => {
+      failed = `The file picker didn't open: ${e}. Drop the files here instead.`;
+      return null;
+    });
     if (picked) adder.items(Array.isArray(picked) ? picked : [picked], true);
   }
 
@@ -415,9 +426,8 @@
       count: toTranscribe.length,
       lit: (on: boolean) => (transcribeLit = on),
       run: () => {
-        transcribeLit = false;
-        adder.error = null;
-        void transcribeChosen(toTranscribe, (message) => (adder.error = message));
+        failed = null;
+        void transcribeChosen(toTranscribe, (message) => (failed = message));
       },
     };
   }
@@ -483,8 +493,7 @@
       type="url"
       placeholder="Paste a VOD link…"
       bind:value={url}
-      disabled={adder.adding}
-      readonly={DEMO}
+      readonly={DEMO || adder.adding}
       aria-label="VOD link"
       autocorrect="off"
       autocapitalize="off"
@@ -511,9 +520,14 @@
     >
     {#if !DEMO}or drop files and links anywhere{/if}
   </p>
-  {#if adder.error}
-    <p class="error-text add-error">{adder.error}</p>
-  {/if}
+  {#snippet problem(what: string, close: () => void)}
+    <div class="add-error" role="alert">
+      <p class="error-text">{what}</p>
+      <button class="clear" onclick={close} title="Dismiss" aria-label="Dismiss"><Icon name="x" size={13} /></button>
+    </div>
+  {/snippet}
+  {#if adder.error}{@render problem(adder.error, () => (adder.error = null))}{/if}
+  {#if failed}{@render problem(failed, () => (failed = null))}{/if}
 
   {#if library.picking && vodsPicked + editsPicked}
     <!-- What's picked in the list, and what can be done with it. -->
@@ -624,7 +638,7 @@
             removeAll={removeAll(row)}
             onkey={(e) => onRowKey(e, key)}
             onremove={() => selectedId === vod.id && onselect(null)}
-            onerror={(e) => (adder.error = e)}
+            onerror={(e) => (failed = e)}
           />
         {:else}
           <EditRow
@@ -774,11 +788,25 @@
   }
 
   .add-error {
-    margin: 0;
-    padding: 8px 12px;
+    flex: none;
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 5px 8px 5px 12px;
     font-size: 12px;
     border-bottom: 1px solid var(--border);
+  }
+
+  /* A line for each failure, dozens of them for a folder dropped: it scrolls, and the list keeps its room. */
+  .add-error p {
+    flex: 1;
+    min-width: 0;
+    max-height: 30vh;
+    overflow-y: auto;
+    margin: 0;
+    padding: 3px 0;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .list {
@@ -928,7 +956,8 @@
     font-size: 12px;
   }
 
-  .picked .clear {
+  .clear {
+    flex: none;
     margin-left: auto;
     width: 22px;
     height: 22px;
@@ -942,7 +971,7 @@
     justify-content: center;
   }
 
-  .picked .clear:hover {
+  .clear:hover {
     background: var(--surface-3);
     color: var(--text);
   }

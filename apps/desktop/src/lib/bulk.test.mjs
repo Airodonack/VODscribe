@@ -379,13 +379,17 @@ test("transcribing each of those picked asks for them in order, the rest of one 
   assert.equal(library.size, 0);
 });
 
-test("one that can't be asked for says so by its title, and the rest are asked for", async () => {
+// bulk.ts `transcribeChosen`: "`onerror` is told of all that couldn't be asked for so far, a line each."
+test("those that can't be asked for are all said, each by its title, and the rest are asked for", async () => {
   fresh();
-  fake.refuses = [2];
-  /** @type {string[]} */
-  const said = [];
-  await bulk.transcribeChosen(/** @type {any} */ ([row(1).vod, row(2).vod, row(3).vod]), (m) => said.push(m));
-  assert.deepEqual(said, ["Couldn't transcribe “VOD 2”: Error: no room"]);
+  fake.refuses = [2, 4];
+  let said = "";
+  const vods = [1, 2, 3, 4].map((id) => row(id).vod);
+  await bulk.transcribeChosen(/** @type {any} */ (vods), (m) => (said = m));
+  assert.deepEqual(said.split("\n"), [
+    "Couldn't transcribe “VOD 2”: Error: no room",
+    "Couldn't transcribe “VOD 4”: Error: no room",
+  ]);
   assert.deepEqual(
     fake.asked.map((a) => a[1]),
     [1, 3],

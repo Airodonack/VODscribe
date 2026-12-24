@@ -917,7 +917,15 @@
     bind:this={appEl}
   >
     {#if library}
-      <Library {rows} {selectedId} onselect={pick} onreorder={reorder} onopenedit={(id) => edits.openEdit(id)} />
+      <Library
+        {rows}
+        {selectedId}
+        hidden={libraryHidden}
+        onshow={() => libraryHidden && toggleLibrary()}
+        onselect={pick}
+        onreorder={reorder}
+        onopenedit={(id) => edits.openEdit(id)}
+      />
       <EdgeStrip
         side="left"
         open={libraryShown}
