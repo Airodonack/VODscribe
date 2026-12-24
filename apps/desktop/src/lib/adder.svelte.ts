@@ -117,9 +117,9 @@ export class Adder {
 
   /**
    * Cancels adding the stand-in `key`: one waiting is skipped; a link being
-   * looked up is stopped (its lookup can take a while). A file being read
-   * finishes (in a second or so) and is added, but not opened: whoever
-   * canceled it has gone on to something else.
+   * looked up or a file being read is stopped (a site or a drive can take a
+   * while, or never answer). One in just before stays, but isn't opened:
+   * whoever canceled it has gone on to something else.
    */
   cancel(key: number) {
     this.#canceled.add(key);
@@ -227,10 +227,11 @@ export class Adder {
         const p = fileStandIns[i];
         if (!this.#canceled.has(p.key)) {
           this.#start(p);
-          await api.addFiles([file]).then(
+          await api.addFiles([file], p.key).then(
             (r) => {
+              if (this.#canceled.has(p.key)) return;
               failed.push(...r.errors);
-              if (!this.#canceled.has(p.key)) added(r.vods[0]?.id);
+              added(r.vods[0]?.id);
             },
             (e) => failed.push(String(e)),
           );

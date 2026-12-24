@@ -5,7 +5,7 @@ use super::*;
 
 use std::time::Instant;
 
-use crate::testkit::tools::{At, hold_at};
+use crate::testkit::tools::{At, HURRY, hold_at};
 use crate::testkit::{Gate, TempDir, eventually};
 
 /// A file there, one deleted from a folder that's there, and one whose drive
@@ -41,8 +41,55 @@ fn a_drive_that_doesnt_answer_is_away_till_it_does() {
     assert_eq!(at(&files[0]), Seen::Away);
     let asked = Instant::now();
     assert_eq!([at(&files[0]), at(&files[1])], [Seen::Away; 2]);
-    assert!(asked.elapsed() < crate::testkit::tools::HELD_PATIENCE, "waited for again");
+    assert!(asked.elapsed() < PATIENCE / HURRY, "waited for again");
     assert_eq!(at(&files[2]), Seen::File);
     answers.open();
     eventually("the drive answers again", || at(&files[0]) == Seen::File && at(&files[1]) == Seen::File);
+}
+
+/// A file being added is waited for longer than an edit's footage, also while
+/// another folder doesn't answer (looks.rs `PATIENCE_ADDING`: "a network
+/// drive's disks can take half a minute to wake"), and then it's there.
+#[test]
+fn a_file_being_added_has_time_for_its_drive_to_wake() {
+    let dir = TempDir::new("looks");
+    let files = ["dead", "asleep", "dead too"].map(|folder| dir.join(folder).join("Day 1.mp4"));
+    let gates = files.each_ref().map(|file| {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"video").unwrap();
+        let gate = Gate::new();
+        hold_at(At::Look, file, &gate);
+        gate
+    });
+    let [dead, asleep, dead_too] = &files;
+    assert_eq!(at(dead), Seen::Away);
+    std::thread::scope(|s| {
+        let added = s.spawn(|| answers(asleep, &AtomicBool::new(false)));
+        gates[1].reached();
+        // Looked at after it, and given up on before it.
+        assert_eq!(at(dead_too), Seen::Away);
+        gates[1].open();
+        assert!(added.join().unwrap(), "given up on");
+    });
+    gates.iter().for_each(Gate::open);
+}
+
+/// A link to a drive that doesn't answer is away by itself: the files beside
+/// it are found (looks.rs `SILENT`: "Of a link the path alone").
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_drive_that_doesnt_answer_leaves_its_folder_be() {
+    let dir = TempDir::new("looks");
+    let (link, beside) = (dir.join("Day 1.mp4"), dir.join("Day 2.mp4"));
+    std::fs::write(&beside, b"video").unwrap();
+    std::os::unix::fs::symlink(&beside, &link).unwrap();
+    let gate = Gate::new();
+    hold_at(At::Look, &link, &gate);
+    assert_eq!(at(&link), Seen::Away);
+    assert_eq!(at(&beside), Seen::File);
+    let asked = Instant::now();
+    assert_eq!(at(&link), Seen::Away);
+    assert!(asked.elapsed() < PATIENCE / HURRY, "waited for again");
+    gate.open();
+    eventually("the drive answers again", || at(&link) == Seen::File);
 }

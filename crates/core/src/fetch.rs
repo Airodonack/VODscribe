@@ -743,7 +743,7 @@ pub(crate) fn is_short(has: f64, of: f64) -> bool {
 /// answering partway could end so, and would now be used as all of it.
 pub fn drop_short(ffmpeg: &Path, out_stem: &Path, duration: Option<f64>) -> Result<()> {
     let Some((file, duration)) = finished_file(out_stem).zip(duration) else { return Ok(()) };
-    let has = crate::local::probe(ffmpeg, &file).ok().and_then(|info| info.duration);
+    let has = crate::local::probe(ffmpeg, &file, &AtomicBool::new(false)).ok().and_then(|info| info.duration);
     if let Some(has) = has.filter(|has| is_short(*has, duration)) {
         eprintln!("{} has {has} s of {duration}, so it's downloaded again", tools::shown(&file));
         crate::fresh::remove(&file)?;

@@ -180,7 +180,7 @@ fn a_file_added_gets_a_frame_of_its_storyboard_as_its_picture() {
     let dir = user.join("added");
     media::Media::video(60.0).write(&dir.join("Day 1.mp4"));
     let added =
-        app.run(crate::vods::add_files(app.handle().clone(), vec![dir.join("Day 1.mp4").display().to_string()]));
+        app.run(crate::vods::add_files(app.handle().clone(), vec![dir.join("Day 1.mp4").display().to_string()], None));
     added.unwrap();
     let vod = app.db().vods().unwrap().remove(0);
     eventually("the picture is taken", || thumb(&app, vod.id).is_some_and(|t| !t.is_empty()));
@@ -201,8 +201,11 @@ fn a_sound_file_has_no_picture() {
     let user = vodscribe_core::testkit::TempDir::new("thumbnails-sound");
     let dir = user.join("added");
     media::Media::sound(60.0).write(&dir.join("Podcast.m4a"));
-    let added =
-        app.run(crate::vods::add_files(app.handle().clone(), vec![dir.join("Podcast.m4a").display().to_string()]));
+    let added = app.run(crate::vods::add_files(
+        app.handle().clone(),
+        vec![dir.join("Podcast.m4a").display().to_string()],
+        None,
+    ));
     added.unwrap();
     let vod = app.db().vods().unwrap().remove(0);
     eventually("it's said it has none", || thumb(&app, vod.id).is_some());
@@ -288,7 +291,8 @@ fn a_files_picture_that_went_is_taken_again_from_its_storyboard_and_one_there_is
     let app = TestApp::new();
     let user = vodscribe_core::testkit::TempDir::new("thumbnails-again");
     media::Media::video(60.0).write(&user.join("Day 1.mp4"));
-    app.run(crate::vods::add_files(app.handle().clone(), vec![user.join("Day 1.mp4").display().to_string()])).unwrap();
+    app.run(crate::vods::add_files(app.handle().clone(), vec![user.join("Day 1.mp4").display().to_string()], None))
+        .unwrap();
     let vod = app.db().vods().unwrap().remove(0);
     eventually("the picture is taken", || thumb(&app, vod.id).is_some_and(|t| !t.is_empty()));
     let first = thumb(&app, vod.id).unwrap();

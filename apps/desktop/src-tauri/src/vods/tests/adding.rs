@@ -36,7 +36,7 @@ fn user_files(names: &[&str], media: &Media) -> (TempDir, Vec<PathBuf>) {
 /// `add_files`'s answer for `paths`, as the page gets it. The thread it
 /// starts to ask for each VOD's picture is waited for by the kit.
 fn add_files(app: &TestApp, paths: &[PathBuf]) -> AddedFiles {
-    app.run(crate::vods::add_files(app.handle().clone(), as_strings(paths))).unwrap()
+    app.run(crate::vods::add_files(app.handle().clone(), as_strings(paths), None)).unwrap()
 }
 
 fn as_strings(paths: &[PathBuf]) -> Vec<String> {
@@ -202,8 +202,8 @@ fn a_channels_link_is_refused_whatever_videos_it_has() {
 }
 
 /// An add canceled while its link is looked up fails as canceled and adds
-/// nothing (`vods.rs` `cancel_add`: "Stops looking up the link being
-/// added under `ticket` (add_vod), which then fails as canceled";
+/// nothing (`vods.rs` `cancel_add`: "Stops looking up the link, … being
+/// added under `ticket` … which then fails as canceled";
 /// CHANGELOG.md, 0.3.0: "Links and files being added show in the library
 /// right away, with a spinner, and ✕ cancels one."). The site is held while
 /// it looks the link up.
@@ -466,6 +466,26 @@ fn each_file_that_cannot_be_added_says_why_and_the_others_are_added() {
     assert_eq!(vods(&app).len(), 2);
 }
 
+/// A file canceled while it's read is let go of at once, and isn't added
+/// (vods.rs `cancel_add`: "Stops … reading the file, being added under
+/// `ticket`"): on a drive that doesn't answer ffmpeg never ends, and what's
+/// added next waits for it.
+#[test]
+fn a_file_canceled_while_it_is_read_is_let_go_of_and_not_added() {
+    let app = TestApp::new();
+    let (_dir, files) = user_files(&["Day 3.mp4"], &Media::video(60.0));
+    let reading = Gate::new();
+    app.ffmpeg.holds_details(&reading);
+    // As the page awaits it, on a thread of its own.
+    let (handle, paths) = (app.handle().clone(), as_strings(&files));
+    let adding = thread::spawn(move || tauri::async_runtime::block_on(crate::vods::add_files(handle, paths, Some(3))));
+    reading.reached();
+    app.invoke("cancel_add", json!({ "ticket": 3 })).unwrap();
+    eventually("the file is let go of", || adding.is_finished());
+    assert_eq!(adding.join().unwrap().unwrap().errors, ["canceled"]);
+    assert!(vods(&app).is_empty());
+}
+
 /// Several files added at once are all added: in one drop, and in drops
 /// made at the same time, none fails for another's add (CHANGELOG.md, 0.4.0
 /// Fixes: "Adding several files at once could fail with "database is
@@ -481,7 +501,7 @@ fn several_files_added_at_once_are_all_added() {
             .chunks(2)
             .map(|drop| {
                 let (handle, paths) = (app.handle().clone(), as_strings(drop));
-                s.spawn(move || tauri::async_runtime::block_on(crate::vods::add_files(handle, paths)).unwrap())
+                s.spawn(move || tauri::async_runtime::block_on(crate::vods::add_files(handle, paths, None)).unwrap())
             })
             .collect::<Vec<_>>();
         let mut answers = vec![add_files(&app, one_drop)];

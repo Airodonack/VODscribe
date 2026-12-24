@@ -799,7 +799,9 @@ export const api = {
   /** Adds a link; `ticket` lets cancelAdd stop it while it's looked up. */
   addVod: (url: string, ticket?: number) => invoke<{ vod: Vod; created: boolean }>("add_vod", { url, ticket }),
   cancelAdd: (ticket: number) => invoke<void>("cancel_add", { ticket }),
-  addFiles: (paths: string[]) => invoke<{ vods: Vod[]; errors: string[] }>("add_files", { paths }),
+  /** Adds files on this computer; `ticket` lets cancelAdd stop it while one is read. */
+  addFiles: (paths: string[], ticket?: number) =>
+    invoke<{ vods: Vod[]; errors: string[] }>("add_files", { paths, ticket }),
   /** The file extensions VODscribe accepts, for the file picker. */
   mediaExtensions: () => invoke<string[]>("media_extensions"),
   showFile: (id: number) => invoke<void>("show_file", { id }),

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -79,13 +79,20 @@ pub(crate) fn is_remote(path: &Path) -> bool {
     path.strip_prefix(slashes).is_some_and(|rest| rest.starts_with(slashes) || rest.starts_with(r"??\"))
 }
 
+/// How long ffmpeg may read a file being added. It takes a moment, but macOS may
+/// ask the user first, and one kept online only (OneDrive's, iCloud's) is
+/// downloaded as it's opened.
+const READING: Duration = Duration::from_secs(10 * 60);
+
 /// Reads a file's details with ffmpeg, refusing anything with neither a
 /// picture nor sound (a video without sound is kept to play and edit, with
 /// nothing to transcribe).
 /// The file's absolute path is its id, so adding it twice finds the first one.
 /// One no other try would read is refused as `Unreadable`.
 /// Its `thumbnail` is empty if there's no picture in it to take one from.
-pub fn probe(ffmpeg: &Path, path: &Path) -> Result<VodInfo> {
+/// Given up once `cancel` is set (`Canceled`), and on a drive that doesn't
+/// answer (`looks::answers`, `READING`): what's added next waits for this one.
+pub fn probe(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<VodInfo> {
     if is_remote(path) {
         bail!("{} is on another computer. Copy it to this one first.", tools::shown(path));
     }
@@ -93,6 +100,12 @@ pub fn probe(ffmpeg: &Path, path: &Path) -> Result<VodInfo> {
         |path: &Path| Unreadable(format!("{} isn't a video or audio file VODscribe can use.", tools::shown(path)));
     if !is_media(path) {
         return Err(no_media(path).into());
+    }
+    if !crate::looks::answers(path, cancel) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(crate::Canceled.into());
+        }
+        bail!("{} can't be opened: its drive isn't answering.", tools::shown(path));
     }
     // dunce gives plain C:\ paths on Windows, not \\?\C:\.
     let path = dunce::canonicalize(path).with_context(|| format!("{} can't be opened.", tools::shown(path)))?;
@@ -105,11 +118,14 @@ pub fn probe(ffmpeg: &Path, path: &Path) -> Result<VodInfo> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // With no output, ffmpeg prints the file's details to stderr and exits with an error.
     let mut cmd = tools::command(ffmpeg);
-    tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO)
-        .args(["-hide_banner", "-nostdin", "-i"])
-        .arg(&path)
-        .stdin(Stdio::null());
-    let out = tools::output(&mut cmd).context("run ffmpeg")?;
+    tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO).args(["-hide_banner", "-nostdin", "-i"]).arg(&path);
+    let limit = tools::limit_of(ffmpeg, READING);
+    let Some(out) = tools::output_within(&mut cmd, limit, cancel).context("run ffmpeg")? else {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(crate::Canceled.into());
+        }
+        bail!("{} took too long to read. Its drive may not be answering.", tools::shown(&path));
+    };
     let details = String::from_utf8_lossy(&out.stderr);
     let streams = parse_streams(&details);
     if !streams.audio && !streams.picture {

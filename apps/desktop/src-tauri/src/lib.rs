@@ -104,7 +104,7 @@ struct AppState {
     player: player::Native,
     /// What a site's player appends, played by `player` (embed.rs).
     embed: embed::Embed,
-    /// Links being looked up to add, by the interface's ticket, so one can be canceled.
+    /// Links being looked up and files being read to add, by the interface's ticket, so one can be canceled.
     adding: Mutex<std::collections::HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     /// VODs whose details are being refreshed (`vods::refresh_details`), one at a time each.
     refreshing: Mutex<std::collections::HashSet<i64>>,

@@ -747,7 +747,7 @@ fn an_added_files_picture_is_asked_for_on_a_thread_the_app_waits_for() {
     let app = TestApp::new();
     let path = app.paths().root.with_file_name("files").join("Day 4.mp4");
     Media::video(60.0).write(&path);
-    app.run(crate::vods::add_files(app.handle().clone(), vec![path.to_string_lossy().into_owned()])).unwrap();
+    app.run(crate::vods::add_files(app.handle().clone(), vec![path.to_string_lossy().into_owned()], None)).unwrap();
     let started = app.app.state::<Started>().lock().len();
     assert_eq!(started, 1, "its thread isn't waited for");
     app.threads_done();

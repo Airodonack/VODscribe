@@ -29,7 +29,7 @@ fn main() -> Result<()> {
             let mut db = Db::open(&paths.db())?;
             let vod = if args[0] == "add-file" {
                 // A file on this computer, transcribed where it is.
-                let info = vodscribe_core::local::probe(&ffmpeg, std::path::Path::new(source))?;
+                let info = vodscribe_core::local::probe(&ffmpeg, std::path::Path::new(source), &cancel)?;
                 let (vod, _) = db.add_vod(&info)?;
                 db.set_source_path(vod.id, &info.url)?;
                 db.vod(vod.id)?.context("just added")?

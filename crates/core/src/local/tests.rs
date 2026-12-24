@@ -6,7 +6,8 @@
 
 use super::*;
 use crate::testkit::media::Video;
-use crate::testkit::{Ffmpeg, Media, real};
+use crate::testkit::tools::{At, hold_at, limit_for};
+use crate::testkit::{Ffmpeg, Gate, Media, eventually, real};
 use std::fs;
 
 /// A folder of its own with the fake ffmpeg in it.
@@ -34,7 +35,7 @@ impl Computer {
     }
 
     fn probe(&self, path: &Path) -> Result<VodInfo> {
-        probe(self.ffmpeg(), path)
+        probe(self.ffmpeg(), path, &AtomicBool::new(false))
     }
 }
 
@@ -161,7 +162,7 @@ fn a_file_on_another_computer_is_refused_before_anything_opens_it() {
     for path in
         ["\\\\attacker\\share\\a.mp4", "//host/share/a.mp4", "\\\\?\\UNC\\host\\share\\a.mp4", "\\\\.\\pipe\\a.mp4"]
     {
-        let message = refusal(probe(nowhere, Path::new(path)));
+        let message = refusal(probe(nowhere, Path::new(path), &AtomicBool::new(false)));
         assert!(message.contains("is on another computer. Copy it to this one first."), "{path}: {message}");
     }
     // A plain path, Windows' drive letters too, is on this computer.
@@ -182,7 +183,7 @@ fn a_file_on_another_computer_is_refused_whichever_slashes_its_path_has() {
         r"/\.\UNC\host\share\a.mp4",
         r"\??\UNC\host\share\a.mp4",
     ] {
-        let message = refusal(probe(nowhere, Path::new(path)));
+        let message = refusal(probe(nowhere, Path::new(path), &AtomicBool::new(false)));
         assert!(message.contains("is on another computer. Copy it to this one first."), "{path}: {message}");
     }
     // One slash first is this computer's, whatever comes after it.
@@ -224,6 +225,51 @@ fn a_file_that_isnt_there_cant_be_opened() {
     assert!(message.contains("gone.mp4 can't be opened."), "{message}");
 }
 
+/// A file on a drive that doesn't answer is given up on, not waited for, and
+/// added once the drive does (core local.rs, `probe`: "Given up … on a drive
+/// that doesn't answer"): a network share whose server is gone.
+#[test]
+fn a_file_whose_drive_doesnt_answer_is_refused_till_it_does() {
+    let pc = Computer::new("local-silent");
+    let path = pc.file("a.mp4", &Media::video(3.0));
+    let answers = Gate::new();
+    hold_at(At::Look, &path, &answers);
+    let message = refusal(pc.probe(&path));
+    assert!(message.contains("a.mp4 can't be opened: its drive isn't answering."), "{message}");
+    answers.open();
+    eventually("the drive answers again", || pc.probe(&path).is_ok());
+}
+
+/// Nor is one ffmpeg doesn't get to the end of (core local.rs, `READING`): its
+/// drive stopped answering once the file was found.
+#[test]
+fn a_file_ffmpeg_never_finishes_reading_is_given_up_on() {
+    let pc = Computer::new("local-unread");
+    let path = pc.file("a.mp4", &Media::video(3.0));
+    pc.ffmpeg.holds_details(&Gate::new());
+    limit_for(pc.ffmpeg(), Duration::from_millis(100));
+    let message = refusal(pc.probe(&path));
+    assert!(message.contains("a.mp4 took too long to read."), "{message}");
+}
+
+/// One canceled while its drive is waited for is let go of then, and the other
+/// files of its folder go in (core local.rs, `probe`: "Given up once `cancel`
+/// is set"; looks.rs: "only what was waited for to the end is silent").
+#[test]
+fn a_file_canceled_while_its_drive_is_waited_for_leaves_its_folder_be() {
+    let pc = Computer::new("local-canceled");
+    let [path, beside] = ["a.mp4", "b.mp4"].map(|name| pc.file(name, &Media::video(3.0)));
+    let (answers, cancel) = (Gate::new(), AtomicBool::new(false));
+    hold_at(At::Look, &path, &answers);
+    std::thread::scope(|s| {
+        let adding = s.spawn(|| probe(pc.ffmpeg(), &path, &cancel));
+        answers.reached();
+        cancel.store(true, Ordering::Relaxed);
+        assert!(adding.join().unwrap().expect_err("canceled").is::<crate::Canceled>());
+    });
+    assert!(pc.probe(&beside).is_ok());
+}
+
 /// Only files are added: a folder named like a video isn't one (core
 /// local.rs, `probe`).
 #[test]
@@ -263,7 +309,9 @@ fn a_file_with_neither_picture_nor_sound_is_refused() {
 #[test]
 fn only_a_file_no_try_would_read_is_unreadable() {
     let pc = Computer::new("local-unreadable-ever");
-    let unreadable = |ffmpeg: &Path, path: &Path| probe(ffmpeg, path).expect_err("refused").is::<Unreadable>();
+    let unreadable = |ffmpeg: &Path, path: &Path| {
+        probe(ffmpeg, path, &AtomicBool::new(false)).expect_err("refused").is::<Unreadable>()
+    };
     let video = pc.file("clip.mp4", &Media::video(2.0));
     let broken = pc.dir.join("broken.mp4");
     fs::write(&broken, b"not a video at all").unwrap();
@@ -1158,11 +1206,11 @@ fn the_real_ffmpegs_details_read_as_the_fakes_do() {
     let song = make("song.wav", &["-f", "lavfi", "-i", "sine=d=1"]);
     let film = make("film.mkv", &["-f", "lavfi", "-i", "testsrc=d=1:s=160x90:r=24000/1001"]);
 
-    let info = probe(&ffmpeg, &video).unwrap();
+    let info = probe(&ffmpeg, &video, &AtomicBool::new(false)).unwrap();
     assert_eq!((info.platform.as_str(), info.title.as_str()), (PLATFORM, "clip"));
     assert!((info.duration.unwrap() - 2.0).abs() < 0.2, "{:?}", info.duration);
-    assert!(probe(&ffmpeg, &silent).is_ok(), "a video without sound");
-    assert!(probe(&ffmpeg, &song).is_ok(), "sound alone");
+    assert!(probe(&ffmpeg, &silent, &AtomicBool::new(false)).is_ok(), "a video without sound");
+    assert!(probe(&ffmpeg, &song, &AtomicBool::new(false)).is_ok(), "sound alone");
     assert_eq!(frame_rate(&ffmpeg, &video).unwrap(), Some(25.0));
     assert_eq!(frame_rate(&ffmpeg, &film).unwrap(), Some(24000.0 / 1001.0));
     assert_eq!(frame_rate(&ffmpeg, &song).unwrap(), None);
@@ -1187,7 +1235,7 @@ fn the_real_ffmpegs_details_read_as_the_fakes_do() {
     fs::write(&cut, [0x1A, 0x45, 0xDF, 0xA3, 0xA3, 0x42]).unwrap();
     fs::write(&empty, b"").unwrap();
     for file in [&broken, &cut, &empty] {
-        let refused = probe(&ffmpeg, file).expect_err("refused");
+        let refused = probe(&ffmpeg, file, &AtomicBool::new(false)).expect_err("refused");
         assert!(refused.to_string().contains("has no picture and no sound"), "{refused:#}");
         assert!(refused.is::<Unreadable>(), "{} might be read another time", file.display());
         let found = codecs_until(&ffmpeg, file, &AtomicBool::new(false)).unwrap();

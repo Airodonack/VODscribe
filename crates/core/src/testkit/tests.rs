@@ -307,7 +307,7 @@ fn a_fake_ffmpeg_tells_a_files_details_and_makes_its_pictures() {
     let ffmpeg = Ffmpeg::at(dir.join("bin/ffmpeg"));
     let path = dir.join("Day 3.mp4");
     Media::video(3723.5).write(&path);
-    let info = local::probe(ffmpeg.path(), &path).unwrap();
+    let info = local::probe(ffmpeg.path(), &path, &AtomicBool::new(false)).unwrap();
     assert_eq!((info.title.as_str(), info.duration), ("Day 3", Some(3723.5)));
     let streams = local::codecs(ffmpeg.path(), &path).unwrap();
     assert_eq!((streams.video.as_deref(), streams.audio.as_deref()), (Some("h264"), Some("aac")));
@@ -344,14 +344,14 @@ fn the_fake_ffmpeg_answers_as_the_real_one() {
     let mut outcomes = Vec::new();
     for (ffmpeg, name) in [(real.as_path(), "real"), (fake.path(), "fake")] {
         let source = dir.join(format!("{name}.mp4"));
-        let info = local::probe(ffmpeg, &source).unwrap();
+        let info = local::probe(ffmpeg, &source, &AtomicBool::new(false)).unwrap();
         let streams = local::codecs(ffmpeg, &source).unwrap();
         let media = local::media(ffmpeg, &source).unwrap();
         let out = dir.join(format!("{name}-clip.mp4"));
         let mut seen = Vec::new();
         clips::cut(ffmpeg, &source, &out, (1.0, 3.0), false, ClipEncoding::default(), &never(), |p| seen.push(p))
             .unwrap();
-        let cut = local::probe(ffmpeg, &out).unwrap().duration.unwrap();
+        let cut = local::probe(ffmpeg, &out, &AtomicBool::new(false)).unwrap().duration.unwrap();
         let cut_streams = local::codecs(ffmpeg, &out).unwrap();
         let gone = dir.join("gone.mp4");
         let refused =
@@ -841,7 +841,7 @@ fn a_fake_ffmpeg_held_at_a_files_details_answers_once_let_go() {
     ffmpeg.holds_details(&gate);
     let probing = std::thread::spawn({
         let (ffmpeg, path) = (ffmpeg.path().to_path_buf(), path.clone());
-        move || local::probe(&ffmpeg, &path).map(|info| info.duration)
+        move || local::probe(&ffmpeg, &path, &AtomicBool::new(false)).map(|info| info.duration)
     });
     gate.reached();
     assert!(!probing.is_finished(), "answered while held");

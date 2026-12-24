@@ -227,6 +227,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Arrow keys follow a clicked VOD. On a Mac, ↑ and ↓ did nothing after a click on a VOD's title.
   - Library errors can be dismissed. A long list of files that couldn't be added pushed the VODs out of the window, and one error took another's place.
   - Failed drops show without the library. With it hidden, a file or link dropped on the window that couldn't be added said nothing.
+  - Stuck files no longer block others. A file dropped from a drive that had stopped answering held up every link and file after it until a restart, even once canceled.
   - Canceled adds no longer open. A file canceled while it was being read opened once it was in the library.
   - An unread library isn't called empty. When your VODs couldn't be read at start, VODscribe said there were none; it now says why, with Try again.
   - Rows say what VODs wait for. A file on this computer said Waiting to download, and a partly transcribed VOD began as Transcribed 0:00.

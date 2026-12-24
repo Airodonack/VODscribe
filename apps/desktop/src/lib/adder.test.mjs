@@ -28,8 +28,12 @@ function shell(choices = {}) {
       }
       asked.push({ cmd, args });
       if (cmd === "cancel_add") {
-        // A link being looked up stops.
-        for (const c of waiting) if (c.cmd === "add_vod" && c.args.ticket === args.ticket) c.reject("Canceled");
+        // A link being looked up stops, and so does a file being read.
+        for (const c of waiting) {
+          if (c.args.ticket !== args.ticket) continue;
+          if (c.cmd === "add_vod") c.reject("canceled");
+          if (c.cmd === "add_files") c.resolve({ vods: [], errors: ["canceled"] });
+        }
         return Promise.resolve();
       }
       return new Promise((resolve, reject) => waiting.push({ cmd, args, resolve, reject }));
@@ -334,7 +338,7 @@ test("a link waiting is canceled at once and never asked for", async () => {
   assert.equal(a.adding, false);
 });
 
-// adder.svelte.ts `Adder.cancel`: "a link being looked up is stopped (its lookup can take a while)".
+// adder.svelte.ts `Adder.cancel`: "a link being looked up or a file being read is stopped".
 test("a link being looked up is stopped when canceled, and its stopping isn't an error", async () => {
   const s = shell();
   const { a, opened } = await adder();
@@ -348,15 +352,29 @@ test("a link being looked up is stopped when canceled, and its stopping isn't an
   assert.equal(a.adding, false);
 });
 
-// adder.svelte.ts `Adder.cancel`: "A file being read finishes (in a second or so) and is added, but not opened".
-test("a file being read when canceled still finishes and is added, but isn't opened", async () => {
+test("a file being read is stopped when canceled, and what waits behind it goes on", async () => {
+  const s = shell();
+  const { a, opened } = await adder();
+  // On a drive that never answers.
+  a.items(["/network/one.mp4", "/videos/two.mp4"], true);
+  await started(a);
+  a.cancel(a.pending.at(-1)?.key ?? 0);
+  assert.deepEqual(labels(a), ["two.mp4"], "its stand-in is gone at once");
+  await s.read("/videos/two.mp4", [9]);
+  await idle();
+  assert.deepEqual(opened, [9]);
+  assert.equal(a.error, null);
+});
+
+// adder.svelte.ts `Adder.cancel`: "One in just before stays, but isn't opened".
+test("a file that comes in as it's canceled isn't opened", async () => {
   const s = shell();
   const { a, opened } = await adder();
   a.items(["/videos/one.mp4"], true);
   await started(a);
+  const answered = s.read("/videos/one.mp4", [8]);
   a.cancel(a.pending[0].key);
-  assert.deepEqual(a.pending, [], "its stand-in is gone at once");
-  await s.read("/videos/one.mp4", [8]);
+  await answered;
   await idle();
   assert.deepEqual(opened, []);
   assert.equal(a.error, null);

@@ -784,7 +784,7 @@ fn a_video_without_sound_is_done_without_transcribing() {
         .unwrap();
     assert!(made.success());
     let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let (vod, _) = db.add_vod(&crate::local::probe(&ffmpeg, &file).unwrap()).unwrap();
+    let (vod, _) = db.add_vod(&crate::local::probe(&ffmpeg, &file, &AtomicBool::new(false)).unwrap()).unwrap();
     let stretch = db.request(vod.id, 0.0, None).unwrap();
     let none = WorkerSpec {
         program: dir.join("no-such-worker"),

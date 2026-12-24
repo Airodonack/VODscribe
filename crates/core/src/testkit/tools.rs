@@ -291,17 +291,19 @@ pub enum At {
     /// A check for VODscriptions, for a settings file: the pause between
     /// two VODs' requests over, before it reads whether asking is on.
     CheckPause,
-    /// A look at a file of the user's (`looks::at`), as at one on a drive
-    /// that doesn't answer; it's given up after `HELD_PATIENCE`.
+    /// A look at a file of the user's (`looks::at`, `looks::answers`), as at
+    /// one on a drive that doesn't answer; it's given up on `HURRY` times as soon.
     Look,
 }
 
-/// How long a look held (`At::Look`) is waited for.
-pub const HELD_PATIENCE: Duration = Duration::from_millis(500);
+/// How many times sooner a look held (`At::Look`) is given up on: an edit's
+/// ten seconds are half a second, an added file's minute three.
+pub const HURRY: u32 = 20;
 
-/// How long a look at `path` is waited for, if a test holds it.
-pub(crate) fn patience(path: &Path) -> Option<Duration> {
-    held().iter().any(|(a, p, _)| *a == At::Look && p == path).then_some(HELD_PATIENCE)
+/// How long a look at `path` that has `patience` is waited for.
+pub(crate) fn patience(path: &Path, patience: Duration) -> Duration {
+    let held = held().iter().any(|(a, p, _)| *a == At::Look && p == path);
+    if held { patience / HURRY } else { patience }
 }
 
 /// The gates held at points of the library's own code (`hold_at`), with
@@ -374,7 +376,7 @@ fn limits() -> MutexGuard<'static, Vec<(PathBuf, Duration)>> {
 
 /// From now, the app takes the program at `path` to hang once it has gone
 /// `limit` without answering (`tools::limit_of`: nvidia-smi, the speech
-/// process), in place of the seconds or minutes it's given. Until `let_go`
+/// process, ffmpeg reading a file being added), in place of the seconds or minutes it's given. Until `let_go`
 /// of a folder it's in.
 pub fn limit_for(path: &Path, limit: Duration) {
     let mut limits = limits();

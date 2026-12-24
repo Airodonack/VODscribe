@@ -3,8 +3,8 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
@@ -29,6 +29,16 @@ pub(crate) struct Added {
     created: bool,
 }
 
+/// Registers an add under the interface's `ticket` till it ends, for
+/// `cancel_add`, which may have come first: set once it's canceled.
+fn register(state: &AppState, ticket: Option<u64>) -> (Arc<AtomicBool>, Unregister<'_>) {
+    let cancel = match ticket {
+        Some(ticket) => state.adding.lock().unwrap().entry(ticket).or_default().clone(),
+        None => Default::default(),
+    };
+    (cancel, Unregister(state, ticket))
+}
+
 /// Unregisters an add's ticket when the add ends, however it ends.
 struct Unregister<'a>(&'a AppState, Option<u64>);
 
@@ -50,10 +60,10 @@ impl Drop for LookedUp {
     }
 }
 
-/// Stops looking up the link being added under `ticket` (add_vod), which then
-/// fails as canceled. A cancel that gets here before its add has started is
-/// left for the add to find; one after the add is done leaves a flag nothing
-/// reads (tickets aren't reused).
+/// Stops looking up the link, or reading the file, being added under `ticket`
+/// (`add_vod`, `add_files`), which then fails as canceled. A cancel that gets
+/// here before its add has started is left for the add to find; one after the
+/// add is done leaves a flag nothing reads (tickets aren't reused).
 #[tauri::command]
 pub(crate) async fn cancel_add(state: State<'_, AppState>, ticket: u64) -> CmdResult<()> {
     let mut adding = state.adding.lock().unwrap();
@@ -70,13 +80,7 @@ pub(crate) async fn add_vod(app: AppHandle, url: String, ticket: Option<u64>) ->
     let task_app = app.clone();
     let added = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Added> {
         let state = task_app.state::<AppState>();
-        // Registered under the interface's ticket while it's checked and looked
-        // up, for cancel_add, which may have come first.
-        let cancel = match ticket {
-            Some(ticket) => state.adding.lock().unwrap().entry(ticket).or_default().clone(),
-            None => Default::default(),
-        };
-        let _unregister = Unregister(&state, ticket);
+        let (cancel, _unregister) = register(&state, ticket);
         // Checked, and passed on as the name it resolves as. Resolving a name
         // can take a while, and the add may have been canceled meanwhile.
         let url = vodscribe_core::net::public_url(&url)?;
@@ -174,13 +178,15 @@ pub(crate) struct AddedFiles {
 /// Adds video or audio files on this computer, dropped on the window or picked
 /// with the file dialog. They're played and transcribed in place and never modified.
 #[tauri::command]
-pub(crate) async fn add_files(app: AppHandle, paths: Vec<String>) -> CmdResult<AddedFiles> {
+pub(crate) async fn add_files(app: AppHandle, paths: Vec<String>, ticket: Option<u64>) -> CmdResult<AddedFiles> {
     let task_app = app.clone();
     let (added, errors) = tauri::async_runtime::spawn_blocking(move || {
+        let state = task_app.state::<AppState>();
+        let (cancel, _unregister) = register(&state, ticket);
         let mut added = Vec::new();
         let mut errors = Vec::new();
         for path in paths {
-            match add_file(&task_app, Path::new(&path)) {
+            match add_file(&task_app, Path::new(&path), &cancel) {
                 Ok(vod) => added.push(vod),
                 Err(e) => errors.push(format!("{e:#}")),
             }
@@ -211,24 +217,25 @@ fn announce_file(app: &AppHandle, vod: &Vod, created: bool) {
 /// it's erased with its VOD (`erase_source`). Its VOD's id.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn add_received(app: &AppHandle, path: &Path) -> anyhow::Result<i64> {
-    let (vod, created) = add_local(app, path, true)?;
+    let (vod, created) = add_local(app, path, true, &AtomicBool::new(false))?;
     announce_file(app, &vod, created);
     Ok(vod.id)
 }
 
-fn add_file(app: &AppHandle, path: &Path) -> anyhow::Result<(Vod, bool)> {
-    add_local(app, path, false)
+fn add_file(app: &AppHandle, path: &Path, cancel: &AtomicBool) -> anyhow::Result<(Vod, bool)> {
+    add_local(app, path, false, cancel)
 }
 
 /// Adds the file at `path`; one in the app's own data only if it's one
 /// `received` (into the kept videos' folder), and one received only from
 /// where files are received (`Paths::received_incoming`), never a file
-/// elsewhere that a link there points to.
-fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vod, bool)> {
+/// elsewhere that a link there points to. Not added if `cancel` is set
+/// before it's in the library.
+fn add_local(app: &AppHandle, path: &Path, received: bool, cancel: &AtomicBool) -> anyhow::Result<(Vod, bool)> {
     let state = app.state::<AppState>();
     let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
     // probe refuses network paths and non-media files before touching them.
-    let info = local::probe(&ffmpeg, path)?;
+    let info = local::probe(&ffmpeg, path, cancel)?;
     let canonical = Path::new(&info.url);
     if received && !local::is_inside(canonical, &state.paths.received_incoming()) {
         anyhow::bail!("{} isn't in the folder files are received into.", vodscribe_core::tools::shown(path));
@@ -249,7 +256,7 @@ fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vo
             let url = named.filter(|p| p.is_file()).map_or(info.url.clone(), |p| p.to_string_lossy().into_owned());
             (state.db.lock().unwrap().add_received(&fetch::VodInfo { url, ..info.clone() })?, true)
         }
-        false => add_to_library(app, &info, Some(&info.url), &AtomicBool::new(false))?,
+        false => add_to_library(app, &info, Some(&info.url), cancel)?,
     };
     let Some(ext) = canonical.extension().and_then(|e| e.to_str()).filter(|_| received) else {
         return Ok((vod, created));
