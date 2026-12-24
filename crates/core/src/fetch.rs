@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -522,7 +522,7 @@ fn download_with(
             }
         }
         ran.log.extend(ran.heard.why.map(|why| format!("ERROR: {why}")));
-        bail!("{}", clean_error(&ran.log.join("\n")));
+        return Err(failed(&ran.log));
     }
 }
 
@@ -795,6 +795,19 @@ fn parse_progress(rest: &str) -> Option<f64> {
         (Some(i), Some(n)) => Some((i / n).min(1.0)),
         _ => None,
     }
+}
+
+/// What a download failed with, from what yt-dlp said of it (`clean_error`):
+/// the system's own error if the disk is full, which the download can wait
+/// out (`db::unsaved`). It's told by its number too, as the words can be in
+/// the computer's language.
+fn failed(log: &[String]) -> anyhow::Error {
+    let why = clean_error(&log.join("\n"));
+    let full = ["No space left on device", "[Errno 28]", "[WinError 112]"];
+    if log.iter().any(|line| line.starts_with("ERROR: ") && full.iter().any(|said| line.contains(said))) {
+        return std::io::Error::new(std::io::ErrorKind::StorageFull, why).into();
+    }
+    anyhow!(why)
 }
 
 /// Turns yt-dlp's stderr into a message for people: a plain sentence for the

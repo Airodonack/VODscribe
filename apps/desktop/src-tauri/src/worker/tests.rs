@@ -666,6 +666,82 @@ fn a_request_whose_end_the_library_refused_says_how_it_ended_once_it_takes_it() 
     assert_eq!(request(&app, id).error.as_deref(), Some("Error: the model couldn't be read"));
 }
 
+/// worker.rs `run`: an end refused "is written again till it does", and
+/// nothing is begun meanwhile: with the disk full, a request whose every
+/// write was refused was begun again at once, over and over.
+#[test]
+fn a_request_the_library_refuses_all_of_is_not_begun_over_and_over() {
+    let app = transcribing();
+    let vod = file(&app, "Ten minutes.mp4", 10.0);
+    let library = vodscribe_core::testkit::library::beside(&app.paths().db());
+    library
+        .execute_batch(
+            "CREATE TABLE refused (status);
+             CREATE TRIGGER full BEFORE UPDATE ON stretches WHEN NEW.status IN ('transcribing', 'error') BEGIN
+               INSERT INTO refused VALUES (NEW.status);
+               SELECT RAISE(FAIL, 'database or disk is full');
+             END;",
+        )
+        .unwrap();
+    let refused = |status: &str| {
+        let sql = "SELECT count(*) FROM refused WHERE status = ?1";
+        library.query_row(sql, [status], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    ask(&app, vod, 0.0, None);
+    eventually("its end refused twice", || refused("error") > 1);
+    assert_eq!(refused("transcribing"), 1, "begun again");
+    library.execute_batch("DROP TRIGGER full").unwrap();
+    assert_eq!(settled(&app, vod).status, Status::Error);
+}
+
+/// A transcription there's no room to save on the disk isn't failed: it's
+/// back in its queue, the page told why, and goes on once there's room
+/// (worker.rs `finish`: "its request is back in the stage's queue"; `run`:
+/// "begun again after a while, or as soon as there's news").
+#[test]
+fn a_transcription_there_is_no_room_for_waits_says_why_and_goes_on() {
+    use vodscribe_core::testkit::library;
+    let app = transcribing();
+    let vod = file(&app, "Ten minutes.mp4", 10.0);
+    let db = app.paths().db();
+    library::beside(&db).execute_batch("CREATE TABLE old AS SELECT zeroblob(8000000) AS videos").unwrap();
+    let folder = app.quit();
+    library::fills_up(&folder.paths());
+    let app = TestApp::on(folder);
+    // A megabyte of it, more than what little fits.
+    let text = vec!["a".repeat(200); 5000].join(" ");
+    app.worker().hears(library::spoken(1.0, &text, 0.01, 0.01));
+    let id = ask(&app, vod, 0.0, None);
+    let why = "The disk is full. This goes on once there's room.";
+    eventually("it says why it waits", || app.heard("vod").iter().any(|v| v["id"] == vod && v["note"] == why));
+    // News before it began to wait has it begun again at once.
+    eventually("it's back in its queue", || request(&app, id).status == Status::Ready);
+    assert_eq!(request(&app, id).error, None);
+    library::beside(&db).execute_batch("DROP TABLE old").unwrap();
+    app.state().worker.wake();
+    assert_eq!(settled(&app, vod).status, Status::Done);
+    assert!(!lines(&app, vod).is_empty(), "nothing transcribed");
+}
+
+/// Nor has a download that fills the disk failed: it's back in its queue,
+/// the page told why, and goes on once there's room (fetch.rs `failed`: "the
+/// system's own error if the disk is full, which the download can wait out").
+#[test]
+fn a_download_that_fills_the_disk_waits_says_why_and_goes_on() {
+    let app = transcribing();
+    let vod = site_vod(&app, "noa29qsTc4g");
+    app.yt_dlp.fills_the_disk();
+    let id = ask(&app, vod, 0.0, None);
+    let why = "The disk is full. This goes on once there's room.";
+    eventually("it says why it waits", || app.heard("vod").iter().any(|v| v["id"] == vod && v["note"] == why));
+    // News before it began to wait has it begun again at once.
+    eventually("it's back in its queue", || request(&app, id).status == Status::Queued);
+    assert_eq!(request(&app, id).error, None);
+    app.yt_dlp.finds_room();
+    app.state().worker.wake();
+    assert_eq!(settled(&app, vod).status, Status::Done);
+}
+
 // A stopped request's files.
 
 /// worker.rs `Stop::Cancel`: "End the request, keeping the lines it wrote;

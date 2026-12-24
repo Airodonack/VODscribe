@@ -83,6 +83,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Captions no longer linger through pauses. The last word before a pause could stay up alone till someone spoke again, and a line of the transcript ran on across it.
   - Transcripts follow the sound you hear. In a file with several sound tracks, the lines and the waveform could be of another; Transcribe again puts the lines right.
   - Waveforms don't wait for closed videos. A file's came only once all of a long file opened before it had been read.
+  - Transcriptions wait for disk space. With the disk full they go on once there's room, and say so, where they failed or began over and over.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.
   - Unfinished searches no longer close VODscribe. One with OR or AND right before a closing bracket did, as when the word between them was deleted to type another.
   - A lost disk keeps your transcript. When a file's drive went away partway, the VOD was marked transcribed and its old lines after that were deleted.

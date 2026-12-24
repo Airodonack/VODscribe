@@ -68,6 +68,27 @@ pub(crate) fn waits_till_stopped(conn: &Connection, path: &Path) -> rusqlite::Re
     if set == ffi::SQLITE_OK { Ok(()) } else { Err(rusqlite::Error::SqliteFailure(ffi::Error::new(set), None)) }
 }
 
+/// The libraries whose disk is full (`fills_up`).
+static FULL: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The disk of the library at `paths` is full for the app started on it
+/// next: a few pages more fit, for a status changed or a request asked for,
+/// and what's bigger is refused by SQLite itself, as on a full disk. Room is
+/// made by deleting some of what's in the library (`beside`).
+pub fn fills_up(paths: &Paths) {
+    FULL.lock().unwrap().push(paths.db());
+}
+
+/// `conn`, a connection just opened to the library at `path`, can make it
+/// only a little bigger if its disk is full (`fills_up`).
+pub(crate) fn has_room(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
+    if FULL.lock().unwrap().iter().any(|full| full == path) {
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        conn.execute_batch(&format!("PRAGMA max_page_count = {};", pages + 16))?;
+    }
+    Ok(())
+}
+
 /// The libraries a power cut is coming to (`PowerCut::coming`), each with
 /// the copy kept of it as it was last flushed.
 static FLUSHED: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());

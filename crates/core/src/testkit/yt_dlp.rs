@@ -75,6 +75,8 @@ struct Site {
     cuts: Arc<Mutex<VecDeque<(f64, String)>>>,
     /// How long links' videos really are, where their details say otherwise.
     runs: HashMap<String, f64>,
+    /// The disk is full: no download can be written.
+    disk_full: bool,
     /// Each download waits here once this far in (0 to 1), before it says so.
     hold: Option<(f64, Gate)>,
     /// Each look-up of a link's details (`-J`) waits here before it answers.
@@ -112,6 +114,7 @@ impl Default for Site {
             pieces: HashMap::new(),
             cuts: Arc::default(),
             runs: HashMap::new(),
+            disk_full: false,
             hold: None,
             chat_hold: None,
             chat_ends: None,
@@ -187,6 +190,16 @@ impl YtDlp {
     /// its part files, and says it's done.
     pub fn gives_up_on_chat(&self, lines: usize) {
         self.site.lock().unwrap().chat_ends = Some(lines);
+    }
+
+    /// From now no download can be written, the disk being full.
+    pub fn fills_the_disk(&self) {
+        self.site.lock().unwrap().disk_full = true;
+    }
+
+    /// The disk has room again.
+    pub fn finds_room(&self) {
+        self.site.lock().unwrap().disk_full = false;
     }
 
     /// The site refuses downloads of `url` from now (HTTP 403), its details
@@ -416,6 +429,17 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
             run.err(&format!("Error opening input file {url}&signature=1.\n"));
         }
         run.err("ERROR: ffmpeg exited with code 8\n");
+        return 1;
+    }
+    if site.disk_full {
+        // A section ffmpeg writes: yt-dlp doesn't know why it failed.
+        let section = run.has("--download-sections");
+        let why = if section {
+            "ffmpeg exited with code 228"
+        } else {
+            "unable to write data: [Errno 28] No space left on device"
+        };
+        run.err(&format!("ERROR: {why}\n"));
         return 1;
     }
     if site.refuses.contains(&url) {

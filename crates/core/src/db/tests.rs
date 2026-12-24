@@ -10,6 +10,27 @@ mod migrations_late;
 mod search;
 mod search_scripts;
 
+/// db.rs `unsaved`: "Why nothing can be saved for now, if that's what `e`
+/// came of", said by the library itself or by a file's write, whatever is
+/// said around it; nothing of any other error.
+#[test]
+fn a_full_disk_and_one_that_takes_no_writes_are_told_from_other_errors() {
+    use std::io::{Error, ErrorKind};
+    let dir = crate::TempDir::new("unsaved");
+    let paths = crate::Paths::new(&*dir);
+    let db = Db::open_in(&paths).unwrap();
+    let fails =
+        |db: &Db, sql: &str| unsaved(&anyhow::Error::from(db.conn.execute_batch(sql).unwrap_err()).context("save it"));
+    assert_eq!(fails(&db, "INSERT INTO nowhere VALUES (1)"), None);
+    assert_eq!(fails(&Db::open_reader(&paths).unwrap(), "CREATE TABLE more (what)"), Some(Unsaved::ReadOnly));
+    db.conn.execute_batch("PRAGMA max_page_count = 1").unwrap();
+    assert_eq!(fails(&db, "CREATE TABLE more AS SELECT zeroblob(8000000)"), Some(Unsaved::Full));
+    let of = |kind| unsaved(&anyhow::Error::from(Error::from(kind)).context("save it"));
+    assert_eq!(of(ErrorKind::StorageFull), Some(Unsaved::Full));
+    assert_eq!(of(ErrorKind::ReadOnlyFilesystem), Some(Unsaved::ReadOnly));
+    assert_eq!(of(ErrorKind::PermissionDenied), None);
+}
+
 /// A job a part at a time (an erasure) lets a thread waiting for the
 /// library in after the part it's on, not after the whole job.
 #[test]

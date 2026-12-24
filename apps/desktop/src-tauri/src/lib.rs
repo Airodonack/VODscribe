@@ -200,10 +200,19 @@ fn allow_images_from(csp: &mut Option<tauri::utils::config::Csp>, base: &str) {
 }
 
 fn emit_vod(app: &AppHandle, db: &Db, id: i64) -> CmdResult<()> {
+    emit_vod_noting(app, db, id, None)
+}
+
+/// `emit_vod`, with `note`, if there's one, in the place of the VOD's own
+/// for now: what the library can't be given to keep.
+fn emit_vod_noting(app: &AppHandle, db: &Db, id: i64, note: Option<&str>) -> CmdResult<()> {
     if let Some(mut vod) = db.vod(id).map_err(err)? {
         let state = app.state::<AppState>();
         state.videos.mark_missing(db, &mut vod);
         vodscribe_core::pipeline::mark_partial(&state.paths, &mut vod);
+        if let Some(note) = note {
+            vod.note = Some(note.into());
+        }
         crate::page::emit(app, "vod", vod);
     }
     Ok(())

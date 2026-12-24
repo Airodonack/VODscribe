@@ -234,6 +234,27 @@ fn a_site_out_of_reach_is_told_from_one_that_refuses() {
     assert!(!read("ERROR: [youtube] abc: Private video. Sign in"));
 }
 
+/// A download that fills the disk fails as anything else the disk has no
+/// room for, whatever language the system says it in, and one the site
+/// fails doesn't (fetch.rs `failed`: "the system's own error if the disk is
+/// full, which the download can wait out").
+#[test]
+fn a_download_that_fills_the_disk_is_told_from_one_the_site_fails() {
+    use crate::db::{Unsaved, unsaved};
+    let site = Site::new("fetch-disk-full");
+    probe(&site.yt_dlp, site.url, &site.info, &AtomicBool::new(false)).unwrap();
+    site.fake.fills_the_disk();
+    let e = site.download().unwrap_err();
+    assert_eq!(unsaved(&e), Some(Unsaved::Full), "{e:#}");
+    let read = |said: &str| unsaved(&failed(&["[download] Resuming".into(), said.into()]).context("download"));
+    assert_eq!(
+        read("ERROR: [WinError 112] Es steht nicht genug Speicherplatz auf dem Datenträger zur Verfügung"),
+        Some(Unsaved::Full)
+    );
+    assert_eq!(read("WARNING: Unable to write cache: [Errno 28] No space left on device"), None);
+    assert_eq!(read("ERROR: [youtube] abc: HTTP Error 403: Forbidden"), None);
+}
+
 /// The test video's link on a fake yt-dlp, its details looked up, and
 /// where its download goes.
 struct Site {

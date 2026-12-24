@@ -1966,6 +1966,36 @@ pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Why nothing can be saved for now (`unsaved`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsaved {
+    /// The disk is full.
+    Full,
+    /// It takes no writes: read-only, or failing them.
+    ReadOnly,
+}
+
+/// Why nothing can be saved for now, if that's what `e` came of: what failed
+/// with it can be done once the disk has room again, or takes writes again.
+pub fn unsaved(e: &anyhow::Error) -> Option<Unsaved> {
+    use rusqlite::{ErrorCode, ffi};
+    use std::io::ErrorKind;
+    e.chain().find_map(|cause| {
+        if let Some(e) = cause.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error()) {
+            return match (e.code, e.extended_code) {
+                (ErrorCode::DiskFull, _) => Some(Unsaved::Full),
+                (ErrorCode::ReadOnly, _) | (_, ffi::SQLITE_IOERR_WRITE) => Some(Unsaved::ReadOnly),
+                _ => None,
+            };
+        }
+        match cause.downcast_ref::<std::io::Error>()?.kind() {
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Some(Unsaved::Full),
+            ErrorKind::ReadOnlyFilesystem => Some(Unsaved::ReadOnly),
+            _ => None,
+        }
+    })
+}
+
 /// Has every commit made so far to the library `paths` lays out on the disk
 /// itself, where a power cut or a crash of the system undoes none of them.
 /// For what's about to delete or move a file because of a commit just made:
@@ -2111,6 +2141,8 @@ impl Db {
         // A test's waits as long, but not on a library whose app has quit.
         #[cfg(any(test, feature = "testkit"))]
         crate::testkit::library::waits_till_stopped(&conn, path)?;
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::library::has_room(&conn, path)?;
         // Transactions take the write lock when they begin, waiting (as above)
         // for another connection's to end. Begun deferred, one that reads and
         // then writes fails "database is locked" at once if another connection

@@ -13,7 +13,7 @@ Fakes for what's outside the app, and helpers to set up a library, so a unit or 
 - `net.rs`: the network: where a name resolves, and each request's answer, a range of a file and a body held partway among them.
 - `addon.rs`: the GPU add-on's pack, small, for a test to serve.
 - `sites.rs`: the sites' own APIs, answered as each site answers.
-- `library.rs`: a library in a folder of its own, VODs and words put in it, a connection of its own beside the app's, and a power cut that undoes its last commits; older libraries: one at any format, one taken back to a format, and those releases left; one a newer version changed; and one whose file is damaged.
+- `library.rs`: a library in a folder of its own, VODs and words put in it, a connection of its own beside the app's, a full disk (`fills_up`), and a power cut that undoes its last commits; older libraries: one at any format, one taken back to a format, and those releases left; one a newer version changed; and one whose file is damaged.
 - `testkit.rs`, beside this folder: `TempDir`, `eventually`, and `Theirs`, a file of the user's that a library's links lead to and nothing may write to.
 - `tests.rs`: the kit's own tests, each fake beside the real program where it's installed.
 

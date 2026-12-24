@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tauri::Manager;
-use vodscribe_core::db::{Db, Status, Vod};
+use vodscribe_core::db::{Db, Status, Unsaved, Vod, unsaved};
 use vodscribe_core::pipeline::{Transcription, WorkerSpec};
 use vodscribe_core::settings::{Device, Settings};
 use vodscribe_core::stretches::Stretch;
@@ -22,6 +22,9 @@ use crate::AppHandle;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 /// How long until the end of a job the library didn't take is written again.
 const FINISH_AGAIN: Duration = Duration::from_secs(1);
+/// How long until a request nothing could be saved for is begun again (`run`):
+/// each time costs the worker's start, and room made on a disk gives no news.
+const SAVE_AGAIN: Duration = Duration::from_secs(60);
 /// How many downloaded requests may wait for the transcriber before the
 /// downloader pauses, so finished audio doesn't pile up on disk.
 const MAX_READY: usize = 2;
@@ -392,6 +395,16 @@ impl Ctx {
     fn emit_vod(&self, id: i64) {
         let _ = crate::emit_vod(&self.app, &self.db, id);
     }
+
+    /// Tells the page of VOD `id` that its request waits, and why, in the
+    /// place of its note: nothing can be saved, that neither.
+    fn emit_waiting(&self, id: i64, why: Unsaved) {
+        let note = match why {
+            Unsaved::Full => "The disk is full. This goes on once there's room.",
+            Unsaved::ReadOnly => "The disk can't be written to. This goes on once it can.",
+        };
+        let _ = crate::emit_vod_noting(&self.app, &self.db, id, Some(note));
+    }
 }
 
 fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
@@ -476,8 +489,8 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
         // it's transcribing, with nothing running it for a stop to reach. No
         // other job could be recorded meanwhile either.
         let mut tried = false;
-        loop {
-            {
+        let waits = loop {
+            let refused = {
                 let mut queue = ctx.queue.lock().unwrap();
                 if tried && queue.closed {
                     return;
@@ -487,24 +500,38 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
                     .and_then(|()| if was_gone { Ok(()) } else { forget_if_erased(&ctx.db, vod.id) });
                 let Err(e) = finished else {
                     queue.jobs.retain(|j| !Arc::ptr_eq(&j.flag, &flag));
-                    break;
+                    break result.as_ref().err().filter(|_| stop.is_none()).and_then(unsaved);
                 };
-                if !tried {
-                    eprintln!("queue: {e:#}");
-                }
-                tried = true;
                 for job in queue.jobs.iter_mut().filter(|j| Arc::ptr_eq(&j.flag, &flag)) {
                     job.over = true;
                 }
+                e
+            };
+            if !tried {
+                eprintln!("queue: {refused:#}");
+                if let Some(why) = unsaved(&refused) {
+                    ctx.emit_waiting(vod.id, why);
+                }
             }
+            tried = true;
             // Or as soon as there's news: the next job is looked for after
             // this one's end in any case.
             if rx.recv_timeout(FINISH_AGAIN) == Err(mpsc::RecvTimeoutError::Disconnected) {
                 return;
             }
-        }
+        };
         // Its files dealt with (`cancel`): Play's download may write them now.
         ctx.turn = None;
+        // Nothing could be saved, so it's back in its queue (`finish`): begun
+        // again after a while, or as soon as there's news. The other stage
+        // has none from this: woken, it would wake this one.
+        if let Some(why) = waits {
+            ctx.emit_waiting(vod.id, why);
+            if rx.recv_timeout(SAVE_AGAIN) == Err(mpsc::RecvTimeoutError::Disconnected) {
+                return;
+            }
+            continue;
+        }
         ctx.emit_vod(vod.id);
         // They wait for their turn alone now.
         for id in waited {
@@ -601,8 +628,9 @@ fn next_job(stage: Stage, ctx: &Ctx, away: &[Away]) -> Result<Picked> {
     }
 }
 
-/// Records how a job ended: success, a stop the user asked for, or an error.
-/// Failing, it can be called again.
+/// Records how a job ended: success, a stop the user asked for, or an error,
+/// but for one of nothing being saved for now (`unsaved`): its request is back
+/// in the stage's queue. Failing, it can be called again.
 fn finish(
     stage: Stage,
     db: &Db,
@@ -626,6 +654,13 @@ fn finish(
         // Its site couldn't be reached (`Away`): it waits in its place, saying so.
         (Err(e), None) if stage == Stage::Download && fetch::is_offline(e) => {
             db.set_stretch_status(stretch_id, Status::Queued, 0.0, Some(fetch::NO_CONNECTION))?
+        }
+        (Err(e), None) if unsaved(e).is_some() => {
+            let queued = match stage {
+                Stage::Download => Status::Queued,
+                Stage::Transcribe => Status::Ready,
+            };
+            db.set_stretch_status(stretch_id, queued, 0.0, None)?
         }
         // The VOD may have been deleted while running; ignore that case. (No
         // row to change is no error.)
