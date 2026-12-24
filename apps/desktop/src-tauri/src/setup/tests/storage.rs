@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use vodscribe_core::db::Status;
 use vodscribe_core::playable::Playable;
-use vodscribe_core::testkit::{Gate, eventually, said};
+use vodscribe_core::testkit::{Addon, Gate, eventually, said};
 
 use crate::testkit::TestApp;
 
@@ -154,20 +154,16 @@ fn repair_waits_for_setups_download_to_finish() {
     repair(&app).unwrap();
 }
 
-/// Where the GPU add-on's pack downloads from (core gpu.rs), on the
-/// systems it's offered on.
-#[cfg(all(any(target_os = "linux", target_os = "windows"), target_arch = "x86_64"))]
-const GPU_PACK: &str = "https://github.com/k2-fsa/";
-
 /// Repair waits for the GPU add-on's download to finish too (setup.rs
-/// `clear_cache`, as above). The download is held at its pack.
-#[cfg(all(any(target_os = "linux", target_os = "windows"), target_arch = "x86_64"))]
+/// `clear_cache`, as above). The download is held at its pack, the kit's
+/// (`Addon`), then refused.
 #[test]
 fn repair_waits_for_the_gpu_add_ons_download_to_finish() {
-    let _turn = super::turn();
     let app = TestApp::new();
+    let addon = Addon::at(&app.paths().gpu_pack());
+    let first = &addon.files()[0].0;
     let held = Gate::new();
-    app.net.holds(GPU_PACK, &held);
+    app.net.answers(first, 404).holds(first, &held);
     app.invoke("install_gpu_pack", json!({})).unwrap();
     held.reached();
     assert_eq!(repair(&app), Err(json!("Wait for the current download to finish first.")));

@@ -2,12 +2,23 @@
 //! cancel, and its removal (`gpu_status`, `install_gpu_pack`,
 //! `cancel_gpu_install`, `remove_gpu_pack`). Whether the computer has a
 //! card is the kit's own spec (testkit/tests.rs
-//! `an_app_finds_only_the_programs_its_test_gives_it`).
+//! `an_app_finds_only_the_programs_its_test_gives_it`). The pack is the
+//! kit's small one (`a_pack`), so each runs on every system, those without a
+//! pack of their own too. The install as a job, and carried on after a quit
+//! or a failure: tests/addon.rs.
 
 use vodscribe_core::model::GPU_MODEL;
-use vodscribe_core::testkit::Gate;
+use vodscribe_core::testkit::{Addon, Gate};
 
 use super::*;
+
+/// The kit's pack as this app's, and served; its model isn't here
+/// (`TestApp::addon` puts that in place too).
+fn a_pack(app: &TestApp) -> Addon {
+    let addon = Addon::at(&app.paths().gpu_pack());
+    addon.served_by(&app.net);
+    addon
+}
 
 /// The GPU pack as this version's install leaves it (`gpu::is_installed`):
 /// its marker says the pack's version.
@@ -37,11 +48,12 @@ fn held_model(app: &TestApp) -> (Gate, Heard<'_>, Heard<'_>) {
     (asked, progress, done)
 }
 
-/// The GPU add-on installed with nothing of it there and its pack's first
-/// download held as it's asked for: the gate, once it's there, and its end.
-fn held_pack(app: &TestApp) -> (Gate, Heard<'_>) {
+/// The GPU add-on installed with nothing of it there and the first download
+/// of its pack, `addon`, held as it's asked for: the gate, once it's there,
+/// and its end.
+fn held_pack<'a>(app: &'a TestApp, addon: &Addon) -> (Gate, Heard<'a>) {
     let asked = Gate::new();
-    app.net.holds("https://github.com/k2-fsa/sherpa-onnx/", &asked);
+    app.net.holds(&addon.files()[0].0, &asked);
     let done = Heard::of(app, "gpu-done");
     ask(app, "install_gpu_pack").unwrap();
     asked.reached();
@@ -53,8 +65,9 @@ fn held_pack(app: &TestApp) -> (Gate, Heard<'_>) {
 #[test]
 fn the_add_on_says_what_it_would_download() {
     let app = TestApp::new();
+    let _addon = a_pack(&app);
     let expected = json!({
-        "supported": gpu::supported(&app.paths().gpu_pack()),
+        "supported": true,
         "installed": false,
         "installing": false,
         "progress": null,
@@ -76,6 +89,7 @@ fn the_add_on_says_what_it_would_download() {
 #[test]
 fn the_add_on_downloads_only_whats_missing() {
     let app = TestApp::new();
+    let _addon = a_pack(&app);
     installed_pack(&app);
     assert_eq!(status(&app)["download_bytes"], json!(GPU_MODEL.total_bytes()));
     installed(&app.paths().models(), &GPU_MODEL);
@@ -145,29 +159,28 @@ fn settings_opened_mid_install_shows_its_progress() {
 }
 
 /// The pack and the model download as one, the bar counting the bytes and
-/// files of both (setup.rs `install_gpu_pack`: "One count of bytes and of
-/// files across the pack and the model, so the bar only moves forward and
-/// the files read \"(1 of 10)\" to \"(10 of 10)\".").
+/// files of both and only moving forward (setup.rs `install_addon`: "with
+/// one count of bytes and of files across them, so the bar only moves
+/// forward and the files read "(1 of 10)" to "(10 of 10)""). The pack comes
+/// in whole; its model's first file, which nothing serves, ends the install.
 #[test]
 fn the_pack_and_model_download_as_one() {
+    // The model's links are the same for every test.
     let _turn = turn();
     let app = TestApp::new();
-    if !gpu::supported(&app.paths().gpu_pack()) {
-        return;
-    }
-    app.net.serves("https://github.com/k2-fsa/sherpa-onnx/", b"x".to_vec());
+    let addon = a_pack(&app);
     let (progress, done) = (Heard::of(&app, "gpu-progress"), Heard::of(&app, "gpu-done"));
     ask(&app, "install_gpu_pack").unwrap();
     let error = done.first();
-    // Shorter than its pin: not whole (core net.rs `download_resumable`: "A body that ends before the file
-    // does keeps what came").
-    assert!(error.as_str().is_some_and(|e| e.contains("A download ended before it was whole.")), "{error}");
-    let first = &progress.all()[0];
-    let total = gpu::download_size(&app.paths().gpu_pack()) + GPU_MODEL.total_bytes();
-    assert_eq!(
-        (&first["done"], &first["total"], &first["part"], &first["parts"]),
-        (&json!(1), &json!(total), &json!(1), &json!(10))
-    );
+    assert!(error.as_str().is_some_and(|e| e.contains("download decoder.fp16.onnx")), "{error}");
+    assert!(gpu::is_installed(&app.paths().gpu_pack()), "the pack didn't come in");
+    let heard = progress.all();
+    let pack: u64 = addon.files().iter().map(|(_, bytes)| bytes.len() as u64).sum();
+    let whole = (json!(pack + GPU_MODEL.total_bytes()), json!(10));
+    assert!(heard.iter().all(|p| (p["total"].clone(), p["parts"].clone()) == whole), "{heard:?}");
+    let along: Vec<_> = heard.iter().map(|p| (p["done"].as_u64().unwrap(), p["part"].as_u64().unwrap())).collect();
+    assert!(along.is_sorted(), "it went back: {along:?}");
+    assert_eq!((along.first().unwrap().1, along.last()), (1, Some(&(pack, 5))));
 }
 
 /// A canceled install ends without an error, and its pack starts over:
@@ -176,12 +189,9 @@ fn the_pack_and_model_download_as_one() {
 /// null").
 #[test]
 fn a_canceled_install_starts_its_pack_over() {
-    let _turn = turn();
     let app = TestApp::new();
-    if !gpu::supported(&app.paths().gpu_pack()) {
-        return;
-    }
-    let (asked, done) = held_pack(&app);
+    let addon = a_pack(&app);
+    let (asked, done) = held_pack(&app, &addon);
     ask(&app, "cancel_gpu_install").unwrap();
     asked.open();
     assert_eq!(done.first(), Value::Null);
@@ -276,6 +286,7 @@ fn the_add_on_isnt_removed_while_a_transcription_runs() {
 #[test]
 fn removing_the_add_on_takes_its_pack_and_model() {
     let app = TestApp::new();
+    let _addon = a_pack(&app);
     installed_pack(&app);
     installed(&app.paths().models(), &GPU_MODEL);
     ask(&app, "remove_gpu_pack").unwrap();

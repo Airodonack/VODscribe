@@ -69,10 +69,10 @@ fn keeps_only_runtime_libraries() {
     assert_eq!(keep_lib(Path::new("x/bin/cudnn64_9.dll"), &[".dll"]), Some("cudnn64_9.dll"));
 }
 
-// The card, and installing the pack from the tests' own hosts.
+// The card, and installing the pack: the kit's (`Addon`), so on every system.
 
 use crate::testkit::tools::path_for;
-use crate::testkit::{Gate, Net, NvidiaSmi};
+use crate::testkit::{Addon, Gate, Net, NvidiaSmi};
 
 /// The graphics card is as the driver's nvidia-smi tells it, and with no
 /// card, or no driver, there's none (gpu.rs `detect`: "Queries the first
@@ -126,41 +126,23 @@ fn the_pack_downloads_the_size_of_its_pinned_files() {
     assert!(pinned > 1_000_000_000, "the pack is over a gigabyte: {pinned}");
 }
 
-/// The pack's hosts, the fake's for as long as they're kept: what nothing
-/// answers is refused (404). The tests that use them take turns, since
-/// the pack's links are the same for each.
-struct PackHosts {
-    net: Net,
-    _turn: std::sync::MutexGuard<'static, ()>,
+/// The kit's pack in a folder of the test's own: the folder it's installed
+/// at, and the network, which serves nothing of it yet.
+fn kit_pack(name: &str) -> (crate::TempDir, PathBuf, Addon, Net) {
+    let dir = crate::TempDir::new(name);
+    let pack = dir.join("gpu");
+    let addon = Addon::at(&pack);
+    (dir, pack, addon, Net::new())
 }
 
-impl std::ops::Deref for PackHosts {
-    type Target = Net;
-    fn deref(&self) -> &Net {
-        &self.net
-    }
-}
-
-fn pack_hosts() -> PackHosts {
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let net = Net::new();
-    net.public("github.com").public("files.pythonhosted.org");
-    PackHosts { net, _turn: turn }
-}
-
-/// A pack being installed, its downloads refused: the pack there before is
+/// A pack being installed, its download refused: the pack there before is
 /// as it was, and what the install assembled stays in its staging folder
 /// for the next to carry on from (gpu.rs `install`: "Stopped or failed,
 /// what it has stays for the next install"; `staging_dir`).
 #[test]
 fn a_failed_install_leaves_the_pack_as_it_was() {
-    if !supported(real()) {
-        return;
-    }
-    let _net = pack_hosts();
-    let dir = crate::TempDir::new("gpu-failed");
-    let pack = dir.join("gpu");
+    let (_dir, pack, addon, net) = kit_pack("gpu-failed");
+    net.answers(&addon.files()[0].0, 404);
     fs::create_dir_all(lib_dir(&pack)).unwrap();
     fs::write(lib_dir(&pack).join("libcudart.so.12"), b"the library before").unwrap();
     fs::write(marker(&pack), "1").unwrap();
@@ -174,42 +156,48 @@ fn a_failed_install_leaves_the_pack_as_it_was() {
 /// A pack's download that isn't the file it's pinned to is refused, as
 /// the other downloads are (gpu.rs `Pinned`: "a replaced release asset or
 /// wheel is refused rather than loaded into the GPU worker"). Shorter than
-/// its pin, as here, it isn't whole: nothing of it is unpacked, and what
-/// came waits, unchecked, for the next try to carry on from (net.rs
+/// its pin it isn't whole: nothing of it is unpacked, and what came waits,
+/// unchecked, for the next try to carry on from (net.rs
 /// `download_resumable`: "A body that ends before the file does keeps what
-/// came"). One of its size that doesn't match is damage:
-/// net/resume.rs and gpu/install.rs `a_damaged_download_is_never_unpacked`.
+/// came"). Of its size and not matching, nothing of it is kept.
 #[test]
 fn a_pack_download_unlike_its_pin_is_refused() {
-    let Some(platform) = platform(real()) else { return };
-    let net = pack_hosts();
-    net.serves(&platform.sherpa.1.url, b"not ONNX Runtime".to_vec());
-    let dir = crate::TempDir::new("gpu-replaced");
-    let pack = dir.join("gpu");
-    let error = format!("{:#}", install(&pack, &AtomicBool::new(false), |_| {}).unwrap_err());
-    assert!(error.contains("A download ended before it was whole."), "{error}");
-    let download = staging_dir(&pack).join("part-1.download");
-    assert!(!pack.exists() && !download.exists(), "taken for whole");
-    let unpacked = fs::read_dir(lib_dir(&staging_dir(&pack))).unwrap().count();
-    assert_eq!(unpacked, 0, "unpacked from a download that isn't whole");
+    for short in [true, false] {
+        let (_dir, pack, addon, net) = kit_pack("gpu-replaced");
+        let (url, bytes) = &addon.files()[0];
+        net.serves(url, if short { b"not ONNX Runtime".to_vec() } else { vec![0; bytes.len()] });
+        let error = format!("{:#}", install(&pack, &AtomicBool::new(false), |_| {}).unwrap_err());
+        assert_eq!(error.contains("A download ended before it was whole."), short, "{error}");
+        let download = staging_dir(&pack).join("part-1.download");
+        assert!(!pack.exists() && !download.exists(), "taken for whole");
+        assert_eq!(net::part_of(&download).exists(), short, "what came is kept only where it may be the file's");
+        let unpacked = fs::read_dir(lib_dir(&staging_dir(&pack))).unwrap().count();
+        assert_eq!(unpacked, 0, "unpacked from a download that isn't the pack's");
+    }
 }
 
-/// Its progress counts across every file of the pack, from the first
-/// (CHANGELOG.md, 0.1.2: "Downloads with several files show which one is
-/// under way, like \"(3 of 5)\"."; gpu.rs `install`: "Progress counts
-/// across every file, so the bar never moves backwards.").
+/// Its progress counts across every file of the pack, from the first to
+/// the last (CHANGELOG.md, 0.1.2: "Downloads with several files show which
+/// one is under way, like \"(3 of 5)\"."; gpu.rs `install`: "Progress
+/// counts across every file, so the bar never moves backwards.").
 #[test]
 fn its_progress_counts_across_the_packs_files() {
-    let Some(platform) = platform(real()) else { return };
-    let net = pack_hosts();
-    net.serves(&platform.sherpa.1.url, b"x".to_vec());
-    let dir = crate::TempDir::new("gpu-progress");
-    let mut first = None;
-    let _ = install(&dir.join("gpu"), &AtomicBool::new(false), |p| {
-        first.get_or_insert((p.step.to_string(), p.done, p.total, p.file_size, p.part, p.parts));
-    });
-    let downloading = "Downloading ONNX Runtime 1.28 with CUDA (sherpa-onnx 1.13.8)".to_string();
-    assert_eq!(first, Some((downloading, 1, Some(download_size(real())), Some(platform.sherpa.1.size), 1, 5)));
+    let (_dir, pack, addon, net) = kit_pack("gpu-progress");
+    addon.served_by(&net);
+    let whole = download_size(&pack);
+    let (mut steps, mut along) = (Vec::new(), Vec::new());
+    install(&pack, &AtomicBool::new(false), |p| {
+        assert_eq!((p.total, p.parts), (Some(whole), 5));
+        if steps.last().is_none_or(|s| s != p.step) {
+            steps.push(p.step.to_string());
+        }
+        along.push((p.part, p.done));
+    })
+    .unwrap();
+    assert_eq!(steps[0], "Downloading ONNX Runtime with CUDA");
+    assert_eq!(steps.len(), 10, "each downloaded, then checked: {steps:?}");
+    assert!(along.is_sorted(), "it went back: {along:?}");
+    assert_eq!((along[0].0, along.last()), (1, Some(&(5, whole))));
 }
 
 /// A canceled install ends as canceled, not failed, with nothing in the
@@ -219,12 +207,10 @@ fn its_progress_counts_across_the_packs_files() {
 /// `discard` leaves nothing.
 #[test]
 fn a_canceled_install_keeps_nothing_of_the_pack() {
-    let Some(platform) = platform(real()) else { return };
-    let net = pack_hosts();
+    let (_dir, pack, addon, net) = kit_pack("gpu-cancel");
+    addon.served_by(&net);
     let asked = Gate::new();
-    net.holds(&platform.sherpa.1.url, &asked);
-    let dir = crate::TempDir::new("gpu-cancel");
-    let pack = dir.join("gpu");
+    net.holds(&addon.files()[0].0, &asked);
     let cancel = AtomicBool::new(false);
     let error = std::thread::scope(|s| {
         let installing = s.spawn(|| install(&pack, &cancel, |_| {}));
