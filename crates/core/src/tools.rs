@@ -1041,8 +1041,9 @@ pub(crate) fn output_within(
     let _tracked = child.track();
     child.stdin = None;
     let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
-    // Counted in waits, not by the clock, which on Windows goes on while the
-    // computer sleeps.
+    // Counted wait by wait, each by the clock: a busy Mac can take five times
+    // as long over one. Not by one clock for all, which on Windows goes on
+    // while the computer sleeps: a sleep counts as a second.
     let mut waited = Duration::ZERO;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -1054,8 +1055,9 @@ pub(crate) fn output_within(
             }
             return Ok(None);
         }
+        let from = std::time::Instant::now();
         std::thread::sleep(POLL);
-        waited += POLL;
+        waited += from.elapsed().min(Duration::from_secs(1));
     };
     let (stdout, stderr) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
     Ok(Some(std::process::Output { status, stdout, stderr }))
