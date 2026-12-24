@@ -599,6 +599,39 @@ fn a_youtube_message_is_at_its_time_into_the_video_by_its_author() {
     assert_eq!(seen, [(12.345, "@viewer", "nice".to_string())]);
 }
 
+/// What was said in a stream's waiting room, before the video, isn't in its chat, and doesn't move when the stream
+/// started; what was said in the video's first second is (chat.rs `parse_youtube_line`: "YouTube puts it at 0, and only
+/// the time it shows with it says so"; CHANGELOG.md, 0.2.0: "each line with the messages sent while it was said").
+#[test]
+fn youtubes_waiting_room_isnt_in_the_videos_chat() {
+    let sent = |into: f64, shown: &str, text: &str, at: f64| {
+        yt_dlp::chat_item(
+            into.max(0.0),
+            json!({ "liveChatTextMessageRenderer": {
+                "authorName": { "simpleText": "@viewer" }, "message": { "runs": [{ "text": text }] },
+                "timestampText": { "simpleText": shown }, "timestampUsec": format!("{:.0}", (at + into) * 1e6) } }),
+        )
+    };
+    let started = 1_792_000_000.0;
+    let joined = yt_dlp::chat_item(
+        0.0,
+        json!({ "liveChatMembershipItemRenderer": {
+            "authorName": { "simpleText": "@new" }, "timestampText": { "simpleText": "-0:09" },
+            "headerSubtext": { "runs": [{ "text": "Welcome to " }, { "text": "Channel" }, { "text": "!" }] } } }),
+    );
+    let chat = youtube_chat(vec![
+        sent(-754.0, "-12:34", "early", started),
+        sent(-30.0, "-0:30", "soon", started),
+        joined,
+        sent(0.0, "0:00", "first", started),
+        sent(12.0, "0:12", "hello", started),
+    ]);
+    let seen: Vec<_> = chat.iter().map(|m| (m.time, m.text())).collect();
+    assert_eq!(seen, [(0.0, "first".to_string()), (12.0, "hello".to_string())]);
+    let starts: Vec<f64> = chat.iter().filter_map(ChatMessage::start).collect();
+    assert_eq!(starts, [started; 2]);
+}
+
 /// CHANGELOG.md, 0.2.0 ("emotes and all"); chat.rs `ChatPart::Emote` (an emote is its image on the provider's CDN, read
 /// by its name) and a comment in `parse_youtube_line` ("A standard emoji is its own character").
 #[test]

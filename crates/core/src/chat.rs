@@ -1259,6 +1259,12 @@ fn parse_youtube_line(line: &str, out: &mut Vec<ChatMessage>) {
         } else {
             continue;
         };
+        // Said in the waiting room, before the video: YouTube puts it at 0,
+        // and only the time it shows with it says so ("-12:34"; a gift has
+        // none). Left out, as what was said before a Twitch or Kick VOD is.
+        if simple_text(r, "/timestampText").is_some_and(|shown| shown.starts_with('-')) {
+            continue;
+        }
         let mut parts = Vec::new();
         if let Some(lead) = lead.filter(|l| !l.is_empty()) {
             push_text(&mut parts, &lead);
