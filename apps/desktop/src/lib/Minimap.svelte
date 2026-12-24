@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pixelRatio } from "./pixelRatio.svelte";
   import { holds } from "./pressToDrag";
   import { theme } from "./theme.svelte";
   // A strip beside the transcript with the whole VOD top to bottom: how busy
@@ -95,7 +96,7 @@
     // The colors are read from the page, so a change of theme redraws.
     void theme.dark;
     if (!canvas || !ctx || width === 0 || height === 0) return;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = pixelRatio.now;
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);

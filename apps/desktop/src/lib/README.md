@@ -20,6 +20,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `UpdateBanner.svelte`: the note that a newer version is out.
 - `updates.svelte.ts`: checks for updates and installs one when asked.
 - `theme.svelte.ts`: light, dark or the system's colours.
+- `pixelRatio.svelte.ts`: the scale of the screen the window is on, for what draws in its pixels.
 - `platform.ts`: this computer's OS.
 - `demo.ts`: what the website's demo turns off; nothing in the app.
 - `links.ts`: the website's addresses and the source's.

@@ -98,6 +98,7 @@
     /** In the group open: its pieces show one by one. */
     inGroup?: boolean;
   }
+  import { pixelRatio } from "./pixelRatio.svelte";
   import { theme } from "./theme.svelte";
   import { nav } from "./nav.svelte";
   import { keyHint } from "./keys.svelte";
@@ -287,12 +288,12 @@
   // accent, the rest muted; a thin line where there's no waveform, or a gap
   // in it.
   let canvas = $state<HTMLCanvasElement>();
-  const ratio = typeof devicePixelRatio === "number" ? devicePixelRatio : 1;
   $effect(() => {
     if (!canvas || !bar) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     void theme.dark;
+    const ratio = pixelRatio.now;
     const w = Math.round(width * ratio);
     const h = Math.round(HEIGHT * ratio);
     if (canvas.width !== w) canvas.width = w;

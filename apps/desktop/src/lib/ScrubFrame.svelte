@@ -17,6 +17,7 @@
   import { onDestroy } from "svelte";
   import { api, type Doc } from "./api";
   import { latest } from "./latest";
+  import { pixelRatio } from "./pixelRatio.svelte";
   import { FRAME_HEIGHT } from "./scrubFrame";
 
   let {
@@ -43,13 +44,12 @@
   let canvas = $state<HTMLCanvasElement>();
   let at = $state<number | null>(null);
   let isExact = $state(false);
-  const ratio = typeof devicePixelRatio === "number" ? devicePixelRatio : 1;
 
   function draw(image: ImageBitmap, time: number, exactly: boolean) {
     if (!canvas || !image.height) return;
     const width = (FRAME_HEIGHT * image.width) / image.height;
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(FRAME_HEIGHT * ratio);
+    canvas.width = Math.round(width * pixelRatio.now);
+    canvas.height = Math.round(FRAME_HEIGHT * pixelRatio.now);
     canvas.getContext("2d")?.drawImage(image, 0, 0, canvas.width, canvas.height);
     at = time;
     isExact = exactly;

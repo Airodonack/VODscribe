@@ -6,6 +6,7 @@
 // hint and the frame a dragged edge is on (EditView.svelte's styles).
 
 import { api } from "./api";
+import { pixelRatio } from "./pixelRatio.svelte";
 import { wrapWith } from "./textWrap";
 
 /** A canvas and the box in the player's box (CSS pixels) it's shown in. */
@@ -20,7 +21,7 @@ function canvasOf(
   height: number,
   draw: (ctx: CanvasRenderingContext2D) => void,
 ): HTMLCanvasElement | null {
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = pixelRatio.now;
   const canvas = document.createElement("canvas");
   // Whole device pixels, so the screen draws it pixel for pixel.
   canvas.width = Math.max(1, Math.ceil(width * dpr));
@@ -64,7 +65,7 @@ function wrap(text: string, font: string, most: number): { lines: string[]; widt
  *  whole device pixels as it was drawn: at a fractional scale (125%) a box
  *  between them would be resampled by the screen, and blur. */
 function placed(canvas: HTMLCanvasElement, x: number, y: number): Drawn {
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = pixelRatio.now;
   const snap = (v: number) => Math.round(v * dpr) / dpr;
   return { rect: { x: snap(x), y: snap(y), width: canvas.width / dpr, height: canvas.height / dpr }, canvas };
 }
