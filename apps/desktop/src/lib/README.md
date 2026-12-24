@@ -151,6 +151,8 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 ## Settings and small parts
 
 - `Settings.svelte`: Settings, a section at a time.
+- `DeleteAll.svelte`, `deleteAll.ts`: Settings' Delete all VODscribe data, and what it lists.
+- `DeleteOutcome.svelte`: what's said after, where something is left.
 - `settingsWindow.svelte.ts`: whether Settings is open, and at which section.
 - `codecs.ts`: the clip formats Settings offers, greyed out where ffmpeg can't make them.
 - `appSettings.svelte.ts`: the settings, loaded once and saved whole.

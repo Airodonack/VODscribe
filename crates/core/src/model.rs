@@ -126,7 +126,7 @@ pub fn is_installed(dir: &Path, spec: &ModelSpec) -> bool {
 }
 
 /// Where `install` gathers the model's files before moving them into place.
-fn staging_dir(models_root: &Path, spec: &ModelSpec) -> PathBuf {
+pub(crate) fn staging_dir(models_root: &Path, spec: &ModelSpec) -> PathBuf {
     models_root.join(format!(".{}.partial", spec.id))
 }
 

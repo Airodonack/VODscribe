@@ -375,6 +375,7 @@ impl TestApp {
             }
         }
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        crate::erase::clear_web(app.handle(), || window.clear_all_browsing_data());
         TestApp {
             app,
             window,

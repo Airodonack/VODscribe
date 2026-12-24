@@ -22,6 +22,7 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import Icon from "./Icon.svelte";
   import { LICENSES, PRIVACY, SUPPORT } from "./links";
+  import DeleteAll from "./DeleteAll.svelte";
   import DownloadStep from "./DownloadStep.svelte";
   import { DEFAULT_HEIGHT, HEIGHTS, formatBytes, os, videoSize } from "./platform";
   import { foundVodscription, shows } from "./asks";
@@ -635,6 +636,7 @@
             ? ` (${formatBytes(cacheBytes)} in all)`
             : ""}, then sets VODscribe up again. Your library, transcripts, chats and videos stay.
         </p>
+        <DeleteAll />
       </section>
     {/if}
   </div>

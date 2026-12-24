@@ -98,6 +98,7 @@ const commands: Record<string, (args: Args) => unknown> = {
   get_settings: () => ({ device: "cpu" }),
   settings_set_aside: () => null,
   not_started: () => [],
+  erase_outcome: () => null,
   // The page's small choices (the app keeps them in its data folder: crates/core
   // choices.rs), in this browser's storage, as the page kept them before.
   kept_choices: () => {

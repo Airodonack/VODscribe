@@ -6,6 +6,7 @@
     docOfKey,
     events,
     OVERTAKEN,
+    type EraseOutcome,
     type LibraryItem,
     type SearchHit,
     type SearchResponse,
@@ -22,6 +23,8 @@
   import Settings from "./Settings.svelte";
   import { settingsWindow } from "./settingsWindow.svelte";
   import Setup from "./Setup.svelte";
+  import DeleteOutcome from "./DeleteOutcome.svelte";
+  import { isAll } from "./deleteAll";
   import Transcript from "./Transcript.svelte";
   import type { PaneTabs } from "./TranscriptHead.svelte";
   import { ownPlayer } from "./ownPlayer.svelte";
@@ -78,6 +81,8 @@
   } = $props();
 
   let setup = $state<SetupStatus | null>(null);
+  /** How deleting everything went, where not all of it is gone. */
+  let erased = $state<EraseOutcome | null>(null);
   let ready = $derived(setup !== null && setup.model && setup.yt_dlp && setup.ffmpeg && !setup.running);
 
   let vods = $state<Vod[]>([]);
@@ -425,6 +430,15 @@
             run: () => void api.openDataDir().catch(() => {}),
           }),
       )
+      .catch(() => {});
+    // Everything deleted before this start, as asked in Settings, and what's
+    // left of it if anything (DeleteOutcome.svelte).
+    void api
+      .eraseOutcome()
+      .then((o) => {
+        if (o && isAll(o)) toast.stay("All VODscribe data was deleted.");
+        else erased = o;
+      })
       .catch(() => {});
     // Work the library couldn't be read for: the rest of VODscribe goes on without it.
     void api
@@ -914,6 +928,7 @@
   <!-- Loading -->
 {:else if !ready}
   <Setup status={setup} onchange={refreshSetup} />
+  <Toast />
 {:else}
   <div
     class="app"
@@ -1126,6 +1141,7 @@
   <StreamerCard />
   <ResolveNote />
 {/if}
+<DeleteOutcome bind:outcome={erased} />
 
 <style>
   /* The library, the main column and the chapters and highlights pane (a

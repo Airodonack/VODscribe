@@ -670,6 +670,63 @@ export interface NewerLibrary {
 /** A typed search's error when a newer one typed came first (vods.rs `OVERTAKEN`): its answer isn't wanted. */
 export const OVERTAKEN = "overtaken by a newer search";
 
+/** Files that stay when all VODscribe's data is deleted, in one place for one reason (crates/core erase.rs `Staying`). */
+export interface EraseStaying {
+  /** The file or link itself where it's one, else the folder they're in. */
+  path: string;
+  files: number;
+  bytes: number;
+  /**
+   * Other apps may use it; 0.7.1's clips; of a library set aside; a copy of the library VODscribe may not have made;
+   * a link; a video added from this computer; not known to be VODscribe's.
+   */
+  why: "given" | "old" | "aside" | "copy" | "link" | "added" | "other";
+}
+
+/** How deleting all VODscribe's data went (crates/core erase.rs `Outcome`). */
+export interface EraseOutcome {
+  /** Whether it's gone, but for what follows. */
+  deleted: boolean;
+  /** Whether any of it is. */
+  begun: boolean;
+  /** Why it isn't. */
+  note: string | null;
+  /** What couldn't be deleted. */
+  left: { path: string; error: string }[];
+  stays: EraseStaying[];
+  /** Whether what the sites' players keep couldn't be. */
+  web: boolean;
+}
+
+/** What deleting all VODscribe's data would delete, in bytes and counts (crates/core erase.rs `Listing`). */
+export interface EraseListing {
+  /** What has to be seen to first, a line each: nothing can be deleted while there's any. */
+  blocked: string[];
+  vods: number;
+  clips: number;
+  edits: number;
+  /** Its file, pictures and the rest that goes with it. */
+  library: number;
+  /** Downloaded, or received from other apps' drops. */
+  videos: number;
+  /** The files made of clips and edits. */
+  made: number;
+  tools: number;
+  /** Libraries set aside, as they wouldn't open. */
+  aside: number;
+  aside_bytes: number;
+  total: number;
+  /** Videos added from this computer, which stay. */
+  added: number;
+  /** Clips' and edits' files that stay, as other apps may use them. */
+  given: number;
+  given_bytes: number;
+  /** Whether 0.7.1 or before made clips in the Videos folder, which stay. */
+  old_clips: boolean;
+  /** What else stays in the app's folders. */
+  others: EraseStaying[];
+}
+
 export const api = {
   /** Why the library didn't open when the app started (recovery.rs); null if it did. */
   libraryProblem: () => invoke<string | null>("library_problem"),
@@ -1010,6 +1067,18 @@ export const api = {
   /** Deletes the video kept for VOD `id`, keeping its transcript. */
   deleteVideo: (id: number) => invoke<void>("delete_video", { id }),
   clearCache: () => invoke<void>("clear_cache"),
+  /** What deleting all VODscribe's data would delete, and what would stay (erase.rs). */
+  eraseListing: () => invoke<EraseListing>("erase_listing"),
+  /** Deletes all VODscribe's data, `word` being what was typed to confirm: the app starts again as new. */
+  eraseEverything: (word: string) => invoke<void>("erase_everything", { word }),
+  /** How the deleting went that was done at a start, till it's been seen; null if there's nothing to say. */
+  eraseOutcome: () => invoke<EraseOutcome | null>("erase_outcome"),
+  /** Tries again what couldn't be deleted; how it went. */
+  eraseAgain: () => invoke<EraseOutcome | null>("erase_again"),
+  /** How it went has been read: it isn't said at the next start. */
+  eraseSeen: () => invoke<void>("erase_seen"),
+  /** Opens the folder of a path that eraseOutcome named. */
+  openErased: (path: string) => invoke<void>("open_erased", { path }),
 };
 
 // Every subscriber through one listener a name, told in subscription order

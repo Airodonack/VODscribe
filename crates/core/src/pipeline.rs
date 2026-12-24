@@ -281,7 +281,7 @@ fn owner(name: &str) -> Option<i64> {
 /// (`tools::encode`). Not `<title> [<id>]`, theirs till 0.7.1, which is also
 /// what yt-dlp names a download someone makes with it, nor a name with a
 /// space (`12. My talk.mp4.part`): the app's have none.
-fn unfinished(name: &str) -> Option<i64> {
+pub(crate) fn unfinished(name: &str) -> Option<i64> {
     let hidden = name.strip_prefix('.');
     let (id, rest) = hidden.unwrap_or(name).split_once('.')?;
     if rest.contains(char::is_whitespace) || (hidden.is_some() && !rest.ends_with(".part")) {
@@ -536,7 +536,7 @@ fn past_height(rest: &str) -> &str {
 /// as `downloaded`, but only one that says its height, as each does till it's
 /// in its place (`place_video`). One that doesn't may be someone's own, put
 /// there since the download began.
-fn on_its_way(name: &str) -> Option<i64> {
+pub(crate) fn on_its_way(name: &str) -> Option<i64> {
     let says_height = name.split_once('.').is_some_and(|(_, rest)| past_height(rest) != rest);
     downloaded(name).filter(|_| says_height)
 }

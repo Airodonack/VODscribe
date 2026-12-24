@@ -1292,7 +1292,7 @@ const COPIES_KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(30 *
 
 /// Whether `name` is a copy of the library from before an upgrade
 /// (`keep_before_upgrade`).
-fn is_copy(name: &str) -> bool {
+pub(crate) fn is_copy(name: &str) -> bool {
     name.strip_prefix("library-v").and_then(|n| n.strip_suffix(".sqlite")).is_some_and(|v| v.parse::<i32>().is_ok())
 }
 

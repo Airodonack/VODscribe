@@ -51,6 +51,8 @@ One module per subject.
 - [`chat`](chat): chat replays' tests.
 - `emotes.rs`: local copies of emote images.
 - [`emotes`](emotes): its tests.
+- `erase.rs`: deletes everything the app made, at the next start, and nothing of the user's.
+- [`erase`](erase): its tests.
 - `word_emotes.rs`: 7TV, BetterTTV and FrankerFaceZ emotes that chat writes as words.
 - [`word_emotes`](word_emotes): its tests.
 - `layers.rs`: saved chat searches drawn on the timeline.

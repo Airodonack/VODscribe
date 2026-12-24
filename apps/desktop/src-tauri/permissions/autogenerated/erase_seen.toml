@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-erase-seen"
+description = "Enables the erase_seen command without any pre-configured scope."
+commands.allow = ["erase_seen"]
+
+[[permission]]
+identifier = "deny-erase-seen"
+description = "Denies the erase_seen command without any pre-configured scope."
+commands.deny = ["erase_seen"]

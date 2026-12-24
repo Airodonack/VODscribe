@@ -16,6 +16,7 @@ pub mod db;
 pub mod deps;
 pub mod edits;
 pub mod emotes;
+pub mod erase;
 pub mod fetch;
 pub mod footage;
 pub mod fresh;
@@ -161,6 +162,18 @@ impl Paths {
 
     pub fn db(&self) -> PathBuf {
         self.root.join("library.sqlite")
+    }
+
+    /// The library's file while everything is being deleted (`erase`): moved
+    /// here in one step, it's no library any more.
+    pub fn db_erasing(&self) -> PathBuf {
+        self.root.join("library-erasing.sqlite")
+    }
+
+    /// That everything was asked to be deleted, and how far that's come
+    /// (`erase`): there only from when it's confirmed till it's done.
+    pub fn erasing(&self) -> PathBuf {
+        self.local.join("erasing.json")
     }
 
     pub fn bin(&self) -> PathBuf {

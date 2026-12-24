@@ -15,7 +15,7 @@
 
 <article class="prose">
   <h1>Privacy</h1>
-  <p class="muted">Last updated November 4, 2026</p>
+  <p class="muted">Last updated December 24, 2026</p>
 
   <p>
     VODscribe works on your computer, not in the cloud. There's no account, and neither the app nor this website
@@ -33,6 +33,10 @@
       Before an update changes how the library is stored, VODscribe keeps a copy of it in the same folder, in case the
       update goes wrong. The copy holds what the library held then, including transcripts deleted since, and is removed
       after 30 days.
+    </li>
+    <li>
+      Settings → Help has a "Delete all VODscribe data" button. It deletes your library and everything else VODscribe
+      made or downloaded, and leaves the video files you added from your computer and clips other apps may be using.
     </li>
     <li>VODscribe has no analytics, telemetry or crash reporting.</li>
   </ul>

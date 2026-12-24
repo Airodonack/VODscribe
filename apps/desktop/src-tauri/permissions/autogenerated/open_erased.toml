@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-erased"
+description = "Enables the open_erased command without any pre-configured scope."
+commands.allow = ["open_erased"]
+
+[[permission]]
+identifier = "deny-open-erased"
+description = "Denies the open_erased command without any pre-configured scope."
+commands.deny = ["open_erased"]

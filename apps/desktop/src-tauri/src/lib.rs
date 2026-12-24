@@ -18,6 +18,7 @@ mod drop_target;
 mod e2e;
 mod edits;
 mod embed;
+mod erase;
 mod files;
 mod footage;
 mod history;
@@ -204,13 +205,15 @@ fn emit_vod(app: &AppHandle, db: &Db, id: i64) -> CmdResult<()> {
     Ok(())
 }
 
-/// Each start's own steps before anything runs on the library: the choices
-/// kept read, its folders made, the models an upgrade left dropped, then the
-/// library opened and its files settled. None if it won't open, or is marked
-/// for a newer version: the window opens on a screen that says so
+/// Each start's own steps before anything runs on the library: everything
+/// deleted, if that was asked before the app restarted (erase.rs), the
+/// choices kept read, its folders made, the models an upgrade left dropped,
+/// then the library opened and its files settled. None if it won't open, or
+/// is marked for a newer version: the window opens on a screen that says so
 /// (recovery.rs) instead of the app failing to start. The tests' app starts
 /// with it too (testkit.rs), on any library.
 fn open_at_start(app: &AppHandle, paths: &Paths) -> anyhow::Result<Option<Db>> {
+    erase::at_start(app, paths);
     app.manage(choices::Kept::load(paths.choices()));
     // Before anything is written: a newer version's folders aren't this one's
     // to change, nor what's in them.
@@ -229,6 +232,7 @@ fn open_at_start(app: &AppHandle, paths: &Paths) -> anyhow::Result<Option<Db>> {
     }
     match Db::open_in(paths) {
         Ok(db) => {
+            erase::finish(app, paths, &db);
             // Files recorded where they were before 0.7.2 go where they're
             // built now (a move a crash cut short is finished): here only,
             // before any job has a path.
@@ -479,6 +483,7 @@ pub fn run() {
             #[cfg(windows)]
             let builder = builder.disable_drag_drop_handler();
             let main = builder.build()?;
+            erase::clear_web(app.handle(), || main.clear_all_browsing_data());
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             receive::take_drops(&main)?;
             #[cfg(feature = "e2e")]
@@ -709,6 +714,12 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         setup::set_playable,
         vods::delete_video,
         setup::clear_cache,
+        erase::erase_listing,
+        erase::erase_everything,
+        erase::erase_outcome,
+        erase::erase_again,
+        erase::erase_seen,
+        erase::open_erased,
         not_started,
         quit_app,
     ]
@@ -778,6 +789,14 @@ fn exit(app: &AppHandle, code: i32) {
     app.exit(code);
     #[cfg(test)]
     crate::testkit::exit(app, code);
+}
+
+/// Ends the app as `exit` does, then starts it again.
+fn restart(app: &AppHandle) {
+    #[cfg(not(test))]
+    app.request_restart();
+    #[cfg(test)]
+    crate::testkit::exit(app, tauri::RESTART_EXIT_CODE);
 }
 
 /// Opens `path` as ffmpeg does, for tests: on Windows without sharing its

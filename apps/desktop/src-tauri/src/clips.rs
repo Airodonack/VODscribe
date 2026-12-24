@@ -143,6 +143,11 @@ impl Cutter {
         copies.get(&id).filter(|_| lacks_file(db, id)).and_then(copied_format).unwrap_or(now)
     }
 
+    /// Whether a drag out of the window is handing out any (`giving`).
+    pub(crate) fn is_giving_any(&self) -> bool {
+        !self.giving.lock().unwrap().is_empty()
+    }
+
     /// Starts cutting, once the app's state is in place, beginning with the
     /// clips left unfinished when the app last stopped and the edits left
     /// rendering, in the order they were asked (`Db::ordered_as_asked`:
