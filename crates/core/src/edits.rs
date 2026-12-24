@@ -827,7 +827,7 @@ impl Db {
             file_path.as_deref().is_none_or(|f| crate::clips::made_as(std::path::Path::new(f), encoding, now));
         let current = made_as
             && match made_of {
-                Some(made) => made == self.made_of(id, &title, &pieces)?,
+                Some(made) => self.is_made_from(id, &title, &pieces, &made)?,
                 None => rendered == Some(revision),
             };
         let ranges: Vec<EditRange> = pieces
@@ -870,11 +870,42 @@ impl Db {
     /// and its chapters. A change that leaves this as it was (a highlight, a
     /// cut, a group opened) leaves its file as it is. A clip bar's clip cut
     /// straight from its VOD (`cut_whole`) has neither name nor chapters in
-    /// its file: only what plays counts.
+    /// its file: only what plays counts. A piece of a stretch kept of a VOD
+    /// removed with its video (`Db::realize_piece`) counts as the stretch of
+    /// that VOD it was: it plays the same. A hole, black and silent, counts
+    /// as of minus the VOD, so the file isn't taken for one of its footage.
     pub fn made_of(&self, id: i64, title: &str, pieces: &[EditPiece]) -> Result<String> {
+        let mut played = self.pieces_before_kept(pieces)?;
+        for (p, is) in played.iter_mut().zip(pieces) {
+            if self.is_gone(is.vod_id)? {
+                p.vod_id = -p.vod_id;
+            }
+        }
+        self.made_playing(id, title, pieces, &played)
+    }
+
+    /// Whether a file made of `made` (`made_of`) is of what clip `id` holds
+    /// now: of its footage, though that's gone since (the file still has
+    /// it), and one made before 0.7.4, for which a kept stretch's piece
+    /// counted as of the stretch, too.
+    pub fn is_made_of(&self, id: i64, made: &str) -> Result<bool> {
+        let title: String = self.conn.query_row("SELECT title FROM clips WHERE id = ?1", [id], |r| r.get(0))?;
+        self.is_made_from(id, &title, &self.edit_pieces(id)?, made)
+    }
+
+    /// `is_made_of`, for clip `id` titled `title`, of `pieces`.
+    fn is_made_from(&self, id: i64, title: &str, pieces: &[EditPiece], made: &str) -> Result<bool> {
+        Ok(made == self.made_of(id, title, pieces)?
+            || made == self.made_playing(id, title, pieces, &self.pieces_before_kept(pieces)?)?
+            || made == self.made_playing(id, title, pieces, pieces)?)
+    }
+
+    /// What `made_of` says of clip `id` (titled `title`, of `pieces`), what
+    /// plays said as `played` has it.
+    fn made_playing(&self, id: i64, title: &str, pieces: &[EditPiece], played: &[EditPiece]) -> Result<String> {
         let us = |t: f64| (t * 1e6).round() as i64;
         let plays: Vec<(i64, i64, i64)> =
-            pieces.iter().flat_map(|p| p.spans().into_iter().map(|(a, b)| (p.vod_id, us(a), us(b)))).collect();
+            played.iter().flat_map(|p| p.spans().into_iter().map(|(a, b)| (p.vod_id, us(a), us(b)))).collect();
         if self.is_snippet(id)? == Some(true) && cut_whole(pieces) {
             return Ok(serde_json::to_string(&("", plays, ()))?);
         }

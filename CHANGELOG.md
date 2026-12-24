@@ -61,6 +61,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Remove says its clips are deleted. It said their files stayed in your Videos folder.
   - Edits keep downloading removed VODs' footage. Removing a VOD stopped it, even what an edit still used, until the edit was opened again.
   - Undo no longer loses kept stretches. An edit undone after its VOD was removed with its video plays what was kept, not nothing.
+  - Rendered edits stay rendered. One whose VOD was removed with its video showed as changed since, though it plays the same.
   - Removing keeps a stretch two edits share. Remove and delete the video failed, removing nothing, when two edits used the same moments of a VOD.
   - Removing during transcription deletes the video. A VOD an edit used, removed with its video while being transcribed, kept its video and files.
   - Kept stretches keep spaces between words. An edit's transcript ran them together after its VOD was removed with its video, and transcribed stretches kept since 0.5.0 are put right.

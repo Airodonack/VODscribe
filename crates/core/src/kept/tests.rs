@@ -5,7 +5,8 @@ use std::path::Path;
 
 use super::*;
 use crate::clipboard::Paste;
-use crate::edits::tests::info;
+use crate::db::ClipStatus;
+use crate::edits::tests::{at_first, info};
 use crate::edits::{PieceRow, Put};
 
 /// A library with VOD "x" (ten minutes) and an edit of these stretches of
@@ -46,6 +47,14 @@ fn remove(db: &Db, vod: i64) -> Vec<i64> {
 /// Clip `id`'s pieces: each one's source, and what it plays of it.
 fn pieces(db: &Db, id: i64) -> Vec<(i64, f64, f64)> {
     db.edit_pieces(id).unwrap().iter().map(|p| (p.vod_id, p.start, p.end)).collect()
+}
+
+/// Whether edit `id` shows a file made of `made_of` as of what it is now.
+fn made_current(db: &Db, id: i64, made_of: &str) -> bool {
+    let file = db.files().clip_file(id, "mp4").to_string_lossy().into_owned();
+    db.set_edit_render(id, ClipStatus::Ready, Some(&file), None, None).unwrap();
+    db.set_made_of(id, made_of).unwrap();
+    db.edit(id, at_first()).unwrap().unwrap().current
 }
 
 /// An edit put back as it was before its VOD was removed with its video is
@@ -180,6 +189,24 @@ fn a_piece_put_back_during_the_removal_is_of_a_stretch_another_clip_uses() {
     assert_eq!(pieces(&db, edit), [(kept[0], 0.0, 10.0)]);
 }
 
+/// A file made before a VOD was removed with its video is still of what its
+/// clip holds after, and so is one a version before 0.7.4 made of the kept
+/// stretch; one of other moments isn't (edits.rs `made_of`: "counts as the
+/// stretch of that VOD it was: it plays the same").
+#[test]
+fn a_file_is_still_of_its_clip_once_the_vod_is_removed_with_its_video() {
+    let (db, vod, edit) = an_edit(&[(10.1, 20.3), (30.0, 35.0)]);
+    let before = db.made_of_now(edit).unwrap();
+    let kept = remove(&db, vod);
+    assert_eq!(db.made_of_now(edit).unwrap(), before);
+    let current = |made_of: &str| made_current(&db, edit, made_of);
+    assert!(current(&before));
+    let as_0_7_3 = format!(r#"["e",[[{},0,10200000],[{},0,5000000]],[]]"#, kept[0], kept[1]);
+    assert!(current(&as_0_7_3), "a file 0.7.3 made of the kept stretches");
+    db.set_piece_range(db.piece_rows(edit).unwrap()[1].id, 0.0, 4.0).unwrap();
+    assert!(!current(&before), "what plays changed");
+}
+
 /// A piece of a VOD deleted anyway, a hole, keeps its length through an undo
 /// and a redo, though another edit's stretch of the VOD was kept and has some
 /// of it (`with_kept`: "that's a hole, as long as it was, so nothing after it
@@ -200,6 +227,27 @@ fn a_hole_stays_as_long_as_it_was_through_an_undo() {
         db.restore_edit(two, state).unwrap();
         assert_eq!(pieces(&db, two), [(kept, 10.0, 30.0), (vod, 30.0, 50.0)]);
     }
+}
+
+/// An edit rendered with a hole is changed since once an undo gives it the
+/// stretch kept: its file is black there. One rendered before its footage
+/// went is still of it, hole or not (edits.rs `made_of`: "A hole, black and
+/// silent, counts as of minus the VOD"; `is_made_of`: "of its footage,
+/// though that's gone since (the file still has it)").
+#[test]
+fn a_file_with_a_hole_is_not_of_the_stretch_that_fills_it() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0)]);
+    let (before, whole) = (db.edit_state(edit).unwrap().unwrap(), db.made_of_now(edit).unwrap());
+    let kept = keep(&db, vod);
+    db.restore_edit(edit, &before).unwrap();
+    db.remove_entry(vod).unwrap();
+    db.set_gone(vod).unwrap();
+    let black = db.made_of_now(edit).unwrap();
+    let current = |made_of: &str| made_current(&db, edit, made_of);
+    assert_eq!((current(&whole), current(&black)), (true, true), "a hole still");
+    db.restore_edit(edit, &before).unwrap();
+    assert_eq!(pieces(&db, edit), [(kept[0], 0.0, 10.0)]);
+    assert_eq!((current(&whole), current(&black)), (true, false), "filled");
 }
 
 /// Which VOD and which seconds of it a kept stretch is of, as its row says,

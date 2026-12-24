@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use rusqlite::OptionalExtension;
 
 use crate::db::Db;
-use crate::edits::{EditState, ItemState};
+use crate::edits::{EditPiece, EditState, ItemState};
 use crate::time::Flicks;
 
 /// A stretch kept: source `id` holds `start`..`end` of the VOD it was of.
@@ -160,6 +160,17 @@ impl Db {
             item.origin = item.origin.map(|t| t - from).filter(|&t| t != Flicks::ZERO);
         }
         Ok(state)
+    }
+
+    /// `pieces`, those of kept stretches as of the VODs they were of
+    /// (`before_kept`).
+    pub(crate) fn pieces_before_kept(&self, pieces: &[EditPiece]) -> Result<Vec<EditPiece>> {
+        let before = |p: &EditPiece| -> Result<EditPiece> {
+            let Some((vod, from)) = self.kept_from(p.vod_id)? else { return Ok(p.clone()) };
+            let at = |t: f64| (Flicks::from_seconds(t) + from).seconds();
+            Ok(EditPiece { vod_id: vod, start: at(p.start), end: at(p.end), ..p.clone() })
+        };
+        pieces.iter().map(before).collect()
     }
 
     /// Moves the pieces clips have of VOD `vod_id`, which is being removed

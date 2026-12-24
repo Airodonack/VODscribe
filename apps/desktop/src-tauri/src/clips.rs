@@ -793,12 +793,12 @@ pub(crate) fn encoding_to_keep(app: &AppHandle, ffmpeg: &Path, video: bool) -> R
 
 /// What clip `id`, a snippet, is once a file of it made of `made_of` (taken
 /// as its make began) is recorded: made, unless a change since has moved what
-/// it's made of (`Db::made_of_now`), when it's waiting for the remake that
+/// it's made of (`Db::is_made_of`), when it's waiting for the remake that
 /// change queued. Queued again here too, once, so it never waits for nothing;
 /// unless it was canceled as it was made, which says so once this make's job
 /// has ended (`settle_canceled`).
 pub(crate) fn status_once_made(app: &AppHandle, db: &Db, id: i64, made_of: &str) -> Result<ClipStatus> {
-    if db.made_of_now(id)? == made_of {
+    if db.is_made_of(id, made_of)? {
         return Ok(ClipStatus::Ready);
     }
     let clips = &app.state::<AppState>().clips;

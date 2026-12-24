@@ -306,7 +306,6 @@ fn a_cut_undone_after_the_vod_was_removed_brings_back_the_clip_itself() {
 /// different"; core sources.rs: "the stretch, exactly, is made into a source
 /// of its own").
 #[test]
-#[ignore = "disagreement: what a file is made of names the VOD (made_of), so its piece moved to the kept stretch reads as a change"]
 fn a_rendered_edit_is_not_changed_since_when_its_vod_is_removed_with_its_video() {
     let app = TestApp::new();
     let vod = a_site_vod(&app);
