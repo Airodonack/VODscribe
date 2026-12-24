@@ -7,7 +7,8 @@
 //!
 //! A clip copied whose file was made keeps where that file is: pasted, as
 //! it was, its copy gets a copy of the file rather than being made again
-//! (`Cutter::copy_file`), the same frames at once.
+//! (`Cutter::copy_file`), the same frames at once. Not an edit changed since
+//! it was rendered: its video is of what it was (`has_its_file`).
 //!
 //! Ctrl+X is a cut, meant to be pasted: the clips it takes off their bar
 //! are held (`cut_clips`), still in the library with their files but in no
@@ -67,6 +68,9 @@ pub(crate) struct CopiedFile {
     pub(crate) thumb: Option<PathBuf>,
     /// The clip's items when it was copied: the file is of these.
     pub(crate) items: Vec<ItemState>,
+    /// What the file is made of, the clip's name aside (`Db::made_of`): its
+    /// chapters too.
+    made_of: String,
     /// What the file was made with, if that's known.
     pub(crate) encoding: Option<ClipEncoding>,
     /// The file as it was then: one changed or replaced since isn't copied.
@@ -314,26 +318,41 @@ pub(crate) fn copied_text(app: AppHandle, text: String) {
     }
 }
 
-/// `item` copied, with its file if it's a clip whose file is made.
+/// `item` copied, with its file if it's a clip whose file is made, and of
+/// what the clip is now (`has_its_file`).
 fn held(app: &AppHandle, db: &Db, item: &Put) -> Result<Held> {
     let copied = db.copy_of(item)?;
     let file = match item {
-        Put::Clip { id } => db.clip(*id)?.filter(|c| c.status == ClipStatus::Ready).and_then(|c| {
-            let path = PathBuf::from(c.file_path?);
-            let meta = std::fs::metadata(&path).ok()?;
-            let thumb = Some(crate::clips::thumb_path(app, c.id)).filter(|t| t.is_file());
-            Some(CopiedFile {
-                path,
-                thumb,
-                items: copied.state.items.clone(),
-                encoding: c.encoding,
-                size: meta.len(),
-                modified: meta.modified().ok(),
+        Put::Clip { id } if has_its_file(db, *id)? => {
+            let made_of = db.made_of(*id, "", &db.edit_pieces(*id)?)?;
+            db.clip(*id)?.and_then(|c| {
+                let path = PathBuf::from(c.file_path?);
+                let meta = std::fs::metadata(&path).ok()?;
+                let thumb = Some(crate::clips::thumb_path(app, c.id)).filter(|t| t.is_file());
+                Some(CopiedFile {
+                    path,
+                    thumb,
+                    items: copied.state.items.clone(),
+                    made_of,
+                    encoding: c.encoding,
+                    size: meta.len(),
+                    modified: meta.modified().ok(),
+                })
             })
-        }),
+        }
         _ => None,
     };
     Ok(Held { copied, file })
+}
+
+/// Whether clip (or edit) `id` is ready with a file of what it is now. A clip
+/// of a clip bar that's ready is, or is as good as it can be
+/// (`edits::settled`): a change to it has it made again. An edit is rendered
+/// only when asked, so one changed since is ready with the video of what it
+/// was: a clip pasted from it is made, as the edit was when copied.
+fn has_its_file(db: &Db, id: i64) -> Result<bool> {
+    Ok(db.clip(id)?.is_some_and(|c| c.status == ClipStatus::Ready)
+        && (db.is_snippet(id)? == Some(true) || db.still_plays_with_chapters(id)?))
 }
 
 /// What the page is told of `copied` (`CopiedSaid`).
@@ -455,12 +474,17 @@ pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile) -> Result<b
             return Ok(false);
         }
         let ext = file.path.extension().and_then(|e| e.to_str()).context("a clip's file has an extension")?;
-        let whole = edits::cut_whole(&db.edit_pieces(id)?);
+        let pieces = db.edit_pieces(id)?;
+        let whole = edits::cut_whole(&pieces);
         // What it's made of, and its revision, as the copy begins: recorded
         // with the file, so a change in the editor while it's copied leaves
         // it not current, and the remake queued with that change makes it
-        // again (`edits::render_edit`).
-        (db.next_clip_file(id, ext)?, whole, clip, db.made_of_now(id)?, db.revision(id)?, cut)
+        // again (`edits::render_edit`). Its chapters changed before its turn
+        // came, the file is recorded as of those copied, and it's made again
+        // too; one cut whole has none in its file.
+        let same = whole || db.made_of(id, "", &pieces)? == file.made_of;
+        let made_of = if same { db.made_of_now(id)? } else { file.made_of.clone() };
+        (db.next_clip_file(id, ext)?, whole, clip, made_of, db.revision(id)?, cut)
     };
     crate::files::writing(&out);
     // The file of a clip the cut holds goes with it, which leaves this copy

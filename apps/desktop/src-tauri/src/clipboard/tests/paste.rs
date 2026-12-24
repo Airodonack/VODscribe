@@ -3,10 +3,10 @@
 //! calls them (copyPaste.ts). Ctrl+X's specs (a cut held till the clipboard
 //! lets go) are in clips/tests/files.rs, beside Delete's.
 
-use crate::testkit::TestApp;
+use crate::testkit::{TestApp, near};
 use serde_json::{Value, json};
 use vodscribe_core::edits::EditState;
-use vodscribe_core::testkit::{Media, Theirs};
+use vodscribe_core::testkit::{Gate, Media, Theirs};
 use vodscribe_core::time::Flicks;
 
 use super::*;
@@ -293,6 +293,110 @@ fn a_copied_clip_whose_file_changed_since_is_made_again_when_pasted() {
     let pasted = app.clip_media(&app.made(id));
     assert_ne!(pasted, changed, "given the changed file");
     assert_eq!(pasted, media, "not made again from its stretch");
+}
+
+/// Edit `id` rendered (`render_edit_now`), and as it is once it is.
+fn rendered(app: &TestApp, id: i64) -> Clip {
+    app.invoke("render_edit_now", json!({ "id": id })).unwrap();
+    let edit = app.made(id);
+    assert_eq!(edit.status, ClipStatus::Ready, "{:?}", edit.error);
+    edit
+}
+
+/// Whether a file with chapters in it was made since ffmpeg's first `before`
+/// runs: only a render gives a file any.
+fn made_with_chapters(app: &TestApp, before: usize) -> bool {
+    app.ffmpeg.runs()[before..].iter().any(|run| run.iter().any(|arg| arg == "ffmetadata"))
+}
+
+/// An edit changed since it was rendered, copied in the library and pasted on
+/// a clip bar, is a clip of the edit as it was when copied, not of the video
+/// rendered before that (clipboard.rs `has_its_file`: "one changed since is
+/// ready with the video of what it was: a clip pasted from it is made").
+#[test]
+fn an_edit_changed_since_its_render_pastes_as_it_is_now() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 10.0, 20.0)]);
+    rendered(&app, edit);
+    let piece = app.db().edit_pieces(edit).unwrap()[0].id;
+    app.invoke("trim_piece", json!({ "id": piece, "start": 30.0, "end": 36.0 })).unwrap();
+    ctrl_c(&app, &[clip(edit)]);
+    let pasted = on_bar(&app, vod);
+    let [id] = made(&app, &pasted, "clips")[..] else { panic!("pasted {pasted}") };
+    let pasted = app.made(id);
+    assert_eq!((pasted.start, pasted.end), (30.0, 36.0));
+    let media = app.clip_media(&pasted);
+    let from = media.cut_from.expect("cut from its VOD").1;
+    assert!(near(from, 30.0) && near(media.duration, 6.0), "{} s from {from}: the old video", media.duration);
+}
+
+/// So is one given a chapter since: its clip's file has the chapter (core
+/// edits.rs `Db::made_of`: "its name, what plays ... and its chapters").
+#[test]
+fn an_edit_given_a_chapter_since_its_render_pastes_with_it() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 10.0, 20.0), (vod, 30.0, 35.0)]);
+    rendered(&app, edit);
+    app.invoke("add_edit_mark", json!({ "editId": edit, "time": 2.0, "kind": "chapter", "text": "One" })).unwrap();
+    ctrl_c(&app, &[clip(edit)]);
+    let before = app.ffmpeg.runs().len();
+    let pasted = on_bar(&app, vod);
+    let [id] = made(&app, &pasted, "clips")[..] else { panic!("pasted {pasted}") };
+    let pasted = app.made(id);
+    assert_eq!(pasted.status, ClipStatus::Ready, "{:?}", pasted.error);
+    assert!(made_with_chapters(&app, before), "given the video from before the chapter");
+}
+
+/// An edit's video as it was rendered goes to the clip pasted from it, not
+/// made again, though the edit was named anew since: no file has its name in
+/// it (clipboard.rs's module doc: "its copy gets a copy of the file rather
+/// than being made again").
+#[test]
+fn an_edit_only_renamed_since_its_render_pastes_with_its_video() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 10.0, 20.0), (vod, 30.0, 35.0)]);
+    let media = app.clip_media(&rendered(&app, edit));
+    app.invoke("rename_edit", json!({ "id": edit, "title": "Opening" })).unwrap();
+    ctrl_c(&app, &[clip(edit)]);
+    // Made again, it would fail.
+    app.ffmpeg.fails_at(0.5, "the source broke off");
+    let pasted = on_bar(&app, vod);
+    let [id] = made(&app, &pasted, "clips")[..] else { panic!("pasted {pasted}") };
+    assert_eq!(app.clip_media(&app.made(id)), media);
+}
+
+/// A chapter added to a pasted clip in the editor before its turn in the
+/// clips' queue is in its file: the copy it's given then is of the clip
+/// without it, and it's made again (clipboard.rs `copy_file`: "Its chapters
+/// changed before its turn came, the file is recorded as of those copied, and
+/// it's made again too").
+#[test]
+fn a_chapter_added_to_a_pasted_clip_before_its_turn_is_in_its_file() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let other = app.add_video_file("Day 4.mp4", 60.0).id;
+    let copied = app.make_clip(vod, "0:10", "0:20");
+    let range = json!({ "editId": copied.id, "vodId": vod, "start": 30.0, "end": 35.0 });
+    app.invoke("add_range_to_edit", range).unwrap();
+    app.made(copied.id);
+    ctrl_c(&app, &[clip(copied.id)]);
+    // Another clip being made, till the gate opens.
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    app.add_clip(other, "0:40", "0:50").unwrap();
+    halfway.reached();
+    app.ffmpeg.works();
+    let pasted = on_bar(&app, vod);
+    let id = pasted["clips"][0]["id"].as_i64().unwrap();
+    app.invoke("add_edit_mark", json!({ "editId": id, "time": 2.0, "kind": "chapter", "text": "One" })).unwrap();
+    let before = app.ffmpeg.runs().len();
+    halfway.open();
+    let pasted = app.made(id);
+    assert_eq!(pasted.status, ClipStatus::Ready, "{:?}", pasted.error);
+    assert!(made_with_chapters(&app, before), "made and current without its chapter");
 }
 
 /// A clip open in the editor takes a paste in its timeline, and is made

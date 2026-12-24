@@ -925,14 +925,27 @@ impl Db {
     /// chapters or how clips are made changed since. One made before what
     /// it's of was recorded is of the revision it was made at.
     pub fn still_plays(&self, id: i64) -> Result<bool> {
+        self.still_has(id, 1..2)
+    }
+
+    /// `still_plays`, with the chapters the clip has now: at most its name
+    /// (which no file has in it) or how clips are made changed since.
+    pub fn still_plays_with_chapters(&self, id: i64) -> Result<bool> {
+        self.still_has(id, 1..3)
+    }
+
+    /// Whether `parts` of what clip `id`'s file was made of (`made_of`: its
+    /// name, what plays, its chapters) are what they are of the clip now.
+    fn still_has(&self, id: i64, parts: std::ops::Range<usize>) -> Result<bool> {
         let (made, rendered, revision): (Option<String>, Option<i64>, i64) = self.conn.query_row(
             "SELECT r.made_of, r.revision, c.revision FROM clips c JOIN renders r ON r.clip_id = c.id WHERE c.id = ?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let Some(made) = made else { return Ok(rendered == Some(revision)) };
-        let plays = |of: &str| Some(serde_json::from_str::<serde_json::Value>(of).ok()?.get(1)?.clone());
-        let Some(made) = plays(&made) else { return Ok(false) };
+        let has =
+            |of: &str| Some(serde_json::from_str::<Vec<serde_json::Value>>(of).ok()?.get(parts.clone())?.to_vec());
+        let Some(made) = has(&made) else { return Ok(false) };
         // Each way `is_made_from` takes a file for one of the clip as it is.
         let pieces = self.edit_pieces(id)?;
         let now = [
@@ -940,7 +953,7 @@ impl Db {
             self.made_playing(id, "", &pieces, &self.pieces_before_kept(&pieces)?)?,
             self.made_playing(id, "", &pieces, &pieces)?,
         ];
-        Ok(now.iter().any(|now| plays(now).as_ref() == Some(&made)))
+        Ok(now.iter().any(|now| has(now).as_ref() == Some(&made)))
     }
 
     /// What a file of clip `id` made now would be made of (`made_of`): taken

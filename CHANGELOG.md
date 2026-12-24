@@ -53,6 +53,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Moved chapters no longer jump back. In a clip of several pieces open in the editor, one moved with , or . held could go back a few frames.
   - Late pastes leave other clips picked. Opening another VOD or edit before a paste finished lost the clips picked there.
   - Undo removes a new edit too. An edit made with New edit, or by a drop on Make new edit, stayed in the library, empty, once what was put in it was undone.
+  - Pasted edits have their latest changes. An edit changed since it was rendered, copied in the library and pasted on a clip bar, became a clip of its old video.
   - Cutting leaves what you select next. A clip picked, or a stretch selected with I and O, just after Ctrl+X (⌘X) was let go, and a stretch cut just before opening another VOD or edit stayed in its edit.
   - Delete after Ctrl+X takes nothing more. Pressed right after cutting in an edit (⌘X on a Mac), it also removed the piece at the playhead.
   - Quick cuts take the right footage. Ctrl+X (⌘X), Delete, Split or Clip pressed before a cut in an edit finished could act on the wrong stretch.

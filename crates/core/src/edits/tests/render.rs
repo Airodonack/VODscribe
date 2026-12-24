@@ -155,6 +155,31 @@ fn a_file_still_plays_its_clip_under_another_name_or_with_a_chapter() {
     assert_eq!(says(), (false, false), "a second taken out");
 }
 
+/// A file still plays an edit with its chapters under another name; not once a
+/// chapter or what plays changed (edits.rs `Db::still_plays_with_chapters`).
+/// One made before what it's of was recorded does while the edit is at the
+/// revision it was made at.
+#[test]
+fn a_file_still_plays_its_edit_with_its_chapters_under_another_name_only() {
+    let (db, vod, edit) = with_edit();
+    db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
+    db.add_clip_mark(edit, vod, "chapter", 12.0, Some("One")).unwrap();
+    rendered(&db, edit, db.revision(edit).unwrap());
+    let plays = || db.still_plays_with_chapters(edit).unwrap();
+    assert!(plays(), "at the revision it was made at");
+    db.rename_edit(edit, "Opening").unwrap();
+    assert!(!plays(), "changed since, and what it's of not known");
+    db.set_made_now(edit).unwrap();
+    db.rename_edit(edit, "Best of").unwrap();
+    assert!(plays(), "named anew");
+    let two = db.add_clip_mark(edit, vod, "chapter", 15.0, Some("Two")).unwrap();
+    assert!(!plays(), "given a chapter");
+    db.delete_mark(two).unwrap();
+    assert!(plays(), "and that taken out");
+    db.remove_edit_stretch(edit, 1.0, 2.0).unwrap();
+    assert!(!plays(), "a second taken out");
+}
+
 /// An edit renders from the footage of its pieces, and waits for any not
 /// here yet; a hole's piece renders what's kept of it, and black and
 /// silence for the rest (CHANGELOG.md, 0.5.0: "a piece whose video file you
