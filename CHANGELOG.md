@@ -106,6 +106,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A refused Transcribe or Stop says why. The message was written above the transcript's first line, out of sight further down.
   - Errors go once they're put right. One about new lines or chat that couldn't be read stayed after later reads worked.
   - The minimap always shows the chat. It stayed empty for a VOD whose site gives no length.
+  - Dragging the minimap no longer flashes. In a long VOD, some frames showed no lines.
   - Trimming an edit leaves its chat up. The chat beside its transcript, and the Chat and Timeline buttons, went for a moment at every change.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.
   - Unfinished searches no longer close VODscribe. One with OR or AND right before a closing bracket did, as when the word between them was deleted to type another.

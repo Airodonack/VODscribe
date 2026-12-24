@@ -1161,6 +1161,8 @@
   function seek(time: number) {
     aim = { time, until: performance.now() + SETTLE_MS };
     place();
+    // The rows there drawn with it, not a frame behind (the minimap dragged).
+    caughtUp();
   }
 
   // Scrolling by wheel, touch, keys or the scrollbar is the reader's own: no
