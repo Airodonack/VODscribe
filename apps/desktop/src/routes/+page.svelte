@@ -4,6 +4,7 @@
   import LibraryProblem from "#lib/LibraryProblem.svelte";
   import NewerLibrary from "#lib/NewerLibrary.svelte";
   import { api } from "#lib/api.ts";
+  import { middleClick } from "#lib/middleClick.ts";
 
   // Whether the library opened; if it didn't, the recovery screen instead of
   // the app, which needs it, or the one that says it needs a newer version.
@@ -24,6 +25,8 @@
     return newer && { copy: newer.copy, from: await api.updatesFrom().catch(() => null) };
   }
 </script>
+
+<svelte:window onauxclick={middleClick} />
 
 <svelte:head>
   <title>VODscribe</title>

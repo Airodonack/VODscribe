@@ -167,6 +167,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `Modal.svelte`: a window over the app.
 - `Popover.svelte`: a panel opened from a button, or at the pointer.
 - `swallowClick.ts`: the press that closed a menu, kept from the page.
+- `middleClick.ts`: a middle click on a link opens it as a click does.
 - `portal.ts`: moves an element to the end of `<body>`.
 - `Menu.svelte`: a menu, opened from a button or at the pointer.
 - `Tip.svelte`: a tooltip.
