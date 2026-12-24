@@ -445,15 +445,16 @@ pub fn section_of(path: &Path) -> Option<(i64, f64, f64)> {
 }
 
 /// Whether a file is named exactly as the app names a section's: a VOD and
-/// a stretch as `section_stem` writes them, which starts the VOD or has
-/// `MARGIN` before what was asked for. A date reads as a stretch of a few
-/// milliseconds (`2024-10-15.mp4`) or seconds (`24-12-2024.mp4`), from after
-/// the start. By the name alone: `is_footage` asks where the file is too.
+/// a stretch of a second at least as `section_stem` writes them, which starts
+/// the VOD or has `MARGIN` before what was asked for. A version reads as a few
+/// milliseconds (`3-0-2.mkv`), and a date as that (`2024-10-15.mp4`) or as
+/// seconds (`24-12-2024.mp4`), from after the start. By the name alone:
+/// `is_footage` asks where the file is too.
 pub fn is_section(path: &Path) -> bool {
     let stem = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next());
     section_of(path).is_some_and(|(vod_id, from, to)| {
-        let long = to > from && (from == 0.0 || to - from >= MARGIN - EPSILON);
-        long && stem == Some(section_stem(vod_id, from, to).as_str())
+        let least = if from == 0.0 { 1.0 } else { MARGIN - EPSILON };
+        to - from >= least && stem == Some(section_stem(vod_id, from, to).as_str())
     })
 }
 
@@ -468,14 +469,13 @@ pub fn is_footage(path: &Path) -> bool {
 }
 
 /// The VOD that file `name` of the footage folder is a section of, if the app
-/// named all of it: as a section (`is_section`) of a second at least (`3-0-2`
-/// is a version), then only `.mkv`, `.part.mkv` (being moved into place) or
-/// what `tidy` puts there (`ASIDE`).
+/// named all of it: as a section (`is_section`), then only `.mkv`,
+/// `.part.mkv` (being moved into place) or what `tidy` puts there (`ASIDE`).
 pub fn section_for(name: &str) -> Option<i64> {
     let (_, rest) = name.split_once('.')?;
     let path = Path::new(name);
-    let (vod_id, from, to) = section_of(path).filter(|_| is_section(path))?;
-    let named = vod_id > 0 && to - from >= 1.0 && ["mkv", MOVING, ASIDE].contains(&rest);
+    let (vod_id, _, _) = section_of(path).filter(|_| is_section(path))?;
+    let named = vod_id > 0 && ["mkv", MOVING, ASIDE].contains(&rest);
     named.then_some(vod_id)
 }
 

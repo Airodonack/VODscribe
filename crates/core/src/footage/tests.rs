@@ -313,15 +313,17 @@ fn tidying_keeps_what_edits_use_however_old() {
 
 /// Tidying never removes a file that isn't a section, even when it removes
 /// all at once (footage.rs `tidy`: "nor a file that isn't a section
-/// (`kept_section`), which the app didn't put there"; `is_section`: "A date
-/// reads as a stretch of a few milliseconds (`2024-10-15.mp4`) or seconds
-/// (`24-12-2024.mp4`)"). Nor does removing the VOD such a name reads as
-/// (`remove`), and none of them is played as its footage (`sections`).
+/// (`kept_section`), which the app didn't put there"; `is_section`: "A version
+/// reads as a few milliseconds (`3-0-2.mkv`), and a date as that
+/// (`2024-10-15.mp4`) or as seconds (`24-12-2024.mp4`)"). Nor does removing
+/// the VOD such a name reads as (`remove`), and none of them is played as its
+/// footage (`sections`).
 #[test]
 fn tidying_leaves_files_that_are_not_sections() {
     let dir = crate::TempDir::new("footage-tidy-others");
     let others = [
         "wedding.mkv",
+        "3-0-2.mkv",
         "2024-10-15.mp4",
         "24-12-2024.mp4",
         "24-12-2024.mkv",
@@ -340,11 +342,11 @@ fn tidying_leaves_files_that_are_not_sections() {
         used_at(&dir.join(name), SystemTime::now() - Duration::from_secs(100 * 86_400));
     }
     assert_eq!(sections(&dir, 7), [(dir.join("7-0-60000.mkv"), 0.0, 60.0)]);
-    for id in [1, 7, 24, 555, 2024] {
+    for id in [1, 3, 7, 24, 555, 2024] {
         assert!(id == 7 || sections(&dir, id).is_empty(), "played as VOD {id}'s footage");
     }
     tidy(&dir, Duration::ZERO, 0, |_| false);
-    for id in [1, 7, 24, 555, 2024] {
+    for id in [1, 3, 7, 24, 555, 2024] {
         remove(&dir, id);
     }
     let gone: Vec<_> = others.iter().filter(|n| !dir.join(n).exists()).collect();
