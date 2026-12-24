@@ -24,11 +24,11 @@ export class Review {
   #reviewed = $state<Reviewed>({ rows: {}, note: "" });
   readonly platform: string;
   readonly id: string;
-  readonly #rows: () => ReviewRow[];
+  readonly #rows: (ReviewRow & { id: number })[];
   readonly #key: string;
 
-  /** VOD `platform`/`id`'s review, whose rows (in the file's order) are `rows`'s. */
-  constructor(platform: string, id: string, rows: () => ReviewRow[]) {
+  /** VOD `platform`/`id`'s review, of `rows`: its chapters and highlights as its file has them, by their marks' ids. */
+  constructor(platform: string, id: string, rows: (ReviewRow & { id: number })[]) {
     this.platform = platform;
     this.id = id;
     this.#rows = rows;
@@ -38,6 +38,11 @@ export class Review {
     } catch {
       // Storage refused (a private window, say): the review lasts the visit.
     }
+  }
+
+  /** The row of the file that mark `id` came from, wherever it's been moved since; none for one the visitor added. */
+  rowOf(id: number): ReviewRow | undefined {
+    return this.#rows.find((row) => row.id === id);
   }
 
   /** What's said of `row`. */
@@ -62,7 +67,7 @@ export class Review {
 
   /** How many rows have something said of them. */
   get count(): number {
-    return this.#rows().filter((row) => isJudged(this.#reviewed.rows[rowKey(row)])).length;
+    return this.#rows.filter((row) => isJudged(this.#reviewed.rows[rowKey(row)])).length;
   }
 
   /** Forgets everything said of this VOD. */
@@ -77,7 +82,7 @@ export class Review {
 
   /** Saves the verdicts file, through a download. */
   export() {
-    const text = verdictLines(this.platform, this.id, this.#rows(), this.#reviewed).join("\n") + "\n";
+    const text = verdictLines(this.platform, this.id, this.#rows, this.#reviewed).join("\n") + "\n";
     const url = URL.createObjectURL(new Blob([text], { type: "application/x-ndjson" }));
     const link = document.createElement("a");
     link.href = url;

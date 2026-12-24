@@ -15,13 +15,13 @@
   import { parseAnnotations } from "desktop/lib/annotations.ts";
   import Demo from "#lib/Demo.svelte";
   import { chapterRows, highlightRows } from "desktop/lib/annotationRows.ts";
-  import { cuts } from "desktop/lib/cuts.svelte.ts";
   import ReviewControls from "#lib/ReviewControls.svelte";
   import { Review } from "#lib/review.svelte.ts";
   import { siteBar } from "#lib/siteBar.svelte.ts";
   import type { PaneRow } from "desktop/lib/annotationRows.ts";
   import { pickDropped, type Source } from "#lib/tauri/annotated.ts";
   import { chatArrived, closeAnnotations, openAnnotations } from "#lib/tauri/annotations.ts";
+  import { marksInFile } from "#lib/tauri/core.ts";
 
   let {
     source = null,
@@ -65,10 +65,8 @@
         }
       const id = openAnnotations(annotations, chat === undefined ? undefined : chat === null ? null : chatValue, peaks);
       const s = annotations.source;
-      // The rows exported are the pane's: the marks open, once they're this VOD's.
-      review = new Review(s.platform, s.id, () =>
-        cuts.vodId === id ? [...chapterRows(cuts.all), ...highlightRows(cuts.all)] : [],
-      );
+      const marks = marksInFile(id);
+      review = new Review(s.platform, s.id, [...chapterRows(marks), ...highlightRows(marks)]);
       view = { kind: "open", id, title: s.title || s.id, channel: s.channel ?? "", platform: s.platform, from };
       return id;
     } catch (e) {
@@ -191,7 +189,8 @@
 
 <!-- The review, when it's on, in the chapters and highlights pane: under each row, and for the VOD at its top. -->
 {#snippet reviewRow(row: PaneRow)}
-  {#if review}<ReviewControls {review} {row} />{/if}
+  {@const judged = review?.rowOf(row.id)}
+  {#if review && judged}<ReviewControls {review} row={judged} />{/if}
 {/snippet}
 
 {#snippet reviewVod()}

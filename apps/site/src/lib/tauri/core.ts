@@ -5,7 +5,7 @@
 import * as backend from "./backend";
 import { storedId } from "./annotated";
 import { annotated } from "./annotations";
-import type { SearchFilter } from "desktop/lib/api.ts";
+import type { Mark as PageMark, SearchFilter } from "desktop/lib/api.ts";
 import { changed } from "desktop/lib/markSources.ts";
 import { cardId } from "desktop/lib/annotations.ts";
 
@@ -48,10 +48,13 @@ let lastMark = 0;
 // annotations makes them in the app (list_marks): there from the first time
 // they're asked for, and changed for this visit only, as the visitor's own are.
 const seeded = new Set<number>();
+/** The open VOD's, as its file has them. */
+let inFile: Mark[] = [];
 function seedMarks(vodId: number) {
   const open = annotated();
   if (open?.vod.id !== vodId || seeded.has(vodId)) return;
   seeded.add(vodId);
+  const before = marks.length;
   const from = { vod_id: vodId, source: "annotations" };
   for (const c of open.chapters)
     marks.push({ ...from, id: ++lastMark, kind: "chapter", start: c.start, text: c.title, icon: c.icon ?? null });
@@ -68,6 +71,14 @@ function seedMarks(vodId: number) {
       // As the app's import keeps it: names trimmed, blanks left out, none at all left out.
       ...(h.cast?.some((n) => n.trim()) ? { cast: h.cast.map((n) => n.trim()).filter(Boolean) } : {}),
     });
+  inFile = marks.slice(before).map((m) => ({ ...m }));
+}
+
+/** The chapters and highlights the file of VOD `vodId`, the one open, came with, whatever the visitor
+ *  moves, renames or adds after: what its review judges (review.svelte.ts). */
+export function marksInFile(vodId: number): PageMark[] {
+  seedMarks(vodId);
+  return inFile.filter((m) => m.vod_id === vodId) as PageMark[];
 }
 
 const commands: Record<string, (args: Args) => unknown> = {
