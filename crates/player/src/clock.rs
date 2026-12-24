@@ -1224,27 +1224,77 @@ fn sound_of(stretch: &Stretch) -> Option<&Path> {
     stretch.sound.as_ref().map(|s| s.path.as_path()).or(stretch.source.as_ref().map(|s| s.path.as_path()))
 }
 
-/// The sound's thread: decodes from the time and keeps the output fed while
-/// playing, stretch by stretch (silence where one has no sound); once it's
-/// playing out, the time follows it.
+/// How long till an output is looked for again where the last was soon gone,
+/// or there was none: at first, and at most (twice as long each time).
+const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+
+/// The sound's thread: plays to the computer's output until that's gone, then
+/// to the one there is, looked for while playing. Without one, the player
+/// keeps time by the computer's clock.
 fn run_sound(inner: &Inner) {
-    let Some(out) = Output::open() else { return };
-    {
-        // The output's own gain takes over, at the loudness asked so far.
-        let mut volume = inner.volume.lock().unwrap();
-        out.volume().store(volume.load(Ordering::Acquire), Ordering::Release);
-        *volume = out.volume();
-    }
-    {
-        let mut s = inner.state.lock().unwrap();
-        s.output = true;
-        if s.playing {
-            let at = s.time(inner.duration());
-            s.restart(at);
+    let mut wait = Duration::ZERO;
+    loop {
+        let began = Instant::now();
+        if let Some(out) = Output::open() {
+            {
+                // The output's own gain takes over, at the loudness asked so far.
+                let mut volume = inner.volume.lock().unwrap();
+                out.volume().store(volume.load(Ordering::Acquire), Ordering::Release);
+                *volume = out.volume();
+            }
+            set_output(inner, true);
+            play_out(inner, &out);
+            if inner.quit.load(Ordering::Acquire) {
+                return;
+            }
+            set_output(inner, false);
         }
+        if began.elapsed() > AGAIN.1 {
+            wait = Duration::ZERO;
+        }
+        let quit = || inner.quit.load(Ordering::Acquire);
+        let s = inner.state.lock().unwrap();
+        let (mut s, _) = inner.wake.wait_timeout_while(s, wait, |s| s.playing && !quit()).unwrap();
+        while !s.playing && !quit() {
+            s = inner.wake.wait(s).unwrap();
+        }
+        drop(s);
+        if quit() {
+            return;
+        }
+        wait = (wait * 2).clamp(AGAIN.0, AGAIN.1);
     }
+}
+
+/// There's a sound output (`there`), or no longer: playing, the time goes on
+/// from where it is, with the sound once that plays out, or by the computer's
+/// clock from now (told as `Event::Running` if it stood).
+fn set_output(inner: &Inner, there: bool) {
+    let mut s = inner.state.lock().unwrap();
+    s.output = there;
+    if !s.playing {
+        return;
+    }
+    let stood = !s.running();
+    s.at = s.time(inner.duration());
+    s.resume();
+    let moves = stood && s.running();
+    drop(s);
+    inner.wake.notify_all();
+    if moves && let Some(f) = inner.on_frame.lock().unwrap().as_ref() {
+        f(Event::Running);
+    }
+}
+
+/// Decodes the sound from the time and keeps `out` fed while playing, stretch
+/// by stretch (silence where one has no sound); once it's playing out, the
+/// time follows it. Until `out` is gone, or the player closes.
+fn play_out(inner: &Inner, out: &Output) {
     let rate = out.rate();
     'start: loop {
+        if out.lost() {
+            return;
+        }
         out.set_running(false);
         out.clear();
         {
@@ -1303,14 +1353,14 @@ fn run_sound(inner: &Inner) {
             let mut at = walk.from;
             let end = stretch.end();
             while at < end - 1e-6 {
-                if !still_playing(inner, &out, epoch, started) {
+                if !still_playing(inner, out, epoch, started) {
                     continue 'start;
                 }
                 // Let out once a little is queued, so it doesn't run dry at
                 // once, and the picture is ready to start with it (till then
                 // the queue fills, and waits full).
                 if !started && out.queued() >= START {
-                    match let_out(inner, &out, epoch, rate) {
+                    match let_out(inner, out, epoch, rate) {
                         None => continue 'start,
                         Some(live) => started = live,
                     }
@@ -1319,7 +1369,7 @@ fn run_sound(inner: &Inner) {
                     std::thread::sleep(Duration::from_millis(10));
                     continue;
                 }
-                let wanted = || still_playing(inner, &out, epoch, started);
+                let wanted = || still_playing(inner, out, epoch, started);
                 let Some(chunk) = next_chunk(stream.as_mut(), wanted, &stretch, &mut at, pair) else { break };
                 out.push(&chunk);
                 if next.is_none()
@@ -1342,10 +1392,10 @@ fn run_sound(inner: &Inner) {
         // The timeline's sound is all queued (less of it, near the end, than
         // is let out at): it's let out once the picture is ready.
         while !started {
-            if !still_playing(inner, &out, epoch, started) {
+            if !still_playing(inner, out, epoch, started) {
                 continue 'start;
             }
-            match let_out(inner, &out, epoch, rate) {
+            match let_out(inner, out, epoch, rate) {
                 None => continue 'start,
                 Some(live) => started = live,
             }
@@ -1354,9 +1404,9 @@ fn run_sound(inner: &Inner) {
             }
         }
         // It plays out, and the picture ends the play.
-        let mut s = inner.state.lock().unwrap();
-        while s.epoch == epoch && s.playing && ours(&s, &out) && !inner.quit.load(Ordering::Acquire) {
-            s = inner.wake.wait(s).unwrap();
+        while still_playing(inner, out, epoch, started) {
+            let s = inner.state.lock().unwrap();
+            let _ = inner.wake.wait_timeout(s, Duration::from_millis(100));
         }
     }
 }
@@ -1396,10 +1446,12 @@ fn ours(s: &State, out: &Output) -> bool {
 }
 
 /// Whether the sound thread plays on in epoch `epoch`: not paused, sought,
-/// quit, or (once `started`) paused and played again in between.
+/// quit, or (once `started`) paused and played again in between; nor `out` gone.
 fn still_playing(inner: &Inner, out: &Output, epoch: u64, started: bool) -> bool {
     let s = inner.state.lock().unwrap();
-    s.epoch == epoch && s.playing && !inner.quit.load(Ordering::Acquire) && (!started || ours(&s, out))
+    let on = s.epoch == epoch && s.playing && !inner.quit.load(Ordering::Acquire) && (!started || ours(&s, out));
+    drop(s);
+    on && !out.lost()
 }
 
 /// Lets the sound queued out, if the picture's ready, and the time follows

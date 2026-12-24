@@ -3,7 +3,9 @@
 //! clock, which the player's time follows while it plays (`clock`), so the
 //! picture keeps to the sound rather than the other way round. With no
 //! output to be had (a computer without one, a headless test), there's no
-//! sound and the player keeps time by the computer's clock.
+//! sound and the player keeps time by the computer's clock. An output that
+//! goes (headphones unplugged, another made the computer's default) is `lost`,
+//! and the player opens the one there is then.
 //!
 //! The output stream runs only while there's sound to play: paused, it's
 //! stopped, so an idle player costs the computer no wakeups and can't
@@ -13,7 +15,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -90,7 +92,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     channels: usize,
     rate: u32,
     shared: Shared,
-    underruns: Arc<AtomicU64>,
+    (underruns, lost): (Arc<AtomicU64>, Arc<AtomicBool>),
 ) -> Option<cpal::Stream> {
     device
         .build_output_stream(
@@ -100,7 +102,14 @@ fn build<T: SizedSample + FromSample<f32>>(
                 cpal::ErrorKind::Xrun => {
                     underruns.fetch_add(1, Ordering::Relaxed);
                 }
-                _ => say(format!("sound: {e}")),
+                kind => {
+                    say(format!("sound: {e}"));
+                    // It plays on after these: moved to the new default by
+                    // the system (macOS), or at a lower priority.
+                    if !matches!(kind, cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied) {
+                        lost.store(true, Ordering::Release);
+                    }
+                }
             },
             None,
         )
@@ -193,6 +202,10 @@ fn told(underruns: &AtomicU64, was: bool, now: bool) -> Option<u64> {
 /// Seconds of sound kept queued ahead of playing.
 pub const AHEAD: f64 = 0.5;
 
+/// How long an output may take nothing of what's let out to it before it
+/// counts as gone, though it says nothing.
+const STUCK: Duration = Duration::from_secs(3);
+
 /// The output, open; dropped, it stops.
 pub struct Output {
     stream: Stream,
@@ -202,6 +215,10 @@ pub struct Output {
     running: Arc<AtomicBool>,
     volume: Arc<AtomicU32>,
     underruns: Arc<AtomicU64>,
+    /// It said that it can't go on.
+    lost: Arc<AtomicBool>,
+    /// When sound was last let out.
+    let_out: Mutex<Instant>,
 }
 
 impl Output {
@@ -214,28 +231,45 @@ impl Output {
         let running = Arc::new(AtomicBool::new(false));
         let volume = Arc::new(AtomicU32::new(1f32.to_bits()));
         let underruns = Arc::new(AtomicU64::new(0));
+        let lost = Arc::new(AtomicBool::new(false));
+        let let_out = Mutex::new(Instant::now());
         let shared = (queue.clone(), played.clone(), running.clone(), volume.clone());
         #[cfg(feature = "counts")]
         if stand_in::chosen() {
-            let stream = Stream::StandIn(stand_in::Stream::start(shared));
-            return Some(Output { stream, rate: stand_in::RATE, queue, played, running, volume, underruns });
+            let stream = Stream::StandIn(stand_in::Stream::start(shared, lost.clone())?);
+            let rate = stand_in::RATE;
+            return Some(Output { stream, rate, queue, played, running, volume, underruns, lost, let_out });
         }
         let device = cpal::default_host().default_output_device()?;
         let config = pick(&device)?;
         let (rate, channels) = (config.sample_rate(), config.channels() as usize);
         let format = config.sample_format();
         let config: cpal::StreamConfig = config.into();
-        let counted = underruns.clone();
+        let told = (underruns.clone(), lost.clone());
         let stream = match format {
-            cpal::SampleFormat::F32 => build::<f32>(&device, &config, channels, rate, shared, counted),
-            cpal::SampleFormat::I16 => build::<i16>(&device, &config, channels, rate, shared, counted),
-            cpal::SampleFormat::U16 => build::<u16>(&device, &config, channels, rate, shared, counted),
-            cpal::SampleFormat::I32 => build::<i32>(&device, &config, channels, rate, shared, counted),
-            cpal::SampleFormat::F64 => build::<f64>(&device, &config, channels, rate, shared, counted),
+            cpal::SampleFormat::F32 => build::<f32>(&device, &config, channels, rate, shared, told),
+            cpal::SampleFormat::I16 => build::<i16>(&device, &config, channels, rate, shared, told),
+            cpal::SampleFormat::U16 => build::<u16>(&device, &config, channels, rate, shared, told),
+            cpal::SampleFormat::I32 => build::<i32>(&device, &config, channels, rate, shared, told),
+            cpal::SampleFormat::F64 => build::<f64>(&device, &config, channels, rate, shared, told),
             _ => return None,
         }?;
         stream.play().ok()?;
-        Some(Output { stream: Stream::Device(stream), rate, queue, played, running, volume, underruns })
+        let stream = Stream::Device(stream);
+        Some(Output { stream, rate, queue, played, running, volume, underruns, lost, let_out })
+    }
+
+    /// Whether it's gone, and plays nothing any more: it said so, or takes
+    /// none of the sound let out to it.
+    pub fn lost(&self) -> bool {
+        if self.lost.load(Ordering::Acquire) {
+            return true;
+        }
+        if !self.running.load(Ordering::Acquire) || self.queue.lock().unwrap().is_empty() {
+            return false;
+        }
+        let since = *self.let_out.lock().unwrap();
+        self.played.0.lock().unwrap().at.map_or(since, |at| at.max(since)).elapsed() >= STUCK
     }
 
     /// Starts the stream again after `pause`: it asks for samples again.
@@ -267,6 +301,9 @@ impl Output {
     /// Whether sound is let out (and counted). Once it stops being, the
     /// underruns while it was are told, in one line.
     pub fn set_running(&self, running: bool) {
+        if running {
+            *self.let_out.lock().unwrap() = Instant::now();
+        }
         let was = self.running.swap(running, Ordering::AcqRel);
         if let Some(n) = told(&self.underruns, was, running) {
             say(format!("sound: {n} buffer underrun{} while playing", if n == 1 { "" } else { "s" }));
@@ -341,10 +378,33 @@ pub mod stand_in {
     static GOING: AtomicBool = AtomicBool::new(false);
     static ASKED: AtomicU64 = AtomicU64::new(0);
     static WHEN_PAUSING: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+    /// None's there to be opened.
+    static NONE: AtomicBool = AtomicBool::new(false);
+    /// The one opened last: its thread's state, and what says it's lost.
+    static LAST: Mutex<Option<(Going, Arc<AtomicBool>)>> = Mutex::new(None);
+
+    /// Whether its thread asks for samples, and whether it's to end.
+    type Going = Arc<(Mutex<(bool, bool)>, Condvar)>;
 
     /// Outputs opened from now on are stand-ins.
     pub fn choose() {
         CHOSEN.store(true, Ordering::Release);
+    }
+
+    /// The one open goes, as a device unplugged: it takes no more samples,
+    /// and `says` so, or not. From now there's `another` to be opened, or none.
+    pub fn unplug(says: bool, another: bool) {
+        NONE.store(!another, Ordering::Release);
+        if let Some((state, lost)) = LAST.lock().unwrap().take() {
+            state.0.lock().unwrap().1 = true;
+            state.1.notify_all();
+            lost.store(says, Ordering::Release);
+        }
+    }
+
+    /// There's one to be opened again.
+    pub fn plug_in() {
+        NONE.store(false, Ordering::Release);
     }
 
     pub(super) fn chosen() -> bool {
@@ -375,13 +435,17 @@ pub mod stand_in {
     }
 
     pub(super) struct Stream {
-        state: Arc<(Mutex<(bool, bool)>, Condvar)>,
+        state: Going,
     }
 
     impl Stream {
-        /// Started, going.
-        pub(super) fn start(shared: Shared) -> Stream {
-            let state = Arc::new((Mutex::new((true, false)), Condvar::new()));
+        /// Started, going, if there's one; `lost` set once it's gone.
+        pub(super) fn start(shared: Shared, lost: Arc<AtomicBool>) -> Option<Stream> {
+            if NONE.load(Ordering::Acquire) {
+                return None;
+            }
+            let state = Going::new((Mutex::new((true, false)), Condvar::new()));
+            *LAST.lock().unwrap() = Some((state.clone(), lost));
             GOING.store(true, Ordering::Release);
             let run = state.clone();
             std::thread::spawn(move || {
@@ -410,7 +474,7 @@ pub mod stand_in {
                     }
                 }
             });
-            Stream { state }
+            Some(Stream { state })
         }
 
         /// Sets it going or paused.
