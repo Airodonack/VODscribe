@@ -72,9 +72,11 @@ const NOTHING_IN_IT: &[&str] =
 
 /// Network shares and device paths (\\server\share, \\?\UNC\, \\.\): opening
 /// one can make Windows sign in to someone else's server with the user's credentials.
+/// Windows reads either slash in each place (\/server/share), and \??\ as \\?\.
 pub(crate) fn is_remote(path: &Path) -> bool {
-    let p = path.to_string_lossy();
-    p.starts_with("\\\\") || p.starts_with("//")
+    let slashes = ['/', '\\'];
+    let path = path.to_string_lossy();
+    path.strip_prefix(slashes).is_some_and(|rest| rest.starts_with(slashes) || rest.starts_with(r"??\"))
 }
 
 /// Reads a file's details with ffmpeg, refusing anything with neither a

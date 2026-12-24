@@ -168,6 +168,29 @@ fn a_file_on_another_computer_is_refused_before_anything_opens_it() {
     assert!(!is_remote(Path::new("/home/a.mp4")) && !is_remote(Path::new("C:\\a.mp4")));
 }
 
+/// Such a path is refused however it's spelled: "Windows reads either slash in
+/// each place (\/server/share), and \??\ as \\?\" (core local.rs, `is_remote`).
+#[test]
+fn a_file_on_another_computer_is_refused_whichever_slashes_its_path_has() {
+    let nowhere = Path::new("/nonexistent/ffmpeg");
+    for path in [
+        r"\/attacker\share\a.mp4",
+        r"/\attacker\share\a.mp4",
+        r"/\attacker/share/a.mp4",
+        r"\/?\UNC\host\share\a.mp4",
+        "//?/UNC/host/share/a.mp4",
+        r"/\.\UNC\host\share\a.mp4",
+        r"\??\UNC\host\share\a.mp4",
+    ] {
+        let message = refusal(probe(nowhere, Path::new(path)));
+        assert!(message.contains("is on another computer. Copy it to this one first."), "{path}: {message}");
+    }
+    // One slash first is this computer's, whatever comes after it.
+    for path in [r"\a.mp4", "/a//b.mp4", r"C:\a\\b.mp4", "C:/a.mp4", r"a\\b.mp4", "/?.mp4", "a.mp4", ""] {
+        assert!(!is_remote(Path::new(path)), "{path}");
+    }
+}
+
 /// "Anything else is refused, so a program can't be added" (core local.rs,
 /// `MEDIA_TYPES`): a real video under a program's extension is refused, said
 /// plainly.
