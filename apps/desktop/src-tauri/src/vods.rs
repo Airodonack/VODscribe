@@ -571,24 +571,25 @@ pub(crate) fn end_unlisted_requests(app: &AppHandle) {
 /// Erases VOD `id`'s files, footage and pictures (its transcript and chat
 /// erased already); then the VOD itself if nothing uses it and it isn't to
 /// be `kept`, or else it's gone (`Db::set_gone`), its pieces holes. So it is
-/// while a video or work file of it is still here (on Windows one that's open
-/// can't be deleted), or a download of its video, stopped as it was removed,
-/// is still ending: its row is what says the file is the app's
+/// while a video, work or received file of it is still here (on Windows one
+/// that's open can't be deleted), or a download of its video, stopped as it
+/// was removed, is still ending: its row is what says the file is the app's
 /// (`pipeline::own_media`), and the next start erases it again
-/// (`Sweeper::run`).
+/// (`Sweeper::run`). A received file left where it arrived with no row would
+/// be added as a new VOD then (`receive::take_up`).
 fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result<()> {
     let paths = &app.state::<AppState>().paths;
     pipeline::remove_work_files(&paths.work(), id);
     let media_left = pipeline::remove_media(db, paths, id)?;
-    // A file received from another app's drag is the app's own copy.
-    if let Some(source) = db.vod(id)?.filter(|v| v.received).and_then(|v| v.source_path) {
-        let _ = std::fs::remove_file(source);
-    }
+    let received_left = !vodscribe_core::library::delete_received(db, id)?;
     thumbs::remove(&paths.thumbs(), id);
     vodscribe_core::peaks::remove(&paths.peaks(), id);
     crate::storyboards::remove(app, id);
     crate::footage::remove(app, id);
-    let left = media_left || crate::videos::played(paths, id) || pipeline::file_owners(&paths.work()).contains(&id);
+    let left = media_left
+        || received_left
+        || crate::videos::played(paths, id)
+        || pipeline::file_owners(&paths.work()).contains(&id);
     if kept || left || db.uses(id)? > 0 {
         db.set_gone(id)?;
         db.clear_segments(id)?;
@@ -803,8 +804,8 @@ impl Sweeper {
 /// The VODs removed with their videos while clips used them (out of the
 /// list, gone: `delete_vod`) whose erasure didn't finish, the app quitting
 /// first or their work not stopping in time: some of their rows or files
-/// are left. Among those clips still use (`Db::gone_sources_used`); the
-/// rest are `unused_sources`.
+/// are left (a received file, as long as its row names it). Among those
+/// clips still use (`Db::gone_sources_used`); the rest are `unused_sources`.
 fn unfinished_erasures(app: &AppHandle) -> anyhow::Result<Vec<i64>> {
     let state = app.state::<AppState>();
     let owners = pipeline::file_owners(&state.paths.work());
@@ -814,7 +815,9 @@ fn unfinished_erasures(app: &AppHandle) -> anyhow::Result<Vec<i64>> {
         // A video it still knows of (`Db::video_left`) counts, though its file
         // is gone: the app ended between the two, and a file put there since
         // would be taken for it.
-        if owners.contains(&id)
+        let received = db.vod(id)?.is_some_and(|v| vodscribe_core::library::received_file(&state.paths, &v).is_some());
+        if received
+            || owners.contains(&id)
             || db.video_left(id)?.is_some()
             || !pipeline::own_media(&db, &state.paths, id)?.is_empty()
             || db.erase_left(id)? > 0

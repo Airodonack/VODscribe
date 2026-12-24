@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 
-use crate::db::Db;
+use crate::db::{Db, Vod};
 
 /// What became of a file `settle` moved.
 #[derive(Debug, PartialEq, Eq)]
@@ -377,6 +377,60 @@ pub(crate) fn inside(path: &Path, dir: &Path) -> bool {
     let names = |p: &Path| -> Vec<String> { p.components().map(|c| name_of(c.as_os_str())).collect() };
     let (path, dir) = (names(&real(path)), names(&real(dir)));
     path.len() > dir.len() && path.starts_with(&dir)
+}
+
+/// VOD `vod`'s file if it's the app's own copy of one received from another
+/// app's drop: in its place (`Vod::received`), or still where it arrived
+/// (`arrived`), where it's left when its place is taken. There, only as the
+/// VOD a drop added (`Db::add_received`'s "received:<id>", which no file the
+/// user added is known by).
+pub fn received_file(files: &crate::Paths, vod: &Vod) -> Option<PathBuf> {
+    let file = PathBuf::from(vod.source_path.as_deref()?);
+    let dropped =
+        || vod.info.platform == crate::local::PLATFORM && vod.info.platform_id == format!("received:{}", vod.id);
+    (vod.received || (dropped() && arrived(&file, &files.received_incoming()))).then_some(file)
+}
+
+/// Whether `file` is where a file received from another app's drop arrives:
+/// right in `incoming` (`Paths::received_incoming`), by its name (looked at
+/// first, as `may_take` does) and on disk, and no link; nor is `incoming`
+/// one, to a folder of the user's. Told by its folder, never by the file's
+/// own path on disk: a file with a second name (receive.rs `rename_new`)
+/// may be given back under either.
+fn arrived(file: &Path, incoming: &Path) -> bool {
+    let kind = |p: &Path| std::fs::symlink_metadata(p).map(|m| m.file_type());
+    let Ok(real) = dunce::canonicalize(incoming) else { return false };
+    (named_inside(file, incoming) || named_inside(file, &real))
+        && kind(incoming).is_ok_and(|k| k.is_dir())
+        && kind(file).map_or(true, |k| k.is_file())
+        && file.parent().is_some_and(|folder| dunce::canonicalize(folder).is_ok_and(|folder| folder == real))
+}
+
+/// Deletes VOD `id`'s file if it's a received one (`received_file`); false
+/// if it's still there (on Windows, something has it open), its row then
+/// still naming it, for the next start to try again. Deleted, the row
+/// forgets it (`Db::forget_received`): the row can outlast it, and the name
+/// it arrived under is given to the next file dropped with that name.
+///
+/// One left where it arrived may be in its place too, its first name not
+/// having gone after its second was made (receive.rs `rename_new`). The
+/// other goes first, so the one the row names is there as long as either
+/// is; another file in its place, not this one, stays.
+pub fn delete_received(db: &Db, id: i64) -> Result<bool> {
+    let Some(vod) = db.vod(id)? else { return Ok(true) };
+    let Some(file) = received_file(db.files(), &vod) else { return Ok(true) };
+    let ext = crate::db::ext_of(file.extension().and_then(|e| e.to_str()).map(str::to_owned));
+    let place = ext.map(|ext| db.files().source_received(id, &ext));
+    let deleted = |file: &Path| match std::fs::remove_file(file) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let other = place.filter(|place| *place != file && same_file(&file, place));
+    let gone = other.is_none_or(|other| deleted(&other)) && deleted(&file);
+    if gone {
+        db.forget_received(id)?;
+    }
+    Ok(gone)
 }
 
 /// Whether the file a VOD's row recorded at `old` is one received from

@@ -160,7 +160,6 @@ fn a_received_file_removed_with_its_video_leaves_only_the_stretch_an_edit_uses()
 /// `add_received`: "it's erased with its VOD (`erase_source`)"; `add_local`:
 /// "Never over another file (one a VOD has, or an older VOD's leftover)").
 #[test]
-#[ignore = "disagreement: a received file still where it arrived isn't erased with its video, and the next start adds it again"]
 fn a_received_file_left_where_it_arrived_is_erased_with_its_video() {
     let app = TestApp::new();
     let before = received(&app, "Day 3.mp4");
@@ -179,6 +178,123 @@ fn a_received_file_left_where_it_arrived_is_erased_with_its_video() {
         (false, vec!["Day 3".to_string()]),
         "whether its file was left, and the VODs since"
     );
+}
+
+/// VOD `vod`'s received file, left where it arrived as `name`, and the
+/// library naming it there: its place was taken as it was to be moved, or,
+/// if `both`, it's in its place too, its first name not having gone after
+/// its second was made (vods.rs `add_local`: "Played where it arrived";
+/// receive.rs `rename_new`: "A second name, then the first one gone").
+/// Where it arrived.
+fn left_where_it_arrived(app: &TestApp, vod: &Vod, name: &str, both: bool) -> PathBuf {
+    app.threads_done();
+    let arrived = app.paths().received_incoming().join(name);
+    if both {
+        std::fs::hard_link(kept(app, vod), &arrived).unwrap();
+    } else {
+        std::fs::rename(kept(app, vod), &arrived).unwrap();
+    }
+    app.db().set_source_path(vod.id, &arrived.to_string_lossy()).unwrap();
+    arrived
+}
+
+/// Once a removed VOD's file is deleted, a video dropped again under the
+/// same name is another: received whole as the app ended, it's added at the
+/// next start, not taken for the removed VOD's and erased with it (core
+/// library.rs `delete_received`: "the name it arrived under is given to the
+/// next file dropped with that name"; receive.rs `take_up`: "adds each file
+/// received whole that a quit (or a crash) stopped before it was added").
+#[test]
+fn a_video_dropped_again_is_not_the_removed_vods() {
+    let app = TestApp::new();
+    let vod = received(&app, "Day 4.mp4");
+    let arrived = left_where_it_arrived(&app, &vod, "Day 4.mp4", false);
+    remove(&app, vod.id);
+    assert!(!arrived.exists(), "its file stayed where it arrived");
+    let folder = app.quit();
+    Media::video(60.0).write(&arrived);
+    let app = TestApp::on(folder);
+    app.erasures_done();
+    let again = app.db().vods().unwrap().into_iter().find(|v| v.listed && v.info.title == "Day 4");
+    let file = again.expect("the video dropped again wasn't added").source_path.expect("its file");
+    assert!(Path::new(&file).is_file(), "the video dropped again was erased with the removed VOD");
+}
+
+/// A received file both where it arrived and in its place goes from both as
+/// its VOD is removed with its video, whatever the next start tidies (core
+/// library.rs `delete_received`: "One left where it arrived may be in its
+/// place too").
+#[test]
+fn a_received_file_under_both_its_names_is_erased_whole() {
+    let app = TestApp::new();
+    let vod = received(&app, "Day 4.mp4");
+    let arrived = left_where_it_arrived(&app, &vod, "Day 4.mp4", true);
+    assert_eq!(app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true })), Ok(Value::Null));
+    let left: Vec<PathBuf> = [arrived, kept(&app, &vod)].into_iter().filter(|p| p.exists()).collect();
+    assert!(left.is_empty(), "{left:?} stayed");
+    assert!(app.db().vods().unwrap().is_empty(), "its VOD stayed");
+}
+
+/// A received file that can't be deleted (on Windows, something has it
+/// open) keeps its VOD's row, out of the list, till a start deletes the
+/// file, however many that takes, and isn't added again meanwhile: under
+/// one name or both, whichever can't go (vods.rs `erase_source`: a file that
+/// can't be deleted "keeps the row too, for the next start to erase both").
+/// A folder it can't write to holds the file here, as Windows holds one
+/// open.
+#[cfg(unix)]
+#[test]
+fn a_received_file_that_cannot_be_deleted_is_erased_once_it_can_be() {
+    use std::os::unix::fs::PermissionsExt;
+    for (both, held) in [(false, "incoming"), (true, "incoming"), (true, "received")] {
+        let app = TestApp::new();
+        let vod = received(&app, "Day 4.mp4");
+        let arrived = left_where_it_arrived(&app, &vod, "Day 4.mp4", both);
+        let (paths, place) = (app.paths(), kept(&app, &vod));
+        let folder = if held == "incoming" { paths.received_incoming() } else { paths.received() };
+        let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        let answer = app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true }));
+        let app = TestApp::on(app.quit());
+        app.erasures_done();
+        let (there, vods) = (arrived.is_file(), app.db().vods().unwrap());
+        // Let go before anything can fail: the test's folder is deleted with it.
+        mode(0o755);
+        let case = format!("both names: {both}, {held} held");
+        assert_eq!(answer, Ok(Value::Null), "{case}");
+        assert!(there, "{case}: deleted after all");
+        let rows: Vec<(i64, bool)> = vods.iter().map(|v| (v.id, v.listed)).collect();
+        assert_eq!(rows, [(vod.id, false)], "{case}: its row went before its file, or it's back in the list");
+        let app = TestApp::on(app.quit());
+        app.erasures_done();
+        assert!(!arrived.exists() && !place.exists(), "{case}: its file stays for good");
+        assert!(app.db().vods().unwrap().is_empty(), "{case}: its row stays for good, or it's added again");
+    }
+}
+
+/// Nor does an edit still using a received file removed with its video keep
+/// the file, once it can be deleted: the next start tries again (vods.rs
+/// `unfinished_erasures`: the VODs "removed with their videos while clips
+/// used them ... whose erasure didn't finish").
+#[cfg(unix)]
+#[test]
+fn a_received_file_an_edit_uses_that_cannot_be_deleted_goes_once_it_can_be() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = TestApp::new();
+    let vod = received(&app, "Day 4.mp4");
+    let place = kept(&app, &vod);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    let received = app.paths().received();
+    let mode = |m| std::fs::set_permissions(&received, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let answer = app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true, "anyway": true }));
+    let there = place.is_file();
+    mode(0o755);
+    assert_eq!((answer, there), (Ok(Value::Null), true), "deleted after all");
+    let app = TestApp::on(app.quit());
+    app.erasures_done();
+    assert!(!place.exists(), "its file stays for good");
+    assert_eq!(pieces(&app, edit)[0]["hole"], true);
 }
 
 /// The app started again on `app`'s library, killed while VOD `vod`'s

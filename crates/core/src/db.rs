@@ -2850,6 +2850,14 @@ impl Db {
         Ok(())
     }
 
+    /// Forgets VOD `id`'s file on this computer, received from another app's
+    /// drop and deleted (`library::delete_received`): the name it had is
+    /// free for the next file received, which isn't this VOD's.
+    pub fn forget_received(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE vods SET source_path = NULL, received_ext = NULL WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     /// Records VOD `id`'s whole audio at `path`: downloaded
     /// (`Paths::source_audio`), or its own file or kept video, which are
     /// known already and so not recorded (`audio_path` gives them); or that
