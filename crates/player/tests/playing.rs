@@ -4,11 +4,13 @@
 //! video whose every frame's grey says its number, made by ffmpeg
 //! (skipped without it, except where VODSCRIBE_TESTS_NEED_ALL is set, as
 //! on CI); where the order of the player's threads must be forced, on the
-//! test kit's fake ffmpeg, its decodes held at a gate.
+//! test kit's fake ffmpeg, its decodes held at a gate; and what shows when
+//! they come slower than they play.
 
 mod common;
 
 use std::path::Path;
+use std::time::Duration;
 
 use common::{FPS, Heard, TempDir, ffmpeg, numbered, or_skip, small};
 use vodscribe_core::footage::Source;
@@ -315,4 +317,36 @@ fn a_seek_does_not_wait_for_the_frame_of_the_one_before_it() {
     player.seek(2.0);
     // The one at 0:05 is never decoded: its gate stays shut.
     heard.until("the frame at 0:02", |p| p.shown() == Some(2.0));
+}
+
+/// Video that decodes slower than it plays goes on showing pictures, near the
+/// time, for as long as it plays, and paused it comes to the one at the time
+/// (clock.rs `STILL`: "a late one is better than none, while the sound plays
+/// on"; `BEHIND`: "it decodes no faster than it plays, and won't catch up";
+/// CHANGELOG.md, 0.7.4 Fixes: "The picture no longer freezes for good.").
+#[test]
+fn video_slower_to_decode_than_to_play_keeps_near_the_time() {
+    let dir = TempDir::new("slow");
+    let fake = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let heard = Heard::new(Player::open_file(fake.path(), &small(&dir, 60.0)).unwrap());
+    let player = &heard.player;
+    heard.until("the first frame", |p| p.shown() == Some(0.0));
+    // Two thirds of its 30 a second: a second behind after three.
+    fake.decodes_at(20.0);
+    player.seek(10.0);
+    player.play();
+    let mut behind: f64 = 0.0;
+    while player.time() < 20.0 {
+        std::thread::sleep(Duration::from_millis(20));
+        if let Some(shown) = player.shown().filter(|&t| t >= 10.0) {
+            behind = behind.max(player.time() - shown);
+        }
+    }
+    assert!(behind < 4.0, "the picture stood till {behind:.1} s behind the time");
+    let (_, dropped) = player.counts();
+    assert!(dropped > 0, "a decode that isn't slow");
+
+    player.pause();
+    let there = player.snap(player.time());
+    heard.until("the frame where it's paused", |p| p.shown().is_some_and(|t| (t - there).abs() < 1e-6));
 }

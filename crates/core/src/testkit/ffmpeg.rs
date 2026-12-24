@@ -64,6 +64,8 @@ struct Plan {
     trusts_anyone: bool,
     /// A run reading footage still downloading waits at this gate.
     served_hold: Option<Gate>,
+    /// The player's frames come at most this many a second.
+    decode_rate: Option<f64>,
 }
 
 impl Ffmpeg {
@@ -161,6 +163,12 @@ impl Ffmpeg {
     /// the app stops it. It fails after: this one reads no URL.
     pub fn holds_served(&self, gate: &Gate) {
         self.plan.lock().unwrap().served_hold = Some(gate.clone());
+    }
+
+    /// Each decode of a picture for the player it's asked for from now gives
+    /// at most `fps` frames a second, as on a computer too slow for the video.
+    pub fn decodes_at(&self, fps: f64) {
+        self.plan.lock().unwrap().decode_rate = Some(fps);
     }
 
     /// From now it works as it should: no failure, refusal, hold or missing
@@ -311,7 +319,7 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
         return 255;
     }
     match run.after("-f").as_deref() {
-        Some("rawvideo") if to_pipe && picture => return decode_video(run, first, inputs[0].seek),
+        Some("rawvideo") if to_pipe && picture => return decode_video(run, first, inputs[0].seek, plan.decode_rate),
         Some("s16le") if to_pipe && sound => return decode_sound(run, first, inputs[0].seek),
         Some("framecrc") if to_pipe => return packets(run, first, inputs[0].seek),
         Some("image2pipe") if to_pipe && run.has("-filter_complex") && first.video.is_some() => {
@@ -431,8 +439,9 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
 /// `first`'s frames from `seek`, as the player's decoder asks (`-f rawvideo
 /// -pix_fmt yuv420p`): each scaled to the size its `-vf` scales to, at the
 /// rate `-r` says, from the one showing at `seek` (or, where the filters
-/// begin with a `trim`, the first from there on) to the file's end.
-fn decode_video(run: &mut Run, first: &Media, seek: f64) -> i32 {
+/// begin with a `trim`, the first from there on) to the file's end; `slowly`,
+/// at most that many a second.
+fn decode_video(run: &mut Run, first: &Media, seek: f64, slowly: Option<f64>) -> i32 {
     let video = first.video.as_ref().expect("a picture, as mapped");
     let filters = run.after("-vf").unwrap_or_default();
     let filter = |name: &str| filters.split(',').find_map(|f| f.strip_prefix(name)).map(str::to_string);
@@ -454,6 +463,9 @@ fn decode_video(run: &mut Run, first: &Media, seek: f64) -> i32 {
     };
     let frames = (first.duration * fps - 1e-6).ceil();
     for n in from.max(0.0) as u64..frames.max(0.0) as u64 {
+        if let Some(fps) = slowly {
+            std::thread::sleep(std::time::Duration::from_secs_f64(1.0 / fps));
+        }
         if run.stopped() {
             return 255;
         }

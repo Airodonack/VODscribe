@@ -287,6 +287,10 @@ impl Inner {
         self.timeline.lock().unwrap().duration()
     }
 
+    fn time(&self) -> f64 {
+        self.state.lock().unwrap().time(self.duration())
+    }
+
     /// Whether epoch `epoch` still is: no seek since, nor the player closed.
     fn is_now(&self, epoch: u64) -> bool {
         self.state.lock().unwrap().epoch == epoch && !self.quit.load(Ordering::Acquire)
@@ -474,7 +478,7 @@ impl Player {
     }
 
     pub fn time(&self) -> f64 {
-        self.inner.state.lock().unwrap().time(self.inner.duration())
+        self.inner.time()
     }
 
     pub fn playing(&self) -> bool {
@@ -812,8 +816,22 @@ fn run_preview(inner: &Inner) {
     }
 }
 
-/// How late a frame may be and still show, rather than be dropped for the next.
+/// How late a frame may be and still show, rather than be dropped for the
+/// next, in seconds of the clock.
 const LATE: f64 = 0.5;
+/// How long the picture stands for frames that late: a late one is better
+/// than none, while the sound plays on.
+const STILL: Duration = Duration::from_millis(100);
+/// How far behind the time a decoder's frames may fall, in seconds of the
+/// clock, before one is started ahead of the time in its place: it decodes no
+/// faster than it plays, and won't catch up.
+const BEHIND: f64 = 1.0;
+/// How far ahead that one starts, in seconds of the clock: as long as one took
+/// to give its first frame, and at least and at most this.
+const LEAD: (f64, f64) = (0.5, 10.0);
+/// A moment this near has come, in seconds of the clock: a frame's time comes
+/// back from the file's a hair off the one asked.
+const NEAR: f64 = 1e-4;
 /// How long before a stretch ends the next one's decoder is started.
 const PREFETCH: f64 = 1.0;
 
@@ -880,8 +898,8 @@ fn wait_until(inner: &Inner, epoch: u64, until: f64) -> bool {
             s = inner.wake.wait(s).unwrap();
             continue;
         }
-        let wait = until - s.time(inner.duration());
-        if wait <= 0.0 {
+        let wait = (until - s.time(inner.duration())) / s.speed;
+        if wait <= NEAR {
             return true;
         }
         s = inner.wake.wait_timeout(s, Duration::from_secs_f64(wait.min(0.01))).unwrap().0;
@@ -935,6 +953,9 @@ fn run(inner: &Inner) {
         let epoch = walk.epoch;
         let mut first = true;
         let mut next: Option<(Stretch, Stream<Arc<Frame>>)> = None;
+        // The picture fell too far behind, and was taken on ahead of the time
+        // (`BEHIND`); how long a decoder has taken to give its first frame.
+        let (mut skipped, mut lead) = (false, LEAD.0);
         loop {
             let stretch = walk.stretch().clone();
             let picture = stretch.source.as_ref().and_then(|s| inner.info(&s.path)?.picture);
@@ -955,7 +976,8 @@ fn run(inner: &Inner) {
                 }
                 continue;
             };
-            let readied = walk.readied(next.take()).filter(|_| !first);
+            let readied = if skipped { None } else { walk.readied(next.take()).filter(|_| !first) };
+            let asked = Instant::now();
             let (decoder, adopted) = decoder_for(inner, &walk, picture, readied);
             let old = std::mem::replace(&mut current, decoder);
             inner.decoding.store(current.is_some(), Ordering::Release);
@@ -968,7 +990,14 @@ fn run(inner: &Inner) {
                 wait_until(inner, epoch, f64::INFINITY);
                 continue 'start;
             };
+            // Whether it has given a frame, and how late the next ones may be
+            // (as late as its first and `BEHIND`, or it would never show one).
+            let (mut given, mut most) = (false, BEHIND);
+            let mut behind = false;
             while let Some(frame) = decoder.recv(|| inner.is_now(epoch)) {
+                if !given {
+                    lead = lead.max(asked.elapsed().as_secs_f64()).min(LEAD.1);
+                }
                 let time = stretch.time(frame.pts);
                 let past = time >= stretch.end() - 1e-6;
                 if first {
@@ -978,16 +1007,28 @@ fn run(inner: &Inner) {
                     break;
                 }
                 if next.is_none() {
-                    next = prefetch(inner, &walk, time);
+                    next = prefetch(inner, &walk, time.max(inner.time()));
                 }
-                match moment(inner, epoch, time, first) {
+                match moment(inner, epoch, time, first, skipped && !given) {
                     Moment::Gone => continue 'start,
-                    Moment::Late => {
-                        inner.dropped.fetch_add(1, Ordering::Relaxed);
+                    Moment::Due(late) => {
+                        if !given {
+                            most += late;
+                        }
+                        let still = inner.last_shown.lock().unwrap().is_none_or(|at| at.elapsed() >= STILL);
+                        behind = late > most;
+                        if behind || late > LATE && !still {
+                            inner.dropped.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            show(inner, frame, time);
+                        }
                     }
-                    Moment::Now => show(inner, frame, time),
+                    Moment::Early => behind = true,
                 }
-                first = false;
+                (first, given) = (false, true);
+                if behind {
+                    break;
+                }
             }
             if !inner.is_now(epoch) {
                 // Sought while it waited for a frame: a decoder that hasn't
@@ -1000,6 +1041,17 @@ fn run(inner: &Inner) {
             }
             current = None;
             inner.decoding.store(false, Ordering::Release);
+            if behind {
+                let from = ahead(inner, lead);
+                skipped = from < stretch.end() - 1e-6;
+                if skipped {
+                    walk.from = from.max(stretch.at);
+                    continue;
+                }
+                // It would start past the stretch's end: the next one's goes on.
+                next = next.or_else(|| prefetch(inner, &walk, stretch.end()));
+            }
+            skipped = false;
             mark_ready(inner, epoch, false);
             // The file ran out before the stretch's end: the time passes the rest.
             if !wait_until(inner, epoch, stretch.end()) {
@@ -1011,6 +1063,17 @@ fn run(inner: &Inner) {
         }
         end(inner, epoch);
     }
+}
+
+/// Where a decoder that has fallen behind the time is to go on: `lead` seconds
+/// of the clock ahead of it, for its first frame to come in time; paused, the
+/// time itself, whose frame is to show.
+fn ahead(inner: &Inner, lead: f64) -> f64 {
+    let s = inner.state.lock().unwrap();
+    let time = s.time(inner.duration());
+    let on = if s.playing { lead * s.speed } else { 0.0 };
+    drop(s);
+    inner.snap(time + on)
 }
 
 /// `walk`'s stretch has no footage here yet, and the time waits for it: it
@@ -1077,39 +1140,42 @@ fn show_nothing(inner: &Inner) {
     }
 }
 
-/// When a frame due at `time` shows (`moment`).
+/// What comes of a frame waiting for its moment (`moment`).
 enum Moment {
-    Now,
-    /// Its moment passed while it decoded: dropped.
-    Late,
+    /// It has come, this many seconds of the clock ago.
+    Due(f64),
+    /// It isn't to come: paused before it, where the frames up to it were
+    /// skipped.
+    Early,
     /// A seek, a new timeline or quitting came first.
     Gone,
 }
 
 /// Waits for the moment of the frame due at `time` in epoch `epoch`: when
 /// the time reaches it; at once if paused and it's the `first` (the frame at
-/// the time).
-fn moment(inner: &Inner, epoch: u64, time: f64, first: bool) -> Moment {
+/// the time). Paused, those due by then still show as they're decoded, so the
+/// picture comes to be the one at the time; with those before this one
+/// `skipped`, it can't.
+fn moment(inner: &Inner, epoch: u64, time: f64, first: bool, skipped: bool) -> Moment {
     let mut s = inner.state.lock().unwrap();
     loop {
         if s.epoch != epoch || inner.quit.load(Ordering::Acquire) {
             return Moment::Gone;
         }
+        let wait = (time - s.time(inner.duration())) / s.speed;
+        if wait <= NEAR || first && !s.playing {
+            return Moment::Due((-wait).max(0.0));
+        }
         if !s.playing {
-            if first {
-                return Moment::Now;
+            if skipped {
+                return Moment::Early;
             }
             s = inner.wake.wait(s).unwrap();
             continue;
         }
-        let wait = time - s.time(inner.duration());
-        if wait <= 0.0 {
-            break;
-        }
         // The sound's clock isn't signalled, so looked at often.
         s = inner.wake.wait_timeout(s, Duration::from_secs_f64(wait.min(0.01))).unwrap().0;
     }
-    if s.time(inner.duration()) - time > LATE { Moment::Late } else { Moment::Now }
 }
 
 /// Shows `frame`, the one at `time`.

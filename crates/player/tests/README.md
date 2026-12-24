@@ -1,8 +1,8 @@
 # vodscribe-player tests
 
-Each test makes its videos with ffmpeg and reads back what was decoded or drawn, but `fake_decode.rs`, which checks the test kit's fake ffmpeg against the real one, and the tests that must force an order (in `playing.rs`, `preview_close.rs` and `sound_stop.rs`), which hold the fake's decodes or the stand-in sound output at a gate. Without ffmpeg on `PATH` they skip what needs it, unless `VODSCRIBE_TESTS_NEED_ALL` is set, as on CI.
+Each test makes its videos with ffmpeg and reads back what was decoded or drawn, but `fake_decode.rs`, which checks the test kit's fake ffmpeg against the real one, and the tests that must force an order (in `playing.rs`, `preview_close.rs` and `sound_stop.rs`), which hold the fake's decodes or the stand-in sound output at a gate, or slow the decodes. Without ffmpeg on `PATH` they skip what needs it, unless `VODSCRIBE_TESTS_NEED_ALL` is set, as on CI.
 
-- `playing.rs`: where a seek lands, that it leaves playing or paused as it was, Play at the end, the speed, a timeline changed under it.
+- `playing.rs`: where a seek lands, that it leaves playing or paused as it was, Play at the end, the speed, a timeline changed under it, a video too slow to decode.
 - `resume.rs`: Play after a pause goes on with the decoder it had.
 - `decoding.rs`: video at 23.976, 29.97 and 59.94 fps frame by frame, the sound at each speed, and sound that starts late, has a part missing or is cut apart from its picture.
 - `timeline.rs`: what plays when, for a VOD as it downloads and an edit's pieces.
