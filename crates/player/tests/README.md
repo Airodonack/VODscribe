@@ -19,7 +19,7 @@ Each test makes its videos with ffmpeg and reads back what was decoded or drawn,
 - `sound_apart.rs`: a picture and its sound from two files, played as one.
 - `sound_idle.rs`: the sound output stream stops while paused and starts again on Play.
 - `sound_stop.rs`: the player answers, plays and closes while its sound output takes its time to stop.
-- `sound_follows.rs`: the sound keeps to what plays: after a seek it doesn't wait for the place left.
+- `sound_follows.rs`: the sound keeps to what plays: after a seek, as footage comes in just ahead of it, over many joins.
 - `sound_device.rs`: the output going away while playing, on a stand-in: another taken up, or none.
 - `sound_loss.rs`: the sound output going away while playing; run by hand with `VODSCRIBE_SOUND_OFF` and `VODSCRIBE_SOUND_ON`.
 - `empty.rs`: an edit with no pieces plays nothing and doesn't spin.

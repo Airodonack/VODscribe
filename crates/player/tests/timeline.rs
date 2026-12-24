@@ -176,3 +176,34 @@ fn a_long_piece_plays_from_each_section_and_waits_between() {
     );
     assert_eq!(t.duration(), 600.0);
 }
+
+/// Where a timeline changed plays the same as before, from a time in it: to
+/// the first join where the two part, and only to the end of what was in where
+/// more has come in (timeline.rs `Timeline::same_until`).
+#[test]
+fn a_changed_timeline_is_the_same_up_to_what_changed() {
+    let t = |pieces: &[(f64, &str)]| {
+        let mut at = 0.0;
+        let stretches = pieces.iter().map(|&(length, path)| {
+            at += length;
+            let source = (!path.is_empty()).then(|| footage(path, 0.0));
+            Stretch { at: at - length, length, piece_id: None, source, from: 0.0, sound: None }
+        });
+        Timeline::from_stretches(stretches.collect())
+    };
+    let old = t(&[(4.0, "a"), (4.0, "b"), (4.0, "")]);
+    assert_eq!(old.same_until(&old, 1.0), 12.0);
+    // The last one's footage found; the middle one another file; cut shorter.
+    assert_eq!(old.same_until(&t(&[(4.0, "a"), (4.0, "b"), (4.0, "c")]), 1.0), 8.0);
+    assert_eq!(old.same_until(&t(&[(4.0, "a"), (4.0, "c"), (4.0, "")]), 1.0), 4.0);
+    assert_eq!(old.same_until(&t(&[(4.0, "a"), (3.0, "b"), (4.0, "")]), 1.0), 7.0);
+    // More of the first in: what comes after the old end of it is new.
+    assert_eq!(old.same_until(&t(&[(6.0, "a"), (6.0, "")]), 1.0), 4.0);
+    // Another where it plays already, or before.
+    assert_eq!(old.same_until(&t(&[(4.0, "a"), (4.0, "c"), (4.0, "")]), 5.0), 5.0);
+    assert_eq!(old.same_until(&t(&[(4.0, "c"), (4.0, "b"), (4.0, "")]), 5.0), 12.0);
+    assert_eq!(old.same_until(&Timeline::default(), 5.0), 5.0);
+    // What starts at a time, with footage.
+    assert_eq!(old.starting(4.0), Some(&old.stretches()[1]));
+    assert_eq!((old.starting(8.0), old.starting(5.0)), (None, None));
+}

@@ -320,6 +320,15 @@ impl Output {
         self.queue.lock().unwrap().len() as f64 / 2.0 / self.rate as f64
     }
 
+    /// Takes up to `pairs` off the end of what's queued, not yet played: how many.
+    pub fn take_back(&self, pairs: usize) -> usize {
+        let mut queue = self.queue.lock().unwrap();
+        let keep = queue.len().saturating_sub(pairs * 2);
+        let taken = (queue.len() - keep) / 2;
+        queue.truncate(keep);
+        taken
+    }
+
     /// Drops what's queued and starts the count over (a seek).
     pub fn clear(&self) {
         let mut queue = self.queue.lock().unwrap();
@@ -378,6 +387,8 @@ pub mod stand_in {
     static GOING: AtomicBool = AtomicBool::new(false);
     static ASKED: AtomicU64 = AtomicU64::new(0);
     static WHEN_PAUSING: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+    /// What was played since `listen`, while it's listened to.
+    static HEARD: Mutex<Option<Vec<f32>>> = Mutex::new(None);
     /// None's there to be opened.
     static NONE: AtomicBool = AtomicBool::new(false);
     /// The one opened last: its thread's state, and what says it's lost.
@@ -424,6 +435,17 @@ pub mod stand_in {
         }
     }
 
+    /// Keeps what's played from now on, for `heard`.
+    pub fn listen() {
+        *HEARD.lock().unwrap() = Some(Vec::new());
+    }
+
+    /// The left channel of what was played since `listen`: the samples taken
+    /// off the queue, not the silence where it ran dry. No longer kept.
+    pub fn heard() -> Vec<f32> {
+        HEARD.lock().unwrap().take().unwrap_or_default()
+    }
+
     /// Whether the stand-in's stream is going (not paused).
     pub fn going() -> bool {
         GOING.load(Ordering::Acquire)
@@ -467,7 +489,14 @@ pub mod stand_in {
                         }
                     }
                     ASKED.fetch_add(1, Ordering::AcqRel);
+                    let count = || shared.1.0.lock().unwrap().count;
+                    let before = count();
                     super::fill(&mut out, 2, RATE, &shared);
+                    // (Counted anew meanwhile: none of these.)
+                    let took = count().saturating_sub(before) as usize;
+                    if let Some(heard) = HEARD.lock().unwrap().as_mut() {
+                        heard.extend(out.iter().step_by(2).take(took));
+                    }
                     let wait = pace.asked(Instant::now());
                     if !wait.is_zero() {
                         std::thread::sleep(wait);

@@ -257,8 +257,9 @@ struct Inner {
     /// (the next may use the decoder the last one started), while `preview`
     /// itself is let go of during a decode, which closing mustn't wait for.
     previewing: Mutex<()>,
-    /// What plays.
+    /// What plays, and how many times it was changed (counted under its lock).
     timeline: Mutex<Timeline>,
+    changes: AtomicU64,
     /// What each file holds, as probed when first needed (None: couldn't be read).
     sources: Mutex<HashMap<PathBuf, Option<Info>>>,
     /// The loudness asked for, 0 to 1, as bits of an f32 (the output's own, once there is one).
@@ -289,6 +290,12 @@ impl Inner {
 
     fn time(&self) -> f64 {
         self.state.lock().unwrap().time(self.duration())
+    }
+
+    /// What plays, and the count of its changes.
+    fn planned(&self) -> (Timeline, u64) {
+        let timeline = self.timeline.lock().unwrap();
+        (timeline.clone(), self.changes.load(Ordering::Acquire))
     }
 
     /// Whether epoch `epoch` still is: no seek since, nor the player closed.
@@ -375,6 +382,7 @@ impl Player {
             preview_wake: Condvar::new(),
             previewing: Mutex::new(()),
             timeline: Mutex::new(timeline),
+            changes: AtomicU64::new(0),
             sources: Mutex::default(),
             volume: Mutex::new(Arc::new(AtomicU32::new(1f32.to_bits()))),
             state: Mutex::new(State {
@@ -409,20 +417,21 @@ impl Player {
     }
 
     /// Plays `timeline` instead, from the same time: without a break where
-    /// what's under the playhead is the same (the threads take the new one
-    /// up at the next stretch).
+    /// what's under the playhead is the same (the picture's thread takes the
+    /// new one up at the next stretch; the sound's, which queues ahead of the
+    /// time and may be past it, at once: `take_up`).
     pub fn set_timeline(&self, timeline: Timeline) {
         let mut s = self.inner.state.lock().unwrap();
         let time = s.time(self.inner.duration());
         let mut held = self.inner.timeline.lock().unwrap();
-        // Unchanged under the playhead, or only played further: no break
-        // (the threads take the new timeline up at that stretch's end).
+        // Unchanged under the playhead, or only played further: no break.
         let same = match (held.at(time), timeline.at(time)) {
             (Some(old), Some(new)) => old.continued_by(new),
             (None, None) => true,
             _ => false,
         };
         *held = timeline;
+        self.inner.changes.fetch_add(1, Ordering::AcqRel);
         let duration = held.duration();
         drop(held);
         // Ended, a timeline that now goes further plays on from the end,
@@ -841,6 +850,8 @@ struct Walk {
     /// The speed, as it was when this epoch began (a change starts a new one).
     speed: f64,
     timeline: Timeline,
+    /// The count of the timeline's changes when it was taken up.
+    changes: u64,
     /// The stretch being played, by index.
     index: usize,
     /// Where in it to start (the time asked, the first time; then its start).
@@ -851,10 +862,10 @@ impl Walk {
     /// Where the player is now: the stretch under its time, from there.
     fn start(inner: &Inner) -> Option<Walk> {
         let s = inner.state.lock().unwrap();
-        let timeline = inner.timeline.lock().unwrap().clone();
+        let (timeline, changes) = inner.planned();
         let from = s.time(timeline.duration());
         let index = timeline.index_at(from)?;
-        Some(Walk { epoch: s.epoch, speed: s.speed, timeline, index, from })
+        Some(Walk { epoch: s.epoch, speed: s.speed, timeline, changes, index, from })
     }
 
     fn stretch(&self) -> &Stretch {
@@ -864,18 +875,18 @@ impl Walk {
     /// On to the next stretch, with the timeline as it is now; None at the end.
     fn advance(&mut self, inner: &Inner) -> Option<()> {
         let end = self.stretch().end();
-        self.timeline = inner.timeline.lock().unwrap().clone();
+        (self.timeline, self.changes) = inner.planned();
+        self.on_from(end)
+    }
+
+    /// On to what plays from `end`, where a stretch ends; None at the timeline's end.
+    fn on_from(&mut self, end: f64) -> Option<()> {
         self.index = self.timeline.index_at(end)?;
         if self.stretch().end() <= end + 1e-6 {
             return None;
         }
         self.from = self.stretch().at.max(end);
         Some(())
-    }
-
-    /// The stretch after this one, if there is one and it has footage.
-    fn next(&self) -> Option<&Stretch> {
-        self.timeline.stretches().get(self.index + 1).filter(|s| s.source.is_some())
     }
 
     /// `next`'s stream, if it was readied for the stretch now being
@@ -1006,9 +1017,7 @@ fn run(inner: &Inner) {
                 if past {
                     break;
                 }
-                if next.is_none() {
-                    next = prefetch(inner, &walk, time.max(inner.time()));
-                }
+                prefetch(inner, stretch.end(), time.max(inner.time()), &mut next, |s| picture_of(inner, s));
                 match moment(inner, epoch, time, first, skipped && !given) {
                     Moment::Gone => continue 'start,
                     Moment::Due(late) => {
@@ -1049,7 +1058,7 @@ fn run(inner: &Inner) {
                     continue;
                 }
                 // It would start past the stretch's end: the next one's goes on.
-                next = next.or_else(|| prefetch(inner, &walk, stretch.end()));
+                prefetch(inner, stretch.end(), stretch.end(), &mut next, |s| picture_of(inner, s));
             }
             skipped = false;
             mark_ready(inner, epoch, false);
@@ -1114,19 +1123,31 @@ fn decoder_for(
     }
 }
 
-/// The next stretch's pictures, started once `time` is within `PREFETCH` of
-/// the end of `walk`'s stretch, so the join costs no wait: with the stretch
-/// they're for (`Walk::readied`). None before that, or where the next has
-/// no picture here.
-fn prefetch(inner: &Inner, walk: &Walk, time: f64) -> Option<(Stretch, Stream<Arc<Frame>>)> {
-    if walk.stretch().end() - time > PREFETCH {
-        return None;
+/// Readies `next`, the stream of the stretch after one that ends at `end`,
+/// once `time` is within `PREFETCH` of that, so the join costs no wait: as
+/// `start` starts it, with the stretch it's for (`Walk::readied`). Another
+/// in its place where the timeline has another there now.
+fn prefetch<T>(
+    inner: &Inner,
+    end: f64,
+    time: f64,
+    next: &mut Option<(Stretch, T)>,
+    start: impl FnOnce(&Stretch) -> Option<T>,
+) {
+    if end - time > PREFETCH {
+        return;
     }
-    let coming = walk.next()?;
-    let source = coming.source.as_ref()?;
+    let coming = inner.timeline.lock().unwrap().starting(end).cloned();
+    if next.as_ref().map(|(stretch, _)| stretch) != coming.as_ref() {
+        *next = coming.and_then(|coming| start(&coming).map(|stream| (coming, stream)));
+    }
+}
+
+/// `stretch`'s pictures from its start, if it has any here.
+fn picture_of(inner: &Inner, stretch: &Stretch) -> Option<Stream<Arc<Frame>>> {
+    let source = stretch.source.as_ref()?;
     let picture = inner.info(&source.path)?.picture?;
-    let stream = Video::new(&inner.ffmpeg, &source.path, picture).from(coming.from).ok()?;
-    Some((coming.clone(), stream))
+    Video::new(&inner.ffmpeg, &source.path, picture).from(stretch.from).ok()
 }
 
 /// No frame shows, nor the last one still: there's nothing to play, or no
@@ -1219,9 +1240,47 @@ const START: f64 = 0.1;
 /// it's paused: longer than the sound a device holds handed to it.
 const SETTLE: Duration = Duration::from_millis(200);
 
-/// Where `stretch`'s sound comes from: its own file, or its source's.
-fn sound_of(stretch: &Stretch) -> Option<&Path> {
-    stretch.sound.as_ref().map(|s| s.path.as_path()).or(stretch.source.as_ref().map(|s| s.path.as_path()))
+/// `stretch`'s sound from the timeline's `time` on, from its own file or its
+/// source's: `rate` samples a second at `speed`. None where there's none here.
+fn sound_of(inner: &Inner, stretch: &Stretch, time: f64, rate: u32, speed: f64) -> Option<Stream<decode::Samples>> {
+    let source = stretch.source.as_ref().map(|s| &s.path);
+    let path = stretch.sound.as_ref().map(|s| &s.path).or(source)?;
+    inner.info(path).filter(|info| info.audio)?;
+    Audio::new(&inner.ffmpeg, path).from(stretch.sound_time(time), rate, speed).ok()
+}
+
+/// How far an epoch's sound is queued: in sample pairs from where it began,
+/// so what each stretch's end is rounded by doesn't add up over the joins.
+struct Queued {
+    from: f64,
+    /// Seconds of the timeline a pair plays.
+    pair: f64,
+    pairs: i64,
+}
+
+impl Queued {
+    /// How many pairs more till the timeline's `end` (less than none: it's
+    /// queued past it).
+    fn left(&self, end: f64) -> i64 {
+        ((end - self.from) / self.pair).round() as i64 - self.pairs
+    }
+
+    fn time(&self) -> f64 {
+        self.from + self.pairs as f64 * self.pair
+    }
+}
+
+/// Takes the timeline up as it is now, changed while a stretch's sound was
+/// `queued` to its `end` or part of the way: what's queued beyond where it
+/// plays the same is taken back, and what plays there now comes next. Until
+/// when the stretch goes on.
+fn take_up(inner: &Inner, out: &Output, walk: &mut Walk, queued: &mut Queued, end: f64) -> f64 {
+    let (timeline, changes) = inner.planned();
+    let end = end.min(walk.timeline.same_until(&timeline, inner.time()));
+    (walk.timeline, walk.changes) = (timeline, changes);
+    let past = usize::try_from(-queued.left(end)).unwrap_or_default();
+    queued.pairs -= out.take_back(past) as i64;
+    end
 }
 
 /// How long till an output is looked for again where the last was soon gone,
@@ -1334,27 +1393,23 @@ fn play_out(inner: &Inner, out: &Output) {
             continue;
         };
         let (epoch, speed) = (walk.epoch, walk.speed);
-        // Seconds of the timeline a sample pair plays.
-        let pair = speed / rate as f64;
+        let mut queued = Queued { from: walk.from, pair: speed / rate as f64, pairs: 0 };
+        let changed = |walk: &Walk| walk.changes != inner.changes.load(Ordering::Acquire);
         let mut started = false;
         let mut next: Option<(Stretch, Stream<decode::Samples>)> = None;
-        let mut first = true;
         loop {
             let stretch = walk.stretch().clone();
-            let audio = sound_of(&stretch)
-                .filter(|path| inner.info(path).is_some_and(|i| i.audio))
-                .map(|path| Audio::new(&inner.ffmpeg, path));
             // Where there's no sound, silence for as long as the stretch.
-            let mut stream = match (audio, walk.readied(next.take())) {
-                (Some(_), Some(stream)) if !first => Some(stream),
-                (Some(audio), _) => audio.from(stretch.sound_time(walk.from), rate, speed).ok(),
-                (None, _) => None,
-            };
-            let mut at = walk.from;
-            let end = stretch.end();
-            while at < end - 1e-6 {
+            let readied = walk.readied(next.take());
+            let mut stream = readied.or_else(|| sound_of(inner, &stretch, walk.from, rate, speed));
+            let mut end = stretch.end();
+            while queued.left(end) > 0 {
                 if !still_playing(inner, out, epoch, started) {
                     continue 'start;
+                }
+                if changed(&walk) {
+                    end = take_up(inner, out, &mut walk, &mut queued, end);
+                    continue;
                 }
                 // Let out once a little is queued, so it doesn't run dry at
                 // once, and the picture is ready to start with it (till then
@@ -1370,72 +1425,46 @@ fn play_out(inner: &Inner, out: &Output) {
                     continue;
                 }
                 let wanted = || still_playing(inner, out, epoch, started);
-                let Some(chunk) = next_chunk(stream.as_mut(), wanted, &stretch, &mut at, pair) else { break };
+                let chunk = next_chunk(stream.as_mut(), wanted, queued.left(end) as usize);
                 out.push(&chunk);
-                if next.is_none()
-                    && end - at <= PREFETCH
-                    && let Some(coming) = walk.next()
-                    && let Some(path) = sound_of(coming)
-                    && inner.info(path).is_some_and(|i| i.audio)
-                {
-                    next = Audio::new(&inner.ffmpeg, path)
-                        .from(coming.sound_time(coming.at), rate, speed)
-                        .ok()
-                        .map(|stream| (coming.clone(), stream));
+                queued.pairs += (chunk.len() / 2) as i64;
+                prefetch(inner, end, queued.time(), &mut next, |s| sound_of(inner, s, s.at, rate, speed));
+            }
+            // The timeline's sound is all queued once there's no more to go
+            // on to (less of it, near the end, than is let out at): it's let
+            // out once the picture is ready, and plays out, and the picture
+            // ends the play; unless the timeline changes meanwhile.
+            while walk.on_from(if queued.left(end) < 0 { queued.time() } else { end }).is_none() {
+                if !still_playing(inner, out, epoch, started) {
+                    continue 'start;
                 }
+                if changed(&walk) {
+                    end = take_up(inner, out, &mut walk, &mut queued, end);
+                    continue;
+                }
+                if !started {
+                    match let_out(inner, out, epoch, rate) {
+                        None => continue 'start,
+                        Some(live) => started = live,
+                    }
+                }
+                let s = inner.state.lock().unwrap();
+                let _ = inner.wake.wait_timeout(s, Duration::from_millis(10));
             }
-            first = false;
-            if walk.advance(inner).is_none() {
-                break;
-            }
-        }
-        // The timeline's sound is all queued (less of it, near the end, than
-        // is let out at): it's let out once the picture is ready.
-        while !started {
-            if !still_playing(inner, out, epoch, started) {
-                continue 'start;
-            }
-            match let_out(inner, out, epoch, rate) {
-                None => continue 'start,
-                Some(live) => started = live,
-            }
-            if !started {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-        // It plays out, and the picture ends the play.
-        while still_playing(inner, out, epoch, started) {
-            let s = inner.state.lock().unwrap();
-            let _ = inner.wake.wait_timeout(s, Duration::from_millis(100));
         }
     }
 }
 
-/// The next sound of `stretch` from `at` (moved on past it), `pair` seconds
-/// of the timeline a sample pair: from `stream` (waited for as long as it's
-/// `wanted`), cut at the stretch's end (the rest is the next one's), or
-/// silence where the file ran out or has no sound; None once the stretch is
-/// all queued.
-fn next_chunk(
-    stream: Option<&mut Stream<decode::Samples>>,
-    wanted: impl Fn() -> bool,
-    stretch: &Stretch,
-    at: &mut f64,
-    pair: f64,
-) -> Option<Vec<i16>> {
-    let end = stretch.end();
+/// The next sound of a stretch with `left` sample pairs to its end, no more
+/// than those (the rest of the file is another's): from `stream`, waited for
+/// as long as it's `wanted`, or silence where the file ran out or has none.
+fn next_chunk(stream: Option<&mut Stream<decode::Samples>>, wanted: impl Fn() -> bool, left: usize) -> Vec<i16> {
     match stream.and_then(|s| s.recv_while(wanted)) {
-        Some(samples) => {
-            let time = stretch.time(samples.pts);
-            let pairs = (((end - time) / pair).round().max(0.0) as usize).min(samples.pcm.len() / 2);
-            *at = time + pairs as f64 * pair;
-            Some(samples.pcm[..pairs * 2].to_vec())
+        Some(mut samples) => {
+            samples.pcm.truncate(left * 2);
+            samples.pcm
         }
-        None => {
-            let pairs = (((end - *at) / pair).round().max(0.0) as usize).min(1024);
-            *at += pairs as f64 * pair;
-            (pairs > 0).then(|| vec![0i16; pairs * 2])
-        }
+        None => vec![0; left.min(1024) * 2],
     }
 }
 

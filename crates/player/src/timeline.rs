@@ -202,6 +202,29 @@ impl Timeline {
         Some(i)
     }
 
+    /// Until when `other` plays the same as this, from `time` on: to the first
+    /// join where they part, or where either's stretch ends before the other's
+    /// (more of its footage in). `time` itself where they differ there.
+    pub fn same_until(&self, other: &Timeline, time: f64) -> f64 {
+        let mut until = time;
+        let from = |t: &Timeline| t.index_at(time).unwrap_or_default();
+        for (one, its) in self.stretches[from(self)..].iter().zip(&other.stretches[from(other)..]) {
+            if !one.continued_by(its) && !its.continued_by(one) {
+                break;
+            }
+            until = one.end().min(its.end()).max(time);
+            if one.length != its.length {
+                break;
+            }
+        }
+        until
+    }
+
+    /// The stretch that starts at `time`, if there's one with footage.
+    pub fn starting(&self, time: f64) -> Option<&Stretch> {
+        self.stretches.iter().find(|s| (s.at - time).abs() < SLIVER).filter(|s| s.source.is_some())
+    }
+
     pub fn at(&self, time: f64) -> Option<&Stretch> {
         self.index_at(time).map(|i| &self.stretches[i])
     }
