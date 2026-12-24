@@ -9,6 +9,7 @@ use super::*;
 use serde_json::{Value, json};
 
 use crate::testkit::TestApp;
+use crate::testkit::api_ts::answers;
 
 fn vod_view(id: i64) -> Value {
     json!({ "kind": "vod", "id": id })
@@ -752,4 +753,14 @@ fn a_resize_undone_on_an_edits_bar_is_made_again() {
     db.add_piece(edit, vod, (0.0, 30.0), "a", None).unwrap();
     let clip = db.add_edit_clip(edit, 5.0, 9.0, "one", true).unwrap().id;
     undone_resize_is_made_again(&db, Doc::Edit(edit), clip, (5.0, 9.0));
+}
+
+/// What an undo or a redo did is of the type the page reads it as
+/// (src/lib/api.ts `Undone`), and null when there was nothing to do.
+#[test]
+fn an_undo_is_answered_as_the_page_declares_it() {
+    for doc in [Doc::Vod(1), Doc::Edit(2)] {
+        answers("undo", &Some(Done { doc, label: "Piece removed", revision: 3 }));
+    }
+    answers("undo", &None::<Done>);
 }

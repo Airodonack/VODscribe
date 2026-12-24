@@ -44,6 +44,8 @@ use vodscribe_core::testkit::{
 
 use crate::{AppHandle, AppState, CmdResult, Rt, WebviewWindow};
 
+pub(crate) mod api_ts;
+
 /// The events the page hears from the app (`page::emit`), each kept as it's
 /// sent (`Heard`): the names a test may ask for (`TestApp::heard`).
 const EVENTS: &[&str] = &[
@@ -772,7 +774,9 @@ impl TestApp {
     }
 
     /// Calls command `cmd` as the page does, through Tauri's IPC: by name,
-    /// with `args` as the page writes them (camelCase), answered as JSON.
+    /// with `args` as the page writes them (camelCase), answered as JSON,
+    /// which is what the page declares for it, or the test fails (`api_ts`).
+    #[track_caller]
     pub(crate) fn invoke(&self, cmd: &str, args: Value) -> Result<Value, Value> {
         self.invoke_with(cmd, tauri::ipc::InvokeBody::Json(args), Default::default())
     }
@@ -788,13 +792,21 @@ impl TestApp {
 
     /// `invoke`, with the request's `body` and `headers` as the page sends
     /// them (`drag_clip`'s clips in a header, its picture as bytes).
+    #[track_caller]
     fn invoke_with(
         &self,
         cmd: &str,
         body: tauri::ipc::InvokeBody,
         headers: tauri::http::HeaderMap,
     ) -> Result<Value, Value> {
-        self.request(cmd, body, headers).map(|body| body.deserialize::<Value>().unwrap())
+        let body = self.request(cmd, body, headers)?;
+        // Bytes have no type to hold them against.
+        let json = matches!(body, tauri::ipc::InvokeResponseBody::Json(_));
+        let answer = body.deserialize::<Value>().unwrap();
+        if json {
+            api_ts::hold(cmd, &answer);
+        }
+        Ok(answer)
     }
 
     /// The command's answer to a request as the page makes it.

@@ -322,3 +322,27 @@ fn a_part_of_the_add_on_is_removed_while_a_transcription_runs() {
     assert_eq!(status(&app)["downloaded_bytes"], json!(0));
     held.open();
 }
+
+/// The GPU add-on's state is of the type the page reads it as (src/lib/api.ts
+/// `GpuStatus`): with a card and an install under way, whose progress is a
+/// `Progress` with its sizes known or not, and with neither.
+#[test]
+fn the_add_ons_state_is_answered_as_the_page_declares_it() {
+    let status = |progress: Option<Progress>, gpu: Option<GpuInfo>| GpuStatus {
+        supported: true,
+        installed: false,
+        installing: progress.is_some(),
+        progress: progress.map(|p| serde_json::to_value(p).unwrap()),
+        worker: true,
+        gpu,
+        min_free_mb: 1,
+        download_bytes: 1,
+        downloaded_bytes: 1,
+    };
+    let unknown = Progress::step("Downloading the GPU add-on");
+    let known = Progress { total: Some(10), file_size: Some(5), ..unknown };
+    let card = GpuInfo { name: "RTX".into(), total_mb: 8192, free_mb: 4096 };
+    for status in [status(Some(unknown), Some(card.clone())), status(Some(known), Some(card)), status(None, None)] {
+        crate::testkit::api_ts::answers("gpu_status", &status);
+    }
+}

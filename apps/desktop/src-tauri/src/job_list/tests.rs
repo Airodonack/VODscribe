@@ -20,6 +20,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use vodscribe_core::testkit::{Gate, Media, eventually};
 
+use super::{Job, Kind};
+use crate::testkit::api_ts::answers;
 use crate::testkit::{LetGo, Receiver, TestApp};
 
 /// The list as the page first reads it (`list_jobs`).
@@ -485,4 +487,20 @@ fn a_canceled_file_being_received_leaves_the_list_at_once_and_what_came_of_it_go
     let kept: Vec<PathBuf> =
         app.db().vods().unwrap().into_iter().filter_map(|v| v.source_path.map(PathBuf::from)).collect();
     assert_eq!(kept, Vec::<PathBuf>::new(), "added to the library");
+}
+
+/// A job of every kind is of the type the page reads it as (src/lib/api.ts
+/// `Job`), its progress null while it isn't known.
+#[test]
+fn every_kind_of_job_is_answered_as_the_page_declares_it() {
+    let jobs = [Kind::Clip, Kind::Edit, Kind::Erase, Kind::Receive, Kind::Addon].map(|kind| Job {
+        kind,
+        id: 1,
+        label: "Clip at 0:10".into(),
+        running: true,
+        progress: Some(0.5),
+    });
+    let waiting = Job { running: false, progress: None, ..jobs[0].clone() };
+    answers("list_jobs", &jobs);
+    answers("list_jobs", &[waiting]);
 }

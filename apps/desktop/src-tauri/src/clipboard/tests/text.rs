@@ -1,7 +1,10 @@
 //! The text a copy goes by: what the app tells the page of a copy, and the
 //! paste that goes ahead only while the system's clipboard holds that text.
 
+use crate::clipboard::{CopiedSaid, Pasted, Stretch};
 use crate::testkit::TestApp;
+use crate::testkit::api_ts::answers;
+use crate::tests::answers::clips;
 use serde_json::{Value, json};
 
 /// Copies the stretch `start`..`end` of VOD `vod` as Ctrl+C does and writes
@@ -114,4 +117,37 @@ fn a_copy_whose_text_is_empty_is_no_copy() {
     copy(&app, vod, 10.0, 20.0, "");
     assert_eq!(paste(&app, vod, ""), None, "the copy's text was written empty");
     assert!(app.clips(vod).is_empty());
+}
+
+/// What a copy says is of the type the page reads it as (clipboardText.ts
+/// `CopiedSaid`): a clip's and a stretch's, and one with nothing in it,
+/// whose `first` is null.
+#[test]
+fn a_copy_is_answered_as_the_page_declares_it() {
+    let first = Stretch { vod_id: 1, vod_title: "Stream".into(), start: 10.0, end: 20.0 };
+    let clip = CopiedSaid { kind: "clip", title: "One".into(), first: Some(first), pieces: 1, length: 10.0 };
+    let empty = CopiedSaid { kind: "stretch", title: "Two".into(), first: None, pieces: 0, length: 0.0 };
+    answers("copy_items", &[clip, empty]);
+}
+
+/// What a paste answers is of the type the page reads it as (src/lib/api.ts
+/// `Pasted`): on a clip bar, with no edit; on a timeline, with the edit and
+/// the stretch pasted; and null when there's nothing to paste.
+#[test]
+fn a_paste_is_answered_as_the_page_declares_it() {
+    let app = TestApp::new();
+    let edit = app.db().add_edit("Best of").unwrap().id;
+    let view = crate::edits::view(app.handle(), &app.db(), edit).unwrap();
+    let on_bar = Pasted { clips: clips(), found: clips(), view: None, span: None, dropped: 1, refused: 1 };
+    let on_timeline = Pasted {
+        clips: Vec::new(),
+        found: Vec::new(),
+        view: Some(view),
+        span: Some((0.0, 10.0)),
+        dropped: 0,
+        refused: 0,
+    };
+    answers("paste_items", &Some(on_bar));
+    answers("paste_items", &Some(on_timeline));
+    answers("paste_items", &None::<Pasted>);
 }

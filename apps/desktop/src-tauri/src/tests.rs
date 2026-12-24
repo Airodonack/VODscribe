@@ -1,6 +1,7 @@
 //! The specs of the app's root: how it starts and what its window may load.
 
 mod addon;
+pub(crate) mod answers;
 mod resume;
 mod start;
 

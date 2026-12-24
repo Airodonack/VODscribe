@@ -893,3 +893,25 @@ fn deleting_an_edit_is_not_undone() {
     assert_eq!(undo(&app, edit), None);
     assert_eq!(app.invoke("get_edit", json!({ "id": edit })), Err(json!("That edit is gone.")));
 }
+
+/// An edit open in the editor is of the type the page reads it as
+/// (src/lib/api.ts `EditView`), its pieces (`EditPiece`) in a group and not.
+#[test]
+fn an_edit_and_its_pieces_are_answered_as_the_page_declares_them() {
+    let grouped = EditPiece {
+        id: 1,
+        edit_id: 2,
+        vod_id: 1,
+        start: 10.0,
+        end: 20.0,
+        title: "Clip at 0:10".into(),
+        vod_title: "Stream".into(),
+        hole: true,
+        group: Some(edits::GroupOf { id: 3, title: "Intro".into() }),
+    };
+    let alone = EditPiece { group: None, ..grouped.clone() };
+    for edit in crate::tests::answers::edits() {
+        let view = EditView { edit, pieces: vec![grouped.clone(), alone.clone()] };
+        crate::testkit::api_ts::answers("get_edit", &view);
+    }
+}

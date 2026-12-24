@@ -14,7 +14,10 @@ use vodscribe_core::db::{ChatStatus, Vod};
 use vodscribe_core::testkit::sites::{self, TwitchChat};
 use vodscribe_core::testkit::{Net, Reply, eventually};
 
+use crate::chats::ChatOverview;
 use crate::testkit::TestApp;
+use crate::testkit::api_ts::answers;
+use crate::tests::answers::chat_lines;
 
 /// A message of `author`, `time` seconds in, saying `text`.
 fn said(time: f64, author: &str, text: &str) -> ChatMessage {
@@ -866,4 +869,13 @@ fn a_term_cannot_change_the_search_it_is_part_of() {
     has_chat(&app, &vod, &[said(10.0, "ada", "ada or bo"), said(20.0, "bo", "just bo"), said(30.0, "cy", "just ada")]);
     let found = matches(&app, &vod, json!([["ada\" OR \"bo"]]));
     assert_eq!(found, json!([[[id_of(&app, &vod, "ada"), 10.0]]]));
+}
+
+/// What the minimap reads of a chat is of the type the page reads it as
+/// (src/lib/api.ts `ChatOverview`), its events null when they weren't asked for.
+#[test]
+fn a_chats_overview_is_answered_as_the_page_declares_it() {
+    for events in [Some(chat_lines()), None] {
+        answers("chat_overview", &ChatOverview { count: 5, histogram: vec![5, 0], events });
+    }
 }

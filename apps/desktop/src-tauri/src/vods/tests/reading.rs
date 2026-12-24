@@ -4,8 +4,12 @@
 //! APIs on the kit's network (`TestApp::net`).
 
 use crate::testkit::TestApp;
+use crate::testkit::api_ts::answers;
+use crate::vods::{Line, SearchResponse};
 use serde_json::{Value, json};
 use vodscribe_core::chat::{ChatMessage, ChatPart, Kind};
+use vodscribe_core::db::{SearchHit, Source, TextPart};
+use vodscribe_core::query::{Key, Node, QueryInfo, Sources};
 use vodscribe_core::testkit::Reply;
 
 impl TestApp {
@@ -220,4 +224,48 @@ fn a_kick_vod_has_its_quality_levels() {
             { "name": "720p30", "height": 720, "url": format!("{stream}/720p30/playlist.m3u8") },
         ])
     );
+}
+
+/// A transcript's line is of the type the page reads it as (src/lib/api.ts
+/// `Line`), with and without who says it.
+#[test]
+fn a_line_is_answered_as_the_page_declares_it() {
+    let line = |speaker: Option<String>| Line { start: 1.0, end: 2.0, text: "Hello".into(), speaker };
+    answers("transcript", &[line(Some("Ada".into())), line(None)]);
+}
+
+/// What a search answers is of the type the page reads it as (src/lib/api.ts
+/// `SearchResponse`): a hit in what was said and one in chat, and the query
+/// with every kind of `QueryNode` and filter, or empty.
+#[test]
+fn a_search_is_answered_as_the_page_declares_it() {
+    let said = SearchHit {
+        vod_id: 1,
+        source: Source::Speech,
+        id: 1,
+        time: 10.0,
+        end: 11.0,
+        lines: 1,
+        parts: vec![TextPart { text: "hello".into(), hit: true }],
+        author: None,
+        color: None,
+    };
+    let written =
+        SearchHit { source: Source::Chat, author: Some("ada".into()), color: Some("#ff0000".into()), ..said.clone() };
+    let filters = [Key::From, Key::In, Key::Within, Key::After, Key::Before];
+    let mut items = filters.map(|key| Node::Filter { key, value: "1".into() }).to_vec();
+    items.push(Node::Phrase { text: "hello".into(), strict: true, prefix: false });
+    let not = Node::Not { item: Box::new(Node::Or { items: items.clone() }) };
+    items.push(not);
+    let set = QueryInfo {
+        tree: Some(Node::And { items }),
+        within: Some(20.0),
+        from: Some("ada, bo".into()),
+        sources: Some(Sources { audio: true, chat: false }),
+        after: Some(1.0),
+        before: Some(2.0),
+        error: Some("A quote isn't closed.".into()),
+    };
+    answers("search", &SearchResponse { hits: vec![said, written], truncated: true, query: set });
+    answers("search", &SearchResponse { hits: Vec::new(), truncated: false, query: QueryInfo::default() });
 }

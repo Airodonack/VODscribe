@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use vodscribe_core::db::Vod;
 use vodscribe_core::testkit::{Gate, Media, eventually, media};
 
+use crate::testkit::api_ts::answers;
 use crate::testkit::{TestApp, frame_number};
 
 /// The tests' account of the player: none open, then one, as JSON the dump
@@ -828,4 +829,33 @@ fn an_edit_playing_holds_back_only_other_vods_work() {
     assert!(!holds_back(&app, other.id), "a piece added since counts");
     app.invoke("player_pause", json!({})).unwrap();
     assert!(!holds_back(&app, third.id), "nothing waits while it's paused");
+}
+
+/// The player's state is of the type the page reads it as (src/lib/api.ts
+/// `PlayerStatus`), with no frame shown and no frame rate known too, and so
+/// is what an open answers (`PlayerOpened`).
+#[test]
+fn the_players_state_is_answered_as_the_page_declares_it() {
+    let full = Status {
+        seq: 1,
+        time: 10.0,
+        playing: true,
+        running: true,
+        speed: 1.5,
+        shown: Some(10.0),
+        waiting: true,
+        fps: Some(59.94),
+    };
+    for status in [full, Status { shown: None, fps: None, ..full }] {
+        answers("player_play", &status);
+        answers("player_open", &Opened { fps: status.fps, duration: 60.0, status: Some(status) });
+    }
+}
+
+/// An edit's plan is of the type the page reads it as (src/lib/api.ts
+/// `PlayerStretch`): a piece's stretch, and a gap's, with no piece.
+#[test]
+fn an_edits_plan_is_answered_as_the_page_declares_it() {
+    let piece = PlannedStretch { at: 0.0, length: 10.0, piece_id: Some(1), footage: true };
+    answers("player_plan", &[piece, PlannedStretch { piece_id: None, footage: false, ..piece }]);
 }
