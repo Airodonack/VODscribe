@@ -19,21 +19,28 @@ pub struct Segment {
     pub words: Vec<Word>,
 }
 
-/// Merges sub-word tokens into words. Parakeet marks the start of a word with a
-/// leading space; punctuation tokens attach to the preceding word.
+/// Merges sub-word tokens into words. Parakeet marks the start of a word with
+/// a leading space, given as a token of its own before what it has no such
+/// token for: digits, currency signs, some capitals ("in 20" is " in", " ",
+/// "2", "0", and "M1" is " M", "1"). Punctuation tokens attach to the
+/// preceding word.
 pub fn tokens_to_words(tokens: &[String], starts: &[f32], durations: Option<&[f32]>, offset: f64) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
+    // When a space given alone came, till the token it's the space of.
+    let mut space: Option<f64> = None;
     for (i, (token, &start)) in tokens.iter().zip(starts).enumerate() {
         let start = offset + start as f64;
         let end = match durations.and_then(|d| d.get(i)) {
             Some(&d) => start + d as f64,
             None => starts.get(i + 1).map_or(start + 0.1, |&s| offset + s as f64),
         };
-        let starts_word = token.starts_with(' ') || words.is_empty();
         let text = token.trim_start();
         if text.is_empty() {
+            space = space.or(Some(start));
             continue;
         }
+        let starts_word = token.starts_with(' ') || space.is_some() || words.is_empty();
+        let start = space.take().unwrap_or(start);
         match words.last_mut() {
             Some(w) if !starts_word => {
                 w.text.push_str(text);

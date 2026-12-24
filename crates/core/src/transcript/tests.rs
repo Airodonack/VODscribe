@@ -30,6 +30,59 @@ fn a_token_after_a_space_starts_a_word_and_the_rest_join_it() {
     assert_eq!(texts, ["Ask", "not", "whatever"]);
 }
 
+/// `tokens` as the model gives them, joined by `|`, made words.
+fn worded(tokens: &str) -> Vec<String> {
+    let tokens: Vec<String> = tokens.split('|').map(String::from).collect();
+    let starts: Vec<f32> = (0..tokens.len()).map(|i| i as f32 * 0.16).collect();
+    tokens_to_words(&tokens, &starts, None, 0.0).into_iter().map(|w| w.text).collect()
+}
+
+/// Each of `words` with its start and end, in hundredths of a second.
+fn timed(words: &[Word]) -> Vec<(&str, i64, i64)> {
+    let hundredths = |t: f64| (t * 100.0).round() as i64;
+    words.iter().map(|w| (w.text.as_str(), hundredths(w.start), hundredths(w.end))).collect()
+}
+
+/// A number is a word of its own, whatever comes before it, and a name with
+/// a number in it is one word, as the model spaced them (transcript.rs
+/// `tokens_to_words`: "given as a token of its own before what it has no
+/// such token for"). Each is tokens the speech model gave.
+#[test]
+fn a_number_is_a_word_of_its_own_unless_its_said_in_a_name() {
+    let cases = [
+        (" That| was| in| |2|0|1|2|,| about| |2|0| minut|es", "That was in 2012, about 20 minutes"),
+        (" for| tim|ing| |1|,| |2|,| |3|,| |4|,| |5|.| S|eg|ment| |4", "for timing 1, 2, 3, 4, 5. Segment 4"),
+        (" up| by| |2|0|%| and| then| by| |2|.|5|%|.", "up by 20% and then by 2.5%."),
+        (" star|ts| at| |1|.|3|0| and| end|s", "starts at 1.30 and ends"),
+        (" the| |1|9|2|0|s| dur|ing", "the 1920s during"),
+        (" he| is| |6|'|7|.", "he is 6'7."),
+        (" That| will| be| |$|1|0|0|,| ple|ase|.", "That will be $100, please."),
+        (" aus| |Ö|ster|re|ich|,| und", "aus Österreich, und"),
+        (" a| |3|D| model", "a 3D model"),
+        (" an| M|1| ch|ip| and", "an M1 chip and"),
+        (" as| an| M|P|4| and| M|P|3| f|ile|.", "as an MP4 and MP3 file."),
+        (" pla|y|ed| G|T|A| |6| and", "played GTA 6 and"),
+        (" a|sk|ed| G|P|T|-|4| about", "asked GPT-4 about"),
+        // The first words of a chunk of the audio.
+        (" |2|0| le|ft|.", "20 left."),
+    ];
+    for (tokens, said) in cases {
+        assert_eq!(worded(tokens).join(" "), said);
+    }
+    assert_eq!(worded(" ten| or| "), ["ten", "or"], "a space with nothing after it is no word");
+}
+
+/// A number's word begins at the space before it, which the model hears
+/// with it (transcript.rs `tokens_to_words`): the tokens and times it gave
+/// for "comes 5 seconds" in the project's test video.
+#[test]
+fn a_numbers_word_begins_with_its_space() {
+    let tokens = s(&[" com", "es", " ", "5", " sec"]);
+    let words =
+        tokens_to_words(&tokens, &[13.2, 13.28, 13.52, 13.6, 13.84], Some(&[0.08, 0.24, 0.08, 0.24, 0.16]), 0.0);
+    assert_eq!(timed(&words), [("comes", 1320, 1352), ("5", 1352, 1384), ("sec", 1384, 1400)]);
+}
+
 /// Punctuation goes with the word before it (transcript.rs
 /// `tokens_to_words`: "punctuation tokens attach to the preceding word").
 #[test]
