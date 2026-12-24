@@ -336,9 +336,10 @@ export function madeAsWanted(
 async function remade(clip: Clip, vodId?: number): Promise<Clip | null> {
   await settings.load();
   if (clip.status !== "ready" || madeAsWanted(clip, settings.value ?? { clip_format: "mp4" })) return clip;
-  // An edit's clip can hold several pieces, and a range is only its first
-  // one's: rendered again as it is, as one opened in the editor is.
-  if (vodId === undefined) {
+  // An edit's clip can hold several pieces, as can a VOD's changed in the
+  // editor, and a range is only the first one's: rendered again as it is, as
+  // one opened in the editor is.
+  if (vodId === undefined || clip.plain === false) {
     await edits.render(clip.id);
     return { ...clip, status: "cutting", file_path: null };
   }
@@ -893,12 +894,13 @@ export function carry({
   highlight,
   home,
 }: Carry): Promise<void> {
-  // A stretch of the VOD shown is made a clip through its clip bar, as its
-  // footage (a clip's pill, as that clip); another's (an edit's piece)
-  // directly, as a clip that plays just the piece.
+  // A clip's pill is that clip, by its id: another can be of the same
+  // stretch. A stretch of the VOD shown is made a clip through its clip bar,
+  // as its footage; another's (an edit's piece) directly, as a clip that
+  // plays just the piece.
   const make = async (shown: boolean): Promise<Clip | null> => {
-    if (vod.id === clips.vodId)
-      return clip !== undefined ? exportStretch(start, end, shown) : pullStretch(start, end, shown);
+    if (clip !== undefined) return clips.of({ kind: "vod", id: vod.id }, clip);
+    if (vod.id === clips.vodId) return pullStretch(start, end, shown);
     return api.addPieceClip(vod.id, start, end, shown).catch((e) => {
       clips.error = String(e);
       return null;

@@ -213,14 +213,22 @@ test("C on the stretch a changed clip is listed at asks the app for that clip, w
 });
 
 /** Carries `start`..`end` of VOD `vodId` (the one shown) from (100, 100), as an
- *  Alt-drag on its timeline does, `ownPlayer` if it plays from a file here. */
-const carried = (/** @type {number} */ vodId, start = 10, end = 20, ownPlayer = true) =>
+ *  Alt-drag on its timeline does, `ownPlayer` if it plays from a file here; or
+ *  clip `pill` of that stretch, as a drag of its pill does. */
+const carried = (
+  /** @type {number} */ vodId,
+  start = 10,
+  end = 20,
+  ownPlayer = true,
+  /** @type {number | undefined} */ pill = undefined,
+) =>
   carry(
     /** @type {any} */ ({
       vod: { id: vodId, audio_only: true, thumb: null },
       start,
       end,
       ownPlayer,
+      clip: pill,
       from: { left: 0, top: 0, width: 10, height: 10 },
       x: 100,
       y: 100,
@@ -326,4 +334,52 @@ test("stretches dragged from the VOD onto its clip bar are its footage too, C's 
   assert.deepEqual(added, [[5, 10, 20, true]]);
   answer("addClip", changed);
   await pressed;
+});
+
+// dragout.ts `carry`: "A clip's pill is that clip, by its id". Two of one stretch:
+// a pill pasted beside itself, and one of the two changed in the editor.
+test("of two clips of one stretch, the pill dragged out is the one handed over", { timeout: 5000 }, async () => {
+  clips.open(6, false);
+  await settle();
+  const first = { ...clip(12, "ready"), vod_id: 6, start: 10, end: 20, file_path: "/12.mp4", plain: true };
+  const second = { ...first, id: 13, file_path: "/13.mp4", plain: false };
+  answer("listClips", [first, second]);
+  await settle();
+  added.length = dragged.length = 0;
+  const done = carried(6, 10, 20, true, 13);
+  await settle();
+  // Asked for the stretch, the app gives the one listed first there.
+  answer("addClip", first);
+  send({ type: "pointermove", clientX: 0, clientY: 300, buttons: 1 });
+  for (let i = 0; i < 10 && !dragged.length; i++) await settle();
+  assert.deepEqual(dragged, [[13]], "the other clip's file handed over");
+  assert.deepEqual(added, [], "a clip asked for");
+  for (const cb of [...dragEnds]) cb({ drag: 3, delivered: true, failed: null, finished_only: false, receiver: null });
+  send({ type: "pointerup", clientX: 0, clientY: 300, buttons: 0 });
+  await done;
+});
+
+test("a pill carried from a clip bar no longer shown is still its clip", { timeout: 5000 }, async () => {
+  const here = { ...clip(14, "ready"), vod_id: 7, start: 10, end: 20, file_path: "/14.mp4", plain: false };
+  clips.open(7, false);
+  await settle();
+  answer("listClips", [here]);
+  await settle();
+  added.length = dragged.length = 0;
+  // From a site, so its file is seen to only at the window's edge.
+  const done = carried(7, 10, 20, false, 14);
+  clips.open(8, false);
+  await settle();
+  answer("listClips", []);
+  await settle();
+  send({ type: "pointermove", clientX: 0, clientY: 300, buttons: 1 });
+  await settle();
+  answer("addPieceClip", { ...here, id: 15, plain: true });
+  answer("listClips", [here]);
+  for (let i = 0; i < 10 && !dragged.length; i++) await settle();
+  assert.deepEqual(dragged, [[14]], "its stretch made a clip instead");
+  assert.deepEqual(added, [], "a clip asked for");
+  for (const cb of [...dragEnds]) cb({ drag: 4, delivered: true, failed: null, finished_only: false, receiver: null });
+  send({ type: "pointerup", clientX: 0, clientY: 300, buttons: 0 });
+  await done;
 });

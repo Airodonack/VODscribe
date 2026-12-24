@@ -316,6 +316,12 @@ class Clips {
     }
   }
 
+  /** Clip `id` of `doc`'s clip bar as it is now, asked for if that isn't the bar shown; null if it's gone. */
+  async of(doc: Doc, id: number): Promise<Clip | null> {
+    const shown = this.list.find((c) => c.id === id);
+    return shown ?? (await this.#listOf(doc).catch(() => [])).find((c) => c.id === id) ?? null;
+  }
+
   /** Waits, while `still()`, for clip `id`'s file: the clip once made, else null.
    *  A clip of a VOD other than the one shown (`vodId`) is asked for. */
   async ready(id: number, still: () => boolean, vodId?: number): Promise<Clip | null> {

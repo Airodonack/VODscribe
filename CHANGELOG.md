@@ -70,6 +70,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Empty clips are no longer made. A clip or edit from a gap in a .ts recording says there's nothing there.
   - Edit pieces keep their length. A piece ending where a screen recording's picture stood still could run on, its last frame held, before the next one.
   - Dragged clips keep their real format. A clip still being made as you switched between MP4 and MOV could land under the other's name, and DaVinci Resolve could be given an MP4.
+  - Dragging a pill takes that clip. With two clips of the same stretch in a VOD's clip bar, one of them changed in the editor, the later one dragged out gave the other's file.
   - Clips dragged back land where dropped. On a Retina Mac or a scaled Linux screen, one dragged out of the window and back wasn't put where the pointer was.
   - Clips of deleted videos stay. Changing a clip whose video was deleted or moved could replace its file with black and silence; it now says the video is gone and keeps the clip from before.
   - Clips deleted while finishing leave nothing. A clip deleted just as its file was finished kept that file in the library's folder for good.

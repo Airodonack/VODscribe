@@ -722,6 +722,15 @@ test("a clip of an edit's clip bar made as H.264 is rendered again on its next d
   assert.deepEqual(fake.edits.rendered, [], "one made as clips are made now is made again");
 });
 
+test("a clip of a VOD's clip bar changed in the editor is rendered again on its next drag, not cut again", async () => {
+  const h264 = { codec: "h264", quality: "standard" };
+  reset();
+  const changed = madePair(h264).map((c) => ({ ...c, plain: false }));
+  assert.deepEqual(await carriedOutAs(changed, "h265", "standard"), [], "cut again by its first piece's range");
+  assert.deepEqual(fake.edits.rendered, [3, 4]);
+  assert.deepEqual(fake.dragged, [[3, 4]]);
+});
+
 test("an MP4 edit refused to Resolve: the note asks of the edit, and Switch to MOV renders it again", async () => {
   reset();
   const edit = /** @type {import("./api").Edit} */ (/** @type {unknown} */ ({ id: 7, file_path: "/e.mp4" }));
