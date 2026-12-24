@@ -37,7 +37,8 @@ pub enum Queue {
     Video,
     /// Footage downloaded for an edit, by the edit's id.
     Footage,
-    /// The GPU add-on, its one job 0.
+    /// The GPU add-on: its install is job 0, and what a canceled one had
+    /// downloaded, to be deleted, job 1 (the app's setup.rs).
     Addon,
 }
 

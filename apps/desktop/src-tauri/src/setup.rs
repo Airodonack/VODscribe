@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{Manager, State};
 use vodscribe_core::asked::Queue;
-use vodscribe_core::db::Status;
+use vodscribe_core::db::{Db, Status};
 use vodscribe_core::gpu::{self, GpuInfo};
 use vodscribe_core::settings::{ClipCodec, Settings};
 use vodscribe_core::{Progress, deps, model, tools};
@@ -481,6 +481,11 @@ pub(crate) async fn install_gpu_pack(app: AppHandle) -> CmdResult<()> {
     start_addon(&app)
 }
 
+/// In the add-on's queue (`Queue::Addon`), beside its install (0): what a
+/// canceled one had downloaded is to be deleted (`discard_addon`). A quit
+/// while the install was still ending leaves that to the next start.
+const ADDON_CANCELED: i64 = 1;
+
 /// Starts the GPU add-on's install, a job of its own beside the clips'
 /// (listed with the jobs: `job_list`), its place kept in the library
 /// (`Db::keep_place`) for a start after a quit to carry it on (`resume_addon`).
@@ -497,6 +502,7 @@ fn start_addon(app: &AppHandle) -> CmdResult<()> {
             let db = state.db.lock().unwrap();
             if !cancel.load(Ordering::Relaxed) {
                 db.keep_place(Queue::Addon, 0);
+                let _ = db.forget_asked(Queue::Addon, ADDON_CANCELED);
             }
         }
         let result = install_addon(&paths, cancel, |p| report.send(p));
@@ -560,31 +566,48 @@ fn settle_addon(app: &AppHandle, paths: &vodscribe_core::Paths, result: &anyhow:
     }
     #[cfg(test)]
     crate::testkit::addon_settles(app);
-    // Deleted with the library let go: the files are big. A quit meanwhile
-    // finds them gone, or going, as Cancel asked.
     if result.as_ref().is_err_and(vodscribe_core::is_canceled) {
-        let discarded = gpu::discard(&paths.gpu_pack()).and(model::discard(&paths.models(), &model::GPU_MODEL));
-        if let Err(e) = discarded {
-            eprintln!("the GPU add-on's download, canceled: {e:#}");
-        }
+        discard_addon(&state.db, paths);
     }
     let _ = state.db.lock().unwrap().forget_asked(Queue::Addon, 0);
+}
+
+/// Deletes what a canceled install of the add-on had downloaded, with the
+/// library let go: the files are big. Then it's no longer to be deleted
+/// (`ADDON_CANCELED`); what couldn't be, or was still being as the app quit,
+/// goes at the next start (`resume_addon`).
+fn discard_addon(db: &Mutex<Db>, paths: &vodscribe_core::Paths) {
+    match gpu::discard(&paths.gpu_pack()).and(model::discard(&paths.models(), &model::GPU_MODEL)) {
+        Ok(()) => {
+            let _ = db.lock().unwrap().forget_asked(Queue::Addon, ADDON_CANCELED);
+        }
+        Err(e) => eprintln!("the GPU add-on's download, canceled: {e:#}"),
+    }
 }
 
 /// At start: the GPU add-on's install a quit stopped carries on, if it was
 /// under way (its place is in the library), there's a pack for this
 /// platform, and the pack or its model is still missing; otherwise its
-/// place goes (`Db::ordered_as_asked`).
+/// place goes (`Db::ordered_as_asked`). What one canceled before the app quit
+/// had is deleted (`discard_addon`).
 pub(crate) fn resume_addon(app: &AppHandle) {
     let state = app.state::<AppState>();
     let pack = state.paths.gpu_pack();
     let missing = !gpu::is_installed(&pack) || !model::is_installed(&state.paths.gpu_model_dir(), &model::GPU_MODEL);
-    let resumed = {
+    let left = {
         let db = state.db.lock().unwrap();
-        let wanted = gpu::supported(&pack) && missing && db.is_asked(Queue::Addon, 0).unwrap_or(false);
-        db.ordered_as_asked(Queue::Addon, if wanted { vec![0] } else { Vec::new() }, |&job| job)
+        let asked = |job| db.is_asked(Queue::Addon, job).unwrap_or(false);
+        let wanted = gpu::supported(&pack) && missing && asked(0);
+        let mut left = if wanted { vec![0] } else { Vec::new() };
+        if asked(ADDON_CANCELED) {
+            left.push(ADDON_CANCELED);
+        }
+        db.ordered_as_asked(Queue::Addon, left, |&job| job)
     };
-    if !resumed.is_empty()
+    if left.contains(&ADDON_CANCELED) {
+        discard_addon(&state.db, &state.paths);
+    }
+    if left.contains(&0)
         && let Err(e) = start_addon(app)
     {
         eprintln!("the GPU add-on's download couldn't carry on: {e}");
@@ -608,12 +631,17 @@ pub(crate) async fn cancel_gpu_install(state: State<'_, AppState>) -> CmdResult<
 /// Cancels the GPU add-on's install, from Settings or the list of jobs: its
 /// place in the library goes at once, not as the install ends, which can be
 /// a while (a large file being unpacked, then what it had being deleted). A
-/// quit meanwhile would have the next start carry it on (`resume_addon`).
-/// Under the library's lock, as its place is kept (`start_addon`).
+/// quit meanwhile would have the next start carry it on (`resume_addon`);
+/// kept in its place is that what it had is to go (`ADDON_CANCELED`). Not
+/// with none under way: a failed one's stays, for asking again to carry on
+/// from. Under the library's lock, as its place is kept (`start_addon`).
 pub(crate) fn cancel_addon(state: &AppState) {
     let db = state.db.lock().unwrap();
     state.gpu.cancel();
     let _ = db.forget_asked(Queue::Addon, 0);
+    if state.gpu.installing() {
+        db.keep_place(Queue::Addon, ADDON_CANCELED);
+    }
 }
 
 /// Removes the GPU add-on, or what an install that failed left of it. Not

@@ -194,7 +194,10 @@ fn removing_the_addon_deletes_what_its_install_had() {
 /// add-on isn't downloaded again at the next start: it's no longer asked for
 /// from the moment Cancel is pressed, in the list of jobs or in Settings
 /// (setup.rs `cancel_addon`: "its place in the library goes at once";
-/// CHANGELOG.md, 0.7.4: "It shows in the jobs list with Cancel.").
+/// CHANGELOG.md, 0.7.4: "It shows in the jobs list with Cancel."). What it
+/// had, not deleted yet, is as the next start begins (setup.rs
+/// `discard_addon`: "what couldn't be, or was still being as the app quit,
+/// goes at the next start").
 #[test]
 fn an_addon_canceled_then_a_quit_before_it_ended_is_not_downloaded_again() {
     for (cancel, args) in [("cancel_job", json!({ "kind": "addon", "id": 0 })), ("cancel_gpu_install", json!({}))] {
@@ -211,11 +214,20 @@ fn an_addon_canceled_then_a_quit_before_it_ended_is_not_downloaded_again() {
         // Let go of once the library's writes are stopped, as the process
         // ends (`TestApp::holds_addon_ends`).
         let folder = app.quit();
+        // As the process's end leaves it: its files there still. (The kit's
+        // waits for the install's thread, which deleted them.)
+        let paths = folder.paths();
+        let left = [gpu::staging_dir(&paths.gpu_pack()), paths.models().join(format!(".{}.partial", GPU_MODEL.id))];
+        for folder in &left {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("part-1.download"), "what it had").unwrap();
+        }
         let recorded = Mutex::new(None);
         let app = TestApp::on_with(folder, |fakes| {
             *recorded.lock().unwrap() = Some(fakes.net.records(&host(&addon)));
             addon.served_by(fakes.net);
         });
+        assert!(left.iter().all(|folder| !folder.exists()), "{cancel}: what it had was kept");
         assert!(!app.state().gpu.running(), "{cancel}: a canceled install started again");
         assert!(addon_job(&app).is_none(), "{cancel}");
         let recorded = recorded.lock().unwrap().take().unwrap();
