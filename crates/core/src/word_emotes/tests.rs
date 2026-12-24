@@ -604,6 +604,7 @@ fn every_emotes_image_is_on_its_providers_cdn() {
 #[test]
 #[ignore = "network"]
 fn fetches_real_channels() {
+    let _for_real = crate::testkit::net::for_real();
     let dir = crate::TempDir::new("word-emotes-live");
     for info in [
         vod("twitch", "2899842479", "https://www.twitch.tv/videos/2899842479"),

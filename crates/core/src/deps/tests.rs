@@ -27,6 +27,7 @@ fn every_platform_we_build_for_has_both() {
 #[test]
 #[ignore]
 fn installs_the_pinned_programs() {
+    let _for_real = crate::testkit::net::for_real();
     let dir = PathBuf::from(std::env::var("VODSCRIBE_TEST_BIN_DIR").expect("set VODSCRIBE_TEST_BIN_DIR"));
     let never = AtomicBool::new(false);
     for dep in [ffmpeg().unwrap(), deno().unwrap()] {

@@ -25,6 +25,7 @@ fn batch_follows_free_vram() {
 #[test]
 #[ignore]
 fn installs_the_pinned_pack() {
+    let _for_real = crate::testkit::net::for_real();
     let dir = PathBuf::from(std::env::var("VODSCRIBE_TEST_PACK_DIR").expect("set VODSCRIBE_TEST_PACK_DIR"));
     let mut last = 0;
     install(&dir, &AtomicBool::new(false), |p| {

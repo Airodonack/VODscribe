@@ -2,6 +2,7 @@
 //! against the real one where it's installed), and the helpers leave the
 //! library as the app would.
 
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
@@ -938,7 +939,7 @@ fn a_host_a_test_names_resolves_where_it_says() {
     assert!(net::is_not_public(&refused), "{refused:#}");
     assert_eq!(super::net::resolve("kit-router.example").unwrap().unwrap(), [super::net::LOCAL]);
     drop(net);
-    assert!(super::net::resolve("kit-router.example").is_none(), "gone with its test");
+    assert!(super::net::resolve("kit-router.example").unwrap().is_err(), "gone with its test, and not looked up");
 }
 
 /// A request made with the HTTP client (`net::agent`), as Kick's API and
@@ -1027,6 +1028,51 @@ fn a_link_that_cant_be_reached_fails_to_connect() {
     let asked = net::agent().get("https://kit-away.example/x").call();
     assert!(matches!(asked, Err(ureq::Error::HostNotFound)), "{asked:?}");
     assert_eq!(net::get_bytes("https://kit-away.example/here", 100, &no).unwrap(), b"all of it");
+}
+
+/// A request no test answers reaches no site, one the app knows or any other: one that outlives its test finds the
+/// test's network gone, and is refused. The next test to answer the link is asked, whatever came before (net.rs
+/// `refused`).
+#[test]
+fn a_request_that_outlives_its_test_reaches_no_site() {
+    let link = "https://kit-left-behind.example/x";
+    let no = AtomicBool::new(false);
+    let net = Net::new();
+    net.public("kit-left-behind.example");
+    assert!(matches!(net::agent().get(link).call(), Err(ureq::Error::StatusCode(404))));
+    drop(net);
+    for link in [link, "https://web.kick.com/kit-left-behind", "https://gql.twitch.tv/kit-left-behind"] {
+        let asked = net::agent().get(link).call();
+        assert!(matches!(&asked, Err(ureq::Error::Io(e)) if e.to_string().contains("no test answers")), "{asked:?}");
+        let error = net::get_bytes(link, 100, &no).unwrap_err();
+        assert!(fetch::is_offline(&error), "{error:#}");
+    }
+    let net = Net::new();
+    net.serves(link, "the next test's");
+    assert_eq!(net::agent().get(link).call().unwrap().body_mut().read_to_string().unwrap(), "the next test's");
+}
+
+/// A connection the fake didn't make isn't kept for a request it answers: the client keeps one by its host alone
+/// (net.rs `Outside`). To a server on this computer, which a test may have.
+#[test]
+fn a_connection_to_a_server_is_not_used_for_a_link_a_test_answers() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let link = format!("http://{}/x", server.local_addr().unwrap());
+    // Answers every request on its one connection, which it keeps open.
+    std::thread::spawn(move || {
+        let mut connection = server.accept().unwrap().0;
+        let mut request = [0; 4096];
+        while connection.read(&mut request).is_ok_and(|n| n > 0) {
+            if connection.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nserver").is_err() {
+                return;
+            }
+        }
+    });
+    let read = || net::agent().get(&link).call().unwrap().body_mut().read_to_string().unwrap();
+    assert_eq!(read(), "server");
+    let net = Net::new();
+    net.serves(&link, "a test's");
+    assert_eq!(read(), "a test's");
 }
 
 fn a_video(platform: &str, id: &str, url: &str, duration: f64) -> fetch::VodInfo {

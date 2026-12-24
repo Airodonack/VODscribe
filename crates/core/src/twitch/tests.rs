@@ -124,6 +124,7 @@ fn a_vods_channel_is_the_login_twitch_names_for_its_number() {
 #[test]
 #[ignore = "network"]
 fn twitch_vod_channel_live() {
+    let _for_real = crate::testkit::net::for_real();
     let id = std::env::var("VOD").unwrap_or_else(|_| "2901646294".into());
     eprintln!("{}", vod_channel(&id, &AtomicBool::new(false)).unwrap());
 }
@@ -132,6 +133,7 @@ fn twitch_vod_channel_live() {
 #[test]
 #[ignore = "network"]
 fn twitch_clip_live() {
+    let _for_real = crate::testkit::net::for_real();
     let slug = std::env::var("CLIP").unwrap_or_else(|_| "CoweringRudeDiamondMikeHogu-somPr5Um-WHGc4ga".into());
     eprintln!("{:?}", clip(&slug).unwrap());
     let url = clip_video(&slug).unwrap();
@@ -143,6 +145,7 @@ fn twitch_clip_live() {
 #[test]
 #[ignore = "network"]
 fn twitch_clip_chat_live() {
+    let _for_real = crate::testkit::net::for_real();
     let slug = std::env::var("CLIP").expect("CLIP: a recent clip's slug");
     let info = crate::fetch::VodInfo {
         platform: "twitch".into(),

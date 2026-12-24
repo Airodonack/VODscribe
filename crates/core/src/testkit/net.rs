@@ -16,10 +16,12 @@
 //!
 //! A host a test names (`public`, `local`) is the fake's while the test
 //! holds its `Net`: a request to it that nothing answers gets 404, as a site
-//! answers for a page it doesn't have, and never reaches the network. Any
-//! other link no test answers goes to the network as before.
+//! answers for a page it doesn't have. Any other link no test answers is
+//! refused, but on this computer (`refused`), so nothing reaches the network
+//! unless a test asks a site for real (`for_real`).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -71,6 +73,40 @@ pub const SITES: &[&str] = &[
     "files.pythonhosted.org",
     "ffmpeg.martin-riedl.de",
 ];
+
+/// How many tests ask sites for real now (`for_real`).
+static FOR_REAL: AtomicUsize = AtomicUsize::new(0);
+
+/// Lets requests no test answers out to the network till it's dropped: for a
+/// test that asks a site on purpose (`--ignored`, named `…_live`), run alone.
+#[must_use]
+pub fn for_real() -> ForReal {
+    FOR_REAL.fetch_add(1, Ordering::Relaxed);
+    ForReal(())
+}
+
+/// A test asking sites for real (`for_real`).
+pub struct ForReal(());
+
+impl Drop for ForReal {
+    fn drop(&mut self) {
+        FOR_REAL.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Why a request to `host` that no test answers goes no further. None for
+/// this computer, where a test may have a server, and for a test that asks
+/// sites for real. A request can outlive its test (one a stop left to end by
+/// itself), whose network is gone by then: the site it asked would be the
+/// real one.
+fn refused(host: &str) -> Option<std::io::Error> {
+    let here = host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if here || FOR_REAL.load(Ordering::Relaxed) > 0 {
+        return None;
+    }
+    let why = format!("no test answers {host}, nor asks it for real (testkit::net)");
+    Some(std::io::Error::new(std::io::ErrorKind::ConnectionRefused, why))
+}
 
 static RULES: Mutex<Vec<Rule>> = Mutex::new(Vec::new());
 
@@ -197,8 +233,8 @@ pub struct Net {
 
 impl Net {
     pub fn new() -> Self {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-        Net { owner: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        Net { owner: NEXT.fetch_add(1, Ordering::Relaxed) }
     }
 
     fn add(&self, what: What) -> &Self {
@@ -364,13 +400,15 @@ fn host_of(url: &str) -> String {
     host.to_ascii_lowercase()
 }
 
-/// Where `host` resolves, if a test says (`net::public_url`'s lookup).
+/// Where `host` resolves, if a test says (`net::public_url`'s lookup); it
+/// isn't looked up where a request to it would be refused (`refused`).
 pub(crate) fn resolve(host: &str) -> Option<std::io::Result<Vec<IpAddr>>> {
     let host = host.to_ascii_lowercase();
-    rules().iter().find_map(|r| match &r.what {
+    let said = rules().iter().find_map(|r| match &r.what {
         What::Host(h, ip) if *h == host => Some(Ok(vec![*ip])),
         _ => None,
-    })
+    });
+    said.or_else(|| refused(&host).map(Err))
 }
 
 /// Whether a request to `url` is the fake's: its host is one a test names,
@@ -517,7 +555,7 @@ pub(crate) fn answer(url: &str, headers: &[(String, String)]) -> Option<Result<A
 }
 
 /// The HTTP clients' connections (`net::agent`): to the fake for a link
-/// that's the fake's, else to the network as before (ureq's own).
+/// that's the fake's, else ureq's own, where they aren't `refused`.
 #[derive(Debug, Default)]
 pub struct Connector(DefaultConnector);
 
@@ -526,8 +564,13 @@ impl ureq::unversioned::transport::Connector for Connector {
 
     fn connect(&self, details: &ConnectionDetails, chained: Option<()>) -> Result<Option<Self::Out>, ureq::Error> {
         let uri = details.uri;
-        if !faked(&uri.to_string()) {
-            return self.0.connect(details, chained);
+        let url = uri.to_string();
+        if !faked(&url) {
+            if let Some(why) = refused(&host_of(&url)) {
+                return Err(ureq::Error::Io(why));
+            }
+            let outside = self.0.connect(details, chained)?;
+            return Ok(outside.map(|connection| Box::new(Outside(connection)) as Self::Out));
         }
         let authority = uri.authority().map_or("", |a| a.as_str());
         let origin = format!("{}://{authority}", uri.scheme_str().unwrap_or("https"));
@@ -545,7 +588,7 @@ impl ureq::unversioned::transport::Connector for Connector {
 }
 
 /// The HTTP clients' lookups (`net::agent`): none for a link that's the
-/// fake's, else the system's as before (ureq's own).
+/// fake's, else the system's (ureq's own), where they aren't `refused`.
 #[derive(Debug, Default)]
 pub struct Resolver(DefaultResolver);
 
@@ -556,15 +599,46 @@ impl ureq::unversioned::resolver::Resolver for Resolver {
         config: &ureq::config::Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        if !faked(&uri.to_string()) {
-            return self.0.resolve(uri, config, timeout);
+        let url = uri.to_string();
+        if !faked(&url) {
+            return refused(&host_of(&url))
+                .map_or_else(|| self.0.resolve(uri, config, timeout), |why| Err(ureq::Error::Io(why)));
         }
-        if away(&uri.to_string()) {
+        if away(&url) {
             return Err(ureq::Error::HostNotFound);
         }
         let mut addrs = self.empty();
         addrs.push(SocketAddr::new(PUBLIC, uri.port_u16().unwrap_or(443)));
         Ok(addrs)
+    }
+}
+
+/// A connection the fake didn't make. The client keeps one it's done with for
+/// the next request to its host, without asking `Connector` again, so a
+/// request a test answers would go out on it: it's kept only for a test that
+/// asks sites for real, and while no test has a network of its own.
+#[derive(Debug)]
+struct Outside(Box<dyn Transport>);
+
+impl Transport for Outside {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.0.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.0.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        self.0.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        FOR_REAL.load(Ordering::Relaxed) > 0 && rules().is_empty() && self.0.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.0.is_tls()
     }
 }
 

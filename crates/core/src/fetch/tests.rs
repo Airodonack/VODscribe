@@ -960,6 +960,7 @@ fn kick_streams_only_from_kick() {
 #[test]
 #[ignore = "network"]
 fn keeps_videos_live() {
+    let _for_real = crate::testkit::net::for_real();
     let bin = std::env::var("VODSCRIBE_BIN").expect("VODSCRIBE_BIN: the folder with yt-dlp");
     let yt_dlp = crate::tools::find_yt_dlp(Path::new(&bin)).expect("yt-dlp");
     let ffmpeg = crate::tools::find_ffmpeg(Path::new(&bin)).expect("ffmpeg");
@@ -991,6 +992,7 @@ fn keeps_videos_live() {
 #[test]
 #[ignore = "network"]
 fn kick_vod_live() {
+    let _for_real = crate::testkit::net::for_real();
     let bin = std::env::var("VODSCRIBE_BIN").expect("VODSCRIBE_BIN: the folder with yt-dlp");
     let yt_dlp = crate::tools::find_yt_dlp(Path::new(&bin)).expect("yt-dlp");
     let dir = crate::TempDir::new("kick-live");

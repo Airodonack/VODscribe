@@ -216,7 +216,7 @@ pub(crate) fn client(config: ureq::config::Config) -> ureq::Agent {
 
 /// An HTTP client with `config`; in a test build, a request that's the
 /// test's is answered by the fake network (`testkit::net`), and any other
-/// goes to the network.
+/// is refused, but to this computer or for a test that asks sites for real.
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) fn client(config: ureq::config::Config) -> ureq::Agent {
     ureq::Agent::with_parts(config, crate::testkit::net::Connector::default(), crate::testkit::net::Resolver::default())

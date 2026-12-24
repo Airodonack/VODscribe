@@ -1672,6 +1672,7 @@ fn a_file_being_written_is_read_a_whole_line_at_a_time() {
 #[test]
 #[ignore = "network"]
 fn youtube_chat_live() {
+    let _for_real = crate::testkit::net::for_real();
     let bin = std::env::var("VODSCRIBE_BIN").expect("VODSCRIBE_BIN: the folder with yt-dlp");
     let yt_dlp = crate::tools::find_yt_dlp(Path::new(&bin)).expect("yt-dlp");
     let work = crate::TempDir::new("youtube-chat-live");
@@ -1706,6 +1707,7 @@ fn youtube_chat_live() {
 #[test]
 #[ignore = "network"]
 fn chat_slices_live() {
+    let _for_real = crate::testkit::net::for_real();
     use std::time::{Duration, Instant};
     let twitch = std::env::var("TWITCH_ID").unwrap_or_else(|_| "2862677806".into());
     let cheermotes = Cheermotes::for_video(&twitch, &AtomicBool::new(false), &twitch_gql);

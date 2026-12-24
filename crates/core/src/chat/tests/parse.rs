@@ -351,6 +351,7 @@ fn without_twitchs_list_the_built_in_cheermotes_count() {
 #[test]
 #[ignore = "network"]
 fn fetches_twitchs_cheermotes() {
+    let _for_real = crate::testkit::net::for_real();
     let names = Cheermotes::for_video("2899842479", &AtomicBool::new(false), &twitch_gql);
     let fetched = names.0.len() - Cheermotes::builtin().0.len();
     eprintln!("{} cheermote names, {fetched} more than built in", names.0.len());

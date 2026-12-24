@@ -1652,6 +1652,7 @@ fn a_stretch_whose_section_fails_never_downloads_the_video() {
 #[test]
 #[ignore = "network"]
 fn a_twitch_stretch_downloads_as_a_section_live() {
+    let _for_real = crate::testkit::net::for_real();
     let bin = std::env::var("VODSCRIBE_BIN").expect("VODSCRIBE_BIN: the folder with yt-dlp");
     let yt_dlp = tools::find_yt_dlp(Path::new(&bin)).expect("yt-dlp");
     let ffmpeg = tools::find_ffmpeg(Path::new(&bin)).expect("ffmpeg");

@@ -169,6 +169,7 @@ fn a_read_that_failed_is_told_from_a_damaged_files_end() {
 #[test]
 #[ignore]
 fn installs_verified_yt_dlp() {
+    let _for_real = crate::testkit::net::for_real();
     let dir = PathBuf::from(std::env::var("VODSCRIBE_TEST_BIN_DIR").expect("set VODSCRIBE_TEST_BIN_DIR"));
     let (path, changed) = install_yt_dlp(&dir, &AtomicBool::new(false), |_| {}).unwrap();
     assert!(changed && path.is_file());

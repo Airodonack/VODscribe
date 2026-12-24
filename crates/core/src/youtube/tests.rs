@@ -170,6 +170,7 @@ fn a_youtube_channel_with_no_plain_handle_is_refreshed_through_yt_dlp() {
 #[test]
 #[ignore = "network"]
 fn youtube_channel_live() {
+    let _for_real = crate::testkit::net::for_real();
     let id = std::env::var("VIDEO").unwrap_or_else(|_| "noa29qsTc4g".into());
     eprintln!("{:?}", channel(&id, &AtomicBool::new(false)).unwrap());
 }
