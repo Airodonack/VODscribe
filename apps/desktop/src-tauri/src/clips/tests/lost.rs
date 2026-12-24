@@ -1,8 +1,9 @@
 //! Clips of a video that's gone: one on this computer deleted or moved, a
-//! VOD deleted with its video, a kept stretch without its file. Such a clip
-//! isn't made again as black and silence: it's refused and keeps the file it
-//! had, which may be the last copy of that moment (app `edits.rs` `settled`,
-//! for clips cut and rendered alike), and says what there is to do. An edit
+//! VOD deleted with its video, a kept stretch without its file, a VOD its
+//! site no longer has. Such a clip isn't made again as black and silence:
+//! it's refused and keeps the file it had, which may be the last copy of that
+//! moment (app `edits.rs` `settled`, for clips cut and rendered alike), and
+//! says what there is to do. An edit
 //! renders black there (edits/tests/render.rs
 //! `an_edit_with_a_piece_whose_file_was_deleted_still_renders`).
 
@@ -201,6 +202,80 @@ fn a_clip_left_waiting_by_a_quit_keeps_its_file_when_its_video_is_gone() {
     }
     let next = TestApp::on(app.kill());
     refused(&next.made(clip.id), &clip, DAY_3_GONE);
+}
+
+/// `vod`'s site no longer has it, and what was downloaded of it is gone, as
+/// it goes an hour after its last use (footage.rs `UNUSED_FOR`).
+fn gone_from_its_site(app: &TestApp, vod: &Vod) {
+    std::fs::remove_dir_all(app.paths().source_footage()).unwrap();
+    app.yt_dlp.refuses(&vod.info.url);
+}
+
+/// Asked for again once clips are made in another format, a clip whose VOD
+/// its site no longer has is ready with the file it has, which plays what it
+/// is, cut or rendered: by C on its stretch (`add_clip`), and by a drag of
+/// its pill, which has it made again at its own range (dragout.ts `remade`).
+/// It failed, and couldn't be dragged any more.
+#[test]
+fn a_clip_of_a_vod_gone_from_its_site_keeps_its_file_in_the_format_before() {
+    let mut wrong = Vec::new();
+    for (how, pieces) in [("C", 1), ("a drag", 1), ("C", 2), ("a drag", 2)] {
+        let app = TestApp::new();
+        let vod = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+        let mut clip = app.make_clip(vod.id, "0:10", "0:20");
+        if pieces == 2 {
+            let more = json!({ "editId": clip.id, "vodId": vod.id, "start": 50.0, "end": 55.0 });
+            app.invoke("add_range_to_edit", more).unwrap();
+            clip = app.made(clip.id);
+        }
+        assert_eq!((clip.status, clip.error.as_deref()), (ClipStatus::Ready, None));
+        gone_from_its_site(&app, &vod);
+        app.invoke("set_settings", json!({ "settings": { "clip_codec": "prores" } })).unwrap();
+        if how == "C" {
+            assert_eq!(app.add_clip(vod.id, "0:10", "0:20").unwrap().id, clip.id);
+        } else {
+            app.invoke("set_clip_range", json!({ "id": clip.id, "start": clip.start, "end": clip.end })).unwrap();
+        }
+        let now = app.made(clip.id);
+        if (now.status, &now.file_path) != (ClipStatus::Ready, &clip.file_path) {
+            wrong.push(format!("{how}, pieces {pieces}: {:?}, {:?}", now.status, now.error));
+            continue;
+        }
+        as_before(&now, &clip);
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// The same of a clip on an edit's clip bar, clipped again there
+/// (`add_edit_clip`).
+#[test]
+fn an_edit_s_clip_of_a_vod_gone_from_its_site_keeps_its_file_in_the_format_before() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0), (vod.id, 80.0, 90.0)]);
+    let clip_again = || {
+        let clip = app.invoke("add_edit_clip", json!({ "editId": edit, "from": 5.0, "to": 15.0 })).unwrap();
+        app.made(clip["id"].as_i64().unwrap())
+    };
+    let clip = clip_again();
+    assert_eq!((clip.status, clip.error.as_deref()), (ClipStatus::Ready, None));
+    gone_from_its_site(&app, &vod);
+    app.invoke("set_settings", json!({ "settings": { "clip_codec": "prores" } })).unwrap();
+    as_before(&clip_again(), &clip);
+}
+
+/// Changed since, such a clip says why it can't be made, and keeps the file
+/// of what it was: that no longer plays what it is.
+#[test]
+fn a_clip_resized_once_its_site_no_longer_has_its_vod_fails_and_keeps_its_file() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    gone_from_its_site(&app, &vod);
+    app.invoke("set_clip_range", json!({ "id": clip.id, "start": 5.0, "end": 25.0 })).unwrap();
+    let now = app.made(clip.id);
+    let why = now.error.clone().expect("nothing said");
+    refused(&now, &clip, &why);
 }
 
 /// A clip of 0:00 to 0:08 of an edit of "A talk", a site's VOD, on the

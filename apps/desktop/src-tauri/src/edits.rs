@@ -104,9 +104,9 @@ pub(crate) fn missing(app: &AppHandle, db: &Db, pieces: &[EditPiece]) -> Vec<(i6
 /// isn't made again. Nor is one with a piece whose video is gone (`refusal`):
 /// a file of it would be black there, in place of one that may be the last
 /// copy of what was. It fails, saying so, and keeps the file it has; if that
-/// plays what the clip does now (only its name or its chapters changed, or
-/// how clips are made: `Db::still_plays`), it's as good as it can be, and
-/// the clip is ready with it.
+/// will do (`its_file_will_do`), it's as good as it can be, and the clip is
+/// ready with it. So is one whose video turns out not to be had once it's
+/// asked of its site, as it's made (`clips::cut`, `render_edit`).
 pub(crate) fn settled(app: &AppHandle, id: i64) -> Result<bool> {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
@@ -120,7 +120,7 @@ pub(crate) fn settled(app: &AppHandle, id: i64) -> Result<bool> {
         return ready();
     }
     let Some(why) = refusal(app, &db, &db.edit_pieces(id)?, has_file(&edit))? else { return Ok(false) };
-    if has_file(&edit) && db.still_plays(id)? {
+    if its_file_will_do(&db, id)? {
         return ready();
     }
     failed(app, &db, id, &anyhow::Error::msg(why))?;
@@ -131,6 +131,14 @@ pub(crate) fn settled(app: &AppHandle, id: i64) -> Result<bool> {
 /// Whether `edit`'s file, one made of it as it is or was, is there.
 fn has_file(edit: &Edit) -> bool {
     edit.file_path.as_deref().is_some_and(|p| Path::new(p).is_file())
+}
+
+/// Whether clip `id`, which can't be made again, has a file that will do: it's
+/// there, and plays what the clip does now (only its name or its chapters
+/// changed, or how clips are made: `Db::still_plays`).
+pub(crate) fn its_file_will_do(db: &Db, id: i64) -> Result<bool> {
+    let file = db.clip(id)?.and_then(|c| c.file_path);
+    Ok(file.is_some_and(|p| Path::new(&p).is_file()) && db.still_plays(id)?)
 }
 
 /// Why a clip of a clip bar can't be made of `pieces`, its own, if it can't:
@@ -200,6 +208,7 @@ pub(crate) fn video_back(app: &AppHandle, db: &Db, clip: &vodscribe_core::db::Cl
 pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result<()> {
     let state = app.state::<AppState>();
     let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).context(crate::worker::NO_FFMPEG);
+    let mut unfetched = false;
     let prepared = (|| {
         // Sound alone if every piece's VOD is, named for the format clips are
         // made in; a hole (its video gone) adds no picture.
@@ -228,7 +237,7 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
             let Some(ask) = lacks else { break (db, pieces) };
             drop(db);
             let (vod_id, start, end) = ask;
-            crate::footage::ensure(app, vod_id, start, end, stop, &|_| {})?;
+            crate::footage::ensure(app, vod_id, start, end, stop, &|_| {}).inspect_err(|_| unfetched = true)?;
             fetched.push(ask);
         };
         let edit = db.edit(id, made_now(app))?.context("That edit is gone.")?;
@@ -258,6 +267,9 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
             let db = state.db.lock().unwrap();
             if vodscribe_core::is_canceled(&e) {
                 unasked(app, &db, id)?;
+            } else if unfetched && keeps_file(app, &db, id)? {
+                eprintln!("clip {id} keeps the file it has: {e:#}");
+                db.set_edit_render(id, ClipStatus::Ready, None, None, None)?;
             } else {
                 failed(app, &db, id, &e)?;
             }
@@ -338,6 +350,15 @@ pub(crate) fn unasked(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
         && db.edit(id, ClipEncoding::default())?.is_some_and(|e| e.file_path.is_some());
     let status = if rendered { ClipStatus::Ready } else { ClipStatus::Waiting };
     db.set_edit_render(id, status, None, None, None)
+}
+
+/// Whether `id`, whose footage couldn't be downloaded as it was rendered, is
+/// ready with the file it has, as `clips::cut` leaves a clip: one of a clip
+/// bar, not asked again since, whose file will do. An edit, rendered only when
+/// asked, says why it wasn't.
+fn keeps_file(app: &AppHandle, db: &Db, id: i64) -> Result<bool> {
+    let waits = app.state::<AppState>().clips.is_waiting(id);
+    Ok(!waits && db.is_snippet(id)? == Some(true) && its_file_will_do(db, id)?)
 }
 
 /// Edit `id`'s render failed with `e`: it says so, unless it's been asked

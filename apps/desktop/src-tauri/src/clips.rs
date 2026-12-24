@@ -982,13 +982,15 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
             crate::job_list::progressed(app, id, progress);
         }
     };
+    let mut unfetched = false;
     let result = (|| {
         // Its footage downloaded first, if it isn't here: the bulk of the time,
         // so most of the progress.
         let (source, cut_from) = match source {
             Some(source) => (source, 0.0),
             None => {
-                crate::footage::ensure_once_in(app, vod.id, range.0, range.1, stop, &|p| report(p * 0.8))?;
+                crate::footage::ensure_once_in(app, vod.id, range.0, range.1, stop, &|p| report(p * 0.8))
+                    .inspect_err(|_| unfetched = true)?;
                 let db = state.db.lock().unwrap();
                 let source = crate::footage::find(app, &db, vod.id, range.0, range.1);
                 (source.context("Its footage didn't download.")?, 0.8)
@@ -1034,6 +1036,12 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
         // Stopped: moved (it's queued again) or deleted. Or failed, and
         // asked for again since: it's waiting for that make.
         Err(e) if vodscribe_core::is_canceled(e) || state.clips.is_waiting(id) => false,
+        // Its footage couldn't be downloaded (its site no longer has the VOD,
+        // or there's no network): ready with the file it has, if that will do.
+        Err(e) if unfetched && crate::edits::its_file_will_do(&db, id)? => {
+            eprintln!("clip {id} keeps the file it has: {e:#}");
+            db.set_clip_file(id, range.0, range.1, ClipStatus::Ready, None, None)?
+        }
         Err(e) => db.set_clip_file(id, range.0, range.1, ClipStatus::Error, None, Some(&format!("{e:#}")))?,
     };
     if result.is_ok() && !recorded {
