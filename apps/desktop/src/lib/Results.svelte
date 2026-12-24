@@ -128,7 +128,7 @@
       {#if !scope}
         <h2>
           {#if group.vod}<span class="platform {group.vod.platform}"></span>{/if}
-          <span class="title">{group.vod?.title ?? "Removed VOD"}</span>
+          <span class="title" title={group.vod?.title}>{group.vod?.title ?? "Removed VOD"}</span>
           <span class="n muted">{group.hits.length}</span>
         </h2>
       {/if}

@@ -8,9 +8,7 @@
   {@const shown = toast.shown}
   <div class="toast" class:error={shown.error} role={shown.error ? "alert" : "status"}>
     {#if shown.error}<Icon name="warning" size={14} />{/if}
-    <span class="message" class:error-text={shown.error} title={shown.error ? shown.message : undefined}
-      >{shown.message}</span
-    >
+    <span class="message" class:error-text={shown.error} title={shown.message}>{shown.message}</span>
     {#if shown.action}
       <button
         class="act"

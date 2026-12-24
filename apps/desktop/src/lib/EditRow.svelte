@@ -84,7 +84,8 @@
     {#if edit.length}<span class="duration">{formatTime(edit.length)}</span>{/if}
   </span>
   <span class="text">
-    <span class="title">{edit.title}</span>
+    <!-- A clip carried over the row: the row's own words, on dropping it. -->
+    <span class="title" title={clips.carryingAny ? undefined : edit.title}>{edit.title}</span>
     <span class="meta muted" class:bad={edit.status === "error"}>
       <span class="kind">Edit</span><span class="sep">·</span>{meta}
     </span>

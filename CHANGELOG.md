@@ -212,6 +212,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Delete all videos says what's still coming. A VOD being transcribed from its downloaded video goes on downloading it, and Settings didn't say so.
   - Signs show in the dark theme. The first screen's tick, the disc of a speaker with no color and an error's sign were pale on pale.
   - Tab shows which button it's on. Its outline was cut away in Settings' rows of choices, the search filter's units and clips, and a layer's color had none.
+  - Pointing at a cut title shows it whole. In the library, over a VOD's search results and in the messages at the window's bottom, the rest couldn't be read.
   - The GPU stays chosen with its add-on. Remove GPU add-on, refused while a VOD was transcribed with it, switched to the processor all the same.
   - Settings says why something didn't work. Repair, Delete all downloaded videos, Delete fetched video and Open folder gave the reason only in Transcription.
   - Settings names both folders on Windows. Your clips and videos aren't in the library's folder there, the only one Settings › Privacy showed.

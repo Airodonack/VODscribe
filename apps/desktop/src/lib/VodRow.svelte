@@ -230,7 +230,7 @@
     {#if vod.duration}<span class="duration">{formatTime(vod.duration)}</span>{/if}
   </span>
   <span class="text">
-    <span class="title">{vod.title}</span>
+    <span class="title" title={vod.title}>{vod.title}</span>
     <span class="meta muted">
       <span class="platform {vod.platform}">{platform}</span>
       {#if vod.channel}<span class="sep">·</span><ChannelDisc {vod} size={14} />{vod.channel}{/if}
