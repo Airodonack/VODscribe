@@ -157,7 +157,7 @@
       </section>
       {#each mine as layer (layer.id)}
         {@const isShown = shown.includes(layer)}
-        <section class="layer" class:hidden={!isShown}>
+        <section class="layer" class:hidden={!isShown} role="group" aria-label={layer.name}>
           <div class="top">
             <label class="swatch" style:background={layer.color} title="Change the color">
               <input
@@ -185,6 +185,7 @@
               onclick={() => toggleShown(layer)}
               disabled={!isShown && !layers.canShowMore(vod)}
               aria-pressed={isShown}
+              aria-label="On the timeline"
               title={isShown
                 ? "Hide from the timeline"
                 : layers.canShowMore(vod)

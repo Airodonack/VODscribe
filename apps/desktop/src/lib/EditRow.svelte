@@ -92,7 +92,7 @@
   </span>
   {#if edit.status === "cutting"}<Spinner size={12} />{/if}
 </button>
-<div class="actions">
+<div class="actions" role="group" aria-label={edit.title}>
   {#if hasVideo(edit)}
     <button
       class="row-act"

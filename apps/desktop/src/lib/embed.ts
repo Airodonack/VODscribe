@@ -140,6 +140,7 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
   });
   const embedUrl = () => `${YOUTUBE}/embed/${encodeURIComponent(vod.platform_id)}?${params}`;
   const frame = sandboxedFrame(el, embedUrl(), !ours);
+  frame.title = "YouTube player";
   // Their plain player (fallen back, or never ours): its own captions and all.
   let plain = !ours;
   const bridged = ours
@@ -391,6 +392,7 @@ async function twitch(
   });
   const ours = await bridgeable(vod);
   const frame = sandboxedFrame(el, `${TWITCH}/?${params}`, !ours);
+  frame.title = "Twitch player";
   const bridged = ours
     ? bridge(
         el,

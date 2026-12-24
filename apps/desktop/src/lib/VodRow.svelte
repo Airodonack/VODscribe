@@ -307,7 +307,7 @@
   </div>
 {/if}
 
-<div class="actions" class:removing inert={removing}>
+<div class="actions" class:removing inert={removing} role="group" aria-label={vod.title}>
   <!-- Published annotations for it (offers.svelte.ts): at the left, apart from what's done to the VOD itself. -->
   {#if vod.annotations === "available"}
     {@const label = vod.annotations_newer
