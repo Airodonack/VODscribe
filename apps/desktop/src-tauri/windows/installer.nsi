@@ -3,7 +3,7 @@
 ; sha256 d00089d3b1a2c4a30d7b6e098079100cb8f25e980f84d4515aca4597b95e967d),
 ; used through bundle.windows.nsis.template. Changed only where marked
 ; "VODscribe:". When the Tauri CLI is updated, take its template again and
-; reapply the change (scripts/check-nsis-template.py, run in CI, says when).
+; reapply the changes (scripts/check-nsis-template.py, run in CI, says when).
 
 Unicode true
 ManifestDPIAware true
@@ -834,6 +834,41 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
+; VODscribe: deletes the file or folder on the stack, with all that's in it.
+; `RmDir /r` goes into a linked folder (a junction, a symbolic link) and deletes
+; the files there, which may be other apps' or the user's own. Here the link goes,
+; and they stay: the app doesn't delete through links either (crates/core erase.rs).
+Function un.DeleteAll
+  Exch $0
+  Push $1
+  Push $2
+  ; A link's own attributes, not those of what it leads to.
+  System::Call 'kernel32::GetFileAttributesW(w r0) i .r1'
+  IntOp $2 $1 & 0x10 ; FILE_ATTRIBUTE_DIRECTORY
+  ${If} $2 = 0
+    Delete "$0"
+  ${Else}
+    IntOp $2 $1 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
+    ${If} $2 = 0
+      FindFirst $1 $2 "$0\*"
+      ${While} $2 != ""
+        ${If} $2 != "."
+        ${AndIf} $2 != ".."
+          Push "$0\$2"
+          Call un.DeleteAll
+        ${EndIf}
+        FindNext $1 $2
+      ${EndWhile}
+      FindClose $1
+    ${EndIf}
+    ; Without /r: a link, or a folder that's empty by now.
+    RmDir "$0"
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
 Section Uninstall
 
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
@@ -940,8 +975,11 @@ Section Uninstall
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
     SetShellVarContext current
-    RmDir /r "$APPDATA\${BUNDLEID}"
-    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    ; VODscribe: `RmDir /r` in Tauri's, which goes through links (`un.DeleteAll`).
+    Push "$APPDATA\${BUNDLEID}"
+    Call un.DeleteAll
+    Push "$LOCALAPPDATA\${BUNDLEID}"
+    Call un.DeleteAll
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
