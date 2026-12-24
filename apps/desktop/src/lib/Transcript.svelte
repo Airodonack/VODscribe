@@ -1271,8 +1271,9 @@
     const go = followTarget(offsets[i], offsets[i + 1], top, viewHeight() - pin);
     // (Nor where it can't come further up: a glide going nowhere would be begun again each time it's over.)
     if (!go || Math.abs(restFor(i) - (glide.to() ?? scroller.scrollTop)) <= 1) return;
-    // Nearby, it glides there, so the eye can keep its place; far (a jump), it's there at once.
-    if (go.far) glide.put(restFor(i));
+    // Nearby, it glides there, so the eye can keep its place; far (a jump),
+    // or with less motion asked for, it's there at once.
+    if (go.far || matchMedia("(prefers-reduced-motion: reduce)").matches) glide.put(restFor(i));
     else glide.start(restFor(i));
   }
   /** Keeps the line playing in view, while the view follows it; a seek or a

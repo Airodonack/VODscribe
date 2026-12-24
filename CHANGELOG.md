@@ -107,6 +107,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Errors go once they're put right. One about new lines or chat that couldn't be read stayed after later reads worked.
   - The minimap always shows the chat. It stayed empty for a VOD whose site gives no length.
   - Dragging the minimap no longer flashes. In a long VOD, some frames showed no lines.
+  - Following along respects reduced motion. The transcript goes to the line at once, without gliding, where the system asks for less motion.
   - Trimming an edit leaves its chat up. The chat beside its transcript, and the Chat and Timeline buttons, went for a moment at every change.
   - A transcript's line count has commas. The message count beside it had them already.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.
