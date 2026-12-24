@@ -25,6 +25,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Stopping a render keeps the last one. An edit rendered before showed as not rendered, without its video to drag out or show, until it was rendered again.
   - Stop ends a render asked twice. An edit asked to render again while it rendered went on after Stop, and its last video was replaced.
   - Stop works on an open clip. Stopped in the editor, a clip kept showing as being made until it was changed or VODscribe restarted.
+  - The editor sees a clip finish. Opened while it was being made, a clip still showed as rendering once it was done.
   - Edits asked again show as rendering. An edit asked to render again just as a render of it ended showed as done while it waited its turn.
   - One-piece edits go by their title. Dragged out or shown in its folder, such an edit's video was named for its VOD and range instead.
   - Clips deleted while finishing leave nothing. A clip deleted just as its file was finished kept that file in the library's folder for good.

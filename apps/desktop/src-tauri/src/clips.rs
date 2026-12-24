@@ -671,7 +671,7 @@ fn fail(app: &AppHandle, id: i64, e: &anyhow::Error) {
         && !state.clips.is_waiting(id)
         && db.set_clip_file(id, clip.start, clip.end, ClipStatus::Error, None, Some(&format!("{e:#}"))).is_ok()
     {
-        emit(app, &db, id);
+        crate::edits::emit(app, &db, id);
     }
 }
 
@@ -877,9 +877,9 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
             // shown (`picture_again`).
             let _ = std::fs::remove_file(thumb_path(app, id));
         }
-        emit(app, &db, id);
+        crate::edits::emit(app, &db, id);
     } else if recorded {
-        emit(app, &db, id);
+        crate::edits::emit(app, &db, id);
     }
     delete_leftovers();
     Ok(())

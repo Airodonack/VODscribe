@@ -373,6 +373,39 @@ fn stop_on_a_clip_being_made_says_it_was_canceled_and_it_can_be_made_again() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+/// The editor open on a clip while it's cut is told how that ends, made,
+/// failed or refused before it began, a video's or a sound's, so it stops
+/// saying "Rendering…" (its store hears "edit" alone, edits.svelte.ts
+/// `start`; edits.rs `emit`: "of a snippet open in the editor, for its clip
+/// bar too").
+#[test]
+fn the_editor_open_on_a_clip_being_cut_is_told_how_that_ends() {
+    let mut wrong = Vec::new();
+    for how in ["made", "made as sound", "failed", "refused"] {
+        let app = TestApp::new();
+        let vod = match how {
+            "made as sound" => app.add_file("Talk.m4a", &vodscribe_core::testkit::Media::sound(60.0)),
+            _ => app.add_video_file("Day 3.mp4", 60.0),
+        };
+        match how {
+            "failed" => app.ffmpeg.fails_at(0.5, "the source broke off"),
+            "refused" => app.ffmpeg.lacks("libx264"),
+            _ => (),
+        }
+        let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap().id;
+        // One after it, so all the first one's make sends has been sent.
+        app.make_clip(vod.id, "0:30", "0:40");
+        let ended = app.clip(clip).unwrap();
+        let expected = if how.starts_with("made") { ClipStatus::Ready } else { ClipStatus::Error };
+        assert_eq!(ended.status, expected, "{how}");
+        let told = told_editor(&app, clip);
+        if told != Some((json!(ended.status), json!(ended.error))) {
+            wrong.push(format!("{how}: {:?}, the editor last told {told:?}", ended.status));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
 /// A clip changed in the editor just as its file is made, and canceled before
 /// that's recorded, isn't made again: it says it was canceled, however it was
 /// made, cut or rendered (app `clips.rs` `cancel_job`: "A clip then shows it

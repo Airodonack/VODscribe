@@ -379,7 +379,8 @@ fn waiting_edits_take_the_order_dragged_in_the_list_of_jobs() {
     let ready = || {
         let heard = app.heard("edit");
         let done = heard.iter().filter(|e| e["status"] == "ready").map(|e| e["id"].as_i64().unwrap());
-        done.collect::<Vec<_>>()
+        // (The clip made before them is told as an edit too, for the editor.)
+        done.filter(|id| edits.contains(id)).collect::<Vec<_>>()
     };
     eventually("all three rendered", || ready().len() == 3);
     assert_eq!(ready(), [c, a, b]);
