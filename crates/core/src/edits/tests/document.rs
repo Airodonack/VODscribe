@@ -1264,6 +1264,28 @@ fn a_highlight_put_in_an_edit_is_one_piece_named_for_it() {
     assert_eq!(db.clip(made[0]).unwrap().unwrap().title, "Close call");
 }
 
+/// A highlight taken out of an edit shows there again, once, when it's put
+/// in by itself, though the piece it was taken out of is still there (edits.rs
+/// `Db::add_stretch_group`: "with the VOD's chapters and highlights there: a
+/// highlight goes in as a clip's pill does").
+#[test]
+fn a_highlight_taken_out_of_an_edit_is_back_when_it_is_put_in_by_itself() {
+    let (db, x, edit) = with_edit();
+    db.add_mark(x, "highlight", 44.0, Some("Close call")).unwrap();
+    db.add_piece(edit, x, (40.0, 50.0), "a", None).unwrap();
+    let shown = || -> Vec<(f64, Option<String>)> {
+        let marks = place_marks(&db.edit_pieces(edit).unwrap(), &db.clip_marks(edit).unwrap());
+        marks.into_iter().map(|m| (m.start, m.text)).collect()
+    };
+    let there = [(4.0, Some("Close call".to_string()))];
+    assert_eq!(shown(), there);
+    db.delete_mark(db.clip_marks(edit).unwrap()[0].0).unwrap();
+    assert_eq!(shown(), []);
+    let highlight = Put::Highlight { vod_id: x, start: 44.0, end: 48.0, title: "Close call".into() };
+    db.put(edit, &[highlight], Onto::Timeline(None)).unwrap();
+    assert_eq!(shown(), there, "where it first plays");
+}
+
 /// When one of several things put in an edit can't go, none of them go
 /// (edits.rs `Db::put`: "as one change (all of them, or none if one can't
 /// go)").
