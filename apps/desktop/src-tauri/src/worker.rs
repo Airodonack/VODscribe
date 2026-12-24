@@ -25,6 +25,9 @@ const FINISH_AGAIN: Duration = Duration::from_secs(1);
 /// How long until a request nothing could be saved for is begun again (`run`):
 /// each time costs the worker's start, and room made on a disk gives no news.
 const SAVE_AGAIN: Duration = Duration::from_secs(60);
+/// How long until the queue is looked at again after the library couldn't be
+/// read for it (`run`): no news tells that it can be.
+const LOOK_AGAIN: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(2) };
 /// How many downloaded requests may wait for the transcriber before the
 /// downloader pauses, so finished audio doesn't pile up on disk.
 const MAX_READY: usize = 2;
@@ -410,6 +413,8 @@ impl Ctx {
 fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
     // Whether a request passed over (`Picked::passed`) was told of since the last wake.
     let mut told = false;
+    // Whether the last look at the queue failed: that's no empty queue.
+    let mut failed = false;
     loop {
         // Pick and register the job in one step; see `Queue`.
         let (picked, passed, next_try) = {
@@ -418,10 +423,14 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
                 return;
             }
             let next = if queue.held { Ok(Picked::default()) } else { next_job(stage, &ctx, &queue.away) };
-            let next = next.unwrap_or_else(|e| {
+            // Said once, not at every look till it can be read.
+            if let Err(e) = &next
+                && !failed
+            {
                 eprintln!("queue: {e:#}");
-                Picked::default()
-            });
+            }
+            failed = next.is_err();
+            let next = next.unwrap_or_default();
             let picked = next
                 .job
                 // The download stage marks a request Ready a moment before it lets
@@ -451,9 +460,16 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
                 crate::testkit::video_waits(&ctx.app);
                 continue;
             }
+            // A test holds it here (`TestApp::holds_failed_looks`).
+            #[cfg(test)]
+            if failed && stage == Stage::Download {
+                crate::testkit::look_failed(&ctx.app);
+            }
             // Sleep until something is queued, a stage finishes, setup
             // completes, a turn one was passed over for is done, or it's time
-            // to try a site that couldn't be reached.
+            // to try a site that couldn't be reached, or to look again at a
+            // queue that couldn't be read.
+            let next_try = [next_try, failed.then_some(LOOK_AGAIN)].into_iter().flatten().min();
             let woken = match next_try {
                 Some(wait) => rx.recv_timeout(wait),
                 None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),

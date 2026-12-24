@@ -695,6 +695,28 @@ fn a_request_the_library_refuses_all_of_is_not_begun_over_and_over() {
     assert_eq!(settled(&app, vod).status, Status::Error);
 }
 
+/// A look at the queue that fails, the library busy or its drive slow to
+/// wake, isn't an empty queue: what waits in it starts once the library can
+/// be read, with no other news (worker.rs `LOOK_AGAIN`: "no news tells that
+/// it can be").
+#[test]
+fn a_queue_that_could_not_be_read_goes_on_by_itself() {
+    let app = transcribing();
+    let vod = file(&app, "Ten minutes.mp4", 10.0);
+    let failed = Gate::new();
+    app.holds_failed_looks(&failed);
+    // What only the looks read, gone for now.
+    let library = vodscribe_core::testkit::library::beside(&app.paths().db());
+    let sql = "SELECT sql FROM sqlite_master WHERE name = 'vod_order'";
+    let order = library.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+    library.execute_batch("DROP VIEW vod_order").unwrap();
+    ask(&app, vod, 0.0, None);
+    failed.reached();
+    library.execute_batch(&order).unwrap();
+    failed.open();
+    assert_eq!(settled(&app, vod).status, Status::Done);
+}
+
 /// A transcription there's no room to save on the disk isn't failed: it's
 /// back in its queue, the page told why, and goes on once there's room
 /// (worker.rs `finish`: "its request is back in the stage's queue"; `run`:

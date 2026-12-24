@@ -522,6 +522,13 @@ impl TestApp {
         self.holds(Held::VideoWaits, gate);
     }
 
+    /// Each look of transcription's download stage at the queue that fails
+    /// from now waits at `gate`, the queue let go of, before the stage waits
+    /// for more to do.
+    pub(crate) fn holds_failed_looks(&self, gate: &Gate) {
+        self.holds(Held::FailedLooks, gate);
+    }
+
     /// The videos' queue, having passed over downloads whose VOD's kept
     /// video file a transcription writes, waits at `gate` with the queue let
     /// go of, before the page is told (`holds_video_waits`: after).
@@ -1393,6 +1400,9 @@ enum Held {
     /// A queue passing over a download of a VOD's kept video, the other
     /// writing it (`TestApp::holds_video_waits`).
     VideoWaits,
+    /// A look at transcription's queue that failed
+    /// (`TestApp::holds_failed_looks`).
+    FailedLooks,
     /// Downloads passed over, the page not yet told
     /// (`TestApp::holds_video_passed`).
     VideoPassed,
@@ -1493,6 +1503,12 @@ pub(crate) fn work_waits(app: &AppHandle) {
 /// (`TestApp::holds_video_waits`).
 pub(crate) fn video_waits(app: &AppHandle) {
     hold(Held::VideoWaits, &app.state::<AppState>().paths.clips());
+}
+
+/// Transcription's download stage couldn't read its queue: it waits there if
+/// its test holds those looks (`TestApp::holds_failed_looks`).
+pub(crate) fn look_failed(app: &AppHandle) {
+    hold(Held::FailedLooks, &app.state::<AppState>().paths.clips());
 }
 
 /// The GPU add-on's install is over, not yet settled: it waits there if its
