@@ -9,7 +9,7 @@ import { test } from "node:test";
 // edits.svelte.ts's imports from the app are the fakes below; media.ts and writes.ts are the .ts files they are.
 const fakes = {
   "./api": `export const api = globalThis.fake.api; export const events = globalThis.fake.events;`,
-  "./nav.svelte": `export const nav = { forget() {} };`,
+  "./nav.svelte": `export const nav = { forget: (doc) => globalThis.fake.forgot.push(doc) };`,
   "./clips.svelte": `export const clips = { reload() {} };`,
   "./cuts.svelte": `export const cuts = globalThis.fake.cuts;`,
   "./selection.svelte": `export const snippets = { keep() {} };`,
@@ -65,6 +65,8 @@ const cuts = {
 const taken = [];
 globalThis.fake = {
   cuts,
+  /** What back and forward were told is gone. @type {{ kind: string, id: number }[]} */
+  forgot: [],
   api: {
     listEdits: later("listEdits"),
     renameEdit: later("renameEdit"),
@@ -288,4 +290,20 @@ test("a cut's own answer leaves it just made, and isn't something done since the
   answer("removeFromEdit", { edit: edit(8, "none"), pieces: [] });
   assert.equal(await removed, true);
   assert.deepEqual([cuts.justCut, cuts.acts], [true, acts]);
+});
+
+// Source: nav.svelte.ts `forget`: "Drops the steps to `doc` (it's deleted)".
+test("a clip deleted leaves no step back or forward to it, open or not", () => {
+  const { forgot = [] } = globalThis.fake;
+  forgot.length = 0;
+  edits.openEdit(40);
+  heard.clipRemoved(31);
+  assert.deepEqual(forgot, [{ kind: "edit", id: 31 }]);
+  assert.equal(edits.openId, 40);
+  heard.clipRemoved(40);
+  assert.deepEqual(forgot.slice(1), [{ kind: "edit", id: 40 }]);
+  assert.equal(edits.openId, null);
+  // An edit of the library's list isn't a clip's to take away.
+  heard.clipRemoved(8);
+  assert.equal(forgot.length, 2);
 });

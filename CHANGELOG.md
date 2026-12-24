@@ -155,6 +155,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Clips carry the right date. Clips of an evening stream could be named for the day after, and a Kick VOD's had no date.
   - Pills show a clip's whole length. A clip of several pieces in a VOD's clip bar showed the first one's only.
   - Picked clips keep their changes. A clip changed in the editor, put in an edit from a VOD's clip bar with others or with A, went in without its changes.
+  - Back and Forward skip deleted clips. They could open an empty editor.
   - Marks on a join stay put. In an edit, a cut, chapter or highlight put on a piece's first frame could go to the piece before and not show, or be refused.
   - Undo doesn't change which piece trims. After an undo in an edit, the , and . keys could trim another piece than the one whose edge was selected.
   - Opening another edit pauses the first. One playing went on until the other was open, and for good if that couldn't be opened.

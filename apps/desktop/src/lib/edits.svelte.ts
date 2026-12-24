@@ -123,7 +123,9 @@ class Edits {
     // deleted (from its bar, or with the edit or VOD whose bar it's on), as
     // an edit does.
     events.clipRemoved((id) => {
-      if (this.openId !== id || this.list.some((e) => e.id === id)) return;
+      if (this.list.some((e) => e.id === id)) return;
+      // (Not open now, there may still be steps to it.)
+      if (this.openId !== id) return nav.forget({ kind: "edit", id });
       this.#heard(id);
       nav.forget({ kind: "edit", id });
       this.#gone(id);
