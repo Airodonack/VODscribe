@@ -814,6 +814,7 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
             crate::vods::remove_kept(&state.storyboards, &state.db, &state.paths, id);
         }
         crate::storyboards::forget_gone(&app, id);
+        crate::vods::delete_left(&app, id);
     }
     Ok(kept)
 }

@@ -553,6 +553,31 @@ fn delete_all_videos_deletes_every_kept_video_keeping_the_transcripts() {
     }
 }
 
+/// Delete video, and Delete all videos, delete one that can't be deleted at
+/// once a moment later, not only at the next start: on Windows one open in
+/// the player can't be, till the page, told, closes it (vods.rs
+/// `delete_left`). A folder it can't write to holds the file here, as Windows
+/// holds one open.
+#[cfg(unix)]
+#[test]
+fn a_deleted_video_that_was_open_goes_a_moment_later() {
+    use std::os::unix::fs::PermissionsExt;
+    for ask in ["delete_video", "delete_all_videos"] {
+        let app = TestApp::new();
+        let vod = a_youtube_vod(&app);
+        keep(&app, vod.id).unwrap();
+        over(&app, vod.id);
+        let file = app.db().media_path(vod.id).unwrap().expect("its video recorded");
+        let media = app.paths().media();
+        let mode = |m| std::fs::set_permissions(&media, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        let answer = app.invoke(ask, json!({ "id": vod.id }));
+        mode(0o755);
+        answer.unwrap();
+        eventually(&format!("deleted after {ask}"), || !Path::new(&file).exists());
+    }
+}
+
 /// Delete all videos stops the download under way and empties the queue,
 /// deleting what each had; the page hears each is over, and neither is kept
 /// (videos.rs `delete_all_videos`: "Downloads under way stop"; videos.rs

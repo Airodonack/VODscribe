@@ -225,6 +225,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Deleting videos spares a new transcription. A VOD transcribed again just as its video was deleted could lose what it was downloading.
   - Play works beside a clip of everything. On a site without a player of its own, a VOD whose video was deleted couldn't be downloaded again while a clip had all of it.
   - Deleting all videos spares your edits. What was kept of a removed VOD for an edit went too, and no site had it any more.
+  - Deleting a video frees its space. On Windows one open in the player stayed on the disk until the next start.
   - A video asked for again downloads. Play or Keep video, pressed just as the VOD's download was being stopped, did nothing.
   - Stopped video downloads show as stopped. One stopped, or that failed, as soon as it was asked for could go on showing as downloading.
   - Added back VODs stay in the list. One added back just as its removal ended could vanish from it till the next start.

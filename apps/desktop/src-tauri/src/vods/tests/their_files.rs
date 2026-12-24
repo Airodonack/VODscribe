@@ -434,12 +434,15 @@ fn a_kept_video_that_couldnt_be_deleted_is_at_the_next_start() {
     let media = app.paths().media();
     mode(&media, 0o555);
     let deleted = app.invoke("delete_video", json!({ "id": vod }));
+    let kept = app.vod(vod).media;
+    // Quit before it's let go of, or it'd be deleted a moment after.
+    let folder = app.quit();
     // Let go before anything can fail: the test's folder is deleted with it.
     mode(&media, 0o755);
     deleted.unwrap();
     assert!(video.is_file(), "deleted after all");
-    assert!(!app.vod(vod).media);
-    let _app = TestApp::on(app.quit());
+    assert!(!kept);
+    let _app = TestApp::on(folder);
     assert!(!video.exists(), "it stays for good");
     untouched(&files, "started again");
 }

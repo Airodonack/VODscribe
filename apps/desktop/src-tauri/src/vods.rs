@@ -11,7 +11,7 @@ use anyhow::Context;
 use serde::Serialize;
 use tauri::{Manager, State};
 use vodscribe_core::asked::Queue;
-use vodscribe_core::db::{Db, SearchFilter, SearchHit, Status, Vod, give_way};
+use vodscribe_core::db::{Db, SearchFilter, SearchHit, Status, VideoLeft, Vod, give_way};
 use vodscribe_core::edits::LibraryItem;
 use vodscribe_core::query::QueryInfo;
 use vodscribe_core::search::AuthorSuggestion;
@@ -961,7 +961,9 @@ pub(crate) async fn delete_video(app: AppHandle, state: State<'_, AppState>, id:
         delete_kept_video(&state.db, &state.videos, &state.paths, id, remove)?;
     }
     crate::storyboards::forget_gone(&app, id);
-    emit_vod(&app, &state.db.lock().unwrap(), id)
+    emit_vod(&app, &state.db.lock().unwrap(), id)?;
+    delete_left(&app, id);
+    Ok(())
 }
 
 /// Deletes VOD `id`'s kept video and what's left of downloading it
@@ -998,6 +1000,46 @@ pub(crate) fn remove_media(db: &Mutex<Db>, paths: &Paths, id: i64) {
     if let Err(e) = removed {
         eprintln!("VOD {id}: deleting its video: {e:#}");
     }
+}
+
+/// How often a deleted video that's still here is tried again, and how long
+/// after each (`delete_left`): ten seconds in all.
+const TRIES: u32 = 40;
+const TRY_AFTER: Duration = Duration::from_millis(250);
+
+/// Deletes VOD `id`'s deleted video if it's still here, once it can be: on
+/// Windows one open in the player can't, and the page closes that as it's
+/// told the video is gone, so this is called after that. Tried for a while,
+/// beside what called it; what's still here then goes at the next start
+/// (`pipeline::finish_media`).
+pub(crate) fn delete_left(app: &AppHandle, id: i64) {
+    // (Downloading again, its files are that download's. Quitting, it's left
+    // for the next start.)
+    fn is_left(state: &AppState, id: i64) -> bool {
+        let db = state.db.lock().unwrap();
+        !db.writes_stopped() && matches!(db.video_left(id), Ok(Some(VideoLeft::Deleting(_))))
+    }
+    if !is_left(&app.state::<AppState>(), id) {
+        return;
+    }
+    let handle = app.clone();
+    let thread = std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        for _ in 0..TRIES {
+            std::thread::sleep(TRY_AFTER);
+            let _turn = crate::videos::turn_to_delete(&handle, id);
+            let _files = state.videos.files();
+            if !is_left(&state, id) {
+                return;
+            }
+            remove_media(&state.db, &state.paths, id);
+        }
+    });
+    // A test's app waits for it before it ends.
+    #[cfg(test)]
+    crate::testkit::started(app, thread);
+    #[cfg(not(test))]
+    drop(thread);
 }
 
 /// `delete_video`'s work: `remove` deletes the files (`remove_kept`).
