@@ -138,7 +138,15 @@
     const signal = startLoading();
     const picked = pickDropped(files);
     if ("error" in picked) return void (view = { kind: "error", message: picked.error });
-    const [text, chat] = await Promise.all([picked.annotations.text(), picked.chat?.text() ?? null]);
+    let text: string, chat: string | null;
+    try {
+      [text, chat] = await Promise.all([picked.annotations.text(), picked.chat?.text() ?? null]);
+    } catch {
+      if (signal.aborted) return;
+      // Moved or deleted since it was picked, a folder, or kept from the browser.
+      const files = picked.chat ? `${picked.annotations.name} or ${picked.chat.name}` : picked.annotations.name;
+      return void (view = { kind: "error", message: `Couldn't read ${files}.` });
+    }
     if (signal.aborted) return;
     open(text, picked.annotations.name, chat, null, picked.annotations.name);
   }

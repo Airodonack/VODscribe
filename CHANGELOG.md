@@ -498,6 +498,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Long download queues stay quick. With many VODs waiting beside many downloaded videos, the list was slow to come.
   - Boxes over clip bars keep up. One drawn over thousands of clips held the window for seconds.
   - Captions turned off aren't read. A long VOD's were read whole each time it was opened.
+  - The website says what couldn't load. The demo went on saying it was loading, and a dropped file that couldn't be read did nothing.
 
 ## 0.7.3 — 2026-11-08
 
