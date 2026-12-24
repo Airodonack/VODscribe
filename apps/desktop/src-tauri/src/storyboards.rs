@@ -22,7 +22,7 @@ use vodscribe_player::timeline::Timeline;
 use crate::AppHandle;
 use crate::history::Doc;
 use crate::jobs::Jobs;
-use crate::{AppState, emit_vod};
+use crate::{AppState, thumbnails};
 
 /// How long a deletion waits for a storyboard's batch to end (`Storyboards::let_go`):
 /// a batch of a big file on a slow computer takes a few seconds.
@@ -175,12 +175,15 @@ fn make(app: &AppHandle, id: i64, stop: &AtomicBool) {
             !stop.load(Ordering::Relaxed)
         });
         match made {
-            // Made before: its picture is taken again only if it's missing.
-            Ok(Some(board)) if own && !pictured && !has_picture(app, id) => {
+            // Made before: its picture is taken again only if it's missing,
+            // or of the file as it was.
+            Ok(Some(board)) if own && !pictured && !has_picture_of(app, id, &board) => {
                 picture(app, id, &board);
             }
             // No picture to make one of (a sound file): no picture.
-            Ok(None) if own && !has_picture(app, id) => set_picture(app, id, ""),
+            Ok(None) if own && !has_picture(app, id) => {
+                thumbnails::set(app, id, "");
+            }
             Ok(_) => {}
             Err(e) if vodscribe_core::is_canceled(&e) => return,
             Err(e) => eprintln!("VOD {id}: storyboard of {}: {e:#}", tools::shown(&source)),
@@ -195,31 +198,33 @@ fn has_picture(app: &AppHandle, id: i64) -> bool {
     thumb.is_some_and(|name| name.is_empty() || state.paths.source_thumb(&name).is_file())
 }
 
-/// Makes `board`'s frame an eighth of the way in VOD `id`'s picture, once
-/// it's made; whether it was.
-fn picture(app: &AppHandle, id: i64, board: &Storyboard) -> bool {
-    let Some(jpeg) = board.slot(board.layout.picture_slot()).and_then(|pts| board.frame(pts).ok()) else {
-        return false;
-    };
-    let thumbs = app.state::<AppState>().paths.thumbs();
-    thumbs::remove(&thumbs, id);
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let name = format!("{id}-{stamp}.jpg");
-    if std::fs::create_dir_all(&thumbs)
-        .and_then(|()| std::fs::write(app.state::<AppState>().paths.source_thumb(&name), jpeg))
-        .is_err()
-    {
-        return false;
-    }
-    set_picture(app, id, &name);
-    true
+/// Whether VOD `id`'s picture is `board`'s (or there's none to take of it).
+/// The one of its file as it was stays while the new one can't be saved.
+fn has_picture_of(app: &AppHandle, id: i64, board: &Storyboard) -> bool {
+    let state = app.state::<AppState>();
+    let thumb = state.db.lock().unwrap().vod(id).ok().flatten().and_then(|v| v.thumb);
+    thumb.is_some_and(|name| {
+        name.is_empty()
+            || std::fs::read(state.paths.source_thumb(&name))
+                .is_ok_and(|had| picture_frame(board).is_none_or(|jpeg| jpeg == had))
+    })
 }
 
-fn set_picture(app: &AppHandle, id: i64, name: &str) {
-    let state = app.state::<AppState>();
-    let db = state.db.lock().unwrap();
-    if db.set_thumb(id, name).is_ok() {
-        let _ = emit_vod(app, &db, id);
+/// `board`'s frame for the library's picture, an eighth of the way in, once
+/// it's made.
+fn picture_frame(board: &Storyboard) -> Option<Vec<u8>> {
+    board.frame(board.slot(board.layout.picture_slot())?).ok()
+}
+
+/// Makes `board`'s `picture_frame` VOD `id`'s picture; whether it did.
+fn picture(app: &AppHandle, id: i64, board: &Storyboard) -> bool {
+    let Some(jpeg) = picture_frame(board) else { return false };
+    match thumbs::save(&app.state::<AppState>().paths.thumbs(), id, "jpg", &jpeg) {
+        Ok(name) => thumbnails::set(app, id, &name),
+        Err(e) => {
+            eprintln!("VOD {id}: its picture: {e:#}");
+            false
+        }
     }
 }
 
@@ -278,7 +283,8 @@ fn delete(dir: &Path, which: impl Fn(i64, Option<&Storyboard>) -> bool) {
 
 /// At startup: deletes the storyboards of VODs and files no longer here (a
 /// section tidied away, a clip's file deleted; not those on a drive that's
-/// away), and asks for those missing, of files changed since, or unfinished.
+/// away), and asks for those missing, of files changed since, or unfinished,
+/// and those of files whose picture is still of the file as it was.
 pub(crate) fn sweep(app: &AppHandle) {
     let state = app.state::<AppState>();
     let Ok(vods) = state.db.lock().unwrap().vods() else { return };
@@ -297,9 +303,18 @@ pub(crate) fn sweep(app: &AppHandle) {
         let erased = || !library.contains(&vod) && matches!(state.db.lock().unwrap().vod(vod), Ok(None));
         board.is_none_or(gone) || erased()
     });
-    for id in library {
+    for vod in vods {
+        let id = vod.id;
         let files = files_of(app, &state.db.lock().unwrap(), id);
-        if files.iter().any(|f| !made(&file(app, id, f), f)) {
+        let own = vod.source_path.map(PathBuf::from);
+        // A new picture that couldn't be saved, or a crash before the
+        // library named it.
+        let old_picture = |board: &Path| Storyboard::open(board).is_ok_and(|board| !has_picture_of(app, id, &board));
+        let unmade = |f: &PathBuf| {
+            let board = file(app, id, f);
+            !made(&board, f) || own.as_ref() == Some(f) && old_picture(&board)
+        };
+        if files.iter().any(unmade) {
             state.storyboards.push(id);
         }
     }

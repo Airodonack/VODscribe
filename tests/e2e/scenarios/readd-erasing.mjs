@@ -78,7 +78,7 @@ export default {
     const [old] = await app.addFiles([file]);
     // Its picture taken, which comes once the first frames of its storyboard
     // are in (all of them, for a video this short). Quit before that, the next
-    // start takes it, and clears the VOD's other pictures, the one written in too.
+    // start takes it, beside the erasure this is about.
     await until(
       "its picture",
       async () => (await app.invoke("list_vods")).find((v) => v.id === old.id)?.thumb || null,

@@ -744,3 +744,87 @@ fn storyboards_wait_while_other_footage_plays_and_go_on_when_it_stops() {
     app.invoke("player_pause", json!({})).unwrap();
     eventually("the rest is made", || made(&file, &source));
 }
+
+/// A file's old picture goes only once the library names the new one, as a
+/// site's does (thumbnails.rs `set`: "The one it had goes only then"). The
+/// library is held here, the new one written and not yet named, as a crash
+/// there would leave it.
+#[test]
+fn a_files_old_picture_stays_until_the_library_names_the_new_one() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 1.mp4", 60.0);
+    let board = made_board(&app, &vod);
+    eventually("the queue is done", || storyboards_idle(&app));
+    let named = || app.db().vod(vod.id).unwrap().unwrap().thumb.unwrap();
+    let old = named();
+    let pictures = || -> Vec<String> {
+        let names = std::fs::read_dir(app.paths().thumbs()).unwrap();
+        names.map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".jpg")).collect()
+    };
+    assert_eq!(pictures(), [old.as_str()]);
+    let library = app.db();
+    let handle = app.handle().clone();
+    let taking = std::thread::spawn(move || picture(&handle, vod.id, &Storyboard::open(&board).unwrap()));
+    eventually("the new picture is written", || pictures().iter().any(|n| *n != old));
+    let there = pictures();
+    drop(library);
+    assert!(taking.join().unwrap());
+    assert!(there.contains(&old), "the picture the library names is gone: {there:?}");
+    assert_ne!(named(), old);
+    assert_eq!(pictures(), [named()], "the old one is left beside the new");
+}
+
+/// A 60 s file with its picture, changed to one of 16 s (its storyboard a
+/// single batch) while the library refused the new picture: the app, the VOD
+/// and the old picture's name, the library no longer refusing.
+fn a_changed_file_whose_picture_was_refused() -> (TestApp, i64, String) {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 1.mp4", 60.0);
+    let board = made_board(&app, &vod);
+    eventually("the queue is done", || storyboards_idle(&app));
+    let old = app.db().vod(vod.id).unwrap().unwrap().thumb.unwrap();
+    assert_eq!(picture_time(&app, vod.id), Some(6.0));
+    let beside = vodscribe_core::testkit::library::beside(&app.paths().db());
+    let refuses = "CREATE TRIGGER full BEFORE UPDATE OF thumb ON vods BEGIN SELECT RAISE(ABORT, 'full'); END";
+    beside.execute_batch(refuses).unwrap();
+    let source = PathBuf::from(vod.source_path.unwrap());
+    Media::video(16.0).write(&source);
+    app.state().storyboards.push(vod.id);
+    eventually("its storyboard is made anew", || made(&board, &source) && storyboards_idle(&app));
+    assert_eq!(app.db().vod(vod.id).unwrap().unwrap().thumb.as_deref(), Some(old.as_str()));
+    assert_eq!(picture_time(&app, vod.id), Some(6.0), "the old one stays meanwhile");
+    beside.execute_batch("DROP TRIGGER full").unwrap();
+    (app, vod.id, old)
+}
+
+/// The time in its file VOD `id`'s picture is of (a fake picture says it).
+fn picture_time(app: &TestApp, id: i64) -> Option<f64> {
+    let name = app.db().vod(id).unwrap().unwrap().thumb?;
+    vodscribe_core::testkit::media::storyboard_time(&std::fs::read(app.paths().source_thumb(&name)).ok()?)
+}
+
+/// A changed file's picture that couldn't be saved is taken at the next
+/// start, though its storyboard is made and the old picture is there
+/// (storyboards.rs `sweep`: "asks for … those of files whose picture is still
+/// of the file as it was"). A crash before the library named it leaves the same.
+#[test]
+fn a_changed_files_picture_not_saved_is_taken_at_the_next_start() {
+    let (app, id, old) = a_changed_file_whose_picture_was_refused();
+    let app = TestApp::on(app.quit());
+    app.state().storyboards.swept();
+    eventually("the queue is done", || storyboards_idle(&app));
+    assert_eq!(picture_time(&app, id), Some(2.0), "still the old file's picture");
+    assert!(!app.paths().source_thumb(&old).exists(), "the old one is left beside the new");
+}
+
+/// So it is when the VOD is opened again (storyboards.rs `make`: "its
+/// picture is taken again only if it's missing, or of the file as it was").
+#[test]
+fn a_changed_files_picture_not_saved_is_taken_when_it_is_opened() {
+    let (app, id, old) = a_changed_file_whose_picture_was_refused();
+    app.invoke("set_view", json!({ "view": vod_doc(id) })).unwrap();
+    app.state().storyboards.push(id);
+    eventually("the queue is done", || storyboards_idle(&app));
+    assert_eq!(picture_time(&app, id), Some(2.0), "still the old file's picture");
+    assert!(!app.paths().source_thumb(&old).exists(), "the old one is left beside the new");
+}

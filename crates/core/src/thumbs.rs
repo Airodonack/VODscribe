@@ -14,8 +14,9 @@ use crate::net;
 const MAX_BYTES: u64 = 8 << 20;
 
 /// Downloads the image at `url` into `dir` as `<id>-<stamp>.<ext>` and returns that file
-/// name. `None` when there's no usable image there (gone, or not an image); an
-/// error only for failures worth retrying (network, server errors).
+/// name, beside the one VOD `id` had (`save`). `None` when there's no usable image there
+/// (gone, or not an image); an error only for failures worth retrying (network, server
+/// errors).
 pub fn fetch(url: &str, dir: &Path, id: i64) -> Result<Option<String>> {
     // The site said where the image is; it must be out on the internet. A
     // lookup that failed (offline) is tried again later; a local one never.
@@ -35,16 +36,25 @@ pub fn fetch(url: &str, dir: &Path, id: i64) -> Result<Option<String>> {
     let mut bytes = Vec::new();
     body.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     let Some(ext) = image_ext(&bytes).filter(|_| bytes.len() as u64 <= MAX_BYTES) else { return Ok(None) };
+    Ok(Some(save(dir, id, ext, &bytes)?))
+}
+
+/// Writes image `bytes` into `dir` as VOD `id`'s, `<id>-<stamp>.<ext>`, whole
+/// or not at all, and returns that file name. What the VOD had stays, for the
+/// caller to delete once the library names this one.
+pub fn save(dir: &Path, id: i64, ext: &str, bytes: &[u8]) -> Result<String> {
     fs::create_dir_all(dir)?;
-    remove(dir, id);
     // A fresh name each time, so the webview never shows a cached image for a
     // reused VOD id (SQLite can reuse the id of the last VOD removed).
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let name = format!("{id}-{stamp}.{ext}");
     let part = dir.join(format!("{id}-{stamp}.part"));
-    fs::write(&part, &bytes)?;
-    fs::rename(&part, dir.join(&name))?;
-    Ok(Some(name))
+    if let Err(e) = fs::write(&part, bytes).and_then(|()| fs::rename(&part, dir.join(&name))) {
+        // What was written of it would keep a full disk full.
+        let _ = fs::remove_file(&part);
+        return Err(e.into());
+    }
+    Ok(name)
 }
 
 /// Deletes VOD `id`'s thumbnail, if any.

@@ -2552,9 +2552,10 @@ impl Db {
             .query_row("SELECT coalesce(max(end), 0) FROM segments WHERE vod_id = ?1", [vod_id], |r| r.get(0))?)
     }
 
-    pub fn set_thumb(&self, id: i64, thumb: &str) -> Result<()> {
-        self.conn.execute("UPDATE vods SET thumb = ?2 WHERE id = ?1", params![id, thumb])?;
-        Ok(())
+    /// Names VOD `id`'s picture (`Vod::thumb`); false if there's no such VOD
+    /// (erased meanwhile).
+    pub fn set_thumb(&self, id: i64, thumb: &str) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE vods SET thumb = ?2 WHERE id = ?1", params![id, thumb])? > 0)
     }
 
     pub fn set_note(&self, id: i64, note: Option<&str>) -> Result<()> {

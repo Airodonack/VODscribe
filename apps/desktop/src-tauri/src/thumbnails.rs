@@ -41,10 +41,35 @@ pub(crate) fn cache_thumbnail(app: &AppHandle, id: i64) {
             Err(_) => return,
         },
     };
+    set(app, id, &thumb);
+}
+
+/// Makes `name`, a file in the thumbnails' folder (or "", none), VOD `id`'s
+/// picture, and tells the page; whether it did. The one it had goes only
+/// then, so a crash or a full disk leaves it one; not recorded, or the VOD
+/// erased meanwhile, it's the new one that goes.
+pub(crate) fn set(app: &AppHandle, id: i64, name: &str) -> bool {
+    let state = app.state::<AppState>();
+    let delete = |name: &str| {
+        if thumbs::mime(name).is_some() {
+            let _ = std::fs::remove_file(state.paths.source_thumb(name));
+        }
+    };
     let db = state.db.lock().unwrap();
-    if db.set_thumb(id, &thumb).is_ok() {
-        let _ = emit_vod(app, &db, id);
+    let had = db.vod(id).ok().flatten().and_then(|v| v.thumb).filter(|had| had != name);
+    let recorded = db.set_thumb(id, name).unwrap_or_else(|e| {
+        eprintln!("VOD {id}: its picture: {e:#}");
+        false
+    });
+    if !recorded {
+        delete(name);
+        return false;
     }
+    if let Some(had) = had {
+        delete(&had);
+    }
+    let _ = emit_vod(app, &db, id);
+    true
 }
 
 fn now() -> i64 {

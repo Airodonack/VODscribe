@@ -259,3 +259,91 @@ fn a_files_picture_that_went_is_taken_again_from_its_storyboard_and_one_there_is
         thumb(&app, vod.id).is_some_and(|t| app.paths().source_thumb(&t).is_file())
     });
 }
+
+/// The files in the thumbnails' folder, by name.
+fn pictures(app: &TestApp) -> Vec<String> {
+    let names = std::fs::read_dir(app.paths().thumbs()).unwrap().map(|e| e.unwrap().file_name());
+    let mut names: Vec<String> = names.map(|n| n.into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+/// VOD `id`'s picture in the library is `<id>-5.png`, another kind of image
+/// than the ones it gets here: that name.
+fn has_an_old_picture(app: &TestApp, id: i64) -> String {
+    let old = format!("{id}-5.png");
+    std::fs::create_dir_all(app.paths().thumbs()).unwrap();
+    for name in pictures(app) {
+        std::fs::remove_file(app.paths().source_thumb(&name)).unwrap();
+    }
+    std::fs::write(app.paths().source_thumb(&old), b"\x89PNG the old one").unwrap();
+    app.db().set_thumb(id, &old).unwrap();
+    old
+}
+
+/// A VOD's old picture goes only once the library names the new one, so an
+/// app ended in between has a picture still (thumbnails.rs `set`: "The one
+/// it had goes only then"). The library is held here, the new one written
+/// and not yet named, as a crash there would leave it.
+#[test]
+fn a_vods_old_picture_stays_until_the_library_names_the_new_one() {
+    let app = TestApp::new();
+    let link = image("again");
+    app.net.serves(&link, JPEG);
+    let vod = added(&app, "again", Some(&link));
+    let old = has_an_old_picture(&app, vod.id);
+    let coming = Gate::new();
+    app.net.holds(&link, &coming);
+    let handle = app.handle().clone();
+    let fetching = std::thread::spawn(move || cache_thumbnail(&handle, vod.id));
+    coming.reached();
+    let library = app.db();
+    coming.open();
+    eventually("the new picture is written", || pictures(&app).iter().any(|n| n.ends_with(".jpg")));
+    let there = pictures(&app);
+    drop(library);
+    fetching.join().unwrap();
+    assert!(there.contains(&old), "the picture the library names is gone: {there:?}");
+    let new = thumb(&app, vod.id).unwrap();
+    assert_ne!(new, old);
+    assert_eq!(pictures(&app), [new], "the old one is left beside the new");
+}
+
+/// A new picture the library can't record (a full disk refuses its write
+/// too) isn't the VOD's: the one it had stays, alone (thumbnails.rs `set`:
+/// "not recorded … it's the new one that goes").
+#[test]
+fn a_picture_the_library_cannot_record_leaves_the_vod_the_one_it_had() {
+    let app = TestApp::new();
+    let link = image("refused");
+    app.net.serves(&link, JPEG);
+    let vod = added(&app, "refused", Some(&link));
+    let old = has_an_old_picture(&app, vod.id);
+    let refuses = "CREATE TRIGGER full BEFORE UPDATE OF thumb ON vods BEGIN SELECT RAISE(ABORT, 'full'); END";
+    library::beside(&app.paths().db()).execute_batch(refuses).unwrap();
+    cache_thumbnail(app.handle(), vod.id);
+    assert_eq!(thumb(&app, vod.id), Some(old.clone()));
+    assert_eq!(pictures(&app), [old]);
+}
+
+/// A picture arriving for a VOD erased meanwhile isn't kept: ids are never
+/// used again, so nothing would delete it (thumbnails.rs `set`: "not
+/// recorded, or the VOD erased meanwhile, it's the new one that goes").
+#[test]
+fn a_picture_arriving_for_an_erased_vod_is_not_kept() {
+    let app = TestApp::new();
+    let link = image("erased");
+    app.net.serves(&link, JPEG);
+    let vod = added(&app, "erased", Some(&link));
+    let coming = Gate::new();
+    app.net.holds(&link, &coming);
+    let handle = app.handle().clone();
+    let fetching = std::thread::spawn(move || cache_thumbnail(&handle, vod.id));
+    coming.reached();
+    app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true })).unwrap();
+    app.erasures_done();
+    assert!(app.db().vod(vod.id).unwrap().is_none(), "erased whole");
+    coming.open();
+    fetching.join().unwrap();
+    assert_eq!(pictures(&app), [""; 0]);
+}

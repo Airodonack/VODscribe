@@ -40,19 +40,19 @@ fn a_sites_image_is_kept_under_the_vods_id_and_its_kind() {
     assert_eq!(kept(&dir), [name], "no part file is left");
 }
 
-/// Fetched again, a VOD's image replaces the old one, under a fresh name, so the webview never shows a cached image for a reused VOD id
-/// (thumbs.rs `fetch`: "A fresh name each time, so the webview never shows a
-/// cached image for a reused VOD id").
+/// Fetched again, a VOD's image is a file of its own beside the old one,
+/// which goes only once the library names the new (thumbs.rs `save`: "What
+/// the VOD had stays"): a fetch cut short, or a full disk, leaves the old.
 #[test]
-fn an_image_fetched_again_replaces_the_old_one() {
+fn an_image_fetched_again_leaves_the_old_one_in_place() {
     let net = Net::new();
     let url = link(&net, "fresh");
     net.serves(&url, JPEG);
     let dir = crate::TempDir::new("thumbs-fresh");
-    let first = fetch(&url, &dir, 12).unwrap().unwrap();
-    let second = fetch(&url, &dir, 12).unwrap().unwrap();
-    assert!(first == second || !dir.join(&first).exists(), "the old image is left beside the new");
-    assert_eq!(kept(&dir), [second], "one image of the VOD");
+    fs::write(dir.join("12-5.png"), b"the old one").unwrap();
+    let new = fetch(&url, &dir, 12).unwrap().unwrap();
+    assert_eq!(kept(&dir), [new, "12-5.png".into()]);
+    assert_eq!(fs::read(dir.join("12-5.png")).unwrap(), b"the old one");
 }
 
 /// A link to the local network is never followed (0.3.0: "VODscribe won't

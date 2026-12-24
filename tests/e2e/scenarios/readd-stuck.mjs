@@ -52,8 +52,7 @@ export default {
     const file = videos(path.join(ctx.out, "fixtures")).video;
     await app.toLibrary();
     const [old] = await app.addFiles([file]);
-    // Its picture taken, so the next start doesn't, clearing the one written in
-    // (as readd-erasing.mjs).
+    // Its picture taken, so the next start doesn't (as readd-erasing.mjs).
     await until(
       "its picture",
       async () => (await app.invoke("list_vods")).find((v) => v.id === old.id)?.thumb || null,
