@@ -29,6 +29,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Only edges in view can be dragged. On an edit's timeline zoomed in, pressing near its end moved a piece's edge out of sight, and turning the wheel with an edge held made it leap.
   - The timeline's tip follows the pointer better. A long title hung over the library, a deleted highlight's stayed up, and it showed under menus and dialogs.
   - The zoomed waveform lines up with cuts. Zoomed in, sounds were drawn up to a tenth of a second late, and the waveform moved in steps as you panned.
+  - Chapters aren't removed so easily. Dragged along the timeline, one pulled some 30 pixels up from its lane was removed at the release, as a cut is at 60.
   - Timeline drags no longer leap ahead. Zoomed in, a drag near the timeline's right end jumped nearly a whole view with every move, and a cut or chapter could land far from where you let go.
   - Late sound stays with its picture. Sound that starts after the picture, as in some recordings, or has a part missing was heard early from there on, until the next seek.
   - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.
