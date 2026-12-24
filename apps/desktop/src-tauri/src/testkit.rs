@@ -15,7 +15,8 @@
 //! (`Env`). The window has no screen for the player to draw on till the
 //! test gives it one (`Screen`), and the player's sound goes to no device.
 //! The transcription worker, a sidecar, is faked once a test asks for it
-//! (`TestApp::worker`), with its model installed. A test holds the app's own
+//! (`TestApp::worker`), with its model installed, and so is the graphics
+//! card's, with its add-on (`TestApp::card_worker`). A test holds the app's own
 //! code at a gate where a fake can't (`Held`): an erasure between its
 //! parts, a plan worked out, a settings file read or saved, a search asked.
 //! An app that quit or was killed leaves its folder (`Folder`) to the test,
@@ -263,9 +264,9 @@ impl Drop for TestApp {
         self.yt_dlp.end();
         if let Some(worker) = self.worker.get() {
             worker.end();
-            let model = self.paths().model_dir();
-            routes().retain(|(m, _)| *m != model);
         }
+        let models = [self.paths().model_dir(), self.paths().gpu_model_dir()];
+        routes().retain(|(m, _)| !models.contains(m));
         // What the library's own code was held at lets go, as the app's
         // below; and a quit's stop of its folder's runs is forgotten.
         vodscribe_core::testkit::tools::let_go(&self.app.state::<Ending>().folder);
@@ -684,6 +685,22 @@ impl TestApp {
         let addon = Addon::at(&self.paths.gpu_pack());
         install_model(&self.paths.gpu_model_dir(), &vodscribe_core::model::GPU_MODEL);
         addon
+    }
+
+    /// The GPU add-on installed, and its worker faked (`Worker`), beside
+    /// the app as in a build that has one: what the app runs for a VOD with
+    /// the graphics card chosen and room on it (`nvidia_smi`). The test's,
+    /// which ends it as it's dropped, before the app.
+    pub(crate) fn card_worker(&self) -> Worker {
+        static SIDECAR: OnceLock<Fake> = OnceLock::new();
+        SIDECAR.get_or_init(|| fake_sidecar("vodscribe-worker-cuda"));
+        let addon = self.addon();
+        addon.served_by(&self.net);
+        self.invoke("install_gpu_pack", serde_json::json!({})).unwrap();
+        eventually("the GPU add-on installed", || {
+            self.invoke("gpu_status", serde_json::json!({})).unwrap()["installed"] == true
+        });
+        routed_worker(&self.paths(), "vodscribe-worker-cuda", self.paths().gpu_model_dir())
     }
 
     /// The computer has no yt-dlp: neither the app's own (the fake's file
@@ -1175,10 +1192,10 @@ fn details(vod: &Vod) -> Value {
     details
 }
 
-/// The app's worker, a sidecar beside the app (`tools::sidecar`), is at one
-/// path for every test in this process, so one fake there passes each run
-/// on to its test's own (`Worker`), found by the model folder the app gives
-/// it, which is in its library.
+/// The app's workers, sidecars beside the app (`tools::sidecar`), are each
+/// at one path for every test in this process, so one fake there passes each
+/// run on to its test's own (`Worker`), found by the model folder the app
+/// gives it, which is in its library.
 fn routes() -> MutexGuard<'static, Vec<(PathBuf, PathBuf)>> {
     static ROUTES: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
     ROUTES.lock().unwrap_or_else(|e| e.into_inner())
@@ -1188,13 +1205,22 @@ fn routes() -> MutexGuard<'static, Vec<(PathBuf, PathBuf)>> {
 /// run of the sidecar for it passed on to it (`relay`).
 fn fake_worker(paths: &vodscribe_core::Paths) -> Worker {
     static SIDECAR: OnceLock<Fake> = OnceLock::new();
-    SIDECAR.get_or_init(|| {
-        let exe = std::env::current_exe().unwrap();
-        fakes::fake(exe.with_file_name(format!("vodscribe-worker{}", std::env::consts::EXE_SUFFIX)), relay)
-    });
+    SIDECAR.get_or_init(|| fake_sidecar("vodscribe-worker"));
     install_model(&paths.model_dir(), &vodscribe_core::model::CPU_MODEL);
-    let worker = Worker::at(paths.root.with_file_name("worker").join("vodscribe-worker"));
-    routes().push((paths.model_dir(), worker.path().to_path_buf()));
+    routed_worker(paths, "vodscribe-worker", paths.model_dir())
+}
+
+/// Sidecar `name` beside the app, faked: each run goes to its test's own.
+fn fake_sidecar(name: &str) -> Fake {
+    let exe = std::env::current_exe().unwrap();
+    fakes::fake(exe.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX)), relay)
+}
+
+/// The test's own worker for the library at `paths`, which has the runs of
+/// sidecar `name` with the model at `model`.
+fn routed_worker(paths: &vodscribe_core::Paths, name: &str, model: PathBuf) -> Worker {
+    let worker = Worker::at(paths.root.with_file_name("worker").join(name));
+    routes().push((model, worker.path().to_path_buf()));
     worker
 }
 

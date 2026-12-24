@@ -73,6 +73,7 @@ fn the_add_on_says_what_it_would_download() {
         "progress": null,
         "gpu": null,
         "min_free_mb": gpu::MIN_FREE_MB,
+        "transcribing": false,
         "download_bytes": gpu::download_size(&app.paths().gpu_pack()) + GPU_MODEL.total_bytes(),
         "downloaded_bytes": 0,
     });
@@ -347,6 +348,7 @@ fn the_add_ons_state_is_answered_as_the_page_declares_it() {
         worker: true,
         gpu,
         min_free_mb: 1,
+        transcribing: false,
         download_bytes: 1,
         downloaded_bytes: 1,
     };

@@ -124,6 +124,8 @@ enum Stage {
 pub struct Worker {
     wakes: Mutex<[Sender<()>; 2]>,
     queue: Arc<Mutex<Queue>>,
+    /// The graphics card is transcribing for us now (`on_card`).
+    on_card: Arc<AtomicBool>,
     /// The stages' threads, for `close` to wait for.
     #[cfg(test)]
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
@@ -149,6 +151,7 @@ impl Worker {
     /// and a job left from last time is there to start at once.
     pub fn start(app: AppHandle, paths: Paths) -> Result<Self> {
         let queue = Arc::new(Mutex::new(Queue { jobs: Vec::new(), held: true, closed: false, away: Vec::new() }));
+        let on_card = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let mut threads = Vec::new();
         let (dl_tx, dl_rx) = mpsc::channel();
@@ -159,6 +162,7 @@ impl Worker {
                 db: Db::open_in(&paths)?,
                 paths: paths.clone(),
                 queue: queue.clone(),
+                on_card: on_card.clone(),
                 wake_other: match stage {
                     Stage::Download => tr_tx.clone(),
                     Stage::Transcribe => dl_tx.clone(),
@@ -178,6 +182,7 @@ impl Worker {
         Ok(Self {
             wakes: Mutex::new([dl_tx, tr_tx]),
             queue,
+            on_card,
             #[cfg(test)]
             threads: Mutex::new(threads),
             #[cfg(test)]
@@ -221,6 +226,12 @@ impl Worker {
         for thread in self.threads.lock().unwrap().drain(..) {
             let _ = thread.join();
         }
+    }
+
+    /// Whether a VOD is being transcribed with the graphics card now: what
+    /// it has free is then without what we take of it.
+    pub fn on_card(&self) -> bool {
+        self.on_card.load(Ordering::Relaxed)
     }
 
     /// Tells both stages to look for work.
@@ -362,6 +373,8 @@ struct Ctx {
     db: Db,
     paths: Paths,
     queue: Arc<Mutex<Queue>>,
+    /// `Worker::on_card`, set by the stage that transcribes.
+    on_card: Arc<AtomicBool>,
     wake_other: Sender<()>,
     /// The job's turn at its VOD's kept video file, if it downloads that
     /// (videos.rs `turn_to_transcribe`): held till the job is finished.
@@ -756,11 +769,27 @@ fn transcribe(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, pr
     let mut report = reporter(&app, vod.id, stretch.id, progress);
     // The pipeline holds the stage's connection, so notices go through a second one.
     let notes = Db::open_in(&ctx.paths)?;
+    let on_card = ctx.on_card.clone();
+    // The card failed, and the processor goes on.
     let mut notice = |notice: String| {
+        on_card.store(false, Ordering::Relaxed);
         let _ = notes.set_note(vod.id, Some(&notice));
         let _ = crate::emit_vod(&app, &notes, vod.id);
     };
-    pipeline::transcribe(&mut ctx.db, vod, stretch, &ffmpeg, &audio, &transcription, flag, &mut report, &mut notice)?;
+    ctx.on_card.store(transcription.worker.provider == "cuda", Ordering::Relaxed);
+    let transcribed = pipeline::transcribe(
+        &mut ctx.db,
+        vod,
+        stretch,
+        &ffmpeg,
+        &audio,
+        &transcription,
+        flag,
+        &mut report,
+        &mut notice,
+    );
+    ctx.on_card.store(false, Ordering::Relaxed);
+    transcribed?;
     pipeline::remove_section(&ctx.paths, vod.id, stretch.id);
     // The whole audio stays while another request of the VOD may use it.
     if ctx.db.requests(vod.id)?.is_empty() {
@@ -806,14 +835,17 @@ fn plan_transcription(
     if !gpu::is_installed(&pack) || !model::is_installed(&paths.gpu_model_dir(), &model::GPU_MODEL) {
         return skip("the GPU add-on isn't installed");
     }
-    let Ok(program) = tools::sidecar("vodscribe-worker-cuda") else {
-        return skip("this version of VODscribe can't use graphics cards");
-    };
     let Some(info) = gpu::detect(&paths.bin()) else {
         return skip("no NVIDIA graphics card was found");
     };
+    if info.total_mb < gpu::MIN_FREE_MB {
+        return skip("the graphics card has too little memory");
+    }
     let Some(batch) = gpu::batch_for_free_vram(info.free_mb) else {
-        return skip("the graphics card was busy with something else");
+        return skip("the graphics card had too little memory free");
+    };
+    let Ok(program) = tools::sidecar("vodscribe-worker-cuda") else {
+        return skip("this version of VODscribe can't use graphics cards");
     };
     let cuda = WorkerSpec {
         program,

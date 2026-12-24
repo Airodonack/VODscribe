@@ -286,18 +286,27 @@
     await refresh();
   }
 
+  // The card's whole memory is less than the smallest job needs free.
+  let tooSmall = $derived(!!gpu?.gpu && gpu.gpu.total_mb < gpu.min_free_mb);
+
   // Why GPU can't be chosen right now, if it can't.
   let blocker = $derived.by(() => {
     if (!gpu) return "Checking…";
     if (!gpu.supported) return "Not available on this kind of computer.";
     if (!gpu.worker) return "This version of VODscribe can't use graphics cards.";
     if (!gpu.gpu) return "No NVIDIA graphics card found.";
+    if (tooSmall) return `Needs a graphics card with at least ${Math.ceil(gpu.min_free_mb / 1024)} GB of memory.`;
     if (partial) return `Needs the rest of the GPU add-on, about ${formatBytes(gpu.download_bytes)}.`;
     if (!gpu.installed) return `Needs the GPU add-on, a one-time download of about ${formatBytes(gpu.download_bytes)}.`;
     return null;
   });
-  let busy = $derived(gpu?.gpu && gpu.installed && gpu.gpu.free_mb < gpu.min_free_mb);
-  let offerPack = $derived(gpu?.supported && gpu.worker && gpu.gpu);
+  // Too little of the card's memory is free for a VOD, by what else uses it:
+  // said to who chose the card, not while a VOD of ours is what's on it.
+  let full = $derived(
+    device === "gpu" && blocker === null && !gpu?.transcribing && gpu?.gpu && gpu.gpu.free_mb < gpu.min_free_mb,
+  );
+  // Not for a card too small for it, but to remove what's here of it.
+  let offerPack = $derived(gpu?.supported && gpu.worker && gpu.gpu && (!tooSmall || gpu.installed || partial));
 </script>
 
 <!-- Why `attempt` didn't work, under its button. -->
@@ -350,10 +359,10 @@
             </span>
           </label>
         </div>
-        {#if busy && gpu}
+        {#if full && gpu}
           <p class="hint warn-text">
-            <Icon name="warning" size={13} /> Your graphics card is busy with something else, so VODs use the processor for
-            now.
+            <Icon name="warning" size={13} /> Your graphics card has too little memory free, so VODs use the processor for
+            now. They need {formatBytes(gpu.min_free_mb * 1e6)} of it.
           </p>
         {/if}
 
@@ -372,7 +381,9 @@
             <p class="hint muted">
               {formatBytes(partial)} of {formatBytes(partial + gpu.download_bytes)} downloaded
             </p>
-            <button onclick={install}><Icon name="download" size={14} /> Download the rest of the GPU add-on</button>
+            {#if !tooSmall}
+              <button onclick={install}><Icon name="download" size={14} /> Download the rest of the GPU add-on</button>
+            {/if}
             <button class="link" onclick={remove}>Remove what's downloaded</button>
           {:else if !gpu?.installed}
             <button onclick={install}

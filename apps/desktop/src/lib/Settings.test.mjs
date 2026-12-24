@@ -1,7 +1,7 @@
 // What Settings says when something asked for there doesn't work
-// (Settings.svelte): why, beside its own button, in its own section. The page
-// is rendered as text with the rest of it faked, and the shell refuses the one
-// command a spec names.
+// (Settings.svelte): why, beside its own button, in its own section; and what
+// it says of the graphics card. The page is rendered as text with the rest of
+// it faked, and the shell refuses the one command a spec names.
 // node --test apps/desktop/src/lib/Settings.test.mjs
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -15,12 +15,17 @@ const page = globalThis;
 
 // What Settings imports, faked but for api.ts and attempt.svelte.ts. A page
 // rendered as text has no buttons to press: what they try is `page.tries`'s,
-// for a spec to run, and the page to be rendered again with how it went.
+// for a spec to run, and the page to be rendered again with how it went. Nor
+// does it ask the app anything as it opens: what `gpu_status` answered is
+// `page.gpu`, there from the start.
 const component = "export default function Part() {}";
 const fakes = {
   "@tauri-apps/plugin-opener": `export const openUrl = () => {};`,
   "./appSettings.svelte": `
-    export const settings = { value: null, get error() { return globalThis.unsaved; } };`,
+    export const settings = {
+      get value() { return globalThis.settings ?? null; },
+      get error() { return globalThis.unsaved; },
+    };`,
   "./ask": `export const ask = async () => true;`,
   "./attempt.svelte": `
     import { Attempt as Real } from ${JSON.stringify(import.meta.resolve("./attempt.svelte.ts"))};
@@ -53,7 +58,10 @@ export async function resolve(specifier, context, next) {
 }
 export async function load(url, context, next) {
   if (!page(url)) return next(url, context);
-  const { js } = compile(await readFile(new URL(url), "utf8"), { filename: url, generate: "server" });
+  const source = await readFile(new URL(url), "utf8");
+  const asked = source.replace("let gpu = $state<GpuStatus | null>(null)", "let gpu = $state(globalThis.gpu ?? null)");
+  if (asked === source) throw new Error("Settings keeps what gpu_status answered some other way");
+  const { js } = compile(asked, { filename: url, generate: "server" });
   return { format: "module", source: js.code, shortCircuit: true };
 }`;
 register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
@@ -157,4 +165,56 @@ test("a setting that couldn't be saved says why in the section it was changed in
   } finally {
     page.unsaved = null;
   }
+});
+
+/** Settings › Transcription as text, `device` chosen, on a computer whose card has `card`'s memory (MB), the add-on
+ *  installed or not, a VOD being transcribed with the card or not.
+ *  @param {{ total_mb: number, free_mb: number }} card
+ *  @param {{ device?: string, installed?: boolean, transcribing?: boolean, downloaded_bytes?: number }} [rest] */
+async function withCard(card, { device = "gpu", installed = true, transcribing = false, downloaded_bytes = 0 } = {}) {
+  page.settings = { device };
+  page.gpu = {
+    supported: true,
+    installed,
+    installing: false,
+    progress: null,
+    worker: true,
+    gpu: { name: "GeForce", ...card },
+    min_free_mb: 3500,
+    transcribing,
+    download_bytes: installed ? 0 : 3e9 - downloaded_bytes,
+    downloaded_bytes: installed ? 3e9 : downloaded_bytes,
+  };
+  const text = await refused("transcription", "", "nothing");
+  page.settings = page.gpu = null;
+  return text;
+}
+
+// A card with less memory in all than a VOD needs free never takes one
+// (crates/core gpu.rs `MIN_FREE_MB`).
+test("a card too small to transcribe with is said to be, and isn't offered the add-on", async () => {
+  const text = await withCard({ total_mb: 2048, free_mb: 1900 }, { device: "cpu", installed: false });
+  assert.match(text, /Needs a graphics card with at least 4 GB of memory\./);
+  assert.doesNotMatch(text, /Download/);
+});
+
+test("the add-on a card too small for it has already can be removed", async () => {
+  const whole = await withCard({ total_mb: 2048, free_mb: 1900 });
+  assert.match(whole, /Needs a graphics card with at least 4 GB of memory\..*Remove GPU add-on/);
+  assert.doesNotMatch(whole, /for now/);
+  const part = await withCard({ total_mb: 2048, free_mb: 1900 }, { installed: false, downloaded_bytes: 1e9 });
+  assert.match(part, /Remove what's downloaded/);
+  assert.doesNotMatch(part, /Download the rest/);
+});
+
+test("a card without the memory free for a VOD is said to be only to who chose it", async () => {
+  const card = { total_mb: 8192, free_mb: 1500 };
+  assert.match(await withCard(card), /too little memory free, so VODs use the processor for now\. They need 3\.5 GB/);
+  assert.doesNotMatch(await withCard(card, { device: "cpu" }), /for now/);
+  assert.doesNotMatch(await withCard({ total_mb: 8192, free_mb: 7000 }), /for now/);
+});
+
+test("the memory a VOD of ours takes on the card isn't said to be missing", async () => {
+  const text = await withCard({ total_mb: 8192, free_mb: 1500 }, { transcribing: true });
+  assert.doesNotMatch(text, /for now/);
 });

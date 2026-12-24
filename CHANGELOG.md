@@ -194,6 +194,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Setup says plainly what went wrong. Without a connection, it, the GPU add-on, Update video downloader and playing a Kick VOD showed a web address and an error code.
   - Repair waits for clips being made. It deleted the tools that a clip, an edit or a video's download was using, which then failed; it now says to let them finish first.
   - Repair works with a video open. On Windows it deleted the speech model and then stopped, and no VOD was transcribed until VODscribe started again.
+  - Settings knows too small graphics cards. One with under 4 GB was offered the GPU add-on, then said to be busy with something else, as was any card while VODscribe itself transcribed with it.
   - Settings says why something didn't work. Repair, Delete all downloaded videos, Delete fetched video and Open folder gave the reason only in Transcription.
   - Settings names both folders on Windows. Your clips and videos aren't in the library's folder there, the only one Settings › Privacy showed.
   - Canceling setup leaves no broken ffmpeg. Canceled as ffmpeg was unpacked, setup kept the piece it had, and nothing played, transcribed or rendered until Repair.

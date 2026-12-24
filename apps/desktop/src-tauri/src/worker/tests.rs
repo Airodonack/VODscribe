@@ -909,6 +909,64 @@ fn the_graphics_card_chosen_without_its_add_on_the_processor_transcribes_saying_
     assert_eq!(done.note.as_deref(), Some("Transcribed with the processor: the GPU add-on isn't installed."));
 }
 
+/// worker.rs `plan_transcription`: "GPU is used only when selected,
+/// installed and free enough; otherwise the CPU runs it and the note says
+/// why": a card with less memory in all than the smallest job needs free
+/// (gpu.rs `MIN_FREE_MB`) is too small, which waiting doesn't change; one
+/// with enough, taken by other programs, has too little free; and one with
+/// it free transcribes.
+#[test]
+fn the_note_says_whether_the_card_is_too_small_or_only_too_full() {
+    let app = transcribing();
+    let _card = app.card_worker();
+    transcribes_with(&app, "gpu");
+    let note = |name: &str, total_mb: u64, free_mb: u64| {
+        app.nvidia_smi().shows("NVIDIA GeForce", total_mb, free_mb);
+        let vod = file(&app, name, 2.0);
+        ask(&app, vod, 0.0, None);
+        let done = settled(&app, vod);
+        assert_eq!(done.transcribed, Transcribed::All);
+        done.note.unwrap()
+    };
+    let processor = |why: &str| format!("Transcribed with the processor: {why}.");
+    assert_eq!(note("Day 1.mp4", 2048, 1900), processor("the graphics card has too little memory"));
+    assert_eq!(note("Day 2.mp4", 8192, 3000), processor("the graphics card had too little memory free"));
+    assert_eq!(note("Day 3.mp4", 8192, 7000), "Transcribed with the graphics card.");
+}
+
+/// What the card has free is told with whether a VOD of ours is on it
+/// (setup.rs `GpuStatus`: "A VOD is being transcribed with the card now,
+/// which takes most of what it had free"): from its start to its end, or
+/// till the card fails and the processor goes on.
+#[test]
+fn the_card_is_said_to_be_transcribing_only_while_it_is() {
+    let app = transcribing();
+    let card = app.card_worker();
+    app.nvidia_smi().shows("NVIDIA GeForce", 8192, 7000);
+    transcribes_with(&app, "gpu");
+    let on_card = || app.invoke("gpu_status", json!({})).unwrap()["transcribing"] == true;
+    assert!(!on_card(), "before any");
+
+    let gate = Gate::new();
+    card.holds(&gate);
+    let whole = file(&app, "Ten minutes.mp4", 10.0);
+    ask(&app, whole, 0.0, None);
+    held(&app, whole, &gate);
+    assert!(on_card(), "as it transcribes");
+    gate.open();
+    settled(&app, whole);
+    assert!(!on_card(), "once it has");
+
+    let gate = Gate::new();
+    card.works();
+    card.fails_at(0.0, "CUDA failed with error out of memory");
+    let failed = file(&app, "Day 3.mp4", 10.0);
+    held_from_start(&app, failed, &gate);
+    assert!(!on_card(), "as the processor transcribes the rest");
+    gate.open();
+    assert_eq!(settled(&app, failed).transcribed, Transcribed::All);
+}
+
 /// worker.rs `Worker::hold`: "Stops new jobs from starting, pauses the
 /// running ones, and waits … for them to exit"; setup.rs `clear_cache`:
 /// "Deletes everything that can be downloaded again …, pausing transcriptions

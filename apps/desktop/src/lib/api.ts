@@ -215,7 +215,10 @@ export interface GpuStatus {
   progress: DownloadProgress | null;
   worker: boolean;
   gpu: { name: string; total_mb: number; free_mb: number } | null;
+  /** What the smallest job needs free on the card: one with less in all never takes any. */
   min_free_mb: number;
+  /** A VOD is being transcribed with the card now, which takes most of what it had free. */
+  transcribing: boolean;
   /** Bytes the add-on still downloads. */
   download_bytes: number;
   /** Bytes of it already here, which an install doesn't download again: all of it once installed. */

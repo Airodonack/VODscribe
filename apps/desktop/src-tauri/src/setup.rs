@@ -418,7 +418,10 @@ pub(crate) struct GpuStatus {
     /// The GPU worker binary is part of this build.
     worker: bool,
     gpu: Option<GpuInfo>,
+    /// What the smallest job needs free on the card: one with less in all never takes any.
     min_free_mb: u64,
+    /// A VOD is being transcribed with the card now, which takes most of what it had free.
+    transcribing: bool,
     /// Bytes the add-on still downloads, of the pack and the GPU speech
     /// model: only what's missing, such as just the pack after an update
     /// changes it, or the rest of a failed install.
@@ -437,6 +440,9 @@ fn addon_installed(paths: &vodscribe_core::Paths) -> bool {
 pub(crate) async fn gpu_status(state: State<'_, AppState>) -> CmdResult<GpuStatus> {
     let pack = state.paths.gpu_pack();
     let bin = state.paths.bin();
+    // Asked before and after: one that starts or ends as the card is read
+    // may be in what it has free.
+    let transcribing = state.worker.on_card();
     let gpu = tauri::async_runtime::spawn_blocking(move || gpu::detect(&bin)).await.map_err(err)?;
     let whole = gpu::download_size(&pack) + model::GPU_MODEL.total_bytes();
     let downloaded = gpu::downloaded(&pack) + model::downloaded(&state.paths.models(), &model::GPU_MODEL);
@@ -448,6 +454,7 @@ pub(crate) async fn gpu_status(state: State<'_, AppState>) -> CmdResult<GpuStatu
         worker: tools::sidecar("vodscribe-worker-cuda").is_ok(),
         gpu,
         min_free_mb: gpu::MIN_FREE_MB,
+        transcribing: transcribing || state.worker.on_card(),
         download_bytes: whole - downloaded,
         downloaded_bytes: downloaded,
     })
