@@ -508,15 +508,21 @@
     {:else if settingsWindow.section === "updates"}
       <section>
         <span class="eyebrow">Updates</span>
-        <p class="muted hint">VODscribe checks once a day, and asks before installing anything.</p>
-        {#if updates.available}
-          <button class="primary" onclick={() => updates.install()} disabled={updates.installing}>
-            {updates.installing ? "Updating…" : `Update to ${updates.available.version} and restart`}
-          </button>
+        {#if updates.from}
+          <p class="muted hint">
+            This copy gets its updates from {updates.from}, so VODscribe doesn't check for them.
+          </p>
         {:else}
-          <button onclick={() => updates.check(true)} disabled={updates.checking}>
-            {updates.checking ? "Checking…" : "Check for updates"}
-          </button>
+          <p class="muted hint">VODscribe checks once a day, and asks before installing anything.</p>
+          {#if updates.available}
+            <button class="primary" onclick={() => updates.install()} disabled={updates.installing}>
+              {updates.installing ? "Updating…" : `Update to ${updates.available.version} and restart`}
+            </button>
+          {:else}
+            <button onclick={() => updates.check(true)} disabled={updates.checking}>
+              {updates.checking ? "Checking…" : "Check for updates"}
+            </button>
+          {/if}
         {/if}
         {#if updates.error}
           <p class="error-text hint">{updates.error}</p>
@@ -542,10 +548,11 @@
           anything about how you use it.
         </p>
         <p class="muted hint">
-          VODscribe only goes online to get the VODs you add, to play them, to download the parts it needs to run, to
-          check for updates and, unless you turn them off below, to look for VODscriptions and to show the pictures of
-          the streamers they name. Those parts and updates are checked before they're used, to make sure they haven't
-          been tampered with. Video files from your computer never leave it.
+          VODscribe only goes online to get the VODs you add, to play them, to download the parts it needs to run{updates.from
+            ? ""
+            : ", to check for updates"} and, unless you turn them off below, to look for VODscriptions and to show the pictures
+          of the streamers they name. Those parts{updates.from ? "" : " and updates"} are checked before they're used, to
+          make sure they haven't been tampered with. Video files from your computer never leave it.
         </p>
         <label class="toggle">
           <input

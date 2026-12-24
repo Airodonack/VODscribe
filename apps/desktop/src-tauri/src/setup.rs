@@ -56,15 +56,40 @@ pub(crate) async fn setup_status(state: State<'_, AppState>) -> CmdResult<SetupS
 /// into the binary, and latest.json has no file for anything else. A binary that
 /// was never packaged (a development build, or one built from source) has no
 /// stamp, and no file to fetch. Windows and macOS have a file for any copy.
+/// A copy whose updates come from elsewhere (`updates_from`) leaves them to it,
+/// whatever its stamp: a package made from the .deb has the .deb's.
 ///
 /// VODSCRIBE_NO_UPDATE_CHECK (set by the end-to-end tests) makes it false, so
 /// the app never asks for latest.json: test runs don't count as people using it.
 #[tauri::command]
-pub(crate) async fn self_updatable() -> CmdResult<bool> {
-    if std::env::var_os("VODSCRIBE_NO_UPDATE_CHECK").is_some() {
+pub(crate) async fn self_updatable(app: AppHandle) -> CmdResult<bool> {
+    if crate::system::var(&app, "VODSCRIBE_NO_UPDATE_CHECK").is_some() || updated_from(&app).is_some() {
         return Ok(false);
     }
-    Ok(cfg!(not(target_os = "linux")) || tauri::utils::platform::bundle_type().is_some())
+    Ok(cfg!(not(target_os = "linux")) || crate::system::packaged(&app))
+}
+
+/// Where this copy's updates come from, if not from the app itself.
+#[tauri::command]
+pub(crate) async fn updates_from(app: AppHandle) -> CmdResult<Option<String>> {
+    Ok(updated_from(&app))
+}
+
+/// The first line of `updates-from`, the file a package puts beside the app's
+/// resources to turn the app's own updates off (packaging/README.md). They're
+/// off whatever is there by that name: where it has no line to read (empty, a
+/// folder, not this user's to read), the package manager is said to have them.
+fn updated_from(app: &AppHandle) -> Option<String> {
+    let file = crate::system::resource_dir(app)?.join("updates-from");
+    if file.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return None;
+    }
+    // (Only a file is read: a pipe or a device might never end.)
+    let text = if file.is_file() { std::fs::read(&file).unwrap_or_default() } else { Vec::new() };
+    let text = String::from_utf8_lossy(&text);
+    let from = text.lines().next().unwrap_or_default().trim();
+    let from = if from.is_empty() { "your package manager" } else { from };
+    Some(from.to_string())
 }
 
 /// Where the library and settings live, for the privacy section in Settings.

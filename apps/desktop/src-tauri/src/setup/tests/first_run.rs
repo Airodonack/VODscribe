@@ -1,6 +1,6 @@
 //! Setup and the tools: what setup says the computer has, setup's run, its
 //! cancel, and yt-dlp's update (`setup_status`, `run_setup`,
-//! `cancel_setup`, `update_yt_dlp`, `self_updatable`).
+//! `cancel_setup`, `update_yt_dlp`, `self_updatable`, `updates_from`).
 
 use vodscribe_core::model::{CPU_MODEL, GPU_MODEL};
 use vodscribe_core::testkit::Gate;
@@ -382,4 +382,59 @@ fn setup_waits_for_a_yt_dlp_update() {
 fn a_copy_not_installed_from_a_package_cant_update_itself() {
     let app = TestApp::new();
     assert_eq!(ask(&app, "self_updatable").unwrap(), json!(false));
+}
+
+/// A package that something else updates turns the app's own updates off
+/// (packaging/README.md: "While it's there, the app never looks for updates or
+/// offers one, and Settings › Updates shows the file's first line"), though the
+/// program in it is one that would update itself.
+#[test]
+fn a_package_that_names_its_updates_turns_the_apps_own_off() {
+    let app = TestApp::new();
+    app.packaged();
+    assert_eq!(ask(&app, "self_updatable").unwrap(), json!(true));
+    assert_eq!(ask(&app, "updates_from").unwrap(), json!(null));
+
+    app.ships("updates-from", "the AUR\nmore\n");
+    assert_eq!(ask(&app, "self_updatable").unwrap(), json!(false));
+    assert_eq!(ask(&app, "updates_from").unwrap(), json!("the AUR"));
+}
+
+/// An `updates-from` that names no one turns them off too (packaging/README.md:
+/// "One that's empty or can't be read works too"): an empty file, a folder by
+/// that name, a link to nothing.
+#[test]
+fn an_updates_from_with_nothing_to_read_turns_them_off_too() {
+    fn off(app: &TestApp, what: &str) {
+        app.packaged();
+        assert_eq!(ask(app, "self_updatable").unwrap(), json!(false), "{what}");
+        assert_eq!(ask(app, "updates_from").unwrap(), json!("your package manager"), "{what}");
+    }
+    let app = TestApp::new();
+    app.ships("updates-from", "");
+    off(&app, "empty");
+
+    let app = TestApp::new();
+    app.ships("updates-from/a-file", "the AUR");
+    off(&app, "a folder");
+
+    #[cfg(unix)]
+    {
+        let app = TestApp::new();
+        app.ships("a-file", "");
+        let link = crate::testkit::resource_dir(app.handle()).join("updates-from");
+        std::os::unix::fs::symlink("nowhere", link).unwrap();
+        off(&app, "a link to nothing");
+    }
+}
+
+/// The end-to-end tests' runs don't look for updates (setup.rs
+/// `self_updatable`: "test runs don't count as people using it").
+#[test]
+fn the_tests_variable_turns_updates_off() {
+    let app = TestApp::new();
+    app.packaged();
+    app.started_with("VODSCRIBE_NO_UPDATE_CHECK", "1");
+    assert_eq!(ask(&app, "self_updatable").unwrap(), json!(false));
+    assert_eq!(ask(&app, "updates_from").unwrap(), json!(null));
 }

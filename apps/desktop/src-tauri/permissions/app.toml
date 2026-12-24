@@ -10,6 +10,7 @@ permissions = [
   "allow-show-library",
   "allow-setup-status",
   "allow-self-updatable",
+  "allow-updates-from",
   "allow-data-dir",
   "allow-open-data-dir",
   "allow-run-setup",

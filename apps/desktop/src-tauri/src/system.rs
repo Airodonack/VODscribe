@@ -1,11 +1,12 @@
 //! What the app asks of the system: its desktop, to show a file in its file
 //! manager or open one in the app it opens with; the variables it was
-//! started with; the time. The commands ask here rather than the plugins or
-//! the process themselves, so in the tests the testkit answers, instead of
-//! the person's own desktop (`testkit::Desktop`), the process every test
-//! shares (`testkit::Env`) or the real clock (`testkit::Clock`).
+//! started with; how it was packaged; the time. The commands ask here rather
+//! than the plugins or the process themselves, so in the tests the testkit
+//! answers, instead of the person's own desktop (`testkit::Desktop`), the
+//! process every test shares (`testkit::Env`) or the real clock
+//! (`testkit::Clock`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::{AppHandle, CmdResult};
@@ -42,6 +43,30 @@ pub(crate) fn var(app: &AppHandle, name: &str) -> Option<String> {
     {
         let _ = app;
         std::env::var(name).ok()
+    }
+}
+
+/// Whether this copy came in a package Tauri's bundler made, which it stamps
+/// into the binary. In a test, once the test says so (`TestApp::packaged`).
+pub(crate) fn packaged(app: &AppHandle) -> bool {
+    #[cfg(test)]
+    return crate::testkit::env(app).packaged();
+    #[cfg(not(test))]
+    {
+        let _ = app;
+        tauri::utils::platform::bundle_type().is_some()
+    }
+}
+
+/// The folder the app's resources are installed in (/usr/lib/vodscribe on
+/// Linux). In a test, the test's own (`TestApp::ships`).
+pub(crate) fn resource_dir(app: &AppHandle) -> Option<PathBuf> {
+    #[cfg(test)]
+    return Some(crate::testkit::resource_dir(app));
+    #[cfg(not(test))]
+    {
+        use tauri::Manager;
+        app.path().resource_dir().ok()
     }
 }
 

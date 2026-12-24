@@ -683,8 +683,10 @@ export const api = {
   runSetup: () => invoke<void>("run_setup"),
   /** Stops setup's downloads; tools and model files that finished stay. `setupDone` then fires with null. */
   cancelSetup: () => invoke<void>("cancel_setup"),
-  /** False for a copy that wasn't installed from a package, which has no update to fetch. */
+  /** False for a copy with no update to fetch: not installed from a package, or updated from elsewhere (`updatesFrom`). */
   selfUpdatable: () => invoke<boolean>("self_updatable"),
+  /** Where this copy's updates come from, such as "the AUR", if its package turned the app's own off; else null. */
+  updatesFrom: () => invoke<string | null>("updates_from"),
   dataDir: () => invoke<string>("data_dir"),
   openDataDir: () => invoke<void>("open_data_dir"),
   /** Quits the app, as closing its window does. */

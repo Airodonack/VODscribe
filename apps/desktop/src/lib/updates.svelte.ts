@@ -19,11 +19,17 @@ class Updates {
   error = $state<string | null>(null);
   /** What the last check from Settings found, when there's nothing to install. */
   status = $state<string | null>(null);
+  /** Where this copy's updates come from, such as "the AUR", if its package turned the app's own off; else null. */
+  from = $state<string | null>(null);
   /** Whether a VOD is downloading or transcribing, which the restart interrupts (set by App). */
   busy = false;
 
   /** Checks now and daily. Development builds don't check. */
   start(): () => void {
+    api.updatesFrom().then(
+      (from) => (this.from = from),
+      () => {},
+    );
     if (import.meta.env.DEV) return () => {};
     this.check(false);
     const timer = setInterval(() => this.check(false), DAY);
@@ -40,7 +46,8 @@ class Updates {
     }
     try {
       // A copy that wasn't installed from a package has nothing to fetch: the
-      // updater would only report that no file matches it.
+      // updater would only report that no file matches it. One whose package
+      // turned the app's updates off never asks for any.
       if (!(await api.selfUpdatable())) {
         if (manual)
           this.status =

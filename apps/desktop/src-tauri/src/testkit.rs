@@ -250,7 +250,7 @@ impl Drop for TestApp {
         }
         // What the library's own code was held at lets go, as the app's
         // below; and a quit's stop of its folder's runs is forgotten.
-        vodscribe_core::testkit::tools::let_go(&self.app.state::<Ending>().root);
+        vodscribe_core::testkit::tools::let_go(&self.app.state::<Ending>().folder);
         if started {
             self.state().searches.lets_go();
         }
@@ -343,7 +343,7 @@ impl TestApp {
         app.manage(Drags::default());
         app.manage(Clock::default());
         app.manage(Env::default());
-        app.manage(Ending { root: folder.root(), code: Mutex::default() });
+        app.manage(Ending { folder: folder.root(), code: Mutex::default() });
         app.manage(crate::screen::Screen::default());
         app.manage(Screen::default());
         app.manage(Started::default());
@@ -650,6 +650,20 @@ impl TestApp {
     /// with it (`system::var`). The test's own: the process's aren't seen.
     pub(crate) fn started_with(&self, name: &str, value: &str) {
         self.app.state::<Env>().vars.lock().unwrap().insert(name.into(), value.into());
+    }
+
+    /// The app is a copy Tauri's bundler packaged, as the released ones are
+    /// (`system::packaged`).
+    pub(crate) fn packaged(&self) {
+        self.app.state::<Env>().packaged.store(true, Ordering::SeqCst);
+    }
+
+    /// The app's package has the file `name`, holding `text`, among its
+    /// resources (`system::resource_dir`), which are none till then.
+    pub(crate) fn ships(&self, name: &str, text: &str) {
+        let file = resource_dir(self.handle()).join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
     }
 
     /// The window has a screen from now, as the app's own player needs
@@ -977,7 +991,7 @@ pub(crate) struct Fakes<'a> {
 /// How a test's app ends: the folder it works in, and the code it ended
 /// itself with, if it did (`exit`).
 struct Ending {
-    root: PathBuf,
+    folder: PathBuf,
     code: Mutex<Option<i32>>,
 }
 
@@ -985,7 +999,7 @@ struct Ending {
 /// it started is the test's own, its fakes working in its folder; others
 /// run beside it (`tools::stop_tracked_in`).
 pub(crate) fn stop_tracked(app: &AppHandle) {
-    fakes::stop_tracked_in(&app.state::<Ending>().root);
+    fakes::stop_tracked_in(&app.state::<Ending>().folder);
     // The GPU add-on's download runs on a thread of the app's own, which
     // the process's end would end: stopped here, the library's writes
     // stopped already, as they are when the process ends.
@@ -1308,10 +1322,12 @@ pub(crate) fn clock(app: &AppHandle) -> &Clock {
 }
 
 /// The variables the app was started with, in a test (`TestApp::started_with`):
-/// the test's own, none of the process's.
+/// the test's own, none of the process's; and whether it was packaged
+/// (`TestApp::packaged`).
 #[derive(Default)]
 pub(crate) struct Env {
     vars: Mutex<HashMap<String, String>>,
+    packaged: AtomicBool,
 }
 
 impl Env {
@@ -1319,11 +1335,22 @@ impl Env {
     pub(crate) fn var(&self, name: &str) -> Option<String> {
         self.vars.lock().unwrap().get(name).cloned()
     }
+
+    /// Whether the test said the app was packaged.
+    pub(crate) fn packaged(&self) -> bool {
+        self.packaged.load(Ordering::SeqCst)
+    }
 }
 
 /// The app's `Env` (system.rs).
 pub(crate) fn env(app: &AppHandle) -> &Env {
     app.state::<Env>().inner()
+}
+
+/// Where the app's resources are, in a test (`TestApp::ships`): in its own
+/// folder, beside its library.
+pub(crate) fn resource_dir(app: &AppHandle) -> PathBuf {
+    app.state::<Ending>().folder.join("resources")
 }
 
 /// The screen the player draws on, as the tests have it (screen.rs): none

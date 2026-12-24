@@ -535,6 +535,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         recovery::show_library,
         setup::setup_status,
         setup::self_updatable,
+        setup::updates_from,
         setup::data_dir,
         setup::open_data_dir,
         setup::run_setup,

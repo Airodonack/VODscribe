@@ -121,6 +121,7 @@ const commands: Record<string, (args: Args) => unknown> = {
     }
   },
   self_updatable: () => true,
+  updates_from: () => null,
   chat_overview: ({ vodId, duration, bins }) =>
     backend.chatOverview(vodId as number, duration as number, bins as number),
   chat_windows: ({ vodId, ranges, cap }) =>
