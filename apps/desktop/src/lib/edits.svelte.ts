@@ -256,7 +256,11 @@ class Edits {
    *  unless news of it has come since. */
   #show(view: EditView, since: number) {
     if (this.#current(view.edit.id, since)) this.#put(view.edit);
-    if (view.edit.id === this.openId) this.pieces = view.pieces;
+    if (view.edit.id !== this.openId) return;
+    this.pieces = view.pieces;
+    // The piece the selection is, gone (an undo puts them all back under new
+    // ids): a selection like any other, before another piece has its id.
+    if (!view.pieces.some((p) => p.id === cuts.piece)) cuts.piece = null;
   }
 
   /** Shows `view`, what a change made elsewhere (a paste: copyPaste.ts) left

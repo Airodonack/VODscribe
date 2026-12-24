@@ -1721,6 +1721,9 @@ impl Db {
         self.change(id, None, |db| {
             let state = &db.with_kept(state, false)?;
             db.conn.execute("UPDATE clips SET title = ?2 WHERE id = ?1", params![id, state.title])?;
+            // Past those that go: SQLite would give theirs again, and the page,
+            // or a change on its way, still holding one would mean another piece by it.
+            let last: i64 = db.conn.query_row("SELECT coalesce(max(id), 0) FROM items", [], |r| r.get(0))?;
             db.conn.execute("DELETE FROM items WHERE clip_id = ?1", [id])?;
             let mut ids: Vec<Option<i64>> = Vec::with_capacity(state.items.len());
             for (i, item) in state.items.iter().enumerate() {
@@ -1728,8 +1731,8 @@ impl Db {
                 let position = state.items[..i].iter().filter(|o| o.parent == item.parent).count() as i64;
                 let kind = if item.vod_id.is_some() { "piece" } else { "group" };
                 let made = db.conn.execute(
-                    "INSERT INTO items (clip_id, parent, position, kind, vod_id, start, end, title, origin)
-                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+                    "INSERT INTO items (id, clip_id, parent, position, kind, vod_id, start, end, title, origin)
+                     SELECT ?10, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
                      WHERE ?5 IS NULL OR EXISTS (SELECT 1 FROM vods WHERE id = ?5)",
                     params![
                         id,
@@ -1740,7 +1743,8 @@ impl Db {
                         item.start.map(|f| f.0),
                         item.end.map(|f| f.0),
                         item.title,
-                        item.origin.map(|f| f.0)
+                        item.origin.map(|f| f.0),
+                        last + 1 + i as i64
                     ],
                 )?;
                 ids.push((made > 0).then(|| db.conn.last_insert_rowid()));

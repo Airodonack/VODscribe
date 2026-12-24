@@ -53,6 +53,8 @@ const cuts = {
   /** @param {{ id: number }} doc */
   isOf: (doc) => doc.id === edits.openId,
   clearSelection: () => void (cuts.selection = null),
+  /** The piece whose edge was just handled. @type {number | null} */
+  piece: null,
   /** Ctrl+X has just taken something out. */
   justCut: false,
   acts: 0,
@@ -142,6 +144,26 @@ test("an answer with no news since is shown, pieces and all", async () => {
     edits.pieces.map((p) => p.id),
     [51],
   );
+});
+
+// Source: cuts.svelte.ts `piece` ("The edit's piece the selection is, its edge just handled"): SQLite gives the
+// last piece's id again once it's gone, and `,` and `.` would then trim another.
+test("the piece whose edge , and . move is let go of once it's gone, not while it's there", async () => {
+  heard.edit(edit(5, "none"));
+  edits.openEdit(5);
+  answer("getEdit", { edit: edit(5, "none"), pieces: [{ id: 50 }, { id: 51 }] });
+  await settle();
+  cuts.piece = 51;
+  for (const [ids, held] of /** @type {[number[], number | null][]} */ ([
+    [[51, 50], 51],
+    [[50], null],
+    [[50, 51], null],
+  ])) {
+    edits.reload(5);
+    answer("getEdit", { edit: edit(5, "none"), pieces: ids.map((id) => ({ id })) });
+    await settle();
+    assert.equal(cuts.piece, held, `with pieces ${ids}`);
+  }
 });
 
 // Source: edits.svelte.ts `removeFrom`: "or edit `id`, open when Ctrl+X copied it".

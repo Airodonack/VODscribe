@@ -67,6 +67,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Pills show a clip's whole length. A clip of several pieces in a VOD's clip bar showed the first one's only.
   - Picked clips keep their changes. A clip changed in the editor, put in an edit from a VOD's clip bar with others or with A, went in without its changes.
   - Marks on a join stay put. In an edit, a cut, chapter or highlight put on a piece's first frame could go to the piece before and not show, or be refused.
+  - Undo doesn't change which piece trims. After an undo in an edit, the , and . keys could trim another piece than the one whose edge was selected.
   - Moved chapters no longer jump back. In a clip of several pieces open in the editor, one moved with , or . held could go back a few frames.
   - Pasted stretches bring chapters once. One cut out of an edit and pasted back, or put in twice, doubled its chapters and highlights, in the rendered video too.
   - Late pastes leave other clips picked. Opening another VOD or edit before a paste finished lost the clips picked there.
