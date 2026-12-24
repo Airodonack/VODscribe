@@ -1192,6 +1192,44 @@ fn a_file_that_couldnt_be_deleted_is_tried_again() {
     }
 }
 
+/// Asked for again and taken back, what an earlier time couldn't delete is
+/// tried still (erase.rs `withdraw`: "noted again as it was"): the app
+/// couldn't stop its writes, it didn't start again soon enough, or the
+/// request couldn't be written (here, as a folder is in the way).
+#[cfg(unix)]
+#[test]
+fn a_file_an_earlier_time_couldnt_delete_is_tried_after_a_request_taken_back() {
+    for why in ["busy", "too late", "not written"] {
+        let lib = library();
+        let video = undeletable(&lib);
+        ask(&lib.paths, &lib.db).unwrap();
+        drop(lib.db);
+        let (resumed, db) = started(&lib.paths);
+        resumed.unwrap().seen(&lib.paths);
+        let part = part_of(&lib.paths.erasing());
+        if why == "not written" {
+            std::fs::create_dir(&part).unwrap();
+        }
+        assert_eq!(ask(&lib.paths, &db).is_err(), why == "not written");
+        if why == "busy" {
+            withdraw(&lib.paths).unwrap();
+        }
+        drop(db);
+        if why == "too late" {
+            let mut asked = Erasure::read(&lib.paths).unwrap();
+            asked.at -= EXPIRES.as_millis() as u64 + 1000;
+            asked.write(&lib.paths).unwrap();
+            assert!(!start(&lib.paths).unwrap().0.begun);
+        }
+        let _ = std::fs::remove_dir(&part);
+        assert!(video.is_file());
+        read_only(&lib.paths.media(), false);
+        assert!(start(&lib.paths).is_none(), "{why}: said again");
+        assert!(!video.exists(), "{why}: forgotten");
+        assert!(!lib.paths.erasing().exists(), "{why}");
+    }
+}
+
 /// "one changed or replaced since is another file, and stays" (erase.rs
 /// `Left`); and "may have one as a video of the user's by now: that one
 /// stays" (`Erasure::delete_left`).

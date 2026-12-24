@@ -142,6 +142,9 @@ struct Erasure {
     /// What couldn't be deleted, and what stays.
     left: Vec<Left>,
     stays: Vec<Stays>,
+    /// What an earlier time still had to try, or to say, as it was noted:
+    /// taken back, this one leaves that in its place (`withdraw`).
+    earlier: Option<Box<Erasure>>,
 }
 
 /// The part of an `Erasure` that every version's has.
@@ -332,6 +335,8 @@ impl Erasure {
     /// What the library `db` at `paths` says goes and stays, now.
     fn of(paths: &Paths, db: &Db) -> Result<Self> {
         let (received, spared) = local_videos(paths, db)?;
+        let noted = Erasure::read(paths);
+        let earlier = noted.and_then(|e| if e.step >= Step::Clearing { Some(Box::new(e)) } else { e.earlier });
         let mut erasure = Erasure {
             layout: LAYOUT,
             step: Step::Asked,
@@ -347,8 +352,9 @@ impl Erasure {
             next_vod: next(db, "vod_ids")?,
             next_clip: next(db, "clip_ids")?,
             // An earlier time's, which no library has to say it's its own any more.
-            left: Erasure::read(paths).filter(|e| e.step >= Step::Clearing).map(|e| e.left).unwrap_or_default(),
+            left: earlier.as_ref().map(|e| e.left.clone()).unwrap_or_default(),
             stays: Vec::new(),
+            earlier,
         };
         type Video = (i64, Option<String>, Option<String>);
         let mut stmt = db.conn.prepare("SELECT id, video_ext, media_path FROM vods")?;
@@ -1053,19 +1059,29 @@ pub fn ask(paths: &Paths, db: &Db) -> Result<()> {
         return Err(e).with_context(|| format!("delete {}", crate::tools::shown(&moved)));
     }
     let Err(e) = erasure.write(paths) else { return Ok(()) };
-    withdraw(paths)?;
+    let _ = std::fs::remove_file(part_of(&paths.erasing()));
+    // (What an earlier time noted may be there still, and stays.)
+    if Erasure::read(paths).is_none_or(|noted| noted.step == Step::Asked) {
+        withdraw(paths)?;
+    }
     let full = e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull);
     anyhow::ensure!(!full, "The disk is full, and starting takes a little room. Free some first, then try again.");
     Err(e.context("note what to delete"))
 }
 
-/// Takes back what `ask` asked: the next start deletes nothing. Where the
-/// request can't be deleted (on Windows, while another app has it open), a
-/// file beside it says so (`withdrawn`). An error, for the user to read,
+/// Takes back what `ask` asked: the next start deletes nothing but what an
+/// earlier time couldn't, noted again as it was (`Erasure::earlier`). Where
+/// the request can't be deleted (on Windows, while another app has it open),
+/// a file beside it says so (`withdrawn`). An error, for the user to read,
 /// means neither could be done, and a start may still do what was asked.
 pub fn withdraw(paths: &Paths) -> Result<()> {
     let (at, note) = (paths.erasing(), withdrawn(paths));
     let _ = std::fs::remove_file(part_of(&at));
+    let earlier = Erasure::read(paths).filter(|e| e.step == Step::Asked).and_then(|e| e.earlier);
+    if earlier.is_some_and(|earlier| earlier.write(paths).is_ok()) {
+        let _ = std::fs::remove_file(note);
+        return Ok(());
+    }
     let gone = tried(|| match std::fs::remove_file(&at) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         gone => gone,
@@ -1192,6 +1208,7 @@ pub fn resume(paths: &Paths) -> Option<Resumed> {
     erasure.makes.clear();
     erasure.downloading.clear();
     erasure.spared.clear();
+    erasure.earlier = None;
     erasure.step = Step::Renewing;
     erasure.note(paths);
     Some(Resumed { erasure: Some(erasure), note: None, begun: true })
