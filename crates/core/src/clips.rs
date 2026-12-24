@@ -92,9 +92,10 @@ fn file_stamp(seconds: f64) -> String {
 
 /// The name a clip goes by where it's handed out (dragged to another app,
 /// copied, shown in its folder): the stream's date (ISO 8601, when the site
-/// says), the VOD's title made safe, and the clip's start and end to the
-/// millisecond: `2026-10-15 Title 01h02m03.125s-01h02m30.500s.mp4`. The
-/// clip's own file is named by its id (`Paths::clip_file`).
+/// says: `Db::stream_day`), the VOD's title made safe, and the clip's start
+/// and end to the millisecond:
+/// `2026-10-15 Title 01h02m03.125s-01h02m30.500s.mp4`. The clip's own file is
+/// named by its id (`Paths::clip_file`).
 pub fn file_name(
     published: Option<&str>,
     vod_title: &str,

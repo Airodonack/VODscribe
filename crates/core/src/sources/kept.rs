@@ -80,6 +80,19 @@ fn a_kept_stretch_is_a_source_of_its_own_with_the_vods_title_and_link_not_in_the
     assert_eq!(source.info.channel.as_deref(), Some("Marlowe"));
 }
 
+/// A stretch kept of a removed VOD still says the day its stream began
+/// (sources.rs `add_realized`; db.rs `stream_day`), which a Kick VOD has only
+/// its id to tell by: clips of it are named by the day as before.
+#[test]
+fn a_kept_stretch_of_a_kick_vod_has_the_day_its_stream_began() {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    // From 11:00 on the 15th in UTC, which is the 15th about everywhere.
+    let kick = crate::fetch::VodInfo { platform: "kick".into(), ..info("01a13f38-0b80-797e-9646-df39aa9989ee") };
+    let vod = db.add_vod(&kick).unwrap().0.id;
+    let new = db.add_realized(vod, 10.0, 15.0).unwrap();
+    assert_eq!(db.vod(new).unwrap().unwrap().info.published.as_deref(), Some("2026-10-15"));
+}
+
 /// A stretch kept has the words said in it, in its own time from 0, a line
 /// cut at the stretch's edges keeping only the words inside it (sources.rs
 /// `add_realized`: "its transcript and chat in that stretch, moved to the

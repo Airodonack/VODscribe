@@ -86,7 +86,7 @@ fn first_program_date(playlist: &str) -> Option<f64> {
 }
 
 /// The Unix time in a UUIDv7's first 48 bits (milliseconds).
-fn uuid_v7_time(id: &str) -> Option<f64> {
+pub(crate) fn uuid_v7_time(id: &str) -> Option<f64> {
     let hex: String = id.chars().filter(|c| *c != '-').collect();
     if hex.len() != 32 || hex.as_bytes()[12] != b'7' {
         return None;

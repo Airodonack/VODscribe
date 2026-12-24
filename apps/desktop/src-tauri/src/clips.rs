@@ -2139,7 +2139,7 @@ pub(crate) fn drag_name(db: &Db, format: vodscribe_core::settings::ClipFormat, i
         }
         let Some(vod) = db.vod(clip.vod_id)? else { return Ok(None) };
         let name = clips::file_name(
-            vod.info.published.as_deref(),
+            db.stream_day(&vod.info)?.as_deref(),
             &vod.info.title,
             (clip.start, clip.end),
             vod.audio_only,

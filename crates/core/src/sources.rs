@@ -30,9 +30,10 @@ impl Db {
 
     /// A new source for `start`..`end` seconds of VOD `vod_id`, which is to
     /// be made into a file (`set_media_path`, once it is): the VOD's title,
-    /// link and channel, and its transcript and chat in that stretch, moved
-    /// to the new source's time (from 0), a line cut at an edge reading as
-    /// what's left of it did (`text_of`). Not listed. Its id.
+    /// link and channel, its day (`stream_day`), and its transcript and chat
+    /// in that stretch, moved to the new source's time (from 0), a line cut
+    /// at an edge reading as what's left of it did (`text_of`). Not listed.
+    /// Its id.
     ///
     /// Its `platform_id` is `<vod>:<start>-<end>:<id>`, by which what
     /// still names the VOD finds it (kept.rs): the new source's own
@@ -41,13 +42,14 @@ impl Db {
     pub fn add_realized(&self, vod_id: i64, start: f64, end: f64) -> Result<i64> {
         self.atomically(|db| {
             let id = db.id_for_vod()?;
+            let day = db.vod(vod_id)?.map(|v| db.stream_day(&v.info)).transpose()?.flatten();
             db.conn.execute(
                 "INSERT INTO vods (id, platform, platform_id, url, title, channel, channel_login, channel_url, duration, thumbnail, published,
                                    status, progress, added_at, model, chat)
                  SELECT ?6, 'realized', ?1 || ':' || ?2 || '-' || ?3 || ':' || ?6, url, title, channel, channel_login, channel_url, ?4,
-                        thumbnail, published, 'done', 1.0, ?5, model, chat
+                        thumbnail, ?7, 'done', 1.0, ?5, model, chat
                  FROM vods WHERE id = ?1",
-                params![vod_id, start, end, end - start, now(), id],
+                params![vod_id, start, end, end - start, now(), id, day],
             )?;
             let segments: Vec<(f64, f64, String, String, Option<String>)> = {
                 let mut stmt = db.conn.prepare(

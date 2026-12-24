@@ -3196,6 +3196,18 @@ impl Db {
         Ok(())
     }
 
+    /// The day of the VOD `info` describes, for a name (`2026-10-15`): the one
+    /// its stream began on by this computer's clock, when it says when
+    /// (`VodInfo::started_at`, or a Kick VOD's id); else the one its site
+    /// gives, if any, which is the day in UTC it was put up.
+    pub fn stream_day(&self, info: &VodInfo) -> Result<Option<String>> {
+        let by_id = || (info.platform == "kick").then(|| crate::kick::uuid_v7_time(&info.platform_id)).flatten();
+        let began = info.started_at.as_deref().and_then(crate::chat::parse_time).or_else(by_id);
+        let Some(secs) = began else { return Ok(info.published.clone()) };
+        // SQLite knows the computer's time zone, for which Rust has nothing.
+        Ok(self.conn.query_row("SELECT date(?1, 'unixepoch', 'localtime')", [secs], |r| r.get(0))?)
+    }
+
     /// Records VOD `vod_id`'s chat as fetched in full.
     pub fn finish_chat(&self, vod_id: i64) -> Result<()> {
         self.conn.execute(

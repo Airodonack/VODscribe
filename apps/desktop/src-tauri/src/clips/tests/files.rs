@@ -441,6 +441,54 @@ fn a_clip_shown_in_its_folder_goes_by_its_vod_s_date_title_and_range() {
     assert_eq!(Media::read(&shown), Some(app.clip_media(&clip)), "not the clip's file");
 }
 
+/// The day in a clip's name is the one its stream began on by this
+/// computer's clock (core db.rs, `stream_day`): for an evening in America,
+/// not the day after, as its site gives it, in UTC. Kick gives none, and its
+/// VODs' ids say when they began.
+#[test]
+fn a_clip_is_named_by_the_day_its_stream_began_on_by_this_computers_clock() {
+    const ZONE: &str = "VODSCRIBE_TEST_ZONE";
+    let Ok(zone) = std::env::var(ZONE) else {
+        // A process looks its zone up once, so each is one of its own.
+        let this =
+            format!("{}::{}", module_path!(), "a_clip_is_named_by_the_day_its_stream_began_on_by_this_computers_clock");
+        for zone in ["EST5EDT", "JST-9"] {
+            let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+            test.args(["--exact", this.split_once("::").unwrap().1]).env(ZONE, zone).env("TZ", zone);
+            let said = String::from_utf8_lossy(&test.output().unwrap().stdout).into_owned();
+            assert!(said.contains("1 passed"), "{zone}: {said}");
+        }
+        return;
+    };
+    let app = TestApp::new();
+    let day = |platform: &str, id: &str, published: Option<&str>, started_at: Option<&str>| {
+        let (published, started_at) = (published.map(str::to_string), started_at.map(str::to_string));
+        let info = vodscribe_core::fetch::VodInfo {
+            platform: platform.into(),
+            platform_id: id.into(),
+            url: format!("https://{platform}.example/{id}"),
+            published,
+            started_at,
+            ..info()
+        };
+        let vod = app.db().add_vod(&info).unwrap().0;
+        let clip = app.db().add_clip(vod.id, 10.0, 20.0, "", true).unwrap();
+        let name = drag_name(&app.db(), vodscribe_core::settings::ClipFormat::Mp4, clip.id);
+        name.strip_suffix("t 00h00m10.000s-00h00m20.000s.mp4").expect(&name).trim_end().to_string()
+    };
+    let days = [
+        // From midnight on the 16th, in UTC.
+        day("twitch", "1", Some("2026-10-16"), Some("2026-10-16T00:00:00Z")),
+        // From 20:15:40 on the 28th.
+        day("kick", "01a0e9a8-a9e0-797e-9646-df39aa9989ee", None, None),
+        // Put up on the 16th, at a time its site doesn't give; and one of a site that says nothing.
+        day("youtube", "a", Some("2026-10-16"), None),
+        day("youtube", "b", None, None),
+    ];
+    let began = if zone == "JST-9" { ["2026-10-16", "2026-09-29"] } else { ["2026-10-15", "2026-09-28"] };
+    assert_eq!(days, [began[0], began[1], "2026-10-16", ""], "{zone}");
+}
+
 /// A clip shown in its folder goes by its own file's extension, made as it was,
 /// after the format clips are made in has changed (clips.rs `drag_name`: "With
 /// its file's extension if it's made, else the one it will have, made in
