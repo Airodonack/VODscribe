@@ -214,6 +214,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Row buttons look off when they are. While a VODscription was looked for, the gift button looked pressable on every row and did nothing.
   - Tab shows which button it's on. Its outline was cut away in Settings' rows of choices, the search filter's units and clips, and a layer's color had none.
   - Pointing at a cut title shows it whole. In the library, over a VOD's search results and in the messages at the window's bottom, the rest couldn't be read.
+  - The GPU add-on can go without its card. With the card taken out or its driver broken, Settings had no button to remove the add-on's files.
   - Removing the GPU add-on isn't shown as downloading. Settings showed a download with a Cancel that did nothing while it was removed.
   - Received files aren't counted as downloaded. Settings added files dropped in from other apps to the size Delete all downloaded videos would free, and it leaves them.
   - Delete fetched video says what it kept. With all of it used by your edits, the button did nothing, without a word.

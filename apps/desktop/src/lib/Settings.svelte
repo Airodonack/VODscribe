@@ -410,6 +410,9 @@
             </p>
             <button class="link" onclick={remove}>Remove GPU add-on</button>
           {/if}
+        {:else if gpu?.downloaded_bytes && !gpu.installing}
+          <!-- Its card taken out, or not found: the add-on is no use, and can still be removed. -->
+          <button class="link" onclick={remove}>Remove GPU add-on</button>
         {/if}
         {#if error}<p class="error-text hint">{error}</p>{/if}
         <p class="muted hint">Changes apply from the next VOD.</p>
