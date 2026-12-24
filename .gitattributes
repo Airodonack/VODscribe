@@ -1,3 +1,7 @@
+# The same line endings on every system: the format check takes no others.
+* text=auto eol=lf
+# A waveform's levels, which git could take for text.
+*.peaks -text
 # Test data whose bytes are checked (signed checksums, hashes): never
 # converted, so a Windows checkout reads them as they were signed.
 crates/core/tests/data/** -text
