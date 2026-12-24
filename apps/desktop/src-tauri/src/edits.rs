@@ -817,9 +817,9 @@ fn handed_out(app: &AppHandle, id: i64) -> CmdResult<PathBuf> {
 /// then never deletes (`Db::hand_out_clip_file`).
 fn taken(app: &AppHandle, id: i64, given: &Path) {
     let state = app.state::<AppState>();
-    let db = state.db.lock().unwrap();
-    let _ =
-        if given.starts_with(state.paths.clip_names(id)) { db.hand_out_edit(id) } else { db.hand_out_clip_file(id) };
+    let named = given.starts_with(state.paths.clip_names(id));
+    let note = move |db: &Db| if named { db.hand_out_edit(id) } else { db.hand_out_clip_file(id) };
+    crate::clips::note_given(app, &state.db.lock().unwrap(), note);
 }
 
 /// Shows edit `id`'s video in the system file manager, under its title:
@@ -862,7 +862,7 @@ pub(crate) async fn drag_edit(
     let taken = move || {
         let state = app.state::<AppState>();
         let db = state.db.lock().unwrap();
-        let _ = db.hand_out_edit(id);
+        crate::clips::note_given(&app, &db, move |db| db.hand_out_edit(id));
     };
     let names = vec![crate::clips::Outgoing { name, job: None }];
     let files = move || vec![crate::clips::Made::Ready(path.clone())];

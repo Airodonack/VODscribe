@@ -622,16 +622,43 @@ pub(crate) fn hand_out(db: &Db, paths: &vodscribe_core::Paths, id: i64, given: &
 /// project that uses it, however long after.
 pub(crate) fn keep_note(app: &AppHandle) {
     let paths = app.state::<AppState>().paths.clone();
-    let thread = std::thread::spawn(move || {
-        if let Err(e) = vodscribe_core::db::flush(&paths) {
-            eprintln!("a file given to another app, noted: {e:#}");
-        }
+    on_its_own(app, move || flush_note(&paths));
+}
+
+/// Notes, by `note`, that a file went to another app, where that can't be
+/// refused, the app having it already (`hand_out`). Not taken by the library
+/// (its disk full, say), it's noted again till it is, and flushed
+/// (`keep_note`): never noted, the file would be deleted with its clip, from
+/// under the project that uses it.
+pub(crate) fn note_given(app: &AppHandle, db: &Db, note: impl Fn(&Db) -> Result<()> + Send + 'static) {
+    if note(db).is_err() {
+        note_later(app, note);
+    }
+}
+
+/// Notes what the library didn't take (`note_given`), once it does.
+fn note_later(app: &AppHandle, note: impl Fn(&Db) -> Result<()> + Send + 'static) {
+    let handle = app.clone();
+    on_its_own(app, move || {
+        crate::jobs::till_taken(&handle, "a file given to another app, noted", note);
+        flush_note(&handle.state::<AppState>().paths);
     });
+}
+
+fn flush_note(paths: &vodscribe_core::Paths) {
+    if let Err(e) = vodscribe_core::db::flush(paths) {
+        eprintln!("a file given to another app, noted: {e:#}");
+    }
+}
+
+/// Runs `work` on a thread of its own, which nothing waits for.
+fn on_its_own(app: &AppHandle, work: impl FnOnce() + Send + 'static) {
+    let thread = std::thread::spawn(work);
     // A test's app waits for it before it ends.
     #[cfg(test)]
     crate::testkit::started(app, thread);
     #[cfg(not(test))]
-    drop(thread);
+    let _ = (app, thread);
 }
 
 /// Clip (or edit) `id`'s file `file` as its deletion lets go of it
@@ -2038,15 +2065,17 @@ fn briefly(db: &Mutex<Db>) -> Option<std::sync::MutexGuard<'_, Db>> {
 /// app that has it. While another connection is writing, that can't be noted,
 /// and it isn't handed out yet either. If the drop never comes, it's kept all
 /// the same.
-fn hand_out_made(db: &Mutex<Db>, paths: &vodscribe_core::Paths, id: i64, name: &str) -> Made {
-    let Some(db) = briefly(db) else { return Made::Making };
+fn hand_out_made(app: &AppHandle, id: i64, name: &str) -> Made {
+    let state = app.state::<AppState>();
+    let Some(db) = briefly(&state.db) else { return Made::Making };
     match made_in(&db, id) {
         Made::Ready(file) => {
-            let given = linked_out(paths, id, &file, &as_file(name, &file));
-            if !given.starts_with(paths.clip_names(id)) {
-                match db.within(BRIEFLY, |db| db.hand_out_clip_file(id)) {
+            let given = linked_out(&state.paths, id, &file, &as_file(name, &file));
+            if !given.starts_with(state.paths.clip_names(id)) {
+                let note = move |db: &Db| db.hand_out_clip_file(id);
+                match db.within(BRIEFLY, note) {
                     Err(e) if vodscribe_core::db::is_busy(&e) => return Made::Making,
-                    Err(e) => eprintln!("clip {id}: noting its file handed out: {e:#}"),
+                    Err(_) => note_later(app, note),
                     Ok(()) => {}
                 }
             }
@@ -2211,8 +2240,7 @@ impl DragOut {
     /// it names its copy so anyway. A clip's own file, where no name could
     /// be made, is noted as handed out as it's given (`hand_out_made`).
     pub(crate) fn files(&self) -> Vec<Made> {
-        let state = self.app.state::<AppState>();
-        self.clips.iter().map(|(id, name)| hand_out_made(&state.db, &state.paths, *id, name)).collect()
+        self.clips.iter().map(|(id, name)| hand_out_made(&self.app, *id, name)).collect()
     }
 
     /// Another app has them (not when the drag begins: called off, or dropped
@@ -2222,7 +2250,7 @@ impl DragOut {
         let state = self.app.state::<AppState>();
         let db = state.db.lock().unwrap();
         for &(id, _) in &self.clips {
-            let _ = db.hand_out_clip(id);
+            note_given(&self.app, &db, move |db| db.hand_out_clip(id));
         }
     }
 }

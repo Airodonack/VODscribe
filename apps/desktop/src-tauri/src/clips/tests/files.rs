@@ -783,7 +783,7 @@ fn a_clip_deleted_as_a_drag_hands_it_out_leaves_no_name_behind() {
         // Windows can't make that name, so the clip's own file is handed
         // out instead, noted as given, and the delete rightly keeps it.
         let name = "Day 3 00h00m10.000s-00h00m20.000s.mp4";
-        let ask = || hand_out_made(&app.state().db, &app.paths(), clip.id, name);
+        let ask = || hand_out_made(app.handle(), clip.id, name);
         let given = if asked_first {
             let given = ask();
             delete(&app, clip.id);

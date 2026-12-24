@@ -886,3 +886,38 @@ fn a_file_given_to_another_app_stays_with_its_clip_deleted_after_a_power_cut() {
         assert!(given.is_file(), "{how}: the file another app has went");
     }
 }
+
+/// A file another app was given as the library refused to note so (its disk
+/// full) stays when its clip or edit is deleted later: it's noted once the
+/// library takes that (clips.rs `note_given`: "never noted, the file would be
+/// deleted with its clip, from under the project that uses it").
+#[test]
+fn a_file_given_as_the_library_refused_to_note_it_stays_with_its_clip_deleted_later() {
+    use vodscribe_core::testkit::{eventually, library};
+    for how in ["a clip dragged", "a clip dragged on a disk without hard links", "an edit shown"] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+        app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+        rendered(&app, edit, None);
+        let clip = app.make_clip(vod.id, "0:10", "0:20");
+        if how.ends_with("hard links") {
+            app.takes_no_hard_links();
+        }
+        let refusing = library::refuses(&app.paths().db(), "UPDATE OF handed_out ON renders");
+        let (given, delete, id) = if how == "an edit shown" {
+            app.invoke("show_edit", json!({ "id": edit })).unwrap();
+            (app.desktop().shown().pop().expect("nothing shown"), "delete_edit", edit)
+        } else {
+            (app.dragged_out(&clip), "delete_clip", clip.id)
+        };
+        assert!(refusing.tried(), "{how}: not noted at all");
+        refusing.takes();
+        let noted = || app.db().clip_handed_out(id).unwrap();
+        eventually("it's noted", noted);
+        // (Each note of it: a drag's is noted as given, and as taken.)
+        app.threads_done();
+        app.invoke(delete, json!({ "id": id })).unwrap();
+        assert!(given.is_file(), "{how}: the file another app has went");
+    }
+}

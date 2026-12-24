@@ -262,6 +262,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Remade clips survive a power cut. A clip or edit made again just before one could be left with neither its new file nor the old.
   - Unfinished files go after a crash. What was made of a clip being dragged out, or fetched for one, could stay in the library's folder for good.
   - Files left to delete survive a move. A deleted clip's file that Windows had open stayed for good if VODscribe's folder was moved before it next started.
+  - Files other apps use stay. A clip dragged into an editing app, or an edit shown in its folder, while the disk was full lost its file once deleted here.
   - Failed copies in Dolphin leave nothing. A clip whose copy into a folder was cut short, by a full disk or by quitting, left a hidden file there.
   - Dropped clips no longer close VODscribe. On Linux with X11, an app whose window closed as it took the clip closed VODscribe too.
   - Clips drag out with swapped buttons. On Windows, nothing could be dragged out while the mouse's buttons were swapped in Settings.
