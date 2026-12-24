@@ -25,7 +25,7 @@ use serde::Serialize;
 
 use crate::db::{Db, SearchFilter, SearchHit, SearchResults, Source, TextPart};
 use crate::query::{Conjunction, DEFAULT_WITHIN, MOST_WITHIN, Piece, QueryInfo, TOO_WIDE};
-use crate::transcript::{Word, find_phrase, retimed, says, terms};
+use crate::transcript::{Word, find_phrase, has_terms, retimed, says, terms};
 
 /// Bounds for a time filter that isn't set (finite, so SQLite compares them).
 const EARLIEST: f64 = f64::MIN;
@@ -656,7 +656,7 @@ struct Line {
 
 impl Line {
     fn new(id: i64, start: f64, end: f64, text: String, words: Option<String>) -> Line {
-        let has_terms = text.chars().any(char::is_alphanumeric);
+        let has_terms = has_terms(&text);
         Line { id, start, end, has_terms, saved: Some((text, words)), words: Vec::new(), terms: Vec::new() }
     }
 

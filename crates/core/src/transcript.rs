@@ -216,6 +216,11 @@ pub fn terms(text: &str) -> Vec<String> {
     out
 }
 
+/// Whether `text` has any `terms`.
+pub(crate) fn has_terms(text: &str) -> bool {
+    text.chars().any(|c| matches!(fold(c), Fold::Into(_)))
+}
+
 /// What a character is to the index's tokenizer.
 enum Fold {
     /// It parts words.

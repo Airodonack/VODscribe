@@ -325,6 +325,22 @@ fn a_line_corrected_after_it_was_timed_is_found_by_what_it_says() {
     assert_eq!((marked(&r), r.hits[0].time), (vec!["[今日はガンダムを見ます。]".to_string()], 90.0));
 }
 
+/// Which lines have words to match is what the index's tokenizer says
+/// (search.rs `Line::has_terms`: "Whether it has any words to match"): a
+/// line of a newer emoji alone has one, and is found; one of a sign that
+/// only looks like a letter has none, and a phrase runs on past it.
+#[test]
+fn a_line_has_the_words_the_index_has_of_it() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    say(&mut db, v, 0.0, "🦅");
+    say(&mut db, v, 50.0, "the eagle");
+    say(&mut db, v, 51.0, "Ⓐ");
+    say(&mut db, v, 52.0, "landed");
+    assert_eq!(hits(&find(&db, "🦅")), [(v, Source::Speech, 0.0)]);
+    assert_eq!(marked(&find(&db, "eagle landed")), ["the [eagle] Ⓐ [landed]"]);
+}
+
 /// A VOD taken out of the library has no matches, said or in chat, though
 /// an edit still plays a piece of it: search covers the VODs whose own clip
 /// is there (decided for 0.7.4: search covers only VODs whose clip of the
