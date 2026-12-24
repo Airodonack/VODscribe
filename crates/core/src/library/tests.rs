@@ -697,6 +697,24 @@ fn a_file_found_nowhere_is_forgotten_and_a_clip_is_left_to_be_seen_gone() {
     assert!(!Path::new(&file).exists() && Path::new(&file).parent().unwrap().is_dir(), "{file}: gone, as the bar sees");
 }
 
+/// A row naming a file without an extension, which the app never writes, is
+/// left as it was wherever that is ("nothing is lost for a version that knows
+/// the path", `library.rs`'s module doc).
+#[test]
+fn a_row_naming_a_file_with_no_extension_is_left_as_it_was() {
+    let (root, paths) = new_library("settle-no-extension");
+    let vod = as_071(&paths, |db| vod_in(db, "v"));
+    let elsewhere = root.join("Documents/talk");
+    write(&elsewhere, b"someone's own");
+    let recorded = elsewhere.to_string_lossy();
+    let sql = "UPDATE vods SET media_path = ?2 WHERE id = ?1";
+    rusqlite::Connection::open(paths.db()).unwrap().execute(sql, params![vod, recorded]).unwrap();
+    let db = settled(Db::open_in(&paths).unwrap());
+    assert_eq!(db.media_path(vod).unwrap(), None);
+    assert_eq!(old_column(&paths, "vods", "media_path", vod).as_deref(), Some(&*recorded));
+    assert_eq!(text(&elsewhere), "someone's own");
+}
+
 /// A library reached through a link (macOS's temporary folder is under
 /// /var, a link to /private/var; a home folder moved and linked back) is
 /// still the library's folder for a file that isn't there: found nowhere,

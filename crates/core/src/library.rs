@@ -303,7 +303,8 @@ fn settle_file(
     // In lower case, as the app names what it makes: a path recorded in
     // another case (Windows' and macOS's filesystems don't mind) is the same file.
     let ext = crate::db::ext_of(old.extension().and_then(|e| e.to_str()).map(str::to_owned));
-    let Some(ext) = ext else { return Ok((Placed::Gone, None)) };
+    // (The app writes none without one: whoever's it is, it's not to be forgotten.)
+    let Some(ext) = ext else { return Ok((Placed::Kept, None)) };
     let to = built(&ext);
     // Clips and edits only: 0.7.1 made nothing else there.
     let clips = files.old_clips.as_deref().filter(|_| kind.what == "file");
