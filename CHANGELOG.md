@@ -68,6 +68,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - VODs no longer show another's picture. A VOD whose video isn't here could play and render another's, where a clip in its clip bar was changed to begin with that one.
   - The transcript keeps its place. Going back to it from Chapters & highlights with the arrow keys could scroll it up a few lines.
   - Stopping a transcription no longer freezes VODscribe. It could freeze while another VOD was being removed.
+  - Source builds say where updates are. Check for updates said a copy built from source didn't come from a package, even where one had installed it.
 
 ## 0.7.3 — 2026-11-08
 

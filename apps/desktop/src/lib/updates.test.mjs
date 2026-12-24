@@ -86,3 +86,12 @@ test("a copy updated from elsewhere never asks the server, and says where from",
   assert.equal(updates.from, "the AUR");
   stop();
 });
+
+test("a copy that can't update itself says so without guessing how it was installed", async () => {
+  // As a program built from source has it, whether or not a package brought it.
+  const updates = await on({ self_updatable: false, updates_from: null });
+  await updates.check(true);
+  assert.equal(asked, 0);
+  assert.equal(updates.status, "This copy can't update itself. New versions are at vodscribe.com.");
+  assert.equal(updates.error, null);
+});

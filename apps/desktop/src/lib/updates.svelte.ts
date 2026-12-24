@@ -49,9 +49,7 @@ class Updates {
       // updater would only report that no file matches it. One whose package
       // turned the app's updates off never asks for any.
       if (!(await api.selfUpdatable())) {
-        if (manual)
-          this.status =
-            "This copy wasn't installed from a package, so it can't update itself. New versions are at vodscribe.com.";
+        if (manual) this.status = "This copy can't update itself. New versions are at vodscribe.com.";
         return;
       }
       this.available = await check();
