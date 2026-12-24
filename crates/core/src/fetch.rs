@@ -48,6 +48,11 @@ pub struct VodInfo {
 
 fn platform_of(extractor_key: &str) -> String {
     let key = extractor_key.to_lowercase();
+    // Other sites, whose names only start as Kick's and YouTube's do: their
+    // videos are kept to play here, as any other site's.
+    if ["kicker", "kickstarter", "youtubewebarchive"].contains(&key.as_str()) {
+        return key;
+    }
     for p in ["youtube", "twitch", "kick"] {
         if key.starts_with(p) {
             return p.to_string();

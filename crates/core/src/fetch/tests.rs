@@ -50,6 +50,11 @@ fn a_vods_site_is_youtube_twitch_kick_or_yt_dlps_extractor() {
     assert_eq!(site("KickVOD"), "kick");
     // How its name is written (in lower case, today) no source says.
     assert!(site("Dailymotion").eq_ignore_ascii_case("Dailymotion"));
+    // Sites of their own, though their names start as Kick's and YouTube's do.
+    for other in ["KickStarter", "Kicker", "YoutubeWebArchive"] {
+        assert!(site(other).eq_ignore_ascii_case(other), "{other}: {}", site(other));
+        assert!(crate::pipeline::keeps_video(&site(other)), "{other}: kept to play here");
+    }
 }
 
 /// A Twitch clip goes by its slug, not the number of its own yt-dlp gives

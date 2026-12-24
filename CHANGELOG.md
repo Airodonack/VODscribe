@@ -312,6 +312,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Older Kick VODs have their details. One not among its channel's 30 newest came without its title, channel, length and chat; Try again now fetches the chat of one already there.
   - Kick VODs show their pictures. One of its channel's 30 newest, added from now on, has its own in the library, not just Kick's tile.
   - Kick links fail with one message. VODscribe's reason and the video downloader's ran together.
+  - Kickstarter and kicker.de videos play. They were taken for Kick's.
   - Channel links are refused at once. Each of a channel's or playlist's videos was looked up first, for minutes, and the link refused as private if one of them was.
   - Links pasted together are all added. Only the first of several went in, with no word of the others; those that fail now stay in the box.
   - Links waiting to be added survive quitting. Those of many dropped or pasted at once, and files too, are added at the next start.
