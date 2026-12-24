@@ -137,7 +137,7 @@ pub struct MarkAt {
 }
 
 /// An item as an `EditState` holds it: what it is and where, not which row
-/// it was.
+/// it was (`ids_put_back` finds that).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemState {
     /// The group it's in, by its place in `EditState::items`; None: the
@@ -149,6 +149,36 @@ pub struct ItemState {
     pub end: Option<Flicks>,
     pub title: String,
     pub origin: Option<Flicks>,
+}
+
+/// The ids of what undo puts back: `wanted` marks or items, where those of
+/// `ids` are now. Each has the id of one that's the same (`same`, by their
+/// places in the two); if one of each is left then, and they may be the same
+/// one (`like`), it's the one the change undone moved, named or trimmed, and
+/// has its id. So what's selected on the page is still itself. The others
+/// have ids after `last`, the last given: never that of one now gone, which
+/// the page may still have.
+fn ids_put_back(
+    ids: &[i64],
+    wanted: usize,
+    same: impl Fn(usize, usize) -> bool,
+    like: impl Fn(usize, usize) -> bool,
+    mut last: i64,
+) -> Vec<i64> {
+    let mut left: Vec<usize> = (0..ids.len()).collect();
+    let mut found: Vec<Option<i64>> =
+        (0..wanted).map(|w| left.iter().position(|&i| same(i, w)).map(|at| ids[left.remove(at)])).collect();
+    let new: Vec<usize> = (0..wanted).filter(|&w| found[w].is_none()).collect();
+    if let (&[i], &[w]) = (&left[..], &new[..])
+        && like(i, w)
+    {
+        found[w] = Some(ids[i]);
+    }
+    let mut next = || {
+        last += 1;
+        last
+    };
+    found.into_iter().map(|id| id.unwrap_or_else(&mut next)).collect()
 }
 
 /// An item of a clip as the record holds it (`Db::item_rows`): a piece, or
@@ -1715,17 +1745,22 @@ impl Db {
     }
 
     /// Puts clip `id` back as `state` had it: its title, and its items in
-    /// order (made anew, so with new ids), those of a VOD removed since with
-    /// its video of the stretches kept of it (`Db::with_kept`), less pieces of
-    /// a VOD since deleted, and the groups that leaves empty. An error if the
-    /// clip's gone.
+    /// order, each under the id it has (`ids_put_back`), those of a VOD
+    /// removed since with its video of the stretches kept of it
+    /// (`Db::with_kept`), less pieces of a VOD since deleted, and the groups
+    /// that leaves empty. An error if the clip's gone.
     pub fn restore_edit(&self, id: i64, state: &EditState) -> Result<()> {
         self.change(id, None, |db| {
             let state = &db.with_kept(state, false)?;
             db.conn.execute("UPDATE clips SET title = ?2 WHERE id = ?1", params![id, state.title])?;
-            // Past those that go: SQLite would give theirs again, and the page,
-            // or a change on its way, still holding one would mean another piece by it.
-            let last: i64 = db.conn.query_row("SELECT coalesce(max(id), 0) FROM items", [], |r| r.get(0))?;
+            let now = db.item_rows(id)?;
+            let same = |i: usize, w: usize| {
+                let (a, b) = (&now[i], &state.items[w]);
+                (a.vod_id, a.start, a.end, a.origin) == (b.vod_id, b.start, b.end, b.origin) && a.title == b.title
+            };
+            let like = |i: usize, w: usize| now[i].vod_id.is_some() == state.items[w].vod_id.is_some();
+            let had: Vec<i64> = now.iter().map(|i| i.id).collect();
+            let given = ids_put_back(&had, state.items.len(), same, like, db.last_id("items")?);
             db.conn.execute("DELETE FROM items WHERE clip_id = ?1", [id])?;
             let mut ids: Vec<Option<i64>> = Vec::with_capacity(state.items.len());
             for (i, item) in state.items.iter().enumerate() {
@@ -1733,8 +1768,8 @@ impl Db {
                 let position = state.items[..i].iter().filter(|o| o.parent == item.parent).count() as i64;
                 let kind = if item.vod_id.is_some() { "piece" } else { "group" };
                 let made = db.conn.execute(
-                    "INSERT INTO items (id, clip_id, parent, position, kind, vod_id, start, end, title, origin)
-                     SELECT ?10, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+                    "INSERT INTO items (clip_id, parent, position, kind, vod_id, start, end, title, origin, id)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
                      WHERE ?5 IS NULL OR EXISTS (SELECT 1 FROM vods WHERE id = ?5)",
                     params![
                         id,
@@ -1746,20 +1781,38 @@ impl Db {
                         item.end.map(|f| f.0),
                         item.title,
                         item.origin.map(|f| f.0),
-                        last + 1 + i as i64
+                        given[i]
                     ],
                 )?;
-                ids.push((made > 0).then(|| db.conn.last_insert_rowid()));
+                ids.push((made > 0).then_some(given[i]));
             }
             db.remove_empty_groups(id)?;
-            db.conn.execute("DELETE FROM marks WHERE clip_id = ?1", [id])?;
-            for m in &state.marks {
-                if db.vod(m.vod_id)?.is_some() {
-                    db.insert_mark_with(id, m.vod_id, &m.kind, m.at, m.text.as_deref(), &m.detail)?;
-                }
-            }
-            Ok(())
+            db.put_back_marks(id, &state.marks)
         })
+    }
+
+    /// Makes clip `clip`'s marks those of `marks`, less those of a VOD since
+    /// deleted, each under the id it has (`ids_put_back`). Part of a change
+    /// (`change`), as what puts them back is.
+    pub(crate) fn put_back_marks(&self, clip: i64, marks: &[MarkAt]) -> Result<()> {
+        let now = self.clip_marks(clip)?;
+        let had: Vec<i64> = now.iter().map(|(id, _)| *id).collect();
+        let same = |i: usize, w: usize| now[i].1 == marks[w];
+        let like = |i: usize, w: usize| now[i].1.kind == marks[w].kind;
+        let ids = ids_put_back(&had, marks.len(), same, like, self.last_id("marks")?);
+        self.conn.execute("DELETE FROM marks WHERE clip_id = ?1", [clip])?;
+        for (m, id) in marks.iter().zip(ids) {
+            if self.vod(m.vod_id)?.is_some() {
+                let made = self.insert_mark_with(clip, m.vod_id, &m.kind, m.at, m.text.as_deref(), &m.detail)?;
+                self.conn.execute("UPDATE marks SET id = ?2 WHERE id = ?1", [made, id])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The highest id in `table` (items or marks).
+    fn last_id(&self, table: &str) -> Result<i64> {
+        Ok(self.conn.query_row(&format!("SELECT coalesce(max(id), 0) FROM {table}"), [], |r| r.get(0))?)
     }
 
     /// Every piece of every edit (listed clips other than VODs' own), as

@@ -286,9 +286,10 @@ test("a clip of a clip bar has a player, however late its details are read", asy
   assert.equal(asked[0], "open 5 at 0");
 });
 
-/** Edit 6's pieces: a group of `inside`, then a piece; under new ids each time, as an undo puts them back
- *  (crates/core edits.rs `restore_edit`). @param {number[][]} inside */
-function putBack(inside) {
+/** Edit 6's pieces: a group of `inside`, then a piece to `end`; each under the id it has, as an undo puts them back
+ *  (crates/core edits.rs `ids_put_back`). @param {number[][]} inside */
+function putBack(inside, end = 260) {
+  let lastId = 60;
   const group = { id: ++lastId, title: "Goal" };
   const piece = (/** @type {number[]} */ [start, end], /** @type {{ id: number, title: string } | null} */ group) => ({
     id: ++lastId,
@@ -298,11 +299,10 @@ function putBack(inside) {
     end,
     group,
   });
-  app[6] = [...inside.map((range) => piece(range, group)), piece([200, 260], null)];
+  app[6] = [...inside.map((range) => piece(range, group)), piece([200, end], null)];
 }
-let lastId = 60;
 
-// Source: edits.svelte.ts `openGroup` ("Closed once it's gone") and `idNow`.
+// Source: edits.svelte.ts `openGroup` ("Closed once it's gone").
 test("a group that's open stays open over an undo, till it's gone", async () => {
   putBack([
     [0, 60],
@@ -331,8 +331,8 @@ test("a group that's open stays open over an undo, till it's gone", async () => 
   assert.deepEqual([bands(), edits.openGroup], [[false], null]);
 });
 
-// Source: Scrubber.svelte: "The piece held is gone, or an undo put it back under a new id: let go".
-test("a piece or its edge held as an undo puts the pieces back is let go of, and nothing's changed", async () => {
+// Source: Scrubber.svelte: "They changed while one's held, by an undo: let go, and nothing of it changed".
+test("a piece or its edge held as an undo changes the pieces is let go of, and nothing's changed", async () => {
   putBack([]);
   await open(6);
   const endView = end;
@@ -357,7 +357,9 @@ test("a piece or its edge held as an undo puts the pieces back is let go of, and
   page.document = { body: { classList: { add() {}, remove() {} } } };
   const endBar = effect_root(() => void (shown = /** @type {any} */ (Scrubber)(null, props)));
   end = () => (endBar(), endView(), void delete page.document);
+  await settle();
   const range = { start: 200, end: 260, max: null };
+  let undone = 260;
   for (const drag of [
     { kind: "piece", x: 0, dx: 9, to: 1, moved: true },
     { kind: "resize", side: "end", x: 0, from: range, start: 200, end: 230, moved: true },
@@ -367,7 +369,10 @@ test("a piece or its edge held as an undo puts the pieces back is let go of, and
     shown.look.press({ ...drag, id });
     await settle();
     assert.ok(shown.look.held(), "held");
-    putBack([]);
+    edits.reload(6);
+    await settle();
+    assert.ok(shown.look.held(), "held still, the pieces read again as they are");
+    putBack([], (undone += 10));
     edits.reload(6);
     await settle();
     assert.equal(shown.look.held(), null, drag.kind);

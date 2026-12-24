@@ -1446,27 +1446,6 @@ fn an_edit_is_put_back_as_it_was() {
     assert_eq!(db.edit_state(9999).unwrap(), None);
 }
 
-/// An edit put back has no piece under an id one of its pieces had, as what
-/// still holds that one (the page: the piece whose edge `,` and `.` move)
-/// would mean another piece by it (edits.rs `Db::restore_edit`: "Past those
-/// that go").
-#[test]
-fn an_edit_put_back_has_no_id_its_pieces_had() {
-    let (db, vod, edit) = with_edit();
-    db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
-    db.add_piece(edit, vod, (30.0, 34.0), "b", None).unwrap();
-    // The newest first: its id is the last, its place not.
-    db.add_piece(edit, vod, (1.0, 2.0), "c", Some(0)).unwrap();
-    let ids = || db.edit_pieces(edit).unwrap().iter().map(|p| p.id).collect::<Vec<_>>();
-    let before = db.edit_state(edit).unwrap().unwrap();
-    let had = ids();
-    db.set_piece_range(had[1], 11.0, 20.0).unwrap();
-    db.restore_edit(edit, &before).unwrap();
-    assert_eq!(db.edit_state(edit).unwrap().unwrap(), before);
-    let now = ids();
-    assert!(now.iter().all(|id| !had.contains(id)), "had {had:?}, has {now:?}");
-}
-
 /// A deleted edit brought back is itself, by its id, empty and on top of the
 /// library's list; one still there isn't made twice (edits.rs
 /// `Db::bring_back_edit`: "in the library again under its own id, empty and

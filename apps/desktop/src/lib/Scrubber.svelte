@@ -532,12 +532,16 @@
     e.preventDefault();
   }
 
-  // The piece held is gone, or an undo put it back under a new id: let go, and nothing of it changed.
+  // Which pieces there are, and how they lie.
+  const laid = $derived(pieces?.map((p) => `${p.id} ${p.start} ${p.end} ${p.range?.start}`).join());
+  // They changed while one's held, by an undo: let go, and nothing of it changed, as it was measured on them as they were.
   $effect(() => {
-    const held = drag?.kind === "piece" || drag?.kind === "resize" ? drag : null;
-    if (!held || pieces?.some((p) => p.id === held.id)) return;
-    untrack(() => held.kind === "resize" && onpiece?.resizing?.(held.id, held.side, null));
-    drag = null;
+    void laid;
+    untrack(() => {
+      if (drag?.kind !== "piece" && drag?.kind !== "resize") return;
+      if (drag.kind === "resize") onpiece?.resizing?.(drag.id, drag.side, null);
+      drag = null;
+    });
   });
 
   // Gone while a piece's edge is held (its edit left, or emptied by an undo): let go.

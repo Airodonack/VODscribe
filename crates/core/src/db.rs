@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::{ChatMessage, ChatPart, Kind};
+use crate::edits::MarkAt;
 use crate::fetch::VodInfo;
 use crate::settings::ClipEncoding;
 use crate::stretches::Transcribed;
@@ -1182,7 +1183,7 @@ pub enum MarkDoc {
 }
 
 /// A mark as `Db::mark_states` takes it and `Db::restore_marks` puts it back:
-/// what it is, not which row it was.
+/// what it is, not which row it was (`edits::ids_put_back` finds that).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkState {
     pub kind: String,
@@ -2737,23 +2738,21 @@ impl Db {
             .collect())
     }
 
-    /// Makes VOD `vod_id`'s marks those of `marks` (made anew, so with new ids).
+    /// Makes VOD `vod_id`'s marks those of `marks`, each under the id it has
+    /// (`put_back_marks`).
     pub fn restore_marks(&self, vod_id: i64, marks: &[MarkState]) -> Result<()> {
         let clip = self.vod_clip(vod_id)?.context("That VOD is gone.")?;
-        self.change(clip, None, |db| {
-            db.conn.execute("DELETE FROM marks WHERE clip_id = ?1", [clip])?;
-            for m in marks {
-                db.insert_mark_with(
-                    clip,
-                    vod_id,
-                    &m.kind,
-                    Flicks::from_seconds(m.start),
-                    m.text.as_deref(),
-                    &m.detail,
-                )?;
-            }
-            Ok(())
-        })
+        let marks: Vec<MarkAt> = marks
+            .iter()
+            .map(|m| MarkAt {
+                vod_id,
+                kind: m.kind.clone(),
+                at: Flicks::from_seconds(m.start),
+                text: m.text.clone(),
+                detail: m.detail.clone(),
+            })
+            .collect();
+        self.change(clip, None, |db| db.put_back_marks(clip, &marks))
     }
 
     pub fn delete_mark(&self, id: i64) -> Result<()> {

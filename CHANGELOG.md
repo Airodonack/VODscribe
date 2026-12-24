@@ -151,6 +151,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Undo removes a new edit too. An edit made with New edit, or by a drop on Make new edit, stayed in the library, empty, once what was put in it was undone.
   - Pasted edits have their latest changes. An edit changed since it was rendered, copied in the library and pasted on a clip bar, became a clip of its old video.
   - Quick undos take the right change. Ctrl+Z (⌘Z) pressed just after a clip was made, renamed or deleted could undo the change before it.
+  - Undo leaves the right mark selected. Another could be selected in its place after Ctrl+Z (⌘Z), and Delete then took that one.
   - Delete after Ctrl+Z takes what's shown. Pressed right after undoing in an edit (⌘Z on a Mac), it could take out other footage.
   - Cutting leaves what you select next. A clip picked, or a stretch selected with I and O, just after Ctrl+X (⌘X) was let go, and a stretch cut just before opening another VOD or edit stayed in its edit.
   - Delete after Ctrl+X takes nothing more. Pressed right after cutting in an edit (⌘X on a Mac), it also removed the piece at the playhead.

@@ -121,6 +121,79 @@ fn redo_puts_back_what_was_undone_last_first() {
     assert_eq!(redo_in(&app, vod_view(vod)), Ok(Value::Null), "nothing more to redo");
 }
 
+/// VOD `vod`'s marks, each its id and moment.
+fn marks_by_id(app: &TestApp, vod: i64) -> Vec<(i64, f64)> {
+    let marks = app.invoke("list_marks", json!({ "vodId": vod })).unwrap();
+    marks.as_array().unwrap().iter().map(|m| (m["id"].as_i64().unwrap(), m["start"].as_f64().unwrap())).collect()
+}
+
+/// A mark undo moves back, and those it leaves, are the same marks to the
+/// page, which has one selected by its id (crates/core edits.rs
+/// `ids_put_back`: "what's selected on the page is still itself").
+#[test]
+fn undo_leaves_each_mark_its_id() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    // Not in time order, so numbered again from the first they'd differ.
+    for time in [9.0, 5.0, 12.0] {
+        add_cut(&app, vod, time);
+    }
+    let were = marks_by_id(&app, vod);
+    let (moved, _) = were[1];
+    app.invoke("move_mark", json!({ "id": moved, "time": 10.0 })).unwrap();
+    let after = marks_by_id(&app, vod);
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Mark moved"));
+    assert_eq!(marks_by_id(&app, vod), were);
+    redo(&app, vod_view(vod));
+    assert_eq!(marks_by_id(&app, vod), after);
+}
+
+/// An edit's pieces keep their ids through an undo too, the one it puts
+/// back as it was among them (crates/core edits.rs `Db::restore_edit`: "its
+/// items in order, each under the id it has").
+#[test]
+fn undo_leaves_each_piece_its_id() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 10.0), (vod, 20.0, 30.0), (vod, 40.0, 50.0)]);
+    let ids = || -> Vec<i64> {
+        let view = get_edit(&app, edit);
+        view["pieces"].as_array().unwrap().iter().map(|p| p["id"].as_i64().unwrap()).collect()
+    };
+    // Not in the order they were made in, so numbered again they'd differ.
+    app.invoke("move_piece", json!({ "id": ids()[2], "index": 0 })).unwrap();
+    let were = ids();
+    app.invoke("trim_piece", json!({ "id": were[1], "start": 2.0, "end": 8.0 })).unwrap();
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Piece resized"));
+    assert_eq!(pieces(&app, edit), [(40.0, 50.0), (0.0, 10.0), (20.0, 30.0)]);
+    assert_eq!(ids(), were);
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Piece moved"));
+    assert_eq!(ids(), [were[1], were[2], were[0]]);
+}
+
+/// So does a group (a clip dropped into the edit), which the page may have
+/// open, with the pieces in it.
+#[test]
+fn undo_leaves_a_group_its_id() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 40.0, 50.0)]);
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    app.invoke("add_to_edit", json!({ "editId": edit, "clipId": clip.id, "index": 0 })).unwrap();
+    let ids = || -> Vec<(Option<i64>, Option<i64>)> {
+        let view = get_edit(&app, edit);
+        view["pieces"].as_array().unwrap().iter().map(|p| (p["id"].as_i64(), p["group"]["id"].as_i64())).collect()
+    };
+    let were = ids();
+    assert!(were[0].1.is_some(), "the clip isn't a group");
+    app.invoke("trim_piece", json!({ "id": were[0].0, "start": 12.0, "end": 18.0 })).unwrap();
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Piece resized"));
+    assert_eq!(ids(), were);
+    app.invoke("add_edit_mark", json!({ "editId": edit, "time": 5.0, "kind": "chapter", "text": "Landed" })).unwrap();
+    undo(&app, edit_view(edit)).expect("nothing undone");
+    assert_eq!(ids(), were);
+}
+
 /// Each document has its own history: undo in a VOD's view takes back the
 /// VOD's change, not a newer one made to an edit in the edit's view
 /// (history.rs, its module doc: "Each document (an edit; a VOD's marks and

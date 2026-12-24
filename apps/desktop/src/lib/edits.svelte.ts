@@ -34,41 +34,6 @@ export const putOf = (s: Stretch): Put =>
     ? { kind: "highlight", vodId: s.vodId, start: s.start, end: s.end, title: s.title ?? "Highlight" }
     : { kind: "range", vodId: s.vodId, start: s.start, end: s.end, title: s.title };
 
-/** The pieces and groups of `pieces`: what each holds (`same`), and of that what a trim leaves as it was (`like`). */
-function itemsOf(pieces: EditPiece[]): { id: number; like: string; same: string }[] {
-  const groups = new Map<number, { id: number; like: string; same: string }>();
-  const items = pieces.map((p) => {
-    const like = JSON.stringify([p.vod_id, p.title, p.group?.title]);
-    const item = { id: p.id, like, same: `${like} ${p.start} ${p.end}` };
-    if (p.group) {
-      const name = `group ${JSON.stringify(p.group.title)}`;
-      const group = groups.get(p.group.id) ?? { id: p.group.id, like: name, same: name };
-      groups.set(p.group.id, { ...group, same: `${group.same} ${item.same}` });
-    }
-    return item;
-  });
-  return [...items, ...groups.values()];
-}
-
-/** The id in `now` of the piece or group that was `id` in `was`; null once
- *  it's gone. An undo puts them all back under new ids (crates/core edits.rs
- *  `restore_edit`): it's then the one that holds the same, or else the one the
- *  undo changed, if there's no other it could be. */
-function idNow(id: number | null, was: EditPiece[], now: EditPiece[]): number | null {
-  if (id === null || now.some((p) => p.id === id || p.group?.id === id)) return id;
-  const [before, after] = [itemsOf(was), itemsOf(now)];
-  const held = before.find((i) => i.id === id);
-  // Not an undo, with others there under their own ids: this one was taken out.
-  if (!held || before.some((i) => after.some((o) => o.id === i.id))) return null;
-  const nth = before.filter((i) => i.same === held.same).indexOf(held);
-  const same = after.filter((i) => i.same === held.same)[nth];
-  if (same) return same.id;
-  const changed = (of: typeof before, from: typeof before) =>
-    of.filter((i) => i.like === held.like && !from.some((o) => o.same === i.same));
-  const [olds, news] = [changed(before, after), changed(after, before)];
-  return olds.length === 1 && olds[0] === held && news.length === 1 ? news[0].id : null;
-}
-
 class Edits {
   list = $state.raw<Edit[]>([]);
   /** The edit open in the Edit view, and its pieces. */
@@ -304,12 +269,11 @@ class Edits {
     if (this.#current(view.edit.id, since)) this.#put(view.edit);
     if (view.edit.id !== this.openId || view.edit.revision < this.#revision) return;
     this.#revision = view.edit.revision;
-    const was = this.pieces;
     this.pieces = view.pieces;
-    this.openGroup = idNow(this.openGroup, was, view.pieces);
-    // The piece the selection is, gone: a selection like any other, before
-    // another piece has its id.
-    cuts.piece = idNow(cuts.piece, was, view.pieces);
+    // The group opened, or the piece the selection is, gone: closed, and a selection like any other.
+    const there = (id: number | null) => view.pieces.some((p) => p.id === id || p.group?.id === id);
+    if (!there(this.openGroup)) this.openGroup = null;
+    if (!there(cuts.piece)) cuts.piece = null;
   }
 
   /** Shows `view`, what a change made elsewhere (a paste: copyPaste.ts) left

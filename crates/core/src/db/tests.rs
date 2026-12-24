@@ -95,6 +95,23 @@ fn marks_are_put_back_as_they_were() {
     assert_eq!(db.mark_states(vod).unwrap(), before);
 }
 
+/// A mark undo brings back never has the id of one it takes away, which the
+/// page may still have selected (edits.rs `ids_put_back`: "never that of one
+/// now gone").
+#[test]
+fn a_mark_put_back_never_has_the_id_of_one_taken_away() {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let vod = db.add_vod(&crate::edits::tests::info("x")).unwrap().0.id;
+    let cut = db.add_mark(vod, "cut", 5.0, None).unwrap();
+    let before = db.mark_states(vod).unwrap();
+    db.delete_mark(cut.id).unwrap();
+    let chapter = db.add_mark(vod, "chapter", 7.0, None).unwrap();
+    db.restore_marks(vod, &before).unwrap();
+    let back = db.marks(vod).unwrap();
+    assert_eq!(back.iter().map(|m| (m.kind.as_str(), m.start)).collect::<Vec<_>>(), [("cut", 5.0)]);
+    assert_ne!(back[0].id, chapter.id);
+}
+
 fn message(time: f64, author: &str, text: &str) -> ChatMessage {
     ChatMessage {
         time,
