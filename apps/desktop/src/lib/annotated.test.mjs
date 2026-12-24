@@ -332,7 +332,7 @@ test("a YouTube VOD's channel links to its account's page", () => {
     href: `https://www.youtube.com/channel/${ytId}`,
   });
   assert.deepEqual(channelPage(yt({ channel_login: "@마를로" })), {
-    label: "youtube.com/@%EB%A7%88%EB%A5%BC%EB%A1%9C",
+    label: "youtube.com/@마를로",
     href: "https://www.youtube.com/@%EB%A7%88%EB%A5%BC%EB%A1%9C",
   });
   assert.equal(channelPage(yt({})), undefined, "nothing known");

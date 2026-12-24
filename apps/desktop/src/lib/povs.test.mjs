@@ -17,7 +17,7 @@ export async function resolve(specifier, context, next) {
   return next(specifier, context);
 }`),
 );
-const { isVideo, povAt, povLink, povOffset, povTitle, povUrl, sameAccount, siteLabel, unixTime } =
+const { isVideo, povAt, povLabel, povLink, povOffset, povTitle, povUrl, sameAccount, siteLabel, unixTime } =
   await import("./povs.ts");
 
 /** @typedef {import("./annotations").Pov} Pov */
@@ -171,6 +171,14 @@ test("a Kick stream's tooltip says it opens from its start", () => {
   const kick = P({ ...pov, account: { platform: "kick", login: "burn" }, video: { platform: "kick", id: "k1" } });
   assert.equal(povTitle(kick, 60), "Burn's stream at 1:00 · kick.com, from its start");
   assert.equal(povTitle(kick, 60, true), "Burn's stream at 1:00 · in your library");
+});
+
+/** povs.ts `povLabel` ("the moment it opens at, or, on a site whose addresses have no time, that it opens at its start"). */
+test("a card's link to a stream says the moment it opens at, and on Kick that it's the start", () => {
+  const kick = P({ ...pov, account: { platform: "kick", login: "burn" }, video: { platform: "kick", id: "k1" } });
+  assert.equal(povLabel({ pov, offset: 1860 }, true), "Their stream at 31:00");
+  assert.equal(povLabel({ pov: kick, offset: 1860 }, true), "Their stream, from its start");
+  assert.equal(povLabel({ pov: kick, offset: 1860 }, false), "Their stream at 31:00", "in the library");
 });
 
 /** povs.ts `povUrl` ("as platform.ts `watchUrl` links a VOD in the library"). */

@@ -12,12 +12,12 @@
   // outside it or Escape closes it.
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { annotated } from "./annotated.svelte";
-  import { channelLabel, channelUrl } from "./accounts";
+  import { channelLabel, channelUrl, isChannel } from "./accounts";
   import { castLink } from "./castLink.svelte";
   import CastDisc from "./CastDisc.svelte";
   import Icon from "./Icon.svelte";
-  import { formatTime } from "./platform";
   import Popover from "./Popover.svelte";
+  import { povLabel } from "./povs";
   import { cardView, type Streamer } from "./streamers";
   import { cards, openCard } from "./streamers.svelte";
 
@@ -44,7 +44,7 @@
   /** The VOD's channel's page, when it's opened from the channel and its channels don't have it already. */
   const page = $derived.by(() => {
     const own = of?.page;
-    return own && view && !view.channels.some((c) => channelUrl(c) === own.href) ? own : null;
+    return own && view && !view.channels.some((c) => isChannel(c, own.href)) ? own : null;
   });
   const face = $derived(
     view ? { name: view.name, aliases: [], role: "streamer", account: view.avatar ?? undefined } : undefined,
@@ -78,8 +78,8 @@
           {#if pov}
             <li>
               <a class="pov" href={pov.href} title={pov.title} onclick={(e) => follow(e, pov.follow)}
-                ><Icon name="play" size={12} />Their stream at {formatTime(pov.pov!.offset)}{#if pov.outside}<span
-                    class="out"><Icon name="external" size={10} /></span
+                ><Icon name="play" size={12} />{povLabel(pov.pov!, pov.outside)}{#if pov.outside}<span class="out"
+                    ><Icon name="external" size={10} /></span
                   >{/if}</a
               >
             </li>

@@ -4,7 +4,7 @@
 // chapters have no colour of their own). The data comes through the app's
 // commands (list_marks, transcript, vod_annotations), never from the file.
 
-import { channelLabel, channelUrl } from "./accounts";
+import { channelLabel, channelUrl, plainLink } from "./accounts";
 import type { Activity, CastMember, Vod } from "./api";
 import { sameName } from "./castNames";
 
@@ -142,7 +142,7 @@ export function channelAccount(
     const given = vod.channel_login?.trim();
     if (given && (YOUTUBE_HANDLE.test(given) || YOUTUBE_CHANNEL_ID.test(given)))
       return { platform: "youtube", login: given };
-    const page = vod.channel_url ? httpsUrl(vod.channel_url) : null;
+    const page = vod.channel_url ? plainLink(vod.channel_url) : null;
     if (!page || siteOf(page) !== "youtube.com") return undefined;
     const [, first, second, ...rest] = page.pathname.replace(/\/+$/, "").split("/");
     if (rest.length) return undefined;
@@ -166,18 +166,6 @@ const decoded = (part: string): string | null => {
   }
 };
 
-/** `url` read as an https link to a plain host (no user, password or port); null for anything else. */
-function httpsUrl(url: string): URL | null {
-  let read: URL;
-  try {
-    read = new URL(url);
-  } catch {
-    return null;
-  }
-  const plain = read.protocol === "https:" && !read.username && !read.password && !read.port;
-  return plain && read.hostname.includes(".") ? read : null;
-}
-
 /** The site `url` is on: its host without "www." or "m.". */
 const siteOf = (url: URL) => url.hostname.replace(/^(?:www|m)\./, "");
 
@@ -197,8 +185,8 @@ export function channelPage(
     const account = channelAccount(vod);
     return account && { label: channelLabel(account), href: channelUrl(account) };
   }
-  const page = vod.channel_url ? httpsUrl(vod.channel_url) : null;
-  const own = vod.url ? httpsUrl(vod.url) : null;
+  const page = vod.channel_url ? plainLink(vod.channel_url) : null;
+  const own = vod.url ? plainLink(vod.url) : null;
   if (!page || !own) return undefined;
   const [site, vods] = [siteOf(page), siteOf(own)];
   if (site !== vods && !site.endsWith(`.${vods}`)) return undefined;

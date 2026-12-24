@@ -10,6 +10,7 @@
 // readers take what they can and leave out the rest, never refusing a whole
 // card for one bad field. Pure, so Node tests it (streamers.test.mjs).
 
+import { plainLink } from "./accounts";
 import { cardId, readAccount, type Account, type CastMember } from "./annotations";
 
 /** A card's `format` field; `version` counts breaking changes to its shape. */
@@ -110,16 +111,12 @@ const text = (value: unknown): string | null => {
   return s && s.length <= 200 ? s : null;
 };
 
-/** `value` as an address a card may link to: `https`, and nothing that isn't one. */
-export function httpsUrl(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  try {
-    const url = new URL(value.trim());
-    return url.protocol === "https:" && url.hostname ? url.href : null;
-  } catch {
-    return null;
-  }
-}
+/** `value` as an address a card may link to: `https`, to a plain host, and nothing that isn't one. */
+export const httpsUrl = (value: unknown): string | null => plainLink(value)?.href ?? null;
+
+/** What `table` itself has at `key`: "constructor" is on every object, and in none of these. */
+const own = <T>(table: Record<string, T>, key: string): T | undefined =>
+  Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value.slice(0, MOST) : []);
 
@@ -168,7 +165,7 @@ export function readStreamer(value: unknown, id: string): Streamer | null {
         if (name && !characters.some((o) => o.name === name)) characters.push(wiki ? { name, wiki } : { name });
       }
       if (characters.length)
-        contexts[context] = { title: text(s.title) ?? CONTEXT_TITLES[context] ?? context, characters };
+        contexts[context] = { title: text(s.title) ?? own(CONTEXT_TITLES, context) ?? context, characters };
     }
   const name = text(v.name);
   const avatar = readAccount(v.avatar);
@@ -233,20 +230,21 @@ export function cardView(
 ): CardView {
   const name = streamer?.name ?? named;
   const channels = [...(streamer?.channels ?? [])];
-  const own = member.account;
-  if (own && !channels.some((c) => accountKey(c) === accountKey(own))) channels.push(own);
+  const theirs = member.account;
+  if (theirs && !channels.some((c) => accountKey(c) === accountKey(theirs))) channels.push(theirs);
   const said = name.trim().toLowerCase();
   const aliases = (streamer?.aliases.length ? streamer.aliases : member.aliases).filter(
     (a) => a.trim() && a.trim().toLowerCase() !== said,
   );
-  const sections = streamer
-    ? [...new Set(contexts)].flatMap((id) => (streamer.contexts[id] ? [{ id, ...streamer.contexts[id] }] : []))
-    : [];
-  // The image server has no YouTube pictures to show (CastDisc.svelte): another site's first.
-  const pictured = [own, ...channels].find((a) => a && a.platform !== "youtube");
+  const sections = [...new Set(contexts)].flatMap((id) => {
+    const section = streamer && own(streamer.contexts, id);
+    return section ? [{ id, ...section }] : [];
+  });
+  // Their card's own first; but the image server has no YouTube pictures to show (CastDisc.svelte): another site's before one.
+  const pictures = [streamer?.avatar, theirs, ...channels].filter((a) => a !== undefined);
   return {
     name,
-    avatar: streamer?.avatar ?? pictured ?? own ?? channels[0] ?? null,
+    avatar: pictures.find((a) => a.platform !== "youtube") ?? pictures[0] ?? null,
     aliases,
     channels,
     socials: (streamer?.socials ?? []).map((s) => ({ label: socialLabel(s), href: s.url })),

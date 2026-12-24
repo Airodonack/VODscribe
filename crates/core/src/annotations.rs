@@ -176,7 +176,7 @@ pub struct CastMember {
 /// `id` as a streamer card's id or a context's: lowercase letters, digits,
 /// `_` and `-`, a letter or digit first, at most 64; trimmed; None for
 /// anything else. It names a file on the file host, so nothing else gets
-/// into the path. The page's `cardId` (streamers.ts) is the same rule.
+/// into the path. The page's `cardId` (annotations.ts) is the same rule.
 pub fn card_id(id: &str) -> Option<&str> {
     let id = id.trim();
     let fits = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-');

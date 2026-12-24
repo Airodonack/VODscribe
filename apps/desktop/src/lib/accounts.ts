@@ -29,8 +29,26 @@ export function channelUrl(account: Account): string {
   }
 }
 
-/** The channel's address as it's read out: "twitch.tv/marlowe". */
-export const channelLabel = (account: Account): string => channelUrl(account).replace(/^https:\/\/(www\.)?/, "");
+/** The channel's address as it's read out: "twitch.tv/marlowe", "youtube.com/@마를로" (a login's letters as they are, not escaped). */
+export const channelLabel = (account: Account): string =>
+  decodeURIComponent(channelUrl(account).replace(/^https:\/\/(www\.)?/, ""));
+
+/** Whether `href` is `account`'s channel: a login is the same one in any case. */
+export const isChannel = (account: Account, href: string): boolean =>
+  channelUrl(account).toLowerCase() === href.toLowerCase();
+
+/** `value` read as an https link to a plain host (no user, password or port); null for anything else. */
+export function plainLink(value: unknown): URL | null {
+  if (typeof value !== "string") return null;
+  let read: URL;
+  try {
+    read = new URL(value);
+  } catch {
+    return null;
+  }
+  const plain = read.protocol === "https:" && !read.username && !read.password && !read.port;
+  return plain && read.hostname.includes(".") ? read : null;
+}
 
 /** Where `account`'s picture is asked for, on image server `base`. */
 export const avatarUrl = (base: string, account: Account): string =>

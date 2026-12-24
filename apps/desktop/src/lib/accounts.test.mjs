@@ -3,7 +3,7 @@
 // privacy settings are renamed.": "Enable streamer pictures from img.vodscribe.com").
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AVATAR_BASE, avatarUrl, channelLabel, channelUrl } from "./accounts.ts";
+import { AVATAR_BASE, avatarUrl, channelLabel, channelUrl, isChannel } from "./accounts.ts";
 
 /** accounts.ts `channelUrl` ("The channel of `account`, on its site"). */
 test("a Twitch or Kick account leads to its channel on its site", () => {
@@ -32,6 +32,15 @@ test("a channel's address is read out without its scheme or www", () => {
   assert.equal(channelLabel({ platform: "twitch", login: "marlowe" }), "twitch.tv/marlowe");
   assert.equal(channelLabel({ platform: "kick", login: "ada" }), "kick.com/ada");
   assert.equal(channelLabel({ platform: "youtube", login: "@ada" }), "youtube.com/@ada");
+  assert.equal(channelLabel({ platform: "youtube", login: "@마를로" }), "youtube.com/@마를로");
+});
+
+/** accounts.ts `isChannel` ("a login is the same one in any case"). */
+test("an address is an account's channel whatever the case of its login", () => {
+  const ada = /** @type {const} */ ({ platform: "youtube", login: "@ada" });
+  assert.ok(isChannel(ada, "https://www.youtube.com/@Ada"));
+  assert.ok(!isChannel(ada, "https://www.youtube.com/@adah"));
+  assert.ok(!isChannel(ada, "https://www.twitch.tv/ada"));
 });
 
 /** accounts.ts `AVATAR_BASE` ("The image server's address"); CHANGELOG 0.7.1 "Enable streamer pictures from img.vodscribe.com". */

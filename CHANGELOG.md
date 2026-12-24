@@ -319,6 +319,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Typing no longer accepts a VODscription. Its offer came with Use selected, so a Space or Enter meant for what you were typing pressed it.
   - Don't ask again keeps your answer. After Use, closing a VODscription's offer while it was fetched saved Don't use it instead.
   - Streamer cards and Cast always open. A link listed twice on one card stopped every card after it, and two people of one name the Cast list.
+  - Streamer cards list links correctly. A channel no longer shows twice, names in other scripts read as written, and a Kick stream says it opens at its start.
   - Middle clicks open links in your browser. One on a streamer card's link took VODscribe's own window to the site, with no way back.
   - The window always returns to VODscribe. Open Link, in the menu a right-click on a link opens, took it to the site, with no way back.
   - Titles being written are always kept. A chapter's title or a highlight's note was lost when you clicked another VOD, or closed the player, before pressing Enter.

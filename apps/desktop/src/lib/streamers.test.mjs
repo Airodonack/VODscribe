@@ -157,11 +157,21 @@ test("a card brings at most fifty of each list", () => {
   assert.deepEqual([got?.channels.length, got?.aliases.length, got?.socials.length], [50, 50, 50]);
 });
 
-/** streamers.ts `httpsUrl` ("`value` as an address a card may link to: `https`, and nothing that isn't one"). */
+/** streamers.ts `httpsUrl` ("`value` as an address a card may link to: `https`, to a plain host, and nothing that isn't one"). */
 test("only https addresses are links", () => {
   assert.equal(httpsUrl("https://a.example/x"), "https://a.example/x");
   assert.equal(httpsUrl(" https://a.example "), "https://a.example/");
-  for (const bad of ["http://a.example", "file:///etc/passwd", "javascript:x", "a.example", "", 3, null])
+  for (const bad of [
+    "http://a.example",
+    "file:///etc/passwd",
+    "javascript:x",
+    "a.example",
+    "https://bsky.app@evil.example/x",
+    "https://a.example:8443/x",
+    "",
+    3,
+    null,
+  ])
     assert.equal(httpsUrl(bad), null, String(bad));
 });
 
@@ -255,6 +265,8 @@ test("a card's picture is the file's, else the cast's account, else a channel on
     A("youtube", "@quill"),
     "YouTube's, when it's all there is",
   );
+  const other = read({ avatar: A("youtube", "@quill"), channels: [twitch] });
+  assert.deepEqual(cardView({ aliases: [] }, "Ivy", other, []).avatar, twitch, "a channel's, before a YouTube one's");
 });
 
 /** streamers.ts `socialLabel` ("the one given, else the address without its scheme and trailing slash"). */
@@ -280,6 +292,7 @@ test("a card shows a section only for a context the VOD names, in the VOD's orde
   assert.deepEqual(ids(["nopixel", "gta", "nopixel"]), ["nopixel", "gta"], "each once");
   assert.deepEqual(ids([]), [], "the VOD names none");
   assert.deepEqual(ids(["other"]), [], "nor this one");
+  assert.deepEqual(ids(["constructor"]), [], "nor what every object has");
   assert.deepEqual(cardView(member, "Ivy", streamer, ["nopixel"]).sections[0], {
     id: "nopixel",
     title: "NoPixel",
