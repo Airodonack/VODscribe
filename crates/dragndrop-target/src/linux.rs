@@ -108,6 +108,9 @@ const QUIET_UNSAID: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long a source that said it saves is given to start, unless it's seen
 /// at work.
 const SAVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// No answer sooner than this is the source's refusal; later, it's GTK, which
+/// waits 30 s for one.
+const REFUSAL: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// The targets drag `context` offers, by name: for a trace of what a source
 /// sends.
@@ -234,8 +237,10 @@ impl Received {
         self
     }
 
+    /// None at all is a failure.
     fn paths(paths: Vec<PathBuf>) -> Self {
-        Received { offer: Offer { paths, items: vec![] }, failure: None, stage: None, archive: false }
+        let failure = paths.is_empty().then(|| Error::Source("it gave no files".into()));
+        Received { offer: Offer { paths, items: vec![] }, failure, stage: None, archive: false }
     }
 
     fn failed(why: Error) -> Self {
@@ -283,7 +288,7 @@ pub fn receive(
                 return done(Received::failed(Error::Source("it gave no file transfer".into())));
             };
             retrieve(&key, move |files| {
-                finish(files.is_ok());
+                finish(files.as_ref().is_ok_and(|files| !files.is_empty()));
                 done(match files {
                     Ok(paths) => Received::paths(paths),
                     Err(why) => Received::failed(Error::Source(why)),
@@ -577,7 +582,13 @@ fn direct_save(
         finish(ok)
     };
     let asked = context.clone();
+    let asked_at = std::time::Instant::now();
     ask(context, DIRECT_SAVE, time, move |data| match answer(data) {
+        // An archive manager busy with something else gives nothing at once.
+        Answer::None if data.is_none() && asked_at.elapsed() < REFUSAL && look(&dir).is_empty() => {
+            finish(false);
+            done(failed(&dir, "it refused to save it"))
+        }
         // Saved, or to be (some save once the drag ends).
         Answer::Saved => {
             finish(true);
@@ -621,9 +632,11 @@ fn ark(
     };
     let asked = context.clone();
     ask(context, ARK_SERVICE, time, move |data| {
-        let service = text(data);
+        // (Asked at a name or a path that isn't one, GIO never calls back.)
+        let service = text(data).filter(|name| gio::dbus_is_name(name));
         ask(&asked, ARK_PATH, time, move |data| {
-            let (Some(service), Some(object)) = (service, text(data)) else {
+            let object = text(data).filter(|path| glib::Variant::is_object_path(path));
+            let (Some(service), Some(object)) = (service, object) else {
                 finish(false);
                 return done(Received::failed(Error::Source("it didn't say where to ask".into())));
             };
@@ -814,7 +827,8 @@ enum Answer {
     Cant,
     /// "E": it failed.
     Error,
-    /// No answer, or one the protocol doesn't have.
+    /// No answer (its refusal, or GTK stopped waiting for one), or one the
+    /// protocol doesn't have.
     None,
 }
 
@@ -1157,6 +1171,8 @@ mod tests {
         let received = Received::paths(vec![PathBuf::from("/a.mp4")]);
         assert_eq!(received.offer().paths, [PathBuf::from("/a.mp4")]);
         assert!(received.offer().items.is_empty() && received.failure().is_none());
+        let none = Received::paths(vec![]);
+        assert!(none.failure().is_some(), "Received::failure: Why the source gave nothing, if it was asked");
         let failed = Received::failed(Error::Source("it offers no files".into()));
         assert!(failed.offer().paths.is_empty() && failed.failure().is_some());
     }
