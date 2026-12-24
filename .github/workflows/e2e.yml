@@ -94,8 +94,8 @@ jobs:
           node-version-file: .nvmrc
 
       # By hand: only a build of this repository's main or a release tag. A
-      # fork's pull request can't run build.yml, but could upload artifacts
-      # of the same names from another workflow, to be installed here.
+      # fork's pull request runs build.yml too, and could upload artifacts of
+      # the same names from another workflow, to be installed here.
       - name: Check the build run
         if: inputs.build_run != ''
         shell: bash
