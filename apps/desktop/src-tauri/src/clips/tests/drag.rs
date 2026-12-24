@@ -136,12 +136,49 @@ fn a_drag_refused_for_an_early_release_is_none_begun_not_an_error() {
 /// The picture clip `id`'s drag out of the window shows, the page sending
 /// none of its own; the drag then called off.
 fn dragged_with(app: &TestApp, id: i64) -> Vec<u8> {
-    app.drag_out(&[id]).unwrap();
+    dragged_showing(app, id, &[])
+}
+
+/// `dragged_with`, the page sending `picture`.
+fn dragged_showing(app: &TestApp, id: i64, picture: &[u8]) -> Vec<u8> {
+    app.drag_out_showing(&[id], picture).unwrap();
     let drag = app.drags().last();
     let image = drag.image().to_vec();
     drag.let_go(LetGo::CalledOff);
     app.drag_ended();
     image
+}
+
+/// The start of a PNG that says it's `width` by `height`.
+fn png_of(width: u32, height: u32) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(width.to_be_bytes());
+    png.extend(height.to_be_bytes());
+    png.extend([1, 0, 0, 0, 0]);
+    png
+}
+
+/// The page's picture is the drag's only if it's "a PNG of reasonable size,
+/// as it is and decoded" (app clips.rs `fits_a_drag`): one of a few KB that
+/// says it's 30,000 pixels a side would have the system make room for
+/// gigabytes. The clip's own is shown instead.
+#[test]
+fn a_picture_that_decodes_to_gigabytes_is_never_a_drags() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let own = dragged_with(&app, clip.id);
+    for (width, height) in [(160, 136), (1024, 1024)] {
+        let picture = png_of(width, height);
+        assert_eq!(dragged_showing(&app, clip.id, &picture), picture, "{width} by {height}");
+    }
+    for (width, height) in [(30_000, 30_000), (160, 1025), (1025, 136), (u32::MAX, 1)] {
+        assert_eq!(dragged_showing(&app, clip.id, &png_of(width, height)), own, "{width} by {height}");
+    }
+    // One that doesn't say its size first isn't measured.
+    for unmeasured in [&png_of(160, 136)[..20], b"\x89PNG\r\n\x1a\n\0\0\0\x04CgBI\x50\0\x20\x02"] {
+        assert_eq!(dragged_showing(&app, clip.id, unmeasured), own, "{unmeasured:?}");
+    }
 }
 
 /// A clip whose picture couldn't be made drags with the app's icon (decided

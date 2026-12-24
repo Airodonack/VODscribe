@@ -91,7 +91,7 @@ fn picture(png: &[u8]) -> Option<(HBITMAP, SIZE)> {
     // SAFETY: the section is width x height x 4 bytes, written within that.
     unsafe {
         let bitmap = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
-        let out = std::slice::from_raw_parts_mut(bits as *mut u8, (width * height * 4) as usize);
+        let out = std::slice::from_raw_parts_mut(bits as *mut u8, info.width as usize * info.height as usize * 4);
         for (y, row) in pixels.chunks(info.line_size).take(info.height as usize).enumerate() {
             for (x, px) in row.chunks(channels).take(info.width as usize).enumerate() {
                 let (r, g, b, a) =

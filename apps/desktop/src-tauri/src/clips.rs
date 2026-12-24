@@ -2037,8 +2037,8 @@ pub(crate) async fn drag_clip(
     }
     // The picture the interface drew (the frame over its waveform), if it's a
     // PNG of reasonable size; else the first clip's first frame.
-    let drawn = image.filter(|png| png.len() < (2 << 20) && png.starts_with(b"\x89PNG"));
-    let image = drawn.or_else(|| std::fs::read(thumb_path(&app, ids[0])).ok());
+    let drawn = image.filter(|png| fits_a_drag(png));
+    let image = drawn.or_else(|| std::fs::read(thumb_path(&app, ids[0])).ok().filter(|png| fits_a_drag(png)));
     let (names, resolve) = {
         let state = app.state::<AppState>();
         let settings = Settings::load(&state.paths.settings());
@@ -2214,6 +2214,20 @@ fn as_file(name: &str, file: &Path) -> String {
         _ => name.to_string(),
     }
 }
+
+/// Whether `png` can be a drag's picture: a PNG of reasonable size, as it is
+/// and decoded (one of 100 KB can be 30,000 pixels a side, gigabytes once the
+/// system has it). The page's is 160 wide. Its size is in its first chunk.
+fn fits_a_drag(png: &[u8]) -> bool {
+    let side = |at: usize| png.get(at..at + 4).and_then(|b| Some(u32::from_be_bytes(b.try_into().ok()?)));
+    png.len() < (2 << 20)
+        && png.starts_with(b"\x89PNG\r\n\x1a\n")
+        && png.get(12..16).is_some_and(|chunk| chunk == b"IHDR")
+        && [16, 20].into_iter().all(|at| side(at).is_some_and(|side| side <= DRAG_SIDE))
+}
+
+/// The most pixels a drag's picture has a side (`fits_a_drag`).
+const DRAG_SIDE: u32 = 1024;
 
 /// Starts the system's drag of the files `files` says are where (ones the
 /// app made, or is making; `names` says what each goes by where it's

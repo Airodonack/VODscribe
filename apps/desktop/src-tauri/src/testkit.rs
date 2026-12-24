@@ -801,12 +801,17 @@ impl TestApp {
     /// true if the drag began (`drags().last()`), false if the button came
     /// up first.
     pub(crate) fn drag_out(&self, ids: &[i64]) -> Result<Value, Value> {
+        self.drag_out_showing(ids, &[])
+    }
+
+    /// `drag_out`, the page sending `picture` (a PNG) to show.
+    pub(crate) fn drag_out_showing(&self, ids: &[i64], picture: &[u8]) -> Result<Value, Value> {
         let number = self.dragged.fetch_add(1, Ordering::SeqCst) + 1;
         let clips = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
         let mut headers = tauri::http::HeaderMap::new();
         headers.insert("clip", clips.parse().unwrap());
         headers.insert("drag", number.to_string().parse().unwrap());
-        self.invoke_with("drag_clip", tauri::ipc::InvokeBody::Raw(Vec::new()), headers)
+        self.invoke_with("drag_clip", tauri::ipc::InvokeBody::Raw(picture.to_vec()), headers)
     }
 
     /// How the next drag to end ended, as the page hears it ("drag-ended",
