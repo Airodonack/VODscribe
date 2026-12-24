@@ -86,8 +86,8 @@ pub fn remove_section(paths: &Paths, vod_id: i64, stretch_id: i64) {
 ///    `--download-sections`): sites serve audio over https or HLS, which
 ///    ffmpeg fetches only the needed parts of;
 /// 4. the VOD's whole audio, downloaded as for a request for all of it,
-///    when the section fails for any reason but a stop. A request for all
-///    of it goes straight here.
+///    when the section fails for any reason but a stop or a site that can't
+///    be reached. A request for all of it goes straight here.
 ///
 /// Footage already here (sections downloaded for edits, `footage::find`)
 /// could serve too, ahead of 3; it's left for when the takeover's footage
@@ -123,7 +123,8 @@ pub fn audio_for(
     if let Some(end) = end.filter(|_| !stretch.is_whole()) {
         match download_section(vod, stretch.id, (stretch.start, end), tools, paths, cancel, &mut report) {
             Ok(path) => return Ok(Source::Section { path, start: stretch.start }),
-            Err(e) if crate::is_canceled(&e) => return Err(e),
+            // Nor would all of it download, with its site out of reach.
+            Err(e) if crate::is_canceled(&e) || fetch::is_offline(&e) => return Err(e),
             Err(e) => {
                 eprintln!(
                     "VOD {}: its section {}-{end} didn't download, so all of it does: {e:#}",

@@ -223,6 +223,20 @@ fn a_stop_while_a_section_downloads_downloads_nothing_else() {
     assert!(!names(&work).iter().any(|n| n.starts_with(&whole)), "{:?}", names(&work));
 }
 
+/// With its site out of reach a stretch isn't tried again as the whole audio,
+/// ten hours for a minute if the network is back by then (pipeline.rs
+/// `audio_for`: "when the section fails for any reason but a stop or a site
+/// that can't be reached").
+#[test]
+fn a_stretch_whose_site_cant_be_reached_downloads_nothing_else() {
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    site.fake.loses_network();
+    let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
+    assert_eq!(found.unwrap_err().to_string(), "Couldn't connect. Check your internet connection and try again.");
+    assert_eq!(site.fake.turned_away(), 1, "it was tried again as the whole audio");
+}
+
 /// A download's details looked up over half an hour ago are looked up
 /// again before it starts: here the old ones can't be read, and the new
 /// look-up's download comes in (pipeline.rs `INFO_MAX_AGE`: "Stream URLs in

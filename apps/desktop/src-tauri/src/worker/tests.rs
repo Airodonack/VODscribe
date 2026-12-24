@@ -313,6 +313,86 @@ fn at_most_two_downloaded_requests_wait_for_the_transcriber() {
     }
 }
 
+// Without a network.
+
+/// Time goes on by `seconds`, and the stages look for work.
+fn later(app: &TestApp, seconds: u64) {
+    app.clock().advance(Duration::from_secs(seconds));
+    app.state().worker.wake();
+}
+
+/// All of each of `vods` asked for before the queue looks: the requests' ids.
+fn ask_all(app: &TestApp, vods: &[i64]) -> Vec<i64> {
+    let state = app.state();
+    let (_held, _) = state.worker.hold_starts();
+    vods.iter().map(|vod| ask(app, *vod, 0.0, None)).collect()
+}
+
+/// Waits till VOD `id` waits for its site, its row saying why.
+fn waits_for_its_site(app: &TestApp, id: i64) {
+    eventually("it waits for its site", || {
+        let vod = vod(app, id);
+        vod.status == Status::Queued && vod.error.is_some_and(|why| why.starts_with("Couldn't connect."))
+    });
+}
+
+/// worker.rs `Away`: "Its requests wait in their places, rather than fail
+/// one after another for a reason that isn't theirs, and one of them is
+/// tried now and then until the site answers." Files here go ahead.
+#[test]
+fn without_a_network_requests_wait_and_go_on_by_themselves() {
+    let app = transcribing();
+    let (first, second) = (site_vod(&app, "noa29qsTc4g"), site_vod(&app, "another"));
+    let here = file(&app, "Two minutes.mp4", 2.0);
+    app.yt_dlp.loses_network();
+    ask_all(&app, &[first, second, here]);
+    assert_eq!(settled(&app, here).transcribed, Transcribed::All);
+    waits_for_its_site(&app, first);
+    assert_eq!((vod(&app, second).status, vod(&app, second).error), (Status::Queued, None));
+    assert_eq!(app.yt_dlp.turned_away(), 1, "one try says it for both");
+    // Half a minute on it's the second's turn; the network's back a minute after.
+    later(&app, 30);
+    waits_for_its_site(&app, second);
+    assert_eq!(app.yt_dlp.turned_away(), 2);
+    app.yt_dlp.finds_network();
+    later(&app, 60);
+    for id in [first, second] {
+        let done = settled(&app, id);
+        assert_eq!((done.status, done.transcribed, done.error), (Status::Done, Transcribed::All, None));
+    }
+}
+
+/// worker.rs `Away::requests`: "one whose video alone can't be reached
+/// mustn't keep back the rest": the next asked for has its turn, though the
+/// first is first in line.
+#[test]
+fn a_vod_that_alone_cant_be_reached_keeps_no_other_back() {
+    let app = transcribing();
+    let (first, second) = (site_vod(&app, "noa29qsTc4g"), site_vod(&app, "another"));
+    app.yt_dlp.cant_reach(&vod(&app, first).info.url);
+    ask_all(&app, &[first, second]);
+    waits_for_its_site(&app, first);
+    later(&app, 30);
+    assert_eq!(settled(&app, second).transcribed, Transcribed::All);
+    waits_for_its_site(&app, first);
+}
+
+/// worker.rs `Worker::asked`: "for something the user asked for: a site that
+/// couldn't be reached is tried again now, not once its wait is up."
+#[test]
+fn a_site_that_couldnt_be_reached_is_tried_at_once_when_asked() {
+    let app = transcribing();
+    let id = site_vod(&app, "noa29qsTc4g");
+    app.yt_dlp.loses_network();
+    ask(&app, id, 0.0, None);
+    waits_for_its_site(&app, id);
+    on(&app, "pause_vod", id);
+    assert_eq!((vod(&app, id).status, vod(&app, id).error), (Status::Paused, None));
+    app.yt_dlp.finds_network();
+    on(&app, "resume_vod", id);
+    assert_eq!(settled(&app, id).transcribed, Transcribed::All);
+}
+
 // What survives.
 
 /// worker.rs: "The queue is the library itself, so it survives a quit."; e2e

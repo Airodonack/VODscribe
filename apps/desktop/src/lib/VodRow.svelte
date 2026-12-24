@@ -16,7 +16,7 @@
   import { DEFAULT_HEIGHT, HEIGHTS, formatTime, hasSitePlayer, os, siteName, videoSize } from "./platform";
   import Progress from "./Progress.svelte";
   import Spinner from "./Spinner.svelte";
-  import { covered as coveredBy, onDisk, requestDetail, statusOf, statusLabel } from "./stretches";
+  import { KEEPS_TRYING, covered as coveredBy, onDisk, requestDetail, requestSays, waitsForSite } from "./stretches";
   import { inEdits as inEditsOf, removing as removals } from "./removal.svelte";
   import { refreshing } from "./refresh.svelte";
   import Thumb from "./Thumb.svelte";
@@ -256,10 +256,15 @@
             : "Not transcribed"}
       </span>
     {:else if vod.status !== "done"}
-      <span class="status" class:active class:error-text={vod.status === "error"}>
+      <span
+        class="status"
+        class:active
+        class:error-text={vod.status === "error"}
+        title={waitsForSite(vod) ? KEEPS_TRYING : undefined}
+      >
         {#if active}<span class="pulse" aria-hidden="true"></span>{/if}
         {#if vod.status === "error"}<Icon name="error" size={13} />{/if}
-        {statusOf(vod.status, vod)}{#if showBar}<span class="pct">{Math.round(vod.progress * 100)}%</span>{/if}{detail}
+        {requestSays(vod, vod)}{#if showBar}<span class="pct">{Math.round(vod.progress * 100)}%</span>{/if}{detail}
       </span>
     {/if}
     {#if showBar}

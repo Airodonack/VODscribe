@@ -1120,7 +1120,7 @@ pub(crate) async fn retry_vod(app: AppHandle, state: State<'_, AppState>, id: i6
     let db = state.db.lock().unwrap();
     requeue(&db, id, &[Status::Paused, Status::Error]).map_err(err)?;
     emit_vod(&app, &db, id)?;
-    state.worker.wake();
+    state.worker.asked();
     Ok(())
 }
 
@@ -1156,7 +1156,7 @@ pub(crate) async fn retranscribe_vod(
     })
     .map_err(err)?;
     emit_vod(&app, &db, id)?;
-    state.worker.wake();
+    state.worker.asked();
     Ok(())
 }
 
@@ -1186,7 +1186,7 @@ pub(crate) async fn resume_vod(app: AppHandle, state: State<'_, AppState>, id: i
     if db.requests(id).map_err(err)?.iter().any(|s| s.status == Status::Paused) {
         requeue(&db, id, &[Status::Paused]).map_err(err)?;
         emit_vod(&app, &db, id)?;
-        state.worker.wake();
+        state.worker.asked();
     }
     Ok(())
 }
@@ -1276,7 +1276,7 @@ pub(crate) async fn transcribe_stretch(
     check_stretch(vod.info.duration, start, end)?;
     let stretch = db.request(vod_id, start, end).map_err(err)?;
     emit_vod(&app, &db, vod_id)?;
-    state.worker.wake();
+    state.worker.asked();
     Ok(stretch)
 }
 

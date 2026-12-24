@@ -15,7 +15,7 @@ use vodscribe_core::db::{Db, Status, Vod};
 use vodscribe_core::pipeline::{Transcription, WorkerSpec};
 use vodscribe_core::settings::{Device, Settings};
 use vodscribe_core::stretches::Stretch;
-use vodscribe_core::{Paths, gpu, model, pipeline, tools};
+use vodscribe_core::{Paths, fetch, gpu, model, pipeline, tools};
 
 use crate::AppHandle;
 
@@ -23,6 +23,10 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 /// How many downloaded requests may wait for the transcriber before the
 /// downloader pauses, so finished audio doesn't pile up on disk.
 const MAX_READY: usize = 2;
+/// How long a site that couldn't be reached is left alone before the next try,
+/// twice as long after each that fails too, to `LONGEST_AWAY`.
+const FIRST_AWAY: Duration = Duration::from_secs(30);
+const LONGEST_AWAY: Duration = Duration::from_secs(5 * 60);
 
 /// Why a running job was stopped, from the least to the most final.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -49,6 +53,65 @@ struct Queue {
     held: bool,
     /// Ended (`Worker::close`): the stages' threads stop.
     closed: bool,
+    /// The sites that couldn't be reached when last tried.
+    away: Vec<Away>,
+}
+
+/// A site that couldn't be reached (`fetch::is_offline`): no network, most
+/// often. Its requests wait in their places, rather than fail one after
+/// another for a reason that isn't theirs, and one of them is tried now and
+/// then until the site answers.
+struct Away {
+    /// `VodInfo::platform`.
+    site: String,
+    /// When it was last tried, and how long it's left from then.
+    tried: Instant,
+    wait: Duration,
+    /// The requests tried since it last answered, so that each has its turn: one
+    /// whose video alone can't be reached mustn't keep back the rest.
+    requests: Vec<i64>,
+}
+
+impl Away {
+    /// How long from `now` until it's tried again; none left once it's time.
+    fn left(&self, now: Instant) -> Duration {
+        self.wait.saturating_sub(now.saturating_duration_since(self.tried))
+    }
+}
+
+impl Queue {
+    /// How long until one of the sites away is tried again; None with none
+    /// waiting for its time.
+    fn next_try(&self, now: Instant) -> Option<Duration> {
+        self.away.iter().map(|away| away.left(now)).filter(|left| !left.is_zero()).min()
+    }
+
+    /// Request `id`'s download, from `site`, ended with `result`: notes
+    /// whether the site could be reached. Returns the requests that waited
+    /// for it, if it's back.
+    fn heard(&mut self, site: &str, id: i64, result: &Result<()>, now: Instant) -> Vec<i64> {
+        let known = self.away.iter().position(|away| away.site == site);
+        match (result, known) {
+            (Err(e), Some(n)) if fetch::is_offline(e) => {
+                let away = &mut self.away[n];
+                (away.tried, away.wait) = (now, (away.wait * 2).clamp(FIRST_AWAY, LONGEST_AWAY));
+                // Each has had its turn: round again.
+                if away.requests.contains(&id) {
+                    away.requests.clear();
+                }
+                away.requests.push(id);
+            }
+            (Err(e), None) if fetch::is_offline(e) => {
+                self.away.push(Away { site: site.into(), tried: now, wait: FIRST_AWAY, requests: vec![id] });
+            }
+            // Stopped, it says nothing of the site.
+            (Err(e), _) if vodscribe_core::is_canceled(e) => {}
+            // It came, or the site said why it doesn't.
+            (_, Some(n)) => return self.away.swap_remove(n).requests,
+            (_, None) => {}
+        }
+        Vec::new()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,7 +147,7 @@ impl Worker {
     /// once the app's state is managed, since a job reads it (`emit_vod`)
     /// and a job left from last time is there to start at once.
     pub fn start(app: AppHandle, paths: Paths) -> Result<Self> {
-        let queue = Arc::new(Mutex::new(Queue { jobs: Vec::new(), held: true, closed: false }));
+        let queue = Arc::new(Mutex::new(Queue { jobs: Vec::new(), held: true, closed: false, away: Vec::new() }));
         #[cfg(test)]
         let mut threads = Vec::new();
         let (dl_tx, dl_rx) = mpsc::channel();
@@ -164,6 +227,15 @@ impl Worker {
         for tx in self.wakes.lock().unwrap().iter() {
             let _ = tx.send(());
         }
+    }
+
+    /// `wake`, for something the user asked for: a site that couldn't be
+    /// reached is tried again now, not once its wait is up.
+    pub fn asked(&self) {
+        for away in &mut self.queue.lock().unwrap().away {
+            away.wait = Duration::ZERO;
+        }
+        self.wake();
     }
 
     /// Stops new jobs from starting, pauses the running ones, and waits up to
@@ -306,12 +378,12 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
     let mut told = false;
     loop {
         // Pick and register the job in one step; see `Queue`.
-        let (picked, passed) = {
+        let (picked, passed, next_try) = {
             let mut queue = ctx.queue.lock().unwrap();
             if queue.closed {
                 return;
             }
-            let next = if queue.held { Ok(Picked::default()) } else { next_job(stage, &ctx) };
+            let next = if queue.held { Ok(Picked::default()) } else { next_job(stage, &ctx, &queue.away) };
             let next = next.unwrap_or_else(|e| {
                 eprintln!("queue: {e:#}");
                 Picked::default()
@@ -329,7 +401,9 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
                     queue.jobs.push(job);
                     (vod, stretch, turn, flag, reason)
                 });
-            (picked, next.passed)
+            let waits = stage == Stage::Download && !queue.away.is_empty();
+            let next_try = waits.then(|| queue.next_try(crate::system::now(&ctx.app))).flatten();
+            (picked, next.passed, next_try)
         };
         let Some((vod, stretch, turn, flag, reason)) = picked else {
             if passed && !told {
@@ -340,8 +414,13 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
                 continue;
             }
             // Sleep until something is queued, a stage finishes, setup
-            // completes, or a turn one was passed over for is done.
-            if rx.recv().is_err() {
+            // completes, a turn one was passed over for is done, or it's time
+            // to try a site that couldn't be reached.
+            let woken = match next_try {
+                Some(wait) => rx.recv_timeout(wait),
+                None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            if woken == Err(mpsc::RecvTimeoutError::Disconnected) {
                 return;
             }
             told = false;
@@ -357,6 +436,12 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
             Stage::Download => download(&mut ctx, &vod, &stretch, &flag, &mut progress),
             Stage::Transcribe => transcribe(&mut ctx, &vod, &stretch, &flag, &mut progress),
         };
+        // The requests that waited for its site, now that it answered.
+        let mut waited = Vec::new();
+        if stage == Stage::Download {
+            let now = crate::system::now(&ctx.app);
+            waited = ctx.queue.lock().unwrap().heard(&vod.info.platform, stretch.id, &result, now);
+        }
         // Finish and unregister under the queue lock, so a stop can't land
         // after its reason has been read.
         let finished = {
@@ -373,6 +458,12 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
             eprintln!("queue: {e:#}");
         }
         ctx.emit_vod(vod.id);
+        // They wait for their turn alone now.
+        for id in waited {
+            if let Ok(Some(vod_id)) = ctx.db.site_answered(id) {
+                ctx.emit_vod(vod_id);
+            }
+        }
         let _ = ctx.wake_other.send(());
     }
 }
@@ -387,7 +478,40 @@ struct Picked {
     passed: bool,
 }
 
-fn next_job(stage: Stage, ctx: &Ctx) -> Result<Picked> {
+/// Whether VOD `vod`'s sound is still to come from its site: there's no
+/// file of it here (`pipeline::audio_for`).
+fn from_site(db: &Db, vod: &Vod) -> bool {
+    let here = |file: Result<Option<String>>| file.ok().flatten().is_some_and(|p| std::path::Path::new(&p).is_file());
+    vod.source_path.is_none() && !here(db.media_path(vod.id)) && !here(db.audio_path(vod.id))
+}
+
+/// The requests that wait for a site in `away`: all of its own, but for one
+/// once it's time to try it again, the first not tried yet since it last
+/// answered.
+fn kept_back(ctx: &Ctx, away: &[Away]) -> Result<Vec<i64>> {
+    if away.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut waiting = vec![Vec::new(); away.len()];
+    ctx.db.next_stretch_where(Status::Queued, false, |vod, stretch| {
+        if let Some(n) = away.iter().position(|away| away.site == vod.info.platform)
+            && from_site(&ctx.db, vod)
+        {
+            waiting[n].push(stretch.id);
+        }
+        false
+    })?;
+    let now = crate::system::now(&ctx.app);
+    for (away, waiting) in away.iter().zip(&mut waiting) {
+        if away.left(now).is_zero() && !waiting.is_empty() {
+            waiting.remove(waiting.iter().position(|id| !away.requests.contains(id)).unwrap_or(0));
+        }
+    }
+    Ok(waiting.concat())
+}
+
+/// The next request for `stage`, the sites `away` left alone till it's time.
+fn next_job(stage: Stage, ctx: &Ctx, away: &[Away]) -> Result<Picked> {
     let bin = ctx.paths.bin();
     if tools::find_ffmpeg(&bin).is_none() {
         return Ok(Picked::default());
@@ -406,7 +530,11 @@ fn next_job(stage: Stage, ctx: &Ctx) -> Result<Picked> {
             // turn at that file, and while Play's download has it, waits in
             // its place as the next request goes ahead (videos.rs `try_turn`).
             let (mut turn, mut passed) = (None, false);
+            let kept_back = kept_back(ctx, away)?;
             let found = ctx.db.next_stretch_where(Status::Queued, !has_yt_dlp, |vod, stretch| {
+                if kept_back.contains(&stretch.id) {
+                    return false;
+                }
                 if !(stretch.is_whole() && vod.source_path.is_none() && pipeline::keeps_video(&vod.info.platform)) {
                     return true;
                 }
@@ -444,6 +572,10 @@ fn finish(
         // Stopped without a recorded reason: keep the work, as a pause would.
         (Err(e), None) if vodscribe_core::is_canceled(&e) => {
             db.set_stretch_status(stretch_id, Status::Paused, progress, None)?
+        }
+        // Its site couldn't be reached (`Away`): it waits in its place, saying so.
+        (Err(e), None) if stage == Stage::Download && fetch::is_offline(&e) => {
+            db.set_stretch_status(stretch_id, Status::Queued, 0.0, Some(fetch::NO_CONNECTION))?
         }
         (Err(e), None) => {
             // The VOD may have been deleted while running; ignore that case.

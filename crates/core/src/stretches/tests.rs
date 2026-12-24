@@ -605,3 +605,26 @@ fn the_request_given_back_is_widened_at_its_end_too() {
     let kept = db.stretch(asked).unwrap().unwrap();
     assert_eq!((kept.start, kept.end), (8.0, Some(25.0)));
 }
+/// A request whose site couldn't be reached waits in its place, its VOD's
+/// row saying so till the site answers or the app starts again
+/// (stretches.rs `Stretch::error`: "waiting to download, that its site
+/// couldn't be reached"; `Db::site_answered`).
+#[test]
+fn a_request_waiting_for_its_site_says_so_till_the_site_answers() {
+    let (db, vod) = vod_of(600.0);
+    let id = db.request(vod, 0.0, None).unwrap().id;
+    let says = |db: &Db| db.vod(vod).unwrap().unwrap().error;
+    let away = || db.set_stretch_status(id, Status::Queued, 0.0, Some("no connection")).unwrap();
+    away();
+    assert_eq!(says(&db).as_deref(), Some("no connection"));
+    assert_eq!(db.site_answered(id).unwrap(), Some(vod));
+    assert_eq!(says(&db), None);
+    assert_eq!(db.site_answered(id).unwrap(), None, "nothing to change");
+    away();
+    db.requeue_interrupted().unwrap();
+    assert_eq!(says(&db), None, "tried anew at the next start");
+    // One that failed keeps its reason.
+    db.set_stretch_status(id, Status::Error, 0.0, Some("private")).unwrap();
+    assert_eq!(db.site_answered(id).unwrap(), None);
+    assert_eq!(says(&db).as_deref(), Some("private"));
+}

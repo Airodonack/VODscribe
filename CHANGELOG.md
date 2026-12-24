@@ -77,6 +77,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Unfinished searches no longer close VODscribe. One with OR or AND right before a closing bracket did, as when the word between them was deleted to type another.
   - A lost disk keeps your transcript. When a file's drive went away partway, the VOD was marked transcribed and its old lines after that were deleted.
   - Short connection drops don't stop downloads. A few seconds without a network could fail a video, audio or clip being fetched.
+  - VODs wait out a lost connection. Without one, every VOD waiting to be transcribed failed in turn; now they wait, say so and go on by themselves.
   - Search finds Korean, Greek and emoji. In Japanese and Chinese, a word is found only where a run without spaces begins.
   - Results stay under their own search. While the next one ran, the last one's results were shown for the new words, or as if from the VOD just opened.
   - Searches say what they couldn't cover. With all VODs searched, those partly transcribed weren't mentioned, and a search of the audio alone said chat was searched.

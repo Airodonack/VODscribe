@@ -218,6 +218,22 @@ fn a_403_reads_as_refused_through_context() {
     assert!(!is_refused(&anyhow::anyhow!("{}", clean_error("ERROR: [youtube] abc: HTTP Error 404: Not Found"))));
 }
 
+/// A site that couldn't be reached reads as that through whatever context
+/// it's given, whatever language the system gives its reason in, and one
+/// that answered doesn't (fetch.rs `is_offline`: "Whether `e` is a site that
+/// couldn't be reached").
+#[test]
+fn a_site_out_of_reach_is_told_from_one_that_refuses() {
+    let read = |said: &str| is_offline(&anyhow::anyhow!("{}", clean_error(said)).context("download"));
+    let unresolved = "Failed to resolve 'www.youtube.com' ([Errno -3] Temporary failure in name resolution)";
+    let refused =
+        "Failed to establish a new connection: [WinError 10061] Es konnte keine Verbindung hergestellt werden";
+    assert!(read(&format!("ERROR: [youtube] abc: Unable to download API page: {unresolved}")));
+    assert!(read(&format!("ERROR: [download] Got error: {refused}. Giving up after 10 retries")));
+    assert!(!read("ERROR: [youtube] abc: HTTP Error 403: Forbidden"));
+    assert!(!read("ERROR: [youtube] abc: Private video. Sign in"));
+}
+
 /// The test video's link on a fake yt-dlp, its details looked up, and
 /// where its download goes.
 struct Site {

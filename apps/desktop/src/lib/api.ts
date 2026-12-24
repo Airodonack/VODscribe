@@ -54,6 +54,7 @@ export interface Vod {
   status: Status;
   /** 0..1 within the status, within the stretch the row shows. */
   progress: number;
+  /** Why the request shown failed; for one waiting to download, that its site couldn't be reached (crates/core `Stretch::error`). */
   error: string | null;
   /** The stretch the row shows (a request); null when there's none. */
   stretch: number | null;

@@ -33,7 +33,7 @@
     nearestLine,
     type Row,
   } from "./rows";
-  import { statusOf, shownGaps, type Gap } from "./stretches";
+  import { KEEPS_TRYING, requestSays, shownGaps, waitsForSite, type Gap } from "./stretches";
   import TranscribeFrom from "./TranscribeFrom.svelte";
   import { cuts } from "./cuts.svelte";
   import { edits } from "./edits.svelte";
@@ -221,9 +221,14 @@
   /** Request `request`'s state, as far as it's got: the VOD's own events have the latest of the one it shows. */
   function requestLabel(request: Stretch): string {
     const live = vod?.stretch === request.id ? vod : request;
-    const label = statusOf(live.status, vod);
+    const label = requestSays(live, vod);
     const busy = live.status === "downloading" || live.status === "transcribing";
     return busy ? `${label} ${Math.round(live.progress * 100)}%` : label;
+  }
+  /** What request `request`'s row says, pointed at: why it failed, or that its site is out of reach. */
+  function requestWhy(request: Stretch): string | undefined {
+    if (request.status === "error") return request.error ?? undefined;
+    return waitsForSite(vod?.stretch === request.id ? vod : request) ? KEEPS_TRYING : undefined;
   }
   // The stretch being transcribed, for the header.
   let runningStretch = $derived(stretches.find((s) => s.id === running) ?? null);
@@ -1177,7 +1182,7 @@
   {@const request = gap.request}
   <div class="row gap" data-time={gap.start}>
     <span class="time"></span>
-    <span class="muted" title={request?.status === "error" ? (request.error ?? undefined) : undefined}>
+    <span class="muted" title={request ? requestWhy(request) : undefined}>
       {formatTime(gap.start)} – {formatTime(gap.end ?? duration)} · {request
         ? requestLabel(request)
         : "not transcribed"} ·

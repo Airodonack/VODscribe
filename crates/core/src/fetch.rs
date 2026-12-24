@@ -697,6 +697,15 @@ pub fn is_refused(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.to_string() == REFUSED)
 }
 
+/// The message when a site couldn't be reached.
+pub const NO_CONNECTION: &str = "Couldn't connect. Check your internet connection and try again.";
+
+/// Whether `e` is a site that couldn't be reached (`NO_CONNECTION`): it says
+/// nothing of the video, and is worth trying again later as it is.
+pub fn is_offline(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.to_string() == NO_CONNECTION)
+}
+
 /// A plain sentence for the failures people actually hit, from the message
 /// with its "[extractor] id:" prefix already removed.
 fn friendly(msg: &str) -> Option<&'static str> {
@@ -753,9 +762,11 @@ fn friendly(msg: &str) -> Option<&'static str> {
             "connection aborted",
             "remote end closed",
             "more expected",
+            // Its reason follows in the system's own words, which on Windows are its language's.
+            "failed to establish a new connection",
         ]) =>
         {
-            "Couldn't connect. Check your internet connection and try again."
+            NO_CONNECTION
         }
         _ => return None,
     })

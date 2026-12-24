@@ -6,6 +6,7 @@ import {
   covered,
   gaps,
   requestDetail,
+  requestSays,
   showsProgress,
   shownGaps,
   statusLabel,
@@ -294,6 +295,20 @@ test("a request waiting its turn doesn't wait to download what's on this compute
   assert.equal(statusOf("queued", { ...site, media: true }), "Waiting to transcribe", "its video is kept");
   assert.equal(statusOf("queued", { platform: "local", media: false }), "Waiting to transcribe", "a file");
   assert.equal(statusOf("downloading", { ...site, media: true }), "Downloading", "what it's doing is said as it is");
+});
+
+/**
+ * stretches.ts `requestSays`: "its status, or that it waits for its site":
+ * the reason it's kept waiting is the request's error (crates/core
+ * `Stretch::error`), which one that failed has too.
+ */
+test("a request whose site can't be reached says it waits for a connection", () => {
+  const site = { platform: /** @type {const} */ ("twitch"), media: false };
+  assert.equal(requestSays({ status: "queued", error: "Couldn't connect." }, site), "Waiting for a connection");
+  assert.equal(requestSays({ status: "queued", error: null }, site), "Waiting to download");
+  assert.equal(requestSays({ status: "error", error: "Couldn't connect." }, site), "Failed");
+  // Tried again: the row has its new status before the VOD's own news comes.
+  assert.equal(requestSays({ status: "downloading", error: "Couldn't connect." }, site), "Downloading");
 });
 
 /**

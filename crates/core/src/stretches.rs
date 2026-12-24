@@ -29,6 +29,8 @@ pub struct Stretch {
     pub progress: f64,
     /// How far a request has written lines; None until it starts.
     pub reached: Option<f64>,
+    /// Why it failed; or, waiting to download, that its site couldn't be
+    /// reached, and is tried again by itself.
     pub error: Option<String>,
     /// The model that made its lines (`model::is_current`).
     pub model: Option<String>,
@@ -150,7 +152,7 @@ pub(crate) fn summarize(stretches: &[Stretch], duration: Option<f64>, has_segmen
         Some(s) => Shown {
             status: s.status,
             progress: s.progress,
-            error: s.error.clone().filter(|_| s.status == Status::Error),
+            error: s.error.clone().filter(|_| matches!(s.status, Status::Error | Status::Queued)),
             stretch: Some(s.id),
             transcribed,
             waiting,
@@ -359,6 +361,7 @@ impl Db {
         self.atomically(|db| {
             db.conn.execute_batch(
                 "UPDATE stretches SET status = 'queued' WHERE status = 'downloading';
+                 UPDATE stretches SET error = NULL WHERE status = 'queued';
                  UPDATE stretches SET status = 'ready' WHERE status = 'transcribing';",
             )?;
             let mut stmt = db.conn.prepare("SELECT id FROM stretches WHERE status != 'done' ORDER BY id")?;
@@ -397,6 +400,15 @@ impl Db {
             params![id, status.as_str(), progress, error],
         )?;
         Ok(())
+    }
+
+    /// Request `id`'s site answers again, after it couldn't be reached: if
+    /// it still waits to download, it waits for its turn alone. Returns its
+    /// VOD, if it did.
+    pub fn site_answered(&self, id: i64) -> Result<Option<i64>> {
+        let sql = "UPDATE stretches SET error = NULL
+                   WHERE id = ?1 AND status = 'queued' AND error IS NOT NULL RETURNING vod_id";
+        Ok(self.conn.query_row(sql, [id], |r| r.get(0)).optional()?)
     }
 
     /// Records how far request `id` has written lines.

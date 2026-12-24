@@ -25,6 +25,18 @@ export const statusOf = (status: Status, vod: Pick<Vod, "platform" | "media"> | 
 /** Whether transcribing `vod` downloads nothing (crates/core pipeline.rs `audio_for`). */
 export const onDisk = (vod: Pick<Vod, "platform" | "media">) => vod.platform === "local" || !!vod.media;
 
+/** Whether `request` (a VOD's row has the status and error of the one it
+ *  shows) waits for its site, which couldn't be reached: it's tried again by
+ *  itself (apps/desktop worker.rs `Away`). */
+export const waitsForSite = (request: Pick<Vod, "status" | "error">) => request.status === "queued" && !!request.error;
+
+/** What's said of one, pointed at. */
+export const KEEPS_TRYING = "The site can't be reached. VODscribe keeps trying.";
+
+/** The state of `request`, of VOD `vod`, in words: its status, or that it waits for its site. */
+export const requestSays = (request: Pick<Vod, "status" | "error">, vod: Pick<Vod, "platform" | "media"> | null) =>
+  waitsForSite(request) ? "Waiting for a connection" : statusOf(request.status, vod);
+
 /** Ranges this close count as touching (crates/core stretches.rs `EDGE`):
  *  a VOD's length from its site and the end of its audio differ by a little. */
 const EDGE = 0.5;
