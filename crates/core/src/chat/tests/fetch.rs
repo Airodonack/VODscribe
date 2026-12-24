@@ -112,7 +112,7 @@ fn library_of(info: &VodInfo) -> (Mutex<Db>, i64) {
 /// The library's store for VOD `id`'s chat, as the chat queue makes it for
 /// a fetch, with `on_save` told after each batch.
 fn store<'a>(db: &'a Mutex<Db>, id: i64, on_save: impl FnMut() + 'a) -> LibraryChat<'a> {
-    LibraryChat { db, vod_id: id, on_save: Box::new(on_save), starts: Vec::new() }
+    LibraryChat { db, vod_id: id, stopped: Arc::default(), on_save: Box::new(on_save), starts: Vec::new() }
 }
 
 /// `fetch` of a Twitch or Kick VOD `info`'s chat into the library as VOD

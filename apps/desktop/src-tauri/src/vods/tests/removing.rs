@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use vodscribe_core::db::ChatStatus;
 use vodscribe_core::db::ClipStatus;
 use vodscribe_core::settings::ClipCodec;
+use vodscribe_core::testkit::sites::{self, KickVod, TwitchChat};
 use vodscribe_core::testkit::{Gate, Media, PowerCut, eventually, yt_dlp};
 use vodscribe_core::transcript::Segment;
 
@@ -1115,6 +1116,65 @@ fn a_vod_removed_with_its_video_and_added_back_has_its_chat_fetched_again() {
     remove_with_video_anyway(&app, vod.id);
     app.invoke("add_vod", json!({ "url": vod.info.url })).unwrap();
     eventually("its chat fetched again", || has_its_chat(&app, vod.id));
+}
+
+/// Removed with its video anyway while an edit uses it, a request of its
+/// chat's fetch still out, then added back by its link before that's
+/// answered, a VOD has all of its chat, from Twitch and from Kick: the fetch
+/// stopped leaves nothing of how far it had got, which the next would carry
+/// on from, without what was erased (core db.rs `LibraryChat`: "added back
+/// since, the VOD awaits a chat again, but another fetch's").
+#[test]
+fn a_vod_added_back_while_its_stopped_chat_fetch_ends_has_all_its_chat() {
+    const LENGTH: u32 = 700;
+    let begun = 1_760_000_000.0;
+    for site in ["twitch", "kick"] {
+        let app = TestApp::new();
+        let page = Gate::new();
+        // First dropped: the app's end waits for the fetch held there.
+        let _opened = OpenedAtEnd(page.clone());
+        // Each page before the one held is in: enough to be saved.
+        let holds = |held: usize| {
+            let page = page.clone();
+            move |n: usize| {
+                if n == held {
+                    page.wait();
+                }
+                false
+            }
+        };
+        let vod = if site == "twitch" {
+            let said = (0..LENGTH).map(|n| sites::twitch_comment(f64::from(n), "ada", "hi")).collect();
+            app.net.twitch_comments("9500003", &TwitchChat::of(said).failing(holds(6)));
+            app.add_site_vod(site, "9500003", "A stream", f64::from(LENGTH))
+        } else {
+            let id = "01a0e9a8-a9e0-797e-9646-000009500003";
+            let said = (0..LENGTH).map(|n| sites::kick_message(begun + f64::from(n), "ada", "hi")).collect();
+            let kick = KickVod::new(id, 9_500_003, f64::from(LENGTH)).started(begun).chat(said);
+            app.net.kick_vod(&kick.failing(holds(21)));
+            app.add_site_vod(site, id, "A stream", f64::from(LENGTH))
+        };
+        an_edit(&app, vod.id, 10.0, 20.0);
+        app.fetches_chats();
+        page.reached();
+        eventually("what came before saved", || app.db().chat_count(vod.id).unwrap() > 0);
+        remove_with_video_anyway(&app, vod.id);
+        app.invoke("add_vod", json!({ "url": vod.info.url })).unwrap();
+        assert_eq!(listed(&app), [vod.id], "{site}");
+        page.open();
+        eventually("its chat fetched again", || app.db().vod(vod.id).unwrap().unwrap().chat == ChatStatus::Done);
+        let times: Vec<f64> = app.db().chat(vod.id).unwrap().iter().map(|m| m.time.round()).collect();
+        assert_eq!(times, (0..LENGTH).map(f64::from).collect::<Vec<_>>(), "{site}: not all of its chat");
+    }
+}
+
+/// Opens its gate as it's dropped, though its test failed.
+struct OpenedAtEnd(Gate);
+
+impl Drop for OpenedAtEnd {
+    fn drop(&mut self) {
+        self.0.open();
+    }
 }
 
 /// Removed with its video anyway while an edit uses it, then added back by

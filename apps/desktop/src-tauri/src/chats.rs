@@ -68,6 +68,7 @@ fn fetch(app: &AppHandle, id: i64) {
     let mut store = LibraryChat {
         db: &state.db,
         vod_id: id,
+        stopped: flag.clone(),
         on_save: Box::new(|| {
             crate::page::emit(app, "chat-saved", id);
         }),
@@ -93,11 +94,13 @@ fn fetch(app: &AppHandle, id: i64) {
     };
     let started = chat::vod_start(&store.starts);
     drop(store);
-    *state.chat.current.lock().unwrap() = None;
     let db = state.db.lock().unwrap();
+    // With the library held: a stop comes before this look, or finds no fetch.
+    *state.chat.current.lock().unwrap() = None;
     // Another chat may have become the VOD's meanwhile (an import's), or the
-    // VOD been deleted: then how this fetch ended says nothing of it.
-    if !db.awaits_chat(id).unwrap_or(true) {
+    // VOD been removed (added back since, it awaits another fetch), or
+    // deleted: then how this fetch ended says nothing of it.
+    if flag.load(Ordering::Relaxed) || !db.awaits_chat(id).unwrap_or(true) {
         return;
     }
     // A failure keeps what was saved, and where it got to, for the next try.

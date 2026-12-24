@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use vodscribe_core::chat::{ChatMessage, ChatPart, Kind};
 use vodscribe_core::db::{ChatStatus, Vod};
 use vodscribe_core::testkit::sites::{self, TwitchChat};
-use vodscribe_core::testkit::{Net, Reply, eventually};
+use vodscribe_core::testkit::{Gate, Net, Reply, eventually};
 
 use crate::chats::ChatOverview;
 use crate::testkit::TestApp;
@@ -687,6 +687,48 @@ fn a_failed_chat_is_fetched_again_on_try_again_and_shows() {
     assert_eq!(app.db().vod(vod.id).unwrap().unwrap().chat_error, None);
     let windows = ask(&app, "chat_windows", json!({ "vodId": vod.id, "ranges": [[0.0, 100.0]], "cap": 5 }));
     assert_eq!(lines(&windows, 0), [(10.0, "ada".to_string(), "hello".to_string())]);
+}
+
+/// A chat fetch a quit stopped carries on at the next start from the last
+/// messages it saved, and has every one of them once: what it had saved
+/// stays, and the rest is fetched (core chat.rs `ChatStore`: "one that's
+/// interrupted (quitting, a network error) carries on from there").
+#[test]
+fn a_chat_fetch_a_quit_stopped_carries_on_and_has_every_message() {
+    let chat: Vec<Value> =
+        (0..700).map(|n| sites::twitch_comment(f64::from(n), "ada", &format!("message {n}"))).collect();
+    let app = TestApp::new();
+    let vod = app.add_site_vod("twitch", "9500002", "A", 700.0);
+    // Its seventh page held: those before are enough to be saved.
+    let seventh = Gate::new();
+    let held = seventh.clone();
+    let slow = TwitchChat::of(chat.clone()).failing(move |n| {
+        if n == 6 {
+            held.wait();
+        }
+        false
+    });
+    app.net.twitch_comments("9500002", &slow);
+    app.fetches_chats();
+    seventh.reached();
+    // (The gate opened whatever comes: the app's end waits for the fetch.)
+    let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        eventually("what it has saved", || app.db().chat_count(vod.id).unwrap() > 0);
+    }));
+    // As the quit stops them first, then what's running.
+    app.db().stop_writes().unwrap();
+    seventh.open();
+    if let Err(failed) = saved {
+        std::panic::resume_unwind(failed);
+    }
+    let app = TestApp::on(app.quit());
+    let whole = TwitchChat::of(chat);
+    app.net.twitch_comments("9500002", &whole);
+    app.fetches_chats();
+    eventually("the chat is fetched", || app.db().vod(vod.id).unwrap().unwrap().chat == ChatStatus::Done);
+    let times: Vec<f64> = app.db().chat(vod.id).unwrap().iter().map(|m| m.time).collect();
+    assert_eq!(times, (0..700).map(f64::from).collect::<Vec<_>>());
+    assert!(whole.pages_asked() < 7, "started over: {} pages asked", whole.pages_asked());
 }
 
 // An emote's image.

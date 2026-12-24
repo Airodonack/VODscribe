@@ -13,6 +13,11 @@ fn two_vods() -> (Db, i64, i64) {
     (db, a, b)
 }
 
+/// VOD `id`'s chat in the library, as a fetch of it that isn't stopped saves it.
+fn store_of(db: &std::sync::Mutex<Db>, id: i64) -> LibraryChat<'_> {
+    LibraryChat { db, vod_id: id, stopped: Default::default(), on_save: Box::new(|| {}), starts: Vec::new() }
+}
+
 /// A message with `kind` and `amount`.
 fn event(time: f64, author: &str, text: &str, kind: Kind, amount: Option<f64>) -> ChatMessage {
     ChatMessage { kind, amount, ..message(time, author, text) }
@@ -42,7 +47,7 @@ fn a_chat_message_is_kept_as_it_was_fetched() {
         event(20.0, "Bo", "Cheer100 gg", Kind::Tip, Some(100.0)),
         ChatMessage { color: None, ..event(30.0, "Cy", "Cy is gifting 5 Tier 1 Subs", Kind::Gift, Some(5.0)) },
     ];
-    let mut store = LibraryChat { db: &lock, vod_id: a, on_save: Box::new(|| {}), starts: Vec::new() };
+    let mut store = store_of(&lock, a);
     store.save(&messages, &[0.0]).unwrap();
     let lines = lock.lock().unwrap().chat(a).unwrap();
     let read: Vec<_> = lines
@@ -118,7 +123,7 @@ fn when_a_vod_started_goes_by_the_messages_its_fetch_fetched_itself() {
     let sent_at = |time: f64, at: f64| ChatMessage { at: Some(at), ..message(time, "v", "hi") };
     db.add_chat(a, &[sent_at(1.0, 1001.0), sent_at(2.0, 1002.0)], &[2.0]).unwrap();
     let lock = std::sync::Mutex::new(db);
-    let mut store = LibraryChat { db: &lock, vod_id: a, on_save: Box::new(|| {}), starts: Vec::new() };
+    let mut store = store_of(&lock, a);
     assert_eq!(store.resume().unwrap(), Some(vec![2.0]), "carrying on");
     store.save(&[sent_at(3.0, 2003.0), sent_at(4.0, 2004.5)], &[4.0]).unwrap();
     assert_eq!(store.starts, [2000.0, 2000.5]);
@@ -141,7 +146,7 @@ fn a_fetchs_writes_are_refused_once_another_chat_is_the_vods() {
     };
     let before = all();
     let refused = |result: Result<()>| assert!(result.is_err_and(|e| crate::is_canceled(&e)));
-    let mut store = LibraryChat { db: &lock, vod_id: a, on_save: Box::new(|| {}), starts: Vec::new() };
+    let mut store = store_of(&lock, a);
     let gifts: Vec<_> = store.of_kind(Kind::Gift).unwrap().into_iter().map(|(id, _)| id).collect();
     refused(store.save(&[message(3.0, "v", "late")], &[3.0]));
     refused(store.drop_range(0.0, 10.0));
@@ -151,8 +156,30 @@ fn a_fetchs_writes_are_refused_once_another_chat_is_the_vods() {
     assert_eq!(lock.lock().unwrap().chat_slices(a).unwrap(), None);
 
     lock.lock().unwrap().delete_vod(b).unwrap();
-    let mut store = LibraryChat { db: &lock, vod_id: b, on_save: Box::new(|| {}), starts: Vec::new() };
+    let mut store = store_of(&lock, b);
     refused(store.save(&[message(3.0, "v", "late")], &[3.0]));
+}
+
+/// A fetch stopped as its VOD was removed changes nothing of the chat of the VOD added back, which awaits one again:
+/// what it had left to save doesn't come, nor how far it had got, so the fetch after it begins at the start (db.rs
+/// `LibraryChat`: "added back since, the VOD awaits a chat again, but another fetch's").
+#[test]
+fn a_stopped_fetch_writes_nothing_on_its_vod_added_back() {
+    let (mut db, a, _) = two_vods();
+    db.add_chat(a, &[message(1.0, "v", "first")], &[2.0]).unwrap();
+    let lock = std::sync::Mutex::new(db);
+    let mut store = store_of(&lock, a);
+    {
+        let db = lock.lock().unwrap();
+        store.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+        db.clear_gone(a).unwrap();
+        assert!(db.awaits_chat(a).unwrap(), "added back, it awaits its chat");
+    }
+    let refused = |result: Result<()>| assert!(result.is_err_and(|e| crate::is_canceled(&e)));
+    refused(store.save(&[message(3.0, "v", "late")], &[4.0]));
+    refused(store.clear());
+    let db = lock.lock().unwrap();
+    assert_eq!((db.chat_count(a).unwrap(), db.chat_slices(a).unwrap()), (0, None));
 }
 
 /// What the transcript view shows of a chat: for each of its rows' stretches, the first messages and how many there

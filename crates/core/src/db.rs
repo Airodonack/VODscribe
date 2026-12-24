@@ -3358,10 +3358,16 @@ pub(crate) fn insert_chat(conn: &Connection, vod_id: i64, messages: &[ChatMessag
 /// lock only while it reads or writes, not while the fetch waits on the network.
 /// Another chat become the VOD's meanwhile (an import's) ends the fetch, which
 /// writes nothing more, whether or not it has been told to stop yet; so does
-/// the VOD deleted.
+/// the VOD deleted. So does its stop (`stopped`), set as the VOD is removed:
+/// added back since, the VOD awaits a chat again, but another fetch's.
 pub struct LibraryChat<'a> {
     pub db: &'a std::sync::Mutex<Db>,
     pub vod_id: i64,
+    /// The fetch's stop (`chat::fetch`'s `cancel`): once it's set, nothing
+    /// more is written, neither messages nor how far the slices got, which
+    /// are only ever saved together. A quit doesn't set it: it stops the
+    /// library's writes, and the next start carries on from the last save.
+    pub stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Told after each batch is saved.
     pub on_save: Box<dyn FnMut() + 'a>,
     /// The VOD's start by each message saved (`ChatMessage::start`), for
@@ -3372,11 +3378,11 @@ pub struct LibraryChat<'a> {
 
 impl LibraryChat<'_> {
     /// The library, to write to: `Canceled` once the VOD's chat isn't this
-    /// fetch's to write (`Db::awaits_chat`), looked at under the lock the write
-    /// is made under, so nothing comes between.
+    /// fetch's to write (`stopped`, `Db::awaits_chat`), looked at under the
+    /// lock the write is made under, so nothing comes between.
     fn writing(&self) -> Result<std::sync::MutexGuard<'_, Db>> {
         let db = self.db.lock().unwrap();
-        if !db.awaits_chat(self.vod_id)? {
+        if self.stopped.load(std::sync::atomic::Ordering::Relaxed) || !db.awaits_chat(self.vod_id)? {
             return Err(crate::Canceled.into());
         }
         Ok(db)
