@@ -398,6 +398,75 @@ fn undo_keeps_the_newest_200_changes_of_a_document() {
     assert_eq!(edit_title(&app, edit), "Take 1");
 }
 
+/// A mark moved by a key held down is one step, back to where the key found
+/// it, however far it went; pressed again, it's a step of its own (history.rs
+/// `Moved`: "whether the key was `held` down since the move before: that and
+/// this are one step then").
+#[test]
+fn a_mark_moved_by_a_held_key_is_one_step() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    add_cut(&app, vod, 5.0);
+    let id = marks_by_id(&app, vod)[0].0;
+    let press = |time: f64, held: bool| {
+        app.invoke("move_mark", json!({ "id": id, "time": time, "held": held })).unwrap();
+    };
+    press(6.0, false);
+    // More of them than undo keeps changes.
+    for n in 1..=(KEEP as i64) {
+        press(6.0 + n as f64 / 10.0, true);
+    }
+    press(30.0, false);
+    press(31.0, true);
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Mark moved"));
+    assert_eq!(marks(&app, vod), [26.0], "the last press taken back");
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Mark moved"));
+    assert_eq!(marks(&app, vod), [5.0], "the first press and all it was held for");
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Cut added"));
+    redo(&app, vod_view(vod));
+    redo(&app, vod_view(vod));
+    assert_eq!(marks(&app, vod), [26.0]);
+}
+
+/// A held key's move goes on with no step but its own: not another mark's,
+/// nor one that something undone came after (history.rs `go_on`: "`doc`'s
+/// newest change, if its key is held since that moved it, and `doc` is as
+/// that left it (`before` this move), nothing undone since").
+#[test]
+fn a_held_key_goes_on_with_its_own_step_alone() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    add_cut(&app, vod, 5.0);
+    add_cut(&app, vod, 20.0);
+    let ids: Vec<i64> = marks_by_id(&app, vod).iter().map(|m| m.0).collect();
+    let hold = |id: i64, time: f64| {
+        app.invoke("move_mark", json!({ "id": id, "time": time, "held": true })).unwrap();
+    };
+    hold(ids[0], 6.0);
+    hold(ids[1], 21.0);
+    undo(&app, vod_view(vod));
+    assert_eq!(marks(&app, vod), [6.0, 20.0], "the other mark's move alone");
+    hold(ids[0], 7.0);
+    assert_eq!(redo_in(&app, vod_view(vod)), Ok(Value::Null), "a change of its own, which takes away the redo");
+    undo(&app, vod_view(vod));
+    assert_eq!(marks(&app, vod), [6.0, 20.0]);
+}
+
+/// So is a piece's edge moved by a key held down (edits.rs `trim_piece`:
+/// "`held`, by a key held down since the trim before").
+#[test]
+fn a_piece_trimmed_by_a_held_key_is_one_step() {
+    let app = TestApp::new();
+    let (_, edit) = vod_and_edit(&app);
+    let piece = get_edit(&app, edit)["pieces"][0]["id"].clone();
+    for (end, held) in [(9.0, false), (8.0, true), (7.0, true)] {
+        app.invoke("trim_piece", json!({ "id": piece, "start": 0.0, "end": end, "held": held })).unwrap();
+    }
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Piece resized"));
+    assert_eq!(pieces(&app, edit), [(0.0, 10.0)]);
+    assert_eq!(undo_in(&app, edit_view(edit)), Ok(Value::Null));
+}
+
 /// A deleted edit isn't undone: its history goes with it, the clips dropped
 /// on it from a VOD's view too (history.rs, its module doc: "deleting a VOD
 /// or an edit aren't undone"; `forget`: "Forgets `doc`'s history (it's

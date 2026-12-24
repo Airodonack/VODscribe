@@ -705,11 +705,12 @@
   }
   /** A trim of piece `id`'s edge on its way: , and . wait for it, so each moves a frame from where it got to. */
   let trimming = false;
-  /** Makes piece `id` `range` of its VOD (its `side` dragged, or moved by a key), then selects that edge. */
-  async function trimEdge(id: number, range: { start: number; end: number }, side: "start" | "end") {
+  /** Makes piece `id` `range` of its VOD (its `side` dragged, or moved by a
+   *  key, `held` down since the last move), then selects that edge. */
+  async function trimEdge(id: number, range: { start: number; end: number }, side: "start" | "end", held = false) {
     trimming = true;
     try {
-      if (await edits.trim(id, range.start, range.end)) edgeHandled(id, side);
+      if (await edits.trim(id, range.start, range.end, held)) edgeHandled(id, side);
     } finally {
       trimming = false;
     }
@@ -725,7 +726,7 @@
     const range = lane.find((b) => b.id === id)?.range;
     if (!range) return false;
     if (player?.playing()) player.togglePlay();
-    if (!trimming) void trimEdge(id, edgeNudged(range, side, frames, fps), side);
+    if (!trimming) void trimEdge(id, edgeNudged(range, side, frames, fps), side, e.repeat);
     return true;
   }
 

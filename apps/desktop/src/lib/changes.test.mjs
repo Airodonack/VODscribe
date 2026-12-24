@@ -73,9 +73,10 @@ const edit = () => ({
   snippet_of: null,
 });
 const view = () => ({ edit: edit(), pieces: library.pieces });
-/** A step of undo: `label`, and what it makes of the library. @param {string} label @param {Partial<Library>} change */
-const step = (label, change) => {
-  history.push({ label, before: library });
+/** A step of undo: `label`, and what it makes of the library; `held`, one with the step before (app history.rs `Moved`).
+ *  @param {string} label @param {Partial<Library>} change */
+const step = (label, change, held = false) => {
+  if (!held) history.push({ label, before: library });
   library = { ...library, ...change };
   revision++;
 };
@@ -83,7 +84,7 @@ const step = (label, change) => {
 const with_ = (list, id, change) => list.map((one) => (one.id === id ? { ...one, ...change } : one));
 /** @type {Record<string, (args: any) => unknown>} */
 const changes = {
-  move_mark: ({ id, time }) => step("Chapter moved", { marks: with_(library.marks, id, { start: time }) }),
+  move_mark: ({ id, time, held }) => step("Chapter moved", { marks: with_(library.marks, id, { start: time }) }, held),
   add_clip: ({ start, end }) => {
     const made = { id: 9, vod_id: 1, start, end, title: "New", shown: true, status: "ready", bar: null };
     step("Clip added", { clips: [...library.clips, made] });
@@ -154,7 +155,7 @@ const settle = async () => {
   } while (!made || waiting.length);
 };
 
-const { cuts } = await import("./cuts.svelte.ts");
+const { cuts, markKey } = await import("./cuts.svelte.ts");
 const { clips } = await import("./clips.svelte.ts");
 const { edits } = await import("./edits.svelte.ts");
 const { toast } = await import("./toasts.svelte.ts");
@@ -174,6 +175,20 @@ test("a chapter moved again and again by a held key stays where it was moved las
   await settle();
   assert.equal(library.marks[0].start, 7);
   assert.equal(cuts.all[0].start, 7);
+});
+
+// cuts.svelte.ts `move`: "`held`, by a key held down since the move before, undone as one with it."
+test("Ctrl+Z after a key held on a chapter puts it back where the key found it", async () => {
+  cuts.selected = 5;
+  /** @param {boolean} repeat @returns {any} */
+  const press = (repeat) => ({ key: ".", repeat, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
+  const at = { fps: 30, length: 60, pause() {}, seekTo() {} };
+  for (const repeat of [false, true, true, true]) markKey(press(repeat), at);
+  await settle();
+  assert.equal(library.marks[0].start, 3 + 4 / 30);
+  undoRedo(false, VOD);
+  await settle();
+  assert.equal(library.marks[0].start, 3);
 });
 
 // writes.ts: "an undo right after a change ... could undo the change before it"; 0.7.1 Fixes: "Undo undoes the latest

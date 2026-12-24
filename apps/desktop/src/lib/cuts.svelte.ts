@@ -409,13 +409,15 @@ class Cuts {
     if (!this.at(time, this.fps)) await this.toggle(time, this.fps, false);
   }
 
-  move(id: number, time: number) {
+  /** Moves mark `id` to `time`; `held`, by a key held down since the move before, undone as one with it. */
+  move(id: number, time: number, held = false) {
     this.all = this.#sorted(this.all.map((m) => (m.id === id ? changed(m, { start: time }) : m)));
-    this.#save(api.moveMark(id, time));
+    this.#save(api.moveMark(id, time, held));
   }
 
-  /** Moves the selected mark, or the selection's selected edge, `frames` frames; returns where it is now. */
-  nudgeSelected(frames: number, fps: number, duration: number): number | null {
+  /** Moves the selected mark, or the selection's selected edge, `frames`
+   *  frames (`held`: `move`); returns where it is now. */
+  nudgeSelected(frames: number, fps: number, duration: number, held = false): number | null {
     const s = this.selection;
     if (s && this.selectedEdge) {
       const edge = this.selectedEdge;
@@ -429,7 +431,7 @@ class Cuts {
     const mark = this.all.find((m) => m.id === this.selected);
     if (!mark) return null;
     const time = nudge(mark.start, frames, fps, duration);
-    this.move(mark.id, time);
+    this.move(mark.id, time, held);
     return time;
   }
 
@@ -503,7 +505,7 @@ export function markKey(
   const frames = markFramesOf(e, is, at.fps);
   if (moving && frames !== undefined) {
     at.pause();
-    const time = cuts.nudgeSelected(frames, at.fps, at.length);
+    const time = cuts.nudgeSelected(frames, at.fps, at.length, e.repeat);
     if (time !== null) at.seekTo(inFrame(time, at.fps, at.length));
     return true;
   }

@@ -924,8 +924,9 @@ export const api = {
       return { time: new DataView(b, 0, 8).getFloat64(0, true), jpeg: new Uint8Array(b, 8) };
     }),
   movePiece: (id: number, index: number) => inOrder(() => invoke<EditView>("move_piece", { id, index })),
-  trimPiece: (id: number, start: number, end: number) =>
-    inOrder(() => invoke<EditView>("trim_piece", { id, start, end })),
+  /** `held`: by a key held down since the trim before, one step of undo with it. */
+  trimPiece: (id: number, start: number, end: number, held = false) =>
+    inOrder(() => invoke<EditView>("trim_piece", { id, start, end, held })),
   removePiece: (id: number) => inOrder(() => invoke<EditView>("remove_piece", { id })),
   /** Takes `pieces`, `stretches` (of its timeline) and clips `clips` of its clip bar out of edit
    *  `id`, as one change; with `cut` (Ctrl+X, copied just before), the clips are held for its pastes. */
@@ -945,7 +946,9 @@ export const api = {
   /** Starts dragging edit `id`'s video out of the window; `drag`, the page's
    *  number for the drag, comes back with its end (`DragEnded`). */
   dragEdit: (id: number, drag: number) => invoke<boolean>("drag_edit", { id, drag }),
-  moveMark: (id: number, time: number) => inOrder(() => marking(invoke<void>("move_mark", { id, time }))),
+  /** `held`: by a key held down since the move before, one step of undo with it. */
+  moveMark: (id: number, time: number, held = false) =>
+    inOrder(() => marking(invoke<void>("move_mark", { id, time, held }))),
   deleteMark: (id: number) => inOrder(() => marking(invoke<void>("delete_mark", { id }))),
   /** Takes away a mark just added, as if never made (not undoable, nor its adding). */
   cancelMark: (id: number) => inOrder(() => marking(invoke<void>("cancel_mark", { id }))),

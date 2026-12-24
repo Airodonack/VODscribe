@@ -18,7 +18,7 @@ use vodscribe_core::settings::{ClipEncoding, Settings};
 use vodscribe_core::{clips, render, tools};
 
 use crate::AppHandle;
-use crate::history::{self, Doc};
+use crate::history::{self, Doc, Moved};
 use crate::{AppState, CmdResult, err};
 
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -372,9 +372,20 @@ fn changing(
     label: &'static str,
     change: impl FnOnce(&Db) -> Result<()>,
 ) -> CmdResult<EditView> {
+    changing_moved(app, edit_id, label, None, change)
+}
+
+/// `changing`, for a change that moves something (`history::Moved`).
+fn changing_moved(
+    app: &AppHandle,
+    edit_id: i64,
+    label: &'static str,
+    moved: Option<Moved>,
+    change: impl FnOnce(&Db) -> Result<()>,
+) -> CmdResult<EditView> {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
-    history::change(app, &db, Doc::Edit(edit_id), label, change).map_err(err)?;
+    history::change_moving(app, &db, Doc::Edit(edit_id), label, moved, change).map_err(err)?;
     view(app, &db, edit_id)
 }
 
@@ -617,11 +628,19 @@ pub(crate) async fn move_piece(app: AppHandle, id: i64, index: usize) -> CmdResu
     changing(&app, edit, "Piece moved", |db| db.move_piece(id, index))
 }
 
-/// Trims piece `id` to `start`..`end` of its VOD.
+/// Trims piece `id` to `start`..`end` of its VOD; `held`, by a key held down
+/// since the trim before (`history::Moved`).
 #[tauri::command]
-pub(crate) async fn trim_piece(app: AppHandle, id: i64, start: f64, end: f64) -> CmdResult<EditView> {
+pub(crate) async fn trim_piece(
+    app: AppHandle,
+    id: i64,
+    start: f64,
+    end: f64,
+    held: Option<bool>,
+) -> CmdResult<EditView> {
     let edit = edit_of(&app, id)?;
-    changing(&app, edit, "Piece resized", |db| db.set_piece_range(id, start, end))
+    let moved = Some(Moved { id, held: held.unwrap_or(false) });
+    changing_moved(&app, edit, "Piece resized", moved, |db| db.set_piece_range(id, start, end))
 }
 
 /// Splits piece `id` in two at `at` seconds of its VOD. No control does

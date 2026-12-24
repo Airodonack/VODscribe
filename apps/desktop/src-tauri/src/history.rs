@@ -4,6 +4,7 @@
 //! newest change to its document, or one made from it to another document
 //! (a clip dropped on an edit from a VOD's view) as long as that document
 //! hasn't changed since; redo puts back what was undone last, the same way.
+//! What a key held down moves, a frame at a time, is one change (`Moved`).
 //! Renders, downloads and deleting a VOD or an edit aren't undone.
 //!
 //! An edit made for what's put in it ("New edit" in "Add to edit…", a drop
@@ -33,6 +34,15 @@ use crate::{AppState, CmdResult, err};
 
 /// The most changes kept for each document.
 const KEEP: usize = 200;
+
+/// The mark or piece (its id) a change moves by a key, a frame or a few at a
+/// time, and whether the key was `held` down since the move before: that and
+/// this are one step then (`Stacks::go_on`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Moved {
+    pub(crate) id: i64,
+    pub(crate) held: bool,
+}
 
 /// A document with a history: an edit, or a VOD's marks and clip bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -85,6 +95,8 @@ struct Entry {
     origin: Option<Doc>,
     /// What it was, as people would say it: "Piece removed".
     label: &'static str,
+    /// The mark or piece it moved, which a key held goes on moving (`Moved`).
+    moved: Option<i64>,
     before: Snapshot,
     after: Snapshot,
     /// The clip's revision once it was made, or last undone or redone.
@@ -158,7 +170,20 @@ pub(crate) fn change<T>(
     label: &'static str,
     work: impl FnOnce(&Db) -> Result<T>,
 ) -> Result<T> {
-    let out = app.state::<AppState>().history.change(db, doc, label, work)?;
+    change_moving(app, db, doc, label, None, work)
+}
+
+/// `change`, for one that moves something (`Moved`): with its key held, one
+/// step with the move before.
+pub(crate) fn change_moving<T>(
+    app: &AppHandle,
+    db: &Db,
+    doc: Doc,
+    label: &'static str,
+    moved: Option<Moved>,
+    work: impl FnOnce(&Db) -> Result<T>,
+) -> Result<T> {
+    let out = app.state::<AppState>().history.change_moving(db, doc, label, moved, work)?;
     changed(app, db, doc);
     Ok(out)
 }
@@ -190,9 +215,21 @@ impl History {
         label: &'static str,
         work: impl FnOnce(&Db) -> Result<T>,
     ) -> Result<T> {
+        self.change_moving(db, doc, label, None, work)
+    }
+
+    /// `change`, for one that moves something (`Moved`).
+    fn change_moving<T>(
+        &self,
+        db: &Db,
+        doc: Doc,
+        label: &'static str,
+        moved: Option<Moved>,
+        work: impl FnOnce(&Db) -> Result<T>,
+    ) -> Result<T> {
         let before = snapshot(db, doc).ok().flatten();
         let out = db.atomically(work)?;
-        self.record(db, doc, label, before);
+        self.record_moving(db, doc, label, moved, before);
         Ok(out)
     }
 
@@ -205,12 +242,22 @@ impl History {
     /// Records a change to `doc` (`label`), from `before` to what it holds now;
     /// nothing if it didn't change. Takes back what could be redone of it.
     pub(crate) fn record(&self, db: &Db, doc: Doc, label: &'static str, before: Option<Snapshot>) {
+        self.record_moving(db, doc, label, None, before);
+    }
+
+    /// `record`, for a change that moves something (`Moved`).
+    fn record_moving(&self, db: &Db, doc: Doc, label: &'static str, moved: Option<Moved>, before: Option<Snapshot>) {
         let (Some(mut before), Ok(Some(after))) = (before, snapshot(db, doc)) else { return };
         if before == after {
             return;
         }
         let revision = revision(db, doc);
         let mut s = self.0.lock().unwrap();
+        if let Some(step) = moved.and_then(|m| s.go_on(doc, label, m, &before)) {
+            step.after = after;
+            step.revision = revision;
+            return;
+        }
         if let (Doc::Edit(id), Snapshot::Edit { just_made, .. }, Snapshot::Edit { state, bar, .. }) =
             (doc, &mut before, &after)
         {
@@ -218,6 +265,9 @@ impl History {
         }
         let origin = s.view.filter(|v| *v != doc);
         s.add(doc, origin, label, before, after, revision);
+        if let (Some(moved), Some(step)) = (moved, s.undo.get_mut(&doc).and_then(|steps| steps.last_mut())) {
+            step.moved = Some(moved.id);
+        }
     }
 
     /// Forgets `doc`'s newest change if what it holds now is what it was
@@ -272,12 +322,28 @@ impl Stacks {
     ) {
         self.count += 1;
         let cleared = self.redo.remove(&doc).unwrap_or_default();
-        let entry = Entry { doc, origin, label, before, after, revision, at: self.count, cleared };
+        let entry = Entry { doc, origin, label, moved: None, before, after, revision, at: self.count, cleared };
         let stack = self.undo.entry(doc).or_default();
         stack.push(entry);
         if stack.len() > KEEP {
             stack.remove(0);
         }
+    }
+
+    /// The step that moving `moved` once more goes on with, now the newest of
+    /// all: `doc`'s newest change, if its key is held since that moved it, and
+    /// `doc` is as that left it (`before` this move), nothing undone since.
+    fn go_on(&mut self, doc: Doc, label: &'static str, moved: Moved, before: &Snapshot) -> Option<&mut Entry> {
+        if !moved.held || self.redo.get(&doc).is_some_and(|undone| !undone.is_empty()) {
+            return None;
+        }
+        let step = self.undo.get_mut(&doc)?.last_mut()?;
+        if (step.moved, step.label) != (Some(moved.id), label) || step.after != *before {
+            return None;
+        }
+        self.count += 1;
+        step.at = self.count;
+        Some(step)
     }
 
     /// `History::unrecord`, given what `doc` holds now.

@@ -31,7 +31,7 @@ use vodscribe_core::{clips, gone, tools};
 use crate::AppHandle;
 use crate::drag_source::{Ending, ReleasedEarly};
 use crate::files::{delete_file, delete_leftovers, writing};
-use crate::history::{self, Doc};
+use crate::history::{self, Doc, Moved};
 use crate::jobs::Jobs;
 use crate::{AppState, CmdResult, err};
 
@@ -1815,15 +1815,16 @@ pub(crate) async fn add_mark(
 /// Sets mark `id`'s title (a chapter's) or note (a highlight's).
 #[tauri::command]
 pub(crate) async fn set_mark_text(app: AppHandle, id: i64, text: Option<String>) -> CmdResult<()> {
-    marking(&app, id, "Text changed", |db, _| db.set_mark_text(id, mark_text(text).as_deref()))
+    marking(&app, id, "Text changed", None, |db, _| db.set_mark_text(id, mark_text(text).as_deref()))
 }
 
 /// Runs `change` on mark `id` (false if it's gone), recording it in its
-/// VOD's or edit's history as `label` (`history::change`).
+/// VOD's or edit's history as `label` (`history::change_moving`).
 fn marking(
     app: &AppHandle,
     id: i64,
     label: &'static str,
+    moved: Option<Moved>,
     change: impl FnOnce(&Db, Doc) -> anyhow::Result<bool>,
 ) -> CmdResult<()> {
     let state = app.state::<AppState>();
@@ -1833,17 +1834,19 @@ fn marking(
         true => Ok(()),
         false => anyhow::bail!("That mark is gone."),
     };
-    history::change(app, &db, doc, label, work).map_err(err)?;
+    history::change_moving(app, &db, doc, label, moved, work).map_err(err)?;
     tell_edit(app, &db, doc);
     Ok(())
 }
 
 /// Moves mark `id` to `time` seconds of its VOD (`clips::check_mark`), or of
-/// its edit's timeline.
+/// its edit's timeline; `held`, by a key held down since the move before
+/// (`history::Moved`).
 #[tauri::command]
-pub(crate) async fn move_mark(app: AppHandle, id: i64, time: f64) -> CmdResult<()> {
+pub(crate) async fn move_mark(app: AppHandle, id: i64, time: f64, held: Option<bool>) -> CmdResult<()> {
+    let moved = Some(Moved { id, held: held.unwrap_or(false) });
     // In an edit, `time` is of its timeline: the mark goes to the moment playing there.
-    marking(&app, id, "Mark moved", |db, doc| match doc {
+    marking(&app, id, "Mark moved", moved, |db, doc| match doc {
         Doc::Vod(_) => db.move_mark(id, time),
         Doc::Edit(edit) => match vodscribe_core::edits::source_at(&db.edit_pieces(edit)?, time) {
             Some((vod, at)) => db.move_mark_to(id, vod, at),
@@ -1857,7 +1860,7 @@ pub(crate) async fn delete_mark(app: AppHandle, state: State<'_, AppState>, id: 
     if state.db.lock().unwrap().mark_doc(id).map_err(err)?.is_none() {
         return Ok(());
     }
-    marking(&app, id, "Mark removed", |db, _| db.delete_mark(id).map(|()| true))
+    marking(&app, id, "Mark removed", None, |db, _| db.delete_mark(id).map(|()| true))
 }
 
 /// Takes away mark `id`, just added and cancelled (Escape in its title box),

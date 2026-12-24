@@ -400,7 +400,9 @@ class Edits {
   }
   rename = (id: number, title: string) => this.#change(api.renameEdit(id, title));
   move = (pieceId: number, index: number) => this.#change(api.movePiece(pieceId, index));
-  trim = (pieceId: number, start: number, end: number) => this.#change(api.trimPiece(pieceId, start, end));
+  /** `held`: by a key held down since the trim before, undone as one with it. */
+  trim = (pieceId: number, start: number, end: number, held = false) =>
+    this.#change(api.trimPiece(pieceId, start, end, held));
   removePiece = (pieceId: number) => this.#change(api.removePiece(pieceId));
 
   async render(id: number) {
