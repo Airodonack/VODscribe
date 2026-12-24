@@ -48,7 +48,7 @@
   // frame, its end the frame before it (the last one in), as the picture
   // does while it's dragged. Not for a finger, which has no hover.
 
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { api, events, type Stretch, type Vod } from "./api";
   import { clips } from "./clips.svelte";
   import { cuts } from "./cuts.svelte";
@@ -535,6 +535,11 @@
     e.preventDefault();
   }
 
+  // Gone while a piece's edge is held (its edit left, or emptied by an undo): let go.
+  onDestroy(() => {
+    if (drag?.kind === "resize") onpiece?.resizing?.(drag.id, drag.side, null);
+  });
+
   /** Whether the pointer moving is a finger: a touch has no hover to share. */
   let touch = $state(false);
 
@@ -759,6 +764,8 @@
 
   function onWheel(e: WheelEvent) {
     e.preventDefault();
+    // An edge held goes as far as the pointer did, in the view it was pressed in.
+    if (drag?.kind === "resize") return;
     // With Shift, a Mac sends a mouse's wheel as sideways already.
     const sideways = e.shiftKey ? e.deltaY || e.deltaX : e.deltaX;
     if (Math.abs(sideways) > Math.abs(e.shiftKey ? 0 : e.deltaY)) {
@@ -953,8 +960,9 @@
               : ''} · drag to move it (pull it off the timeline to carry it out), drag an edge to resize it"
           >
             {#if piece.range}
-              <span class="grip start" data-grip="start"></span>
-              <span class="grip end" data-grip="end"></span>
+              <!-- An edge out of view has none: the band's end there is only the view's. -->
+              {#if from >= viewStart - 1e-6}<span class="grip start" data-grip="start"></span>{/if}
+              {#if to <= viewStart + span + 1e-6}<span class="grip end" data-grip="end"></span>{/if}
             {/if}
             {#if sizing}
               <span class="sizes" class:at-end={sizing.side === "end"}
