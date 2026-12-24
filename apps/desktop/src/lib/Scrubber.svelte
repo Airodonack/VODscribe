@@ -237,9 +237,14 @@
     });
   });
 
-  // Zoomed in, the view keeps the playhead in sight while it plays.
+  // Zoomed in, the view keeps the playhead in sight while it plays. Not under
+  // a drag held, so the pointer stays on the moment it's at: a playhead moved
+  // meanwhile is brought in sight at the release.
+  let followed = -1;
   $effect(() => {
     const now = time;
+    if (drag || now === followed) return;
+    followed = now;
     untrack(() => {
       if (follow && span < duration && (now < viewStart || now > viewStart + span * 0.92)) setView(now - span * 0.08);
     });

@@ -20,6 +20,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Closing the player no longer stalls. Closing a VOD or switching to another while a timeline thumbnail loaded froze the window briefly, about a quarter second on some videos.
   - Paused seeks show the new time. Moving the playhead of a paused video could leave the time by Play at the frame before, or take it back there for a moment on a busy computer.
   - The new last frame is right. Dragging a piece's end in the editor could show the frame after it, the first one cut away.
+  - Timeline drags no longer leap ahead. Zoomed in, a drag near the timeline's right end jumped nearly a whole view with every move, and a cut or chapter could land far from where you let go.
   - Late sound stays with its picture. Sound that starts after the picture, as in some recordings, or has a part missing was heard early from there on, until the next seek.
   - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.
   - Huge windows no longer crash VODscribe. A picture more than 8192 pixels wide or tall, as in a window across several 4K monitors, closed it.
