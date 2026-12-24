@@ -238,14 +238,25 @@ impl Gate {
         drop(cv.wait_while(state.lock().unwrap(), |s| !s.open).unwrap());
     }
 
-    /// Waits till a run has come to the gate (up to five seconds; panics if
-    /// none does): the moment the test acts in.
+    /// Waits till a run has come to the gate (up to half a minute, as it may
+    /// first wait its turn behind other tests' runs; panics if none does):
+    /// the moment the test acts in.
     pub fn reached(&self) {
+        self.reached_within(Duration::from_secs(30));
+    }
+
+    /// `reached`, within `limit`. The gate is open once it panics: a run
+    /// that comes to it later doesn't wait there for good, and with it the
+    /// failed test, whose end waits for its threads (`std::thread::scope`).
+    pub fn reached_within(&self, limit: Duration) {
         let (state, cv) = &*self.0;
-        let waited = cv.wait_timeout_while(state.lock().unwrap(), Duration::from_secs(5), |s| s.arrived == 0);
+        let waited = cv.wait_timeout_while(state.lock().unwrap(), limit, |s| s.arrived == 0);
         // Its lock let go of first: a panic holding it would poison the
         // gate, and the app's end, opening it, would panic again and abort.
         let arrived = waited.unwrap().0.arrived;
+        if arrived == 0 {
+            self.open();
+        }
         assert!(arrived > 0, "no run reached the gate");
     }
 }

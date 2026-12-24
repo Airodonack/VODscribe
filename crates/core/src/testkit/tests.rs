@@ -866,15 +866,18 @@ fn a_fake_yt_dlps_details_held_answer_once_let_go() {
     assert_eq!(probing.join().unwrap().unwrap(), "The test video");
 }
 
-/// A gate no run reached fails its test, and can still be opened after,
-/// as a test's end opens what it held: the test fails, not the process.
+/// A gate no run reached fails its test and is open from then, so a run
+/// that comes to it later goes on and the test ends; it can still be opened
+/// after, as a test's end opens what it held: the test fails, not the
+/// process.
 #[test]
-fn a_gate_never_reached_fails_its_test_and_still_opens() {
+fn a_gate_never_reached_fails_its_test_and_holds_nothing_after() {
     let gate = Gate::new();
-    let missed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gate.reached()));
+    let within = std::time::Duration::from_millis(1);
+    let missed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gate.reached_within(within)));
     assert!(missed.is_err(), "reached with no run at it");
-    gate.open();
     gate.wait();
+    gate.open();
 }
 
 /// A test's quit stops the runs the app tracks that work in its folder, and

@@ -308,14 +308,19 @@ fn a_clip_canceled_deleted_and_undone_as_its_cut_stops_is_made_and_never_shows_c
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
-    let halfway = Gate::new();
+    let (halfway, stopped) = (Gate::new(), Gate::new());
     app.ffmpeg.holds_at(0.5, &halfway);
     app.invoke("set_clip_range", json!({ "id": clip.id, "start": at("0:10"), "end": at("0:25") })).unwrap();
     halfway.reached();
+    app.holds_cut_ends(&stopped);
+    // The stopped cut ends at ffmpeg's next word of its progress: after the
+    // undo, or before the delete if one was still unread. Held at its end till
+    // the undo either way: ended sooner, the clip deleted did show it.
     cancel(&app, "clip", clip.id);
     app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
     app.invoke("undo", json!({ "view": { "kind": "vod", "id": vod.id } })).unwrap();
     halfway.open();
+    stopped.open();
     let made = app.made(clip.id);
     assert_eq!((made.status, made.error.as_deref()), (ClipStatus::Ready, None));
     let canceled = app.heard("clip").into_iter().filter(|c| c["id"] == clip.id && c["error"] == CANCELED).count();
@@ -419,11 +424,13 @@ fn a_clip_changed_as_its_file_is_made_then_canceled_is_not_made_again() {
         let ended = Gate::new();
         app.holds_cut_ends(&ended);
         let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap().id;
+        // Cut before the piece is added: with it there already, it would be
+        // rendered at once, and only once.
+        ended.reached();
+        add_piece(&app, clip, vod.id);
         if how == "rendered" {
-            add_piece(&app, clip, vod.id);
             // The cut's end let go, the render's held in turn.
             let next = Gate::new();
-            ended.reached();
             app.holds_cut_ends(&next);
             ended.open();
             next.reached();
@@ -431,8 +438,6 @@ fn a_clip_changed_as_its_file_is_made_then_canceled_is_not_made_again() {
             cancel(&app, "clip", clip);
             next.open();
         } else {
-            ended.reached();
-            add_piece(&app, clip, vod.id);
             cancel(&app, "clip", clip);
             ended.open();
         }
