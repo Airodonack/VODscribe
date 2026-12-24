@@ -4,6 +4,8 @@
 // (`error`: the marks', an edit's, a clip bar's) shows the same way wherever
 // the user is, and stays until it's dismissed, replaced, or put right; so
 // does what asks for something still to be done (`stay`: a site's Play).
+// What went wrong and is told only once, as at the start, takes its turn
+// (`errorInTurn`), since two can come together.
 
 const SHOWN_FOR = 6000;
 
@@ -22,13 +24,15 @@ class Toasts {
   shown = $state<Shown | null>(null);
   #seq = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  /** What waits for the one shown to go (`errorInTurn`). */
+  #waiting: Pick<Shown, "message" | "action">[] = [];
 
   /** Shows `message` for a few seconds; returns which it is, for `drop`. */
   show(message: string, action?: Shown["action"]): number {
     clearTimeout(this.#timer);
     const seq = ++this.#seq;
     this.shown = { message, action, seq };
-    this.#timer = setTimeout(() => this.shown?.seq === seq && (this.shown = null), SHOWN_FOR);
+    this.#timer = setTimeout(() => this.drop(seq), SHOWN_FOR);
     return seq;
   }
 
@@ -58,6 +62,13 @@ class Toasts {
     return seq;
   }
 
+  /** As `error`, but once what's shown now has gone, rather than in its
+   *  place: for what's told only once, and would be lost with it. */
+  errorInTurn(message: string, action?: Shown["action"]) {
+    if (this.shown) this.#waiting.push({ message, action });
+    else this.error(message, action);
+  }
+
   /** Hides toast `seq` (`show`, `error`), if it's still the one shown: what
    *  it said no longer holds (what went wrong was put right, say). */
   drop(seq: number) {
@@ -72,6 +83,8 @@ class Toasts {
   hide() {
     clearTimeout(this.#timer);
     this.shown = null;
+    const next = this.#waiting.shift();
+    if (next) this.error(next.message, next.action);
   }
 }
 

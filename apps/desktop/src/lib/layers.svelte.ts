@@ -51,7 +51,7 @@ class Layers {
     api.layersSetAside().then(
       (name) =>
         name &&
-        toast.error("Your timeline layers couldn't be read, so they're back to the defaults.", {
+        toast.errorInTurn("Your timeline layers couldn't be read, so they're back to the defaults.", {
           label: "Open folder",
           run: () => void api.openDataDir().catch(() => {}),
         }),

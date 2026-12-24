@@ -84,6 +84,8 @@ globalThis.fake = {
   toast: {
     /** One at a time, as the page's. @param {string} message @param {any} action */
     error: (message, action) => ((toasts = [{ seq: ++shown, message, action }]), shown),
+    /** Said at the start, with nothing shown before it. @param {string} message @param {any} action */
+    errorInTurn: (message, action) => ((toasts = [{ seq: ++shown, message, action }]), shown),
     /** @param {number} seq */
     drop: (seq) => void (toasts = toasts.filter((t) => t.seq !== seq)),
   },

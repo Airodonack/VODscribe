@@ -481,7 +481,7 @@
       .then(
         (work) =>
           work.length > 0 &&
-          toast.error(`Part of your library couldn't be read, so these don't work: ${work.join(", ")}.`),
+          toast.errorInTurn(`Part of your library couldn't be read, so these don't work: ${work.join(", ")}.`),
       )
       .catch(() => {});
     void getCurrentWindow()

@@ -96,7 +96,7 @@ class AppSettings {
       (name) =>
         name &&
         // One line, as toasts are: Open folder shows the old file (`name`).
-        toast.error("Your settings couldn't be read, so they're back to the defaults.", {
+        toast.errorInTurn("Your settings couldn't be read, so they're back to the defaults.", {
           label: "Open folder",
           run: () => void api.openDataDir().catch(() => {}),
         }),

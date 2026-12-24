@@ -50,7 +50,7 @@ async function start() {
     opened: 0,
   };
   /** @type {any} */ (globalThis).layersToast = {
-    error: (/** @type {string} */ message, /** @type {any} */ action) => app.said.push({ message, action }),
+    errorInTurn: (/** @type {string} */ message, /** @type {any} */ action) => app.said.push({ message, action }),
   };
   /** @type {any} */ (globalThis).layersApp = {
     getTimeline: () =>
