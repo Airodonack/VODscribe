@@ -13,7 +13,7 @@
   // selected are a slice of the timeline that Delete takes out as any other.
 
   import { onDestroy, onMount, untrack } from "svelte";
-  import { api, type Cue, type Doc, type EditPiece, type PlayerStretch, type Vod } from "./api";
+  import { api, type Doc, type EditPiece, type PlayerStretch, type Vod } from "./api";
   import { keysForApp } from "./demo";
   import { is, keyHint, labelOf } from "./keys.svelte";
   import { editShortcuts, forPlayer, isEscape, markFramesOf, transportKey } from "./playerKeys";
@@ -26,6 +26,7 @@
   import { clips } from "./clips.svelte";
   import ClipStrip from "./ClipStrip.svelte";
   import { cuts, edgeNudged, markKey } from "./cuts.svelte";
+  import { EditCaptions } from "./editCaptions.svelte";
   import { edits } from "./edits.svelte";
   import Icon from "./Icon.svelte";
   import { PEAKS_RATE, cueAt, frameStart, playedLength, playedSpans, stretchIn } from "./media";
@@ -134,20 +135,9 @@
     });
   });
 
-  // Captions, on the edit's timeline, from its pieces' transcripts: asked
-  // for again at each change to the edit.
-  let cues = $state.raw<Cue[]>([]);
-  $effect(() => {
-    const id = edit?.id;
-    void edit?.revision;
-    if (id === undefined) return;
-    let stale = false;
-    api.editCaptions(id).then(
-      (c) => !stale && (cues = c),
-      (e) => console.error("captions", e),
-    );
-    return () => (stale = true);
-  });
+  // Captions, on the edit's timeline.
+  const captions = new EditCaptions();
+  const cues = $derived(captions.cues);
 
   // The player, and what the controls show, read from it every frame.
   let host = $state<HTMLDivElement>();

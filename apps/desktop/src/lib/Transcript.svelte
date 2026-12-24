@@ -129,7 +129,7 @@
   // its events come), and how far, in twentieths: each step reads its lines.
   let running = $derived(vod?.status === "transcribing" ? vod.stretch : null);
   let step = $derived(running !== null ? Math.floor(vod!.progress * 20) : null);
-  // An edit's lines are asked for again at each change to it.
+  // An edit's lines are asked for again at each change to it, and to a VOD it uses.
   let revision = $derived(edit !== null && edits.open?.id === edit ? edits.open.revision : null);
   let duration = $derived(edit !== null ? edits.length : (vod?.duration ?? 0));
   // One read at a time, the latest asked counting (transcriptReads.ts), so a
@@ -153,6 +153,7 @@
     const id = vodId;
     void asked;
     void revision;
+    if (edit !== null) void edits.vodNews;
     // Annotations imported bring a transcript of their own.
     void annotated.imports(vod?.id);
     const of = edit;

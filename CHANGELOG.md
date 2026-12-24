@@ -37,6 +37,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Settings from a newer version load. A choice this version doesn't have, such as a newer codec, falls back alone, and the newer version still finds it.
   - Resuming a finished stretch stops there. A transcription of part of a video, paused just as it finished, went on to the end of the video when resumed.
   - Captions show a stretch just transcribed. Captions read just before a stretch finished no longer replace the newer ones.
+  - Open edits show new transcripts. An edit open while one of its videos was transcribed kept its old captions and transcript.
   - Files missing a format say so. A VODscription file with no format or version is refused saying it has none, not "undefined" or "null".
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.
   - A full disk keeps library pictures. A changed video's old picture stays until its new one is saved.

@@ -8,7 +8,8 @@
 // the edit uses are kept as videos of their own, which it renders); then the edit
 // deleted, after asking, and with nothing using the VOD it's erased by the
 // next start (added again, it's a new one). An edit of it then, not
-// transcribed: the CC button in its bar all the same, off, as on a VOD.
+// transcribed: the CC button in its bar all the same, off, as on a VOD; its
+// VOD transcribed then, its captions and transcript come while it's open.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, rmSync, statSync } from "node:fs";
@@ -1063,5 +1064,28 @@ export default {
     if (off !== true)
       throw new Error(`an edit with no captions: its CC button is ${off === "none" ? "missing" : "on"}`);
     ctx.log("an edit with no captions: its CC button there, off");
+
+    // Its VOD transcribed while it's open: its captions and its transcript
+    // come, without opening it again.
+    const lineOf = () => app.js(`return document.querySelector(".transcript .line")?.textContent.trim() ?? null`);
+    const none = await lineOf();
+    if (none !== null) throw new Error(`an edit with nothing transcribed has a line: "${none}"`);
+    await app.invoke("transcribe_stretch", { vodId: readded[0].id, start: 0, end: null });
+    await until(
+      "its VOD transcribed",
+      async () => {
+        const v = (await app.invoke("list_vods")).find((v) => v.id === readded[0].id);
+        if (v.status === "error") throw new Error(`transcription failed: ${v.error}`);
+        return v.transcribed === "all";
+      },
+      10 * MINUTE,
+    );
+    await until(
+      "the open edit's CC button to work",
+      () => app.js(`return document.querySelector(arguments[0])?.disabled === false`, cc),
+      10_000,
+    );
+    const line = await until("the open edit's line", lineOf, 10_000);
+    ctx.log(`its VOD transcribed while it's open: captions, and the line "${line}"`);
   },
 };

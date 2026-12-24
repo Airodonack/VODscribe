@@ -55,6 +55,7 @@ globalThis.fake = {
     clipRemoved: on("clipRemoved"),
     footageProgress: on("footageProgress"),
     footage: on("footage"),
+    vod: on("vod"),
     vodRemoved: on("vodRemoved"),
   },
 };

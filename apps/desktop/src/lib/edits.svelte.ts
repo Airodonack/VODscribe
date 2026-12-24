@@ -75,6 +75,10 @@ class Edits {
   /** Where the open edit's player was asked to go (a transcript line clicked:
    *  playing; the end of what was pasted: not), once each. */
   wanted = $state.raw<{ time: number; play?: boolean } | null>(null);
+  /** How many times a VOD the open edit uses has changed (its "vod" event,
+   *  told as a stretch of it is transcribed, not at each line): what's read
+   *  of its transcript is then read again. */
+  vodNews = $state(0);
   /** A clip of a clip bar open in the editor (not in the library's list). */
   #snippet = $state.raw<Edit | null>(null);
   #started = false;
@@ -109,6 +113,9 @@ class Edits {
       this.#heard(id);
       nav.forget({ kind: "edit", id });
       this.#gone(id);
+    });
+    events.vod((vod) => {
+      if (this.open?.vod_ids.includes(vod.id)) this.vodNews++;
     });
     events.footageProgress((f) => this.fetching.set(f.vod_id, f));
     events.footage(({ vod_id, error }) => {
