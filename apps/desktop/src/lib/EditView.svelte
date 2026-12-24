@@ -238,11 +238,11 @@
   /** What `piece` moves, shows and goes as: the group it's in (a clip
    *  dropped into the edit), unless that's open, or itself. */
   const unitOf = (piece: EditPiece) => (piece.group && piece.group.id !== openGroup ? piece.group.id : piece.id);
-  /** The pieces `piece` moves among: its open group's, or the edit's bands. */
+  /** The pieces `piece` moves among: its open group's, or the edit's own and its groups, the open one too. */
   const unitsBeside = (piece: EditPiece) =>
     piece.group && piece.group.id === openGroup
       ? pieces.filter((p) => p.group?.id === openGroup).map((p) => p.id)
-      : [...new Set(pieces.map(unitOf))];
+      : [...new Set(pieces.map((p) => p.group?.id ?? p.id))];
   /** What `piece` is called: its own title, or its group's. */
   const nameOf = (piece: EditPiece) => piece.title || piece.group?.title || "";
 
@@ -728,6 +728,12 @@
         const first = lane.findIndex((b) => b.inGroup);
         const count = pieces.filter((p) => p.group?.id === openGroup).length;
         index = Math.max(0, Math.min(count - 1, index - first));
+      } else {
+        // The open group is one place, though its pieces show one by one: let go among them, it goes past it.
+        const others = lane.filter((b) => b.id !== id);
+        const places = (bands: LanePiece[]) => new Set(bands.map((b) => (b.inGroup ? openGroup : b.id))).size;
+        const back = index < lane.findIndex((b) => b.id === id);
+        index = back ? places(others) - places(others.slice(index)) : places(others.slice(0, index));
       }
       edits.move(id, index);
     },
