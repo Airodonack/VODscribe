@@ -577,7 +577,7 @@ impl Guard {
         Guard {
             roots: [paths.root.clone(), paths.local.clone()],
             addon: addon_folders(paths),
-            spared: Spared::of(spared),
+            spared: Spared::of(paths, spared),
         }
     }
 
@@ -631,14 +631,24 @@ struct Spared {
 }
 
 impl Spared {
-    fn of(videos: &[PathBuf]) -> Self {
+    fn of(paths: &Paths, videos: &[PathBuf]) -> Self {
         let id = |p: &PathBuf| std::fs::metadata(p).ok().filter(Metadata::is_file).map(|m| file_id(&m));
-        Spared { paths: videos.iter().map(|p| real(p)).collect(), ids: videos.iter().filter_map(id).collect() }
+        let near: Vec<&PathBuf> = videos.iter().filter(|video| may_be_inside(paths, video)).collect();
+        Spared { paths: near.iter().map(|p| real(p)).collect(), ids: near.into_iter().filter_map(id).collect() }
     }
 
     fn has(&self, path: &Path, meta: &Metadata) -> bool {
         self.ids.contains(&file_id(meta)) || (!self.paths.is_empty() && self.paths.contains(&real(path)))
     }
+}
+
+/// Whether `video`, added from this computer, may be in the app's folders,
+/// and so is looked at. One the library has on another computer
+/// (`local::is_remote`) isn't, unless they're on one too: it stays whatever
+/// goes here, and looking could sign the user in to someone else's server.
+fn may_be_inside(paths: &Paths, video: &Path) -> bool {
+    use crate::local::is_remote;
+    !is_remote(video) || is_remote(&paths.root) || is_remote(&paths.local)
 }
 
 /// Goes through the app's folders for what goes and what stays (`Erasure::find`).
@@ -955,7 +965,7 @@ fn blocked(paths: &Paths, db: &Db, erasure: &Erasure) -> Result<Vec<String>> {
             crate::tools::shown(link)
         ));
     }
-    for video in erasure.spared.iter().filter(|video| video.is_file()) {
+    for video in erasure.spared.iter().filter(|video| may_be_inside(paths, video) && video.is_file()) {
         if inside(video, &paths.root) || inside(video, &paths.local) {
             why.push(format!(
                 "{} is a video you added, and it's in VODscribe's own folder. Move it to another folder first.",

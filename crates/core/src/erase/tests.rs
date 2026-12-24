@@ -174,6 +174,26 @@ fn a_video_added_by_another_path_stays() {
     assert!(file.is_file() && other.is_file());
 }
 
+/// A video the library has on another computer isn't looked at (erase.rs
+/// `may_be_inside`): neither for the list nor for the deleting. (On Unix a
+/// path starting with two slashes is a network path to the app, but leads to
+/// a file of this computer's: here one in the app's own folder, which it
+/// would be said to be in if it were looked at.)
+#[cfg(unix)]
+#[test]
+fn a_video_on_another_computer_isnt_looked_at() {
+    let lib = library();
+    let file = lib.paths.media().join("Holiday.mp4");
+    write(&file, "the user's");
+    let id = lib.db.listed_vods().unwrap().into_iter().find(|v| v.source_path.is_some()).unwrap().id;
+    lib.db.set_source_path(id, &format!("/{}", real(&file).display())).unwrap();
+    let listed = list(&lib.paths, &lib.db).unwrap();
+    assert_eq!((listed.blocked, listed.added), (vec![], 1), "it was looked at");
+    let outcome = erase(&lib.paths, lib.db);
+    assert_eq!(said(&outcome), [(Why::Other, shown(&file), 1)], "it was looked at");
+    assert!(file.is_file());
+}
+
 /// "Any other file stays" (erase.rs): in the data folder, which Settings
 /// opens, and in the app's own folders, though named much as the app names
 /// its files there, or as a download's whole file, for a VOD whose video
