@@ -18,6 +18,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Newly fetched video gets its thumbnails. Video that came in while a VOD's other thumbnails were being made had none until you pointed at it again.
   - Chapters in removed stretches still show. A chapter whose start was taken out of an edit with Remove now starts where the next piece begins.
   - Deleting fetched video spares unfinished clips. A clip being made or waiting its turn could fail, for good if its site no longer had the VOD.
+  - Clips keep their first chapter. In an edit, clipping or copying from a piece's first frame could leave out the chapter or highlight there.
   - Old edits' hidden jumps become splits. Lines struck out in 0.4 are taken out of the edit, its piece split there, so each part can be moved and trimmed.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.
   - Search finds Korean, Greek and emoji. In Japanese and Chinese, a word is found only where a run without spaces begins.

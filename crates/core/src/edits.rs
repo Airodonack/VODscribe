@@ -397,7 +397,9 @@ pub fn place_marks(pieces: &[EditPiece], marks: &[(i64, MarkAt)]) -> Vec<crate::
             let mut placed = None;
             for (i, &(a, b)) in spans.iter().enumerate() {
                 if moment >= a && moment < b {
-                    placed = Some((t + moment - a, i, t));
+                    // (In this order, so a mark on the piece's first frame is
+                    // at the join itself, not a hair under it.)
+                    placed = Some((t + (moment - a), i, t));
                 } else if m.kind == "chapter" && moment < a && moment >= p.start {
                     placed = Some((t, i, t));
                 }
@@ -1181,12 +1183,14 @@ impl Db {
 
     /// Clip `clip`'s chapters and highlights (of `pieces`, its pieces) whose
     /// moments play in `from`..`to` of its timeline: what a stretch of it
-    /// made a clip, or copied, brings.
+    /// made a clip, or copied, brings. A mark a hair before `from` is at it,
+    /// and one a hair before `to` is past it: a join is a sum of lengths, and
+    /// a frame's time on it comes out a hair to either side.
     pub(crate) fn marks_inside(&self, clip: i64, pieces: &[EditPiece], from: f64, to: f64) -> Result<Vec<MarkAt>> {
         let marks = self.clip_marks(clip)?;
         Ok(place_marks(pieces, &marks)
             .iter()
-            .filter(|m| m.kind != "cut" && m.start >= from && m.start < to)
+            .filter(|m| m.kind != "cut" && m.start >= from - 1e-6 && m.start < to - 1e-6)
             .filter_map(|m| marks.iter().find(|(id, _)| *id == m.id).map(|(_, at)| at.clone()))
             .collect())
     }

@@ -998,6 +998,53 @@ fn a_stretch_of_an_edit_makes_a_clip_of_what_plays_there() {
     assert_eq!(db.edit_state(again).unwrap().unwrap(), state);
 }
 
+/// A chapter on a piece's first frame shows at the join itself, whatever
+/// the numbers, not a hair before it, in the piece before (edits.rs
+/// `place_marks`: "a mark on the piece's first frame is at the join itself").
+#[test]
+fn a_chapter_on_a_pieces_first_frame_shows_at_the_join_itself() {
+    let frame = |n: i32| Flicks::from_seconds(f64::from(n) / 30.0).seconds();
+    for first in 1..60 {
+        for length in 2..60 {
+            let pieces = [piece(1, 1, frame(first), frame(first + length)), piece(2, 2, 10.0, 20.0)];
+            let join = played(&pieces).nth(1).unwrap().at;
+            let chapter = MarkAt {
+                vod_id: 2,
+                kind: "chapter".into(),
+                at: Flicks::from_seconds(10.0),
+                text: None,
+                detail: Default::default(),
+            };
+            let shown = place_marks(&pieces, &[(1, chapter)]);
+            assert_eq!(shown[0].start, join, "{pieces:?}");
+        }
+    }
+}
+
+/// Clipping a piece from its first frame brings the chapter there, and
+/// clipping up to it doesn't, though the join (the length of 2-5 of 30
+/// frames) comes out a hair under the frame's time (CHANGELOG.md, 0.7.4
+/// Fixes: "Clips keep their first chapter."; edits.rs `Db::marks_inside`:
+/// "A mark a hair before `from` is at it, and one a hair before `to` is past
+/// it").
+#[test]
+fn a_clip_of_a_piece_brings_the_chapter_on_its_first_frame() {
+    let (db, vod, edit) = with_edit();
+    db.add_piece(edit, vod, (2.0 / 30.0, 5.0 / 30.0), "a", None).unwrap();
+    db.add_piece(edit, vod, (10.0, 20.0), "b", None).unwrap();
+    db.add_clip_mark(edit, vod, "chapter", 10.0, Some("first")).unwrap();
+    let join = played(&db.edit_pieces(edit).unwrap()).nth(1).unwrap().at;
+    let frame = 3.0 / 30.0;
+    assert!(join < frame, "the join is under the frame, or this shows nothing");
+    let chapters = |from: f64, to: f64| {
+        let clip = db.add_edit_clip(edit, from, to, "c", true).unwrap();
+        db.clip_marks(clip.id).unwrap().into_iter().map(|(_, m)| m.text.unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(chapters(join, 5.0), ["first"], "from the join, as a piece picked is");
+    assert_eq!(chapters(frame, 6.0), ["first"], "from the frame, as the playhead has it");
+    assert!(chapters(0.0, frame).is_empty(), "the piece before it");
+}
+
 /// C twice on the same stretch of an edit makes one clip, and the second
 /// press changes nothing; put on the bar again, that stretch is left as it
 /// is (CHANGELOG.md, 0.7.1 Fixes: "C twice in an edit makes one clip. Each
