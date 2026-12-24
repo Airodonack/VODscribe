@@ -692,8 +692,11 @@ pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> C
     })
     .await
     .map_err(err)??;
-    for vod in state.db.lock().unwrap().vods().map_err(err)? {
-        crate::page::emit(&app, "vod", vod);
+    // Only a VOD something was asked of can have changed: its download is to
+    // come again, what it had begun of it gone.
+    let vods = state.db.lock().unwrap().vods().map_err(err)?;
+    for vod in vods.iter().filter(|v| v.stretch.is_some()) {
+        crate::emit_vod(&app, &state.db.lock().unwrap(), vod.id)?;
     }
     Ok(())
 }

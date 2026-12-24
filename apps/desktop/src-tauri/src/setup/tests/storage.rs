@@ -109,6 +109,29 @@ fn after_a_repair_setup_downloads_the_tools_and_model_again() {
     assert_eq!(has(&app), (json!(false), json!(false), json!(false)));
 }
 
+/// After a repair the page is told of the VODs something was asked of, whose
+/// downloads begun it deleted (the audio's; an unfinished video stays), and
+/// of no other (setup.rs `clear_cache`: "Only a VOD something was asked of
+/// can have changed").
+#[test]
+fn the_page_is_told_of_the_vods_a_repair_changed() {
+    let app = TestApp::new();
+    let [_, audio, video] = ["one", "two", "three"].map(|id| app.add_site_vod("youtube", id, id, 60.0).id);
+    let (work, media) = (app.paths().work(), app.paths().media());
+    for (vod, folder) in [(audio, &work), (video, &media)] {
+        let request = app.db().request(vod, 0.0, None).unwrap().id;
+        app.db().set_stretch_status(request, Status::Paused, 0.4, None).unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join(format!("{vod}.mp4.part")), b"half of it").unwrap();
+    }
+    let before = app.heard("vod").len();
+    repair(&app).unwrap();
+    let mut told: Vec<_> =
+        app.heard("vod")[before..].iter().map(|v| (v["id"].as_i64(), v["partial"].as_bool())).collect();
+    told.sort();
+    assert_eq!(told, [(Some(audio), Some(false)), (Some(video), Some(true))]);
+}
+
 /// A transcription under way is paused by a repair, its lines so far kept
 /// (setup.rs `clear_cache`: "pausing transcriptions first"; Settings.svelte,
 /// Repair's question: "Transcriptions in progress are paused"). The worker is
