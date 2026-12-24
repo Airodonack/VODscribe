@@ -823,11 +823,16 @@
    *  results give way to its VOD's transcript, scrolled to it in the
    *  transcript or the chat (a step: back brings the results back). The
    *  words stay in the box, and the search's scope with them: results over
-   *  every VOD stay so with this one open, to come back as they were. */
+   *  every VOD stay so with this one open, to come back as they were. The
+   *  transcript is brought out where something else would have its place: the
+   *  pane's tab (the one chosen is still what the next start opens), or the
+   *  player in a short window. */
   function reveal(hit: SearchHit) {
     if (scopeId !== hit.vod_id) scopeAll = true;
     select(hit.vod_id);
     aside = true;
+    tab = "transcript";
+    shortMode.pane = true;
     revealing = hit;
   }
 

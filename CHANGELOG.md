@@ -109,6 +109,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Search finds a VODscription's corrected words. A word put right in its transcript was found by neither spelling.
   - From suggests names still in the library. It offered chatters of removed VODs an edit still used, whose messages a search didn't find.
   - From whom takes names with quotes. Picked from the list, one found nobody, or left the filter empty and searched everyone.
+  - A double-clicked match shows its line. With Chapters & highlights the last tab open, or the player alone in a short window, those stayed in its place.
   - Search results always show. The list could fail to appear when two matches began in the same transcript line.
   - A double-clicked search match lights up. The line or message found in the transcript or chat was meant to flash, and never did.
   - A zero window finds nothing. A search with within:0 runs and finds nothing, instead of asking for a length of time.
