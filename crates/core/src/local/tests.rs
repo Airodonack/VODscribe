@@ -436,7 +436,7 @@ fn a_file_holds_its_picture_its_sound_and_its_length() {
     (video.width, video.height, video.fps) = (1280, 720, 25.0);
     let held = media(pc.ffmpeg(), &pc.file("film.mp4", &film)).unwrap();
     let colour = Colour { matrix: Matrix::Bt709, full_range: false };
-    assert_eq!(held.picture, Some(Picture { width: 1280, height: 720, fps: 25.0, colour }));
+    assert_eq!(held.picture, Some(Picture { width: 1280, height: 720, turned: false, fps: 25.0, colour }));
     assert!(held.audio);
     assert_eq!(held.duration, Some(10.0));
 }
@@ -461,8 +461,52 @@ fn a_pictures_size_is_its_streams_and_its_rate_the_exact_one() {
   Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 192 kb/s (default)";
     let held = parse_media(details);
     let colour = Colour { matrix: Matrix::Bt709, full_range: false };
-    assert_eq!(held.picture, Some(Picture { width: 1920, height: 1080, fps: 30000.0 / 1001.0, colour }));
+    assert_eq!(held.picture, Some(Picture { width: 1920, height: 1080, turned: false, fps: 30000.0 / 1001.0, colour }));
     assert!(held.audio);
+}
+
+/// A picture's size is "as shown: a phone's upright video, stored on its side
+/// with a display matrix saying so, is taller than wide" (core local.rs,
+/// `Picture`), whichever way it's turned and however ffmpeg names the matrix
+/// (7 and 9 differ); a half turn, a mirroring and a slant keep the size.
+#[test]
+fn a_picture_with_a_display_matrix_has_the_size_it_shows_at() {
+    let held = |matrix: &str| {
+        let details = format!(
+            "  Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 1920x1080, 9000 kb/s, 30 fps, 30 tbr, 600 tbn (default)
+      Metadata:
+        handler_name    : Core Media Video
+{matrix}  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 192 kb/s (default)
+"
+        );
+        let media = parse_media(&details);
+        assert!(media.audio);
+        media.picture.map(|p| (p.width, p.height, p.turned))
+    };
+    let said =
+        |name: &str, turn: &str| held(&format!("      Side data:\n        {name}: rotation of {turn} degrees\n"));
+    assert_eq!(held(""), Some((1920, 1080, false)), "none");
+    for name in ["displaymatrix", "Display Matrix"] {
+        for turn in ["90.00", "-90.00"] {
+            assert_eq!(said(name, turn), Some((1080, 1920, true)), "{name}: {turn}");
+        }
+        for turn in ["180.00", "-180.00", "-0.00", "45.00"] {
+            assert_eq!(said(name, turn), Some((1920, 1080, true)), "{name}: {turn}");
+        }
+    }
+}
+
+/// Only its own display matrix turns a picture (core local.rs, `parse_media`:
+/// "What's said of the stream follows it, to the next one").
+#[test]
+fn another_streams_display_matrix_turns_no_picture() {
+    let details = "  Stream #0:0: Video: h264 (High), yuv420p(tv, bt709), 1280x720, 25 fps, 25 tbr, 1k tbn
+  Stream #0:1: Video: h264 (High), yuv420p(tv, bt709), 640x360, 25 fps, 25 tbr, 1k tbn
+      Side data:
+        displaymatrix: rotation of 90.00 degrees
+";
+    let picture = parse_media(details).picture.unwrap();
+    assert_eq!((picture.width, picture.height, picture.turned), (1280, 720, false));
 }
 
 /// "Its first video stream's size and frame rate" (core local.rs,
@@ -474,7 +518,7 @@ fn a_picture_is_found_after_a_sound_that_comes_first() {
 ";
     let held = parse_media(details);
     let colour = Colour { matrix: Matrix::Bt709, full_range: false };
-    assert_eq!(held.picture, Some(Picture { width: 1280, height: 720, fps: 25.0, colour }));
+    assert_eq!(held.picture, Some(Picture { width: 1280, height: 720, turned: false, fps: 25.0, colour }));
     assert!(held.audio);
 }
 

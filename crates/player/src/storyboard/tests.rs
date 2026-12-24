@@ -47,7 +47,7 @@ fn jpeg(fill: u8) -> Vec<u8> {
 /// A storyboard's file with the frames `frames` (slot, pts) in it.
 fn written(dir: &Path, slots: u32, frames: &[(u32, f64)]) -> PathBuf {
     let path = dir.join("a.sb");
-    let mut writer = Writer::open(&path, &fingerprint(), layout(slots)).unwrap();
+    let mut writer = Writer::open(&path, &fingerprint(), layout(slots), false).unwrap();
     for &(slot, pts) in frames {
         writer.add(slot, Some((pts, &jpeg(pts as u8)))).unwrap();
     }
@@ -77,7 +77,7 @@ fn slots_are_filled_halves_first_each_once() {
 /// file's storyboard stays near 15 MB however long it is").
 #[test]
 fn slots_are_two_seconds_apart_up_to_two_hours_then_spread() {
-    let picture = Picture { width: 1920, height: 1080, fps: 30.0, colour: Colour::UNTAGGED };
+    let picture = Picture { width: 1920, height: 1080, turned: false, fps: 30.0, colour: Colour::UNTAGGED };
     let hour = Layout::of(picture, 3600.0);
     assert_eq!((hour.width, hour.height, hour.interval, hour.slots), (160, 90, 2.0, 1800));
     let two_hours = Layout::of(picture, 7200.0);
@@ -87,12 +87,12 @@ fn slots_are_two_seconds_apart_up_to_two_hours_then_spread() {
     assert_eq!(Layout::of(picture, 0.5).slots, 1, "a short file has a slot");
 }
 
-/// A frame keeps its video's shape as stored, so a phone's upright video is
-/// narrow (storyboard.rs `Layout::of`: "as stored: the player doesn't
-/// turn rotated phone videos either").
+/// A frame keeps its video's shape as shown, so a phone's upright video is
+/// narrow (storyboard.rs `Layout::of`: "as shown: a phone's upright video is
+/// narrow").
 #[test]
-fn a_frame_keeps_the_shape_of_its_video_as_stored() {
-    let phone = Picture { width: 1080, height: 1920, fps: 30.0, colour: Colour::UNTAGGED };
+fn a_frame_keeps_the_shape_of_its_video_as_shown() {
+    let phone = Picture { width: 1080, height: 1920, turned: false, fps: 30.0, colour: Colour::UNTAGGED };
     assert_eq!(Layout::of(phone, 60.0).width, 50);
 }
 
@@ -101,7 +101,7 @@ fn a_frame_keeps_the_shape_of_its_video_as_stored() {
 /// the way in, not a tenth").
 #[test]
 fn the_library_picture_is_the_frame_an_eighth_of_the_way_in() {
-    let picture = Picture { width: 1920, height: 1080, fps: 30.0, colour: Colour::UNTAGGED };
+    let picture = Picture { width: 1920, height: 1080, turned: false, fps: 30.0, colour: Colour::UNTAGGED };
     let hour = Layout::of(picture, 3600.0);
     // Slot 225 of 1800, at 450 s: an eighth.
     assert_eq!(hour.time(hour.picture_slot()), 450.0);
@@ -137,7 +137,7 @@ fn a_storyboard_reads_back_what_was_written() {
 fn a_keyframe_further_apart_than_the_slots_is_stored_once() {
     let dir = TempDir::new("once");
     let path = dir.0.join("a.sb");
-    let mut writer = Writer::open(&path, &fingerprint(), layout(4)).unwrap();
+    let mut writer = Writer::open(&path, &fingerprint(), layout(4), false).unwrap();
     writer.add(2, Some((4.0, &jpeg(1)))).unwrap();
     writer.add(3, Some((4.0, &jpeg(1)))).unwrap();
     let board = Storyboard::open(&path).unwrap();
@@ -153,7 +153,7 @@ fn a_keyframe_further_apart_than_the_slots_is_stored_once() {
 fn the_second_slot_of_a_stored_keyframe_adds_a_record_with_no_picture() {
     let dir = TempDir::new("once-bytes");
     let path = dir.0.join("a.sb");
-    let mut writer = Writer::open(&path, &fingerprint(), layout(4)).unwrap();
+    let mut writer = Writer::open(&path, &fingerprint(), layout(4), false).unwrap();
     writer.add(2, Some((4.0, &jpeg(1)))).unwrap();
     let before = writer.board.end;
     writer.add(3, Some((4.0, &jpeg(1)))).unwrap();
@@ -168,7 +168,7 @@ fn the_second_slot_of_a_stored_keyframe_adds_a_record_with_no_picture() {
 fn a_slot_with_no_frame_is_made_with_none() {
     let dir = TempDir::new("none");
     let path = written(&dir.0, 2, &[(1, 2.0)]);
-    let mut writer = Writer::open(&path, &fingerprint(), layout(2)).unwrap();
+    let mut writer = Writer::open(&path, &fingerprint(), layout(2), false).unwrap();
     writer.add(0, None).unwrap();
     let board = Storyboard::open(&path).unwrap();
     assert!(board.complete());
@@ -220,7 +220,7 @@ fn the_keyframe_before_a_time_is_shown_only_once_the_slots_either_side_are_made(
     let dir = TempDir::new("either-side");
     // A screen recording's one keyframe at 0 stands for slots 0 and 2.
     let path = dir.0.join("a.sb");
-    let mut writer = Writer::open(&path, &fingerprint(), layout(4)).unwrap();
+    let mut writer = Writer::open(&path, &fingerprint(), layout(4), false).unwrap();
     writer.add(0, Some((0.0, &jpeg(1)))).unwrap();
     writer.add(2, Some((0.0, &jpeg(1)))).unwrap();
     let board = Storyboard::open(&path).unwrap();
@@ -234,7 +234,7 @@ fn the_keyframe_before_a_time_is_shown_only_once_the_slots_either_side_are_made(
     assert_eq!(Storyboard::open(&path).unwrap().shown_at(99.0, 0.0), Some(0.0));
     // Slots 4 and 5 made and the time between them: the keyframe at or before it, not the nearer one after.
     let gap = TempDir::new("either-side-gap");
-    let mut writer = Writer::open(&gap.0.join("a.sb"), &fingerprint(), layout(10)).unwrap();
+    let mut writer = Writer::open(&gap.0.join("a.sb"), &fingerprint(), layout(10), false).unwrap();
     writer.add(4, Some((8.0, &jpeg(8)))).unwrap();
     writer.add(5, Some((10.0, &jpeg(10)))).unwrap();
     let board = Storyboard::open(&gap.0.join("a.sb")).unwrap();
@@ -252,7 +252,7 @@ fn between_far_apart_keyframes_the_one_before_the_pointer_is_shown() {
     // 3-4 the one at 5, 5-7 at 10, 8-9 at 15.
     let dir = TempDir::new("gop");
     let path = dir.0.join("a.sb");
-    let mut writer = Writer::open(&path, &fingerprint(), layout(10)).unwrap();
+    let mut writer = Writer::open(&path, &fingerprint(), layout(10), false).unwrap();
     for slot in order(10) {
         let key = (slot as f64 * 2.0 / 5.0).floor() * 5.0;
         writer.add(slot, Some((key, &jpeg(key as u8)))).unwrap();
@@ -277,7 +277,7 @@ fn between_far_apart_keyframes_the_one_before_the_pointer_is_shown() {
 fn a_torn_record_is_cut_and_what_was_made_carries_on() {
     let dir = TempDir::new("torn");
     let path = dir.0.join("a.sb");
-    let mut writer = Writer::open(&path, &fingerprint(), layout(4)).unwrap();
+    let mut writer = Writer::open(&path, &fingerprint(), layout(4), false).unwrap();
     writer.add(2, Some((4.0, &jpeg(1)))).unwrap();
     let whole = writer.board.end;
     drop(writer);
@@ -288,7 +288,7 @@ fn a_torn_record_is_cut_and_what_was_made_carries_on() {
     record.extend_from_slice(&[0xFF; 10]);
     std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(&record).unwrap();
     assert_eq!(Storyboard::open(&path).unwrap().made(), 1);
-    let mut writer = Writer::open(&path, &fingerprint(), layout(4)).unwrap();
+    let mut writer = Writer::open(&path, &fingerprint(), layout(4), false).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().len(), whole);
     assert_eq!(writer.board.slot(2), Some(4.0), "what was made stays");
     writer.add(1, Some((2.0, &jpeg(2)))).unwrap();
@@ -354,7 +354,7 @@ fn a_reader_of_a_storyboard_being_made_reads_on_from_where_it_was() {
     let dir = TempDir::new("refresh");
     let path = written(&dir.0, 4, &[(2, 4.0)]);
     let mut reader = Storyboard::open(&path).unwrap();
-    let mut writer = Writer::open(&path, &fingerprint(), layout(4)).unwrap();
+    let mut writer = Writer::open(&path, &fingerprint(), layout(4), false).unwrap();
     writer.add(0, Some((0.0, &jpeg(3)))).unwrap();
     assert_eq!(reader.made(), 1);
     reader.refresh().unwrap();
@@ -372,7 +372,7 @@ fn a_storyboard_of_a_file_as_it_was_is_made_again() {
     assert!(Storyboard::open(&path).unwrap().of(&fingerprint()));
     let changed = Fingerprint { size: 99, ..fingerprint() };
     assert!(!Storyboard::open(&path).unwrap().of(&changed));
-    assert_eq!(Writer::open(&path, &changed, layout(4)).unwrap().board.made(), 0, "starts over");
+    assert_eq!(Writer::open(&path, &changed, layout(4), false).unwrap().board.made(), 0, "starts over");
 }
 
 /// A header's layout is read back only if it makes a storyboard: from one slot
@@ -382,7 +382,7 @@ fn a_storyboard_of_a_file_as_it_was_is_made_again() {
 fn a_header_is_a_storyboard_only_if_its_layout_is_one() {
     let dir = TempDir::new("layouts");
     let path = dir.0.join("a.sb");
-    let opens = |layout: Layout| Writer::open(&path, &fingerprint(), layout).is_ok();
+    let opens = |layout: Layout| Writer::open(&path, &fingerprint(), layout, false).is_ok();
     assert!(opens(Layout { slots: 1, ..layout(1) }), "one slot");
     assert!(opens(Layout { slots: MOST_SLOTS, ..layout(1) }), "the most slots");
     assert!(!opens(Layout { slots: 0, ..layout(1) }), "no slots");
@@ -402,7 +402,7 @@ fn a_header_with_a_path_of_over_64_kib_is_not_a_storyboard() {
     let path = dir.0.join("a.sb");
     let reads = |bytes: usize| {
         let printed = Fingerprint { path: "x".repeat(bytes), ..fingerprint() };
-        Writer::open(&path, &printed, layout(4)).is_ok()
+        Writer::open(&path, &printed, layout(4), false).is_ok()
     };
     assert!(reads(2000), "a long path");
     assert!(reads(64 * 1024), "the longest");
@@ -646,6 +646,74 @@ fn a_file_changed_while_its_storyboard_is_made_ends_the_making() {
     assert!(error.contains("No such file or directory"), "what ffmpeg said: {error}");
     let board = Storyboard::open(&file).unwrap();
     assert_eq!(board.made(), BATCH, "no slot made with none after it");
+}
+
+/// Makes the storyboard in `file` say it's of version 1, as 0.7.3's do.
+fn age(file: &Path) {
+    let mut bytes = std::fs::read(file).unwrap();
+    bytes[MAGIC.len()..MAGIC.len() + 4].copy_from_slice(&1u32.to_le_bytes());
+    std::fs::write(file, bytes).unwrap();
+    assert!(Storyboard::open(file).unwrap().older());
+}
+
+/// A storyboard of an older version is kept as it is if its file has no
+/// display matrix, looked at once (storyboard.rs `VERSION`: "One of version 1
+/// is read and kept if its file has none"), and while its file can't be read
+/// (`make`: "which stays as it is if its file can't be read now").
+#[test]
+fn an_older_storyboard_of_a_file_not_turned_is_kept() {
+    let dir = TempDir::new("older");
+    let Some((ffmpeg, source)) = sample(&dir.0) else {
+        eprintln!("no ffmpeg: skipped");
+        return;
+    };
+    let file = dir.0.join("sample.sb");
+    let stop = AtomicBool::new(false);
+    make(&ffmpeg, &source, &file, &stop, |_| true).unwrap().unwrap();
+    let made = std::fs::read(&file).unwrap();
+    age(&file);
+    let nothing = dir.0.join("no-ffmpeg");
+    let kept = make(&nothing, &source, &file, &stop, |_| panic!("nothing to make")).unwrap().unwrap();
+    assert!(kept.complete() && kept.older(), "still to be looked at");
+    let kept = make(&ffmpeg, &source, &file, &stop, |_| panic!("nothing to make")).unwrap().unwrap();
+    assert!(kept.complete() && !kept.older());
+    assert_eq!(std::fs::read(&file).unwrap(), made);
+}
+
+/// One of a file with a display matrix is made again, whole or not, though
+/// its frames' size is the same (storyboard.rs `VERSION`: "and else made
+/// again").
+#[test]
+fn an_older_storyboard_of_a_turned_file_is_made_again() {
+    let dir = TempDir::new("older-turned");
+    let Some((ffmpeg, plain)) = sample(&dir.0) else {
+        eprintln!("no ffmpeg: skipped");
+        return;
+    };
+    let source = dir.0.join("turned.mp4");
+    let turned = std::process::Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-display_rotation", "180", "-i"])
+        .arg(&plain)
+        .args(["-c", "copy", "-y"])
+        .arg(&source)
+        .status()
+        .unwrap();
+    assert!(turned.success(), "a file turned half way round");
+    let file = dir.0.join("turned.sb");
+    let stop = AtomicBool::new(false);
+    for whole in [true, false] {
+        let _ = make(&ffmpeg, &source, &file, &stop, |_| whole);
+        age(&file);
+        let mut first = None;
+        let board = make(&ffmpeg, &source, &file, &stop, |board| {
+            first.get_or_insert(board.made());
+            true
+        });
+        assert_eq!(first, Some(BATCH), "begun again (whole before: {whole})");
+        let board = board.unwrap().unwrap();
+        assert!(board.complete() && !board.older());
+        std::fs::remove_file(&file).unwrap();
+    }
 }
 
 /// A storyboard made already is found done without a probe or a frame read

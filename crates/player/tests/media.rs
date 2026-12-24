@@ -1,10 +1,11 @@
 //! The player on awkward files, each made here by ffmpeg once per test run:
 //! a screen recording's long GOP (in MP4 and MPEG-TS), a variable frame
-//! rate, sound alone, a rotated phone video, odd sizes, footage that
-//! doesn't start at 0 (B-frames, edit lists, MPEG-TS), and files cut
-//! short. For each: what the probe reads (the size, rate and length the
-//! app shows), the first frame, a seek, steps, the last second played to
-//! the end, and the storyboard's slots against the file's real keyframes.
+//! rate, sound alone, phone videos turned by a display matrix, odd sizes,
+//! footage that doesn't start at 0 (B-frames, edit lists, MPEG-TS), and
+//! files cut short. For each: what the probe reads (the size, rate and
+//! length the app shows), the first frame, a seek, steps, the last second
+//! played to the end, and the storyboard's slots against the file's real
+//! keyframes.
 //!
 //! Most of the videos say their own time in each frame: sixteen bars across
 //! the picture, black or white, the frame's time in 600ths of a second in
@@ -21,7 +22,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use vodscribe_core::local;
+use vodscribe_core::settings::ClipEncoding;
+use vodscribe_core::testkit::TempDir;
+use vodscribe_core::{local, render};
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::decode::{self, Frame};
 use vodscribe_player::storyboard;
@@ -71,9 +74,13 @@ enum Kind {
     /// Sound alone, 2 s.
     Mp3,
     M4a,
-    /// 3 s at 30 fps, 256x144 stored, a display matrix saying turn it 90°
-    /// (a phone's upright video as phones write it).
-    RotatedMatrix,
+    /// 3 s at 30 fps, 256x144 stored, and a display matrix saying to turn it
+    /// a quarter round either way (a phone's upright video as phones write
+    /// it), a half round, or to mirror it.
+    Rotated90,
+    Rotated180,
+    Rotated270,
+    Mirrored,
     /// The same picture turned for real: stored 144x256.
     Transposed,
     /// Odd sizes, 1 s at 30 fps each.
@@ -114,7 +121,10 @@ impl Kind {
             Kind::VfrMkv => "vfr.mkv",
             Kind::Mp3 => "sound.mp3",
             Kind::M4a => "sound.m4a",
-            Kind::RotatedMatrix => "rotated.mp4",
+            Kind::Rotated90 => "rotated-90.mp4",
+            Kind::Rotated180 => "rotated-180.mp4",
+            Kind::Rotated270 => "rotated-270.mp4",
+            Kind::Mirrored => "mirrored.mp4",
             Kind::Transposed => "transposed.mp4",
             Kind::Pixel => "1x1.mkv",
             Kind::Odd17x11 => "17x11.mkv",
@@ -159,12 +169,18 @@ impl Kind {
             ),
             Kind::Mp3 => lavfi("sine=f=440:d=2", &["-c:a", "libmp3lame"]),
             Kind::M4a => lavfi("sine=f=440:d=2", &["-c:a", "aac"]),
-            Kind::RotatedMatrix => {
+            Kind::Rotated90 | Kind::Rotated180 | Kind::Rotated270 | Kind::Mirrored => {
                 // `-metadata:s:v rotate=90`, the old way, writes nothing in
                 // ffmpeg 7 or 9; `-display_rotation` on a copy does.
-                let plain = dir.join("unrotated.mp4");
+                let matrix: &[&str] = match self {
+                    Kind::Rotated90 => &["-display_rotation", "90"],
+                    Kind::Rotated180 => &["-display_rotation", "180"],
+                    Kind::Rotated270 => &["-display_rotation", "270"],
+                    _ => &["-display_hflip"],
+                };
+                let plain = dir.join(format!("plain-{}", self.name()));
                 lavfi_to(&bars("256x144", 30, 3.0), &[&x264[..], &["-g", "30"]].concat(), &plain)
-                    && run(&["-display_rotation", "90", "-i", plain.to_str().unwrap(), "-c", "copy", out])
+                    && run(&[matrix, &["-i", plain.to_str().unwrap(), "-c", "copy", out]].concat())
             }
             Kind::Transposed => {
                 lavfi(&format!("{},transpose=clock", bars("256x144", 30, 3.0)), &[&x264[..], &["-g", "30"]].concat())
@@ -254,8 +270,12 @@ fn file_or_skip(kind: Kind) -> Option<PathBuf> {
 enum Bars {
     /// Left to right across the middle row.
     Across,
+    /// Right to left (a picture turned half round, or mirrored).
+    Back,
     /// Top to bottom down the middle column (a picture turned clockwise).
     Down,
+    /// Bottom to top (one turned the other way).
+    Up,
 }
 
 /// The time (in the file, from its first frame) a picture's bars say, read
@@ -266,7 +286,9 @@ fn said(luma: &[u8], width: u32, height: u32, bars: Bars) -> f64 {
     for i in 0..n {
         let at = match bars {
             Bars::Across => h / 2 * w + (2 * i + 1) * w / (2 * n),
+            Bars::Back => h / 2 * w + (2 * (n - 1 - i) + 1) * w / (2 * n),
             Bars::Down => (2 * i + 1) * h / (2 * n) * w + w / 2,
+            Bars::Up => (2 * (n - 1 - i) + 1) * h / (2 * n) * w + w / 2,
         };
         ticks = ticks << 1 | (luma[at] > 128) as u32;
     }
@@ -600,16 +622,146 @@ fn vfr(fps: f64) -> Want {
     want
 }
 
-/// A phone's video, its display matrix saying turn it, shows as stored
-/// (decode.rs `start`: "Rotated phone videos are read as stored: the frame
-/// size stays the probe's").
+/// A phone's upright video, stored on its side with a display matrix saying
+/// which way to turn it, shows upright: the probe's size, each frame, and the
+/// storyboard's (CHANGELOG.md, 0.7.4 Fixes: "Phone videos show upright.").
 #[test]
-fn a_rotated_phone_video_shows_as_stored() {
-    // As the storyboard's plan chose (-noautorotate everywhere the player
-    // and storyboards read): a display matrix is not followed, so the
-    // probe's size and the picture are the stored 256x144, on its side.
-    let Some(path) = file_or_skip(Kind::RotatedMatrix) else { return };
-    plays_as_it_should(&path, &Want::constant((256, 144), 30.0, 3.0, 1.0), 1.5);
+fn a_phones_upright_video_shows_upright_turned_either_way() {
+    for (kind, bars) in [(Kind::Rotated90, Bars::Up), (Kind::Rotated270, Bars::Down)] {
+        let Some(path) = file_or_skip(kind) else { return };
+        let mut want = Want::constant((144, 256), 30.0, 3.0, 1.0);
+        want.bars = Some(bars);
+        plays_as_it_should(&path, &want, 1.5);
+    }
+}
+
+/// A video whose display matrix says to turn it half round, or to mirror it
+/// (a front camera's), shows so, its size the one stored (decode.rs `start`:
+/// "A picture `turned` by a display matrix … comes out turned").
+#[test]
+fn a_video_upside_down_or_mirrored_by_its_matrix_shows_as_it_says() {
+    for kind in [Kind::Rotated180, Kind::Mirrored] {
+        let Some(path) = file_or_skip(kind) else { return };
+        let mut want = Want::constant((256, 144), 30.0, 3.0, 1.0);
+        want.bars = Some(Bars::Back);
+        plays_as_it_should(&path, &want, 1.5);
+    }
+}
+
+/// Which corners of a picture (its luma, `width` by `height`) are white: top
+/// left, top right, bottom left, bottom right.
+fn white_corners(luma: &[u8], width: u32, height: u32) -> [bool; 4] {
+    let (w, h) = (width as usize, height as usize);
+    [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| luma[y * h / 4 * w + x * w / 4] > 128)
+}
+
+/// However a display matrix turns and mirrors a picture, the player, the
+/// timeline's thumbnail and the picture of a drag show it the same way: a
+/// white corner, stored at the top left, is where the matrix puts it
+/// (decode.rs `start`: "comes out turned"; core local.rs `frame`: "turned as
+/// its display matrix says").
+#[test]
+fn every_way_a_matrix_turns_a_picture_is_the_same_everywhere() {
+    let dir = TempDir::new("matrices");
+    let plain = dir.join("plain.mp4");
+    let graph = "color=black:s=256x144:r=30:d=1,drawbox=0:0:128:72:white:fill";
+    if !lavfi_to(graph, &["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"], &plain) {
+        assert!(!needed(), "ffmpeg couldn't make a picture with a white corner");
+        eprintln!("skipped: no ffmpeg");
+        return;
+    }
+    const TOP_LEFT: usize = 0;
+    const TOP_RIGHT: usize = 1;
+    const BOTTOM_LEFT: usize = 2;
+    const BOTTOM_RIGHT: usize = 3;
+    type Way = (&'static str, &'static [&'static str], (u32, u32), usize);
+    let ways: [Way; 8] = [
+        ("none", &[], (256, 144), TOP_LEFT),
+        ("90", &["-display_rotation", "90"], (144, 256), BOTTOM_LEFT),
+        ("180", &["-display_rotation", "180"], (256, 144), BOTTOM_RIGHT),
+        ("270", &["-display_rotation", "270"], (144, 256), TOP_RIGHT),
+        ("across", &["-display_hflip"], (256, 144), TOP_RIGHT),
+        ("down", &["-display_vflip"], (256, 144), BOTTOM_LEFT),
+        ("90-across", &["-display_rotation", "90", "-display_hflip"], (144, 256), BOTTOM_RIGHT),
+        ("90-down", &["-display_rotation", "90", "-display_vflip"], (144, 256), TOP_LEFT),
+    ];
+    for (name, matrix, size, corner) in ways {
+        let path = dir.join(format!("{name}.mp4"));
+        let made = run(&[matrix, &["-i", plain.to_str().unwrap(), "-c", "copy", path.to_str().unwrap()]].concat());
+        assert!(made, "ffmpeg couldn't make {name}");
+        let white = [0, 1, 2, 3].map(|c| c == corner);
+
+        let picture = decode::probe(ffmpeg(), &path).unwrap().picture.unwrap();
+        assert_eq!((picture.width, picture.height), size, "{name}: the probe's size");
+        let frame = decode::Video::new(ffmpeg(), &path, picture).from(0.5).unwrap().recv().expect("a frame");
+        assert_eq!((frame.width, frame.height), size, "{name}: a frame's size");
+        assert_eq!(white_corners(frame.planes().0, size.0, size.1), white, "{name}: the player's frame");
+
+        let jpeg = local::frame(ffmpeg(), &path, 0.5, size.0).unwrap();
+        assert_eq!(white_corners(&grey(&jpeg, size.0, size.1), size.0, size.1), white, "{name}: a drag's picture");
+
+        let stop = AtomicBool::new(false);
+        let board = storyboard::make(ffmpeg(), &path, &dir.join(format!("{name}.sb")), &stop, |_| true);
+        let board = board.unwrap().expect("a storyboard");
+        let (w, h) = (board.layout.width, board.layout.height);
+        assert_eq!(w > h, size.0 > size.1, "{name}: the thumbnail's shape");
+        let jpeg = board.frame(board.slot(0).unwrap()).unwrap();
+        assert_eq!(white_corners(&grey(&jpeg, w, h), w, h), white, "{name}: the thumbnail");
+    }
+}
+
+/// An edit is rendered at its first picture's size as shown, and a piece of
+/// the other shape fits within it, upright (core render.rs `picture_of`: "as
+/// given, or else its first picture's"; its module doc: "scaled to fit, with
+/// black bars").
+#[test]
+fn an_edit_of_upright_and_wide_pieces_shows_each_the_right_way_up() {
+    let (Some(phone), Some(wide)) = (file_or_skip(Kind::Rotated90), file_or_skip(Kind::BFramesEditList)) else {
+        return;
+    };
+    let dir = TempDir::new("render-turned");
+    let phone = (phone, Bars::Up);
+    let wide = (wide, Bars::Across);
+    for (name, first, second, size) in [("phone", &phone, &wide, (144, 256)), ("wide", &wide, &phone, (256, 144))] {
+        let piece = |source: &Path| render::Piece { source: Some(source.into()), start: 1.0, end: 2.0 };
+        let out = render::render(
+            ffmpeg(),
+            &[piece(&first.0), piece(&second.0)],
+            None,
+            &[],
+            ClipEncoding::default(),
+            &dir.join(format!("{name}.mp4")),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        let picture = decode::probe(ffmpeg(), &out).unwrap().picture.unwrap();
+        assert_eq!((picture.width, picture.height), size, "{name} first");
+        for (time, bars) in [(0.5, first.1), (1.5, second.1)] {
+            let jpeg = local::frame(ffmpeg(), &out, time, size.0).unwrap();
+            let said = said_within(&grey(&jpeg, size.0, size.1), size, bars, time < 1.0);
+            assert!((said - 1.5).abs() < 1e-3, "{name} first: at {time} s it shows the moment {said} s");
+        }
+    }
+}
+
+/// What the bars say (`said`) of a picture that fills a render of `size`
+/// (`whole`), or one of the other shape fitted in its middle.
+fn said_within(luma: &[u8], (width, height): (u32, u32), bars: Bars, whole: bool) -> f64 {
+    if whole {
+        return said(luma, width, height, bars);
+    }
+    // 16:9 within 9:16 or the other way round: all of one side, and of the
+    // other what keeps the shape.
+    let (w, h) = if width < height { (width, width * 9 / 16) } else { (height * 9 / 16, height) };
+    let (left, top) = (((width - w) / 2) as usize, ((height - h) / 2) as usize);
+    let inner: Vec<u8> = (0..h as usize)
+        .flat_map(|y| {
+            let from = (top + y) * width as usize + left;
+            luma[from..from + w as usize].iter().copied()
+        })
+        .collect();
+    said(&inner, w, h, bars)
 }
 
 /// A video whose frames are stored upright shows upright (decode.rs

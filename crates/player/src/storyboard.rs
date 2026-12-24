@@ -46,7 +46,11 @@ const BATCH: usize = 8;
 const JPEG_QUALITY: &str = "5";
 
 const MAGIC: [u8; 4] = *b"VSSB";
-const VERSION: u32 = 1;
+/// 2: a picture with a display matrix is turned as it says. One of version 1
+/// is read and kept if its file has none, and else made again (`make`).
+const VERSION: u32 = 2;
+/// The oldest version read.
+const OLDEST: u32 = 1;
 /// A record's header: slot, pts, length.
 const RECORD: u64 = 4 + 8 + 4;
 
@@ -85,8 +89,8 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// For a picture of `picture`'s shape (as stored: the player doesn't
-    /// turn rotated phone videos either) and `duration` seconds.
+    /// For a picture of `picture`'s shape (as shown: a phone's upright video
+    /// is narrow) and `duration` seconds.
     pub fn of(picture: Picture, duration: f64) -> Layout {
         let width = ((HEIGHT as f64 * picture.width as f64 / picture.height.max(1) as f64 / 2.0).round() as u32 * 2)
             .clamp(2, HEIGHT * 8);
@@ -141,6 +145,7 @@ struct Stored {
 #[derive(Debug)]
 pub struct Storyboard {
     path: PathBuf,
+    version: u32,
     pub fingerprint: Fingerprint,
     pub layout: Layout,
     /// Each slot's frame (its pts), once made: None for one not made, NaN for one with none.
@@ -157,7 +162,8 @@ impl Storyboard {
         let mut reader = BufReader::new(File::open(path)?);
         let mut magic = [0u8; 4];
         reader.read_exact(&mut magic)?;
-        if magic != MAGIC || read_u32(&mut reader)? != VERSION {
+        let version = read_u32(&mut reader)?;
+        if magic != MAGIC || !(OLDEST..=VERSION).contains(&version) {
             bail!("not a storyboard of this version");
         }
         let len = read_u32(&mut reader)? as usize;
@@ -182,6 +188,7 @@ impl Storyboard {
         let end = reader.stream_position()?;
         let mut board = Storyboard {
             path: path.to_path_buf(),
+            version,
             fingerprint,
             layout,
             slots: vec![None; slots as usize],
@@ -224,6 +231,12 @@ impl Storyboard {
                 self.frames.insert(at, Stored { pts, offset, len });
             }
         }
+    }
+
+    /// Whether it's of an older version: its pictures may be on their side,
+    /// till `make` has looked at its file.
+    pub fn older(&self) -> bool {
+        self.version < VERSION
     }
 
     /// Whether every slot is made.
@@ -313,14 +326,22 @@ struct Writer {
 impl Writer {
     /// The storyboard at `path` of `fingerprint`'s file to carry on with,
     /// a torn last record cut off; or a new one in its place if there's
-    /// none, or it's of the file as it was, or of another `layout`.
-    fn open(path: &Path, fingerprint: &Fingerprint, layout: Layout) -> Result<Writer> {
-        if let Ok(board) = Storyboard::open(path)
+    /// none, or it's of the file as it was, or of another `layout`, or of
+    /// an older version and of a `turned` picture, which that left as stored.
+    fn open(path: &Path, fingerprint: &Fingerprint, layout: Layout, turned: bool) -> Result<Writer> {
+        if let Ok(mut board) = Storyboard::open(path)
             && board.of(fingerprint)
             && board.layout == layout
+            && !(board.older() && turned)
         {
-            let file = File::options().write(true).open(path)?;
+            let mut file = File::options().write(true).open(path)?;
             file.set_len(board.end)?;
+            if board.older() {
+                // As this version makes it: it says so from now on.
+                file.seek(SeekFrom::Start(MAGIC.len() as u64))?;
+                file.write_all(&VERSION.to_le_bytes())?;
+                board.version = VERSION;
+            }
             let mut writer = Writer { file, board };
             writer.file.seek(SeekFrom::End(0))?;
             return Ok(writer);
@@ -385,19 +406,21 @@ pub fn make(
     mut between: impl FnMut(&Storyboard) -> bool,
 ) -> Result<Option<Storyboard>> {
     let fingerprint = Fingerprint::of(source)?;
-    // Done already: no probe needed.
-    if let Ok(board) = Storyboard::open(file)
-        && board.of(&fingerprint)
-        && board.complete()
-    {
-        return Ok(Some(board));
+    // Done already: no probe needed, but once for one of an older version,
+    // which stays as it is if its file can't be read now.
+    let done = Storyboard::open(file).ok().filter(|b| b.of(&fingerprint) && b.complete());
+    if done.as_ref().is_some_and(|b| !b.older()) {
+        return Ok(done);
     }
-    let info = decode::probe(ffmpeg, source)?;
+    let info = match decode::probe(ffmpeg, source) {
+        Err(_) if done.is_some() => return Ok(done),
+        info => info?,
+    };
     let (Some(picture), Some(duration)) = (info.picture, info.duration.filter(|d| *d > 0.0)) else {
         return Ok(None);
     };
     let layout = Layout::of(picture, duration);
-    let mut writer = Writer::open(file, &fingerprint, layout)?;
+    let mut writer = Writer::open(file, &fingerprint, layout, picture.turned)?;
     let waiting: Vec<u32> =
         order(layout.slots).into_iter().filter(|&s| writer.board.slots[s as usize].is_none()).collect();
     for batch in waiting.chunks(BATCH) {
@@ -405,7 +428,7 @@ pub fn make(
             return Err(vodscribe_core::Canceled.into());
         }
         let times: Vec<f64> = batch.iter().map(|&s| layout.time(s)).collect();
-        let frames = match grab(ffmpeg, source, layout, &times) {
+        let frames = match grab(ffmpeg, source, layout, picture.turned, &times) {
             Ok(frames) => frames,
             Err(e) => {
                 // One seek point ffmpeg can't read spoils the batch: each on
@@ -415,7 +438,9 @@ pub fn make(
                 }
                 times
                     .iter()
-                    .map(|&t| grab(ffmpeg, source, layout, &[t]).ok().and_then(|mut f| f.pop().flatten()))
+                    .map(|&t| {
+                        grab(ffmpeg, source, layout, picture.turned, &[t]).ok().and_then(|mut f| f.pop().flatten())
+                    })
                     .collect()
             }
         };
@@ -433,13 +458,14 @@ pub fn make(
 type Grabbed = (f64, Vec<u8>);
 
 /// The keyframe at or before each of `times` (seconds into `source`),
-/// `layout`'s size, as a JPEG with its pts: one ffmpeg, an input sought to
-/// each time, each input's first frame passed through `showinfo` (which
-/// says its pts) and the frames put in order of input. In MPEG-TS, where a
-/// seek lands on the keyframe after the time (`decode::SEEK_BACK`), each
-/// input is sought that much earlier and its last keyframe up to the time
-/// taken; none there (keyframes further apart), the slot has none.
-fn grab(ffmpeg: &Path, source: &Path, layout: Layout, times: &[f64]) -> Result<Vec<Option<Grabbed>>> {
+/// `layout`'s size (`turned` as its display matrix says), as a JPEG with
+/// its pts: one ffmpeg, an input sought to each time, each input's first
+/// frame passed through `showinfo` (which says its pts) and the frames put
+/// in order of input. In MPEG-TS, where a seek lands on the keyframe after
+/// the time (`decode::SEEK_BACK`), each input is sought that much earlier
+/// and its last keyframe up to the time taken; none there (keyframes
+/// further apart), the slot has none.
+fn grab(ffmpeg: &Path, source: &Path, layout: Layout, turned: bool, times: &[f64]) -> Result<Vec<Option<Grabbed>>> {
     let late = decode::seeks_late(source);
     let seeks: Vec<f64> =
         times.iter().map(|t| if late { (t - decode::SEEK_BACK).max(0.0) } else { t.max(0.0) }).collect();
@@ -447,8 +473,9 @@ fn grab(ffmpeg: &Path, source: &Path, layout: Layout, times: &[f64]) -> Result<V
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "info"]);
     for seek in &seeks {
         tools::ffmpeg_allow_for(&mut cmd, tools::FFMPEG_PICTURE, source)
-            .args(["-threads", "1", "-skip_frame", "nokey", "-noautorotate", "-noaccurate_seek"])
-            .args(["-ss", &format!("{seek:.6}"), "-i"])
+            .args(["-threads", "1", "-skip_frame", "nokey"])
+            .args((!turned).then_some("-noautorotate"))
+            .args(["-noaccurate_seek", "-ss", &format!("{seek:.6}"), "-i"])
             .arg(source);
     }
     let until: Option<Vec<f64>> = late.then(|| times.iter().zip(&seeks).map(|(t, seek)| t.max(0.0) - seek).collect());

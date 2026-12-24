@@ -148,8 +148,13 @@ pub struct Media {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Picture {
+    /// Its size as shown: a phone's upright video, stored on its side with a
+    /// display matrix saying so, is taller than wide.
     pub width: u32,
     pub height: u32,
+    /// It has a display matrix, which ffmpeg follows (turns or mirrors each
+    /// frame) unless told not to; its size is the turned one.
+    pub turned: bool,
     pub fps: f64,
     /// How its YUV is turned into RGB, as the stream says.
     pub colour: Colour,
@@ -222,20 +227,41 @@ pub fn media(ffmpeg: &Path, path: &Path) -> Result<Media> {
 
 fn parse_media(details: &str) -> Media {
     let streams = || details.lines().filter(|l| l.trim_start().starts_with("Stream #"));
-    let picture = streams().find(|l| l.contains(": Video: ") && !l.contains("(attached pic)")).and_then(|line| {
+    let mut lines = details.lines();
+    let video = lines
+        .find(|l| l.trim_start().starts_with("Stream #") && l.contains(": Video: ") && !l.contains("(attached pic)"));
+    // What's said of the stream follows it, to the next one.
+    let turn = turn_of(lines.take_while(|l| !l.trim_start().starts_with("Stream #")));
+    let picture = video.and_then(|line| {
         // "…, yuv420p(tv, bt709), 1920x1080 [SAR 1:1 DAR 16:9], 6000 kb/s, 30 fps, …"
         let size = line.split([',', ' ']).find_map(|w| {
             let (w, h) = w.split_once('x')?;
             Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)).filter(|(w, h)| *w > 0 && *h > 0)
         })?;
+        // A quarter turn either way, to the degree, as ffmpeg takes it.
+        let sideways = turn.is_some_and(|t| t.abs().round() % 180.0 == 90.0);
+        let (width, height) = if sideways { (size.1, size.0) } else { size };
         Some(Picture {
-            width: size.0,
-            height: size.1,
+            width,
+            height,
+            turned: turn.is_some(),
             fps: parse_frame_rate(line).unwrap_or(30.0),
             colour: Colour::of(line),
         })
     });
     Media { picture, audio: streams().any(|l| l.contains(": Audio: ")), duration: parse_streams(details).duration }
+}
+
+/// How far a stream's display matrix turns it, in degrees, in what ffmpeg
+/// says of the stream (`lines`); None without one. ffmpeg names the matrix
+/// "displaymatrix" or, since version 8, "Display Matrix". One that mirrors is
+/// said by its turn alone (0 or 180), so any at all counts.
+fn turn_of<'a>(mut lines: impl Iterator<Item = &'a str>) -> Option<f64> {
+    lines.find_map(|l| {
+        let l = l.trim_start();
+        let said = l.strip_prefix("displaymatrix: ").or_else(|| l.strip_prefix("Display Matrix: "))?;
+        said.strip_prefix("rotation of ")?.split(' ').next()?.parse().ok()
+    })
 }
 
 fn parse_frame_rate(details: &str) -> Option<f64> {
@@ -275,7 +301,8 @@ pub fn seeks_late(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ts"))
 }
 
-/// The frame showing at `time` seconds into `path`, as a JPEG `width` pixels wide.
+/// The frame showing at `time` seconds into `path`, as a JPEG `width` pixels
+/// wide, turned as its display matrix says.
 pub fn frame(ffmpeg: &Path, path: &Path, time: f64, width: u32) -> Result<Vec<u8>> {
     let time = time.max(0.0);
     // An MPEG-TS file is read from further back and the frames before `time`

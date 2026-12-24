@@ -16,6 +16,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Closing the player no longer stalls. Closing a VOD or switching to another while a timeline thumbnail loaded froze the window briefly, about a quarter second on some videos.
   - Paused seeks show the new time. Moving the playhead of a paused video could leave the time by Play at the frame before, though the picture had moved.
   - The new last frame is right. Dragging a piece's end in the editor could show the frame after it, the first one cut away.
+  - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.
   - Drag pictures show the right frame. The picture of a stretch dragged from a .ts file could be from seconds later.
   - Videos added at launch keep thumbnails. A video added in the first moments after VODscribe started could lose the thumbnails shown when scrubbing its timeline.
   - Newly fetched video gets its thumbnails. Video that came in while a VOD's other thumbnails were being made had none until you pointed at it again.

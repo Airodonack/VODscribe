@@ -145,10 +145,11 @@ fn files_of(app: &AppHandle, db: &Db, vod_id: i64) -> Vec<PathBuf> {
     files
 }
 
-/// Whether the storyboard of `source` in `file` is made, of the file as it is.
+/// Whether the storyboard of `source` in `file` is made, of the file as it
+/// is, by this version.
 fn made(file: &Path, source: &Path) -> bool {
     let Ok(fingerprint) = Fingerprint::of(source) else { return true };
-    Storyboard::open(file).is_ok_and(|b| b.of(&fingerprint) && b.complete())
+    Storyboard::open(file).is_ok_and(|b| b.of(&fingerprint) && b.complete() && !b.older())
 }
 
 /// The job: VOD `id`'s files' storyboards made, its own file's picture (a
@@ -284,7 +285,9 @@ fn delete(dir: &Path, which: impl Fn(i64, Option<&Storyboard>) -> bool) {
 /// At startup: deletes the storyboards of VODs and files no longer here (a
 /// section tidied away, a clip's file deleted; not those on a drive that's
 /// away), and asks for those missing, of files changed since, or unfinished,
-/// and those of files whose picture is still of the file as it was.
+/// those of files whose picture is still of the file as it was, and those of
+/// an older version (looked at once, and made again if their pictures were
+/// left on their side).
 pub(crate) fn sweep(app: &AppHandle) {
     let state = app.state::<AppState>();
     let Ok(vods) = state.db.lock().unwrap().vods() else { return };
@@ -426,6 +429,12 @@ fn frame_at(app: &AppHandle, doc: Doc, time: f64, within: f64) -> Option<(f64, V
             }
         },
     };
+    if board.older()
+        && let Ok(now) = Storyboard::open(&file)
+    {
+        // Its file may have been made again since it was read.
+        *board = now;
+    }
     if !board.complete() {
         let _ = board.refresh();
     }

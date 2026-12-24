@@ -202,11 +202,13 @@ impl<T> Drop for Stream<T> {
 
 /// ffmpeg reading `path` from `from` seconds, the stream `map`ped, writing
 /// to its stdout as `output` says; `read` turns what comes down the pipe
-/// into frames until it ends.
+/// into frames until it ends. A picture `turned` by a display matrix (a
+/// phone's upright video) comes out turned, before `output`'s filters.
 fn start<T: Send + 'static>(
     ffmpeg: &Path,
     path: &Path,
     from: f64,
+    turned: bool,
     map: &str,
     output: &[&str],
     read: impl FnOnce(Box<dyn Read + Send>, SyncSender<T>) + Send + 'static,
@@ -214,8 +216,9 @@ fn start<T: Send + 'static>(
     let mut cmd = tools::command(ffmpeg);
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
-        // Rotated phone videos are read as stored: the frame size stays the probe's.
-        .args(["-noautorotate", "-ss", &format!("{:.6}", from.max(0.0)), "-i"])
+        // Turned only where the probe said so: the frame size is the probe's.
+        .args((!turned).then_some("-noautorotate"))
+        .args(["-ss", &format!("{:.6}", from.max(0.0)), "-i"])
         .arg(path)
         .args(["-map", map])
         .args(output)
@@ -270,7 +273,7 @@ impl Video {
     /// format (most video is that already; others, ffmpeg converts), half
     /// the bytes of RGB, and the conversion to RGB is the GPU's.
     pub fn from(&self, from: f64) -> Result<Stream<Arc<Frame>>> {
-        let Picture { width, height, fps, colour } = self.picture;
+        let Picture { width, height, turned, fps, colour } = self.picture;
         let (width, height) = within(width, height, MAX_SIDE);
         let rate = format!("{fps}");
         // The range said outright, as the probe read it: ffmpeg keeps a YUV
@@ -291,7 +294,7 @@ impl Video {
         let output = ["-vf", &filters, "-fps_mode", "cfr", "-r", &rate, "-f", "rawvideo", "-pix_fmt", "yuv420p"];
         #[cfg(feature = "counts")]
         VIDEO_STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        start(&self.ffmpeg, &self.path, seek, "0:v:0", &output, move |mut out, tx| {
+        start(&self.ffmpeg, &self.path, seek, turned, "0:v:0", &output, move |mut out, tx| {
             let (cw, ch) = chroma(width, height);
             let size = width as usize * height as usize + 2 * cw as usize * ch as usize;
             let mut n = 0u64;
@@ -348,7 +351,7 @@ impl Audio {
         if speed != 1.0 {
             output.extend(["-af", &tempo]);
         }
-        start(&self.ffmpeg, &self.path, from, "0:a:0", &output, move |mut out, tx| {
+        start(&self.ffmpeg, &self.path, from, false, "0:a:0", &output, move |mut out, tx| {
             let mut done = 0u64;
             loop {
                 let mut bytes = vec![0u8; CHUNK * CHANNELS * 2];

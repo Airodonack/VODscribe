@@ -415,6 +415,28 @@ fn at_the_start_the_storyboards_missing_or_of_files_changed_since_are_made() {
     board_of(&app, missing.id, &missing_source);
 }
 
+/// At the start, a storyboard an earlier version made is looked at once, its
+/// file turned by nothing, and kept as it is (storyboards.rs `sweep`: "and
+/// those of an older version (looked at once, and made again if their
+/// pictures were left on their side)").
+#[test]
+fn at_the_start_a_storyboard_an_earlier_version_made_is_looked_at_and_kept() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 1.mp4", 60.0);
+    let board = made_board(&app, &vod);
+    let folder = app.quit();
+    // Its version, after the four bytes that say what it is: 1, as 0.7.3's.
+    let mut bytes = std::fs::read(&board).unwrap();
+    let now = bytes.clone();
+    bytes[4] = 1;
+    std::fs::write(&board, &bytes).unwrap();
+    assert!(Storyboard::open(&board).unwrap().older());
+    let app = TestApp::on(folder);
+    eventually("it's looked at", || Storyboard::open(&board).is_ok_and(|b| !b.older()));
+    assert_eq!(std::fs::read(&board).unwrap(), now, "its pictures kept");
+    drop(app);
+}
+
 /// An edit that's opened has the storyboards of its pieces' footage made
 /// (storyboards.rs `opened`: "its footage's storyboards are made next (an
 /// edit's in the order of its pieces)").

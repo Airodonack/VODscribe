@@ -258,12 +258,12 @@ mod tests {
     use crate::local::Colour;
 
     const VIDEO: Media = Media {
-        picture: Some(Picture { width: 1920, height: 1080, fps: 30.0, colour: Colour::UNTAGGED }),
+        picture: Some(Picture { width: 1920, height: 1080, turned: false, fps: 30.0, colour: Colour::UNTAGGED }),
         audio: true,
         duration: None,
     };
     const SILENT: Media = Media {
-        picture: Some(Picture { width: 1280, height: 720, fps: 60.0, colour: Colour::UNTAGGED }),
+        picture: Some(Picture { width: 1280, height: 720, turned: false, fps: 60.0, colour: Colour::UNTAGGED }),
         audio: false,
         duration: None,
     };
@@ -284,7 +284,7 @@ mod tests {
         let p = picture_of(&[VIDEO, SILENT], None);
         assert_eq!(
             p,
-            Some(Picture { width: 1920, height: 1080, fps: 30.0, colour: Colour::UNTAGGED }),
+            Some(Picture { width: 1920, height: 1080, turned: false, fps: 30.0, colour: Colour::UNTAGGED }),
             "the first one's"
         );
         let g = graph(
@@ -304,10 +304,10 @@ mod tests {
             "[0:a:0]atrim=start=0.000000:end=0.999500,asetpts=PTS-STARTPTS,aresample=48000,\
              aformat=sample_fmts=fltp:channel_layouts=stereo[a0];[a0]concat=n=1:v=0:a=1[a]"
         );
-        let odd = Picture { width: 1081, height: 1921, fps: 0.0, colour: Colour::UNTAGGED };
+        let odd = Picture { width: 1081, height: 1921, turned: false, fps: 0.0, colour: Colour::UNTAGGED };
         assert_eq!(
             picture_of(&[VIDEO], Some(odd)),
-            Some(Picture { width: 1080, height: 1920, fps: 30.0, colour: Colour::UNTAGGED })
+            Some(Picture { width: 1080, height: 1920, turned: false, fps: 30.0, colour: Colour::UNTAGGED })
         );
         assert_eq!(picture_of(&[SOUND], Some(odd)), None, "no picture to make");
     }
