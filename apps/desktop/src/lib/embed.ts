@@ -542,10 +542,11 @@ function videoPlayer(
   const detach = attach(video);
   const seeks = landingSeeks(video);
   // Where it was before a seek: the element says it's at the new place at
-  // once, before it has the picture there.
+  // once, before it has the picture there. Null while it has shown none.
   let before: number | null = null;
   const seekTo = (seconds: number) => {
-    before = seeks.wanted() === null && !video.seeking ? video.currentTime : before;
+    if (seeks.wanted() === null && !video.seeking)
+      before = video.readyState < video.HAVE_CURRENT_DATA ? null : video.currentTime;
     seeks.seek(seconds);
   };
   if (time > 0) seekTo(time);

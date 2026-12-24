@@ -65,6 +65,8 @@ class El extends EventTarget {
 
 /** A <video> as the HTML spec has it: with nothing loaded, a time set is only where it'll start. */
 class Video extends El {
+  HAVE_CURRENT_DATA = 2;
+  HAVE_FUTURE_DATA = 3;
   volume = 1;
   playbackRate = 1;
   duration = NaN;
@@ -291,4 +293,25 @@ test("YouTube's frame closed before it ever loaded is told no more", async (t) =
   frame.said.length = 0;
   t.mock.timers.tick(5000);
   assert.deepEqual(frame.said, []);
+});
+
+/** embed.ts `EmbeddedPlayer.shown`: "Where the frame on screen is (null: none shows)". */
+test("a Kick VOD opened part way in shows the time it opens at while its stream loads", async () => {
+  const { player, el } = await video(3600, true);
+  const reading = new PlayerReading(3600);
+  const read = () => (reading.read(player), reading.actual);
+  assert.equal(player.shown?.(), null, "no picture yet");
+  assert.equal(read(), 3600);
+  // Moved while it loads.
+  reading.at(4000);
+  player.seek(4000, true);
+  assert.equal(read(), 4000);
+  el.loaded();
+  assert.equal(player.shown?.(), 4000);
+  // Loaded, a seek shows the picture it leaves till it lands.
+  player.seek(100, true);
+  assert.equal(player.shown?.(), 4000);
+  el.landed();
+  assert.equal(read(), 100);
+  player.destroy();
 });
