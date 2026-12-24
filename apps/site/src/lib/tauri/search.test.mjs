@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { chipsOf, removeFilter, shows } from "../../../../desktop/src/lib/queryChips.ts";
 import { MOST_WITHIN, TOO_WIDE } from "./query.ts";
 import { authorSuggestions, findPhrase, highlight, lastIsPrefix, searchLibrary, terms } from "./search.ts";
 
@@ -559,6 +560,49 @@ test("errors, and nothing to look for", () => {
     assert.equal(db.find(q).query.error, null, q);
   assert.equal(db.find("clutch* play").hits.length, 1);
   assert.equal(db.find("zyzzyva clutch").hits.length, 0, "a word in no line");
+});
+
+test("whatever is typed is searched for or refused with a message", () => {
+  // Texts put together at random from the language's own pieces, whole and
+  // half typed, as the app's own test makes them; the app's page too, whose
+  // chips each take a filter out of the text (queryChips.ts).
+  const pieces = [
+    `nice|damn|the|a|é|İ|ガンダム|😂|🦅|!!|-|"|(|)|OR|AND|or|,|:|*|^|NEAR|{|+|'|;|%|in:chat|IN:Audio|in:x`,
+    'from:|from:bob|from:"Some One"|from:a,b|FROM:Bob|after:1|before:"1:20"|after:x',
+    "within:|within:5|within:0|within:2h|\0|\t|\u0085|\ufeff|\u0301|\u3000",
+  ].flatMap((s) => s.split("|"));
+  const db = library();
+  const v = db.vod("bob");
+  ["the nice 🦅 landed", "damn, é a", "a ガンダム the", "nice or damn"].forEach((text, i) => {
+    db.say(v, i * 2, text);
+    db.chat(v, i * 2, "Some One", text);
+  });
+  let seed = 1n;
+  const next = (/** @type {number} */ n) => {
+    seed = BigInt.asUintN(64, seed * 6364136223846793005n + 1442695040888963407n);
+    return Number((seed >> 33n) % BigInt(n));
+  };
+  const text = () => {
+    let text = "";
+    for (let n = 1 + next(9); n > 0; n--) {
+      text += pieces[next(pieces.length)];
+      text += next(3) === 0 ? "" : " ";
+    }
+    return text;
+  };
+  let [found, refused] = [0, 0];
+  for (let i = 0; i < 5000; i++) {
+    const typed = text();
+    const r = db.find(typed, { from: i % 4 === 0 ? text() : null });
+    found += r.hits.length;
+    refused += r.query.error === null ? 0 : 1;
+    for (const chip of shows(r.query.tree) ? chipsOf(r.query.tree) : [])
+      if (chip.kind === "filter") db.find(removeFilter(typed, chip.text));
+  }
+  assert.ok(
+    found > 1000 && refused > 1000,
+    `some are searched for and some refused: ${found} found, ${refused} refused`,
+  );
 });
 
 test("the filter's window is at most an hour too", () => {

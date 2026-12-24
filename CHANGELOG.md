@@ -72,6 +72,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Old edits' hidden jumps become splits. Lines struck out in 0.4 are taken out of the edit, its piece split there, so each part can be moved and trimmed.
   - Transcripts keep time past missing sound. In a video whose sound starts late or has a part missing, lines and the waveform came early from there on; Transcribe again puts the lines right.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.
+  - Unfinished searches no longer close VODscribe. One with OR or AND right before a closing bracket did, as when the word between them was deleted to type another.
   - Search finds Korean, Greek and emoji. In Japanese and Chinese, a word is found only where a run without spaces begins.
   - Results stay under their own search. While the next one ran, the last one's results were shown for the new words, or as if from the VOD just opened.
   - Searches say what they couldn't cover. With all VODs searched, those partly transcribed weren't mentioned, and a search of the audio alone said chat was searched.

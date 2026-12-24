@@ -182,6 +182,16 @@ fn anything_else_is_words() {
     assert_eq!(c.pieces[0].terms, terms(&["ada", "hi"]));
 }
 
+/// Words are parted by any space Unicode has (query.rs `ends_word`), as a
+/// Japanese keyboard's or a pasted text's; the mark some files begin with
+/// (U+FEFF) is none.
+#[test]
+fn any_kind_of_space_parts_words() {
+    assert_eq!(tree("one\u{3000}two\u{85}three\tfour"), typing("one two three four"));
+    assert_eq!(only("hi\u{85}from:\"\u{85}Bob \"").from, ["Bob"]);
+    assert_eq!(tree("one\u{feff}-two"), typing("one\u{feff}-two"));
+}
+
 // Minus.
 
 /// "`-word` or `-"a phrase"` something that mustn't be near" (query.rs, the module's doc);
@@ -289,6 +299,20 @@ fn an_or_or_and_with_nothing_on_one_side_is_left_out() {
     assert_eq!(tree("a AND"), loose("a"));
     assert_eq!(tree("AND a"), loose("a"));
     assert_eq!(tree("\"a\" AND OR \"b\""), or(vec![strict("a"), strict("b")]));
+}
+
+/// The same inside brackets (query.rs `Parser::atom`): `(nice OR damn)` with
+/// damn deleted to type another word, or with a filter's × taking out what
+/// came after the OR.
+#[test]
+fn an_or_or_and_with_nothing_before_its_bracket_closes_is_left_out() {
+    assert_eq!(tree("(nice OR )"), loose("nice"));
+    assert_eq!(tree("(nice OR)"), loose("nice"));
+    assert_eq!(tree("(nice AND ) damn"), and(vec![loose("nice"), typing("damn")]));
+    assert_eq!(tree("(\"a\" OR \"b\" AND OR ) \"c\""), and(vec![or(vec![strict("a"), strict("b")]), strict("c")]));
+    assert_eq!(tree("((\"a\" OR ) OR ) \"b\""), and(vec![strict("a"), strict("b")]));
+    assert_eq!(parse("( OR )").unwrap().tree, None);
+    assert!(error("nice OR )").contains("wasn't opened"));
 }
 
 /// "More alternatives than this (as `(a OR b) (c OR d) …` multiplies them)

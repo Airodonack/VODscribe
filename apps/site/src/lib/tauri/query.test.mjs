@@ -163,6 +163,12 @@ test("anything else is words", () => {
   assert.deepEqual(c.pieces[0].terms, ["ada", "hi"]);
 });
 
+test("any kind of space parts words", () => {
+  assert.deepEqual(tree("one\u3000two\u0085three\tfour"), typing("one two three four"));
+  assert.deepEqual(only('hi\u0085from:"\u0085Bob "').from, ["Bob"]);
+  assert.deepEqual(tree("one\ufeff-two"), typing("one\ufeff-two"));
+});
+
 // Minus.
 
 test("a minus leaves out a word or a quoted phrase", () => {
@@ -238,6 +244,16 @@ test("an OR or AND with nothing on one side is left out", () => {
   assert.deepEqual(tree("a AND"), loose("a"));
   assert.deepEqual(tree("AND a"), loose("a"));
   assert.deepEqual(tree('"a" AND OR "b"'), or([strict("a"), strict("b")]));
+});
+
+test("an OR or AND with nothing before its bracket closes is left out", () => {
+  assert.deepEqual(tree("(nice OR )"), loose("nice"));
+  assert.deepEqual(tree("(nice OR)"), loose("nice"));
+  assert.deepEqual(tree("(nice AND ) damn"), and([loose("nice"), typing("damn")]));
+  assert.deepEqual(tree('("a" OR "b" AND OR ) "c"'), and([or([strict("a"), strict("b")]), strict("c")]));
+  assert.deepEqual(tree('(("a" OR ) OR ) "b"'), and([strict("a"), strict("b")]));
+  assert.equal(parse("( OR )").tree, null);
+  assert.match(error("nice OR )"), /wasn't opened/);
 });
 
 test("more than 64 alternatives are refused", () => {

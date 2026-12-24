@@ -592,7 +592,12 @@ impl Parser {
     }
 
     fn atom(&mut self) -> Result<Option<Node>, String> {
-        let Some(token) = self.peek().cloned() else { return Ok(None) };
+        let token = match self.peek() {
+            // Nothing to read: an OR or AND is the last thing typed, or the
+            // last inside brackets, whose end is `sequence`'s.
+            None | Some(Token::Close) => return Ok(None),
+            Some(token) => token.clone(),
+        };
         self.at += 1;
         Ok(match token {
             Token::Word(first) => {
@@ -634,8 +639,7 @@ impl Parser {
                 self.at += 1;
                 inside
             }
-            Token::Close => unreachable!("sequence stops at a closing bracket"),
-            Token::Or | Token::And => None,
+            Token::Close | Token::Or | Token::And => None,
         })
     }
 }

@@ -272,7 +272,7 @@ export function names(value: string): string[] {
   for (const c of [...value, ","]) {
     if (c === '"') quoted = !quoted;
     else if (c === "," && !quoted) {
-      const n = name.trim();
+      const n = trim(name);
       if (n !== "") out.push(n);
       name = "";
     } else name += c;
@@ -289,7 +289,7 @@ function sources(value: string): Sources {
 
 /** Seconds from `1:20:00`, `20:00`, `90`, `90s`, `2m`, `1h` or `1h30m`; a bare number is seconds. */
 export function seconds(input: string): number | null {
-  const text = input.trim().toLowerCase();
+  const text = trim(input).toLowerCase();
   if (text === "") return null;
   const finite = (n: number) => (Number.isFinite(n) ? n : null);
   if (text.includes(":")) {
@@ -334,7 +334,10 @@ type Token =
   | { t: "notQuoted"; text: string }
   | { t: "filter"; key: Key; value: string };
 
-const isSpace = (c: string) => /\s/u.test(c);
+/** Rust's `char::is_whitespace`: JavaScript's \s takes U+FEFF for a space, and not U+0085. */
+const isSpace = (c: string) => /\p{White_Space}/u.test(c);
+/** Rust's `trim`, by the same spaces. */
+const trim = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 /** Characters that end a word: brackets and quotes stand on their own. */
 const endsWord = (c: string) => isSpace(c) || c === "(" || c === ")" || c === '"';
 
@@ -501,7 +504,9 @@ class Parser {
 
   atom(): Node | null {
     const token = this.peek();
-    if (token === undefined) return null;
+    // Nothing to read: an OR or AND is the last thing typed, or the last
+    // inside brackets, whose end is `sequence`'s.
+    if (token === undefined || token.t === "close") return null;
     this.at++;
     switch (token.t) {
       case "word": {
@@ -519,7 +524,7 @@ class Parser {
       }
       case "quoted":
         return terms(token.text).length > 0
-          ? { kind: "phrase", text: token.text.trim(), strict: true, prefix: false }
+          ? { kind: "phrase", text: trim(token.text), strict: true, prefix: false }
           : null;
       case "notWord":
       case "notQuoted":
@@ -529,7 +534,7 @@ class Parser {
           item:
             token.t === "notWord"
               ? { kind: "phrase", text: token.text, strict: false, prefix: false }
-              : { kind: "phrase", text: token.text.trim(), strict: true, prefix: false },
+              : { kind: "phrase", text: trim(token.text), strict: true, prefix: false },
         };
       case "filter":
         return { kind: "filter", key: token.key, value: token.value };
@@ -543,8 +548,6 @@ class Parser {
         this.at++;
         return inside;
       }
-      case "close":
-        throw new Error("sequence stops at a closing bracket");
       case "or":
       case "and":
         return null;
@@ -610,7 +613,7 @@ export function show(node: Node): string {
       return `-${show(node.item)}`;
     case "filter":
       // A list of names (`fromValue`) has its own quotes.
-      return /\s/u.test(node.value) && !node.value.includes('"')
+      return isSpace(node.value) && !node.value.includes('"')
         ? `${node.key}:"${node.value}"`
         : `${node.key}:${node.value}`;
   }

@@ -851,6 +851,55 @@ fn errors_and_nothing_to_look_for() {
     assert!(find(&db, "zyzzyva clutch").hits.is_empty(), "a word in no line");
 }
 
+/// Whatever is typed, and whatever is in From whom, is searched for or
+/// refused with a message: never an error of the index's, nor a panic, on
+/// which the app ends (Cargo.toml, the release profile's `panic`). Thousands
+/// of texts put together at random from the language's own pieces, whole and
+/// half typed (query.rs `parse`: "an unbalanced quote or bracket, or a
+/// filter's value that isn't one, is the message to show"). The website's
+/// search.test.mjs throws the same pieces at its port.
+#[test]
+fn whatever_is_typed_is_searched_for_or_refused_with_a_message() {
+    let pieces: Vec<&str> = [
+        r#"nice|damn|the|a|é|İ|ガンダム|😂|🦅|!!|-|"|(|)|OR|AND|or|,|:|*|^|NEAR|{|+|'|;|%|in:chat|IN:Audio|in:x"#,
+        r#"from:|from:bob|from:"Some One"|from:a,b|FROM:Bob|after:1|before:"1:20"|after:x"#,
+        "within:|within:5|within:0|within:2h|\0|\t|\u{85}|\u{feff}|\u{301}|\u{3000}",
+    ]
+    .into_iter()
+    .flat_map(|s| s.split('|'))
+    .collect();
+    let mut db = library();
+    let v = vod(&db, "a", "bob");
+    for (i, text) in ["the nice 🦅 landed", "damn, é a", "a ガンダム the", "nice or damn"].into_iter().enumerate()
+    {
+        say(&mut db, v, i as f64 * 2.0, text);
+        chat(&mut db, v, i as f64 * 2.0, "Some One", text);
+    }
+    let mut seed: u64 = 1;
+    let mut next = move |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let mut text = || {
+        let mut text = String::new();
+        for _ in 0..1 + next(9) {
+            text += pieces[next(pieces.len())];
+            text += if next(3) == 0 { "" } else { " " };
+        }
+        text
+    };
+    let (mut found, mut refused) = (0, 0);
+    for i in 0..5000 {
+        let typed = text();
+        let from = (i % 4 == 0).then(&mut text);
+        let filter = SearchFilter { from: from.clone(), ..Default::default() };
+        let r = db.search(&typed, &filter, 500).unwrap_or_else(|e| panic!("{typed:?}, from {from:?}: {e:#}"));
+        found += r.hits.len();
+        refused += usize::from(r.query.error.is_some());
+    }
+    assert!(found > 1000 && refused > 1000, "some are searched for and some refused: {found} found, {refused} refused");
+}
+
 /// The window is at most an hour, typed or the filter's: wider says so and
 /// finds nothing (query.rs, the doc comment of `MOST_WITHIN`: "The widest
 /// window, typed or the filter's: an hour"; `TOO_WIDE`).
