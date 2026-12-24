@@ -92,13 +92,18 @@ export function nestRows(chapters: ChapterRow[], highlights: HighlightRow[]): Ch
   return before.length ? [{ chapter: null, highlights: before }, ...groups] : groups;
 }
 
+/** Whether `group`'s highlights are hidden: it's collapsed (by `groupKey`),
+ *  unless `groups` have no chapter, when nothing would show them again. */
+export const isShut = (groups: ChapterGroup[], group: ChapterGroup, collapsed: ReadonlySet<number>): boolean =>
+  collapsed.has(groupKey(group)) && groups.some((g) => g.chapter);
+
 /** The rows shown, top to bottom, as the keyboard goes through them: each
- *  chapter, then its highlights unless it's collapsed (by `groupKey`); a
- *  group with no chapter has no row of its own. */
+ *  chapter, then its highlights unless they're hidden (`isShut`); a group
+ *  with no chapter has no row of its own. */
 export function shownRows(groups: ChapterGroup[], collapsed: ReadonlySet<number>): PaneRow[] {
   return groups.flatMap((g) => [
     ...(g.chapter ? [g.chapter] : []),
-    ...(collapsed.has(groupKey(g)) ? [] : g.highlights),
+    ...(isShut(groups, g, collapsed) ? [] : g.highlights),
   ]);
 }
 

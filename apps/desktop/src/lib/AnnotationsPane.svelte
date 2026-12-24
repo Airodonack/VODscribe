@@ -51,6 +51,7 @@
     groupKey,
     hasDetail,
     highlightRows,
+    isShut,
     lengthLabel,
     nestRows,
     shownRows,
@@ -293,7 +294,7 @@
         </h2>
         {#each groups as group (groupKey(group))}
           {@const key = groupKey(group)}
-          {@const shut = collapsed.has(key)}
+          {@const shut = isShut(groups, group, collapsed)}
           {@const count = group.highlights.length}
           {#if group.chapter}
             {@const row = group.chapter}
@@ -484,7 +485,8 @@
       </section>
     {/if}
 
-    {#if mine && !chapters.length && !highlights.length}
+    <!-- Until its marks are read, there's nothing to say of them. -->
+    {#if mine && cuts.read && !chapters.length && !highlights.length}
       <!-- Some there, but the Timeline panel's Marks toggles hide them all. -->
       {#if cuts.all.some((m) => m.kind === "chapter" || m.kind === "highlight")}
         <p class="muted empty">

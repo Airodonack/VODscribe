@@ -228,7 +228,7 @@ test("highlights before the first chapter, or with no chapters, go in a group of
   assert.deepEqual(nestRows([], []), []);
 });
 
-/** annotationRows.ts `shownRows` ("each chapter, then its highlights unless it's collapsed (by `groupKey`); a group with no chapter has no row of its own"). */
+/** annotationRows.ts `shownRows` ("each chapter, then its highlights unless they're hidden (`isShut`); a group with no chapter has no row of its own"). */
 test("the rows shown are each chapter and, unless it's collapsed, its highlights", () => {
   const groups = groupsOf(nested);
   assert.deepEqual(ids(shownRows(groups, new Set())), ["c1", "h4", "h5", "h6", "c2", "h7", "c3", "h8"]);
@@ -236,6 +236,12 @@ test("the rows shown are each chapter and, unless it's collapsed, its highlights
   const before = groupsOf(nested.map((m) => (m.id === 1 ? { ...m, start: 30 } : m)));
   assert.deepEqual(ids(shownRows(before, new Set())).slice(0, 3), ["h4", "h5", "c1"]);
   assert.deepEqual(ids(shownRows(before, new Set([BEFORE_FIRST]))).slice(0, 2), ["c1", "h6"]);
+});
+
+/** annotationRows.ts `isShut` ("unless `groups` have no chapter, when nothing would show them again"). */
+test("highlights with no chapter among them are never hidden, though those before a chapter were", () => {
+  const alone = groupsOf(nested.filter((m) => m.kind === "highlight"));
+  assert.deepEqual(ids(shownRows(alone, new Set([BEFORE_FIRST]))), ["h4", "h5", "h6", "h7", "h8"]);
 });
 
 /** annotationRows.ts `shownRows`, `stepRow` (the keyboard goes through the rows shown as one list). */
