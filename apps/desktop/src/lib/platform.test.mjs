@@ -181,6 +181,19 @@ test("another site's link says its time as t", () => {
   assert.equal(watchUrl(timed, 75), "https://rumble.com/v1-x.html?t=75&a=b");
 });
 
+test("the link of a VOD added by an http link is https", () => {
+  // The app opens no other links (capabilities/default.json: "https://*"), so Open on its site did nothing.
+  const other = vodOf("vimeo", "76979871", "http://vimeo.com/76979871");
+  assert.equal(watchUrl(other, 65), "https://vimeo.com/76979871?t=65");
+  const clip = vodOf("twitch", "FunnyClipName-AbCd123", "HTTP://clips.twitch.tv/FunnyClipName-AbCd123");
+  assert.equal(watchUrl(clip, 75), "https://clips.twitch.tv/FunnyClipName-AbCd123");
+  const kick = vodOf("kick", "01a169a1", "http://kick.com/airodonack/videos/01a169a1");
+  assert.equal(watchUrl(kick, 75), "https://kick.com/airodonack/videos/01a169a1");
+  // Only the scheme: one inside the address stays.
+  const inside = vodOf("other", "x", "http://example.com/?from=http://example.org/");
+  assert.equal(watchUrl(inside, 0), "https://example.com/?from=http%3A%2F%2Fexample.org%2F&t=0");
+});
+
 test("a moment link floors its time to the second and never goes below 0", () => {
   // Decided for 0.7.4: a moment link floors its time to the second (platform.ts `watchUrl`).
   const youtube = vodOf("youtube", "noa29qsTc4g", "https://www.youtube.com/watch?v=noa29qsTc4g");

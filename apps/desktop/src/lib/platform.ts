@@ -148,6 +148,11 @@ export function playbackHint(): string {
  *  Kick's (none is documented; it ignores one), which open at the start. */
 export const linksHaveTime = (platform: string) => platform !== "kick";
 
+/** `url`, a site's own, over https: the app opens no other links
+ *  (capabilities/default.json), and a VOD added by an http one has that for
+ *  its address. */
+const overHttps = (url: string) => url.replace(/^http:/i, "https:");
+
 /** Link to the VOD on its own site, at `time` (where its links can say one,
  *  `linksHaveTime`). povs.ts `povUrl` builds another stream's the same way. */
 export function watchUrl(vod: Vod, time: number): string {
@@ -157,12 +162,12 @@ export function watchUrl(vod: Vod, time: number): string {
       return `https://www.youtube.com/watch?v=${encodeURIComponent(vod.platform_id)}&t=${t}s`;
     case "twitch":
       // A clip's page has no time to start from.
-      if (isTwitchClip(vod)) return vod.url;
+      if (isTwitchClip(vod)) return overHttps(vod.url);
       return `https://www.twitch.tv/videos/${twitchId(vod)}?t=${twitchTime(t)}`;
     case "kick":
-      return vod.url;
+      return overHttps(vod.url);
     default: {
-      const url = new URL(vod.url);
+      const url = new URL(overHttps(vod.url));
       url.searchParams.set("t", String(t));
       return url.toString();
     }

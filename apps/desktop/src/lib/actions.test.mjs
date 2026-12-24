@@ -10,7 +10,10 @@ import { beforeEach, test } from "node:test";
 
 const fakes = {
   "@tauri-apps/plugin-clipboard-manager": `export const writeText = async (text) => void globalThis.fake.copied.push(text);`,
-  "@tauri-apps/plugin-opener": `export const openUrl = async (url) => void globalThis.fake.opened.push(url);`,
+  "@tauri-apps/plugin-opener": `export const openUrl = async (url) => {
+      if (globalThis.fake.refuses) throw globalThis.fake.refuses;
+      globalThis.fake.opened.push(url);
+    };`,
   "./api": `export const api = { removal: async (vods, edits) => globalThis.fake.removal(vods, edits) };`,
   "./ask": `export const ask = async (text, yes, cancel) => (globalThis.fake.asked.push([text, yes, cancel]), globalThis.fake.answer === yes);
     export const choose = async (text, yes, no, cancel) =>
@@ -41,6 +44,8 @@ const fake = {
   copied: [],
   /** @type {string[]} */
   opened: [],
+  /** Why the system opens no link, if it doesn't. */
+  refuses: /** @type {string | null} */ (null),
   /** The VOD open and its playhead. */
   cuts: { vodId: /** @type {number | null} */ (null), now: 0 },
   /** What removing takes and leaves, as the app says (crates/core `sources::Removal`).
@@ -63,6 +68,7 @@ const { actionsFor, removeEntries } = await import("./actions.ts");
 beforeEach(() => {
   fake.copied = [];
   fake.opened = [];
+  fake.refuses = null;
   Object.assign(fake.cuts, { vodId: null, now: 0 });
   Object.assign(fake, { pieces: {}, asked: [], answer: null, removed: [], errors: [] });
 });
@@ -124,6 +130,21 @@ test("a link that can't say a time doesn't promise the moment", async () => {
   const clip = vod(1, { platform: "twitch", platform_id: "FunnySlug", url: "https://clips.twitch.tv/FunnySlug" });
   assert.deepEqual(await links({ kind: "vod", vod: kick }), { label: "Copy link", copied: kick.url, opened: kick.url });
   assert.deepEqual(await links({ kind: "vod", vod: clip }), { label: "Copy link", copied: clip.url, opened: clip.url });
+});
+
+test("a VOD added by an http link opens on its site", async () => {
+  // The app may open https links alone (capabilities/default.json), so this one did nothing.
+  const other = vod(1, { platform: "vimeo", platform_id: "76979871", url: "http://vimeo.com/76979871" });
+  const { opened } = await links({ kind: "vod", vod: other });
+  assert.equal(opened, "https://vimeo.com/76979871?t=0");
+});
+
+test("a link that can't be opened says so", async () => {
+  // A computer with nothing to open links with: the plugin's own words.
+  fake.refuses = "No such file or directory (os error 2)";
+  await links({ kind: "vod", vod: vod(1) });
+  await new Promise((r) => setTimeout(r));
+  assert.deepEqual(fake.errors, ["Couldn't open the link: No such file or directory (os error 2)"]);
 });
 
 test("Remove on a row picked with others says how many, and removes them all", () => {

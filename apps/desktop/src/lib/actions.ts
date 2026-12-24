@@ -96,7 +96,8 @@ export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
     if (vod.source_path === null) {
       const site = siteName(vod);
       const href = watchUrl(vod, at);
-      out.push({ id: "open", label: `Open on ${site}`, icon: "external", href, run: () => openUrl(href) });
+      const open = () => openUrl(href).catch((e) => toast.error(`Couldn't open the link: ${e}`));
+      out.push({ id: "open", label: `Open on ${site}`, icon: "external", href, run: open });
       out.push({
         id: "copy",
         // Some links can't say a time (Kick's, a Twitch clip's).
