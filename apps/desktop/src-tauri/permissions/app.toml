@@ -135,6 +135,7 @@ permissions = [
   "allow-thumbnail",
   "allow-library-order",
   "allow-reorder-library",
+  "allow-removal",
   "allow-delete-vod",
   "allow-retry-vod",
   "allow-pause-vod",

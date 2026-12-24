@@ -764,6 +764,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         thumbnails::thumbnail,
         vods::library_order,
         vods::reorder_library,
+        vods::removal,
         vods::delete_vod,
         vods::retry_vod,
         vods::pause_vod,

@@ -14,9 +14,9 @@ import { ask, choose } from "./ask";
 import { cuts } from "./cuts.svelte";
 import { edits } from "./edits.svelte";
 import type { MenuItem } from "./Menu.svelte";
-import { chaptersText, listed, siteName, watchUrl } from "./platform";
+import { chaptersText, siteName, watchUrl } from "./platform";
 import { DELETE, REMOVE, removeVod } from "./removal.svelte";
-import { count } from "./selection.svelte";
+import { removeQuestion } from "./removeWords";
 import { toast } from "./toasts.svelte";
 
 /** What the actions are of. A VOD's link is to `at` seconds in: if not given,
@@ -130,54 +130,23 @@ export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
 }
 
 /**
- * Asks whether to remove `vods` and delete `gone` (edits), naming one by its
- * title and several by how many: a VOD's transcript is erased and its clips
- * leave; an edit is deleted with its video. A VOD that edits staying use can
- * keep its video for them or have it deleted, all but the stretches they
- * use. What was answered, or null if nothing's to go.
+ * Asks whether to remove `vods` and delete `gone` (edits), saying what goes
+ * and what stays (removeWords.ts). VODs that something staying uses can
+ * keep their videos for it or have them deleted, all but the stretches it
+ * uses. What was answered, or null if nothing's to go.
  */
 export async function confirmRemove(vods: Vod[], gone: Edit[]): Promise<{ deleteVideo: boolean } | null> {
   if (!vods.length && !gone.length) return null;
-  const one = vods.length + gone.length === 1;
-  const videos = gone.some((e) => e.file_path);
-  if (!vods.length) {
-    const sure = await ask(
-      one
-        ? `Delete the edit “${gone[0].title}”${videos ? " and its video" : ""}?`
-        : `Delete ${count([[gone.length, "edit", "edits"]])}${videos ? " and their videos" : ""}?`,
-      "Delete",
-      "Keep",
-    );
-    return sure ? { deleteVideo: false } : null;
-  }
-  const what = one
-    ? `“${vods[0].title}”`
-    : count([
-        [vods.length, "VOD", "VODs"],
-        [gone.length, "edit", "edits"],
-      ]);
-  const single = vods.length === 1;
-  const their = single ? "its" : "their";
-  const vodText = ` ${one ? "Its transcript" : single ? "The VOD's transcript" : "The VODs' transcripts"}, ${their} clips and any downloaded audio or video are erased from this computer, except clip files you dragged into other apps.`;
-  const editText = gone.length
-    ? ` ${gone.length === 1 ? "The edit is" : "The edits are"} deleted${videos ? `, with ${gone.length === 1 ? "its video" : "their videos"}` : ""}.`
-    : "";
-  // Edits staying that use a VOD going: its video can stay for them, or go.
-  const using = [
-    ...new Set(vods.flatMap((v) => edits.forVod(v.id).filter((e) => !gone.some((g) => g.id === e.id)))),
-  ].map((e) => `“${e.title}”`);
-  if (!using.length)
-    return (await ask(`Remove ${what}?${vodText}${editText}`, "Remove", "Keep")) ? { deleteVideo: false } : null;
-  const whose = single ? "Its" : "Their";
-  const answer = await choose(
-    `Remove ${what}? ${whose} clips are deleted, except files you dragged into other apps, and transcribing ${single ? "it" : "them"} stops.${editText} ` +
-      `${whose} pieces in ${listed(using)} stay. ` +
-      `${REMOVE} keeps ${single ? "its video and transcript" : "their videos and transcripts"}. ` +
-      `${DELETE} keeps only what ${using.length === 1 ? "the edit uses" : "the edits use"}.`,
-    REMOVE,
-    DELETE,
-    "Keep",
-  );
+  const removal = await api
+    .removal(
+      vods.map((v) => v.id),
+      gone.map((e) => e.id),
+    )
+    .catch((e) => (toast.error(`Couldn't tell what removing would take: ${e}`), null));
+  if (!removal) return null;
+  const { text, keeps } = removeQuestion(vods, gone, removal);
+  if (!keeps) return (await ask(text, vods.length ? "Remove" : "Delete", "Keep")) ? { deleteVideo: false } : null;
+  const answer = await choose(text, REMOVE, DELETE, "Keep");
   return answer ? { deleteVideo: answer === DELETE } : null;
 }
 

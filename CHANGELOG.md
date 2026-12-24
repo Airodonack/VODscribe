@@ -291,6 +291,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - The Windows uninstaller says what goes. Its box called your library, clips and downloaded videos just the application data.
   - Handing out clips follows no links. A clip dragged out or shown in its folder could be written outside the library, through a link in it.
   - Remove says its clips are deleted. It said their files stayed in your Videos folder.
+  - Remove says when clips use a VOD. One used only by a clip in an edit's clip bar was said to be erased, though its video stayed.
+  - Deleting an edit names its clips too. They went with it unsaid, as did what was kept for it of a removed VOD.
   - Edits keep downloading removed VODs' footage. Removing a VOD stopped it, even what an edit still used, until the edit was opened again.
   - Failed footage isn't fetched without end. An edit kept asking for a video its site refused, or one on a drive that's away, for as long as it was open. It now asks again when it's opened again.
   - Undo no longer loses kept stretches. An edit undone after its VOD was removed with its video plays what was kept, not nothing.

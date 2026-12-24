@@ -98,7 +98,7 @@ export default {
     if (
       !question.includes(`Remove “${vod.title}”?`) ||
       !question.includes(
-        "transcript, its clips and any downloaded audio or video are erased from this computer, except clip files you dragged into other apps.",
+        "transcript and its clips are erased from this computer, except clip files you dragged into other apps or showed in their folder. The file you added stays where it is.",
       )
     )
       throw new Error(`Remove asked: ${question}`);

@@ -1,5 +1,6 @@
 // What can be done with a VOD or an edit (actions.ts): the actions a row's
-// menu and the player's header list, and where a VOD's link goes. The app,
+// menu and the player's header list, where a VOD's link goes, and what's
+// asked before VODs are removed and edits deleted (removeWords.ts). The app,
 // the questions and the stores of what's open are faked (globalThis.fake);
 // the sites' links are the real ones (platform.ts).
 // node --test apps/desktop/src/lib/actions.test.mjs
@@ -10,21 +11,25 @@ import { beforeEach, test } from "node:test";
 const fakes = {
   "@tauri-apps/plugin-clipboard-manager": `export const writeText = async (text) => void globalThis.fake.copied.push(text);`,
   "@tauri-apps/plugin-opener": `export const openUrl = async (url) => void globalThis.fake.opened.push(url);`,
-  "./api": `export const api = {};`,
-  "./ask": `export const ask = async () => false;
-    export const choose = async () => null;`,
+  "./api": `export const api = { removal: async (vods, edits) => globalThis.fake.removal(vods, edits) };`,
+  "./ask": `export const ask = async (text, yes, cancel) => (globalThis.fake.asked.push([text, yes, cancel]), globalThis.fake.answer === yes);
+    export const choose = async (text, yes, no, cancel) =>
+      (globalThis.fake.asked.push([text, yes, no, cancel]), globalThis.fake.answer);`,
   "./cuts.svelte": `export const cuts = globalThis.fake.cuts;`,
-  "./edits.svelte": `export const edits = { forVod: () => [] };`,
-  "./removal.svelte": `export const REMOVE = "Remove";
+  "./edits.svelte": `export const edits = {
+      forVod: (id) => globalThis.fake.pieces[id] ?? [],
+      remove: async (id) => void globalThis.fake.removed.push("edit " + id),
+    };`,
+  "./removal.svelte": `export const REMOVE = "Remove from the library";
     export const DELETE = "Remove and delete the video";
-    export const removeVod = async () => {};`,
-  "./selection.svelte": `export const count = (parts) => parts.map(([n, one, many]) => n + " " + (n === 1 ? one : many)).join(" and ");`,
-  "./toasts.svelte": `export const toast = { show: () => {}, error: () => {} };`,
+    export const removeVod = async (vod, video) => void globalThis.fake.removed.push((video ? "with its video " : "") + vod.id);`,
+  "./selection.svelte": `export const count = (parts) => parts.filter(([n]) => n > 0).map(([n, one, many]) => n + " " + (n === 1 ? one : many)).join(" and ");`,
+  "./toasts.svelte": `export const toast = { show: () => {}, error: (text) => void globalThis.fake.errors.push(text) };`,
 };
 const hooks = `
 const fakes = ${JSON.stringify(fakes)};
 export async function resolve(specifier, context, next) {
-  if (context.parentURL?.endsWith("/actions.ts") && fakes[specifier])
+  if (/\\/(actions|removeWords)\\.ts$/.test(context.parentURL ?? "") && fakes[specifier])
     return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
   if (/^\\.\\/\\w+$/.test(specifier) && context.parentURL?.startsWith("file:")) return next(specifier + ".ts", context);
   return next(specifier, context);
@@ -38,14 +43,28 @@ const fake = {
   opened: [],
   /** The VOD open and its playhead. */
   cuts: { vodId: /** @type {number | null} */ (null), now: 0 },
+  /** What removing takes and leaves, as the app says (crates/core `sources::Removal`).
+   *  @type {(vods: number[], edits: number[]) => object} */
+  removal: () => ({}),
+  /** The edits with pieces of each VOD in their timelines. @type {Record<number, object[]>} */
+  pieces: {},
+  /** What was asked: its words and its buttons. @type {string[][]} */
+  asked: [],
+  /** The button pressed. @type {string | null} */
+  answer: null,
+  /** What was removed, in order. @type {string[]} */
+  removed: [],
+  /** @type {string[]} */
+  errors: [],
 };
 Object.assign(globalThis, { fake });
-const { actionsFor } = await import("./actions.ts");
+const { actionsFor, removeEntries } = await import("./actions.ts");
 
 beforeEach(() => {
   fake.copied = [];
   fake.opened = [];
   Object.assign(fake.cuts, { vodId: null, now: 0 });
+  Object.assign(fake, { pieces: {}, asked: [], answer: null, removed: [], errors: [] });
 });
 
 /** VOD `id` of a site, as far as its actions read it. @param {number} id @param {object} [more] */
@@ -131,4 +150,146 @@ test("an edit's menu shows its video, one from before a render that failed too",
   assert.equal(shows({ status: "error", file_path: "best-of.mp4" }), true, "couldn't be rendered again");
   assert.equal(shows({ status: "error", file_path: null }), false, "never rendered");
   assert.equal(shows({ status: "cutting", file_path: "best-of.mp4" }), false, "being rendered");
+});
+
+const KEEP = "Keep";
+const REMOVE = "Remove from the library";
+const DELETE = "Remove and delete the video";
+const BEST = { title: "Best of", edit: true };
+
+/** Edit `id`, rendered or not. @param {number} id @param {string} title @param {string | null} [file] */
+const edit = (id, title, file = null) => /** @type {any} */ ({ id, title, status: "ready", file_path: file });
+
+/** Presses Remove on `vods` and `gone` (edits), the app saying what uses each
+ *  VOD (`users`), which were received, and `more` of the edits: what's asked.
+ *  @param {any[]} vods @param {any[]} gone
+ *  @param {{ users?: Record<number, object[]>, received?: number[], more?: object }} [of] */
+async function asked(vods, gone, { users = {}, received = [], more = {} } = {}) {
+  fake.removal = (ids) => ({
+    vods: ids.map((id) => ({ id, received: received.includes(id), users: users[id] ?? [] })),
+    clips: 0,
+    handed_out: false,
+    kept: [],
+    ...more,
+  });
+  await removeEntries(vods, gone);
+  return fake.asked.at(-1) ?? [];
+}
+
+/** A file the user added. @param {number} id */
+const added = (id) => vod(id, { platform: "local", source_path: `/home/me/${id}.mp4` });
+
+test("Removing several VODs, some in an edit, says which are erased whichever way it's answered", async () => {
+  fake.pieces = { 1: [edit(5, "Best of")] };
+  fake.answer = REMOVE;
+  assert.deepEqual(await asked([vod(1), vod(2)], [], { users: { 1: [BEST] } }), [
+    "Remove 2 VODs? Their clips are deleted, except files you dragged into other apps or showed in their folder, " +
+      "and transcribing them stops. “VOD 1” has pieces in “Best of”, which stay. " +
+      "Remove from the library keeps its video and transcript. " +
+      "Remove and delete the video keeps only what the edit uses. " +
+      "Nothing uses “VOD 2”: its transcript and any downloaded audio or video are erased either way.",
+    REMOVE,
+    DELETE,
+    KEEP,
+  ]);
+  assert.deepEqual(fake.removed, ["1", "2"]);
+});
+
+test("a mixed pick's received videos are erased, and files added from this computer stay", async () => {
+  const [text] = await asked([vod(1), vod(2), added(3), added(4), vod(5)], [], {
+    users: { 1: [BEST], 5: [BEST, { title: "Highlights", edit: true }] },
+    received: [3],
+  });
+  assert.match(text, /“VOD 1” and “VOD 5” have pieces in “Best of” and “Highlights”, which stay\. /);
+  assert.match(text, /keeps their videos and transcripts\. .* keeps only what the edits use\. /);
+  assert.ok(
+    text.endsWith(
+      "Nothing uses “VOD 2”, “VOD 3” and “VOD 4”: their transcripts, any downloaded audio or video and the video " +
+        "received from another app are erased either way. The file you added stays where it is.",
+    ),
+    text,
+  );
+});
+
+test("a VOD only a clip in an edit's clip bar uses can be kept for it", async () => {
+  fake.answer = DELETE;
+  const [text, ...buttons] = await asked([vod(1)], [], { users: { 1: [BEST] } });
+  assert.equal(
+    text,
+    "Remove “VOD 1”? Its clips are deleted, except files you dragged into other apps or showed in their folder, and " +
+      "transcribing it stops. Its pieces in “Best of” stay. Remove from the library keeps its video and transcript. " +
+      "Remove and delete the video keeps only what the edit uses.",
+  );
+  assert.deepEqual(buttons, [REMOVE, DELETE, KEEP]);
+  assert.deepEqual(fake.removed, ["with its video 1"]);
+});
+
+test("a VOD removed says what was kept of another for its clips alone", async () => {
+  const [text] = await asked([vod(1)], [], { more: { kept: ["Day 1"] } });
+  assert.match(text, /What was kept of “Day 1” is erased too\./);
+});
+
+test("a VOD another VOD's clips use can be kept for them", async () => {
+  const users = [BEST, { title: "Day 2", edit: false }];
+  const [text] = await asked([vod(1)], [], { users: { 1: users } });
+  assert.match(text, /Its pieces in “Best of” and the clips of “Day 2” stay\. .* keeps only what they use\.$/);
+});
+
+test("VODs nothing uses are erased, by what each is", async () => {
+  const except =
+    "are erased from this computer, except clip files you dragged into other apps or showed in their folder.";
+  assert.deepEqual(await asked([vod(1)], []), [
+    `Remove “VOD 1”? Its transcript, its clips and any downloaded audio or video ${except}`,
+    "Remove",
+    KEEP,
+  ]);
+  const [received] = await asked([added(1)], [], { received: [1] });
+  assert.equal(received, `Remove “VOD 1”? Its transcript, its clips and the video received from another app ${except}`);
+  const [own] = await asked([added(1)], []);
+  assert.equal(own, `Remove “VOD 1”? Its transcript and its clips ${except} The file you added stays where it is.`);
+  const [several] = await asked([vod(1), added(2), added(3)], []);
+  assert.equal(
+    several,
+    `Remove 3 VODs? The VODs' transcripts, their clips and any downloaded audio or video ${except} ` +
+      "The files you added stay where they are.",
+  );
+  assert.deepEqual(fake.removed, [], "removed without a yes");
+});
+
+test("deleting edits says what goes with them", async () => {
+  assert.deepEqual(await asked([], [edit(5, "Best of")]), ["Delete the edit “Best of”?", "Delete", KEEP]);
+  assert.equal((await asked([], [edit(5, "Best of", "/e.mp4")]))[0], "Delete the edit “Best of” and its video?");
+  const more = { clips: 3, handed_out: true, kept: ["Day 1"] };
+  assert.equal(
+    (await asked([], [edit(5, "Best of", "/e.mp4")], { more }))[0],
+    "Delete the edit “Best of”, its video and the 3 clips in its clip bar? What was kept of “Day 1” is erased too. " +
+      "Files you dragged into other apps or showed in their folder stay.",
+  );
+  assert.equal(
+    (await asked([], [edit(5, "a", "/a.mp4"), edit(6, "b")], { more: { clips: 1 } }))[0],
+    "Delete 2 edits, their videos and the clip in their clip bars?",
+  );
+  fake.answer = "Remove";
+  const [text] = await asked([vod(1)], [edit(5, "Best of", "/e.mp4")], { more: { clips: 1 } });
+  assert.equal(
+    text,
+    "Remove 1 VOD and 1 edit? The VOD's transcript, its clips and any downloaded audio or video are erased from this " +
+      "computer, except clip files you dragged into other apps or showed in their folder. The edit is deleted, with " +
+      "its video and the clip in its clip bar.",
+  );
+  assert.deepEqual(fake.removed, ["edit 5", "1"]);
+});
+
+test("a long pick names two of what it says and how many more", async () => {
+  const vods = [1, 2, 3, 4, 5, 6].map((id) => vod(id));
+  const [text] = await asked(vods, [], { users: { 1: [BEST], 2: [BEST] } });
+  assert.match(text, /“VOD 1” and “VOD 2” have .* Nothing uses “VOD 3”, “VOD 4” and 2 more: their transcripts /);
+});
+
+test("nothing is asked or removed when the app can't say what would go", async () => {
+  fake.answer = "Remove";
+  fake.removal = () => Promise.reject("The library is busy.");
+  assert.equal(await removeEntries([vod(1)], []), false);
+  assert.deepEqual([fake.asked, fake.removed], [[], []]);
+  assert.deepEqual(fake.errors, ["Couldn't tell what removing would take: The library is busy."]);
 });

@@ -440,6 +440,19 @@ export interface Edit {
   ranges: { vod_id: number; start: number; end: number }[];
 }
 
+/** What removing VODs and deleting edits, together, takes and leaves (crates/core `sources::Removal`). */
+export interface Removal {
+  /** Each VOD going: whether its video is the copy another app gave VODscribe, and what stays that uses it
+   *  (an edit; or else a VOD, by a clip in its clip bar). */
+  vods: { id: number; received: boolean; users: { title: string; edit: boolean }[] }[];
+  /** How many clips are in the clip bars of the edits going. */
+  clips: number;
+  /** Whether a file of those edits or clips was dragged out, or shown in its folder: it stays. */
+  handed_out: boolean;
+  /** The titles of the VODs removed before that only what's going uses: what was kept of them is erased. */
+  kept: string[];
+}
+
 /** A piece of an edit: `start`..`end` of its VOD; its own, copied from a clip
  *  or the timeline (crates/core `edits::EditPiece`). */
 export interface EditPiece {
@@ -1021,6 +1034,8 @@ export const api = {
   listVods: () => invoke<Vod[]>("list_vods"),
   libraryOrder: () => invoke<LibraryItem[]>("library_order"),
   reorderLibrary: (items: LibraryItem[]) => invoke<void>("reorder_library", { items }),
+  /** What removing VODs `vods` and deleting edits `edits`, together, takes and leaves. */
+  removal: (vods: number[], edits: number[]) => invoke<Removal>("removal", { vods, edits }),
   /** Takes a VOD out of the library; with `deleteVideo`, erases it now, first keeping the stretches edits
    *  use, or not (`anyway`: those pieces become holes). If they can't be kept, nothing is removed and
    *  the answer is why; otherwise null. */

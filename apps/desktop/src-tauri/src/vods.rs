@@ -15,6 +15,7 @@ use vodscribe_core::db::{Db, SearchFilter, SearchHit, Status, VideoLeft, Vod, gi
 use vodscribe_core::edits::LibraryItem;
 use vodscribe_core::query::QueryInfo;
 use vodscribe_core::search::AuthorSuggestion;
+use vodscribe_core::sources::Removal;
 use vodscribe_core::stretches::{self, Stretch};
 use vodscribe_core::{Paths, clips, fetch, local, pipeline, thumbs, tools};
 
@@ -447,6 +448,13 @@ async fn erase_in_parts(
     .await
     .map_err(err)?
     .map_err(err)
+}
+
+/// What removing VODs `vods` and deleting edits `edits`, together, takes and
+/// leaves: the page says it as it asks (`delete_vod`, `edits::delete_edit`).
+#[tauri::command]
+pub(crate) async fn removal(state: State<'_, AppState>, vods: Vec<i64>, edits: Vec<i64>) -> CmdResult<Removal> {
+    state.db.lock().unwrap().removal(&vods, &edits).map_err(err)
 }
 
 /// The stretches of VOD `id` (its seconds) that clips other than its own and

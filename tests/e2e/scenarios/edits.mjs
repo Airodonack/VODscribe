@@ -1140,7 +1140,7 @@ export default {
     );
     if (
       !removing.includes(
-        "Its clips are deleted, except files you dragged into other apps, and transcribing it stops.",
+        "Its clips are deleted, except files you dragged into other apps or showed in their folder, and transcribing it stops.",
       ) ||
       !removing.includes(`Its pieces in “${NAME}” stay`)
     )

@@ -134,6 +134,29 @@ fn keep_video(app: &TestApp, id: i64) {
     eventually("its video kept", || app.db().vod(id).unwrap().is_some_and(|v| v.media));
 }
 
+/// Before VODs are removed, the page is told of each what uses it and stays,
+/// and whether its video is the copy the app received (vods.rs `removal`):
+/// the only ones it can say are kept are those something uses.
+#[test]
+fn a_removal_says_which_vods_something_uses_and_which_were_received() {
+    let app = TestApp::new();
+    let (used, added) = (a_site_vod(&app), app.add_video_file("Day 2.mp4", 60.0));
+    an_edit(&app, used.id, 10.0, 20.0);
+    let mut file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
+    file.give(&Media::video(60.0).to_bytes()).unwrap();
+    file.whole();
+    eventually("the file received in the library", || listed(&app).len() == 3);
+    let received = listed(&app).into_iter().find(|id| ![used.id, added.id].contains(id)).unwrap();
+    let going = app.invoke("removal", json!({ "vods": [used.id, added.id, received], "edits": [] })).unwrap();
+    let said: Vec<_> = going["vods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["id"].as_i64().unwrap(), v["received"] == true, v["users"].as_array().unwrap().len()))
+        .collect();
+    assert_eq!(said, [(used.id, false, 1), (added.id, false, 0), (received, true, 0)]);
+}
+
 /// A removed VOD leaves the library's list, and the page hears it went
 /// (vods.rs `delete_vod`: "Takes VOD `id` out of the library's list";
 /// vods.rs the `vod-removed` the page is sent).

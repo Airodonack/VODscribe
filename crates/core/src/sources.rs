@@ -8,13 +8,96 @@
 
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
 
 use crate::db::{CHAT_COLUMNS, Db, SEGMENT_COLUMNS, now};
 use crate::edits::{PIECE_COLUMNS, PieceRow, marks_in_pieces, piece_from_row};
 use crate::time::Flicks;
 use crate::transcript::{Word, text_of};
 
+/// What removing VODs and deleting edits, together, takes and leaves, for
+/// the question asked first (`Db::removal`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Removal {
+    /// Each VOD going, in the order asked.
+    pub vods: Vec<Removed>,
+    /// How many clips are in the clip bars of the edits going.
+    pub clips: usize,
+    /// Whether another app was given a file of those edits or clips, or it
+    /// was shown in its folder: those files stay.
+    pub handed_out: bool,
+    /// The titles of the VODs removed before that nothing else uses: what
+    /// was kept of them is erased too.
+    pub kept: Vec<String>,
+}
+
+/// A VOD going, in a `Removal`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Removed {
+    pub id: i64,
+    /// Its video is the app's own copy of one another app gave it
+    /// (`library::received_file`), erased with it.
+    pub received: bool,
+    /// What stays and has pieces of it, so it's kept: as `Db::uses` counts
+    /// them, the clips in a clip bar too.
+    pub users: Vec<User>,
+}
+
+/// Something in the library's list with pieces of a VOD that's going.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct User {
+    pub title: String,
+    /// An edit; else a VOD, a clip in whose clip bar has the pieces.
+    pub edit: bool,
+}
+
 impl Db {
+    /// What removing VODs `vods` and deleting edits `edits` takes and leaves.
+    pub fn removal(&self, vods: &[i64], edits: &[i64]) -> Result<Removal> {
+        let (vods_going, edits_going) = (serde_json::to_string(vods)?, serde_json::to_string(edits)?);
+        // Whether an entry of the library's list is going: an edit, or a
+        // VOD's own clip.
+        let going = |entry: &str| {
+            format!(
+                "({entry}.id IN (SELECT value FROM json_each(?1))
+                  OR {entry}.whole_of IN (SELECT value FROM json_each(?2)))"
+            )
+        };
+        // The entry each piece is in: its clip, or the one whose clip bar that's in.
+        const OWNERS: &str = "items i JOIN clips c ON c.id = i.clip_id JOIN clips o ON o.id = coalesce(c.bar_of, c.id)";
+        let mut users = self.conn.prepare(&format!(
+            "SELECT DISTINCT coalesce(v.title, o.title), o.whole_of IS NULL, o.position, o.id
+             FROM {OWNERS} LEFT JOIN vods v ON v.id = o.whole_of
+             WHERE i.kind = 'piece' AND i.vod_id = ?3 AND {} IS NOT 1 ORDER BY o.position, o.id",
+            going("o")
+        ))?;
+        let mut removed = Vec::new();
+        for &id in vods {
+            let Some(vod) = self.vod(id)? else { continue };
+            let received = crate::library::received_file(self.files(), &vod).is_some();
+            let users = users
+                .query_map(params![edits_going, vods_going, id], |r| Ok(User { title: r.get(0)?, edit: r.get(1)? }))?
+                .collect::<rusqlite::Result<_>>()?;
+            removed.push(Removed { id, received, users });
+        }
+        let (clips, handed_out) = self.conn.query_row(
+            "SELECT count(*) FILTER (WHERE c.bar_of IS NOT NULL AND c.shown), coalesce(max(r.handed_out), 0) > 0
+             FROM clips c LEFT JOIN renders r ON r.clip_id = c.id
+             WHERE coalesce(c.bar_of, c.id) IN (SELECT value FROM json_each(?1))",
+            [&edits_going],
+            |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)),
+        )?;
+        let mut kept = self.conn.prepare(&format!(
+            "SELECT title FROM vods v
+             WHERE gone = 0 AND pieces > 0 AND NOT EXISTS (SELECT 1 FROM clips WHERE whole_of = v.id)
+               AND NOT EXISTS (SELECT 1 FROM {OWNERS} WHERE i.kind = 'piece' AND i.vod_id = v.id AND {} IS NOT 1)
+             GROUP BY title ORDER BY min(v.id)",
+            going("o")
+        ))?;
+        let kept = kept.query_map([edits_going, vods_going], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Removal { vods: removed, clips, handed_out, kept })
+    }
+
     /// The pieces of VOD `vod_id` in clips other than its own and its clip
     /// bar's: what removing it leaves, to realize.
     pub fn pieces_using(&self, vod_id: i64) -> Result<Vec<PieceRow>> {
@@ -291,6 +374,77 @@ mod tests {
         assert!(created && new.id != old && !new.media, "added anew");
         assert_eq!(db.video_left(old).unwrap(), Some(crate::db::VideoLeft::Deleting("mp4".into())));
         assert_eq!(db.unused_sources().unwrap(), [old], "erased at the next start");
+    }
+
+    /// `db`'s removal of `vods` and `edits`: each VOD's users, as (title,
+    /// whether it's an edit).
+    fn users(db: &Db, vods: &[i64], edits: &[i64]) -> Vec<Vec<(String, bool)>> {
+        let going = db.removal(vods, edits).unwrap();
+        assert_eq!(going.vods.iter().map(|v| v.id).collect::<Vec<_>>(), vods);
+        going.vods.into_iter().map(|v| v.users.into_iter().map(|u| (u.title, u.edit)).collect()).collect()
+    }
+
+    /// Each VOD going says what stays that uses it (`Removed::users`: "as
+    /// `Db::uses` counts them, the clips in a clip bar too"): an edit with a
+    /// piece of it, one with only a clip of it in its clip bar, and a VOD
+    /// with a clip that has a piece of it; not its own clip bar.
+    #[test]
+    fn a_removal_names_all_that_uses_each_vod() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let [cut, barred, lent, alone] =
+            ["cut", "barred", "lent", "alone"].map(|id| db.add_vod(&info(id)).unwrap().0.id);
+        let best = db.add_edit("Best of").unwrap().id;
+        db.add_piece(best, cut, (1.0, 2.0), "p", None).unwrap();
+        // In the edit's clip bar only: the piece it was made of is gone.
+        let bar = db.add_edit("Bar").unwrap().id;
+        db.add_piece(bar, barred, (1.0, 3.0), "p", None).unwrap();
+        db.add_edit_clip(bar, 0.0, 1.0, "c", true).unwrap();
+        db.remove_piece(db.piece_rows(bar).unwrap()[0].id).unwrap();
+        // On another VOD's clip bar, and its own.
+        let clip = db.add_clip(alone, 1.0, 2.0, "c", true).unwrap().id;
+        db.add_piece(clip, lent, (1.0, 2.0), "p", None).unwrap();
+        db.add_clip(lent, 1.0, 2.0, "c", true).unwrap();
+
+        let edit = |title: &str| vec![(title.to_string(), true)];
+        assert_eq!(
+            users(&db, &[cut, barred, lent, alone], &[]),
+            [edit("Best of"), edit("Bar"), Vec::new(), Vec::new()],
+            "with all of them going, only the edits stay"
+        );
+        assert_eq!(users(&db, &[lent], &[]), [[("VOD alone".to_string(), false)]]);
+        assert!(users(&db, &[cut], &[best])[0].is_empty(), "an edit going keeps nothing");
+        for vod in [cut, barred, lent] {
+            db.remove_entry(vod).unwrap();
+            assert!(db.uses(vod).unwrap() > 0, "VOD {vod}, used, would be erased");
+        }
+    }
+
+    /// Edits going say how many clips are in their clip bars, whether a file
+    /// of theirs was handed out, and which VODs removed before are erased
+    /// with them: those only they use (`Removal`).
+    #[test]
+    fn a_removal_of_edits_says_what_goes_with_them() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let [old, shared] = ["old", "shared"].map(|id| db.add_vod(&info(id)).unwrap().0.id);
+        let [one, other] = ["One", "Other"].map(|title| db.add_edit(title).unwrap().id);
+        for (edit, vod) in [(one, old), (one, shared), (other, shared)] {
+            db.add_piece(edit, vod, (1.0, 5.0), "p", None).unwrap();
+        }
+        let clip = db.add_edit_clip(one, 0.0, 1.0, "c", true).unwrap().id;
+        // Only dragged out, it isn't in the bar.
+        db.add_edit_clip(one, 1.0, 2.0, "c", false).unwrap();
+        let of = |edits: &[i64]| db.removal(&[], edits).unwrap();
+        assert_eq!(of(&[one]), Removal { vods: Vec::new(), clips: 1, handed_out: false, kept: Vec::new() });
+        db.hand_out_clip(clip).unwrap();
+        db.remove_entry(old).unwrap();
+        db.remove_entry(shared).unwrap();
+        let going = of(&[one]);
+        assert_eq!((going.handed_out, going.kept), (true, vec!["VOD old".to_string()]));
+        assert_eq!(of(&[one, other]).kept, ["VOD old", "VOD shared"]);
+        assert_eq!(of(&[other]).kept, Vec::<String>::new());
+        // Its files gone already, nothing was kept of it.
+        db.set_gone(old).unwrap();
+        assert_eq!(of(&[one]).kept, Vec::<String>::new());
     }
 
     /// VOD `vod_id`'s published annotations, imported in version "v1",
