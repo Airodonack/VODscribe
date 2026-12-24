@@ -95,7 +95,7 @@
     {#if error}<p class="error-text" role="alert">{error}</p>{/if}
     <div class="buttons">
       <button onclick={keep} disabled={deleting}>Keep everything</button>
-      {#if listing?.blocked.length}
+      {#if listing?.blocked.length || (error && !listing)}
         <button onclick={show}>Look again</button>
       {:else}
         <button class="danger-outline" onclick={erase} disabled={deleting || !listing || !confirms(typed)}>
