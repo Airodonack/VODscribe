@@ -6,11 +6,11 @@
 //! file's own rate, each stamped with its time in the file; nothing here
 //! knows about edits or the clock.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, bail};
@@ -203,8 +203,8 @@ impl<T> Drop for Stream<T> {
 /// ffmpeg reading `path` from `from` seconds, the stream `map`ped, writing
 /// to its stdout as `output` says; `read` turns what comes down the pipe
 /// into frames until it ends. A picture `turned` by a display matrix (a
-/// phone's upright video) comes out turned, before `output`'s filters. Of
-/// sound, `read` has its stderr too, for `audio::Sound`.
+/// phone's upright video) comes out turned, before `output`'s filters. `read`
+/// has its stderr too, and is to read it: ffmpeg waits when that's full.
 fn start<T: Send + 'static>(
     ffmpeg: &Path,
     path: &Path,
@@ -215,12 +215,12 @@ fn start<T: Send + 'static>(
     read: impl FnOnce(Box<dyn Read + Send>, Option<Box<dyn Read + Send>>, SyncSender<T>) + Send + 'static,
 ) -> Result<Stream<T>> {
     let mut cmd = tools::command(ffmpeg);
-    let (beside, stderr) = if map.starts_with("0:a") {
+    let beside = if map.starts_with("0:a") {
         audio::say_times(&mut cmd);
-        (local::picture_beside(ffmpeg, path), Stdio::piped())
+        local::picture_beside(ffmpeg, path)
     } else {
         cmd.args(["-loglevel", "error"]);
-        (local::sound_beside(ffmpeg, path), Stdio::inherit())
+        local::sound_beside(ffmpeg, path)
     };
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
         .args(["-hide_banner", "-nostdin"])
@@ -235,7 +235,7 @@ fn start<T: Send + 'static>(
         .arg("pipe:1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(stderr);
+        .stderr(Stdio::piped());
     let mut child = tools::spawn(&mut cmd).with_context(|| format!("run {}", tools::shown(ffmpeg)))?;
     let stdout = child.stdout.take().context("ffmpeg's output")?;
     let stderr = child.stderr.take();
@@ -243,6 +243,41 @@ fn start<T: Send + 'static>(
     let reader = std::thread::Builder::new().name("decode".into()).spawn(move || read(stdout, stderr, tx))?;
     let tracked = child.track();
     Ok(Stream { child, frames, _reader: reader, _tracked: tracked })
+}
+
+/// How many of the ffmpegs' messages wait to be written, at most (`say`).
+const UNSAID: usize = 256;
+
+/// Writes `said`, by an ffmpeg, on the app's stderr, from a thread of its own.
+/// A file on a busy disk takes it seconds later, a full pipe that nobody reads
+/// never: an ffmpeg that wrote there itself waited in its decoder, and the
+/// frame a seek asked for with it. Nothing that plays waits for this; past
+/// `UNSAID` messages waiting, the next aren't written.
+fn say(said: Vec<u8>) {
+    static SAY: LazyLock<Option<SyncSender<Vec<u8>>>> = LazyLock::new(|| {
+        let (tx, unsaid) = mpsc::sync_channel::<Vec<u8>>(UNSAID);
+        let write = move || {
+            for said in unsaid {
+                let _ = std::io::stderr().write_all(&said);
+            }
+        };
+        std::thread::Builder::new().name("say".into()).spawn(write).ok().map(|_| tx)
+    });
+    if let Some(tx) = SAY.as_ref().filter(|_| !said.is_empty()) {
+        let _ = tx.try_send(said);
+    }
+}
+
+/// Has each line an ffmpeg writes on its `stderr` said (`say`), till it ends.
+fn pass_on(stderr: impl Read + Send + 'static) {
+    let read = move || {
+        let (mut lines, mut line) = (BufReader::new(stderr), Vec::new());
+        while lines.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
+            say(std::mem::take(&mut line));
+        }
+    };
+    // Without the thread ffmpeg's stderr is closed, and it decodes on.
+    std::thread::Builder::new().name("ffmpeg says".into()).spawn(read).ok();
 }
 
 /// The largest frame side the player decodes to: a GPU texture can be no
@@ -312,7 +347,10 @@ impl Video {
         let output = ["-vf", &filters, "-fps_mode", "cfr", "-r", &rate, "-f", "rawvideo", "-pix_fmt", "yuv420p"];
         #[cfg(feature = "counts")]
         VIDEO_STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        start(&self.ffmpeg, &self.path, seek, turned, "0:v:0", &output, move |mut out, _, tx| {
+        start(&self.ffmpeg, &self.path, seek, turned, "0:v:0", &output, move |mut out, stderr, tx| {
+            if let Some(stderr) = stderr {
+                pass_on(stderr);
+            }
             let (cw, ch) = chroma(width, height);
             let size = width as usize * height as usize + 2 * cw as usize * ch as usize;
             let mut n = 0u64;
@@ -380,12 +418,12 @@ impl Audio {
                 if tx.send(Samples { pts, pcm }).is_err() {
                     return;
                 }
-                let _ = std::io::stderr().write_all(sound.errors().as_bytes());
+                say(sound.errors().into_bytes());
             }
             // The end is told before the last of what ffmpeg says is waited for.
             drop(tx);
             sound.finish();
-            let _ = std::io::stderr().write_all(sound.errors().as_bytes());
+            say(sound.errors().into_bytes());
         })
     }
 }
