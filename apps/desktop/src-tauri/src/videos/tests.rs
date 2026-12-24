@@ -904,6 +904,30 @@ fn a_waiting_download_stopped_is_deleted_with_the_app_going_on() {
     begun.open();
 }
 
+/// So does Stop on a download under way, which deletes what it had as it
+/// ends (videos.rs `Videos::run`: "The library is let go of as it goes (it
+/// can be a big file), its turn kept: transcribing all of it, asked
+/// meanwhile, waits"). A VOD from a site without its own player that doesn't
+/// say how long it is: it downloads whole, into the videos' folder.
+#[test]
+fn a_download_stopped_under_way_is_deleted_with_the_app_going_on() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("rumble", "r", "No length", 0.0);
+    let (halfway, deleting) = (Gate::new(), Gate::new());
+    app.yt_dlp.holds_at(0.5, &halfway);
+    keep(&app, vod.id).unwrap();
+    halfway.reached();
+    app.holds_video_deletes(&deleting);
+    app.invoke("stop_video", json!({ "id": vod.id })).unwrap();
+    deleting.reached();
+    let had = !parts(&app, vod.id).is_empty();
+    checked_then(|| nothing_held_as_it_is_deleted(&app, vod.id), || deleting.open());
+    assert!(had, "nothing of it to delete");
+    assert_eq!(over(&app, vod.id)["error"], Value::Null);
+    assert!(!has_files(&app, vod.id), "left untracked");
+    eventually("its turn over", || turn_to_transcribe(app.handle(), vod.id).is_some());
+}
+
 // The kept videos' folder.
 
 /// Settings › Storage opens the kept videos' folder in the file manager,

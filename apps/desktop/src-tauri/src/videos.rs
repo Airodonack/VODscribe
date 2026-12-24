@@ -135,27 +135,29 @@ impl Videos {
             // end mustn't show as over.
             let done = error.is_none();
             {
-                let db = state.db.lock().unwrap();
+                let mut db = state.db.lock().unwrap();
+                // Stopped: what was downloaded goes, rather than lie unseen in the kept videos.
+                // Unless the app is quitting: left as after a crash, for the
+                // next start to carry on from (`left_unfinished`). The library
+                // is let go of as it goes (it can be a big file), its turn kept:
+                // transcribing all of it, asked meanwhile, waits. So does another
+                // download of it, this one not over yet.
+                if stopped && !db.writes_stopped() && no_ones(&db, id) {
+                    drop(db);
+                    crate::vods::remove_media(&state.db, &state.paths, id);
+                    db = state.db.lock().unwrap();
+                }
                 let again = state.videos.0.is_waiting(|(v, _)| *v == id);
                 // No longer one for the next start to carry on, unless it's
                 // asked for again. A quit's stopped writes keep it asked.
                 if !again {
                     let _ = db.set_video_wanted(id, None);
                 }
-                // Stopped: what was downloaded goes, rather than lie unseen in the kept videos.
-                // Unless the app is quitting: left as after a crash, for the
-                // next start to carry on from (`left_unfinished`). Its turn
-                // ends under the same lock: a transcription canceled before
-                // this look, or after, deletes what's no one's (worker.rs `cancel`).
-                if stopped
-                    && !db.writes_stopped()
-                    && no_ones(&db, id)
-                    && let Err(e) = pipeline::remove_media(&db, &state.paths, id)
-                {
-                    eprintln!("VOD {id}: what was downloaded of its video: {e:#}");
-                }
                 // Failed, or left for another, what it left whole is still its (`begin`).
                 let _ = pipeline::release_media(&db, &state.paths, id);
+                // Left for a transcription, its turn ends in the hold that
+                // found so: canceled before that look, or after, the
+                // transcription deletes what's no one's (worker.rs `cancel`).
                 drop(turn);
                 // Done (the VOD now says it has its video), stopped or failed.
                 // The VOD first: told the download's over while the VOD doesn't
