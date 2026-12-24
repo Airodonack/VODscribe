@@ -3,10 +3,17 @@
 //! asked for (a clip to make, a request to transcribe, a VOD to erase…),
 //! with when it was asked, on one counter across every queue.
 //!
-//! The rows never decide whether a job carries on: each queue finds its own
-//! unfinished work from its own state, as before, and only asks here where
-//! each goes in the line (`Db::in_asked_order`). A row left over, or one
-//! missing (a job an older version asked), costs order at most, never work.
+//! For clips and edits, transcriptions, erasures and kept videos, a row is
+//! only the job's place: the queue finds its unfinished work from its own
+//! state, and asks here where each goes in the line (`Db::in_asked_order`).
+//! A row left over, or one missing (a job an older version asked), costs
+//! order at most, never work.
+//!
+//! For an edit's footage and the GPU add-on, a row is also the only record
+//! that it was asked for: with none, the next start doesn't carry it on
+//! (but footage a quit left downloading: the app's footage.rs
+//! `left_unfinished`). Nothing is lost then: the edit asks for its footage
+//! when it's opened, and an install asked again goes on from what it had.
 
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
@@ -59,8 +66,10 @@ impl Db {
 
     /// `ask`, as each queue saves a job's place: in the transaction (or the
     /// lock's hold) its own state is written in, and a place that can't be
-    /// written is logged, never a reason to fail what was asked; a job
-    /// with no place carries on all the same, after those with one.
+    /// written is logged, never a reason to fail what was asked: the work
+    /// goes on now. After a quit, a job with no place carries on after those
+    /// with one, but for footage and the GPU add-on, which then wait to be
+    /// asked for again (see the module's doc).
     pub fn keep_place(&self, queue: Queue, job: i64) {
         if let Err(e) = self.ask(queue, job) {
             eprintln!("{queue:?} job {job}'s place in its queue, kept for the next start: {e:#}");
