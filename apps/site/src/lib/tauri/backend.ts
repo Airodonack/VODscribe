@@ -37,9 +37,20 @@ interface Indexed {
 
 const library = new Map<"vods" | "demo", Promise<Vod[]>>();
 const transcripts = new Map<number, Promise<Indexed[]>>();
+// What's worked out of a page's VOD is kept by the list it's worked out of, so
+// it goes when the page closes (annotations.ts `closeAnnotations`): a VOD can
+// be hours long, and each time it's opened it's another.
+const pageTranscripts = new WeakMap<Segment[], Promise<Indexed[]>>();
+
+/** What `cached` asks of a Map or a WeakMap. */
+interface Cache<K, T> {
+  get(key: K): Promise<T> | undefined;
+  set(key: K, value: Promise<T>): unknown;
+  delete(key: K): boolean;
+}
 
 /** Remembers `promise` under `key` until it fails, so a failed load is tried again next time. */
-function cached<K, T>(cache: Map<K, Promise<T>>, key: K, load: () => Promise<T>): Promise<T> {
+function cached<K, T>(cache: Cache<K, T>, key: K, load: () => Promise<T>): Promise<T> {
   let p = cache.get(key);
   if (!p) {
     p = load();
@@ -100,24 +111,19 @@ export async function reorder(ids: number[]) {
 }
 
 /** The segments of VOD `vodId`: its page's, or the demo's file of them. */
-function exported(vodId: number): Promise<Segment[]> {
-  const open = annotated();
-  return open?.vod.id === vodId ? Promise.resolve(open.segments) : json<Segment[]>(`/demo/${vodId}.json`);
-}
-
 function segments(vodId: number): Promise<Indexed[]> {
-  return cached(transcripts, vodId, () =>
-    exported(vodId).then((segs) =>
-      segs.map(([text, start, starts, end, speaker], i) => {
-        const words = text.split(" ").map((w, j) => {
-          const at = starts[j] ?? start;
-          return { text: w, start: at, end: at, terms: terms(w) };
-        });
-        // Segment ids only need to be unique and stable within a visit.
-        return { id: vodId * 100_000 + i, start, end: end ?? words.at(-1)?.start ?? start, text, words, speaker };
-      }),
-    ),
-  );
+  const indexed = (segs: Segment[]) =>
+    segs.map(([text, start, starts, end, speaker], i) => {
+      const words = text.split(" ").map((w, j) => {
+        const at = starts[j] ?? start;
+        return { text: w, start: at, end: at, terms: terms(w) };
+      });
+      // Segment ids only need to be unique and stable within a visit.
+      return { id: vodId * 100_000 + i, start, end: end ?? words.at(-1)?.start ?? start, text, words, speaker };
+    });
+  const open = annotated();
+  if (open?.vod.id === vodId) return cached(pageTranscripts, open.segments, async () => indexed(open.segments));
+  return cached(transcripts, vodId, async () => indexed(await json<Segment[]>(`/demo/${vodId}.json`)));
 }
 
 /** A demo VOD's lines: all, or from `from` to before `to` (null: on to the end). The
@@ -226,16 +232,19 @@ export async function chatMatches(vodId: number, lists: string[][]): Promise<[nu
 const LIMIT = 500;
 
 const searchables = new Map<string, Promise<LibraryVod[]>>();
+const pageSearchables = new WeakMap<ChatLine[], Promise<LibraryVod[]>>();
 
 /** The library as the search reads it, in its order: every VOD's speech and chat. */
 async function searchable(): Promise<LibraryVod[]> {
-  const vods = await listVods();
-  // By chat too: a page's VOD's chat can arrive after it's first searched.
-  return cached(searchables, vods.map((v) => `${v.id}:${v.chat}`).join(" "), () =>
+  const read = (vods: Vod[]) =>
     Promise.all(
       vods.map(async (v) => ({ id: v.id, channel: v.channel, lines: await segments(v.id), chat: await chat(v.id) })),
-    ),
-  );
+    );
+  // By its chat: that can arrive after the VOD is first searched.
+  const open = annotated();
+  if (open) return cached(pageSearchables, open.chat, () => read([open.vod]));
+  const vods = await listVods();
+  return cached(searchables, vods.map((v) => v.id).join(" "), () => read(vods));
 }
 
 export async function search(query: string, filter: SearchFilter): Promise<SearchResponse> {
