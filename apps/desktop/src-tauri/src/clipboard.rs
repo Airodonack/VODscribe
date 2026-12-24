@@ -21,7 +21,8 @@
 //! clip itself back on its bar (`unhold`); an undo or redo that takes a clip
 //! off while the last copy has its file, or a clip pasted from it still needs
 //! that, holds it rather than deleting it (`hold_again`), so a redone cut is
-//! held again.
+//! held again. A copy whose text the system's clipboard didn't take is none:
+//! the one before it is still the last (`Clipboard::next`).
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -42,6 +43,10 @@ use crate::{AppState, CmdResult, err};
 #[derive(Default)]
 pub(crate) struct Clipboard {
     items: Vec<Held>,
+    /// What's being copied: in place of `items` once its text is on the
+    /// system's clipboard (`copied_text`). If that can't be written, `items`
+    /// stay, as what the system's clipboard still names, with what's cut.
+    next: Option<Vec<Held>>,
     /// What the page wrote to the system's clipboard for it.
     text: String,
     /// The clips a cut of this copy took off their bar, kept for its
@@ -108,8 +113,8 @@ pub(crate) struct Stretch {
 }
 
 /// Copies `items` (what's selected or picked) as they are now, in their
-/// order, in place of what was copied before. What the page needs to say
-/// so and to write the text (`copied_text`).
+/// order: in place of what was copied before once their text is written
+/// (`copied_text`). What the page needs to say so and to write that.
 #[tauri::command]
 pub(crate) async fn copy_items(app: AppHandle, items: Vec<Put>) -> CmdResult<Vec<CopiedSaid>> {
     let thumbs = app.clone();
@@ -119,22 +124,7 @@ pub(crate) async fn copy_items(app: AppHandle, items: Vec<Put>) -> CmdResult<Vec
         Ok((held, said))
     })
     .await?;
-    // What the copies before had cut goes, now they're over, but only once
-    // what was pasted of it is on the disk: held on meanwhile, so an undo of
-    // the cut still puts it back (`unhold`).
-    let let_go = {
-        let state = app.state::<AppState>();
-        let mut clipboard = state.clipboard.lock().unwrap();
-        let last = clipboard.take();
-        let nth = last.as_ref().map_or(0, |last| last.nth + 1);
-        let before: Vec<i64> = last.into_iter().flat_map(|last| last.before.into_iter().chain(last.cut)).collect();
-        let any = !before.is_empty();
-        *clipboard = Some(Clipboard { items: held, text: String::new(), cut: Vec::new(), before, nth });
-        any.then_some(nth)
-    };
-    if let Some(nth) = let_go {
-        let_go_once_kept(&app, nth);
-    }
+    app.state::<AppState>().clipboard.lock().unwrap().get_or_insert_default().next = Some(held);
     Ok(said)
 }
 
@@ -310,11 +300,26 @@ pub(crate) fn hold_for_pastes(app: &AppHandle, db: &Db) {
     }
 }
 
-/// What the page wrote to the system's clipboard for the last copy.
+/// What the page wrote to the system's clipboard for what `copy_items`
+/// copied: that's the last copy from now.
 #[tauri::command]
 pub(crate) fn copied_text(app: AppHandle, text: String) {
-    if let Some(clipboard) = app.state::<AppState>().clipboard.lock().unwrap().as_mut() {
-        clipboard.text = text;
+    // What the copies before had cut goes, now they're over, but only once
+    // what was pasted of it is on the disk: held on meanwhile, so an undo of
+    // the cut still puts it back (`unhold`).
+    let let_go = {
+        let state = app.state::<AppState>();
+        let mut last = state.clipboard.lock().unwrap();
+        let Some(clipboard) = last.as_mut() else { return };
+        let Some(items) = clipboard.next.take() else { return };
+        (clipboard.items, clipboard.text) = (items, text);
+        clipboard.nth += 1;
+        let cut = std::mem::take(&mut clipboard.cut);
+        clipboard.before.extend(cut);
+        (!clipboard.before.is_empty()).then_some(clipboard.nth)
+    };
+    if let Some(nth) = let_go {
+        let_go_once_kept(&app, nth);
     }
 }
 

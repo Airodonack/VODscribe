@@ -1394,8 +1394,8 @@ fn a_copy_after_a_cut_is_what_pastes_while_the_disk_is_busy() {
 
 /// A cut undone after the next copy, while the disk is still busy with it,
 /// brings back the clip itself with its file, and it stays (clipboard.rs
-/// `copy_items`: "held by this one meanwhile, so an undo of the cut still puts
-/// it back").
+/// `copied_text`: "held on meanwhile, so an undo of the cut still puts it
+/// back").
 #[test]
 fn a_cut_undone_while_the_disk_is_busy_brings_its_clip_back() {
     let app = TestApp::new();
@@ -1491,6 +1491,32 @@ fn what_a_cut_held_is_kept_while_the_disk_fails() {
     ctrl_c(&app, &[other.id]);
     app.threads_done();
     assert!(app.clip(clip.id).is_none(), "still in the library");
+}
+
+/// A copy whose text the system's clipboard doesn't take ("Couldn't copy")
+/// is none: the clip cut before it stays in the library with its file and
+/// still pastes, as the system's clipboard holds its text (clipboard.rs
+/// `Clipboard::next`), and goes at the next copy that is one.
+#[test]
+fn a_copy_that_fails_leaves_the_clip_cut_before_it_to_paste() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let other = app.make_clip(vod.id, "0:30", "0:40");
+    let media = app.clip_media(&clip);
+    ctrl_x(&app, &[clip.id]);
+    // Its text never written (copyPaste.ts `write`), the app isn't told of one.
+    app.invoke("copy_items", json!({ "items": [{ "kind": "clip", "id": other.id }] })).unwrap();
+    app.threads_done();
+    assert!(app.clip(clip.id).is_some_and(|c| has_file(&c)), "the clip cut was deleted");
+    // Made again, it would fail.
+    app.ffmpeg.fails_at(0.5, "the source broke off");
+    let pasted = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }));
+    let [id] = pasted[..] else { panic!("pasted {pasted:?}") };
+    assert_eq!(app.clip_media(&app.made(id)), media);
+    ctrl_c(&app, &[other.id]);
+    app.threads_done();
+    assert!(app.clip(clip.id).is_none(), "kept past the next copy");
 }
 
 /// A cut undone brings the pill back with its clip and file, and it stays

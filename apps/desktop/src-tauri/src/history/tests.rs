@@ -649,6 +649,7 @@ fn a_new_edit_whose_clip_was_copied_stays_with_the_clips_file() {
     let clip = app.made(clip);
     let file = std::path::PathBuf::from(clip.file_path.unwrap());
     app.invoke("copy_items", json!({ "items": [{ "kind": "clip", "id": clip.id }] })).unwrap();
+    app.invoke("copied_text", json!({ "text": "copied" })).unwrap();
     assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Clip added"));
     assert!(file.is_file(), "the file a paste takes was deleted");
     assert_eq!(listed(&app), [(edit, "Edit 1".to_string())]);

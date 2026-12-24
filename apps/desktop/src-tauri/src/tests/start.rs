@@ -1183,6 +1183,7 @@ fn a_library_whose_cut_clips_cannot_be_read_still_makes_clips() {
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let cut = app.make_clip(vod.id, "0:10", "0:20");
     app.invoke("copy_items", json!({ "items": [{ "kind": "clip", "id": cut.id }] })).unwrap();
+    app.invoke("copied_text", json!({ "text": "copied" })).unwrap();
     app.invoke("cut_clips", json!({ "ids": [cut.id] })).unwrap();
     let halfway = Gate::new();
     app.ffmpeg.holds_at(0.5, &halfway);
