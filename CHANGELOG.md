@@ -85,6 +85,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Videos added at launch keep thumbnails. A video added in the first moments after VODscribe started could lose the thumbnails shown when scrubbing its timeline.
   - The timeline stays sharp between screens. With the window moved to a screen of another scale, its waveform, the minimap and captions were blurred.
   - Newly fetched video gets its thumbnails. Video that came in while a VOD's other thumbnails were being made had none until you pointed at it again.
+  - More sites' videos keep their picture. Where a site doesn't say how tall a video is, its sound alone could be downloaded as the video, or as a clip.
   - Thumbnails come first for what's playing. A VOD played while another's thumbnails waited for the playing to stop had none on its timeline until then.
   - Busy sites no longer cost thumbnails. A VOD whose site said to slow down as it was added never got its picture.
   - Chapters partly removed still show. A chapter whose start, but not its end, was taken out of an edit with Remove now starts where the next piece begins.

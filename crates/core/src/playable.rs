@@ -134,14 +134,39 @@ impl Playable {
     /// site doesn't name (Rumble's say "unknown"; almost always H.264), MP4s
     /// first and never Ogg; else the smallest taller pair that plays here (a
     /// small channel's Twitch VOD has only its source, often 1080p); else
-    /// audio alone that plays here (podcasts, music); else whatever the site
-    /// has, which is still transcribed even if it can't be played.
+    /// the same of video whose height the site doesn't give (an HLS playlist
+    /// needn't); else audio alone that plays here (podcasts, music); else
+    /// whatever the site has, which is still transcribed even if it can't be
+    /// played.
     pub fn selector(&self, height: u32) -> String {
+        let mut choices = self.within(&format!("[height<={height}]"));
+        for (v, a) in &self.video {
+            let (v, a) = (v.pattern(), a.pattern());
+            choices.push(format!("wv*[height>{height}][vcodec~='{v}']+ba[acodec~='{a}']"));
+            choices.push(format!("w[height>{height}][vcodec~='{v}'][acodec~='{a}']"));
+        }
+        // "<=?" keeps a format with no height given. Not from the start, as
+        // yt-dlp takes what a site calls its source before any height. Sound
+        // alone has none either: what plays here of that is chosen below.
+        choices.extend(self.within(&format!("[height<=?{height}][vcodec!=?none]")));
+        for a in &self.audio {
+            choices.push(format!("ba[vcodec=none][acodec~='{}']", a.pattern()));
+        }
+        choices.push("ba".into());
+        choices.push("b".into());
+        // Only streams yt-dlp downloads itself over the web (not rtsp:// or
+        // the like, which it would hand to ffmpeg).
+        choices.iter().map(|c| with_web(c)).collect::<Vec<_>>().join("/")
+    }
+
+    /// `selector`'s choices of video within `limit` (filters, by height): the
+    /// pairs that play here, then what the site doesn't name.
+    fn within(&self, limit: &str) -> Vec<String> {
         let mut choices = Vec::new();
         for (v, a) in &self.video {
             let (v, a) = (v.pattern(), a.pattern());
-            choices.push(format!("bv*[height<={height}][vcodec~='{v}']+ba[acodec~='{a}']"));
-            choices.push(format!("b[height<={height}][vcodec~='{v}'][acodec~='{a}']"));
+            choices.push(format!("bv*{limit}[vcodec~='{v}']+ba[acodec~='{a}']"));
+            choices.push(format!("b{limit}[vcodec~='{v}'][acodec~='{a}']"));
         }
         // Video the site doesn't name ("!~=?" keeps a format with no codec
         // given): not of a family known not to play here, nor older ones no
@@ -156,22 +181,10 @@ impl Playable {
             .map(|p| format!("[vcodec!~=?'{p}']"))
             .collect();
         for ext in ["[ext=mp4]", "[ext!=ogv]"] {
-            choices.push(format!("b[height<={height}]{ext}{unplayable}"));
-            choices.push(format!("bv*[height<={height}]{ext}{unplayable}+ba"));
+            choices.push(format!("b{limit}{ext}{unplayable}"));
+            choices.push(format!("bv*{limit}{ext}{unplayable}+ba"));
         }
-        for (v, a) in &self.video {
-            let (v, a) = (v.pattern(), a.pattern());
-            choices.push(format!("wv*[height>{height}][vcodec~='{v}']+ba[acodec~='{a}']"));
-            choices.push(format!("w[height>{height}][vcodec~='{v}'][acodec~='{a}']"));
-        }
-        for a in &self.audio {
-            choices.push(format!("ba[vcodec=none][acodec~='{}']", a.pattern()));
-        }
-        choices.push("ba".into());
-        choices.push("b".into());
-        // Only streams yt-dlp downloads itself over the web (not rtsp:// or
-        // the like, which it would hand to ffmpeg).
-        choices.iter().map(|c| with_web(c)).collect::<Vec<_>>().join("/")
+        choices
     }
 }
 

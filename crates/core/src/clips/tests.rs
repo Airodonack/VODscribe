@@ -503,14 +503,24 @@ fn a_clip_keeps_none_of_its_source_s_tags_or_chapters() {
 }
 
 /// "video at most `height` tall, the best there is; else the smallest taller
-/// one ...; only then audio alone" (core clips.rs, `selector`).
+/// one ...; else one whose height the site doesn't give ...; only then audio
+/// alone" (core clips.rs, `selector`).
 #[test]
 fn a_section_is_video_at_most_the_height_asked_else_the_smallest_taller_then_sound() {
     let s = selector(720);
     let choices: Vec<String> = s.split('/').map(|c| c.replace(crate::playable::WEB, "")).collect();
     assert_eq!(
         choices,
-        ["bv*[height<=720]+ba", "b[height<=720]", "wv*[height>720]+ba", "w[height>720]", "ba", "b"],
+        [
+            "bv*[height<=720]+ba",
+            "b[height<=720]",
+            "wv*[height>720]+ba",
+            "w[height>720]",
+            "bv*[height<=?720]+ba",
+            "b[height<=?720]",
+            "ba",
+            "b"
+        ],
         "audio alone comes last"
     );
     assert!(s.split('/').all(|c| c.split('+').all(|f| f.ends_with(crate::playable::WEB))), "only streams over the web");

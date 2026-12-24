@@ -309,6 +309,43 @@ fn taller_video_comes_only_after_what_fits_and_the_smallest_first() {
     assert_eq!(c[11], "w[height>720][vcodec~='^(avc1|avc3|h264)'][acodec~='^(mp4a|aac)']");
 }
 
+/// "else the same of video whose height the site doesn't give (an HLS
+/// playlist needn't); else audio alone" (core playable.rs, `selector`):
+/// every choice of what's at most that tall again, "<=?" keeping a format
+/// with no height, after the taller ones and before any sound alone. Sooner,
+/// a source with no height would come before the height asked for: yt-dlp
+/// puts Twitch's before everything (its extractor gives it a quality of 10).
+#[test]
+fn video_with_no_height_given_comes_after_the_taller_and_before_sound_alone() {
+    let p = Playable {
+        video: vec![(Video::Av1, Audio::Opus), (Video::H264, Audio::Aac)],
+        audio: vec![Audio::Aac, Audio::Mp3],
+    };
+    let c = choices(&p.selector(720));
+    let taller = c.iter().rposition(|c| c.contains("[height>720]")).unwrap();
+    let sound = c.iter().position(|c| c.starts_with("ba")).unwrap();
+    let again: Vec<String> =
+        c[..8].iter().map(|c| c.replace("[height<=720]", "[height<=?720][vcodec!=?none]")).collect();
+    assert_eq!(c[taller + 1..sound], again);
+    assert!(c[..=taller].iter().all(|c| !c.contains("<=?")), "a height that's given comes first");
+}
+
+/// Sound alone isn't taken for video of no height given: "Sound alone has none
+/// either: what plays here of that is chosen below" (core playable.rs,
+/// `selector`). Taken so, a site of music would give its best, Opus or the
+/// original WAV, where it has MP3 or AAC that plays here.
+#[test]
+fn sound_alone_is_not_taken_for_video_with_no_height_given() {
+    let p = Playable { video: vec![(Video::H264, Audio::Aac)], audio: vec![Audio::Aac, Audio::Mp3] };
+    let c = choices(&p.selector(1080));
+    let sound = c.iter().position(|c| c.starts_with("ba")).unwrap();
+    let no_height: Vec<&String> = c[..sound].iter().filter(|c| c.contains("[height<=?1080]")).collect();
+    assert_eq!(no_height.len(), 6);
+    for c in no_height {
+        assert!(c.split('+').next().unwrap().contains("[vcodec!=?none]"), "{c} takes sound alone");
+    }
+}
+
 /// "else audio alone that plays here (podcasts, music); else whatever the
 /// site has, which is still transcribed even if it can't be played" (core
 /// playable.rs, `selector`).
@@ -327,9 +364,9 @@ fn audio_alone_that_plays_comes_next_and_whatever_the_site_has_last() {
 #[test]
 fn with_nothing_known_to_play_only_unnamed_video_and_whatever_the_site_has_are_asked() {
     let c = choices(&Playable { video: vec![], audio: vec![] }.selector(720));
-    assert_eq!(c.len(), 6);
-    assert!(c[..4].iter().all(|c| c.contains("[ext=mp4]") || c.contains("[ext!=ogv]")));
-    assert_eq!(&c[4..], ["ba", "b"]);
+    assert_eq!(c.len(), 10);
+    assert!(c[..8].iter().all(|c| c.contains("[ext=mp4]") || c.contains("[ext!=ogv]")));
+    assert_eq!(&c[8..], ["ba", "b"]);
 }
 
 /// "Only streams yt-dlp downloads itself over the web (not rtsp:// or the

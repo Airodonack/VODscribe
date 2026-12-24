@@ -295,15 +295,18 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
 
 /// yt-dlp's format selection for a clip's section: video at most `height`
 /// tall, the best there is; else the smallest taller one (a small channel's
-/// Twitch VOD has only its source, often 1080p, besides audio alone); only
-/// then audio alone. Any codec will do, as clips are encoded again; only
-/// streams fetched over the web.
+/// Twitch VOD has only its source, often 1080p, besides audio alone); else
+/// one whose height the site doesn't give ("<=?"; `Playable::selector` says
+/// why not sooner); only then audio alone. Any codec will do, as clips are
+/// encoded again; only streams fetched over the web.
 pub fn selector(height: u32) -> String {
     let choices = [
         format!("bv*[height<={height}]+ba"),
         format!("b[height<={height}]"),
         format!("wv*[height>{height}]+ba"),
         format!("w[height>{height}]"),
+        format!("bv*[height<=?{height}]+ba"),
+        format!("b[height<=?{height}]"),
         "ba".to_string(),
         "b".to_string(),
     ];
