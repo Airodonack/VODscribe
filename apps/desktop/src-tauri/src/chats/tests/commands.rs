@@ -358,9 +358,10 @@ fn an_edit_of_vods_with_no_chat_has_none() {
 }
 
 /// A stretch of an edit's timeline gets the messages that play in it, at
-/// their time in the edit, each marked with the site its VOD is on, since the
-/// list mixes VODs' (edits.rs `edit_chat_windows`: "each piece's VOD's chat
-/// where it plays, at its time in the edit"; `ChatLine::platform`).
+/// their time in the edit, each marked with its VOD and the site that's on,
+/// since the list mixes VODs' (edits.rs `edit_chat_windows`: "each piece's
+/// VOD's chat where it plays, at its time in the edit"; `ChatLine::platform`,
+/// `ChatLine::vod_id`).
 #[test]
 fn an_edits_windows_give_the_messages_at_their_time_in_the_edit_and_their_site() {
     let app = TestApp::new();
@@ -373,6 +374,8 @@ fn an_edits_windows_give_the_messages_at_their_time_in_the_edit_and_their_site()
     let second = windows[1]["messages"].as_array().unwrap();
     assert_eq!(second.iter().map(|m| m["time"].as_f64().unwrap()).collect::<Vec<_>>(), [20.0]);
     assert_eq!(second[0]["platform"], "kick");
+    let vod = |m: &Value| m["vod_id"].as_i64().expect("no VOD said");
+    assert_ne!(vod(&first[0]), vod(&second[0]));
     assert_eq!((windows[0]["total"].clone(), windows[1]["total"].clone()), (json!(1), json!(1)));
 }
 

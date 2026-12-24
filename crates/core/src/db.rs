@@ -245,6 +245,7 @@ impl ChatLineRow {
             kind: Kind::parse(&kind),
             amount,
             platform: None,
+            vod_id: None,
         })
     }
 }
@@ -263,6 +264,9 @@ pub struct ChatLine {
     /// The site its VOD is from, where the list mixes VODs' (an edit's chat).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// Its VOD, where the list mixes VODs'.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vod_id: Option<i64>,
 }
 
 #[derive(Serialize, Clone, Debug)]

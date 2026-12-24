@@ -965,6 +965,7 @@ fn an_edits_chat_is_its_pieces_vods_where_they_play() {
     assert_eq!((times(0), w[0].total), (vec![1.0, 3.0], 3), "11 and 15 s; 31 s counted; 13 s taken out");
     assert_eq!((times(1), w[1].total), (vec![3.0, 9.0], 2));
     assert_eq!(w[0].messages[0].platform.as_deref(), Some("youtube"));
+    assert_eq!(w[0].messages[0].vod_id, Some(vod));
     let (count, histogram) = db.edit_chat_histogram(edit, 13.0, 13).unwrap();
     assert_eq!(count, 3);
     assert_eq!((histogram[1], histogram[3], histogram[9]), (1, 1, 1));
@@ -976,6 +977,7 @@ fn an_edits_chat_is_its_pieces_vods_where_they_play() {
     let events = db.edit_chat_events(edit).unwrap();
     assert_eq!(events.iter().map(|e| e.time).collect::<Vec<_>>(), [4.0]);
     assert_eq!(events[0].platform.as_deref(), Some("youtube"));
+    assert_eq!(events[0].vod_id, Some(vod));
 }
 
 // The search's own connection.

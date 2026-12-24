@@ -221,8 +221,9 @@ pub(crate) fn chat_lines() -> Vec<ChatLine> {
         kind: Kind::Tip,
         amount: Some(100.0),
         platform: Some("twitch".into()),
+        vod_id: Some(1),
     };
-    let bare = ChatLine { color: None, amount: None, platform: None, ..full.clone() };
+    let bare = ChatLine { color: None, amount: None, platform: None, vod_id: None, ..full.clone() };
     let mut lines = vec![full];
     lines.extend(EVERY_CHAT_KIND.map(|kind| ChatLine { kind, ..bare.clone() }));
     lines

@@ -92,6 +92,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - YouTube chats start with the stream. Messages sent while it was still waiting to start are left out, instead of all showing at 0:00.
   - Late chat replays can be fetched. A stream or a Twitch clip added before its site had the chat ready said No chat replay for good; now Try again is beside it.
   - Chat keeps its 7TV emotes. When 7TV, BetterTTV or FrankerFaceZ refused for a moment, a channel's emotes showed as words for a day.
+  - Edits show each channel's own emotes. In an edit of several channels' VODs, one's 7TV, BetterTTV and FrankerFaceZ emotes showed in the others' chat too.
   - Deleted Twitch VODs show their emotes. With 7TV, BetterTTV or FrankerFaceZ turned on after Twitch had deleted a VOD, its chat showed none of theirs, not even those every channel has.
   - Only real cheers count as bits. An emote named like one, such as goal1, or a word like Cheer99999999 did too, which could make every other sub, gift and tip in the timeline look faint.
   - Stopping a render keeps the last one. An edit rendered before showed as not rendered, without its video to drag out or show, until it was rendered again.

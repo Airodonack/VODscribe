@@ -1619,6 +1619,7 @@ impl Db {
                     }
                     m.time = s + m.time - src;
                     m.platform = platforms[&vod].clone();
+                    m.vod_id = Some(vod);
                     messages.push(m);
                 }
             }
@@ -1644,6 +1645,7 @@ impl Db {
                 let mut event = event.clone();
                 event.time = at + event.time - a;
                 event.platform = platform.clone();
+                event.vod_id = Some(piece.vod_id);
                 out.push(event);
             }
         }

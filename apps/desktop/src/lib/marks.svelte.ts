@@ -6,7 +6,7 @@
 // the Timeline panel's pills. Made while the view is set up, since it runs
 // effects.
 
-import { api, type ChatOverview, type Vod, type WordEmote } from "./api";
+import { api, type ChatLine, type ChatOverview, type Vod, type WordEmote } from "./api";
 import { EVENTS, eventColor, eventUsd, type EventKind } from "./events";
 import { layers } from "./layers.svelte";
 import { settings } from "./appSettings.svelte";
@@ -43,8 +43,8 @@ export class Marks {
 
   /** The platform's own emotes used in the VOD's chat, by lowercase name. */
   #chatEmotes = $state(new Map<string, string>());
-  /** The words the chat's emote providers show as emotes, by exact name. */
-  words = $state(new Map<string, WordEmote>());
+  /** The words each VOD's emote providers show as emotes in its chat, by exact name, by VOD. */
+  #words = $state.raw(new Map<number, Map<string, WordEmote>>());
   /** Each shown layer's matches, and when they were said. */
   layerMatches = $state.raw<(Match & { times: number[] })[]>([]);
 
@@ -80,12 +80,12 @@ export class Marks {
       // stay until the new list is in, rather than flickering to words.
       if (wordsOf !== key) {
         wordsOf = key;
-        this.words = new Map();
+        this.#words = new Map();
       }
       const on = (settings.value?.emote_providers ?? []).filter((p) => p.on).map((p) => p.id);
       const mine = ++wordsSeq;
       if (!canHaveChat || withWords.length === 0 || on.length === 0) {
-        this.words = new Map();
+        this.#words = new Map();
         return;
       }
       Promise.all(
@@ -95,7 +95,10 @@ export class Marks {
             return [];
           }),
         ),
-      ).then((lists) => mine === wordsSeq && (this.words = new Map(lists.flat().map((e) => [e.name, e]))));
+      ).then((lists) => {
+        if (mine !== wordsSeq) return;
+        this.#words = new Map(withWords.map((v, i) => [v.id, new Map(lists[i].map((e) => [e.name, e]))]));
+      });
     });
 
     let seq = 0;
@@ -161,10 +164,21 @@ export class Marks {
    *  platform's own as used in this chat, then the providers'. */
   emotes = $derived.by(() => {
     const out = new Map(this.#chatEmotes);
-    for (const e of this.words.values())
-      if (!e.overlay && !out.has(e.name.toLowerCase())) out.set(e.name.toLowerCase(), e.url);
+    for (const words of this.#words.values())
+      for (const e of words.values())
+        if (!e.overlay && !out.has(e.name.toLowerCase())) out.set(e.name.toLowerCase(), e.url);
     return out;
   });
+
+  #everyWord = $derived(new Map([...this.#words.values()].flatMap((words) => [...words])));
+
+  /** The words shown as emotes in `message`, by exact name: its own channel's, in an edit of several; every
+   *  channel's, for a VOD that isn't listed (removed since, or a kept stretch), whose channel's weren't asked for. */
+  wordsIn(message: Pick<ChatLine, "vod_id">): Map<string, WordEmote> | undefined {
+    const { vods } = this.#of;
+    const id = message.vod_id ?? vods[0]?.id;
+    return vods.some((v) => v.id === id) ? this.#words.get(id) : this.#everyWord;
+  }
 
   /** Whether `vod` has a chat to mark at all. */
   // A file's chat is one an annotations import brought.

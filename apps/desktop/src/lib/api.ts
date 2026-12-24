@@ -635,6 +635,8 @@ export interface ChatLine {
   amount: number | null;
   /** Its VOD's site, in a list mixing VODs' (an edit's chat). */
   platform?: string;
+  /** Its VOD, in such a list. */
+  vod_id?: number;
 }
 
 /** A document with an undo history (crates' history.rs): an edit, or a VOD's marks and clip bar. */
