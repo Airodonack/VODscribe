@@ -577,6 +577,10 @@ pub(crate) async fn delete_vod(
                 // Its chat and transcript a part at a time, then the rest.
                 let part = move |db: &Db| if unlisted(db)? { db.delete_some_of(id, ERASE_PART) } else { Ok(0) };
                 erase_in_parts(&app, part).await?;
+                // Its storyboard's ffmpeg lets go of its video first (`erase_unused`).
+                let handle = app.clone();
+                let let_go = move || handle.state::<AppState>().storyboards.let_go(id);
+                tauri::async_runtime::spawn_blocking(let_go).await.map_err(err)?;
                 let db = state.db.lock().unwrap();
                 state
                     .worker

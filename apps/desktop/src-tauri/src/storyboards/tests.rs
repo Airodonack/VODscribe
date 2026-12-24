@@ -357,6 +357,38 @@ fn a_removed_vods_storyboards_are_deleted_and_the_others_stay() {
     assert!(kept_board.exists(), "another VOD's storyboard was deleted");
 }
 
+/// Removing a VOD with its video while its storyboard is made waits for the
+/// ffmpeg reading the video to end, then deletes it: on Windows it can't be
+/// deleted under it, and stayed till the next start (vods.rs `delete_vod`:
+/// "Its storyboard's ffmpeg lets go of its video first").
+#[test]
+fn a_vod_removed_with_its_video_while_its_storyboard_is_made_waits_for_it() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "x", "Their stream", 120.0);
+    let kept = app.paths().source_video(vod.id, "mp4");
+    Media::video(120.0).write(&kept);
+    app.db().set_media_path(vod.id, Some(&kept.to_string_lossy())).unwrap();
+    let reading = Gate::new();
+    app.ffmpeg.holds_details(&reading);
+    app.state().storyboards.push(vod.id);
+    reading.reached();
+    let handle = app.handle().clone();
+    let removing = std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        tauri::async_runtime::block_on(crate::vods::delete_vod(handle.clone(), state, vod.id, Some(true), None))
+    });
+    // Longer than it takes to be deleted under the one reading it.
+    let until = std::time::Instant::now() + Duration::from_millis(300);
+    while kept.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let deleted_under_it = !kept.exists();
+    reading.open();
+    assert_eq!(removing.join().unwrap(), Ok(None));
+    assert!(!deleted_under_it, "deleted while its storyboard's ffmpeg read it");
+    assert!(!kept.exists(), "its video stays");
+}
+
 /// Deleting a VOD's kept video deletes the storyboard of that file (the
 /// video's gone), and a storyboard of its other files stays (storyboards.rs
 /// `forget_gone`: "Deletes VOD `id`'s storyboards of files no longer here
