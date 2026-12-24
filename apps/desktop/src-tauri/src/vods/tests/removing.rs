@@ -283,6 +283,7 @@ fn an_erasure_erases_the_vods_files_footage_and_pictures() {
             video.clone(),
             paths.source_thumb(&format!("{id}-1.jpg")),
             vodscribe_core::peaks::path(&paths.peaks(), id),
+            paths.peaks().join(format!("{id}.peaks.of")),
             paths.source_storyboard(id, &video),
             paths.source_footage().join(section),
         ]

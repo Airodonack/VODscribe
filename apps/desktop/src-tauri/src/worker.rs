@@ -782,6 +782,10 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
         }
     };
     if let Some(at) = at {
+        // The file it plays from, as it is before it's read (audio downloaded
+        // only for this isn't).
+        let own = matches!(found, pipeline::Source::Whole { downloaded: false, .. });
+        let mark = own.then(|| vodscribe_core::peaks::mark_of(path)).flatten();
         match vodscribe_core::peaks::read(&ffmpeg, path, flag) {
             Ok(levels) => {
                 // Its video kept since the section was asked for: the page
@@ -790,7 +794,9 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
                 let saved = match found {
                     pipeline::Source::Section { .. } if kept => Ok(()),
                     pipeline::Source::Section { .. } => vodscribe_core::peaks::merge(&peaks, vod.id, at, &levels),
-                    pipeline::Source::Whole { .. } => vodscribe_core::peaks::save(&peaks, vod.id, &levels),
+                    pipeline::Source::Whole { .. } => {
+                        vodscribe_core::peaks::save_of(&peaks, vod.id, &levels, mark.as_deref())
+                    }
                 };
                 if let Err(e) = saved {
                     eprintln!("VOD {}: save its waveform: {e:#}", vod.id);

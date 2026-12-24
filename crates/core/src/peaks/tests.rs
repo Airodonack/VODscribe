@@ -58,7 +58,7 @@ fn a_saved_loudness_replaces_the_one_before_whole() {
 }
 
 /// Two writers at once each leave a whole file, one or the other's, never a
-/// mix or half (peaks.rs `save`: "even with two writers at once").
+/// mix or half (peaks.rs `put`: "even with two writers at once").
 #[test]
 fn two_writers_at_once_leave_a_whole_file() {
     let dir = crate::TempDir::new("peaks-two");
@@ -73,11 +73,11 @@ fn two_writers_at_once_leave_a_whole_file() {
     assert!(saved == a || saved == b, "{} bytes, a mix", saved.len());
 }
 
-/// Levels saved are a file's while it hasn't changed since: not once it's
-/// newer, but still if it's gone, or dated ahead of the clock, which would
-/// have it read at every look (peaks.rs `are_of`: "none it has changed
-/// since"; "A file that can't be looked at, or dated ahead of the clock,
-/// says nothing against them").
+/// Levels saved with no file noted are a file's while it hasn't changed
+/// since: not once it's newer, but still if it's gone, or dated ahead of the
+/// clock, which would have it read at every look (peaks.rs `are_of`: "go by
+/// the dates: not once the file has changed since, unless it's dated ahead of
+/// the clock"; "A file that can't be looked at says nothing against them").
 #[test]
 fn saved_levels_are_a_files_until_it_changes() {
     let dir = crate::TempDir::new("peaks-of");
@@ -102,14 +102,53 @@ fn saved_levels_are_a_files_until_it_changes() {
     assert!(are_of(&dir, 3, &file), "gone");
 }
 
-/// Removing a VOD deletes its levels (peaks.rs `remove`).
+/// Levels noted as a file's aren't another's put in its place, though it's an
+/// older one, or as long: only that file's, as it was then (peaks.rs
+/// `mark_of`: "What tells `file` from another in its place, whatever its
+/// date, and from itself since it changed").
+#[test]
+fn levels_noted_as_a_files_arent_anothers_in_its_place() {
+    let dir = crate::TempDir::new("peaks-noted");
+    let file = dir.join("kept.mp4");
+    let minute = std::time::Duration::from_secs(60);
+    let then = SystemTime::now() - minute * 10;
+    let holds = |bytes: &[u8], at: SystemTime| {
+        fs::write(&file, bytes).unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+        are_of(&dir, 3, &file)
+    };
+    assert!(!holds(b"video", then), "none saved");
+    save_of(&dir, 3, &[1, 2, 3], mark_of(&file).as_deref()).unwrap();
+    assert!(holds(b"video", then), "as it was read");
+    assert!(!holds(b"another", then), "of the same date");
+    assert!(!holds(b"other", then - minute), "older, as long");
+    assert!(holds(b"video", then), "put back");
+    fs::remove_file(&file).unwrap();
+    assert!(are_of(&dir, 3, &file), "gone");
+}
+
+/// A stretch's levels put among a VOD's leave no file noted: they came from
+/// its download, not that file (peaks.rs `save`: "of no file noted").
+#[test]
+fn levels_with_a_stretchs_among_them_are_noted_as_no_files() {
+    let dir = crate::TempDir::new("peaks-unnoted");
+    save(&dir, 3, &[1]).unwrap();
+    assert_eq!(noted(&dir, 3), None);
+    save_of(&dir, 3, &[1], Some("5 1")).unwrap();
+    assert!(noted(&dir, 3).is_some());
+    merge(&dir, 3, 0.0, &[2]).unwrap();
+    assert_eq!(noted(&dir, 3), None);
+}
+
+/// Removing a VOD deletes its levels, and the note of what they're of
+/// (peaks.rs `remove`).
 #[test]
 fn a_removed_vods_loudness_is_deleted() {
     let dir = crate::TempDir::new("peaks-remove");
-    save(&dir, 3, &[1, 2, 3]).unwrap();
+    save_of(&dir, 3, &[1, 2, 3], Some("5 1")).unwrap();
     save(&dir, 4, &[4]).unwrap();
     remove(&dir, 3);
-    assert!(load(&dir, 3).is_none());
+    assert_eq!((load(&dir, 3), noted(&dir, 3)), (None, None));
     assert_eq!(load(&dir, 4).unwrap(), [4]);
 }
 
@@ -121,14 +160,14 @@ fn a_removed_vods_loudness_is_deleted() {
 #[test]
 fn tidying_deletes_the_loudness_of_vods_gone_and_what_was_left_half_written() {
     let dir = crate::TempDir::new("peaks-tidy");
-    save(&dir, 3, &[1]).unwrap();
-    save(&dir, 4, &[4]).unwrap();
+    save_of(&dir, 3, &[1], Some("5 1")).unwrap();
+    save_of(&dir, 4, &[4], Some("5 1")).unwrap();
     fs::write(dir.join("3.peaks.123.tmp"), b"half").unwrap();
     fs::write(dir.join("notes.txt"), b"x").unwrap();
     tidy(&dir, &[3]);
     let mut left: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     left.sort();
-    assert_eq!(left, ["3.peaks", "notes.txt"]);
+    assert_eq!(left, ["3.peaks", "3.peaks.of", "notes.txt"]);
 }
 
 /// A file with sound is read ten levels a second, to the end (peaks.rs

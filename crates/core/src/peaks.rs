@@ -4,12 +4,13 @@
 //! `<vod id>.peaks`: one byte per tenth of a second, so ten hours is 360 KB.
 //! A stretch transcribed from a section of its own adds that section's
 //! levels at their place (`merge`), with zeros where nothing was read. A
-//! file that plays here is read again if it came or changed since (`are_of`).
+//! file that plays here is read again if it came or changed since (`are_of`):
+//! what it was as it was read is noted beside its levels, `<vod id>.peaks.of`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 
@@ -79,15 +80,39 @@ pub fn path(dir: &Path, vod_id: i64) -> PathBuf {
     dir.join(format!("{vod_id}.peaks"))
 }
 
-/// Saves VOD `vod_id`'s levels in `dir`. Written aside and renamed, so a
-/// reader never sees half a file, even with two writers at once.
+/// Where the file VOD `vod_id`'s levels are of is noted (`note`).
+fn note_path(dir: &Path, vod_id: i64) -> PathBuf {
+    dir.join(format!("{vod_id}.peaks.of"))
+}
+
+/// Saves VOD `vod_id`'s levels in `dir`, of no file noted (`save_of`).
 pub fn save(dir: &Path, vod_id: i64, levels: &[u8]) -> Result<()> {
+    crate::fresh::remove(&note_path(dir, vod_id))?;
+    put(dir, vod_id, &path(dir, vod_id), levels)
+}
+
+/// Saves VOD `vod_id`'s levels, read from a file whose `mark_of` was `mark`
+/// before they were: changed as it was read, it's read again.
+pub fn save_of(dir: &Path, vod_id: i64, levels: &[u8], mark: Option<&str>) -> Result<()> {
+    save(dir, vod_id, levels)?;
+    mark.map_or(Ok(()), |mark| note(dir, vod_id, mark))
+}
+
+/// Notes that VOD `vod_id`'s saved levels are of the file whose `mark_of` is `mark`.
+pub fn note(dir: &Path, vod_id: i64, mark: &str) -> Result<()> {
+    put(dir, vod_id, &note_path(dir, vod_id), mark.as_bytes())
+}
+
+/// Writes `bytes` to `to`, a file of VOD `vod_id`'s in `dir`. Written aside
+/// and renamed, so a reader never sees half a file, even with two writers at
+/// once.
+fn put(dir: &Path, vod_id: i64, to: &Path, bytes: &[u8]) -> Result<()> {
     fs::create_dir_all(dir)?;
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let tag = format!("{}-{}", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed));
     let tmp = dir.join(format!("{vod_id}.peaks.{tag}.tmp"));
-    crate::fresh::write(&tmp, levels)?;
-    fs::rename(&tmp, path(dir, vod_id)).inspect_err(|_| {
+    crate::fresh::write(&tmp, bytes)?;
+    fs::rename(&tmp, to).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })?;
     Ok(())
@@ -116,26 +141,51 @@ pub fn load(dir: &Path, vod_id: i64) -> Option<Vec<u8>> {
     fs::read(path(dir, vod_id)).ok()
 }
 
+/// What tells `file` from another in its place, whatever its date, and from
+/// itself since it changed: its size, and when it last did. None if it can't
+/// be looked at.
+pub fn mark_of(file: &Path) -> Option<String> {
+    let meta = fs::metadata(file).ok()?;
+    let changed = meta.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    Some(format!("{} {}", meta.len(), changed.map_or(0, |d| d.as_nanos())))
+}
+
 /// Whether VOD `vod_id`'s saved levels are of `file`, which it plays from, as
-/// the file is now: none it has changed since. Levels from before its video
-/// was kept can be only some stretches', and a file replaced sounds unlike
-/// them. A file that can't be looked at, or dated ahead of the clock, says
-/// nothing against them.
+/// the file is now. Levels from before its video was kept can be only some
+/// stretches', and a file replaced sounds unlike them. A file that can't be
+/// looked at says nothing against them.
+///
+/// Those of no file noted (a transcription's audio, or saved up to 0.7.3) go
+/// by the dates: not once the file has changed since, unless it's dated
+/// ahead of the clock.
 pub fn are_of(dir: &Path, vod_id: i64, file: &Path) -> bool {
     let changed = |path: &Path| fs::metadata(path).and_then(|m| m.modified());
     let Ok(saved) = changed(&path(dir, vod_id)) else { return false };
-    !changed(file).is_ok_and(|at| at > saved && at <= SystemTime::now())
+    let Some(mark) = mark_of(file) else { return true };
+    match fs::read_to_string(note_path(dir, vod_id)) {
+        Ok(noted) => noted == mark,
+        Err(_) => !changed(file).is_ok_and(|at| at > saved && at <= SystemTime::now()),
+    }
+}
+
+/// How long ago the file VOD `vod_id`'s levels are of was noted, by the
+/// clock (either way: it may have been set back since); None if none is.
+pub fn noted(dir: &Path, vod_id: i64) -> Option<Duration> {
+    let at = fs::metadata(note_path(dir, vod_id)).and_then(|m| m.modified()).ok()?;
+    Some(at.elapsed().unwrap_or_else(|ahead| ahead.duration()))
 }
 
 pub fn remove(dir: &Path, vod_id: i64) {
     let _ = fs::remove_file(path(dir, vod_id));
+    let _ = fs::remove_file(note_path(dir, vod_id));
 }
 
-/// The VOD a file named `name` holds the levels of, and whether it's whole
-/// (`path`) or being written (`save`); None for a file `save` didn't make.
+/// The VOD a file named `name` holds the levels of, or the note beside them,
+/// and whether it's whole (`path`, `note_path`) or being written (`put`);
+/// None for a file `put` didn't make.
 fn levels_of(name: &str) -> Option<(i64, bool)> {
     let (id, rest) = name.split_once(".peaks")?;
-    let whole = rest.is_empty();
+    let whole = rest.is_empty() || rest == ".of";
     if !whole && !(rest.starts_with('.') && rest.ends_with(".tmp")) {
         return None;
     }

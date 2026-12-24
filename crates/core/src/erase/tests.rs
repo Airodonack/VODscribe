@@ -721,6 +721,7 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
         crate::gpu::staging_dir(&paths.gpu_pack()).join("pack.part"),
         paths.source_thumb("1-1700000000000.jpg"),
         paths.peaks().join("1.peaks"),
+        paths.peaks().join("1.peaks.of"),
         paths.source_storyboard(1, Path::new("/videos/Day 3.mp4")),
         paths.emotes().join("0123456789abcdef0123456789abcdef.webp"),
         paths.cache_word_emotes().join("twitch-video-2901646294.channel.json"),

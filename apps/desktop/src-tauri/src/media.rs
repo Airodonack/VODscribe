@@ -107,47 +107,89 @@ pub(crate) fn playable_file(db: &Db, id: i64) -> Option<String> {
     db.playable_path(id).ok().flatten()
 }
 
+/// How long the levels read from a file stand though it has changed since:
+/// a recording still being written has at every ask, and is read whole each time.
+const READ_AGAIN: Duration = Duration::from_secs(5 * 60);
+
 /// VOD `id`'s loudness over time (`peaks`), ten levels a second; empty if it
-/// was never read. One that plays from a file here is read now if need be:
-/// never read, or not of the file as it is (`peaks::are_of`).
+/// was never read. One that plays from a file here is read now if need be
+/// (`read_peaks`), which can take minutes: levels saved before are given at
+/// once, and the page told as new ones take their place (`vod`), to ask again.
 #[tauri::command]
 pub(crate) async fn peaks(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<tauri::ipc::Response> {
-    let dir = state.paths.peaks();
-    let file = playable_file(&state.db.lock().unwrap(), id);
-    let (Some(file), Some(ffmpeg)) = (file, tools::find_ffmpeg(&state.paths.bin())) else {
-        return Ok(tauri::ipc::Response::new(peaks::load(&dir, id).unwrap_or_default()));
-    };
-    let saved = move |dir: &Path, file: &Path| peaks::load(dir, id).filter(|_| peaks::are_of(dir, id, file));
-    if let Some(levels) = saved(&dir, Path::new(&file)) {
+    let handle = app.clone();
+    let read = move || read_peaks(&handle, id).inspect_err(|e| eprintln!("VOD {id}: read its waveform: {e:#}"));
+    let Some(levels) = peaks::load(&state.paths.peaks(), id) else {
+        let levels = tauri::async_runtime::spawn_blocking(read).await.map_err(err)?.map_err(err)?;
         return Ok(tauri::ipc::Response::new(levels));
-    }
-    let levels = tauri::async_runtime::spawn_blocking(move || {
-        let (levels, _turn) = loop {
-            let turn = turn(&app, &dir, id);
-            if let Some(levels) = saved(&dir, Path::new(&file)) {
-                return Ok(levels);
-            }
-            match peaks::read(&ffmpeg, Path::new(&file), &turn.0.stopped) {
-                // Stopped for another's: read in its next turn.
-                Err(e) if vodscribe_core::is_canceled(&e) => {}
-                read => break (read?, turn),
-            }
-        };
-        // Kept only while the VOD's still there (removing it deletes its
-        // peaks): one erased is gone though its row stays, while one only out
-        // of the list is still a source of the edits that use it. Asked with
-        // the library held through the save, as the erasure holds it.
-        let state = app.state::<AppState>();
-        let db = state.db.lock().unwrap();
-        if db.vod(id)?.is_some() && !db.is_gone(id)? {
-            peaks::save(&dir, id, &levels)?;
-        }
-        anyhow::Ok(levels)
-    })
-    .await
-    .map_err(err)?
-    .map_err(err)?;
+    };
+    let thread = std::thread::spawn(move || drop(read()));
+    // A test's app waits for it before it ends.
+    #[cfg(test)]
+    crate::testkit::started(&app, thread);
+    #[cfg(not(test))]
+    drop(thread);
     Ok(tauri::ipc::Response::new(levels))
+}
+
+/// Reads VOD `id`'s loudness from the file it plays from here and saves it,
+/// unless what's saved is of that file as it is (`peaks::are_of`), or was read
+/// from it a moment ago (`READ_AGAIN`); the levels saved then. The page is
+/// told if they took the place of others. (Not in the command itself: the
+/// file's drive may be slow to answer, or away.)
+fn read_peaks(app: &AppHandle, id: i64) -> Result<Vec<u8>> {
+    let state = app.state::<AppState>();
+    let dir = state.paths.peaks();
+    let file = playable_file(&state.db.lock().unwrap(), id).map(PathBuf::from);
+    let (Some(file), Some(ffmpeg)) = (file, tools::find_ffmpeg(&state.paths.bin())) else {
+        return Ok(Vec::new());
+    };
+    // Kept only while the VOD's still there (removing it deletes its
+    // peaks): one erased is gone though its row stays, while one only out
+    // of the list is still a source of the edits that use it. Asked with
+    // the library held through the save, as the erasure holds it.
+    let keep = |save: &dyn Fn(&Db) -> Result<()>| {
+        let db = state.db.lock().unwrap();
+        if db.vod(id)?.is_some() && !db.is_gone(id)? { save(&db) } else { Ok(()) }
+    };
+    let known = || {
+        let (levels, noted) = (peaks::load(&dir, id)?, peaks::noted(&dir, id));
+        if !peaks::are_of(&dir, id, &file) {
+            return noted.is_some_and(|ago| ago < READ_AGAIN).then_some(levels);
+        }
+        // Saved with no file noted: another in this one's place is told from now on.
+        if noted.is_none()
+            && let Some(mark) = peaks::mark_of(&file)
+            && let Err(e) = keep(&|_| peaks::note(&dir, id, &mark))
+        {
+            eprintln!("VOD {id}: note its waveform's file: {e:#}");
+        }
+        Some(levels)
+    };
+    if let Some(levels) = known() {
+        return Ok(levels);
+    }
+    let (levels, mark, _turn) = loop {
+        let turn = turn(app, &dir, id);
+        if let Some(levels) = known() {
+            return Ok(levels);
+        }
+        let mark = peaks::mark_of(&file);
+        match peaks::read(&ffmpeg, &file, &turn.0.stopped) {
+            // Stopped for another's: read in its next turn.
+            Err(e) if vodscribe_core::is_canceled(&e) => {}
+            read => break (read?, mark, turn),
+        }
+    };
+    keep(&|db| {
+        let before = peaks::load(&dir, id);
+        peaks::save_of(&dir, id, &levels, mark.as_deref())?;
+        if before.is_some_and(|before| before != levels) {
+            let _ = crate::emit_vod(app, db, id);
+        }
+        Ok(())
+    })?;
+    Ok(levels)
 }
 
 /// A read of a VOD's loudness under way (`turn`).

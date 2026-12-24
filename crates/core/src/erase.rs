@@ -1438,10 +1438,11 @@ fn picture(name: &str, next: i64) -> bool {
     named && image(ext)
 }
 
-/// A VOD's levels, whole or being written (peaks.rs `path`, `save`).
+/// A VOD's levels, or the note of what they're of, whole or being written
+/// (peaks.rs `path`, `note_path`, `put`).
 fn levels(name: &str, next: i64) -> bool {
     let Some((id, rest)) = name.split_once(".peaks") else { return false };
-    is_id(id, next) && (rest.is_empty() || (rest.starts_with('.') && rest.ends_with(".tmp")))
+    is_id(id, next) && (rest.is_empty() || rest == ".of" || (rest.starts_with('.') && rest.ends_with(".tmp")))
 }
 
 /// A storyboard, or its header being written (`Paths::source_storyboard`).

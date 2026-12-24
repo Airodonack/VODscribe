@@ -491,45 +491,120 @@ fn a_file_vods_loudness_is_read_when_asked_and_kept() {
     assert_eq!(app.ffmpeg.runs().len(), runs, "read again");
 }
 
-/// Dates `path` a minute back.
-fn a_minute_old(path: &Path) {
-    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+/// Dates `path` `minutes` back.
+fn dated_back(path: &Path, minutes: u64) {
+    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60);
     std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+}
+
+/// VOD `id`'s levels read from its file ten minutes ago, for all the app
+/// knows: that file's change since is looked into again.
+fn read_a_while_ago(app: &TestApp, id: i64) {
+    for file in std::fs::read_dir(app.paths().peaks()).unwrap().map(|f| f.unwrap()) {
+        if file.file_name().to_string_lossy().starts_with(&format!("{id}.peaks")) {
+            dated_back(&file.path(), 10);
+        }
+    }
+}
+
+/// How many times a file's sound was read.
+fn sounds_read(app: &TestApp) -> usize {
+    app.ffmpeg.runs().iter().filter(|run| run.iter().any(|a| a == "s16le")).count()
+}
+
+/// Site VOD `id`'s video kept: a minute of it, silent.
+fn keeps_a_minute(app: &TestApp, id: i64) {
+    let kept = app.paths().source_video(id, "mp4");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    Media::video(60.0).write(&kept);
+    app.db().set_media_path(id, Some(&kept.to_string_lossy())).unwrap();
 }
 
 /// A site's VOD transcribed in part, whose video is kept after, has its
 /// loudness read from that video, all of it, once, not left blank where it
-/// wasn't transcribed (media.rs `peaks`: "read now if need be: never read, or
-/// not of the file as it is"; CHANGELOG.md, 0.7.4: "Kept videos show their
-/// whole waveform.").
+/// wasn't transcribed (media.rs `read_peaks`: "Reads VOD `id`'s loudness from
+/// the file it plays from here and saves it, unless what's saved is of that
+/// file as it is"; CHANGELOG.md, 0.7.4: "Kept videos show their whole
+/// waveform.").
 #[test]
 fn a_video_kept_after_a_stretch_was_transcribed_has_its_whole_loudness() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "x", "Their stream", 60.0);
     let dir = app.paths().peaks();
     peaks::merge(&dir, vod.id, 10.0, &[9; 50]).unwrap();
-    a_minute_old(&peaks::path(&dir, vod.id));
-    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap().len(), 150, "the stretch's, to its end");
-    let kept = app.paths().source_video(vod.id, "mp4");
-    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
-    Media::video(60.0).write(&kept);
-    app.db().set_media_path(vod.id, Some(&kept.to_string_lossy())).unwrap();
-    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap(), vec![0u8; 600]);
-    let runs = app.ffmpeg.runs().len();
-    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap(), vec![0u8; 600]);
-    assert_eq!(app.ffmpeg.runs().len(), runs, "read again");
+    dated_back(&peaks::path(&dir, vod.id), 1);
+    let loudness = || app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap();
+    assert_eq!(loudness().len(), 150, "the stretch's, to its end");
+    keeps_a_minute(&app, vod.id);
+    eventually("its whole loudness", || loudness() == vec![0u8; 600]);
+    assert_eq!(sounds_read(&app), 1, "read again");
 }
 
-/// A file replaced by another in its place has that one's loudness
-/// (peaks.rs `are_of`: "a file replaced sounds unlike them").
+/// Levels saved are given at once while the file's are read, which can take
+/// minutes: the timeline shows them meanwhile, and a drag's picture waits for
+/// none. The page is told once the new ones are saved, to ask again (media.rs
+/// `peaks`: "levels saved before are given at once, and the page told as new
+/// ones take their place").
+#[test]
+fn a_kept_videos_transcribed_loudness_shows_while_its_own_is_read() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "x", "Their stream", 60.0);
+    let dir = app.paths().peaks();
+    peaks::save(&dir, vod.id, &[9; 600]).unwrap();
+    dated_back(&peaks::path(&dir, vod.id), 1);
+    keeps_a_minute(&app, vod.id);
+    let reading = Gate::new();
+    app.ffmpeg.holds_decodes(&reading);
+    let (answered, answer) = std::sync::mpsc::channel();
+    let (handle, id) = (app.handle().clone(), vod.id);
+    let asked = std::thread::spawn(move || {
+        let levels = tauri::async_runtime::block_on(peaks(handle.clone(), handle.state(), id));
+        answered.send(levels.is_ok()).unwrap();
+    });
+    reading.reached();
+    let meanwhile = answer.recv_timeout(std::time::Duration::from_secs(10));
+    let told = || app.heard("vod").iter().filter(|v| v["id"] == vod.id).count();
+    let before = told();
+    reading.open();
+    asked.join().unwrap();
+    assert_eq!(meanwhile, Ok(true), "not answered till its file was read");
+    eventually("the page told", || told() > before);
+    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap(), vec![0u8; 600]);
+}
+
+/// A recording still being written has changed at every ask: its sound isn't
+/// read from the start again each time, but once some minutes have gone
+/// (media.rs `READ_AGAIN`).
+#[test]
+fn a_file_still_being_written_isnt_read_again_at_every_look() {
+    let app = TestApp::new();
+    let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
+    let file = Path::new(vod.source_path.as_deref().unwrap());
+    let loudness = || app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap().len();
+    assert_eq!(loudness(), 125);
+    dated_back(&peaks::path(&app.paths().peaks(), vod.id), 1);
+    Media::video(20.0).write(file);
+    assert_eq!((loudness(), loudness()), (125, 125), "read again at once");
+    read_a_while_ago(&app, vod.id);
+    eventually("what came since", || loudness() == 200);
+    assert_eq!(sounds_read(&app), 2, "read at each look");
+}
+
+/// A file replaced by another in its place has that one's loudness, an older
+/// one's too: a file moved or copied there can keep its date (peaks.rs
+/// `mark_of`: "What tells `file` from another in its place, whatever its
+/// date").
 #[test]
 fn a_file_replaced_has_its_loudness_read_again() {
     let app = TestApp::new();
     let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
-    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap().len(), 125);
-    a_minute_old(&peaks::path(&app.paths().peaks(), vod.id));
-    Media::video(20.0).write(Path::new(vod.source_path.as_deref().unwrap()));
-    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap().len(), 200);
+    let file = Path::new(vod.source_path.as_deref().unwrap());
+    let loudness = || app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap().len();
+    assert_eq!(loudness(), 125);
+    read_a_while_ago(&app, vod.id);
+    Media::video(20.0).write(file);
+    dated_back(file, 60);
+    eventually("the new file's", || loudness() == 200);
 }
 
 /// A VOD that plays from no file here has no loudness to give: empty,
@@ -614,9 +689,9 @@ fn the_open_vods_loudness_doesnt_wait_for_a_closed_ones() {
 }
 
 /// A VOD removed while its loudness is read keeps none: levels are kept only
-/// while the VOD's still there (media.rs `peaks`: "Kept only while the VOD's
-/// still there (removing it deletes its peaks)"), though an erased one's row
-/// stays in the library for the session, as a gone source.
+/// while the VOD's still there (media.rs `read_peaks`: "Kept only while the
+/// VOD's still there (removing it deletes its peaks)"), though an erased
+/// one's row stays in the library for the session, as a gone source.
 #[test]
 fn a_vod_removed_while_its_loudness_is_read_keeps_none() {
     let app = TestApp::new();
