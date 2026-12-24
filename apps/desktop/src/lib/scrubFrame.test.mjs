@@ -21,6 +21,14 @@ test("with no thumbnail the tip is centred on the line, kept off the ends", () =
   assert.equal(place(799, 800, 40, 0).tip, 800 - 28 - 20);
 });
 
+test("a wide tip, a chapter's title, stays whole on the timeline", () => {
+  assert.equal(place(3, 800, 320, 0).tip, 0);
+  assert.equal(place(790, 800, 320, 80).tip, 800 - 320);
+  assert.equal(place(400, 800, 320, 0).tip, 400 - 160);
+  // Wider than the timeline: from its left end.
+  assert.equal(place(100, 200, 320, 0).tip, 0);
+});
+
 test("a selection's end shows the frame before it, its start its own", () => {
   assert.equal(edgeShows("start", 2, 30), 2);
   assert.equal(edgeShows("end", 4, 30), 119 / 30);

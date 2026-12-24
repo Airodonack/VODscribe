@@ -27,6 +27,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A clip's underline stays on the timeline. Zoomed in on a long clip, its line ran across the library and the pane beside the player.
   - A selection's edges can't meet. Dragged onto the other's frame, an edge left a stretch of nothing, which couldn't be clipped, cut or deleted.
   - Only edges in view can be dragged. On an edit's timeline zoomed in, pressing near its end moved a piece's edge out of sight, and turning the wheel with an edge held made it leap.
+  - The timeline's tip follows the pointer better. A long title hung over the library, a deleted highlight's stayed up, and it showed under menus and dialogs.
   - Timeline drags no longer leap ahead. Zoomed in, a drag near the timeline's right end jumped nearly a whole view with every move, and a cut or chapter could land far from where you let go.
   - Late sound stays with its picture. Sound that starts after the picture, as in some recordings, or has a part missing was heard early from there on, until the next seek.
   - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.

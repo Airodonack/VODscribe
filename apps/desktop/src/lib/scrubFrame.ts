@@ -15,17 +15,19 @@ export const FRAME_GAP = 8;
 /**
  * Where the thumbnail (`frame` pixels wide) and the tip (`tip` wide) go for
  * the hover line at `x` on a timeline `width` wide: their left edges. The
- * tip is centred on the line, kept `TIP_INSET` from the ends. The thumbnail
+ * tip is centred on the line, kept `TIP_INSET` from the ends, and a wide one
+ * (a title) whole between them. The thumbnail
  * sits to the left of the line, `FRAME_GAP` off it, so it never stands
  * under the pointer; where the timeline's left end leaves it no room it
  * sits to the right instead, and it never passes the right end.
  */
 export function place(x: number, width: number, tip: number, frame: number) {
   const middle = Math.min(Math.max(x, TIP_INSET), width - TIP_INSET);
-  if (frame <= 0) return { frame: null, tip: middle - tip / 2 };
+  const over = Math.max(0, Math.min(middle - tip / 2, width - tip));
+  if (frame <= 0) return { frame: null, tip: over };
   const left = x - FRAME_GAP - frame;
   const at = left >= 0 ? left : Math.max(0, Math.min(x + FRAME_GAP, width - frame));
-  return { frame: at, tip: middle - tip / 2 };
+  return { frame: at, tip: over };
 }
 
 /** Seconds `NEAR_PX` pixels cover on a timeline showing `span` seconds `width` pixels wide. */

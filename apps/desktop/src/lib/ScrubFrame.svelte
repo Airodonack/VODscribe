@@ -85,7 +85,9 @@
     free: (found) => found?.image.close(),
     between: true,
     // Not in the app (the site's demo), or no frame to read: none shows.
-    failed: () => clear(),
+    failed: () => {
+      if (!exact) clear();
+    },
   });
 
   $effect(() => asking.want({ doc, time, within }));

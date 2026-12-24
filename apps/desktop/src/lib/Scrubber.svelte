@@ -547,7 +547,7 @@
     touch = e.pointerType === "touch";
     const over = (e.target as HTMLElement | null)?.closest?.<HTMLElement>("[data-mark], [data-chapter]");
     const id = over && root?.contains(over) ? Number(over.dataset.mark ?? over.dataset.chapter) : null;
-    hoverMark = id === null ? null : (cuts.all.find((m) => m.id === id && m.kind !== "cut") ?? null);
+    hoverMarkId = id;
     // Its row in the chapters and highlights pane lights too.
     markHover.point(mine && !touch && hoverMark ? hoverMark.id : null, pointer);
     const doing = (e.target as HTMLElement | null)?.closest?.<HTMLElement>("[data-activity]");
@@ -558,7 +558,11 @@
       const top = (markLane ?? activityLane ?? lane)?.getBoundingClientRect().top;
       const inLane = top !== undefined && e.clientY >= top && e.clientY < box.top;
       const across = e.clientX >= box.left && e.clientX <= box.right;
-      hover = inside || (inLane && across) || drag ? Math.min(box.width, Math.max(0, e.clientX - box.left)) : null;
+      // Under a dialog or a menu, it isn't pointed at.
+      const covered = e.target instanceof Element && !root?.contains(e.target);
+      // Of `width`, a whole number, as the box's own may not be: the moment is then `timeAt`'s.
+      const at = (Math.min(box.width, Math.max(0, e.clientX - box.left)) / box.width) * width;
+      hover = (!covered && (inside || (inLane && across))) || drag ? at : null;
       // Resizing a piece: its own label says the times.
       if (drag?.kind === "resize") hover = null;
     }
@@ -798,8 +802,18 @@
     const others = (pieces ?? []).filter((p) => p.id !== id);
     return others[drag.to]?.start ?? others.at(-1)?.end ?? 0;
   });
-  let hoverMark = $state<Mark | null>(null);
-  let hoverActivity = $state<Activity | null>(null);
+  let hoverMarkId = $state<number | null>(null);
+  // As it is now: renamed or deleted under the pointer, the tip says so.
+  const hoverMark = $derived(cuts.all.find((m) => m.id === hoverMarkId && m.kind !== "cut") ?? null);
+  let hoverActivity = $state.raw<Activity | null>(null);
+  /** The pointer left the timeline, or a finger was lifted off it. */
+  function onLeave() {
+    if (drag) return;
+    hover = null;
+    hoverMarkId = null;
+    hoverActivity = null;
+    markHover.point(null, pointer);
+  }
 
   // The moment the tip and the thumbnail show: the pointer's, or a
   // selection's edge being dragged (its end: the frame before it).
@@ -918,7 +932,7 @@
 />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="timeline" bind:this={root}>
+<div class="timeline" bind:this={root} onpointerleave={onLeave}>
   {#if pieces?.length}
     <div
       class="chapters lane"
@@ -1047,7 +1061,6 @@
     onpointerdown={onDown}
     onmousedown={(e) => e.button === 1 && e.preventDefault()}
     onauxclick={(e) => e.button === 1 && e.preventDefault()}
-    onpointerleave={() => !drag && (hover = null)}
     onwheel={onWheel}
   >
     <canvas bind:this={canvas} style:height="{HEIGHT}px"></canvas>
