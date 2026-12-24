@@ -272,7 +272,7 @@
     // picked copied, and pasted where the pointer is (copyPaste.ts; Ctrl+V
     // goes on to the web view, whose paste brings the text); a text field's
     // are its own.
-    if (!typing && clipboardKey(e, (id) => vodsById.get(id))) {
+    if (!typing && clipboardKey(e, (id) => vodsById.get(id), editOpen || playerVod !== null)) {
       e.preventDefault();
       return;
     }

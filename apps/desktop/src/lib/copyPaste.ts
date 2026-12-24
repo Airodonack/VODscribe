@@ -65,11 +65,13 @@ const textSelected = () => {
  * Ctrl+C, Ctrl+X or Ctrl+V, outside a text field: true if `e` was one and
  * the app's (its default is then to be prevented, so the web view's own
  * copy does nothing more). `vodOf` finds the library's VODs, for the text
- * copied. A key held down is one press. Ctrl+V is left to the web view,
- * which makes a paste of it (`clipboardPaste`); a held one's repeats are
- * taken, so they paste nothing more.
+ * copied. `shown`: whether a VOD or an edit is on screen; what's picked in
+ * an edit behind a search's results is let go, never copied or cut unseen.
+ * A key held down is one press. Ctrl+V is left to the web view, which makes
+ * a paste of it (`clipboardPaste`); a held one's repeats are taken, so they
+ * paste nothing more.
  */
-export function clipboardKey(e: KeyboardEvent, vodOf: (id: number) => Vod | undefined): boolean {
+export function clipboardKey(e: KeyboardEvent, vodOf: (id: number) => Vod | undefined, shown = true): boolean {
   if (DEMO) return false;
   const paste = is(e, "edit.paste");
   const cut = is(e, "edit.cut");
@@ -79,6 +81,10 @@ export function clipboardKey(e: KeyboardEvent, vodOf: (id: number) => Vod | unde
   // The page's text selected: the web view's copy. A mark selected: nothing of the app's to copy.
   if (textSelected() || cuts.selected !== null) return false;
   if (e.repeat) return true;
+  if (!shown) {
+    snippets.clear();
+    cuts.clearSelection();
+  }
   const still = selectedNow();
   const { acts } = cuts;
   void ifStillOpen("copied", async () => {

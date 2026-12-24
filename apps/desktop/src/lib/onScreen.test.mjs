@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 
 // The component's own script, and what a spec looks at in it (`look`).
 const looks = {
-  "/App.svelte": `{ select, play, undo: () => undoRedo(false), search: (words) => (query = words), gone: () => (playing = null) }`,
+  "/App.svelte": `{ select, play, undo: () => undoRedo(false), key: onWindowKey, search: (words) => (query = words), gone: () => (playing = null) }`,
 };
 const component = "export default function Part() {}";
 const fakes = {
@@ -61,6 +61,7 @@ page.requestAnimationFrame = () => 0;
 page.cancelAnimationFrame = () => {};
 page.window = page;
 page.addEventListener = page.removeEventListener = () => {};
+page.getSelection = () => null;
 const classes = { add() {}, remove() {}, toggle() {} };
 page.document = {
   documentElement: { classList: classes, dataset: {}, style: {} },
@@ -90,6 +91,7 @@ const commands = {
   search: () => ({ query: {}, hits: [], truncated: false }),
   set_view: ({ view }) => void (inView = view),
   undo: ({ view }) => void undone.push(view),
+  copy_items: ({ items }) => (copied.push(...items), items.map(() => STRETCH)),
   settings_set_aside: () => null,
   erase_outcome: () => null,
   self_updatable: () => false,
@@ -99,6 +101,15 @@ const commands = {
 let inView = null;
 /** The documents undo was asked for. @type {unknown[]} */
 const undone = [];
+/** What was copied, or cut, by the keys. @type {any[]} */
+const copied = [];
+const STRETCH = {
+  kind: "stretch",
+  title: null,
+  first: { vodId: 1, vodTitle: "VOD 1", start: 1, end: 2 },
+  pieces: 1,
+  length: 1,
+};
 page.shell = {
   /** @param {string} name @param {unknown} args */
   invoke: async (name, args) => (commands[name] ? commands[name](args) : []),
@@ -106,9 +117,9 @@ page.shell = {
 const settle = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
+const { clips } = await import("./clips.svelte.ts");
 const { cuts } = await import("./cuts.svelte.ts");
 const { edits } = await import("./edits.svelte.ts");
-const { snippets } = await import("./selection.svelte.ts");
 /** @type {any} */
 const { default: App } = await import("./App.svelte");
 /** @type {any} */
@@ -159,4 +170,43 @@ test("Ctrl+Z with a search's results over an edit undoes in the VOD playing ther
   assert.deepEqual(await undoes(), [EDIT], "with nothing playing");
   await results("");
   assert.deepEqual(await undoes(), [EDIT]);
+});
+
+/** Ctrl and `key` pressed, the focus on nothing. @param {string} key */
+async function ctrl(key) {
+  look.key({ key, code: `Key${key.toUpperCase()}`, ctrlKey: true, target: null, preventDefault() {} });
+  await settle();
+}
+
+// copyPaste.ts `clipboardKey`: "what's picked in an edit behind a search's results is let go, never copied or cut unseen".
+test("Ctrl+X takes nothing out of an edit behind a search's results, and does out of the one shown", async () => {
+  /** @type {any[]} */
+  const removed = [];
+  commands.remove_from_edit = (/** @type {any} */ args) => (removed.push(args), commands.get_edit(args));
+  // As the edit's own view shows it.
+  cuts.openDoc(EDIT);
+  clips.openEdit(EDIT.id);
+  cuts.selection = { start: 1, end: 2 };
+  await results("words");
+  await ctrl("x");
+  assert.deepEqual([copied, removed], [[], []]);
+  await results("");
+  cuts.selection = { start: 1, end: 2 };
+  await ctrl("x");
+  assert.deepEqual([copied.length, removed.length], [1, 1]);
+});
+
+// App.svelte: a VOD's row closed in the library leaves the player, with its timeline and clip bar, where it was.
+test("Ctrl+C copies from the VOD in the player with its row closed", async () => {
+  look.select(1);
+  await settle();
+  look.select(null);
+  await settle();
+  // As the player shows it.
+  cuts.openDoc({ kind: "vod", id: 1 });
+  clips.open(1, false);
+  copied.length = 0;
+  cuts.selection = { start: 1, end: 2 };
+  await ctrl("c");
+  assert.deepEqual(copied, [{ kind: "range", vodId: 1, start: 1, end: 2 }]);
 });
