@@ -35,6 +35,11 @@ pub fn twitch_comment(at: f64, author: &str, text: &str) -> Value {
     })
 }
 
+/// How far into the VOD Twitch comment `comment` was said, in seconds.
+fn said_at(comment: &Value) -> f64 {
+    comment["contentOffsetSeconds"].as_f64().unwrap_or(0.0)
+}
+
 /// What Twitch answers for a comments page it won't give, as it did on
 /// 2026-10-24 for the test VOD (67 s long) from 69 s on.
 pub fn twitch_service_error() -> Value {
@@ -47,7 +52,8 @@ pub fn twitch_service_error() -> Value {
 /// its comments (`twitch_comment`), a page from an offset holding the next
 /// 100 from that second on and saying whether there are more; and its
 /// answer to the ask for the cheermotes. Each comment is given an id, unless
-/// it has one.
+/// it has one. A clone's pages are counted with its own (`pages_asked`), so
+/// the one a test keeps counts those asked of the one served.
 #[derive(Clone)]
 pub struct TwitchChat {
     comments: Arc<Vec<Value>>,
@@ -63,9 +69,11 @@ pub struct TwitchChat {
 }
 
 impl TwitchChat {
-    /// The chat of `comments`, in any order; the channel has no cheermotes
-    /// but the built-in ones.
-    pub fn of(comments: Vec<Value>) -> Self {
+    /// The chat of `comments`, in any order: served by when each was said,
+    /// those of one moment as given. The channel has no cheermotes but the
+    /// built-in ones.
+    pub fn of(mut comments: Vec<Value>) -> Self {
+        comments.sort_by(|a, b| said_at(a).total_cmp(&said_at(b)));
         TwitchChat {
             comments: Arc::new(comments),
             cheermotes: Some(json!({ "data": { "cheerConfig": { "groups": [] }, "video": null } })),
@@ -133,7 +141,7 @@ impl TwitchChat {
             .comments
             .iter()
             .enumerate()
-            .filter(|(_, c)| c["contentOffsetSeconds"].as_f64().unwrap_or(0.0).floor() >= offset)
+            .filter(|(_, c)| said_at(c).floor() >= offset)
             .map(|(i, c)| {
                 let mut node = c.clone();
                 if node.get("id").is_none() {
@@ -154,6 +162,7 @@ impl TwitchChat {
 /// naming its channel, its length and a master playlist of two qualities,
 /// whose playlists say when it started; and its channel's chat history
 /// (`kick_message`), paged back from a cursor 25 at a time, newest first.
+/// Its pages are counted from the first each time it's served.
 #[derive(Clone)]
 pub struct KickVod {
     id: String,
@@ -163,7 +172,6 @@ pub struct KickVod {
     history: Arc<Vec<Value>>,
     /// Whether the nth history page asked (from 0) fails instead (500).
     fails: Arc<dyn Fn(usize) -> bool + Send + Sync>,
-    asked: Arc<AtomicUsize>,
 }
 
 impl KickVod {
@@ -171,15 +179,7 @@ impl KickVod {
     /// numbered `channel` (its chat history's), with no chat; its
     /// playlists say no time, so its start is the time in its id.
     pub fn new(id: &str, channel: u64, duration: f64) -> Self {
-        KickVod {
-            id: id.into(),
-            channel,
-            duration,
-            started: None,
-            history: Arc::default(),
-            fails: Arc::new(|_| false),
-            asked: Arc::default(),
-        }
+        KickVod { id: id.into(), channel, duration, started: None, history: Arc::default(), fails: Arc::new(|_| false) }
     }
 
     /// Its link, as its page is: on the channel `barky`.
@@ -211,16 +211,16 @@ impl KickVod {
         self
     }
 
-    /// The nth history page asked for (from 0) fails when `fails(n)` (500),
-    /// as a site does for a moment.
+    /// The nth history page asked for (from 0, since it was served) fails
+    /// when `fails(n)` (500), as a site does for a moment.
     pub fn failing(mut self, fails: impl Fn(usize) -> bool + Send + Sync + 'static) -> Self {
         self.fails = Arc::new(fails);
         self
     }
 
-    /// The history page before `cursor` (microseconds).
-    fn page(&self, cursor: i64) -> Reply {
-        if (self.fails)(self.asked.fetch_add(1, Ordering::Relaxed)) {
+    /// The history page before `cursor` (microseconds), the `n`th asked for.
+    fn page(&self, n: usize, cursor: i64) -> Reply {
+        if (self.fails)(n) {
             return Reply::status(500);
         }
         let sent = |m: &Value| m["created_at"].as_str().and_then(crate::chat::parse_time).unwrap_or(0.0);
@@ -318,11 +318,11 @@ impl Net {
         for quality in ["1080p60", "360p30"] {
             self.serves(&vod.playlist(quality), format!("#EXTM3U\n{date}#EXTINF:10.000,\n0.ts\n"));
         }
-        let vod = vod.clone();
+        let (vod, asked) = (vod.clone(), AtomicUsize::new(0));
         let history = format!("https://web.kick.com/api/v1/chat/{}/history", vod.channel);
         self.replies(&history, move |request| {
             let cursor = request.url.split_once("cursor=")?.1.split('&').next()?.parse().ok()?;
-            Some(vod.page(cursor))
+            Some(vod.page(asked.fetch_add(1, Ordering::Relaxed), cursor))
         })
     }
 }

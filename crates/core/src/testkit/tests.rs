@@ -1007,6 +1007,41 @@ fn the_fake_twitch_api_has_a_vods_chat() {
     assert_eq!(said, [(10.0, "ada", "hello".to_string()), (30.0, "bo", "o7".to_string())]);
 }
 
+/// `comments`, given in any order, come from Twitch's API by when each was
+/// said (sites.rs `TwitchChat::of`), as Twitch's own do: 150 given last
+/// first are all fetched, over two pages, each once.
+#[test]
+fn the_fake_twitch_api_serves_comments_in_the_order_said() {
+    use super::sites::{TwitchChat, twitch_comment};
+    let net = Net::new();
+    let last_first = (0..150).rev().map(|n| twitch_comment(n as f64, "ada", &format!("message {n}"))).collect();
+    net.twitch_comments("1000000103", &TwitchChat::of(last_first));
+    let video = a_video("twitch", "v1000000103", "https://www.twitch.tv/videos/1000000103", 150.0);
+    let dir = TempDir::new("kit-twitch-order");
+    let mut store = crate::chat::MemoryChat::default();
+    assert!(crate::chat::fetch(&video, None, &dir.join("chat"), &mut store, &never(), |_| {}).unwrap());
+    let said: Vec<String> = store.messages.iter().map(|m| m.text()).collect();
+    assert_eq!(said, (0..150).map(|n| format!("message {n}")).collect::<Vec<_>>());
+}
+
+/// A Kick VOD's history pages are counted from the first each time it's
+/// served (sites.rs `KickVod`), a clone's apart from its own: each served
+/// fails its first page, and only that one.
+#[test]
+fn each_kick_vod_served_counts_its_own_pages() {
+    let vod = super::sites::KickVod::new("01a0e9a8-a9e0-797e-9648-000000000001", 7_000_001, 60.0).failing(|n| n == 0);
+    let page = || {
+        let link = "https://web.kick.com/api/v1/chat/7000001/history?cursor=1";
+        net::get_bytes(link, 1000, &never()).map(|_| ()).map_err(|e| net::is_client_error(&e))
+    };
+    for served in [vod.clone(), vod] {
+        let net = Net::new();
+        net.kick_vod(&served);
+        // A 500, no client error, then the page.
+        assert_eq!([page(), page()], [Err(false), Ok(())]);
+    }
+}
+
 /// The fake yt-dlp's download held halfway has written half of it to its
 /// part file and said so of a quarter only; let go, it says the rest.
 /// Stopped there, the next download carries on from the part file, as
