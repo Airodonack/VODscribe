@@ -1,3 +1,3 @@
 # The compositor's tests
 
-- `tests.rs`: YUV drawn as the colours meant, on the CPU and the GPU, and a frame fitted on black under its overlay.
+- `tests.rs`: YUV drawn by the GPU as the colours meant, and a frame fitted on black under its overlay.

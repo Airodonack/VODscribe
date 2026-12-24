@@ -1,6 +1,6 @@
 //! The compositor's drawing, read back from a software adapter: YUV turned
-//! into the colours meant, on the CPU and the GPU alike, and a frame fitted
-//! on black with an overlay over it.
+//! into the colours meant, as the CPU turns it (decode/tests.rs), and a frame
+//! fitted on black with an overlay over it.
 
 use super::*;
 use crate::Rect;
@@ -50,38 +50,6 @@ fn compositor() -> Option<Compositor> {
             None
         }
         Err(e) => panic!("{e:#}"),
-    }
-}
-
-/// The CPU turns each matrix and range of YUV into the colours meant, in
-/// either layout (decode.rs `Frame::to_rgb`: "The picture as RGB, laid out
-/// as `layout` says ... For what can't take YUV: the page's copy of the
-/// frame ... and the screens that draw without a GPU").
-#[test]
-fn the_cpu_turns_yuv_into_the_colours_meant() {
-    // Each matrix and range's red, green, blue, white and black.
-    let cases = [
-        (BT709, [63, 102, 240], [255, 0, 0]),
-        (BT709, [173, 42, 26], [0, 255, 0]),
-        (BT709, [32, 240, 118], [0, 0, 255]),
-        (BT709, [235, 128, 128], [255, 255, 255]),
-        (BT709, [16, 128, 128], [0, 0, 0]),
-        (Colour::UNTAGGED, [81, 90, 240], [255, 0, 0]),
-        (Colour::UNTAGGED, [145, 54, 34], [0, 255, 0]),
-        (Colour::UNTAGGED, [41, 240, 110], [0, 0, 255]),
-        (JPEG, [76, 85, 255], [255, 0, 0]),
-        (JPEG, [150, 44, 21], [0, 255, 0]),
-        (JPEG, [255, 128, 128], [255, 255, 255]),
-        (JPEG, [0, 128, 128], [0, 0, 0]),
-    ];
-    for (colour, yuv, want) in cases {
-        let mut rgb = Vec::new();
-        flat(0, (2, 2), colour, yuv).to_rgb(decode::Layout::Rgb, &mut rgb);
-        let got = [rgb[0], rgb[1], rgb[2], 255];
-        assert!(near(got, want, 2), "{colour:?} {yuv:?}: {got:?}, not {want:?}");
-        let mut bgrx = Vec::new();
-        flat(0, (2, 2), colour, yuv).to_rgb(decode::Layout::Bgrx, &mut bgrx);
-        assert_eq!([bgrx[2], bgrx[1], bgrx[0]], [rgb[0], rgb[1], rgb[2]], "the same, laid out the other way");
     }
 }
 
