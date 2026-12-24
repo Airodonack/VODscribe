@@ -286,6 +286,8 @@
   // anchoring of its own). Just after a seek, the moment sought stays
   // centered instead.
   function keepPlace(change: () => void) {
+    // (An answer come late: the next VOD's transcript has the view now.)
+    if (closed) return;
     // A pixel's leeway: scroll positions are rounded, so the row at the top
     // can otherwise read as the one ending just above it.
     const y = viewY();
@@ -303,8 +305,9 @@
     else if (scroller && row && rows.length) {
       const now = rowAgain(rows, row, index);
       const top = listTop + (now >= 0 ? offsets[now] + within : yAtTime(time)) - headHeight;
+      if (hidden()) scrollTop = top;
       // Only if it moves: a glide goes on otherwise. One that can't, ends where it was going.
-      if (Math.abs(top - scroller.scrollTop) >= 1) {
+      else if (Math.abs(top - scroller.scrollTop) >= 1) {
         if (following && nowRow >= 0 && glide.to() !== null) glide.put(restFor(nowRow));
         else glide.put(top);
       }
@@ -314,6 +317,8 @@
   }
   /** While `keepPlace` changes the rows, before it has put the view back: what follows the playhead waits for it. */
   let keeping = false;
+  let closed = false;
+  $effect(() => () => void (closed = true));
 
   function toggleChat() {
     keepPlace(() => (chatOpen = !chatOpen));
@@ -371,13 +376,14 @@
   let measuredGen = $state(0);
   /** Each row's key for its measured height, made once per set of rows. */
   let heightKeys = $derived(rows.map((row) => `${showChat ? "chat" : "text"}|${row.key}`));
-  // How wide the lines are, for the heights guessed (not while hidden, 0 px wide).
+  // How wide the lines are, for the heights guessed.
   let width = $state(0);
   $effect(() => {
     width = root.clientWidth;
     const ro = new ResizeObserver(() => {
+      if (hidden()) return;
       const now = root.clientWidth;
-      if (now && now !== width) keepPlace(() => (width = now));
+      if (now !== width) keepPlace(() => (width = now));
     });
     ro.observe(root);
     return () => ro.disconnect();
@@ -429,8 +435,40 @@
   let scrollTop = $state(0);
   let listTop = $state(0);
   let topPad = $state<HTMLElement>();
+  let wasHidden = false;
+  /** Whether the transcript is hidden: the chapters and highlights in its
+   *  place, or the player alone in a short window. It has no size then and
+   *  its scroll goes to the top, which isn't the reader's doing: `scrollTop`
+   *  stays where it was, and found shown again (its size changes, seen just
+   *  before it's painted), it's put back there. */
+  function hidden(): boolean {
+    const now = !root.getClientRects().length;
+    if (wasHidden && !now) {
+      wasHidden = false;
+      glide.put(scrollTop);
+      readView();
+    }
+    return (wasHidden = now);
+  }
+  // The switch over the transcript: where the view is, read before the pane
+  // takes its place, and put back as soon as it's shown again.
+  $effect.pre(() => {
+    void tabs?.open;
+    if (root) untrack(readView);
+  });
+  $effect(() => {
+    void tabs?.open;
+    untrack(hidden);
+  });
+  /** Reads where the view is now. */
+  function readView() {
+    const s = scroller;
+    if (!s || hidden()) return;
+    scrollTop = s.scrollTop;
+    if (topPad) listTop = topPad.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop;
+  }
   /** The top of the view, in the list: just below the header, which stays at the top. */
-  const viewY = () => (scroller?.scrollTop ?? 0) + headHeight - listTop;
+  const viewY = () => (hidden() ? scrollTop : (scroller?.scrollTop ?? 0)) + headHeight - listTop;
   // Laid out: what's in view and this much either side, so scrolling finds rows ready.
   const AROUND = 1000;
   let range = $derived.by((): [number, number] => {
@@ -547,7 +585,7 @@
    *  frame late, drawn for the old place over the rows at the new one. */
   function caughtUp() {
     const s = scroller;
-    if (s && s.scrollTop !== scrollTop) flushSync(() => (scrollTop = s.scrollTop));
+    if (s && !hidden() && s.scrollTop !== scrollTop) flushSync(() => (scrollTop = s.scrollTop));
   }
   function measure(node: HTMLElement) {
     resizes ??= new ResizeObserver(remeasure);
@@ -974,15 +1012,11 @@
     void lines.length;
     if (!s) return;
     let frame = 0;
-    const read = () => {
-      scrollTop = s.scrollTop;
-      if (topPad) listTop = topPad.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop;
-    };
     const later = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(read);
+      frame = requestAnimationFrame(readView);
     };
-    read();
+    readView();
     s.addEventListener("scroll", later, { passive: true });
     return () => {
       cancelAnimationFrame(frame);
@@ -1005,7 +1039,7 @@
    *  seconds, so a click a hair past an event still finds it), until then
    *  where the row's time puts it. */
   function place() {
-    if (!aim || !scroller) return;
+    if (!aim || !scroller || hidden()) return;
     // The middle of what's in view below the header and the headings pinned there.
     const pin = reserve(rowAtTime(aim.time));
     const middle = headHeight + pin + (railHeight - headHeight - pin) / 2;
@@ -1176,7 +1210,7 @@
   }
   /** Keeps the line playing in view, while the view follows it; a seek or a search match being centered (`place`) goes first. */
   function keepUp() {
-    if (following && mine && nowRow >= 0 && !keeping && !aimed()) bring(nowRow);
+    if (following && mine && nowRow >= 0 && !keeping && !aimed() && !hidden()) bring(nowRow);
   }
 
   // Playing or paused: a move of the playhead while paused (a click on the

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick, untrack, type Snippet } from "svelte";
+  import { onDestroy, onMount, untrack, type Snippet } from "svelte";
   import {
     api,
     docKey,
@@ -818,23 +818,6 @@
     if (inTab) paneKeptFor = paneKey;
   });
   const tabPane = $derived(tabbed && paneShown && (inTab || (paneKey !== null && paneKeptFor === paneKey)));
-  // How far the transcript was scrolled when the pane took its place, put
-  // back when it's shown again: hidden, it has no height, and its scroll
-  // went back to the top. Kept before the pane is laid out in its place.
-  let leftAt: { key: string | null; top: number } | null = null;
-  let wasInTab = false;
-  $effect.pre(() => {
-    const away = inTab;
-    untrack(() => {
-      if (away === wasInTab) return;
-      wasInTab = away;
-      if (away) leftAt = { key: paneKey, top: body?.scrollTop ?? 0 };
-      else if (leftAt && leftAt.key === paneKey && leftAt.top > 0) {
-        const top = leftAt.top;
-        void tick().then(() => bringScroll(top));
-      }
-    });
-  });
   const paneTabs = $derived<PaneTabs | null>(
     tabbed
       ? {

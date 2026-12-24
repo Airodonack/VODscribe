@@ -1072,7 +1072,7 @@ export default {
       await new Promise((r) => setTimeout(r, 3000));
       // Where it is in the first frame drawn after the key: the switch shows
       // the transcript again at the top, and puts its scroll back before that
-      // frame is painted (App.svelte, in the frame's animation callbacks). Read
+      // frame is painted (Transcript.svelte, as it has a size again). Read
       // any sooner, it's still at the top: the check read it so, about one
       // run in three (2026-10-31).
       // The key's focus on the segment is held until that frame, so it comes

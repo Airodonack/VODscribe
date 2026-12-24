@@ -12,7 +12,7 @@ const looks = {
   "/Transcript.svelte": `{
     read: () => read, lines: () => lines.map((l) => l.text), chat: () => showChat,
     messages: () => rows.map((row) => windows.get(row.key)?.messages.length), more: () => expand(rows[0]) };
-    root = { closest: () => null, clientWidth: 600 };`,
+    root = { closest: () => null, clientWidth: 600, getClientRects: () => [{}] };`,
   // With the frame its player goes in.
   "/EditView.svelte": `{};
     host = {};`,
