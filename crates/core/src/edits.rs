@@ -957,6 +957,30 @@ impl Db {
         self.set_made_of(id, &self.made_of_now(id)?)
     }
 
+    /// Records what the files of clips cut before that was recorded (`made_of`,
+    /// 0.7.0) are of: what each plays, as one ready is of what it plays. So a
+    /// change to one undone finds its file is still of it, and keeps it. Only
+    /// those cut whole on a VOD's clip bar: a rendered one goes by its
+    /// revision, and undo could leave one on an edit's bar ready with another
+    /// length's file (till 0.7.1).
+    pub fn know_old_cuts(&self) -> Result<()> {
+        let old: Vec<i64> = self
+            .conn
+            .prepare(
+                "SELECT c.id FROM clips c JOIN renders r ON r.clip_id = c.id JOIN clips bar ON bar.id = c.bar_of
+                 WHERE bar.whole_of IS NOT NULL AND r.status = 'ready' AND r.made_of IS NULL
+                   AND r.revision IS NULL AND coalesce(r.file_ext, r.file_path) IS NOT NULL",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in old {
+            if cut_whole(&self.edit_pieces(id)?) {
+                self.set_made_now(id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Records that clip `id`'s file was made of `made_of` (`made_of`).
     pub fn set_made_of(&self, id: i64, made_of: &str) -> Result<()> {
         self.conn.execute("UPDATE renders SET made_of = ?2 WHERE clip_id = ?1", params![id, made_of])?;

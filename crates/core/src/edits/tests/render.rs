@@ -109,6 +109,29 @@ fn a_clip_cut_from_its_vod_is_out_of_date_only_when_what_plays_changes() {
     assert!(!current(), "a chapter is in a rendered file");
 }
 
+/// A clip cut before what its file is made of was recorded is known at the
+/// start to be of what it plays, so changed and put back it's still of it;
+/// one waiting to be made again isn't (edits.rs `Db::know_old_cuts`: "one
+/// ready is of what it plays").
+#[test]
+fn a_clip_cut_before_what_it_is_made_of_was_recorded_is_known_by_what_it_plays() {
+    let db = library();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let clip = db.add_clip(vod, 10.0, 20.0, "c", true).unwrap().id;
+    let moved = db.add_clip(vod, 30.0, 40.0, "d", true).unwrap().id;
+    rendered(&db, clip, None);
+    rendered(&db, moved, None);
+    db.set_clip_range(moved, 30.0, 35.0).unwrap();
+    let current = |id| db.edit(id, at_first()).unwrap().unwrap().current;
+    assert!(!current(clip), "not recorded yet");
+    db.know_old_cuts().unwrap();
+    assert_eq!((current(clip), current(moved)), (true, false));
+    db.set_clip_range(clip, 5.0, 25.0).unwrap();
+    assert!(!current(clip));
+    db.set_clip_range(clip, 10.0, 20.0).unwrap();
+    assert!(current(clip), "put back");
+}
+
 /// A clip's file still plays what the clip does under another name, with
 /// another chapter; not once what plays changed (edits.rs
 /// `Db::still_plays`). One made before what it's of was recorded does while

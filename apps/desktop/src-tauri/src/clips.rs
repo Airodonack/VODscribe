@@ -603,7 +603,8 @@ pub(crate) fn own_file(paths: &vodscribe_core::Paths, file: &str) -> bool {
 /// only to be dragged out, and those a cut held when the app last stopped,
 /// forgotten, the names they were handed out by kept for whoever took them
 /// (`let_go_files`), but for one a paste left waiting still needs
-/// (`clipboard::hold_for_pastes`). Nothing else in the clips folder is
+/// (`clipboard::hold_for_pastes`). What old clips' files are of is noted
+/// (`Db::know_old_cuts`). Nothing else in the clips folder is
 /// touched: a file no clip here has may be a library's that 0.7.2 set
 /// aside, leaving its clips here.
 ///
@@ -631,6 +632,9 @@ pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, db: &Db) -> Result<()
         }
         // They're off their bar, so no reason for the queue not to start.
         Err(e) => eprintln!("the clips cut stay for now: {e:#}"),
+    }
+    if let Err(e) = db.know_old_cuts() {
+        eprintln!("what old clips are made of: {e:#}");
     }
     Ok(())
 }
