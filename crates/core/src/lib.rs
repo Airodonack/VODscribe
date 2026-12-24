@@ -334,6 +334,12 @@ impl Paths {
         with_ext(self.clips().join(format!("{clip_id}-{make}")), ext)
     }
 
+    /// The file in `clips` named as `file` is, wherever that was: the library
+    /// may have moved, or its folder be spelled another way, since.
+    pub fn clip_moved(&self, file: &Path) -> PathBuf {
+        self.clips().join(file.file_name().unwrap_or_default())
+    }
+
     /// Where clip `clip_id`'s file is handed out under the names it's known
     /// by (dragged to another app, copied, shown in its folder): beside its
     /// own, and gone with it.

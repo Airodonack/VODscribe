@@ -89,22 +89,22 @@ impl Leftovers {
         Leftovers { store: None, list: Vec::new(), replaced: Vec::new() }
     }
 
-    /// Keeps the list in `store` from now: what it held (the files left when
-    /// the app last quit) is added and tried again. Only what it names in
-    /// `clips`, the one folder the app deletes in, on disk as well as by name
+    /// Keeps the list in `paths`' store from now: what it held (the files left
+    /// when the app last quit) is added and tried again. Only what it names in
+    /// the clips folder, the one the app deletes in, on disk as well as by name
     /// (`library::may_take`): the store is in the library's folder, and a
     /// library from elsewhere may bring one listing a file anywhere.
-    pub(crate) fn keep_in(&mut self, store: PathBuf, clips: &Path) {
+    pub(crate) fn keep_in(&mut self, paths: &vodscribe_core::Paths) {
+        let (store, clips) = (paths.leftovers(), paths.clips());
         let kept: Vec<Kept> =
             std::fs::read(&store).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        let ours = |path: &Path| vodscribe_core::library::may_take(path, clips);
+        let ours = |path: &Path| vodscribe_core::library::may_take(path, &clips);
         for kept in kept {
             match kept {
                 Kept::Left(left) if ours(&left.path) && !self.list.contains(&left) => self.list.push(left),
-                // In `clips` by its name alone: the library may have moved,
-                // or its folder be spelled another way, since.
+                // By its name alone: the library may have moved since.
                 Kept::Replaced(mut replaced) => {
-                    replaced.file.path = clips.join(replaced.path().file_name().unwrap_or_default());
+                    replaced.file.path = paths.clip_moved(replaced.path());
                     if ours(replaced.path()) {
                         self.replaced.push(replaced);
                     }
@@ -298,7 +298,7 @@ pub(crate) fn settle_replaced(paths: &vodscribe_core::Paths, settle: impl Fn(&Re
 /// now, and those the app last quit with are tried again (`Leftovers::keep_in`).
 #[cfg(not(test))]
 pub(crate) fn keep_leftovers_in(paths: &vodscribe_core::Paths) {
-    with_leftovers(None, |l| l.keep_in(paths.leftovers(), &paths.clips()));
+    with_leftovers(None, |l| l.keep_in(paths));
 }
 
 /// At a test app's start (`keep_leftovers_in`): its library's list begins
@@ -312,7 +312,7 @@ pub(crate) fn keep_leftovers_in(paths: &vodscribe_core::Paths) {
     }
     lists.retain(|l| l.store.as_ref() != Some(&store));
     let mut list = Leftovers::new();
-    list.keep_in(store, &paths.clips());
+    list.keep_in(paths);
     lists.push(list);
 }
 

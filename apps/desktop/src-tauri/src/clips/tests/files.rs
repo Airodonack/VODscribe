@@ -1172,14 +1172,15 @@ fn a_library_set_aside_keeps_its_clip_files_at_the_next_start() {
 fn a_file_that_could_not_be_deleted_goes_at_the_next_start() {
     use std::os::unix::fs::PermissionsExt;
     let dir = vodscribe_core::testkit::TempDir::new("leftovers");
-    let folder = dir.join("clips");
+    let paths = vodscribe_core::Paths::new(dir.to_path_buf());
+    let folder = paths.clips();
     std::fs::create_dir_all(&folder).unwrap();
     let (stuck, rewritten) = (folder.join("5.mp4"), folder.join("6.mp4"));
     std::fs::write(&stuck, b"clip").unwrap();
     std::fs::write(&rewritten, b"clip").unwrap();
-    let store = dir.join("leftovers.json");
+    let store = paths.leftovers();
     let mut running = crate::files::Leftovers::default();
-    running.keep_in(store.clone(), &folder);
+    running.keep_in(&paths);
     // A folder that can't be written to holds its files, as Windows holds one open.
     let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
@@ -1194,7 +1195,7 @@ fn a_file_that_could_not_be_deleted_goes_at_the_next_start() {
     std::fs::write(&rewritten, b"another clip").unwrap();
 
     let mut next = crate::files::Leftovers::default();
-    next.keep_in(store.clone(), &folder);
+    next.keep_in(&paths);
     assert!(!stuck.exists(), "left after the next start");
     assert!(rewritten.is_file(), "a file written anew at its path deleted");
     assert!(next.listed().is_empty() && !store.exists(), "still listed");
@@ -1273,7 +1274,7 @@ fn a_library_s_list_of_leftovers_deletes_nothing_outside_its_clips() {
     let listed = json!([{ "path": outside, "size": meta.len(), "modified": meta.modified().unwrap() }]);
     std::fs::write(paths.leftovers(), serde_json::to_vec(&listed).unwrap()).unwrap();
     let mut list = crate::files::Leftovers::default();
-    list.keep_in(paths.leftovers(), &paths.clips());
+    list.keep_in(&paths);
     assert!(outside.is_file(), "a file outside the library, at {}, was deleted at start", outside.display());
 }
 

@@ -52,10 +52,11 @@ fn a_file_that_can_be_deleted_goes_at_once_and_is_not_left_to_delete() {
 #[test]
 fn the_list_of_files_left_is_kept_as_it_changes_and_goes_when_empty() {
     let dir = vodscribe_core::testkit::TempDir::new("files-store");
-    let (clips, store) = (dir.join("clips"), dir.join("leftovers.json"));
+    let paths = vodscribe_core::Paths::new(dir.to_path_buf());
+    let store = paths.leftovers();
     let (a, b) = (made(&dir, "clips/a.mp4", "a"), made(&dir, "clips/b.mp4", "b"));
     let mut left = Leftovers::default();
-    left.keep_in(store.clone(), &clips);
+    left.keep_in(&paths);
     assert!(!store.exists(), "a store of nothing");
     left.add(&a);
     left.add(&b);
@@ -202,15 +203,16 @@ fn a_path_about_to_be_written_is_no_longer_left_to_delete() {
 #[test]
 fn a_file_being_replaced_is_not_read_as_one_left_to_delete() {
     let dir = vodscribe_core::testkit::TempDir::new("files-replaced");
-    let (clips, store) = (dir.join("clips"), dir.join("leftovers.json"));
+    let paths = vodscribe_core::Paths::new(dir.to_path_buf());
+    let store = paths.leftovers();
     let file = made(&dir, "clips/5-1.mp4", "clip");
     let mut running = Leftovers::default();
-    running.keep_in(store.clone(), &clips);
+    running.keep_in(&paths);
     running.replacing(5, &file, &made(&dir, "clips/5-2.mp4", "clip made again"), true);
     let kept = std::fs::read(&store).unwrap();
     assert!(serde_json::from_slice::<Vec<Leftover>>(&kept).is_err(), "read as one to delete");
     let mut next = Leftovers::default();
-    next.keep_in(store.clone(), &clips);
+    next.keep_in(&paths);
     assert!(file.is_file(), "deleted before the library was asked");
     assert_eq!(next.replaced, running.replaced);
     next.no_longer_replacing(&file);
