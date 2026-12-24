@@ -87,6 +87,8 @@ class Edits {
   #snippet = $state.raw<Edit | null>(null);
   #started = false;
   #seq = 0;
+  /** The revision of the edit open that `pieces` are of. */
+  #revision = 0;
 
   get open(): Edit | undefined {
     return (
@@ -252,11 +254,12 @@ class Edits {
   }
 
   /** Shows `view`, a command's answer to one sent when the news was at
-   *  `since`: its pieces (only commands change them), and the edit itself
-   *  unless news of it has come since. */
+   *  `since`: its pieces (only commands change them) unless a later change's
+   *  are shown already, and the edit itself unless news of it has come since. */
   #show(view: EditView, since: number) {
     if (this.#current(view.edit.id, since)) this.#put(view.edit);
-    if (view.edit.id !== this.openId) return;
+    if (view.edit.id !== this.openId || view.edit.revision < this.#revision) return;
+    this.#revision = view.edit.revision;
     this.pieces = view.pieces;
     // The piece the selection is, gone (an undo puts them all back under new
     // ids): a selection like any other, before another piece has its id.
@@ -292,6 +295,7 @@ class Edits {
     this.lit = null;
     this.openId = id;
     this.pieces = [];
+    this.#revision = 0;
     if (cuts.doc?.kind === "edit") cuts.clearSelection();
     this.wanted = null;
     this.error = null;

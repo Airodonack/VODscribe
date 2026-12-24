@@ -166,6 +166,31 @@ test("the piece whose edge , and . move is let go of once it's gone, not while i
   }
 });
 
+// Source: edits.svelte.ts `#show`: "its pieces ... unless a later change's are shown already".
+test("an answer that comes after a later change's leaves that one's pieces", async () => {
+  const at = (/** @type {number} */ revision, /** @type {number} */ piece) => ({
+    edit: { ...edit(5, "none"), revision },
+    pieces: [{ id: piece }],
+  });
+  const shown = () => edits.pieces.map((p) => p.id);
+  edits.openEdit(5);
+  answer("getEdit", at(3, 50));
+  await settle();
+  const cut = edits.removeFrom([], [[1, 2]], []);
+  const renamed = edits.rename(5, "Renamed");
+  answer("renameEdit", at(5, 52));
+  await renamed;
+  answer("removeFromEdit", at(4, 51));
+  assert.equal(await cut, true);
+  assert.deepEqual(shown(), [52], "the timeline as it was before the last change");
+  // Deleted and brought back, it counts from 1 again.
+  edits.openEdit(null);
+  edits.openEdit(5);
+  answer("getEdit", at(1, 53));
+  await settle();
+  assert.deepEqual(shown(), [53]);
+});
+
 // Source: edits.svelte.ts `removeFrom`: "or edit `id`, open when Ctrl+X copied it".
 test("a stretch cut from an edit left meanwhile goes from that edit, the open one's pieces as they were", async () => {
   heard.edit(edit(6, "none"));
