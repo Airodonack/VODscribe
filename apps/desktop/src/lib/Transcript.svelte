@@ -1262,16 +1262,18 @@
     if (go.far) glide.put(restFor(i));
     else glide.start(restFor(i));
   }
-  /** Keeps the line playing in view, while the view follows it; a seek or a search match being centered (`place`) goes first. */
+  /** Keeps the line playing in view, while the view follows it; a seek or a
+   *  search match being centered (`place`) goes first, and a drag across lines
+   *  finishes first: the lines would move under it, and be taken in. */
   function keepUp() {
-    if (following && mine && nowRow >= 0 && !keeping && !aimed() && !hidden()) bring(nowRow);
+    if (following && mine && nowRow >= 0 && !keeping && !drag && !aimed() && !hidden()) bring(nowRow);
   }
 
   // Playing or paused: a move of the playhead while paused (a click on the
   // timeline, a search match, the arrow keys) is followed as one playing is.
   $effect(() => {
     void nowRow;
-    if (!following || !mine) return;
+    if (!following || !mine || drag) return;
     // Again as rows are measured or the view resizes: where the row is changes.
     void offsets;
     void railHeight;
