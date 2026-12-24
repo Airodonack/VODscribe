@@ -30,10 +30,10 @@ impl Leftover {
 /// One still listed at start is where the app was killed in between: it goes
 /// then only if the library has the one that was replacing it, as it was
 /// (`clips::let_go_replaced`). Any other the clip has came later, made
-/// perhaps by a version before 0.7.4, which leaves this list be and may
-/// have given `file` itself to another app since. The file's own record is
-/// under another name than a `Leftover`'s, so such a version can't read it
-/// as one to delete whatever the library says.
+/// perhaps by a version before 0.7.4, which knows nothing of these and may
+/// have given `file` itself to another app since. They're kept in a file of
+/// their own (`Paths::replaced`): such a version deletes whatever the
+/// leftovers' list names, and one entry it can't read loses it the list.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct Replaced {
     pub(crate) clip: i64,
@@ -62,8 +62,10 @@ impl Replaced {
     }
 }
 
-/// An entry of the list as its store has it.
-#[derive(Serialize, Deserialize)]
+/// An entry of either list as its store has it: the leftovers' may hold
+/// `Replaced` ones too, from builds before those had a file of their own.
+/// The two are told apart by their fields.
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum Kept {
     Left(Leftover),
@@ -80,13 +82,15 @@ enum Kept {
 #[derive(Default)]
 pub(crate) struct Leftovers {
     store: Option<PathBuf>,
+    /// Where `replaced` is kept, as `list` is in `store`.
+    replaced_store: Option<PathBuf>,
     list: Vec<Leftover>,
     replaced: Vec<Replaced>,
 }
 
 impl Leftovers {
     const fn new() -> Self {
-        Leftovers { store: None, list: Vec::new(), replaced: Vec::new() }
+        Leftovers { store: None, replaced_store: None, list: Vec::new(), replaced: Vec::new() }
     }
 
     /// Keeps the list in `paths`' store from now: what it held (the files left
@@ -95,9 +99,11 @@ impl Leftovers {
     /// (`library::may_take`): the store is in the library's folder, and a
     /// library from elsewhere may bring one listing a file anywhere.
     pub(crate) fn keep_in(&mut self, paths: &vodscribe_core::Paths) {
-        let (store, clips) = (paths.leftovers(), paths.clips());
-        let kept: Vec<Kept> =
-            std::fs::read(&store).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let (store, replaced_store, clips) = (paths.leftovers(), paths.replaced(), paths.clips());
+        let read = |store: &Path| -> Vec<Kept> {
+            std::fs::read(store).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        };
+        let kept = read(&store).into_iter().chain(read(&replaced_store));
         let ours = |path: &Path| vodscribe_core::library::may_take(path, &clips);
         for kept in kept {
             match kept {
@@ -106,13 +112,15 @@ impl Leftovers {
                 Kept::Replaced(mut replaced) => {
                     replaced.file.path = paths.clip_moved(replaced.path());
                     if ours(replaced.path()) {
+                        // In both files, if the app was killed as it moved to its own.
+                        self.replaced.retain(|r| r.path() != replaced.path());
                         self.replaced.push(replaced);
                     }
                 }
                 _ => {}
             }
         }
-        self.store = Some(store);
+        (self.store, self.replaced_store) = (Some(store), Some(replaced_store));
         self.retry();
     }
 
@@ -167,23 +175,14 @@ impl Leftovers {
         self.save();
     }
 
-    /// Writes the list to its store (removed once it's empty), under a name
-    /// of its own first so a write cut short leaves the last one whole.
+    /// Writes each list to its store: those being replaced first, so one
+    /// the leftovers' store had is in its own before it leaves that one.
     fn save(&self) {
-        let Some(store) = &self.store else { return };
-        let left = self.list.iter().cloned().map(Kept::Left);
-        let kept: Vec<Kept> = left.chain(self.replaced.iter().cloned().map(Kept::Replaced)).collect();
-        if kept.is_empty() {
-            let _ = std::fs::remove_file(store);
-            return;
+        if let Some(store) = &self.replaced_store {
+            write_list(store, &self.replaced);
         }
-        let part = store.with_extension("json.part");
-        let written = serde_json::to_vec(&kept)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| std::fs::write(&part, bytes))
-            .and_then(|()| std::fs::rename(&part, store));
-        if let Err(e) = written {
-            eprintln!("keeping the files left to delete in {}: {e}", store.display());
+        if let Some(store) = &self.store {
+            write_list(store, &self.list);
         }
     }
 
@@ -191,6 +190,23 @@ impl Leftovers {
     #[cfg(all(test, unix))]
     pub(crate) fn listed(&self) -> Vec<PathBuf> {
         self.list.iter().map(|l| l.path.clone()).collect()
+    }
+}
+
+/// Writes `list` to `store` (removed once it's empty), under a name of its
+/// own first so a write cut short leaves the last one whole.
+fn write_list<T: Serialize>(store: &Path, list: &[T]) {
+    if list.is_empty() {
+        let _ = std::fs::remove_file(store);
+        return;
+    }
+    let part = store.with_extension("json.part");
+    let written = serde_json::to_vec(list)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| std::fs::write(&part, bytes))
+        .and_then(|()| std::fs::rename(&part, store));
+    if let Err(e) = written {
+        eprintln!("keeping the files left to delete in {}: {e}", store.display());
     }
 }
 
@@ -350,9 +366,9 @@ pub(crate) fn replaced_held(old: &Path) {
 
 /// The library at `paths` as it is on disk this moment, copied into `to`:
 /// what the next start finds had the app been killed now. (Its database,
-/// its clips folder and the list of files left to delete, with their times;
-/// no other file of it.) The list is copied as it is, so it names the files
-/// where the library was: it has moved.
+/// its clips folder and the lists of files left to delete and being
+/// replaced, with their times; no other file of it.) The lists are copied as
+/// they are, so they name the files where the library was: it has moved.
 #[cfg(test)]
 pub(crate) fn copy_as_killed(paths: &vodscribe_core::Paths, to: &vodscribe_core::Paths) {
     fn copy(from: &Path, to: &Path) {
@@ -373,6 +389,7 @@ pub(crate) fn copy_as_killed(paths: &vodscribe_core::Paths, to: &vodscribe_core:
     copy(&wal(paths.db()), &wal(to.db()));
     copy(&paths.clips(), &to.clips());
     copy(&paths.leftovers(), &to.leftovers());
+    copy(&paths.replaced(), &to.replaced());
 }
 
 #[cfg(test)]

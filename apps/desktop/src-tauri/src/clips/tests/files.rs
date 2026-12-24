@@ -1226,7 +1226,7 @@ fn a_clip_s_file_replaced_as_the_app_was_killed_goes_at_the_next_start() {
 
 /// A clip's file listed as being replaced, killed before its new one was
 /// recorded, then given itself to another app (on a disk that takes no hard
-/// links) and the clip made again by 0.7.3, which leaves the list be: the
+/// links) and the clip made again by 0.7.3, which doesn't know the list: the
 /// next start of this version leaves it to that app (files.rs `Replaced`:
 /// "it goes then only if the library has the one that was replacing it";
 /// CHANGELOG.md, 0.7.3 Fixes: "A file another app took stays.").
@@ -1241,7 +1241,7 @@ fn a_file_listed_as_replaced_then_given_away_stays_at_the_next_start() {
     let unrecorded = app.paths().clip_make(clip.id, 2, "mp4");
     std::fs::write(&unrecorded, b"never recorded").unwrap();
     let replacing = crate::files::replacing(clip.id, &file, &unrecorded, true);
-    let list = std::fs::read(app.paths().leftovers()).unwrap();
+    let list = std::fs::read(app.paths().replaced()).unwrap();
     drop(replacing);
     std::fs::remove_file(&unrecorded).unwrap();
     // 0.7.3's part, as this version does it too.
@@ -1250,7 +1250,7 @@ fn a_file_listed_as_replaced_then_given_away_stays_at_the_next_start() {
     assert!(again != file && file.is_file(), "not made again beside the one given");
     let folder = Folder::new();
     crate::files::copy_as_killed(&app.paths(), &folder.paths());
-    std::fs::write(folder.paths().leftovers(), list).unwrap();
+    std::fs::write(folder.paths().replaced(), list).unwrap();
     let next = TestApp::on(folder);
     assert!(next.paths().clip_make(clip.id, 1, "mp4").is_file(), "the file another app has went");
     assert_eq!(file_of(&next.made(clip.id)), next.paths().clip_make(clip.id, 2, "mp4"));

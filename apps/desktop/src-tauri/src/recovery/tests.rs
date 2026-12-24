@@ -74,12 +74,12 @@ fn a_library_set_aside_keeps_its_loudness_at_the_next_start() {
 }
 
 /// The same for its clips' and edits' files, the names they were handed
-/// out by, and the list of those it couldn't delete: a new library's clip 1
+/// out by, and the lists of those it couldn't delete or was replacing: a new library's clip 1
 /// would write over the old one's.
 #[test]
 fn a_library_set_aside_keeps_its_clips_at_the_next_start() {
     let (_dir, paths, files) = broken_library("aside-clips", |p| {
-        vec![p.clip_file(1, "mp4"), p.clip_names(1).join("Day 3 clip.mp4"), p.leftovers()]
+        vec![p.clip_file(1, "mp4"), p.clip_names(1).join("Day 3 clip.mp4"), p.leftovers(), p.replaced()]
     });
     let aside = set_aside_and_start(&paths);
     kept_aside(&paths, &aside, &files);

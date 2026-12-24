@@ -170,6 +170,7 @@ fn each_kind_of_file_has_its_place_built_from_its_rows_id() {
         ("a VOD's info, for its video", local(p.source_video_info(12)), "work/video-12.info.json"),
         ("a VOD's info, for its footage", local(p.source_footage_info(12)), "work/footage-12.info.json"),
         ("the leftovers list", local(p.leftovers()), "leftovers.json"),
+        ("the list of files being replaced", local(p.replaced()), "replaced.json"),
         ("a footage section's download", local(p.source_footage_download("12-1000")), "work/footage-12-1000"),
         ("emote images matched to words", local(p.cache_word_emotes()), "emotes/words"),
         ("a link's look-up", local(p.temp_probe(5)), "work/probe-5.json"),
@@ -429,7 +430,7 @@ fn a_new_library_starts_without_the_old_ones_folders() {
     std::fs::write(paths.db(), b"not a database").unwrap();
     let kept = paths.library_files();
     for folder in &kept {
-        if *folder == paths.leftovers() {
+        if [paths.leftovers(), paths.replaced()].contains(folder) {
             std::fs::write(folder, b"[]").unwrap();
         } else {
             std::fs::create_dir_all(folder).unwrap();

@@ -682,10 +682,10 @@ fn an_edit_s_video_stays_when_the_app_was_killed_before_a_new_one_was_recorded()
     let replacing = crate::files::replacing(edit_id, &video, &new, true);
     crate::files::copy_as_killed(&app.paths(), &folder.paths());
     drop(replacing);
-    assert!(folder.paths().leftovers().is_file(), "not listed as it's replaced");
+    assert!(folder.paths().replaced().is_file(), "not listed as it's replaced");
     let next = TestApp::on(folder);
     assert!(video_of(&next, edit_id).is_file(), "its video went");
-    assert!(!next.paths().leftovers().exists(), "still listed once settled");
+    assert!(!next.paths().replaced().exists(), "still listed once settled");
 }
 
 /// A new video left empty (the power cut before its bytes were on the disk)
@@ -704,7 +704,7 @@ fn a_replaced_video_stays_unless_the_one_listed_as_replacing_it_is_there_whole()
         let folder = left_replacing_the_video(&app, edit_id);
         let (old, new) = (folder.paths().clip_make(edit_id, 1, "mp4"), folder.paths().clip_make(edit_id, 2, "mp4"));
         assert!(old.is_file() && new.is_file(), "{how}: not killed in between");
-        let list = folder.paths().leftovers();
+        let list = folder.paths().replaced();
         let mut listed: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
         if how == "not listed" {
             listed[0].as_object_mut().unwrap().remove("by").expect("the new file isn't listed");
@@ -719,7 +719,7 @@ fn a_replaced_video_stays_unless_the_one_listed_as_replacing_it_is_there_whole()
         std::fs::write(&list, serde_json::to_vec(&listed).unwrap()).unwrap();
         let next = TestApp::on(folder);
         assert!(old.is_file(), "{how}: the only whole video went");
-        assert!(!next.paths().leftovers().exists(), "{how}: still listed once settled");
+        assert!(!next.paths().replaced().exists(), "{how}: still listed once settled");
     }
 }
 

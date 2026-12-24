@@ -196,25 +196,68 @@ fn a_path_about_to_be_written_is_no_longer_left_to_delete() {
     assert!(file.is_file(), "the file written anew was deleted");
 }
 
-/// A file listed as being replaced isn't one a version before 0.7.4 reads as
-/// left to delete: it would delete it whatever the library says
-/// (`Replaced`: "under another name than a `Leftover`'s"). This version
-/// reads it back as it was.
+/// The list of files left to delete stays one a version before 0.7.4 can
+/// read while a clip's file is being replaced: it reads the whole of it or
+/// none, and would then write over it (`Replaced`: "one entry it can't read
+/// loses it the list"). Nor does it name the file being replaced, which such
+/// a version would delete whatever the library says.
 #[test]
-fn a_file_being_replaced_is_not_read_as_one_left_to_delete() {
+fn an_older_version_can_read_the_files_left_to_delete_while_one_is_replaced() {
+    let dir = vodscribe_core::testkit::TempDir::new("files-older");
+    let paths = vodscribe_core::Paths::new(dir.to_path_buf());
+    let stuck = made(&dir, "clips/4.mp4", "a clip deleted");
+    let file = made(&dir, "clips/5-1.mp4", "clip");
+    let mut running = Leftovers::default();
+    running.keep_in(&paths);
+    running.add(&stuck);
+    running.replacing(5, &file, &made(&dir, "clips/5-2.mp4", "clip made again"), true);
+    // As 0.7.3 reads it.
+    let read = serde_json::from_slice::<Vec<Leftover>>(&std::fs::read(paths.leftovers()).unwrap());
+    let read: Vec<PathBuf> = read.expect("an older version can't read it").into_iter().map(|l| l.path).collect();
+    assert_eq!(read, [stuck]);
+}
+
+/// A file listed as being replaced is read back at the next start as it was,
+/// and not deleted before the library is asked; its list goes once it's
+/// empty (`Replaced`: "One still listed at start is where the app was killed
+/// in between"; `write_list`: "removed once it's empty").
+#[test]
+fn a_file_being_replaced_is_read_back_as_it_was() {
     let dir = vodscribe_core::testkit::TempDir::new("files-replaced");
     let paths = vodscribe_core::Paths::new(dir.to_path_buf());
-    let store = paths.leftovers();
     let file = made(&dir, "clips/5-1.mp4", "clip");
     let mut running = Leftovers::default();
     running.keep_in(&paths);
     running.replacing(5, &file, &made(&dir, "clips/5-2.mp4", "clip made again"), true);
-    let kept = std::fs::read(&store).unwrap();
-    assert!(serde_json::from_slice::<Vec<Leftover>>(&kept).is_err(), "read as one to delete");
     let mut next = Leftovers::default();
     next.keep_in(&paths);
     assert!(file.is_file(), "deleted before the library was asked");
-    assert_eq!(next.replaced, running.replaced);
+    assert_eq!((next.replaced.len(), &next.replaced), (1, &running.replaced));
     next.no_longer_replacing(&file);
-    assert!(!store.exists(), "still listed");
+    assert!(!paths.replaced().exists(), "still listed");
+}
+
+/// A list of files left to delete that has one being replaced among them, as
+/// builds before those had a file of their own wrote it, is read whole, and
+/// written as two from then on, though the app was killed between the two
+/// (`Kept`; `Leftovers::save`: "in its own before it leaves that one").
+#[test]
+fn a_list_with_both_kinds_is_read_whole_and_written_as_two() {
+    let dir = vodscribe_core::testkit::TempDir::new("files-both");
+    let paths = vodscribe_core::Paths::new(dir.to_path_buf());
+    let (since, file) = (made(&dir, "clips/4.mp4", "a clip made since"), made(&dir, "clips/5-1.mp4", "clip"));
+    let by = Leftover::of(&made(&dir, "clips/5-2.mp4", "clip made again"));
+    let replaced = Replaced { clip: 5, names: true, file: Leftover::of(&file).unwrap(), by };
+    let left = Leftover { path: since, size: 4, modified: None };
+    let both = serde_json::json!([left, replaced]);
+    std::fs::write(paths.leftovers(), serde_json::to_vec(&both).unwrap()).unwrap();
+    // Killed once its own file was written, the other not yet.
+    std::fs::write(paths.replaced(), serde_json::to_vec(&[&replaced]).unwrap()).unwrap();
+    let mut next = Leftovers::default();
+    next.keep_in(&paths);
+    assert_eq!(next.replaced, [replaced]);
+    // The one left to delete is another file since: tried, and off its list.
+    assert!(!paths.leftovers().exists(), "still in the list an older version reads");
+    assert!(paths.replaced().is_file(), "the one being replaced is no longer listed");
+    assert!(file.is_file(), "deleted before the library was asked");
 }

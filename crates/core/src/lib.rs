@@ -354,6 +354,14 @@ impl Paths {
         self.local.join("leftovers.json")
     }
 
+    /// The clips' files being replaced by new ones, for the next start to
+    /// settle if the app is killed meanwhile (desktop files.rs). Beside
+    /// `leftovers` rather than in it: a version before 0.7.4 can't read a
+    /// list with one of these, and would lose the whole of it.
+    pub fn replaced(&self) -> PathBuf {
+        self.local.join("replaced.json")
+    }
+
     /// Clips' first frames (`clip_thumb`).
     pub fn clip_thumbs(&self) -> PathBuf {
         self.local.join("clip-thumbs")
@@ -441,7 +449,7 @@ impl Paths {
     /// its rows' ids or listing its files: a new library, whose ids start
     /// again at 1, starts without them (`db::set_aside`). Not emote images,
     /// which no row names.
-    pub fn library_files(&self) -> [PathBuf; 9] {
+    pub fn library_files(&self) -> [PathBuf; 10] {
         [
             self.media(),
             self.thumbs(),
@@ -450,6 +458,7 @@ impl Paths {
             self.source_footage(),
             self.clips(),
             self.leftovers(),
+            self.replaced(),
             self.clip_thumbs(),
             self.work(),
         ]
