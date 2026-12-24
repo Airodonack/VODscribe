@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The timeline under every player: the whole VOD to start, zoomable to a
-  // few seconds, with its waveform where there is one, its marks (cuts.svelte.ts)
+  // The timeline under every player: the whole VOD to start, zoomable to ten
+  // seconds, with its waveform where there is one, its marks (cuts.svelte.ts)
   // and the clips made (an underline). A left click or drag only ever moves the
   // playhead; a mark's flag selects it and drags it (a frame at a time); an
   // Alt-drag (Option on a Mac) makes the stretch under the pointer a clip and

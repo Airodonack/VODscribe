@@ -489,15 +489,6 @@ class Cuts {
 
 export const cuts = new Cuts();
 
-/**
- * The selected mark's keys (cuts.svelte.ts), the same in a VOD's player and
- * an edit's: Enter renames a chapter or highlight, as a double-click does;
- * , and . move it a frame (ten with Shift), the arrows, J and L as far as
- * they'd move the playhead, in whole frames, the playback stopping on its
- * frame, which the picture then shows; Delete takes it away (a press, not
- * its repeats); Escape lets go of it, or of the selection. True if `e` was
- * one of them, done. The keys are the map's (keys.svelte.ts), Escape aside.
- */
 /** The shortest a piece is trimmed to by its edge, in seconds. */
 const SHORTEST_PIECE = 0.5;
 
@@ -525,6 +516,15 @@ export function edgeNudged(
   return trimmed(range, edge, Math.round((range[edge] + frames / fps) * fps) / fps);
 }
 
+/**
+ * The selected mark's keys (cuts.svelte.ts), the same in a VOD's player and
+ * an edit's: Enter renames a chapter or highlight, as a double-click does;
+ * , and . move it a frame (ten with Shift), the arrows, J and L as far as
+ * they'd move the playhead, in whole frames, the playback stopping on its
+ * frame, which the picture then shows; Delete takes it away (a press, not
+ * its repeats); Escape lets go of it, or of the selection. True if `e` was
+ * one of them, done. The keys are the map's (keys.svelte.ts), Escape aside.
+ */
 export function markKey(
   e: KeyboardEvent,
   at: { fps: number; length: number; pause: () => void; seekTo: (time: number) => void },
