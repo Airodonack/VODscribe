@@ -72,6 +72,15 @@ test("Escape in a field lets go of it, unless the field took it", () => {
   assert.equal(escapeLetsGoOfText({ key: "Escape", target: element([AREAS]), defaultPrevented: false }), false);
 });
 
+// Source: textFocus.ts `pressLetsGoOfText` ("or a slider").
+test("a press on the timeline lets go of the volume's slider, one on the slider itself doesn't", () => {
+  const slider = element([AREAS, "input"], "range");
+  assert.equal(pressLetsGoOfText(slider, slider), false);
+  assert.equal(slider.focused, true);
+  assert.equal(pressLetsGoOfText(element([AREAS]), slider), true);
+  assert.equal(slider.focused, false);
+});
+
 // Source for the tests below: textFocus.ts's header ("a press on the player,
 // the timeline, the transcript, the clip bar or the library's list lets go of
 // a text field being written in ... and so does Escape in it") and its

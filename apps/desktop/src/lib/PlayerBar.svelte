@@ -193,6 +193,7 @@
     >
       <Icon name={silent ? "volume-off" : "volume"} size={16} />
     </button>
+    <!-- Let go by the pointer, it gives the keys back to the player; used by keyboard, it keeps them. -->
     <input
       class="volume"
       type="range"
@@ -202,6 +203,7 @@
       value={muted ? 0 : volume}
       oninput={(e) => player?.volume && prefs.slide(player.volume, Number(e.currentTarget.value))}
       onchange={() => prefs.slideEnd()}
+      onpointerup={(e) => e.currentTarget.blur()}
       aria-label="Volume"
     />
   {/if}

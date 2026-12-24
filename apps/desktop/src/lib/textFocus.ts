@@ -1,11 +1,12 @@
 // Text focus and the timeline's keys take turns (App.svelte asks here): a
 // press on the player, the timeline, the transcript, the clip bar or the
 // library's list lets go of a text field being written in (the search box,
-// a title), and so does Escape in it, so the next Ctrl+C, Ctrl+V, Delete or
-// letter key is the selection's, not the field's. The browser does this by
-// itself only where a press has its default: the timeline and the clip bar
-// take theirs (a drag), so the field kept the focus and the keys. A key
-// typed in a field never reaches the timeline (App.svelte `typing`).
+// a title) or of the volume's slider, and so does Escape in a text field, so
+// the next Ctrl+C, Ctrl+V, Delete or letter key is the selection's, not the
+// field's. The browser does this by itself only where a press has its
+// default: the timeline and the clip bar take theirs (a drag), so the field
+// kept the focus and the keys. A key typed in a field never reaches the
+// timeline (App.svelte `typing`).
 // Pure: node --test apps/desktop/src/lib/textFocus.test.mjs.
 
 /** What a press or a key needs of an element: `closest`, as the DOM's. */
@@ -29,11 +30,13 @@ export function isTextField(el: Focused | null): el is Focused {
 }
 
 /** A press on `target` (a pointerdown, seen first): `focused` (the page's
- *  active element) lets go of the focus if it's a text field and the press
- *  is on the player, the timeline, the transcript, the clip bar or the
- *  library's list. True if it did. */
+ *  active element) lets go of the focus if it's a text field, or a slider
+ *  (its keys are its own too: playerKeys.ts `forPlayer`), and the press is on
+ *  the player, the timeline, the transcript, the clip bar or the library's
+ *  list. True if it did. */
 export function pressLetsGoOfText(target: Place | null, focused: Focused | null): boolean {
-  if (!target || !isTextField(focused) || !target.closest(AREAS) || target.closest(KEEPS)) return false;
+  if (!focused || !(focused.type === "range" || isTextField(focused))) return false;
+  if (!target?.closest(AREAS) || target.closest(KEEPS)) return false;
   focused.blur();
   return true;
 }
