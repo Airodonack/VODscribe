@@ -41,10 +41,12 @@ const settle = () => new Promise((r) => setImmediate(r));
 let answers = {};
 /** How many times the server was asked for what's newer. */
 let asked = 0;
+/** What the server says is newer. @type {() => { version: string } | null} */
+let newer = () => null;
 globalThis.fake = {
   /** @param {string} cmd */
   invoke: async (cmd) => answers[cmd],
-  newer: async () => (asked++, { version: "9.9.9" }),
+  newer: async () => (asked++, newer()),
 };
 
 let copies = 0;
@@ -56,6 +58,7 @@ let copies = 0;
 async function on(app) {
   answers = app;
   asked = 0;
+  newer = () => ({ version: "9.9.9" });
   return (await import(`./updates.svelte.ts?${copies++}`)).updates;
 }
 
@@ -94,4 +97,29 @@ test("a copy that can't update itself says so without guessing how it was instal
   assert.equal(asked, 0);
   assert.equal(updates.status, "This copy can't update itself. New versions are at vodscribe.com.");
   assert.equal(updates.error, null);
+});
+
+test("a daily check that finds a version takes back what the button said before", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const updates = await on({ self_updatable: true, updates_from: null });
+  newer = () => null;
+  const stop = updates.start();
+  await settle();
+  await updates.check(true);
+  assert.equal(updates.status, "VODscribe is up to date.");
+  newer = () => ({ version: "9.9.9" });
+  t.mock.timers.tick(DAY);
+  await settle();
+  assert.deepEqual([updates.available?.version, updates.status], ["9.9.9", null]);
+
+  newer = () => {
+    throw "offline";
+  };
+  await updates.check(true);
+  assert.equal(updates.error, "Couldn't check for updates: offline");
+  newer = () => ({ version: "9.9.9" });
+  t.mock.timers.tick(DAY);
+  await settle();
+  assert.deepEqual([updates.available?.version, updates.error], ["9.9.9", null]);
+  stop();
 });

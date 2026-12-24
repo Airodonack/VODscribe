@@ -53,7 +53,10 @@ class Updates {
         return;
       }
       this.available = await check();
-      if (manual && !this.available) this.status = "VODscribe is up to date.";
+      // What an earlier check said no longer holds.
+      this.error = null;
+      if (this.available) this.status = null;
+      else if (manual) this.status = "VODscribe is up to date.";
     } catch (e) {
       if (manual) this.error = `Couldn't check for updates: ${e}`;
     } finally {
