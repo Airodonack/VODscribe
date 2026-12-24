@@ -7,7 +7,7 @@ import { register } from "node:module";
 import { afterEach, test } from "node:test";
 
 /** What a spec looks at in it. */
-const look = `{ lane: () => lane, pending: () => pending, togglePlay, seekTo, moveCurrent,
+const look = `{ lane: () => lane, pending: () => pending, togglePlay, seekTo, moveCurrent, onKey,
   sized: () => (hostSize = { width: 640, height: 360 }) }`;
 const component = "export default function Part() {}";
 const fakes = {
@@ -236,4 +236,15 @@ test("the piece at the playhead moved twice quickly moves two places", async () 
     look.lane().map((/** @type {{ id: number }} */ band) => band.id),
     [42, 43, 41],
   );
+});
+
+// Source: EditView.svelte `onKey`: "Where they can't, all that isn't playing still works, as its buttons do".
+test("where edits can't play in the window, the timeline's keys still work", async () => {
+  commands.player_available = () => false;
+  const look = await open(4);
+  commands.player_available = () => true;
+  const [first, second] = look.lane().map((/** @type {{ id: number }} */ band) => band.id);
+  look.onKey({ key: "ArrowRight", code: "ArrowRight", ctrlKey: true, preventDefault() {} });
+  await settle();
+  assert.deepEqual([look.lane()[0].id, look.lane()[1].id], [second, first]);
 });

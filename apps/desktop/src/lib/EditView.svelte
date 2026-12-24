@@ -437,7 +437,9 @@
       e.preventDefault();
       return;
     }
-    if (!player) return;
+    // Till it's known whether edits play here. Where they can't, all that
+    // isn't playing still works, as its buttons do.
+    if (!player && !playError) return;
     // Shift with a letter is the player's own: captions (C) and mute (M).
     if (is(e, "captions.toggle") || is(e, "mute.toggle")) {
       if (is(e, "captions.toggle")) prefs.toggleCaptions();
@@ -492,7 +494,7 @@
       return;
     }
     // The selected mark: renamed, moved, taken away (as on a VOD).
-    if (markKey(e, { fps, length: total, pause: () => p.playing() && p.togglePlay(), seekTo })) {
+    if (markKey(e, { fps, length: total, pause: () => p?.playing() && p.togglePlay(), seekTo })) {
       e.preventDefault();
       return;
     }
@@ -515,8 +517,8 @@
         e,
         {
           togglePlay,
-          seekBy: (step) => seekTo(Math.max(0, (bringTime ?? p.time()) + step)),
-          step: p.step && ((n) => (cuts.acted(), p.step!(n))),
+          seekBy: (step) => seekTo(Math.max(0, (bringTime ?? p?.time() ?? now) + step)),
+          step: p?.step && ((n) => (cuts.acted(), p.step!(n))),
           fullscreen,
           setFullscreen,
         },
