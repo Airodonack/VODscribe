@@ -344,6 +344,41 @@ fn clips_keep_their_order_and_follow_their_range() {
     assert!(db.clip(b.id).unwrap().is_none());
 }
 
+/// A clip cut stays in the library at the start, off its bar, while one
+/// pasted from it has never had a file, and goes once that one has; one made
+/// only to be dragged out goes at once (db.rs `forget_hidden_clips`: "but
+/// those a clip pasted from them still needs").
+#[test]
+fn a_clip_cut_is_not_forgotten_while_its_paste_has_no_file() {
+    let lib = crate::testkit::library::Library::new();
+    let db = &lib.db;
+    let vod = lib.add_site_vod("youtube", "x", "VOD x", 600.0).id;
+    let cut = db.add_clip(vod, 10.0, 20.0, "cut", true).unwrap().id;
+    let copy = db.copy_of(&crate::edits::Put::Clip { id: cut }).unwrap();
+    let make = |id: i64| {
+        let file = db.next_clip_file(id, "mp4").unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"clip").unwrap();
+        let file = file.to_string_lossy().into_owned();
+        assert!(db.set_clip_file(id, 10.0, 20.0, ClipStatus::Ready, Some(&file), None).unwrap());
+        file
+    };
+    let file = make(cut);
+    db.hide_clip(cut).unwrap();
+    let bar = db.vod_clip(vod).unwrap().unwrap();
+    let onto = crate::clipboard::Paste::Bar { bar, after: None };
+    let pasted = db.paste(onto, &[copy]).unwrap().clips[0].0;
+    let dragged = db.add_clip(vod, 30.0, 40.0, "dragged", false).unwrap().id;
+    // On a bar, waiting too, and of other footage.
+    db.add_clip(vod, 50.0, 60.0, "waiting", true).unwrap();
+    assert_eq!(db.held_for_pastes().unwrap(), [(pasted, cut)]);
+    assert_eq!(db.forget_hidden_clips().unwrap(), [(dragged, None, false)]);
+    assert!(db.clip(cut).unwrap().is_some_and(|c| !c.shown), "forgotten, or back on its bar");
+    make(pasted);
+    assert!(db.held_for_pastes().unwrap().is_empty(), "still needed");
+    assert_eq!(db.forget_hidden_clips().unwrap(), [(cut, Some(file), false)]);
+}
+
 #[test]
 fn lines_all_or_between() {
     let mut db = Db::open(Path::new(":memory:")).unwrap();

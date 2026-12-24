@@ -724,6 +724,32 @@ fn a_library_whose_clips_cannot_be_read_starts_saying_so() {
     assert!(app.db().vod(removed.id).unwrap().is_none(), "the removed VOD wasn't erased");
 }
 
+/// A library a newer version changed, so that this one can't say which clips
+/// cut a paste still needs, makes clips all the same, and forgets none of
+/// those cut (clips.rs `tidy_at_start`: "as the clips are if the library can't
+/// say which of them a paste needs"; clipboard.rs `hold_for_pastes`: "and the
+/// queue starts all the same").
+#[test]
+fn a_library_whose_cut_clips_cannot_be_read_still_makes_clips() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let cut = app.make_clip(vod.id, "0:10", "0:20");
+    app.invoke("copy_items", json!({ "items": [{ "kind": "clip", "id": cut.id }] })).unwrap();
+    app.invoke("cut_clips", json!({ "ids": [cut.id] })).unwrap();
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    let waiting = app.add_clip(vod.id, "0:30", "0:40").unwrap();
+    halfway.reached();
+    let folder = app.kill();
+    changed_by_a_newer_version(&folder, "ALTER TABLE marks RENAME COLUMN note TO said;");
+    let app = TestApp::on(folder);
+    assert!(app.db().held_for_pastes().is_err(), "what a paste needs can be read");
+    assert_eq!(not_started(&app), json!([]));
+    assert_eq!(app.made(waiting.id).status, ClipStatus::Ready);
+    let kept = app.clip(cut.id).and_then(|c| c.file_path).is_some_and(|file| Path::new(&file).is_file());
+    assert!(kept, "the clip cut went");
+}
+
 /// A library a newer version changed, so that this one can't read what's
 /// left to erase, starts without erasing, and the page is told (decided
 /// for 0.7.4). Clips are made.

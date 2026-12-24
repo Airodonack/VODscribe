@@ -14,10 +14,13 @@
 //! clip bar, so every paste of the cut gets their frames. They go as Delete
 //! takes a clip once the copy is over: at the next copy or cut
 //! (`let_go_once_kept`), or, once the app has quit, at its next start
-//! (`clips::tidy_at_start`). Undo of the cut puts the held clip itself
-//! back on its bar (`unhold`); an undo or redo that takes a clip off while
-//! the last copy has its file holds it rather than deleting it
-//! (`hold_again`), so a redone cut is held again.
+//! (`clips::tidy_at_start`). One whose file a clip pasted from it hasn't been
+//! given yet (its turn in the clips' queue not come, or the copy failed)
+//! stays till a copy or a start after that. Undo of the cut puts the held
+//! clip itself back on its bar (`unhold`); an undo or redo that takes a clip
+//! off while the last copy has its file, or a clip pasted from it still needs
+//! that, holds it rather than deleting it (`hold_again`), so a redone cut is
+//! held again.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -35,6 +38,7 @@ use crate::history::{self, Doc};
 use crate::{AppState, CmdResult, err};
 
 /// What Ctrl+C copied last.
+#[derive(Default)]
 pub(crate) struct Clipboard {
     items: Vec<Held>,
     /// What the page wrote to the system's clipboard for it.
@@ -199,11 +203,14 @@ pub(crate) fn unhold(app: &AppHandle, db: &Db, doc: Doc, id: i64, made: &EditSta
 
 /// Holds clip `id` again, off its bar, rather than letting a redo of its
 /// cut delete it, while what was copied last has its file (`clips::held_by`:
-/// the cut's own copy, or a copy of the clip made since): false if not, for
-/// the redo to delete it.
+/// the cut's own copy, or a copy of the clip made since), or a clip pasted from
+/// it before that hasn't been given it yet (`Cutter::awaits`): false if not,
+/// for the redo to delete it.
 pub(crate) fn hold_again(app: &AppHandle, db: &Db, id: i64) -> Result<bool> {
     let Some(clip) = db.clip(id)?.filter(|c| c.shown) else { return Ok(false) };
-    if !crate::clips::held_by(&clip, &copied_files(app)) {
+    let state = app.state::<AppState>();
+    let awaited = clip.file_path.as_ref().is_some_and(|file| state.clips.awaits(db, Path::new(file)));
+    if !awaited && !crate::clips::held_by(&clip, &copied_files(app)) {
         return Ok(false);
     }
     db.hide_clip(id)?;
@@ -217,22 +224,32 @@ pub(crate) fn hold_again(app: &AppHandle, db: &Db, id: i64) -> Result<bool> {
 /// and its paste would put a clip back on its bar with its file gone. From a
 /// thread of its own, so the copy after doesn't wait for the disk. Each is
 /// deleted as Delete takes a clip, unless it was undone, or undone and cut
-/// again, by then. If the disk fails they're held on, till the next copy or
-/// the next start (`clips::tidy_at_start`).
+/// again, by then. Those a paste still needs (`still_awaited`), and all of
+/// them if the disk fails, are held on, till the next copy or the next start
+/// (`clips::tidy_at_start`).
 fn let_go_once_kept(app: &AppHandle, nth: u64) {
     let handle = app.clone();
     let thread = std::thread::spawn(move || {
         let app = handle;
         let state = app.state::<AppState>();
+        // Asked before the flush too: a paste given its copy while that runs
+        // may not be on the disk after it.
+        let mut awaited = still_awaited(&app, &state.db.lock().unwrap());
         if let Err(e) = vodscribe_core::db::flush(&state.paths) {
             eprintln!("the clips cut stay for now: {e:#}");
             return;
         }
         let db = state.db.lock().unwrap();
+        awaited.extend(still_awaited(&app, &db));
         // A copy made meanwhile lets go of these as well, with its own flush:
         // what was pasted of them since this one began may not be on the disk.
         let ids = match state.clipboard.lock().unwrap().as_mut() {
-            Some(clipboard) if clipboard.nth == nth => std::mem::take(&mut clipboard.before),
+            Some(clipboard) if clipboard.nth == nth => {
+                let before = std::mem::take(&mut clipboard.before);
+                let (stay, go) = before.into_iter().partition(|id| awaited.contains(id));
+                clipboard.before = stay;
+                go
+            }
             _ => Vec::new(),
         };
         for id in ids {
@@ -248,6 +265,42 @@ fn let_go_once_kept(app: &AppHandle, nth: u64) {
     crate::testkit::started(app, thread);
     #[cfg(not(test))]
     drop(thread);
+}
+
+/// Those the cuts of the copies before hold (`Clipboard::before`) whose file a
+/// clip pasted from them hasn't been given yet (`Cutter::awaits`): it may be
+/// the only one there is, its VOD gone from its site.
+fn still_awaited(app: &AppHandle, db: &Db) -> Vec<i64> {
+    let state = app.state::<AppState>();
+    let mut held = state.clipboard.lock().unwrap().as_ref().map(|c| c.before.clone()).unwrap_or_default();
+    held.retain(|&id| {
+        let file = db.clip(id).ok().flatten().and_then(|c| c.file_path);
+        file.is_some_and(|file| state.clips.awaits(db, Path::new(&file)))
+    });
+    held
+}
+
+/// At a start, before the clips' queue runs: the clips pasted from a cut that
+/// the app ended before giving them its file (`Db::held_for_pastes`) are to be
+/// given it as if just pasted, and the cut's clips held on for them, as those
+/// of a copy before the next one. One that can't be read is made from its VOD,
+/// and the queue starts all the same.
+pub(crate) fn hold_for_pastes(app: &AppHandle, db: &Db) {
+    let state = app.state::<AppState>();
+    let pastes = db.held_for_pastes().unwrap_or_else(|e| {
+        eprintln!("the clips pasted from a cut last time: {e:#}");
+        Vec::new()
+    });
+    for (id, of) in pastes {
+        let copy = held(app, db, &Put::Clip { id: of }).inspect_err(|e| eprintln!("clip {of}, cut last time: {e:#}"));
+        let Some(file) = copy.ok().and_then(|copy| copy.file) else { continue };
+        state.clips.copy_file(id, file);
+        let mut clipboard = state.clipboard.lock().unwrap();
+        let before = &mut clipboard.get_or_insert_default().before;
+        if !before.contains(&of) {
+            before.push(of);
+        }
+    }
 }
 
 /// What the page wrote to the system's clipboard for the last copy.

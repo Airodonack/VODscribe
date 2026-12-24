@@ -2304,21 +2304,66 @@ impl Db {
         Ok(self.conn.query_row(sql, [], |r| r.get(0))?)
     }
 
-    /// Forgets the clips not in the clip bar (made only to be dragged out);
+    /// Forgets the clips not in the clip bar (made only to be dragged out, or
+    /// cut), but those a clip pasted from them still needs (`held_for_pastes`);
     /// gives each one's id, its file and whether that was handed out to
     /// another app, for the caller to delete what's the app's: no file for
     /// one whose own file itself went (`hand_out_clip_file`), as it stays.
     pub fn forget_hidden_clips(&self) -> Result<Vec<(i64, Option<String>, bool)>> {
+        let needed: Vec<i64> = self.held_for_pastes()?.into_iter().map(|(_, held)| held).collect();
         let mut stmt = self.conn.prepare("SELECT id FROM clips WHERE bar_of IS NOT NULL AND shown = 0")?;
         let ids: Vec<i64> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         let mut gone = Vec::new();
-        for id in ids {
+        for id in ids.into_iter().filter(|id| !needed.contains(id)) {
             let given = self.clip_file_handed_out(id)?;
             let file = self.clip(id)?.and_then(|c| c.file_path).filter(|_| !given);
             gone.push((id, file, self.clip_handed_out(id)?));
         }
-        self.conn.execute("DELETE FROM clips WHERE bar_of IS NOT NULL AND shown = 0", [])?;
+        self.atomically(|db| {
+            for (id, ..) in &gone {
+                db.conn.execute("DELETE FROM clips WHERE id = ?1", [id])?;
+            }
+            Ok(())
+        })?;
         Ok(gone)
+    }
+
+    /// The clips on a clip bar that have never had a file, but play just what
+    /// a made clip on none does, each with that one: pasted from it, a cut,
+    /// when the app ended before the paste was given a copy of its file, or
+    /// when it couldn't be. (One made of the same stretch some other way is
+    /// among them: that file has its frames too.)
+    pub fn held_for_pastes(&self) -> Result<Vec<(i64, i64)>> {
+        let ids = |which: &str| -> Result<Vec<i64>> {
+            let sql = format!(
+                "SELECT c.id FROM clips c JOIN renders r ON r.clip_id = c.id
+                 WHERE c.bar_of IS NOT NULL AND {which} ORDER BY c.id"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        };
+        let mut held = Vec::new();
+        for id in ids("c.shown = 0 AND r.status = 'ready'")? {
+            let file = self.clip(id)?.and_then(|c| c.file_path);
+            if file.is_some_and(|f| Path::new(&f).is_file())
+                && let Some(state) = self.edit_state(id)?
+            {
+                held.push((id, state.items));
+            }
+        }
+        let mut pastes = Vec::new();
+        if held.is_empty() {
+            return Ok(pastes);
+        }
+        for id in ids("c.shown = 1 AND r.status != 'ready'")? {
+            if self.clip(id)?.is_some_and(|c| c.file_path.is_none())
+                && let Some(state) = self.edit_state(id)?
+                && let Some((of, _)) = held.iter().find(|(_, items)| *items == state.items)
+            {
+                pastes.push((id, *of));
+            }
+        }
+        Ok(pastes)
     }
 
     pub fn rename_clip(&self, id: i64, title: &str) -> Result<()> {

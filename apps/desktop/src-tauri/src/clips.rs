@@ -49,7 +49,10 @@ pub(crate) struct Cutter {
     /// canceled once their job has ended.
     canceled: Arc<Mutex<HashSet<i64>>>,
     /// Clips pasted from a copy whose file was made: given a copy of that
-    /// file when their turn comes, rather than made again (`copy_file`).
+    /// file when their turn comes, rather than made again (`copy_file`). Each
+    /// is here till the app quits: a paste undone and redone has no file again
+    /// (`awaits`). Nothing takes the library while it holds this, as `awaits`
+    /// takes this with the library held.
     copies: Arc<Mutex<HashMap<i64, crate::clipboard::CopiedFile>>>,
     /// Clips made only for a drag out of the window, let go on another app
     /// and not yet handed over: listed with the jobs (`job_list`), which
@@ -135,6 +138,7 @@ impl Cutter {
             let state = app.state::<AppState>();
             let db = state.db.lock().unwrap();
             tidy_at_start(&state.paths, &db)?;
+            crate::clipboard::hold_for_pastes(&app, &db);
             let left: Vec<i64> = db.unfinished_clips()?.iter().map(|c| c.id).chain(db.unfinished_renders()?).collect();
             db.ordered_as_asked(Queue::Render, left, |&id| id)
         };
@@ -158,8 +162,12 @@ impl Cutter {
             "clips",
             move |id, stop| {
                 crate::job_list::begun(&app, crate::job_list::Queue::Render, id);
-                // A pasted clip whose copy had its file: a copy of that, if it's still the same.
-                let copy = copies.lock().unwrap().remove(&id);
+                // A pasted clip whose copy had its file, and which has none of
+                // its own: a copy of that, if it's still the same. Failed or
+                // canceled, or undone and redone, it's given that again, which
+                // a cut holds till then (`awaits`).
+                let lacks = lacks_file(&app.state::<AppState>().db.lock().unwrap(), id);
+                let copy = copies.lock().unwrap().get(&id).filter(|_| lacks).cloned();
                 let copied = copy.is_some_and(|file| {
                     crate::clipboard::copy_file(&app, id, &file).unwrap_or_else(|e| {
                         eprintln!("clip {id}: copying its file: {e:#}");
@@ -212,6 +220,13 @@ impl Cutter {
     /// comes (queue it after), not made: the copy's file, made already.
     pub(crate) fn copy_file(&self, id: i64, file: crate::clipboard::CopiedFile) {
         self.copies.lock().unwrap().insert(id, file);
+    }
+
+    /// Whether a clip pasted is still to be given a copy of `file`
+    /// (`copy_file`): one that has no file, waiting its turn, being given it,
+    /// failed, canceled or redone. One deleted, its paste undone, isn't.
+    pub(crate) fn awaits(&self, db: &Db, file: &Path) -> bool {
+        self.copies.lock().unwrap().iter().any(|(&id, copy)| copy.path == file && lacks_file(db, id))
     }
 
     /// Queues clips `ids`, just made: in the clip bar (`shown`), last; made
@@ -356,6 +371,11 @@ impl Drop for Giving {
             }
         }
     }
+}
+
+/// Whether clip `id` is there and has never had a file.
+fn lacks_file(db: &Db, id: i64) -> bool {
+    db.clip(id).ok().flatten().is_some_and(|c| c.file_path.is_none())
 }
 
 /// What the clips' queue does with clip or edit `id`: a snippet of one
@@ -553,7 +573,8 @@ pub(crate) fn own_file(paths: &vodscribe_core::Paths, file: &str) -> bool {
 /// when it was killed let go of (`let_go_replaced`); then the clips made
 /// only to be dragged out, and those a cut held when the app last stopped,
 /// forgotten, the names they were handed out by kept for whoever took them
-/// (`let_go_files`). Nothing else in the clips folder is
+/// (`let_go_files`), but for one a paste left waiting still needs
+/// (`clipboard::hold_for_pastes`). Nothing else in the clips folder is
 /// touched: a file no clip here has may be a library's that 0.7.2 set
 /// aside, leaving its clips here.
 ///
@@ -561,7 +582,8 @@ pub(crate) fn own_file(paths: &vodscribe_core::Paths, file: &str) -> bool {
 /// a cut clip pasted) not yet on the disk, so that's flushed first, once for
 /// all of them and only if there are any: a power cut that undid it would
 /// leave a clip with no file. If the disk fails, they're left for the next
-/// start.
+/// start, as the clips are if the library can't say which of them a paste
+/// needs.
 pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, db: &Db) -> Result<()> {
     crate::files::keep_leftovers_in(paths);
     if (crate::files::any_replaced(paths) || db.has_hidden_clips()?)
@@ -572,8 +594,14 @@ pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, db: &Db) -> Result<()
     }
     // Before the clips are forgotten: the library says which file each has.
     crate::files::settle_replaced(paths, |file, later| let_go_replaced(paths, db, file, later));
-    for (id, file, handed_out) in db.forget_hidden_clips()? {
-        let_go_files(paths, id, file.as_deref(), handed_out);
+    match db.forget_hidden_clips() {
+        Ok(gone) => {
+            for (id, file, handed_out) in gone {
+                let_go_files(paths, id, file.as_deref(), handed_out);
+            }
+        }
+        // They're off their bar, so no reason for the queue not to start.
+        Err(e) => eprintln!("the clips cut stay for now: {e:#}"),
     }
     Ok(())
 }

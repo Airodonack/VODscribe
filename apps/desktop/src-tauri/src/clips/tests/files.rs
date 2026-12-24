@@ -956,6 +956,172 @@ fn a_piece_added_as_a_pasted_clip_s_file_is_copied_is_in_its_file() {
     assert!(again, "made and current with its first piece alone: {:?}", made.file_path);
 }
 
+/// Keeps the clips' queue busy with a clip of another VOD (so no step in this
+/// one's undo) till the gate given back opens: what's queued after waits.
+fn busy_queue(app: &TestApp) -> Gate {
+    let vod = app.add_video_file("Day 4.mp4", 60.0);
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    app.add_clip(vod.id, "0:40", "0:50").unwrap();
+    halfway.reached();
+    halfway
+}
+
+/// The queue `busy_queue` kept busy goes on, every clip made from its VOD
+/// failing from now: paste `id` has `media`, the frames of the clip it was cut
+/// from, `clip`, which goes at the next copy (of `other`), the paste made.
+fn has_the_cut_clips_frames(app: &TestApp, busy: &Gate, id: i64, clip: &Clip, media: &Media, other: i64) {
+    app.ffmpeg.fails_at(0.5, "the source broke off");
+    busy.open();
+    let pasted = app.made(id);
+    assert_eq!(pasted.status, ClipStatus::Ready, "lost: {:?}", pasted.error);
+    assert_eq!(app.clip_media(&pasted), *media);
+    ctrl_c(app, &[other]);
+    app.threads_done();
+    assert!(app.clip(clip.id).is_none(), "kept past the copy after its paste was made");
+    assert_eq!(app.clip_media(&app.made(id)), *media, "the paste's file went with it");
+}
+
+/// A clip cut and pasted while others are being made keeps its file till the
+/// paste has its own, whatever is copied meanwhile (clipboard.rs's module doc:
+/// "One whose file a clip pasted from it hasn't been given yet (its turn in
+/// the clips' queue not come, or the copy failed) stays till a copy or a start
+/// after that"): the paste has the same frames though its VOD can't be had any
+/// more.
+#[test]
+fn a_clip_cut_keeps_its_file_while_its_paste_waits() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let other = app.make_clip(vod.id, "0:30", "0:40");
+    let media = app.clip_media(&clip);
+    let busy = busy_queue(&app);
+    ctrl_x(&app, &[clip.id]);
+    let [id] = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }))[..] else { panic!("pasted not one") };
+    ctrl_c(&app, &[other.id]);
+    app.threads_done();
+    has_the_cut_clips_frames(&app, &busy, id, &clip, &media, other.id);
+}
+
+/// The same for a paste canceled while it waited, once it's clipped again
+/// (clips.rs `Cutter::awaits`: "failed, canceled or redone"). On an edit's clip
+/// bar, where that's the paste itself: on the VOD's, the clip cut is found
+/// first, and comes back.
+#[test]
+fn a_paste_canceled_and_clipped_again_has_the_cut_clip_s_frames() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let other = app.make_clip(vod.id, "0:30", "0:40");
+    let media = app.clip_media(&clip);
+    let busy = busy_queue(&app);
+    ctrl_x(&app, &[clip.id]);
+    let [id] = ctrl_v(&app, json!({ "kind": "edit", "id": edit }))[..] else { panic!("pasted not one") };
+    app.invoke("cancel_job", json!({ "kind": "clip", "id": id })).unwrap();
+    assert_eq!(app.clip(id).unwrap().status, ClipStatus::Error, "not canceled");
+    ctrl_c(&app, &[other.id]);
+    app.threads_done();
+    assert_eq!(add_edit_clip(&app, edit, 10.0, 20.0), id, "clipped again, not the paste");
+    has_the_cut_clips_frames(&app, &busy, id, &clip, &media, other.id);
+}
+
+/// The same for a paste that had its file, undone and redone: back with none
+/// (clips.rs `Cutter::copies`: "a paste undone and redone has no file again").
+#[test]
+fn a_paste_undone_and_redone_has_the_cut_clip_s_frames() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let other = app.make_clip(vod.id, "0:30", "0:40");
+    let media = app.clip_media(&clip);
+    ctrl_x(&app, &[clip.id]);
+    let [id] = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }))[..] else { panic!("pasted not one") };
+    app.made(id);
+    let busy = busy_queue(&app);
+    undo(&app, vod.id);
+    assert!(app.clip(id).is_none(), "the paste not undone");
+    redo(&app, vod.id);
+    assert_eq!(app.clip(id).expect("not back under its id").file_path, None);
+    ctrl_c(&app, &[other.id]);
+    app.threads_done();
+    has_the_cut_clips_frames(&app, &busy, id, &clip, &media, other.id);
+}
+
+/// The same when the cut is undone and redone after the next copy, its paste
+/// waiting on an edit's clip bar: the clip is held again (clipboard.rs
+/// `hold_again`: "or a clip pasted from it before that hasn't been given it
+/// yet").
+#[test]
+fn a_cut_redone_after_another_copy_keeps_its_file_while_its_paste_waits() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let other = app.make_clip(vod.id, "0:30", "0:40");
+    let media = app.clip_media(&clip);
+    let busy = busy_queue(&app);
+    ctrl_x(&app, &[clip.id]);
+    let [id] = ctrl_v(&app, json!({ "kind": "edit", "id": edit }))[..] else { panic!("pasted not one") };
+    ctrl_c(&app, &[other.id]);
+    app.threads_done();
+    undo(&app, vod.id);
+    assert_eq!(pills(&app, vod.id), [clip.id, other.id], "the cut not undone");
+    redo(&app, vod.id);
+    assert_eq!(pills(&app, vod.id), [other.id], "the cut not redone");
+    has_the_cut_clips_frames(&app, &busy, id, &clip, &media, other.id);
+}
+
+/// The same when the app quits, or is killed, with the paste still waiting:
+/// the next start gives it the file the cut holds (clipboard.rs
+/// `hold_for_pastes`), then lets go of that as it would have.
+#[test]
+fn a_paste_waiting_as_the_app_ended_gets_the_cut_clip_s_file_at_the_next_start() {
+    for killed in [false, true] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let clip = app.make_clip(vod.id, "0:10", "0:20");
+        let media = app.clip_media(&clip);
+        busy_queue(&app);
+        ctrl_x(&app, &[clip.id]);
+        let [id] = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }))[..] else { panic!("pasted not one") };
+        let folder = if killed { app.kill() } else { app.quit() };
+        let next = TestApp::on_with(folder, |fakes| fakes.ffmpeg.fails_at(0.5, "the source broke off"));
+        let pasted = next.made(id);
+        assert_eq!(pasted.status, ClipStatus::Ready, "killed: {killed}: lost: {:?}", pasted.error);
+        assert_eq!(next.clip_media(&pasted), media, "killed: {killed}");
+        ctrl_c(&next, &[id]);
+        next.threads_done();
+        assert!(next.clip(clip.id).is_none(), "killed: {killed}: still held after the next copy");
+        assert_eq!(next.clip_media(&next.made(id)), media, "killed: {killed}: the paste's file went with it");
+    }
+}
+
+/// A paste given its copy while the disk is flushed for the copy after keeps
+/// what it was cut from till the next: its record, made since the flush
+/// began, may not be on the disk (clipboard.rs `let_go_once_kept`: "a paste
+/// given its copy while that runs may not be on the disk after it").
+#[test]
+fn a_clip_cut_stays_if_its_paste_was_made_as_the_disk_was_flushed() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let other = app.make_clip(vod.id, "0:30", "0:40");
+    let (copying, busy) = (Gate::new(), Gate::new());
+    app.holds_copies(&copying);
+    ctrl_x(&app, &[clip.id]);
+    let [id] = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }))[..] else { panic!("pasted not one") };
+    copying.reached();
+    library::disk_is(&app.paths(), Some(Disk::Busy(busy.clone())));
+    ctrl_c(&app, &[other.id]);
+    busy.reached();
+    copying.open();
+    app.made(id);
+    busy.open();
+    app.threads_done();
+    assert!(app.clip(clip.id).is_some_and(|c| has_file(&c)), "let go of with its paste not on the disk");
+}
+
 /// A cut clip pasted on an edit's clip bar comes back there with its file
 /// (0.7.3: "so Ctrl+V brings it back at once").
 #[test]
