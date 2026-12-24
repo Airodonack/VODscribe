@@ -77,8 +77,20 @@
     font-size: 11px;
     font-weight: 600;
     line-height: 1.6;
-    color: color-mix(in srgb, var(--event) 70%, var(--text));
+    color: var(--text);
     background: color-mix(in srgb, var(--event) 18%, transparent);
+  }
+
+  /* Its lightness held as a chatter's name's is (app.css `.chat-author`): Kick's green, on a tint of itself, isn't
+     readable on the light theme. */
+  @supports (color: oklch(from red l c h)) {
+    .badge {
+      color: color-mix(
+        in srgb,
+        oklch(from var(--event) clamp(var(--author-floor), l, var(--author-ceiling)) c h) 70%,
+        var(--text)
+      );
+    }
   }
 
   /* An emote with others drawn over it (a hat, a spin), centered on it. */

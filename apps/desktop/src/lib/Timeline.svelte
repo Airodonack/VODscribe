@@ -320,8 +320,11 @@
     background: color-mix(in srgb, var(--event) 22%, transparent);
   }
 
-  .event :global(svg) {
-    color: var(--event);
+  /* The event's color, its lightness held as a chatter's name's is (app.css `.chat-author`), to be seen on the panel. */
+  @supports (color: oklch(from red l c h)) {
+    .event :global(svg) {
+      color: oklch(from var(--event) clamp(var(--author-floor), l, var(--author-ceiling)) c h);
+    }
   }
 
   .event .count {

@@ -114,6 +114,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Deleted Twitch VODs show their emotes. With 7TV, BetterTTV or FrankerFaceZ turned on after Twitch had deleted a VOD, its chat showed none of theirs, not even those every channel has.
   - Only real cheers count as bits. An emote named like one, such as goal1, or a word like Cheer99999999 did too, which could make every other sub, gift and tip in the timeline look faint.
   - Search windows include their last moment. Words exactly as far apart as within: allows could be missed.
+  - Event badges in chat are readable. On a Kick VOD in the light theme, a sub's or gift's was pale green on pale green.
+  - macOS 12 shows readable chat names. A name in a very light or very dark color could hardly be seen, and is now in the text's color.
   - Stopping a render keeps the last one. An edit rendered before showed as not rendered, without its video to drag out or show, until it was rendered again.
   - Stop ends a render asked twice. An edit asked to render again while it rendered went on after Stop, and its last video was replaced.
   - Renders fetch pieces added meanwhile. A piece put in an edit while its render was downloading video failed the render.
