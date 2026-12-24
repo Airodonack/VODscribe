@@ -184,6 +184,8 @@ pub enum Why {
     Link,
     /// A video added from this computer.
     Added,
+    /// A folder that can't be looked in, whatever it holds.
+    Unreadable,
     /// Not a file VODscribe is known to have made.
     Other,
 }
@@ -224,7 +226,7 @@ struct Kept {
     path: PathBuf,
     of: PathBuf,
     bytes: u64,
-    /// None for a link.
+    /// None for a link, or a folder.
     id: Option<FileId>,
     why: Why,
 }
@@ -813,7 +815,12 @@ impl Finder {
     fn stays(&mut self, path: &Path, clips: &Path, whole: Option<(Why, &Path)>) {
         let Ok(meta) = std::fs::symlink_metadata(path) else { return };
         if meta.is_dir() {
-            return entries(path).iter().for_each(|p| self.stays(p, clips, whole));
+            if can_read(path) {
+                return entries(path).iter().for_each(|p| self.stays(p, clips, whole));
+            }
+            let path = path.to_path_buf();
+            self.found.stays.push(Kept { of: path.clone(), path, bytes: 0, id: None, why: Why::Unreadable });
+            return;
         }
         if self.seen.contains(path) || name(path).is_some_and(|n| FILE_MANAGERS.contains(&n)) {
             return;
@@ -895,12 +902,14 @@ impl Stays {
     }
 }
 
-/// Whether no file is under folder `dir`, at any depth, but file managers' own.
+/// Whether no file is under folder `dir`, at any depth, but file managers'
+/// own. Not known of one that can't be looked in, so it isn't.
 fn is_empty(dir: &Path) -> bool {
-    entries(dir).iter().all(|path| {
-        let theirs = name(path).is_some_and(|n| FILE_MANAGERS.contains(&n));
-        if is_folder(path) { is_empty(path) } else { theirs }
-    })
+    can_read(dir)
+        && entries(dir).iter().all(|path| {
+            let theirs = name(path).is_some_and(|n| FILE_MANAGERS.contains(&n));
+            if is_folder(path) { is_empty(path) } else { theirs }
+        })
 }
 
 impl Left {
@@ -1521,6 +1530,12 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     name.into()
+}
+
+/// Whether folder `dir` can be looked in: `entries` gives nothing for one
+/// that can't.
+fn can_read(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok()
 }
 
 fn entries(dir: &Path) -> Vec<PathBuf> {

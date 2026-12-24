@@ -76,8 +76,9 @@ test("what stays is said with where it is and why, and nothing that isn't there"
   assert.deepEqual(texts(stays(EMPTY)), always);
   const copy = { path: "~/data/library copy.sqlite", files: 1, bytes: GB, why: /** @type {const} */ ("copy") };
   const link = { path: "~/data/clips/1.mp4", files: 1, bytes: 0, why: /** @type {const} */ ("link") };
+  const closed = { path: "~/data/work", files: 1, bytes: 0, why: /** @type {const} */ ("unreadable") };
   assert.deepEqual(
-    stays({ ...EMPTY, added: 1, given: 2, given_bytes: GB, old_clips: true, others: [TRIP, copy, link] }),
+    stays({ ...EMPTY, added: 1, given: 2, given_bytes: GB, old_clips: true, others: [TRIP, copy, link, closed] }),
     [
       { text: "1 video file you added from your computer" },
       { text: "2 clip or edit files that other apps may be using, in VODscribe's clips folder", size: formatBytes(GB) },
@@ -85,6 +86,7 @@ test("what stays is said with where it is and why, and nothing that isn't there"
       { text: "2 files in ~/data/media/Trip", note: whyStays(TRIP), size: formatBytes(GB) },
       { text: "~/data/library copy.sqlite", note: whyStays(copy), size: formatBytes(GB) },
       { text: "~/data/clips/1.mp4", note: whyStays(link), size: undefined },
+      { text: "~/data/work", note: "VODscribe can't open this folder, so what's in it stays.", size: undefined },
       ...always.map((text) => ({ text })),
     ],
   );

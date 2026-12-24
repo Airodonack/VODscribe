@@ -84,6 +84,8 @@ export function whyStays({ why, files }: EraseStaying): string {
       return "A link to somewhere else. VODscribe doesn't follow or delete links.";
     case "added":
       return "A video you added from your computer.";
+    case "unreadable":
+      return "VODscribe can't open this folder, so what's in it stays.";
     case "other":
       return `VODscribe doesn't know ${them} as its own. Delete what you don't need.`;
   }

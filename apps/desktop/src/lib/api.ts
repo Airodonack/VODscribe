@@ -680,9 +680,9 @@ export interface EraseStaying {
   bytes: number;
   /**
    * Other apps may use it; 0.7.1's clips; of a library set aside; a copy of the library VODscribe may not have made;
-   * a link; a video added from this computer; not known to be VODscribe's.
+   * a link; a video added from this computer; a folder that can't be looked in; not known to be VODscribe's.
    */
-  why: "given" | "old" | "aside" | "copy" | "link" | "added" | "other";
+  why: "given" | "old" | "aside" | "copy" | "link" | "added" | "unreadable" | "other";
 }
 
 /** How deleting all VODscribe's data went (crates/core erase.rs `Outcome`). */

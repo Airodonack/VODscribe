@@ -174,6 +174,38 @@ fn a_video_added_by_another_path_stays() {
     assert!(file.is_file() && other.is_file());
 }
 
+/// "What stays is said before it's confirmed (`list`) and after" (erase.rs):
+/// a folder that can't be looked in stays with what's in it, one of the
+/// app's or one further down, and it's said to.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cant_be_looked_in_is_said_to_stay() {
+    use std::os::unix::fs::PermissionsExt;
+    let lib = library();
+    let folders = [lib.paths.work(), lib.paths.storyboards().join("1")];
+    for folder in &folders {
+        write(&folder.join("1.m4a"), "sound");
+    }
+    let mode = |mode| {
+        for folder in &folders {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    mode(0o000);
+    let listed = list(&lib.paths, &lib.db).unwrap().others;
+    ask(&lib.paths, &lib.db).unwrap();
+    drop(lib.db);
+    let outcome = start(&lib.paths).map(|(outcome, _)| outcome);
+    mode(0o755);
+    let after = outcome.unwrap().stays;
+    for folder in &folders {
+        let said = |all: &[Staying]| all.iter().any(|s| s.path == shown(folder) && s.files == 1);
+        assert!(said(&listed), "not before: {listed:?}");
+        assert!(said(&after), "not after: {after:?}");
+        assert!(folder.join("1.m4a").is_file());
+    }
+}
+
 /// A video the library has on another computer isn't looked at (erase.rs
 /// `may_be_inside`): neither for the list nor for the deleting. (On Unix a
 /// path starting with two slashes is a network path to the app, but leads to
