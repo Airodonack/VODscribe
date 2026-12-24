@@ -53,7 +53,7 @@ const fake = {
 Object.assign(globalThis, { fake });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const { removing, removeVod, deleteKeptVideo } = await import("./removal.svelte.ts");
+const { removing, removeVod, deletingVideo, deleteKeptVideo } = await import("./removal.svelte.ts");
 
 // vods.rs `delete_vod`: added back while it waits for the VOD's work, Remove
 // sends its row as it is now, not the news that it's gone.
@@ -65,6 +65,19 @@ test("a VOD whose Remove has answered isn't shown being removed, though no news 
   await removed;
   await settle();
   assert.ok(!removing.has(7), "still shown being removed once Remove answered");
+});
+
+// "Under way already, it does nothing."
+test("a video being deleted is shown so till it's gone, and isn't asked for twice", async () => {
+  const vod = /** @type {any} */ ({ id: 7, title: "A talk" });
+  Object.assign(fake, { answers: [null], deletes: [] });
+  const deleted = deleteKeptVideo(vod);
+  assert.ok(deletingVideo.has(7), "not shown while its video is deleted");
+  const again = deleteKeptVideo(vod);
+  assert.ok(deletingVideo.has(7), "taken for over by the second ask");
+  await Promise.all([deleted, again]);
+  assert.deepEqual(fake.deletes, [[7, false]]);
+  assert.ok(!deletingVideo.has(7), "still shown once it's gone");
 });
 
 // vods.rs `delete_video`: "if it can't be (a full disk), nothing is deleted

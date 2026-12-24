@@ -17,7 +17,7 @@
   import Progress from "./Progress.svelte";
   import Spinner from "./Spinner.svelte";
   import { KEEPS_TRYING, covered as coveredBy, onDisk, requestDetail, requestSays, waitsForSite } from "./stretches";
-  import { deleteKeptVideo, inEdits as inEditsOf, removing as removals } from "./removal.svelte";
+  import { deleteKeptVideo, deletingVideo, inEdits as inEditsOf, removing as removals } from "./removal.svelte";
   import { refreshing } from "./refresh.svelte";
   import Thumb from "./Thumb.svelte";
   import { transcribe } from "./bulk";
@@ -203,6 +203,8 @@
   // (its text is erased, not just dropped); the row says so meanwhile, and
   // goes when it's done (removal.svelte.ts).
   const removing = $derived(removals.has(vod.id));
+  // What edits use of its video is copied out before it's deleted, which can take minutes.
+  const deletingItsVideo = $derived(deletingVideo.has(vod.id));
   // Refresh details asks its site, which can take seconds (refresh.svelte.ts).
   const refreshingDetails = $derived(refreshing.has(vod.id));
   // Its menu's "Check for a VODscription" asks the file host, which can take seconds too (offers.svelte.ts).
@@ -245,7 +247,7 @@
       Removing…
     </span>
   </div>
-{:else if refreshingDetails || checkingOffer || vod.status !== "done" || showBar || vod.error || vod.outdated || vod.note}
+{:else if deletingItsVideo || refreshingDetails || checkingOffer || vod.status !== "done" || showBar || vod.error || vod.outdated || vod.note}
   <div class="status-area">
     {#if untouched}
       <span class="status muted">
@@ -282,6 +284,12 @@
       </span>
     {:else if vod.note}
       <span class="note muted" title={vod.note}>{vod.note}</span>
+    {/if}
+    {#if deletingItsVideo}
+      <span class="status">
+        <Spinner label="Deleting the video" />
+        Deleting the video…
+      </span>
     {/if}
     <!-- Asking its site, or the file host, can take seconds, beside whatever else it's doing: said under that, which stays. -->
     {#if refreshingDetails}
@@ -421,7 +429,7 @@
       <Icon name="folder" size={15} />
     </button>
   {/if}
-  {#if keptVideo}
+  {#if keptVideo && !deletingItsVideo}
     <button
       class="row-act"
       onclick={deleteVideo}

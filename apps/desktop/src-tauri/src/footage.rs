@@ -61,6 +61,9 @@ pub(crate) struct Footage {
     wake: Condvar,
     /// Held while a section downloads, so the queue and a render don't fetch the same one.
     fetching: Mutex<()>,
+    /// Held while what edits use of a video is copied out of it (`keep_used`):
+    /// two at once would write the same file.
+    keeping: Mutex<()>,
     /// What the queue is fetching, and what stops it (the VOD removed, and
     /// nothing else using the stretch).
     current: Mutex<Option<(Ask, Arc<AtomicBool>)>>,
@@ -123,6 +126,7 @@ pub(crate) fn here_only(vod: &Vod) -> bool {
 /// may be back.
 pub(crate) fn keep_used(app: &AppHandle, vod_id: i64) -> Result<()> {
     let state = app.state::<AppState>();
+    let _one = state.footage.keeping.lock().unwrap_or_else(|e| e.into_inner());
     let (vod, video, used) = {
         let db = state.db.lock().unwrap();
         let Some(vod) = db.vod(vod_id)? else { return Ok(()) };

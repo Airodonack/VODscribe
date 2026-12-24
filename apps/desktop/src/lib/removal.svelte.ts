@@ -14,6 +14,11 @@ import { listed } from "./platform";
  *  isn't gone, and the news is its row as it is now. */
 export const removing = new SvelteSet<number>();
 
+/** The VODs whose downloaded video is being deleted: their rows say so
+ *  meanwhile, as what edits use of it is copied out first, which can take
+ *  minutes. */
+export const deletingVideo = new SvelteSet<number>();
+
 /** The two ways to remove a VOD that edits use. */
 export const REMOVE = "Remove from the library";
 export const DELETE = "Remove and delete the video";
@@ -62,9 +67,19 @@ export async function removeVod(vod: Vod, deleteVideo: boolean, onerror: (messag
 /**
  * Deletes `vod`'s downloaded video (asked already). What edits use of it is
  * kept first, as fetched video; if it can't be (a full disk), it asks what to
- * do. Fails as the app does.
+ * do. Fails as the app does. Under way already, it does nothing.
  */
 export async function deleteKeptVideo(vod: Vod): Promise<void> {
+  if (deletingVideo.has(vod.id)) return;
+  deletingVideo.add(vod.id);
+  try {
+    await keepThenDelete(vod);
+  } finally {
+    deletingVideo.delete(vod.id);
+  }
+}
+
+async function keepThenDelete(vod: Vod): Promise<void> {
   let anyway = false;
   for (;;) {
     const unkept = await api.deleteVideo(vod.id, anyway);
