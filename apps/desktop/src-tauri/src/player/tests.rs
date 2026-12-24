@@ -366,6 +366,37 @@ fn a_vod_playing_as_it_downloads_plays_the_kept_video_from_where_it_is() {
     shows(&app, 1350, 1920);
 }
 
+/// More of a VOD's footage read just before its video is kept (an edit's
+/// piece of it coming in as the video's own download ends) doesn't take the
+/// player back off the video kept (player.rs `refile`: "the player open
+/// playing it as it downloaded plays that from here on, where it is,
+/// waiting for nothing"; 0.7.0 Fixes: "Playback survives the download
+/// finishing."). The growth is held once it has read the library, and the
+/// video is kept meanwhile.
+#[test]
+fn footage_read_before_the_video_is_kept_leaves_the_kept_video_playing() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = site_vod_with(&app, (0.0, 30.0));
+    open(&app, vod.id, 10.0, false);
+    shows(&app, 300, 64);
+    // The video kept, told apart by its size.
+    let kept = video(&app, "kept.mp4", 60.0, (32, 18));
+    let read = Gate::new();
+    app.holds_growth(&read);
+    let (handle, id) = (app.handle().clone(), vod.id);
+    std::thread::scope(|s| {
+        let growing = s.spawn(move || crate::player::footage_grew(&handle, id));
+        read.reached();
+        crate::player::refile(app.handle(), vod.id, std::path::Path::new(kept.source_path.as_deref().unwrap()), 60.0);
+        read.open();
+        growing.join().unwrap();
+    });
+    // 0:45 is in the video kept only.
+    seek(&app, 45.0, false);
+    shows(&app, 1350, 32);
+}
+
 /// An edit plays its pieces one after the other, each from its own VOD's
 /// footage (player.rs `player_open_edit`: "Opens edit `id`, its pieces end
 /// to end from their footage, at `at` seconds, playing if `play`").

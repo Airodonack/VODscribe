@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use tauri::{Manager, State};
-use vodscribe_core::db::Db;
+use vodscribe_core::db::{Db, Vod};
 use vodscribe_core::tools;
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::decode::{Frame, Layout};
@@ -40,6 +40,14 @@ struct Open {
     /// For a VOD played from what its site's player fetches: its session's
     /// token (embed.rs), so only that session changes or closes it.
     embed: Option<u64>,
+}
+
+impl Open {
+    /// Whether it plays VOD `id` as its video downloads (`streamed`): not a
+    /// site's player, nor one on a file (the video kept, once `refile`d).
+    fn streams(&self, id: i64) -> bool {
+        self.doc == Doc::Vod(id) && self.embed.is_none() && self.player.waits_for_footage()
+    }
 }
 
 impl Native {
@@ -215,34 +223,46 @@ fn streamed(app: &AppHandle, ffmpeg: &std::path::Path, id: i64) -> anyhow::Resul
     let timeline = {
         let db = state.db.lock().unwrap();
         let vod = db.vod(id)?.ok_or_else(|| anyhow::anyhow!("That VOD is gone."))?;
-        let duration = vod.info.duration.filter(|d| *d > 0.0);
-        let Some(duration) = duration.filter(|_| vodscribe_core::pipeline::keeps_video(&vod.info.platform)) else {
-            anyhow::bail!("This VOD has no file here to play.");
-        };
-        crate::footage::whole_timeline(app, &db, id, duration)
+        so_far(app, &db, &vod).ok_or_else(|| anyhow::anyhow!("This VOD has no file here to play."))?
     };
     let player = Player::open(ffmpeg, timeline)?;
     player.set_waits_for_footage(true);
     Ok(player)
 }
 
+/// `vod`'s video as far as it's in, to play as it downloads. None for a VOD
+/// whose video isn't kept to play here (a site's with its own player, a
+/// file on this computer), or whose length isn't known.
+fn so_far(app: &AppHandle, db: &Db, vod: &Vod) -> Option<Timeline> {
+    let duration = vod.info.duration.filter(|d| *d > 0.0)?;
+    vodscribe_core::pipeline::keeps_video(&vod.info.platform)
+        .then(|| crate::footage::whole_timeline(app, db, vod.id, duration))
+}
+
 /// More of VOD `vod_id`'s footage is in (or it's moved): if the player
-/// open plays it as it downloads (`streamed`: not a site's player, and no
-/// file of its own yet), it plays on into what came.
+/// open plays it as it downloads (`Open::streams`: not a site's player, and
+/// no file of its own yet), it plays on into what came.
 pub(crate) fn footage_grew(app: &AppHandle, vod_id: i64) {
     let state = app.state::<AppState>();
-    let streaming = |open: &Option<Open>| open.as_ref().is_some_and(|o| o.doc == Doc::Vod(vod_id) && o.embed.is_none());
-    if !streaming(&state.player.open.lock().unwrap()) {
+    if !state.player.open.lock().unwrap().as_ref().is_some_and(|o| o.streams(vod_id)) {
         return;
     }
     let timeline = {
         let db = state.db.lock().unwrap();
         let Ok(Some(vod)) = db.vod(vod_id) else { return };
-        let Some(duration) = vod.info.duration.filter(|_| !vod.media && vod.source_path.is_none()) else { return };
-        crate::footage::whole_timeline(app, &db, vod_id, duration)
+        // Kept meanwhile: `refile` puts the player on the video kept.
+        if vod.media || vod.source_path.is_some() {
+            return;
+        }
+        so_far(app, &db, &vod)
     };
+    let Some(timeline) = timeline else { return };
+    #[cfg(test)]
+    crate::testkit::growth_read(app);
     let open = state.player.open.lock().unwrap();
-    if let Some(o) = open.as_ref().filter(|_| streaming(&open))
+    // Looked at again: kept since the library was read, it plays the video
+    // kept, and what was read is the section that's gone.
+    if let Some(o) = open.as_ref().filter(|o| o.streams(vod_id))
         && o.player.timeline() != timeline
     {
         o.player.set_timeline(timeline);
@@ -260,8 +280,7 @@ pub(crate) fn refile(app: &AppHandle, vod_id: i64, path: &std::path::Path, durat
 /// video downloads (a player opened on the video kept has it already).
 fn refile_open(native: &Native, vod_id: i64, path: &std::path::Path, duration: f64) {
     let open = native.open.lock().unwrap();
-    let streaming = |o: &&Open| o.doc == Doc::Vod(vod_id) && o.embed.is_none() && o.player.waits_for_footage();
-    if let Some(o) = open.as_ref().filter(streaming) {
+    if let Some(o) = open.as_ref().filter(|o| o.streams(vod_id)) {
         o.player.set_timeline(Timeline::file(path, duration));
         o.player.set_waits_for_footage(false);
     }

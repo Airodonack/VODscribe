@@ -503,6 +503,13 @@ impl TestApp {
         self.holds(Held::Planned, gate);
     }
 
+    /// Each time from now more of a VOD's footage is in to play
+    /// (`player::footage_grew`) waits at `gate` once the library is read,
+    /// before the player has it: its video can be kept meanwhile.
+    pub(crate) fn holds_growth(&self, gate: &Gate) {
+        self.holds(Held::Growth, gate);
+    }
+
     /// Each search from now (`search`) waits at `gate` once it's asked, a
     /// typed one numbered, before it has its connection: as one does behind
     /// a search of seconds (`vodscribe_core::searcher`).
@@ -1151,6 +1158,8 @@ enum Held {
     InAPart,
     /// An edit's plan worked out, not yet played (`TestApp::holds_plans`).
     Planned,
+    /// More of a VOD's footage read, not yet played (`TestApp::holds_growth`).
+    Growth,
     /// The storyboards' sweep, the library read (`Folder::holds_sweeps`).
     Sweep,
     /// The worker's start (`Folder::holds_worker_start`).
@@ -1236,6 +1245,12 @@ pub(crate) fn video_waits(app: &AppHandle) {
 /// (`TestApp::holds_plans`).
 pub(crate) fn planned(app: &AppHandle) {
     hold(Held::Planned, &app.state::<AppState>().paths.clips());
+}
+
+/// What's in of a VOD's footage has been read, for the player open: it waits
+/// there if its test holds that (`TestApp::holds_growth`).
+pub(crate) fn growth_read(app: &AppHandle) {
+    hold(Held::Growth, &app.state::<AppState>().paths.clips());
 }
 
 /// The storyboards' sweep has read the library's VODs: it waits there if
