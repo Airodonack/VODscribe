@@ -119,10 +119,13 @@ pub(crate) async fn peaks(app: AppHandle, state: State<'_, AppState>, id: i64) -
             return Ok(levels);
         }
         let levels = peaks::read(&ffmpeg, Path::new(&file), &Default::default())?;
-        // Kept only while the VOD's still there (removing it deletes its peaks).
+        // Kept only while the VOD's still there (removing it deletes its
+        // peaks): one erased is gone though its row stays, while one only out
+        // of the list is still a source of the edits that use it. Asked with
+        // the library held through the save, as the erasure holds it.
         let state = app.state::<AppState>();
         let db = state.db.lock().unwrap();
-        if db.vod(id)?.is_some() {
+        if db.vod(id)?.is_some() && !db.is_gone(id)? {
             peaks::save(&dir, id, &levels)?;
         }
         anyhow::Ok(levels)

@@ -540,28 +540,57 @@ fn asked_twice_at_once_a_vods_loudness_is_read_once() {
 
 /// A VOD removed while its loudness is read keeps none: levels are kept only
 /// while the VOD's still there (media.rs `peaks`: "Kept only while the VOD's
-/// still there (removing it deletes its peaks)"). The removed VOD's row stays
-/// in the library for the session (as a gone source), and the check is that
-/// the row is there, so the levels are saved for a VOD already erased.
+/// still there (removing it deletes its peaks)"), though an erased one's row
+/// stays in the library for the session, as a gone source.
 #[test]
-#[ignore = "disagreement: levels read while a VOD is removed are saved for it after its erasure"]
 fn a_vod_removed_while_its_loudness_is_read_keeps_none() {
-    let _alone = HOLDING.lock().unwrap_or_else(|e| e.into_inner());
     let app = TestApp::new();
     let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
+    removed_while_read(&app, vod.id, json!({ "id": vod.id }));
+    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), None, "kept for a VOD that's gone");
+}
+
+/// Removed with its video though an edit uses it, a VOD is erased too, its
+/// piece a hole: its loudness being read isn't kept (vods.rs `delete_vod`:
+/// "With `anyway` too, it's erased without that: the pieces other clips have
+/// of it are holes").
+#[test]
+fn a_vod_removed_with_its_video_while_its_loudness_is_read_keeps_none_though_an_edit_uses_it() {
+    let app = TestApp::new();
+    let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
+    app.edit_of(&[(vod.id, 2.0, 6.0)]);
+    removed_while_read(&app, vod.id, json!({ "id": vod.id, "deleteVideo": true, "anyway": true }));
+    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), None, "kept for a VOD that's gone");
+}
+
+/// A VOD taken out of the list while an edit uses it stays a source, and
+/// keeps the loudness being read, which the edit's timeline draws (vods.rs
+/// `delete_vod`: "What other clips use of it stays, a source only, until
+/// nothing does").
+#[test]
+fn a_vod_removed_while_an_edit_uses_it_keeps_the_loudness_being_read() {
+    let app = TestApp::new();
+    let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
+    app.edit_of(&[(vod.id, 2.0, 6.0)]);
+    removed_while_read(&app, vod.id, json!({ "id": vod.id }));
+    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), Some(vec![0u8; 125]), "the edit's still to draw");
+}
+
+/// Asks for VOD `id`'s loudness and, while its file is being read, removes
+/// it (`delete_vod` with `args`), its erasure over before the read ends.
+fn removed_while_read(app: &TestApp, id: i64, args: serde_json::Value) {
+    let _alone = HOLDING.lock().unwrap_or_else(|e| e.into_inner());
     let reading = Gate::new();
     app.ffmpeg.holds_decodes(&reading);
     let asked = {
         let app = app.handle().clone();
-        let id = vod.id;
         std::thread::spawn(move || tauri::async_runtime::block_on(peaks(app.clone(), app.state(), id)).is_ok())
     };
     reading.reached();
-    app.invoke("delete_vod", json!({ "id": vod.id })).unwrap();
+    app.invoke("delete_vod", args).unwrap();
     app.erasures_done();
     reading.open();
     assert!(asked.join().unwrap());
-    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), None, "kept for a VOD that's gone");
 }
 
 /// The frame at a time is a small JPEG, for the picture shown while a
