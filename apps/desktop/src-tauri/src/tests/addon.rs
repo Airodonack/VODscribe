@@ -30,9 +30,12 @@ fn installed(app: &TestApp) -> bool {
     app.invoke("gpu_status", json!({})).unwrap()["installed"] == true
 }
 
-/// Bytes the add-on has across its files, as Settings shows it (`gpu_status`).
+/// Bytes the add-on has across its pack's files, as Settings shows it
+/// (`gpu_status`): what it says is done but for the model, here from the
+/// start (`TestApp::addon`), which counts as done.
 fn downloaded(app: &TestApp) -> Option<u64> {
-    app.invoke("gpu_status", json!({})).unwrap()["progress"]["done"].as_u64()
+    let done = app.invoke("gpu_status", json!({})).unwrap()["progress"]["done"].as_u64()?;
+    done.checked_sub(GPU_MODEL.total_bytes())
 }
 
 /// The links asked for and the range each asked, from `recorded`.

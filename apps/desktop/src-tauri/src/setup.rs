@@ -436,28 +436,32 @@ fn start_addon(app: &AppHandle) -> CmdResult<()> {
 
 /// The GPU add-on's downloads: the pack, then the model, with one count of
 /// bytes and of files across them, so the bar only moves forward and the
-/// files read "(1 of 10)" to "(10 of 10)".
+/// files read "(1 of 10)" to "(10 of 10)". One of the two that's installed
+/// counts as done from the start; files it has are counted as it comes to
+/// them.
 fn install_addon(
     paths: &vodscribe_core::Paths,
     cancel: &AtomicBool,
     progress: impl Fn(Progress),
 ) -> anyhow::Result<()> {
     let pack = paths.gpu_pack();
-    let pack_needed = !gpu::is_installed(&pack);
-    let (pack_total, pack_parts) =
-        if pack_needed { (gpu::download_size(&pack), gpu::download_parts(&pack)) } else { (0, 0) };
-    // The model counts only if it's missing too; install returns at once if not.
-    let (model_total, model_parts) = if model::is_installed(&paths.gpu_model_dir(), &model::GPU_MODEL) {
-        (0, 0)
+    let (pack_total, pack_parts) = (gpu::download_size(&pack), gpu::download_parts(&pack));
+    let (model_total, model_parts) = (model::GPU_MODEL.total_bytes(), model::GPU_MODEL.files.len());
+    // What's counted ahead of the pack: the model, if it's here already.
+    let (before, parts_before) = if model::is_installed(&paths.gpu_model_dir(), &model::GPU_MODEL) {
+        (model_total, model_parts)
     } else {
-        (model::GPU_MODEL.total_bytes(), model::GPU_MODEL.files.len())
+        (0, 0)
     };
     let total_bytes = pack_total + model_total;
     let total = Some(total_bytes);
     let parts = pack_parts + model_parts;
-    if pack_needed {
-        gpu::install(&pack, cancel, |p| progress(Progress { total, parts, ..p }))?;
+    if !gpu::is_installed(&pack) {
+        gpu::install(&pack, cancel, |p| {
+            progress(Progress { done: before + p.done, total, part: parts_before + p.part, parts, ..p })
+        })?;
     }
+    // Returns at once if it's here.
     model::install(&paths.models(), &model::GPU_MODEL, cancel, |p| {
         progress(Progress { done: pack_total + p.done, total, part: pack_parts + p.part, parts, ..p })
     })?;

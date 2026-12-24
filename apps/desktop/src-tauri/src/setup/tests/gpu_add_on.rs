@@ -88,8 +88,9 @@ fn the_add_on_downloads_only_whats_missing() {
 }
 
 /// An install with the pack there and the model's files finished by an
-/// earlier try puts them in place, saying every file matches, and its bar
-/// goes once it's installed (CHANGELOG.md, 0.4.1 Fixes: "The GPU add-on's
+/// earlier try puts them in place, saying every file matches, the pack's
+/// counted with them (setup.rs `install_addon`: "One of the two that's
+/// installed counts as done"), and its bar goes once it's installed (CHANGELOG.md, 0.4.1 Fixes: "The GPU add-on's
 /// progress bar could stay up after it had installed."; setup.rs
 /// `install_gpu_pack`: "completion as `gpu-done` (an error message or
 /// null)").
@@ -102,11 +103,13 @@ fn an_installed_add_on_shows_no_progress() {
     ask(&app, "install_gpu_pack").unwrap();
     assert_eq!(done.first(), Value::Null);
     let last = progress.last().unwrap();
-    let total = GPU_MODEL.total_bytes();
+    let pack = app.paths().gpu_pack();
+    let total = gpu::download_size(&pack) + GPU_MODEL.total_bytes();
+    let parts = gpu::download_parts(&pack) + GPU_MODEL.files.len();
     assert_eq!(last["step"], json!("Every file matches its SHA‑256"));
     assert_eq!(
         (&last["done"], &last["total"], &last["part"], &last["parts"]),
-        (&json!(total), &json!(total), &json!(5), &json!(5))
+        (&json!(total), &json!(total), &json!(parts), &json!(parts))
     );
     let status = status(&app);
     assert_eq!(
@@ -118,7 +121,8 @@ fn an_installed_add_on_shows_no_progress() {
 /// Settings opened again partway through the install shows where it is,
 /// not an empty bar until the next file (CHANGELOG.md, 0.2.0 Fixes: "The
 /// GPU add-on's progress shows when Settings is reopened mid-download.";
-/// setup.rs `Reporter`).
+/// setup.rs `Reporter`): the pack installed before and the files finished,
+/// the bytes Settings said were downloaded.
 #[test]
 fn settings_opened_mid_install_shows_its_progress() {
     let _turn = turn();
@@ -129,11 +133,13 @@ fn settings_opened_mid_install_shows_its_progress() {
     assert_eq!(status["progress"], progress.last().unwrap());
     assert_eq!(
         (&status["progress"]["step"], &status["progress"]["part"]),
-        (&json!("joiner.fp16.onnx matches its SHA‑256"), &json!(4))
+        (&json!("joiner.fp16.onnx matches its SHA‑256"), &json!(gpu::download_parts(&app.paths().gpu_pack()) + 4))
     );
-    let finished: u64 = GPU_MODEL.files[..4].iter().map(|f| f.size).sum();
+    let pack = gpu::download_size(&app.paths().gpu_pack());
+    let finished = pack + GPU_MODEL.files[..4].iter().map(|f| f.size).sum::<u64>();
     let counted = (&status["progress"]["done"], &status["progress"]["total"]);
-    assert_eq!(counted, (&json!(finished), &json!(GPU_MODEL.total_bytes())));
+    assert_eq!(counted, (&json!(finished), &json!(pack + GPU_MODEL.total_bytes())));
+    assert_eq!(status["downloaded_bytes"], json!(finished));
     asked.open();
     done.first();
 }

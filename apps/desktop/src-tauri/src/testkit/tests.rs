@@ -1005,9 +1005,11 @@ fn the_apps_quit_stops_the_addons_download_as_the_process_end_does() {
     app.net.holds_partway(&addon.files()[0].0, 700, &gate);
     app.invoke("install_gpu_pack", json!({})).unwrap();
     gate.reached();
-    // What came before the gate written (`gpu_status`'s progress, sent once it is).
+    // What came before the gate written (`gpu_status`'s progress, sent once
+    // it is), after the model, which is here and counts as done.
+    let model = vodscribe_core::model::GPU_MODEL.total_bytes();
     let had = || app.invoke("gpu_status", json!({})).unwrap()["progress"]["done"].as_u64();
-    vodscribe_core::testkit::eventually("700 bytes in", || had() == Some(700));
+    vodscribe_core::testkit::eventually("700 bytes in", || had() == Some(model + 700));
     let pack = app.paths().gpu_pack();
     let folder = app.quit();
     let part = vodscribe_core::net::part_of(&vodscribe_core::gpu::staging_dir(&pack).join("part-1.download"));
