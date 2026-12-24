@@ -1827,6 +1827,8 @@ impl Db {
     /// so jobs whose processes are stopped then don't record a failure.
     pub fn stop_writes(&self) -> Result<()> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::library::set_stopped(&self.files, true);
         Ok(())
     }
 
@@ -1841,6 +1843,9 @@ impl Db {
     fn open_inner(path: &Path, files: crate::Paths) -> Result<Self> {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // A test's waits as long, but not on a library whose app has quit.
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::library::waits_till_stopped(&conn, path)?;
         // Transactions take the write lock when they begin, waiting (as above)
         // for another connection's to end. Begun deferred, one that reads and
         // then writes fails "database is locked" at once if another connection

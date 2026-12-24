@@ -808,6 +808,29 @@ fn a_quit_stops_only_what_its_own_app_started() {
     assert_eq!(theirs.made(their_clip.id).status, ClipStatus::Ready, "the other app's cut was stopped");
 }
 
+/// A quit with a transcription's download under way ends at once, as the
+/// app's process does (lib.rs `quit`: "The library's writes stop first, so
+/// the jobs whose processes stop don't record that as a failure"): what the
+/// download writes as it stops is refused, not waited for (5 seconds each),
+/// and the next start carries it on.
+#[test]
+fn a_quit_with_a_transcriptions_download_held_ends_at_once() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    let asked = json!({ "vodId": vod.id, "start": 60.0, "end": 120.0 });
+    app.invoke("transcribe_stretch", asked).unwrap();
+    begun.reached();
+    let quitting = std::time::Instant::now();
+    let folder = app.quit();
+    let took = quitting.elapsed();
+    assert!(took < std::time::Duration::from_secs(4), "the quit waited for a write: {took:?}");
+    let again = Gate::new();
+    let _app = TestApp::on_with(folder, |fakes| fakes.yt_dlp.holds(&again));
+    again.reached();
+}
+
 /// An app ends itself as its event loop's end would end it (lib.rs `exit`,
 /// which Tauri's mock runtime can't): quit's work done, the code it ended
 /// with kept, and its folder the test's to start it on again.

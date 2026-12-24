@@ -1234,6 +1234,20 @@ fn every_host_downloads_come_from_is_among_the_sites() {
     }
 }
 
+/// A connection's write is refused at once on a library whose writes are
+/// stopped (`Db::stop_writes`), rather than waited for (library.rs
+/// `waits_till_stopped`).
+#[test]
+fn a_write_to_a_library_whose_writes_are_stopped_is_refused_at_once() {
+    let library = Library::new();
+    let other = crate::db::Db::open_in(&library.paths).unwrap();
+    library.db.stop_writes().unwrap();
+    let asked = std::time::Instant::now();
+    let refused = other.add_edit("Best of").unwrap_err();
+    assert!(format!("{refused:#}").contains("database is locked"), "{refused:#}");
+    assert!(asked.elapsed() < std::time::Duration::from_secs(4), "waited {:?}", asked.elapsed());
+}
+
 /// A file held partway (`Net::holds_partway`) sends its bytes up to the
 /// one held at, then waits at the gate; a cancel then ends the read, and
 /// opened, the rest comes. Asked from a byte past the hold, it isn't held.

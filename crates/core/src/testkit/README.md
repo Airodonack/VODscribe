@@ -221,7 +221,7 @@ A core test's own network: a link a test answers or a host it names is the fake'
 Where the restart and the fake drag differ from the real ones:
 
 - After `quit()` or `kill()`, until the app has ended, a job still does its file work. A failing cut deletes its part file, and one that finishes renames its file into place while the library still says it's being made. A killed process would leave the part file for the next start. Hold the cut at a `Gate` to keep that from happening.
-- A quit or kill with a transcription or download running waits up to 5 seconds for each of their writes, which the stopped library refuses.
+- A job still running after a quit or kill has its writes refused at once, and may say so (`queue: database is locked`). The real process is gone by then.
 - An app a drag is let go on goes by the name the test gives it. On Linux the real drag names it from the desktop entries (`Files` for `nautilus`).
 - `taking_copies` is the macOS and Windows way. On Linux only Dolphin copies, and its end names no app.
 - A drag refused by `finished_only` ends `Elsewhere`. Dolphin's real refusal ends `Nowhere`.

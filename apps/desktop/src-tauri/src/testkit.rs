@@ -318,6 +318,9 @@ impl TestApp {
     pub(crate) fn on_with(folder: Folder, setup: impl FnOnce(&Fakes)) -> Self {
         let paths = folder.paths();
         paths.ensure().unwrap();
+        // The app before it on this folder, if one was, stopped the library's
+        // writes as it quit.
+        library::set_stopped(&paths, false);
         let files = folder.files();
         std::fs::create_dir_all(&files).unwrap();
         let ffmpeg = Ffmpeg::in_bin(&paths.bin());
@@ -390,8 +393,9 @@ impl TestApp {
     /// part of it (`quit_library`: a cut not pasted goes, then nothing more
     /// is written), what the app started stopped (its own, as the test's
     /// fakes: `stop_tracked`), the files left to delete tried again, then
-    /// the app ends. Its folder is the test's from now, to start the app on
-    /// again (`on`).
+    /// the app ends: what its jobs still write is refused at once
+    /// (`library::set_stopped`), as nothing is written once the process is
+    /// gone. Its folder is the test's from now, to start the app on again (`on`).
     pub(crate) fn quit(mut self) -> Folder {
         crate::quit(self.handle());
         self.folder.take().unwrap()

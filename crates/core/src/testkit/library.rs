@@ -5,15 +5,67 @@
 //! made taken back to an older format (`back_to`), and the libraries and
 //! settings files releases left (`Released`).
 
+use std::ffi::{c_int, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, ffi};
 
 use super::{Media, TempDir};
 use crate::Paths;
 use crate::db::{Db, Vod};
 use crate::fetch::VodInfo;
 use crate::transcript::{Segment, Word};
+
+/// Whether the writes of the library at `path` have been stopped for good
+/// (`Db::stop_writes`: its app quit, or was killed). One flag for each
+/// library this process opens, never freed: a connection reads it for as
+/// long as it's open.
+fn stopped(path: &Path) -> &'static AtomicBool {
+    static STOPPED: Mutex<Vec<(PathBuf, &'static AtomicBool)>> = Mutex::new(Vec::new());
+    let mut all = STOPPED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, flag)) = all.iter().find(|(at, _)| at == path) {
+        return flag;
+    }
+    let flag: &'static AtomicBool = Box::leak(Box::default());
+    all.push((path.to_path_buf(), flag));
+    flag
+}
+
+/// The library `paths` lays out has had its writes stopped (`Db::stop_writes`),
+/// or takes them again: an app starts on it again.
+pub fn set_stopped(paths: &Paths, now: bool) {
+    stopped(&paths.db()).store(now, Ordering::SeqCst);
+}
+
+/// `conn`, a connection to the library at `path`, waits for another's write
+/// as the app's does (`busy_timeout`'s 5 seconds, at SQLite's own pace), but
+/// not once the library's writes are stopped: it's refused then at once.
+/// The app's process ends as it quits, whatever its jobs wait for; a test's
+/// app waits for its jobs to end, and each of their writes waited 5 seconds.
+pub(crate) fn waits_till_stopped(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
+    unsafe extern "C" fn wait(stopped: *mut c_void, waited: c_int) -> c_int {
+        // How long SQLite's own handler (`sqliteDefaultBusyCallback`) sleeps
+        // each time, in milliseconds; then the last again, till 5 seconds.
+        const SLEEPS: [u64; 12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
+        const TIMES: usize = SLEEPS.len() + 47;
+        // SAFETY: the flag `stopped` leaked, given below.
+        let stopped = unsafe { &*stopped.cast::<AtomicBool>() };
+        let waited = waited as usize;
+        if stopped.load(Ordering::SeqCst) || waited >= TIMES {
+            return 0;
+        }
+        std::thread::sleep(Duration::from_millis(SLEEPS[waited.min(SLEEPS.len() - 1)]));
+        1
+    }
+    let flag: *const AtomicBool = stopped(path);
+    // SAFETY: the connection is open, and the flag is never freed, so it
+    // outlives it; `wait` only reads it.
+    let set = unsafe { ffi::sqlite3_busy_handler(conn.handle(), Some(wait), flag.cast_mut().cast()) };
+    if set == ffi::SQLITE_OK { Ok(()) } else { Err(rusqlite::Error::SqliteFailure(ffi::Error::new(set), None)) }
+}
 
 /// A library in a folder that goes when it's dropped.
 pub struct Library {
