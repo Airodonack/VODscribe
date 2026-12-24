@@ -387,7 +387,7 @@ impl Audio {
             filters += &format!(",{}", tempo(speed));
         }
         let output = ["-f", "s16le", "-ac", "2", "-ar", &rate_, "-af", &filters];
-        start(&self.ffmpeg, &self.path, from, false, "0:a:0", &output, move |out, stderr, tx| {
+        start(&self.ffmpeg, &self.path, from, false, local::SOUND, &output, move |out, stderr, tx| {
             let Some(stderr) = stderr else { return };
             let mut sound = audio::Sound::new(out, stderr, CHANNELS, rate as f64 / speed, CHUNK);
             let mut done = 0u64;

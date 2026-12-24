@@ -425,6 +425,13 @@ pub fn seek(path: &Path, seconds: f64) -> Vec<String> {
     options
 }
 
+/// The sound a file is played, cut and transcribed by: its first track, as
+/// ffmpeg's `-map` names it, if it has any. Left to choose, ffmpeg takes the
+/// track marked as the default or the one with the most channels, so words
+/// and waveform were of another track than the one heard. (An edit's file is
+/// made of the same one: render.rs `graph`.)
+pub const SOUND: &str = "0:a:0?";
+
 /// What to ask ffmpeg for besides the sound of `path`, or besides its picture,
 /// and keep nothing of: the other one. ffmpeg takes an MPEG-TS file to start
 /// where the first of the streams it's asked for does. Asked for one alone,

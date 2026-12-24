@@ -435,6 +435,37 @@ fn sound_that_starts_late_or_has_a_part_missing_is_read_in_its_place() {
     }
 }
 
+/// Of a file with several sound tracks the first is read, the one the player
+/// plays and a clip has, though ffmpeg would choose another: the one with
+/// more channels, or marked as the default (`local::SOUND`). Made with
+/// ffmpeg.
+#[test]
+fn the_first_of_several_sound_tracks_is_read() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("audio-tracks");
+    // The first is a tone of 440 Hz, the second one of 880.
+    let hz = |path: &Path| {
+        let sound = decoded(&ffmpeg, path, 0.0, None);
+        let waves = sound.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        waves as f64 * SAMPLE_RATE as f64 / sound.len() as f64
+    };
+    for (name, second, default) in [("more-channels.mkv", "5.1", 0), ("default.mkv", "stereo", 1)] {
+        let path = dir.join(name);
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=3"])
+            .args(["-f", "lavfi", "-i", "sine=440:d=3,aformat=channel_layouts=stereo"])
+            .args(["-f", "lavfi", "-i", &format!("sine=880:d=3,aformat=channel_layouts={second}")])
+            .args(["-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4", "-c:a", "ac3"])
+            .args(["-disposition:a", "0", &format!("-disposition:a:{default}"), "default"])
+            .arg(&path)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(made, "ffmpeg couldn't make {name}");
+        let hz = hz(&path);
+        assert!((hz - 440.0).abs() < 5.0, "{name}: {hz} Hz, the second track's");
+    }
+}
+
 /// An MPEG-TS file is read though ffmpeg can't tell what its picture is, as
 /// none of it is there, or what its sound is, which starts so late that it
 /// isn't where ffmpeg looks: all the sound, in its place where there's a

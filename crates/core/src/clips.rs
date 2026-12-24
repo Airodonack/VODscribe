@@ -355,9 +355,9 @@ pub fn cut(
     }
     cmd.args(["-t", &format!("{length:.6}")]);
     if audio_only {
-        cmd.args(["-map", "0:a:0", "-vn"]);
+        cmd.args(["-map", local::SOUND, "-vn"]);
     } else {
-        cmd.args(["-map", "0:v:0", "-map", "0:a:0?"]);
+        cmd.args(["-map", "0:v:0", "-map", local::SOUND]);
         cmd.args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]);
     }
     cmd.args(output_args(encoding, !audio_only));
@@ -404,7 +404,7 @@ pub fn remux(
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
         .arg("-i")
         .arg(source);
-    cmd.args(["-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", "-f", "mp4"]);
+    cmd.args(["-map", "0:v:0?", "-map", local::SOUND, "-c", "copy", "-movflags", "+faststart", "-f", "mp4"]);
     cmd.args(["-progress", "pipe:1", "-y"]);
     cmd.arg(&part);
     tools::encode(cmd, &part, out, length, cancel, progress, "the video")

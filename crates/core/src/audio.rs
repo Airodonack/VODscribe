@@ -318,13 +318,13 @@ pub fn decode(
     if let Some(ms) = length {
         cmd.args(["-t", &format!("{:.3}", ms / 1000.0)]);
     }
-    // Left to choose, ffmpeg takes no sound it hasn't found the rate of, as
-    // where that starts far into an MPEG-TS file.
-    let far_in = local::seeks_late(input) && local::sound_beside(ffmpeg, input).is_empty();
+    // Named, not left to ffmpeg to choose: it takes another track than the
+    // player's (`local::SOUND`), and no sound at all if it hasn't found its
+    // rate, as where that starts far into an MPEG-TS file.
     cmd.arg("-i")
         .arg(input)
         .args(local::picture_beside(ffmpeg, input))
-        .args(far_in.then_some(["-map", "0:a:0?"]).into_iter().flatten())
+        .args(["-map", local::SOUND])
         .args(["-vn", "-af", SAY_TIMES, "-ac", "1", "-ar", &SAMPLE_RATE.to_string(), "-f", "s16le", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
