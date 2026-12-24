@@ -101,7 +101,8 @@ const MAX_BYTES: u64 = 16 << 20;
 /// the global ones; the first of each name is kept. None for a platform the
 /// providers don't cover (YouTube, files), and nothing is fetched when none
 /// is enabled. A provider that can't be reached is left out, with its older
-/// copy used if there is one.
+/// copy used if there is one; and with no word of whose VOD it is (offline,
+/// or its site no longer has it), the global ones still come.
 pub fn for_vod(info: &VodInfo, dir: &Path, enabled: &[&str]) -> Result<Vec<WordEmote>> {
     let providers: Vec<&Provider> = enabled
         .iter()
@@ -112,6 +113,9 @@ pub fn for_vod(info: &VodInfo, dir: &Path, enabled: &[&str]) -> Result<Vec<WordE
     if providers.is_empty() {
         return Ok(Vec::new());
     }
+    if info.platform == "kick" {
+        kick_slug(&info.url).context("not a Kick VOD link")?;
+    }
     // One at a time: lookups made together (a provider toggled quickly, two
     // views) would fetch the same lists twice and write the same files at once.
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -121,27 +125,31 @@ pub fn for_vod(info: &VodInfo, dir: &Path, enabled: &[&str]) -> Result<Vec<WordE
     // changes, where a channel's name can); the lists go by the channel's id.
     let channel_path = dir.join(format!("{video}.channel.json"));
     let kept = fs::read(&channel_path).ok().and_then(|b| serde_json::from_slice::<Channel>(&b).ok());
-    let channel = match kept.filter(|c| c.is_valid() && c.platform == info.platform) {
-        Some(c) => c,
-        None => {
-            let c = fetch_unless_failed(&channel_path, || channel_of(info))?;
+    let look_up = || match fetch_unless_failed(&channel_path, || channel_of(info)) {
+        Ok(c) => {
             // Not kept is only slower next time, not a reason to go without.
             if let Err(e) = serde_json::to_vec(&c).map_err(Into::into).and_then(|b| write_atomic(&channel_path, &b)) {
                 eprintln!("{}: {e:#}", channel_path.display());
             }
-            c
+            Some(c)
+        }
+        Err(e) => {
+            eprintln!("{}: {e:#}; only the global emotes", channel_path.display());
+            None
         }
     };
+    let channel = kept.filter(|c| c.is_valid() && c.platform == info.platform).or_else(look_up);
     // Each provider's channel list, then each one's global list: fetched at
     // once where they're not fresh, and kept in that order.
     type Fetch<'a> = Box<dyn Fn() -> Result<Vec<WordEmote>> + Sync + 'a>;
     let mut lists: Vec<(PathBuf, Fetch)> = Vec::new();
-    for p in &providers {
-        let channel = &channel;
-        lists.push((
-            dir.join(format!("{}-{}.{}.json", channel.platform, channel.id, p.id)),
-            Box::new(move || (p.channel)(channel)),
-        ));
+    if let Some(channel) = &channel {
+        for p in &providers {
+            lists.push((
+                dir.join(format!("{}-{}.{}.json", channel.platform, channel.id, p.id)),
+                Box::new(move || (p.channel)(channel)),
+            ));
+        }
     }
     for p in &providers {
         let platform = info.platform.as_str();
@@ -212,35 +220,15 @@ fn video_key(info: &VodInfo) -> Option<String> {
     (matches!(info.platform.as_str(), "twitch" | "kick") && plain).then(|| format!("{}-video-{id}", info.platform))
 }
 
-/// VOD `info`'s channel id: Twitch's from the video, Kick's user id (which
-/// 7TV goes by, rather than the channel id its chat is under) from its page name.
+/// VOD `info`'s channel id: Twitch's from the video (`twitch_channel`), Kick's
+/// user id (which 7TV goes by, rather than the channel id its chat is under)
+/// from its page name.
 fn channel_of(info: &VodInfo) -> Result<Channel> {
     let id = match info.platform.as_str() {
         "twitch" if crate::twitch::is_clip(&info.platform_id) => {
             crate::twitch::clip(&info.platform_id)?.broadcaster.context("Twitch didn't say whose clip this is.")?
         }
-        "twitch" => {
-            let video = info.platform_id.trim_start_matches('v');
-            let body =
-                json!({ "query": "query($id: ID!) { video(id: $id) { owner { id } } }", "variables": { "id": video } });
-            // A time limit on the whole request: this runs while the other
-            // lookups wait their turn, and a connection gone quiet (the
-            // computer slept, say) mustn't hold them up for long.
-            let resp = net::agent()
-                .post(crate::chat::TWITCH_GQL)
-                .header("Client-ID", crate::chat::TWITCH_CLIENT_ID)
-                .header("Content-Type", "application/json")
-                .config()
-                .timeout_global(Some(std::time::Duration::from_secs(30)))
-                .build()
-                .send(body.to_string())
-                .context("contact Twitch")?;
-            let json = read_json(resp)?;
-            json.pointer("/data/video/owner/id")
-                .and_then(Value::as_str)
-                .context("Twitch didn't say whose VOD this is.")?
-                .to_string()
-        }
+        "twitch" => twitch_channel(info)?,
         "kick" => {
             let slug = kick_slug(&info.url).context("not a Kick VOD link")?;
             let json = get_json(&format!("https://kick.com/api/v2/channels/{slug}"))?
@@ -251,6 +239,38 @@ fn channel_of(info: &VodInfo) -> Result<Channel> {
     };
     let channel = Channel { platform: info.platform.clone(), id };
     channel.is_valid().then_some(channel).context("an unexpected channel id")
+}
+
+/// Twitch VOD `info`'s channel's id, from the VOD, or once Twitch no longer
+/// has it (it keeps them for weeks, the library for good) from the channel's
+/// name. Only then: a name can become someone else's.
+fn twitch_channel(info: &VodInfo) -> Result<String> {
+    let ask = |query: &str, variables: Value| {
+        // A time limit on the whole request: this runs while the other
+        // lookups wait their turn, and a connection gone quiet (the
+        // computer slept, say) mustn't hold them up for long.
+        let resp = net::agent()
+            .post(crate::chat::TWITCH_GQL)
+            .header("Client-ID", crate::chat::TWITCH_CLIENT_ID)
+            .header("Content-Type", "application/json")
+            .config()
+            .timeout_global(Some(std::time::Duration::from_secs(30)))
+            .build()
+            .send(json!({ "query": query, "variables": variables }).to_string())
+            .context("contact Twitch")?;
+        read_json(resp)
+    };
+    let number = info.platform_id.trim_start_matches('v');
+    let video = ask("query($id: ID!) { video(id: $id) { owner { id } } }", json!({ "id": number }))?;
+    // "service error", now and then, says nothing of the VOD.
+    let gone = video.pointer("/data/video").is_some_and(Value::is_null) && video.get("errors").is_none();
+    let id = match &info.channel_login {
+        Some(login) if gone => ask("query($login: String!) { user(login: $login) { id } }", json!({ "login": login }))?
+            .pointer("/data/user/id")
+            .cloned(),
+        _ => video.pointer("/data/video/owner/id").cloned(),
+    };
+    Ok(id.as_ref().and_then(Value::as_str).context("Twitch didn't say whose VOD this is.")?.to_string())
 }
 
 impl Channel {

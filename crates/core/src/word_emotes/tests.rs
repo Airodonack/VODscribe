@@ -1,11 +1,11 @@
 //! The specs of word_emotes.rs at its seam, `for_vod`: which emotes a VOD's
-//! chat writes as words, from the providers turned on, kept for a day
-//! The providers answer on the kit's network
-//! (`testkit::net`). Twitch's own lookup of a VOD's channel goes outside it,
-//! so a Twitch VOD's channel is given as already looked up.
+//! chat writes as words, from the providers turned on, kept for a day. The
+//! providers and the sites answer on the kit's network (`testkit::net`); a
+//! Twitch VOD's channel is given as already looked up where finding it isn't
+//! what's tested.
 
 use super::*;
-use crate::testkit::net::Net;
+use crate::testkit::net::{Net, Reply};
 use std::sync::MutexGuard;
 
 /// A day, in seconds.
@@ -359,6 +359,69 @@ fn whose_vod_it_is_is_looked_up_once_and_kept() {
     }
     // Kick no longer knows the page name (taken by someone else, say).
     assert_eq!(providers.shown(&info, &["7tv"]), ["onceHi o1/1x.webp"]);
+}
+
+/// Twitch's answers to the lookups of VOD `id`'s channel: `video` for the
+/// VOD, and the user numbered `user` by the name `login`.
+fn twitch_says(providers: &Providers, id: &str, video: Value, login: &str, user: &str) {
+    let (id, login, user) = (id.to_string(), login.to_string(), json!({ "data": { "user": { "id": user } } }));
+    providers.net.replies(crate::chat::TWITCH_GQL, move |asked| {
+        let about = asked.json()?["variables"].clone();
+        let answer = if about["id"] == id.as_str() { &video } else { &user };
+        (about["id"] == id.as_str() || about["login"] == login.as_str()).then(|| Reply::json(answer))
+    });
+}
+
+/// A VOD Twitch no longer has shows its channel's emotes, the channel found
+/// by its name, which the library keeps; one Twitch has goes by the VOD's
+/// own channel, whoever has the name now (word_emotes.rs `twitch_channel`:
+/// "from the VOD, or once Twitch no longer has it … from the channel's
+/// name").
+#[test]
+fn a_vod_twitch_no_longer_has_shows_its_channels_emotes() {
+    let providers = Providers::new("word-emotes-gone");
+    let named = |id: &str, login: &str| VodInfo {
+        channel_login: Some(login.into()),
+        ..vod("twitch", id, &format!("https://www.twitch.tv/videos/{id}"))
+    };
+    providers.serves("https://7tv.io/v3/users/twitch/1016", seven_account(&[seven("goneHi", "g1", 0)]));
+    providers.serves("https://7tv.io/v3/users/twitch/1017", seven_account(&[seven("ownHi", "o1", 0)]));
+
+    twitch_says(&providers, "3200000016", json!({ "data": { "video": null } }), "emotes_test_gone", "1016");
+    assert_eq!(providers.shown(&named("v3200000016", "emotes_test_gone"), &["7tv"]), ["goneHi g1/1x.webp"]);
+
+    let owner = json!({ "data": { "video": { "owner": { "id": "1017" } } } });
+    twitch_says(&providers, "3200000017", owner, "emotes_test_taken", "1016");
+    assert_eq!(providers.shown(&named("v3200000017", "emotes_test_taken"), &["7tv"]), ["ownHi o1/1x.webp"]);
+}
+
+/// A VOD whose channel can't be found out still shows the emotes everyone
+/// has, and its channel isn't guessed (word_emotes.rs `for_vod`: "with no
+/// word of whose VOD it is (offline, or its site no longer has it), the
+/// global ones still come").
+#[test]
+fn a_vod_whose_channel_is_not_found_still_shows_the_global_emotes() {
+    let providers = Providers::new("word-emotes-no-channel");
+    providers.serves("https://7tv.io/v3/emote-sets/global", json!({ "emotes": [seven("EZ", "global", 0)] }));
+    providers.serves("https://7tv.io/v3/users/twitch/1018", seven_account(&[seven("wrong", "w1", 0)]));
+    let global = ["EZ global/1x.webp"];
+
+    // Kick's page refuses a program (403), and knows no such channel (404).
+    providers.net.answers("https://kick.com/api/v2/channels/emotes-test-refused", 403);
+    assert_eq!(providers.shown(&kick_vod("k7", "emotes-test-refused"), &["7tv"]), global, "Kick, refused");
+    assert_eq!(providers.shown(&kick_vod("k8", "emotes-test-nobody"), &["7tv"]), global, "Kick, not there");
+
+    // Twitch no longer has the VOD, whose channel's name isn't kept.
+    let twitch = |id: &str| vod("twitch", id, &format!("https://www.twitch.tv/videos/{id}"));
+    twitch_says(&providers, "3200000018", json!({ "data": { "video": null } }), "emotes_test_nobody", "1018");
+    assert_eq!(providers.shown(&twitch("3200000018"), &["7tv"]), global, "Twitch, gone");
+
+    // Twitch out of sorts: its answer says nothing of the VOD, so its name isn't gone by.
+    let error = json!({ "errors": [{ "message": "service error" }], "data": { "video": null } });
+    twitch_says(&providers, "3200000019", error, "emotes_test_error", "1018");
+    let named = VodInfo { channel_login: Some("emotes_test_error".into()), ..twitch("3200000019") };
+    assert_eq!(providers.shown(&named, &["7tv"]), global, "Twitch, an error");
+    assert!(!providers.dir.join("twitch-video-3200000019.channel.json").exists());
 }
 
 /// A channel kept that isn't a number isn't put into a provider's link: the
