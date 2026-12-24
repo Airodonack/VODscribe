@@ -2,9 +2,10 @@
 //! made outside the app, as one JSON file per VOD (its shape is
 //! apps/desktop/src/lib/annotations.ts), with its chat in a second file in
 //! the app's own chat shape. Importing one makes them the VOD's: its
-//! transcript, all of it transcribed; its chapters and highlights as marks
-//! from the import (the user's own stay); its cast and activity; and its
-//! chat, if given. Importing again replaces what the last import brought.
+//! transcript, all of it transcribed, if it has any lines; its chapters and
+//! highlights as marks from the import (the user's own stay); its cast and
+//! activity; and its chat, if given. Importing again replaces what the last
+//! import brought.
 //!
 //! Annotations can also be published, one file per VOD, at
 //! `<BASE_URL>/annotations/<platform>/<platform id>.json`: `look_up` asks
@@ -796,7 +797,8 @@ impl Db {
                     (db.add_vod(&info)?.0.id, true)
                 }
             };
-            // One that failed is over: the import's transcript takes its place.
+            // One that failed is over: the import's transcript, if it has one,
+            // takes its place.
             let requests = db.requests(vod_id)?;
             if requests.iter().any(|r| !matches!(r.status, Status::Error | Status::Paused)) {
                 bail!("That VOD is being transcribed, or waits to be: stop that first, then import its annotations.");
@@ -843,17 +845,21 @@ impl Db {
     }
 
     /// The file's lines become VOD `vod_id`'s transcript, all of it
-    /// transcribed, by the imported "model".
+    /// transcribed, by the imported "model". A file with none it can use
+    /// brings no transcript: the VOD's own, or what's left to transcribe,
+    /// stays as it is.
     fn import_transcript(&self, vod_id: i64, annotations: &Annotations) -> Result<()> {
+        let lines = annotations.transcript.segments.iter();
+        let mut lines = lines.filter(|s| usable(s.start) && s.end.is_finite() && !s.text.trim().is_empty()).peekable();
+        if lines.peek().is_none() {
+            return Ok(());
+        }
         self.conn.execute("DELETE FROM segments WHERE vod_id = ?1", [vod_id])?;
         let mut stmt = self.conn.prepare(&format!(
             "INSERT INTO segments ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             crate::db::SEGMENT_COLUMNS
         ))?;
-        for s in &annotations.transcript.segments {
-            if !usable(s.start) || !s.end.is_finite() || s.text.trim().is_empty() {
-                continue;
-            }
+        for s in lines {
             let speaker = s.speaker.as_deref().map(str::trim).filter(|n| !n.is_empty());
             stmt.execute(params![
                 vod_id,

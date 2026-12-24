@@ -395,6 +395,45 @@ fn an_import_onto_a_paused_transcription_says_to_cancel_it() {
     assert!(refused(&db).starts_with("That VOD is being transcribed, or waits to be: stop that first"));
 }
 
+/// A file with no lines to use brings no transcript (`import_transcript`: "the VOD's own, or what's left to
+/// transcribe, stays as it is"): the one made here couldn't be got back. Its marks and cast come in all the
+/// same.
+#[test]
+fn a_file_with_no_lines_to_use_leaves_the_vods_transcript_as_it_is() {
+    let db = library();
+    let (vod, _) = db.import_annotations(&file("youtube", "abcdefghijk"), None).unwrap();
+    // As if transcribed here, its first half.
+    db.clear_stretches(vod.id).unwrap();
+    db.insert_done(vod.id, 0.0, Some(30.0), Some(crate::model::CPU_MODEL.id)).unwrap();
+    let transcript = || (db.lines(vod.id).unwrap(), db.stretches(vod.id).unwrap());
+    let before = transcript();
+    assert_eq!(before.0.len(), 2);
+
+    let mut none = file("youtube", "abcdefghijk");
+    none.transcript.segments.clear();
+    none.chapters[0].title = "Opening".into();
+    let mut unusable = file("youtube", "abcdefghijk");
+    unusable.transcript.segments[0].text = " ".into();
+    unusable.transcript.segments[1].start = -1.0;
+    for bare in [none, unusable] {
+        let (after, _) = db.import_annotations(&bare, None).unwrap();
+        assert_eq!(transcript(), before);
+        assert_eq!(after.transcribed, Transcribed::Some);
+        assert_eq!(marks_of(&db, vod.id)[0].2, Some(bare.chapters[0].title.clone()));
+        assert_eq!(db.vod_annotations(vod.id).unwrap().unwrap().cast.len(), 1);
+    }
+}
+
+/// A VOD a file with no lines adds has no transcript, and can still be transcribed (`import_transcript`).
+#[test]
+fn a_vod_added_by_a_file_with_no_lines_is_not_transcribed() {
+    let mut bare = file("youtube", "abcdefghijk");
+    bare.transcript.segments.clear();
+    let (vod, created) = library().import_annotations(&bare, None).unwrap();
+    assert!(created);
+    assert_eq!((vod.status, vod.transcribed), (Status::None, Transcribed::None));
+}
+
 /// `annotations.rs`'s module doc ("and its chat, if given"): imported again with no chat, the VOD keeps
 /// the chat it has, and its status.
 #[test]
