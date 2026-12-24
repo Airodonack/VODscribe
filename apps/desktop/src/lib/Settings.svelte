@@ -120,10 +120,13 @@
   ] as const;
   // The video clips and edits fetched from sites: how much is kept (mostly what edits use).
   let footageBytes = $state<number | null>(null);
+  let footageNote = $state<string | null>(null);
   const deleteFootage = new Attempt(async () => {
+    footageNote = null;
     await api.clearFootage();
     asked++;
     footageBytes = await api.footageBytes();
+    if (footageBytes) footageNote = "What's left is in use, mostly by your edits.";
   });
   let gpu = $state<GpuStatus | null>(null);
   let step = $state<DownloadProgress | null>(null);
@@ -482,6 +485,7 @@
           {deleteFootage.running ? "Deleting…" : "Delete fetched video"}
         </button>
         {@render failure(deleteFootage)}
+        {#if footageNote}<p class="muted hint">{footageNote}</p>{/if}
       </section>
     {:else if settingsWindow.section === "encoding"}
       <section>
