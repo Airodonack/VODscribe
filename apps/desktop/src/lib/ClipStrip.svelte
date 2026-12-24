@@ -72,12 +72,9 @@
   }
   /** The pills a box drawn over the bar touches, in their order. */
   const boxed = (box: DOMRect) =>
-    clips.shown
-      .filter((c) => {
-        const pill = strip?.querySelector(`.chip[data-clip="${c.id}"]`);
-        return pill && overlaps(box, pill.getBoundingClientRect());
-      })
-      .map(itemOf);
+    [...(strip?.querySelectorAll<HTMLElement>(".chip[data-clip]") ?? [])]
+      .filter((pill) => overlaps(box, pill.getBoundingClientRect()))
+      .map((pill): Snippet => ({ kind: "clip", id: Number(pill.dataset.clip) }));
   let strip = $state<HTMLElement>();
   // A clip picked that's gone another way (its own ×) goes from the set too.
   $effect(() => {
