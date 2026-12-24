@@ -30,6 +30,21 @@ fn library_of(folder: &Folder) -> Db {
 
 // What a start tidies.
 
+/// A length of 0 an older version kept of a VOD, as a site or ffmpeg may give
+/// for one it doesn't know, is none from the next start (lib.rs
+/// `tidy_at_start`; core db.rs, `clear_zero_lengths`).
+#[test]
+fn at_start_a_length_of_0_is_none() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("rumble", "r", "Day 3", 600.0);
+    let folder = app.quit();
+    let library = vodscribe_core::testkit::library::beside(&folder.paths().db());
+    library.execute("UPDATE vods SET duration = 0", []).unwrap();
+    drop(library);
+    let app = TestApp::on(folder);
+    assert_eq!(app.db().vod(vod.id).unwrap().unwrap().info.duration, None);
+}
+
 /// Edits' preview segments, "from before edits played in the app's own
 /// player (up to 2 GB): nothing reads them now", go at the start (lib.rs
 /// `tidy_at_start`).

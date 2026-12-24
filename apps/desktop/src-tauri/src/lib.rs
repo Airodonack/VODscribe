@@ -321,6 +321,9 @@ fn tidy_at_start(paths: &Paths, db: &Db) -> Vec<(i64, f64, f64)> {
     if let Err(e) = db.clear_listed_gone() {
         eprintln!("VODs added back by an older version stay gaps in edits: {e:#}");
     }
+    if let Err(e) = db.clear_zero_lengths() {
+        eprintln!("VODs of no known length still end at 0: {e:#}");
+    }
     let vods = db.vods();
     // Files a quit (or a crash) left being received from another app's drop.
     receive::tidy(paths);

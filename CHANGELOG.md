@@ -73,6 +73,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Busy sites no longer cost thumbnails. A VOD whose site said to slow down as it was added never got its picture.
   - Chapters in removed stretches still show. A chapter whose start was taken out of an edit with Remove now starts where the next piece begins.
   - Deleting fetched video spares unfinished clips. A clip being made or waiting its turn could fail, for good if its site no longer had the VOD.
+  - Unknown lengths no longer block clips. Of a VOD whose site gave its length as 0, nothing could be clipped or edited, and a part transcribed counted as all of it.
   - Clips keep their first chapter. In an edit, clipping or copying from a piece's first frame could leave out the chapter or highlight there.
   - Old edits' hidden jumps become splits. Lines struck out in 0.4 are taken out of the edit, its piece split there, so each part can be moved and trimmed.
   - Transcripts keep time past missing sound. In a video whose sound starts late or has a part missing, lines and the waveform came early from there on; Transcribe again puts the lines right.

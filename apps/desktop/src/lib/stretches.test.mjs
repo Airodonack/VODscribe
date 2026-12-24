@@ -414,6 +414,7 @@ test("a request over part of a VOD shows all its gaps, the parts not asked for t
 test("a VOD whose length is 0 is of a length not known", () => {
   assert.deepEqual(spans(gaps([], 0)), [[0, null, null]]);
   assert.deepEqual(spans(gaps([stretch(0, 60)], 0)), [[60, null, null]]);
+  assert.equal(requestDetail({ start: 60, end: null }, 0, 0, formatTime), " · from 1:00", "not 1:00–0:00");
 });
 
 /** 0.6.0: "Pick 5 minutes, 15 minutes, an hour, to the end, or the whole VOD", in that order, each in words. */

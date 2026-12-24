@@ -200,6 +200,21 @@ fn a_vods_start_by_its_site_is_kept_till_its_chat_says_better() {
     assert_eq!(db.vod(other.id).unwrap().unwrap().info.started_at.as_deref(), Some("2026-09-28T21:30:06Z"));
 }
 
+/// A length of 0, as a site or ffmpeg may give for one it doesn't know, is
+/// none (db.rs `add_vod`): a clip of the VOD isn't past its end, and its
+/// first minute transcribed isn't all of it.
+#[test]
+fn a_vod_whose_length_is_given_as_0_has_none() {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let id = db.add_vod(&VodInfo { duration: Some(0.0), ..info("a") }).unwrap().0.id;
+    let clip = db.add_clip(id, 10.0, 20.0, "", true).unwrap();
+    assert_eq!((clip.start, clip.end), (10.0, 20.0));
+    db.insert_done(id, 0.0, Some(60.0), None).unwrap();
+    let vod = db.vod(id).unwrap().unwrap();
+    assert_eq!(vod.transcribed, crate::stretches::Transcribed::Some);
+    assert_eq!(crate::stretches::gaps(&db.stretches(id).unwrap(), vod.info.duration), [(60.0, None)]);
+}
+
 #[test]
 fn utc_times_read_back() {
     assert_eq!(utc_time(0.0), "1970-01-01T00:00:00Z");

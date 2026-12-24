@@ -133,7 +133,7 @@ export function requestDetail(
   format: (seconds: number) => string,
 ): string {
   let out = "";
-  const end = shown?.end ?? duration;
+  const end = shown?.end ?? (duration || null);
   if (shown && !(shown.start <= 0 && shown.end === null)) {
     out += end !== null ? ` · ${format(shown.start)}–${format(end)}` : ` · from ${format(shown.start)}`;
   }

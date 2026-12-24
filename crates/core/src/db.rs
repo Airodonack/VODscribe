@@ -2153,6 +2153,8 @@ impl Db {
                 return Ok((self.vod(existing.id)?.expect("just found"), anew));
             }
         }
+        // A length of 0 (as a site or ffmpeg may give one it doesn't know) isn't one.
+        let duration = info.duration.filter(|d| *d > 0.0);
         // New VODs go to the top of the library: their own clip does (`add_vod_clip`).
         let id = self.atomically(|db| {
             let id = db.id_for_vod()?;
@@ -2161,7 +2163,7 @@ impl Db {
                  VALUES (?13, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12)",
                 params![
                     info.platform, info.platform_id, info.url, info.title, info.channel, info.channel_login, info.channel_url,
-                    info.duration, info.thumbnail, info.published, info.started_at, now(), id
+                    duration, info.thumbnail, info.published, info.started_at, now(), id
                 ],
             )?;
             db.add_vod_clip(id, &info.title)?;
@@ -2799,6 +2801,12 @@ impl Db {
             params![id, seconds],
         )?;
         Ok(changed > 0)
+    }
+
+    /// VODs an older version gave a length of 0 have none (`add_vod`).
+    pub fn clear_zero_lengths(&self) -> Result<()> {
+        self.conn.execute("UPDATE vods SET duration = NULL WHERE duration <= 0", [])?;
+        Ok(())
     }
 
     /// The whole video that's VOD `id`'s though it doesn't say it has it.
