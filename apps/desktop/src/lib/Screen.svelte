@@ -2,7 +2,8 @@
   The player's screen: a box the picture shows in. The app's player draws
   outside the page, on a native surface over the window (crates/player
   present) that covers the box, so nothing of the page shows over it. The
-  box tells the surface where it is whenever that changes. Where there's no surface, the box stays black.
+  box tells the surface where it is whenever that changes. Where nothing can
+  draw on one, the page draws the picture itself, in the box.
   While a panel or dialog (or anything marked data-over-screen) overlaps the
   box, the surface is hidden, so what's open shows; the frame showing then
   stays in the box, drawn by the page, rather than black.
@@ -10,7 +11,7 @@
   instead, so their player in the page stays on top: the box is clear, and
   every background behind it is painted around it, not through it. A panel
   over it then simply draws over the picture. Where the surface can't go
-  under the page (X11), the page draws the picture itself, in the box.
+  under the page (X11), the page draws the picture itself there too.
 -->
 <script lang="ts" module>
   // The newest screen box is the one the surface follows: one going (the
@@ -25,7 +26,7 @@
 
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, pageView } from "./api";
+  import { api, events, pageView } from "./api";
   import * as overlay from "./screenOverlay";
 
   // `hidden`: no surface yet (the player has no frame to show), so the
@@ -37,8 +38,8 @@
   // What's over the picture (captions), where the page draws it.
   let over: HTMLDivElement;
   // Over the page (files), under it (a site's player over it), or drawn by
-  // the page (under one, where the surface can't go under: X11). An
-  // embed's isn't known till the app says.
+  // the page (under one, where the surface can't go under: X11; or where
+  // nothing can draw on a surface). An embed's isn't known till the app says.
   let mode = $state<"over" | "under" | "page" | null>(null);
   // The frame drawn by the page while the surface is hidden.
   let stillShown = $state(false);
@@ -152,6 +153,29 @@
     // window's view no longer has (present_linux.rs), and on a screen of
     // another scale the same box is other pixels.
     const key = (rect: object | null) => JSON.stringify(rect && [rect, pageView()]);
+    /** The page draws the picture from now on. */
+    const drawHere = () => {
+      if (stopped || mode === "page") return;
+      mode = "page";
+      drawFrames(() => stopped);
+      overlay.drawInPage((drawn) => {
+        over.replaceChildren();
+        if (!drawn) return;
+        const { canvas, rect } = drawn;
+        canvas.style.cssText = `position: absolute; left: ${rect.x}px; top: ${rect.y}px; width: ${rect.width}px; height: ${rect.height}px`;
+        over.append(canvas);
+      });
+      report();
+    };
+    /** Has the app show the picture at `rect` (none: nowhere), or the page
+     *  where the app can't draw it. */
+    const show = (rect: Parameters<typeof api.setScreen>[0], beneath = false) =>
+      api.setScreen(rect, beneath).then(
+        (shows) => {
+          if (shows === false) drawHere();
+        },
+        () => {},
+      );
     const overlaps = (a: DOMRect, b: DOMRect) =>
       a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
     const report = () => {
@@ -178,7 +202,7 @@
         if (now === last) return;
         last = now;
         holes(rect);
-        api.setScreen(rect, true).catch(() => {});
+        void show(rect, mode === "under");
         return;
       }
       const covered = [...document.querySelectorAll("[role=dialog], [data-over-screen]")].some((el) =>
@@ -199,8 +223,9 @@
         return;
       }
       if (!covered) stillShown = false;
-      api.setScreen(rect).catch(() => {});
+      void show(rect);
     };
+    const refused = events.screenRefused(() => newest === me && drawHere());
     if (!under) mode = "over";
     else
       void api
@@ -208,17 +233,8 @@
         .catch(() => false)
         .then((can) => {
           if (stopped) return;
-          mode = can ? "under" : "page";
-          if (mode === "page") {
-            drawFrames(() => stopped);
-            overlay.drawInPage((drawn) => {
-              over.replaceChildren();
-              if (!drawn) return;
-              const { canvas, rect } = drawn;
-              canvas.style.cssText = `position: absolute; left: ${rect.x}px; top: ${rect.y}px; width: ${rect.width}px; height: ${rect.height}px`;
-              over.append(canvas);
-            });
-          }
+          if (!can) return drawHere();
+          mode = "under";
           report();
         });
     // The theme changed: the bands again, in its colours (holes puts the
@@ -238,6 +254,7 @@
     });
     return () => {
       stopped = true;
+      void refused.then((off) => off());
       if (mode === "page") overlay.drawInPage(null);
       themes.disconnect();
       scheme.removeEventListener("change", rehole);

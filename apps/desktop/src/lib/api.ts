@@ -898,9 +898,10 @@ export const api = {
         })
       : invoke<void>("set_screen_overlay", new Uint8Array(0)),
   /** Where the page's player box is (Screen.svelte); none when no player is
-   *  open. The page's own size and pixels go with it (`pageView`). */
+   *  open. The page's own size and pixels go with it (`pageView`). Answers
+   *  whether the picture can show there; if not, the page draws it. */
   setScreen: (rect: { x: number; y: number; width: number; height: number } | null, under = false) =>
-    invoke<void>("set_screen", { rect, under, view: pageView() }),
+    invoke<boolean>("set_screen", { rect, under, view: pageView() }),
   /** Whether the picture can go under the page here (not under X11). */
   screenUnder: () => invoke<boolean>("screen_under"),
   listEdits: () => invoke<Edit[]>("list_edits"),
@@ -1154,6 +1155,8 @@ const on = fanned<{ payload: any }>(listen as never) as <T>(
 export const events = {
   /** The app's own player's time and state, at every change and now and then while playing. */
   playerTime: (cb: (status: PlayerStatus) => void) => on<PlayerStatus>("player-time", (e) => cb(e.payload)),
+  /** The app can't draw the picture in the player's box any more: the page does (Screen.svelte). */
+  screenRefused: (cb: () => void) => on<null>("screen-refused", () => cb()),
   /** A document put back as it was by undo or redo, at the revision it's at now: what shows it reloads it. */
   restored: (cb: (doc: Doc & { revision: number }) => void) =>
     on<Doc & { revision: number }>("restored", (e) => cb(e.payload)),

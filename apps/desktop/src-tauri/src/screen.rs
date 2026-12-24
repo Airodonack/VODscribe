@@ -20,6 +20,9 @@ pub(crate) fn attach(app: &AppHandle, window: &crate::WebviewWindow) -> anyhow::
         // Over the page's view: the box the page reports is in its coordinates.
         let page = crate::webview::page(window)?;
         let screen = vodscribe_player::present::Screen::attach(&page);
+        // The page draws the picture itself from then on.
+        let told = app.clone();
+        screen.on_refused(move || crate::page::emit(&told, "screen-refused", ()));
         *app.state::<Screen>().0.lock().unwrap() = Some(screen);
     }
     #[cfg(windows)]
@@ -79,9 +82,11 @@ pub(crate) fn show(app: &AppHandle, frame: Option<std::sync::Arc<vodscribe_playe
 /// corner (none when no player is open), and whether the picture goes under
 /// the page there (a site's player in the page over it: `screen_under`
 /// says where it can) or over it (as for a file).
-/// `view` is the page as it was when it measured the box.
+/// `view` is the page as it was when it measured the box. Answers whether the
+/// picture can show there: where nothing can draw it, the page does
+/// (player_frame), as it does once "screen-refused" says so later.
 #[tauri::command]
-pub(crate) fn set_screen(app: AppHandle, rect: Option<Rect>, under: Option<bool>, view: Option<View>) {
+pub(crate) fn set_screen(app: AppHandle, rect: Option<Rect>, under: Option<bool>, view: Option<View>) -> bool {
     let rect = rect.filter(Rect::sane);
     let view = view.filter(View::sane);
     if let Some(screen) = app.state::<Screen>().0.lock().unwrap().as_ref() {
@@ -94,7 +99,10 @@ pub(crate) fn set_screen(app: AppHandle, rect: Option<Rect>, under: Option<bool>
         }
         #[cfg(not(target_os = "macos"))]
         screen.set_measured(rect, view);
+        #[cfg(target_os = "linux")]
+        return screen.draws();
     }
+    true
 }
 
 /// Whether the picture can go under the page here: everywhere but X11 (a

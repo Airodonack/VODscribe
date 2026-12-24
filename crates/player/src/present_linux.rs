@@ -1,7 +1,7 @@
 //! The surface on Linux: a native surface of its own over the window,
 //! covering the player's box (or, under Wayland, under the window's surface:
 //! `set_under`), drawn by the compositor (compose.rs) through
-//! wgpu: Vulkan, or OpenGL where there's no Vulkan adapter. Under Wayland
+//! wgpu: Vulkan, or under X11 OpenGL where there's no Vulkan adapter. Under Wayland
 //! it's a subsurface of the window's surface; under X11, a child window of
 //! the window's. Either way GTK and the page know nothing of it: drawing a
 //! GtkGLArea in the window's widget tree instead put GTK 3 on drawing the
@@ -61,6 +61,10 @@ struct Inner {
     /// Taken off the screen (`Inner::hide`): there's no box, or it would
     /// cover the whole window (`Inner::keep_window_clear`).
     hidden: bool,
+    /// Nothing here could draw in the box when it was last placed, or since.
+    refused: bool,
+    /// Told of that (`Screen::on_refused`).
+    told: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Under the window's surface, not over it (Wayland only).
     under: bool,
     frame: Option<Arc<Frame>>,
@@ -86,6 +90,8 @@ impl Screen {
             measured_in: None,
             placed: None,
             hidden: false,
+            refused: false,
+            told: None,
             under: false,
             frame: None,
             overlay: None,
@@ -107,11 +113,7 @@ impl Screen {
         // the view has it, and a surface left over the whole window goes.
         let resized = screen.clone();
         anchor.connect_size_allocate(move |anchor, _| {
-            let mut inner = resized.inner.lock().unwrap();
-            if let Err(e) = inner.place(anchor) {
-                say(format!("The player's screen: {e:#}"));
-                inner.drawn = None;
-            }
+            resized.inner.lock().unwrap().place_or_say(anchor);
         });
         // The surface is a child of the window's: it goes, under the lock,
         // before the window's does (the window closed), so a paint from the
@@ -152,12 +154,21 @@ impl Screen {
         let (inner, anchor) = (self.inner.clone(), self.anchor.clone());
         glib::MainContext::default().invoke(move || {
             let Some(anchor) = anchor.upgrade() else { return };
-            let mut inner = inner.lock().unwrap();
-            if let Err(e) = inner.place(&anchor) {
-                say(format!("The player's screen: {e:#}"));
-                inner.drawn = None;
-            }
+            inner.lock().unwrap().place_or_say(&anchor);
         });
+    }
+
+    /// Whether the picture can show in the box it was last set to: not where
+    /// there's nothing to draw it with (`painter`). Set on the main thread, a
+    /// box is placed by the time `set` returns.
+    pub fn draws(&self) -> bool {
+        !self.inner.lock().unwrap().refused
+    }
+
+    /// `told` is called, on the main thread, each time the picture turns out
+    /// not to show in its box: as it's placed, or once the GPU is gone.
+    pub fn on_refused(&self, told: impl Fn() + Send + Sync + 'static) {
+        self.inner.lock().unwrap().told = Some(Arc::new(told));
     }
 
     /// Puts the picture under the window's surface (true) or over it (false,
@@ -223,6 +234,24 @@ pub(crate) fn can_go_under() -> bool {
 }
 
 impl Inner {
+    /// As `place`, and says what's wrong if it can't.
+    fn place_or_say(&mut self, anchor: &gtk::Widget) {
+        self.refused = false;
+        if let Err(e) = self.place(anchor) {
+            say(format!("The player's screen: {e:#}"));
+            self.refuse();
+        }
+    }
+
+    /// Nothing shows in the box, till a surface made anew as it's next placed.
+    fn refuse(&mut self) {
+        self.drawn = None;
+        self.refused = true;
+        if let Some(told) = self.told.clone() {
+            glib::idle_add_once(move || told());
+        }
+    }
+
     /// Puts the surface where the box is (on the main thread).
     fn place(&mut self, anchor: &gtk::Widget) -> Result<()> {
         let Some(rect) = self.rect.filter(|r| r.width >= 1.0 && r.height >= 1.0 && !self.closed) else {
@@ -325,9 +354,8 @@ impl Inner {
     /// Draws what's to show now.
     fn paint(&mut self) {
         if let Err(e) = self.draw() {
-            // Nothing shows in the box till it's next placed, when the
-            // surface is made anew.
             say(format!("The player's screen couldn't draw: {e:#}"));
+            self.refuse();
         }
     }
 
@@ -437,9 +465,19 @@ impl raw_window_handle::HasDisplayHandle for Display {
 fn painter(native: &Native, size: (u32, u32)) -> Result<SurfacePainter> {
     let (display, window) = native.handles()?;
     // Vulkan where there's an adapter for it (a GPU's driver, or Mesa's
-    // lavapipe), else OpenGL.
+    // lavapipe), else OpenGL. Not under Wayland: OpenGL there waits, as it
+    // shows a frame, for the compositor to ask for one, which GNOME doesn't
+    // while the window hasn't been drawn since the surface was made or can't
+    // be seen, so the window's own thread could wait for itself. And it's
+    // on the EGL display GTK draws with, which wgpu ends with its last
+    // instance: the window was never drawn again. The page draws the picture
+    // then (`Screen::draws`).
     let mut last = None;
-    for backends in [wgpu::Backends::VULKAN, wgpu::Backends::GL] {
+    let all: &[wgpu::Backends] = match native {
+        Native::Wayland(_) => &[wgpu::Backends::VULKAN],
+        Native::X11(_) => &[wgpu::Backends::VULKAN, wgpu::Backends::GL],
+    };
+    for &backends in all {
         // The instance on the surface's own display: OpenGL's (EGL's)
         // display is chosen when the instance is made, and without it
         // no GL adapter suits an X11 window ("gl not compatible with

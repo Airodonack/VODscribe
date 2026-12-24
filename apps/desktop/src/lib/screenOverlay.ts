@@ -151,8 +151,8 @@ export function framed(picture: HTMLImageElement | null, label: string, width: n
   return placed(canvas, 0, 0);
 }
 
-// Where the page draws the picture itself (Screen.svelte, under X11), what's
-// over it is drawn there too, not sent to the screen.
+// Where the page draws the picture itself (Screen.svelte), what's over it is
+// drawn there too, not sent to the screen.
 let inPage: ((drawn: Drawn | null) => void) | null = null;
 let last: Drawn | null = null;
 

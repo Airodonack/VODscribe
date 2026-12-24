@@ -532,8 +532,8 @@ pub(crate) fn player_still(app: AppHandle) -> tauri::ipc::Response {
 }
 
 /// The frame showing now, for the page to draw itself where the picture
-/// can't go under the page (X11; screen_under): empty if it's frame `since`
-/// (or none shows), else its width and height (4 bytes each, little-endian)
+/// can't go under the page (X11; screen_under) or the screen can't draw it
+/// (set_screen): empty if it's frame `since` (or none shows), else its width and height (4 bytes each, little-endian)
 /// and number (8 bytes), then RGBA pixels, scaled down to fit in `width` by
 /// `height` (never up). Async, so the scaling is off the main thread.
 #[tauri::command]
