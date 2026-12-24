@@ -384,7 +384,7 @@ export default {
     ctx.log("the edit's chat events: its VOD's sub, where it plays");
     // Delete held down: its repeats remove nothing (only a press does).
     await app.js(
-      `document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", repeat: true, bubbles: true }))`,
+      `document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", repeat: true, bubbles: true, cancelable: true }))`,
     );
     await new Promise((r) => setTimeout(r, 1000));
     if (pieces(await edit()).length !== 2) throw new Error("a held-down Delete's repeat removed a piece");
@@ -407,7 +407,7 @@ export default {
     const move = (key) =>
       app.js(
         `const mac = /Mac/.test(navigator.platform);
-         document.body.dispatchEvent(new KeyboardEvent("keydown", { key: arguments[0], ctrlKey: !mac, metaKey: mac, bubbles: true }))`,
+         document.body.dispatchEvent(new KeyboardEvent("keydown", { key: arguments[0], ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true }))`,
         key,
       );
     await move("ArrowLeft");

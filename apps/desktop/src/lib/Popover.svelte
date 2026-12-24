@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack, type Snippet } from "svelte";
+  import { opened } from "./overPage";
   import { portal } from "./portal";
   import { swallowClick } from "./swallowClick";
 
@@ -10,7 +11,9 @@
   // button, right edges aligned (shifted to stay inside the window), or above
   // it when there's more room there (or `above` it when asked, as a menu
   // from the player's bar, where it has the room), and scrolls within the
-  // space it has. A click outside it or its button, or Escape, closes it.
+  // space it has. A click outside it or its button, or Escape, closes it. The
+  // Escape does nothing else (it's taken before the players and the rest of
+  // the page see it), and is another's while one is open over it (overPage.ts).
   // A menu (Menu.svelte) closes as a press outside it begins instead
   // (`closeOn="press"`), its button included, and as the window loses the
   // focus. That press does nothing else (swallowClick.ts), but a right press
@@ -30,6 +33,7 @@
     at = null,
     grow = false,
     closeOn = "click",
+    onescape,
     children,
   }: {
     open: boolean;
@@ -46,6 +50,8 @@
     grow?: boolean;
     /** What outside it closes it: a click, or a press as it begins (a menu's). */
     closeOn?: "click" | "press";
+    /** Escape is about to close it. */
+    onescape?: () => void;
     children: Snippet;
   } = $props();
 
@@ -88,6 +94,19 @@
   function onWindowPointerDown() {
     pressed = true;
     pressedBefore = false;
+  }
+
+  let over: ReturnType<typeof opened> | null = null;
+  $effect(() => {
+    if (!open) return;
+    const mine = (over = opened(false));
+    return mine.closed;
+  });
+  function onEscape(e: KeyboardEvent) {
+    if (e.key !== "Escape" || !open || e.defaultPrevented || !over?.hasEscape()) return;
+    e.preventDefault();
+    onescape?.();
+    open = false;
   }
 
   // Listened for on the document as events start (capture), so nothing
@@ -134,7 +153,7 @@
   onpointerdowncapture={onWindowPointerDown}
   onpointerupcapture={() => (pressed = false)}
   onclick={onWindowClick}
-  onkeydown={(e) => e.key === "Escape" && (open = false)}
+  onkeydowncapture={onEscape}
   onresize={fit}
   onscrollcapture={fit}
 />

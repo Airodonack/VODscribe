@@ -25,6 +25,7 @@
   // It's as wide as its longest choice, `width` at the least.
   import { tick } from "svelte";
   import IconView from "./Icon.svelte";
+  import { isTab } from "./keymap";
   import Popover from "./Popover.svelte";
 
   let {
@@ -59,13 +60,15 @@
   });
 
   function onKey(e: KeyboardEvent) {
+    // Tab moves on, from a menu that's closed.
+    if (isTab(e)) return void (open = false);
     const buttons = [...(menu?.querySelectorAll<HTMLElement>("button") ?? [])];
     const at = buttons.indexOf(document.activeElement as HTMLElement);
     const to =
       e.key === "ArrowDown"
         ? (at + 1) % buttons.length
         : e.key === "ArrowUp"
-          ? (at - 1 + buttons.length) % buttons.length
+          ? (Math.max(at, 0) - 1 + buttons.length) % buttons.length
           : e.key === "Home"
             ? 0
             : e.key === "End"

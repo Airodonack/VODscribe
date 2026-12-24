@@ -399,8 +399,11 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Tab goes to lines in view. From the last button above the transcript, it went to a line far above and scrolled there.
   - Letter shortcuts work on non-Latin keyboards. On a Russian, Greek, Hebrew or Arabic layout, Ctrl+Z and the others did nothing.
   - ⌥⌘B hides the column on Macs. The key for the chapters and highlights column did nothing there.
+  - Escape closes only what's on top. Over Settings or a title being written, a VODscription's offer took both with it, and a menu in full screen ended that too.
+  - Shift+Tab stays in Settings on Linux. It went on to the page behind, there and in every window of VODscribe's.
   - New shortcuts wait for their key. In Settings › Controls, Super, Caps Lock or Num Lock was taken as the key itself.
   - Turkish İ works as a shortcut. Given to an action in Settings › Controls, it was dropped.
+  - Menus close when you press Tab. They stayed open behind the focus.
   - Stopping a transcription no longer freezes VODscribe. It could freeze while another VOD was being removed.
   - Source builds say where updates are. Check for updates said a copy built from source didn't come from a package, even where one had installed it.
   - Resizing keeps to your theme's colors. With Light or Dark chosen in Settings, the window's edge could flash the other one's as it grew.

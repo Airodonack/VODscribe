@@ -171,6 +171,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `swallowClick.ts`: the press that closed a menu, kept from the page.
 - `middleClick.ts`: a middle click on a link opens it as a click does.
 - `portal.ts`: moves an element to the end of `<body>`.
+- `overPage.ts`: which open window or panel has Escape and Tab.
 - `Menu.svelte`: a menu, opened from a button or at the pointer.
 - `Tip.svelte`: a tooltip.
 - `Toast.svelte`, `toasts.svelte.ts`: short messages at the bottom of the window.

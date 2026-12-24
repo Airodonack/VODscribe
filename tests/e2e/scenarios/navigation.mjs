@@ -18,7 +18,7 @@ export default {
     const second = await app.transcribe(added.id);
     const press = (key, mods) =>
       app.js(
-        `document.body.dispatchEvent(new KeyboardEvent("keydown", Object.assign({ key: arguments[0], bubbles: true }, arguments[1])))`,
+        `document.body.dispatchEvent(new KeyboardEvent("keydown", Object.assign({ key: arguments[0], bubbles: true, cancelable: true }, arguments[1])))`,
         key,
         mods,
       );

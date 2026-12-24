@@ -123,7 +123,7 @@ export default {
     const box = `[role=dialog][aria-label="Chapter title"] input`;
     await until("the chapter box", () => app.js(`return !!document.querySelector(arguments[0])`, box), 10_000);
     await app.js(
-      `document.querySelector(arguments[0]).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`,
+      `document.querySelector(arguments[0]).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`,
       box,
     );
     await until("the box to close", () => app.js(`return !document.querySelector(arguments[0])`, box), 10_000);

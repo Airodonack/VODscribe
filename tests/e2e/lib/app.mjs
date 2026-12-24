@@ -374,13 +374,13 @@ export class App {
   /** Presses `key` (a KeyboardEvent key), with Shift if `shift`, and with
    *  `cmd` the command modifier of the computer the app runs on: ⌘ on a Mac,
    *  Ctrl elsewhere (the app's undo is ⌘Z there, not Ctrl+Z), as the window
-   *  gets it. */
+   *  gets it: cancelable, so that what takes it keeps it from the rest. */
   async key(key, { shift = false, cmd = false } = {}) {
     await this.focused();
     return this.js(
       `const mac = arguments[2] && /Mac/.test(navigator.platform);
        document.body.dispatchEvent(new KeyboardEvent("keydown",
-         { key: arguments[0], shiftKey: arguments[1], ctrlKey: arguments[2] && !mac, metaKey: mac, bubbles: true }))`,
+         { key: arguments[0], shiftKey: arguments[1], ctrlKey: arguments[2] && !mac, metaKey: mac, bubbles: true, cancelable: true }))`,
       key,
       shift,
       cmd,

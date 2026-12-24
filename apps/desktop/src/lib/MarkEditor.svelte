@@ -54,21 +54,15 @@
   };
 </script>
 
-<svelte:window
-  onkeydowncapture={(e) => {
-    // Escape while a mark's box is open, wherever it's pressed: what's written
-    // isn't kept, and a mark just added goes (closeEditor). Before the box's
-    // own Escape (Popover) closes it.
-    if (e.key === "Escape" && editing) keep = false;
-  }}
-/>
-
+<!-- Escape while a mark's box is open, wherever it's pressed: what's written
+     isn't kept, and a mark just added goes (closeEditor). -->
 <Popover
   bind:open={() => !!editing, (open) => !open && closeEditor()}
   {anchor}
   label={editing?.kind === "chapter" ? "Chapter title" : "Highlight note"}
   width={280}
   padding={10}
+  onescape={() => (keep = false)}
 >
   {#if editing}
     <form

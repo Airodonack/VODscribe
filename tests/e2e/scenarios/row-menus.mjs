@@ -70,11 +70,11 @@ export default {
     if (items.includes("Refresh details")) throw new Error(`a file's menu has ${JSON.stringify(items)}`);
     await until("the focus on its first item", async () => (await focused()) === items[0], 10_000);
     await app.js(
-      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))`,
+      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))`,
     );
     await until("the focus on its second item", async () => (await focused()) === items[1], 10_000);
     await app.js(
-      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`,
+      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`,
     );
     await until(
       "the menu closed, the focus back on the row",
@@ -124,7 +124,7 @@ export default {
       10_000,
     );
     await app.js(
-      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`,
+      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`,
     );
     await until("it closed", () => app.js(`return !document.querySelector("[role=dialog] .pick")`), 10_000);
     await app.answer("Delete");

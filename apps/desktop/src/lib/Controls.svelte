@@ -6,7 +6,7 @@
   import { tick } from "svelte";
   import { ask } from "./ask";
   import Icon from "./Icon.svelte";
-  import { ACTIONS, SCOPES, label, type Action, type ActionId } from "./keymap";
+  import { ACTIONS, SCOPES, isTab, label, type Action, type ActionId } from "./keymap";
   import { keys } from "./keys.svelte";
   import { listed, os } from "./platform";
 
@@ -49,7 +49,7 @@
   // close Settings). Escape cancels; Tab moves on, as always; a modifier on
   // its own waits for the key it's held with.
   function record(e: KeyboardEvent, id: ActionId) {
-    if (e.key === "Tab") return;
+    if (isTab(e)) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.repeat) return;

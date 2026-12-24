@@ -186,6 +186,10 @@ export function pressIn(map: Map<ActionId, readonly string[]>, e: KeyLike, os: O
 export const typesText = (e: KeyLike) =>
   (e.key.length === 1 || e.key === "Dead" || otherLetter(e.key)) && !e.ctrlKey && !e.metaKey;
 
+/** Whether `e` is Tab, with Shift or not. Linux has a key of its own for
+ *  Shift+Tab (ISO_Left_Tab), whose `key` WebKitGTK leaves "Unidentified". */
+export const isTab = (e: { key: string; code?: string }) => e.key === "Tab" || e.code === "Tab";
+
 /** The same keys on every OS. */
 const all = (...bindings: string[]) => ({ linux: bindings, mac: bindings });
 

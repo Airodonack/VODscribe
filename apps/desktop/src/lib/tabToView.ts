@@ -6,6 +6,8 @@
 // line in view instead, and Shift+Tab straight after back to that control;
 // from there on, Tab and Shift+Tab go line by line.
 
+import { isTab } from "./keymap";
+
 /** What shows of the transcript: `lines` holds them, `covered` px of the view
  *  under the header are the headings pinned there, and it ends at `bottom`. */
 export type LinesView = { lines: HTMLElement; covered: number; bottom: number };
@@ -45,7 +47,7 @@ export function tabToView(node: HTMLElement, view: () => LinesView | null) {
   /** The control Tab left, and what it went to. */
   let went: { from: HTMLElement; to: HTMLElement } | null = null;
   function onKey(e: KeyboardEvent) {
-    if (e.key !== "Tab" || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
+    if (!isTab(e) || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
     const before = went;
     went = null;
     const head = node.querySelector<HTMLElement>(":scope > .head");

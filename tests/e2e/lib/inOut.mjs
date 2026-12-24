@@ -19,7 +19,7 @@ const CLICK_THEN_IN = `
   const presses = [];
   while (performance.now() - clicked < ms) {
     const pressed = performance.now();
-    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "i", bubbles: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "i", bubbles: true, cancelable: true }));
     await new Promise((r) => requestAnimationFrame(r));
     const picked = bar.querySelector(".selection");
     presses.push([(pressed - clicked) / 1000, picked ? time(picked.getBoundingClientRect().left) : null]);

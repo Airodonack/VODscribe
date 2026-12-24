@@ -2,8 +2,21 @@
 // elements faked: each has a box, and the focus goes where it's given.
 // node --test apps/desktop/src/lib/tabToView.test.mjs
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import { beforeEach, test } from "node:test";
-import { firstBetween, tabToView } from "./tabToView.ts";
+
+// tabToView.ts imports "./keymap" as the page's bundler finds it; here it is
+// the .ts file it is.
+register(
+  "data:text/javascript," +
+    encodeURIComponent(`
+export async function resolve(specifier, context, next) {
+  if (specifier.startsWith("./") && !/\\.[a-z]+$/.test(specifier) && context.parentURL?.endsWith(".ts"))
+    return next(specifier + ".ts", context);
+  return next(specifier, context);
+}`),
+);
+const { firstBetween, tabToView } = await import("./tabToView.ts");
 
 /** What has the focus. */
 let focus = "";
@@ -83,6 +96,12 @@ test("Shift+Tab straight after goes back to that control, and a Tab from there t
   tab(timeline);
   assert.equal(tab(lines[33], { shiftKey: true }), "Timeline");
   assert.equal(tab(timeline), "line 33");
+});
+
+// Source: keymap.ts `isTab`: "Linux has a key of its own for Shift+Tab (ISO_Left_Tab), whose `key` WebKitGTK leaves "Unidentified"".
+test("Shift+Tab as Linux gives it goes back to that control too", () => {
+  tab(timeline);
+  assert.equal(tab(lines[33], { key: "Unidentified", code: "Tab", shiftKey: true }), "Timeline");
 });
 
 test("Tab and Shift+Tab further on are the web view's, line by line", () => {
