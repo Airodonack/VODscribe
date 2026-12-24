@@ -887,11 +887,12 @@ impl Db {
     /// its file: only what plays counts. A piece of a stretch kept of a VOD
     /// removed with its video (`Db::realize_piece`) counts as the stretch of
     /// that VOD it was: it plays the same. A hole, black and silent, counts
-    /// as of minus the VOD, so the file isn't taken for one of its footage.
+    /// as of minus the VOD, so the file isn't taken for one of its footage:
+    /// a gone VOD's, and each the app says is one (`EditPiece::hole`).
     pub fn made_of(&self, id: i64, title: &str, pieces: &[EditPiece]) -> Result<String> {
         let mut played = self.pieces_before_kept(pieces)?;
         for (p, is) in played.iter_mut().zip(pieces) {
-            if self.is_gone(is.vod_id)? {
+            if is.hole || self.is_gone(is.vod_id)? {
                 p.vod_id = -p.vod_id;
             }
         }
@@ -900,8 +901,8 @@ impl Db {
 
     /// Whether a file made of `made` (`made_of`) is of what clip `id` holds
     /// now: of its footage, though that's gone since (the file still has
-    /// it), and one made before 0.7.4, for which a kept stretch's piece
-    /// counted as of the stretch, too.
+    /// it), black where that was gone while it still is, and one made before
+    /// 0.7.4, for which a kept stretch's piece counted as of the stretch, too.
     pub fn is_made_of(&self, id: i64, made: &str) -> Result<bool> {
         let title: String = self.conn.query_row("SELECT title FROM clips WHERE id = ?1", [id], |r| r.get(0))?;
         self.is_made_from(id, &title, &self.edit_pieces(id)?, made)
@@ -909,9 +910,26 @@ impl Db {
 
     /// `is_made_of`, for clip `id` titled `title`, of `pieces`.
     fn is_made_from(&self, id: i64, title: &str, pieces: &[EditPiece], made: &str) -> Result<bool> {
-        Ok(made == self.made_of(id, title, pieces)?
-            || made == self.made_playing(id, title, pieces, &self.pieces_before_kept(pieces)?)?
+        Ok(made == self.made_playing(id, title, pieces, &self.played_as(pieces, made)?)?
             || made == self.made_playing(id, title, pieces, pieces)?)
+    }
+
+    /// `pieces` as `made_of` says what plays, to compare with `made`, what a
+    /// file was made of: one it has black is of minus its VOD, if its footage
+    /// is still gone. Only those are looked for, as a file on a slow drive
+    /// would hold up the list of edits.
+    fn played_as(&self, pieces: &[EditPiece], made: &str) -> Result<Vec<EditPiece>> {
+        type MadeOf = (String, Vec<(i64, i64, i64)>, serde_json::Value);
+        let plays = serde_json::from_str::<MadeOf>(made).map(|(_, plays, _)| plays).unwrap_or_default();
+        let mut played = self.pieces_before_kept(pieces)?;
+        // `plays` has a stretch for each piece that plays (`EditPiece::spans`).
+        let playing = played.iter_mut().zip(pieces).filter(|(p, _)| !p.spans().is_empty());
+        for ((p, is), (vod, ..)) in playing.zip(plays) {
+            if vod < 0 && crate::footage::lost(self, is.vod_id) {
+                p.vod_id = -p.vod_id;
+            }
+        }
+        Ok(played)
     }
 
     /// What `made_of` says of clip `id` (titled `title`, of `pieces`), what
@@ -953,14 +971,13 @@ impl Db {
         let Some(made) = made else { return Ok(rendered == Some(revision)) };
         let has =
             |of: &str| Some(serde_json::from_str::<Vec<serde_json::Value>>(of).ok()?.get(parts.clone())?.to_vec());
-        let Some(made) = has(&made) else { return Ok(false) };
         // Each way `is_made_from` takes a file for one of the clip as it is.
         let pieces = self.edit_pieces(id)?;
         let now = [
-            self.made_of(id, "", &pieces)?,
-            self.made_playing(id, "", &pieces, &self.pieces_before_kept(&pieces)?)?,
+            self.made_playing(id, "", &pieces, &self.played_as(&pieces, &made)?)?,
             self.made_playing(id, "", &pieces, &pieces)?,
         ];
+        let Some(made) = has(&made) else { return Ok(false) };
         Ok(now.iter().any(|now| has(now).as_ref() == Some(&made)))
     }
 

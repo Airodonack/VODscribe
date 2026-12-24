@@ -82,6 +82,37 @@ fn an_edit_made_otherwise_than_clips_are_made_now_is_out_of_date() {
     assert!(!current(Prores, Standard), "and of format");
 }
 
+/// An edit rendered black where a video file wasn't found is as it's
+/// rendered while the file stays away, and out of date once that's back; one
+/// rendered with the footage isn't when that goes (edits.rs `Db::made_of`: "A
+/// hole, black and silent, counts as of minus the VOD, so the file isn't
+/// taken for one of its footage"; `Db::is_made_of`: "of its footage, though
+/// that's gone since ..., black where that was gone while it still is").
+#[test]
+fn a_file_with_black_for_a_lost_video_is_out_of_date_once_that_is_back() {
+    let dir = crate::TempDir::new("edits-black");
+    let (db, vod, edit) = with_edit();
+    let here = db.add_vod(&info("y")).unwrap().0.id;
+    let file = dir.join("Day 4.mp4");
+    db.set_source_path(vod, &file.to_string_lossy()).unwrap();
+    db.add_piece(edit, vod, (10.0, 20.0), "black", None).unwrap();
+    db.add_piece(edit, here, (1.0, 2.0), "here", None).unwrap();
+    db.add_piece(edit, vod, (30.0, 35.0), "from a clip's file", None).unwrap();
+    rendered(&db, edit, None);
+    // As the app renders it: the first piece a hole.
+    let mut pieces = db.edit_pieces(edit).unwrap();
+    pieces[0].hole = true;
+    db.set_made_of(edit, &db.made_of(edit, "e", &pieces).unwrap()).unwrap();
+    let current = || db.edit(edit, at_first()).unwrap().unwrap().current;
+    assert!(current(), "the file is still away");
+    std::fs::write(&file, "the video").unwrap();
+    assert!(!current(), "the video is back");
+    db.set_made_now(edit).unwrap();
+    assert!(current(), "rendered with it");
+    std::fs::remove_file(&file).unwrap();
+    assert!(current(), "the video gone again: its file still has it");
+}
+
 /// A clip of a clip bar cut straight from its VOD has no chapters in its
 /// file, so only what plays makes it out of date; split in two, it's
 /// rendered as an edit is, chapters and all (edits.rs `Db::made_of`: "A clip

@@ -96,6 +96,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Undo no longer loses kept stretches. An edit undone after its VOD was removed with its video plays what was kept, not nothing.
   - Edits keep the chapters of removed VODs. Removing a VOD with its video took the chapters, highlights and cuts out of the edits that used it.
   - Rendered edits stay rendered. One whose VOD was removed with its video showed as changed since, though it plays the same.
+  - Renders missing a video say so. An edit rendered while a video file was missing, black there, still showed as rendered once the file was back.
   - Removing keeps a stretch two edits share. Remove and delete the video failed, removing nothing, when two edits used the same moments of a VOD.
   - Removed VODs' chat isn't downloaded. An edit that uses the VOD still gets its chat.
   - Removed VODs' videos aren't downloaded either. One asked for just as its VOD was removed came down all the same.

@@ -867,6 +867,28 @@ fn an_edit_with_a_piece_whose_file_was_deleted_still_renders() {
     assert!(rendered_now(&app, edit_id).is_file());
 }
 
+/// An edit rendered black where a video file was moved away shows as
+/// rendered till the file is put back, then as changed since: its video was
+/// taken for one with the footage (core edits.rs `Db::made_of`: "A hole, black
+/// and silent, counts as of minus the VOD, so the file isn't taken for one of
+/// its footage").
+#[test]
+fn an_edit_rendered_black_is_out_of_date_once_the_video_is_back() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 4.mp4", 60.0);
+    let here = app.add_video_file("Day 3.mp4", 60.0);
+    let edit_id = app.edit_of(&[(here.id, 10.0, 20.0), (vod.id, 5.0, 8.0)]);
+    let file = PathBuf::from(vod.source_path.unwrap());
+    let aside = file.with_extension("moved");
+    std::fs::rename(&file, &aside).unwrap();
+    rendered_now(&app, edit_id);
+    assert_eq!(edit(&app, edit_id)["current"], true, "just rendered");
+    std::fs::rename(&aside, &file).unwrap();
+    assert_eq!(edit(&app, edit_id)["current"], false, "its video is back");
+    rendered_now(&app, edit_id);
+    assert_eq!(edit(&app, edit_id)["current"], true, "rendered with it");
+}
+
 /// A kept stretch (its VOD removed with its video) whose own file is gone
 /// from the library is a hole too, and nothing is fetched for it: its link
 /// is the whole VOD's, whose first seconds were rendered in its place (core
