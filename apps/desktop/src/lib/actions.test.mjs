@@ -11,9 +11,9 @@ import { beforeEach, test } from "node:test";
 const fakes = {
   "@tauri-apps/plugin-clipboard-manager": `export const writeText = async (text) => void globalThis.fake.copied.push(text);`,
   "@tauri-apps/plugin-opener": `export const openUrl = async (url) => {
-      if (globalThis.fake.refuses) throw globalThis.fake.refuses;
-      globalThis.fake.opened.push(url);
-    };`,
+    if (globalThis.fake.noBrowser) throw "No such file or directory (os error 2)";
+    globalThis.fake.opened.push(url);
+  };`,
   "./api": `export const api = { removal: async (vods, edits) => globalThis.fake.removal(vods, edits) };`,
   "./ask": `export const ask = async (text, yes, cancel) => (globalThis.fake.asked.push([text, yes, cancel]), globalThis.fake.answer === yes);
     export const choose = async (text, yes, no, cancel) =>
@@ -27,12 +27,15 @@ const fakes = {
     export const DELETE = "Remove and delete the video";
     export const removeVod = async (vod, video) => void globalThis.fake.removed.push((video ? "with its video " : "") + vod.id);`,
   "./selection.svelte": `export const count = (parts) => parts.filter(([n]) => n > 0).map(([n, one, many]) => n + " " + (n === 1 ? one : many)).join(" and ");`,
-  "./toasts.svelte": `export const toast = { show: () => {}, error: (text) => void globalThis.fake.errors.push(text) };`,
+  "./toasts.svelte": `export const toast = {
+    show: (message) => void globalThis.fake.said.push({ message }),
+    error: (message, action) => void globalThis.fake.said.push({ message, action, error: true }),
+  };`,
 };
 const hooks = `
 const fakes = ${JSON.stringify(fakes)};
 export async function resolve(specifier, context, next) {
-  if (/\\/(actions|removeWords)\\.ts$/.test(context.parentURL ?? "") && fakes[specifier])
+  if (/\\/(actions|openLink|removeWords)\\.ts$/.test(context.parentURL ?? "") && fakes[specifier])
     return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
   if (/^\\.\\/\\w+$/.test(specifier) && context.parentURL?.startsWith("file:")) return next(specifier + ".ts", context);
   return next(specifier, context);
@@ -44,8 +47,10 @@ const fake = {
   copied: [],
   /** @type {string[]} */
   opened: [],
-  /** Why the system opens no link, if it doesn't. */
-  refuses: /** @type {string | null} */ (null),
+  /** Whether this computer has nothing to open a link with. */
+  noBrowser: false,
+  /** What toasts said. @type {{ message: string, error?: boolean, action?: { label: string, run: () => void } }[]} */
+  said: [],
   /** The VOD open and its playhead. */
   cuts: { vodId: /** @type {number | null} */ (null), now: 0 },
   /** What removing takes and leaves, as the app says (crates/core `sources::Removal`).
@@ -59,8 +64,6 @@ const fake = {
   answer: null,
   /** What was removed, in order. @type {string[]} */
   removed: [],
-  /** @type {string[]} */
-  errors: [],
 };
 Object.assign(globalThis, { fake });
 const { actionsFor, removeEntries } = await import("./actions.ts");
@@ -68,9 +71,10 @@ const { actionsFor, removeEntries } = await import("./actions.ts");
 beforeEach(() => {
   fake.copied = [];
   fake.opened = [];
-  fake.refuses = null;
+  fake.noBrowser = false;
+  fake.said = [];
   Object.assign(fake.cuts, { vodId: null, now: 0 });
-  Object.assign(fake, { pieces: {}, asked: [], answer: null, removed: [], errors: [] });
+  Object.assign(fake, { pieces: {}, asked: [], answer: null, removed: [] });
 });
 
 /** VOD `id` of a site, as far as its actions read it. @param {number} id @param {object} [more] */
@@ -137,14 +141,6 @@ test("a VOD added by an http link opens on its site", async () => {
   const other = vod(1, { platform: "vimeo", platform_id: "76979871", url: "http://vimeo.com/76979871" });
   const { opened } = await links({ kind: "vod", vod: other });
   assert.equal(opened, "https://vimeo.com/76979871?t=0");
-});
-
-test("a link that can't be opened says so", async () => {
-  // A computer with nothing to open links with: the plugin's own words.
-  fake.refuses = "No such file or directory (os error 2)";
-  await links({ kind: "vod", vod: vod(1) });
-  await new Promise((r) => setTimeout(r));
-  assert.deepEqual(fake.errors, ["Couldn't open the link: No such file or directory (os error 2)"]);
 });
 
 test("Remove on a row picked with others says how many, and removes them all", () => {
@@ -317,5 +313,22 @@ test("nothing is asked or removed when the app can't say what would go", async (
   fake.removal = () => Promise.reject("The library is busy.");
   assert.equal(await removeEntries([vod(1)], []), false);
   assert.deepEqual([fake.asked, fake.removed], [[], []]);
-  assert.deepEqual(fake.errors, ["Couldn't tell what removing would take: The library is busy."]);
+  assert.deepEqual(
+    fake.said.map((s) => s.message),
+    ["Couldn't tell what removing would take: The library is busy."],
+  );
+});
+
+test("a link that can't be opened says so, with its address and a way to copy it", async () => {
+  fake.noBrowser = true;
+  const kick = vod(1, { platform: "kick", url: "https://kick.com/x/videos/1" });
+  await actionsFor({ kind: "vod", vod: kick })
+    .find((a) => a.id === "open")
+    ?.run();
+  const [said] = fake.said;
+  assert.equal(said?.message, "Couldn't open https://kick.com/x/videos/1");
+  assert.ok(said.error, "it stays until it's dismissed");
+  assert.equal(said.action?.label, "Copy link");
+  said.action?.run();
+  assert.deepEqual(fake.copied, ["https://kick.com/x/videos/1"]);
 });

@@ -7,13 +7,13 @@
 // goes one way (`removeEntries`).
 
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { untrack } from "svelte";
 import { api, type Edit, type Vod } from "./api";
 import { ask, choose } from "./ask";
 import { cuts } from "./cuts.svelte";
 import { edits } from "./edits.svelte";
 import type { MenuItem } from "./Menu.svelte";
+import { openLink } from "./openLink";
 import { chaptersText, siteName, watchUrl } from "./platform";
 import { DELETE, REMOVE, removeVod } from "./removal.svelte";
 import { removeQuestion } from "./removeWords";
@@ -96,8 +96,7 @@ export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
     if (vod.source_path === null) {
       const site = siteName(vod);
       const href = watchUrl(vod, at);
-      const open = () => openUrl(href).catch((e) => toast.error(`Couldn't open the link: ${e}`));
-      out.push({ id: "open", label: `Open on ${site}`, icon: "external", href, run: open });
+      out.push({ id: "open", label: `Open on ${site}`, icon: "external", href, run: () => openLink(href) });
       out.push({
         id: "copy",
         // Some links can't say a time (Kick's, a Twitch clip's).

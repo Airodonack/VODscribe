@@ -20,9 +20,9 @@
     type GpuStatus,
     type UnlistenFn,
   } from "./api";
-  import { openUrl } from "@tauri-apps/plugin-opener";
   import Icon from "./Icon.svelte";
   import { LICENSES, PRIVACY, SUPPORT } from "./links";
+  import { openOutside } from "./openLink";
   import DeleteAll from "./DeleteAll.svelte";
   import DownloadStep from "./DownloadStep.svelte";
   import { DEFAULT_HEIGHT, HEIGHTS, formatBytes, os, videoSize } from "./platform";
@@ -161,6 +161,10 @@
   const openVideos = new Attempt(() => api.openVideosDir());
   const openData = new Attempt(() => api.openDataDir());
   const openFiles = new Attempt(() => api.openFilesDir());
+  // Said here: a toast is behind this window.
+  const openPrivacy = new Attempt(() => openOutside(PRIVACY));
+  const openLicenses = new Attempt(() => openOutside(LICENSES));
+  const openSupport = new Attempt(() => openOutside(SUPPORT));
 
   let videosNote = $state<string | null>(null);
   const deleteVideos = new Attempt(async () => {
@@ -653,19 +657,22 @@
           {@render failure(openFiles)}
         {/if}
         <div class="row-buttons">
-          <button class="link" onclick={() => openUrl(PRIVACY)}
+          <button class="link" onclick={() => openPrivacy.run()}
             >More about privacy <Icon name="external" size={12} /></button
           >
-          <button class="link" onclick={() => openUrl(LICENSES)}>Licenses <Icon name="external" size={12} /></button>
+          <button class="link" onclick={() => openLicenses.run()}>Licenses <Icon name="external" size={12} /></button>
         </div>
+        {@render failure(openPrivacy)}
+        {@render failure(openLicenses)}
       </section>
     {:else if settingsWindow.section === "help"}
       <section>
         <span class="eyebrow">Help</span>
         <p class="muted hint">Something broken? Got an idea?</p>
-        <button class="link" onclick={() => openUrl(SUPPORT)}
+        <button class="link" onclick={() => openSupport.run()}
           >Get help or report a problem <Icon name="external" size={12} /></button
         >
+        {@render failure(openSupport)}
       </section>
       <!-- What can't be taken back: its own subsection, marked so. -->
       <section>

@@ -16,7 +16,6 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { openUrl } from "@tauri-apps/plugin-opener";
   import { onMount, tick, untrack } from "svelte";
   import { flip } from "svelte/animate";
   import { api, type Put, type Vod } from "./api";
@@ -25,6 +24,7 @@
   import Icon from "./Icon.svelte";
   import { AUTHOR, SITE, releaseNotes } from "./links";
   import Logo from "./Logo.svelte";
+  import { openLink } from "./openLink";
   import { Adder } from "./adder.svelte";
   import { annotated } from "./annotated.svelte";
   import Spinner from "./Spinner.svelte";
@@ -476,7 +476,7 @@
        header, the credit inside it under the name, and the version number
        on top of it at the right, linking to what's new in it. -->
   <div class="brand">
-    <button class="site" onclick={() => openUrl(SITE)} title="vodscribe.com">
+    <button class="site" onclick={() => openLink(SITE)} title="vodscribe.com">
       <Logo size={28} tile />
       <span class="name">VODscribe</span>
       <span class="credit">Made by {AUTHOR}</span>
@@ -485,7 +485,7 @@
     {#if version}
       <button
         class="version"
-        onclick={() => openUrl(releaseNotes(version!))}
+        onclick={() => openLink(releaseNotes(version!))}
         title="What's new in {version.split(/[_+-]/)[0]}">v{version}</button
       >
     {/if}

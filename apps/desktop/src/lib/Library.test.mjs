@@ -32,7 +32,7 @@ const fakes = {
   });`,
   "@tauri-apps/api/window": `export const getCurrentWindow = () => ({ scaleFactor: async () => globalThis.fake.windowScale });`,
   "@tauri-apps/plugin-dialog": `export const open = async () => null;`,
-  "@tauri-apps/plugin-opener": `export const openUrl = () => {};`,
+  "./openLink": `export const openLink = () => {};`,
   "./dragout": `export const draggingOut = () => true; export const isOutgoing = () => true;
     export const backOver = (x, y) => void globalThis.fake.heard.push([x, y]);
     export const backLeft = () => void globalThis.fake.heard.push("left");

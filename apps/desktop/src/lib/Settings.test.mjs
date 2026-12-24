@@ -20,7 +20,9 @@ const page = globalThis;
 // `page.gpu`, there from the start.
 const component = "export default function Part() {}";
 const fakes = {
-  "@tauri-apps/plugin-opener": `export const openUrl = () => {};`,
+  "@tauri-apps/plugin-opener": `export const openUrl = async () => {
+    if (globalThis.noBrowser) throw "No such file or directory (os error 2)";
+  };`,
   "./appSettings.svelte": `
     export const settings = {
       get value() { return globalThis.settings ?? null; },
@@ -38,6 +40,7 @@ const fakes = {
   "./dragout": `export const CODEC_NAMES = {}, QUALITY_NAMES = {};`,
   "./settingsWindow.svelte": `
     export const SECTIONS = [], settingsWindow = { get section() { return globalThis.section; } };`,
+  "./toasts.svelte": `export const toast = {};`,
   "./updates.svelte": `export const updates = {};`,
   "./videos.svelte": `export const videosLeft = () => null;`,
   "./Controls.svelte": component,
@@ -53,7 +56,7 @@ import { compile } from ${JSON.stringify(import.meta.resolve("svelte/compiler"))
 const fakes = ${JSON.stringify(fakes)};
 const page = (url) => url?.endsWith("/Settings.svelte");
 export async function resolve(specifier, context, next) {
-  if (page(context.parentURL) && fakes[specifier])
+  if ((page(context.parentURL) || context.parentURL?.endsWith("/openLink.ts")) && fakes[specifier])
     return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
   return next(specifier, context);
 }
@@ -138,6 +141,18 @@ test("the downloaded videos' Open folder says why it didn't open under its butto
 test("the library's Open folder says why it didn't open under its button, in Privacy", async () => {
   const text = await refused("privacy", "Open folder", "open_data_dir");
   assert.ok(text.startsWith("Open folder Refused. More about privacy"), text);
+});
+
+test("a link that can't be opened says its address under it, in Privacy and Help", async () => {
+  page.noBrowser = true;
+  try {
+    const privacy = await refused("privacy", "More about privacy", "nothing");
+    assert.match(privacy, /^More about privacy Licenses Couldn't open \S+\/privacy Couldn't open \S+\/licenses$/);
+    const help = await refused("help", "Get help", "nothing");
+    assert.match(help, /^Get help or report a problem Couldn't open \S+\/support Reset and repair/);
+  } finally {
+    page.noBrowser = false;
+  }
 });
 
 test("with nothing refused, no section says anything of it", async () => {

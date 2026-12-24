@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { api, events, type DownloadProgress, type SetupStatus, type UnlistenFn } from "./api";
-  import { openUrl } from "@tauri-apps/plugin-opener";
   import Icon from "./Icon.svelte";
   import Logo from "./Logo.svelte";
   import DownloadStep from "./DownloadStep.svelte";
+  import { openLink } from "./openLink";
   import { formatBytes, os } from "./platform";
   import Tip from "./Tip.svelte";
 
@@ -116,7 +116,7 @@
             class="name-link"
             href={item.page}
             title={item.page}
-            onclick={(e) => (e.preventDefault(), openUrl(item.page))}><strong>{item.name}</strong></a
+            onclick={(e) => (e.preventDefault(), openLink(item.page))}><strong>{item.name}</strong></a
           >
           <span class="muted">{item.what}</span>
           {#if item.done && item.managed}
@@ -137,7 +137,7 @@
                 Open <strong>Terminal</strong> from the Start menu, type <code>winget install ffmpeg</code> and press Enter.
               {:else if os === "mac"}
                 Open <strong>Terminal</strong>, type <code>brew install ffmpeg</code> and press Enter. (This uses
-                <a href="https://brew.sh" onclick={(e) => (e.preventDefault(), openUrl("https://brew.sh"))}>Homebrew</a
+                <a href="https://brew.sh" onclick={(e) => (e.preventDefault(), openLink("https://brew.sh"))}>Homebrew</a
                 >.)
               {:else}
                 Install <strong>ffmpeg</strong> from your software center, or run <code>sudo apt install ffmpeg</code>.

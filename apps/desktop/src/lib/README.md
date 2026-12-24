@@ -23,6 +23,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `platform.ts`: this computer's OS.
 - `demo.ts`: what the website's demo turns off; nothing in the app.
 - `links.ts`: the website's addresses and the source's.
+- `openLink.ts`: opens a link in the browser, and says so when it can't.
 
 ## Library
 

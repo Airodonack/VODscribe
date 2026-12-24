@@ -10,12 +10,12 @@
   // offline, or with no card, it is their name, picture and channel as the
   // VOD knows them. One for the page (App.svelte); a Popover, so a click
   // outside it or Escape closes it.
-  import { openUrl } from "@tauri-apps/plugin-opener";
   import { annotated } from "./annotated.svelte";
   import { channelLabel, channelUrl, isChannel } from "./accounts";
   import { castLink } from "./castLink.svelte";
   import CastDisc from "./CastDisc.svelte";
   import Icon from "./Icon.svelte";
+  import { openLink } from "./openLink";
   import Popover from "./Popover.svelte";
   import { povLabel } from "./povs";
   import { cardView, type Streamer } from "./streamers";
@@ -87,7 +87,7 @@
           {#each view.channels as channel (channel.platform + channel.login)}
             {@const href = channelUrl(channel)}
             <li>
-              <a class="channel" {href} title={href} onclick={(e) => follow(e, () => void openUrl(href))}
+              <a class="channel" {href} title={href} onclick={(e) => follow(e, () => void openLink(href))}
                 >{channelLabel(channel)}<span class="out"><Icon name="external" size={10} /></span></a
               >
             </li>
@@ -95,7 +95,7 @@
           {#if page}
             {@const href = page.href}
             <li>
-              <a class="channel" {href} title={href} onclick={(e) => follow(e, () => void openUrl(href))}
+              <a class="channel" {href} title={href} onclick={(e) => follow(e, () => void openLink(href))}
                 >{page.label}<span class="out"><Icon name="external" size={10} /></span></a
               >
             </li>
@@ -106,7 +106,7 @@
                 class="social"
                 href={social.href}
                 title={social.href}
-                onclick={(e) => follow(e, () => void openUrl(social.href))}
+                onclick={(e) => follow(e, () => void openLink(social.href))}
                 >{social.label}<span class="out"><Icon name="external" size={10} /></span></a
               >
             </li>
@@ -121,7 +121,7 @@
               <li>
                 {#if character.wiki}
                   {@const wiki = character.wiki}
-                  <a href={wiki} title={wiki} onclick={(e) => follow(e, () => void openUrl(wiki))}
+                  <a href={wiki} title={wiki} onclick={(e) => follow(e, () => void openLink(wiki))}
                     >{character.name}<span class="out"><Icon name="external" size={10} /></span></a
                   >
                 {:else}
