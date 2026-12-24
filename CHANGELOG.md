@@ -384,6 +384,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Links in a library overwrite nothing. In a library folder brought from elsewhere, a link where VODscribe writes a file of its own is replaced, and the file it led to stays as it was.
   - A linked folder's files stay put. VODscribe no longer takes or deletes your files at start when a folder in its library is a link to one of yours.
   - A full disk keeps library pictures. A changed video's old picture stays until its new one is saved.
+  - Waveforms show with a full disk. A video's was read, then not shown, when it couldn't be kept.
   - Your own files stay put. A file of yours in VODscribe's folders, such as a video in its videos folder with a VOD's number in its name, could be deleted at start or with that VOD, or taken for its video.
   - A linked models folder is left alone. VODscribe deleted the other models in it at start, when its models folder was a link to one other apps share.
   - Uninstalling deletes nothing through links. With the box for VODscribe's data ticked, the Windows uninstaller also deleted files in other folders that VODscribe's had links to.

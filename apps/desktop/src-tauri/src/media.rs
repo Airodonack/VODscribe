@@ -181,14 +181,18 @@ fn read_peaks(app: &AppHandle, id: i64) -> Result<Vec<u8>> {
             read => break (read?, mark, turn),
         }
     };
-    keep(&|db| {
+    let kept = keep(&|db| {
         let before = peaks::load(&dir, id);
         peaks::save_of(&dir, id, &levels, mark.as_deref())?;
         if before.is_some_and(|before| before != levels) {
             let _ = crate::emit_vod(app, db, id);
         }
         Ok(())
-    })?;
+    });
+    if let Err(e) = kept {
+        // Shown all the same, and read again when next asked for.
+        eprintln!("VOD {id}: keep its waveform: {e:#}");
+    }
     Ok(levels)
 }
 

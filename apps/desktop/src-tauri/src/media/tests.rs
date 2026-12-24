@@ -607,6 +607,19 @@ fn a_file_replaced_has_its_loudness_read_again() {
     eventually("the new file's", || loudness() == 200);
 }
 
+/// Loudness that can't be kept (a full disk) is shown all the same, not lost
+/// with the time it took to read (media.rs `read_peaks`: "Shown all the same,
+/// and read again when next asked for."). Here a file is where its folder goes.
+#[test]
+fn loudness_that_cant_be_kept_is_given_all_the_same() {
+    let app = TestApp::new();
+    let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
+    let _ = std::fs::remove_dir_all(app.paths().peaks());
+    std::fs::write(app.paths().peaks(), "in the way").unwrap();
+    assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap(), vec![0u8; 125]);
+    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), None, "kept after all");
+}
+
 /// A VOD that plays from no file here has no loudness to give: empty,
 /// nothing kept (0.6.0: "Site waveforms show only where transcribed.
 /// Elsewhere on the timeline of a VOD from a site it's a flat line."; media.rs
