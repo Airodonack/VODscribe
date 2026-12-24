@@ -12,7 +12,7 @@ use vodscribe_core::model::ModelSpec;
 use vodscribe_core::testkit::eventually;
 
 use super::*;
-use crate::testkit::TestApp;
+use crate::testkit::{TestApp, empty_file, install_model};
 
 mod first_run;
 mod gpu_add_on;
@@ -73,18 +73,14 @@ fn finished_before(models: &Path, spec: &ModelSpec, n: usize) -> PathBuf {
     let staging = models.join(format!(".{}.partial", spec.id));
     std::fs::create_dir_all(&staging).unwrap();
     for file in &spec.files[..n] {
-        std::fs::File::create(staging.join(file.name)).unwrap().set_len(file.size).unwrap();
+        empty_file(&staging.join(file.name), file.size);
     }
     staging
 }
 
 /// Model `spec` as its install leaves it (`model::is_installed`).
 fn installed(models: &Path, spec: &ModelSpec) {
-    let dir = vodscribe_core::model::model_dir(models, spec);
-    std::fs::create_dir_all(&dir).unwrap();
-    for file in spec.files {
-        std::fs::File::create(dir.join(file.name)).unwrap().set_len(file.size).unwrap();
-    }
+    install_model(&vodscribe_core::model::model_dir(models, spec), spec);
 }
 
 /// The link model `spec`'s file `name` downloads from.

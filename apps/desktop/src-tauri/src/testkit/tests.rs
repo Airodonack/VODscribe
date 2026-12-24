@@ -76,6 +76,46 @@ fn an_event_sent_while_another_is_being_heard_is_heard_once_sent() {
     assert_eq!(heard, (true, vec![json!({ "id": 1 }), json!({ "id": 2 })]));
 }
 
+/// How much of the disk the file at `path` takes, in bytes.
+fn room_taken(path: &std::path::Path) -> u64 {
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::blocks(&path.metadata().unwrap()) * 512;
+    #[cfg(windows)]
+    {
+        let name = windows::core::HSTRING::from(path);
+        let mut high = 0;
+        // SAFETY: a file's name, and where to write its size's upper half.
+        let low = unsafe { windows::Win32::Storage::FileSystem::GetCompressedFileSizeW(&name, Some(&mut high)) };
+        (u64::from(high) << 32) | u64::from(low)
+    }
+}
+
+/// The speech model the kit installs is as long as the real one and takes
+/// no room on the disk (testkit.rs `empty_file`), and it goes with the test:
+/// nothing of it is left in the system's temporary folder.
+#[test]
+fn the_kits_speech_model_takes_no_room_and_goes_with_its_test() {
+    use vodscribe_core::model::{self, CPU_MODEL};
+    let app = TestApp::new();
+    app.worker();
+    let dir = app.paths().model_dir();
+    assert!(model::is_installed(&dir, &CPU_MODEL));
+    for file in CPU_MODEL.files {
+        let taken = room_taken(&dir.join(file.name));
+        assert!(taken < 1 << 20, "{} takes {taken} bytes", file.name);
+    }
+    drop(app);
+    assert!(!dir.exists(), "left after its test");
+    let (model, ours) = (format!("model-{}", CPU_MODEL.id), std::process::id().to_string());
+    let left: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(&model) && name.ends_with(&ours))
+        .collect();
+    assert_eq!(left, Vec::<String>::new(), "left in the temporary folder");
+}
+
 #[test]
 fn times_are_read_as_a_clock_shows_them() {
     assert_eq!(at("0:10"), 10.0);

@@ -1014,34 +1014,35 @@ fn fake_worker(paths: &vodscribe_core::Paths) -> Worker {
 }
 
 /// Model `spec` (the CPU worker's, the GPU add-on's) at `dir`, as
-/// installed (`model::is_installed` goes by each file's size): its files
-/// hard links to one set of empty files that size, made once for each
-/// model in the system's temporary folder.
-fn install_model(dir: &Path, spec: &'static vodscribe_core::model::ModelSpec) {
-    static FILES: Mutex<Vec<(&'static str, PathBuf)>> = Mutex::new(Vec::new());
+/// installed: `model::is_installed` goes by each file's size, so each is
+/// that long and empty (`empty_file`). They go with the test's folder.
+pub(crate) fn install_model(dir: &Path, spec: &vodscribe_core::model::ModelSpec) {
     if vodscribe_core::model::is_installed(dir, spec) {
         return;
     }
-    let files = {
-        let mut made = FILES.lock().unwrap_or_else(|e| e.into_inner());
-        match made.iter().find(|(id, _)| *id == spec.id) {
-            Some((_, files)) => files.clone(),
-            None => {
-                let files =
-                    std::env::temp_dir().join(format!("vodscribe-test-model-{}-{}", spec.id, std::process::id()));
-                std::fs::create_dir_all(&files).unwrap();
-                for file in spec.files {
-                    std::fs::File::create(files.join(file.name)).unwrap().set_len(file.size).unwrap();
-                }
-                made.push((spec.id, files.clone()));
-                files
-            }
-        }
-    };
     std::fs::create_dir_all(dir).unwrap();
     for file in spec.files {
-        std::fs::hard_link(files.join(file.name), dir.join(file.name)).unwrap();
+        empty_file(&dir.join(file.name), file.size);
     }
+}
+
+/// A file at `path` `size` bytes long with nothing written in it, which
+/// takes no room on the disk.
+pub(crate) fn empty_file(path: &Path, size: u64) {
+    let file = std::fs::File::create(path).unwrap();
+    // NTFS sets the room aside for a file made longer, unless it's sparse.
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::IO::DeviceIoControl;
+        use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+        let handle = HANDLE(file.as_raw_handle());
+        // SAFETY: the handle is the open file's, and the call is given no
+        // buffers (none means sparse) and waits for its answer.
+        unsafe { DeviceIoControl(handle, FSCTL_SET_SPARSE, None, 0, None, 0, Some(&mut 0), None) }.unwrap();
+    }
+    file.set_len(size).unwrap();
 }
 
 /// Runs the test's own worker with the arguments the app gave, passing on
