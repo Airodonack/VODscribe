@@ -1,7 +1,8 @@
-// What's done with the open edit's pieces on its timeline: pulled off, and
-// trimmed as their VOD is removed. EditView.svelte and Scrubber.svelte as they
-// are but for their markup, there being no page to draw it on here, with the
-// real stores and api.ts; the shell is faked, and the carry itself (dragout.ts).
+// What's done with the open edit's pieces on its timeline: moved past a group
+// that's open, pulled off, and trimmed as their VOD is removed. EditView.svelte
+// and Scrubber.svelte as they are but for their markup, there being no page to
+// draw it on here, with the real stores and api.ts; the shell is faked, and
+// the carry itself (dragout.ts).
 // node --test apps/desktop/src/lib/editPieces.test.mjs
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -9,7 +10,7 @@ import { afterEach, test } from "node:test";
 
 // Each component's own script, and what a spec reaches in it (`look`).
 const looks = {
-  "/EditView.svelte": `{ onpiece, lane: () => lane }`,
+  "/EditView.svelte": `{ onpiece, moveCurrent, lane: () => lane, playhead: (t) => reading.at(t) }`,
   "/Scrubber.svelte": `{ press: (d) => (drag = d), release: onUp }`,
 };
 const component = "export default function Part() {}";
@@ -63,7 +64,7 @@ page.requestAnimationFrame = () => 0;
 page.cancelAnimationFrame = () => {};
 page.window = { addEventListener() {}, removeEventListener() {} };
 
-/** @typedef {{ id: number, vod_id: number, start: number, end: number, group: null }} Piece */
+/** @typedef {{ id: number, vod_id: number, start: number, end: number, group: { id: number, title: string } | null }} Piece */
 /** The pieces of edit 1 as the app has them. @type {Piece[]} */
 let pieces = [];
 const edit = () => ({
@@ -87,7 +88,7 @@ page.shell = {
   /** @param {string} name @param {any} args */
   async invoke(name, args) {
     if (name === "list_edits") return [edit()];
-    if (["get_edit", "trim_piece"].includes(name)) {
+    if (["get_edit", "move_piece", "trim_piece"].includes(name)) {
       asked.push([name, args]);
       return view();
     }
@@ -137,14 +138,77 @@ async function opened(held, library = [7]) {
   asked.length = 0;
   return look;
 }
-/** A piece of ten seconds, `id`, from second `start` of VOD `vod_id`.
- *  @param {number} id @param {{ vod_id?: number, start?: number }} [more] @returns {Piece} */
-const ten = (id, { vod_id = 7, start = id } = {}) => ({
+/** A piece of ten seconds, `id`, from second `start` of VOD `vod_id`, in `group` if in one.
+ *  @param {number} id @param {{ group?: number, vod_id?: number, start?: number }} [more] @returns {Piece} */
+const ten = (id, { group, vod_id = 7, start = id } = {}) => ({
   id,
   vod_id,
   start,
   end: start + 10,
-  group: null,
+  group: group ? { id: group, title: "Landing" } : null,
+});
+
+/** Where the piece moved was asked to go: [its id, its place]. */
+const moves = () => asked.filter(([name]) => name === "move_piece").map(([, { id, index }]) => [id, index]);
+/** Piece 1, a group of 2, 3 and 4, then pieces 5 and 6; the group open. */
+async function withGroupOpen() {
+  const look = await opened([
+    ten(1),
+    ten(2, { group: 20 }),
+    ten(3, { group: 20 }),
+    ten(4, { group: 20 }),
+    ten(5),
+    ten(6),
+  ]);
+  look.onpiece.open(20);
+  await settle();
+  assert.deepEqual(
+    look.lane().map((/** @type {{ id: number }} */ b) => b.id),
+    [1, 2, 3, 4, 5, 6],
+  );
+  return look;
+}
+
+// Source: CHANGELOG.md, 0.7.4 Fixes: "Pieces move past an open group. …"; crates/core edits.rs `Db::move_piece` takes
+// a place among the edit's own pieces and groups.
+for (const [what, id, index, place] of /** @type {[string, number, number, number][]} */ ([
+  // `index` is among the other bands, as Scrubber.svelte has it.
+  ["one before it to between the two after it", 1, 4, 2],
+  ["one before it to right after it", 1, 3, 1],
+  ["the last to right after it", 6, 4, 2],
+  ["the last to before it", 6, 1, 1],
+  ["one before it to among its pieces", 1, 2, 1],
+  ["the last to among its pieces", 6, 3, 1],
+  ["the last to the start", 6, 0, 0],
+]))
+  test(`a piece dragged past an open group goes where it was let go: ${what}`, async () => {
+    const look = await withGroupOpen();
+    look.onpiece.move(id, index);
+    await settle();
+    assert.deepEqual(moves(), [[id, place]]);
+  });
+
+test("a piece of an open group moves among its pieces", async () => {
+  const look = await withGroupOpen();
+  look.onpiece.move(3, 3);
+  await settle();
+  assert.deepEqual(moves(), [[3, 2]]);
+});
+
+// Source: CHANGELOG.md, 0.7.4 Fixes: "Pieces move past an open group. …"; EditView.svelte `moveCurrent` ("a place
+// earlier (-1) or later (1)").
+test("the keys move the piece at the playhead one place, an open group being one", async () => {
+  const look = await withGroupOpen();
+  look.playhead(41);
+  await settle();
+  look.moveCurrent(-1);
+  await settle();
+  look.moveCurrent(1);
+  await settle();
+  assert.deepEqual(moves(), [
+    [5, 1],
+    [5, 3],
+  ]);
 });
 
 // Source: CHANGELOG.md, 0.7.4 Fixes: "Removed VODs' pieces drag out too. …"; ClipStrip.svelte carries such a clip so.
