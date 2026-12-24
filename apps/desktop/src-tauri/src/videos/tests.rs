@@ -282,6 +282,22 @@ fn a_video_that_came_as_a_section_is_kept_as_an_mp4_and_the_section_goes() {
     assert!(!footage.iter().any(|name| name.starts_with(&section)), "its section stays: {footage:?}");
 }
 
+/// Play, or Download video, downloads the video of a VOD a clip has all of
+/// too: the clip's file, found as its footage, isn't its video (videos.rs
+/// `stream_then_keep`: "or a clip has all of it, so no section comes").
+#[test]
+fn a_vod_a_clip_has_all_of_still_has_its_video_downloaded() {
+    let app = TestApp::new();
+    let vod = a_rumble_vod(&app, "r1");
+    let clip = app.make_clip(vod.id, "0:00", "1:00");
+    assert!(clip.file_path.is_some_and(|file| Path::new(&file).is_file()), "the clip isn't made");
+    keep(&app, vod.id).unwrap();
+    assert_eq!(over(&app, vod.id)["error"], Value::Null);
+    assert!(app.db().vod(vod.id).unwrap().unwrap().media, "its video isn't kept");
+    let file = app.db().media_path(vod.id).unwrap().expect("its video recorded");
+    assert!(near(Media::read(Path::new(&file)).expect("its video").duration, 60.0));
+}
+
 /// Delete fetched video, pressed as a video that came as a section is copied
 /// into its kept file, leaves that section to it (videos.rs
 /// `stream_then_keep`: "The section stays till it's kept as the VOD's

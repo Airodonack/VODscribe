@@ -341,7 +341,8 @@ fn download_whole(
 /// which plays as far as it's in while it comes; then copies it, as it is,
 /// into an MP4 kept as its video (`clips::remux`), which the player
 /// waiting on it plays from then on. Fails, with nothing kept, where the
-/// site's streams can't be read in sections. The footage queue downloads
+/// site's streams can't be read in sections, or a clip has all of it, so no
+/// section comes. The footage queue downloads
 /// one section at a time: an edit's footage waits behind it meanwhile.
 fn stream_then_keep(
     app: &AppHandle,
@@ -361,12 +362,16 @@ fn stream_then_keep(
     crate::footage::ensure_as(app, vod.id, (0.0, duration), Some(&selector), false, stop, &|p| report(p * 0.95))?;
     let section = {
         let db = state.db.lock().unwrap();
-        crate::footage::find(app, &db, vod.id, 0.0, duration).context("Its video didn't download.")?
+        let section = crate::footage::find(app, &db, vod.id, 0.0, duration).context("Its video didn't download.")?;
+        if section.section.is_none() {
+            // Kept already (it was found as its own file): nothing more to do.
+            if db.media_path(vod.id)?.is_some_and(|own| Path::new(&own) == section.path) {
+                return Ok(());
+            }
+            anyhow::bail!("a clip has all of it, which goes with the clip");
+        }
+        section
     };
-    // Kept already (it was found as its own file): nothing more to do.
-    if section.section.is_none() {
-        return Ok(());
-    }
     let streams = local::codecs(&ffmpeg, &section.path)?;
     if !playable.plays(&streams) {
         anyhow::bail!("its section came in a format that doesn't play here ({streams:?})");
