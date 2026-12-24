@@ -51,6 +51,7 @@
   import { nav } from "./nav.svelte";
   import { load, save } from "./stored";
   import { tabToView } from "./tabToView";
+  import { toast } from "./toasts.svelte";
   import { transcriptReads } from "./transcriptReads";
   import Icon from "./Icon.svelte";
   import { annotated } from "./annotated.svelte";
@@ -118,7 +119,9 @@
   let stretches = $state.raw<Stretch[]>([]);
   // The same of an edit's VODs, by VOD, read when there are no lines: why there are none.
   let editStretches = $state.raw(new Map<number, Stretch[]>());
+  // The lines couldn't be read (over them), and whether that was all of them.
   let error = $state<string | null>(null);
+  let wholeFailed = false;
   // Whether the lines and stretches have been read once: until then nothing
   // is known of what's transcribed, so neither the parts not transcribed nor
   // the empty state show (they did for a frame or two, the whole VOD "not
@@ -150,15 +153,17 @@
       keepPlace(() => {
         lines = r.lines;
         if (r.stretches) stretches = r.stretches;
+        // A stretch's read that failed is put right by the next one.
+        if (whole || !wholeFailed) error = null;
         if (whole) {
-          error = null;
+          wholeFailed = false;
           read = true;
         }
       });
     },
     failed: (e, whole) => {
-      error = String(e);
-      if (whole) read = true;
+      keepPlace(() => (error = String(e)));
+      if (whole) wholeFailed = read = true;
     },
   });
   $effect(() => {
@@ -216,7 +221,7 @@
   /** Asks for `start` to `end` (null: the end) to be transcribed. */
   function transcribe(start: number, end: number | null) {
     if (!vod) return;
-    api.transcribeStretch(vod.id, start, end).catch((e) => (error = String(e)));
+    api.transcribeStretch(vod.id, start, end).catch((e) => toast.error(String(e)));
   }
 
   // "Transcribe from here": how much from the playhead, from the player
@@ -231,7 +236,7 @@
 
   /** Stops request `id`, keeping the lines it has written. */
   function stop(id: number) {
-    api.cancelStretch(id).catch((e) => (error = String(e)));
+    api.cancelStretch(id).catch((e) => toast.error(String(e)));
   }
 
   /** Request `request`'s state, as far as it's got: the VOD's own events have the latest of the one it shows. */
@@ -249,7 +254,7 @@
   /** Goes on with the requests that failed or are paused, as the VOD's row does. */
   function goOn(status: "error" | "paused") {
     if (!vod) return;
-    (status === "error" ? api.retryVod(vod.id) : api.resumeVod(vod.id)).catch((e) => (error = String(e)));
+    (status === "error" ? api.retryVod(vod.id) : api.resumeVod(vod.id)).catch((e) => toast.error(String(e)));
   }
   // The stretch being transcribed, for the header.
   let runningStretch = $derived(stretches.find((s) => s.id === running) ?? null);
@@ -698,6 +703,8 @@
       (results) => {
         chatIn = true;
         if (gen !== chatGen || id !== vodId) return;
+        // (Without the counts, what's said of them stays.)
+        if (overview) chatError = null;
         const next = new Map(windows);
         let more = false;
         groups.forEach(([cap, batch], g) =>
@@ -782,6 +789,7 @@
     ).then(
       (o) => {
         if (!latest()) return;
+        chatError = null;
         // The rows not laid out yet are guessed taller as the counts grow.
         keepPlace(() => {
           overviewDuration = over;
@@ -1035,6 +1043,7 @@
     const s = scroller;
     // Where the list starts moves with the header, and with a message above the rows.
     void headHeight;
+    void error;
     void lines.length;
     if (!s) return;
     let frame = 0;
@@ -1498,7 +1507,7 @@
               anchor={fromButton}
               {vod}
               from={fromHere}
-              onerror={(e) => (error = e)}
+              onerror={(e) => toast.error(e)}
             />
           {:else if vod.transcribed === "all"}
             No speech was found in this VOD.
