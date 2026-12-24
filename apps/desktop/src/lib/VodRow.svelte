@@ -32,7 +32,7 @@
   import Thumb from "./Thumb.svelte";
   import { transcribe } from "./bulk";
   import { offers } from "./offers.svelte";
-  import { hasFile, removeEntries, showVodFile, type RemoveAll } from "./actions";
+  import { cancelAsks, deleteVideoAsks, hasFile, removeEntries, showVodFile, type RemoveAll } from "./actions";
 
   let {
     vod,
@@ -88,8 +88,6 @@
   // Its sound is read with an ffmpeg that's to come first.
   const getting = $derived(partToCome(request, vod) ? ffmpeg.said : null);
   const active = $derived(vod.status === "downloading" || vod.status === "transcribing");
-  // Being transcribed, or waiting to be.
-  const transcribing = $derived(active || vod.status === "queued" || vod.status === "ready");
   const showBar = $derived(active || (vod.status === "paused" && vod.progress > 0));
   const platform = $derived(siteName(vod));
   const note = $derived(noteOf(vod));
@@ -187,33 +185,13 @@
   // A kept video can be deleted to free up space. A site with its own player
   // plays it from there instead; any other site's plays here only once downloaded again.
   async function deleteVideo() {
-    const after = hasSitePlayer(vod)
-      ? `the video plays on ${platform} instead`
-      : `the video plays here again once it's downloaded again (${platform} has no player VODscribe can show)`;
-    const transcript = transcribing
-      ? "Transcribing it stops, what's transcribed so far stays,"
-      : "The transcript stays,";
-    const sure = await ask(
-      `Delete the video of “${vod.title}” to free up space? ${transcript} and ${after}.${inEdits(
-        " Its clips in ",
-        " stay as they are, but can't be made longer without downloading again.",
-      )}`,
-      "Delete video",
-      "Keep",
-    );
+    const clips = inEdits(" Its clips in ", " stay as they are, but can't be made longer without downloading again.");
+    const sure = await ask(deleteVideoAsks(vod, clips), "Delete video", "Keep");
     if (sure) act(deleteKeptVideo(vod));
   }
 
   async function cancel() {
-    if (
-      await ask(
-        `Stop transcribing “${vod.title}”? What's transcribed so far is kept${onDisk(vod) ? "" : "; what's downloaded for the rest is deleted"}.`,
-        "Stop",
-        "Keep going",
-      )
-    ) {
-      act(api.cancelVod(vod.id));
-    }
+    if (await ask(...cancelAsks(vod))) act(api.cancelVod(vod.id));
   }
 
   // Removing a VOD with a long transcript and busy chat takes a few seconds
@@ -452,7 +430,7 @@
     <button
       class="row-act"
       onclick={deleteVideo}
-      title="Delete the video kept on this computer (the transcript stays)"
+      title={`Delete the video kept on this computer${vod.transcribed === "none" ? "" : " (the transcript stays)"}`}
       aria-label="Delete video"
     >
       <Icon name="video-off" size={15} />

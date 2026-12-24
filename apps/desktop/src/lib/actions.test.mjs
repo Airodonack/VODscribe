@@ -66,7 +66,7 @@ const fake = {
   removed: [],
 };
 Object.assign(globalThis, { fake });
-const { actionsFor, removeEntries } = await import("./actions.ts");
+const { actionsFor, cancelAsks, deleteVideoAsks, removeEntries } = await import("./actions.ts");
 
 beforeEach(() => {
   fake.copied = [];
@@ -345,4 +345,39 @@ test("a link that can't be opened says so, with its address and a way to copy it
   assert.equal(said.action?.label, "Copy link");
   said.action?.run();
   assert.deepEqual(fake.copied, ["https://kick.com/x/videos/1"]);
+});
+
+test("Cancel asks a paused transcription whether it stays paused, one that's going whether it goes on", () => {
+  const kept = "What's transcribed so far is kept; what's downloaded for the rest is deleted.";
+  assert.deepEqual(cancelAsks(vod(1, { status: "paused" })), [
+    `Cancel transcribing “VOD 1”? ${kept}`,
+    "Cancel it",
+    "Keep it paused",
+  ]);
+  for (const status of ["queued", "downloading", "ready", "transcribing"])
+    assert.deepEqual(cancelAsks(vod(1, { status })), [`Stop transcribing “VOD 1”? ${kept}`, "Stop", "Keep going"]);
+  const onDisk = cancelAsks(vod(1, { status: "ready", media: "1.mp4" }))[0];
+  assert.equal(onDisk, "Stop transcribing “VOD 1”? What's transcribed so far is kept.", "its video is on the disk");
+});
+
+test("Delete video speaks of a transcript only if there is one", () => {
+  const asks = (/** @type {object} */ of) => deleteVideoAsks(vod(1, of), "").split("? ")[1];
+  const here = "plays here again once it's downloaded again (rumble.com has no player VODscribe can show).";
+  assert.equal(asks({ status: "none", transcribed: "none" }), "The video plays on YouTube instead.");
+  assert.equal(asks({ status: "paused", transcribed: "none" }), "The video plays on YouTube instead.");
+  assert.equal(
+    asks({ status: "done", transcribed: "all" }),
+    "The transcript stays, and the video plays on YouTube instead.",
+  );
+  assert.equal(
+    asks({ status: "none", transcribed: "some", platform: "rumble", url: "https://rumble.com/v1" }),
+    `The transcript stays, and the video ${here}`,
+  );
+  assert.equal(
+    asks({ status: "transcribing", transcribed: "none" }),
+    "Transcribing it stops, what's transcribed so far stays, and the video plays on YouTube instead.",
+  );
+  assert.ok(
+    deleteVideoAsks(vod(1, { status: "done", transcribed: "all" }), " Its clips stay.").endsWith(". Its clips stay."),
+  );
 });

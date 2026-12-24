@@ -14,9 +14,10 @@ import { cuts } from "./cuts.svelte";
 import { edits } from "./edits.svelte";
 import type { MenuItem } from "./Menu.svelte";
 import { openLink } from "./openLink";
-import { chaptersSaid, chaptersText, siteName, watchUrl } from "./platform";
+import { chaptersSaid, chaptersText, hasSitePlayer, siteName, watchUrl } from "./platform";
 import { DELETE, REMOVE, removeVod } from "./removal.svelte";
 import { removeQuestion } from "./removeWords";
+import { onDisk } from "./stretches";
 import { toast } from "./toasts.svelte";
 
 /** What the actions are of. A VOD's link is to `at` seconds in: if not given,
@@ -79,6 +80,32 @@ export async function copyChapters(chapters: { start: number; text: string | nul
   } catch (e) {
     return `Couldn't copy them: ${e}`;
   }
+}
+
+/** What Cancel asks of `vod`'s transcription: the question, the button that cancels it and the one that
+ *  doesn't. A paused one isn't going, so it's neither stopped nor kept going. */
+export function cancelAsks(vod: Vod): [string, string, string] {
+  const rest = `What's transcribed so far is kept${onDisk(vod) ? "" : "; what's downloaded for the rest is deleted"}.`;
+  return vod.status === "paused"
+    ? [`Cancel transcribing “${vod.title}”? ${rest}`, "Cancel it", "Keep it paused"]
+    : [`Stop transcribing “${vod.title}”? ${rest}`, "Stop", "Keep going"];
+}
+
+/** What deleting `vod`'s kept video asks, `clips` being what it says of the edits with its clips. Its
+ *  transcript is spoken of only if it has one. */
+export function deleteVideoAsks(vod: Vod, clips: string): string {
+  const site = siteName(vod);
+  // Being transcribed, or waiting to be.
+  const transcribing = ["queued", "downloading", "ready", "transcribing"].includes(vod.status);
+  const video = transcribing
+    ? "Transcribing it stops, what's transcribed so far stays, and the video"
+    : vod.transcribed === "none"
+      ? "The video"
+      : "The transcript stays, and the video";
+  const plays = hasSitePlayer(vod)
+    ? `plays on ${site} instead`
+    : `plays here again once it's downloaded again (${site} has no player VODscribe can show)`;
+  return `Delete the video of “${vod.title}” to free up space? ${video} ${plays}.${clips}`;
 }
 
 /** The actions of `target`, in the order a menu lists them. */

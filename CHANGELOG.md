@@ -271,6 +271,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Closing no longer waits for clips. On Linux, the window stayed open while a file manager waited for a dropped clip, till the clip was made.
   - A crash no longer mislabels videos. A crash just as a clip or edit was finished could show it as changed since when it wasn't, or as up to date when it wasn't.
   - Paused requests show their whole waveform. A request paused or failed after its audio came showed levels only up to where it stopped.
+  - Delete video's question fits the VOD. It said the transcript stays where there was none, and Cancel asked to stop a transcription that was paused.
   - Kept videos show their whole waveform. One transcribed in part before its video was kept had none elsewhere, and a file replaced by another kept the old one's.
   - VODscribe starts on a newer library. A library a later version changed no longer keeps it from opening, and it says what doesn't work.
   - A failed upgrade leaves no copy. With too little room on the disk to copy your library first, the part copied stayed and kept it full.
