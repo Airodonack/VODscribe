@@ -276,7 +276,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Retry replaces audio that's damaged. A transcription whose downloaded audio couldn't be read failed the same way each time.
   - Stuck transcriptions can be stopped. Pause and Cancel did nothing while the speech model or the video's drive didn't answer, and a model silent for 20 minutes now ends by itself.
   - Transcribing survives a hung graphics driver. It goes on with the processor, where it waited for the card for good.
-  - The graphics card isn't blamed wrongly. After a full disk, an unreadable file or a removed VOD, the processor tried again and the VOD said the card had a problem.
+  - The graphics card isn't blamed wrongly. After a full disk, a busy library, an unreadable file or a removed VOD, the processor tried again and the VOD said the card had a problem.
   - Failed transcriptions no longer look unfinished. One that failed or was paused while nothing could be saved showed as transcribing until a restart.
   - Captions show a VODscription's corrected words. They, a clip's name and lines cut in an edit had the words as first heard; importing it again puts them right.
   - Captions show a stretch just transcribed. Captions read just before a stretch finished no longer replace the newer ones.

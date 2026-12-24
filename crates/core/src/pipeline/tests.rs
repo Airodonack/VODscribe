@@ -1863,6 +1863,83 @@ fn old_lines_past_where_the_sound_ends_stay() {
     }
 }
 
+/// A write the library refuses while the graphics card transcribes (another
+/// held it for longer than a write waits) isn't the card's problem: the card
+/// goes on from where it had got, with no word of a problem with it
+/// (`is_librarys`).
+#[test]
+fn a_write_the_library_refuses_is_not_the_graphics_cards_problem() {
+    let dir = crate::TempDir::new("refused-write");
+    let ffmpeg = dir.join("ffmpeg.sh");
+    fs::write(&ffmpeg, "#!/bin/sh\necho '  Stream #0:0: Audio: aac (LC)' >&2\n").unwrap();
+    fs::set_permissions(&ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let info = VodInfo {
+        platform: "youtube".into(),
+        platform_id: "x".into(),
+        url: "u".into(),
+        title: "t".into(),
+        channel: None,
+        channel_login: None,
+        channel_url: None,
+        duration: Some(60.0),
+        thumbnail: None,
+        published: None,
+        started_at: None,
+    };
+    let (vod, _) = db.add_vod(&info).unwrap();
+    let ask = db.request(vod.id, 0.0, None).unwrap();
+    // The first of its lines isn't kept, those after are.
+    let (written, seen) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let writes = written.clone();
+    db.conn
+        .update_hook(Some(move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+            writes.fetch_or(table == "segments", Ordering::Relaxed);
+        }))
+        .unwrap();
+    db.conn.commit_hook(Some(move || written.load(Ordering::Relaxed) && !seen.swap(true, Ordering::Relaxed))).unwrap();
+    let card = fake_worker(&dir, &[batch(60.0, &[("The", 2.0), ("card.", 2.5)])], 0);
+    let processor = fake_worker(&dir, &[batch(60.0, &[("The", 2.0), ("processor.", 2.5)]), batch(60.0, &[])], 0);
+    let transcription = Transcription { worker: card, fallback: Some(processor) };
+    let audio = Audio { path: "audio".into(), offset: 0.0 };
+    let (no, mut told) = (AtomicBool::new(false), Vec::new());
+    let mut notice = |said: String| told.push(said);
+    transcribe(&mut db, &vod, &ask, &ffmpeg, &audio, &transcription, &no, &mut |_, _| {}, &mut notice).unwrap();
+    assert_eq!(texts(&db, vod.id), ["The card."]);
+    assert_eq!(told, Vec::<String>::new());
+}
+
+/// A disk that fills up while it transcribes isn't tried again at once, the
+/// model loaded a second time to end the same way: it's the queue's to begin
+/// again later (`transcribe`).
+#[test]
+fn a_disk_that_fills_midway_ends_the_run_without_another() {
+    let dir = crate::TempDir::new("filled-midway");
+    let ffmpeg = dir.join("ffmpeg.sh");
+    fs::write(&ffmpeg, "#!/bin/sh\necho '  Stream #0:0: Audio: aac (LC)' >&2\n").unwrap();
+    fs::set_permissions(&ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut lib = Library::new();
+    let vod = lib.add_site_vod("youtube", "x", "A talk", 60.0);
+    let ask = lib.db.request(vod.id, 0.0, None).unwrap();
+    // No room for a line of 200 KB; a status still fits where the last was.
+    let pages: i64 = lib.db.conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+    lib.db.conn.execute_batch(&format!("PRAGMA max_page_count = {pages}")).unwrap();
+    let long = "long".repeat(50_000) + ".";
+    let worker = fake_worker(&dir, &[batch(60.0, &[(&long, 2.0)])], 0);
+    // It notes each time it's started.
+    let started = dir.join("started");
+    let script = fs::read_to_string(&worker.program).unwrap();
+    fs::write(&worker.program, script + &format!("echo again >> '{}'\n", started.display())).unwrap();
+    let transcription = Transcription { worker, fallback: None };
+    let audio = Audio { path: "audio".into(), offset: 0.0 };
+    let no = AtomicBool::new(false);
+    let (mut report, mut notice) = (|_, _| {}, |_| {});
+    let e = transcribe(&mut lib.db, &vod, &ask, &ffmpeg, &audio, &transcription, &no, &mut report, &mut notice);
+    let e = e.unwrap_err();
+    assert_eq!(crate::db::unsaved(&e), Some(crate::db::Unsaved::Full), "{e:#}");
+    assert_eq!(fs::read_to_string(&started).unwrap().lines().count(), 1, "started again");
+}
+
 /// Words held back for the next line, then a batch with none (silence):
 /// the old lines there went with it, so a run that fails then (the GPU
 /// running out, say, before the processor takes over) carries on from

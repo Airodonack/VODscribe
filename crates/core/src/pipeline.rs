@@ -886,6 +886,12 @@ impl std::fmt::Display for Unreadable {
 
 impl std::error::Error for Unreadable {}
 
+/// Whether `e` is the library's, not the worker's or the graphics card's: a
+/// write that waited too long for another, or a full disk.
+fn is_librarys(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| cause.is::<rusqlite::Error>())
+}
+
 /// Transcribes `stretch` of the audio, writing segments to the index as they
 /// are produced, in place of the lines it transcribes over, so partial
 /// results are searchable during a long run. Picks up where it reached, so
@@ -927,7 +933,20 @@ pub fn transcribe(
     db.fit_stretch(stretch.id)?;
     let mut used = &transcription.worker;
     db.set_stretch_model(stretch.id, Some(used.model_id))?;
-    let replaced = match attempt(used, db, report) {
+    let mut run = attempt(used, db, report);
+    if let Err(e) = &run
+        && is_librarys(e)
+        // The disk full, a second try ends as the first: the queue begins it
+        // again once there may be room.
+        && crate::db::unsaved(e).is_none()
+        && !cancel.load(Ordering::Relaxed)
+    {
+        eprintln!("a transcription, writing to the library: {e:#}");
+        // It carries on from where it reached. What it replaced till then
+        // isn't known: counted as some.
+        run = attempt(used, db, report).map(|replaced| replaced.max(1));
+    }
+    let replaced = match run {
         Ok(replaced) => replaced,
         Err(e) => {
             let Some(fallback) = &transcription.fallback else { return Err(e) };

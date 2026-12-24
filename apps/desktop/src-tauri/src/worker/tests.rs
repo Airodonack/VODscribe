@@ -689,7 +689,8 @@ fn a_request_the_library_refuses_all_of_is_not_begun_over_and_over() {
     };
     ask(&app, vod, 0.0, None);
     eventually("its end refused twice", || refused("error") > 1);
-    assert_eq!(refused("transcribing"), 1, "begun again");
+    // (Twice: tried once more as it runs, `pipeline::transcribe`.)
+    assert_eq!(refused("transcribing"), 2, "begun again");
     library.execute_batch("DROP TRIGGER full").unwrap();
     assert_eq!(settled(&app, vod).status, Status::Error);
 }
