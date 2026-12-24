@@ -134,7 +134,9 @@ fn staging_dir(models_root: &Path, spec: &ModelSpec) -> PathBuf {
 /// interrupted attempt are kept, and the file it was downloading carries on
 /// from the bytes it had (`net::download_resumable`): each is checked whole
 /// before it's renamed into the staging folder, and from then on trusted by
-/// its size.
+/// its size. What this app may have left there of a file and doesn't carry
+/// on from (another version's part file) goes, rather than into the model's
+/// folder with the rest; anything else there is left as it is.
 pub fn install(
     models_root: &Path,
     spec: &ModelSpec,
@@ -158,6 +160,11 @@ fn install_from(
     }
     let staging = staging_dir(models_root, spec);
     fs::create_dir_all(&staging)?;
+    // Where versions before 0.7.4 downloaded a file, and left what they had
+    // if they quit meanwhile (`net::download_verified`'s part file).
+    for file in spec.files {
+        let _ = fs::remove_file(staging.join(file.name).with_extension("part"));
+    }
 
     let total = spec.total_bytes();
     let mut done = 0;
@@ -174,6 +181,9 @@ fn install_from(
             })
             .with_context(|| format!("download {}", file.name))?;
         }
+        // Whole now, but maybe finished by a version that didn't carry on
+        // from this one's part.
+        let _ = fs::remove_file(net::part_of(&path));
         let step = format!("{} matches its SHA‑256", file.name);
         on_progress(Progress::file(&step, size, Some(size)).within(done, Some(total), part, parts));
         done += size;

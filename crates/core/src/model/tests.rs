@@ -269,6 +269,34 @@ fn what_is_downloaded_is_the_files_it_has_and_the_bytes_of_the_next() {
     assert_eq!(downloaded(&root, spec), 820);
 }
 
+/// A part file a quit left in the staging folder that this install doesn't
+/// carry on from isn't moved into the model with the rest: one of a version
+/// before 0.7.4, which named it otherwise, or this version's own of a file
+/// such a version then finished. A file that isn't the app's isn't deleted
+/// (`model.rs` `install`: "What this app may have left there of a file and
+/// doesn't carry on from ... goes, rather than into the model's folder with
+/// the rest; anything else there is left as it is").
+#[test]
+fn part_files_another_version_left_do_not_go_into_the_model() {
+    let (root, net) = (TempDir::new("model-other-parts"), Net::new());
+    let spec = model("other-versions-parts", FILES);
+    let staging = staging_dir(&root, spec);
+    fs::create_dir_all(&staging).unwrap();
+    // 0.7.3's: the name's own extension replaced.
+    fs::write(staging.join("decoder.int8.part"), b"the dec").unwrap();
+    // Finished by 0.7.3, after this version had begun it.
+    fs::write(staging.join("encoder.int8.onnx"), b"the encoder").unwrap();
+    fs::write(staging.join("encoder.int8.onnx.part"), b"the enc").unwrap();
+    fs::write(staging.join("notes.txt"), b"mine").unwrap();
+    serving(&net, spec, &FILES[1..]);
+    let dir = install(&root, spec, &never(), |_| {}).unwrap();
+    let mut there: Vec<String> =
+        fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    there.sort();
+    assert_eq!(there, ["decoder.int8.onnx", "encoder.int8.onnx", "notes.txt", "tokens.txt"]);
+    assert!(is_installed(&dir, spec));
+}
+
 /// What an install had goes with Cancel's discard, and removing the model
 /// takes the installed files too (`model.rs` `discard`: "Deletes what an
 /// install of `spec` had downloaded so far (Cancel's)."; `uninstall`:
