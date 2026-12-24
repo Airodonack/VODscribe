@@ -284,6 +284,14 @@ pub fn download_or_reprobe(
 /// The message when yt-dlp is needed and missing.
 pub const NO_YT_DLP: &str = "The video downloader isn't installed yet.";
 
+/// What ffmpeg may read a section's stream over: https, and `httpproxy`, its
+/// own protocol for that behind a `proxy`, the computer's `http_proxy` (the
+/// one variable ffmpeg looks at, whatever the link). Only there: a playlist
+/// can name that protocol too, and with it any host on the local network.
+fn section_protocols(proxy: Option<&std::ffi::OsStr>) -> &'static str {
+    if proxy.is_some_and(|proxy| !proxy.is_empty()) { "https,tls,tcp,httpproxy" } else { "https,tls,tcp" }
+}
+
 /// Downloads what's `wanted`, reporting a 0..1 fraction. Returns the path of
 /// the downloaded file. An interrupted download resumes, and a finished one is
 /// reused, when called again with the same `out_stem`. A link among its files
@@ -324,8 +332,8 @@ pub fn download(
             .arg(ffmpeg),
         // A section is the one download yt-dlp hands to ffmpeg, which seeks in
         // the stream itself. It reads the stream at the URL given only: over
-        // https (no local files, nor plain http), and only the formats and
-        // codecs the app reads anyway, HLS playlists among them.
+        // https (`section_protocols`; no local files, nor plain http), and only
+        // the formats and codecs the app reads anyway, HLS playlists among them.
         // Matroska keeps what ffmpeg's seek reads before `start` (from the
         // keyframe before it), where MP4 hides it, so the file's 0 wouldn't be
         // `start`: it's dropped (`-ss 0` on the output).
@@ -335,7 +343,8 @@ pub fn download(
             .arg(format!("*{start:.3}-{end:.3}"))
             .arg("--downloader-args")
             .arg(format!(
-                "ffmpeg_i:-protocol_whitelist https,tls,tcp -format_whitelist {},hls -codec_whitelist {},{}",
+                "ffmpeg_i:-protocol_whitelist {} -format_whitelist {},hls -codec_whitelist {},{}",
+                section_protocols(std::env::var_os("http_proxy").as_deref()),
                 tools::FFMPEG_FORMATS,
                 tools::FFMPEG_AUDIO,
                 tools::FFMPEG_PICTURE

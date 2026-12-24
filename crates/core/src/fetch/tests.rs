@@ -314,6 +314,17 @@ fn a_download_refused_again_is_reported_as_refused() {
     assert_eq!(e.to_string(), REFUSED);
 }
 
+/// Behind a proxy, ffmpeg reaches a section's https stream with a protocol of
+/// its own, which it's allowed there and nowhere else: without it no section
+/// downloaded at all (fetch.rs `section_protocols`: "Only there: a playlist can
+/// name that protocol too").
+#[test]
+fn a_section_is_read_through_a_proxy_only_where_there_is_one() {
+    assert_eq!(section_protocols(Some("http://proxy.example:3128".as_ref())), "https,tls,tcp,httpproxy");
+    assert_eq!(section_protocols(Some("".as_ref())), "https,tls,tcp");
+    assert_eq!(section_protocols(None), "https,tls,tcp");
+}
+
 /// A download failing for anything but a refusal is reported as it is,
 /// with no new look-up (fetch.rs `download_or_reprobe`: "trying once more if the site
 /// refuses"). Here the details looked up before can't be read.

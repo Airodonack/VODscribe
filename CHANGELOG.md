@@ -159,6 +159,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - VODscribe starts with a damaged library. Damage past the start of the library's file kept its window from opening, or left the list empty; it now says so and can start a new one.
   - Settings from a newer version load. A choice this version doesn't have, such as a newer codec, falls back alone, and the newer version still finds it.
   - Unsaved settings say so. With a full disk, say, a change showed as made but wasn't, and only Appearance gave the reason; now it's undone and the reason shows wherever you are.
+  - Footage downloads work behind a proxy. On a network reached through one, clips and edits of YouTube, Twitch and Kick VODs stayed without video.
   - Settings says why something didn't work. Repair, Delete all downloaded videos, Delete fetched video and Open folder gave the reason only in Transcription.
   - Settings names both folders on Windows. Your clips and videos aren't in the library's folder there, the only one Settings › Privacy showed.
   - Canceling setup leaves no broken ffmpeg. Canceled as ffmpeg was unpacked, setup kept the piece it had, and nothing played, transcribed or rendered until Repair.
