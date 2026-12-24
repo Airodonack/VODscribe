@@ -1,7 +1,7 @@
 // The installers, on R2 under dl.vodscribe.com/releases/. Each release is
 // uploaded to releases/<version>/ under versioned names and to releases/latest/
 // under these stable names, so the buttons follow new releases without
-// rebuilding the site (which is why the site doesn't show a version number).
+// rebuilding the site (which is why the buttons don't say a version).
 // The latest/ copies are served with the versioned file name, so the saved
 // file says which version it is.
 
@@ -121,7 +121,7 @@ export async function detectMacChip(): Promise<MacChip | null> {
   }
 }
 
-/** This visitor's OS, or null for phones and anything else. */
+/** This visitor's OS, or null for phones and anything else there's no installer for. */
 export function detectOs(): Os | null {
   const ua = navigator.userAgent;
   if (/Android|iPhone|iPad|iPod/i.test(ua)) return null;
@@ -129,6 +129,8 @@ export function detectOs(): Os | null {
   if (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1) return null;
   if (/Windows/i.test(ua)) return "windows";
   if (/Mac OS X|Macintosh/i.test(ua)) return "mac";
+  // The packages are x86-64's, and a Chromebook opens one only where its Linux is turned on.
+  if (/CrOS|aarch64|armv/i.test(ua)) return null;
   if (/Linux|X11/i.test(ua)) return "linux";
   return null;
 }

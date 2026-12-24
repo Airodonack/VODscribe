@@ -14,15 +14,17 @@
   // A tenth of a second is as near as a start needs saying.
   const playhead = () => Math.round(cuts.now * 10) / 10;
 
+  // Whether what's typed as the time isn't one.
+  let badTime = $state(false);
+
   function pick(verdict: Verdict) {
+    badTime = false;
     if (judgment.verdict === verdict) return review.set(row, { verdict: null });
     review.set(row, {
       verdict,
       corrected_start: verdict === "misplaced" ? playhead() : judgment.corrected_start,
     });
   }
-
-  let badTime = $state(false);
 </script>
 
 <div class="review-controls">
@@ -97,19 +99,19 @@
   .verdict.keep.on {
     background: var(--ok);
     border-color: var(--ok);
-    color: #fff;
+    color: var(--accent-text);
   }
 
   .verdict.wrong.on {
     background: var(--danger);
     border-color: var(--danger);
-    color: #fff;
+    color: var(--accent-text);
   }
 
   .verdict.misplaced.on {
     background: var(--warn);
     border-color: var(--warn);
-    color: #fff;
+    color: var(--accent-text);
   }
 
   .at {

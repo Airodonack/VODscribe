@@ -3,7 +3,15 @@
   import Icon from "desktop/lib/Icon.svelte";
   import Demo from "#lib/Demo.svelte";
   import DownloadNote from "#lib/DownloadNote.svelte";
-  import { DOWNLOADS, detectMacChip, detectOs, primaryDownload, type MacChip, type Os } from "#lib/downloads.js";
+  import {
+    DOWNLOADS,
+    detectMacChip,
+    detectOs,
+    primaryDownload,
+    type Download,
+    type MacChip,
+    type Os,
+  } from "#lib/downloads.js";
   import { PREMIUM, SOURCE, SUPPORT_EMAIL, UNSIGNED } from "#lib/links.js";
 
   // The main button offers this visitor's OS; every installer is listed below it.
@@ -14,13 +22,15 @@
     if (os === "mac") detectMacChip().then((chip) => (macChip = chip));
   });
   let primary = $derived(os ? primaryDownload(os, macChip) : undefined);
+  /** Whether `d` is for this visitor's computer, as far as the browser says. */
+  const mine = (d: Download) => d.os === os && (!macChip || d.url.includes(`macos-${macChip}`));
   // Which download's heads-up is open (DownloadNote): the download itself goes ahead.
   let note = $state<Os | null>(null);
 
   const FAQ = [
     {
       q: "Is it free?",
-      a: "Yes: no account, no ads, no trial. A channel pays for its VODscription, and everyone sees it for free.",
+      a: "Yes: no account, no ads, no trial. A channel pays for its VODscription, and viewers see it for free.",
       link: { text: "About VODscriptions", href: PREMIUM },
     },
     {
@@ -101,7 +111,7 @@
     <p class="demo-intro">
       <strong>Try it here with the transcribed VODs below.</strong>
       <span class="muted"
-        >Search them, or play one. The app transcribes your own, and any line you find is a clip two keys later.</span
+        >Search them, or play one. The app transcribes your own, and any line you find is a clip a few keys later.</span
       >
     </p>
     <div class="wide">
@@ -113,6 +123,7 @@
         alt="VODscribe with a NASA VOD open and its transcript searched for “heat shield”"
         width="1132"
         height="623"
+        loading="lazy"
       />
       <p class="caption">
         <strong>The live demo needs a bigger screen.</strong>
@@ -161,10 +172,12 @@
     <h2>Download VODscribe</h2>
     <ul class="files">
       {#each DOWNLOADS as d (d.url)}
-        <li class:mine={d.os === os && (!macChip || d.url.includes(`macos-${macChip}`))}>
+        <li class:mine={mine(d)}>
           <a href={d.url} onclick={() => (note = d.os)}>
             <Icon name="download" size={16} />
-            <span class="name">{d.label}</span>
+            <span class="name"
+              >{d.label}{#if mine(d)}<span class="spoken"> (this computer's)</span>{/if}</span
+            >
             <span class="muted">{d.detail}</span>
           </a>
         </li>
@@ -177,8 +190,8 @@
       </p>
     {/if}
     <p class="muted small">
-      For 64-bit Windows 10 and 11, macOS 12.3 and later (Apple Silicon and Intel) and Linux. On first run it downloads
-      what it needs to transcribe (about 1 GB) and checks each file.
+      For 64-bit Windows 10 and 11, macOS 12.3 and later (Apple Silicon and Intel) and x86-64 Linux. On first run it
+      downloads what it needs to transcribe (about 1 GB) and checks each file.
     </p>
   </section>
 

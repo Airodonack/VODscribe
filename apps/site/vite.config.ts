@@ -7,7 +7,7 @@ import { defineConfig } from "vite";
 import { colorMix, colorMixStyles } from "../desktop/colorMix.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
-// The app's version, from the Cargo workspace, for the download button and the demo.
+// The app's version, from the Cargo workspace, for the demo.
 const version = readFileSync(here("../../Cargo.toml"), "utf8").match(/^version = "(.+)"/m)?.[1];
 // Another server for the cast's pictures than the app's AVATAR_BASE (apps/desktop/src/lib/accounts.ts), for a build
 // tried against one of its own; the app is pointed the same way, by the same variable (crates/core annotations.rs).
@@ -44,8 +44,6 @@ export default defineConfig({
             "https://img.vodscribe.com",
             "https://static-cdn.jtvnw.net",
             "https://files.kick.com",
-            "https://yt3.ggpht.com",
-            "https://yt3.googleusercontent.com",
             ...(avatarBase ? [new URL(avatarBase).origin as `${string}://${string}.${string}`] : []),
           ],
           // The download host: a VOD page's annotations (routes/v).

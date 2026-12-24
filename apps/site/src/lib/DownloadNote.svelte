@@ -18,6 +18,10 @@
     } else if (!os && dialog.open) dialog.close();
   });
 
+  // A click outside closes it, but not the end of a drag that began inside:
+  // text selected past the note's edge is a click on the dialog too.
+  let pressedOutside = false;
+
   const BUILDS = `${SOURCE}/actions/workflows/build.yml`;
 </script>
 
@@ -26,7 +30,8 @@
   aria-labelledby="note-title"
   tabindex="-1"
   onclose={() => (os = null)}
-  onclick={(e) => e.target === dialog && dialog.close()}
+  onpointerdown={(e) => (pressedOutside = e.target === dialog)}
+  onclick={(e) => pressedOutside && e.target === dialog && dialog.close()}
 >
   <div class="body">
     <button class="icon close" aria-label="Close" onclick={() => dialog?.close()}><Icon name="x" size={18} /></button>

@@ -73,6 +73,7 @@
         alt="VODscribe with a NASA VOD open and every mention of “heat shield” found"
         width="1132"
         height="623"
+        loading="lazy"
       />
       <p class="caption">
         <strong>The live demo needs a bigger screen.</strong>
@@ -103,7 +104,7 @@
   <!-- The price card is the focus; the facts that go with it sit beside it,
        one above the other, and under it on a phone. -->
   <section class="offer" id="pricing">
-    <div class="price" id="coming-soon">
+    <div class="price">
       <p class="amount"><strong>$99</strong> a month, per channel</p>
       <p class="muted">
         Every new VOD while you subscribe, plus your VODs from up to a month back. Cancel any time; what's published
@@ -346,8 +347,6 @@
   }
 
   .price {
-    /* Sign in in the header lands here (+layout.svelte): the card whole, not under the window's edge. */
-    scroll-margin-top: 24px;
     display: flex;
     flex-direction: column;
     align-items: center;

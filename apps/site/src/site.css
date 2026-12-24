@@ -40,6 +40,17 @@ a {
 .prose li + li {
   margin-top: 6px;
 }
+
+/* Said by a screen reader, not shown. */
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* app.html's line on JavaScript is for the pages made in the browser, empty
    without it: the others are there to read, and the demo says it itself. */
 body:has(.shell) > noscript {
