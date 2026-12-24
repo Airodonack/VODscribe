@@ -1074,6 +1074,79 @@ fn the_start_finishes_what_was_left_of_kept_videos() {
     assert_eq!(left, [None, None, downloading.clone(), downloading, None, None]);
 }
 
+/// A VOD whose kept video's file is gone downloads it again to be transcribed,
+/// and a quit partway leaves what's in for the next start to carry on, not as
+/// someone else's file in its way (pipeline.rs `finish_media`: "Its file gone,
+/// it's one downloaded again").
+#[test]
+fn a_video_downloaded_again_as_its_file_was_gone_carries_on_after_a_quit() {
+    let lib = Library::new();
+    let (db, paths) = (&lib.db, &lib.paths);
+    let vod = lib.add_site_vod("vimeo", "one", "A talk", 60.0).id;
+    fs::create_dir_all(paths.media()).unwrap();
+    db.set_media_path(vod, Some(&paths.source_video(vod, "mp4").to_string_lossy())).unwrap();
+    db.request(vod, 0.0, None).unwrap();
+    claim_media(db, paths, vod, None).unwrap();
+    let whole = paths.source_video_part(vod, 720, "mp4");
+    fs::write(&whole, b"x").unwrap();
+    finish_media(db, paths).unwrap();
+    claim_media(db, paths, vod, None).unwrap();
+    assert!(whole.is_file(), "downloaded from its start again");
+}
+
+/// A missing video that's back before the one downloaded in its place is in
+/// stays the VOD's, as that one comes in or at the next start, and the new one
+/// goes (pipeline.rs `place_video`: "it's kept, and `file` goes with what else
+/// is left"; `finish_media`: "one that was missing as it was asked again, and
+/// is back").
+#[test]
+fn a_missing_video_back_before_another_is_in_stays() {
+    let lib = Library::new();
+    let (db, paths) = (&lib.db, &lib.paths);
+    let vod = lib.add_site_vod("vimeo", "one", "A talk", 60.0).id;
+    fs::create_dir_all(paths.media()).unwrap();
+    let (kept, whole) = (paths.source_video(vod, "mp4"), paths.source_video_part(vod, 720, "mp4"));
+    let recorded = || db.set_media_path(vod, Some(&kept.to_string_lossy())).unwrap();
+    recorded();
+    for at_a_start in [false, true] {
+        db.set_video_wanted(vod, Some(720)).unwrap();
+        assert_eq!(db.wanted_videos().unwrap(), [(vod, 720)], "a start wouldn't carry it on");
+        claim_media(db, paths, vod, None).unwrap();
+        fs::write(&whole, b"again").unwrap();
+        fs::write(&kept, b"a talk").unwrap();
+        if at_a_start {
+            finish_media(db, paths).unwrap();
+        } else {
+            assert_eq!(place_video(db, paths, vod, &whole).unwrap(), kept);
+            remove_parts(db, paths, vod, &kept).unwrap();
+            recorded();
+        }
+        assert_eq!(names(&paths.media()), [format!("{vod}.mp4")]);
+        assert_eq!(fs::read(&kept).unwrap(), b"a talk");
+        assert_eq!(db.video_left(vod).unwrap(), None);
+        fs::remove_file(&kept).unwrap();
+    }
+}
+
+/// A missing video forgotten as it downloads again (Delete all videos) leaves
+/// what that download made known as the VOD's, to delete (db.rs
+/// `set_media_path`: "what a download of it under way makes stays known as
+/// its").
+#[test]
+fn a_missing_video_forgotten_as_it_downloads_again_leaves_nothing_unknown() {
+    let lib = Library::new();
+    let (db, paths) = (&lib.db, &lib.paths);
+    let vod = lib.add_site_vod("vimeo", "one", "A talk", 60.0).id;
+    fs::create_dir_all(paths.media()).unwrap();
+    db.set_media_path(vod, Some(&paths.source_video(vod, "mp4").to_string_lossy())).unwrap();
+    claim_media(db, paths, vod, None).unwrap();
+    fs::write(paths.source_video_part(vod, 720, "mp4"), b"again").unwrap();
+    db.set_media_path(vod, None).unwrap();
+    assert!(!remove_media(db, paths, vod).unwrap());
+    assert_eq!(names(&paths.media()), Vec::<String>::new());
+    assert_eq!(db.video_left(vod).unwrap(), None);
+}
+
 /// A VOD isn't given an id that a file in the kept videos' folder, or among
 /// the work files, has for a name (db.rs `Db::id_for_vod`): its download
 /// would take a file of the user's for its video, finished, and a stretch

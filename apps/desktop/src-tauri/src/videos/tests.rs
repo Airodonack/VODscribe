@@ -524,6 +524,89 @@ fn a_download_stopped_while_waiting_takes_its_vods_untracked_files() {
     assert!(!left.exists(), "left untracked");
 }
 
+// A kept video that's no longer there.
+
+/// A kept video deleted in its folder: opened, the VOD is told without it, so
+/// it plays on its site, and Download video downloads it again (videos.rs
+/// `look_for_kept`).
+#[test]
+fn a_vod_whose_kept_video_was_deleted_in_its_folder_can_be_downloaded_again() {
+    let app = TestApp::new();
+    let vod = a_youtube_vod(&app);
+    keep(&app, vod.id).unwrap();
+    over(&app, vod.id);
+    let media = |app: &TestApp| app.invoke("list_vods", json!({})).unwrap()[0]["media"].clone();
+    let file = app.db().media_path(vod.id).unwrap().expect("its video recorded");
+    std::fs::remove_file(&file).unwrap();
+    app.invoke("player_open", json!({ "id": vod.id, "at": 0.0, "play": false })).unwrap_err();
+    let last = app.heard("vod").into_iter().rfind(|v| v["id"] == vod.id).expect("the page wasn't told");
+    assert_eq!((&last["media"], media(&app)), (&json!(false), json!(false)), "still said to be kept");
+    keep(&app, vod.id).unwrap();
+    eventually("its video downloaded again", || Path::new(&file).is_file());
+    eventually("listed as kept", || media(&app) == json!(true));
+}
+
+/// One whose disk was only away is the VOD's again once that's back, with
+/// nothing downloaded (videos.rs `look_for_kept`: "The library isn't: the disk
+/// may be back"). Played in the web view, it's looked for too (`media_url`).
+#[test]
+fn a_kept_video_that_was_away_is_the_vods_again_once_back() {
+    let app = TestApp::new();
+    let vod = a_youtube_vod(&app);
+    keep(&app, vod.id).unwrap();
+    over(&app, vod.id);
+    let media = |app: &TestApp| app.invoke("list_vods", json!({})).unwrap()[0]["media"].clone();
+    let (folder, away) = (app.paths().media(), app.paths().media().with_extension("away"));
+    std::fs::rename(&folder, &away).unwrap();
+    app.invoke("media_url", json!({ "id": vod.id })).unwrap();
+    assert_eq!(media(&app), json!(false));
+    std::fs::rename(&away, &folder).unwrap();
+    assert_eq!(media(&app), json!(true));
+}
+
+/// One asked for again is the VOD's all the same till another is in: that
+/// download refused or stopped, and its disk back, the VOD has it as before,
+/// and nothing of the download is left (videos.rs `lacks_video`: "The library
+/// has that one till the new one is in"). Back as the download is stopped, it
+/// isn't deleted with what that had.
+#[test]
+fn a_missing_video_asked_for_again_is_the_vods_till_another_is_in() {
+    for ends in ["refused", "stopped", "stopped with it back"] {
+        let app = TestApp::new();
+        let vod = a_youtube_vod(&app);
+        keep(&app, vod.id).unwrap();
+        over(&app, vod.id);
+        let media = || app.invoke("list_vods", json!({})).unwrap()[0]["media"].clone();
+        let file = app.paths().source_video(vod.id, "mp4");
+        let away = app.paths().media().with_file_name("away.mp4");
+        std::fs::rename(&file, &away).unwrap();
+        let begun = Gate::new();
+        if ends == "refused" {
+            app.yt_dlp.refuses(&vod.info.url);
+            keep(&app, vod.id).unwrap();
+        } else {
+            app.yt_dlp.holds(&begun);
+            keep(&app, vod.id).unwrap();
+            begun.reached();
+            assert_eq!(media(), json!(false), "{ends}: said to be kept as it downloads");
+            if ends == "stopped with it back" {
+                std::fs::rename(&away, &file).unwrap();
+            }
+            app.invoke("stop_video", json!({ "id": vod.id })).unwrap();
+        }
+        let overs = || progress_of(&app, vod.id).iter().filter(|p| p["progress"].is_null()).count();
+        eventually("the second download over", || overs() == 2);
+        if !file.exists() {
+            std::fs::rename(&away, &file).expect(ends);
+        }
+        assert_eq!(media(), json!(true), "{ends}: no longer the VOD's");
+        assert_eq!(parts(&app, vod.id), Vec::<std::path::PathBuf>::new(), "{ends}: left behind");
+        let heard = progress_of(&app, vod.id).len();
+        keep(&app, vod.id).unwrap();
+        assert_eq!(progress_of(&app, vod.id).len(), heard, "{ends}: downloaded though it's here");
+    }
+}
+
 // Delete all videos.
 
 /// Settings › Delete all videos deletes every kept video, keeping the

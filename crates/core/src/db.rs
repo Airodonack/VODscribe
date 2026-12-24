@@ -2769,14 +2769,17 @@ impl Db {
     }
 
     /// Records VOD `id`'s kept video, at `path` (`Paths::source_video`), or
-    /// that it has none: the one it had is to be deleted (`VideoLeft`).
+    /// that it has none: the one it had is to be deleted (`VideoLeft`), and
+    /// what a download of it under way makes stays known as its.
     pub fn set_media_path(&self, id: i64, path: Option<&str>) -> Result<()> {
         let ext = path.map(|p| built_ext(p, |ext| self.files.source_video(id, ext))).transpose()?;
         // The full path too, for 0.7.1 opening this library (`library`).
         // Kept, it's no longer one to download (`set_video_wanted`).
         self.conn.execute(
             "UPDATE vods SET video_ext = ?2, media_path = ?3,
-                 video_left = CASE WHEN ?2 IS NULL THEN coalesce(video_ext, video_left) END,
+                 video_left = CASE WHEN ?2 IS NULL THEN
+                     iif(video_left LIKE '*%', '*' || coalesce(video_ext, substr(video_left, 2)),
+                         coalesce(video_ext, video_left)) END,
                  video_height = CASE WHEN ?2 IS NULL THEN video_height END WHERE id = ?1",
             params![id, ext, path],
         )?;
@@ -2831,13 +2834,14 @@ impl Db {
         Ok(())
     }
 
-    /// The VODs whose whole video was asked for and isn't kept yet, each with
+    /// The VODs whose whole video was asked for and isn't in yet, each with
     /// the height asked (`set_video_wanted`), in the library's order: only
-    /// those in its list, and not gone (one taken out of it is erased).
+    /// those in its list, and not gone (one taken out of it is erased). One
+    /// may still have a video, whose file was missing as it was asked again.
     pub fn wanted_videos(&self) -> Result<Vec<(i64, u32)>> {
         let mut stmt = self.conn.prepare(
             "SELECT v.id, v.video_height FROM vods v JOIN vod_order o ON o.vod_id = v.id
-             WHERE v.video_height IS NOT NULL AND v.video_ext IS NULL AND v.gone = 0
+             WHERE v.video_height IS NOT NULL AND v.gone = 0
              ORDER BY o.position, v.id DESC",
         )?;
         Ok(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)

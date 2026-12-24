@@ -200,7 +200,9 @@ fn allow_images_from(csp: &mut Option<tauri::utils::config::Csp>, base: &str) {
 
 fn emit_vod(app: &AppHandle, db: &Db, id: i64) -> CmdResult<()> {
     if let Some(mut vod) = db.vod(id).map_err(err)? {
-        vodscribe_core::pipeline::mark_partial(&app.state::<AppState>().paths, &mut vod);
+        let state = app.state::<AppState>();
+        state.videos.mark_missing(db, &mut vod);
+        vodscribe_core::pipeline::mark_partial(&state.paths, &mut vod);
         crate::page::emit(app, "vod", vod);
     }
     Ok(())

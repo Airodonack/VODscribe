@@ -11,6 +11,7 @@
 //! the same file: whichever of the two would start second waits in its
 //! queue till the other is done (`try_turn`), as others go ahead of it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -37,8 +38,9 @@ pub(crate) const HEIGHTS: [u32; 3] = [480, 720, 1080];
 
 /// VODs' whole videos downloaded one at a time: each VOD's id, and the
 /// height its video is capped at. Then the lock on the kept videos' files
-/// (`files`).
-pub(crate) struct Videos(Jobs<(i64, u32)>, Mutex<()>);
+/// (`files`), and the VODs whose kept video wasn't there as they were opened
+/// (`look_for_kept`) or asked to download (`lacks_video`).
+pub(crate) struct Videos(Jobs<(i64, u32)>, Mutex<()>, Mutex<HashSet<i64>>);
 
 /// Where a VOD's video download is, for the interface: `progress` is None
 /// once it's over (done, stopped or failed), and `error` is set if it failed.
@@ -62,7 +64,7 @@ impl VideoProgress {
 
 impl Videos {
     pub(crate) fn new() -> Self {
-        Videos(Jobs::new(), Mutex::default())
+        Videos(Jobs::new(), Mutex::default(), Mutex::default())
     }
 
     /// Ends the queue for good (`Jobs::close`).
@@ -82,6 +84,15 @@ impl Videos {
     /// recorded video behind untracked. Taken before the library's lock.
     pub(crate) fn files(&self) -> MutexGuard<'_, ()> {
         self.1.lock().unwrap()
+    }
+
+    /// `vod`, just read from `db`, as the page is told it: without its kept
+    /// video if that wasn't there when looked for (`look_for_kept`,
+    /// `lacks_video`) and still isn't.
+    pub(crate) fn mark_missing(&self, db: &Db, vod: &mut Vod) {
+        if vod.media && self.2.lock().unwrap().contains(&vod.id) {
+            vod.media = is_here(db, vod.id);
+        }
     }
 
     /// Starts the queue's thread, once the app's state is in place, with
@@ -136,13 +147,14 @@ impl Videos {
             let done = error.is_none();
             {
                 let mut db = state.db.lock().unwrap();
-                // Stopped: what was downloaded goes, rather than lie unseen in the kept videos.
+                // Stopped: what was downloaded goes, rather than lie unseen in the kept videos,
+                // but never a video kept (its disk may be back: `lacks_video`).
                 // Unless the app is quitting: left as after a crash, for the
                 // next start to carry on from (`left_unfinished`). The library
                 // is let go of as it goes (it can be a big file), its turn kept:
                 // transcribing all of it, asked meanwhile, waits. So does another
                 // download of it, this one not over yet.
-                if stopped && !db.writes_stopped() && no_ones(&db, id) {
+                if stopped && !db.writes_stopped() && (is_here(&db, id) || no_ones(&db, id)) {
                     drop(db);
                     crate::vods::remove_media(&state.db, &state.paths, id);
                     db = state.db.lock().unwrap();
@@ -220,6 +232,28 @@ impl Videos {
     }
 }
 
+/// Whether the file of VOD `id`'s kept video is where it was.
+pub(crate) fn is_here(db: &Db, id: i64) -> bool {
+    db.media_path(id).ok().flatten().is_some_and(|file| Path::new(&file).is_file())
+}
+
+/// VOD `id` is opened, to play from its file: if that's a kept video that's
+/// no longer there (deleted in its folder, on a disk that's away, or left
+/// behind as the library was copied), the page is told the VOD without it, so
+/// it plays on its site and can be downloaded again. The library isn't: the
+/// disk may be back. Not looked for before, for every VOD listed: a disk can
+/// take a while to answer. Whether it's so.
+pub(crate) fn look_for_kept(app: &AppHandle, id: i64) -> bool {
+    let state = app.state::<AppState>();
+    let kept = state.db.lock().unwrap().media_path(id).ok().flatten();
+    let missing = kept.is_some_and(|file| !Path::new(&file).is_file());
+    if missing {
+        state.videos.2.lock().unwrap().insert(id);
+        let _ = crate::emit_vod(app, &state.db.lock().unwrap(), id);
+    }
+    missing
+}
+
 /// The video downloads a quit (or a crash) stopped, carried on at the
 /// start in the order they were asked (`Db::in_asked_order`), each at the
 /// height it was asked at (`Db::wanted_videos`): yt-dlp
@@ -228,11 +262,16 @@ impl Videos {
 /// transcribing all of it will download into the same file shares that
 /// download, as before the quit (`try_turn`): whichever begins second waits
 /// for the first, and whichever begins first carries on the part file of
-/// its height, if there is one (`Paths::source_video_part_stem`).
+/// its height, if there is one (`Paths::source_video_part_stem`). The page is
+/// told those in place of a missing video without it from the first
+/// (`lacks_video`).
 fn left_unfinished(app: &AppHandle) -> Vec<(i64, u32)> {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
     let Ok(wanted) = db.wanted_videos() else { return Vec::new() };
+    for vod in wanted.iter().filter_map(|&(id, _)| db.vod(id).ok().flatten()) {
+        lacks_video(&state.videos, &db, &vod);
+    }
     db.ordered_as_asked(Queue::Video, wanted, |&(id, _)| id)
 }
 
@@ -393,9 +432,24 @@ fn stream_then_keep(
 fn begin(db: &Mutex<Db>, videos: &Videos, id: i64) -> Result<Option<Vod>> {
     let _files = videos.files();
     let db = db.lock().unwrap();
-    let Some(vod) = db.vod(id)?.filter(|vod| !vod.media) else { return Ok(None) };
+    let Some(vod) = db.vod(id)? else { return Ok(None) };
+    if !lacks_video(videos, &db, &vod) {
+        return Ok(None);
+    }
     pipeline::claim_media(&db, db.files(), id, None)?;
     Ok(Some(vod))
+}
+
+/// Whether `vod` has no video here, so it can download: none kept, or one
+/// whose file is gone (`look_for_kept`). The library has that one till the new
+/// one is in (`record`): the download may be stopped, or fail, and the disk
+/// it's on be back.
+fn lacks_video(videos: &Videos, db: &Db, vod: &Vod) -> bool {
+    let missing = vod.media && !is_here(db, vod.id);
+    if missing {
+        videos.2.lock().unwrap().insert(vod.id);
+    }
+    missing || !vod.media
 }
 
 /// A player playing VOD `id` as its video downloads plays the video kept,
@@ -462,7 +516,7 @@ pub(crate) async fn keep_video(
         // (`vods::delete_vod`).
         let db = state.db.lock().unwrap();
         let vod = db.vod(id).map_err(err)?.filter(|v| v.listed).ok_or("That VOD is gone.")?;
-        if vod.source_path.is_some() || vod.media {
+        if vod.source_path.is_some() || !lacks_video(&state.videos, &db, &vod) {
             return Ok(());
         }
         // Recorded, for a start after a quit to carry it on at this height.
@@ -510,11 +564,10 @@ fn asked_all(db: &Db, vod: &Vod) -> Result<bool> {
 }
 
 /// Whether VOD `id`'s files in the kept videos' folder are no one's, Play's
-/// download of it stopped: no video is kept, and no transcription may carry
-/// them on (`asked_all`).
+/// download of it stopped: no video is kept there, and no transcription may
+/// carry them on (`asked_all`).
 fn no_ones(db: &Db, id: i64) -> bool {
-    db.media_path(id).ok().flatten().is_none()
-        && !db.vod(id).ok().flatten().is_some_and(|vod| asked_all(db, &vod).unwrap_or(true))
+    !is_here(db, id) && !db.vod(id).ok().flatten().is_some_and(|vod| asked_all(db, &vod).unwrap_or(true))
 }
 
 /// A request for all of VOD `id` no longer downloads its video: it ended, or
@@ -528,7 +581,7 @@ pub(crate) fn let_go_parts(db: &Db, paths: &Paths, id: i64) -> Result<()> {
     let transcribed = db.vod(id)?.is_some_and(|vod| pipeline::keeps_video(&vod.info.platform));
     let asked = db.wanted_videos()?.iter().any(|&(vod, _)| vod == id);
     if transcribed && !asked && !played(paths, id) && no_ones(db, id) {
-        pipeline::remove_media(db, paths, id)?;
+        pipeline::remove_left(db, paths, id)?;
     }
     Ok(())
 }

@@ -373,6 +373,31 @@ fn a_vod_still_downloading_plays_as_far_as_it_is_in_and_waits_there() {
     keeping.open();
 }
 
+/// So does one whose kept video is missing, as it downloads again, and then
+/// it plays the new one (player.rs `player_open`: "also in place of one that's
+/// missing"). All of it is in, held before it's kept.
+#[test]
+fn a_missing_video_downloading_again_plays_as_it_comes_in() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = site_vod_with(&app, (0.0, 30.0));
+    let missing = app.paths().source_video(vod.id, "mp4");
+    app.db().set_media_path(vod.id, Some(&missing.to_string_lossy())).unwrap();
+    let keeping = Gate::new();
+    app.ffmpeg.holds_at(0.5, &keeping);
+    app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+    keeping.reached();
+    let opened = open(&app, vod.id, 45.0, false);
+    assert_eq!((&opened["duration"], &opened["status"]["waiting"]), (&json!(60.0), &json!(false)));
+    eventually("the picture at 0:45", || app.screen().showing().is_some_and(|f| frame_number(&f) == 1350));
+    keeping.open();
+    eventually("its video kept", || {
+        app.heard("video-progress").iter().any(|p| p["id"] == vod.id && p["progress"].is_null())
+    });
+    seek(&app, 50.0, false);
+    shows(&app, 1500, 1920);
+}
+
 /// A VOD playing as its video downloads, once its video is kept, plays the
 /// video kept from where it is, waiting for nothing: the section it came as
 /// is gone, and the kept video plays anywhere (player.rs `refile`: "VOD

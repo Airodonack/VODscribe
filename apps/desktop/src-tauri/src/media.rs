@@ -81,7 +81,8 @@ impl MediaServer {
 
 /// The URL the player loads local VOD `id` from.
 #[tauri::command]
-pub(crate) async fn media_url(state: State<'_, AppState>, id: i64) -> CmdResult<String> {
+pub(crate) async fn media_url(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || crate::videos::look_for_kept(&app, id)).await.map_err(err)?;
     let media = &state.media;
     Ok(format!("{}/{}/{id}", media.origin, media.token))
 }

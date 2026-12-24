@@ -147,6 +147,7 @@ pub(crate) async fn refresh_details(app: AppHandle, vod_id: i64) -> CmdResult<Op
         let Some(_under_way) = Refreshing::claim(&state.refreshing, vod_id) else { return Ok(None) };
         let yt_dlp = tools::find_yt_dlp(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(fetch::NO_YT_DLP))?;
         let mut vod = pipeline::refresh_details(&state.db, &yt_dlp, &state.paths, vod_id, &AtomicBool::new(false))?;
+        state.videos.mark_missing(&state.db.lock().unwrap(), &mut vod);
         pipeline::mark_partial(&state.paths, &mut vod);
         crate::page::emit(&app, "vod", &vod);
         crate::annotations::look_up_refreshed(&app, &vod);
@@ -378,10 +379,14 @@ pub(crate) async fn show_file(app: AppHandle, state: State<'_, AppState>, id: i6
 
 #[tauri::command]
 pub(crate) async fn list_vods(app: AppHandle) -> CmdResult<Vec<Vod>> {
-    let paths = app.state::<AppState>().paths.clone();
+    let handle = app.clone();
     crate::with_reads(app, move |db| {
+        let state = handle.state::<AppState>();
         let mut vods = db.listed_vods()?;
-        vods.iter_mut().for_each(|vod| pipeline::mark_partial(&paths, vod));
+        for vod in &mut vods {
+            state.videos.mark_missing(db, vod);
+            pipeline::mark_partial(&state.paths, vod);
+        }
         Ok(vods)
     })
     .await
@@ -976,7 +981,7 @@ pub(crate) fn remove_kept(storyboards: &crate::storyboards::Storyboards, db: &Mu
     remove_media(db, paths, id);
 }
 
-/// `pipeline::remove_media`, the library let go of while the files are
+/// `pipeline::remove_left`, the library let go of while the files are
 /// deleted (a big video can take a moment). What can't be deleted now is at
 /// the next start (`pipeline::finish_media`).
 pub(crate) fn remove_media(db: &Mutex<Db>, paths: &Paths, id: i64) {
@@ -985,7 +990,7 @@ pub(crate) fn remove_media(db: &Mutex<Db>, paths: &Paths, id: i64) {
     let removed = (|| -> anyhow::Result<()> {
         let (own, left) = {
             let db = db.lock().unwrap();
-            (pipeline::own_media(&db, paths, id)?, db.video_left(id)?)
+            (pipeline::left_media(&db, paths, id)?, db.video_left(id)?)
         };
         for file in own {
             let _ = std::fs::remove_file(file);

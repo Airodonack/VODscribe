@@ -588,6 +588,31 @@ fn a_video_download_a_quit_stopped_carries_on_at_the_next_start() {
     assert_eq!(app.db().wanted_videos().unwrap(), [], "kept, and still asked for");
 }
 
+/// One in place of a video that's missing does too, and till it's in the page
+/// is told the VOD without its video (videos.rs `left_unfinished`: "The page
+/// is told those in place of a missing video without it from the first").
+#[test]
+fn a_missing_video_downloading_again_carries_on_at_the_next_start() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "Day 3", 60.0);
+    app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+    eventually("its video kept", || {
+        app.heard("video-progress").iter().any(|p| p["id"] == vod.id && p["progress"].is_null())
+    });
+    let file = app.paths().source_video(vod.id, "mp4");
+    std::fs::remove_file(&file).unwrap();
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    app.invoke("keep_video", json!({ "id": vod.id, "height": 480 })).unwrap();
+    begun.reached();
+    let folder = app.quit();
+    assert_eq!(library_of(&folder).wanted_videos().unwrap(), [(vod.id, 480)], "the quit forgot the ask");
+    let app = TestApp::on(folder);
+    let listed = app.invoke("list_vods", json!({})).unwrap()[0]["media"].clone();
+    assert!(listed == json!(false) || file.is_file(), "said to be kept, and it's missing");
+    eventually("its video downloaded again", || file.is_file());
+}
+
 /// Whether the start's video queue took VOD `id`: waiting, under way, or
 /// over (the page heard it). The queue takes up what was left as it starts
 /// (`Videos::run`), before `TestApp::on` returns, so asking once tells.

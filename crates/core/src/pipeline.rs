@@ -615,6 +615,22 @@ pub fn own_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<PathBuf>> {
     Ok(own_files(db, paths, vod_id)?.into_iter().map(|(_, path)| path).collect())
 }
 
+/// `own_media` but the video the VOD's row says it has: what downloads left,
+/// and what's being deleted. That one is never among them, though its file was
+/// missing (`Db::wanted_videos`) and is back just now.
+pub fn left_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<PathBuf>> {
+    let kept = db.media_path(vod_id)?.map(PathBuf::from);
+    Ok(own_media(db, paths, vod_id)?.into_iter().filter(|file| Some(file) != kept.as_ref()).collect())
+}
+
+/// Deletes what `left_media` finds of VOD `vod_id`'s.
+pub fn remove_left(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
+    for file in left_media(db, paths, vod_id)? {
+        let _ = fs::remove_file(file);
+    }
+    release_media(db, paths, vod_id)
+}
+
 /// Deletes VOD `vod_id`'s kept video, and any part of one (`own_media`); and
 /// whether some of it is still here (on Windows a file that's open can't be
 /// deleted). Its row then goes on knowing it's the VOD's, to delete later.
@@ -676,18 +692,20 @@ pub fn release_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
 /// partway left of the VODs' kept videos (`VideoLeft`). A video being
 /// deleted is deleted. One downloaded and not recorded yet stays for the
 /// download asked for, which finds it whole at its height, or makes it again
-/// if it was in its place already (`claim_media`); it's deleted when none is.
-/// Not those of VODs removed, which their erasure deletes.
+/// if it was in its place already (`claim_media`); it's deleted when none is,
+/// or the VOD has its video: one that was missing as it was asked again, and
+/// is back. Not those of VODs removed, which their erasure deletes.
 pub fn finish_media(db: &Db, paths: &Paths) -> Result<()> {
     let wanted = db.wanted_videos()?;
     for id in db.videos_left()? {
         let deleting = !matches!(db.video_left(id)?, Some(VideoLeft::Downloading(_)));
         let asked = wanted.iter().any(|&(vod, _)| vod == id) || !db.requests(id)?.is_empty();
-        if db.media_path(id)?.is_some() {
-            // Kept again since, by an older version.
+        if db.media_path(id)?.is_some_and(|kept| Path::new(&kept).is_file()) {
+            // Back, or kept again since, by an older version. (Its file gone, it's one downloaded again.)
+            remove_left(db, paths, id)?;
             db.release_video(id)?;
         } else if deleting || !asked {
-            remove_media(db, paths, id)?;
+            remove_left(db, paths, id)?;
         } else {
             release_media(db, paths, id)?;
         }
@@ -703,12 +721,17 @@ pub fn finish_media(db: &Db, paths: &Paths) -> Result<()> {
 ///
 /// Fails if something is there already, put there since the download began
 /// (`claim_media`): it's someone's own, and a rename would replace it. `file`
-/// then stays where it is, for the next download to find whole.
+/// then stays where it is, for the next download to find whole. But if that's
+/// the video the VOD has, missing till now, it's kept, and `file` goes with
+/// what else is left (`remove_parts`).
 pub fn place_video(db: &Db, paths: &Paths, vod_id: i64, file: &Path) -> Result<PathBuf> {
     let ext = file.extension().context("no extension for the video")?.to_string_lossy();
     let kept = paths.source_video(vod_id, &ext);
     // (A link that leads nowhere is there too.)
     if fs::symlink_metadata(&kept).is_ok() {
+        if own_files(db, paths, vod_id)?.iter().any(|(own, path)| *own == Own::Kept && *path == kept) {
+            return Ok(kept);
+        }
         return Err(taken(&format!("{vod_id}.{ext}")));
     }
     db.claim_video(vod_id, Some(&ext))?;

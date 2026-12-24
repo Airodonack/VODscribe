@@ -177,13 +177,16 @@ pub(crate) fn player_available(app: AppHandle) -> bool {
 /// or opened another, while the file was being probed.
 ///
 /// A VOD from a site without its own player whose video is still
-/// downloading (videos.rs) plays as far as it's in (`streamed`).
+/// downloading (videos.rs) plays as far as it's in (`streamed`), also in
+/// place of one that's missing.
 #[tauri::command]
 pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) -> CmdResult<Opened> {
     let make = move |app: &AppHandle| {
+        let missing = crate::videos::look_for_kept(app, id);
         let state = app.state::<AppState>();
         let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
-        let file = crate::media::playable_file(&state.db.lock().unwrap(), id);
+        let coming = missing && state.videos.wanted(id);
+        let file = if coming { None } else { crate::media::playable_file(&state.db.lock().unwrap(), id) };
         match file {
             Some(file) => Player::open_file(&ffmpeg, file.as_ref()),
             None => streamed(app, &ffmpeg, id),
@@ -208,7 +211,8 @@ fn catch_up(native: &Native, db: &Mutex<Db>, id: i64) {
     // before this.
     let kept = {
         let db = db.lock().unwrap();
-        let vod = db.vod(id).ok().flatten().filter(|v| v.media && v.source_path.is_none());
+        let here = |v: &Vod| v.source_path.is_none() && crate::videos::is_here(&db, v.id);
+        let vod = db.vod(id).ok().flatten().filter(here);
         vod.and_then(|v| Some((crate::media::playable_file(&db, id)?, v.info.duration?)))
     };
     if let Some((path, duration)) = kept {
@@ -263,7 +267,7 @@ pub(crate) fn footage_grew(app: &AppHandle, vod_id: i64) {
         let db = state.db.lock().unwrap();
         let Ok(Some(vod)) = db.vod(vod_id) else { return };
         // Kept meanwhile: `refile` puts the player on the video kept.
-        if vod.media || vod.source_path.is_some() {
+        if vod.source_path.is_some() || crate::videos::is_here(&db, vod_id) {
             return;
         }
         so_far(app, &db, &vod)
