@@ -1,18 +1,20 @@
-// Ctrl+X and Ctrl+V (copyPaste.ts, with bulk.ts and where.ts as they are),
-// the app faked: the copy answers when the test says.
+// Ctrl+C, Ctrl+X and Ctrl+V (copyPaste.ts, with bulk.ts, where.ts and
+// clipboardText.ts as they are), the app faked: the copy answers when the
+// test says, and a paste goes ahead only with the last copy's text.
 // node --test apps/desktop/src/lib/copyPaste.test.mjs
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 
 // copyPaste.ts's imports from the app, and bulk.ts's, are the fakes below,
-// each kept on globalThis.fake for the test to read; bulk is the .ts file it is.
+// each kept on globalThis.fake for the test to read; bulk, where and
+// clipboardText are the .ts files they are.
 const both = {
   "./api": `export const api = globalThis.fake.api;`,
   "./clips.svelte": `export const clips = globalThis.fake.clips;`,
   "./cuts.svelte": `export const cuts = globalThis.fake.cuts;`,
   "./edits.svelte": `export const edits = globalThis.fake.edits;`,
-  "./keys.svelte": `export const is = (e, id) => e.id === id; export const bindingsOf = () => [];`,
+  "./keys.svelte": `export const is = (e, id) => e.id === id; export const bindingsOf = (id) => [id];`,
   "./selection.svelte": `export const snippets = globalThis.fake.snippets;
     export const library = globalThis.fake.library;
     export const count = (parts) => parts.filter(([n]) => n > 0).map(([n, one, many]) => n + " " + (n === 1 ? one : many)).join(" and ");`,
@@ -22,11 +24,10 @@ const both = {
 const fakes = {
   "/copyPaste.ts": {
     ...both,
-    "@tauri-apps/plugin-clipboard-manager": `export const writeText = async () => {};`,
+    "@tauri-apps/plugin-clipboard-manager": `export const writeText = (text) => globalThis.fake.write(text);`,
     svelte: `export const tick = async () => {};`,
-    "./clipboardText": `export const copiedText = () => "copied"; export const copiedSaid = () => "Copied";
-      export const pastedSaid = () => "Pasted";`,
-    "./demo": `export const DEMO = false; export const keysForApp = () => true;`,
+    "./demo": `export let DEMO = false; globalThis.fake.website = (on) => void (DEMO = on);
+      export const keysForApp = () => true;`,
   },
   "/bulk.ts": {
     ...both,
@@ -44,7 +45,9 @@ export async function resolve(specifier, context, next) {
   const parent = Object.keys(fakes).find((f) => context.parentURL?.endsWith(f));
   if (parent && fakes[parent][specifier])
     return { url: "data:text/javascript," + encodeURIComponent(fakes[parent][specifier]), shortCircuit: true };
-  if (parent === "/copyPaste.ts" && (specifier === "./bulk" || specifier === "./where"))
+  if (parent === "/copyPaste.ts" && ["./bulk", "./where", "./clipboardText"].includes(specifier))
+    return next(specifier + ".ts", context);
+  if (context.parentURL?.endsWith("/clipboardText.ts") && specifier === "./platform")
     return next(specifier + ".ts", context);
   return next(specifier, context);
 }`;
@@ -71,15 +74,41 @@ const fake = {
   },
   api: {
     /** @param {unknown[]} items */
-    copyItems: (items) => new Promise((done) => (answer = () => done(items.map(() => ({}))))),
-    copiedText: async () => {},
+    copyItems: (items) => {
+      fake.copies.push(items);
+      return new Promise((done) => (answer = () => done(items.map(said))));
+    },
+    /** @param {string} text */
+    copiedText: async (text) => void (fake.held = text),
     /** @param {number[]} ids */
     deleteClips: async (ids) => void fake.deleted.push(ids),
     /** @param {number[]} ids */
     cutClips: async (ids) => void fake.cut.push(ids),
     /** @param {unknown[]} args */
-    pasteItems: async (...args) => void fake.pastes.push(args),
+    pasteItems: async (...args) => {
+      fake.pastes.push(args);
+      return args.at(-1) === fake.held ? fake.pasted : null;
+    },
   },
+  /** What each copy was asked to take. @type {unknown[][]} */
+  copies: [],
+  /** The last copy's text, as the app has it. @type {string | null} */
+  held: null,
+  /** The system's clipboard; null if it can't be written. @type {string | null} */
+  clipboard: "",
+  /** @param {string} text */
+  write: async (text) => {
+    if (fake.clipboard === null) throw new Error("no clipboard");
+    fake.clipboard = text;
+  },
+  /** What a paste answers. @type {unknown} */
+  pasted: null,
+  /** Makes the page the website's, or the app's again (demo.ts). @type {(on: boolean) => void} */
+  website: () => {},
+  /** The text of the page selected. */
+  text: "",
+  /** Whether a dialog is up. */
+  modal: false,
   /** What each paste was asked: its target, on the bar or not, at, after, text. @type {unknown[][]} */
   pastes: [],
   /** Where Ctrl+V acts (where.ts `where`, faked). @type {string | null} */
@@ -91,6 +120,12 @@ const fake = {
     shown: [],
     hovered: null,
     error: null,
+    news: 0,
+    /** The clips a paste answered with. @type {unknown[]} */
+    took: [],
+    /** @param {unknown[]} made */
+    answered: (made) => void fake.clips.took.push(...made),
+    reload() {},
   },
   cuts: {
     /** @type {{ kind: string, id: number } | null} */
@@ -107,12 +142,22 @@ const fake = {
     isOf(doc) {
       return !!doc && !!this.doc && doc.kind === this.doc.kind && doc.id === this.doc.id;
     },
-    clearSelection() {},
+    clearSelection() {
+      this.selection = null;
+    },
   },
   edits: {
     /** @type {number | null} */
     openId: null,
+    /** @type {{ id: number, snippet_of: number | null } | null} */
     open: null,
+    news: 0,
+    /** Where the player was asked to go. @type {{ time: number, play?: boolean } | null} */
+    wanted: null,
+    /** The edits shown as a paste left them. @type {unknown[]} */
+    shown: [],
+    /** @param {unknown} view */
+    took: (view) => void fake.edits.shown.push(view),
     /** @param {unknown[]} args */
     removeFrom: async (...args) => (fake.removed.push(args), true),
   },
@@ -125,15 +170,40 @@ const fake = {
     clear() {
       this.items = [];
     },
+    /** @param {({ kind: string, id: number })[]} items */
+    set(items) {
+      this.items = items;
+    },
   },
-  library: { picking: false, items: [] },
+  library: {
+    picking: false,
+    /** @type {{ kind: string, id: number }[]} */
+    items: [],
+  },
 };
+/** What the app says of `item` copied (clipboard.rs `CopiedSaid`): a second of file 1, from its start or the stretch's.
+ *  @param {any} item */
+function said(item) {
+  const start = item.from ?? item.start ?? 0;
+  const end = item.to ?? item.end ?? 1;
+  return {
+    kind: item.kind === "clip" ? "clip" : "stretch",
+    title: "Hello there",
+    first: { vodId: 1, vodTitle: "My file", start, end },
+    pieces: 1,
+    length: end - start,
+  };
+}
 Object.assign(globalThis, {
   fake,
-  window: { getSelection: () => null },
-  document: { querySelector: () => null, activeElement: null },
+  window: { getSelection: () => ({ isCollapsed: !fake.text, toString: () => fake.text }) },
+  document: {
+    /** @param {string} selector */
+    querySelector: (selector) => (fake.modal && selector.includes("aria-modal") ? {} : null),
+    activeElement: null,
+  },
 });
-const { clipboardKey, clipboardPaste } = await import("./copyPaste.ts");
+const { clipboardKey, clipboardPaste, legendBindings } = await import("./copyPaste.ts");
 
 /** VOD 1 open, its clips 1, 2 and 3 on the clip bar, `picked` of them picked. @param {number[]} picked */
 function reset(picked) {
@@ -146,6 +216,19 @@ function reset(picked) {
   fake.clips.doc = { kind: "vod", id: 1 };
   fake.clips.shown = [{ id: 1 }, { id: 2 }, { id: 3 }];
   fake.snippets.items = picked.map((id) => ({ kind: "clip", id }));
+  Object.assign(fake, { copies: [], pastes: [], held: null, clipboard: "", pasted: null, text: "", modal: false });
+  Object.assign(fake.cuts, {
+    doc: { kind: "vod", id: 1 },
+    selection: null,
+    selected: null,
+    all: [],
+    now: 0,
+    length: 10,
+  });
+  Object.assign(fake.edits, { open: null, wanted: null, shown: [] });
+  Object.assign(fake.library, { picking: false, items: [] });
+  fake.clips.took = [];
+  fake.where = "timeline";
 }
 /** Ctrl+X pressed (as keys.svelte.ts would match it): true if the app took it. */
 const cut = () => clipboardKey(/** @type {any} */ ({ id: "edit.cut", repeat: false, target: null }), () => undefined);
@@ -220,8 +303,6 @@ function paste() {
 
 test("Ctrl+V on an edit's timeline goes after the stretch picked, not at the playhead", async () => {
   reset([]);
-  fake.pastes.length = 0;
-  fake.where = "timeline";
   fake.clips.doc = { kind: "edit", id: 5 };
   Object.assign(fake.cuts, { doc: { kind: "edit", id: 5 }, selection: null, selected: null, now: 0.5, length: 10 });
   // An Alt-click picked 2-3 s; the playhead stayed at 0.5 s.
@@ -229,4 +310,414 @@ test("Ctrl+V on an edit's timeline goes after the stretch picked, not at the pla
   assert.equal(paste(), true);
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(fake.pastes, [[{ kind: "edit", id: 5 }, false, 3, null, "copied"]]);
+});
+
+// Source for the tests below, unless one names its own: copyPaste.ts, module
+// doc; CHANGELOG.md, 0.7.1 ("Copy and paste clips.", "Cut clips with Ctrl+X.").
+
+const EDIT = { kind: "edit", id: 5 };
+/** Edit 5 open, clips 1 to 3 on its clip bar, nothing selected, the playhead at 0.5 s, the pointer on its timeline. */
+function openEdit() {
+  reset([]);
+  fake.clips.doc = EDIT;
+  Object.assign(fake.cuts, { doc: EDIT, now: 0.5 });
+  Object.assign(fake.edits, { openId: 5, open: { id: 5, snippet_of: null } });
+}
+/** Key `id` pressed (as keys.svelte.ts would match it): true if the app took it. @param {string} id @param {object} more */
+const press = (id, more = {}) =>
+  clipboardKey(/** @type {any} */ ({ id, repeat: false, target: null, ...more }), () => undefined);
+/** What an event's target inside `what` is. @param {string} what */
+const inside = (what) => ({
+  /** @param {string} selector */
+  closest: (selector) => (selector.split(", ").includes(what) ? {} : null),
+});
+/** The web view's paste of `text`: true if the app took it. @param {string | null} text @param {object} more */
+function pasteOf(text, more = {}) {
+  let taken = false;
+  const e = { defaultPrevented: false, target: null, clipboardData: { getData: () => text }, ...more };
+  clipboardPaste(/** @type {any} */ ({ ...e, preventDefault: () => (taken = true) }));
+  return taken;
+}
+/** Copies the stretch 1-2 s of edit 5, then lets it go: its text on the clipboard. */
+async function copyStretch() {
+  fake.cuts.selection = { start: 1, end: 2 };
+  press("edit.copy");
+  await copied();
+  fake.cuts.selection = null;
+  fake.toasts.length = 0;
+}
+/** What a paste into edit 5 that went in at `span` answers. @param {[number, number]} span */
+const wentIn = (span) => ({ clips: [], found: [], view: { edit: EDIT }, span, dropped: 0, refused: 0 });
+/** Lets a paste answer, and what follows it run. */
+const pasted = () => new Promise((r) => setTimeout(r, 0));
+
+test("Ctrl+C on an edit's timeline copies the stretch selected, and leaves it there", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  assert.equal(press("edit.copy"), true);
+  await copied();
+  assert.deepEqual(fake.copies, [[{ kind: "span", clip: 5, from: 1, to: 2 }]]);
+  assert.deepEqual([fake.removed, fake.cut, fake.cuts.selection], [[], [], { start: 1, end: 2 }]);
+  assert.deepEqual(
+    fake.toasts.map((t) => t.message),
+    ["Copied 0:01 of “My file”"],
+  );
+});
+
+test("a copy's text goes on the system's clipboard, a line for each thing, and the app is told it", async () => {
+  openEdit();
+  fake.snippets.items = [
+    { kind: "segment", start: 1, end: 2 },
+    { kind: "segment", start: 4, end: 6 },
+  ];
+  press("edit.copy");
+  await copied();
+  assert.equal(fake.clipboard, "Hello there (0:01–0:02) — “My file”\nHello there (0:04–0:06) — “My file”");
+  assert.equal(fake.held, fake.clipboard);
+});
+
+test("Ctrl+C with no stretch selected copies what's picked on the timeline and the clip bar, in the order picked", async () => {
+  openEdit();
+  fake.snippets.items = [
+    { kind: "clip", id: 3 },
+    { kind: "segment", start: 4, end: 6 },
+    { kind: "clip", id: 1 },
+  ];
+  press("edit.copy");
+  await copied();
+  assert.deepEqual(fake.copies, [
+    [
+      { kind: "clip", id: 3 },
+      { kind: "span", clip: 5, from: 4, to: 6 },
+      { kind: "clip", id: 1 },
+    ],
+  ]);
+});
+
+test("Ctrl+C with nothing selected or picked in the edit copies the library's rows picked", async () => {
+  openEdit();
+  Object.assign(fake.library, {
+    picking: true,
+    items: [
+      { kind: "vod", id: 2 },
+      { kind: "edit", id: 7 },
+    ],
+  });
+  press("edit.copy");
+  await copied();
+  assert.deepEqual(fake.copies, [
+    [
+      { kind: "vod", id: 2 },
+      { kind: "clip", id: 7 },
+    ],
+  ]);
+});
+
+// Source: copyPaste.ts `NOTHING`: "What's said when Ctrl+C has nothing to copy."
+test("Ctrl+C and Ctrl+X with nothing to copy say so, and copy nothing", async () => {
+  for (const id of ["edit.copy", "edit.cut"]) {
+    openEdit();
+    assert.equal(press(id), true, id);
+    await pasted();
+    assert.deepEqual([fake.copies, fake.removed, fake.clipboard], [[], [], ""], id);
+    assert.deepEqual(
+      fake.toasts.map((t) => t.message),
+      ["Select a stretch (I and O) or clips to copy"],
+      id,
+    );
+  }
+});
+
+// Source: CHANGELOG.md, 0.7.1: "Ctrl+X (⌘X) copies the clips picked and takes
+// them off their bar, or out of the edit"; copyPaste.ts `copyPicked`.
+test("Ctrl+X on an edit's timeline copies the stretch selected, then takes it out, with Undo for the edit", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  assert.equal(press("edit.cut"), true);
+  assert.deepEqual(fake.removed, [], "taken out before it was copied");
+  await copied();
+  assert.deepEqual(fake.copies, [[{ kind: "span", clip: 5, from: 1, to: 2 }]]);
+  assert.equal(fake.held, "Hello there (0:01–0:02) — “My file”");
+  assert.deepEqual(fake.removed, [[[], [[1, 2]], [], true]]);
+  assert.equal(fake.cuts.selection, null);
+  assert.equal(fake.toasts.at(-1)?.message, "Cut 1 stretch");
+  fake.toasts.at(-1)?.action?.run();
+  assert.deepEqual(fake.undone, [EDIT]);
+});
+
+// Source: copyPaste.ts `copyPicked`: "clips picked off their bar, and in an edit its stretches too".
+test("Ctrl+X in an edit takes out the stretches and the clips picked, as one change", async () => {
+  openEdit();
+  fake.snippets.items = [
+    { kind: "segment", start: 4, end: 6 },
+    { kind: "clip", id: 3 },
+    { kind: "segment", start: 1, end: 2 },
+    { kind: "clip", id: 1 },
+  ];
+  press("edit.cut");
+  await copied();
+  assert.deepEqual(fake.removed, [
+    [
+      [],
+      [
+        [4, 6],
+        [1, 2],
+      ],
+      [3, 1],
+      true,
+    ],
+  ]);
+  assert.deepEqual([fake.cut, fake.snippets.items], [[], []]);
+  assert.equal(fake.toasts.at(-1)?.message, "Cut 2 stretches and 2 clips");
+});
+
+// Source: copyPaste.ts `copyPicked`: "What's picked now, to take out once it's copied (the set may change meanwhile)."
+test("Ctrl+X takes out the stretch it copied, not one selected while the copy is made", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  press("edit.cut");
+  fake.cuts.selection = { start: 7, end: 9 };
+  await copied();
+  assert.deepEqual(fake.removed, [[[], [[1, 2]], [], true]]);
+});
+
+// Source: copyPaste.ts `cutOut`: "Ctrl+X's taking out, once copied".
+test("Ctrl+X that can't write the clipboard takes nothing out, and says it couldn't copy", async () => {
+  openEdit();
+  fake.cuts.selection = { start: 1, end: 2 };
+  fake.clipboard = null;
+  press("edit.cut");
+  await copied();
+  assert.deepEqual([fake.removed, fake.cut, fake.cuts.selection], [[], [], { start: 1, end: 2 }]);
+  assert.match(fake.toasts.at(-1)?.message ?? "", /^Couldn't copy: /);
+});
+
+// Source: copyPaste.ts `cutOut`: "A VOD's stretches stay: they're splits."
+test("Ctrl+X on a VOD's timeline copies its stretch, which stays", async () => {
+  reset([]);
+  fake.cuts.selection = { start: 1, end: 2 };
+  press("edit.cut");
+  await copied();
+  assert.deepEqual(fake.copies, [[{ kind: "range", vodId: 1, start: 1, end: 2 }]]);
+  assert.deepEqual([fake.removed, fake.cut], [[], []]);
+  assert.equal(fake.toasts.at(-1)?.message, "Copied 0:01 of “My file” (a VOD's stretch stays)");
+});
+
+// Source: copyPaste.ts `clipboardKey`: "A key held down is one press."
+test("Ctrl+C or Ctrl+X held down is one press, its repeats the app's too", async () => {
+  for (const id of ["edit.copy", "edit.cut"]) {
+    openEdit();
+    fake.cuts.selection = { start: 1, end: 2 };
+    press(id);
+    assert.equal(press(id, { repeat: true }), true, id);
+    await copied();
+    assert.equal(fake.copies.length, 1, id);
+  }
+});
+
+// Source: copyPaste.ts, module doc: "with text of the page selected (a chat
+// message) Ctrl+C is the web view's own copy"; `clipboardKey`: "A mark
+// selected: nothing of the app's to copy."
+test("Ctrl+C and Ctrl+X aren't the app's with the page's text or a mark selected, or in a dialog", () => {
+  for (const id of ["edit.copy", "edit.cut"]) {
+    openEdit();
+    fake.cuts.selection = { start: 1, end: 2 };
+    fake.text = "a chat message";
+    assert.equal(press(id), false, `${id}, text selected`);
+    openEdit();
+    fake.cuts.selected = 8;
+    assert.equal(press(id), false, `${id}, a mark selected`);
+    openEdit();
+    assert.equal(press(id, { target: inside("[role=dialog]") }), false, `${id}, in a dialog`);
+    assert.deepEqual([fake.copies, fake.toasts], [[], []]);
+  }
+});
+
+// Source: copyPaste.ts `clipboardKey`: "Ctrl+V is left to the web view, which
+// makes a paste of it; a held one's repeats are taken, so they paste nothing more."
+test("Ctrl+V's key is left to the web view, and its repeats taken", () => {
+  openEdit();
+  assert.equal(press("edit.paste"), false);
+  assert.equal(press("edit.paste", { repeat: true }), true);
+  assert.equal(press("play.toggle"), false);
+  assert.deepEqual(fake.pastes, []);
+});
+
+// Source: CHANGELOG.md, 0.7.1: "after what's selected, or at the playhead when nothing is".
+test("Ctrl+V on an edit's timeline goes after the stretch selected, at the mark selected, else at the playhead", async () => {
+  openEdit();
+  await copyStretch();
+  const text = fake.clipboard;
+  fake.cuts.selection = { start: 3, end: 4 };
+  assert.equal(pasteOf(text), true);
+  fake.cuts.selection = null;
+  Object.assign(fake.cuts, {
+    all: [
+      { id: 7, start: 1 },
+      { id: 8, start: 6 },
+    ],
+    selected: 8,
+  });
+  pasteOf(text);
+  fake.cuts.selected = null;
+  pasteOf(text);
+  await pasted();
+  assert.deepEqual(fake.pastes, [
+    [EDIT, false, 4, null, text],
+    [EDIT, false, 6, null, text],
+    [EDIT, false, 0.5, null, text],
+  ]);
+});
+
+// Source: copyPaste.ts, module doc: "what's pasted is selected then, so pasting again lines copies up in order".
+test("what Ctrl+V puts in an edit's timeline is selected, the playhead at its start, and the next goes after it", async () => {
+  openEdit();
+  await copyStretch();
+  fake.pasted = wentIn([0.5, 1.5]);
+  pasteOf(fake.clipboard);
+  await pasted();
+  assert.deepEqual(fake.edits.shown, [{ edit: EDIT }]);
+  assert.deepEqual(fake.cuts.selection, { start: 0.5, end: 1.5 });
+  assert.deepEqual(fake.edits.wanted, { time: 0.5, play: false });
+  assert.equal(fake.toasts.at(-1)?.message, "Pasted 0:01");
+  fake.toasts.at(-1)?.action?.run();
+  assert.deepEqual(fake.undone, [EDIT]);
+  pasteOf(fake.clipboard);
+  await pasted();
+  assert.equal(fake.pastes[1][2], 1.5);
+});
+
+// Source: copyPaste.ts, module doc: "a paste goes ahead only if what it brings is still that".
+test("Ctrl+V of something copied since, in any app, does nothing", async () => {
+  openEdit();
+  await copyStretch();
+  fake.pasted = wentIn([0.5, 1.5]);
+  assert.equal(pasteOf("copied elsewhere"), true);
+  assert.equal(pasteOf(""), true);
+  await pasted();
+  assert.deepEqual([fake.cuts.selection, fake.edits.shown, fake.toasts], [null, [], []]);
+});
+
+// Source: copyPaste.ts `clipboardPaste`: "Windows's clipboard may give the lines back ended as \r\n; the copy's are \n."
+test("a copy of several things pastes with its lines ended as Windows ends them", async () => {
+  openEdit();
+  fake.snippets.items = [
+    { kind: "segment", start: 1, end: 2 },
+    { kind: "segment", start: 4, end: 6 },
+    { kind: "segment", start: 7, end: 8 },
+  ];
+  press("edit.copy");
+  await copied();
+  fake.snippets.clear();
+  fake.pasted = wentIn([0.5, 4.5]);
+  pasteOf((fake.clipboard ?? "").replaceAll("\n", "\r\n"));
+  await pasted();
+  assert.deepEqual(fake.cuts.selection, { start: 0.5, end: 4.5 });
+});
+
+// Source: copyPaste.ts, module doc: "over the clip bar, a clip of each thing copied on it".
+test("Ctrl+V over an edit's clip bar goes there, after the last clip picked, and what's pasted is picked", async () => {
+  openEdit();
+  await copyStretch();
+  fake.where = "clips";
+  fake.cuts.selection = { start: 3, end: 4 };
+  fake.snippets.items = [
+    { kind: "clip", id: 2 },
+    { kind: "clip", id: 1 },
+  ];
+  fake.pasted = { clips: [{ id: 9 }], found: [], view: null, span: null, dropped: 0, refused: 0 };
+  pasteOf(fake.clipboard);
+  await pasted();
+  assert.deepEqual(fake.pastes, [[EDIT, true, null, 2, fake.clipboard]]);
+  assert.deepEqual(fake.clips.took, [{ id: 9 }]);
+  assert.deepEqual(fake.snippets.items, [{ kind: "clip", id: 9 }]);
+  assert.equal(fake.toasts.at(-1)?.message, "Pasted 1 clip");
+});
+
+// Source: copyPaste.ts, module doc: "A stretch pasted on a bar where it's a clip already is that clip, selected, not a second one."
+test("a stretch pasted on a bar where it's a clip already is that clip, picked, and said to be there", async () => {
+  openEdit();
+  await copyStretch();
+  fake.where = "clips";
+  fake.pasted = { clips: [], found: [{ id: 2 }], view: null, span: null, dropped: 0, refused: 0 };
+  pasteOf(fake.clipboard);
+  await pasted();
+  assert.deepEqual(fake.snippets.items, [{ kind: "clip", id: 2 }]);
+  assert.deepEqual(
+    fake.toasts.map((t) => t.message),
+    ["Already on the clip bar."],
+  );
+});
+
+// Source: copyPaste.ts `pasteHere`: "A clip open in the editor has no bar of its own: its timeline."
+test("Ctrl+V with a clip open in the editor goes in its timeline, wherever the pointer is", async () => {
+  openEdit();
+  await copyStretch();
+  fake.edits.open = { id: 5, snippet_of: 1 };
+  fake.where = "clips";
+  pasteOf(fake.clipboard);
+  await pasted();
+  assert.deepEqual(fake.pastes, [[EDIT, false, 0.5, null, fake.clipboard]]);
+});
+
+// Source: copyPaste.ts, module doc: "a VOD's timeline takes no pieces".
+test("Ctrl+V on a VOD's timeline goes on its clip bar", async () => {
+  openEdit();
+  await copyStretch();
+  const text = fake.clipboard;
+  reset([]);
+  pasteOf(text);
+  await pasted();
+  assert.deepEqual(fake.pastes, [[{ kind: "vod", id: 1 }, true, null, null, text]]);
+});
+
+// Source: copyPaste.ts, module doc: "It goes where Ctrl+A would select: over
+// the clip bar ...; elsewhere on the main side, an edit's timeline".
+test("Ctrl+V over the library, or with nothing open, pastes nothing", async () => {
+  for (const where of ["library", null]) {
+    openEdit();
+    await copyStretch();
+    fake.where = where;
+    pasteOf(fake.clipboard);
+    await pasted();
+    assert.deepEqual(fake.pastes, [], String(where));
+  }
+});
+
+// Source: copyPaste.ts `clipboardPaste`: "What a text field or a dialog takes is theirs".
+test("a paste in a text field or a dialog, or taken already, isn't the app's", async () => {
+  openEdit();
+  await copyStretch();
+  for (const what of ["input", "textarea", "select", "[contenteditable]", "[role=dialog]"])
+    assert.equal(pasteOf(fake.clipboard, { target: inside(what) }), false, what);
+  assert.equal(pasteOf(fake.clipboard, { defaultPrevented: true }), false);
+  fake.modal = true;
+  assert.equal(pasteOf(fake.clipboard), false);
+  await pasted();
+  assert.deepEqual(fake.pastes, []);
+});
+
+// Source: copyPaste.ts, module doc: "On the website (the demo) they're the
+// browser's"; `legendBindings`: "none on the website".
+test("on the website the three keys are the browser's, and no legend shows them", async () => {
+  const keys = /** @type {const} */ (["edit.copy", "edit.cut", "edit.paste"]);
+  openEdit();
+  await copyStretch();
+  for (const id of keys) assert.deepEqual(legendBindings(id), [id]);
+  fake.copies = [];
+  fake.website(true);
+  try {
+    fake.cuts.selection = { start: 1, end: 2 };
+    for (const id of keys) {
+      assert.equal(press(id, { repeat: true }), false, id);
+      assert.equal(press(id), false, id);
+      assert.deepEqual(legendBindings(id), [], id);
+    }
+    assert.deepEqual(legendBindings("clip.make"), ["clip.make"]);
+    assert.equal(pasteOf(fake.clipboard), false);
+    await pasted();
+    assert.deepEqual([fake.copies, fake.pastes], [[], []]);
+  } finally {
+    fake.website(false);
+  }
 });
