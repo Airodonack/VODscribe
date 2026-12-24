@@ -2,8 +2,8 @@
 
 Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The website builds the same files with stand-ins for the shell.
 
-- `*.test.mjs`: unit tests of the module of the same name, run with `node --test`; `modules.test.mjs` checks that no two module names differ only in case.
-- `shellFake.mjs`: loads the stores (`.svelte.ts`) under node with Tauri's `invoke` and `listen` faked, for the tests of `nav.svelte.ts` and `adder.svelte.ts`.
+- `*.test.mjs`: unit tests of the module of the same name, or of what the file says at its top, run with `node --test`; `modules.test.mjs` checks that no two module names differ only in case.
+- `shellFake.mjs`: loads the stores (`.svelte.ts`) under node with Tauri's `invoke` and `listen` faked, for the tests that go through them.
 - [`logos`](logos): the emote providers' logos.
 
 ## The window
@@ -117,7 +117,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 ## Transcript, chat and search
 
 - `Transcript.svelte`: the transcript with its chat, or an edit's.
-- `TranscriptHead.svelte`: the switch between transcript and chapters on a narrow window.
+- `TranscriptHead.svelte`: its header: how far it is, the Chat and Timeline buttons, and on a narrow window the switch between transcript and chapters.
 - `rows.ts`: the transcript's rows, each line with its chat.
 - `transcriptGroups.ts`: a speaker's lines grouped under one head.
 - `transcriptReads.ts`: the transcript read whole or by range, one read at a time.
@@ -130,7 +130,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `EmoteProviders.svelte`: the 7TV, BetterTTV and FrankerFaceZ switches.
 - `marks.svelte.ts`: what the transcript marks in chat.
 - `Results.svelte`, `results.ts`: search results, speech and chat side by side.
-- `SearchFilter.svelte`: whether a search looks through speech, chat or both.
+- `SearchFilter.svelte`: the search's From filter: speech, chat or both, whose lines, how near and in which VOD.
 - `SearchGrouping.svelte`, `queryChips.ts`: how the search was read, as chips.
 - `textFocus.ts`: text fields and the timeline's keys taking turns.
 
@@ -167,7 +167,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `Popover.svelte`: a panel opened from a button, or at the pointer.
 - `swallowClick.ts`: the press that closed a menu, kept from the page.
 - `portal.ts`: moves an element to the end of `<body>`.
-- `Menu.svelte`: a menu's choice.
+- `Menu.svelte`: a menu, opened from a button or at the pointer.
 - `Tip.svelte`: a tooltip.
 - `Toast.svelte`, `toasts.svelte.ts`: short messages at the bottom of the window.
 - `ask.ts`: asks before something that can't be undone.

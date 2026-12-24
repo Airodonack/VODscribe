@@ -124,7 +124,6 @@ export interface PlayerStatus {
   fps?: number | null;
 }
 
-/** What the app's own player says of what it opened: the frame rate at the start, if known, and the length. */
 /** A stretch of an edit as the app's own player plays it (player.rs `player_plan`). */
 export interface PlayerStretch {
   at: number;
@@ -134,6 +133,7 @@ export interface PlayerStretch {
   footage: boolean;
 }
 
+/** What the app's own player says of what it opened: the frame rate at the start, if known, and the length. */
 export interface PlayerOpened {
   fps: number | null;
   duration: number;

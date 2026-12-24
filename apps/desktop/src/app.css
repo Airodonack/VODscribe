@@ -332,17 +332,12 @@ kbd {
   background: var(--kick);
 }
 
-.platform.local::before {
-  background: var(--muted);
-}
-
 /* Rows in the transcript and results: a timestamp and text, clickable. */
 .row {
   display: flex;
   justify-content: flex-start;
   align-items: flex-start;
   gap: 14px;
-  width: 100%;
   text-align: left;
   border: none;
   background: none;

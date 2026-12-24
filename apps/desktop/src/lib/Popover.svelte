@@ -3,7 +3,7 @@
   import { portal } from "./portal";
   import { swallowClick } from "./swallowClick";
 
-  // A panel opened from a button: Settings, the search's From filter, the
+  // A panel opened from a button: the search's From filter, the
   // Timeline layers. It lives at the end of <body> (`portal`) and is placed
   // against the window, so nothing can clip it or draw over it (a scrolling
   // area, a sticky header, a playing video in WebKit). It sits below its

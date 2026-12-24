@@ -289,7 +289,6 @@
     gap: 6px;
   }
 
-  /* The layer's color, opening the system color picker. */
   /* The events: one row of toggles in the platform's color, each kind at its own strength. */
   .events,
   .marks {
@@ -340,6 +339,7 @@
     color: var(--muted);
   }
 
+  /* The layer's color, opening the system color picker. */
   .swatch {
     position: relative;
     flex: none;
