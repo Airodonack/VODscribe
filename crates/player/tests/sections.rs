@@ -10,9 +10,8 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use common::{Heard, ffmpeg, or_skip, run};
+use common::{Heard, TempDir, ffmpeg, or_skip, run};
 use vodscribe_core::footage::{self, MARGIN, Source, section_stem};
-use vodscribe_core::testkit::TempDir;
 use vodscribe_player::clock::Player;
 use vodscribe_player::decode::Frame;
 use vodscribe_player::storyboard;

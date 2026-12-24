@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use common::{number, numbered};
+use common::{TempDir, number, numbered};
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::decode::video_starts;
 
@@ -24,8 +24,7 @@ use vodscribe_player::decode::video_starts;
 /// the preview decoder, with the frames it holds").
 #[test]
 fn a_preview_is_the_exact_frame_and_play_there_takes_its_decoder_over() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-preview-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("preview");
     let need = std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_some();
     let Some(file) = numbered(&dir) else {
         assert!(!need, "no ffmpeg on PATH");
@@ -80,6 +79,4 @@ fn a_preview_is_the_exact_frame_and_play_there_takes_its_decoder_over() {
     let far = player.preview(3.4).expect("a frame");
     assert_eq!((number(&far.frame), far.time), (102, 3.4));
     assert_eq!(video_starts(), started + 1);
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -7,9 +7,12 @@
 // show, as a browser's do. The case stays: a start between a run's first
 // decode time and its first shown frame must still play.
 
+mod common;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use common::TempDir;
 use vodscribe_core::footage::Source;
 use vodscribe_player::clock::Player;
 use vodscribe_player::timeline::{Sound, Stretch, Timeline};
@@ -22,8 +25,7 @@ use vodscribe_player::timeline::{Sound, Stretch, Timeline};
 /// the playhead in step").
 #[test]
 fn played_from_before_its_first_shown_frame_it_plays() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-shown-later-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("shown-later");
     let video = dir.join("v.mp4");
     let made = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=4"])
@@ -74,5 +76,4 @@ fn played_from_before_its_first_shown_frame_it_plays() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let _ = std::fs::remove_dir_all(dir);
 }

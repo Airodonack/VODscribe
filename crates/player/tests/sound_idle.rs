@@ -4,9 +4,12 @@
 //! samples in real time, so the time follows it as it would a device's.
 //! Alone in its file: the stand-in is chosen for the whole process.
 
+mod common;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use common::TempDir;
 use vodscribe_player::clock::Player;
 use vodscribe_player::sound::stand_in;
 
@@ -33,8 +36,7 @@ fn stays_paused(what: &str) {
 /// costs the computer no wakeups and can't underrun").
 #[test]
 fn the_stream_is_paused_while_paused_and_play_resumes_it() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-sound-idle-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("sound-idle");
     let file = dir.join("tone.mp4");
     let made = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=160x90:r=30:d=10"])
@@ -71,6 +73,4 @@ fn the_stream_is_paused_while_paused_and_play_resumes_it() {
     player.play();
     until("the time running again", || player.time() > at + 0.3);
     assert!(stand_in::going(), "playing again, the stream is paused");
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
 }

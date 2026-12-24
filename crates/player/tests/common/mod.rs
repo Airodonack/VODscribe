@@ -1,6 +1,6 @@
 //! What the player's tests share: ffmpeg found or the test skipped, a
-//! video whose every frame says its number, and a player whose events are
-//! heard.
+//! video whose every frame says its number, a player whose events are
+//! heard, and a folder that waits for the player to let go of it.
 
 #![allow(dead_code)]
 
@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use vodscribe_core::testkit;
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::decode::Frame;
 
@@ -53,6 +54,41 @@ pub fn numbered(dir: &Path) -> Option<PathBuf> {
 pub fn number(frame: &Frame) -> u32 {
     let (y, _, _) = frame.planes();
     (y[(frame.height / 2 * frame.width + frame.width / 2) as usize] as u32).div_ceil(2)
+}
+
+/// The kit's `TempDir`, for a test that opens a player on a file there. The
+/// player's threads stop their ffmpeg only after it's dropped, and Windows
+/// deletes no file a program has open: it waits for them, ten seconds at most.
+pub struct TempDir(testkit::TempDir);
+
+impl TempDir {
+    pub fn new(name: &str) -> TempDir {
+        TempDir(testkit::TempDir::new(name))
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(e) = std::fs::remove_dir_all(&*self.0) {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                return;
+            }
+            if Instant::now() > deadline {
+                // A test that failed has said why already.
+                assert!(std::thread::panicking(), "{} can't be deleted: {e}", self.0.display());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// A player, and what it tells of (`Player::on_frame`).

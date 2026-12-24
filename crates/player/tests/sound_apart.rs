@@ -1,11 +1,14 @@
 // A picture and its sound from two files (as a site's player hands them
 // over: fragmented MP4 video, WebM Opus audio), played as one stretch.
 
+mod common;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use common::TempDir;
 use vodscribe_core::footage::Source;
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::timeline::{Sound, Stretch, Timeline};
@@ -16,8 +19,7 @@ use vodscribe_player::timeline::{Sound, Stretch, Timeline};
 /// picture apart: embed.rs)").
 #[test]
 fn picture_and_sound_from_two_files_play_together() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-apart-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("apart");
     let (video, audio) = (dir.join("v.mp4"), dir.join("a.webm"));
     let make = |args: &[&str], out: &Path| {
         std::process::Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args).arg(out).status()
@@ -64,5 +66,4 @@ fn picture_and_sound_from_two_files_play_together() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(frames.load(Ordering::Relaxed) > 20, "{} frames in 2 s", frames.load(Ordering::Relaxed));
-    let _ = std::fs::remove_dir_all(dir);
 }

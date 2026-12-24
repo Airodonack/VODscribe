@@ -6,9 +6,8 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{Heard, ffmpeg, number, numbered, or_skip};
+use common::{Heard, TempDir, ffmpeg, number, numbered, or_skip};
 use vodscribe_core::footage::Source;
-use vodscribe_core::testkit::TempDir;
 use vodscribe_player::clock::Player;
 use vodscribe_player::timeline::{Stretch, Timeline};
 
@@ -99,8 +98,7 @@ fn an_edits_picture_is_black_where_there_is_no_footage() {
 /// stretch's start (begun again there if it ran into it)").
 #[test]
 fn running_into_footage_not_here_it_stops_there_and_waits() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-waiting-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("waiting");
     let file = dir.join("one.mkv");
     let made = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=25:duration=1"])
@@ -124,7 +122,6 @@ fn running_into_footage_not_here_it_stops_there_and_waits() {
     std::thread::sleep(Duration::from_millis(300));
     let time = player.time();
     assert!((time - 1.0).abs() < 0.05, "it stops where the footage does: {time}");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Footage coming in while it waits plays on from where it stood, to the
@@ -134,8 +131,7 @@ fn running_into_footage_not_here_it_stops_there_and_waits() {
 /// yet").
 #[test]
 fn footage_coming_in_while_it_waits_plays_on_from_where_it_stood() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-coming-in-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("coming-in");
     let file = dir.join("growing.mkv");
     let made = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=25:duration=2"])
@@ -173,5 +169,4 @@ fn footage_coming_in_while_it_waits_plays_on_from_where_it_stood() {
     until("it to wait at the seek", 20, || player.waiting_for_footage());
     std::thread::sleep(Duration::from_millis(300));
     assert!((player.time() - 6.0).abs() < 0.05, "it stands at the seek: {}", player.time());
-    let _ = std::fs::remove_dir_all(dir);
 }

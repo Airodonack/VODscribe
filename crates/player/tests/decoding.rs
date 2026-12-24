@@ -8,8 +8,8 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Heard, ffmpeg, or_skip, run};
-use vodscribe_core::testkit::{TempDir, damage};
+use common::{Heard, TempDir, ffmpeg, or_skip, run};
+use vodscribe_core::testkit::damage;
 use vodscribe_player::clock::Player;
 use vodscribe_player::decode::{self, Audio, Frame, Video};
 

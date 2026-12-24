@@ -10,9 +10,9 @@ mod common;
 
 use std::path::Path;
 
-use common::{FPS, Heard, ffmpeg, numbered, or_skip};
+use common::{FPS, Heard, TempDir, ffmpeg, numbered, or_skip};
 use vodscribe_core::footage::Source;
-use vodscribe_core::testkit::{Ffmpeg, Gate, Media, TempDir, eventually};
+use vodscribe_core::testkit::{Ffmpeg, Gate, Media, eventually};
 use vodscribe_player::clock::Player;
 use vodscribe_player::timeline::{Stretch, Timeline};
 

@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use common::{FPS, numbered};
+use common::{FPS, TempDir, numbered};
 use vodscribe_core::footage::Source;
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::compose::{Compositor, Gpu};
@@ -31,8 +31,7 @@ fn number(image: &vodscribe_player::compose::Image) -> u32 {
 /// 0.7.0: "A file or a kept video shows its first frame").
 #[test]
 fn seeks_and_steps_show_exactly_the_frame_asked_for() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-frames-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("frames");
     // Skipped without them, unless VODSCRIBE_TESTS_NEED_ALL is set (CI).
     let need = std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_some();
     let Some(file) = numbered(&dir) else {
@@ -72,8 +71,6 @@ fn seeks_and_steps_show_exactly_the_frame_asked_for() {
         player.step(frames);
         assert_eq!(showing(), want, "after a step of {frames}");
     }
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A re-plan that keeps the stretch under the playhead but changes the one
@@ -84,8 +81,7 @@ fn seeks_and_steps_show_exactly_the_frame_asked_for() {
 /// have changed what comes after").
 #[test]
 fn a_replanned_next_stretch_plays_its_own_footage() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-replan-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("replan");
     let need = std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_some();
     let Some(file) = numbered(&dir) else {
         assert!(!need, "no ffmpeg on PATH");
@@ -141,8 +137,6 @@ fn a_replanned_next_stretch_plays_its_own_footage() {
             break;
         }
     }
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Play from the last frame, with sound: it plays out and ends, rather than
@@ -152,8 +146,7 @@ fn a_replanned_next_stretch_plays_its_own_footage() {
 /// its last second could stay "playing" for good instead of ending.").
 #[test]
 fn play_from_the_last_frame_ends() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-end-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("end");
     let need = std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_some();
     let path = dir.join("sound.mkv");
     let made = Command::new("ffmpeg")
@@ -184,8 +177,6 @@ fn play_from_the_last_frame_ends() {
         player.duration(),
         player.running()
     );
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A video wider than a GPU texture can be plays, scaled down, rather than
@@ -194,8 +185,7 @@ fn play_from_the_last_frame_ends() {
 /// and a frame 4096 across is already more than a screen shows").
 #[test]
 fn an_oversized_video_plays_scaled_down() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-wide-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("wide");
     let need = std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_some();
     let path = dir.join("wide.mkv");
     let made = Command::new("ffmpeg")
@@ -226,6 +216,4 @@ fn an_oversized_video_plays_scaled_down() {
     assert_eq!((frame.width, frame.height), (4096, 28));
     let image = compositor.render((frame.width, frame.height), Some(&frame), None).unwrap();
     assert!(image.rgba[0] > 240 && image.rgba[1] < 16, "red, not {:?}", &image.rgba[..3]);
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -5,8 +5,7 @@
 
 mod common;
 
-use common::{Heard, ffmpeg, number, numbered, or_skip};
-use vodscribe_core::testkit::TempDir;
+use common::{Heard, TempDir, ffmpeg, number, numbered, or_skip};
 use vodscribe_player::clock::Player;
 use vodscribe_player::decode::video_starts;
 

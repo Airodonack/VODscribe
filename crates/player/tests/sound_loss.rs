@@ -8,11 +8,14 @@
 //! (Windows, as an administrator: Disable-PnpDevice / Enable-PnpDevice on the
 //! speakers' AudioEndpoint, through powershell.)
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use common::TempDir;
 use vodscribe_player::clock::{Event, Player};
 
 fn shell(command: &str) {
@@ -32,8 +35,7 @@ fn shell(command: &str) {
 fn the_time_goes_on_when_the_sound_output_goes() {
     let off = std::env::var("VODSCRIBE_SOUND_OFF").expect("VODSCRIBE_SOUND_OFF: a command taking the output away");
     let on = std::env::var("VODSCRIBE_SOUND_ON").expect("VODSCRIBE_SOUND_ON: a command bringing it back");
-    let dir = std::env::temp_dir().join(format!("vodscribe-sound-loss-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("sound-loss");
     let file = dir.join("tone.mkv");
     let made = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=160x90:r=30:d=20"])
@@ -61,7 +63,5 @@ fn the_time_goes_on_when_the_sound_output_goes() {
     shell(&on);
     let moved = after - before;
     println!("{:.1} s later the time is {after:.2} s ({moved:.2} s on)", took.elapsed().as_secs_f64());
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(moved > 3.0, "the time stood when the sound output went: {moved:.2} s in 4 s");
 }
