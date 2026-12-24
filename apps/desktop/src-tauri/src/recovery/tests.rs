@@ -10,7 +10,7 @@ use tauri::Manager;
 use vodscribe_core::Paths;
 use vodscribe_core::db::Db;
 use vodscribe_core::model::CPU_MODEL;
-use vodscribe_core::testkit::TempDir;
+use vodscribe_core::testkit::{Disk, TempDir, library};
 
 use crate::AppState;
 use crate::testkit::{Folder, TestApp, install_model};
@@ -131,6 +131,30 @@ fn problem(app: &TestApp) -> Option<String> {
     app.invoke("library_problem", json!({})).unwrap()["error"].as_str().map(str::to_string)
 }
 
+/// The app started on `folder` is on the recovery screen, which says what's
+/// `wrong`, not the library's file, and `error` of it: nothing runs on the
+/// library, and it can't be set aside.
+#[track_caller]
+fn starts_saying(folder: Folder, wrong: &str, error: &str) -> TestApp {
+    let app = TestApp::on(folder);
+    let said = app.invoke("library_problem", json!({})).unwrap();
+    assert_eq!(said["wrong"], json!(wrong), "{said}");
+    assert!(said["error"].as_str().unwrap().contains(error), "{said}");
+    assert!(app.handle().try_state::<AppState>().is_none(), "the app runs on it");
+    assert!(app.invoke("set_library_aside", json!({})).is_err(), "it can be set aside");
+    assert!(app.paths().db().is_file(), "the library was moved");
+    app
+}
+
+/// The app started again on what `app` quit on runs on its library, the VOD
+/// in it there.
+#[track_caller]
+fn starts_again(app: TestApp) {
+    let app = TestApp::on(app.quit());
+    assert_eq!(problem(&app), None);
+    assert_eq!(app.db().vods().unwrap().len(), 1);
+}
+
 /// "When the library won't open (a damaged file, say), the app still starts,
 /// on a screen that says so ... starting a new library sets the old one
 /// aside" (recovery.rs): one damaged past its first pages too, which opening
@@ -168,29 +192,45 @@ fn quit_with_its_models_away() -> (Folder, PathBuf) {
     (folder, drive)
 }
 
-/// "So too when what's wrong isn't the library's file: a folder of the app's
-/// can't be had ... The screen names what it was, and offers only to try
-/// again" (recovery.rs): the library stays where it is, and opens once the
-/// drive is back.
+/// "So too for all else that keeps the app from running on its library: the
+/// disk is full ... offers only to try again: the library is well"
+/// (recovery.rs): the start after one that ran out of room, which can't
+/// write what the start before left unfinished. There's room again, and it
+/// opens.
+#[test]
+fn a_full_disk_starts_on_the_recovery_screen_saying_so_till_theres_room() {
+    let folder = quit_with_a_vod();
+    let paths = folder.paths();
+    library::disk_is(&paths, Some(Disk::Full));
+    let app = starts_saying(folder, "full", "disk is full");
+    library::disk_is(&paths, None);
+    starts_again(app);
+}
+
+/// The same (recovery.rs: "another program is using the file"): one that
+/// writes to it for longer than the app waits (db.rs, 5 seconds).
+#[test]
+fn a_library_another_program_holds_starts_on_the_recovery_screen_till_its_let_go() {
+    let folder = quit_with_a_vod();
+    let other = Db::open_in(&folder.paths()).unwrap();
+    other.stop_writes().unwrap();
+    let app = starts_saying(folder, "busy", "locked");
+    drop(other);
+    starts_again(app);
+}
+
+/// The same (recovery.rs: "a folder of the app's is on a drive that's
+/// away"): the screen names the folder and where it leads, and once the
+/// drive is back the app opens.
 #[cfg(unix)]
 #[test]
 fn a_folder_on_a_drive_thats_away_starts_on_the_recovery_screen_till_its_back() {
     let (folder, drive) = quit_with_its_models_away();
-    let app = TestApp::on(folder);
-    let said = app.invoke("library_problem", json!({})).unwrap();
-    let error = said["error"].as_str().unwrap_or_default();
-    for path in [&app.paths().models(), &drive] {
-        let path = vodscribe_core::tools::shown(path);
-        assert!(error.contains(&path), "{path} isn't named: {error}");
-    }
-    assert_eq!(said["aside"], json!(false), "it offers to set the library aside");
-    assert!(app.invoke("set_library_aside", json!({})).is_err());
-    assert!(app.paths().db().is_file(), "the library was moved");
-    assert!(app.handle().try_state::<AppState>().is_none(), "the app runs without its folder");
+    let shown = vodscribe_core::tools::shown;
+    let error = format!("{} leads to {}, which isn't there", shown(&folder.paths().models()), shown(&drive));
+    let app = starts_saying(folder, "other", &error);
     std::fs::create_dir(&drive).unwrap();
-    let app = TestApp::on(app.quit());
-    assert_eq!(problem(&app), None);
-    assert_eq!(app.db().vods().unwrap().len(), 1);
+    starts_again(app);
 }
 
 /// The window that says so opens too: the web view, which makes its files'

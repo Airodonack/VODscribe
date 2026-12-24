@@ -6,8 +6,8 @@
   Windows those are in two folders, the file in the roaming one and its
   videos and clips in the local one, so the page names both. If another app
   has one of its files open, nothing moves and the error says which, under
-  the buttons. When the library's file isn't what's wrong (`aside` false: a
-  folder's on a drive that's away, say), there's only trying again.
+  the buttons. When the library's file isn't what's wrong (`wrong`: the disk
+  is full, say), there's only trying again.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -21,7 +21,33 @@
   import { os } from "./platform";
   import { theme } from "./theme.svelte";
 
-  let { error, aside }: LibraryProblem = $props();
+  let { error, wrong }: LibraryProblem = $props();
+
+  /** What's wrong, and what to do before trying again. */
+  const SAYS = {
+    library: {
+      title: "Your library couldn't be opened",
+      lead: "VODscribe can't read the file that holds your VODs, transcripts, clips and edits.",
+      retry: "If something else had the file open, or the drive it's on was away, it may open now.",
+    },
+    full: {
+      title: "Your disk is full",
+      lead: "VODscribe needs some room on it to open your library.",
+      retry: "Free up some space first, then your library opens as it was.",
+    },
+    busy: {
+      title: "Your library is in use",
+      lead: "Another program is using the file that holds your VODs, transcripts, clips and edits.",
+      retry: "Close that program first, or wait until it's done.",
+    },
+    other: {
+      title: "Your library couldn't be opened",
+      lead: "Something VODscribe needs to open it isn't there or can't be used.",
+      retry: "If it's on a drive that was away, connect the drive first.",
+    },
+  };
+  let says = $derived(SAYS[wrong]);
+  let aside = $derived(wrong === "library");
 
   let busy = $state(false);
   let failed = $state<string | null>(null);
@@ -57,20 +83,14 @@
     <Logo size={26} tile />
     <span class="name">VODscribe</span>
   </div>
-  <h1>Your library couldn't be opened</h1>
-  <p class="muted lead">
-    {#if aside}
-      VODscribe can't read the file that holds your VODs, transcripts, clips and edits. Nothing has been deleted.
-    {:else}
-      Something VODscribe needs to open it isn't there or can't be used. Nothing has been deleted.
-    {/if}
-  </p>
+  <h1>{says.title}</h1>
+  <p class="muted lead">{says.lead} Nothing has been deleted.</p>
   <pre class="error">{error}</pre>
 
   <div class="choices">
     <div class="choice">
       <button class:primary={!aside} onclick={() => relaunch()} disabled={busy}>Try again</button>
-      <p class="muted">If something else had the file open, or the drive it's on was away, it may open now.</p>
+      <p class="muted">{says.retry}</p>
     </div>
     {#if aside}
       <div class="choice">

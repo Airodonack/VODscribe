@@ -41,11 +41,11 @@ register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 
 const { render } = await import("svelte/server");
 
-/** What the page says on `os`, as text, its spaces made single: `error`, the library what's wrong if `aside`.
- *  @param {string} os @param {string} error @param {boolean} aside */
-async function said(os, error = "file is not a database", aside = true) {
+/** What the page says on `os`, as text, its spaces made single, of `error` and what's `wrong`.
+ *  @param {string} os @param {string} error @param {string} wrong */
+async function said(os, error = "file is not a database", wrong = "library") {
   const { default: page } = await import(`./LibraryProblem.svelte?${os}`);
-  const { body } = render(page, { props: { error, aside } });
+  const { body } = render(page, { props: { error, wrong } });
   return body
     .replace(/<[^>]*>/g, "")
     .replace(/\s+/g, " ")
@@ -72,9 +72,22 @@ for (const os of ["mac", "linux"]) {
   });
 }
 
-test("with a folder away the page names it and offers only to try again", async () => {
-  const text = await said("linux", "~/models leads to /media/disk, which isn't there", false);
-  assert.match(text, /isn't there or can't be used\. Nothing has been deleted\. ~\/models leads to \/media\/disk/);
-  assert.match(text, /Try again/);
-  assert.doesNotMatch(text, /Start a new library|can't read the file/);
+test("a damaged library can be set aside for a new one", async () => {
+  const text = await said("linux");
+  assert.match(text, /can't read the file .* Nothing has been deleted\. file is not a database Try again/);
+  assert.match(text, /Start a new library/);
 });
+
+// Each with what's wrong and what to do, and never the offer to put the library aside.
+for (const [wrong, error, says] of /** @type {const} */ ([
+  ["full", "database or disk is full", /^VODscribe Your disk is full .* Try again Free up some space first/],
+  ["busy", "database is locked", /Another program is using the file .* Try again Close that program first/],
+  ["other", "~/models leads to /media/disk, which isn't there", /isn't there or can't be used\. .* connect the drive/],
+])) {
+  test(`when the library is well but ${error}, the page offers only to try again`, async () => {
+    const text = await said("linux", error, wrong);
+    assert.match(text, says);
+    assert.ok(text.includes(`Nothing has been deleted. ${error} Try again`), text);
+    assert.doesNotMatch(text, /Start a new library|can't read the file/);
+  });
+}

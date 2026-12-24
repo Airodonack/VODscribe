@@ -1373,6 +1373,46 @@ fn tidy_copies(path: &Path, max_age: std::time::Duration) {
     }
 }
 
+/// What kept a library from opening (`whats_wrong`), which says what can be
+/// done about it.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Wrong {
+    /// Its file can't be read, as a damaged one can't: a new library can take
+    /// its place (`set_aside`).
+    Library,
+    /// The disk it's on is full.
+    Full,
+    /// Another program is using it.
+    Busy,
+    /// Something else, the library itself being well: it may only be read,
+    /// say, or a folder can't be had.
+    Other,
+}
+
+/// What `e`, met opening the library `paths` lays out, says is wrong.
+pub fn whats_wrong(e: &anyhow::Error, paths: &crate::Paths) -> Wrong {
+    use rusqlite::ErrorCode::{
+        CannotOpen, DatabaseBusy, DatabaseLocked, DiskFull, PermissionDenied, ReadOnly, SystemIoFailure,
+    };
+    if e.chain().any(|c| c.downcast_ref().is_some_and(crate::is_full)) {
+        return Wrong::Full;
+    }
+    match sqlite_code(e) {
+        Some(DiskFull) => Wrong::Full,
+        // All SQLite says of a file beside the library it had no room for.
+        Some(SystemIoFailure | CannotOpen) if paths.no_room() => Wrong::Full,
+        Some(DatabaseBusy | DatabaseLocked) => Wrong::Busy,
+        Some(ReadOnly | PermissionDenied) => Wrong::Other,
+        _ => Wrong::Library,
+    }
+}
+
+/// What SQLite said was wrong, if it's behind `e`.
+fn sqlite_code(e: &anyhow::Error) -> Option<rusqlite::ErrorCode> {
+    e.chain().find_map(|c| c.downcast_ref::<rusqlite::Error>()?.sqlite_error_code())
+}
+
 /// Moves the library that `paths` lays out out of the way, so a new one is
 /// made in its place: into a folder `library-broken-<date>` (`-2`… if
 /// taken) beside it, in the same layout, never deleted, for recovering or
@@ -2210,12 +2250,8 @@ impl Db {
     /// changed it, is no error here: the app starts all the same.
     pub fn check_list(&self) -> Result<()> {
         use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase, SystemIoFailure};
-        let damaged = |e: &anyhow::Error| {
-            let code = e.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code);
-            matches!(code, Some(DatabaseCorrupt | NotADatabase | SystemIoFailure))
-        };
         match self.listed_vods() {
-            Err(e) if damaged(&e) => Err(e),
+            Err(e) if matches!(sqlite_code(&e), Some(DatabaseCorrupt | NotADatabase | SystemIoFailure)) => Err(e),
             _ => Ok(()),
         }
     }
@@ -2693,6 +2729,9 @@ impl Db {
         if !self.conn.is_autocommit() {
             return f(self);
         }
+        // A test's disk may be full (`Disk::Full`).
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::library::room_to_write(&self.files)?;
         let tx = self.conn.unchecked_transaction()?;
         self.revised.borrow_mut().clear();
         let out = f(self)?;

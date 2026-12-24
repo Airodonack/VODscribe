@@ -153,7 +153,7 @@ pub fn flushed(paths: &Paths) -> anyhow::Result<()> {
     match disk {
         Some(Disk::Busy(gate)) => gate.wait(),
         Some(Disk::Failing) => anyhow::bail!("the disk is failing"),
-        None => {}
+        Some(Disk::Full) | None => {}
     }
     for (_, kept) in flushed_ones().iter().filter(|(db, _)| *db == paths.db()) {
         copy_library(&paths.db(), kept);
@@ -169,6 +169,19 @@ pub enum Disk {
     Busy(Gate),
     /// Each fails.
     Failing,
+    /// They go through, but nothing more can be written (`Db::atomically`).
+    Full,
+}
+
+/// An error, SQLite's own, if the disk the library `paths` lays out is on is
+/// full (`Disk::Full`).
+pub(crate) fn room_to_write(paths: &Paths) -> rusqlite::Result<()> {
+    let full = disks().iter().any(|(db, disk)| *db == paths.db() && matches!(disk, Disk::Full));
+    if !full {
+        return Ok(());
+    }
+    let said = "database or disk is full".to_string();
+    Err(rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_FULL), Some(said)))
 }
 
 /// The libraries whose disk isn't well (`disk_is`).

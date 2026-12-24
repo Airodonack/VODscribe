@@ -72,7 +72,7 @@ assert_eq!(media.cut_from.unwrap().0, vod.source_path.unwrap());
 - `takes_no_hard_links()` puts the library on a disk without hard links, as exFAT is.
 - `holds_copies(&gate)` holds a pasted clip's copy of its file at the gate once it's written, as a slow disk would.
 - `PowerCut::coming(&app.paths())`, then `cut.strikes()` once the app was killed or has quit, before `TestApp::on(folder)`: a power cut, which undoes what the library was told since it was last flushed (`db::flush`) and leaves the files as they are. `cut.reaches(&file)`, before it strikes, empties a file made meanwhile, unless the app flushed it (`db::flush_file`).
-- `library::disk_is(&app.paths(), Some(Disk::Busy(gate)))` holds the library's flushes to the disk (`db::flush`) at the gate, as a busy disk would, and `Some(Disk::Failing)` fails them; `None` is a well disk again.
+- `library::disk_is(&app.paths(), Some(Disk::Busy(gate)))` holds the library's flushes to the disk (`db::flush`) at the gate, as a busy disk would, and `Some(Disk::Failing)` fails them; on `Some(Disk::Full)` the library's transactions fail instead, as with no room left. `None` is a well disk again.
 - `folder.holds_worker_start(&gate)`, before `TestApp::on(folder)`: that start's transcription waits at the gate while the other queues take up what was left, as on a busy start.
 - `holds_cut_ends(&gate)` holds a clip's cut at the gate once its encode is over, before the library records it: the moment a clip is made just as it's canceled.
 - `holds_removals(&gate)` holds each Remove of a VOD before the VOD is taken out of the list; `holds_removed(&gate)` once it has been, before what was asked of it is ended and the page is told.

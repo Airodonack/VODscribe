@@ -27,7 +27,7 @@
 
 {#await asked then [problem, newer]}
   {#if problem}
-    <LibraryProblem error={problem.error} aside={problem.aside} />
+    <LibraryProblem error={problem.error} wrong={problem.wrong} />
   {:else if newer}
     <NewerLibrary copy={newer.copy} from={newer.from} />
   {:else}

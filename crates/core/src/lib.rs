@@ -568,6 +568,15 @@ impl Paths {
         self.ensure()
     }
 
+    /// Whether the disk the library is on is full: tried, by writing a little
+    /// beside it.
+    pub(crate) fn no_room(&self) -> bool {
+        let file = self.root.join("room.tmp");
+        let written = fresh::write(&file, vec![0; 1 << 20]);
+        let _ = fresh::remove(&file);
+        written.is_err_and(|e| is_full(&e))
+    }
+
     /// Makes the folders the app always needs. An error names the one that
     /// can't be had.
     pub fn ensure(&self) -> std::io::Result<()> {
@@ -582,6 +591,12 @@ impl Paths {
         }
         Ok(())
     }
+}
+
+/// Whether `e` is that there's no room: on the disk, or in what the user may
+/// have of it.
+fn is_full(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded)
 }
 
 /// `e`, which kept folder `dir` from being made or made private, naming it.

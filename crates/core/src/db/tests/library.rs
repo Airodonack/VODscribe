@@ -2,6 +2,31 @@
 
 use super::*;
 
+/// What kept a library from opening is told apart by what can be done about
+/// it (db.rs `whats_wrong`): only for a file that can't be read is a new
+/// library the way out, not on a full disk, or while another program uses it.
+#[test]
+fn what_kept_a_library_from_opening_is_told_apart() {
+    use rusqlite::ffi;
+    let dir = crate::TempDir::new("whats-wrong");
+    let paths = crate::Paths::new(dir.join("data"));
+    paths.ensure().unwrap();
+    let met = |e: anyhow::Error| whats_wrong(&e.context("open the library"), &paths);
+    for (code, wrong) in [
+        (ffi::SQLITE_CORRUPT, Wrong::Library),
+        (ffi::SQLITE_NOTADB, Wrong::Library),
+        // The disk failing, with room on it.
+        (ffi::SQLITE_IOERR, Wrong::Library),
+        (ffi::SQLITE_FULL, Wrong::Full),
+        (ffi::SQLITE_BUSY, Wrong::Busy),
+        (ffi::SQLITE_READONLY, Wrong::Other),
+    ] {
+        assert_eq!(met(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None).into()), wrong, "SQLite's {code}");
+    }
+    assert_eq!(met(std::io::Error::from(std::io::ErrorKind::StorageFull).into()), Wrong::Full);
+    assert_eq!(std::fs::read_dir(&paths.root).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count(), 0);
+}
+
 #[test]
 fn a_broken_library_is_set_aside_not_deleted() {
     let dir = crate::TempDir::new("set-aside");

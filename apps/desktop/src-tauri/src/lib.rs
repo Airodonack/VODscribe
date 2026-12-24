@@ -48,6 +48,7 @@ use std::sync::Mutex;
 
 use anyhow::Context;
 use tauri::Manager;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use vodscribe_core::db::Db;
 use vodscribe_core::{Paths, model};
 
@@ -213,7 +214,7 @@ fn emit_vod(app: &AppHandle, db: &Db, id: i64) -> CmdResult<()> {
 /// choices kept read, its folders made, the models an upgrade left dropped,
 /// then the library opened and its files settled. None if it won't open, or
 /// is marked for a newer version, or the folders can't be had (one is a link
-/// to a drive that's away): the window opens on a screen that says so
+/// to a drive that's away): the window opens on a screen that says why
 /// (recovery.rs) instead of the app failing to start. The tests' app starts
 /// with it too (testkit.rs), on any library.
 fn open_at_start(app: &AppHandle, paths: &Paths) -> Option<Db> {
@@ -231,7 +232,7 @@ fn open_at_start(app: &AppHandle, paths: &Paths) -> Option<Db> {
     }
     if let Err(e) = paths.ensure() {
         eprintln!("The app's folders couldn't be had: {e}");
-        app.manage(recovery::Problem::no_folders(e.to_string(), paths.db()));
+        app.manage(recovery::Problem::no_folders(&e.into(), paths));
         return None;
     }
     // Upgrades: drop models this version no longer uses.
@@ -270,7 +271,7 @@ fn open_to_run(paths: &Paths) -> anyhow::Result<Db> {
 /// says why.
 fn will_not_open(app: &AppHandle, paths: &Paths, e: &anyhow::Error) -> Option<Db> {
     eprintln!("The library couldn't be opened: {e:#}");
-    app.manage(recovery::Problem::new(format!("{e:#}"), paths.clone()));
+    app.manage(recovery::Problem::new(e, paths));
     None
 }
 
@@ -301,16 +302,15 @@ fn start_library(app: &mut tauri::App<Rt>, paths: Paths, db: Db) {
 /// on it too (testkit.rs), so it starts as the app does.
 fn open_library(app: &AppHandle, paths: Paths, db: Db) -> Option<std::sync::mpsc::Receiver<i64>> {
     let sections = tidy_at_start(&paths, &db);
-    let file = paths.db();
-    match manage_library(app, paths, db) {
+    match manage_library(app, paths.clone(), db) {
         Ok(chat_rx) => {
-            app.manage(recovery::Problem::none(file));
+            app.manage(recovery::Problem::none(paths.db()));
             start_queues(app, &sections);
             Some(chat_rx)
         }
         Err(e) => {
             eprintln!("The app couldn't start on the library: {e:#}");
-            app.manage(recovery::Problem::cannot_run(format!("{e:#}"), file));
+            app.manage(recovery::Problem::cannot_run(&e, &paths));
             None
         }
     }
@@ -449,6 +449,31 @@ fn not_started(state: tauri::State<'_, AppState>) -> Vec<&'static str> {
     state.not_started.lock().unwrap().clone()
 }
 
+/// The app's setup, `start`, with the reason said if it fails: an error out
+/// of a setup ends the app without a word. A library that won't open isn't
+/// one, as its window says why (recovery.rs); this is for when there's no
+/// window to say it in, so in a message of the system's. The app ends once
+/// it's read.
+fn or_say_why(
+    start: impl FnOnce(&mut tauri::App<Rt>) -> Result<(), Box<dyn std::error::Error>> + Send + 'static,
+) -> impl FnOnce(&mut tauri::App<Rt>) -> Result<(), Box<dyn std::error::Error>> + Send + 'static {
+    move |app| {
+        if let Err(e) = start(app) {
+            eprintln!("VODscribe couldn't start: {e}");
+            let handle = app.handle().clone();
+            app.dialog()
+                .message(format!(
+                    "Its window couldn't be opened: {e}\n\nNothing has been deleted. Restart your computer and try \
+                     again. If this keeps happening, tell us at vodscribe.com/support."
+                ))
+                .title("VODscribe couldn't start")
+                .kind(MessageDialogKind::Error)
+                .show(move |_| exit(&handle, 1));
+        }
+        Ok(())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::<Rt>::new()
@@ -467,7 +492,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .setup(|app| {
+        .setup(or_say_why(|app| {
             // On Windows the data dir roams, so downloads go in the local one.
             let mut paths = Paths::split(app.path().app_data_dir()?, app.path().app_local_data_dir()?);
             // Where 0.7.1 made clips; without a Videos folder it made them in
@@ -536,7 +561,9 @@ pub fn run() {
             let main = builder.build()?;
             erase::clear_web(app.handle(), || main.clear_all_browsing_data());
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            receive::take_drops(&main)?;
+            if let Err(e) = receive::take_drops(&main) {
+                eprintln!("The window can't take dropped files: {e}");
+            }
             #[cfg(feature = "e2e")]
             e2e::start(app.handle());
             app.manage(screen::Screen::default());
@@ -573,7 +600,7 @@ pub fn run() {
                 }
             });
             Ok(())
-        })
+        }))
         .invoke_handler(commands())
         .build(context())
         .expect("error while building tauri application")

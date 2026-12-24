@@ -63,7 +63,7 @@ The commands the page calls, the queues that do the work, and the native parts o
 - [`job_list`](job_list): the list of jobs' tests.
 - [`jobs`](jobs): the job queue's tests.
 - [`player`](player): the player commands' tests.
-- [`recovery`](recovery): setting a library aside, and the next start; a folder away; one that needs a newer version.
+- [`recovery`](recovery): setting a library aside, and the next start; a full disk; a library in use; a folder away; one that needs a newer version.
 - [`erase`](erase): deleting everything, and the next start.
 - [`drag_source`](drag_source): dragging clips out before they're made.
 - [`drop_target`](drop_target): taking drops on Windows, macOS and Linux, virtual files and file promises included.
