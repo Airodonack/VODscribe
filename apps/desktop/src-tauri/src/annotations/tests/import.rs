@@ -243,6 +243,30 @@ fn after_an_import_undo_puts_back_nothing_from_before_it() {
     assert_eq!(texts, ["Start", "Middle", "Mine"]);
 }
 
+/// app history.rs `forget_marks` ("what the steps did to its clip bar can still be undone and redone"):
+/// clips deleted before an import come back with undo after it, the marks staying as the import left them.
+#[test]
+fn after_an_import_undo_still_brings_back_the_vods_clips() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "a1undo00002", "A stream", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let mark = json!({ "vodId": vod.id, "time": 30.0, "kind": "chapter", "text": "Mine" });
+    app.invoke("add_mark", mark).unwrap();
+    app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
+    imported(&app, &vodscription("a1undo00002", "Middle"), None);
+    let step = |way: &str| {
+        let done = app.invoke(way, json!({ "view": { "kind": "vod", "id": vod.id } })).unwrap();
+        done["label"].as_str().map(String::from)
+    };
+    let pills = || app.clips(vod.id).into_iter().filter(|c| c.shown).map(|c| c.id).collect::<Vec<_>>();
+    assert_eq!((step("undo").as_deref(), pills()), (Some("Clip deleted"), vec![clip.id]));
+    assert_eq!((step("undo").as_deref(), pills()), (Some("Clip added"), vec![]), "the chapter's step was left");
+    assert_eq!(step("undo"), None);
+    assert_eq!((step("redo").as_deref(), pills()), (Some("Clip added"), vec![clip.id]));
+    let texts: Vec<_> = marks(&app, vod.id).into_iter().map(|(_, text, _)| text).collect();
+    assert_eq!(texts, ["Start", "Middle", "Mine"]);
+}
+
 /// app annotations.rs `fetch_annotations` ("Fetches VOD `vod_id`'s published annotations and imports them:
 /// its transcript and the marks the last import brought are replaced, the user's own marks stay");
 /// CHANGELOG.md, 0.7.0: "Adding a VOD offers its annotations." ("Use brings in its transcript, chapters,

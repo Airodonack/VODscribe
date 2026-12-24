@@ -125,9 +125,9 @@ fn a_move_of_an_imported_mark_redone_is_the_users_and_the_next_import_leaves_it(
 
 /// What was undone before an import can't be redone after it (app
 /// annotations.rs `import`: "Undo there would put marks back from before the
-/// import, beside a transcript it doesn't bring back"; history.rs `forget`:
-/// "Forgets `doc`'s history"). Undo after it is annotations/tests/import.rs
-/// `after_an_import_undo_puts_back_nothing_from_before_it`.
+/// import, beside a transcript it doesn't bring back"; history.rs
+/// `forget_marks`: "no step of its puts marks back any more"). Undo after it is
+/// annotations/tests/import.rs `after_an_import_undo_puts_back_nothing_from_before_it`.
 #[test]
 fn after_an_import_redo_puts_back_nothing_from_before_it() {
     let app = TestApp::new();

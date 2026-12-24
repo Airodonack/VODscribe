@@ -17,7 +17,6 @@ use vodscribe_core::db::Vod;
 use vodscribe_core::settings::Settings;
 
 use crate::AppHandle;
-use crate::history::Doc;
 use crate::{AppState, CmdResult, emit_vod, err};
 
 #[derive(Serialize)]
@@ -81,8 +80,8 @@ async fn import(
     .map_err(err)?;
     let state = app.state::<AppState>();
     // Undo there would put marks back from before the import, beside a
-    // transcript it doesn't bring back.
-    state.history.forget(Doc::Vod(vod.id));
+    // transcript it doesn't bring back; its clips are as they were.
+    state.history.forget_marks(vod.id);
     if brings_chat {
         // A fetch of the site's chat under way has nothing left to do: it can't
         // write over the one imported (`LibraryChat`).

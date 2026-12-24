@@ -306,6 +306,26 @@ impl History {
         }
     }
 
+    /// VOD `vod`'s marks were replaced from outside its history (an import):
+    /// no step of its puts marks back any more; what the steps did to its
+    /// clip bar can still be undone and redone.
+    pub(crate) fn forget_marks(&self, vod: i64) {
+        let doc = Doc::Vod(vod);
+        let mut s = self.0.lock().unwrap();
+        let Stacks { undo, redo, .. } = &mut *s;
+        for steps in [undo.get_mut(&doc), redo.get_mut(&doc)].into_iter().flatten() {
+            steps.retain_mut(|step| {
+                for side in [&mut step.before, &mut step.after] {
+                    if let Snapshot::Vod { marks, .. } = side {
+                        marks.clear();
+                    }
+                }
+                step.cleared.clear();
+                step.before != step.after
+            });
+        }
+    }
+
     /// Takes the newest change to step back (`undo`) or forward from `stacks`,
     /// as seen from `view`: its document's own, or one made from it to another
     /// whose newest change it is.

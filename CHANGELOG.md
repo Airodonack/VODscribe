@@ -152,6 +152,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Pasted edits have their latest changes. An edit changed since it was rendered, copied in the library and pasted on a clip bar, became a clip of its old video.
   - Quick undos take the right change. Ctrl+Z (⌘Z) pressed just after a clip was made, renamed or deleted could undo the change before it.
   - Undo acts on what's shown. With another VOD's search result playing, Ctrl+Z (⌘Z) changed the VOD open before it.
+  - VODscriptions keep your clips' undo. Bringing one in emptied its VOD's whole undo, so a clip deleted just before couldn't be had back.
   - Redo outlasts a clip's deleted file. Deleting a clip's file outside VODscribe, in a file manager say, also emptied what could be redone.
   - Full screen's selection keys stay there. With the pointer on the left, Ctrl+A (⌘A) selected the whole library behind the player.
   - Ctrl+X leaves hidden edits alone. With a search's results over an edit, it (⌘X on a Mac) cut what was selected behind them.
