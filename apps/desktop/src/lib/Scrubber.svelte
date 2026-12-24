@@ -759,7 +759,8 @@
 
   function onWheel(e: WheelEvent) {
     e.preventDefault();
-    const sideways = e.shiftKey ? e.deltaY : e.deltaX;
+    // With Shift, a Mac sends a mouse's wheel as sideways already.
+    const sideways = e.shiftKey ? e.deltaY || e.deltaX : e.deltaX;
     if (Math.abs(sideways) > Math.abs(e.shiftKey ? 0 : e.deltaY)) {
       follow = false;
       setView(viewStart + (sideways / width) * span);

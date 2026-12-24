@@ -21,6 +21,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Paused seeks show the new time. Moving the playhead of a paused video could leave the time by Play at the frame before, or take it back there for a moment on a busy computer.
   - The new last frame is right. Dragging a piece's end in the editor could show the frame after it, the first one cut away.
   - Stretches carry over a site's player. Alt-dragged (Option-dragged on a Mac) from the timeline of a YouTube, Twitch or Kick VOD, a stretch stopped where the pointer met the player.
+  - Shift and the wheel pan on a Mac. Over the timeline zoomed in, a mouse's wheel turned with Shift held did nothing.
   - Timeline drags no longer leap ahead. Zoomed in, a drag near the timeline's right end jumped nearly a whole view with every move, and a cut or chapter could land far from where you let go.
   - Late sound stays with its picture. Sound that starts after the picture, as in some recordings, or has a part missing was heard early from there on, until the next seek.
   - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.
