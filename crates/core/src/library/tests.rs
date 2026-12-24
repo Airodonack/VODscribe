@@ -719,6 +719,53 @@ fn a_file_found_nowhere_in_a_library_under_a_link_is_forgotten_in_both_columns()
     assert_eq!(old_column(&paths, "vods", "media_path", vod), None, "0.7.1's column too");
 }
 
+/// A kept video whose folder is a link to a disk that's away, or can't be
+/// looked in, isn't known to be gone: its row is left as it was, and it's put
+/// in its place by a start that can look there (`library.rs`'s module doc).
+/// (A folder that is a link, its disk there, is the user's, and isn't taken
+/// from: nor is the row forgotten then.)
+#[cfg(unix)]
+#[test]
+fn a_file_whose_folder_cannot_be_looked_in_is_not_forgotten() {
+    use std::os::unix::fs::PermissionsExt;
+    for away in [true, false] {
+        let (root, paths) = new_library("settle-away");
+        let vod = as_071(&paths, |db| vod_in(db, "v"));
+        let (media, elsewhere) = (paths.media(), root.join("disk/media"));
+        let video = media.join(format!("A talk [{vod:06}].mp4"));
+        write(&video, b"video");
+        let sql = "UPDATE vods SET media_path = ?2 WHERE id = ?1";
+        let recorded = video.to_string_lossy();
+        rusqlite::Connection::open(paths.db()).unwrap().execute(sql, params![vod, recorded]).unwrap();
+        let mode = |mode| fs::set_permissions(&media, fs::Permissions::from_mode(mode)).unwrap();
+        if away {
+            fs::create_dir_all(root.join("disk")).unwrap();
+            fs::rename(&media, root.join("away")).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &media).unwrap();
+        } else {
+            mode(0o000);
+        }
+        let db = Db::open_in(&paths).unwrap();
+        let settled_then = settle(&db);
+        if !away {
+            mode(0o755);
+        }
+        settled_then.unwrap();
+        assert_eq!(
+            old_column(&paths, "vods", "media_path", vod).as_deref(),
+            Some(&*recorded),
+            "forgotten (away: {away})"
+        );
+        if away {
+            fs::remove_file(&media).unwrap();
+            fs::rename(root.join("away"), &media).unwrap();
+        }
+        let db = settled(db);
+        assert_eq!(db.media_path(vod).unwrap(), Some(crate::db::shown(&paths.source_video(vod, "mp4"))));
+        assert_eq!(text(paths.source_video(vod, "mp4")), "video");
+    }
+}
+
 /// settle takes files only from the library's own folders and 0.7.1's
 /// clip folder: a row naming another file of the user's, or a network
 /// path (never looked at), is left as it was, the file where it is

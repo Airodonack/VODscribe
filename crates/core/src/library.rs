@@ -37,7 +37,9 @@
 //!   one of these folders, it isn't one of its name in another.
 //! - Nowhere, the row forgets it, as the app does a file gone missing; a
 //!   clip's or an edit's row is left as it was, so the app sees its file
-//!   gone, as before 0.7.2 (`forget_gone_clips`).
+//!   gone, as before 0.7.2 (`forget_gone_clips`). Not known to be gone (its
+//!   folder can't be looked in, or is a link to a disk that's away), its row
+//!   is left as it was, for a start that can.
 //!
 //! Whose a file is, its row says, not its name: a name the library gives is
 //! that id's alone, so clip 5's `5.mp4` is never taken for an edit titled
@@ -70,8 +72,8 @@ enum Placed {
     There,
     /// It wasn't anywhere.
     Gone,
-    /// It stays where the row says: not a folder files are taken from, or
-    /// in 0.7.1's clip folder on another disk.
+    /// It stays where the row says: not a folder files are taken from, in
+    /// 0.7.1's clip folder on another disk, or not known to be gone.
     Kept,
     /// It stays where it is: the file where it goes isn't known to be its row's.
     Taken,
@@ -322,7 +324,7 @@ fn place(old: &Path, folder: &Path, to: &Path, own: bool, library: &Path, clips:
         return Ok(if to.is_file() {
             // Moved before, the row not yet changed (a crash between the two).
             Placed::There
-        } else if in_library || in_clips {
+        } else if (in_library || in_clips) && is_gone(old) {
             Placed::Gone
         } else {
             Placed::Kept
@@ -356,6 +358,19 @@ fn place(old: &Path, folder: &Path, to: &Path, own: bool, library: &Path, clips:
     }
     std::fs::rename(&part, to)?;
     Ok(Placed::There)
+}
+
+/// Whether `file` is known not to be there: the nearest folder of it that is
+/// there can be looked in, and is no link to one that isn't.
+fn is_gone(file: &Path) -> bool {
+    for at in file.ancestors() {
+        match std::fs::symlink_metadata(at) {
+            Ok(_) => return std::fs::metadata(at).is_ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Whether `file` is named as the library names its files, for an id
