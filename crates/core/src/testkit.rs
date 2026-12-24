@@ -31,6 +31,7 @@ pub mod library;
 pub mod media;
 pub mod net;
 pub mod nvidia_smi;
+pub mod pipe;
 pub mod real;
 pub mod sites;
 pub mod tools;

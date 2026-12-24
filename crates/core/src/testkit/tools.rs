@@ -16,7 +16,7 @@
 //! a test's quit stops only its own (`stop_tracked_in`).
 
 use std::ffi::OsString;
-use std::io::{PipeReader, PipeWriter, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +24,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use super::pipe::{PipeReader, PipeWriter, pipe};
 use crate::tools::{Child, Running, Tracked};
 
 /// What a fake does when it's run: given the run, returns its exit code.
@@ -508,9 +509,9 @@ pub(crate) fn spawn(cmd: &mut Command) -> Option<std::io::Result<Child>> {
 }
 
 fn start(cmd: &Command, (answer, ended): (Arc<Answer>, Arc<AtomicBool>)) -> std::io::Result<Child> {
-    let (stdin_read, stdin_write) = std::io::pipe()?;
-    let (stdout_read, stdout_write) = std::io::pipe()?;
-    let (stderr_read, stderr_write) = std::io::pipe()?;
+    let (stdin_read, stdin_write) = pipe();
+    let (stdout_read, stdout_write) = pipe();
+    let (stderr_read, stderr_write) = pipe();
     let stop = Arc::new(Stop::default());
     let mut run = Run {
         args: cmd.get_args().map(|a| a.to_os_string()).collect(),
@@ -525,7 +526,7 @@ fn start(cmd: &Command, (answer, ended): (Arc<Answer>, Arc<AtomicBool>)) -> std:
     let thread = std::thread::Builder::new()
         .name(format!("fake {}", name.unwrap_or_default()))
         .spawn(move || answer(&mut run))?;
-    *stop.outputs.lock().unwrap() = vec![stdout_read.try_clone()?, stderr_read.try_clone()?];
+    *stop.outputs.lock().unwrap() = vec![stdout_read.clone(), stderr_read.clone()];
     let works_in = std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(PathBuf::from).collect();
     let process = Fakery { thread: Some(thread), stop, status: None, works_in };
     Ok(Child::new(

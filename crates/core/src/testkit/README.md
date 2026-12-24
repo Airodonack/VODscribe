@@ -3,6 +3,7 @@
 Fakes for what's outside the app, and helpers to set up a library, so a unit or integration test does no slow I/O and decides the order things happen in. The app's own kit, `apps/desktop/src-tauri/src/testkit.rs`, runs the whole app on them.
 
 - `tools.rs`: programs faked in this process, keyed by their path; `Gate`, a point a fake waits at; the points of the library's own code a test holds (`hold_at`); the runs the app tracks for its quit to stop, by the folder they work in (`stop_tracked_in`); the PATH a test gives the app (`path_for`); and how long a program may go without answering (`limit_for`).
+- `pipe.rs`: the pipes between a fake program and the app, which hold as much on every system.
 - `ffmpeg.rs`: a fake ffmpeg: details, cuts and renders with progress, stills, the player's and the storyboards' decoding, and its failures.
 - `yt_dlp.rs`: a fake yt-dlp: a VOD's details, its downloads and its chat replay, as the site serves them, and its version.
 - `nvidia_smi.rs`: a fake `nvidia-smi`: the graphics card the computer has, or none, or a driver that hangs.

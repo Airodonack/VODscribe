@@ -682,6 +682,51 @@ fn a_fake_stuck_writing_ends_when_stopped() {
     drop(stdout);
 }
 
+/// So does one whose output the app lets go of without stopping it: its
+/// write fails, as a program's does.
+#[test]
+fn a_fake_stuck_writing_ends_when_its_output_is_let_go_of() {
+    let dir = TempDir::new("kit-let-go");
+    let fake = super::tools::fake(dir.join("bin/chatty"), |run| {
+        run.out_bytes(&vec![b'x'; 1 << 20]);
+        0
+    });
+    let mut child = tools::spawn(&mut tools::command(fake.path())).unwrap();
+    std::io::Read::read_exact(&mut child.stdout.take().unwrap(), &mut [0u8]).unwrap();
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || done.send(child.wait().unwrap().success()).unwrap());
+    assert_eq!(ended.recv_timeout(std::time::Duration::from_secs(5)), Ok(true), "ended, not hung");
+}
+
+/// A fake writes 64 KB to each of its outputs before the app reads any of
+/// it, on every system and however many pipes its user has (testkit/pipe.rs:
+/// "each holds 64 KB"), and the app then reads all it wrote.
+#[test]
+fn a_fake_writes_64_kb_before_any_is_read() {
+    let dir = TempDir::new("kit-unread");
+    let first: Vec<u8> = (0..1 << 16).map(|n| (n % 251) as u8).collect();
+    let (written, bytes) = (Gate::new(), first.clone());
+    let gate = written.clone();
+    let fake = super::tools::fake(dir.join("bin/ahead"), move |run| {
+        run.out_bytes(&bytes);
+        run.err(&"e".repeat(1 << 16));
+        if !run.hold(&gate) {
+            return 255;
+        }
+        run.out("the rest");
+        0
+    });
+    let mut child = tools::spawn(&mut tools::command(fake.path())).unwrap();
+    written.reached();
+    written.open();
+    let errors = tools::drain(child.stderr.take().unwrap());
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut child.stdout.take().unwrap(), &mut out).unwrap();
+    assert!(out == [first.as_slice(), b"the rest"].concat(), "{} bytes", out.len());
+    assert_eq!(errors.join().unwrap().len(), 1 << 16);
+    assert!(child.wait().unwrap().success());
+}
+
 /// A fake dropped takes back only its own answer: a newer fake at the same
 /// path still answers.
 #[test]
