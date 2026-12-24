@@ -102,6 +102,14 @@ pub(crate) fn missing(app: &AppHandle, db: &Db, pieces: &[EditPiece]) -> Vec<(i6
     pieces.iter().filter(|p| !p.hole && !all_here(&cover, p)).map(|p| (p.vod_id, p.start, p.end)).collect()
 }
 
+/// Whether edit `id` still wants `ask`, a stretch that didn't come: not if
+/// its VOD was removed with its video meanwhile, which leaves a hole there.
+fn still_missing(app: &AppHandle, id: i64, ask: &(i64, f64, f64)) -> Result<bool> {
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    Ok(missing(app, &db, &pieces(app, &db, id)?).contains(ask))
+}
+
 /// Settles clip `id` of a clip bar where it needn't be made, or can't be;
 /// false if it's to be made (or is a listed edit).
 ///
@@ -244,7 +252,12 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
             let Some(ask) = lacks else { break (db, pieces) };
             drop(db);
             let (vod_id, start, end) = ask;
-            crate::footage::ensure(app, vod_id, start, end, stop, &|_| {}).inspect_err(|_| unfetched = true)?;
+            if let Err(e) = crate::footage::ensure(app, vod_id, start, end, stop, &|_| {})
+                && (vodscribe_core::is_canceled(&e) || still_missing(app, id, &ask)?)
+            {
+                unfetched = true;
+                return Err(e);
+            }
             fetched.push(ask);
         };
         let edit = db.edit(id, made_now(app))?.context("That edit is gone.")?;

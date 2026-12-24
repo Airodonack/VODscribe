@@ -254,6 +254,30 @@ fn an_edit_renders_a_piece_of_a_vod_deleted_anyway_black_and_silent() {
     }
 }
 
+/// A VOD deleted anyway while an edit's render downloads its piece leaves
+/// that piece black in the video being made, as in one started after
+/// (CHANGELOG.md, 0.5.0: "or delete it anyway, leaving gaps in the edits";
+/// edits.rs `still_missing`: "not if its VOD was removed with its video
+/// meanwhile, which leaves a hole there").
+#[test]
+fn an_edit_being_rendered_as_its_vod_is_deleted_anyway_is_still_rendered() {
+    let app = TestApp::new();
+    let stays = app.add_video_file("Day 3.mp4", 60.0);
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(stays.id, 10.0, 20.0), (vod.id, 40.0, 47.0)]);
+    let downloading = Gate::new();
+    app.yt_dlp.holds(&downloading);
+    render(&app, edit);
+    downloading.reached();
+    let removed = app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true, "anyway": true }));
+    assert_eq!(removed, Ok(Value::Null), "not removed");
+    eventually("the VOD gone", || app.db().is_gone(vod.id).unwrap());
+    downloading.open();
+    assert!(rendered(&app, edit).is_file());
+    let asked = last_render(&app).join(" ");
+    assert!(asked.contains("color=c=black:s=1920x1080:r=30:d=7.000000"), "no hole in {asked}");
+}
+
 /// An edit with a piece of a VOD deleted anyway plays that piece black, and
 /// plays on into the next (player crate clock.rs `waits_for_footage`: "rather
 /// than passing it in black (an edit)"; vods.rs `delete_vod`: "the pieces

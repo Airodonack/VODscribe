@@ -419,6 +419,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Dragged stretches keep their edit's chapters. One picked in an edit and dropped on another brought the VOD's chapters and highlights, not the edit's.
   - Rendered edits stay rendered. One whose VOD was removed with its video showed as changed since, though it plays the same.
   - Renders missing a video say so. An edit rendered while a video file was missing, black there, still showed as rendered once the file was back.
+  - Removing VODs no longer fails renders. An edit being rendered failed when a VOD it uses was removed with its video; now it has a gap there.
   - Removing keeps a stretch two edits share. Remove and delete the video failed, removing nothing, when two edits used the same moments of a VOD.
   - Chat's emotes show on full disks. Those that couldn't be saved were left out.
   - Escape in Remove keeps the VOD. When the stretches edits use couldn't be kept, it was removed all the same.
