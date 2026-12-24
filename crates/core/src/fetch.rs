@@ -275,9 +275,9 @@ fn ffmpeg_reading_files() -> String {
     )
 }
 
-/// ffmpeg's arguments for a stream it reads from a site: over https only (no
-/// local files, nor plain http), and only the formats and codecs the app
-/// reads anyway, HLS playlists among them.
+/// ffmpeg's arguments for a stream it reads from a site: over https only
+/// (`section_protocols`; no local files, nor plain http), and only the
+/// formats and codecs the app reads anyway, HLS playlists among them.
 fn ffmpeg_reading_links() -> String {
     format!(
         "ffmpeg_i:-protocol_whitelist {} -format_whitelist {},hls -codec_whitelist {},{}",
@@ -319,12 +319,14 @@ const RETRY_SLEEP: [&str; 2] = ["--retry-sleep", "http:exp=1:10"];
 /// The message when yt-dlp is needed and missing.
 pub const NO_YT_DLP: &str = "The video downloader isn't installed yet.";
 
-/// What ffmpeg may read a section's stream over: https, and `httpproxy`, its
-/// own protocol for that behind a `proxy`, the computer's `http_proxy` (the
-/// one variable ffmpeg looks at, whatever the link). Only there: a playlist
-/// can name that protocol too, and with it any host on the local network.
+/// What ffmpeg may read a section's stream over: https, `crypto`, which it
+/// reads pieces encrypted with a key through (AES-128 HLS), over https too,
+/// and `httpproxy`, its own protocol for https behind a `proxy`, the
+/// computer's `http_proxy` (the one variable ffmpeg looks at, whatever the
+/// link). That only there: a playlist can name it too, and with it any host
+/// on the local network.
 fn section_protocols(proxy: Option<&std::ffi::OsStr>) -> &'static str {
-    if proxy.is_some_and(|proxy| !proxy.is_empty()) { "https,tls,tcp,httpproxy" } else { "https,tls,tcp" }
+    if proxy.is_some_and(|proxy| !proxy.is_empty()) { "https,tls,tcp,crypto,httpproxy" } else { "https,tls,tcp,crypto" }
 }
 
 /// Downloads what's `wanted`, reporting a 0..1 fraction. Returns the path of

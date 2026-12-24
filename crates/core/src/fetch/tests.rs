@@ -600,13 +600,13 @@ fn a_download_refused_again_is_reported_as_refused() {
 
 /// Behind a proxy, ffmpeg reaches a section's https stream with a protocol of
 /// its own, which it's allowed there and nowhere else: without it no section
-/// downloaded at all (fetch.rs `section_protocols`: "Only there: a playlist can
-/// name that protocol too").
+/// downloaded at all (fetch.rs `section_protocols`: "That only there: a
+/// playlist can name it too").
 #[test]
 fn a_section_is_read_through_a_proxy_only_where_there_is_one() {
-    assert_eq!(section_protocols(Some("http://proxy.example:3128".as_ref())), "https,tls,tcp,httpproxy");
-    assert_eq!(section_protocols(Some("".as_ref())), "https,tls,tcp");
-    assert_eq!(section_protocols(None), "https,tls,tcp");
+    assert_eq!(section_protocols(Some("http://proxy.example:3128".as_ref())), "https,tls,tcp,crypto,httpproxy");
+    assert_eq!(section_protocols(Some("".as_ref())), "https,tls,tcp,crypto");
+    assert_eq!(section_protocols(None), "https,tls,tcp,crypto");
 }
 
 /// A section isn't downloaded with an ffmpeg that takes any server for the
@@ -659,9 +659,10 @@ fn may_read(wanted: Wanted) -> Option<String> {
 
 /// The ffmpeg yt-dlp hands a stream to (some encrypted HLS is, though it's
 /// told to fetch HLS itself) follows a playlist to no file here and to no
-/// address over plain http, and fetches nothing at all if it checks no
-/// certificates, or for the sound alone, where it's any yt-dlp finds
-/// (fetch.rs `ffmpeg_reading_links`, `ffmpeg_reading_files`).
+/// address over plain http (`crypto` opens what it wraps by the same list).
+/// It fetches nothing at all if it checks no certificates, or for the sound
+/// alone, where it's any yt-dlp finds (fetch.rs `ffmpeg_reading_links`,
+/// `ffmpeg_reading_files`).
 #[test]
 fn the_ffmpeg_yt_dlp_downloads_with_reads_only_https() {
     let dir = TempDir::new("fetch-may-read-ffmpeg");
@@ -675,8 +676,8 @@ fn the_ffmpeg_yt_dlp_downloads_with_reads_only_https() {
         sound_only: false,
     };
     let video = Wanted::Video { selector: "b", ffmpeg: ffmpeg.path() };
-    assert_eq!(may_read(section).as_deref(), Some("https,tls,tcp"));
-    assert_eq!(may_read(video).as_deref(), Some("https,tls,tcp"));
+    assert_eq!(may_read(section).as_deref(), Some("https,tls,tcp,crypto"));
+    assert_eq!(may_read(video).as_deref(), Some("https,tls,tcp,crypto"));
     assert_eq!(may_read(Wanted::Audio).as_deref(), Some("file"));
     ffmpeg.trusts_anyone();
     assert_eq!(may_read(video).as_deref(), Some("file"));
