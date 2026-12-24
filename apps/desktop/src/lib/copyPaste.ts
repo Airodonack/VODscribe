@@ -229,11 +229,14 @@ async function pasteHere(text: string) {
       clips.answered(all, since);
       // Made beside a clip, not last: the bar's order as it is now.
       if (after !== null && pasted.clips.length) clips.reload(target);
-      snippets.set(all.map((c) => ({ kind: "clip", id: c.id })));
-      await tick();
-      document
-        .querySelector(`.clip-bar .chip[data-clip="${all[0]?.id}"]`)
-        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      // Another VOD or edit opened meanwhile: what's picked there stays.
+      if (cuts.isOf(target)) {
+        snippets.set(all.map((c) => ({ kind: "clip", id: c.id })));
+        await tick();
+        document
+          .querySelector(`.clip-bar .chip[data-clip="${all[0]?.id}"]`)
+          ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
       if (!pasted.clips.length) return void toast.show("Already on the clip bar.");
     } else if (pasted.span && cuts.isOf(target)) {
       // Selected, the playhead at its start: the next paste goes after it.

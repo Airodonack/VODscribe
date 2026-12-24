@@ -55,6 +55,18 @@ register("data:text/javascript," + encodeURIComponent(hooks));
 
 /** Lets the copy in flight answer. */
 let answer = () => {};
+/** What the paste, or the taking out, in flight waits for before it answers; null to answer at once. @type {Promise<void> | null} */
+let held = null;
+/** Holds the next answer (a paste's, a taking out's): the function lets it go, and what follows it run. */
+function hold() {
+  let go = () => {};
+  held = new Promise((done) => (go = () => done(undefined)));
+  return async () => {
+    go();
+    held = null;
+    await new Promise((r) => setTimeout(r, 0));
+  };
+}
 const fake = {
   /** The clips deleted, by each call. @type {number[][]} */
   deleted: [],
@@ -87,6 +99,7 @@ const fake = {
     /** @param {unknown[]} args */
     pasteItems: async (...args) => {
       fake.pastes.push(args);
+      await held;
       return args.at(-1) === fake.held ? fake.pasted : null;
     },
   },
@@ -159,7 +172,11 @@ const fake = {
     /** @param {unknown} view */
     took: (view) => void fake.edits.shown.push(view),
     /** @param {unknown[]} args */
-    removeFrom: async (...args) => (fake.removed.push(args), true),
+    removeFrom: async (...args) => {
+      fake.removed.push(args);
+      await held;
+      return true;
+    },
   },
   snippets: {
     /** @type {({ kind: string, id: number } | { kind: string, start: number, end: number })[]} */
@@ -169,6 +186,10 @@ const fake = {
     },
     clear() {
       this.items = [];
+    },
+    /** @param {(item: any) => boolean} still */
+    keep(still) {
+      this.items = this.items.filter(still);
     },
     /** @param {({ kind: string, id: number })[]} items */
     set(items) {
@@ -719,5 +740,39 @@ test("on the website the three keys are the browser's, and no legend shows them"
     assert.deepEqual([fake.copies, fake.pastes], [[], []]);
   } finally {
     fake.website(false);
+  }
+});
+
+/** Another document opened: its clips 7 and 8 on the clip bar, clip 7 picked. @param {{ kind: string, id: number }} doc */
+function openOther(doc) {
+  fake.clips.doc = doc;
+  fake.clips.shown = [{ id: 7 }, { id: 8 }];
+  Object.assign(fake.cuts, { doc, selection: null, selected: null });
+  Object.assign(fake.edits, {
+    openId: doc.kind === "edit" ? doc.id : null,
+    open: doc.kind === "edit" ? { id: doc.id, snippet_of: null } : null,
+  });
+  fake.snippets.items = [{ kind: "clip", id: 7 }];
+}
+const OTHERS = [
+  { kind: "vod", id: 2 },
+  { kind: "edit", id: 6 },
+];
+
+// Source: copyPaste.ts `pasteHere`: "Another VOD or edit opened meanwhile: what's picked there stays".
+test("a paste on a clip bar answered once another VOD or edit is open leaves what's picked there", async () => {
+  for (const other of OTHERS) {
+    openEdit();
+    await copyStretch();
+    fake.where = "clips";
+    fake.pasted = { clips: [{ id: 9 }], found: [], view: null, span: null, dropped: 0, refused: 0 };
+    const answered = hold();
+    pasteOf(fake.clipboard);
+    openOther(other);
+    await answered();
+    assert.deepEqual(fake.snippets.items, [{ kind: "clip", id: 7 }], other.kind);
+    assert.equal(fake.toasts.at(-1)?.message, "Pasted 1 clip");
+    fake.toasts.at(-1)?.action?.run();
+    assert.deepEqual(fake.undone, [EDIT]);
   }
 });
