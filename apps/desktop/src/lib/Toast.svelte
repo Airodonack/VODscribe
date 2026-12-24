@@ -56,6 +56,11 @@
     color: var(--danger);
   }
 
+  /* The accent is hard to see on the toast's ground, the other theme's. */
+  .toast :focus-visible {
+    outline-color: currentColor;
+  }
+
   .message.error-text {
     color: inherit;
   }

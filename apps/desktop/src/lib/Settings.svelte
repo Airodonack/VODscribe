@@ -898,6 +898,11 @@
     border-left: 1px solid var(--border);
   }
 
+  /* Inside the button: the row cuts what's around it. */
+  .segmented button:focus-visible {
+    outline-offset: -2px;
+  }
+
   .segmented button.on {
     color: var(--text);
     background: var(--accent-soft);

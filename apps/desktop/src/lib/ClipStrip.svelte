@@ -406,6 +406,11 @@
     overflow: hidden;
   }
 
+  /* Inside what has the keys: the pill cuts what's around it. */
+  .chip :focus-visible {
+    outline-offset: -2px;
+  }
+
   .chip.ready {
     cursor: grab;
   }

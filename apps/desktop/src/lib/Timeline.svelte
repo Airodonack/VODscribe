@@ -355,6 +355,12 @@
     outline-offset: 1px;
   }
 
+  /* The input is seen through, its own ring with it. */
+  .swatch:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
   .swatch input {
     position: absolute;
     inset: 0;
