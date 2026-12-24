@@ -302,12 +302,16 @@
     wasOpen = now;
   });
   function onRowClick(e: MouseEvent, row: LibraryRow) {
-    if ((e.target as HTMLElement).closest(".actions")) return;
+    if (onAction(e)) return;
+    // Clicked anywhere on it, the row has the keyboard (↑ and ↓): its title's
+    // button too, which a click doesn't focus on a Mac.
+    focusRow(rowKey(row), { preventScroll: true });
     const how = howOf(e);
     if (how === "plain") {
       // The open row clicked with others picked: it's picked alone and stays
-      // open (else its click would close a VOD). Alone, its click closes it.
-      if (isOpen(row) && library.picking) {
+      // open (else its click would close a VOD). Alone, its click closes it,
+      // but not the second of a double-click, whose first opened it.
+      if (isOpen(row) && (library.picking || e.detail > 1)) {
         e.preventDefault();
         e.stopPropagation();
       }
@@ -318,6 +322,8 @@
     e.stopPropagation();
     library.click(entryOf(row), how, shown.map(entryOf));
   }
+  /** Whether `e` is on one of a row's action buttons, not the space beside them: theirs, not the row's. */
+  const onAction = (e: MouseEvent) => (e.target as HTMLElement).closest(".actions button") !== null;
   /** Opens `row`, as a plain click on it does (an open VOD stays open). */
   function openRow(row: LibraryRow) {
     if (row.kind === "vod") onselect(row.vod.id);
@@ -361,7 +367,7 @@
   let pressing = false;
   function onRowDown(e: PointerEvent, row: LibraryRow, key: number) {
     // A clip carried over the list is dropped, not a row dragged.
-    if (clips.carryingAny || (e.target as HTMLElement).closest(".actions")) return false;
+    if (clips.carryingAny || onAction(e)) return false;
     pressing = e.button === 0 && library.picking && library.has(entryOf(row));
     if (!pressing) reorder.start(e, key);
     return pressing;
@@ -399,6 +405,10 @@
   const toTranscribe = $derived(chosenToTranscribe(rows));
   const transcribeKeys = $derived(new Set(toTranscribe.map((v) => v.id)));
   let transcribeLit = $state(false);
+  // Let go of (Escape, or asked for) with the button still hovered: it says no more of what it lights.
+  $effect(() => {
+    if (toTranscribe.length < 2) transcribeLit = false;
+  });
   function together(vod: Vod) {
     if (toTranscribe.length < 2 || !transcribeKeys.has(vod.id)) return undefined;
     return {
@@ -429,7 +439,8 @@
     if (!e.shiftKey && !isOpen(row)) openRow(row);
     focusRow(rowKey(row));
   }
-  const focusRow = (key: number) => reorder.rows[key]?.querySelector<HTMLElement>(".main")?.focus();
+  const focusRow = (key: number, options?: FocusOptions) =>
+    reorder.rows[key]?.querySelector<HTMLElement>(".main")?.focus(options);
 </script>
 
 <svelte:window
@@ -593,9 +604,6 @@
           if ((e.target as HTMLElement).closest("button")) return;
           if (row.kind === "vod") toggle(row.vod);
           else onopenedit(row.edit.id);
-          // Clicked anywhere on it, the row has the keyboard (↑ and ↓), as
-          // a click on its title gives it.
-          focusRow(key);
         }}
         use:pressToDrag={{
           press: (e) => onRowDown(e, row, key),

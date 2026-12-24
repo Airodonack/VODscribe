@@ -111,6 +111,9 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Quick presses each move a piece. Ctrl+→ (⌘→) pressed twice quickly in an edit could move the piece at the playhead once.
   - Opened clips copy the right stretches. With a clip open in the editor, Ctrl+C (⌘C) or a drag of stretches picked took other footage, and Ctrl+X (⌘X) cut nothing.
   - Large libraries take new VODs quickly. With thousands of VODs, adding one froze the window.
+  - Double-clicking a VOD opens it. The second click closed it again.
+  - Clicks beside row buttons pick too. With Ctrl or Shift held (⌘ or Shift on a Mac), they opened the row and let go of what was picked.
+  - Arrow keys follow a clicked VOD. On a Mac, ↑ and ↓ did nothing after a click on a VOD's title.
   - Clips from .ts files keep their picture. A clip or edit made from one could have no picture at first, or none at all.
   - Empty clips are no longer made. A clip or edit from a gap in a .ts recording says there's nothing there.
   - Edit pieces keep their length. A piece ending where a screen recording's picture stood still could run on, its last frame held, before the next one.
