@@ -62,11 +62,15 @@
     color: inherit;
   }
 
+  /* Three lines at most: the reason comes last, after a title. */
   .message {
     min-width: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .act {

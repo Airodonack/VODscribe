@@ -1,6 +1,7 @@
 // A short message at the bottom of the window (Toast.svelte): what was just
 // done, with something to do about it ("Piece removed · Undo"). One at a time;
-// a new one replaces it, and it goes after a few seconds. What went wrong
+// a new one replaces it, and it goes after a few seconds, but not from under
+// the pointer or the focus (its Undo about to be pressed). What went wrong
 // (`error`: the marks', an edit's, a clip bar's) shows the same way wherever
 // the user is, and stays until it's dismissed, replaced, or put right; so
 // does what asks for something still to be done (`stay`: a site's Play).
@@ -8,6 +9,8 @@
 // (`errorInTurn`), since two can come together.
 
 const SHOWN_FOR = 6000;
+/** How soon one that had the pointer or the focus then is looked at again. */
+const LET_ALONE = 1000;
 
 export interface Shown {
   message: string;
@@ -32,8 +35,16 @@ class Toasts {
     clearTimeout(this.#timer);
     const seq = ++this.#seq;
     this.shown = { message, action, seq };
-    this.#timer = setTimeout(() => this.drop(seq), SHOWN_FOR);
+    this.#timer = setTimeout(() => this.#pass(seq), SHOWN_FOR);
     return seq;
+  }
+
+  /** Toast `seq` has had its few seconds: it goes once it's let alone. */
+  #pass(seq: number) {
+    if (this.shown?.seq !== seq) return;
+    if (globalThis.document?.querySelector(".toast:is(:hover, :focus-within)"))
+      this.#timer = setTimeout(() => this.#pass(seq), LET_ALONE);
+    else this.hide();
   }
 
   /** As `show`, but until it's dismissed or replaced (or `drop`ped): it
