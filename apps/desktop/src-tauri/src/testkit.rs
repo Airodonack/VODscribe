@@ -178,9 +178,11 @@ impl Folder {
         Folder(TempDir::new("app"))
     }
 
-    /// The library's paths in it.
+    /// The library's paths in it, with 0.7.1's clip folder (`Paths::old_clips`)
+    /// beside them, as in the user's Videos folder: not there till a test
+    /// puts a clip 0.7.1 made in it.
     pub(crate) fn paths(&self) -> vodscribe_core::Paths {
-        vodscribe_core::Paths::new(self.0.join("data"))
+        vodscribe_core::Paths::new(self.0.join("data")).with_old_clips(self.0.join("Videos").join("VODscribe"))
     }
 
     fn files(&self) -> PathBuf {

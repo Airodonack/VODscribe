@@ -78,10 +78,11 @@ fn only_paths_joins_the_librarys_folders() {
                 continue;
             }
             // Tests make folders of their own as they like, in files of
-            // their own (`clips/tests.rs`, or `clips/tests/*.rs` for one
-            // in parts) or a module's `mod tests`.
+            // their own (`clips/tests.rs`, or anywhere in `clips/tests/`
+            // for one in parts) or a module's `mod tests`.
+            let within = path.strip_prefix(&repo).unwrap();
             let tests = path.file_name().is_some_and(|n| n == "tests.rs")
-                || path.parent().is_some_and(|dir| dir.ends_with("tests"));
+                || within.components().any(|part| part.as_os_str() == "tests");
             if path.extension().is_none_or(|e| e != "rs") || path.ends_with("crates/core/src/lib.rs") || tests {
                 continue;
             }

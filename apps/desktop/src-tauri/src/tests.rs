@@ -2,6 +2,7 @@
 
 mod addon;
 pub(crate) mod answers;
+mod joins;
 mod resume;
 mod start;
 
