@@ -857,8 +857,13 @@ pub(crate) async fn drag_edit(
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let settings = Settings::load(&app.state::<AppState>().paths.settings());
     let resolve = crate::resolve::Watch::new(crate::resolve::applies(&settings, &[name.as_str()]));
-    let given = path.clone();
-    let taken = move || taken(&app, id, &given);
+    // (Its own video is noted already, above. A render since has given the
+    // edit another, which no app has: it's not noted as gone itself.)
+    let taken = move || {
+        let state = app.state::<AppState>();
+        let db = state.db.lock().unwrap();
+        let _ = db.hand_out_edit(id);
+    };
     let names = vec![crate::clips::Outgoing { name, job: None }];
     let files = move || vec![crate::clips::Made::Ready(path.clone())];
     let dropped = move |out_now: bool| {

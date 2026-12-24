@@ -809,6 +809,33 @@ fn an_edit_rendered_again_during_its_drag_keeps_the_name_the_drag_gave() {
     assert_eq!(as_given(&name), before, "the name another app took went with its edit");
 }
 
+/// The same where no name could be made for it: the drag gives the edit's own
+/// video, which a render before the drop leaves for the app that takes it. The
+/// new one is nobody else's, and goes with the edit: noted at the drop as gone
+/// itself, it stayed in the clips folder for good (`edits::drag_edit`).
+#[test]
+fn an_edit_rendered_again_during_a_drag_of_its_own_video_lets_the_new_one_go_with_it() {
+    use crate::testkit::{LetGo, Receiver};
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    let video = rendered(&app, edit, None);
+    std::fs::write(app.paths().clip_names(edit), b"not a folder").unwrap();
+    app.invoke("drag_edit", json!({ "id": edit, "drag": 1 })).unwrap();
+    let drag = app.drags().last();
+    let before = as_given(&video);
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    let new = rendered(&app, edit, Some(&video));
+    assert_eq!(as_given(&video), before, "the video the drag gave went with the render");
+    drag.let_go(LetGo::On(Receiver::taking_files("Kdenlive")));
+    app.drag_ended();
+    assert_eq!(drag.given(), std::slice::from_ref(&video), "its own video");
+    app.invoke("delete_edit", json!({ "id": edit })).unwrap();
+    assert_eq!(as_given(&video), before, "the video another app took went with its edit");
+    assert!(!new.exists(), "the edit's new video, nobody else's, stayed as if another app had it");
+}
+
 /// A file another app was given, by a drag or from Show in folder, stays when
 /// its clip or edit is deleted after a power cut that came just after: that it
 /// went is on the disk by then (clips.rs `keep_note`).
