@@ -229,6 +229,36 @@ test("an edit waiting for footage says VODscribe's ffmpeg is downloading while i
   here = true;
 });
 
+// Source: edits.svelte.ts `unfetched`: "Without a network it's tried again by itself (footage.rs `away`), and is still
+// here till some of it is in"; the store's `footage` news: "Said once, however often it's tried again by itself".
+test("without a network it's said once, and no longer once the footage comes in by itself", async () => {
+  here = false;
+  const look = await open(1);
+  const loading = () => look.lane()[0].loading;
+  const says = () => toast.shown?.message ?? "";
+  const fails = async () => {
+    tell("footage-progress", { vod_id: 7, from: 0, to: 60, progress: 0, usable: null });
+    await settle();
+    const during = loading();
+    tell("footage", { vod_id: 7, error: "Couldn't connect. Check your internet connection and try again." });
+    await settle();
+    return during;
+  };
+  await fails();
+  assert.match(says(), /^Couldn't download the footage: Couldn't connect\./);
+  toast.hide();
+  assert.equal(await fails(), undefined, "each try alone isn't it downloading");
+  assert.equal(says(), "", "said again");
+  // Another reason is news.
+  tell("footage", { vod_id: 7, error: "That video is private." });
+  assert.match(says(), /private/);
+  tell("footage-progress", { vod_id: 7, from: 0, to: 60, progress: 0.1, usable: null });
+  await settle();
+  assert.notEqual(loading(), undefined);
+  assert.equal(says(), "", "it downloads after all");
+  here = true;
+});
+
 // Source: EditView.svelte: "Another edit opened in this view: the one playing pauses ... from then on nothing is sent
 // to the one before, which would play on till that's open, or for good if it can't be".
 for (const opens of [true, false])

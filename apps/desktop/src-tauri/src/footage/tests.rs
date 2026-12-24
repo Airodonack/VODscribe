@@ -519,6 +519,142 @@ fn footage_that_failed_is_tried_again_when_the_open_edit_is_asked_to() {
     eventually("tried again", || fetched(&app, vod.id).len() == 2);
 }
 
+/// Time goes on by `seconds`, and the queue looks whether it's time to try.
+fn later(app: &TestApp, seconds: u64) {
+    app.clock().advance(Duration::from_secs(seconds));
+    let state = app.state();
+    let _waiting = state.footage.waiting.lock().unwrap();
+    state.footage.wake.notify_one();
+}
+
+/// Without a network an edit's footage isn't given up: it's tried now and
+/// then, and comes in by itself once there is one (footage.rs `Away`:
+/// "What's to come from it still waits, with its places, rather than fail
+/// for a reason that isn't its own").
+#[test]
+fn without_a_network_footage_waits_and_comes_in_by_itself() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    app.yt_dlp.loses_network();
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    open_edit(&app, edit);
+    eventually("it's tried", || fetched(&app, vod.id).len() == 1);
+    let why = fetched(&app, vod.id)[0]["error"].clone();
+    assert!(why.as_str().is_some_and(|e| e.starts_with("Couldn't connect.")), "{why}");
+    // As the page does at its news: that asks for nothing more.
+    plan_edit(&app, edit);
+    assert!(app.db().asked(Queue::Footage).unwrap().contains(&edit), "a quit now would lose its place");
+    later(&app, 5);
+    eventually("it's tried again", || fetched(&app, vod.id).len() == 2);
+    app.yt_dlp.finds_network();
+    later(&app, 10);
+    eventually("it's in", || fetched(&app, vod.id).len() == 3);
+    assert_eq!(fetched(&app, vod.id)[2]["error"], Value::Null);
+    assert_eq!(sections_of(&app, vod.id).len(), 1);
+}
+
+/// The user's word has it tried at once, not once the wait is up (footage.rs
+/// `Footage::opened`: "what waits for the network is tried at once").
+#[test]
+fn footage_that_waits_for_a_network_is_tried_at_once_when_asked() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    app.yt_dlp.loses_network();
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    open_edit(&app, edit);
+    eventually("it's tried", || fetched(&app, vod.id).len() == 1);
+    app.yt_dlp.finds_network();
+    app.invoke("retry_footage", json!({ "id": edit })).unwrap();
+    eventually("it's in", || fetched(&app, vod.id).len() == 2);
+    assert_eq!(fetched(&app, vod.id)[1]["error"], Value::Null);
+}
+
+/// A site that can't be reached is left alone twice as long after each try,
+/// to five minutes (footage.rs `FIRST_AWAY`), each stretch of it tried in
+/// turn, while another site's goes on; what a removal stopped meanwhile isn't
+/// tried again (`Footage::unreached`: "Not if it's no longer asked for").
+#[test]
+fn a_site_that_cant_be_reached_is_left_alone_longer_each_time() {
+    let app = TestApp::new();
+    let (away, there) = (a_site_vod(&app).id, app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0).id);
+    let (first, second, other): (Ask, Ask, Ask) = ((away, 0.0, 10.0), (away, 20.0, 30.0), (there, 0.0, 10.0));
+    let footage = Footage::default();
+    footage.ask(&app.db(), vec![first, second], 7);
+    let mut now = Instant::now();
+    let next = |now| footage.next(&mut footage.waiting.lock().unwrap(), now);
+    let waits = [first, second, first, second, first, second, first, second].map(|turn| {
+        assert_eq!(next(now), Ok(turn));
+        footage.unreached(turn, now);
+        let left = next(now).unwrap_err().unwrap();
+        now += left;
+        left.as_secs()
+    });
+    assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300]);
+    footage.unreached(next(now).unwrap(), now);
+    footage.ask(&app.db(), vec![other], 8);
+    assert_eq!(next(now), Ok(other), "behind a site that isn't its own");
+    now += Duration::from_secs(300);
+    let trying = next(now).unwrap();
+    footage.stop_vod(away, &[]);
+    footage.unreached(trying, now);
+    assert_eq!(next(now), Err(None));
+}
+
+/// A site there's no way to holds up no other site's footage: what the user
+/// asks for of one that's there is tried at once (the clock stands still).
+#[test]
+fn a_site_that_cant_be_reached_holds_up_no_other_sites_footage() {
+    let app = TestApp::new();
+    app.with_screen();
+    let away = a_site_vod(&app);
+    let there = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    app.yt_dlp.cant_reach(&away.info.url);
+    open_edit(&app, app.edit_of(&[(away.id, 10.0, 20.0), (away.id, 200.0, 210.0), (away.id, 400.0, 410.0)]));
+    eventually("it's tried", || !fetched(&app, away.id).is_empty());
+    open_edit(&app, app.edit_of(&[(there.id, 10.0, 20.0)]));
+    eventually("the footage of the site that's there is in", || !fetched(&app, there.id).is_empty());
+}
+
+/// Something that comes from a site for a clip meanwhile ends the wait for it
+/// (footage.rs `Footage::reached`: "what waits for it is tried now"; the
+/// clock stands still).
+#[test]
+fn footage_that_waits_for_its_site_comes_in_once_a_clip_has_reached_it() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    let other = app.add_site_vod("twitch", "2901646295", "Day 4", 600.0);
+    app.yt_dlp.loses_network();
+    open_edit(&app, app.edit_of(&[(vod.id, 10.0, 20.0)]));
+    eventually("it's tried", || fetched(&app, vod.id).len() == 1);
+    app.yt_dlp.finds_network();
+    assert_eq!(app.make_clip(other.id, "0:10", "0:20").status, ClipStatus::Ready);
+    eventually("it's in", || fetched(&app, vod.id).len() == 2);
+    assert_eq!(fetched(&app, vod.id)[1]["error"], Value::Null);
+}
+
+/// With ffmpeg alone kept off the network its site is there: there's no
+/// network to wait for, and the footage is given up till it's asked for
+/// (footage.rs `Footage::run`: "one that fails then has failed, as any
+/// other"). Kept off for a moment only, it comes in.
+#[test]
+fn footage_ffmpeg_alone_cant_connect_for_isnt_waited_for() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    app.yt_dlp.shuts_out_ffmpeg(u32::MAX);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    open_edit(&app, edit);
+    eventually("it's tried", || !fetched(&app, vod.id).is_empty());
+    assert!(!app.db().asked(Queue::Footage).unwrap().contains(&edit), "still waits for a network that's there");
+    app.yt_dlp.shuts_out_ffmpeg(1);
+    app.invoke("retry_footage", json!({ "id": edit })).unwrap();
+    eventually("it's tried again", || fetched(&app, vod.id).len() == 2);
+    assert_eq!(fetched(&app, vod.id)[1]["error"], Value::Null);
+}
+
 /// A file on a drive that's away is looked for once each time an edit with
 /// it is opened, not over and over (as above: it fails at once, with nothing
 /// to wait for).

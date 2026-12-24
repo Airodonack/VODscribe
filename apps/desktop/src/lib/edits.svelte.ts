@@ -6,7 +6,7 @@
 // for what's picked there (AddToEdit.svelte). A piece is a copy: changing it
 // changes nothing else.
 
-import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { SvelteMap } from "svelte/reactivity";
 import { playedLength } from "./media";
 import { nav } from "./nav.svelte";
 import { api, events, type Edit, type EditPiece, type EditView, type Fetching, type Put } from "./api";
@@ -57,9 +57,10 @@ class Edits {
   fetching = new SvelteMap<number, Fetching>();
   /** The VODs whose footage last failed to download since the edit open was
    *  opened (EditView.svelte) or tried again (`retryFootage`), which is when
-   *  it's asked for again (footage.rs `opened`): till then none of it is on
-   *  its way. */
-  unfetched = new SvelteSet<number>();
+   *  it's asked for again (footage.rs `opened`), and what was said of each.
+   *  Without a network it's tried again by itself (footage.rs `away`), and is
+   *  still here till some of it is in. */
+  unfetched = new SvelteMap<number, string>();
   /** How far each edit being rendered is, 0..1. */
   progress = new SvelteMap<number, number>();
   /** What last went wrong, if anything: shown as a toast (toasts.svelte.ts)
@@ -144,20 +145,30 @@ class Edits {
     });
     events.footageProgress((f) => {
       this.fetching.set(f.vod_id, f);
-      this.unfetched.delete(f.vod_id);
+      if (f.progress > 0 || f.usable !== null) this.#comesIn(f.vod_id);
     });
     events.footage(({ vod_id, error }) => {
       this.fetching.delete(vod_id);
       this.footage.set(vod_id, (this.footage.get(vod_id) ?? 0) + 1);
-      if (error) this.unfetched.add(vod_id);
-      else this.unfetched.delete(vod_id);
-      if (error && this.open?.vod_ids.includes(vod_id))
-        this.#tell(`Couldn't download the footage: ${error}`, { label: "Try again", run: () => this.retryFootage() });
+      if (!error) return this.#comesIn(vod_id);
+      const said = `Couldn't download the footage: ${error}`;
+      // Said once, however often it's tried again by itself.
+      const known = this.unfetched.get(vod_id) === said;
+      this.unfetched.set(vod_id, said);
+      if (!known && this.open?.vod_ids.includes(vod_id))
+        this.#tell(said, { label: "Try again", run: () => this.retryFootage() });
     });
     events.vodRemoved(() => {
       this.#reloadList();
       if (this.openId !== null) this.#load(this.openId);
     });
+  }
+
+  /** VOD `vodId`'s footage downloads after all: what was said of it no longer holds. */
+  #comesIn(vodId: number) {
+    const said = this.unfetched.get(vodId);
+    this.unfetched.delete(vodId);
+    if (said && said === this.#error && ![...this.unfetched.values()].includes(said)) this.error = null;
   }
 
   #reloadList() {
@@ -341,6 +352,7 @@ class Edits {
   retryFootage() {
     if (this.openId === null) return;
     this.unfetched.clear();
+    this.error = null;
     api.retryFootage(this.openId).catch((e) => (this.error = String(e)));
   }
 

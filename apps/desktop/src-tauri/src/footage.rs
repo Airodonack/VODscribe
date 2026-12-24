@@ -5,7 +5,7 @@
 //! already (`footage::Growing`). Sections no edit uses go about an hour after
 //! their last use (`tidy`), but never while something is made from them.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -34,6 +34,10 @@ const UNUSED_FOR: Duration = Duration::from_secs(3600);
 /// How often what's fetched is tidied, besides after each fetch.
 const TIDY_EVERY: Duration = Duration::from_secs(600);
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
+/// How long the queue leaves alone a site that couldn't be reached, twice as
+/// long after each try that fails so too, to `LONGEST_AWAY`.
+const FIRST_AWAY: Duration = Duration::from_secs(5);
+const LONGEST_AWAY: Duration = Duration::from_secs(5 * 60);
 /// How long what the site said of a VOD is used for its sections.
 const INFO_FOR: Duration = Duration::from_secs(20 * 60);
 /// How long a download stopped is waited for (`Footage::let_go`): yt-dlp is
@@ -42,6 +46,24 @@ const LET_GO_WITHIN: Duration = Duration::from_secs(5);
 
 /// A stretch to fetch: VOD, start, end.
 pub(crate) type Ask = (i64, f64, f64);
+
+/// A site there's no way to (`fetch::is_offline`), no network most often.
+/// What's to come from it still waits, with its places, rather than fail for
+/// a reason that isn't its own (`Footage::unreached`); the others' goes on.
+struct Away {
+    /// `VodInfo::platform`.
+    site: String,
+    /// When it was last tried, and how long it's left alone from then.
+    tried: Instant,
+    wait: Duration,
+}
+
+impl Away {
+    /// How long from `now` until it's tried again; none left once it's time.
+    fn left(&self, now: Instant) -> Duration {
+        self.wait.saturating_sub(now.saturating_duration_since(self.tried))
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Footage {
@@ -59,6 +81,11 @@ pub(crate) struct Footage {
     /// again at the news of each fetch, so one that fails would otherwise be
     /// fetched over and over.
     refused: Mutex<Vec<(Ask, i64)>>,
+    /// The sites that couldn't be reached when last tried.
+    away: Mutex<Vec<Away>>,
+    /// The site of each VOD asked for: the library isn't asked while the
+    /// queue's locked, as what asks has the two the other way round.
+    sites: Mutex<HashMap<i64, String>>,
     wake: Condvar,
     /// Held while a section downloads, so the queue and a render don't fetch the same one.
     fetching: Mutex<()>,
@@ -406,7 +433,7 @@ impl Footage {
             }
             tidy_unused(&app);
             for (edit, stretches) in left_unfinished(&app, &left) {
-                state.footage.ask(stretches, edit);
+                state.footage.ask(&state.db.lock().unwrap(), stretches, edit);
             }
             // And now and then, so what's unused goes though nothing more is fetched.
             let every = app.clone();
@@ -434,31 +461,52 @@ impl Footage {
                         if *state.footage.closed.lock().unwrap() {
                             return;
                         }
-                        if let Some(next) = waiting.pop_front() {
-                            break next;
-                        }
-                        waiting = state.footage.wake.wait(waiting).unwrap();
+                        waiting = match state.footage.next(&mut waiting, crate::system::now(&app)) {
+                            Ok(next) => break next,
+                            Err(Some(left)) => state.footage.wake.wait_timeout(waiting, left).unwrap().0,
+                            Err(None) => state.footage.wake.wait(waiting).unwrap(),
+                        };
                     };
                     // What it's fetching, known before the queue is let go, so
                     // a removal in between can stop it.
                     *state.footage.current.lock().unwrap() = Some((next, stop.clone()));
                     next
                 };
-                let result = ensure(&app, vod_id, start, end, &stop, &|_| {});
+                let mut result = ensure(&app, vod_id, start, end, &stop, &|_| {});
+                // It may be ffmpeg alone that's kept off the network, which
+                // fetches it, or only VODscribe's own ffmpeg that can't be had
+                // (`ffmpeg_for_links`). So yt-dlp asks the site: if it's there
+                // it's tried once more, as the connection may only have
+                // dropped, and one that fails then has failed, as any other.
+                let mut there = false;
+                if result.as_ref().is_err_and(fetch::is_offline) {
+                    match look_up(&app, vod_id, &stop) {
+                        Err(e) if vodscribe_core::is_canceled(&e) || fetch::is_offline(&e) => result = Err(e),
+                        _ => {
+                            there = true;
+                            result = ensure(&app, vod_id, start, end, &stop, &|_| {});
+                        }
+                    }
+                }
                 *state.footage.current.lock().unwrap() = None;
                 // What's done with goes, after each.
                 tidy_unused(&app);
                 // Stopped (the VOD removed) is no failure.
                 let error = result.err().filter(|e| !vodscribe_core::is_canceled(e));
+                let offline = !there && error.as_ref().is_some_and(fetch::is_offline);
+                if offline {
+                    state.footage.unreached((vod_id, start, end), crate::system::now(&app));
+                }
                 if let Some(e) = &error {
                     eprintln!("footage of {vod_id} at {start}: {e:#}");
                 }
                 // One that failed isn't asked again at each start, nor at each
                 // plan of its edit, for good: it waits for the edit to be
                 // opened again (`opened`), as a failed video download waits
-                // for "Keep video". A quit's stop isn't a failure. (Under the
-                // library's lock, as an edit asks: `ask_for`.)
-                {
+                // for "Keep video". A quit's stop isn't a failure. One that waits
+                // for the network isn't over. (Under the library's lock, as an
+                // edit asks: `ask_for`.)
+                if !offline {
                     let db = state.db.lock().unwrap();
                     if !db.writes_stopped() {
                         for edit in state.footage.over((vod_id, start, end), error.is_some()) {
@@ -529,13 +577,20 @@ impl Footage {
     /// Fetches the footage of each stretch (VOD, start, end) edit `edit`
     /// lacks, after what's asked already; whether any was new: not waiting,
     /// or not asked for this edit.
-    fn ask(&self, stretches: Vec<Ask>, edit: i64) -> bool {
+    fn ask(&self, db: &Db, stretches: Vec<Ask>, edit: i64) -> bool {
+        let site = |vod_id| db.vod(vod_id).ok().flatten().map(|vod| vod.info.platform).unwrap_or_default();
+        for &(vod_id, ..) in &stretches {
+            self.sites.lock().unwrap().entry(vod_id).or_insert_with(|| site(vod_id));
+        }
         let mut waiting = self.waiting.lock().unwrap();
         let mut askers = self.askers.lock().unwrap();
         let mut new = false;
         for ask in stretches {
             if !askers.contains(&(ask, edit)) {
                 askers.push((ask, edit));
+                // Asked by the user, just now: its site is tried at once.
+                let sites = self.sites.lock().unwrap();
+                self.away.lock().unwrap().retain(|away| sites.get(&ask.0) != Some(&away.site));
                 new = true;
             }
             if !waiting.contains(&ask) {
@@ -545,6 +600,45 @@ impl Footage {
         }
         self.wake.notify_one();
         new
+    }
+
+    /// Takes the next of `waiting` to fetch at `now`: the first whose site
+    /// isn't left alone. With none, how long till one's site is tried again,
+    /// if any waits.
+    fn next(&self, waiting: &mut VecDeque<Ask>, now: Instant) -> Result<Ask, Option<Duration>> {
+        let (sites, away) = (self.sites.lock().unwrap(), self.away.lock().unwrap());
+        let left = |ask: &Ask| {
+            let away = away.iter().find(|away| sites.get(&ask.0) == Some(&away.site));
+            away.map_or(Duration::ZERO, |away| away.left(now))
+        };
+        let next = waiting.iter().position(|ask| left(ask).is_zero()).and_then(|at| waiting.remove(at));
+        next.ok_or_else(|| waiting.iter().map(left).min())
+    }
+
+    /// There was no way to stretch `ask`'s site at `now`: it waits again,
+    /// after the others, so that each of that site's has its turn. Not if
+    /// it's no longer asked for (its VOD removed).
+    fn unreached(&self, ask: Ask, now: Instant) {
+        let mut waiting = self.waiting.lock().unwrap();
+        let asked = self.askers.lock().unwrap().iter().any(|(a, _)| *a == ask);
+        if asked && !waiting.contains(&ask) {
+            waiting.push_back(ask);
+        }
+        let site = self.sites.lock().unwrap().get(&ask.0).cloned().unwrap_or_default();
+        let mut away = self.away.lock().unwrap();
+        match away.iter_mut().find(|away| away.site == site) {
+            Some(away) => (away.tried, away.wait) = (now, (away.wait * 2).min(LONGEST_AWAY)),
+            None => away.push(Away { site, tried: now, wait: FIRST_AWAY }),
+        }
+    }
+
+    /// Something came from `site`, for the queue or for a clip or a render:
+    /// what waits for it is tried now.
+    fn reached(&self, site: &str) {
+        // Under the queue's lock, or its thread, about to wait, wouldn't hear.
+        let _waiting = self.waiting.lock().unwrap();
+        self.away.lock().unwrap().retain(|away| away.site != site);
+        self.wake.notify_one();
     }
 
     /// The fetch of stretch `ask` is over, and `failed` or not: the edits
@@ -589,17 +683,31 @@ impl Footage {
             let refused = self.refused.lock().unwrap();
             stretches.retain(|&ask| !refused.contains(&(ask, edit)));
         }
-        if self.ask(stretches, edit) {
+        if self.ask(db, stretches, edit) {
             db.keep_place(Queue::Footage, edit);
         }
     }
 
     /// Edit `edit` is being opened, or tried again while it's open
     /// (`player::retry_footage`): what of its footage couldn't be fetched
-    /// before can be asked for again.
+    /// before can be asked for again, and what waits for the network is
+    /// tried at once.
     pub(crate) fn opened(&self, edit: i64) {
         self.refused.lock().unwrap().retain(|&(_, e)| e != edit);
+        // (Under the queue's lock, as in `reached`.)
+        let _waiting = self.waiting.lock().unwrap();
+        self.away.lock().unwrap().clear();
+        self.wake.notify_one();
     }
+}
+
+/// Has yt-dlp look VOD `vod_id` up afresh, for its next section.
+fn look_up(app: &AppHandle, vod_id: i64, stop: &AtomicBool) -> Result<()> {
+    let state = app.state::<AppState>();
+    let vod = state.db.lock().unwrap().vod(vod_id)?.context("That VOD is gone.")?;
+    let yt_dlp = tools::find_yt_dlp(&state.paths.bin()).context(fetch::NO_YT_DLP)?;
+    fetch::probe(&yt_dlp, &vod.info.url, &state.paths.source_footage_info(vod_id), stop)?;
+    Ok(())
 }
 
 /// Makes sure the footage of `start`..`end` of VOD `vod_id` is here,
@@ -795,6 +903,9 @@ pub(crate) fn ensure_as(
         result
     });
     *state.footage.growing.lock().unwrap() = None;
+    if result.is_ok() {
+        state.footage.reached(&vod.info.platform);
+    }
     // Now played from where it went (or no further).
     crate::player::footage_grew(app, vod_id);
     // The page's last word on it: all of it plays now, or none of it does
