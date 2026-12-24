@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
 
-use crate::fresh::create_fresh;
+use crate::fresh::{self, create_fresh};
 use crate::{Progress, net, tools};
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
@@ -151,9 +151,45 @@ pub fn try_out(new: &Path, what: &str, version_flag: &str, cancel: &AtomicBool) 
 }
 
 /// Moves the program at `new`, which runs here (`try_out`), to `dest`,
-/// replacing any older copy in one step.
+/// replacing any older copy in one step. Windows refuses that while the older
+/// one runs (yt-dlp, downloading something): it's moved aside then.
 pub fn install_executable(new: &Path, dest: &Path) -> Result<()> {
-    fs::rename(new, dest).with_context(|| format!("install {}", tools::shown(dest)))
+    let mut placed = fs::rename(new, dest);
+    if cfg!(windows) && placed.is_err() && dest.is_file() {
+        placed = replace_running(new, dest);
+    }
+    placed.with_context(|| format!("install {}", tools::shown(dest)))
+}
+
+/// Moves `new` to `dest`, the older copy there moved aside first, which
+/// Windows allows of a program that runs, and which runs on. It's put back if
+/// the new one can't follow. Where it's still running, it's deleted by the
+/// next one replaced so, or at a start (`tidy`).
+fn replace_running(new: &Path, dest: &Path) -> io::Result<()> {
+    let aside = dest.with_extension(ASIDE);
+    fresh::remove(&aside)?;
+    fs::rename(dest, &aside)?;
+    if let Err(e) = fs::rename(new, dest) {
+        let _ = fs::rename(&aside, dest);
+        return Err(e);
+    }
+    let _ = fs::remove_file(&aside);
+    Ok(())
+}
+
+/// What a program moved aside has for its extension (`replace_running`).
+const ASIDE: &str = "old";
+
+/// Deletes the programs in `bin_dir` that were replaced as they ran
+/// (`replace_running`). One whose new one isn't there, as the app was killed
+/// before it came, is the only copy left, and is put back. For a start, when
+/// none of them runs.
+pub fn tidy(bin_dir: &Path) {
+    for name in ["yt-dlp", "ffmpeg", "deno"] {
+        let program = managed_path(bin_dir, name);
+        let aside = program.with_extension(ASIDE);
+        let _ = if program.is_file() { fresh::remove(&aside) } else { fs::rename(&aside, &program) };
+    }
 }
 
 /// Downloads and checks `dep`, then unpacks just its program into `bin_dir`,

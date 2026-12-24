@@ -741,6 +741,7 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
         paths.annotations_filter(),
         paths.annotations_filter().with_extension("etag"),
         paths.root.join("library-kept-v41.sqlite"),
+        paths.bin().join("yt-dlp.old"),
     ];
     files.iter().for_each(|f| write(f, "12345"));
     files
@@ -759,7 +760,7 @@ fn everything_the_app_made_goes() {
         crate::testkit::library::add_site_vod(&db, "twitch", "2901646294", "Day 3", 600.0);
         let files = everything(&paths, &db);
         let listed = list(&paths, &db).unwrap();
-        assert_eq!((listed.videos, listed.tools), (30, 25), "split: {split}");
+        assert_eq!((listed.videos, listed.tools), (30, 30), "split: {split}");
         assert_eq!((listed.added, listed.others), (0, vec![]), "split: {split}");
         ask(&paths, &db).unwrap();
         drop(db);

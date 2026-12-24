@@ -56,6 +56,19 @@ fn at_start_what_a_sites_player_was_fed_goes() {
     assert!(!paths.temp_embed().exists(), "what a site's player was fed was kept");
 }
 
+/// "A video downloader updated on Windows while the one before still ran" goes
+/// at the start, and the one in its place stays (lib.rs `tidy_at_start`; core
+/// deps.rs `tidy`).
+#[test]
+fn at_start_a_video_downloader_replaced_as_it_ran_goes() {
+    let folder = Folder::new();
+    let bin = folder.paths().bin();
+    let (old, own) = (bin.join("yt-dlp.old"), vodscribe_core::tools::managed_yt_dlp(&bin));
+    write(&[&old]);
+    let _app = TestApp::on(folder);
+    assert!(!old.exists() && own.is_file());
+}
+
 /// "Footage sections a quit (or a crash) left downloading or downloaded in
 /// the work folder" go at the start (lib.rs `tidy_at_start`,
 /// `footage::tidy_work`).

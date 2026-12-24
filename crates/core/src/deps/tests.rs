@@ -391,6 +391,77 @@ fn a_cancel_while_the_program_is_tried_installs_nothing() {
     assert_eq!(files_in(&bin), Vec::<String>::new());
 }
 
+/// Windows refuses to replace a program that runs, so yt-dlp couldn't be
+/// updated while anything downloaded. The one running is moved aside and runs
+/// on, and goes once it has ended (deps.rs `install_executable`: "it's moved
+/// aside then"; `tidy`).
+#[cfg(windows)]
+#[test]
+fn a_program_is_replaced_while_it_runs() {
+    let dir = crate::TempDir::new("deps-running");
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let dest = managed_path(&bin, "yt-dlp");
+    let new = dest.with_extension("new");
+    // A program that runs till its input ends.
+    let windows = std::env::var_os("SystemRoot").unwrap();
+    fs::copy(Path::new(&windows).join(r"System32\cmd.exe"), &dest).unwrap();
+    let mut running = std::process::Command::new(&dest)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for version in ["a new one", "a newer one"] {
+        fs::write(&new, version).unwrap();
+        let placed = install_executable(&new, &dest);
+        // The second finds the first's still aside, and running: it's refused.
+        assert_eq!(placed.is_ok(), version == "a new one", "{placed:?}");
+        assert_eq!(fs::read(&dest).unwrap(), b"a new one");
+        assert!(running.try_wait().unwrap().is_none(), "it was stopped");
+    }
+    drop(running.stdin.take());
+    running.wait().unwrap();
+    fs::remove_file(&new).unwrap();
+    crate::testkit::eventually("the old one gone", || {
+        tidy(&bin);
+        files_in(&bin) == ["yt-dlp.exe"]
+    });
+}
+
+/// A program moved aside for a new one is put back if the new one can't
+/// follow, so there's always one (deps.rs `replace_running`).
+#[test]
+fn a_program_moved_aside_is_put_back_if_the_new_one_cant_follow() {
+    let dir = crate::TempDir::new("deps-put-back");
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let dest = managed_path(&bin, "yt-dlp");
+    fs::write(&dest, b"the one before").unwrap();
+    let new = dest.with_extension("new");
+    replace_running(&new, &dest).unwrap_err();
+    assert_eq!(fs::read(&dest).unwrap(), b"the one before");
+    fs::write(&new, b"the new one").unwrap();
+    replace_running(&new, &dest).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), b"the new one");
+    assert_eq!(files_in(&bin), [format!("yt-dlp{EXE}")]);
+}
+
+/// Killed once the program was moved aside and before the new one took its
+/// place, the app has it again at the next start: it was deleted there, and
+/// setup asked for it anew (deps.rs `tidy`: "the only copy left, and is put
+/// back").
+#[test]
+fn a_program_a_kill_left_aside_is_put_back_at_the_start() {
+    let dir = crate::TempDir::new("deps-left-aside");
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let program = managed_path(&bin, "yt-dlp");
+    fs::write(program.with_extension(ASIDE), b"the one before").unwrap();
+    tidy(&bin);
+    assert_eq!(fs::read(&program).unwrap(), b"the one before");
+    assert_eq!(files_in(&bin), [format!("yt-dlp{EXE}")]);
+}
+
 /// A link where a program's download or the program itself is written (a
 /// library brought from elsewhere can hold one) is taken away, never written
 /// through (fresh.rs, `create_fresh`: "so an earlier entry can't redirect the

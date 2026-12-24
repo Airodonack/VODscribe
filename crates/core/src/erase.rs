@@ -717,8 +717,9 @@ impl Finder {
         let bin = paths.bin();
         for program in ["yt-dlp", "ffmpeg", "deno"] {
             self.file(&crate::deps::managed_path(&bin, program), Part::Tools);
-            for unfinished in ["new", "part", "download"] {
-                self.file(&bin.join(format!("{program}.{unfinished}")), Part::Tools);
+            // Being downloaded or unpacked, or replaced as it ran (deps.rs).
+            for beside in ["new", "part", "download", "old"] {
+                self.file(&bin.join(format!("{program}.{beside}")), Part::Tools);
             }
         }
         self.whole(&crate::tools::yt_dlp_cache(&bin));

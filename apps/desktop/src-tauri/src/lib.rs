@@ -307,6 +307,8 @@ fn tidy_at_start(paths: &Paths, db: &Db) -> Vec<(i64, f64, f64)> {
     // player (up to 2 GB): nothing reads them now.
     let _ = std::fs::remove_dir_all(paths.temp_preview());
     embed::clear(&paths.temp_embed());
+    // A video downloader updated on Windows while the one before still ran.
+    vodscribe_core::deps::tidy(&paths.bin());
     // Footage sections a quit (or a crash) left downloading or downloaded in the work folder.
     let sections = footage::tidy_work(&paths.work());
     storyboards::tidy(&paths.storyboards());

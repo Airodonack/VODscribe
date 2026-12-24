@@ -167,6 +167,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Settings says why something didn't work. Repair, Delete all downloaded videos, Delete fetched video and Open folder gave the reason only in Transcription.
   - Settings names both folders on Windows. Your clips and videos aren't in the library's folder there, the only one Settings › Privacy showed.
   - Canceling setup leaves no broken ffmpeg. Canceled as ffmpeg was unpacked, setup kept the piece it had, and nothing played, transcribed or rendered until Repair.
+  - The video downloader updates mid-download. On Windows an update failed while it was downloading anything.
   - Updates keep a downloader that works. An update that couldn't run on this computer replaced the one that could, and Settings said it was updated.
   - A snap's ffmpeg no longer counts. One installed as a snap on Ubuntu can't open your library, so nothing played, transcribed or rendered; setup now downloads its own.
   - An old Node no longer replaces Deno. With the one Debian and Ubuntu have, setup left Deno out, and some YouTube VODs couldn't be downloaded.
