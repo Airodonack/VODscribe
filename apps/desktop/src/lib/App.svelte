@@ -327,12 +327,14 @@
   }
 
   // News of a VOD taken out of the list (kept for edits) doesn't put it back.
+  // One added or taken out makes a new list: moving them all along in this one
+  // tells every row of each that moved, so a long library froze the page.
   function upsert(vod: Vod) {
     const i = vods.findIndex((v) => v.id === vod.id);
     if (!vod.listed) {
-      if (i >= 0) vods.splice(i, 1);
+      if (i >= 0) vods = vods.filter((v) => v.id !== vod.id);
     } else if (i >= 0) vods[i] = vod;
-    else vods.unshift(vod);
+    else vods = [vod, ...vods];
   }
 
   // The library's list: VODs and edits in one order (`library_order`), by

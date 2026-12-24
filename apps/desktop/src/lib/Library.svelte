@@ -281,6 +281,10 @@
   // above the list, with Remove…, and the open row stays the one lit at its edge.
   const entryOf = (row: LibraryRow): Entry =>
     row.kind === "vod" ? { kind: "vod", id: row.vod.id } : { kind: "edit", id: row.edit.id };
+  const entryKey = (e: Entry) => (e.kind === "vod" ? e.id : -e.id);
+  // Each picked row's place in the order picked, by its key: looked up by
+  // every row, which a search of what's picked would make slow with many.
+  const places = $derived(new Map(library.items.map((e, i) => [entryKey(e), i + 1])));
   const isOpen = (row: LibraryRow) => (row.kind === "vod" ? row.vod.id === selectedId : edits.openId === row.edit.id);
   const openEntry = $derived<Entry | null>(
     selectedId !== null
@@ -332,17 +336,20 @@
   // numbers shown, and go along in a drag or Add to edit… as a VOD that's gone.
   $effect(() => {
     const here = new Set(rows.map(rowKey));
-    library.keep((e) => here.has(e.kind === "vod" ? e.id : -e.id));
+    library.keep((e) => here.has(entryKey(e)));
   });
-  const vodsPicked = $derived(rows.filter((r) => r.kind === "vod" && library.has(entryOf(r))).length);
-  const editsPicked = $derived(rows.filter((r) => r.kind === "edit" && library.has(entryOf(r))).length);
+  const vodsPicked = $derived(rows.filter((r) => r.kind === "vod" && places.has(rowKey(r))).length);
+  const editsPicked = $derived(rows.filter((r) => r.kind === "edit" && places.has(rowKey(r))).length);
   const removePicked = () => removeChosenEntries(rows, (id) => id === selectedId && onselect(null));
+  /** How many are picked, if `row` is one of several: 0 if it isn't. */
+  const withOthers = (row: LibraryRow) => (places.size > 1 && places.has(rowKey(row)) ? places.size : 0);
   /** Remove on `row`, picked with others: them all, as Remove… above the list
    *  and Delete. On a row that isn't, it's that one's alone. */
   function removeAll(row: LibraryRow) {
-    const label = removeAllSaid(entryOf(row), vodsPicked, editsPicked);
-    return label === null ? undefined : { label, run: () => void removePicked() };
+    if (allSaid === null || !withOthers(row)) return undefined;
+    return { label: allSaid, run: () => void removePicked() };
   }
+  const allSaid = $derived(library.size ? removeAllSaid(library.items[0], vodsPicked, editsPicked) : null);
 
   // "Add to edit…" for what's picked: the edits, then where in one.
   let adding = $state(false);
@@ -390,9 +397,10 @@
   // Transcribe on a VOD picked with others that can be: hovered, they all
   // light up; clicked, they're all asked for, in the order picked.
   const toTranscribe = $derived(chosenToTranscribe(rows));
+  const transcribeKeys = $derived(new Set(toTranscribe.map((v) => v.id)));
   let transcribeLit = $state(false);
   function together(vod: Vod) {
-    if (toTranscribe.length < 2 || !toTranscribe.some((v) => v.id === vod.id)) return undefined;
+    if (toTranscribe.length < 2 || !transcribeKeys.has(vod.id)) return undefined;
     return {
       count: toTranscribe.length,
       lit: (on: boolean) => (transcribeLit = on),
@@ -561,19 +569,18 @@
     {/each}
     {#each shown as row (rowKey(row))}
       {@const key = rowKey(row)}
-      {@const picked = library.has(entryOf(row))}
-      {@const n = library.number(entryOf(row))}
+      {@const place = places.get(key)}
       <!-- The row's own button has the focus and the keys (VodRow, EditRow). -->
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus -->
       <div
         class="vod"
         class:edit={row.kind === "edit"}
-        class:selected={row.kind === "vod" ? row.vod.id === selectedId : edits.openId === row.edit.id}
-        class:chosen={picked && library.picking}
-        class:lit={transcribeLit && row.kind === "vod" && toTranscribe.some((v) => v.id === row.vod.id)}
+        class:selected={isOpen(row)}
+        class:chosen={place !== undefined && library.picking}
+        class:lit={transcribeLit && transcribeKeys.has(key)}
         class:lifted={reorder.lifted(key)}
         role="option"
-        aria-selected={picked}
+        aria-selected={place !== undefined}
         data-key={key}
         style:transform={reorder.transform(key)}
         bind:this={reorder.rows[key]}
@@ -598,7 +605,7 @@
         use:restOver={() => restedOn(row)}
         oncontextmenu={(e) => openMenu(e, row)}
       >
-        {#if n !== null}<span class="order row-order">{n}</span>{/if}
+        {#if place !== undefined && places.size > 1}<span class="order row-order">{place}</span>{/if}
         {#if row.kind === "vod"}
           {@const vod = row.vod}
           <VodRow

@@ -434,7 +434,8 @@
   </button>
 </div>
 
-{#if canKeep}
+<!-- Only while it asks: each one listens to the whole window, and there can be thousands of rows. -->
+{#if canKeep && asking}
   <Popover bind:open={asking} anchor={keepButton} label="Before downloading the video" width={340}>
     <PermissionNote
       action="Download video"
