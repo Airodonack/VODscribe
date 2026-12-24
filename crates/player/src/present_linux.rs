@@ -300,11 +300,14 @@ impl Inner {
         // Device pixels to the page's CSS pixels.
         let scale = self.placed.map_or(1.0, |p| p.scale as f64 * p.zoom);
         let overlay = self.overlay.as_deref().map(|o| (o, scale));
-        if let Err(e) = drawn.paint(self.size, self.frame.as_deref(), overlay) {
+        let drew = drawn.paint(self.size, self.frame.as_deref(), overlay);
+        if let Err(e) = drew {
             // Nothing shows in the box till it's next placed, when the
             // surface is made anew.
             say(format!("The player's screen couldn't draw: {e:#}"));
-            self.drawn = None;
+            if let Some(drawn) = self.drawn.take() {
+                drawn.abandon();
+            }
             return;
         }
         self.painted.0 += 1;
@@ -355,6 +358,14 @@ impl Drawn {
         let size = ((place.width * place.scale).max(1) as u32, (place.height * place.scale).max(1) as u32);
         let painter = painter(&native, size)?;
         Ok(Drawn { painter, native })
+    }
+
+    /// Off the screen and never freed, once its GPU is lost: wgpu panics,
+    /// which ends the program, if the surface goes while a picture drawn for
+    /// it isn't shown, and with the GPU gone none is.
+    fn abandon(self) {
+        self.native.hide();
+        std::mem::forget(self);
     }
 
     fn paint(&mut self, size: (u32, u32), frame: Option<&Frame>, overlay: Option<(&Overlay, f64)>) -> Result<()> {
@@ -469,6 +480,14 @@ impl Native {
         match self {
             Native::Wayland(w) => w.place(place),
             Native::X11(x) => x.place(place),
+        }
+    }
+
+    /// Off the screen.
+    fn hide(&self) {
+        match self {
+            Native::Wayland(w) => w.hide(),
+            Native::X11(x) => x.map(false),
         }
     }
 }
@@ -654,6 +673,19 @@ impl X11 {
                 (place.width * place.scale).max(1) as u32,
                 (place.height * place.scale).max(1) as u32,
             );
+            (self.xlib.XFlush)(self.display);
+        }
+    }
+
+    /// Puts it on the screen, or takes it off.
+    fn map(&self, on: bool) {
+        // SAFETY: our window, on our connection.
+        unsafe {
+            if on {
+                (self.xlib.XMapWindow)(self.display, self.window);
+            } else {
+                (self.xlib.XUnmapWindow)(self.display, self.window);
+            }
             (self.xlib.XFlush)(self.display);
         }
     }
