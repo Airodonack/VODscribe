@@ -76,7 +76,14 @@ export default {
     const file = videos(path.join(ctx.out, "fixtures")).video;
     await app.toLibrary();
     const [old] = await app.addFiles([file]);
-    await until("its storyboard", () => storyboards(old.id).length > 0 || null, MINUTE);
+    // Its picture taken, which comes once the first frames of its storyboard
+    // are in (all of them, for a video this short). Quit before that, the next
+    // start takes it, and clears the VOD's other pictures, the one written in too.
+    await until(
+      "its picture",
+      async () => (await app.invoke("list_vods")).find((v) => v.id === old.id)?.thumb || null,
+      MINUTE,
+    );
 
     await ctx.quit();
     const began = Date.now();
