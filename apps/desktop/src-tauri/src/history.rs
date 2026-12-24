@@ -110,8 +110,6 @@ struct Entry {
 
 #[derive(Default)]
 struct Stacks {
-    /// The view open (set by the page), the origin of changes made now.
-    view: Option<Doc>,
     count: u64,
     /// The edits just made, nothing done to them yet.
     made: HashSet<i64>,
@@ -120,7 +118,13 @@ struct Stacks {
 }
 
 #[derive(Default)]
-pub(crate) struct History(Mutex<Stacks>);
+pub(crate) struct History {
+    stacks: Mutex<Stacks>,
+    /// The view open (set by the page), the origin of changes made now. Not
+    /// among the stacks, which an undo has for as long as its writes wait for
+    /// the disk: the page sets it on the window's thread.
+    view: Mutex<Option<Doc>>,
+}
 
 /// What undo or redo did, for the page to say so and show it.
 #[derive(Serialize, Clone)]
@@ -236,7 +240,7 @@ impl History {
     /// Edit `id` was made just now, empty: undoing the first change to it
     /// takes it away again, if that change put something in it (`record`).
     pub(crate) fn made(&self, id: i64) {
-        self.0.lock().unwrap().made.insert(id);
+        self.stacks.lock().unwrap().made.insert(id);
     }
 
     /// Records a change to `doc` (`label`), from `before` to what it holds now;
@@ -252,7 +256,7 @@ impl History {
             return;
         }
         let revision = revision(db, doc);
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.stacks.lock().unwrap();
         if let Some(step) = moved.and_then(|m| s.go_on(doc, label, m, &before)) {
             step.after = after;
             step.revision = revision;
@@ -263,7 +267,7 @@ impl History {
         {
             *just_made = s.made.remove(&id) && !(state.items.is_empty() && bar.is_empty());
         }
-        let origin = s.view.filter(|v| *v != doc);
+        let origin = self.view.lock().unwrap().filter(|v| *v != doc);
         s.add(doc, origin, label, before, after, revision);
         if let (Some(moved), Some(step)) = (moved, s.undo.get_mut(&doc).and_then(|steps| steps.last_mut())) {
             step.moved = Some(moved.id);
@@ -275,14 +279,14 @@ impl History {
     /// made; false, and nothing forgotten, otherwise.
     pub(crate) fn unrecord(&self, db: &Db, doc: Doc) -> bool {
         let Ok(Some(now)) = snapshot(db, doc) else { return false };
-        self.0.lock().unwrap().take_back(doc, &now)
+        self.stacks.lock().unwrap().take_back(doc, &now)
     }
 
     /// Gives back what `doc`'s newest change, just recorded, took from redo:
     /// for one the user didn't make in the app (a clip's file deleted outside
     /// it), which leaves what they undid before it theirs to redo.
     pub(crate) fn keep_redo(&self, doc: Doc) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.stacks.lock().unwrap();
         let Some(newest) = s.undo.get_mut(&doc).and_then(|steps| steps.last_mut()) else { return };
         let cleared = std::mem::take(&mut newest.cleared);
         if !cleared.is_empty() {
@@ -293,12 +297,12 @@ impl History {
     /// How many changes to `doc` undo can take back.
     #[cfg(test)]
     pub(crate) fn steps(&self, doc: Doc) -> usize {
-        self.0.lock().unwrap().undo.get(&doc).map_or(0, Vec::len)
+        self.stacks.lock().unwrap().undo.get(&doc).map_or(0, Vec::len)
     }
 
     /// Forgets `doc`'s history (it's deleted).
     pub(crate) fn forget(&self, doc: Doc) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.stacks.lock().unwrap();
         s.undo.remove(&doc);
         s.redo.remove(&doc);
         if let Doc::Edit(id) = doc {
@@ -311,7 +315,7 @@ impl History {
     /// clip bar can still be undone and redone.
     pub(crate) fn forget_marks(&self, vod: i64) {
         let doc = Doc::Vod(vod);
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.stacks.lock().unwrap();
         let Stacks { undo, redo, .. } = &mut *s;
         for steps in [undo.get_mut(&doc), redo.get_mut(&doc)].into_iter().flatten() {
             steps.retain_mut(|step| {
@@ -511,7 +515,7 @@ fn restore(queue: &impl BarQueue, db: &Db, now: ClipEncoding, doc: Doc, from: &S
 fn goes(app: &AppHandle, db: &Db, s: &Stacks, id: i64, entry: &Entry) -> Result<bool> {
     let made_for = matches!(entry.before, Snapshot::Edit { just_made: true, .. });
     let later = s.redo.get(&entry.doc).is_some_and(|later| !later.is_empty());
-    if !made_for || later || s.view == Some(entry.doc) {
+    if !made_for || later || open_view(app) == Some(entry.doc) {
         return Ok(false);
     }
     // (How clips are made now doesn't come into it.)
@@ -688,7 +692,7 @@ fn order_bar<M: Made>(db: &Db, bar: i64, to: &[BarClip<M>], now: &[BarClip<M>]) 
 fn step(app: &AppHandle, view: Doc, undo: bool) -> CmdResult<Option<Done>> {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
-    let mut s = state.history.0.lock().unwrap();
+    let mut s = state.history.stacks.lock().unwrap();
     let Some(mut entry) = History::take(&mut s, view, undo) else { return Ok(None) };
     let (from, to) = if undo { (&entry.after, &entry.before) } else { (&entry.before, &entry.after) };
     if let Err(e) = restore(app, &db, crate::edits::made_now(app), entry.doc, from, to) {
@@ -721,15 +725,19 @@ fn step(app: &AppHandle, view: Doc, undo: bool) -> CmdResult<Option<Done>> {
 /// The view open now (an edit, a VOD, or neither), the origin of changes made.
 #[tauri::command]
 pub(crate) fn set_view(app: AppHandle, view: Option<Doc>) {
-    app.state::<AppState>().history.0.lock().unwrap().view = view;
+    *app.state::<AppState>().history.view.lock().unwrap() = view;
     crate::storyboards::opened(&app, view);
+}
+
+/// The view open (`set_view`).
+fn open_view(app: &AppHandle) -> Option<Doc> {
+    *app.state::<AppState>().history.view.lock().unwrap()
 }
 
 /// The VODs in the view open: the VOD, or those its edit has pieces of.
 pub(crate) fn open_vods(app: &AppHandle) -> Vec<i64> {
     let state = app.state::<AppState>();
-    let view = state.history.0.lock().unwrap().view;
-    match view {
+    match open_view(app) {
         Some(Doc::Vod(id)) => vec![id],
         Some(Doc::Edit(id)) => {
             let pieces = state.db.lock().unwrap().edit_pieces(id).unwrap_or_default();

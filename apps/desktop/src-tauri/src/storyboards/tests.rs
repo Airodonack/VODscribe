@@ -530,6 +530,27 @@ fn an_opened_edits_footage_has_its_storyboards_made() {
     }
 }
 
+/// An edit is opened while a write has the library, for as long as the disk
+/// takes: the page tells the app on the window's thread, which doesn't wait
+/// for it (storyboards.rs `opened`: "On the window's thread: not on `db`").
+#[test]
+fn an_edit_opened_while_the_library_is_written_to_doesnt_wait_for_it() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 1.mp4", 60.0);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    let state = app.state();
+    let writing = state.db.lock().unwrap();
+    let (handle, (tx, opened)) = (app.handle().clone(), std::sync::mpsc::channel());
+    let opening = std::thread::spawn(move || {
+        crate::history::set_view(handle, Some(Doc::Edit(edit)));
+        let _ = tx.send(());
+    });
+    let answered = opened.recv_timeout(WAIT);
+    drop(writing);
+    opening.join().unwrap();
+    assert_eq!(answered, Ok(()), "it waited for the library");
+}
+
 /// Three VODs whose storyboards are asked for, the first under way and held
 /// as its file is read (the fake ffmpeg's details), the other two waiting:
 /// the queue's state at the moment a VOD is let go of or removed. Gives the

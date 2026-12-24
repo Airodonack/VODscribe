@@ -106,8 +106,10 @@ pub(crate) async fn erase_everything(app: AppHandle, word: String) -> CmdResult<
 
 /// How the deleting went that this start did, or an earlier one whose
 /// outcome hasn't been seen (`erase_seen`); none if there's nothing to say.
-/// That everything is gone is said once.
-#[tauri::command]
+/// That everything is gone is said once. Off the window's thread, as is
+/// `erase_seen`: `erase_again` has what they read while it waits for the
+/// library.
+#[tauri::command(async)]
 pub(crate) fn erase_outcome(erased: State<'_, Erased>) -> Option<Outcome> {
     let mut erased = erased.0.lock().unwrap();
     let outcome = erased.as_ref()?.outcome();
@@ -131,7 +133,7 @@ pub(crate) async fn erase_again(app: AppHandle) -> CmdResult<Option<Outcome>> {
 }
 
 /// The user has seen how it went: it isn't said again.
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn erase_seen(state: State<'_, AppState>, erased: State<'_, Erased>) {
     if let Some(mut resumed) = erased.0.lock().unwrap().take() {
         resumed.seen(&state.paths);

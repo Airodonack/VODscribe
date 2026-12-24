@@ -1,7 +1,7 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -313,6 +313,9 @@ pub struct Db {
     /// The clips the transaction under way has moved to their next revision
     /// (`change`): once each, however many of its writes are changes.
     pub(crate) revised: RefCell<HashSet<i64>>,
+    /// How long its writes wait for another connection's (`TURN`, or as the
+    /// app starts `SHORT_TURN`).
+    turn: Cell<Duration>,
 }
 
 const SCHEMA: &str = r#"
@@ -1431,6 +1434,13 @@ pub fn whats_wrong(e: &anyhow::Error, paths: &crate::Paths) -> Wrong {
     }
 }
 
+/// Whether `e` is that another connection, or another program, was writing to
+/// the library all the while a write waited its turn.
+pub fn is_busy(e: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+    matches!(sqlite_code(e), Some(DatabaseBusy | DatabaseLocked))
+}
+
 /// What SQLite said was wrong, if it's behind `e`.
 fn sqlite_code(e: &anyhow::Error) -> Option<rusqlite::ErrorCode> {
     e.chain().find_map(|c| c.downcast_ref::<rusqlite::Error>()?.sqlite_error_code())
@@ -2049,6 +2059,33 @@ pub fn unsaved(e: &anyhow::Error) -> Option<Unsaved> {
     })
 }
 
+/// How long a write waits for another connection's to be over before it
+/// fails, "database is locked". A transaction takes a moment, but one whose
+/// disk stops answering has the library till it does: half a minute has been
+/// seen on a disk others kept busy. What a job had downloaded or made was lost
+/// with a write that gave up sooner: its request failed, or stayed under way
+/// with nothing working on it till the next start.
+const TURN: Duration = Duration::from_secs(60);
+
+/// How long one waits so that has someone waiting for it: as the app starts,
+/// before there's a window to say anything in (`Db::open_at_start`), and as it
+/// quits (`Db::stop_writes`). And all of a tidying that can be skipped, which
+/// holds up the app's other writes (`Db::empty_log`).
+const SHORT_TURN: Duration = Duration::from_secs(5);
+
+/// Has each write of `conn`, a connection to the library at `path`, wait up
+/// to `limit` for another connection's to be over.
+fn waits_its_turn(conn: &Connection, path: &Path, limit: Duration) -> rusqlite::Result<()> {
+    #[cfg(not(any(test, feature = "testkit")))]
+    {
+        let _ = path;
+        conn.busy_timeout(limit)
+    }
+    // A test's waits as long, but not on a library whose app has quit.
+    #[cfg(any(test, feature = "testkit"))]
+    crate::testkit::library::waits_till_stopped(conn, path, limit)
+}
+
 /// Has every commit made so far to the library `paths` lays out on the disk
 /// itself, where a power cut or a crash of the system undoes none of them.
 /// For what's about to delete or move a file because of a commit just made:
@@ -2152,12 +2189,46 @@ impl Db {
         Self::open_with(&paths.db(), paths.clone())
     }
 
+    /// `open_in` for the app as it starts, before its window is there: what it
+    /// writes, an upgrade too, waits only `SHORT_TURN` for another program's
+    /// or connection's, so a library that's busy is soon said to be. From
+    /// `started` on it waits as any does.
+    pub fn open_at_start(paths: &crate::Paths) -> Result<Self> {
+        Self::open_waiting(&paths.db(), paths.clone(), SHORT_TURN)
+    }
+
+    /// The app has started (`open_at_start`): from now this connection's
+    /// writes wait their turn as long as any other's (`TURN`).
+    pub fn started(&self) -> Result<()> {
+        self.turn.set(TURN);
+        self.waits(TURN)
+    }
+
+    /// Has this connection's writes wait up to `limit` for another's.
+    fn waits(&self, limit: Duration) -> Result<()> {
+        Ok(waits_its_turn(&self.conn, &self.files.db(), limit)?)
+    }
+
+    /// Does `work`, its writes waiting no longer than `limit` for another
+    /// connection's; those after wait as long as before.
+    pub fn within<T>(&self, limit: Duration, work: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        self.waits(limit)?;
+        let done = work(self);
+        self.waits(self.turn.get())?;
+        done
+    }
+
     fn open_with(path: &Path, files: crate::Paths) -> Result<Self> {
+        Self::open_waiting(path, files, TURN)
+    }
+
+    fn open_waiting(path: &Path, files: crate::Paths, turn: Duration) -> Result<Self> {
         // Files recorded where they were before 0.7.2 are moved by the app
         // once, as it starts (`library::settle`), not at every open: a job's
         // own connection opened mid-session would move a file under another
         // job that has its path.
-        Self::open_inner(path, files).with_context(|| format!("open the library at {}", crate::tools::shown(path)))
+        Self::open_inner(path, files, turn)
+            .with_context(|| format!("open the library at {}", crate::tools::shown(path)))
     }
 
     /// A second connection to the library at `path`, for reading only, opened
@@ -2168,15 +2239,16 @@ impl Db {
         let path = paths.db();
         let conn = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("open the library at {} for reading", crate::tools::shown(&path)))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(Self { conn, files: paths.clone(), revised: RefCell::default() })
+        conn.busy_timeout(SHORT_TURN)?;
+        Ok(Self { conn, files: paths.clone(), revised: RefCell::default(), turn: Cell::new(SHORT_TURN) })
     }
 
     /// Takes the library's write lock and keeps it: nothing more is written,
     /// on this connection or another, till the process ends. For quitting,
     /// so jobs whose processes are stopped then don't record a failure.
     pub fn stop_writes(&self) -> Result<()> {
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        // Someone waits for the app to end: not as long as a job's write waits.
+        self.within(SHORT_TURN, |db| Ok(db.conn.execute_batch("BEGIN IMMEDIATE")?))?;
         #[cfg(any(test, feature = "testkit"))]
         crate::testkit::library::set_stopped(&self.files, true);
         Ok(())
@@ -2190,7 +2262,7 @@ impl Db {
         !self.conn.is_autocommit()
     }
 
-    fn open_inner(path: &Path, files: crate::Paths) -> Result<Self> {
+    fn open_inner(path: &Path, files: crate::Paths, turn: Duration) -> Result<Self> {
         // Through a link to nothing SQLite may make a new library, where the
         // drive that's away would be.
         if let Some(said) = crate::leads_nowhere(path) {
@@ -2198,10 +2270,7 @@ impl Db {
         }
         clear_links_beside(path)?;
         let mut conn = Connection::open(path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        // A test's waits as long, but not on a library whose app has quit.
-        #[cfg(any(test, feature = "testkit"))]
-        crate::testkit::library::waits_till_stopped(&conn, path)?;
+        waits_its_turn(&conn, path, turn)?;
         #[cfg(any(test, feature = "testkit"))]
         crate::testkit::library::has_room(&conn, path)?;
         // Transactions take the write lock when they begin, waiting (as above)
@@ -2260,7 +2329,7 @@ impl Db {
         }
         tidy_copies(path, COPIES_KEPT_FOR);
         conn.execute_batch(GONE_MAKES)?;
-        Ok(Self { conn, files, revised: RefCell::default() })
+        Ok(Self { conn, files, revised: RefCell::default(), turn: Cell::new(turn) })
     }
 
     /// Inserts a VOD, or returns the existing row if it was already added;
@@ -3191,15 +3260,20 @@ impl Db {
     /// still holds the pages from before: after `tidy`.
     pub fn empty_log(&self) -> Result<()> {
         // A read on another connection at the time keeps it from finishing,
-        // so it's tried a few times.
-        for _ in 0..5 {
-            let busy: i64 = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).unwrap_or(1);
-            if busy == 0 {
-                break;
+        // so it's tried a few times. No other write gets its turn while it
+        // waits, and a search can read for a minute, so it's given up after
+        // `SHORT_TURN` in all: the log is emptied some other time.
+        const TIMES: u32 = 5;
+        self.within(SHORT_TURN / TIMES, |db| {
+            for _ in 0..TIMES {
+                let busy: i64 = db.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).unwrap_or(1);
+                if busy == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Deletes up to `limit` of VOD `vod_id`'s chat messages; how many, 0 when

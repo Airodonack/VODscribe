@@ -19,7 +19,7 @@ use super::*;
 use serde_json::json;
 use vodscribe_core::settings::ClipCodec;
 
-use vodscribe_core::testkit::{Media, PowerCut, Theirs};
+use vodscribe_core::testkit::{Media, PowerCut, Stalled, Theirs};
 
 use crate::testkit::{TestApp, at};
 
@@ -684,6 +684,26 @@ fn a_clip_made_again_before_the_drop_keeps_the_own_file_the_drag_gave() {
     drag.taken();
     app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
     assert_eq!(as_given(&given), before, "the file the drag handed out was deleted with its clip");
+}
+
+/// Noting that waits for no other connection's write: the drag asks on the
+/// window's thread. The clip counts as still being made till it can be noted
+/// (`hand_out_made`: "it isn't handed out yet either").
+#[test]
+fn a_clips_own_file_isnt_waited_for_by_a_drag_while_the_library_is_written_to() {
+    let app = TestApp::new();
+    app.takes_no_hard_links();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let drag = DragOut::new(app.handle().clone(), vec![(clip.id, "Day 3.mp4".into())]);
+    let stalled = Stalled::at(&app.paths());
+    assert!(matches!(drag.files()[..], [Made::Making]), "handed out unnoted");
+    let waited = stalled.waited_in_all();
+    assert!(waited < Duration::from_secs(1), "the window stood still for {waited:?}");
+    drop(stalled);
+    let Some(Made::Ready(given)) = drag.files().pop() else { panic!("not handed out") };
+    assert_eq!(given, file_of(&clip));
+    assert!(app.db().clip_file_handed_out(clip.id).unwrap(), "not noted");
 }
 
 /// The same where the disk takes links: the drag hands out a name, which a

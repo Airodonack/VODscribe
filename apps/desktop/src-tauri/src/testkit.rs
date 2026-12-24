@@ -41,7 +41,7 @@ use tauri::Manager;
 use vodscribe_core::db::{Clip, ClipStatus, Db, Vod};
 use vodscribe_core::testkit::tools::{self as fakes, At, Fake, Run};
 use vodscribe_core::testkit::{
-    Addon, Ffmpeg, Gate, Media, Net, NvidiaSmi, TempDir, Worker, YtDlp, eventually, library, yt_dlp,
+    Addon, Ffmpeg, Gate, Media, Net, NvidiaSmi, TempDir, WAIT, Worker, YtDlp, eventually, library, yt_dlp,
 };
 
 use crate::{AppHandle, AppState, CmdResult, Rt, WebviewWindow};
@@ -961,7 +961,36 @@ impl TestApp {
         body: tauri::ipc::InvokeBody,
         headers: tauri::http::HeaderMap,
     ) -> Result<tauri::ipc::InvokeResponseBody, Value> {
-        let request = tauri::webview::InvokeRequest {
+        tauri::test::get_ipc_response(&self.window, Self::asked(cmd, body, headers))
+    }
+
+    /// Has the page call `cmd` while something the command needs is held,
+    /// which `let_go` ends: whether the thread it calls on, which stands for
+    /// the window's, is free meanwhile. A command that isn't async, nor marked
+    /// `command(async)`, runs on that thread, and the window stands still.
+    pub(crate) fn leaves_the_window_free(&self, cmd: &str, let_go: impl FnOnce()) -> bool {
+        let page: &tauri::Webview<Rt> = self.window.as_ref();
+        let (page, request) = (page.clone(), Self::asked(cmd, Default::default(), Default::default()));
+        let (answers, answer) = mpsc::channel();
+        let (is_free, free) = mpsc::channel();
+        let asking = std::thread::spawn(move || {
+            page.on_message(request, Box::new(move |_, _, _, _, _| answers.send(()).unwrap()));
+            let _ = is_free.send(());
+        });
+        let freed = free.recv_timeout(WAIT).is_ok();
+        let_go();
+        asking.join().unwrap();
+        answer.recv_timeout(WAIT).expect("the command answers");
+        freed
+    }
+
+    /// The request the page makes to call `cmd`.
+    fn asked(
+        cmd: &str,
+        body: tauri::ipc::InvokeBody,
+        headers: tauri::http::HeaderMap,
+    ) -> tauri::webview::InvokeRequest {
+        tauri::webview::InvokeRequest {
             cmd: cmd.into(),
             callback: tauri::ipc::CallbackFn(0),
             error: tauri::ipc::CallbackFn(1),
@@ -972,8 +1001,7 @@ impl TestApp {
             body,
             headers,
             invoke_key: tauri::test::INVOKE_KEY.into(),
-        };
-        tauri::test::get_ipc_response(&self.window, request)
+        }
     }
 
     /// The payloads of the events `event` the page has heard so far, in order.

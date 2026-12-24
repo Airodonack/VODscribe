@@ -278,9 +278,10 @@ fn open_at_start(app: &AppHandle, paths: &Paths) -> Option<Db> {
 /// reads only its first pages, so one damaged past them is found here, not
 /// by the queues or the page once the app runs on it: the requests left
 /// mid-stage go back to their queue (`Db::requeue_interrupted`), and its
-/// list is read (`Db::check_list`).
+/// list is read (`Db::check_list`). There's no window yet, so one another
+/// program is writing to is waited for only a moment (`Db::open_at_start`).
 fn open_to_run(paths: &Paths) -> anyhow::Result<Db> {
-    let db = Db::open_in(paths)?;
+    let db = Db::open_at_start(paths)?;
     db.requeue_interrupted()
         .and_then(|()| db.check_list())
         .with_context(|| format!("read the library at {}", vodscribe_core::tools::shown(paths.db())))?;
@@ -333,6 +334,10 @@ fn open_library(app: &AppHandle, paths: Paths, db: Db) -> Option<std::sync::mpsc
         Ok(chat_rx) => {
             app.manage(recovery::Problem::none(paths.db()));
             start_queues(app, &sections);
+            // The window comes next.
+            if let Err(e) = app.state::<AppState>().db.lock().unwrap().started() {
+                eprintln!("The library's writes wait their turn only briefly: {e:#}");
+            }
             Some(chat_rx)
         }
         Err(e) => {

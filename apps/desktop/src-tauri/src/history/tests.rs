@@ -6,7 +6,11 @@
 
 use super::*;
 
+use std::sync::mpsc;
+use std::time::Duration;
+
 use serde_json::{Value, json};
+use vodscribe_core::testkit::{eventually, library};
 
 use crate::testkit::TestApp;
 use crate::testkit::api_ts::answers;
@@ -293,6 +297,33 @@ fn a_change_made_with_no_view_open_is_its_documents_alone() {
     assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Clip added"), "the VOD's own, not the drop");
     assert_eq!(pieces(&app, edit).len(), 2);
     assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Piece added"));
+}
+
+/// The page says what's open while an undo waits for the disk to write, as it
+/// may for a minute (core db.rs `TURN`): on the window's thread, which doesn't
+/// wait with it (history.rs `History`: "Not among the stacks, which an undo
+/// has for as long as its writes wait for the disk").
+#[test]
+fn a_view_opened_while_an_undo_waits_for_the_disk_doesnt_wait_for_it() {
+    let app = TestApp::new();
+    let (vod, edit) = vod_and_edit(&app);
+    app.invoke("add_range_to_edit", json!({ "editId": edit, "vodId": vod, "start": 20.0, "end": 30.0 })).unwrap();
+    let writing = library::beside(&app.paths().db());
+    writing.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let handle = app.handle().clone();
+    let undoing = std::thread::spawn(move || step(&handle, Doc::Edit(edit), true));
+    let waits = || app.state().history.stacks.try_lock().is_err();
+    eventually("the undo waits", waits);
+    let (handle, (tx, opened)) = (app.handle().clone(), mpsc::channel());
+    let opening = std::thread::spawn(move || {
+        set_view(handle, Some(Doc::Edit(edit)));
+        let _ = tx.send(());
+    });
+    let (answered, waiting) = (opened.recv_timeout(Duration::from_secs(30)), waits());
+    drop(writing);
+    opening.join().unwrap();
+    assert_eq!((answered, waiting), (Ok(()), true), "it waited for the undo");
+    assert_eq!(undoing.join().unwrap().unwrap().unwrap().label, "Piece added");
 }
 
 /// A new change takes away what could be redone (history.rs
@@ -828,7 +859,7 @@ fn a_paste_after_a_selection_is_one_step_with_its_split() {
     let ranges: Vec<(f64, f64)> = db.edit_pieces(edit).unwrap().iter().map(|p| (p.start, p.end)).collect();
     assert_eq!(ranges, [(10.0, 14.0), (1.0, 2.0), (14.0, 20.0)]);
     assert_eq!(history.steps(doc), 1, "the split and the copy, one step");
-    let mut s = history.0.lock().unwrap();
+    let mut s = history.stacks.lock().unwrap();
     let Some(Entry { before: Snapshot::Edit { state, .. }, .. }) = History::take(&mut s, doc, true) else {
         panic!("no edit step to undo")
     };
@@ -934,7 +965,7 @@ impl BarQueue for NoQueue {
 /// Steps `doc`'s history back (`undo`) or forward in the library, as
 /// `step` does.
 fn step_library(history: &History, db: &Db, doc: Doc, undo: bool) {
-    let mut s = history.0.lock().unwrap();
+    let mut s = history.stacks.lock().unwrap();
     let entry = History::take(&mut s, doc, undo).expect("a step to take");
     let (from, to) = if undo { (&entry.after, &entry.before) } else { (&entry.before, &entry.after) };
     restore(&NoQueue, db, ClipEncoding::default(), doc, from, to).unwrap();

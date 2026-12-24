@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use vodscribe_core::stretches::Transcribed;
 use vodscribe_core::testkit::tools::{fake, path_for};
-use vodscribe_core::testkit::{Gate, Media, eventually, said};
+use vodscribe_core::testkit::{Gate, Media, Stalled, eventually, said};
 
 use super::*;
 use crate::testkit::{TestApp, on_the_path};
@@ -741,6 +741,33 @@ fn a_download_that_fills_the_disk_waits_says_why_and_goes_on() {
     app.yt_dlp.finds_room();
     app.state().worker.wake();
     assert_eq!(settled(&app, vod).status, Status::Done);
+}
+
+/// A request whose download, or whose transcription, is over while another
+/// connection has the library and its disk doesn't answer goes on once it
+/// does, and is done (core db.rs `TURN`: "What a job had downloaded or made
+/// was lost with a write that gave up sooner: its request failed, or stayed
+/// under way with nothing working on it till the next start").
+#[test]
+fn a_request_over_while_the_disk_doesnt_answer_goes_on_once_it_does() {
+    for stage in ["download", "transcription"] {
+        let app = transcribing();
+        hears(&app, &[(70.0, "The Eagle has landed.")]);
+        let id = site_vod(&app, "noa29qsTc4g");
+        let gate = Gate::new();
+        match stage {
+            "download" => app.yt_dlp.holds(&gate),
+            _ => app.worker().holds(&gate),
+        }
+        ask(&app, id, 60.0, Some(120.0));
+        gate.reached();
+        let stalled = Stalled::at(&app.paths());
+        gate.open();
+        stalled.answers_after(Duration::from_secs(30));
+        let vod = settled(&app, id);
+        assert_eq!((vod.status, vod.error), (Status::None, None), "its {stage}");
+        assert_eq!(lines(&app, id), said_lines(&[(70.0, "The Eagle has landed.")]), "its {stage}");
+    }
 }
 
 // A stopped request's files.

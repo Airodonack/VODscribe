@@ -1995,6 +1995,9 @@ pub(crate) enum Made {
     Failed(String),
 }
 
+/// How long the main thread waits for the library: a moment.
+const BRIEFLY: Duration = Duration::from_millis(50);
+
 /// Where clip `id`'s file is (`Made`), or None if the library is busy just
 /// now (asked on the main thread, which never waits on it for long:
 /// elsewhere, `made_in`).
@@ -2006,7 +2009,7 @@ fn made(app: &AppHandle, id: i64) -> Option<Made> {
 
 /// The library, unless it's busy for more than a moment (`made`).
 fn briefly(db: &Mutex<Db>) -> Option<std::sync::MutexGuard<'_, Db>> {
-    let end = Instant::now() + Duration::from_millis(50);
+    let end = Instant::now() + BRIEFLY;
     loop {
         match db.try_lock() {
             Ok(db) => return Some(db),
@@ -2029,16 +2032,20 @@ fn briefly(db: &Mutex<Db>) -> Option<std::sync::MutexGuard<'_, Db>> {
 /// and nothing removed. Where no name can be made, the clip's own file is
 /// handed out and noted so at once (`Db::hand_out_clip_file`), not when the
 /// drop is over: a remake ending in between would delete it from under the
-/// app that has it. If the drop never comes, it's kept all the same.
+/// app that has it. While another connection is writing, that can't be noted,
+/// and it isn't handed out yet either. If the drop never comes, it's kept all
+/// the same.
 fn hand_out_made(db: &Mutex<Db>, paths: &vodscribe_core::Paths, id: i64, name: &str) -> Made {
     let Some(db) = briefly(db) else { return Made::Making };
     match made_in(&db, id) {
         Made::Ready(file) => {
             let given = linked_out(paths, id, &file, &as_file(name, &file));
-            if !given.starts_with(paths.clip_names(id))
-                && let Err(e) = db.hand_out_clip_file(id)
-            {
-                eprintln!("clip {id}: noting its file handed out: {e:#}");
+            if !given.starts_with(paths.clip_names(id)) {
+                match db.within(BRIEFLY, |db| db.hand_out_clip_file(id)) {
+                    Err(e) if vodscribe_core::db::is_busy(&e) => return Made::Making,
+                    Err(e) => eprintln!("clip {id}: noting its file handed out: {e:#}"),
+                    Ok(()) => {}
+                }
             }
             Made::Ready(given)
         }

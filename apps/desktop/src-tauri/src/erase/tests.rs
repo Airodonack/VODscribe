@@ -3,6 +3,7 @@
 //! Which files go and stay is core erase/tests.rs's.
 
 use serde_json::json;
+use tauri::Manager;
 
 use crate::testkit::{Folder, LetGo, TestApp};
 
@@ -160,4 +161,18 @@ fn a_clip_another_app_has_stays() {
     let app = TestApp::on(app.quit());
     assert!(given.is_file(), "it went at the start after");
     drop(app);
+}
+
+/// While what couldn't be deleted is tried again, which waits for the library
+/// as long as a write has it, the page's asking how it went, or saying it was
+/// seen, doesn't stop the window (erase.rs `erase_outcome`: "Off the window's
+/// thread").
+#[test]
+fn the_window_goes_on_while_a_delete_is_tried_again() {
+    let app = TestApp::new();
+    for asks in ["erase_outcome", "erase_seen"] {
+        let trying = app.handle().state::<super::Erased>();
+        let trying = trying.0.lock().unwrap();
+        assert!(app.leaves_the_window_free(asks, || drop(trying)), "{asks} stops the window");
+    }
 }

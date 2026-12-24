@@ -9,7 +9,7 @@ use std::ffi::{c_int, c_void};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use rusqlite::{Connection, ffi};
@@ -20,51 +20,85 @@ use crate::db::{Db, Vod};
 use crate::fetch::VodInfo;
 use crate::transcript::{Segment, Word};
 
-/// Whether the writes of the library at `path` have been stopped for good
-/// (`Db::stop_writes`: its app quit, or was killed). One flag for each
-/// library this process opens, never freed: a connection reads it for as
-/// long as it's open.
-fn stopped(path: &Path) -> &'static AtomicBool {
-    static STOPPED: Mutex<Vec<(PathBuf, &'static AtomicBool)>> = Mutex::new(Vec::new());
-    let mut all = STOPPED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, flag)) = all.iter().find(|(at, _)| at == path) {
-        return flag;
+/// What the connections to one library this process opens share, never freed:
+/// a connection reads it for as long as it's open.
+#[derive(Default)]
+struct Shared {
+    /// Its writes have been stopped for good (`Db::stop_writes`: its app
+    /// quit, or was killed).
+    stopped: AtomicBool,
+    /// It's stalled (`Stalled`): a write that waits counts each of its sleeps
+    /// as what it would take, and sleeps a millisecond.
+    stalled: AtomicBool,
+    /// The longest a write has waited since it stalled, as counted, in
+    /// milliseconds.
+    waited: AtomicU64,
+    /// All that was waited since then, one write after another, so counted.
+    in_all: AtomicU64,
+    /// A write gave up since it stalled.
+    gave_up: AtomicBool,
+}
+
+/// What the library at `path` has (`Shared`).
+fn shared(path: &Path) -> &'static Shared {
+    static ALL: Mutex<Vec<(PathBuf, &'static Shared)>> = Mutex::new(Vec::new());
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, shared)) = all.iter().find(|(at, _)| at == path) {
+        return shared;
     }
-    let flag: &'static AtomicBool = Box::leak(Box::default());
-    all.push((path.to_path_buf(), flag));
-    flag
+    let shared: &'static Shared = Box::leak(Box::default());
+    all.push((path.to_path_buf(), shared));
+    shared
 }
 
 /// The library `paths` lays out has had its writes stopped (`Db::stop_writes`),
 /// or takes them again: an app starts on it again.
 pub fn set_stopped(paths: &Paths, now: bool) {
-    stopped(&paths.db()).store(now, Ordering::SeqCst);
+    shared(&paths.db()).stopped.store(now, Ordering::SeqCst);
 }
 
 /// `conn`, a connection to the library at `path`, waits for another's write
-/// as the app's does (`busy_timeout`'s 5 seconds, at SQLite's own pace), but
+/// as the app's does (`busy_timeout`'s `limit`, at SQLite's own pace), but
 /// not once the library's writes are stopped: it's refused then at once.
 /// The app's process ends as it quits, whatever its jobs wait for; a test's
-/// app waits for its jobs to end, and each of their writes waited 5 seconds.
-pub(crate) fn waits_till_stopped(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
-    unsafe extern "C" fn wait(stopped: *mut c_void, waited: c_int) -> c_int {
+/// app waits for its jobs to end, and each of their writes waited its limit.
+pub(crate) fn waits_till_stopped(conn: &Connection, path: &Path, limit: Duration) -> rusqlite::Result<()> {
+    struct Waiter {
+        library: &'static Shared,
+        limit: u64,
+    }
+    unsafe extern "C" fn wait(waiter: *mut c_void, times: c_int) -> c_int {
         // How long SQLite's own handler (`sqliteDefaultBusyCallback`) sleeps
-        // each time, in milliseconds; then the last again, till 5 seconds.
+        // each time, in milliseconds; then the last again, till the limit.
         const SLEEPS: [u64; 12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
-        const TIMES: usize = SLEEPS.len() + 47;
-        // SAFETY: the flag `stopped` leaked, given below.
-        let stopped = unsafe { &*stopped.cast::<AtomicBool>() };
-        let waited = waited as usize;
-        if stopped.load(Ordering::SeqCst) || waited >= TIMES {
+        // SAFETY: the waiter leaked, given below.
+        let Waiter { library, limit } = unsafe { &*waiter.cast::<Waiter>() };
+        let times = times as usize;
+        let slept = |times: usize| {
+            let past = times.saturating_sub(SLEEPS.len()) as u64;
+            SLEEPS.iter().take(times).sum::<u64>() + past * SLEEPS[SLEEPS.len() - 1]
+        };
+        let stalled = library.stalled.load(Ordering::SeqCst);
+        if stalled {
+            library.waited.fetch_max(slept(times), Ordering::SeqCst);
+        }
+        if library.stopped.load(Ordering::SeqCst) || slept(times) >= *limit {
+            library.gave_up.fetch_or(stalled, Ordering::SeqCst);
             return 0;
         }
-        std::thread::sleep(Duration::from_millis(SLEEPS[waited.min(SLEEPS.len() - 1)]));
+        let sleep = SLEEPS[times.min(SLEEPS.len() - 1)];
+        if stalled {
+            library.in_all.fetch_add(sleep, Ordering::SeqCst);
+        }
+        std::thread::sleep(Duration::from_millis(if stalled { 1 } else { sleep }));
         1
     }
-    let flag: *const AtomicBool = stopped(path);
-    // SAFETY: the connection is open, and the flag is never freed, so it
-    // outlives it; `wait` only reads it.
-    let set = unsafe { ffi::sqlite3_busy_handler(conn.handle(), Some(wait), flag.cast_mut().cast()) };
+    // Never freed, so it outlives the connection.
+    let waiter: &'static Waiter =
+        Box::leak(Box::new(Waiter { library: shared(path), limit: limit.as_millis() as u64 }));
+    // SAFETY: the connection is open, and `wait` only reads the waiter.
+    let set =
+        unsafe { ffi::sqlite3_busy_handler(conn.handle(), Some(wait), std::ptr::from_ref(waiter).cast_mut().cast()) };
     if set == ffi::SQLITE_OK { Ok(()) } else { Err(rusqlite::Error::SqliteFailure(ffi::Error::new(set), None)) }
 }
 
@@ -87,6 +121,67 @@ pub(crate) fn has_room(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
         conn.execute_batch(&format!("PRAGMA max_page_count = {};", pages + 16))?;
     }
     Ok(())
+}
+
+/// A library another connection is writing to while the disk doesn't answer:
+/// it has the library's write lock, and every other write waits, till this
+/// is dropped. The time such a write waits is counted, not spent.
+pub struct Stalled {
+    _other: Connection,
+    library: &'static Shared,
+}
+
+impl Stalled {
+    /// The library at `paths` stalls now.
+    pub fn at(paths: &Paths) -> Self {
+        Self::by(paths, "BEGIN IMMEDIATE")
+    }
+
+    /// The other connection is reading, as a search does, not writing: only
+    /// what empties the library's log waits for it (`Db::empty_log`).
+    pub fn reading(paths: &Paths) -> Self {
+        Self::by(paths, "BEGIN; SELECT count(*) FROM vods;")
+    }
+
+    fn by(paths: &Paths, doing: &str) -> Self {
+        let other = beside(&paths.db());
+        other.execute_batch(doing).unwrap();
+        let library = shared(&paths.db());
+        library.waited.store(0, Ordering::SeqCst);
+        library.in_all.store(0, Ordering::SeqCst);
+        library.gave_up.store(false, Ordering::SeqCst);
+        library.stalled.store(true, Ordering::SeqCst);
+        Stalled { _other: other, library }
+    }
+
+    /// The disk answers again once a write has waited for `long`. Fails the
+    /// test if one gives up before.
+    #[track_caller]
+    pub fn answers_after(self, long: Duration) {
+        super::eventually("a write waits for the library, or gave up", || self.gave_up() || self.waited() >= long);
+        assert!(!self.gave_up(), "a write gave up after {:?}", self.waited());
+    }
+
+    /// The longest a write has waited so far.
+    pub fn waited(&self) -> Duration {
+        Duration::from_millis(self.library.waited.load(Ordering::SeqCst))
+    }
+
+    /// All that was waited so far, one write after another.
+    pub fn waited_in_all(&self) -> Duration {
+        Duration::from_millis(self.library.in_all.load(Ordering::SeqCst))
+    }
+
+    /// Whether a write gave up.
+    pub fn gave_up(&self) -> bool {
+        self.library.gave_up.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Stalled {
+    fn drop(&mut self) {
+        self.library.stalled.store(false, Ordering::SeqCst);
+    }
 }
 
 /// The libraries a power cut is coming to (`PowerCut::coming`), each with

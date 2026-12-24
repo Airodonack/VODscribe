@@ -44,7 +44,8 @@ mod tests;
 pub use addon::Addon;
 pub use ffmpeg::Ffmpeg;
 pub use library::{
-    Disk, Library, PowerCut, Released, at_version, back_to, damaged, format_of, newer, newer_only, old_column, said,
+    Disk, Library, PowerCut, Released, Stalled, at_version, back_to, damaged, format_of, newer, newer_only, old_column,
+    said,
 };
 pub use media::Media;
 pub use net::{Net, Recorded, Reply, Request};

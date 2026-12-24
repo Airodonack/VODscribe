@@ -1,6 +1,7 @@
 //! The specs of `db.rs`: the helpers they share, and the files in `tests/` that hold the rest.
 
 use super::*;
+use crate::testkit::{Library, Stalled};
 use crate::transcript::{Segment, Segmenter};
 
 mod chat_store;
@@ -216,6 +217,86 @@ fn a_transaction_that_reads_then_writes_waits_for_other_writers() {
         .unwrap();
     writing.unwrap().join().unwrap().unwrap();
     assert_eq!(adder.vod(vod.id).unwrap().unwrap().status, Status::Done);
+}
+
+/// A write waits for another connection's whose disk has stopped answering
+/// (db.rs `TURN`: "one whose disk stops answering has the library till it
+/// does: half a minute has been seen"), and is made then.
+#[test]
+fn a_write_waits_half_a_minute_for_one_whose_disk_doesnt_answer() {
+    let library = Library::new();
+    let other = Db::open_in(&library.paths).unwrap();
+    let stalled = Stalled::at(&library.paths);
+    let adding = std::thread::spawn(move || other.add_edit("Best of").map(|_| ()));
+    stalled.answers_after(Duration::from_secs(30));
+    adding.join().unwrap().unwrap();
+    assert_eq!(library.db.edits(Default::default()).unwrap().len(), 1);
+}
+
+/// A quit waits five seconds for a write whose disk doesn't answer, not as
+/// long as a job's write does (db.rs `stop_writes`: "Someone waits for the
+/// app to end"). Where it isn't quitting after all (Delete all VODscribe
+/// data, refused), that connection's writes wait as long as before.
+#[test]
+fn a_quit_waits_less_for_a_stalled_library_than_a_write_does() {
+    let library = Library::new();
+    let stalled = Stalled::at(&library.paths);
+    let refused = library.db.stop_writes().unwrap_err();
+    assert!(format!("{refused:#}").contains("database is locked"), "{refused:#}");
+    let waited = stalled.waited();
+    assert!((Duration::from_secs(5)..Duration::from_secs(6)).contains(&waited), "waited {waited:?}");
+    assert!(!library.db.writes_stopped());
+    drop(stalled);
+    let stalled = Stalled::at(&library.paths);
+    let db = library.db;
+    let adding = std::thread::spawn(move || db.add_edit("Best of").map(|_| ()));
+    stalled.answers_after(Duration::from_secs(30));
+    adding.join().unwrap().unwrap();
+}
+
+/// So does the app as it starts, with no window yet to say anything in, till
+/// it has started (db.rs `open_at_start`: "waits only `SHORT_TURN`", "From
+/// `started` on it waits as any does").
+#[test]
+fn a_start_waits_less_for_a_stalled_library_till_it_has_started() {
+    let library = Library::new();
+    let starting = Db::open_at_start(&library.paths).unwrap();
+    let stalled = Stalled::at(&library.paths);
+    let refused = starting.add_edit("Best of").unwrap_err();
+    assert!(is_busy(&refused), "{refused:#}");
+    let waited = stalled.waited();
+    assert!((Duration::from_secs(5)..Duration::from_secs(6)).contains(&waited), "waited {waited:?}");
+    drop(stalled);
+    starting.started().unwrap();
+    let stalled = Stalled::at(&library.paths);
+    let adding = std::thread::spawn(move || starting.add_edit("Best of").map(|_| ()));
+    stalled.answers_after(Duration::from_secs(30));
+    adding.join().unwrap().unwrap();
+}
+
+/// A search reads for longer than the log is waited for: the log is left as
+/// it is after five seconds in all, as no other write gets its turn meanwhile
+/// (db.rs `empty_log`: "it's given up after `SHORT_TURN` in all"). With the
+/// search over it's emptied, and a write waits as long as before.
+#[test]
+fn a_search_under_way_holds_up_a_tidying_for_five_seconds_at_most() {
+    let library = Library::new();
+    let log = || std::fs::metadata(library.paths.db().with_extension("sqlite-wal")).map_or(0, |log| log.len());
+    library.db.add_edit("Best of").unwrap();
+    let searching = Stalled::reading(&library.paths);
+    library.db.add_edit("Worst of").unwrap();
+    library.db.tidy_indexes().unwrap();
+    let waited = searching.waited_in_all();
+    assert!((Duration::from_secs(1)..Duration::from_secs(6)).contains(&waited), "waited {waited:?}");
+    assert!(log() > 0, "the log emptied under a search");
+    drop(searching);
+    library.db.tidy_indexes().unwrap();
+    assert_eq!(log(), 0, "the log not emptied");
+    let stalled = Stalled::at(&library.paths);
+    let db = library.db;
+    let adding = std::thread::spawn(move || db.add_edit("Best of").map(|_| ()));
+    stalled.answers_after(Duration::from_secs(30));
+    adding.join().unwrap().unwrap();
 }
 
 #[test]

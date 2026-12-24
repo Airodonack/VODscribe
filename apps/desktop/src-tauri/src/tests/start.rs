@@ -9,8 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
+use tauri::Manager;
 use vodscribe_core::db::{ClipStatus, Db, Status};
-use vodscribe_core::testkit::{Gate, PowerCut, eventually};
+use vodscribe_core::testkit::{Gate, PowerCut, Stalled, eventually};
 
 use crate::testkit::{Folder, TestApp};
 
@@ -26,6 +27,24 @@ fn write(files: &[&Path]) {
 /// opens it, before that start.
 fn library_of(folder: &Folder) -> Db {
     Db::open_in(&folder.paths()).unwrap()
+}
+
+/// Once the app has started, what its commands save waits for a disk that
+/// doesn't answer as long as what the transcription saves does, not only as
+/// long as the start itself did (lib.rs `open_library`; core db.rs `started`:
+/// "from now this connection's writes wait their turn as long as any other's").
+#[test]
+fn what_is_changed_while_the_disk_doesnt_answer_is_saved_once_it_does() {
+    let app = TestApp::new();
+    let stalled = Stalled::at(&app.paths());
+    let handle = app.handle().clone();
+    let adding = std::thread::spawn(move || {
+        let state = handle.state::<crate::AppState>();
+        state.db.lock().unwrap().add_edit("Best of").map(|_| ())
+    });
+    stalled.answers_after(std::time::Duration::from_secs(30));
+    adding.join().unwrap().unwrap();
+    assert_eq!(app.db().edits(Default::default()).unwrap().len(), 1);
 }
 
 // What a start tidies.

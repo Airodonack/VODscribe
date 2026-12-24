@@ -469,6 +469,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - The app's words match what happens. Captions with nothing said, chapters copied for YouTube, a single bit, clips cut and the keys for clips were described wrong.
   - Cut clips always reach their paste. Pasted while other clips were being made, one could be lost for good if its site no longer had the VOD.
   - Busy disks freeze VODscribe less often. Every change waited for the disk to finish writing, which could stop the window for seconds; now few do.
+  - Busy disks no longer lose work. A download or transcription that ended while the disk stood still for seconds failed, or showed as under way until the next start.
   - License notices cover the transcription worker. The libraries inside it were left out, and a few of the window's own code.
   - Power cuts no longer spoil downloads. The speech model or a program downloaded just before one could be damaged, and was taken as good until Repair.
   - Removing VODs no longer stalls VODscribe. With many long videos in the library, everything waited for seconds.

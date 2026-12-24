@@ -10,7 +10,7 @@ use tauri::Manager;
 use vodscribe_core::Paths;
 use vodscribe_core::db::Db;
 use vodscribe_core::model::CPU_MODEL;
-use vodscribe_core::testkit::{Disk, TempDir, library};
+use vodscribe_core::testkit::{Disk, Stalled, TempDir, library};
 
 use crate::AppState;
 use crate::testkit::{Folder, TestApp, install_model};
@@ -208,13 +208,15 @@ fn a_full_disk_starts_on_the_recovery_screen_saying_so_till_theres_room() {
 }
 
 /// The same (recovery.rs: "another program is using the file"): one that
-/// writes to it for longer than the app waits (db.rs, 5 seconds).
+/// writes to it for longer than a start waits, five seconds, as there's no
+/// window till then (lib.rs `open_to_run`: "waited for only a moment").
 #[test]
 fn a_library_another_program_holds_starts_on_the_recovery_screen_till_its_let_go() {
     let folder = quit_with_a_vod();
-    let other = Db::open_in(&folder.paths()).unwrap();
-    other.stop_writes().unwrap();
+    let other = Stalled::at(&folder.paths());
     let app = starts_saying(folder, "busy", "locked");
+    let waited = other.waited_in_all();
+    assert!(waited < Duration::from_secs(6), "no window for {waited:?}");
     drop(other);
     starts_again(app);
 }

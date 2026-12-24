@@ -304,7 +304,9 @@ pub(crate) fn opened(app: &AppHandle, doc: Option<Doc>) {
         None => return,
         Some(Doc::Vod(id)) => vec![id],
         Some(Doc::Edit(id)) => {
-            let pieces = state.db.lock().unwrap().edit_pieces(id).unwrap_or_default();
+            // On the window's thread: not on `db`, held for as long as a write
+            // waits for the disk.
+            let pieces = state.reads.lock().unwrap().edit_pieces(id).unwrap_or_default();
             let mut vods: Vec<i64> = Vec::new();
             for p in pieces {
                 if !vods.contains(&p.vod_id) {
