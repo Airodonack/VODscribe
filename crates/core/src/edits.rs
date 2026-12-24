@@ -370,7 +370,13 @@ pub fn clip_cues(pieces: &[EditPiece], mut segments_of: impl FnMut(i64) -> Resul
 /// plays after its moment; one past them all shows nowhere. A moment played
 /// more than once shows where it's first played.
 pub fn place_marks(pieces: &[EditPiece], marks: &[(i64, MarkAt)]) -> Vec<crate::db::Mark> {
-    let mut out: Vec<crate::db::Mark> = Vec::new();
+    marks_in_pieces(pieces, marks).into_iter().map(|(mark, _)| mark).collect()
+}
+
+/// `place_marks`, each mark with the id of the piece it shows in: said by
+/// the walk that places it, as its time there can round to the piece before.
+pub(crate) fn marks_in_pieces(pieces: &[EditPiece], marks: &[(i64, MarkAt)]) -> Vec<(crate::db::Mark, i64)> {
+    let mut out: Vec<(crate::db::Mark, i64)> = Vec::new();
     let place = |id: i64, m: &MarkAt, start: f64, spans: &[(f64, f64)], t: f64| {
         let end = m.detail.end.map(|end| placed_end(spans, t, end)).filter(|&end| end > start);
         crate::db::Mark {
@@ -386,7 +392,7 @@ pub fn place_marks(pieces: &[EditPiece], marks: &[(i64, MarkAt)]) -> Vec<crate::
     for p in pieces {
         let spans = p.spans();
         for (id, m) in marks.iter().filter(|(_, m)| m.vod_id == p.vod_id) {
-            if out.iter().any(|o| o.id == *id) {
+            if out.iter().any(|(o, _)| o.id == *id) {
                 continue;
             }
             let moment = m.at.seconds();
@@ -406,7 +412,7 @@ pub fn place_marks(pieces: &[EditPiece], marks: &[(i64, MarkAt)]) -> Vec<crate::
                 t += b - a;
             }
             if let Some((start, i, t)) = placed {
-                out.push(place(*id, m, start, &spans[i..], t));
+                out.push((place(*id, m, start, &spans[i..], t), p.id));
             }
         }
         at += spans.iter().map(|(a, b)| b - a).sum::<f64>();
@@ -418,14 +424,14 @@ pub fn place_marks(pieces: &[EditPiece], marks: &[(i64, MarkAt)]) -> Vec<crate::
     for p in pieces {
         let spans = p.spans();
         for (id, m) in marks.iter().filter(|(_, m)| m.kind == "chapter" && m.vod_id == p.vod_id) {
-            if out.iter().any(|o| o.id == *id) {
+            if out.iter().any(|(o, _)| o.id == *id) {
                 continue;
             }
             let moment = m.at.seconds();
             let mut t = at;
             for (i, &(a, b)) in spans.iter().enumerate() {
                 if a > moment {
-                    out.push(place(*id, m, t, &spans[i..], t));
+                    out.push((place(*id, m, t, &spans[i..], t), p.id));
                     break;
                 }
                 t += b - a;
@@ -433,7 +439,7 @@ pub fn place_marks(pieces: &[EditPiece], marks: &[(i64, MarkAt)]) -> Vec<crate::
         }
         at += spans.iter().map(|(a, b)| b - a).sum::<f64>();
     }
-    out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
+    out.sort_by(|(a, _), (b, _)| a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
     out
 }
 

@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use rusqlite::OptionalExtension;
 
 use crate::db::Db;
-use crate::edits::{EditPiece, EditState, ItemState};
+use crate::edits::{EditPiece, EditState, ItemState, MarkAt, marks_in_pieces};
 use crate::time::Flicks;
 
 /// A stretch kept: source `id` holds `start`..`end` of the VOD it was of.
@@ -134,22 +134,29 @@ impl Db {
     /// for a VOD whose row is still there: that's a hole, as long as it was,
     /// so nothing after it moves. With `whole`, one kept only in part stays
     /// as it is, as one nothing was kept of does.
+    ///
+    /// Its marks go with the pieces they show in, those pieces too that are
+    /// on the stretches kept already: undo can put back marks alone.
     pub fn with_kept(&self, state: &EditState, whole: bool) -> Result<EditState> {
         let mut removed: HashMap<i64, Removed> = HashMap::new();
-        for vod in state.items.iter().filter_map(|i| i.vod_id) {
+        let mut named: Vec<i64> = state.items.iter().filter_map(|i| i.vod_id).collect();
+        for mark in &state.marks {
+            named.push(self.kept_from(mark.vod_id)?.map_or(mark.vod_id, |(vod, _)| vod));
+        }
+        for vod in named {
             if !removed.contains_key(&vod)
                 && let Some(of) = self.removed(vod)?
             {
                 removed.insert(vod, of);
             }
         }
-        Ok(moved_to(&removed, state, whole))
+        self.moved_to(&removed, state, whole)
     }
 
-    /// `state` with its pieces of kept stretches of the VODs they were of
-    /// instead, as before those were removed: the same for a clip whichever
-    /// stretch each piece was moved to, so what it was can be told from what
-    /// it is.
+    /// `state` with its pieces and marks on kept stretches of the VODs they
+    /// were of instead, as before those were removed: the same for a clip
+    /// whichever stretch each piece was moved to, so what it was can be told
+    /// from what it is.
     pub fn before_kept(&self, state: &EditState) -> Result<EditState> {
         let mut state = state.clone();
         for item in &mut state.items {
@@ -159,6 +166,13 @@ impl Db {
             item.end = item.end.map(|t| t + from);
             item.origin = item.origin.map(|t| t - from).filter(|&t| t != Flicks::ZERO);
         }
+        for mark in &mut state.marks {
+            if let Some((vod, from)) = self.kept_from(mark.vod_id)? {
+                *mark = moved_mark(mark, vod, from);
+            }
+        }
+        // In one order whichever source each is on, as a clip's marks are by time.
+        state.marks.sort_by(|a, b| (a.vod_id, a.at, &a.kind, &a.text).cmp(&(b.vod_id, b.at, &b.kind, &b.text)));
         Ok(state)
     }
 
@@ -173,60 +187,117 @@ impl Db {
         pieces.iter().map(before).collect()
     }
 
-    /// Moves the pieces clips have of VOD `vod_id`, which is being removed
-    /// with its video, to the stretches kept of it: an undo put a piece back
-    /// as it was before it was moved (`Db::realize_piece`).
+    /// Moves the pieces and marks clips have of VOD `vod_id`, which is being
+    /// removed with its video, to the stretches kept of it: an undo put some
+    /// back as they were before they were moved (`Db::realize_piece`).
     pub fn use_kept(&self, vod_id: i64) -> Result<()> {
         let removed = HashMap::from([(vod_id, Removed { kept: self.kept_stretches(vod_id)?, row: true })]);
-        let mut clips: Vec<i64> = self.pieces_using(vod_id)?.into_iter().map(|p| p.clip_id).collect();
-        clips.dedup();
+        // Not its own clip nor its clip bar's, as `pieces_using`.
+        let mut stmt = self.conn.prepare(
+            "SELECT clip_id FROM items WHERE vod_id = ?1 UNION SELECT clip_id FROM marks WHERE vod_id = ?1
+             EXCEPT SELECT id FROM clips WHERE whole_of = ?1 OR bar_of IN (SELECT id FROM clips WHERE whole_of = ?1)",
+        )?;
+        let clips: Vec<i64> = stmt.query_map([vod_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         for clip in clips {
             let state = self.edit_state(clip)?.context("That clip is gone.")?;
-            let moved = moved_to(&removed, &state, false);
+            let moved = self.moved_to(&removed, &state, false)?;
             if moved != state {
                 self.restore_edit(clip, &moved)?;
             }
         }
         Ok(())
     }
-}
 
-/// `state` with its pieces of the VODs in `removed` of the stretches kept of
-/// each (`Db::with_kept`).
-fn moved_to(removed: &HashMap<i64, Removed>, state: &EditState, whole: bool) -> EditState {
-    let mut items: Vec<ItemState> = Vec::with_capacity(state.items.len());
-    // Where each item is now (the first of what it's become).
-    let mut at = Vec::with_capacity(state.items.len());
-    for item in &state.items {
-        at.push(items.len());
-        let item = ItemState { parent: item.parent.and_then(|p| at.get(p).copied()), ..item.clone() };
-        let (Some(vod), Some(start), Some(end)) = (item.vod_id, item.start, item.end) else {
-            items.push(item);
-            continue;
+    /// `state` with its pieces of the VODs in `removed` of the stretches kept
+    /// of each, and the marks that show in them on those (`Db::with_kept`).
+    fn moved_to(&self, removed: &HashMap<i64, Removed>, state: &EditState, whole: bool) -> Result<EditState> {
+        let mut items: Vec<ItemState> = Vec::with_capacity(state.items.len());
+        // What the clip then plays of those VODs, in their own time, and what
+        // each is of (its place in `of` is its id): for the marks.
+        let mut played: Vec<EditPiece> = Vec::new();
+        let mut of: Vec<Kept> = Vec::new();
+        let mut plays = |vod: i64, title: &str, k: Kept, from: Flicks, to: Flicks| {
+            played.push(EditPiece {
+                id: of.len() as i64,
+                edit_id: 0,
+                vod_id: vod,
+                start: from.seconds(),
+                end: to.seconds(),
+                title: title.into(),
+                vod_title: String::new(),
+                hole: false,
+                group: None,
+            });
+            of.push(k);
         };
-        let parts = removed.get(&vod).map(|of| {
-            let mut parts = parts(&of.kept, start, end);
+        // Where each item is now (the first of what it's become).
+        let mut at = Vec::with_capacity(state.items.len());
+        for item in &state.items {
+            at.push(items.len());
+            let item = ItemState { parent: item.parent.and_then(|p| at.get(p).copied()), ..item.clone() };
+            let (Some(vod), Some(start), Some(end)) = (item.vod_id, item.start, item.end) else {
+                items.push(item);
+                continue;
+            };
+            let Some(gone) = removed.get(&vod) else {
+                // On a stretch kept of one already.
+                if let Some((was, by)) = self.kept_from(vod)?.filter(|(was, _)| removed.contains_key(was)) {
+                    plays(was, &item.title, Kept { id: vod, start: by, end: end + by }, start + by, end + by);
+                }
+                items.push(item);
+                continue;
+            };
+            let mut parts = parts(&gone.kept, start, end);
             if whole && !covers(&parts, start, end) {
                 parts.clear();
             }
-            if of.row { with_holes(vod, parts, start, end) } else { parts }
-        });
-        let Some(parts) = parts.filter(|parts| !parts.is_empty()) else {
-            items.push(item);
-            continue;
-        };
-        for (k, from, to) in parts {
-            items.push(ItemState {
-                vod_id: Some(k.id),
-                start: Some(from - k.start),
-                end: Some(to - k.start),
-                // (A hole is where it was.)
-                origin: if k.id == vod { item.origin } else { Some(item.origin.unwrap_or(Flicks::ZERO) + k.start) },
-                ..item.clone()
-            });
+            if gone.row {
+                parts = with_holes(vod, parts, start, end);
+            }
+            if parts.is_empty() {
+                items.push(item);
+                continue;
+            }
+            for (k, from, to) in parts {
+                plays(vod, &item.title, k, from, to);
+                items.push(ItemState {
+                    vod_id: Some(k.id),
+                    start: Some(from - k.start),
+                    end: Some(to - k.start),
+                    // (A hole is where it was.)
+                    origin: if k.id == vod { item.origin } else { Some(item.origin.unwrap_or(Flicks::ZERO) + k.start) },
+                    ..item.clone()
+                });
+            }
         }
+        // The marks to place, in their VOD's time: those on it, and those on
+        // a stretch kept of it that the clip no longer has a piece of.
+        let mut on: Vec<(i64, MarkAt)> = Vec::new();
+        for (i, mark) in (0..).zip(&state.marks) {
+            if removed.contains_key(&mark.vod_id) {
+                on.push((i, mark.clone()));
+            } else if !items.iter().any(|item| item.vod_id == Some(mark.vod_id))
+                && let Some((vod, by)) = self.kept_from(mark.vod_id)?
+            {
+                on.push((i, moved_mark(mark, vod, by)));
+            }
+        }
+        let mut marks = state.marks.clone();
+        for (placed, piece) in marks_in_pieces(&played, &on) {
+            let k = of[piece as usize];
+            if let Some((i, mark)) = on.iter().find(|(i, _)| *i == placed.id) {
+                marks[*i as usize] = moved_mark(mark, k.id, Flicks::ZERO - k.start);
+            }
+        }
+        Ok(EditState { title: state.title.clone(), items, marks })
     }
-    EditState { items, ..state.clone() }
+}
+
+/// `mark` on source `to`, `by` later in it than in its own.
+fn moved_mark(mark: &MarkAt, to: i64, by: Flicks) -> MarkAt {
+    let mut mark = MarkAt { vod_id: to, at: mark.at + by, ..mark.clone() };
+    mark.detail.end = mark.detail.end.map(|end| (Flicks::from_seconds(end) + by).seconds());
+    mark
 }
 
 #[cfg(test)]

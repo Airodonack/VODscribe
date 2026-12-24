@@ -300,6 +300,69 @@ fn a_cut_undone_after_the_vod_was_removed_brings_back_the_clip_itself() {
     assert!(Path::new(back.file_path.as_deref().unwrap()).is_file(), "its file went");
 }
 
+/// Edit `edit`'s marks on its timeline, as its view asks them: each one's
+/// kind, start and text.
+fn marks(app: &TestApp, edit: i64) -> Vec<(String, f64, String)> {
+    let marks = app.invoke("edit_marks", json!({ "id": edit })).unwrap();
+    let mark = |m: &Value| {
+        let text = |key: &str| m[key].as_str().unwrap_or_default().to_string();
+        (text("kind"), m["start"].as_f64().unwrap(), text("text"))
+    };
+    marks.as_array().unwrap().iter().map(mark).collect()
+}
+
+/// An edit keeps its chapters and highlights when its VOD is removed with its
+/// video, on the same moments, through an undo and a restart, and its rendered
+/// file is still of it (core sources.rs `Db::realize_piece`: "The clip's marks
+/// that show in it ... go with it, on the same moments").
+#[test]
+fn an_edit_keeps_its_chapters_and_highlights_when_its_vod_is_removed_with_its_video() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    for (time, kind, text) in [(2.0, "chapter", "Start"), (6.0, "highlight", "Wow")] {
+        app.invoke("add_edit_mark", json!({ "editId": edit, "time": time, "kind": kind, "text": text })).unwrap();
+    }
+    app.invoke("rename_edit", json!({ "id": edit, "title": "The landing" })).unwrap();
+    render(&app, edit);
+    rendered(&app, edit);
+    let had = [("chapter".to_string(), 2.0, "Start".to_string()), ("highlight".to_string(), 6.0, "Wow".to_string())];
+    let has = |app: &TestApp, when: &str| {
+        let now = marks(app, edit);
+        let same =
+            now.len() == had.len() && now.iter().zip(&had).all(|(a, b)| a.0 == b.0 && near(a.1, b.1) && a.2 == b.2);
+        assert!(same, "{when}: {now:?}");
+    };
+    has(&app, "before");
+    remove_with_video(&app, vod.id);
+    has(&app, "once removed");
+    assert_eq!(row(&app, edit)["current"], true, "its file shown as changed");
+    undo(&app, edit_view(edit)).expect("nothing to undo");
+    has(&app, "after an undo");
+    let app = TestApp::on(app.quit());
+    app.erasures_done();
+    has(&app, "after a restart");
+}
+
+/// Undo of one chapter, after its VOD was removed with its video, takes that
+/// chapter alone and leaves the one before it (core kept.rs `with_kept`: "Its
+/// marks go with the pieces they show in").
+#[test]
+fn undo_of_a_chapter_after_the_removal_leaves_the_chapter_before_it() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 40.0, 50.0)]);
+    for (time, text) in [(2.0, "Start"), (6.0, "Middle")] {
+        let chapter = json!({ "editId": edit, "time": time, "kind": "chapter", "text": text });
+        app.invoke("add_edit_mark", chapter).unwrap();
+    }
+    remove_with_video(&app, vod.id);
+    let texts = || marks(&app, edit).into_iter().map(|(_, _, text)| text).collect::<Vec<_>>();
+    assert_eq!(texts(), ["Start", "Middle"]);
+    undo(&app, edit_view(edit)).expect("nothing to undo");
+    assert_eq!(texts(), ["Start"]);
+}
+
 /// A rendered edit isn't changed since because its VOD was removed with its
 /// video: what's kept is exactly what it played (CHANGELOG.md, 0.5.0: "It
 /// shows as changed since it was rendered only when its video would be

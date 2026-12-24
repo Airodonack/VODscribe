@@ -5,9 +5,9 @@ use std::path::Path;
 
 use super::*;
 use crate::clipboard::Paste;
-use crate::db::ClipStatus;
+use crate::db::{ClipStatus, MarkDetail};
 use crate::edits::tests::{at_first, info};
-use crate::edits::{PieceRow, Put};
+use crate::edits::{PieceRow, Put, place_marks};
 
 /// A library with VOD "x" (ten minutes) and an edit of these stretches of
 /// it: the library, the VOD's id and the edit's.
@@ -98,6 +98,146 @@ fn undo_of_a_trim_after_the_removal_keeps_the_stretch_kept() {
     let kept = remove(&db, vod);
     db.restore_edit(edit, &before).unwrap();
     assert_eq!(pieces(&db, edit), [(kept[0], 0.0, 6.0)]);
+}
+
+/// Clip `id`'s marks where its timeline shows them: each one's kind, start
+/// and end, to the microsecond.
+fn shown(db: &Db, id: i64) -> Vec<(String, f64, Option<f64>)> {
+    let us = |t: f64| (t * 1e6).round() / 1e6;
+    let marks = place_marks(&db.edit_pieces(id).unwrap(), &db.clip_marks(id).unwrap());
+    marks.into_iter().map(|m| (m.kind, us(m.start), m.detail.end.map(us))).collect()
+}
+
+/// An edit's chapters, highlights and cuts stay on its timeline where they
+/// were once its VOD is removed with its video, and after an undo back to
+/// before that: a moment played twice in the piece that plays it first, a
+/// chapter trimmed off at its piece's start, a highlight to its end
+/// (sources.rs `realize_piece`: "The clip's marks that show in it ... go
+/// with it, on the same moments").
+#[test]
+fn an_edits_marks_stay_where_they_were_when_its_vod_is_removed_with_its_video() {
+    let (db, vod, edit) = an_edit(&[(30.0, 40.0), (10.0, 20.0), (15.0, 25.0)]);
+    for (kind, at) in [("chapter", 5.0), ("chapter", 16.0), ("cut", 12.0), ("chapter", 33.0)] {
+        db.add_clip_mark(edit, vod, kind, at, Some("m")).unwrap();
+    }
+    let wow = MarkDetail { end: Some(24.0), ..MarkDetail::default() };
+    db.insert_mark_with(edit, vod, "highlight", Flicks::from_seconds(22.0), Some("Wow"), &wow).unwrap();
+    let (before, state) = (shown(&db, edit), db.edit_state(edit).unwrap().unwrap());
+    assert_eq!(before.len(), 5, "{before:?}");
+    remove(&db, vod);
+    assert_eq!(shown(&db, edit), before);
+    db.restore_edit(edit, &state).unwrap();
+    assert_eq!(shown(&db, edit), before, "after an undo");
+    let now = db.edit_state(edit).unwrap().unwrap();
+    assert_eq!(db.before_kept(&now).unwrap(), db.before_kept(&state).unwrap());
+}
+
+/// A highlight on its piece's first frame stays there, though the join it's
+/// at, a sum of lengths, rounds (edits.rs `marks_in_pieces`: "said by the
+/// walk that places it, as its time there can round to the piece before").
+#[test]
+fn a_mark_on_a_pieces_first_frame_stays_there_when_the_vod_is_removed() {
+    let (db, vod, edit) = an_edit(&[(100.0, 100.1), (0.4, 5.4)]);
+    db.add_clip_mark(edit, vod, "highlight", 0.4, Some("Wow")).unwrap();
+    let (before, state) = (shown(&db, edit), db.edit_state(edit).unwrap().unwrap());
+    assert_eq!(before, [("highlight".to_string(), 0.1, None)]);
+    remove(&db, vod);
+    assert_eq!(shown(&db, edit), before);
+    db.restore_edit(edit, &state).unwrap();
+    assert_eq!(shown(&db, edit), before, "after an undo");
+}
+
+/// A chapter no piece plays stays where it shows, whichever piece that is and
+/// whichever is kept first (sources.rs `realize_piece`: "Placed over the
+/// pieces as they all were: one moved already still counts").
+#[test]
+fn a_chapter_no_piece_plays_stays_where_it_shows_when_the_vod_is_removed() {
+    let (db, vod, edit) = an_edit(&[(0.0, 10.0), (20.0, 30.0), (15.0, 18.0)]);
+    db.add_clip_mark(edit, vod, "chapter", 12.0, None).unwrap();
+    let before = shown(&db, edit);
+    assert_eq!(before.len(), 1);
+    remove(&db, vod);
+    assert_eq!(shown(&db, edit), before);
+}
+
+/// A chapter where its piece ends stays where it shows after an undo too,
+/// between pieces of other names: which piece it's in can go by the pieces'
+/// names, which the stretches kept have as well (`with_kept`: "Its marks go
+/// with the pieces they show in").
+#[test]
+fn a_chapter_where_its_piece_ends_stays_there_after_an_undo() {
+    let (db, vod, edit) = an_edit(&[]);
+    for (title, stretch) in [("b", (30.0, 40.0)), ("a", (10.0, 20.0)), ("c", (50.0, 60.0))] {
+        db.add_piece(edit, vod, stretch, title, None).unwrap();
+    }
+    db.add_clip_mark(edit, vod, "chapter", 20.0, None).unwrap();
+    let (before, state) = (shown(&db, edit), db.edit_state(edit).unwrap().unwrap());
+    assert_eq!(before.len(), 1);
+    remove(&db, vod);
+    assert_eq!(shown(&db, edit), before);
+    db.restore_edit(edit, &state).unwrap();
+    assert_eq!(shown(&db, edit), before, "after an undo");
+}
+
+/// Marks put back alone, as they were before the removal, go on the stretches
+/// the pieces are on already (`with_kept`: "undo can put back marks alone").
+#[test]
+fn marks_put_back_alone_go_on_the_stretches_kept() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0)]);
+    db.add_clip_mark(edit, vod, "chapter", 12.0, None).unwrap();
+    let one = db.edit_state(edit).unwrap().unwrap().marks;
+    db.add_clip_mark(edit, vod, "chapter", 14.0, None).unwrap();
+    remove(&db, vod);
+    let now = db.edit_state(edit).unwrap().unwrap();
+    db.restore_edit(edit, &EditState { marks: one, ..now }).unwrap();
+    assert_eq!(shown(&db, edit), [("chapter".to_string(), 2.0, None)]);
+}
+
+/// The same while the VOD is being removed, its piece kept already
+/// (`use_kept`: "Moves the pieces and marks clips have of VOD").
+#[test]
+fn marks_put_back_during_the_removal_stay_once_the_vod_is_gone() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0)]);
+    db.add_clip_mark(edit, vod, "chapter", 12.0, None).unwrap();
+    let marks = db.edit_state(edit).unwrap().unwrap().marks;
+    keep(&db, vod);
+    let now = db.edit_state(edit).unwrap().unwrap();
+    db.restore_edit(edit, &EditState { marks, ..now }).unwrap();
+    db.use_kept(vod).unwrap();
+    db.remove_entry(vod).unwrap();
+    db.delete_vod(vod).unwrap();
+    assert_eq!(shown(&db, edit), [("chapter".to_string(), 2.0, None)]);
+}
+
+/// Pieces put back alone, as they were before the removal, bring the marks of
+/// the stretch they replace onto the one they're on now (`moved_to`: "those
+/// on a stretch kept of it that the clip no longer has a piece of").
+#[test]
+fn pieces_put_back_alone_keep_the_marks_of_the_stretch_they_replace() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0)]);
+    let other = db.add_edit("f").unwrap().id;
+    db.add_piece(other, vod, (10.0, 20.0), "p", None).unwrap();
+    db.add_clip_mark(edit, vod, "chapter", 14.0, None).unwrap();
+    let whole = db.edit_state(edit).unwrap().unwrap().items;
+    db.set_piece_range(db.piece_rows(edit).unwrap()[0].id, 12.0, 18.0).unwrap();
+    let kept = remove(&db, vod);
+    let now = db.edit_state(edit).unwrap().unwrap();
+    db.restore_edit(edit, &EditState { items: whole, ..now }).unwrap();
+    assert_eq!(pieces(&db, edit), [(kept[1], 0.0, 10.0)]);
+    assert_eq!(shown(&db, edit), [("chapter".to_string(), 4.0, None)]);
+}
+
+/// What's copied brings its marks to the stretch kept too (`with_kept`: "Its
+/// marks go with the pieces they show in").
+#[test]
+fn a_copy_from_before_the_removal_pastes_with_its_marks() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0)]);
+    db.add_clip_mark(edit, vod, "chapter", 14.0, Some("Start")).unwrap();
+    let copy = db.copy_of(&Put::Span { clip: edit, from: 2.0, to: 8.0 }).unwrap();
+    remove(&db, vod);
+    let onto = db.add_edit("f").unwrap().id;
+    db.paste(Paste::Timeline { clip: onto, at: 0.0 }, &[copy]).unwrap();
+    assert_eq!(shown(&db, onto), [("chapter".to_string(), 2.0, None)]);
 }
 
 /// A clip of the same moments as its edit's piece is kept as a stretch of

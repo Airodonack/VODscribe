@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
 
 use crate::db::{CHAT_COLUMNS, Db, SEGMENT_COLUMNS, now};
-use crate::edits::{PIECE_COLUMNS, PieceRow, piece_from_row};
+use crate::edits::{PIECE_COLUMNS, PieceRow, marks_in_pieces, piece_from_row};
 use crate::time::Flicks;
 use crate::transcript::{Word, text_of};
 
@@ -113,7 +113,9 @@ impl Db {
 
     /// Moves piece `piece` to source `to`, which holds its stretch from 0
     /// (`add_realized`): its times in `to`'s, its origin where `to` starts in
-    /// what it was of. A change to its clip against revision `base`, so one
+    /// what it was of. The clip's marks that show in it (its chapters,
+    /// highlights and cuts) go with it, on the same moments, or they'd go
+    /// with the VOD. A change to its clip against revision `base`, so one
     /// made from the clip as it was before (`Stale` otherwise); false if the
     /// piece is gone or no longer the stretch `to` holds.
     pub fn realize_piece(&self, piece: i64, to: i64, base: i64) -> Result<bool> {
@@ -130,6 +132,18 @@ impl Db {
         let shift = row.start;
         let origin = row.origin.unwrap_or(Flicks::ZERO) + shift;
         self.change(row.clip_id, Some(base), |db| {
+            let mut marks = db.clip_marks(row.clip_id)?;
+            marks.retain(|(_, m)| m.vod_id == row.vod_id);
+            // Placed over the pieces as they all were: one moved already
+            // still counts, so each mark's piece is the same one throughout.
+            let pieces = db.pieces_before_kept(&db.edit_pieces(row.clip_id)?)?;
+            for (mark, _) in marks_in_pieces(&pieces, &marks).iter().filter(|(_, its)| *its == piece) {
+                // One before the piece (a chapter trimmed off it) stays before it.
+                db.conn.execute(
+                    "UPDATE marks SET vod_id = ?2, at = at - ?3, end_at = end_at - ?3 WHERE id = ?1",
+                    params![mark.id, to, shift.0],
+                )?;
+            }
             db.conn.execute(
                 "UPDATE items SET vod_id = ?2, start = 0, end = ?3, origin = ?4 WHERE id = ?1",
                 params![piece, to, (end - shift).0, origin.0],
