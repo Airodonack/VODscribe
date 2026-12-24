@@ -431,7 +431,8 @@ const ERASE_PART: usize = 1000;
 
 /// Runs `part` on a blocking thread until it erases nothing more, taking the
 /// library's lock for each part only: a VOD with a busy chat and a long
-/// transcript is a hundred thousand rows and more.
+/// transcript is a hundred thousand rows and more. Then tidies the search
+/// indexes (`tidy_indexes`).
 async fn erase_in_parts(
     app: &AppHandle,
     part: impl Fn(&Db) -> anyhow::Result<usize> + Send + 'static,
@@ -443,6 +444,7 @@ async fn erase_in_parts(
         while part(&state.db.lock().unwrap())? > 0 {
             give_way();
         }
+        tidy_indexes(&state.db, || false);
         Ok(())
     })
     .await
@@ -455,6 +457,16 @@ async fn erase_in_parts(
 #[tauri::command]
 pub(crate) async fn removal(state: State<'_, AppState>, vods: Vec<i64>, edits: Vec<i64>) -> CmdResult<Removal> {
     state.db.lock().unwrap().removal(&vods, &edits).map_err(err)
+}
+
+/// Has the words of rows just erased out of the search indexes
+/// (`db::tidy`), unless `stopped`: before their VOD's row goes, with the
+/// library free in between, as `erase_source` holds it and the queue of
+/// transcriptions. Only tidying: an error is said, and passed over.
+fn tidy_indexes(db: &Mutex<Db>, stopped: impl Fn() -> bool) {
+    if let Err(e) = vodscribe_core::db::tidy(db, stopped) {
+        eprintln!("the search indexes: {e:#}");
+    }
 }
 
 /// The stretches of VOD `id` (its seconds) that clips other than its own and
@@ -635,14 +647,15 @@ pub(crate) fn end_unlisted_requests(app: &AppHandle) {
 }
 
 /// Erases VOD `id`'s files, footage and pictures (its transcript and chat
-/// erased already); then the VOD itself if nothing uses it and it isn't to
-/// be `kept`, or else it's gone (`Db::set_gone`), its pieces holes. So it is
-/// while a video, work or received file of it is still here (on Windows one
-/// that's open can't be deleted), or a download of its video, stopped as it
-/// was removed, is still ending: its row is what says the file is the app's
-/// (`pipeline::own_media`), and the next start erases it again
-/// (`Sweeper::run`). A received file left where it arrived with no row would
-/// be added as a new VOD then (`receive::take_up`).
+/// erased already, their words out of the search indexes: `tidy_indexes`);
+/// then the VOD itself if nothing uses it and it isn't to be `kept`, or else
+/// it's gone (`Db::set_gone`), its pieces holes. So it is while a video, work
+/// or received file of it is still here (on Windows one that's open can't be
+/// deleted), or a download of its video, stopped as it was removed, is still
+/// ending: its row is what says the file is the app's (`pipeline::own_media`),
+/// and the next start erases it again (`Sweeper::run`). A received file left
+/// where it arrived with no row would be added as a new VOD then
+/// (`receive::take_up`).
 fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result<()> {
     let paths = &app.state::<AppState>().paths;
     pipeline::remove_work_files(&paths.work(), id);
@@ -660,8 +673,9 @@ fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result
         db.set_gone(id)?;
         db.clear_segments(id)?;
         db.clear_stretches(id)?;
-        // What the search indexes had of its words goes now too, not with the row.
-        db.tidy_indexes()?;
+        // Its words, gone from the indexes, go from the library's log now too,
+        // not with the row.
+        db.empty_log()?;
         return Ok(());
     }
     db.delete_vod(id)
@@ -901,9 +915,9 @@ fn unfinished_erasures(app: &AppHandle) -> anyhow::Result<Vec<i64>> {
 /// Erases the VOD `job` names, while it's out of the list, unless something
 /// uses it (again) and it's not to go `anyway`: gone first (so adding it
 /// back adds it anew: `Db::add_vod`), then its chat and
-/// transcript a part at a time, the library free in between, then its
-/// files once its work has stopped. Stopped (`stop`), it's left as it is,
-/// for the next start.
+/// transcript a part at a time, the library free in between, and their words
+/// in the search indexes the same way, then its files once its work has
+/// stopped. Stopped (`stop`), it's left as it is, for the next start.
 fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Result<()> {
     let state = app.state::<AppState>();
     let id = job.vod;
@@ -911,6 +925,7 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
     let unused = |db: &Db| -> anyhow::Result<bool> {
         Ok(db.vod(id)?.is_some_and(|v| !v.listed) && (job.anyway || db.uses(id)? <= 0))
     };
+    let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
     crate::job_list::begun(app, crate::job_list::Queue::Erase, id);
     let total = {
         let db = state.db.lock().unwrap();
@@ -943,10 +958,18 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
         crate::job_list::progressed_on(app, crate::job_list::Queue::Erase, id, progress);
         #[cfg(test)]
         crate::testkit::between_parts(app);
-        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        if stopped() {
             return Ok(());
         }
         give_way();
+    }
+    // While its row is there, by which the next start takes this up if it's
+    // stopped; not one that goes `anyway`, whose row says nothing of it once
+    // these are erased (`unfinished_erasures`), so that isn't.
+    let stops = || !job.anyway && stopped();
+    tidy_indexes(&state.db, stops);
+    if stops() {
+        return Ok(());
     }
     // Its storyboard's ffmpeg lets go of its files first (on Windows a file
     // open elsewhere can't be deleted): it may have been at work on it as
@@ -975,7 +998,7 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
         #[cfg(test)]
         crate::testkit::work_waits(app);
         let waited = crate::system::now(app).duration_since(began);
-        if stop.load(std::sync::atomic::Ordering::Relaxed) || waited > WORK_STOPPING {
+        if stopped() || waited > WORK_STOPPING {
             // Its work still stopping: the next start erases it
             // (`unused_sources`, or `unfinished_erasures` for one that goes
             // `anyway`; what its work writes as it ends goes meanwhile:

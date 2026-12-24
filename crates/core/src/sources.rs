@@ -281,14 +281,15 @@ impl Db {
 
     /// VOD `vod_id`, gone, not gone any more, keeping what it has: what its
     /// row still says of what its erasure took is forgotten. Its chat, if
-    /// it has none, is to be fetched again (`chat_pending`), and what was
+    /// it has none, is to be fetched again (`chat_pending`), the words of the
+    /// old one going first (`Db::note_old_chat`), and what was
     /// known of its published annotations, if none were brought in since
     /// (`set_gone` deleted what an import brought), is to be asked again.
     /// An ask for its whole video is from before it went gone (nothing asks
     /// one of a gone VOD, and 0.7.3 asks none), so it's not carried on.
     fn back_from_gone(&self, vod_id: i64) -> Result<()> {
         self.conn.execute(
-            "UPDATE vods SET chat = NULL, chat_error = NULL, chat_resume = NULL, chat_slices = NULL
+            "UPDATE vods SET chat = NULL, chat_error = NULL, chat_resume = 0, chat_slices = NULL
              WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM chat WHERE vod_id = ?1)",
             [vod_id],
         )?;

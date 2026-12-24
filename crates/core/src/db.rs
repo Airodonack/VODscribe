@@ -417,7 +417,8 @@ UPDATE vods SET error = 'Stopped' WHERE status = 'error' AND error = 'Canceled';
 /// v13: the search indexes stop rewriting each deleted row's entries as it's
 /// deleted ("secure-delete", 25 times slower: 6.2 s for a 127k-message chat);
 /// instead, `tidy_index` rewrites an index without them once a VOD's rows are
-/// gone (0.3 s for 2.7M messages), so deleted words still don't stay in the file.
+/// gone (0.7 s for a million messages, a part at a time), so deleted words
+/// still don't stay in the file.
 const MIGRATE_V13: &str = "
 INSERT INTO segments_fts (segments_fts, rank) VALUES ('secure-delete', 0);
 INSERT INTO chat_fts (chat_fts, rank) VALUES ('secure-delete', 0);";
@@ -433,9 +434,10 @@ CREATE TRIGGER vods_ids AFTER INSERT ON vods BEGIN
 END;";
 /// v15: a chat is fetched in slices at once (`chat::in_slices`), so an
 /// unfinished fetch records where each slice got to, as a JSON array.
-/// `chat_resume` (one position) is only cleared now: a fetch an older version
-/// left unfinished starts over, and so does one an older version touched since
-/// (`chat_slices`).
+/// `chat_resume` (one position) is no fetch's any more: a fetch an older
+/// version left unfinished starts over, and so does one an older version
+/// touched since (`chat_slices`). Set, it now says that words of the VOD's old
+/// chat may still be in the search index (`note_old_chat`).
 const MIGRATE_V15: &str = "ALTER TABLE vods ADD COLUMN chat_slices TEXT;";
 /// v16: the video kept to play here, for sites other than YouTube, Twitch and
 /// Kick (`Paths::media`).
@@ -1894,6 +1896,33 @@ pub fn give_way() {
     std::thread::sleep(std::time::Duration::from_millis(1));
 }
 
+/// About how many pages of a search index are rewritten at a time
+/// (`Db::tidy_part`): some tens of milliseconds, more where a word is in a
+/// good part of the messages, which goes in one.
+const TIDY_PART: i64 = 100;
+
+/// Runs `part`, which does some of a long job and says whether there's more
+/// (it's told if it has begun), till there's none, giving way between.
+fn in_parts(mut part: impl FnMut(bool) -> Result<bool>) -> Result<()> {
+    let mut begun = false;
+    while part(begun)? {
+        begun = true;
+        give_way();
+    }
+    Ok(())
+}
+
+/// Rewrites both search indexes without the entries of rows deleted since
+/// (`Db::tidy_index`), letting go of the library between the parts: an index
+/// is every VOD's, seconds to rewrite where there's much chat. Once `stopped`
+/// says so, it's left as it is, for the next one to do from the start.
+pub fn tidy(db: &std::sync::Mutex<Db>, stopped: impl Fn() -> bool) -> Result<()> {
+    for index in ["chat_fts", "segments_fts"] {
+        in_parts(|begun| Ok(!stopped() && db.lock().unwrap().tidy_part(index, begun)?))?;
+    }
+    Ok(())
+}
+
 /// An extension column (`video_ext`, `file_ext`…) as the library reads it:
 /// only one the app could have written, 1 to 10 ASCII letters and digits,
 /// in lower case. Anything else (a separator, a `..`, from a library someone
@@ -3108,9 +3137,14 @@ impl Db {
     pub fn tidy_indexes(&self) -> Result<()> {
         self.tidy_index("chat_fts")?;
         self.tidy_index("segments_fts")?;
-        // Copy the change into the main file and empty the WAL, which still
-        // holds the old pages. A read on another connection at the time keeps
-        // it from finishing, so it's tried a few times.
+        self.empty_log()
+    }
+
+    /// Copies what was changed into the main file and empties the WAL, which
+    /// still holds the pages from before: after `tidy`.
+    pub fn empty_log(&self) -> Result<()> {
+        // A read on another connection at the time keeps it from finishing,
+        // so it's tried a few times.
         for _ in 0..5 {
             let busy: i64 = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).unwrap_or(1);
             if busy == 0 {
@@ -3141,25 +3175,50 @@ impl Db {
 
     /// Rewrites search index `index` ("chat_fts" or "segments_fts") without
     /// the entries of rows deleted since, which otherwise stay in the file
-    /// (secure_delete then zeroes the pages they were on). After a VOD's rows
-    /// are deleted; a no-op when there's nothing to tidy.
+    /// (secure_delete then zeroes the pages they were on). Only after rows are
+    /// deleted: rows added since the last time have it all rewritten too,
+    /// every VOD's. A part at a time, so another connection (a
+    /// transcription's) can write in between; what waits for this one can't
+    /// (`tidy`).
     pub(crate) fn tidy_index(&self, index: &str) -> Result<()> {
-        self.conn.execute(&format!("INSERT INTO {index} ({index}) VALUES ('optimize')"), [])?;
-        Ok(())
+        in_parts(|begun| self.tidy_part(index, begun))
     }
 
-    /// Removes VOD `id`, once its chat and transcript are erased (`delete_some_of`;
-    /// any saved since, by a fetch or a transcription finishing, go with it),
-    /// and the search indexes' entries for them, tidied after it's gone.
+    /// Rewrites about `TIDY_PART` pages of search index `index`, going on from
+    /// the parts before if it has `begun`: false once there's nothing left to.
+    fn tidy_part(&self, index: &str, begun: bool) -> Result<bool> {
+        if !begun {
+            // What's saved between the parts (another VOD's chat) adds pieces
+            // to the index, and FTS5 looks at the most pieces on one level
+            // alone: of itself it merges four, so with two or three new ones
+            // it'd find nothing to do, the old words half taken out. The
+            // index keeps this, and it's harmless: only this merges by it.
+            self.conn.execute(&format!("INSERT INTO {index} ({index}, rank) VALUES ('usermerge', 2)"), [])?;
+        }
+        // FTS5's 'optimize' in parts, as its documentation has it: a negative
+        // count first, for the index as it is now, then positive ones till one
+        // changes nothing, which counts as fewer than two rows changed.
+        let pages = if begun { TIDY_PART } else { -TIDY_PART };
+        let before = self.conn.total_changes();
+        self.conn.execute(&format!("INSERT INTO {index} ({index}, rank) VALUES ('merge', ?1)"), [pages])?;
+        Ok(self.conn.total_changes() - before >= 2)
+    }
+
+    /// Removes VOD `id`, once its chat and transcript are erased
+    /// (`delete_some_of`) and out of the search indexes (`tidy`). Any left, or
+    /// saved since by a fetch or a transcription finishing, go with it, and
+    /// the indexes are tidied here.
     pub fn delete_vod(&self, id: i64) -> Result<()> {
+        let left = self.erase_left(id)? > 0;
         self.conn.execute("DELETE FROM vods WHERE id = ?1", [id])?;
-        self.tidy_indexes()
+        if left { self.tidy_indexes() } else { self.empty_log() }
     }
 
     pub fn clear_segments(&self, vod_id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM segments WHERE vod_id = ?1", [vod_id])?;
-        // The old transcript's words, out of the index too.
-        self.tidy_index("segments_fts")?;
+        if self.conn.execute("DELETE FROM segments WHERE vod_id = ?1", [vod_id])? > 0 {
+            // The old transcript's words, out of the index too.
+            self.tidy_index("segments_fts")?;
+        }
         Ok(())
     }
 
@@ -3234,8 +3293,9 @@ impl Db {
     }
 
     /// Where an unfinished fetch of VOD `vod_id`'s chat got to, slice by slice (see `chat::ChatStore`).
-    /// None if a version before 0.3.0 has fetched since (it writes `chat_resume`, which this one
-    /// only ever clears): it cleared the chat but not the slices, which no longer describe it.
+    /// None if a version before 0.3.0 has fetched since (it writes `chat_resume`): it cleared the
+    /// chat but not the slices, which no longer describe it. Nor while the chat is being cleared,
+    /// or was when the app ended (`note_old_chat`).
     pub fn chat_slices(&self, vod_id: i64) -> Result<Option<Vec<f64>>> {
         let row: Option<(Option<String>, Option<f64>)> = self
             .conn
@@ -3247,6 +3307,19 @@ impl Db {
             Some((Some(json), None)) => serde_json::from_str(&json).ok(),
             _ => None,
         })
+    }
+
+    /// Whether there's an old chat of VOD `vod_id` to clear before one is fetched from the start:
+    /// messages, or their words alone, maybe still in the search index. It's noted, in
+    /// `chat_resume`, till all of it is cleared (`clear_chat`): the app ending before the words are
+    /// out leaves no message to tell by.
+    fn note_old_chat(&self, vod_id: i64) -> Result<bool> {
+        let noted = self.conn.execute(
+            "UPDATE vods SET chat_resume = 0
+             WHERE id = ?1 AND (chat_resume IS NOT NULL OR EXISTS (SELECT 1 FROM chat WHERE vod_id = ?1))",
+            [vod_id],
+        )?;
+        Ok(noted > 0)
     }
 
     /// Forgets VOD `vod_id`'s chat and where a fetch of it got to.
@@ -3597,17 +3670,17 @@ impl crate::chat::ChatStore for LibraryChat<'_> {
     }
 
     fn clear(&mut self) -> Result<()> {
-        // A part at a time, letting go of the library between them, so a busy
-        // chat fetched again doesn't hold everything else up.
-        while self.writing()?.clear_some_chat(self.vod_id, 1000)? > 0 {
-            give_way();
+        // The old messages' words go out of the index too (some may be gone
+        // from the platform since, removed by moderators). Not for a VOD with
+        // no old chat, as each one added is: that rewrites every VOD's.
+        if self.writing()?.note_old_chat(self.vod_id)? {
+            // A part at a time, letting go of the library between them, so a
+            // busy chat fetched again doesn't hold everything else up.
+            in_parts(|_| Ok(self.writing()?.clear_some_chat(self.vod_id, 1000)? > 0))?;
+            in_parts(|begun| self.writing()?.tidy_part("chat_fts", begun))?;
         }
         self.starts.clear();
-        let db = self.writing()?;
-        db.clear_chat(self.vod_id)?;
-        // The old messages' words out of the index too (some may be gone from
-        // the platform since, removed by moderators).
-        db.tidy_index("chat_fts")
+        self.writing()?.clear_chat(self.vod_id)
     }
 
     fn drop_range(&mut self, from: f64, to: f64) -> Result<()> {

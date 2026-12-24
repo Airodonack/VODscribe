@@ -745,7 +745,7 @@ impl Db {
         if !(source.duration.is_finite() && source.duration > 0.0) {
             bail!("The annotations file gives no length for its VOD.");
         }
-        let (vod_id, created) = self.atomically(|db| {
+        let (vod_id, created, replaced) = self.atomically(|db| {
             let found: Option<i64> = db
                 .conn
                 .query_row(
@@ -814,7 +814,7 @@ impl Db {
             if let Some(at) = &source.recorded_at {
                 db.set_start_if_unknown(vod_id, at)?;
             }
-            db.import_transcript(vod_id, annotations)?;
+            let replaced = db.import_transcript(vod_id, annotations)?;
             db.import_marks(vod_id, annotations)?;
             db.conn.execute(
                 "INSERT OR REPLACE INTO vod_annotations (vod_id, cast_members, activity, produced, imported_at, povs, contexts)
@@ -834,10 +834,12 @@ impl Db {
                 crate::db::insert_chat(&db.conn, vod_id, chat)?;
                 db.finish_chat(vod_id)?;
             }
-            Ok((vod_id, created))
+            Ok((vod_id, created, replaced))
         })?;
         // The replaced lines' and messages' words, out of the search indexes.
-        self.tidy_index("segments_fts")?;
+        if replaced {
+            self.tidy_index("segments_fts")?;
+        }
         if chat.is_some() {
             self.tidy_index("chat_fts")?;
         }
@@ -847,14 +849,14 @@ impl Db {
     /// The file's lines become VOD `vod_id`'s transcript, all of it
     /// transcribed, by the imported "model". A file with none it can use
     /// brings no transcript: the VOD's own, or what's left to transcribe,
-    /// stays as it is.
-    fn import_transcript(&self, vod_id: i64, annotations: &Annotations) -> Result<()> {
+    /// stays as it is. Whether it had lines before, which these replace.
+    fn import_transcript(&self, vod_id: i64, annotations: &Annotations) -> Result<bool> {
         let lines = annotations.transcript.segments.iter();
         let mut lines = lines.filter(|s| usable(s.start) && s.end.is_finite() && !s.text.trim().is_empty()).peekable();
         if lines.peek().is_none() {
-            return Ok(());
+            return Ok(false);
         }
-        self.conn.execute("DELETE FROM segments WHERE vod_id = ?1", [vod_id])?;
+        let replaced = self.conn.execute("DELETE FROM segments WHERE vod_id = ?1", [vod_id])?;
         let mut stmt = self.conn.prepare(&format!(
             "INSERT INTO segments ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             crate::db::SEGMENT_COLUMNS
@@ -872,7 +874,7 @@ impl Db {
         }
         self.clear_stretches(vod_id)?;
         self.insert_done(vod_id, 0.0, None, Some(crate::model::IMPORTED_MODEL))?;
-        Ok(())
+        Ok(replaced > 0)
     }
 
     /// The file's chapters and highlights become VOD `vod_id`'s marks from

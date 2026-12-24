@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use serde_json::{Value, json};
+use vodscribe_core::chat::{ChatMessage, ChatPart, Kind};
 use vodscribe_core::db::ChatStatus;
 use vodscribe_core::db::ClipStatus;
 use vodscribe_core::settings::ClipCodec;
@@ -298,6 +299,47 @@ fn an_erasure_erases_the_vods_files_footage_and_pictures() {
     let left: Vec<PathBuf> = files_of(removed.id).into_iter().filter(|f| f.exists()).collect();
     assert_eq!(left, Vec::<PathBuf>::new(), "its files stayed");
     assert!(files_of(other.id).iter().all(|f| f.is_file()), "another VOD's files went");
+}
+
+/// What a removed VOD's chat and transcript said isn't left in the library's
+/// file, with its video or without, and another VOD's words are still found
+/// (vods.rs `tidy_indexes`: "the words of rows just erased out of the search
+/// indexes"; core db.rs `tidy_index`: "which otherwise stay in the file").
+#[test]
+fn a_removed_vods_words_do_not_stay_in_the_library_file() {
+    let app = TestApp::new();
+    let removed = a_site_vod(&app);
+    let removed_with_video = app.add_site_vod("youtube", "dQw4w9WgXcQ", "A song", 60.0);
+    let other = app.add_site_vod("twitch", "2901646294", "Another talk", 60.0);
+    for (vod, word) in [(&removed, "zanzibarquokka"), (&removed_with_video, "mandrillocelot"), (&other, "eagle")] {
+        let said = ChatMessage {
+            time: 1.0,
+            author: "ada".into(),
+            color: None,
+            parts: vec![ChatPart::Text { text: format!("chat{word}") }],
+            kind: Kind::Message,
+            amount: None,
+            event_time: None,
+            at: None,
+        };
+        app.db().add_chat(vod.id, &[said], &[1.0]).unwrap();
+        let line = Segment { start: 1.0, end: 2.0, text: format!("line{word}"), words: Vec::new() };
+        app.db().insert_segments(vod.id, &[line]).unwrap();
+    }
+    remove(&app, removed.id);
+    app.erasures_done();
+    remove_with_video(&app, removed_with_video.id);
+    for word in ["chateagle", "lineeagle"] {
+        assert_eq!(app.db().search(word, &SearchFilter::default(), 10).unwrap().hits.len(), 1, "{word}");
+    }
+    let folder = app.quit();
+    let library = folder.paths().db();
+    let bytes =
+        [std::fs::read(&library).unwrap(), std::fs::read(library.with_extension("sqlite-wal")).unwrap_or_default()]
+            .concat();
+    for word in ["quokka", "ocelot"] {
+        assert!(!bytes.windows(word.len()).any(|w| w == word.as_bytes()), "{word} is still in the file");
+    }
 }
 
 /// A removed VOD whose video can't be deleted (on Windows, something has it
