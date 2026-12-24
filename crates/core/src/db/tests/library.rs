@@ -20,11 +20,46 @@ fn what_kept_a_library_from_opening_is_told_apart() {
         (ffi::SQLITE_FULL, Wrong::Full),
         (ffi::SQLITE_BUSY, Wrong::Busy),
         (ffi::SQLITE_READONLY, Wrong::Other),
+        // What it says of one it can't reach; never of a damaged one.
+        (ffi::SQLITE_CANTOPEN, Wrong::Other),
     ] {
         assert_eq!(met(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None).into()), wrong, "SQLite's {code}");
     }
     assert_eq!(met(std::io::Error::from(std::io::ErrorKind::StorageFull).into()), Wrong::Full);
+    assert_eq!(met(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into()), Wrong::Other);
     assert_eq!(std::fs::read_dir(&paths.root).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count(), 0);
+}
+
+/// A library that's a link to a drive that's away, the folder it would be in
+/// there or not, or that this user may not read, is well: no new one is
+/// offered in its place (db.rs `Wrong::Other`: "the library itself being
+/// well"), and none is made where the link leads.
+#[cfg(unix)]
+#[test]
+fn a_library_that_cant_be_reached_is_not_said_to_be_damaged() {
+    use std::os::unix::fs::PermissionsExt;
+    for case in ["its drive away", "its drive away, the folder there", "not readable"] {
+        let dir = crate::TempDir::new("unreached");
+        let paths = crate::Paths::new(dir.join("data"));
+        paths.ensure().unwrap();
+        let there = dir.join("drive").join("library.sqlite");
+        if case == "not readable" {
+            drop(Db::open_in(&paths).unwrap());
+            std::fs::set_permissions(paths.db(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        } else {
+            std::os::unix::fs::symlink(&there, paths.db()).unwrap();
+            if case.ends_with("there") {
+                std::fs::create_dir(there.parent().unwrap()).unwrap();
+            }
+        }
+        // As a start does (the app's lib.rs `open_at_start`).
+        let refused = crate::newer::refused(&paths);
+        let e = refused.err().or_else(|| Db::open_in(&paths).err()).unwrap_or_else(|| panic!("{case}: it opened"));
+        assert_eq!(whats_wrong(&e, &paths), Wrong::Other, "{case}: {e:#}");
+        assert!(!there.exists(), "{case}: a new one was made there");
+        let named = format!("leads to {}, which isn't there", crate::tools::shown(&there));
+        assert!(case == "not readable" || format!("{e:#}").contains(&named), "{case}: not named: {e:#}");
+    }
 }
 
 #[test]

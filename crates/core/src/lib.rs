@@ -631,13 +631,17 @@ fn is_full(e: &std::io::Error) -> bool {
 /// were there: then it names the link and where it leads, a drive that's
 /// away, say.
 fn not_had(dir: &std::path::Path, e: &std::io::Error) -> std::io::Error {
-    let away = dir.ancestors().find(|at| at.is_symlink() && matches!(at.try_exists(), Ok(false)));
-    let leads = away.and_then(|link| Some((link, std::fs::read_link(link).ok()?)));
-    let said = match leads {
-        Some((link, to)) => format!("{} leads to {}, which isn't there", tools::shown(link), tools::shown(to)),
-        None => format!("The folder {} can't be made or used: {e}", tools::shown(dir)),
-    };
+    let said =
+        leads_nowhere(dir).unwrap_or_else(|| format!("The folder {} can't be made or used: {e}", tools::shown(dir)));
     std::io::Error::new(e.kind(), said)
+}
+
+/// Which link leads to nothing, and where, if `path` is one or is in one: to
+/// a drive that's away, say.
+fn leads_nowhere(path: &std::path::Path) -> Option<String> {
+    let link = path.ancestors().find(|at| at.is_symlink() && matches!(at.try_exists(), Ok(false)))?;
+    let to = std::fs::read_link(link).ok()?;
+    Some(format!("{} leads to {}, which isn't there", tools::shown(link), tools::shown(to)))
 }
 
 /// Deletes a folder with all in it by `delete`, asked again if something was

@@ -1398,8 +1398,8 @@ pub enum Wrong {
     Full,
     /// Another program is using it.
     Busy,
-    /// Something else, the library itself being well: it may only be read,
-    /// say, or a folder can't be had.
+    /// Something else, the library itself being well: it's on a drive that's
+    /// away, say, this user may not read or write it, or a folder can't be had.
     Other,
 }
 
@@ -1408,15 +1408,16 @@ pub fn whats_wrong(e: &anyhow::Error, paths: &crate::Paths) -> Wrong {
     use rusqlite::ErrorCode::{
         CannotOpen, DatabaseBusy, DatabaseLocked, DiskFull, PermissionDenied, ReadOnly, SystemIoFailure,
     };
-    if e.chain().any(|c| c.downcast_ref().is_some_and(crate::is_full)) {
-        return Wrong::Full;
+    if let Some(e) = e.chain().find_map(|c| c.downcast_ref()) {
+        return if crate::is_full(e) { Wrong::Full } else { Wrong::Other };
     }
     match sqlite_code(e) {
         Some(DiskFull) => Wrong::Full,
         // All SQLite says of a file beside the library it had no room for.
         Some(SystemIoFailure | CannotOpen) if paths.no_room() => Wrong::Full,
         Some(DatabaseBusy | DatabaseLocked) => Wrong::Busy,
-        Some(ReadOnly | PermissionDenied) => Wrong::Other,
+        // (A damaged one opens, and then can't be read.)
+        Some(ReadOnly | PermissionDenied | CannotOpen) => Wrong::Other,
         _ => Wrong::Library,
     }
 }
@@ -2178,6 +2179,11 @@ impl Db {
     }
 
     fn open_inner(path: &Path, files: crate::Paths) -> Result<Self> {
+        // Through a link to nothing SQLite may make a new library, where the
+        // drive that's away would be.
+        if let Some(said) = crate::leads_nowhere(path) {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, said).into());
+        }
         clear_links_beside(path)?;
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;

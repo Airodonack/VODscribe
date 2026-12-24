@@ -234,6 +234,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - VODscribe starts with a damaged library. Damage past the start of the library's file kept its window from opening, or left the list empty; it now says so and can start a new one.
   - VODscribe's folder can be another account's. When it could be written in but not made private, no window opened.
   - A full disk is named at start. VODscribe's window didn't open, or offered to start a new library; it now says to free up some space.
+  - An unreachable library isn't replaced. For one linked to a drive that wasn't connected, or that your account can't read, VODscribe offered to start a new library.
   - VODscribe starts when a drive's away. With a folder of its own linked to a drive that wasn't connected, no window opened; it now says which one, to try again.
   - Settings from a newer version load. A choice this version doesn't have, such as a newer codec, falls back alone, and the newer version still finds it.
   - Unsaved settings say so. With a full disk, say, a change showed as made but wasn't, and only Appearance gave the reason; now it's undone and the reason shows wherever you are.
