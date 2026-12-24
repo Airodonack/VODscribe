@@ -16,7 +16,15 @@
   import { DEFAULT_HEIGHT, HEIGHTS, formatTime, hasSitePlayer, os, siteName, videoSize } from "./platform";
   import Progress from "./Progress.svelte";
   import Spinner from "./Spinner.svelte";
-  import { KEEPS_TRYING, covered as coveredBy, onDisk, requestDetail, requestSays, waitsForSite } from "./stretches";
+  import {
+    KEEPS_TRYING,
+    covered as coveredBy,
+    noteOf,
+    onDisk,
+    requestDetail,
+    requestSays,
+    waitsForSite,
+  } from "./stretches";
   import { deleteKeptVideo, deletingVideo, inEdits as inEditsOf, removing as removals } from "./removal.svelte";
   import { refreshing } from "./refresh.svelte";
   import Thumb from "./Thumb.svelte";
@@ -81,6 +89,7 @@
   const transcribing = $derived(active || vod.status === "queued" || vod.status === "ready");
   const showBar = $derived(active || (vod.status === "paused" && vod.progress > 0));
   const platform = $derived(siteName(vod));
+  const note = $derived(noteOf(vod));
   // A kept video can be deleted at any time: a transcription running or
   // waiting is canceled first (delete_video).
   const keptVideo = $derived(!!vod.media);
@@ -247,7 +256,7 @@
       Removing…
     </span>
   </div>
-{:else if deletingItsVideo || refreshingDetails || checkingOffer || vod.status !== "done" || showBar || vod.error || vod.outdated || vod.note}
+{:else if deletingItsVideo || refreshingDetails || checkingOffer || vod.status !== "done" || showBar || vod.error || vod.outdated || note}
   <div class="status-area">
     {#if untouched}
       <span class="status muted">
@@ -282,8 +291,8 @@
         <Icon name="warning" size={13} />
         {vod.status === "done" || untouched ? "Made with an older version" : "Will restart with the newer version"}
       </span>
-    {:else if vod.note}
-      <span class="note muted" title={vod.note}>{vod.note}</span>
+    {:else if note}
+      <span class="note muted" title={note}>{note}</span>
     {/if}
     {#if deletingItsVideo}
       <span class="status">

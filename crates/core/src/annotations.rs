@@ -865,8 +865,9 @@ impl Db {
     }
 
     /// The file's lines become VOD `vod_id`'s transcript, all of it
-    /// transcribed, by the imported "model". A file with none it can use
-    /// brings no transcript: the VOD's own, or what's left to transcribe,
+    /// transcribed, by the imported "model"; what the lines before were
+    /// transcribed with isn't noted of it any more. A file with none it can
+    /// use brings no transcript: the VOD's own, or what's left to transcribe,
     /// stays as it is. Whether it had lines before, which these replace.
     fn import_transcript(&self, vod_id: i64, annotations: &Annotations) -> Result<bool> {
         let lines = annotations.transcript.segments.iter();
@@ -892,6 +893,7 @@ impl Db {
         }
         self.clear_stretches(vod_id)?;
         self.insert_done(vod_id, 0.0, None, Some(crate::model::IMPORTED_MODEL))?;
+        self.set_note(vod_id, None)?;
         Ok(replaced > 0)
     }
 

@@ -7,6 +7,7 @@ import {
   editWithoutLines,
   gaps,
   lineStep,
+  noteOf,
   requestDetail,
   requestSays,
   showsProgress,
@@ -486,4 +487,22 @@ test("an edit without lines says whether what it uses is transcribed", () => {
   for (const status of /** @type {const} */ (["paused", "error"]))
     assert.equal(words([stretch(0, null, status)], [stretch(0, null, "queued")]), "Not transcribed yet." + advice);
   assert.equal(words([stretch(0, 5, "queued")], [stretch(0, null, "queued")]), "Not transcribed yet." + advice);
+});
+
+/** worker.rs `transcribe` notes what a VOD is transcribed with as it starts, not once it's done. */
+test("a row says what a VOD was transcribed with once it has been, and is while it goes on", () => {
+  /** @param {string | null} note @param {import("./api").Status} status @param {import("./api").Vod["transcribed"]} transcribed */
+  const said = (note, status, transcribed) => noteOf({ note, status, transcribed });
+  const card = "Transcribed with the graphics card.";
+  const rest = "The graphics card ran into a problem, so the rest was transcribed with the processor.";
+  assert.equal(said(card, "done", "all"), card);
+  assert.equal(said(card, "transcribing", "none"), "Transcribing with the graphics card.");
+  assert.equal(
+    said(rest, "transcribing", "some"),
+    "The graphics card ran into a problem, so the rest is transcribed with the processor.",
+  );
+  assert.equal(said(rest, "done", "all"), rest);
+  assert.equal(said(card, "none", "none"), null, "canceled before its first line");
+  assert.equal(said("Its disk is away.", "queued", "none"), "Its disk is away.", "a note of something else");
+  assert.equal(said(null, "none", "none"), null);
 });

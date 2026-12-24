@@ -149,6 +149,15 @@ export function editWithoutLines(
   return `${said} Transcribe the ${vods} it uses to read what's said here.`;
 }
 
+/** `vod`'s note, as its row says it. What it's transcribed with is noted as that starts (worker.rs `transcribe`): said
+ *  as going on till it's done, and not at all of a VOD with nothing transcribed (canceled before its first line). */
+export function noteOf(vod: Pick<Vod, "note" | "status" | "transcribed">): string | null {
+  if (!vod.note || !/transcribed with/i.test(vod.note)) return vod.note;
+  if (vod.status === "transcribing")
+    return vod.note.replace(/^Transcribed/, "Transcribing").replace("was transcribed", "is transcribed");
+  return vod.transcribed === "none" ? null : vod.note;
+}
+
 /** What a VOD's row says after the state of the request it shows (`shown`,
  *  of a VOD `duration` long): the stretch's range, its times put as `format`
  *  says (platform.ts `formatTime`, passed in so node's tests load this module

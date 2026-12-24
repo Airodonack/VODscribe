@@ -403,6 +403,17 @@ fn an_import_onto_a_vod_the_library_has_keeps_that_vod_and_its_details() {
     assert_eq!(db.vods().unwrap().len(), 1);
 }
 
+/// `import_transcript` ("what the lines before were transcribed with isn't noted of it any more"): its row said the
+/// imported ones were transcribed with the processor.
+#[test]
+fn an_imported_transcript_is_not_noted_as_transcribed_here() {
+    let db = library();
+    let (vod, _) = db.add_vod(&crate::edits::tests::info("abc")).unwrap();
+    db.set_note(vod.id, Some("Transcribed with the graphics card.")).unwrap();
+    let (imported, _) = db.import_annotations(&file("youtube", "abc"), None).unwrap();
+    assert_eq!(imported.note, None);
+}
+
 /// Decided for 0.7.4: a VOD added back after "Remove and delete the video" is a normal VOD again; `add_vod` ("new
 /// to the library: inserted, or one removed with its video added back with nothing of what it had"). One an import
 /// adds back, an edit using it, is that VOD, added by the import, its chat the one the import brings, or, with
