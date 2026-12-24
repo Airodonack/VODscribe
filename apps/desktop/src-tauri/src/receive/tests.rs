@@ -330,7 +330,7 @@ fn a_file_let_go_of_unfinished_leaves_nothing_and_is_not_said() {
 }
 
 /// A file received whole that isn't a video VODscribe can read goes, and the
-/// page is told: "Why, for one received that couldn't be added" (receive.rs
+/// page is told: "Why, for one received that's no video" (receive.rs
 /// `UNREADABLE`); "Canceled or failed, nothing is left" (receive.rs's module
 /// doc).
 #[test]
@@ -342,6 +342,98 @@ fn a_file_received_that_cannot_be_read_goes_and_is_said() {
     assert_eq!(incoming(&app), Vec::<String>::new());
     assert_eq!(jobs(&app), json!([]));
     assert_eq!(app.db().vods().unwrap().len(), 0);
+}
+
+/// The library refuses `what` from now ("INSERT ON vods"), as a full disk
+/// would, till `lets`.
+fn refuses(paths: &vodscribe_core::Paths, what: &str) {
+    let refuses = format!("CREATE TRIGGER full BEFORE {what} BEGIN SELECT RAISE(ABORT, 'full'); END");
+    library::beside(&paths.db()).execute_batch(&refuses).unwrap();
+}
+
+/// The library takes all again (`refuses`).
+fn lets(paths: &vodscribe_core::Paths) {
+    library::beside(&paths.db()).execute_batch("DROP TRIGGER full").unwrap();
+}
+
+/// The titles of the VODs in `app`'s library.
+fn titles(app: &TestApp) -> Vec<String> {
+    app.db().vods().unwrap().into_iter().map(|v| v.info.title).collect()
+}
+
+/// A video received whole that can't be added as things are (ffmpeg gone
+/// meanwhile, the library's disk full) is kept, the page told that and not
+/// that it's no video, and added at the first start that can: "one received
+/// whole that can't be added now, though it might be another time" (receive.rs's
+/// module doc); "any other that can't be added waits for the next start"
+/// (receive.rs `take_up`).
+#[test]
+fn a_file_received_that_cannot_be_added_now_is_kept_and_added_at_a_later_start() {
+    for lacks in ["ffmpeg", "room in the library"] {
+        let app = TestApp::new();
+        let file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
+        match lacks {
+            "ffmpeg" => std::fs::remove_file(app.ffmpeg.path()).unwrap(),
+            _ => refuses(&app.paths(), "INSERT ON vods"),
+        }
+        give_whole(file, &Media::video(60.0).to_bytes());
+        let why = "It couldn't be added. VODscribe tries again when it next starts.";
+        assert_eq!(told(&app, 1), [failed("Day 3.mp4", why)], "no {lacks}");
+        assert_eq!(incoming(&app), ["Day 3.mp4"], "no {lacks}: it went");
+        assert_eq!(jobs(&app), json!([]), "no {lacks}");
+        let mut folder = app.quit();
+        if lacks != "ffmpeg" {
+            // Nor does a start that can't add it either lose it.
+            let app = TestApp::on(folder);
+            assert_eq!((incoming(&app), titles(&app)), (vec!["Day 3.mp4".to_string()], vec![]), "at a start");
+            folder = app.quit();
+            lets(&folder.paths());
+        }
+        let app = TestApp::on(folder);
+        assert_eq!(titles(&app), ["Day 3"], "no {lacks}: not added at a start with it");
+        assert_eq!(incoming(&app), Vec::<String>::new(), "no {lacks}: left where it arrived");
+    }
+}
+
+/// Without ffmpeg a drop of files with no path receives none, and the page
+/// is told at once that it's missing: "Without ffmpeg, which reads them, none
+/// is received" (receive.rs's module doc). On Linux an archive manager isn't
+/// asked to save its files either (`Window::stage`).
+#[test]
+fn without_ffmpeg_a_drop_receives_nothing_and_says_so() {
+    let app = TestApp::new();
+    std::fs::remove_file(app.ffmpeg.path()).unwrap();
+    assert!(app.drop_files(&[("Day 3.mp4", None)]).is_empty(), "it's being received");
+    let missing = "ffmpeg isn't installed. VODscribe needs it to read and cut audio and video.";
+    assert_eq!(told(&app, 1), [failed("Day 3.mp4", missing)]);
+    assert_eq!(jobs(&app), json!([]));
+    assert_eq!(incoming(&app), Vec::<String>::new());
+    #[cfg(target_os = "linux")]
+    {
+        use crate::drop_target::Target;
+        assert_eq!(crate::receive::target(app.handle(), "main").stage(), None, "an archive manager's drop taken");
+        assert_eq!(told(&app, 2)[1], json!({ "kind": "failed", "name": null, "why": missing }));
+    }
+}
+
+/// A file received whose VOD is in the library, though the library couldn't
+/// then record where it's kept, is no failure: the page opens it, and it
+/// plays, there and after the next start (vods.rs `add_local`: "From here
+/// it's in the library, whatever fails: no failure to say").
+#[test]
+fn a_file_received_and_added_is_opened_though_its_place_cannot_be_recorded() {
+    let app = TestApp::new();
+    refuses(&app.paths(), "UPDATE OF received_ext ON vods WHEN NEW.received_ext IS NOT NULL");
+    let file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
+    give_whole(file, &Media::video(60.0).to_bytes());
+    let vod = opened(&app, 1);
+    assert_eq!(length(&vod), Some(60.0), "it doesn't play what its row says");
+    let folder = app.quit();
+    lets(&folder.paths());
+    let app = TestApp::on(folder);
+    let vod = app.db().vod(vod.id).unwrap().unwrap();
+    assert_eq!(Path::new(vod.source_path.as_deref().unwrap()), app.paths().source_received(vod.id, "mp4"));
+    assert_eq!((length(&vod), titles(&app)), (Some(60.0), vec!["Day 3".to_string()]));
 }
 
 /// A file that can't be saved where files are received is said, and isn't

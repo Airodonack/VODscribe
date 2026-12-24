@@ -176,6 +176,37 @@ fn a_file_with_neither_picture_nor_sound_is_refused() {
     assert!(message.contains("nothing.mp4 has no picture and no sound."), "{message}");
 }
 
+/// A file is refused as one that can't be read "whenever it's tried" (core
+/// local.rs, `Unreadable`) only when that's so: it's no media, or ffmpeg read
+/// it and found nothing. Not when it's gone or a folder, nor when ffmpeg can't
+/// be run, or can't read the file as things are.
+#[test]
+fn only_a_file_no_try_would_read_is_unreadable() {
+    let pc = Computer::new("local-unreadable-ever");
+    let unreadable = |ffmpeg: &Path, path: &Path| probe(ffmpeg, path).expect_err("refused").is::<Unreadable>();
+    let video = pc.file("clip.mp4", &Media::video(2.0));
+    let broken = pc.dir.join("broken.mp4");
+    fs::write(&broken, b"not a video at all").unwrap();
+    let nothing = pc.file("nothing.mp4", &Media { video: None, audio: None, ..Media::video(5.0) });
+    let program = pc.file("clip.mp4.exe", &Media::video(2.0));
+    for never in [&broken, &nothing, &program] {
+        assert!(unreadable(pc.ffmpeg(), never), "{}", never.display());
+    }
+    let folder = pc.dir.join("Season 1.mkv");
+    fs::create_dir(&folder).unwrap();
+    for now in [&pc.dir.join("gone.mp4"), &folder] {
+        assert!(!unreadable(pc.ffmpeg(), now), "{}", now.display());
+    }
+    assert!(!unreadable(&pc.dir.join("no-ffmpeg"), &video), "no ffmpeg to run");
+    for says in ["", "[in#0 @ 0x55] Error opening input: Permission denied\n", "Killed\n"] {
+        let ffmpeg = crate::testkit::tools::fake(pc.dir.join("ill/ffmpeg"), move |run| {
+            run.err(says);
+            1
+        });
+        assert!(!unreadable(ffmpeg.path(), &video), "an ffmpeg that says {says:?}");
+    }
+}
+
 /// "a video without sound is kept to play and edit, with nothing to
 /// transcribe" (core local.rs, `probe`); CHANGELOG.md, 0.4.0: "Videos without
 /// sound can be added."
@@ -1014,5 +1045,13 @@ fn the_real_ffmpegs_details_read_as_the_fakes_do() {
 
     let broken = dir.join("broken.mp4");
     fs::write(&broken, b"not a video at all").unwrap();
-    assert!(refusal(probe(&ffmpeg, &broken)).contains("has no picture and no sound"));
+    // As ffmpeg says it of each, so that no other try would read it (`Unreadable`).
+    let (cut, empty) = (dir.join("cut.mkv"), dir.join("empty.ts"));
+    fs::write(&cut, [0x1A, 0x45, 0xDF, 0xA3, 0xA3, 0x42]).unwrap();
+    fs::write(&empty, b"").unwrap();
+    for file in [&broken, &cut, &empty] {
+        let refused = probe(&ffmpeg, file).expect_err("refused");
+        assert!(refused.to_string().contains("has no picture and no sound"), "{refused:#}");
+        assert!(refused.is::<Unreadable>(), "{} might be read another time", file.display());
+    }
 }

@@ -6,7 +6,10 @@
 //! folder, under `received/arriving` (`make_incoming`), as `<name>.part`,
 //! renamed once whole and added as a file (`vods::add_received`), which
 //! moves it to `received/<its VOD's id>`; meanwhile it's listed with the jobs
-//! ("Receiving", how far, and Cancel). Canceled or failed, nothing is left.
+//! ("Receiving", how far, and Cancel). Canceled or failed, nothing is left,
+//! but one received whole that can't be added now, though it might be another
+//! time (the library's disk is full, say). Without ffmpeg, which reads them,
+//! none is received.
 //! The page hears ("received") the first file of each drop to be added, which
 //! it opens, as it opens the first file of a drop with paths; and each file
 //! that failed, which it says. At the next start a crash's leftovers go
@@ -224,12 +227,14 @@ fn kept_files(kept: &[String]) -> std::collections::HashSet<std::path::PathBuf> 
 }
 
 /// At start, once the app's state is in place: adds each file received
-/// whole that a quit (or a crash) stopped before it was added (left in
-/// `incoming` by `tidy`), as its drop would have (`vods::add_received`).
-/// One that can't be added goes, as then. Not while ffmpeg is missing,
-/// which reads it: they wait for a start with it. Only files: a link there
-/// isn't one received, and neither is what's in `incoming` if the app didn't
-/// make it, or it's reached through a link (`own_incoming`).
+/// whole that a quit (or a crash) stopped before it was added, or that
+/// couldn't be added then (left in `Paths::received_incoming` by `tidy`), as
+/// its drop would have (`vods::add_received`). One that isn't a video
+/// VODscribe can read goes, as then; any other that can't be added waits for
+/// the next start. Not while ffmpeg is missing, which reads it: they wait for
+/// a start with it. Only files: a link there isn't one received, and neither
+/// is what's in that folder if the app didn't make it, or it's reached
+/// through a link (`own_incoming`).
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn take_up(app: &crate::AppHandle) {
     use tauri::Manager;
@@ -257,7 +262,9 @@ pub(crate) fn take_up(app: &crate::AppHandle) {
         }
         if let Err(e) = crate::vods::add_received(app, &path) {
             eprintln!("{name} was received but couldn't be added: {e:#}");
-            let _ = std::fs::remove_file(&path);
+            if e.is::<vodscribe_core::local::Unreadable>() {
+                let _ = std::fs::remove_file(&path);
+            }
         }
     }
 }
@@ -285,6 +292,7 @@ mod taking {
     use crate::AppHandle;
     use crate::AppState;
     use crate::drop_target::{self, Event};
+    use crate::worker::NO_FFMPEG;
 
     /// How often the jobs' list hears how far a file is.
     const TELL_EVERY: Duration = Duration::from_millis(250);
@@ -380,8 +388,11 @@ mod taking {
 
     /// Why, for one its app didn't give.
     const NOT_GIVEN: &str = "The app it came from didn't hand it over.";
-    /// Why, for one received that couldn't be added.
+    /// Why, for one received that's no video (`local::Unreadable`).
     const UNREADABLE: &str = "It isn't a video VODscribe can read.";
+    /// Why, for one received that couldn't be added for another reason: it's
+    /// kept for the next start (`take_up`).
+    const NOT_ADDED: &str = "It couldn't be added. VODscribe tries again when it next starts.";
 
     /// Why, for one that couldn't be written (`e`).
     fn unsaved(e: Option<&std::io::Error>) -> &'static str {
@@ -390,6 +401,11 @@ mod taking {
             Some(ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => "There's no room to save it.",
             _ => "It couldn't be saved.",
         }
+    }
+
+    /// Whether ffmpeg is here, which reads each file received as it's added.
+    fn has_ffmpeg(state: &AppState) -> bool {
+        vodscribe_core::tools::find_ffmpeg(&state.paths.bin()).is_some()
     }
 
     fn tell_page(app: &AppHandle, received: Received) {
@@ -445,12 +461,24 @@ mod taking {
         #[cfg(target_os = "linux")]
         fn stage(&self) -> Option<PathBuf> {
             // (Not while the library can't be opened: the recovery screen.)
-            Some(self.app.try_state::<AppState>()?.paths.received())
+            let state = self.app.try_state::<AppState>()?;
+            // Said before anything is saved for it, as `incoming` says it.
+            if !has_ffmpeg(&state) {
+                tell_page(&self.app, Received::Failed { name: None, why: NO_FFMPEG });
+                return None;
+            }
+            Some(state.paths.received())
         }
 
         fn incoming(&self, items: Vec<Item>) -> Vec<(Item, Destination)> {
             // (Not while the library can't be opened: the recovery screen.)
-            if self.app.try_state::<AppState>().is_none() {
+            let Some(state) = self.app.try_state::<AppState>() else { return vec![] };
+            // None could be added: said now, not once they've come.
+            if !has_ffmpeg(&state) {
+                for item in &items {
+                    let name = Some(item.name().to_string());
+                    tell_page(&self.app, Received::Failed { name, why: NO_FFMPEG });
+                }
                 return vec![];
             }
             // Whether one of this drop's files was opened yet.
@@ -609,9 +637,14 @@ mod taking {
                     }
                     Err(e) => {
                         eprintln!("{} was received but couldn't be added: {e:#}", self.job.name);
-                        let _ = std::fs::remove_file(&self.to);
+                        let why = if e.is::<vodscribe_core::local::Unreadable>() {
+                            let _ = std::fs::remove_file(&self.to);
+                            UNREADABLE
+                        } else {
+                            NOT_ADDED
+                        };
                         self.end();
-                        tell_page(&self.app, Received::Failed { name: Some(self.job.name.clone()), why: UNREADABLE });
+                        tell_page(&self.app, Received::Failed { name: Some(self.job.name.clone()), why });
                     }
                 }
             });

@@ -49,6 +49,26 @@ pub fn is_media(path: &Path) -> bool {
     media_type(path).is_some()
 }
 
+/// The error of a file that can't be read whenever it's tried (`probe`): of no
+/// type VODscribe uses, or with nothing in it that ffmpeg finds. Any other of
+/// its errors (ffmpeg can't be run, the file can't be opened) may be gone the
+/// next time.
+#[derive(Debug)]
+pub struct Unreadable(String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// What ffmpeg's details say of a file it read and found nothing in: its
+/// input opened (with no stream), or why it's no media.
+const NOTHING_IN_IT: &[&str] =
+    &["Input #0", "Invalid data found", "File ended prematurely", "End of file", "Format not on whitelist"];
+
 /// Network shares and device paths (\\server\share, \\?\UNC\, \\.\): opening
 /// one can make Windows sign in to someone else's server with the user's credentials.
 pub(crate) fn is_remote(path: &Path) -> bool {
@@ -60,17 +80,20 @@ pub(crate) fn is_remote(path: &Path) -> bool {
 /// picture nor sound (a video without sound is kept to play and edit, with
 /// nothing to transcribe).
 /// The file's absolute path is its id, so adding it twice finds the first one.
+/// One no other try would read is refused as `Unreadable`.
 pub fn probe(ffmpeg: &Path, path: &Path) -> Result<VodInfo> {
     if is_remote(path) {
         bail!("{} is on another computer. Copy it to this one first.", tools::shown(path));
     }
+    let no_media =
+        |path: &Path| Unreadable(format!("{} isn't a video or audio file VODscribe can use.", tools::shown(path)));
     if !is_media(path) {
-        bail!("{} isn't a video or audio file VODscribe can use.", tools::shown(path));
+        return Err(no_media(path).into());
     }
     // dunce gives plain C:\ paths on Windows, not \\?\C:\.
     let path = dunce::canonicalize(path).with_context(|| format!("{} can't be opened.", tools::shown(path)))?;
     if !is_media(&path) {
-        bail!("{} isn't a video or audio file VODscribe can use.", tools::shown(&path));
+        return Err(no_media(&path).into());
     }
     if !path.is_file() {
         bail!("{} isn't a file.", tools::shown(&path));
@@ -86,7 +109,11 @@ pub fn probe(ffmpeg: &Path, path: &Path) -> Result<VodInfo> {
     let details = String::from_utf8_lossy(&out.stderr);
     let streams = parse_streams(&details);
     if !streams.audio && !streams.picture {
-        bail!("{name} has no picture and no sound.");
+        let nothing = format!("{name} has no picture and no sound.");
+        if NOTHING_IN_IT.iter().any(|said| details.contains(said)) {
+            return Err(Unreadable(nothing).into());
+        }
+        bail!(nothing);
     }
     let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(name);
     Ok(VodInfo {

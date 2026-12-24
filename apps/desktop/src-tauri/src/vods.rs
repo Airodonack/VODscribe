@@ -251,8 +251,9 @@ fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vo
     // for its VOD, before anything reads it (nothing's asked of it yet).
     let to = state.paths.source_received(vod.id, ext);
     // Moved only once its VOD is on the disk: a power cut that undid the add
-    // would leave it to no VOD, deleted at the next start (`receive::tidy`),
-    // where one still among those that arrived is added (`receive::take_up`).
+    // would leave it to no VOD, there for good (`receive::tidy` leaves it),
+    // where one still among those that arrived is added at the next start
+    // (`receive::take_up`).
     // Never over another file (one a VOD has, or an older VOD's leftover).
     let moved = vodscribe_core::db::flush(&state.paths)
         .and_then(|()| crate::receive::rename_new(canonical, &to).map_err(Into::into));
@@ -263,8 +264,13 @@ fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vo
         return Ok((vod, created));
     }
     let db = state.db.lock().unwrap();
-    db.set_received(vod.id, &to.to_string_lossy())?;
-    Ok((db.vod(vod.id)?.unwrap_or(vod), created))
+    // From here it's in the library, whatever fails: no failure to say.
+    if let Err(e) = db.set_received(vod.id, &to.to_string_lossy()) {
+        // Back where its row says it is, or else found there by `library::settle`.
+        eprintln!("VOD {}: its received file goes back where it arrived: {e:#}", vod.id);
+        let _ = crate::receive::rename_new(&to, canonical);
+    }
+    Ok((db.vod(vod.id).ok().flatten().unwrap_or(vod), created))
 }
 
 /// Adds a VOD (a file at `source`, if given), in one transaction; one
