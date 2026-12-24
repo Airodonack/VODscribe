@@ -111,6 +111,17 @@ export function buildRows(lines: Line[], duration: number, withChat: boolean, ga
   return [...out, ...tail];
 }
 
+/** Which of `rows` row `was` of the rows before them is: itself, or the same
+ *  line, part or minute ending elsewhere now (chat shown or hidden, a line
+ *  more after it); -1 if it's gone. `at` is where it was, looked at first. */
+export function rowAgain(rows: Row[], was: Row, at = -1): number {
+  if (rows[at]?.key === was.key) return at;
+  const same = rows.findIndex((row) => row.key === was.key);
+  if (same >= 0) return same;
+  const what = (row: Row) => row.key.slice(0, row.key.lastIndexOf(" to "));
+  return rows.findIndex((row) => what(row) === what(was));
+}
+
 /**
  * The time `lines[first]` to `lines[last]` (either way round) take: from the
  * first one's start to the last one's end, or where the next line starts if

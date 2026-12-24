@@ -185,6 +185,12 @@ export function inEdit(
   return undefined;
 }
 
+/** Whether an edit plays the same at its moment `time` with pieces `now` as it did with `was`. */
+export function playsSame(was: Parameters<typeof inEdit>[0], now: typeof was, time: number): boolean {
+  const [a, b] = [inEdit(was, time, time), inEdit(now, time, time)];
+  return a?.vodId === b?.vodId && Math.abs((a?.start ?? 0) - (b?.start ?? 0)) < 0.01;
+}
+
 /**
  * Where a VOD's moment first plays in an edit of `pieces` played end to end
  * (each its `playedSpans`); null where it doesn't. The pieces are gone

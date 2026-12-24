@@ -1,7 +1,7 @@
 // The transcript view's rows (rows.ts): node --test apps/desktop/src/lib/rows.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FAR, buildRows, linesFrom, linesSpan, messagesIn, nearestLine } from "./rows.ts";
+import { FAR, buildRows, linesFrom, linesSpan, messagesIn, nearestLine, rowAgain } from "./rows.ts";
 
 /** @param {number} start @returns {import("./api").Line} */
 const line = (start) => ({ start, text: "hi" });
@@ -295,4 +295,42 @@ test("a line starting exactly where the VOD's stated length ends isn't cut to no
 
 test("a drag starting on the first line finds it", () => {
   assert.deepEqual(linesFrom([line(0), line(5)], 0, 3), [0, 0]);
+});
+
+// Source for the tests below: rows.ts `rowAgain`.
+test("a row is found again as itself, wherever it is now", () => {
+  const before = buildRows([line(300), line(305), line(310)], 600, false);
+  assert.equal(rowAgain(before, before[1], 1), 1);
+  // A stretch transcribed above it.
+  const after = buildRows([line(10), line(20), line(300), line(305), line(310)], 600, false);
+  assert.equal(rowAgain(after, before[1], 1), 3);
+  assert.equal(rowAgain(after, before[1]), 3);
+});
+
+test("a line before a long pause, and the last line, are found again as chat is shown or hidden", () => {
+  const lines = [line(10), line(14), line(400), line(404)];
+  const hidden = buildRows(lines, 900, false);
+  const shown = buildRows(lines, 900, true);
+  for (const start of [10, 14, 400, 404]) {
+    const [a, b] = [hidden, shown].map((rows) => rows.findIndex((row) => row.line?.start === start));
+    assert.equal(rowAgain(shown, hidden[a], a), b);
+    assert.equal(rowAgain(hidden, shown[b], b), a);
+  }
+});
+
+test("of two lines starting together, each is found again as itself", () => {
+  const before = buildRows([line(10), line(10)], 300, false);
+  const after = buildRows([line(5), line(10), line(10), line(50)], 300, false);
+  assert.deepEqual(
+    before.map((row, i) => rowAgain(after, row, i)),
+    [1, 2],
+  );
+});
+
+test("a minute of chat is gone with chat hidden, and one a line now ends is found again", () => {
+  const shown = buildRows([line(10), line(400)], 900, true);
+  const minute = shown.findIndex((row) => !row.line && row.from === 180);
+  assert.equal(rowAgain(buildRows([line(10), line(400)], 900, false), shown[minute], minute), -1);
+  const ended = buildRows([line(10), line(200), line(400)], 900, true);
+  assert.equal(ended[rowAgain(ended, shown[minute], minute)].from, 180);
 });

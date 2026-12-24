@@ -11,8 +11,8 @@ import { afterEach, test } from "node:test";
 const looks = {
   "/Transcript.svelte": `{
     read: () => read, lines: () => lines.map((l) => l.text), chat: () => showChat,
-    messages: () => [...windows.values()].map((w) => w.messages.length), more: () => expand(rows[0]) };
-    root = { closest: () => null };`,
+    messages: () => rows.map((row) => windows.get(row.key)?.messages.length), more: () => expand(rows[0]) };
+    root = { closest: () => null, clientWidth: 600 };`,
   // With the frame its player goes in.
   "/EditView.svelte": `{};
     host = {};`,
@@ -172,11 +172,12 @@ async function transcript() {
   await settle();
   return look;
 }
-/** The transcript's lines, whether its chat shows, and whether the row opened still is. @param {any} look */
+/** The transcript's lines, whether its chat shows, and whether its first row, the one opened, has all of its on
+ *  the page. @param {any} look */
 const seen = (look) => ({
   lines: look.lines(),
   chat: look.chat(),
-  opened: look.messages().some((/** @type {number} */ shown) => shown > 8),
+  opened: look.messages()[0] > 8,
 });
 const AS_IT_WAS = { lines: ["from 0", "from 100"], chat: true, opened: true };
 
@@ -192,18 +193,30 @@ test("a mark put in the open edit leaves its transcript and chat as they are", a
   assert.deepEqual(seen(look), AS_IT_WAS);
 });
 
-// Source: Transcript.svelte `placed`, and its chat ("an edit playing something else, starts afresh").
-for (const [what, change, lines] of /** @type {[string, () => Promise<unknown>, string[]][]} */ ([
-  ["a piece trimmed", () => edits.trim(12, 110, 130), ["from 0", "from 110"]],
-  ["a piece put in", () => edits.addRange(1, { vodId: 7, start: 200, end: 230 }), ["from 0", "from 100", "from 200"]],
-  ["a piece taken out", () => edits.removePiece(11), ["from 100"]],
+// Source: Transcript.svelte `placed`, and its chat ("What's shown stays until that's in and takes its place"; "A
+// row opened stays so while it plays what it did, not another moment come to its time").
+for (const [what, change, lines, opened] of /** @type {[string, () => Promise<unknown>, string[], boolean][]} */ ([
+  ["a piece trimmed", () => edits.trim(12, 110, 130), ["from 0", "from 110"], true],
+  [
+    "a piece put in",
+    () => edits.addRange(1, { vodId: 7, start: 200, end: 230 }),
+    ["from 0", "from 100", "from 200"],
+    true,
+  ],
+  ["a piece taken out", () => edits.removePiece(11), ["from 100"], false],
+  ["the first piece moved on in its VOD", () => edits.trim(11, 40, 100), ["from 40", "from 100"], false],
 ]))
-  test(`${what} has the open edit's transcript and chat read again, and its undo too`, async () => {
+  test(`${what} has the open edit's transcript and chat read again, and its undo too`, async (t) => {
     const look = await transcript();
+    /** Whether its chat showed each time it was asked for again. @type {boolean[]} */
+    const shown = [];
+    const answer = commands.edit_chat_overview;
+    t.mock.method(commands, "edit_chat_overview", (/** @type {any} */ args) => (shown.push(look.chat()), answer(args)));
     asked.length = 0;
     await change();
     await settle();
-    assert.deepEqual(seen(look), { lines, chat: true, opened: false });
+    assert.deepEqual(seen(look), { lines, chat: true, opened });
+    assert.ok(!shown.includes(false), "its chat gone for a moment");
     assert.deepEqual(new Set(asked), new Set(["edit_lines", "edit_chat_overview", "edit_chat_windows"]));
     asked.length = 0;
     // Undone: the app puts its pieces back and says so, and the page loads it (App.svelte).
@@ -214,8 +227,20 @@ for (const [what, change, lines] of /** @type {[string, () => Promise<unknown>, 
     assert.deepEqual(new Set(asked), new Set(["edit_lines", "edit_chat_overview", "edit_chat_windows"]));
   });
 
-// Source: Transcript.svelte's chat ("an edit read again as it plays already (a chapter in it undone, its name
-// changed): what's shown is refreshed in place").
+// Source: the same, its rows by the minute.
+test("in an edit where nothing is said, a row opened isn't open for another moment", async (t) => {
+  t.mock.method(commands, "edit_lines", () => []);
+  const look = await transcript();
+  assert.deepEqual(seen(look), { lines: [], chat: true, opened: true });
+  await edits.trim(12, 110, 130);
+  await settle();
+  assert.deepEqual(seen(look), { lines: [], chat: true, opened: true }, "the second piece trimmed");
+  await edits.trim(11, 40, 100);
+  await settle();
+  assert.deepEqual(seen(look), { lines: [], chat: true, opened: false }, "the first moved on in its VOD");
+});
+
+// Source: the same, with an edit that plays what it did.
 for (const [what, change] of /** @type {[string, () => unknown][]} */ ([
   ["a mark in it undone", () => (changed({}), edits.reload(1))],
   ["its name changed", () => edits.rename(1, "The landing")],

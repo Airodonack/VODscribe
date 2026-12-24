@@ -99,6 +99,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Transcriptions wait for disk space. With the disk full they go on once there's room, and say so, where they failed or began over and over.
   - Following along moves once a screenful. With chat shown, the transcript moved every two or three lines as a VOD played.
   - Stepping back keeps the line playing in view. After a step back of 30 to 50 seconds, it could be above what the transcript showed.
+  - The transcript keeps your place. Lines or chat still coming in, showing or hiding chat, a resized window or a change to an edit could move it far from what you were reading.
+  - Trimming an edit leaves its chat up. The chat beside its transcript, and the Chat and Timeline buttons, went for a moment at every change.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.
   - Unfinished searches no longer close VODscribe. One with OR or AND right before a closing bracket did, as when the word between them was deleted to type another.
   - A lost disk keeps your transcript. When a file's drive went away partway, the VOD was marked transcribed and its old lines after that were deleted.

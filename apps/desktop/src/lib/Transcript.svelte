@@ -20,7 +20,7 @@
   import { followTarget, thirdDown } from "./follow";
   import { glides } from "./glide";
   import { Marks } from "./marks.svelte";
-  import { firstPlays, playedLength } from "./media";
+  import { firstPlays, playedLength, playsSame } from "./media";
   import { formatTime } from "./platform";
   import { pressToDrag } from "./pressToDrag";
   import {
@@ -32,6 +32,7 @@
     linesSpan,
     messagesIn,
     nearestLine,
+    rowAgain,
     type Row,
   } from "./rows";
   import {
@@ -143,12 +144,15 @@
   const reads = transcriptReads({
     lines: () => lines,
     show: (r, whole) => {
-      lines = r.lines;
-      if (r.stretches) stretches = r.stretches;
-      if (whole) {
-        error = null;
-        read = true;
-      }
+      // Lines come above what's being read too: the first of a stretch being transcribed, a piece put in an edit.
+      keepPlace(() => {
+        lines = r.lines;
+        if (r.stretches) stretches = r.stretches;
+        if (whole) {
+          error = null;
+          read = true;
+        }
+      });
     },
     failed: (e, whole) => {
       error = String(e);
@@ -275,17 +279,20 @@
 
   let root: HTMLDivElement;
 
-  // Makes `change`, which may change any row's height (chat shown or hidden,
-  // rows measured, their chat come), keeping the row at the top of the view
-  // where it was: what's being read stays put (WebKit has no scroll anchoring
-  // of its own). Just after a seek, the moment sought stays centered instead.
+  // Makes `change`, which may change the rows and any one's height (lines
+  // come, chat shown or hidden, the view made narrower, rows measured),
+  // keeping the row at the top of the view where it was, or the moment there
+  // if the row is gone: what's being read stays put (WebKit has no scroll
+  // anchoring of its own). Just after a seek, the moment sought stays
+  // centered instead.
   function keepPlace(change: () => void) {
     // A pixel's leeway: scroll positions are rounded, so the row at the top
     // can otherwise read as the one ending just above it.
     const y = viewY();
     const index = rowAtY(y + 1);
     const within = y - offsets[index];
-    const key = rows[index] ? rows[index].key : null;
+    const row = rows[index];
+    const time = timeAtY(y);
     keeping = true;
     try {
       flushSync(change);
@@ -293,11 +300,11 @@
       keeping = false;
     }
     if (aimed()) place();
-    else if (scroller && key !== null) {
-      const now = rows[index]?.key === key ? index : rows.findIndex((r) => r.key === key);
-      const top = listTop + offsets[now] + within - headHeight;
+    else if (scroller && row && rows.length) {
+      const now = rowAgain(rows, row, index);
+      const top = listTop + (now >= 0 ? offsets[now] + within : yAtTime(time)) - headHeight;
       // Only if it moves: a glide goes on otherwise. One that can't, ends where it was going.
-      if (now >= 0 && Math.abs(top - scroller.scrollTop) >= 1) {
+      if (Math.abs(top - scroller.scrollTop) >= 1) {
         if (following && nowRow >= 0 && glide.to() !== null) glide.put(restFor(nowRow));
         else glide.put(top);
       }
@@ -364,7 +371,17 @@
   let measuredGen = $state(0);
   /** Each row's key for its measured height, made once per set of rows. */
   let heightKeys = $derived(rows.map((row) => `${showChat ? "chat" : "text"}|${row.key}`));
+  // How wide the lines are, for the heights guessed (not while hidden, 0 px wide).
   let width = $state(0);
+  $effect(() => {
+    width = root.clientWidth;
+    const ro = new ResizeObserver(() => {
+      const now = root.clientWidth;
+      if (now && now !== width) keepPlace(() => (width = now));
+    });
+    ro.observe(root);
+    return () => ro.disconnect();
+  });
   function estimate(row: Row, index: number): number {
     const textWidth = Math.max(160, (showChat ? width * 0.6 : width) - 110);
     const head = (heads.get(row.key)?.length ?? 0) * HEAD_HEIGHT + (speakerHeads[index] ? GROUP_HEAD_HEIGHT : 0);
@@ -560,28 +577,38 @@
     if (read && !showChat) chatIn = true;
   });
 
-  // A different VOD, or an edit playing something else, starts afresh.
-  let chatOf: number | string | null = null;
+  // The VOD's chat fetched in full (or failed), or the edit changed, all of
+  // it is read again. What's shown stays until that's in and takes its place:
+  // the column, the counts and the header's buttons went for a moment at each
+  // change to an edit.
+  let placedWas: typeof placed = null;
   $effect(() => {
-    const id = vod ? vodId : placed && JSON.stringify(placed.map((p) => [p.vod_id, p.start, p.end]));
+    void vodId;
+    void placed;
     void chatStatus;
     void canHaveChat;
-    if (id === null) return;
+    // (An edit's pieces not read yet.)
+    if (edit !== null && !placed) return;
     // Only those: what the loads read and change mustn't start this over.
     untrack(() => {
       chatGen++;
-      if (chatOf !== id) {
-        chatOf = id;
-        windows = new Map();
-        // Row keys repeat from VOD to VOD; their heights don't.
-        measured.clear();
-        limits.clear();
-        overview = null;
-      } else {
-        // Same VOD, now fetched in full (or failed), or an edit read again as
-        // it plays already (a chapter in it undone, its name changed): what's
-        // shown is refreshed in place.
-        for (const key of windows.keys()) stale.add(key);
+      // An edit's rows are others after each change to it: what was kept of those gone goes.
+      const kept = new Set(rows.map((row) => row.key));
+      for (const key of windows.keys()) {
+        if (kept.has(key)) {
+          stale.add(key);
+          continue;
+        }
+        windows.delete(key);
+        stale.delete(key);
+      }
+      for (const key of measured.keys()) if (!kept.has(key.slice(key.indexOf("|") + 1))) measured.delete(key);
+      // A row opened stays so while it plays what it did, not another moment come to its time.
+      if (placed) {
+        const open = rows.filter((row) => limits.has(row.key) && playsSame(placedWas ?? [], placed, row.from));
+        const same = new Set(open.map((row) => row.key));
+        for (const key of [...limits.keys()]) if (!same.has(key)) limits.delete(key);
+        placedWas = placed;
       }
       loading.clear();
       chatError = null;
@@ -691,8 +718,11 @@
     ).then(
       (o) => {
         if (!latest()) return;
-        overviewDuration = over;
-        overview = { ...o, events: o.events ?? (overview?.events || []) };
+        // The rows not laid out yet are guessed taller as the counts grow.
+        keepPlace(() => {
+          overviewDuration = over;
+          overview = { ...o, events: o.events ?? (overview?.events || []) };
+        });
       },
       (e) => latest() && (chatError = String(e)),
     );
@@ -1326,7 +1356,6 @@
       class:with-chat={showChat}
       class:dragging={drag}
       bind:this={root}
-      bind:clientWidth={width}
       onpointermove={onHover}
       onpointerleave={() => pointAt(null)}
     >
