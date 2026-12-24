@@ -1089,6 +1089,16 @@ fn several_things_put_in_an_edit_go_in_their_order_as_one_change() {
     db.put(edit, &[Put::Span { clip: edit, from: 9.0, to: 11.0 }], Onto::Timeline(None)).unwrap();
     assert_eq!(&shape(edit)[4..], [(x, 9.0, 10.0, "first".into()), (x, 40.0, 41.0, "b".into())]);
 
+    // Stretches of its own timeline put in after other things, before what
+    // they play: what was picked goes in, as it played when it was picked.
+    let again = db.add_edit("again").unwrap().id;
+    db.add_piece(again, x, (0.0, 10.0), "first", None).unwrap();
+    db.add_piece(again, x, (20.0, 30.0), "last", None).unwrap();
+    let own = |from, to| Put::Span { clip: again, from, to };
+    db.put(again, &[range(40.0, 45.0, "b"), own(1.0, 2.0), own(11.0, 12.0)], Onto::Timeline(Some(0))).unwrap();
+    let plays: Vec<_> = shape(again).into_iter().map(|(_, start, end, _)| (start, end)).collect();
+    assert_eq!(plays, [(40.0, 45.0), (1.0, 2.0), (21.0, 22.0), (0.0, 10.0), (20.0, 30.0)]);
+
     // Onto the clip bar: a clip of each, in order; one of its own stays as it is.
     let own = db.add_edit_clip(edit, 0.0, 5.0, "own", true).unwrap().id;
     let before = db.revision(edit).unwrap().unwrap();

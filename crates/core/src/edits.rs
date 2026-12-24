@@ -1309,7 +1309,15 @@ impl Db {
                 Onto::Timeline(index) => index,
                 Onto::Bar => None,
             };
-            for item in items {
+            // What the stretches of the edit's own timeline play, read before
+            // anything goes in and moves what's after it: each is what it was
+            // when it was picked.
+            let of_its_own = |item: &Put| match item {
+                Put::Span { clip, .. } if *clip == edit && onto != Onto::Bar => db.put_parts(item).map(Some),
+                _ => Ok(None),
+            };
+            let own = items.iter().map(of_its_own).collect::<Result<Vec<_>>>()?;
+            for (item, own) in items.iter().zip(own) {
                 match (item, onto) {
                     (Put::Clip { id }, Onto::Timeline(_)) => {
                         db.add_group(edit, *id, index)?;
@@ -1334,7 +1342,7 @@ impl Db {
                         }
                     }
                     _ => {
-                        let (title, parts) = db.put_parts(item)?;
+                        let (title, parts) = own.map_or_else(|| db.put_parts(item), Ok)?;
                         if onto == Onto::Bar {
                             made.push(db.add_parts_clip(edit, &title, &parts)?);
                         } else {
