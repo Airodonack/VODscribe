@@ -423,11 +423,11 @@ impl Erasure {
         // (One there already may be a link.)
         let mut file = crate::fresh::create_fresh(&part)?;
         file.write_all(&serde_json::to_vec(self)?)?;
-        file.sync_all()?;
+        crate::db::sync(&file)?;
         drop(file);
         std::fs::rename(&part, &at)?;
         #[cfg(unix)]
-        std::fs::File::open(&paths.local)?.sync_all()?;
+        crate::db::sync(&std::fs::File::open(&paths.local)?)?;
         Ok(())
     }
 
@@ -1092,7 +1092,8 @@ pub fn withdraw(paths: &Paths) -> Result<()> {
         flush_folders(&HashSet::from([paths.local.clone()]));
         return Ok(());
     };
-    let noted = std::fs::OpenOptions::new().write(true).create_new(true).open(&note).and_then(|file| file.sync_all());
+    let noted =
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&note).and_then(|file| crate::db::sync(&file));
     anyhow::ensure!(
         noted.is_ok() || is_there(&note),
         "{} couldn't be deleted ({e}), so VODscribe may still delete your data when it next starts. Delete that file \
@@ -1221,7 +1222,7 @@ pub fn resume(paths: &Paths) -> Option<Resumed> {
 fn flush_folders(folders: &HashSet<PathBuf>) {
     #[cfg(unix)]
     for folder in folders {
-        let _ = std::fs::File::open(folder).and_then(|folder| folder.sync_all());
+        let _ = std::fs::File::open(folder).and_then(|folder| crate::db::sync(&folder));
     }
     #[cfg(not(unix))]
     let _ = folders;

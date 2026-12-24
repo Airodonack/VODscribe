@@ -2030,10 +2030,11 @@ fn sync_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `File::sync_all`, and on macOS, where that asks the disk to empty its own
-/// cache, a plain flush on a disk that can't (a network one), as SQLite does.
-#[cfg(any(test, not(feature = "testkit")))]
-fn sync(file: &std::fs::File) -> std::io::Result<()> {
+/// Has `file` (or a folder's own entries) on the disk itself: `File::sync_all`,
+/// and on macOS, where that asks the disk to empty its own cache, a plain
+/// flush on a disk that can't (a network one), as SQLite does. Every flush of
+/// the app's goes through here: `sync_all` alone fails on such a disk.
+pub fn sync(file: &std::fs::File) -> std::io::Result<()> {
     let synced = file.sync_all();
     #[cfg(target_os = "macos")]
     if synced.is_err() {

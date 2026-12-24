@@ -248,6 +248,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Removing during transcription deletes the video. A VOD an edit used, removed with its video while being transcribed, kept its video and files.
   - Kept stretches keep spaces between words. An edit's transcript ran them together after its VOD was removed with its video, and transcribed stretches kept since 0.5.0 are put right.
   - Removing deletes a dropped video's copy. A video received from another app and removed with its file could stay on this computer until the next start.
+  - Dropped files save to network drives. On a Mac whose home folder is on one, a file from another app could be refused.
   - Play and transcription share one download. On sites without their own player, the video comes down once.
   - Changing quality starts a download over. A video partway in when its Storage quality changed, and carried on after, could come out broken.
   - Cut-off downloads aren't taken as whole. Where a site or the connection failed partway, or a stopped download carried on, a VOD could end up transcribed or kept with parts missing.

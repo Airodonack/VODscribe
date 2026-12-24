@@ -630,7 +630,8 @@ mod taking {
             }
             .and_then(|_| {
                 // (None: it came whole with no bytes.)
-                let flushed = file.map_or(Ok(()), |file| file.into_inner().map_err(|e| e.into_error())?.sync_all());
+                let flushed = file
+                    .map_or(Ok(()), |file| vodscribe_core::db::sync(&file.into_inner().map_err(|e| e.into_error())?));
                 flushed.and_then(|()| self.keep(&part)).map_err(Error::Write)
             });
             if let Err(why) = whole {

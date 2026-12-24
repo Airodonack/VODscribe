@@ -343,7 +343,7 @@ fn record_unpacked(staging: &Path, parts: &[Unpacked]) -> io::Result<()> {
     let mut file = create_fresh(&next)?;
     io::Write::write_all(&mut file, list.as_bytes())?;
     if FLUSHES {
-        file.sync_all()?;
+        crate::db::sync(&file)?;
     }
     fs::rename(next, done_list(staging))?;
     if FLUSHES {
@@ -366,7 +366,7 @@ fn sync_folder(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_type()?.is_file() {
-            fs::OpenOptions::new().read(true).write(cfg!(windows)).open(entry.path())?.sync_all()?;
+            crate::db::sync(&fs::OpenOptions::new().read(true).write(cfg!(windows)).open(entry.path())?)?;
         }
     }
     sync_dir(dir)
@@ -376,7 +376,7 @@ fn sync_folder(dir: &Path) -> io::Result<()> {
 /// opened: not on Windows, whose rename is written through).
 fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    File::open(dir)?.sync_all()?;
+    crate::db::sync(&File::open(dir)?)?;
     let _ = dir;
     Ok(())
 }
