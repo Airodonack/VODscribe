@@ -192,10 +192,12 @@
     });
   });
   nav.attach(goTo);
-  /** How far the body (the results, or else the transcript) is scrolled, for back and forward. */
+  /** How far the body (the results, or the page with nothing open) is
+   *  scrolled, for back and forward; a transcript says it itself (Transcript.svelte). */
   function noteScroll() {
     const top = body?.scrollTop ?? 0;
-    nav.note(view, searching(search) ? { results: top } : { scroll: top });
+    if (searching(search)) nav.note(view, { results: top });
+    else if (!view) nav.note(view, { scroll: top });
   }
   /** Takes step `step`: its view open again, paused where it was, with its
    *  search, and the search's results if it had them, scrolled as they were
@@ -226,7 +228,8 @@
     // No words: the results go now, not once typing would have paused, so
     // what's scrolled is the view under them.
     if (!query.trim() && !from.trim()) void runSearch();
-    bringScroll(step.left.scroll ?? 0);
+    // (A transcript puts itself back once its lines are in: only from the top till then.)
+    bringScroll(step.left.scroll ?? 0, !!doc);
   }
   /** The results a step goes to, and how far they were scrolled. */
   let bringing = $state.raw<{ of: string; top: number } | null>(null);
@@ -244,7 +247,7 @@
     wasListed = listed;
   });
   let scrolling = 0;
-  /** Scrolls the transcript (or results) back to `top`, as it fills in: from
+  /** Scrolls the results (or the page with nothing open) back to `top`, as they fill in: from
    *  the next frame, or at once if it's `drawn` (a scroll since is the user's). */
   function bringScroll(top: number, drawn = false) {
     const until = performance.now() + 2000;

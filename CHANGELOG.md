@@ -100,6 +100,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Following along moves once a screenful. With chat shown, the transcript moved every two or three lines as a VOD played.
   - Stepping back keeps the line playing in view. After a step back of 30 to 50 seconds, it could be above what the transcript showed.
   - The transcript keeps your place. Lines or chat still coming in, showing or hiding chat, a resized window or a change to an edit could move it far from what you were reading.
+  - Back keeps a transcript's place. One you had scrolled away from the line playing came back at that line.
   - Following along outlasts the transcript being hidden. A look at Chapters & highlights, or at the player alone in a short window, stopped it.
   - Trimming an edit leaves its chat up. The chat beside its transcript, and the Chat and Timeline buttons, went for a moment at every change.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.

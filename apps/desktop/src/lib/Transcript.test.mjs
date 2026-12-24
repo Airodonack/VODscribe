@@ -7,10 +7,10 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { afterEach, test } from "node:test";
 
-// What a spec sees of the transcript: `playing` is how far below the view's
-// top the line playing is.
+// What a spec sees of the transcript, and the button over it: `playing` is
+// how far below the view's top the line playing is.
 const look = `{
-    height: () => offsets[rows.length],
+    top: () => timeAtY(viewY()), height: () => offsets[rows.length], follow: followAgain,
     playing: () => offsets[nowRow] - viewY() };
   root = { closest: () => globalThis.scroller, clientWidth: 600, getClientRects: () => [{}], querySelector: () => null };`;
 const fakes = {
@@ -124,14 +124,18 @@ page.shell = {
 
 const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
 const { cuts } = await import("./cuts.svelte.ts");
+const { nav } = await import("./nav.svelte.ts");
 const { default: Transcript } = await import("./Transcript.svelte");
 
-/** The transcript shown, ended after the spec. @type {() => void} */
+const [here, other] = [vod.id, 8].map((id) => ({ kind: /** @type {const} */ ("vod"), id }));
+const search = { query: "", all: false, audio: true, chat: true, within: 20, from: "", aside: false };
+/** The transcript shown, ended after the spec, with nothing open then. @type {() => void} */
 let end = () => {};
-afterEach(() => end());
+afterEach(() => (end(), nav.arrived(null, search)));
 /** The VOD's transcript, the playhead at `now`. @param {number} now */
 async function transcript(now) {
   const scroller = (page.scroller = new Scroller());
+  nav.arrived(here, search);
   cuts.open(vod.id);
   cuts.now = now;
   end = effect_root(() => {
@@ -143,6 +147,20 @@ async function transcript(now) {
 
 /** Whether what's `y` below the view's top is in it. */
 const inView = (/** @type {number} */ y) => y >= 0 && y < 600;
+
+// Source: Transcript.svelte `followAgain` ("back to the line playing, and following again").
+test("Follow along pressed right after Back goes to the line playing and stays there", async () => {
+  nav.arrived(here, search);
+  nav.note(here, { transcript: { time: 600, following: false } });
+  nav.arrived(other, search);
+  nav.goBack();
+  const { look } = await transcript(3000);
+  assert.ok(Math.abs(look.top() - 600) < 4, `brought back at ${look.top()} s, not 600`);
+  assert.ok(!inView(look.playing()));
+  look.follow();
+  await settle();
+  assert.ok(inView(look.playing()), `the line playing is ${Math.round(look.playing())} px below the view's top`);
+});
 
 // Source: glide.ts (`over`, "when a glide's time is up") and Transcript.svelte `restFor` ("near the list's end, as far
 // as it scrolls").

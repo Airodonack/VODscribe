@@ -47,6 +47,7 @@
   import TranscribeFrom from "./TranscribeFrom.svelte";
   import { cuts } from "./cuts.svelte";
   import { edits } from "./edits.svelte";
+  import { nav } from "./nav.svelte";
   import { load, save } from "./stored";
   import { tabToView } from "./tabToView";
   import { transcriptReads } from "./transcriptReads";
@@ -305,11 +306,10 @@
     else if (scroller && row && rows.length) {
       const now = rowAgain(rows, row, index);
       const top = listTop + (now >= 0 ? offsets[now] + within : yAtTime(time)) - headHeight;
-      if (hidden()) scrollTop = top;
       // Only if it moves: a glide goes on otherwise. One that can't, ends where it was going.
-      else if (Math.abs(top - scroller.scrollTop) >= 1) {
+      if (hidden() || Math.abs(top - scroller.scrollTop) >= 1) {
         if (following && nowRow >= 0 && glide.to() !== null) glide.put(restFor(nowRow));
-        else glide.put(top);
+        else put(top);
       }
     }
     keepUp();
@@ -449,6 +449,11 @@
       readView();
     }
     return (wasHidden = now);
+  }
+  /** Puts the view at `top` at once, or hidden, as soon as it's shown. */
+  function put(top: number) {
+    if (hidden()) scrollTop = top;
+    else glide.put(top);
   }
   // The switch over the transcript: where the view is, read before the pane
   // takes its place, and put back as soon as it's shown again.
@@ -1031,7 +1036,8 @@
   // (`remeasure`, `loadWindows`), until the reader scrolls by themselves.
   const SETTLE_MS = 2000;
   // A search match aimed at is found by itself (`found`), and lit once found.
-  let aim: { time: number; until: number; hit?: SearchHit; lit?: boolean } | null = null;
+  // The view brought back (`left`), its moment goes to the top instead.
+  let aim: { time: number; until: number; hit?: SearchHit; lit?: boolean; top?: boolean } | null = null;
   const aimed = () => aim !== null && performance.now() < aim.until;
 
   /** Scrolls the moment aimed at to the middle of the view: the chat message
@@ -1039,7 +1045,9 @@
    *  seconds, so a click a hair past an event still finds it), until then
    *  where the row's time puts it. */
   function place() {
-    if (!aim || !scroller || hidden()) return;
+    if (!aim || !scroller) return;
+    if (aim.top) return put(listTop + yAtTime(aim.time) - headHeight);
+    if (hidden()) return;
     // The middle of what's in view below the header and the headings pinned there.
     const pin = reserve(rowAtTime(aim.time));
     const middle = headHeight + pin + (railHeight - headHeight - pin) / 2;
@@ -1105,6 +1113,7 @@
     if (!hit || rows.length === 0 || !scroller) return;
     untrack(() => {
       onrevealed?.();
+      toBring = null;
       // It plays from there (App.svelte), as a click on its line does.
       followFrom(hit.time);
       aim = { time: hit.time, until: performance.now() + SETTLE_MS, hit };
@@ -1135,18 +1144,37 @@
     return () => kinds.forEach((kind) => s.removeEventListener(kind, stop));
   });
 
+  // Back or forward to this VOD or edit (nav.svelte.ts): the view as it was
+  // left, following the playhead or where the reader had scrolled to, by the
+  // moment at the top (the rows' heights are guessed again, so pixels aren't
+  // the same place).
+  const doc = $derived(vod ? { kind: "vod" as const, id: vod.id } : { kind: "edit" as const, id: edit! });
+  const left = untrack(() => nav.bringBack(doc)?.transcript);
+  let toBring = left && !left.following ? left.time : null;
+  $effect(() => {
+    if (!read || rows.length === 0 || !scroller) return;
+    const top = timeAtY(scrollTop + headHeight - listTop);
+    const on = following;
+    untrack(() => {
+      if (toBring === null) return nav.note(doc, { transcript: { time: top, following: on } });
+      aim = { time: toBring, until: performance.now() + SETTLE_MS, top: true };
+      toBring = null;
+      place();
+    });
+  });
+
   // Following the playhead, from the moment the transcript opens (each VOD
-  // or edit opens it afresh, so it always starts following) and whether it
-  // plays or not: the line at the playhead stays in view (follow.ts). The view
-  // stays still while it moves down the page, and once it nears the bottom
-  // (or is out of view, after a jump of the playhead: the timeline, a mark,
-  // the keys, the site's own player), the view moves so that it's a third of
-  // the way down, with what's coming below it. Moving once a screenful rather
-  // than with every line keeps the text still to read. Scrolling away stops it
-  // (above, or by any other way the line playing leaves the view, as the
-  // minimap does); playing from the transcript, or the button that then
-  // shows, starts it again.
-  let following = $state(true);
+  // or edit opens it afresh, so it starts following, unless it's brought back
+  // as it was left) and whether it plays or not: the line at the playhead
+  // stays in view (follow.ts). The view stays still while it moves down the
+  // page, and once it nears the bottom (or is out of view, after a jump of
+  // the playhead: the timeline, a mark, the keys, the site's own player), the
+  // view moves so that it's a third of the way down, with what's coming below
+  // it. Moving once a screenful rather than with every line keeps the text
+  // still to read. Scrolling away stops it (above, or by any other way the
+  // line playing leaves the view, as the minimap does); playing from the
+  // transcript, or the button that then shows, starts it again.
+  let following = $state(left?.following ?? true);
   /** Just after playing from the transcript, the moment played from, until
    *  the player says it's there: the line followed meanwhile, not the one before. */
   const HOLD_MS = 3000;
@@ -1253,6 +1281,8 @@
 
   /** The follow button: back to the line playing, and following again. */
   function followAgain() {
+    // (Whatever the view is still held at: a place brought back, a moment picked on the minimap.)
+    aim = null;
     following = true;
     bring(nowRow);
   }

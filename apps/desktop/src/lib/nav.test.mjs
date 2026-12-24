@@ -148,14 +148,14 @@ test("back brings a search's results back with the same words and filter, scroll
   const w = await window();
   w.open(vod(1));
   w.open(vod(1), results("landed", { all: true, chat: false, within: 45, from: "ann" }));
-  w.nav.note(vod(1), { results: 150, scroll: 30 });
+  w.nav.note(vod(1), { results: 150, transcript: { time: 90, following: false } });
   // A result double-clicked: the VOD, the words kept in the box.
   w.open(vod(1), results("landed", { all: true, chat: false, within: 45, from: "ann", aside: true }));
   w.nav.goBack();
   const step = w.taken.at(-1);
   assert.deepEqual(step.search, results("landed", { all: true, chat: false, within: 45, from: "ann" }));
   assert.equal(step.left.results, 150);
-  assert.deepEqual(w.nav.bringBack(vod(1)), { results: 150, scroll: 30 });
+  assert.deepEqual(w.nav.bringBack(vod(1)), { results: 150, transcript: { time: 90, following: false } });
   w.nav.goForward();
   assert.equal(w.taken.at(-1).search.aside, true, "forward is the VOD, the words kept");
 });
@@ -246,10 +246,14 @@ test("a view is brought back as it was left, and only while it is being brought 
   const w = await window();
   w.open(vod(1));
   w.nav.note(vod(1), { time: 61 });
-  w.nav.note(vod(1), { zoom: { start: 10, span: 30 }, scroll: 200 });
+  w.nav.note(vod(1), { zoom: { start: 10, span: 30 }, transcript: { time: 90, following: false } });
   w.open(vod(2));
   w.nav.goBack();
-  assert.deepEqual(w.nav.bringBack(vod(1)), { time: 61, zoom: { start: 10, span: 30 }, scroll: 200 });
+  assert.deepEqual(w.nav.bringBack(vod(1)), {
+    time: 61,
+    zoom: { start: 10, span: 30 },
+    transcript: { time: 90, following: false },
+  });
   assert.equal(w.nav.bringBack(vod(2)), null, "not the one being brought");
   w.open(vod(3));
   assert.equal(w.nav.bringBack(vod(1)), null, "a view opened another way isn't brought back");
@@ -260,9 +264,9 @@ test("a view opened another way is told where it was left this session", async (
   const w = await window();
   assert.equal(w.nav.lastSeen(vod(1)), null);
   w.nav.note(vod(1), { time: 12 });
-  w.nav.note(vod(1), { scroll: 40 });
+  w.nav.note(vod(1), { transcript: { time: 90, following: false } });
   w.nav.note(edit(1), { time: 99 });
-  assert.deepEqual(w.nav.lastSeen(vod(1)), { time: 12, scroll: 40 });
+  assert.deepEqual(w.nav.lastSeen(vod(1)), { time: 12, transcript: { time: 90, following: false } });
   assert.deepEqual(w.nav.lastSeen(edit(1)), { time: 99 });
   w.nav.note(null, { scroll: 7 });
   assert.deepEqual(w.nav.lastSeen(null), { scroll: 7 }, "nothing open has its own place too");
