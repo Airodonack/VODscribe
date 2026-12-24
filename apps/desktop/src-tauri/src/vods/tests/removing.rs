@@ -333,14 +333,18 @@ fn a_removed_vods_words_do_not_stay_in_the_library_file() {
     for word in ["chateagle", "lineeagle"] {
         assert_eq!(app.db().search(word, &SearchFilter::default(), 10).unwrap().hits.len(), 1, "{word}");
     }
+    // While the app has it open, its log beside it, which a quit leaves too,
+    // and once it's closed and the log is in it.
+    let gone = |library: &Path, when: &str| {
+        let log = std::fs::read(library.with_extension("sqlite-wal")).unwrap_or_default();
+        let bytes = [std::fs::read(library).unwrap(), log].concat();
+        for word in ["quokka", "ocelot"] {
+            assert!(!bytes.windows(word.len()).any(|w| w == word.as_bytes()), "{word} is still on disk, {when}");
+        }
+    };
+    gone(&app.paths().db(), "open");
     let folder = app.quit();
-    let library = folder.paths().db();
-    let bytes =
-        [std::fs::read(&library).unwrap(), std::fs::read(library.with_extension("sqlite-wal")).unwrap_or_default()]
-            .concat();
-    for word in ["quokka", "ocelot"] {
-        assert!(!bytes.windows(word.len()).any(|w| w == word.as_bytes()), "{word} is still in the file");
-    }
+    gone(&folder.paths().db(), "closed");
 }
 
 /// A removed VOD whose video can't be deleted (on Windows, something has it

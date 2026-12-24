@@ -144,13 +144,13 @@ fn a_copy_from_before_an_upgrade_goes_after_thirty_days() {
     for p in [&old, &new, &other] {
         std::fs::write(p, b"copy").unwrap();
     }
-    let long_ago = SystemTime::now() - std::time::Duration::from_secs(31 * 24 * 3600);
-    for p in [&old, &other] {
-        std::fs::File::options().write(true).open(p).unwrap().set_modified(long_ago).unwrap();
+    for (p, days) in [(&old, 31), (&new, 29), (&other, 31)] {
+        let made = SystemTime::now() - std::time::Duration::from_secs(days * 24 * 3600);
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(made).unwrap();
     }
     drop(Db::open(&path).unwrap());
     assert!(!old.exists(), "a copy 31 days old goes");
-    assert!(new.exists(), "a new one stays");
+    assert!(new.exists(), "one 29 days old stays");
     assert!(other.exists(), "only the library's copies");
 }
 
@@ -169,6 +169,32 @@ fn a_copy_reads_as_the_version_it_was() {
     let vod = db.vods().unwrap().remove(0);
     assert_eq!(vod.info.title, "Day 3");
     assert_eq!(db.lines(vod.id).unwrap()[0].text, "the eagle has landed");
+}
+
+/// A library with part of it still in the log beside it, as every quit
+/// leaves one, is copied and upgraded with that part too (db.rs
+/// `keep_before_upgrade`: "whole and as it stands").
+#[test]
+fn a_library_with_a_log_beside_it_is_copied_and_upgraded_whole() {
+    let left = crate::TempDir::new("log-left");
+    let open = crate::testkit::at_version(&left.join("library.sqlite"), 1);
+    open.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;").unwrap();
+    open.execute_batch(TRANSCRIBED).unwrap();
+    // Both files as they are while it's open: closed, SQLite would move the
+    // log into the library, which a quit doesn't wait for.
+    let dir = crate::TempDir::new("log-beside");
+    let path = dir.join("library.sqlite");
+    for file in ["library.sqlite", "library.sqlite-wal"] {
+        std::fs::copy(left.join(file), dir.join(file)).unwrap();
+    }
+    assert!(!std::fs::read(&path).unwrap().windows(5).any(|w| w == b"eagle"), "not in the log alone");
+    let db = Db::open(&path).unwrap();
+    let (_back, kept) = put_back(&dir.join("library-v1.sqlite"));
+    for (library, db) in [("the library", &db), ("its copy", &kept)] {
+        let lines: Vec<_> = db.vods().unwrap().iter().flat_map(|vod| db.lines(vod.id).unwrap()).collect();
+        let said: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(said, ["the eagle has landed"], "{library}");
+    }
 }
 
 /// No copy, no upgrade: when the copy can't be made, the open fails and the
@@ -422,11 +448,17 @@ fn deleted_words_do_not_stay_in_the_library_file() {
     db.add_chat(2, &[message(9.0, "v", "late quokkazanzibar")], &[9.0]).unwrap();
     db.delete_vod(2).unwrap();
     assert_eq!(db.search("words", &SearchFilter::default(), 10).unwrap().hits.len(), 4, "the other VOD's stay");
+    // While it's open, its log beside it, which a quit leaves too, and once
+    // it's closed and the log is in it.
+    let gone = |when: &str| {
+        let log = std::fs::read(path.with_extension("sqlite-wal")).unwrap_or_default();
+        let bytes = [std::fs::read(&path).unwrap(), log].concat();
+        assert!(!bytes.windows(8).any(|w| w == &secret.as_bytes()[6..]), "deleted text still on disk, {when}");
+        assert!(!bytes.windows(8).any(|w| w == b"zanzibar"), "a late batch's text still on disk, {when}");
+    };
+    gone("open");
     drop(db);
-    let bytes =
-        [std::fs::read(&path).unwrap(), std::fs::read(path.with_extension("sqlite-wal")).unwrap_or_default()].concat();
-    assert!(!bytes.windows(8).any(|w| w == &secret.as_bytes()[6..]), "deleted text still on disk");
-    assert!(!bytes.windows(8).any(|w| w == b"zanzibar"), "a late batch's text still on disk");
+    gone("closed");
 }
 
 /// A VOD from before its picture was kept has none yet, its site's picture
