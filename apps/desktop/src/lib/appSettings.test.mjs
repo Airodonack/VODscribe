@@ -200,6 +200,25 @@ test("the app is told the settings once each save or reset has landed", async ()
   assert.deepEqual(told, [{ ...DEFAULTS, theme: "dark" }, { ...DEFAULTS }]);
 });
 
+test("a save that lands is told as it was saved, not with a change still waiting", async () => {
+  // appSettings.svelte.ts: "Told once each save or reset has landed, with the settings as saved".
+  const settings = await page({ ...DEFAULTS, clip_codec: "h264" });
+  await settings.load();
+  /** @type {string[]} */
+  const told = [];
+  settings.onSaved((/** @type {any} */ saved) => told.push(saved.clip_codec));
+  const h265 = settings.update({ clip_codec: "h265" });
+  await settle();
+  const prores = settings.update({ clip_codec: "prores" });
+  await settle();
+  const first = next("set_settings");
+  await first.answer();
+  assert.deepEqual([first.args.settings.clip_codec, ...told], ["h265", "h265"]);
+  await next("set_settings").answer();
+  await Promise.all([h265, prores]);
+  assert.deepEqual(told, ["h265", "prores"]);
+});
+
 test("a note stopped before it was a setting is brought over, its old key marked once that's saved", async () => {
   // appSettings.svelte.ts `#bringOver`: "The notes stopped before they were settings (asks.ts), made so; each
   // old key is marked once that's saved, so a later Reset brings the note back".
