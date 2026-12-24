@@ -209,6 +209,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Clips of deleted videos stay. Changing a clip whose video was deleted or moved could replace its file with black and silence; it now says the video is gone and keeps the clip from before.
   - Clips and edits survive missing drives. With the drive of their files away, or a library restored without them, clips left their bars, and an edit rendered again could turn black where a video was.
   - Clips outlast VODs their site deletes. Dragged or clipped again after a change in Settings › Encoding, a clip whose VOD couldn't be downloaded any more became an error, though its file was there.
+  - Clips no longer wait for nothing. One could show as waiting or being made with nothing making it, until VODscribe restarted; clipping its stretch again or dragging it now makes it.
   - Clips deleted while finishing leave nothing. A clip deleted just as its file was finished kept that file in the library's folder for good.
   - Replaced files go after a crash. A crash just as a clip or edit was made again could leave its old file in the library's folder for good.
   - Clips survive an update on Windows. A clip or edit being made as VODscribe updated itself could fail after the restart; now it's made again.

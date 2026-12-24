@@ -267,9 +267,31 @@ impl Cutter {
         }
     }
 
+    /// Queues, of the clips `given` to C or a drag that asked for them, those
+    /// `asked` to be made just now, and any other still to be made that no job
+    /// has (`queue_made`): one left so as something went wrong, a write the
+    /// library refused say, would else wait till the next start.
+    fn queue_given(&self, db: &Db, given: &[Clip], asked: Vec<i64>, shown: bool) {
+        let mut ids = asked;
+        for clip in given {
+            if !ids.contains(&clip.id) && self.is_left(clip) {
+                ids.push(clip.id);
+            }
+        }
+        self.queue_made(db, &ids, shown);
+    }
+
+    /// Whether `clip`, as the library has it now, is still to be made and no
+    /// job has it: none waits, and none is making it (one stopped makes nothing).
+    fn is_left(&self, clip: &Clip) -> bool {
+        unmade(clip.status) && !self.jobs.is_wanted(|&j| j == clip.id)
+    }
+
     /// Queues clip `id` first, or moves it there if it's waiting: first in
-    /// `db` too.
+    /// `db` too. After its job running, if it is: that one may have made its
+    /// file already, before what it's asked for again for.
     pub(crate) fn queue_first(&self, db: &Db, id: i64) {
+        self.queue_once(db, id);
         self.jobs.push_front(id, |&j| j == id);
         // Moved or added (not the one running, which it leaves).
         if self.jobs.is_waiting(|&j| j == id) {
@@ -312,10 +334,9 @@ impl Cutter {
     pub(crate) fn vod_removed(&self, db: &Db, vod_id: i64) {
         self.removing.lock().unwrap().remove(&vod_id);
         for clip in db.clips(vod_id).into_iter().flatten() {
-            if matches!(clip.status, ClipStatus::Waiting | ClipStatus::Cutting)
-                && self.jobs.push_new(clip.id, |&j| j == clip.id)
-            {
-                db.keep_place(Queue::Render, clip.id);
+            // Even with a job running: it may have passed the clip over just now.
+            if unmade(clip.status) {
+                self.queue_once(db, clip.id);
             }
         }
     }
@@ -329,17 +350,18 @@ impl Cutter {
     /// open (`edits::stop_render`): taken out of the queue, or stopped if it's
     /// being made (its ffmpeg ended and its part file deleted:
     /// `tools::encode`). A clip then shows it was canceled, and an edit is as
-    /// it was before (`settle_canceled`): at once if it was waiting, once its
-    /// job has ended if it was running.
+    /// it was before (`settle_canceled`): at once if it was waiting, or if no
+    /// job had it though it showed as being made; once its job has ended if it
+    /// was running.
     pub(crate) fn cancel_job(&self, app: &AppHandle, id: i64) {
-        let taken = !self.jobs.take_waiting(|&j| j == id).is_empty();
+        self.jobs.take_waiting(|&j| j == id);
         let running = self.jobs.stop_running_and_mark(
             |&j| j == id,
             |&j| {
                 self.canceled.lock().unwrap().insert(j);
             },
         );
-        if !running && taken {
+        if !running {
             settle_canceled(app, id);
         }
     }
@@ -416,18 +438,14 @@ fn make(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i6
         Err(e) => eprintln!("clip {id}: {e:#}"),
     }
     let snippet = is_cut(&app.state::<AppState>().db.lock().unwrap(), id);
-    match snippet {
-        Ok(Some(false)) => {
-            if let Err(e) = crate::edits::render_edit(app, id, stop) {
-                eprintln!("edit {id}: {e:#}");
-            }
-            return;
-        }
-        Ok(Some(true)) => {}
+    let made = match snippet {
+        Ok(Some(true)) => cut(app, id, stop, removing),
+        Ok(Some(false)) => crate::edits::render_edit(app, id, stop),
         // Gone meanwhile.
-        _ => return,
-    }
-    if let Err(e) = cut(app, id, stop, removing) {
+        Ok(None) => return,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = made {
         eprintln!("clip {id}: {e:#}");
         fail(app, id, &e);
     }
@@ -437,6 +455,11 @@ fn make(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i6
 /// cut (`cut`), not rendered; None if it's gone.
 fn is_cut(db: &Db, id: i64) -> Result<Option<bool>> {
     db.is_snippet(id).map(|s| s.map(|s| s && db.edit_pieces(id).is_ok_and(|p| vodscribe_core::edits::cut_whole(&p))))
+}
+
+/// Whether a clip (or edit) at `status` is still to be made, or being made.
+fn unmade(status: ClipStatus) -> bool {
+    matches!(status, ClipStatus::Waiting | ClipStatus::Cutting)
 }
 
 /// What a clip or edit canceled from the list of jobs shows, unless it was
@@ -453,7 +476,6 @@ fn settle_canceled(app: &AppHandle, id: i64) {
         return;
     }
     let Ok(Some(snippet)) = db.is_snippet(id) else { return };
-    let unmade = |status| matches!(status, ClipStatus::Waiting | ClipStatus::Cutting);
     if snippet {
         if let Ok(Some(clip)) = db.clip(id)
             && unmade(clip.status)
@@ -831,16 +853,17 @@ pub(crate) fn emit(app: &AppHandle, db: &Db, id: i64) {
     }
 }
 
-/// Shows clip `id` as failed with `e`, if it failed before its file was
-/// begun (no ffmpeg, say) and so still says it's waiting; unless it is,
-/// asked for again since.
+/// Shows clip (or edit) `id` as failed with `e`, as its job ends, if that left
+/// it to be made: before its file was begun (no ffmpeg, say), when it still
+/// says it's waiting, or being made if the app ended while it was; or as the
+/// library refused what was made. Unless it is waiting, asked for again since.
 fn fail(app: &AppHandle, id: i64, e: &anyhow::Error) {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
     if let Ok(Some(clip)) = db.clip(id)
-        && clip.status == ClipStatus::Waiting
+        && unmade(clip.status)
         && !state.clips.is_waiting(id)
-        && db.set_clip_file(id, clip.start, clip.end, ClipStatus::Error, None, Some(&format!("{e:#}"))).is_ok()
+        && db.set_edit_render(id, ClipStatus::Error, None, Some(&format!("{e:#}")), None).is_ok()
     {
         crate::edits::emit(app, &db, id);
     }
@@ -942,12 +965,13 @@ pub(crate) fn record_made(
 }
 
 /// Makes clip `id`'s file, if it's waiting and its VOD plays from a file here
-/// (and isn't being removed: `removing`).
+/// (and isn't on the clip bar of one being removed: `removing`, `on_bar_of`).
 fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64>>) -> Result<()> {
     let state = app.state::<AppState>();
     let (clip, vod, source, made_of) = {
         let db = state.db.lock().unwrap();
-        let removed = |c: &Clip| removing.lock().unwrap().contains(&c.vod_id);
+        let removing = |vod| removing.lock().unwrap().contains(&vod);
+        let removed = |c: &Clip| matches!(c.bar, Some(ClipBar::Vod { id: vod }) if removing(vod));
         let Some(clip) = db.clip(id)?.filter(|c| c.status != ClipStatus::Ready && !removed(c)) else { return Ok(()) };
         let Some(vod) = db.vod(clip.vod_id)? else { return Ok(()) };
         let source = crate::footage::find(app, &db, vod.id, clip.start, clip.end);
@@ -1142,7 +1166,7 @@ fn make_edit_clips(app: &AppHandle, edit_id: i64, ranges: Vec<(f64, f64)>, shown
     let doc = Doc::Edit(edit_id);
     let (made, queued) = make_edit_clips_in(&db, &state.history, edit_id, ranges, shown, now).map_err(err)?;
     history::changed(app, &db, doc);
-    state.clips.queue_made(&db, &queued, shown);
+    state.clips.queue_given(&db, &made, queued, shown);
     Ok(made)
 }
 
@@ -1180,7 +1204,8 @@ fn make_edit_clips_in(
 /// Whether clip `had`, asked for again (C on its stretch), is made again:
 /// if it failed, if its file isn't there, or if it was made otherwise than
 /// clips are made now (`now`, `clips::made_as`); it's then waiting to be. One
-/// waiting or being made, or made as wanted, is given as it is.
+/// waiting or being made, or made as wanted, is given as it is (and queued if
+/// no job has it: `Cutter::queue_given`).
 pub(crate) fn again(db: &Db, had: &Clip, now: ClipEncoding) -> Result<bool> {
     let older = |file: &str| !Path::new(file).is_file() || !clips::made_as(Path::new(file), had.encoding, now);
     let again = match had.status {
@@ -1409,7 +1434,7 @@ fn make_clips(app: &AppHandle, vod_id: i64, ranges: Vec<(f64, f64)>, shown: bool
     let now = Settings::load(&state.paths.settings()).clip_encoding();
     let db = state.db.lock().unwrap();
     let (made, queued) = make_clips_in(&db, &state.history, vod_id, ranges, shown, now, same).map_err(err)?;
-    state.clips.queue_made(&db, &queued, shown);
+    state.clips.queue_given(&db, &made, queued, shown);
     Ok(made)
 }
 
@@ -2034,11 +2059,13 @@ pub(crate) async fn drag_clip(
         }
     }
     // Those still to make go next, in their order: the drag waits for them.
+    // One no job has too, which it would wait for in vain.
     let state = app.state::<AppState>();
     {
         let db = state.db.lock().unwrap();
         for &id in ids.iter().rev() {
-            if state.clips.is_waiting(id) {
+            let left = || db.clip(id).ok().flatten().is_some_and(|c| state.clips.is_left(&c));
+            if state.clips.is_waiting(id) || left() {
                 state.clips.queue_first(&db, id);
             }
         }

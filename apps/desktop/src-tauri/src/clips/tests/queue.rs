@@ -583,6 +583,169 @@ fn a_clip_of_an_edit_s_bar_is_still_made_when_its_vod_is_removed() {
     assert!((app.clip_media(&clip).duration - 10.0).abs() < 0.001);
 }
 
+/// So is one whose turn comes while its VOD is being taken out of the list:
+/// the VOD's own clips are passed over then, not those of an edit's bar (app
+/// `clips.rs` `cut`: "isn't on the clip bar of one being removed"). It stayed
+/// waiting till the next start.
+#[test]
+fn a_clip_of_an_edit_s_bar_whose_turn_comes_as_its_vod_is_removed_is_made() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit = add_edit(&app, vod.id, 0.0, 30.0);
+    let (halfway, removes) = (Gate::new(), Gate::new());
+    app.ffmpeg.holds_at(0.5, &halfway);
+    app.add_clip(vod.id, "0:30", "0:40").unwrap();
+    halfway.reached();
+    let clip = app.run(crate::clips::add_edit_clip(app.handle().clone(), edit, 5.0, 15.0, None)).unwrap().id;
+    app.ffmpeg.works();
+    app.holds_removals(&removes);
+    let handle = app.handle().clone();
+    let removing = std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        tauri::async_runtime::block_on(crate::vods::delete_vod(handle.clone(), state, vod.id, None, None))
+    });
+    removes.reached();
+    // The VOD's own clip stopped, the edit's has its turn.
+    halfway.open();
+    eventually("its turn over", || app.state().clips.listed() == (None, Vec::new()));
+    removes.open();
+    assert_eq!(removing.join().unwrap(), Ok(None));
+    let clip = app.made(clip);
+    assert_eq!((clip.status, clip.error.as_deref()), (ClipStatus::Ready, None));
+}
+
+/// A clip being made as the app ended, which can't be begun at the next start
+/// (the ffmpeg there can't make it), says why, and C makes it once it can be
+/// (app `clips.rs` `fail`: "or being made if the app ended while it was"). It
+/// showed as being made at every start, with nothing making it.
+#[test]
+fn a_clip_being_made_as_the_app_ended_says_why_it_cannot_be_made_again() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    let clip = app.add_clip(vod, "0:10", "0:20").unwrap().id;
+    halfway.reached();
+    let next = TestApp::on_with(app.kill(), |fakes| fakes.ffmpeg.lacks("libx264"));
+    let left = next.made(clip);
+    let says = "VODscribe's ffmpeg can't make MP4 H.264. Pick another format in Settings › Encoding.";
+    assert_eq!((left.status, left.error.as_deref()), (ClipStatus::Error, Some(says)));
+    next.ffmpeg.works();
+    next.ffmpeg.updated();
+    let again = next.make_clip(vod, "0:10", "0:20");
+    assert_eq!((again.id, again.status), (clip, ClipStatus::Ready));
+}
+
+/// Asked for in another format while the job that made it in the one before is
+/// ending (its picture still being made), a clip's stretch dragged is made so,
+/// by a turn after that job's (app `clips.rs` `Cutter::queue_first`: "After its
+/// job running, if it is"). It waited, and the drag with it, till a restart.
+#[test]
+fn a_clip_dragged_in_another_format_as_its_making_ends_is_made_in_it() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let picture = Gate::new();
+    app.ffmpeg.holds_stills(&picture);
+    let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap().id;
+    picture.reached();
+    assert_eq!(app.clip(clip).unwrap().status, ClipStatus::Ready, "its file recorded before its picture is made");
+    app.ffmpeg.works();
+    app.invoke("set_settings", json!({ "settings": { "clip_codec": "prores", "clip_format": "mov" } })).unwrap();
+    assert_eq!(add_drag_clip(&app, vod.id, "0:10", "0:20").id, clip);
+    picture.open();
+    let made = app.made(clip);
+    assert_eq!((made.status, made.error.as_deref()), (ClipStatus::Ready, None));
+    assert!(made.file_path.as_deref().is_some_and(|f| f.ends_with(".mov")), "left as {:?}", made.file_path);
+}
+
+/// Clip (or edit) `id` left at `status` with no job that has it, as something
+/// that went wrong could leave it.
+fn left_at(app: &TestApp, id: i64, status: ClipStatus) {
+    app.db().set_edit_render(id, status, None, None, None).unwrap();
+}
+
+/// However a clip came to wait, or to show as being made, with no job that has
+/// it, asking for it has it made: C on its stretch, on a VOD's bar or an
+/// edit's (app `clips.rs` `Cutter::queue_given`), or a drag of its pill out of
+/// the window (`drag_clip`: "One no job has too, which it would wait for in
+/// vain"). Nothing did before the next start.
+#[test]
+fn a_clip_no_job_has_is_made_once_it_is_asked_for() {
+    for status in [ClipStatus::Waiting, ClipStatus::Cutting] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let clip = app.make_clip(vod.id, "0:10", "0:20").id;
+        left_at(&app, clip, status);
+        app.add_clip(vod.id, "0:10", "0:20").unwrap();
+        assert_eq!(app.made(clip).status, ClipStatus::Ready, "C, {status:?}");
+
+        let edit = add_edit(&app, vod.id, 0.0, 30.0);
+        let on_bar = || app.run(crate::clips::add_edit_clip(app.handle().clone(), edit, 5.0, 15.0, None)).unwrap().id;
+        let of_edit = on_bar();
+        app.made(of_edit);
+        left_at(&app, of_edit, status);
+        assert_eq!(on_bar(), of_edit);
+        assert_eq!(app.made(of_edit).status, ClipStatus::Ready, "C on an edit's bar, {status:?}");
+
+        left_at(&app, clip, status);
+        app.drag_out(&[clip]).unwrap();
+        app.drags().last().let_go(LetGo::On(Receiver::taking_copies("Finder")));
+        assert_eq!(app.drag_ended()["delivered"], true, "a drag, {status:?}");
+    }
+}
+
+/// Stop on a clip or an edit that shows as being made with no job that has it
+/// ends that: a clip says it was canceled, and an edit is as it was before
+/// (app `clips.rs` `Cutter::cancel_job`: "at once if it was waiting, or if no
+/// job had it though it showed as being made"). It did nothing, and an edit
+/// offers no Render meanwhile (EditView.svelte).
+#[test]
+fn stop_ends_what_shows_as_being_made_with_no_job_that_has_it() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20").id;
+    let edit = add_edit(&app, vod.id, 0.0, 30.0);
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    assert_eq!(app.made(edit).status, ClipStatus::Ready);
+    for id in [clip, edit] {
+        left_at(&app, id, ClipStatus::Cutting);
+        app.invoke("stop_render", json!({ "id": id })).unwrap();
+    }
+    let now = |id| app.clip(id).map(|c| (c.status, c.error)).unwrap();
+    assert_eq!(now(clip), (ClipStatus::Error, Some(CANCELED.into())));
+    assert_eq!(now(edit), (ClipStatus::Ready, None));
+}
+
+/// A clip or an edit whose file is made but can't be recorded (the disk full,
+/// say) says so, cut or rendered, and can be asked for again (app `clips.rs`
+/// `fail`: "or as the library refused what was made"). It showed as being
+/// made, with nothing making it.
+#[test]
+fn a_clip_whose_file_the_library_refuses_says_so_and_can_be_made_again() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let two = app.make_clip(vod.id, "0:30", "0:40").id;
+    add_piece(&app, two, vod.id);
+    app.made(two);
+    let edit = add_edit(&app, vod.id, 0.0, 30.0);
+    let beside = vodscribe_core::testkit::library::beside(&app.paths().db());
+    let refuses = "CREATE TRIGGER refused BEFORE UPDATE ON renders WHEN new.status = 'ready'
+                   BEGIN SELECT RAISE(ABORT, 'the disk is full'); END";
+    beside.execute_batch(refuses).unwrap();
+    let cut = app.add_clip(vod.id, "0:10", "0:20").unwrap().id;
+    app.invoke("set_clip_range", json!({ "id": two, "start": 30.0, "end": 35.0 })).unwrap();
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    for (what, id) in [("cut", cut), ("rendered", two), ("an edit", edit)] {
+        let failed = app.made(id);
+        assert_eq!(failed.status, ClipStatus::Error, "{what}");
+        assert!(failed.error.as_deref().is_some_and(|e| e.contains("the disk is full")), "{what}: {:?}", failed.error);
+    }
+    beside.execute_batch("DROP TRIGGER refused").unwrap();
+    assert_eq!(app.make_clip(vod.id, "0:10", "0:20").status, ClipStatus::Ready);
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    assert_eq!(app.made(edit).status, ClipStatus::Ready);
+}
+
 /// A clip moved while it waits is made once, at its new range, and then
 /// leaves the list of jobs, which shows what's being made and what waits
 /// (0.7.1: "A list shows what's being made.": "the clips and edits being
