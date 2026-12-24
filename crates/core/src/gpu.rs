@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::{Progress, net, tools};
@@ -231,9 +231,53 @@ impl Platform {
     }
 }
 
-/// The list in the staging folder of the parts unpacked so far, by number
-/// from 1, after the first line, `PACK_VERSION`, which says which pack
-/// they're of.
+/// A part unpacked into the staging folder: its number, from 1, and each
+/// library it left in `lib_dir`, by name and size.
+#[derive(Clone, Debug, PartialEq)]
+struct Unpacked {
+    part: usize,
+    libraries: Vec<(String, u64)>,
+}
+
+impl Unpacked {
+    /// Part `part`, with `names` as they are in `libs` now.
+    fn of(part: usize, libs: &Path, names: Vec<String>) -> io::Result<Self> {
+        let mut libraries = Vec::new();
+        for name in names {
+            let size = fs::symlink_metadata(libs.join(&name))?.len();
+            libraries.push((name, size));
+        }
+        Ok(Unpacked { part, libraries })
+    }
+
+    /// Its line in the list: its number, then each library's size and name,
+    /// a tab before each.
+    fn line(&self) -> String {
+        let libraries = self.libraries.iter().map(|(name, size)| format!("\t{size} {name}"));
+        format!("{}{}\n", self.part, libraries.collect::<String>())
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let mut fields = line.split('\t');
+        let part = fields.next()?.parse::<usize>().ok()?;
+        let library = |field: &str| {
+            let (size, name) = field.split_once(' ')?;
+            Some((name.to_string(), size.parse::<u64>().ok()?))
+        };
+        Some(Unpacked { part, libraries: fields.map(library).collect::<Option<Vec<_>>>()? })
+    }
+
+    /// Whether its libraries are all in `libs` still, each at its size. A
+    /// part listed without any (a list from before they were) isn't.
+    fn is_whole(&self, libs: &Path) -> bool {
+        let there = |(name, size): &(String, u64)| libs.join(name).symlink_metadata().is_ok_and(|m| m.len() == *size);
+        !self.libraries.is_empty() && self.libraries.iter().all(there)
+    }
+}
+
+/// The list in the staging folder of the parts unpacked so far, a line each
+/// (`Unpacked::line`), after the first line, `PACK_VERSION`, which says
+/// which pack they're of.
 fn done_list(staging: &Path) -> PathBuf {
     staging.join("unpacked")
 }
@@ -243,25 +287,28 @@ fn is_link(dir: &Path) -> bool {
     fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-/// The parts of this pack version unpacked into `staging` so far, or None
+/// The parts of this pack version unpacked into `staging` so far, but for
+/// those whose libraries aren't all there as they were unpacked, or None
 /// if it holds no such list (an older version's staging, or another pack's),
 /// or if it or its libraries' folder is a link, which would have the install
 /// write into a folder elsewhere.
-fn unpacked_parts(staging: &Path) -> Option<Vec<usize>> {
-    if is_link(staging) || is_link(&lib_dir(staging)) {
+fn unpacked_parts(staging: &Path) -> Option<Vec<Unpacked>> {
+    let libs = lib_dir(staging);
+    if is_link(staging) || is_link(&libs) {
         return None;
     }
     let list = fs::read_to_string(done_list(staging)).ok()?;
     let mut lines = list.lines();
-    (lines.next()? == PACK_VERSION).then(|| lines.filter_map(|n| n.parse().ok()).collect())
+    (lines.next()? == PACK_VERSION)
+        .then(|| lines.filter_map(Unpacked::parse).filter(|part| part.is_whole(&libs)).collect())
 }
 
 /// Records `parts` as unpacked into `staging`, the whole list written
 /// beside, then put in place, so a quit leaves the old list or the new one.
-fn record_unpacked(staging: &Path, parts: &[usize]) -> io::Result<()> {
+fn record_unpacked(staging: &Path, parts: &[Unpacked]) -> io::Result<()> {
     let mut list = format!("{PACK_VERSION}\n");
     for part in parts {
-        list += &format!("{part}\n");
+        list += &part.line();
     }
     // The libraries it lists on the disk first: after a power cut, a part
     // listed is never one whose files were still only in memory.
@@ -314,6 +361,9 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 /// It carries on from what an earlier install left in its staging folder
 /// (a quit, a failure): the parts it unpacked are kept, and the file it was
 /// downloading carries on from the bytes it had (`net::download_resumable`).
+/// A part whose libraries aren't all there still, each at its size, is
+/// downloaded and unpacked again; one that loses them during this install
+/// fails it, for the next to do that.
 /// Staging from another pack version, or from a version that didn't list
 /// what it unpacked, is deleted first. Each download matches its pinned
 /// size and SHA-256 over the whole file before anything is unpacked from
@@ -330,16 +380,18 @@ pub fn install(pack_dir: &Path, cancel: &AtomicBool, mut on_progress: impl FnMut
         Some(parts) => parts,
         None => {
             let _ = fs::remove_dir_all(&staging);
-            fs::create_dir_all(&libs)?;
-            record_unpacked(&staging, &[])?;
             Vec::new()
         }
     };
     fs::create_dir_all(&libs)?;
+    // Before anything is unpacked again: a part being rewritten is never
+    // listed, or a power cut could leave it listed with its files half there.
+    record_unpacked(&staging, &unpacked)?;
 
     let result = (|| -> Result<()> {
         // Progress reads "Downloading <name>" while bytes arrive (the SHA-256 is
-        // computed as they do), then "<name> matches its SHA-256" while unpacking.
+        // computed as they do), then "<name> matches its SHA-256" while unpacking,
+        // or "<name> is already unpacked" for one an earlier install did.
         // Progress counts across every file, so the bar never moves backwards.
         let (total, parts) = (download_size(pack_dir), download_parts(pack_dir));
         let mut offset = 0;
@@ -349,14 +401,13 @@ pub fn install(pack_dir: &Path, cancel: &AtomicBool, mut on_progress: impl FnMut
         };
         for (i, (label, Pinned { url, size, sha256 })) in platform.parts().enumerate() {
             let (part, size) = (i + 1, *size);
-            let checked = format!("{label} matches its SHA‑256");
             let archive = staging.join(format!("part-{part}.download"));
-            if unpacked.contains(&part) {
+            if unpacked.iter().any(|p| p.part == part) {
                 // Its download, if a quit came between listing it and
                 // deleting that: never moved into the pack.
                 let _ = fs::remove_file(net::part_of(&archive));
                 let _ = fs::remove_file(&archive);
-                report(&checked, offset, size, size, part);
+                report(&format!("{label} is already unpacked"), offset, size, size, part);
                 offset += size;
                 continue;
             }
@@ -364,16 +415,21 @@ pub fn install(pack_dir: &Path, cancel: &AtomicBool, mut on_progress: impl FnMut
             net::download_resumable(url, &archive, size, sha256, cancel, |n| {
                 report(&downloading, offset, n, size, part)
             })?;
-            report(&format!("{checked} · unpacking"), offset, size, size, part);
+            report(&format!("{label} matches its SHA‑256 · unpacking"), offset, size, size, part);
             offset += size;
-            if part == 1 {
-                extract_tar_libs(&archive, &libs, platform.lib_exts)?;
+            let names = if part == 1 {
+                extract_tar_libs(&archive, &libs, platform.lib_exts)?
             } else {
-                extract_wheel_libs(&archive, &libs, platform.lib_exts)?;
-            }
-            unpacked.push(part);
+                extract_wheel_libs(&archive, &libs, platform.lib_exts)?
+            };
+            unpacked.push(Unpacked::of(part, &libs, names)?);
             record_unpacked(&staging, &unpacked)?;
             fs::remove_file(&archive)?;
+        }
+        // Again, at the end: a virus scanner can take a library away while
+        // the parts after it download.
+        if !unpacked.iter().all(|part| part.is_whole(&libs)) {
+            bail!("Some of the GPU add-on's files were removed while it was being installed. Try again.");
         }
         // Staging can be one from an earlier start: a link in it is never
         // written through, here or by the list and the libraries.
@@ -429,7 +485,9 @@ fn is_onnxruntime(name: &str) -> bool {
 /// regular files, plus symlinks between libraries in the same directory
 /// (libfoo.so -> libfoo.so.1). Hard links, devices and links pointing elsewhere
 /// are skipped, as is sherpa-onnx's own library (the app ships its no-tts build).
-fn extract_tar_libs(archive: &Path, dest: &Path, exts: &[&str]) -> Result<()> {
+/// Returns the names it left in `dest`.
+fn extract_tar_libs(archive: &Path, dest: &Path, exts: &[&str]) -> Result<Vec<String>> {
+    let mut names = Vec::new();
     let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(File::open(archive)?));
     for entry in tar.entries()? {
         let mut entry = entry?;
@@ -438,6 +496,7 @@ fn extract_tar_libs(archive: &Path, dest: &Path, exts: &[&str]) -> Result<()> {
         let kind = entry.header().entry_type();
         if kind.is_file() {
             io::copy(&mut entry, &mut create_fresh(&dest.join(name))?)?;
+            names.push(name.to_string());
         } else if kind.is_symlink() {
             let Some(target) = entry.link_name()?.map(|t| t.into_owned()) else { continue };
             let bare = target.components().count() == 1 && target.file_name().is_some();
@@ -445,14 +504,20 @@ fn extract_tar_libs(archive: &Path, dest: &Path, exts: &[&str]) -> Result<()> {
                 let link = dest.join(name);
                 let _ = fs::remove_file(&link);
                 #[cfg(unix)]
-                std::os::unix::fs::symlink(&target, &link)?;
+                {
+                    std::os::unix::fs::symlink(&target, &link)?;
+                    names.push(name.to_string());
+                }
             }
         }
     }
-    Ok(())
+    Ok(names)
 }
 
-fn extract_wheel_libs(wheel: &Path, dest: &Path, exts: &[&str]) -> Result<()> {
+/// Unpacks the libraries from one of NVIDIA's wheels into `dest`, and
+/// returns their names.
+fn extract_wheel_libs(wheel: &Path, dest: &Path, exts: &[&str]) -> Result<Vec<String>> {
+    let mut names = Vec::new();
     let mut zip = zip::ZipArchive::new(File::open(wheel)?)?;
     for i in 0..zip.len() {
         let mut file = zip.by_index(i)?;
@@ -465,9 +530,10 @@ fn extract_wheel_libs(wheel: &Path, dest: &Path, exts: &[&str]) -> Result<()> {
         }
         if let Some(name) = keep_lib(&path, exts) {
             io::copy(&mut file, &mut create_fresh(&dest.join(name))?)?;
+            names.push(name.to_string());
         }
     }
-    Ok(())
+    Ok(names)
 }
 
 #[cfg(test)]

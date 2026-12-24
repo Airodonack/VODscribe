@@ -82,7 +82,8 @@ fn a_file_checked_but_not_unpacked_is_unpacked_from_it_next_time() {
     net.let_go();
     let staging = staging_dir(&pack);
     std::fs::write(staging.join("part-3.download"), &addon.files()[2].1).unwrap();
-    record_unpacked(&staging, &[1, 2]).unwrap();
+    let unpacked = unpacked_parts(&staging).unwrap();
+    record_unpacked(&staging, &unpacked[..2]).unwrap();
     let before = recorded.requests().len();
     install(&pack, &never(), |_| {}).unwrap();
     let urls: Vec<String> = recorded.requests()[before..].iter().map(|r| r.url.clone()).collect();
@@ -162,7 +163,8 @@ fn a_download_left_after_its_part_is_listed_never_reaches_the_pack() {
     stopped_at(&pack, &gate, 0);
     net.let_go();
     let staging = staging_dir(&pack);
-    assert_eq!(unpacked_parts(&staging), Some(vec![1, 2, 3]));
+    let unpacked: Vec<usize> = unpacked_parts(&staging).unwrap().iter().map(|p| p.part).collect();
+    assert_eq!(unpacked, [1, 2, 3]);
     // As a quit just after the list was written, before the delete.
     std::fs::write(staging.join("part-3.download"), &addon.files()[2].1).unwrap();
     install(&pack, &never(), |_| {}).unwrap();
@@ -215,4 +217,75 @@ fn a_linked_folder_in_staging_is_not_written_into() {
     install(&pack, &never(), |_| {}).unwrap();
     assert_eq!(std::fs::read(theirs.join("libcudnn.so.9")).unwrap(), b"precious", "written into their folder");
     assert!(std::fs::symlink_metadata(lib_dir(&pack)).unwrap().is_dir(), "the pack's libraries are elsewhere");
+}
+
+/// A part listed as unpacked whose libraries are gone, or aren't as they
+/// were unpacked (a disk cleaner, a virus scanner), is downloaded and
+/// unpacked again; one whose libraries are there isn't (`install`: "A part
+/// whose libraries aren't all there still, each at its size, is downloaded
+/// and unpacked again").
+#[test]
+fn a_part_whose_libraries_changed_is_unpacked_again() {
+    let (_dir, pack, addon, net, recorded) = served("gpu-changed-libs");
+    let gate = Gate::new();
+    net.holds_partway(&addon.files()[4].0, 10, &gate);
+    stopped_at(&pack, &gate, 0);
+    net.let_go();
+    let libs = lib_dir(&staging_dir(&pack));
+    let whole = std::fs::read(libs.join("libcublas.so.12")).unwrap();
+    std::fs::remove_file(libs.join("libcudart.so.12")).unwrap();
+    std::fs::write(libs.join("libcublas.so.12"), &whole[..100]).unwrap();
+    let before = recorded.requests().len();
+    install(&pack, &never(), |_| {}).unwrap();
+    for name in Addon::libraries() {
+        assert!(lib_dir(&pack).join(&name).is_file(), "{name} is missing from the pack");
+    }
+    assert_eq!(std::fs::read(lib_dir(&pack).join("libcublas.so.12")).unwrap(), whole);
+    let urls: Vec<String> = recorded.requests()[before..].iter().map(|r| r.url.clone()).collect();
+    assert_eq!(urls, [1, 2, 4].map(|i| addon.files()[i].0.clone()), "not only what it lacked");
+}
+
+/// A library that goes while the parts after it download (a virus scanner)
+/// fails the install, which would have ended without it; the next downloads
+/// just that part (`install`: "one that loses them during this install
+/// fails it, for the next to do that").
+#[test]
+fn a_library_lost_during_the_install_fails_it() {
+    let (_dir, pack, addon, net, recorded) = served("gpu-lost-libs");
+    let gate = Gate::new();
+    net.holds_partway(&addon.files()[4].0, 10, &gate);
+    let at = pack.clone();
+    let first = std::thread::spawn(move || install(&at, &never(), |_| {}));
+    gate.reached();
+    std::fs::remove_file(lib_dir(&staging_dir(&pack)).join("libcudart.so.12")).unwrap();
+    net.let_go();
+    assert!(first.join().unwrap().is_err(), "installed without one of its libraries");
+    assert!(!is_installed(&pack));
+    let before = recorded.requests().len();
+    install(&pack, &never(), |_| {}).unwrap();
+    let urls: Vec<String> = recorded.requests()[before..].iter().map(|r| r.url.clone()).collect();
+    assert_eq!(urls, [addon.files()[1].0.clone()], "not only the part that lost it");
+    assert!(lib_dir(&pack).join("libcudart.so.12").is_file());
+}
+
+/// A part being unpacked again isn't listed meanwhile, so one stopped there
+/// is never taken for whole, whatever its files look like then (`install`:
+/// "a part being rewritten is never listed").
+#[test]
+fn a_part_being_unpacked_again_is_not_listed() {
+    let (_dir, pack, addon, net, _recorded) = served("gpu-relisted");
+    let gate = Gate::new();
+    net.holds_partway(&addon.files()[4].0, 10, &gate);
+    stopped_at(&pack, &gate, 0);
+    net.let_go();
+    let library = lib_dir(&staging_dir(&pack)).join("libcudart.so.12");
+    let whole = std::fs::read(&library).unwrap();
+    std::fs::remove_file(&library).unwrap();
+    let gate = Gate::new();
+    net.holds_partway(&addon.files()[1].0, 10, &gate);
+    stopped_at(&pack, &gate, 0);
+    // As a power cut can leave it: at its size, its bytes not written.
+    std::fs::write(&library, vec![0; whole.len()]).unwrap();
+    let listed: Vec<usize> = unpacked_parts(&staging_dir(&pack)).unwrap().iter().map(|p| p.part).collect();
+    assert_eq!(listed, [1, 3, 4]);
 }
