@@ -70,7 +70,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-import { MINUTE, resizeInner, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, resizeInner, until } from "../lib/app.mjs";
 import { serveFiles } from "../lib/fileHost.mjs";
 import { minute } from "../lib/fixtures.mjs";
 
@@ -190,7 +190,7 @@ async function setPictures(app, on) {
   await until(
     `pictures turned ${on ? "on" : "off"}`,
     async () => (await app.invoke("get_settings")).load_cast_pictures === on,
-    10_000,
+    SAVED,
   );
   await app.key("Escape");
 }

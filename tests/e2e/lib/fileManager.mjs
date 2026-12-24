@@ -19,7 +19,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writ
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "./app.mjs";
+import { MINUTE, SAVED, until } from "./app.mjs";
 import { ffmpeg } from "./fixtures.mjs";
 import * as os from "./os.mjs";
 
@@ -336,7 +336,7 @@ async function choose(app, group, option, saved) {
     buttons,
     option,
   );
-  await until(`${option} chosen`, async () => saved(await app.invoke("get_settings")), 10_000);
+  await until(`${option} chosen`, async () => saved(await app.invoke("get_settings")), SAVED);
   await app.key("Escape");
 }
 

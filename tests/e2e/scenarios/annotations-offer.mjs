@@ -24,7 +24,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { notFilter, serveFiles } from "../lib/fileHost.mjs";
 import { addSiteVod, OFFER, withSiteVods } from "../lib/siteVod.mjs";
 
@@ -253,7 +253,7 @@ export default {
             const s = await app.invoke("get_settings");
             return s.use_vodscription === "always" && s;
           },
-          10_000,
+          SAVED,
         ).catch(() => app.invoke("get_settings"));
         if (remembered.use_vodscription !== "always" || remembered.ask_to_use_vodscription !== false)
           wrong.push(
@@ -316,7 +316,7 @@ export default {
         if (importedOnly !== "💬Hello, 🎮Thegame, Goodbye")
           wrong.push(`your marks hidden, the transcript's chapters: ${importedOnly}`);
         // Saved a moment after the change (layers.svelte.ts): restarted once it is.
-        await until("the toggles saved", async () => (await app.invoke("get_timeline")).marks?.user === false, 10_000);
+        await until("the toggles saved", async () => (await app.invoke("get_timeline")).marks?.user === false, SAVED);
 
         // Remembered across a restart.
         app = await ctx.restart();

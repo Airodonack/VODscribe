@@ -14,7 +14,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { until } from "../lib/app.mjs";
+import { SAVED, until } from "../lib/app.mjs";
 import { serveFiles } from "../lib/fileHost.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -149,7 +149,7 @@ export default {
        if (box.checked) box.click();`,
       AVATARS,
     );
-    await until("avatars off", async () => (await app.invoke("get_settings")).load_cast_pictures === false, 10_000);
+    await until("avatars off", async () => (await app.invoke("get_settings")).load_cast_pictures === false, SAVED);
     await app.key("Escape");
     for (const [what, where] of [
       ["the library row, avatars off", row],

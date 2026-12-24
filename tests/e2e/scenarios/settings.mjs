@@ -13,7 +13,7 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { dataDirs, makeSiteVod } from "../lib/data.mjs";
 
 /** The section of Settings each radio group is in. */
@@ -77,7 +77,7 @@ async function switchIs(app, which, on, why = "") {
   await until(
     `"${which.label}" ${on ? "on" : "off"}${why}, and saved so`,
     async () => (await switchOn(app, which)) === on && (await app.invoke("get_settings"))[which.key] === on,
-    10_000,
+    SAVED,
   );
 }
 /** Turns switch `which` to `on`, and waits till Settings shows it and it's saved. */
@@ -199,7 +199,7 @@ export default {
           s.ask_to_use_vodscription === false
         );
       },
-      10_000,
+      SAVED,
     );
     // Using VODscriptions as found leaves looking them up as it was.
     if ((await app.invoke("get_settings")).ask_for_annotations !== true)

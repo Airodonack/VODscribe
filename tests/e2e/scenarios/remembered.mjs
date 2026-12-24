@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { dataDirs } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
@@ -91,7 +91,7 @@ export default {
         const all = JSON.parse(readFileSync(path.join(dataDirs()[0], "choices.json"), "utf8"));
         return Object.entries(kept).every(([key, value]) => all[key] === value);
       },
-      10_000,
+      SAVED,
     );
 
     // Restarted: the same choices, in the same VOD's player.

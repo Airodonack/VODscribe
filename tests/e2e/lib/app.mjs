@@ -21,6 +21,12 @@ import { heightFor } from "./screen.mjs";
 
 export const MINUTE = 60_000;
 
+/**
+ * How long what the app saves gets to be in its file: the disk is told to
+ * write it out first, which takes over 10 s with other jobs writing.
+ */
+export const SAVED = MINUTE;
+
 /** How long a click waits for what it clicks to be on the page. */
 export const CLICK_WAIT = 10_000;
 

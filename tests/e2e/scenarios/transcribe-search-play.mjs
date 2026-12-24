@@ -7,7 +7,7 @@
 import path from "node:path";
 
 import { isUnplayable } from "../../../apps/desktop/src/lib/media.ts";
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { longSpeech } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -92,7 +92,7 @@ export default {
       await until(
         `the ${theme.toLowerCase()} theme`,
         async () => (await app.invoke("get_settings")).theme === theme.toLowerCase(),
-        10_000,
+        SAVED,
       );
       const contrast = await until("the caption", () => app.contrast(".player .caption"), 10_000);
       app.log(`${theme}: the caption's contrast is ${contrast.toFixed(1)}:1`);

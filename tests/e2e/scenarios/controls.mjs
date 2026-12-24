@@ -11,7 +11,7 @@
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
 const DIALOG = '[role="dialog"][aria-label="Settings"]';
@@ -106,7 +106,7 @@ export default {
       "the keys saved",
       async () =>
         JSON.stringify((await app.invoke("get_settings")).key_bindings) === JSON.stringify({ [PLAY]: ["k", "p"] }),
-      10_000,
+      SAVED,
     );
 
     // Escape lets go of a row waiting for a key, and Settings stays open.
@@ -208,7 +208,7 @@ export default {
     await until(
       "no keys of the user's saved",
       async () => Object.keys((await app.invoke("get_settings")).key_bindings).length === 0,
-      10_000,
+      SAVED,
     );
     await closeSettings(app);
     await app.pause();

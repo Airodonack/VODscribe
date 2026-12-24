@@ -27,7 +27,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { dataDirs } from "../lib/data.mjs";
 import { noFinishedOnly, openFinishedOnly, probeVideo, setFormat, setQuality, windowsOf } from "../lib/fileManager.mjs";
 import { videos } from "../lib/fixtures.mjs";
@@ -218,7 +218,7 @@ exec '${real}' "$@"
           const s = await app.invoke("get_settings");
           return s.clip_codec === "dnxhr" && s.clip_format === "mov";
         },
-        10_000,
+        SAVED,
       );
       await until("the toast", async () => (await app.toastSays()) === SWITCHED, 10_000).catch(async (e) => {
         throw new Error(`${e.message}: it says "${await app.toastSays()}"`);
@@ -332,7 +332,7 @@ exec '${real}' "$@"
       await until(
         "the note turned off",
         async () => (await app.invoke("get_settings")).suggest_mov_for_resolve === false,
-        10_000,
+        SAVED,
       );
       if ((await app.invoke("get_settings")).clip_format !== "mp4") throw new Error("Not now changed the clip format");
       const from = taker.said().length;

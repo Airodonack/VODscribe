@@ -16,7 +16,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { notFilter, serveFiles } from "../lib/fileHost.mjs";
 import { addSiteVod, OFFER, offerShown, withSiteVods } from "../lib/siteVod.mjs";
 
@@ -102,7 +102,7 @@ export default {
             const now = await app.invoke("get_settings");
             return now.use_vodscription === "never" && now;
           },
-          10_000,
+          SAVED,
         ).catch(() => app.invoke("get_settings"));
         if (stopped.use_vodscription !== "never" || stopped.ask_to_use_vodscription !== false)
           wrong.push(
@@ -140,7 +140,7 @@ export default {
         await until(
           "asking off, saved",
           async () => (await app.invoke("get_settings")).ask_for_annotations === false,
-          10_000,
+          SAVED,
         );
         await app.key("Escape");
 
@@ -165,7 +165,7 @@ export default {
         await until(
           "the setting saved",
           async () => (await app.invoke("get_settings")).ask_for_annotations === true,
-          10_000,
+          SAVED,
         );
         await app.key("Escape");
         await app.rowMenu(off.id, "Check for a VODscription");
