@@ -184,6 +184,23 @@ fn a_link_the_site_refuses_adds_nothing_and_says_why() {
     assert!(vods(&app).is_empty());
 }
 
+/// A channel's or playlist's link is answered with what to do, without its
+/// videos being looked up, so whatever is among them (fetch.rs `parse_info`:
+/// "That's a playlist or channel link. Paste a link to a single VOD.";
+/// fetch.rs `dump_json`: "A channel or playlist answers as one without its
+/// videos").
+#[test]
+fn a_channels_link_is_refused_whatever_videos_it_has() {
+    let app = TestApp::new();
+    app.net.public("peertube.example");
+    let (talk, private) = (a_talk(&app, "talk-1", "The talk"), "https://peertube.example/w/private");
+    let channel = "https://peertube.example/c/talks";
+    app.yt_dlp.serves_list(channel, &[talk.as_str(), private]);
+    let refused = Err(json!("That's a playlist or channel link. Paste a link to a single VOD."));
+    assert_eq!(add_link(&app, channel), refused);
+    assert!(vods(&app).is_empty());
+}
+
 /// An add canceled while its link is looked up fails as canceled and adds
 /// nothing (`vods.rs` `cancel_add`: "Stops looking up the link being
 /// added under `ticket` (add_vod), which then fails as canceled";

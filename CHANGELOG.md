@@ -278,6 +278,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Older Kick VODs have their details. One not among its channel's 30 newest came without its title, channel, length and chat; Try again now fetches the chat of one already there.
   - Kick VODs show their pictures. One of its channel's 30 newest, added from now on, has its own in the library, not just Kick's tile.
   - Kick links fail with one message. VODscribe's reason and the video downloader's ran together.
+  - Channel links are refused at once. Each of a channel's or playlist's videos was looked up first, for minutes, and the link refused as private if one of them was.
   - Added back VODs stay in the list. One added back just as its removal ended could vanish from it till the next start.
   - Added back VODs play in edits again. A VOD removed with its video while an edit used it stayed a gap there, without its chat, after it was added back.
   - VODs no longer show another's picture. A VOD whose video isn't here could play and render another's, where a clip in its clip bar was changed to begin with that one.

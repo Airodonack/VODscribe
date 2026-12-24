@@ -208,8 +208,12 @@ fn is_kick_host(url: &str) -> bool {
     host == "kick.com" || host.ends_with(".kick.com")
 }
 
+/// yt-dlp's details of the video at `url`. A channel or playlist answers as
+/// one without its videos (`--playlist-items 0`): it's refused (`parse_info`),
+/// and looking up each of its videos first took minutes, and failed at one
+/// that's private.
 fn dump_json(mut cmd: std::process::Command, url: &str, cancel: &AtomicBool) -> Result<(Value, Vec<u8>)> {
-    cmd.args(["-J", "--no-playlist", "--no-warnings", "--", url])
+    cmd.args(["-J", "--no-playlist", "--playlist-items", "0", "--no-warnings", "--", url])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

@@ -58,6 +58,8 @@ pub struct YtDlp {
 struct Site {
     /// Each link's details, as yt-dlp's `-J` gives them.
     serves: HashMap<String, Value>,
+    /// Each channel's or playlist's link, with its videos' links.
+    lists: HashMap<String, Vec<String>>,
     /// Each link's chat replay, as the lines of yt-dlp's `live_chat.json`.
     chats: HashMap<String, Vec<String>>,
     /// Each chat replay's download waits here once its first line is written.
@@ -104,6 +106,7 @@ impl Default for Site {
     fn default() -> Self {
         Site {
             serves: HashMap::new(),
+            lists: HashMap::new(),
             chats: HashMap::new(),
             refuses: Vec::new(),
             pieces: HashMap::new(),
@@ -157,6 +160,14 @@ impl YtDlp {
     pub fn serves(&self, info: Value) {
         let url = info["webpage_url"].as_str().expect("details with a webpage_url").to_string();
         self.site.lock().unwrap().serves.insert(url, info);
+    }
+
+    /// The site has a channel or playlist at `url`, of the videos at `links`:
+    /// asked for its details, each of theirs is looked up first, unless none
+    /// are wanted (`--playlist-items 0`), and one not served is private.
+    pub fn serves_list(&self, url: &str, links: &[&str]) {
+        let links = links.iter().map(|link| link.to_string()).collect();
+        self.site.lock().unwrap().lists.insert(url.into(), links);
     }
 
     /// The site has a chat replay for video `url`: `lines`, each a moment's
@@ -360,6 +371,16 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
         }
         let url = args.last().cloned().unwrap_or_default();
         if site.turns_away(run, &url) {
+            return 1;
+        }
+        if let Some(links) = site.lists.get(&url) {
+            let wanted = if run.after("--playlist-items").as_deref() == Some("0") { 0 } else { links.len() };
+            let videos: Vec<&Value> = links[..wanted].iter().filter_map(|link| site.serves.get(link)).collect();
+            run.out(&format!("{}\n", json!({ "_type": "playlist", "webpage_url": url, "entries": videos })));
+            if videos.len() == wanted {
+                return 0;
+            }
+            run.err("ERROR: [youtube] x: Private video. Sign in if you've been granted access to this video\n");
             return 1;
         }
         return match site.serves.get(&url) {
