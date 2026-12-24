@@ -102,6 +102,20 @@ test("the GPU add-on says it's downloading and how far", () => {
   assert.equal(jobLine(job("addon", 0, true, 0.424)), "Downloading · 42%");
 });
 
+/** jobs.ts `jobLine`: "or that it waits, its turn or for ffmpeg"; `summary`: "`ffmpeg` ... comes first of all if one waits for it". */
+test("a clip or an edit with none of it made says ffmpeg is downloading while it is", () => {
+  const said = "Downloading ffmpeg, 34%";
+  for (const kind of /** @type {const} */ (["clip", "edit"])) {
+    assert.equal(jobLine(job(kind, 1, true), said), said);
+    assert.equal(jobLine(job(kind, 1, true, 0.2), said), jobLine(job(kind, 1, true, 0.2)), "its footage is coming in");
+    assert.equal(jobLine(job(kind, 1), said), "Waiting");
+  }
+  assert.equal(jobLine(job("erase", 3, true), said), "Erasing…");
+  assert.equal(summary([job("clip", 1, true), job("clip", 2)], said), "Downloading ffmpeg, 34% · Making 2 clips");
+  assert.equal(summary([job("clip", 1, true, 0.2)], said), "Making 1 clip");
+  assert.equal(summary([job("erase", 3, true)], said), "Erasing 1 removed VOD");
+});
+
 /** jobs.ts `waitingJobs`: "The clips and edits waiting, in their order: the ones that can be dragged". */
 test("the clips and edits waiting are the ones that can be dragged, in their order", () => {
   const jobs = [

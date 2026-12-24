@@ -7,6 +7,7 @@
   import { ask } from "./ask";
   import { clips } from "./clips.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
   import ClipStrip from "./ClipStrip.svelte";
   import { cuts, markKey } from "./cuts.svelte";
   import { carry, exportStretch, stretchAt } from "./dragout";
@@ -82,6 +83,10 @@
     const upTo = all ? (edits.usable(vod.id) ?? 0) : 0;
     return [{ start: 0, end: duration, done: Math.max(0, Math.min(duration, upTo)) }];
   });
+  // Its first section is read with an ffmpeg that's to come first; downloaded whole, it needs none.
+  const getting = $derived(
+    download && downloading === 0 && !videoDownloads.playsOnceIn.has(vod.id) ? ffmpeg.said : null,
+  );
   let playButton = $state<HTMLElement>();
   let askingDownload = $state(false);
   function playByDownloading() {
@@ -968,7 +973,9 @@
 {#snippet below()}
   {#if canEmbed(vod)}
     <!-- Streamed, the timeline says how far it's in (`notIn`). -->
-    {#if download && downloading !== undefined && videoDownloads.playsOnceIn.has(vod.id)}
+    {#if getting}
+      <p class="muted note">{getting}.</p>
+    {:else if download && downloading !== undefined && videoDownloads.playsOnceIn.has(vod.id)}
       <p class="muted note">Downloading the video, {Math.round(downloading * 100)}%. It plays once it's in.</p>
     {/if}
     {#if !hidden && (clips.shown.length || clips.carryingAny || edits.forVod(vod.id).length || snippets.size)}

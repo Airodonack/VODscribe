@@ -41,6 +41,7 @@
     KEEPS_TRYING,
     editWithoutLines,
     lineStep,
+    partToCome,
     requestSays,
     shownGaps,
     waitsForSite,
@@ -49,6 +50,7 @@
   import TranscribeFrom from "./TranscribeFrom.svelte";
   import { cuts } from "./cuts.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
   import { nav } from "./nav.svelte";
   import { load, save } from "./stored";
   import { tabToView } from "./tabToView";
@@ -243,6 +245,7 @@
   /** Request `request`'s state, as far as it's got: the VOD's own events have the latest of the one it shows. */
   function requestLabel(request: Stretch): string {
     const live = vod?.stretch === request.id ? vod : request;
+    if (partToCome(request, live) && ffmpeg.said) return ffmpeg.said;
     const label = requestSays(live, vod);
     const busy = live.status === "downloading" || live.status === "transcribing";
     return busy ? `${label} ${Math.round(live.progress * 100)}%` : label;

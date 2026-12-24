@@ -33,6 +33,7 @@
   import { formatTime, os } from "./platform";
   import Spinner from "./Spinner.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
   import { keyHint } from "./keys.svelte";
   import { carryChosen, carrySnippets, chosenPuts } from "./bulk";
   import AddToEdit from "./AddToEdit.svelte";
@@ -193,7 +194,7 @@
 
   function describe(clip: Clip): string {
     if (clip.status === "error") return `Couldn't make this clip: ${whyNot(clip.error ?? "unknown error")}`;
-    if (clip.status === "cutting") return "Making the clip…";
+    if (clip.status === "cutting") return (!clips.progress.get(clip.id) && ffmpeg.said) || "Making the clip…";
     if (clip.status === "waiting") return "Waiting to be made";
     return clip.title;
   }

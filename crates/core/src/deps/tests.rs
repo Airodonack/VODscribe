@@ -179,12 +179,12 @@ fn a_download_matching_its_pin_leaves_only_its_program() {
 /// A download that isn't the file it's pinned to is refused: nothing of
 /// it is kept, and the copy there before stays (deps.rs: "Each download
 /// is pinned by size and SHA-256, so a replaced file is refused"; net.rs
-/// `download_verified`).
+/// `download_resumable`).
 #[test]
 fn a_download_unlike_its_pin_is_refused_and_the_copy_before_stays() {
     let net = Net::new();
     let pinned = zip_of(RELEASE);
-    let replaced = zip_of(&[("ffmpeg-9.9/bin/ffmpeg", b"something else")]);
+    let replaced: Vec<u8> = pinned.iter().map(|byte| byte ^ 1).collect();
     let dep = dep("ffmpeg", Archive::Zip, "/bin/ffmpeg", &pinned, &net, &replaced);
     let dir = crate::TempDir::new("deps-replaced");
     let bin = dir.join("bin");
@@ -276,19 +276,21 @@ fn its_progress_counts_its_exact_size_then_says_it_matches() {
     assert_eq!(downloading.last().unwrap().1, size, "all of it came");
 }
 
-/// A canceled install leaves nothing, whether canceled as it downloads or
-/// as it unpacks, and ends as canceled, not failed (CHANGELOG.md, 0.1.3:
-/// "Setup and the GPU add-on downloads have a Cancel button."; deps.rs
-/// `install_now`: "A cancel during the unpack surfaces as a short read; report
-/// it as the cancel it was.").
+/// A canceled install leaves only what it downloaded, whether canceled as it
+/// downloads or as it unpacks, and the next asks for none of that again. It
+/// ends as canceled, not failed (CHANGELOG.md, 0.1.3: "Setup and the GPU
+/// add-on downloads have a Cancel button."; deps.rs `install_now`: "A cancel
+/// during the unpack surfaces as a short read; report it as the cancel it
+/// was. Its download stays, for the next.").
 #[test]
-fn a_canceled_install_leaves_nothing() {
+fn a_canceled_install_leaves_only_what_it_downloaded() {
     let net = Net::new();
     let bytes = tar_xz_of(RELEASE);
     let dep = dep("ffmpeg", Archive::TarXz, "/bin/ffmpeg", &bytes, &net, &bytes);
-    for when in ["Downloading", "unpacking"] {
+    for (when, left) in [("Downloading", "ffmpeg.download.part"), ("unpacking", "ffmpeg.download")] {
         let dir = crate::TempDir::new("deps-cancel");
         let bin = dir.join("bin");
+        let asked = net.records(dep.url);
         let cancel = AtomicBool::new(false);
         let result = install(&dep, &bin, &cancel, |p| {
             if p.step.contains(when) {
@@ -297,7 +299,11 @@ fn a_canceled_install_leaves_nothing() {
         });
         let error = result.expect_err(when);
         assert!(crate::is_canceled(&error), "{when}: {error:#}");
-        assert_eq!(files_in(&bin), Vec::<String>::new(), "{when}");
+        assert_eq!(files_in(&bin), [left], "{when}");
+        let _runs = runs(&bin);
+        install(&dep, &bin, &AtomicBool::new(false), |_| {}).unwrap();
+        assert_eq!(files_in(&bin), [format!("ffmpeg{EXE}")], "{when}");
+        assert_eq!(asked.requests().len(), 1, "{when}");
     }
 }
 
@@ -334,7 +340,7 @@ fn a_cancel_partway_through_the_program_installs_none_of_it() {
         Ok(path) => assert!(fs::read(path).unwrap() == program, "a piece of the program is installed"),
         Err(error) => {
             assert!(crate::is_canceled(&error), "{error:#}");
-            assert_eq!(files_in(&bin), Vec::<String>::new());
+            assert_eq!(files_in(&bin), ["ffmpeg.download"]);
         }
     }
 }
@@ -403,7 +409,7 @@ fn a_cancel_while_the_program_is_tried_installs_nothing() {
         installing.join().unwrap().unwrap_err()
     });
     assert!(crate::is_canceled(&error), "{error:#}");
-    assert_eq!(files_in(&bin), Vec::<String>::new());
+    assert_eq!(files_in(&bin), ["ffmpeg.download"]);
 }
 
 /// Windows refuses to replace a program that runs, so yt-dlp couldn't be
@@ -529,7 +535,7 @@ fn a_link_where_a_program_is_written_is_not_written_through() {
         let new = runs.path();
         // The link in place of the fake's own file.
         fs::remove_file(new).unwrap();
-        if !theirs.linked_at(&bin.join("ffmpeg.part")) || !theirs.linked_at(new) {
+        if !theirs.linked_at(&bin.join("ffmpeg.download.part")) || !theirs.linked_at(new) {
             return;
         }
         let program = install(&dep, &bin, &AtomicBool::new(false), |_| {}).unwrap();
@@ -537,6 +543,66 @@ fn a_link_where_a_program_is_written_is_not_written_through() {
         assert!(!program.is_symlink());
         assert_eq!(fs::read(&program).unwrap(), b"the program");
     }
+}
+
+/// What needs a program now hears how far its download is, from before any of
+/// it is in till it's over, and nothing of one that's here (deps.rs
+/// `install_missing`).
+#[test]
+fn what_needs_a_program_now_hears_how_far_it_is_till_it_is_here() {
+    let net = Net::new();
+    let bytes = zip_of(RELEASE);
+    let dep = dep("ffmpeg", Archive::Zip, "/bin/ffmpeg", &bytes, &net, &bytes);
+    let dir = crate::TempDir::new("deps-coming");
+    let bin = dir.join("bin");
+    let _it_runs = runs(&bin);
+    let told = std::cell::RefCell::new(Vec::new());
+    let needed = || {
+        install_missing(&dep, &bin, &AtomicBool::new(false), &|far| told.borrow_mut().push(far)).unwrap();
+        told.take()
+    };
+    let coming = needed();
+    assert_eq!((coming[0], coming[coming.len() - 1]), (Some(0.0), None), "{coming:?}");
+    assert!(coming.contains(&Some(1.0)) && coming.iter().filter(|far| far.is_none()).count() == 1, "{coming:?}");
+    assert_eq!(needed(), [], "it's here");
+}
+
+/// One of two that need a program is stopped halfway through its download:
+/// the other goes on from there, and hears so from the first. It began at
+/// nothing (deps.rs `install_missing`; net.rs `download_resumable`: "Stopped
+/// or failed on the way, what it has stays, for the next try"). What a
+/// version before left of a download goes.
+#[test]
+fn a_download_stopped_halfway_goes_on_for_the_next_that_needs_it() {
+    let net = Net::new();
+    let bytes = zip_of(RELEASE);
+    let dep = dep("ffmpeg", Archive::Zip, "/bin/ffmpeg", &bytes, &net, &bytes);
+    let dir = crate::TempDir::new("deps-halfway");
+    let bin = dir.join("bin");
+    let _it_runs = runs(&bin);
+    fs::write(bin.join("ffmpeg.part"), "a version before's").unwrap();
+    let (half, partway) = (dep.size / 2, Gate::new());
+    let asked = net.records(dep.url);
+    net.holds_partway(dep.url, half, &partway);
+    let halfway = half as f64 / dep.size as f64;
+    let (clip_hears, stretch_hears) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+    let (stopped, never) = (AtomicBool::new(false), AtomicBool::new(false));
+    std::thread::scope(|s| {
+        let clip = s.spawn(|| install_missing(&dep, &bin, &stopped, &|far| clip_hears.lock().unwrap().push(far)));
+        partway.reached();
+        crate::testkit::eventually("half of it in", || clip_hears.lock().unwrap().last() == Some(&Some(halfway)));
+        let stretch = s.spawn(|| install_missing(&dep, &bin, &never, &|far| stretch_hears.lock().unwrap().push(far)));
+        stopped.store(true, Ordering::Relaxed);
+        assert!(crate::is_canceled(&clip.join().unwrap().unwrap_err()));
+        net.let_go();
+        assert_eq!(stretch.join().unwrap().unwrap(), managed_path(&bin, "ffmpeg"));
+    });
+    let ranges: Vec<Option<String>> = asked.requests().iter().map(|r| r.header("Range").map(String::from)).collect();
+    assert_eq!(ranges, [None, Some(format!("bytes={half}-"))]);
+    let heard = stretch_hears.into_inner().unwrap();
+    assert_eq!((heard[0], heard[heard.len() - 1]), (Some(halfway), None), "{heard:?}");
+    assert!(heard.iter().flatten().is_sorted(), "{heard:?}");
+    assert_eq!(files_in(&bin), [format!("ffmpeg{EXE}")]);
 }
 
 /// A program needed by several at once (setup, a transcription and a clip) is
@@ -556,9 +622,9 @@ fn a_program_needed_twice_at_once_is_downloaded_once() {
     std::thread::scope(|s| {
         let setup = s.spawn(|| install(&dep, &bin, &AtomicBool::new(false), |_| {}));
         coming.reached();
-        let needed = || s.spawn(|| install_missing(&dep, &bin, &AtomicBool::new(false)));
+        let needed = || s.spawn(|| install_missing(&dep, &bin, &AtomicBool::new(false), &|_| {}));
         let (transcription, clip) = (needed(), needed());
-        let stopped = install_missing(&dep, &bin, &AtomicBool::new(true)).unwrap_err();
+        let stopped = install_missing(&dep, &bin, &AtomicBool::new(true), &|_| {}).unwrap_err();
         assert!(crate::is_canceled(&stopped), "{stopped:#}");
         coming.open();
         for needed in [setup, transcription, clip] {

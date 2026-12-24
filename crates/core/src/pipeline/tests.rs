@@ -56,7 +56,7 @@ impl Site {
         video: Option<&Playable>,
     ) -> (Result<Source>, Vec<f64>) {
         let stretch = self.lib.db.request(vod.id, start, end).unwrap();
-        let tools = Tools { yt_dlp: Some(&self.yt_dlp), ffmpeg: self.ffmpeg.path() };
+        let tools = Tools { yt_dlp: Some(&self.yt_dlp), ffmpeg: self.ffmpeg.path(), ffmpeg_coming: &|_| {} };
         let mut seen = Vec::new();
         let no = AtomicBool::new(false);
         let video = video.map(|p| (p, 1080));
@@ -80,7 +80,7 @@ impl Site {
         let Site { lib, yt_dlp, ffmpeg, .. } = self;
         let Library { db, paths, .. } = lib;
         scope.spawn(move || {
-            let tools = Tools { yt_dlp: Some(yt_dlp), ffmpeg: ffmpeg.path() };
+            let tools = Tools { yt_dlp: Some(yt_dlp), ffmpeg: ffmpeg.path(), ffmpeg_coming: &|_| {} };
             audio_for(db, vod, &stretch, &tools, paths, None, cancel, |_, f| {
                 let _ = seen.send(f);
             })
@@ -212,7 +212,7 @@ fn the_whole_audio_already_here_serves_the_vods_other_stretches() {
     // As the worker records it once downloaded.
     site.lib.db.set_audio_path(vod.id, Some(&path.to_string_lossy())).unwrap();
     let stretch = site.lib.db.request(vod.id, 300.0, Some(310.0)).unwrap();
-    let tools = Tools { yt_dlp: None, ffmpeg: site.ffmpeg.path() };
+    let tools = Tools { yt_dlp: None, ffmpeg: site.ffmpeg.path(), ffmpeg_coming: &|_| {} };
     let no = AtomicBool::new(false);
     let found = audio_for(&mut site.lib.db, &vod, &stretch, &tools, &site.lib.paths, None, &no, |_, _| {});
     assert_eq!(found.unwrap(), Source::Whole { path, downloaded: false });
@@ -226,7 +226,7 @@ fn without_the_video_downloader_a_sites_stretch_says_it_is_not_installed() {
     let mut site = Site::new();
     let vod = site.vod("youtube", "noa29qsTc4g");
     let stretch = site.lib.db.request(vod.id, 100.0, Some(130.0)).unwrap();
-    let tools = Tools { yt_dlp: None, ffmpeg: site.ffmpeg.path() };
+    let tools = Tools { yt_dlp: None, ffmpeg: site.ffmpeg.path(), ffmpeg_coming: &|_| {} };
     let no = AtomicBool::new(false);
     let found = audio_for(&mut site.lib.db, &vod, &stretch, &tools, &site.lib.paths, None, &no, |_, _| {});
     assert_eq!(found.unwrap_err().to_string(), fetch::NO_YT_DLP);
@@ -1571,7 +1571,7 @@ fn local_files_survive_every_cleanup() {
     let stretch = db.request(vod.id, 0.0, None).unwrap();
 
     let yt_dlp = YtDlp { path: "/nonexistent/yt-dlp".into(), js_runtime: None, cache: None };
-    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: Path::new("/nonexistent/ffmpeg") };
+    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: Path::new("/nonexistent/ffmpeg"), ffmpeg_coming: &|_| {} };
     let no = AtomicBool::new(false);
     let found = audio_for(&mut db, &vod, &stretch, &tools, &paths, None, &no, |_, _| {}).unwrap();
     assert_eq!(found, Source::Whole { path: source.clone(), downloaded: false }, "transcribed in place");
@@ -1617,7 +1617,7 @@ fn a_kept_video_is_used_rather_than_downloaded_again() {
     fs::write(&kept, b"video").unwrap();
     db.set_media_path(vod.id, Some(&kept.to_string_lossy())).unwrap();
     let yt_dlp = YtDlp { path: "/nonexistent/yt-dlp".into(), js_runtime: None, cache: None };
-    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: Path::new("/nonexistent/ffmpeg") };
+    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: Path::new("/nonexistent/ffmpeg"), ffmpeg_coming: &|_| {} };
     let no = AtomicBool::new(false);
     let found = audio_for(&mut db, &vod, &stretch, &tools, &paths, None, &no, |_, _| {}).unwrap();
     assert_eq!(found, Source::Whole { path: kept.clone(), downloaded: false });
@@ -1658,7 +1658,7 @@ fn a_stretch_whose_section_fails_downloads_the_whole_audio_instead() {
     let dir = TempDir::new("no-sections");
     let yt_dlp = failing_sections(&dir);
     let ffmpeg = Ffmpeg::at(dir.join("ffmpeg"));
-    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: ffmpeg.path() };
+    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: ffmpeg.path(), ffmpeg_coming: &|_| {} };
     let no = AtomicBool::new(false);
     let found = audio_for(&mut lib.db, &vod, &stretch, &tools, &lib.paths, None, &no, |_, _| {}).unwrap();
     assert_eq!(found, Source::Whole { path: lib.paths.source_audio(vod.id, "m4a"), downloaded: true });
@@ -1675,7 +1675,7 @@ fn a_stretch_whose_section_fails_never_downloads_the_video() {
     let dir = TempDir::new("no-sections-video");
     let yt_dlp = failing_sections(&dir);
     let ffmpeg = Ffmpeg::at(dir.join("ffmpeg"));
-    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: ffmpeg.path() };
+    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: ffmpeg.path(), ffmpeg_coming: &|_| {} };
     let no = AtomicBool::new(false);
     let playable = Playable::default();
     let video = Some((&playable, 1080));
@@ -1706,7 +1706,7 @@ fn a_twitch_stretch_downloads_as_a_section_live() {
     let vod = db.add_vod(&info).unwrap().0;
     fs::rename(&probe, paths.source_info(vod.id)).unwrap();
     let stretch = db.request(vod.id, 30.0, Some(50.0)).unwrap();
-    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: &ffmpeg };
+    let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: &ffmpeg, ffmpeg_coming: &|_| {} };
     let started = Instant::now();
     let found = audio_for(&mut db, &vod, &stretch, &tools, &paths, None, &no, |_, _| {}).unwrap();
     let Source::Section { path, start } = found else { panic!("not a section: {found:?}") };

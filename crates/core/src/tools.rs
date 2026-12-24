@@ -258,13 +258,19 @@ pub fn may_read_links(bin_dir: Option<&Path>, ffmpeg: &Path) -> bool {
 
 /// The ffmpeg to read a site's streams with: `found` (by `find_ffmpeg`), if
 /// it may (`may_read_links`); else VODscribe's own, downloaded now if it isn't
-/// here yet. Files are read with either.
-pub fn ffmpeg_for_links(bin_dir: &Path, found: &Path, cancel: &AtomicBool) -> Result<PathBuf> {
+/// here yet, `coming` told how far that is (`deps::install_missing`): it's
+/// over a hundred MB. Files are read with either.
+pub fn ffmpeg_for_links(
+    bin_dir: &Path,
+    found: &Path,
+    cancel: &AtomicBool,
+    coming: &dyn Fn(Option<f64>),
+) -> Result<PathBuf> {
     if may_read_links(Some(bin_dir), found) {
         return Ok(found.to_path_buf());
     }
     let dep = crate::deps::ffmpeg().context(UNCHECKED)?;
-    crate::deps::install_missing(&dep, bin_dir, cancel)
+    crate::deps::install_missing(&dep, bin_dir, cancel, coming)
         .context("Couldn't get the ffmpeg that VODscribe downloads video with")
 }
 

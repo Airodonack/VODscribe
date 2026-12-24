@@ -28,6 +28,7 @@
   import { cuts, edgeNudged, markKey } from "./cuts.svelte";
   import { EditCaptions } from "./editCaptions.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
   import { EditWaveform } from "./editWaveform.svelte";
   import Icon from "./Icon.svelte";
   import { cueAt, frameStart, playedLength, playedSpans, stretchIn } from "./media";
@@ -583,6 +584,9 @@
     return out;
   });
 
+  // Footage it waits for is read with an ffmpeg that's to come first.
+  const getting = $derived(lane.some((piece) => piece.loading === 0) ? ffmpeg.said : null);
+
   // The band at the playhead, and the stretch of it between its cuts
   // (as a VOD's between its cuts) that the playhead is in: all of it if it has none.
   const unitNow = $derived(atNow ? lane.find((p) => p.id === unitOf(atNow.piece)) : undefined);
@@ -888,7 +892,8 @@
       <!-- Making the video: after the link to it, so it stays put when that appears. -->
       {#if edit.status === "cutting"}
         <span class="rendering muted">
-          <Spinner size={12} /> Rendering{progress ? ` ${Math.round(progress * 100)}%` : "…"}
+          <Spinner size={12} />
+          {progress ? `Rendering ${Math.round(progress * 100)}%` : (ffmpeg.said ?? "Rendering…")}
         </span>
         <button onclick={() => edits.stop(edit.id)}>Stop</button>
       {:else if !snippet}
@@ -1058,6 +1063,9 @@
 {/snippet}
 
 {#snippet editBelow()}
+  {#if getting}
+    <p class="muted note">{getting}.</p>
+  {/if}
   <!-- An edit's links to its VODs sit on its clip bar, where a VOD's bar has
        its links to edits; a clip open in the editor has no bar, so a row of
        their own, after its way back to the bar it's on. -->
@@ -1088,6 +1096,11 @@
   .kind {
     display: flex;
     color: var(--accent);
+  }
+
+  .note {
+    margin: 0;
+    padding: 0 16px 12px;
   }
 
   .title {

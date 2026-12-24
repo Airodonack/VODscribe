@@ -8,11 +8,14 @@ const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one 
 /** The button's line: the clips being made, the edits being rendered, then
  *  what's being erased, then what's being received, then the GPU add-on
  *  ("Making 2 clips · Rendering 1 edit · Erasing 1 removed VOD · Receiving
- *  1 file · Downloading the GPU add-on"); empty with no jobs. */
-export function summary(jobs: Job[]): string {
+ *  1 file · Downloading the GPU add-on"); empty with no jobs. `ffmpeg` (what's
+ *  said while that downloads: ffmpeg.svelte.ts) comes first of all if one waits
+ *  for it: a long line is cut at its end, and its percent would be. */
+export function summary(jobs: Job[], ffmpeg: string | null = null): string {
   const of = (kind: Job["kind"]) => jobs.filter((j) => j.kind === kind).length;
   const [clips, edits, erasing, receiving] = [of("clip"), of("edit"), of("erase"), of("receive")];
   const parts = [];
+  if (ffmpeg && jobs.some(footageToCome)) parts.push(ffmpeg);
   if (clips) parts.push(`Making ${counted(clips, "clip", "clips")}`);
   if (edits) parts.push(`Rendering ${counted(edits, "edit", "edits")}`);
   if (erasing) parts.push(`Erasing ${counted(erasing, "removed VOD", "removed VODs")}`);
@@ -21,9 +24,15 @@ export function summary(jobs: Job[]): string {
   return parts.join(" · ");
 }
 
-/** A job's line under its name: what it's doing and how far, or that it waits. */
-export function jobLine(job: Job): string {
+/** Whether `job` is a clip or an edit begun, none of it made yet: its
+ *  footage may be to come, and that waits for an ffmpeg downloading. */
+const footageToCome = (job: Job) => job.running && (job.kind === "clip" || job.kind === "edit") && !job.progress;
+
+/** A job's line under its name: what it's doing and how far, or that it waits,
+ *  its turn or for ffmpeg (`ffmpeg`, as in `summary`). */
+export function jobLine(job: Job, ffmpeg: string | null = null): string {
   if (!job.running) return "Waiting";
+  if (ffmpeg && footageToCome(job)) return ffmpeg;
   const doing = {
     erase: "Erasing",
     edit: "Rendering",

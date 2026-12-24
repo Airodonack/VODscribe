@@ -30,6 +30,7 @@
   import { ownPlayer } from "./ownPlayer.svelte";
   import EditView from "./EditView.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
   import EdgeStrip from "./EdgeStrip.svelte";
   import Icon from "./Icon.svelte";
   import { load, save } from "./stored";
@@ -933,6 +934,7 @@
   // Edits show in the clip bar under the player (ClipStrip.svelte); one opened
   // there takes the main area, and a VOD picked (or played) takes it back.
   edits.start();
+  ffmpeg.start();
   // Whether a rendered edit is current depends on how clips are made, so a
   // change of that in Settings reads them again once it's saved.
   const madeWith = (s: SettingsValues | null) => s && `${s.clip_format} ${s.clip_codec} ${s.clip_quality}`;

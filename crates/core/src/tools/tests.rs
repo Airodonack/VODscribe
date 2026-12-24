@@ -453,12 +453,12 @@ fn a_sites_streams_are_read_by_an_ffmpeg_that_checks_certificates() {
     let systems = crate::testkit::Ffmpeg::at(system.join(format!("ffmpeg{EXE}")));
     let net = Net::new();
     net.serves(crate::deps::ffmpeg().unwrap().url, b"not ffmpeg".to_vec());
-    let for_links = || ffmpeg_for_links(&bin, systems.path(), &AtomicBool::new(false));
+    let for_links = || ffmpeg_for_links(&bin, systems.path(), &AtomicBool::new(false), &|_| {});
     assert_eq!(for_links().unwrap(), systems.path());
     systems.trusts_anyone();
     // Its own is asked for, and held to its pin.
     let error = format!("{:#}", for_links().unwrap_err());
-    assert!(error.contains("A download was damaged or changed on the way"), "{error}");
+    assert!(error.contains("A download ended before it was whole"), "{error}");
     let own = program(&bin, "ffmpeg");
     assert_eq!(for_links().unwrap(), own);
 }

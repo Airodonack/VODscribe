@@ -9,7 +9,7 @@ import { afterEach, test } from "node:test";
 
 /** What a spec looks at in each. */
 const looks = {
-  EditView: `{ lane: () => lane, pending: () => pending, togglePlay, seekTo, moveCurrent, onKey, onpiece,
+  EditView: `{ lane: () => lane, getting: () => getting, pending: () => pending, togglePlay, seekTo, moveCurrent, onKey, onpiece,
   sized: () => (hostSize = { width: 640, height: 360 }),
   // The picture's frame, there once the edit is (its markup's \`{#if edit}\`).
   drawn: () => void (host = edit ? {} : undefined) }`,
@@ -144,6 +144,7 @@ const tell = (name, payload) => listeners.get(name)?.forEach((handler) => handle
 
 const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
 const { edits } = await import("./edits.svelte.ts");
+const { ffmpeg } = await import("./ffmpeg.svelte.ts");
 const { nav } = await import("./nav.svelte.ts");
 const { toast } = await import("./toasts.svelte.ts");
 const { default: EditView } = await import("./EditView.svelte");
@@ -211,6 +212,22 @@ for (const [how, again] of /** @type {[string, () => void][]} */ ([
     );
     here = true;
   });
+
+// Source: EditView.svelte `getting`: "Footage it waits for is read with an ffmpeg that's to come first".
+test("an edit waiting for footage says VODscribe's ffmpeg is downloading while it is", async () => {
+  here = false;
+  ffmpeg.start();
+  const look = await open(1);
+  tell("ffmpeg-progress", 0.5);
+  await settle();
+  assert.equal(look.getting(), "Downloading ffmpeg, 50%");
+  tell("footage-progress", { vod_id: 7, from: 0, to: 60, progress: 0.5, usable: 30 });
+  await settle();
+  assert.equal(look.getting(), null, "its footage is coming in");
+  tell("ffmpeg-progress", null);
+  tell("footage", { vod_id: 7, error: null });
+  here = true;
+});
 
 // Source: EditView.svelte: "Another edit opened in this view: the one playing pauses ... from then on nothing is sent
 // to the one before, which would play on till that's open, or for good if it can't be".

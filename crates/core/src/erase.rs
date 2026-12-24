@@ -718,7 +718,7 @@ impl Finder {
         for program in ["yt-dlp", "ffmpeg", "deno"] {
             self.file(&crate::deps::managed_path(&bin, program), Part::Tools);
             // Being downloaded or unpacked, or replaced as it ran (deps.rs).
-            for beside in ["new", "part", "download", "old"] {
+            for beside in ["new", "part", "download", "download.part", "old"] {
                 self.file(&bin.join(format!("{program}.{beside}")), Part::Tools);
             }
         }

@@ -37,6 +37,15 @@ export const KEEPS_TRYING = "The site can't be reached. VODscribe keeps trying."
 export const requestSays = (request: Pick<Vod, "status" | "error">, vod: Pick<Vod, "platform" | "media"> | null) =>
   waitsForSite(request) ? "Waiting for a connection" : statusOf(request.status, vod);
 
+/** Whether `request`, as far as it's got (`live`), is a part of a VOD with
+ *  none of its sound in yet: that's read with an ffmpeg, which may have to
+ *  download first (ffmpeg.svelte.ts). All of a VOD needs none. */
+export const partToCome = (
+  request: Pick<Stretch, "start" | "end"> | null,
+  live: Pick<Vod, "status" | "progress">,
+): boolean =>
+  live.status === "downloading" && !live.progress && !!request && !(request.start <= 0 && request.end === null);
+
 /** Which step a request `progress` done (0 to 1) is at: at each its lines are
  *  read again, and the captions. Close together at first, when nothing's
  *  there yet and there's little to read; ten hours' first is in seconds. */

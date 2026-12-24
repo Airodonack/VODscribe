@@ -715,6 +715,7 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
         paths.replaced(),
         paths.replaced().with_extension("json.part"),
         paths.bin().join("yt-dlp.new"),
+        paths.bin().join("ffmpeg.download.part"),
         crate::tools::yt_dlp_cache(&paths.bin()).join("youtube-sigfuncs").join("abc-main-104.json"),
         paths.model_dir().join("tokens.txt"),
         paths.gpu_pack().join("lib").join("cuda.so"),
@@ -761,7 +762,7 @@ fn everything_the_app_made_goes() {
         crate::testkit::library::add_site_vod(&db, "twitch", "2901646294", "Day 3", 600.0);
         let files = everything(&paths, &db);
         let listed = list(&paths, &db).unwrap();
-        assert_eq!((listed.videos, listed.tools), (30, 30), "split: {split}");
+        assert_eq!((listed.videos, listed.tools), (30, 35), "split: {split}");
         assert_eq!((listed.added, listed.others), (0, vec![]), "split: {split}");
         ask(&paths, &db).unwrap();
         drop(db);

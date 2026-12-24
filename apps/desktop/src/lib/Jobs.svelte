@@ -11,6 +11,7 @@
   import { onMount } from "svelte";
   import { api, events, type Job } from "./api";
   import { DEMO } from "./demo";
+  import { ffmpeg } from "./ffmpeg.svelte";
   import Icon from "./Icon.svelte";
   import { inOrder, jobLine, summary, waitingIds, waitingJobs } from "./jobs";
   import Popover from "./Popover.svelte";
@@ -96,7 +97,7 @@
 {#snippet inner(job: Job)}
   <span class="text">
     <span class="label" title={job.label}>{job.label}</span>
-    <span class="muted line">{jobLine(job)}</span>
+    <span class="muted line">{jobLine(job, ffmpeg.said)}</span>
     {#if job.running}
       <Progress thin value={job.progress ?? 0} indeterminate={job.progress === null} />
     {/if}
@@ -118,11 +119,11 @@
       bind:this={button}
       onclick={() => (open = !open)}
       aria-expanded={open}
-      aria-label="Jobs: {summary(jobs)}"
+      aria-label="Jobs: {summary(jobs, ffmpeg.said)}"
       title={open ? "Hide the jobs" : "Show the jobs"}
     >
       <Spinner size={12} />
-      <span class="summary">{summary(jobs)}</span>
+      <span class="summary">{summary(jobs, ffmpeg.said)}</span>
       <Icon name={open ? "chevron-down" : "chevron-up"} size={14} />
     </button>
     {#if running[0]}

@@ -6,6 +6,7 @@
   import Popover from "./Popover.svelte";
   import { videoDownloads } from "./videos.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
   // The contents of one library row: thumbnail, title, status and actions. The
   // row element itself (selection, dragging) belongs to Library, since
   // its animate: has to sit directly inside its keyed list.
@@ -21,6 +22,7 @@
     covered as coveredBy,
     noteOf,
     onDisk,
+    partToCome,
     requestDetail,
     requestSays,
     waitsForSite,
@@ -80,10 +82,11 @@
     const end = vod.duration ?? Infinity;
     return coveredBy(stretches ?? []).reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, end) - a), 0);
   });
+  const request = $derived(stretches?.find((s) => s.id === vod.stretch) ?? null);
   // After the request's state: its range, unless it's all of it, and how many more wait.
-  const detail = $derived(
-    requestDetail(stretches?.find((s) => s.id === vod.stretch) ?? null, vod.duration, vod.waiting, formatTime),
-  );
+  const detail = $derived(requestDetail(request, vod.duration, vod.waiting, formatTime));
+  // Its sound is read with an ffmpeg that's to come first.
+  const getting = $derived(partToCome(request, vod) ? ffmpeg.said : null);
   const active = $derived(vod.status === "downloading" || vod.status === "transcribing");
   // Being transcribed, or waiting to be.
   const transcribing = $derived(active || vod.status === "queued" || vod.status === "ready");
@@ -100,6 +103,11 @@
   // Sites without their own player only play here once it's downloaded.
   const canKeep = $derived(vod.platform !== "local");
   const keeping = $derived(videoDownloads.progress.get(vod.id));
+  // One that plays as it comes in is read with an ffmpeg that may be to come first.
+  const keepingSays = $derived(
+    (keeping === 0 && !hasSitePlayer(vod) && !videoDownloads.playsOnceIn.has(vod.id) && ffmpeg.said) ||
+      `Downloading the video, ${Math.round((keeping ?? 0) * 100)}%`,
+  );
   const keepError = $derived(videoDownloads.errors.get(vod.id));
   const height = $derived(appSettings.value?.video_height ?? DEFAULT_HEIGHT);
   const sizeAt = (h: number) => (vod.duration ? `about ${videoSize(h, vod.duration / 3600)}` : "");
@@ -275,11 +283,13 @@
       >
         {#if active}<span class="pulse" aria-hidden="true"></span>{/if}
         {#if vod.status === "error"}<Icon name="error" size={13} />{/if}
-        {requestSays(vod, vod)}{#if showBar}<span class="pct">{Math.round(vod.progress * 100)}%</span>{/if}{detail}
+        {#if getting}{getting}{:else}{requestSays(vod, vod)}{#if showBar}<span class="pct"
+              >{Math.round(vod.progress * 100)}%</span
+            >{/if}{/if}{detail}
       </span>
     {/if}
     {#if showBar}
-      <Progress value={vod.progress} paused={vod.status === "paused"} thin />
+      <Progress value={getting ? (ffmpeg.progress ?? 0) : vod.progress} paused={vod.status === "paused"} thin />
     {/if}
     {#if vod.status === "error" && vod.error}
       <span class="note error-text" title={vod.error}>{vod.error}</span>
@@ -409,7 +419,7 @@
       bind:this={keepButton}
       onclick={keep}
       title={keeping !== undefined
-        ? `Downloading the video, ${Math.round(keeping * 100)}%. Click to stop.`
+        ? `${keepingSays}. Click to stop.`
         : keepError
           ? `Couldn't download the video: ${keepError} Click to try again.`
           : hasSitePlayer(vod)

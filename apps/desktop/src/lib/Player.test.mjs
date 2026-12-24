@@ -10,7 +10,7 @@ import { afterEach, beforeEach, test } from "node:test";
 // What a spec sees of the player, and does to it: Play is the poster's or the
 // bar's, whichever is there, and `host` where its player goes.
 const look = `{
-    seen: () => ({ open: active, plays: canEmbed(vod) && playing, at: now, error }),
+    seen: () => ({ open: active, plays: canEmbed(vod) && playing, at: now, error }), getting: () => getting,
     play: () => (canEmbed(vod) ? togglePlay() : playByDownloading()),
     click: seekTo, key: onKey, full: () => fullscreen, captions: () => stripShown,
     starts: () => from, muted: () => controls?.volume?.muted() };
@@ -193,6 +193,11 @@ const downloads = async (id, progress, { streamed = false, error = null } = {}) 
   listeners.get("video-progress")?.forEach((f) => f({ payload: { id, progress, error, streamed } }));
   await settle();
 };
+/** VODscribe's ffmpeg is at `progress` (null: over). @param {number | null} progress */
+const ffmpegComes = async (progress) => {
+  listeners.get("ffmpeg-progress")?.forEach((f) => f({ payload: progress }));
+  await settle();
+};
 
 const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
 const { SvelteMap } = await import("svelte/reactivity");
@@ -200,6 +205,7 @@ const { hideNote } = await import("./permission.ts");
 const { ownPlayer } = await import("./ownPlayer.svelte.ts");
 const { prefs } = await import("./playerPrefs.svelte.ts");
 const { clips } = await import("./clips.svelte.ts");
+const { ffmpeg } = await import("./ffmpeg.svelte.ts");
 const { default: Player } = await import("./Player.svelte");
 // The rights note before a download isn't what's looked at here.
 hideNote();
@@ -330,6 +336,25 @@ test("a kept video deleted while it's open is downloaded and played again by Pla
   await downloads(shown.id, 0.1, { streamed: true });
   assert.deepEqual(own.opened.at(-1), [shown.id, 30, true]);
   assert.equal(player.seen().plays, true);
+});
+
+// Source: Player.svelte `getting`; ffmpeg.svelte.ts: "What waits for it, with nothing of its own in yet, says so".
+test("Play says VODscribe's ffmpeg is downloading, till the video comes in or comes whole", async () => {
+  const shown = vod();
+  const player = await open(shown);
+  ffmpeg.start();
+  await player.play();
+  await downloads(shown.id, 0, { streamed: true });
+  assert.equal(player.getting(), null, "it's here");
+  await ffmpegComes(0.344);
+  assert.equal(player.getting(), "Downloading ffmpeg, 34%");
+  await downloads(shown.id, 0, { streamed: false });
+  assert.equal(player.getting(), null, "downloaded whole, it needs none");
+  await downloads(shown.id, 0.1, { streamed: true });
+  assert.equal(player.getting(), null, "coming in");
+  await downloads(shown.id, 0, { streamed: true });
+  await ffmpegComes(null);
+  assert.equal(player.getting(), null, "it's in");
 });
 
 // Source: Player.svelte `onceIn` ("It plays once it's in.", the note under the player).

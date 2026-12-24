@@ -8,6 +8,7 @@ import {
   gaps,
   lineStep,
   noteOf,
+  partToCome,
   requestDetail,
   requestSays,
   showsProgress,
@@ -348,6 +349,22 @@ test("a request whose site can't be reached says it waits for a connection", () 
   assert.equal(requestSays({ status: "error", error: "Couldn't connect." }, site), "Failed");
   // Tried again: the row has its new status before the VOD's own news comes.
   assert.equal(requestSays({ status: "downloading", error: "Couldn't connect." }, site), "Downloading");
+});
+
+/**
+ * stretches.ts `partToCome`: "a part of a VOD with none of its sound in yet:
+ * that's read with an ffmpeg, which may have to download first"; "All of a
+ * VOD needs none".
+ */
+test("only a part of a VOD, none of its sound in yet, waits for an ffmpeg to download", () => {
+  const begun = { status: /** @type {const} */ ("downloading"), progress: 0 };
+  assert.equal(partToCome({ start: 60, end: 120 }, begun), true);
+  assert.equal(partToCome({ start: 0, end: 120 }, begun), true, "from the VOD's start");
+  assert.equal(partToCome({ start: 60, end: null }, begun), true, "to its end");
+  assert.equal(partToCome({ start: 0, end: null }, begun), false, "all of it");
+  assert.equal(partToCome({ start: 60, end: 120 }, { ...begun, progress: 0.01 }), false, "coming in");
+  assert.equal(partToCome({ start: 60, end: 120 }, { ...begun, status: "queued" }), false, "waiting its turn");
+  assert.equal(partToCome(null, begun), false, "its range not read yet");
 });
 
 /**

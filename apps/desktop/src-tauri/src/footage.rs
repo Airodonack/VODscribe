@@ -686,7 +686,7 @@ pub(crate) fn ensure_as(
     let paths = &state.paths;
     let yt_dlp = tools::find_yt_dlp(&paths.bin()).context(fetch::NO_YT_DLP)?;
     let ffmpeg = tools::find_ffmpeg(&paths.bin()).context(crate::worker::NO_FFMPEG)?;
-    let ffmpeg = tools::ffmpeg_for_links(&paths.bin(), &ffmpeg, stop)?;
+    let ffmpeg = tools::ffmpeg_for_links(&paths.bin(), &ffmpeg, stop, &crate::setup::ffmpeg_coming(app))?;
     let (from, to) = footage::section(start, end, vod.info.duration);
     let name = footage::section_stem(vod_id, from, to);
     let work = paths.work();

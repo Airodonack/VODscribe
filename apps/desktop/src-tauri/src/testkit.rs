@@ -64,6 +64,7 @@ const EVENTS: &[&str] = &[
     "edit",
     "edit-progress",
     "edit-removed",
+    "ffmpeg-progress",
     "footage",
     "footage-progress",
     "gpu-done",

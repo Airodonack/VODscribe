@@ -199,19 +199,40 @@ pub fn tidy(bin_dir: &Path) {
     }
 }
 
+/// Where `dep` is downloaded to, before it's unpacked.
+fn archive_of(dep: &Dep, bin_dir: &Path) -> PathBuf {
+    bin_dir.join(format!("{}.download", dep.name))
+}
+
 /// Downloads and checks `dep`, then unpacks just its program into `bin_dir`,
-/// if it runs here (`try_out`). One at a time (`its_turn`).
+/// if it runs here (`try_out`). One at a time (`its_turn`). What an earlier
+/// one that was stopped, or lost its connection, had downloaded isn't
+/// downloaded again (`net::download_resumable`).
 pub fn install(dep: &Dep, bin_dir: &Path, cancel: &AtomicBool, on_progress: impl FnMut(Progress)) -> Result<PathBuf> {
     let _turn = its_turn(cancel)?;
     install_now(dep, bin_dir, cancel, on_progress)
 }
 
 /// `install` for a program that's needed now and may be here already: where
-/// it is, downloaded only if it isn't there once it's this one's turn.
-pub fn install_missing(dep: &Dep, bin_dir: &Path, cancel: &AtomicBool) -> Result<PathBuf> {
+/// it is, downloaded only if it isn't there once it's this one's turn. Tells
+/// `coming` how far that download is (0 to 1), from before its server answers
+/// and from what's here of it, then None once it's over, however it ended.
+pub fn install_missing(
+    dep: &Dep,
+    bin_dir: &Path,
+    cancel: &AtomicBool,
+    coming: &dyn Fn(Option<f64>),
+) -> Result<PathBuf> {
     let _turn = its_turn(cancel)?;
     let own = managed_path(bin_dir, dep.name);
-    if own.is_file() { Ok(own) } else { install_now(dep, bin_dir, cancel, |_| {}) }
+    if own.is_file() {
+        return Ok(own);
+    }
+    let far = |done: u64| coming(Some(done as f64 / dep.size as f64));
+    far(net::had_of(&archive_of(dep, bin_dir), dep.size));
+    let installed = install_now(dep, bin_dir, cancel, |p| far(p.done));
+    coming(None);
+    installed
 }
 
 /// Waits till no program is being installed, and keeps others waiting while
@@ -238,11 +259,14 @@ fn install_now(
     mut on_progress: impl FnMut(Progress),
 ) -> Result<PathBuf> {
     fs::create_dir_all(bin_dir)?;
-    let archive = bin_dir.join(format!("{}.download", dep.name));
+    let archive = archive_of(dep, bin_dir);
+    // Where versions before 0.7.4 downloaded it, and left what they had if
+    // they quit meanwhile (`net::download_verified`'s part file).
+    let _ = fs::remove_file(archive.with_extension("part"));
     let size = dep.size;
     let step = format!("Downloading {}", dep.label);
     let mut report = |step: &str, n| on_progress(Progress::file(step, n, Some(size)));
-    net::download_verified(dep.url, &archive, Some(size), dep.sha256, cancel, |n| report(&step, n))?;
+    net::download_resumable(dep.url, &archive, size, dep.sha256, cancel, |n| report(&step, n))?;
     report(&format!("{} matches its SHA‑256 · unpacking", dep.label), size);
     let dest = managed_path(bin_dir, dep.name);
     let new = dest.with_extension("new");
@@ -250,13 +274,14 @@ fn install_now(
     let result = unpack(dep, &archive, &new, cancel)
         .and_then(|()| try_out(&new, dep.label, version_flag, cancel))
         .and_then(|_| install_executable(&new, &dest));
-    // Nothing is left behind, whether it worked or not.
-    let _ = fs::remove_file(&archive);
     let _ = fs::remove_file(&new);
-    // A cancel during the unpack surfaces as a short read; report it as the cancel it was.
+    // A cancel during the unpack surfaces as a short read; report it as the
+    // cancel it was. Its download stays, for the next.
     if result.is_err() && cancel.load(Ordering::Relaxed) {
         return Err(crate::Canceled.into());
     }
+    // Else nothing is left behind, whether it worked or not.
+    let _ = fs::remove_file(&archive);
     result?;
     Ok(dest)
 }

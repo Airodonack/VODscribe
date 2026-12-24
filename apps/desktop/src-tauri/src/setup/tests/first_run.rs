@@ -321,7 +321,7 @@ fn setup_refuses_an_ffmpeg_unlike_its_pin() {
     let done = Heard::of(&app, "setup-done");
     ask(&app, "run_setup").unwrap();
     let error = done.first();
-    assert!(error.as_str().is_some_and(|e| e.contains("A download was damaged or changed on the way")), "{error}");
+    assert!(error.as_str().is_some_and(|e| e.contains("A download ended before it was whole")), "{error}");
     let status = ask(&app, "setup_status").unwrap();
     assert_eq!((&status["ffmpeg"], &status["ffmpeg_managed"]), (&json!(false), &json!(false)));
 }

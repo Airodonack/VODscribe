@@ -1180,6 +1180,8 @@ export const events = {
   /** Which setup item ("yt-dlp", "ffmpeg", "model", "deno") and where its download is. */
   setupProgress: (cb: (item: string, progress: DownloadProgress) => void) =>
     on<DownloadProgress & { item: string }>("setup-progress", (e) => cb(e.payload.item, e.payload)),
+  /** How far VODscribe's own ffmpeg is (0..1), downloading for what needs it now; null once it's over. */
+  ffmpegProgress: (cb: (progress: number | null) => void) => on<number | null>("ffmpeg-progress", (e) => cb(e.payload)),
   setupDone: (cb: (error: string | null) => void) => on<string | null>("setup-done", (e) => cb(e.payload)),
   /** Where the GPU add-on's download is, counted across the pack and its model. */
   gpuProgress: (cb: (progress: DownloadProgress) => void) => on<DownloadProgress>("gpu-progress", (e) => cb(e.payload)),

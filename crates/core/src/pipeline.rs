@@ -57,6 +57,9 @@ pub struct Tools<'a> {
     /// Not needed for local files.
     pub yt_dlp: Option<&'a YtDlp>,
     pub ffmpeg: &'a Path,
+    /// Told how far VODscribe's own ffmpeg is, where a section needs it and
+    /// it isn't here yet (`tools::ffmpeg_for_links`).
+    pub ffmpeg_coming: &'a dyn Fn(Option<f64>),
 }
 
 /// How to launch a `vodscribe-worker` process.
@@ -224,7 +227,7 @@ fn download_section(
     report: &mut impl FnMut(Status, f64),
 ) -> Result<PathBuf> {
     let yt_dlp = tools.yt_dlp.context(fetch::NO_YT_DLP)?;
-    let ffmpeg = crate::tools::ffmpeg_for_links(&paths.bin(), tools.ffmpeg, cancel)?;
+    let ffmpeg = crate::tools::ffmpeg_for_links(&paths.bin(), tools.ffmpeg, cancel, tools.ffmpeg_coming)?;
     let info = fresh_info(yt_dlp, vod, paths, cancel)?;
     let selector = fetch::audio_selector();
     let wanted = fetch::Wanted::Section {

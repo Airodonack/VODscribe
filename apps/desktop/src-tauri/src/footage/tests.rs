@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 use vodscribe_core::db::{ClipStatus, Vod};
 use vodscribe_core::testkit::library::beside;
 use vodscribe_core::testkit::tools::{At, hold_at};
-use vodscribe_core::testkit::{Gate, Media, Theirs, eventually};
+use vodscribe_core::testkit::{Gate, Media, Reply, Theirs, eventually};
 
 use crate::testkit::{Folder, TestApp};
 
@@ -539,16 +539,9 @@ fn a_file_on_a_drive_that_is_away_is_looked_for_once_each_time_its_edit_is_opene
     assert!(heard[0]["error"].as_str().is_some_and(|e| e.contains(NOT_THERE)), "{heard:?}");
 }
 
-/// Footage isn't read from its site with an ffmpeg that checks no
-/// certificates, as a system's before version 9: VODscribe downloads its own
-/// for it, and where that can't be had the page hears why (footage.rs
-/// `ensure_as`; core tools.rs `ffmpeg_for_links`).
-#[test]
-fn footage_is_not_read_from_its_site_with_an_ffmpeg_that_checks_no_certificates() {
-    let app = TestApp::new();
-    app.with_screen();
-    let vod = a_site_vod(&app);
-    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+/// The computer's only ffmpeg is from now one of its system's that checks no
+/// certificates, as those before version 9.
+fn an_old_ffmpeg(app: &TestApp) -> vodscribe_core::testkit::Ffmpeg {
     std::fs::remove_file(app.ffmpeg.path()).unwrap();
     let system = app.paths().root.with_file_name("system");
     let old = vodscribe_core::testkit::Ffmpeg::at(system.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX)));
@@ -559,6 +552,20 @@ fn footage_is_not_read_from_its_site_with_an_ffmpeg_that_checks_no_certificates(
         std::fs::set_permissions(old.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     vodscribe_core::testkit::tools::path_for(&app.paths().bin(), std::slice::from_ref(&system));
+    old
+}
+
+/// Footage isn't read from its site with an ffmpeg that checks no
+/// certificates, as a system's before version 9: VODscribe downloads its own
+/// for it, and where that can't be had the page hears why (footage.rs
+/// `ensure_as`; core tools.rs `ffmpeg_for_links`).
+#[test]
+fn footage_is_not_read_from_its_site_with_an_ffmpeg_that_checks_no_certificates() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    let _old = an_old_ffmpeg(&app);
     // Its own isn't to be had: the test's network has none (404).
     let asked = app.net.records(vodscribe_core::deps::ffmpeg().unwrap().url);
     open_edit(&app, edit);
@@ -566,6 +573,61 @@ fn footage_is_not_read_from_its_site_with_an_ffmpeg_that_checks_no_certificates(
     let error = fetched(&app, vod.id)[0]["error"].clone();
     assert!(error.as_str().is_some_and(|e| e.contains("Couldn't get the ffmpeg")), "{error}");
     assert!(!asked.requests().is_empty(), "VODscribe's own wasn't asked for");
+}
+
+/// While VODscribe's own ffmpeg downloads, the page hears how far it is,
+/// whatever waits for it: an edit's footage, a clip, a VOD played as its video
+/// comes in, a stretch to transcribe. Then it hears that's over, here as the
+/// connection broke: the edit and the clip say so, the other two take their
+/// way without it, and each that's asked after goes on from what the one
+/// before had (setup.rs `ffmpeg_coming`; core deps.rs `install_missing`: "from
+/// before its server answers, then None once it's over, however it ended").
+#[test]
+fn what_waits_for_vodscribes_own_ffmpeg_hears_how_far_it_is_and_goes_on_once_it_failed() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    let film = app.add_site_vod("rumble", "r1", "A talk", 60.0);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    let _old = an_old_ffmpeg(&app);
+    let own = vodscribe_core::deps::ffmpeg().unwrap();
+    // Each connection breaks once a 40th of it more is in.
+    let piece = own.size as usize / 40;
+    app.net.replies(own.url, move |request| {
+        let had = request.header("Range").map_or(0, |r| r["bytes=".len()..r.len() - 1].parse().unwrap());
+        Some(Reply::ranged(&vec![0; had + piece], request))
+    });
+    let asked = app.net.records(own.url);
+    let (mut before, mut had) = (0, 0.0);
+    // What the page heard since the last way, told till it's over.
+    let mut told = |way: &str| {
+        let since = || app.heard("ffmpeg-progress").split_off(before);
+        eventually(way, || since().last() == Some(&Value::Null));
+        let told = since();
+        let far: Vec<f64> = told.iter().filter_map(Value::as_f64).collect();
+        assert!(far.len() > 1 && far.is_sorted() && far.len() + 1 == told.len(), "{way}: {told:?}");
+        let percent = |far: f64| (far * 100.0) as u32;
+        assert_eq!(percent(far[0]), percent(had), "{way}: {told:?}");
+        (before, had) = (before + told.len(), far[far.len() - 1]);
+    };
+    let why = "Couldn't get the ffmpeg that VODscribe downloads video with: A download ended before it was whole";
+    open_edit(&app, edit);
+    eventually("the edit's fetch over", || !fetched(&app, vod.id).is_empty());
+    let error = fetched(&app, vod.id)[0]["error"].clone();
+    assert!(error.as_str().is_some_and(|e| e.starts_with(why)), "{error}");
+    told("an edit's footage");
+    // The same stretch clipped again tries again.
+    for _ in 0..2 {
+        let error = app.make_clip(vod.id, "1:00", "1:10").error;
+        assert!(error.as_deref().is_some_and(|e| e.starts_with(why)), "{error:?}");
+        told("a clip");
+    }
+    app.invoke("keep_video", json!({ "id": film.id })).unwrap();
+    eventually("the VOD's video kept, downloaded whole", || app.db().vod(film.id).unwrap().unwrap().media);
+    told("a VOD played as it comes in");
+    app.invoke("transcribe_stretch", json!({ "vodId": vod.id, "start": 100.0, "end": 130.0 })).unwrap();
+    told("a stretch to transcribe");
+    assert_eq!(asked.requests().len(), 5);
 }
 
 /// A VOD's frame at a moment comes from its footage here, a JPEG; none of

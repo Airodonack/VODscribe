@@ -1,6 +1,7 @@
 //! Commands for what the app needs to run: first-run setup, settings, the GPU
 //! pack and downloaded files.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -159,6 +160,19 @@ pub(crate) async fn run_setup(app: AppHandle, state: State<'_, AppState>) -> Cmd
         }
         Ok(())
     })
+}
+
+/// Tells the page how far VODscribe's own ffmpeg is, at each percent, as it
+/// downloads for what needs it now (`tools::ffmpeg_for_links`), and null once
+/// it's over: what waits for it says so meanwhile (ffmpeg.svelte.ts).
+pub(crate) fn ffmpeg_coming(app: &AppHandle) -> impl Fn(Option<f64>) + '_ {
+    let told = Cell::new(None);
+    move |far| {
+        let percent = far.map(|far| (far * 100.0) as u32);
+        if told.replace(percent) != percent {
+            crate::page::emit(app, "ffmpeg-progress", far);
+        }
+    }
 }
 
 /// A long download's flags: `held` while it's under way (one at a time) and

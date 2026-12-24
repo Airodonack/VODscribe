@@ -746,8 +746,9 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
     // Local files don't need the video downloader; pipeline::download asks for it otherwise.
     let yt_dlp = tools::find_yt_dlp(&bin);
     let ffmpeg = tools::find_ffmpeg(&bin).context(NO_FFMPEG)?;
-    let tools = pipeline::Tools { yt_dlp: yt_dlp.as_ref(), ffmpeg: &ffmpeg };
     let app = ctx.app.clone();
+    let coming = crate::setup::ffmpeg_coming(&app);
+    let tools = pipeline::Tools { yt_dlp: yt_dlp.as_ref(), ffmpeg: &ffmpeg, ffmpeg_coming: &coming };
     // A kept video (sites without embeds) in a format this computer plays, as tall as the settings allow.
     let height = Settings::load(&ctx.paths.settings()).video_height();
     let playable = vodscribe_core::playable::Playable::load(&ctx.paths.playable());
