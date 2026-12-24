@@ -8,12 +8,20 @@
 import { annotated } from "./annotated.svelte";
 import { channelAccount, channelPage, channelPerson, speakerColor } from "./annotated";
 import { api, type CastMember, type Vod } from "./api";
+import { settings } from "./appSettings.svelte";
 import { displayName } from "./castNames";
 import { CardCache } from "./streamers";
 
+/** Fails while Settings have VODscribe ask for no VODscriptions: the app
+ *  answers as if no one had a card, and that isn't kept past the setting. */
+async function asking() {
+  await settings.load();
+  if (settings.value?.ask_for_annotations === false) throw new Error("Not asking for VODscriptions.");
+}
+
 export const cards = new CardCache(
-  (id) => api.streamerCard(id),
-  () => api.streamerIndex(),
+  async (id) => (await asking(), api.streamerCard(id)),
+  async () => (await asking(), api.streamerIndex()),
 );
 
 /** Whose card is open, and from where. */
