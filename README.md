@@ -55,7 +55,7 @@ Your library, transcripts and searches stay on your computer. There is no accoun
 
 - Linux: `~/.local/share/app.vodscribe`
 - macOS: `~/Library/Application Support/app.vodscribe`
-- Windows: `%APPDATA%\app.vodscribe`, with downloads and caches in `%LOCALAPPDATA%\app.vodscribe`
+- Windows: `%APPDATA%\app.vodscribe`, with your clips and videos in `%LOCALAPPDATA%\app.vodscribe`
 
 ## Reporting a problem
 

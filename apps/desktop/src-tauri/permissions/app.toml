@@ -13,6 +13,8 @@ permissions = [
   "allow-updates-from",
   "allow-data-dir",
   "allow-open-data-dir",
+  "allow-files-dir",
+  "allow-open-files-dir",
   "allow-run-setup",
   "allow-cancel-setup",
   "allow-add-vod",

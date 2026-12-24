@@ -153,6 +153,7 @@
 
   const openVideos = new Attempt(() => api.openVideosDir());
   const openData = new Attempt(() => api.openDataDir());
+  const openFiles = new Attempt(() => api.openFilesDir());
 
   let videosNote = $state<string | null>(null);
   const deleteVideos = new Attempt(async () => {
@@ -225,6 +226,11 @@
   let dataDir = $state<string | null>(null);
   api.dataDir().then(
     (d) => (dataDir = d),
+    () => {},
+  );
+  let filesDir = $state<string | null>(null);
+  api.filesDir().then(
+    (d) => (filesDir = d),
     () => {},
   );
 
@@ -602,6 +608,14 @@
           <button onclick={() => openData.run()}>Open folder</button>
         </div>
         {@render failure(openData)}
+        {#if filesDir}
+          <p class="muted hint">Its clips and videos are in:</p>
+          <code class="path">{filesDir}</code>
+          <div class="row-buttons">
+            <button onclick={() => openFiles.run()}>Open folder</button>
+          </div>
+          {@render failure(openFiles)}
+        {/if}
         <div class="row-buttons">
           <button class="link" onclick={() => openUrl(PRIVACY)}
             >More about privacy <Icon name="external" size={12} /></button

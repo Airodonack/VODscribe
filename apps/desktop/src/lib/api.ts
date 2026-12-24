@@ -748,6 +748,9 @@ export const api = {
   updatesFrom: () => invoke<string | null>("updates_from"),
   dataDir: () => invoke<string>("data_dir"),
   openDataDir: () => invoke<void>("open_data_dir"),
+  /** The folder the clips and videos are in, where it isn't `dataDir`'s (Windows); else null. */
+  filesDir: () => invoke<string | null>("files_dir"),
+  openFilesDir: () => invoke<void>("open_files_dir"),
   /** Quits the app, as closing its window does. */
   quit: () => invoke<void>("quit_app"),
   /** The work that couldn't start with the app, as the library couldn't be read in full; told once it's up. */

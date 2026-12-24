@@ -105,6 +105,22 @@ pub(crate) async fn open_data_dir(app: AppHandle, state: State<'_, AppState>) ->
     crate::system::open(&app, &state.paths.root)
 }
 
+/// Where the clips and videos are, when that isn't the library's folder: on
+/// Windows the library is in the roaming one and they're in the local one
+/// (`Paths`).
+#[tauri::command]
+pub(crate) async fn files_dir(state: State<'_, AppState>) -> CmdResult<Option<String>> {
+    let paths = &state.paths;
+    Ok((paths.local != paths.root).then(|| paths.local.display().to_string()))
+}
+
+/// Opens the folder the clips and videos are in, as `open_data_dir` does the
+/// library's.
+#[tauri::command]
+pub(crate) async fn open_files_dir(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    crate::system::open(&app, &state.paths.local)
+}
+
 /// A `setup-progress` event: which item, and its `Progress`.
 #[derive(Clone, Serialize)]
 struct ItemProgress<'a> {

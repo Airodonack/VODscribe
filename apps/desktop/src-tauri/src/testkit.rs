@@ -179,11 +179,26 @@ impl Folder {
         Folder(TempDir::new("app"))
     }
 
+    /// An empty one whose clips and videos are in a folder of their own beside
+    /// the library's, as on Windows (`Paths::split`).
+    pub(crate) fn in_two() -> Self {
+        let folder = Self::new();
+        std::fs::create_dir(folder.local()).unwrap();
+        folder
+    }
+
+    /// Where the clips and videos of one `in_two` are.
+    fn local(&self) -> PathBuf {
+        self.0.join("local")
+    }
+
     /// The library's paths in it, with 0.7.1's clip folder (`Paths::old_clips`)
     /// beside them, as in the user's Videos folder: not there till a test
     /// puts a clip 0.7.1 made in it.
     pub(crate) fn paths(&self) -> vodscribe_core::Paths {
-        vodscribe_core::Paths::new(self.0.join("data")).with_old_clips(self.0.join("Videos").join("VODscribe"))
+        let (data, local) = (self.0.join("data"), self.local());
+        let local = if local.is_dir() { local } else { data.clone() };
+        vodscribe_core::Paths::split(data, local).with_old_clips(self.0.join("Videos").join("VODscribe"))
     }
 
     fn files(&self) -> PathBuf {

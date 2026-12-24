@@ -14,7 +14,7 @@ use vodscribe_core::db::Status;
 use vodscribe_core::playable::Playable;
 use vodscribe_core::testkit::{Addon, Gate, eventually, said};
 
-use crate::testkit::TestApp;
+use crate::testkit::{Folder, TestApp};
 
 /// Bytes the command `cmd` answers (`cache_size`, `media_size`).
 fn bytes(app: &TestApp, cmd: &str) -> u64 {
@@ -212,6 +212,22 @@ fn open_folder_opens_the_data_folder_and_nothing_else() {
     app.invoke("open_data_dir", json!({})).unwrap();
     app.invoke("open_data_dir", json!({ "path": elsewhere })).unwrap();
     assert_eq!(app.desktop().opened(), [app.paths().root.clone(), app.paths().root.clone()]);
+}
+
+/// Where the clips and videos are in a folder of their own, as on Windows,
+/// Settings › Privacy names and opens that one too (setup.rs `files_dir`:
+/// "Where the clips and videos are, when that isn't the library's folder").
+#[test]
+fn the_clips_and_videos_folder_is_named_where_its_another() {
+    let app = TestApp::new();
+    assert_eq!(app.invoke("files_dir", json!({})).unwrap(), Value::Null, "all in one folder");
+    let app = TestApp::on(Folder::in_two());
+    let named = app.invoke("files_dir", json!({})).unwrap();
+    let (folder, paths) = (PathBuf::from(named.as_str().unwrap()), app.paths());
+    assert!(paths.clips().starts_with(&folder) && paths.media().starts_with(&folder), "{named}");
+    assert!(!paths.db().starts_with(&folder), "{named}");
+    app.invoke("open_files_dir", json!({})).unwrap();
+    assert_eq!(app.desktop().opened(), [folder]);
 }
 
 /// What this computer plays, as the page says at each start, is kept for

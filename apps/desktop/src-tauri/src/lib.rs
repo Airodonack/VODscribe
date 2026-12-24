@@ -570,6 +570,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         setup::updates_from,
         setup::data_dir,
         setup::open_data_dir,
+        setup::files_dir,
+        setup::open_files_dir,
         setup::run_setup,
         setup::cancel_setup,
         vods::add_vod,
