@@ -71,6 +71,8 @@ One module per subject.
 - [`kept`](kept): its tests.
 - `mkv.rs`: how much of a Matroska file still being written is whole.
 - [`mkv`](mkv): its tests.
+- `mp4.rs`: how far before a time an MP4 file has to be read from for its frame.
+- [`mp4`](mp4): its tests.
 - `time.rs`: time in flicks, a whole number per frame at every common rate.
 - [`time`](time): time's tests.
 - `clipboard.rs`: what Ctrl+C copies and Ctrl+V puts back.

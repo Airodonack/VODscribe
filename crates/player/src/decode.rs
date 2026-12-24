@@ -293,14 +293,19 @@ impl Video {
         // for RGB ffmpeg's BT.601, which is what `Colour` reads either as.
         let range = if colour.full_range { "pc" } else { "tv" };
         let scale = format!("scale={width}:{height}:out_range={range}");
-        // An MPEG-TS file is read from further back and the frames before
-        // `from` dropped (half a frame's leeway, for a time on a frame's
-        // own): see `SEEK_BACK`. Their times count from `from` on, not from
-        // the first frame's, which comes later where the picture starts late.
-        let seek = if seeks_late(&self.path) { (from - SEEK_BACK).max(0.0) } else { from };
+        // Some files are read from further back and the frames before `from`
+        // dropped, but for a leeway, for a time on a frame's own: see
+        // `local::read_back`. Their times count from `from` on, not from the
+        // first frame's, which comes later where the picture starts late.
+        // The leeway is half a frame, but outside MPEG-TS at most 8 ms: `fps`
+        // is the average, and where frames come faster than that for a while,
+        // half of one has whole frames in it that had ended by `from`.
+        let back = local::read_back(&self.path);
+        let seek = if back > 0.0 { (from - back).max(0.0) } else { from };
         let filters = if seek < from {
             let back = from - seek;
-            format!("trim=start={:.6},setpts=PTS-{back:.6}/TB,{scale}", (back - 0.5 / fps).max(0.0))
+            let leeway = if seeks_late(&self.path) { 0.5 / fps } else { (0.5 / fps).min(0.008) };
+            format!("trim=start={:.6},setpts=PTS-{back:.6}/TB,{scale}", (back - leeway).max(0.0))
         } else {
             scale
         };

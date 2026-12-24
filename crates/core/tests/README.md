@@ -1,6 +1,7 @@
 # vodscribe-core test cases
 
 - `mpeg_ts.rs`: clips and edits made from `.ts` files have their picture and sound from the moment asked.
+- `open_gop.rs`: thumbnails, clips and edits from just before a keyframe, in a file with open GOPs, have the frames asked for.
 - `phrase-search.json`: phrase search cases, run by `db.rs`'s tests and by the website's port of the search.
 - `race_settle_mid_session.rs`: a connection opened mid-session moves no file a job has.
 - `sections.rs`: thumbnails, clips and edits made from a downloaded section of a VOD show the frames asked for.

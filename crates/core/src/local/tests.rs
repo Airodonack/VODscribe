@@ -715,6 +715,41 @@ fn a_time_past_the_end_has_no_frame() {
     assert!(message.starts_with("ffmpeg couldn't read a frame:"), "{message}");
 }
 
+/// "`SEEK_BACK` in an MPEG-TS file, `lead` in any other" (core local.rs,
+/// `read_back`), which is "0 for most files, a few frames' time for one with
+/// open GOPs" (`lead`): only an MP4 or MOV file has an index that says so. One
+/// changed since is read again.
+#[test]
+fn a_file_is_read_from_further_back_only_where_its_index_says() {
+    let dir = crate::TempDir::new("local-lead");
+    let open = crate::mp4::tests::open_gop();
+    let of = |name: &str, bytes: &[u8]| {
+        fs::write(dir.join(name), bytes).unwrap();
+        read_back(&dir.join(name))
+    };
+    for name in ["a.mp4", "a.m4v", "a.MOV"] {
+        // Its 0.2 s, and the millisecond "for a seek rounded to one".
+        assert!((of(name, &open) - 0.201).abs() < 1e-9, "{name}: {}", read_back(&dir.join(name)));
+        assert_eq!(read_back(&dir.join(name)), of(name, &open), "{name}, the second time");
+    }
+    assert_eq!(of("a.mkv", &open), 0.0);
+    assert_eq!(of("a.ts", &open), SEEK_BACK);
+    assert_eq!(of("a.mp4", b"another file"), 0.0, "changed since");
+    assert_eq!(read_back(Path::new("http://127.0.0.1:4000/t/footage/7-1450-61450")), 0.0);
+}
+
+/// "A keyframe after a picture that stood still waits as long as that did"
+/// (core local.rs, `LONGEST_LEAD`): every seek in such a file was read from as
+/// far back, and took seconds longer.
+#[test]
+fn one_long_still_doesnt_have_a_whole_file_read_from_far_back() {
+    let dir = crate::TempDir::new("local-still");
+    let still = dir.join("still.mp4");
+    fs::write(&still, crate::mp4::tests::leading(4 * 600)).unwrap();
+    assert_eq!(crate::mp4::lead(&still), Some(4.0));
+    assert_eq!(lead(&still), 1.0);
+}
+
 /// "There ffmpeg is told that the seconds are the file's own" (core
 /// local.rs, `seek`): a section's, kept or read through the app's server as
 /// it downloads, and no other file's: not one of the user's named like a

@@ -316,6 +316,47 @@ pub fn seeks_late(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ts"))
 }
 
+/// How far before a time asked the picture of `path` is read from, what's
+/// before the time then dropped: `SEEK_BACK` in an MPEG-TS file, `lead` in any
+/// other.
+pub fn read_back(path: &Path) -> f64 {
+    if seeks_late(path) { SEEK_BACK } else { lead(path) }
+}
+
+/// How long before one of its keyframes a frame of `path` can be for which
+/// ffmpeg's seek starts from that keyframe, too late to give it (`mp4::lead`):
+/// 0 for most files, a few frames' time for one with open GOPs (as x265 makes
+/// them, the app's own H.265 clips among them). A seek that much earlier starts
+/// from the keyframe before. At most `LONGEST_LEAD`.
+pub fn lead(path: &Path) -> f64 {
+    let indexed = |e: &std::ffi::OsStr| ["mp4", "m4v", "mov"].iter().any(|mp4| e.eq_ignore_ascii_case(mp4));
+    if !path.extension().is_some_and(indexed) {
+        return 0.0;
+    }
+    let version = version(path);
+    let known = LEADS.lock().unwrap().get(path).copied();
+    if let Some((_, lead)) = known.filter(|(of, _)| *of == version) {
+        return lead;
+    }
+    // Times written to the millisecond are up to two off, which is no lead;
+    // and a millisecond more, for a seek rounded to one.
+    let lead = crate::mp4::lead(path).filter(|lead| *lead > 0.003).map_or(0.0, |lead| (lead + 0.001).min(LONGEST_LEAD));
+    LEADS.lock().unwrap().insert(path.to_path_buf(), (version, lead));
+    lead
+}
+
+/// The most `lead` says. Open GOPs need less: sixteen frames, the most x264 and
+/// x265 put between two others, are 0.67 s at 24 a second. A keyframe after a
+/// picture that stood still waits as long as that did, and every seek in the
+/// file would be read from as far back, for the times in that still alone. (An
+/// edit's pieces are read from this far back in any file: render.rs,
+/// `READ_BEFORE`.)
+const LONGEST_LEAD: f64 = 1.0;
+
+/// `lead` of the files it was asked for, so that not each seek in one reads
+/// its index again.
+static LEADS: LazyLock<Mutex<HashMap<PathBuf, (Version, f64)>>> = LazyLock::new(Default::default);
+
 /// ffmpeg's options for reading `path` from `seconds` into it, to go before
 /// its `-i`. ffmpeg counts them from the file's first timestamp, which for
 /// most files is what the app calls 0. A VOD's section
@@ -393,15 +434,15 @@ fn can_copy(details: &str) -> Copies {
 /// wide, turned as its display matrix says.
 pub fn frame(ffmpeg: &Path, path: &Path, time: f64, width: u32) -> Result<Vec<u8>> {
     let time = time.max(0.0);
-    // An MPEG-TS file is read from further back and the frames before `time`
+    // Some files are read from further back and the frames before `time`
     // dropped (a millisecond's leeway, for a time on a frame's own): see
-    // `SEEK_BACK`.
-    let late = seeks_late(path);
+    // `read_back`.
+    let back = read_back(path);
     // Any other from half a millisecond early, as a clip is cut
     // (`clips::cut`): rounded past a frame's own time, it gave the next one.
-    let seek = (time - if late { SEEK_BACK } else { 0.0005 }).max(0.0);
+    let seek = (time - if back > 0.0 { back } else { 0.0005 }).max(0.0);
     let mut filters = format!("scale={width}:-2");
-    if late && seek < time {
+    if back > 0.0 && seek < time {
         filters = format!("trim=start={:.6},setpts=PTS-STARTPTS,{filters}", (time - seek - 1e-3).max(0.0));
     }
     let mut cmd = tools::command(ffmpeg);

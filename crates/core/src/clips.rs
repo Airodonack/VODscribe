@@ -331,10 +331,10 @@ pub fn cut(
     // nor a container's time base puts the first frame before the seek point
     // (and drops it). That's under half a frame up to 1000 fps.
     let seek = (start - 0.0005).max(0.0);
-    // An MPEG-TS file is read from further back (`local::CUT_BACK`), and
-    // what's before the cut dropped on the way out.
+    // Some files are read from further back (`local::CUT_BACK`, `local::lead`),
+    // and what's before the cut dropped on the way out.
     let late = local::seeks_late(source);
-    let from = if late { (seek - local::CUT_BACK).max(0.0) } else { seek };
+    let from = (seek - if late { local::CUT_BACK } else { local::lead(source) }).max(0.0);
     let dir = out.parent().context("no folder for the clip")?;
     fs::create_dir_all(dir)?;
     let name = out.file_name().context("no file name for the clip")?.to_string_lossy();

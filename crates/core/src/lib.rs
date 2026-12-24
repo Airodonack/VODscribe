@@ -28,6 +28,7 @@ pub mod library;
 pub mod local;
 pub mod mkv;
 pub mod model;
+pub mod mp4;
 pub mod net;
 pub mod newer;
 pub mod peaks;
