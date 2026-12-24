@@ -5,6 +5,7 @@
 //! a file's last use is set back (`used_at`) rather than waited for.
 
 use super::*;
+use crate::db::ClipStatus;
 use crate::edits::tests::info;
 
 /// Footage is the VOD's own file first, then a clip's file covering the
@@ -57,8 +58,8 @@ fn made(db: &Db, clip: i64) -> PathBuf {
 }
 
 /// A clip that begins with another VOD's piece is no footage of the VOD whose
-/// clip bar it's on, neither to play nor to render (footage.rs `here`: "a
-/// clip can begin with another VOD's piece").
+/// clip bar it's on, neither to play nor to render (footage.rs
+/// `clips_beginning_with`: "a clip can begin with another VOD's piece").
 #[test]
 fn a_clip_beginning_with_another_vod_is_no_footage_of_its_bars_vod() {
     let dir = crate::TempDir::new("footage-other");

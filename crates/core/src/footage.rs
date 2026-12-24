@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-use crate::db::{ClipStatus, Db};
+use crate::db::{CLIP_COLUMNS, CLIP_JOIN, Clip, Db, clip_from_row};
 use crate::edits::spans;
 
 /// How much more of the VOD a section holds than asked, either side.
@@ -102,12 +102,9 @@ fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
         return Ok(Some(Here::Own(path)));
     }
     let mut files: Vec<(f64, f64, Source)> = Vec::new();
-    for clip in db.clips(vod_id)? {
-        // Its first piece is what's at the file's 0, if long enough to play:
-        // a clip can begin with another VOD's piece.
-        let first = spans(clip.start, clip.end).pop().filter(|_| clip.vod_id == vod_id);
-        if clip.status == ClipStatus::Ready
-            && let Some((from, to)) = first
+    for clip in clips_beginning_with(db, vod_id)? {
+        // Its first piece is what's at the file's 0, if long enough to play.
+        if let Some((from, to)) = spans(clip.start, clip.end).pop()
             && let Some(path) = clip.file_path.map(PathBuf::from).filter(|p| p.is_file())
         {
             files.push((from, to, Source { path, offset: from, section: None }));
@@ -121,6 +118,20 @@ fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
         ));
     }
     Ok(Some(Here::Files(files)))
+}
+
+/// The clips on VOD `vod_id`'s clip bar that are made and begin with a piece
+/// of it: a clip can begin with another VOD's piece. `Db::clips` without
+/// their lengths, which take reading a changed clip's pieces: this is asked
+/// for each stretch looked up, and an edit can have hundreds.
+fn clips_beginning_with(db: &Db, vod_id: i64) -> Result<Vec<Clip>> {
+    let sql = format!(
+        "SELECT {CLIP_COLUMNS} FROM clips c {CLIP_JOIN}
+         WHERE c.bar_of = (SELECT id FROM clips WHERE whole_of = ?1) AND i.vod_id = ?1 AND r.status = 'ready'
+         ORDER BY c.bar_position, c.id"
+    );
+    let mut stmt = db.conn.prepare(&sql)?;
+    Ok(stmt.query_map([vod_id], |r| clip_from_row(r, db.files()))?.collect::<rusqlite::Result<_>>()?)
 }
 
 /// The footage of `start`..`end` of VOD `vod_id`, if there is some here.

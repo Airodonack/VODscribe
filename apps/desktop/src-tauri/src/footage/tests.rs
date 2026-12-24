@@ -395,7 +395,7 @@ fn clip_beginning_with_another(app: &TestApp, vod: &Vod) {
 
 /// The player waits for a VOD's own footage where a clip on its bar begins
 /// with the same moments of another VOD, rather than play that one's (core
-/// footage.rs `here`: "a clip can begin with another VOD's piece").
+/// footage.rs `clips_beginning_with`: "a clip can begin with another VOD's piece").
 #[test]
 fn the_player_never_plays_another_vods_footage_from_a_clip_on_the_bar() {
     let app = TestApp::new();
@@ -415,7 +415,7 @@ fn the_player_never_plays_another_vods_footage_from_a_clip_on_the_bar() {
 
 /// An edit's piece is rendered from its own VOD, fetched for it, where a
 /// clip on that VOD's bar begins with the same moments of another VOD (core
-/// footage.rs `here`: "a clip can begin with another VOD's piece").
+/// footage.rs `clips_beginning_with`: "a clip can begin with another VOD's piece").
 #[test]
 fn a_render_never_takes_another_vods_footage_from_a_clip_on_the_bar() {
     let app = TestApp::new();
