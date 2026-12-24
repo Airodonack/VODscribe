@@ -1911,6 +1911,34 @@ fn flush_log(path: &Path) -> Result<()> {
     }
 }
 
+/// Has the file at `path`, just made, on the disk itself, whole. For one that
+/// is about to be the only copy left of what's in it: what's written is on the
+/// disk only some time later, so a power cut just after the other was deleted
+/// left this one empty or cut short. It waits for the disk as long as what's
+/// left of the file takes to write, so call it with no lock held.
+pub fn flush_file(path: &Path) -> Result<()> {
+    // As with the library (`flush`), a test only keeps that it was.
+    #[cfg(any(test, feature = "testkit"))]
+    crate::testkit::library::file_flushed(path);
+    #[cfg(not(any(test, feature = "testkit")))]
+    sync_file(path)?;
+    Ok(())
+}
+
+#[cfg(any(test, not(feature = "testkit")))]
+fn sync_file(path: &Path) -> Result<()> {
+    // Opened to write, as Windows needs (`flush_log`).
+    let file = std::fs::File::options().write(true).open(path);
+    file.and_then(|file| sync(&file)).with_context(|| format!("flush {} to the disk", crate::tools::shown(path)))?;
+    // Its name too, which its folder has. Not every disk can: the file is
+    // there all the same.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::File::open(dir).and_then(|dir| sync(&dir));
+    }
+    Ok(())
+}
+
 /// `File::sync_all`, and on macOS, where that asks the disk to empty its own
 /// cache, a plain flush on a disk that can't (a network one), as SQLite does.
 #[cfg(any(test, not(feature = "testkit")))]

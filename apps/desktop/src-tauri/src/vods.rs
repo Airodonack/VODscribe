@@ -639,7 +639,9 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
             (new, state.paths.source_video(new, clips::extension(vod.audio_only, encoding.format())))
         };
         let within = (start - source.offset, end - source.offset);
-        let made = clips::cut(ffmpeg, &source.path, &out, within, vod.audio_only, encoding, stop, |_| {});
+        // On the disk too, before what it was cut from is deleted.
+        let made = clips::cut(ffmpeg, &source.path, &out, within, vod.audio_only, encoding, stop, |_| {})
+            .and_then(|()| vodscribe_core::db::flush_file(&out));
         let db = state.db.lock().unwrap();
         let moved = made.and_then(|()| {
             db.set_media_path(new, Some(&out.to_string_lossy()))?;

@@ -71,6 +71,10 @@ pub(crate) fn waits_till_stopped(conn: &Connection, path: &Path) -> rusqlite::Re
 /// the copy kept of it as it was last flushed.
 static FLUSHED: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
 
+/// The files flushed (`db::flush_file`) in the folder of a library a power
+/// cut is coming to.
+static FILES_FLUSHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 /// A power cut to come to a library, which undoes its commits since it was
 /// last flushed (`db::flush`) and leaves its files as they are. The commits
 /// made before `coming` stay: they're on the disk by then. A checkpoint
@@ -98,6 +102,15 @@ impl PowerCut {
         copy_library(&self.kept_db(), &self.db);
     }
 
+    /// `file`, made since `coming`, is as the power cut leaves it: empty,
+    /// unless it was flushed (`db::flush_file`).
+    pub fn reaches(&self, file: &Path) {
+        assert!(file.is_file(), "no file at {}", file.display());
+        if !files_flushed().iter().any(|f| f == file) {
+            std::fs::write(file, b"").unwrap();
+        }
+    }
+
     fn kept_db(&self) -> PathBuf {
         self.kept.join("library.sqlite")
     }
@@ -106,11 +119,26 @@ impl PowerCut {
 impl Drop for PowerCut {
     fn drop(&mut self) {
         flushed_ones().retain(|(_, kept)| *kept != self.kept_db());
+        let folder = self.db.parent().unwrap();
+        files_flushed().retain(|f| !f.starts_with(folder));
     }
 }
 
 fn flushed_ones() -> std::sync::MutexGuard<'static, Vec<(PathBuf, PathBuf)>> {
     FLUSHED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn files_flushed() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    FILES_FLUSHED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `file` was flushed (`db::flush_file`): kept if a power cut is coming to
+/// the library whose folder it's in (`PowerCut::reaches`).
+pub fn file_flushed(file: &Path) {
+    let coming = flushed_ones().iter().any(|(db, _)| file.starts_with(db.parent().unwrap()));
+    if coming {
+        files_flushed().push(file.to_path_buf());
+    }
 }
 
 /// The library `paths` lays out was flushed (`db::flush`), as the disk it's

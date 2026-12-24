@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use vodscribe_core::db::ChatStatus;
 use vodscribe_core::db::ClipStatus;
 use vodscribe_core::settings::ClipCodec;
-use vodscribe_core::testkit::{Gate, Media, eventually, yt_dlp};
+use vodscribe_core::testkit::{Gate, Media, PowerCut, eventually, yt_dlp};
 use vodscribe_core::transcript::Segment;
 
 use crate::testkit::{TestApp, near};
@@ -328,6 +328,26 @@ fn removing_with_its_video_keeps_only_the_stretches_edits_use_as_videos_of_their
     assert!(cut_of(&video, &vod.info.url, 40.0), "kept from {:?}", video.cut_from);
     assert!(near(video.duration, 10.0), "kept {} s", video.duration);
     assert!(app.db().vod(vod.id).unwrap().is_none(), "the rest of it is still there");
+}
+
+/// A power cut just after a VOD is removed with its video leaves the stretch
+/// an edit uses whole: the VOD's files go only once it's on the disk (vods.rs
+/// `realize`).
+#[test]
+fn a_stretch_kept_of_a_vod_removed_with_its_video_is_whole_after_a_power_cut() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let (edit, _) = an_edit(&app, vod.id, 40.0, 50.0);
+    let cut = PowerCut::coming(&app.paths());
+    assert_eq!(remove_with_video(&app, vod.id), Value::Null);
+    let kept = pieces(&app, edit)[0]["vod_id"].as_i64().unwrap();
+    let file = app.db().playable_path(kept).unwrap().expect("the stretch's video");
+    let folder = app.kill();
+    cut.reaches(Path::new(&file));
+    cut.strikes();
+    let next = TestApp::on(folder);
+    assert_eq!(pieces(&next, edit)[0]["vod_id"], json!(kept));
+    assert!(near(video_of(&next, kept).duration, 10.0), "the stretch isn't whole");
 }
 
 /// Removed with its video, a VOD two edits use the same moments of keeps

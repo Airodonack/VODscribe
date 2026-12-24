@@ -1449,6 +1449,28 @@ fn a_file_listed_as_replaced_then_given_away_stays_at_the_next_start() {
     assert_eq!(file_of(&next.made(clip.id)), next.paths().clip_make(clip.id, 2, "mp4"));
 }
 
+/// A power cut just after a cut clip, pasted, is let go of leaves the pasted
+/// one's file whole: a copy, the only one left, on the disk before the cut's
+/// goes (clipboard.rs `copy_file`).
+#[test]
+fn a_clip_cut_and_pasted_has_its_file_whole_after_a_power_cut() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let cut = PowerCut::coming(&app.paths());
+    ctrl_x(&app, &[clip.id]);
+    let [id] = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }))[..] else { panic!("pasted not one") };
+    let pasted = app.made(id);
+    ctrl_c(&app, &[id]);
+    app.threads_done();
+    assert!(!file_of(&clip).exists(), "the cut clip's file is still there to go back to");
+    let folder = app.kill();
+    cut.reaches(&file_of(&pasted));
+    cut.strikes();
+    let next = TestApp::on(folder);
+    assert!(Media::read(&file_of(&next.made(id))).is_some(), "the pasted clip's file isn't whole");
+}
+
 /// The list of files left to delete is read from the library's folder, so a
 /// library from elsewhere (restored, shared) can carry one of its own: only
 /// what it names inside the library's clips folder, where the app deletes,

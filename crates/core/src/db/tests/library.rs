@@ -168,6 +168,18 @@ fn a_librarys_log_is_flushed_while_it_is_open_and_none_is_no_error() {
     flush_log(&path).unwrap();
 }
 
+/// A file just made is flushed on every system, left as it was, and one that
+/// isn't there is an error, so nothing is deleted for it (db.rs `flush_file`).
+#[test]
+fn a_file_just_made_is_flushed_as_it_is_and_none_is_an_error() {
+    let dir = crate::TempDir::new("flush-file");
+    let path = dir.join("1-2.mp4");
+    assert!(sync_file(&path).is_err(), "a file that isn't there flushed");
+    std::fs::write(&path, b"a clip").unwrap();
+    sync_file(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"a clip");
+}
+
 /// On Windows a clip another app has open stops the move: nothing moves,
 /// and the error names the file, for the recovery screen to show.
 #[cfg(windows)]

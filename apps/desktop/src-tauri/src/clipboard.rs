@@ -19,7 +19,7 @@
 //! the last copy has its file holds it rather than deleting it
 //! (`hold_again`), so a redone cut is held again.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
@@ -156,6 +156,16 @@ fn held_by_cut(app: &AppHandle, id: i64) -> bool {
     let state = app.state::<AppState>();
     let clipboard = state.clipboard.lock().unwrap();
     clipboard.as_ref().is_some_and(|c| c.cut.contains(&id) || c.before.contains(&id))
+}
+
+/// Whether `file` is that of a clip a cut holds.
+fn file_of_cut(app: &AppHandle, db: &Db, file: &Path) -> bool {
+    let state = app.state::<AppState>();
+    let clipboard = state.clipboard.lock().unwrap();
+    clipboard.iter().flat_map(|c| c.cut.iter().chain(&c.before)).any(|&id| {
+        let clip = db.clip(id).ok().flatten();
+        clip.and_then(|c| c.file_path).is_some_and(|its| Path::new(&its) == file)
+    })
 }
 
 /// Clip `id` is gone from the library, or back on its bar: not held any more,
@@ -377,8 +387,9 @@ pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile) -> Result<b
         return Ok(false);
     }
     let state = app.state::<AppState>();
-    let (out, whole, clip, made_of, version) = {
+    let (out, whole, clip, made_of, version, cut) = {
         let db = state.db.lock().unwrap();
+        let cut = file_of_cut(app, &db, &file.path);
         let Some(clip) = db.clip(id)? else { return Ok(true) };
         if clip.status == ClipStatus::Ready {
             return Ok(true);
@@ -393,11 +404,14 @@ pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile) -> Result<b
         // with the file, so a change in the editor while it's copied leaves
         // it not current, and the remake queued with that change makes it
         // again (`edits::render_edit`).
-        (db.next_clip_file(id, ext)?, whole, clip, db.made_of_now(id)?, db.revision(id)?)
+        (db.next_clip_file(id, ext)?, whole, clip, db.made_of_now(id)?, db.revision(id)?, cut)
     };
     crate::files::writing(&out);
-    if let Err(e) = vodscribe_core::fresh::copy(&file.path, &out) {
-        eprintln!("clip {id}: copying {}: {e}", file.path.display());
+    // The file of a clip the cut holds goes with it, which leaves this copy
+    // alone: on the disk before it's recorded.
+    let copied = vodscribe_core::fresh::copy(&file.path, &out).map_err(anyhow::Error::from);
+    if let Err(e) = copied.and_then(|_| if cut { vodscribe_core::db::flush_file(&out) } else { Ok(()) }) {
+        eprintln!("clip {id}: copying {}: {e:#}", file.path.display());
         crate::files::delete_file(&out);
         return Ok(false);
     }
