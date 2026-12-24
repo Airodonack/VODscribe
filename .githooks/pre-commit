@@ -1,33 +1,49 @@
 #!/bin/sh
 # Refuses a commit whose Rust or frontend code isn't formatted, a workflow
-# file that doesn't parse, a staged CHANGELOG.md whose unreleased entry is
-# out of shape, a staged source file whose comments cite a private plan,
-# the owner or code by line number, or a tokenizer table that isn't what
-# scripts/unicode61.py writes.
+# file that doesn't parse, a staged CHANGELOG.md whose headings or unreleased
+# entry are out of shape, a staged source file whose comments cite a private
+# plan, the owner or code by line number, or a tokenizer table that isn't what
+# scripts/unicode61.py writes. Each check reads what's staged, which is what
+# gets committed, not the working copy.
 # Enable once per clone: git config core.hooksPath .githooks
-# Fix with: cargo fmt --all && pnpm format
+# Fix with: cargo fmt --all && pnpm format, then stage it
 root=$(git rev-parse --show-toplevel)
 cd "$root" || exit 1
 ok=0
-if git diff --cached --name-only | grep -q '\.rs$'; then
-  cargo fmt --all --check >/dev/null 2>&1 || { echo "Rust isn't formatted: run cargo fmt --all" >&2; ok=1; }
+# The staged files' paths, as they're written: git puts one with a letter
+# outside ASCII in quotes otherwise.
+changed() { git -c core.quotePath=off diff --cached --name-only "$@"; }
+tables='^(scripts/unicode61\.py|crates/core/src/transcript/unicode61\.rs|apps/site/src/lib/tauri/unicode61\.ts)$'
+# The checks that read more than one file get the staged tree in a folder of
+# its own, those of the page and the workflows with the packages installed here.
+if changed | grep -qE "\.rs$|^apps/[^/]*/src/|^\.github/workflows/|$tables"; then
+  staged=$(mktemp -d) || exit 1
+  trap 'rm -rf "$staged"' EXIT
+  trap 'exit 1' INT TERM
+  git checkout-index --all --prefix="$staged/" || exit 1
+  if changed | grep -qE '^apps/[^/]*/src/|^\.github/workflows/'; then
+    for packages in node_modules apps/*/node_modules; do
+      if [ -d "$packages" ]; then ln -s "$root/$packages" "$staged/$packages"; fi
+    done
+  fi
 fi
-if git diff --cached --name-only | grep -q '^apps/[^/]*/src/'; then
-  pnpm --recursive lint >/dev/null 2>&1 || { echo "Frontend isn't formatted: run pnpm format" >&2; ok=1; }
+if changed | grep -q '\.rs$'; then
+  (cd "$staged" && cargo fmt --all --check) >/dev/null 2>&1 || { echo "The staged Rust isn't formatted: run cargo fmt --all, then stage it" >&2; ok=1; }
 fi
-if git diff --cached --name-only | grep -q '^\.github/workflows/'; then
-  node scripts/check-workflows.mjs >/dev/null 2>&1 || { echo "A workflow file doesn't parse as a workflow: node scripts/check-workflows.mjs" >&2; ok=1; }
+# As each app's lint script does; pnpm itself refuses the linked packages.
+for app in $(changed --diff-filter=d | sed -n 's|^\(apps/[^/]*\)/src/.*|\1|p' | sort -u); do
+  (cd "$staged/$app" && node_modules/.bin/prettier --check src) >/dev/null 2>&1 || { echo "The staged $app isn't formatted: run pnpm format, then stage it" >&2; ok=1; }
+done
+if changed | grep -q '^\.github/workflows/'; then
+  (cd "$staged" && node scripts/check-workflows.mjs) >/dev/null 2>&1 || { echo "A staged workflow file doesn't parse as a workflow: node scripts/check-workflows.mjs" >&2; ok=1; }
 fi
-# The staged CHANGELOG.md, not the working copy: that is what gets committed.
-if git diff --cached --name-only --diff-filter=d | grep -qx 'CHANGELOG.md'; then
+if changed --diff-filter=d | grep -qx 'CHANGELOG.md'; then
   git show :CHANGELOG.md | python3 -I scripts/changelog-check.py - >&2 || ok=1
 fi
-# The staged source files, as staged.
-if git diff --cached --name-only --diff-filter=d | grep -qE '^(crates|apps|tests)/'; then
-  python3 -I scripts/citations-check.py --staged >&2 || ok=1
-fi
+# It picks the staged files it reads.
+python3 -I scripts/citations-check.py --staged >&2 || ok=1
 # The app's and the demo's tokenizer tables, one written from the other.
-if git diff --cached --name-only | grep -qE '^(scripts/unicode61\.py|crates/core/src/transcript/unicode61\.rs|apps/site/src/lib/tauri/unicode61\.ts)$'; then
-  python3 -I scripts/unicode61.py --check >/dev/null || ok=1
+if changed | grep -qE "$tables"; then
+  python3 -I "$staged/scripts/unicode61.py" --check >/dev/null || ok=1
 fi
 exit $ok

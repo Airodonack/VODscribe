@@ -364,7 +364,9 @@ def allowed() -> set[str]:
 
 
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    # Paths as they're written, where git would quote a letter outside ASCII.
+    command = ["git", "-c", "core.quotePath=off", *args]
+    return subprocess.run(command, cwd=ROOT, check=True, capture_output=True, encoding="utf-8").stdout
 
 
 def main() -> None:
