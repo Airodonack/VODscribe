@@ -322,7 +322,7 @@ export function matches(e: KeyLike, bindings: readonly string[]): boolean {
 }
 
 const MAC_MODS: Record<Mod, string> = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Meta: "⌘" };
-const metaName = (os: Os) => (os === "mac" ? "⌘" : os === "windows" ? "Win" : "Super");
+const metaName = (os: Os) => (os === "windows" ? "Win" : "Super");
 const KEY_NAMES: Record<string, string> = {
   " ": "Space",
   ArrowLeft: "←",
