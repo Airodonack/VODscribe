@@ -301,7 +301,6 @@ fn a_vod_removed_while_an_edit_uses_it_is_listed_again_by_an_import() {
 /// link"). One removed with its video while an edit uses it, then brought back by a file with no chat,
 /// has its site's chat fetched again.
 #[test]
-#[ignore = "disagreement: an import that adds back a VOD removed with its video answers created false, so its chat is never fetched"]
 fn a_vod_removed_with_its_video_and_brought_back_by_an_import_has_its_chat_fetched_again() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "a1readd0001", "A stream", 60.0);

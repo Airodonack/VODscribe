@@ -737,7 +737,8 @@ impl Db {
     /// Makes `annotations` VOD `source`'s (see the module's comment), with
     /// `chat` as its chat if given, all in one transaction: adding the VOD
     /// if the library doesn't have it (from a site; a file on this computer
-    /// is added first). Returns the VOD, and whether it was added.
+    /// is added first). Returns the VOD, and whether it's new to the library,
+    /// as `add_vod` says it: one removed with its video and added back is.
     pub fn import_annotations(&self, annotations: &Annotations, chat: Option<&[ChatMessage]>) -> Result<(Vod, bool)> {
         let source = &annotations.source;
         if !(source.duration.is_finite() && source.duration > 0.0) {
@@ -755,9 +756,10 @@ impl Db {
             let (vod_id, created) = match found {
                 Some(id) => {
                     // Taken out of the list but kept for clips: listed again.
+                    // Removed with its video: added anew, maybe under another id.
                     let info = db.vod(id)?.context("just found")?.info;
-                    db.add_vod(&info)?;
-                    (id, false)
+                    let (vod, anew) = db.add_vod(&info)?;
+                    (vod.id, anew)
                 }
                 None => {
                     let channel = source.channel.as_deref().map(str::trim);

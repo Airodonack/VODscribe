@@ -23,7 +23,7 @@ use crate::{AppState, CmdResult, emit_vod, err};
 #[derive(Serialize)]
 pub(crate) struct Imported {
     vod: Vod,
-    /// Added to the library by the import.
+    /// New to the library by the import (`Db::import_annotations`).
     created: bool,
 }
 

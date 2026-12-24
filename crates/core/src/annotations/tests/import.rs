@@ -315,6 +315,44 @@ fn an_import_onto_a_vod_the_library_has_keeps_that_vod_and_its_details() {
     assert_eq!(db.vods().unwrap().len(), 1);
 }
 
+/// Decided for 0.7.4: a VOD added back after "Remove and delete the video" is a normal VOD again; `add_vod` ("new
+/// to the library: inserted, or one removed with its video added back with nothing of what it had"). One an import
+/// adds back, an edit using it, is that VOD, added by the import, its chat the one the import brings, or, with
+/// none, to be fetched.
+#[test]
+fn a_vod_removed_with_its_video_is_added_again_by_an_import_with_the_chat_it_brings() {
+    let imports_chat = [message(2.0, "first!")];
+    for (chat, status) in [(None, ChatStatus::Pending), (Some(&imports_chat[..]), ChatStatus::Done)] {
+        let mut db = library();
+        let vod = db.add_vod(&crate::edits::tests::info("abc")).unwrap().0.id;
+        db.set_chat(vod, &[message(5.0, "old")]).unwrap();
+        let edit = db.add_edit("e").unwrap().id;
+        db.add_piece(edit, vod, (1.0, 2.0), "b", None).unwrap();
+        db.remove_entry(vod).unwrap();
+        db.set_gone(vod).unwrap();
+        let (back, created) = db.import_annotations(&file("youtube", "abc"), chat).unwrap();
+        assert_eq!((back.id, back.listed, created), (vod, true, true));
+        assert_eq!(back.chat, status);
+        let texts: Vec<_> = db.chat(vod).unwrap().into_iter().map(|m| m.parts).collect();
+        assert_eq!(texts, chat.unwrap_or_default().iter().map(|m| m.parts.clone()).collect::<Vec<_>>());
+    }
+}
+
+/// `import_annotations` ("adding the VOD if the library doesn't have it") and `add_vod` (one removed and erased,
+/// its row kept for the session, is "added anew rather than listed again empty"): one an import names is added
+/// anew, with what the import brings.
+#[test]
+fn a_vod_removed_and_erased_is_added_anew_by_an_import() {
+    let db = library();
+    let vod = db.add_vod(&crate::edits::tests::info("abc")).unwrap().0.id;
+    db.remove_entry(vod).unwrap();
+    db.set_gone(vod).unwrap();
+    let (new, created) = db.import_annotations(&file("youtube", "abc"), None).unwrap();
+    assert!(new.listed && created);
+    assert_eq!(new.transcribed, Transcribed::All);
+    assert_eq!(db.vods().unwrap().len(), 1, "the erased one's row gone");
+}
+
 /// Unstated: no source says an import is refused while the VOD is transcribed or waits to be (only the
 /// refusal's own words, "stop that first, then import its annotations"). Kept from before as what the app
 /// does, for the owner to decide.
