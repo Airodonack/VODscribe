@@ -41,6 +41,8 @@
     rate,
     fps,
     captionsAvailable,
+    transcribed = false,
+    edit = false,
     captionsOn,
     fullscreen,
     canFullscreen,
@@ -61,6 +63,10 @@
     /** The player's frame rate, for the time by frame. */
     fps: number;
     captionsAvailable: boolean;
+    /** Whether all of it is transcribed: with no captions then, transcribing gives none. */
+    transcribed?: boolean;
+    /** Whether it's an edit's, which has no Transcribe. */
+    edit?: boolean;
     captionsOn: boolean;
     fullscreen: boolean;
     canFullscreen: boolean;
@@ -120,7 +126,11 @@
   const captionsTitle = $derived(
     `${
       !captionsAvailable
-        ? "Transcribe to get captions"
+        ? edit
+          ? "This edit has no captions"
+          : transcribed
+            ? "This VOD has no captions"
+            : "Transcribe to get captions"
         : captionsOn
           ? `Hide captions${keyHint("captions.toggle")}`
           : `Show captions${keyHint("captions.toggle")}`

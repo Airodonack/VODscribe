@@ -61,7 +61,7 @@ export function stays(l: EraseListing): Line[] {
     });
   lines.push(
     {
-      text: "What the video downloader (yt-dlp) kept in your own cache folder before 0.7.4, as other programs may use it",
+      text: "Anything the video downloader (yt-dlp) kept in your own cache folder before 0.7.4, as other programs may use it",
     },
     { text: "VODscribe itself, until you uninstall it" },
   );

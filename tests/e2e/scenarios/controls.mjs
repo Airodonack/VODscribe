@@ -187,7 +187,7 @@ export default {
       10_000,
     );
     if (
-      !home.includes("Search all 1 VOD") ||
+      !home.includes("Search your VOD, or pick it") ||
       (await app.js(`return !!document.querySelector(".home .empty p:not(.keys) kbd")`))
     )
       throw new Error(`with Search keyless, the home page says "${home}"`);

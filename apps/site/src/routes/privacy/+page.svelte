@@ -36,7 +36,7 @@
       after 30 days.
     </li>
     <li>
-      Settings → Help has a "Delete all VODscribe data" button. It deletes your library and what else VODscribe made or
+      Settings › Help has a "Delete all VODscribe data" button. It deletes your library and what else VODscribe made or
       downloaded. It first lists what it leaves, such as the video files you added from your computer and clips other
       apps may be using.
     </li>
@@ -57,7 +57,7 @@
     </li>
     <li>
       <strong>Show the emotes chat types as words, if you turn that on.</strong> Off until you turn on 7TV, BetterTTV or FrankerFaceZ
-      in Settings → Appearance. Then, for a Kick or Twitch VOD's chat, it asks the ones you turned on (7tv.io, api.betterttv.net,
+      in Settings › Appearance. Then, for a Kick or Twitch VOD's chat, it asks the ones you turned on (7tv.io, api.betterttv.net,
       api.frankerfacez.com) which emotes that channel has, by the channel's id (looked up from Twitch, or from kick.com),
       at most once a day per channel. Their images come from those services (cdn.7tv.app, cdn.betterttv.net, cdn.frankerfacez.com)
       and are kept on your computer like the others.
@@ -74,7 +74,7 @@
       and who's speaking) is published for it, naming only the site and the VOD's id there. At every start it also downloads
       from there one small list of every VOD with a VODscription (again only when the list has changed) and checks your library
       against it on your computer; only a VOD that seems to be on it is asked about, the same way. If you choose to use one,
-      it downloads it from there. Turn it off in Settings → Privacy.
+      it downloads it from there. Turn it off in Settings › Privacy.
     </li>
     <li>
       <strong>Show a streamer's card, unless you turn VODscriptions off.</strong> When you click a streamer's name or picture,
@@ -85,7 +85,7 @@
       <strong>Show the pictures of the streamers VODscriptions and cards name, unless you turn it off.</strong> For each,
       it asks img.vodscribe.com, which gets the streamer's site and login and your IP address, and sends the app on to Twitch's
       or Kick's own picture (static-cdn.jtvnw.net, files.kick.com). They're kept only as the app's web view keeps any image.
-      Turn it off in Settings → Privacy, and their initials show instead.
+      Turn it off in Settings › Privacy, and their initials show instead.
     </li>
     <li>
       <strong>Download what it needs to run.</strong> On first run, when you ask, and once it needs one it lacks: the video

@@ -916,6 +916,7 @@
     rate={reading.rate}
     {fps}
     captionsAvailable={cues.length > 0}
+    transcribed={vod.transcribed === "all"}
     captionsOn={prefs.captions}
     {fullscreen}
     canFullscreen
@@ -986,17 +987,16 @@
       </p>
     {/if}
   {:else}
-    <!-- One short line: the note before downloading says why it's a
-         download, and “Open on …” is in the header. -->
+    <!-- Its site has no player the app can show, so its video is downloaded to
+         play (`keepsVideo`). One short line: the note before downloading says
+         why, and “Open on …” is in the header. -->
     <p class="muted note">
       {#if downloading !== undefined || (keepsVideo(vod) && vod.status === "downloading")}
         Downloading the video{downloading ? `, ${Math.round(downloading * 100)}%` : ""}. It plays once it's in.
       {:else if downloadError}
         <span class="error-text">Couldn't download the video: {downloadError}</span> Press Play to try again.
-      {:else if keepsVideo(vod)}
-        Press Play to download the video and watch it here.
       {:else}
-        {site} doesn't offer an embeddable VOD player. Use “Open on {site}” to watch from {formatTime(from)}.
+        Press Play to download the video and watch it here.
       {/if}
     </p>
   {/if}

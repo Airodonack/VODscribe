@@ -129,7 +129,11 @@ export function eventBadge(message: ChatLine, platform: string): string | null {
     case "gift":
       return n ? `Gifted ${n}` : "Gift";
     case "tip":
-      return youtube ? "Super Chat" : n ? `${n} ${platform === "kick" ? "KICKs" : "bits"}` : "Tip";
+      return youtube
+        ? "Super Chat"
+        : n
+          ? `${n} ${platform === "kick" ? "KICK" : "bit"}${message.amount === 1 ? "" : "s"}`
+          : "Tip";
     default:
       return null;
   }

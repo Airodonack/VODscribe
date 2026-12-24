@@ -705,6 +705,10 @@
   let libraryHidden = $state(load(LIBRARY) === "hidden");
   let paneHidden = $state(load(PANE) === "hidden");
   const libraryShown = $derived(library && !libraryHidden);
+  /** Where the home page says the library is. */
+  const inLibrary = $derived(
+    libraryShown ? "on the left" : `in the library, hidden at the left edge${keyHint("view.library")}`,
+  );
   function toggleLibrary() {
     libraryHidden = !libraryHidden;
     // What's picked there isn't Delete's with nothing on screen to say so.
@@ -1144,10 +1148,11 @@
               <div class="empty">
                 <span class="glyph muted"><Icon name={vods.length === 0 ? "film" : "search"} size={28} /></span>
                 {#if vods.length === 0}
-                  <h2>Your library is empty</h2>
+                  <h2>{edits.list.length ? "No VODs in your library" : "Your library is empty"}</h2>
                   <p class="muted">
-                    Paste a link from Kick, Twitch, YouTube or another video site on the left, or drop a video file
-                    here. VODscribe turns what's said into text on your computer, and then you can search every word.
+                    Paste a link from Kick, Twitch, YouTube or another video site {inLibrary}, or drop a video file
+                    here. Transcribe it, and what's said is turned into text on your computer, every word of it
+                    searchable.
                   </p>
                 {:else}
                   <h2>Search every VOD</h2>
@@ -1158,7 +1163,8 @@
                     {:else}
                       Search
                     {/if}
-                    all {vods.length} VOD{vods.length === 1 ? "" : "s"}, or pick one on the left to read its transcript.
+                    {vods.length === 1 ? "your VOD, or pick it" : `all ${vods.length} VODs, or pick one`}
+                    {inLibrary}{libraryShown ? "" : ","} to read its transcript.
                   </p>
                   {#if keyTips.length}
                     <p class="keys muted">

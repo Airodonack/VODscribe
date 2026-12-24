@@ -150,7 +150,7 @@ export default {
         await sleep(3000);
         await app.rowMenu(off.id, "Check for a VODscription");
         const toast = await until("the menu's toast", () => app.toastSays(), 10_000).catch(() => "");
-        if (toast !== "VODscription is turned off in Settings › Privacy.") wrong.push(`the menu's toast: "${toast}"`);
+        if (toast !== "VODscription annotations are turned off in Settings › Privacy.") wrong.push(`the menu's toast: "${toast}"`);
         if (host.requests.length !== before)
           wrong.push(`with the setting off, the file host was asked: ${JSON.stringify(host.requests.slice(before))}`);
         if (await settingTicked(app)) wrong.push("Settings shows asking on after it was turned off");

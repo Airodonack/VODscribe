@@ -125,7 +125,7 @@ class Offers {
   async checkLibrary() {
     try {
       const { asked, found, newer } = await api.checkLibraryAnnotations();
-      if (!asked) return toast.show("VODscription is turned off in Settings › Privacy.");
+      if (!asked) return toast.show("VODscription annotations are turned off in Settings › Privacy.");
       const parts = [found.length && offered("", found.length), newer.length && offered("newer ", newer.length)].filter(
         Boolean,
       );
@@ -149,7 +149,7 @@ class Offers {
     try {
       const { asked, can_have, offer } = await api.checkAnnotations(vod.id);
       if (!can_have) toast.show("VODscription is only for Twitch, YouTube and Kick VODs.");
-      else if (!asked) toast.show("VODscription is turned off in Settings › Privacy.");
+      else if (!asked) toast.show("VODscription annotations are turned off in Settings › Privacy.");
       else if (offer.available !== "available") toast.show("There's no VODscription for this VOD yet.");
       else await this.offer(vod, false);
     } catch (e) {

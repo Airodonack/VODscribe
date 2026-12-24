@@ -179,8 +179,9 @@
   <button class="link" onclick={resetAll} disabled={!anyChanged}>Reset all controls…</button>
   <p class="muted hint note">
     Always the same: Esc cancels, deselects, leaves full screen and closes; Tab moves between buttons; keys typed in a
-    text box are its own; {alt}+↑/↓ moves a row of the library, and Enter or F2 renames a clip; with the mouse, {alt}+drag
-    on the timeline or Clip drags a clip out, and the mouse's back and forward buttons go back and forward.
+    text box are its own; {alt}+↑/↓ moves a row of the library; F2 renames a clip, and Enter opens a picked one in the
+    editor; A adds what's picked to an edit; with the mouse, {alt}+drag on the timeline drags a clip out, as dragging
+    the Clip button does, and the mouse's back and forward buttons go back and forward.
   </p>
 </section>
 

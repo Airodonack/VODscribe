@@ -159,6 +159,8 @@ test("an event message's badge says what it was", () => {
   assert.equal(eventBadge(line("gift", null), "twitch"), "Gift");
   assert.equal(eventBadge(line("tip", 1000), "kick"), "1,000 KICKs");
   assert.equal(eventBadge(line("tip", 100), "twitch"), "100 bits");
+  assert.equal(eventBadge(line("tip", 1), "twitch"), "1 bit");
+  assert.equal(eventBadge(line("tip", 1), "kick"), "1 KICK");
   assert.equal(eventBadge(line("tip", null), "twitch"), "Tip");
   assert.equal(eventBadge(line("tip", 5), "youtube"), "Super Chat");
 });

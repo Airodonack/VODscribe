@@ -979,6 +979,7 @@
     rate={reading.rate}
     {fps}
     captionsAvailable={cues.length > 0}
+    edit
     captionsOn={prefs.captions}
     {fullscreen}
     canFullscreen

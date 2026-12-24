@@ -110,7 +110,7 @@
   const chatWhy = $derived.by(() => {
     const full = vod?.chat_error?.trim() ?? "";
     const why = full.split(": ").at(-1) ?? "";
-    return why.length > 48 ? `${why.slice(0, 47)}…` : why;
+    return why.length > 48 ? `${why.slice(0, 48).replace(/\s+\S*$/, "")}…` : why;
   });
 
   // Which stretch is being transcribed; the whole VOD needs no saying.
@@ -233,7 +233,7 @@
           <!-- What was fetched stays, and Try again carries on from where it stopped. -->
           <span
             class="error-text"
-            title={`${vod.chat_error ?? "The chat fetch failed"}${chatCount > 0 ? `. ${chatCount.toLocaleString("en-US")} message${chatCount === 1 ? "" : "s"} fetched before it stopped; Try again fetches the rest.` : ""}`}
+            title={`${(vod.chat_error ?? "The chat fetch failed").replace(/\.$/, "")}${chatCount > 0 ? `. ${chatCount.toLocaleString("en-US")} message${chatCount === 1 ? "" : "s"} fetched before it stopped; Try again fetches the rest.` : "."}`}
             >{chatCount > 0 ? "Chat stopped partway" : "Couldn't fetch chat"}{chatWhy ? `: ${chatWhy}` : ""}</span
           >
           {@render again(vod.id)}
