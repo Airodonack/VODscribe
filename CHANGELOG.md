@@ -33,6 +33,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Deleting fetched video spares unfinished clips. A clip being made or waiting its turn could fail, for good if its site no longer had the VOD.
   - Clips keep their first chapter. In an edit, clipping or copying from a piece's first frame could leave out the chapter or highlight there.
   - Old edits' hidden jumps become splits. Lines struck out in 0.4 are taken out of the edit, its piece split there, so each part can be moved and trimmed.
+  - Transcripts keep time past missing sound. In a video whose sound starts late or has a part missing, lines and the waveform came early from there on; Transcribe again puts the lines right.
   - Transcript lines no longer vanish mid-transcription. Lines written while the whole transcript was being read could disappear until the next progress step.
   - Search finds Korean, Greek and emoji. In Japanese and Chinese, a word is found only where a run without spaces begins.
   - Search results always show. The list could fail to appear when two matches began in the same transcript line.

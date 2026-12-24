@@ -3,6 +3,7 @@
 //! into the chunks the worker transcribes. A spec each, named as it is said.
 
 use super::*;
+use crate::testkit::{Gate, damage};
 
 /// Every kind of file the app reads decodes through ffmpeg's allowlists
 /// (`tools::ffmpeg_allow`), and a container outside them doesn't, all of
@@ -357,6 +358,114 @@ fn a_chunk_is_cut_in_the_middle_of_the_quietest_frame() {
     assert_eq!(chunks[0].samples.len(), silent + FRAME / 2);
 }
 
+/// `seconds` of black at 30 fps, and a beep a tenth of a second long at each
+/// whole second, through ffmpeg's filter `sound`; None if it can't make it.
+fn beeping(ffmpeg: &Path, path: &Path, seconds: u32, sound: &str) -> Option<()> {
+    let made = std::process::Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=black:s=64x36:r=30:d={seconds}")])
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!("aevalsrc='if(lt(mod(t,1),0.1),0.5*sin(2*PI*440*t),0)':s=48000:d={seconds}"))
+        .args(["-af", sound, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+        .arg(path)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !made {
+        eprintln!("skipped: ffmpeg couldn't make {}", path.display());
+    }
+    made.then_some(())
+}
+
+/// That each of the seconds `wanted` beeps in `path` read from `start` to
+/// `end`, at its own time, and nothing else does.
+fn beeps_at(ffmpeg: &Path, path: &Path, (start, end): (f64, Option<f64>), wanted: impl Iterator<Item = u32>) {
+    let (mut heard, mut quiet) = (Vec::new(), SAMPLE_RATE);
+    for (n, sample) in decoded(ffmpeg, path, start, end).iter().enumerate() {
+        if sample.abs() < 0.06 {
+            quiet += 1;
+            continue;
+        }
+        if quiet > SAMPLE_RATE / 3 {
+            heard.push(start + n as f64 / SAMPLE_RATE as f64);
+        }
+        quiet = 0;
+    }
+    let wanted: Vec<f64> = wanted.map(f64::from).filter(|t| *t >= start && end.is_none_or(|end| *t < end)).collect();
+    let right = heard.len() == wanted.len() && heard.iter().zip(&wanted).all(|(h, w)| (h - w).abs() < 0.09);
+    assert!(right, "{} from {start} to {end:?}: beeps at {heard:.2?}, not {wanted:?}", path.display());
+}
+
+/// Where a file has no sound, at its start (a recording whose sound starts
+/// after its picture) or partway (a part of a download missing), silence is
+/// read, so words and levels after it are at their own times, from the
+/// start and from partway alike (`audio.rs` `decode`: "Where the file has no
+/// sound (it starts late, a part is missing), silence, so each sample is in
+/// its place"). Made with ffmpeg.
+#[test]
+fn sound_that_starts_late_or_has_a_part_missing_is_read_in_its_place() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let dir = crate::TempDir::new("audio-late");
+    for name in ["late.mp4", "late.mkv", "late.ts", "gap.mp4", "gap.mkv", "gap.ts"] {
+        // The first beep is missing, or the fourth.
+        let late = name.starts_with("late");
+        let (sound, missing) = if late { ("atrim=start=0.5", 0) } else { ("aselect='lt(t,2.9)+gte(t,3.9)'", 3) };
+        let path = dir.join(name);
+        if beeping(&ffmpeg, &path, 8, sound).is_none() {
+            continue;
+        }
+        for stretch in [(0.0, None), (3.5, None), (0.0, Some(6.5))] {
+            beeps_at(&ffmpeg, &path, stretch, (0..8).filter(|n| *n != missing));
+        }
+    }
+}
+
+/// An MPEG-TS file is read though ffmpeg can't tell what its picture is, as
+/// none of it is there, or what its sound is, which starts so late that it
+/// isn't where ffmpeg looks: all the sound, in its place where there's a
+/// picture to go by (`local.rs` `can_copy`: "It finds neither where the
+/// stream begins far into the file, and would refuse to start on the other
+/// too"). Made with ffmpeg.
+#[test]
+fn an_mpeg_ts_file_without_its_picture_or_much_of_its_sound_is_read() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let dir = crate::TempDir::new("audio-ts");
+    let whole = dir.join("whole.ts");
+    if beeping(&ffmpeg, &whole, 20, "anull").is_none() {
+        return;
+    }
+    let whole = std::fs::read(whole).unwrap();
+    let path = dir.join("no-picture.ts");
+    std::fs::write(&path, damage::ts_without(&whole, |of, _| of == damage::PICTURE)).unwrap();
+    beeps_at(&ffmpeg, &path, (0.0, None), 0..20);
+    let path = dir.join("late-sound.ts");
+    std::fs::write(&path, damage::ts_without(&whole, |of, time| of == damage::SOUND && time < 9.7)).unwrap();
+    beeps_at(&ffmpeg, &path, (0.0, None), 10..20);
+}
+
+/// One time that's wrong in a damaged file moves none of its sound: the
+/// times after it say that nothing is missing there (`audio.rs` `BELIEVED`:
+/// "in a damaged file one time alone can be wrong, by hours"), and in an
+/// MPEG-TS file, whose times ffmpeg moves on after it, ffmpeg does
+/// (`Sound::has_moved`). Made with ffmpeg.
+#[test]
+fn a_wrong_time_in_a_damaged_file_moves_none_of_its_sound() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let dir = crate::TempDir::new("audio-wrong");
+    type Damage = fn(&[u8], f64, f64) -> Vec<u8>;
+    for (name, damaged) in
+        [("a.flv", damage::flv_with_a_wrong_time as Damage), ("a.ts", damage::ts_with_a_wrong_time as Damage)]
+    {
+        let path = dir.join(name);
+        if beeping(&ffmpeg, &path, 8, "anull").is_none() {
+            continue;
+        }
+        let whole = std::fs::read(&path).unwrap();
+        for by in [1.5, 3.0] {
+            std::fs::write(&path, damaged(&whole, 3.5, by)).unwrap();
+            beeps_at(&ffmpeg, &path, (0.0, None), 0..8);
+        }
+    }
+}
+
 /// What `Sound` makes of `seconds` of an ffmpeg's sound, a hundred samples
 /// each, that says `said`: stretches of sound (true) and silence, in
 /// samples, read `most` at a time; and what else it said.
@@ -472,4 +581,25 @@ fn sound_whose_times_never_come_plays_on() {
     }
     assert_eq!(samples, [0x101; 300]);
     drop(open);
+}
+
+/// A transcription is stopped though its ffmpeg says nothing of the times and
+/// doesn't end (`audio.rs` `decode`: `cancel`).
+#[test]
+fn a_stop_ends_decoding_though_ffmpeg_says_nothing() {
+    let dir = crate::TempDir::new("audio-silent");
+    let gate = Gate::new();
+    let held = gate.clone();
+    let ffmpeg = crate::testkit::tools::fake(dir.join("ffmpeg"), move |run| {
+        run.out_bytes(&[0; 2 * SAMPLE_RATE]);
+        run.hold(&held) as i32
+    });
+    let stop = AtomicBool::new(false);
+    let err = decode(ffmpeg.path(), &dir.join("a.mp4"), 0.0, None, &stop, |_| {
+        gate.reached();
+        stop.store(true, Ordering::Relaxed);
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(crate::is_canceled(&err), "{err:#}");
 }

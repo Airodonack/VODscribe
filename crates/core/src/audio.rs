@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::tools;
+use crate::{local, tools};
 
 pub const SAMPLE_RATE: usize = 16_000;
 
@@ -284,8 +284,10 @@ fn moved(said: &str) -> Option<f64> {
 
 /// Decodes any media file to 16 kHz mono with ffmpeg, from `start` seconds
 /// to `end` (None: its end), streaming samples to `on_samples` so a
-/// multi-hour VOD never has to fit in memory. A stretch of no length (a
-/// transcription stopped as it reached its end, then resumed) has none.
+/// multi-hour VOD never has to fit in memory. Where the file has no sound (it
+/// starts late, a part is missing), silence, so each sample is in its place
+/// (`Sound`). A stretch of no length (a transcription stopped as it reached
+/// its end, then resumed) has none.
 pub fn decode(
     ffmpeg: &Path,
     input: &Path,
@@ -301,7 +303,11 @@ pub fn decode(
         return Ok(());
     }
     let mut cmd = tools::command(ffmpeg);
-    tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO).args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
+    // The picture's decoders too: without them ffmpeg doesn't learn when some
+    // files' picture starts, and takes the sound's start for the file's.
+    let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
+    tools::ffmpeg_allow(&mut cmd, &decoders).args(["-nostdin", "-hide_banner"]);
+    say_times(&mut cmd);
     // A start only when carrying on partway: "-ss 0" makes ffmpeg drop the
     // first second or two of some files (FLV, before its first keyframe).
     if start > 0.0 {
@@ -311,39 +317,31 @@ pub fn decode(
     if let Some(ms) = length {
         cmd.args(["-t", &format!("{:.3}", ms / 1000.0)]);
     }
+    // Left to choose, ffmpeg takes no sound it hasn't found the rate of, as
+    // where that starts far into an MPEG-TS file.
+    let far_in = local::seeks_late(input) && local::sound_beside(ffmpeg, input).is_empty();
     cmd.arg("-i")
         .arg(input)
-        .args(["-vn", "-ac", "1", "-ar", &SAMPLE_RATE.to_string(), "-f", "s16le", "pipe:1"])
+        .args(local::picture_beside(ffmpeg, input))
+        .args(far_in.then_some(["-map", "0:a:0?"]).into_iter().flatten())
+        .args(["-vn", "-af", SAY_TIMES, "-ac", "1", "-ar", &SAMPLE_RATE.to_string(), "-f", "s16le", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = tools::spawn(&mut cmd).context("start ffmpeg")?;
     let _tracked = child.track();
 
-    let stderr_thread = tools::drain(child.stderr.take().unwrap());
-
-    let mut stdout = child.stdout.take().unwrap();
-    let mut buf = vec![0u8; 1 << 16];
-    let mut pending: Option<u8> = None;
-    let mut samples = Vec::with_capacity(buf.len() / 2 + 1);
+    let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let mut sound = Sound::new(stdout, stderr, 1, SAMPLE_RATE as f64, 1 << 15);
+    let mut samples = Vec::new();
     let result = (|| -> Result<()> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(crate::Canceled.into());
             }
-            let n = stdout.read(&mut buf)?;
-            if n == 0 {
-                return Ok(());
-            }
+            let Some(pcm) = sound.read()? else { return Ok(()) };
             samples.clear();
-            let mut bytes = &buf[..n];
-            if let Some(lo) = pending.take() {
-                samples.push(i16::from_le_bytes([lo, bytes[0]]) as f32 / 32768.0);
-                bytes = &bytes[1..];
-            }
-            let (pairs, rest) = bytes.as_chunks::<2>();
-            samples.extend(pairs.iter().map(|p| i16::from_le_bytes(*p) as f32 / 32768.0));
-            pending = rest.first().copied();
+            samples.extend(pcm.iter().map(|s| *s as f32 / 32768.0));
             on_samples(&samples)?;
         }
     })();
@@ -352,10 +350,10 @@ pub fn decode(
         child.kill_tree();
     }
     let status = child.wait()?;
-    let err_text = stderr_thread.join().unwrap_or_default();
     result?;
     if !status.success() {
-        bail!("ffmpeg failed: {}", err_text.trim());
+        sound.finish();
+        bail!("ffmpeg failed: {}", sound.errors().trim());
     }
     Ok(())
 }
