@@ -16,6 +16,8 @@
   // every other page). The account control is the third; until sign-in
   // exists it opens a card saying so.
   const premium = $derived(page.url.pathname === PREMIUM || page.url.pathname.startsWith(`${PREMIUM}/`));
+  /** What a screen reader says of the open section's link: that it's this page, or only that this page is in it. */
+  const currentFor = (href: string) => (page.url.pathname === href ? "page" : "true");
 
   // The card opens under the account button, its right edge on the button's,
   // kept inside the window's 16px gutter.
@@ -30,6 +32,7 @@
 </script>
 
 <div class="shell" class:full>
+  <a class="skip" href="#main">Skip to the page</a>
   <header class="top">
     <a class="brand" href="/">
       <Logo size={28} tile />
@@ -65,8 +68,10 @@
       {#if full && siteBar.pick}
         <button class="open" onclick={siteBar.pick}>Open a file…</button>
       {/if}
-      <a class="section" class:current={!premium} href="/" aria-current={premium ? undefined : "page"}>VODscribe</a>
-      <a class="section" class:current={premium} href={PREMIUM} aria-current={premium ? "page" : undefined}
+      <a class="section" class:current={!premium} href="/" aria-current={premium ? undefined : currentFor("/")}
+        >VODscribe</a
+      >
+      <a class="section" class:current={premium} href={PREMIUM} aria-current={premium ? currentFor(PREMIUM) : undefined}
         >VODscriptions</a
       >
       <!-- No account yet: the button opens a card saying sign-in is coming. -->
@@ -96,6 +101,22 @@
 </div>
 
 <style>
+  /* Tab's first stop, for getting past the header: out of sight until it has the focus. */
+  .skip {
+    position: absolute;
+    z-index: 10;
+    top: 8px;
+    left: 8px;
+    padding: 8px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .skip:not(:focus) {
+    clip-path: inset(50%);
+  }
+
   .top {
     display: flex;
     align-items: center;
@@ -125,16 +146,17 @@
     border-bottom: 1px solid var(--border);
   }
 
-  /* A VOD's page on a phone: its own buttons keep the bar, sliding sideways
-     when Review's are out too. */
-  @media (max-width: 480px) {
-    .shell.full nav {
-      align-self: stretch;
-      min-width: 0;
-      overflow-x: auto;
-      scrollbar-width: none;
-    }
+  /* Where the window is too narrow for a VOD's page's buttons, Review's too,
+     they slide sideways. */
+  .shell.full nav {
+    align-self: stretch;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
 
+  /* On a phone they keep the bar to themselves. */
+  @media (max-width: 480px) {
     .shell.full .section {
       display: none;
     }

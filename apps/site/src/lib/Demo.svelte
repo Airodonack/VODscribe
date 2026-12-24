@@ -108,7 +108,10 @@
   {#if App}
     <App {openVod} {library} {review} {reviewVod} />
   {:else}
-    <div class="loading muted">Loading the demo…</div>
+    <div class="loading muted">
+      <span class="wait">Loading the demo…</span>
+      <noscript>The demo needs JavaScript, which is off in this browser.</noscript>
+    </div>
   {/if}
   {#if tip}
     <div class="tip" role="tooltip" style:left="{tip.x}px" style:top="{tip.y}px">{tip.text}</div>
@@ -162,6 +165,12 @@
     display: grid;
     place-items: center;
     height: 100%;
+  }
+
+  @media (scripting: none) {
+    .wait {
+      display: none;
+    }
   }
 
   /* App-only controls. */

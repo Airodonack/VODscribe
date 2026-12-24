@@ -9,7 +9,7 @@
   );
 </script>
 
-<!-- Afresh for each address: a link from one VOD to another keeps this page. -->
-{#key page.url.href}
+<!-- Afresh for each address: a link from one VOD to another keeps this page. But not for its hash alone, which "Skip to the page" sets. -->
+{#key page.url.pathname + page.url.search}
   <VodView {source} />
 {/key}

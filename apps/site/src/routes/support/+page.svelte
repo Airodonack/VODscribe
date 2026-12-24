@@ -52,7 +52,7 @@
   <meta name="description" content="How to get help with VODscribe, report a problem or suggest an idea." />
 </svelte:head>
 
-<article class="prose">
+<main class="prose" id="main">
   <h1>Support</h1>
 
   <h2>Questions</h2>
@@ -82,7 +82,7 @@
     Report them privately through <a href={SECURITY_REPORT} target="_blank" rel="noopener">GitHub</a>, not by email or
     in a public issue.
   </p>
-</article>
+</main>
 
 <style>
   details {

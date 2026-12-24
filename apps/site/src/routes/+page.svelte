@@ -82,7 +82,7 @@
   <meta name="twitter:card" content="summary_large_image" />
 </svelte:head>
 
-<main>
+<main id="main">
   <section class="hero">
     <h1>From VOD to clip in a minute</h1>
     <p class="lead">

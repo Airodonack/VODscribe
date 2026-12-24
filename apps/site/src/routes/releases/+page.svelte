@@ -116,7 +116,7 @@
   <meta name="description" content="What's new in each version of VODscribe." />
 </svelte:head>
 
-<article class="prose">
+<main class="prose" id="main">
   <h1>Releases</h1>
   <p class="muted">
     What changed in each version, newest first. The app updates itself, but older versions are here if you need one.
@@ -146,7 +146,7 @@
       </details>
     </section>
   {/each}
-</article>
+</main>
 
 <style>
   .prose {

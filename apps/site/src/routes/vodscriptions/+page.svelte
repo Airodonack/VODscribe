@@ -51,7 +51,7 @@
   <meta name="twitter:image" content="https://vodscribe.com/og-vodscriptions.jpg" />
 </svelte:head>
 
-<main>
+<main id="main">
   <section class="hero">
     <!-- The service's mark and name, set as the header sets the app's, at display size. -->
     <h1>

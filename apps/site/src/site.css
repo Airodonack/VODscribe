@@ -40,3 +40,8 @@ a {
 .prose li + li {
   margin-top: 6px;
 }
+/* app.html's line on JavaScript is for the pages made in the browser, empty
+   without it: the others are there to read, and the demo says it itself. */
+body:has(.shell) > noscript {
+  display: none;
+}

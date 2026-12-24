@@ -227,7 +227,7 @@
   ondrop={onDrop}
 />
 
-<main class:dragging class:page={idle}>
+<main id="main" class:dragging class:page={idle}>
   {#if idle}
     <div class="bar">
       <p class="muted small">

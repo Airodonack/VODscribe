@@ -13,7 +13,7 @@
   />
 </svelte:head>
 
-<article class="prose">
+<main class="prose" id="main">
   <h1>Privacy</h1>
   <p class="muted">Last updated December 24, 2026</p>
 
@@ -121,4 +121,4 @@
     Email <a href={HELP_MAILTO}>{SUPPORT_EMAIL}</a> about your data or to have it removed, or open an issue on
     <a href={ISSUES} target="_blank" rel="noopener">GitHub</a>.
   </p>
-</article>
+</main>
