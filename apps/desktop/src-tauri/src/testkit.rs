@@ -33,6 +33,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -1690,6 +1691,8 @@ pub(crate) fn near(a: f64, b: f64) -> bool {
 #[derive(Default)]
 pub(crate) struct Desktop {
     shown: Mutex<Vec<PathBuf>>,
+    /// The thread that asked for the last one.
+    shown_on: Mutex<Option<ThreadId>>,
     opened: Mutex<Vec<PathBuf>>,
 }
 
@@ -1699,6 +1702,11 @@ impl Desktop {
         self.shown.lock().unwrap().clone()
     }
 
+    /// The thread the last one was asked for on.
+    pub(crate) fn shown_on(&self) -> Option<ThreadId> {
+        *self.shown_on.lock().unwrap()
+    }
+
     /// The files, folders and links opened, in order.
     pub(crate) fn opened(&self) -> Vec<PathBuf> {
         self.opened.lock().unwrap().clone()
@@ -1706,6 +1714,7 @@ impl Desktop {
 
     pub(crate) fn reveal(&self, path: &Path) -> CmdResult<()> {
         self.shown.lock().unwrap().push(path.into());
+        *self.shown_on.lock().unwrap() = Some(std::thread::current().id());
         Ok(())
     }
 

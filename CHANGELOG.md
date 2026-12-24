@@ -399,6 +399,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Stopping a transcription no longer freezes VODscribe. It could freeze while another VOD was being removed.
   - Source builds say where updates are. Check for updates said a copy built from source didn't come from a package, even where one had installed it.
   - Links that can't open say so. With no browser to open it in, a click on one did nothing; its address now shows.
+  - Showing the library doesn't freeze VODscribe. When your library couldn't be opened, a slow file manager on Linux held up the window.
   - Settings says when updates are checked. VODscribe looks at every start as well as once a day, which Settings and the privacy page left out.
   - Settings names everything VODscribe asks for. It left out streamers' cards and emotes, and the privacy page the cards.
   - Cut clips always reach their paste. Pasted while other clips were being made, one could be lost for good if its site no longer had the VOD.

@@ -379,6 +379,21 @@ fn a_library_left_closed_still_says_where_updates_come_from() {
     assert_eq!(app.invoke("updates_from", json!({})).unwrap(), json!("the AUR"));
 }
 
+/// The library's file is shown in the file manager (recovery.rs
+/// `show_library`), asked for off the window's thread, the one a command
+/// that isn't async runs on: a file manager slow to answer held the window
+/// still.
+#[test]
+fn a_library_left_closed_is_shown_without_holding_the_window() {
+    let folder = quit_with_a_vod();
+    let library = folder.paths().db();
+    vodscribe_core::testkit::newer_only(&library, SOMEDAY);
+    let app = TestApp::on(folder);
+    app.invoke("show_library", json!({})).unwrap();
+    assert_eq!(app.desktop().shown(), [library]);
+    assert_ne!(app.desktop().shown_on(), Some(std::thread::current().id()), "the window waits for it");
+}
+
 /// A library a newer version changed and didn't mark opens "as it is"
 /// (crates/core newer.rs), as one of this version's does, what's left in its
 /// folders tidied.

@@ -121,7 +121,7 @@ pub(crate) fn newer_library(problem: State<'_, Problem>) -> Option<Refused> {
 
 /// Shows the library's file in the file manager.
 #[tauri::command]
-pub(crate) fn show_library(app: AppHandle, problem: State<'_, Problem>) -> crate::CmdResult<()> {
+pub(crate) async fn show_library(app: AppHandle, problem: State<'_, Problem>) -> crate::CmdResult<()> {
     let shown =
         if problem.db.is_file() { problem.db.clone() } else { problem.db.parent().unwrap_or(&problem.db).into() };
     crate::system::reveal(&app, &shown)
