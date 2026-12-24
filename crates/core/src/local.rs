@@ -257,13 +257,40 @@ fn exact_rate(shown: f64) -> f64 {
     if shown.fract() != 0.0 && (shown - ntsc).abs() < 0.006 { ntsc } else { shown }
 }
 
+/// How far before the time asked an MPEG-TS file's picture is read from.
+/// ffmpeg seeks in one (it has no index) to the packet nearest the time,
+/// keyframe or not, and its decoder then waits for the next keyframe: the
+/// first frame out was the next keyframe's, up to a GOP after the time (a
+/// paused seek showed a frame from later, and steps within the GOP stood
+/// still on it). Read from here, a keyframe before the time is reached
+/// where keyframes are this close or closer: two seconds for Twitch's and
+/// most streams', a little over four for OBS's default at 60 fps. It costs
+/// up to this much more decoding at each seek, in those files only.
+pub const SEEK_BACK: f64 = 5.0;
+
+/// Whether ffmpeg's seek in `path` can land after a keyframe it should
+/// have started from: MPEG-TS, the one format the app takes without an
+/// index of its keyframes (`SEEK_BACK`).
+pub fn seeks_late(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ts"))
+}
+
 /// The frame showing at `time` seconds into `path`, as a JPEG `width` pixels wide.
 pub fn frame(ffmpeg: &Path, path: &Path, time: f64, width: u32) -> Result<Vec<u8>> {
+    let time = time.max(0.0);
+    // An MPEG-TS file is read from further back and the frames before `time`
+    // dropped (a millisecond's leeway, for a time on a frame's own): see
+    // `SEEK_BACK`.
+    let seek = if seeks_late(path) { (time - SEEK_BACK).max(0.0) } else { time };
+    let mut filters = format!("scale={width}:-2");
+    if seek < time {
+        filters = format!("trim=start={:.6},setpts=PTS-STARTPTS,{filters}", (time - seek - 1e-3).max(0.0));
+    }
     let mut cmd = tools::command(ffmpeg);
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", &format!("{:.3}", time.max(0.0)), "-i"])
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", &format!("{seek:.3}"), "-i"])
         .arg(path)
-        .args(["-frames:v", "1", "-vf", &format!("scale={width}:-2"), "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
+        .args(["-frames:v", "1", "-vf", &filters, "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
         .stdin(Stdio::null());
     let out = tools::output(&mut cmd).context("run ffmpeg")?;
     if !out.status.success() || out.stdout.is_empty() {

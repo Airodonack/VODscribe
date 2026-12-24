@@ -21,6 +21,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use vodscribe_core::local;
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::decode::{self, Frame};
 use vodscribe_player::storyboard;
@@ -510,6 +511,41 @@ fn a_long_gop_screen_recording() {
 fn a_long_gop_in_mpeg_ts() {
     let Some(path) = file_or_skip(Kind::LongGopTs) else { return };
     plays_as_it_should(&path, &Want::constant((256, 144), 60.0, 20.0, 5.0), 7.3);
+}
+
+/// That the picture of `path` at frame `n`'s time, `n / fps`, is that frame:
+/// its bars say the time (core local.rs `frame`: "The frame showing at `time`
+/// seconds into `path`").
+fn pictured_at(path: &Path, fps: f64, n: u32) {
+    let time = n as f64 / fps;
+    let jpeg = local::frame(ffmpeg(), path, time, 256).unwrap();
+    let said = said(&grey(&jpeg, 256, 144), 256, 144, Bars::Across);
+    let name = path.file_name().unwrap().to_string_lossy();
+    assert!((said - time).abs() < 1e-3, "{name}: the picture of frame {n}, at {time:.4} s, is of {said:.4} s");
+}
+
+/// The picture shown while a stretch of an MPEG-TS file is dragged is the
+/// frame at the time asked, as the player shows it, not the next keyframe's
+/// (core local.rs `SEEK_BACK`: "Read from here, a keyframe before the time
+/// is reached").
+#[test]
+fn a_picture_from_mpeg_ts_is_the_frame_at_its_time() {
+    let Some(path) = file_or_skip(Kind::LongGopTs) else { return };
+    // The first, on a keyframe (5 s), between them, within `SEEK_BACK` of
+    // the start and further in, and the last.
+    for n in [0, 120, 300, 438, 723, 1199] {
+        pictured_at(&path, 60.0, n);
+    }
+}
+
+/// So it is with B-frames, whose packets aren't in the order they show, up
+/// to the last one (core local.rs `frame`).
+#[test]
+fn a_picture_from_mpeg_ts_with_b_frames_is_the_frame_at_its_time() {
+    let Some(path) = file_or_skip(Kind::BFramesTs) else { return };
+    for n in [0, 1, 2, 5, 30, 44, 61, 88, 89] {
+        pictured_at(&path, 30.0, n);
+    }
 }
 
 /// A variable-rate MP4 plays at the rate the probe reads, its average

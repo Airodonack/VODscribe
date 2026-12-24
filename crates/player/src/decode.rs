@@ -15,6 +15,7 @@ use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, bail};
 use vodscribe_core::local::{self, Colour, Matrix, Picture};
+pub(crate) use vodscribe_core::local::{SEEK_BACK, seeks_late};
 use vodscribe_core::tools;
 
 /// A file's picture, sound and length, as ffmpeg reads it.
@@ -244,24 +245,6 @@ pub fn within(width: u32, height: u32, max: u32) -> (u32, u32) {
     let k = max as f64 / width.max(height) as f64;
     let side = |n: u32| (((n as f64 * k / 2.0).round() as u32) * 2).clamp(2, max);
     (side(width), side(height))
-}
-
-/// How far before the time asked an MPEG-TS file's picture is read from.
-/// ffmpeg seeks in one (it has no index) to the packet nearest the time,
-/// keyframe or not, and its decoder then waits for the next keyframe: the
-/// first frame out was the next keyframe's, up to a GOP after the time (a
-/// paused seek showed a frame from later, and steps within the GOP stood
-/// still on it). Read from here, a keyframe before the time is reached
-/// where keyframes are this close or closer: two seconds for Twitch's and
-/// most streams', a little over four for OBS's default at 60 fps. It costs
-/// up to this much more decoding at each seek, in those files only.
-pub(crate) const SEEK_BACK: f64 = 5.0;
-
-/// Whether ffmpeg's seek in `path` can land after a keyframe it should
-/// have started from: MPEG-TS, the one format the app takes without an
-/// index of its keyframes (`SEEK_BACK`).
-pub(crate) fn seeks_late(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ts"))
 }
 
 /// A file's frames, decoded by `ffmpeg`.
