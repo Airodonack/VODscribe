@@ -28,6 +28,10 @@ def set_metadata(path: Path, meta: dict, source: Path | None = None) -> None:
         prop = model.metadata_props.add()
         prop.key, prop.value = key, str(value)
     external = path.stem == "encoder"
+    if external:
+        # onnx adds to a weights file that's there, and an earlier run's would
+        # stay in it, unused. `model` has its own in memory.
+        path.with_name("encoder.weights").unlink(missing_ok=True)
     onnx.save(
         model,
         str(path),
