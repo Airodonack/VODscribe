@@ -439,6 +439,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Dropped links with spaces come whole. On Linux, one with a space written as %20 was cut off there, and not found.
   - Drags from closing apps are safe. On Linux, an app that closed as its file was dropped on VODscribe closed VODscribe too.
   - Play and transcription share one download. On sites without their own player, the video comes down once.
+  - Unplayable videos download only once. On sites without their own player, one in a format your computer can't play came down twice before VODscribe said so.
   - Changing quality starts a download over. A video partway in when its Storage quality changed, and carried on after, could come out broken.
   - Cut-off downloads aren't taken as whole. Where a site or the connection failed partway, or a stopped download carried on, a VOD could end up transcribed or kept with parts missing.
   - Fetched video isn't left cut short. Where a site or the connection failed partway, a stretch fetched for a clip or an edit could end black, or skip a piece and run early from there.

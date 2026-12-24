@@ -423,6 +423,58 @@ fn a_video_in_a_format_this_computer_does_not_play_is_not_kept_and_says_why() {
     assert!(!has_files(&app, vod.id), "its download left behind");
 }
 
+/// A site without its own player whose video comes, as a section of all of
+/// it, in a format this computer doesn't play: the page is told so once it's
+/// in, and it isn't downloaded whole after, to come in the same one (videos.rs
+/// `download`: "Whole, it would come in the same format again"). Nothing of it
+/// is kept: the next tidying takes its section, however new it is.
+#[test]
+fn a_sites_video_in_a_format_this_computer_does_not_play_is_downloaded_once() {
+    let app = TestApp::new();
+    let vod = a_rumble_vod(&app, "r1");
+    let playable = json!({ "video": [["vp9", "opus"]], "audio": ["opus"] });
+    app.invoke("set_playable", json!({ "playable": playable })).unwrap();
+    keep(&app, vod.id).unwrap();
+    let ended = over(&app, vod.id);
+    let error = ended["error"].as_str().expect("no error told");
+    assert!(error.contains("doesn't play here (h264"), "{error}");
+    let told = progress_of(&app, vod.id);
+    let whole = |p: &&Value| p["progress"].is_number() && p["streamed"] == false;
+    assert_eq!(told.iter().find(whole), None, "downloaded again, whole");
+    assert!(!app.db().vod(vod.id).unwrap().unwrap().media);
+    assert!(!has_files(&app, vod.id), "its download left behind");
+    let hour = std::time::Duration::from_secs(3600);
+    let gone = vodscribe_core::footage::tidy(&app.paths().source_footage(), hour, u64::MAX, |_| false);
+    assert_eq!(gone.len(), 1, "its section stays");
+}
+
+/// Play on such a VOD while an edit's footage of all of it downloads leaves
+/// that footage to the edit, and has the video downloaded whole, in a format
+/// chosen to play here (videos.rs `stream_then_keep`: "Downloaded for an edit
+/// or a clip, whose formats aren't chosen to play here: whole, it may come in
+/// another").
+#[test]
+fn a_section_an_edit_downloaded_stays_its_own_though_it_does_not_play_here() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_rumble_vod(&app, "r1");
+    let playable = json!({ "video": [["vp9", "opus"]], "audio": ["opus"] });
+    app.invoke("set_playable", json!({ "playable": playable })).unwrap();
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    let edit = app.edit_of(&[(vod.id, 0.0, 60.0)]);
+    app.invoke("player_open_edit", json!({ "id": edit, "at": 0.0, "play": false })).unwrap();
+    begun.reached();
+    keep(&app, vod.id).unwrap();
+    eventually("its download begun", || app.state().videos.0.snapshot().0.is_some());
+    begun.open();
+    assert!(over(&app, vod.id)["error"].is_string(), "no error told");
+    let told = progress_of(&app, vod.id);
+    assert!(told.iter().any(|p| p["progress"].is_number() && p["streamed"] == false), "not tried whole: {told:?}");
+    let sections = vodscribe_core::footage::sections(&app.paths().source_footage(), vod.id);
+    assert_eq!(sections.len(), 1, "the edit's footage went");
+}
+
 /// A download the site refuses keeps nothing, and the page is told why
 /// (videos.rs `VideoProgress`: "`error` is set if it failed").
 #[test]

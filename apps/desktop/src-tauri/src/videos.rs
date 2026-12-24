@@ -23,7 +23,7 @@ use tauri::{Manager, State};
 use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Db, Vod};
 use vodscribe_core::looks::{self, Seen};
-use vodscribe_core::playable::Playable;
+use vodscribe_core::playable::{Playable, Streams};
 use vodscribe_core::settings::Settings;
 use vodscribe_core::stretches::Stretch;
 use vodscribe_core::{Paths, fetch, local, pipeline, tools};
@@ -318,7 +318,8 @@ fn download(app: &AppHandle, id: i64, height: u32, stop: &AtomicBool) -> Result<
         };
         match stream_then_keep(app, &vod, duration, height, stop, &report) {
             Ok(()) => return Ok(()),
-            Err(e) if vodscribe_core::is_canceled(&e) => return Err(e),
+            // (Whole, it would come in the same format again.)
+            Err(e) if vodscribe_core::is_canceled(&e) || e.is::<Unplayable>() => return Err(e),
             Err(e) => {
                 eprintln!("VOD {id}: its video didn't come as a section, so it downloads whole: {e:#}");
                 // It plays only once it's in now: the page says how far, from the start.
@@ -329,6 +330,22 @@ fn download(app: &AppHandle, id: i64, height: u32, stop: &AtomicBool) -> Result<
     }
     download_whole(app, &vod, height, (&yt_dlp, &ffmpeg), stop)
 }
+
+/// The error of a video that came in a format that doesn't play here, with
+/// what it came in.
+#[derive(Debug)]
+struct Unplayable(Streams);
+
+impl std::fmt::Display for Unplayable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let named =
+            [self.0.video.as_ref().map(|v| format!("{v} video")), self.0.audio.as_ref().map(|a| format!("{a} sound"))];
+        let named = named.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        write!(f, "This video came in a format that doesn't play here ({named}).")
+    }
+}
+
+impl std::error::Error for Unplayable {}
 
 /// Downloads all of VOD `vod`'s video with `yt_dlp`, at most `height` tall,
 /// resuming any part already there of that height
@@ -369,12 +386,7 @@ fn download_whole(
     let streams = local::codecs(ffmpeg, &file)?;
     if !playable.plays(&streams) {
         let _ = std::fs::remove_file(&file);
-        let named = [
-            streams.video.as_ref().map(|v| format!("{v} video")),
-            streams.audio.as_ref().map(|a| format!("{a} sound")),
-        ];
-        let named = named.into_iter().flatten().collect::<Vec<_>>().join(", ");
-        anyhow::bail!("This video came in a format that doesn't play here ({named}).");
+        return Err(Unplayable(streams).into());
     }
     lengthen(&state.db, ffmpeg, id, &file)?;
     record(&state.db, &state.videos, paths, id, &file, stop)?;
@@ -389,8 +401,9 @@ fn download_whole(
 /// into an MP4 kept as its video (`clips::remux`), which the player
 /// waiting on it plays from then on. Fails, with nothing kept, where the
 /// site's streams can't be read in sections, or a clip has all of it, so no
-/// section comes. The footage queue downloads
-/// one section at a time: an edit's footage waits behind it meanwhile.
+/// section comes, or it came in a format that doesn't play here
+/// (`Unplayable`). The footage queue downloads one section at a time: an
+/// edit's footage waits behind it meanwhile.
 fn stream_then_keep(
     app: &AppHandle,
     vod: &Vod,
@@ -406,7 +419,9 @@ fn stream_then_keep(
     let selector = playable.selector(height);
     // The section stays till it's kept as the VOD's video.
     let _using = crate::footage::using(app, vod.id);
-    crate::footage::ensure_as(app, vod.id, (0.0, duration), Some(&selector), false, stop, &|p| report(p * 0.95))?;
+    let report_section = |p: f64| report(p * 0.95);
+    let chosen =
+        crate::footage::ensure_as(app, vod.id, (0.0, duration), Some(&selector), false, stop, &report_section)?;
     let section = {
         let db = state.db.lock().unwrap();
         let section = crate::footage::find(app, &db, vod.id, 0.0, duration).context("Its video didn't download.")?;
@@ -421,7 +436,15 @@ fn stream_then_keep(
     };
     let streams = local::codecs(&ffmpeg, &section.path)?;
     if !playable.plays(&streams) {
-        anyhow::bail!("its section came in a format that doesn't play here ({streams:?})");
+        // Downloaded for an edit or a clip, whose formats aren't chosen to
+        // play here: whole, it may come in another.
+        if !chosen {
+            anyhow::bail!("its section is in a format that doesn't play here ({streams:?})");
+        }
+        // The next tidying deletes it, unless an edit uses it by now, which
+        // plays any format.
+        vodscribe_core::footage::used_at(&section.path, std::time::UNIX_EPOCH);
+        return Err(Unplayable(streams).into());
     }
     let out = paths.source_video_part(vod.id, height, "mp4");
     vodscribe_core::clips::remux(&ffmpeg, &section.path, &out, duration, stop, |p| report(0.95 + p * 0.05))?;

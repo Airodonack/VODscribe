@@ -721,7 +721,7 @@ pub(crate) fn ensure(
     stop: &AtomicBool,
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<()> {
-    ensure_as(app, vod_id, (start, end), None, false, stop, progress)
+    ensure_as(app, vod_id, (start, end), None, false, stop, progress).map(|_| ())
 }
 
 /// `ensure`, but behind another download it waits only till its footage is
@@ -736,7 +736,7 @@ pub(crate) fn ensure_once_in(
     stop: &AtomicBool,
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<()> {
-    ensure_as(app, vod_id, (start, end), None, true, stop, progress)
+    ensure_as(app, vod_id, (start, end), None, true, stop, progress).map(|_| ())
 }
 
 /// The footage of all of VOD `vod_id` (`duration` long, as its site says)
@@ -750,7 +750,9 @@ pub(crate) fn whole_timeline(app: &AppHandle, db: &Db, vod_id: i64, duration: f6
 
 /// `ensure`, the section's formats chosen by `selector` (yt-dlp's format
 /// selection; None: the Storage height's, `clips::selector`), or in already
-/// of another downloading if `once_in` (`ensure_once_in`).
+/// of another downloading if `once_in` (`ensure_once_in`). Whether it was
+/// downloaded by this, and so has formats of `selector`: not where it was
+/// here, or came with another download meanwhile.
 pub(crate) fn ensure_as(
     app: &AppHandle,
     vod_id: i64,
@@ -759,11 +761,11 @@ pub(crate) fn ensure_as(
     once_in: bool,
     stop: &AtomicBool,
     progress: &(dyn Fn(f64) + Sync),
-) -> Result<()> {
+) -> Result<bool> {
     let state = app.state::<AppState>();
     // On the disk already, it waits for no download: another VOD's can take hours.
     if footage::find(&state.db.lock().unwrap(), &dir(app), vod_id, start, end)?.is_some() {
-        return Ok(());
+        return Ok(false);
     }
     // Behind another download (the queue's, for an edit playing), stoppable.
     let _one = loop {
@@ -776,7 +778,7 @@ pub(crate) fn ensure_as(
             Err(std::sync::TryLockError::WouldBlock)
                 if once_in && state.footage.coming(vod_id, start, end).is_some() =>
             {
-                return Ok(());
+                return Ok(false);
             }
             Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
         }
@@ -784,7 +786,7 @@ pub(crate) fn ensure_as(
     let vod = {
         let db = state.db.lock().unwrap();
         if find(app, &db, vod_id, start, end).is_some() {
-            return Ok(());
+            return Ok(false);
         }
         db.vod(vod_id)?.context("That VOD is gone.")?
     };
@@ -897,7 +899,7 @@ pub(crate) fn ensure_as(
             std::fs::rename(&part, &out)?;
             // Used now, for tidying.
             footage::touch(&out);
-            anyhow::Ok(())
+            anyhow::Ok(true)
         })();
         done.store(true, Ordering::Relaxed);
         result
