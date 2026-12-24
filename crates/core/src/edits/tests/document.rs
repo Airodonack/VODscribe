@@ -1949,6 +1949,46 @@ fn several_things_dropped_at_one_place_keep_their_order() {
     assert_eq!(stretches(&db, other), [(100.0, 101.0), (10.5, 11.0), (20.0, 20.5), (200.0, 201.0)]);
 }
 
+/// An imported highlight in an edit moves whole, also to another VOD's piece
+/// (edits.rs `Db::move_mark_to`: "a highlight whole").
+#[test]
+fn an_edits_imported_highlight_moves_whole() {
+    let (db, vod, edit) = with_edit();
+    let other = db.add_vod(&info("y")).unwrap().0.id;
+    let detail = crate::db::MarkDetail { end: Some(130.0), ..Default::default() };
+    let mark = db.insert_mark_with(edit, vod, "highlight", Flicks::from_seconds(100.0), None, &detail).unwrap();
+    assert!(db.move_mark_to(mark, other, 500.0).unwrap());
+    let marks = db.clip_marks(edit).unwrap();
+    let moved = &marks[0].1;
+    assert_eq!((moved.vod_id, moved.at.seconds(), moved.detail.end), (other, 500.0, Some(530.0)));
+}
+
+/// An imported highlight moved in an edit stops where its end meets its VOD's,
+/// ten minutes long, but not before the piece it's moved into, where it
+/// wouldn't show (edits.rs `Db::move_mark_to`: "No earlier than what plays it
+/// there begins"). It's half a minute long all along.
+#[test]
+fn an_edits_highlight_stops_at_its_vods_end_and_stays_in_the_edit() {
+    for (into, to, stops) in [((500.0, 600.0), 590.0, 570.0), ((590.0, 600.0), 595.0, 590.0)] {
+        let (db, vod, edit) = with_edit();
+        db.add_piece(edit, vod, (100.0, 200.0), "a", None).unwrap();
+        db.add_piece(edit, vod, into, "b", None).unwrap();
+        let detail = crate::db::MarkDetail { end: Some(130.0), ..Default::default() };
+        let mark = db.insert_mark_with(edit, vod, "highlight", Flicks::from_seconds(100.0), None, &detail).unwrap();
+        let before = db.edit_state(edit).unwrap().unwrap();
+        for to in [to, to + 1.0] {
+            assert!(db.move_mark_to(mark, vod, to).unwrap());
+            let marks = db.clip_marks(edit).unwrap();
+            assert_eq!((marks[0].1.at.seconds(), marks[0].1.detail.end), (stops, Some(stops + 30.0)), "moved to {to}");
+            let shown = place_marks(&db.edit_pieces(edit).unwrap(), &marks);
+            assert_eq!(shown.iter().map(|m| m.start).collect::<Vec<_>>(), [100.0 + stops - into.0], "moved to {to}");
+        }
+        db.restore_edit(edit, &before).unwrap();
+        let marks = db.clip_marks(edit).unwrap();
+        assert_eq!((marks[0].1.at.seconds(), marks[0].1.detail.end), (100.0, Some(130.0)), "undone");
+    }
+}
+
 /// Moving a mark that's gone says so (edits.rs `Db::move_mark_to`: "false if
 /// it's gone").
 #[test]

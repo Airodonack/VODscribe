@@ -3,7 +3,7 @@
 // annotations keep your own changes.").
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BOTH, changed, isImported, shownMarks, sourceOf } from "./markSources.ts";
+import { BOTH, changed, isImported, movedTo, shownMarks, sourceOf } from "./markSources.ts";
 
 /** @type {{ id: number; kind: "cut" | "chapter" | "highlight"; source?: string; text?: string; start?: number }[]} */
 const marks = [
@@ -59,6 +59,42 @@ test("an imported mark the user renames or moves is theirs: shown by Your marks 
 test("a mark of the user's own, or the visitor's, stays as it is when changed", () => {
   assert.deepEqual(changed(marks[2], { start: 9 }), { id: 3, kind: "highlight", source: "user", start: 9 });
   assert.deepEqual(changed(marks[4], { text: "x" }), { id: 5, kind: "chapter", text: "x" });
+});
+
+/** markSources.ts `movedTo` ("it stops where its end meets that of its timeline", "One past that already goes no further on"). */
+test("a highlight moved against the end stops there, as long as it was", () => {
+  const laugh = { id: 6, kind: "highlight", source: "user", start: 100, end: 130 };
+  const to = (/** @type {number} */ start, /** @type {number} */ length, mark = laugh) => {
+    const { start: at, end } = movedTo(mark, start, length);
+    return [at, end];
+  };
+  assert.deepEqual(to(169, 200), [169, 199]);
+  assert.deepEqual(to(180, 200), [170, 200]);
+  assert.deepEqual(to(200, 200), [170, 200]);
+  assert.deepEqual(to(500, 0), [500, 530], "a timeline whose length isn't known has no end");
+  const past = { ...laugh, start: 190, end: 220 };
+  assert.deepEqual(
+    [to(195, 200, past), to(189, 200, past)],
+    [
+      [190, 220],
+      [189, 219],
+    ],
+  );
+});
+
+/** markSources.ts `movedTo` ("An end that isn't after its start stays where it is"): 0.7.3 left one behind. */
+test("a highlight past its own end is mended by moving it back before it", () => {
+  const left = { id: 6, kind: "highlight", source: "user", start: 100, end: 90 };
+  assert.deepEqual(movedTo(left, 110, 200), { ...left, start: 110 });
+  assert.deepEqual(movedTo(left, 60, 200), { ...left, start: 60 });
+});
+
+/** markSources.ts `movedTo` ("a highlight whole, its end as far after it as it was"). */
+test("a highlight moved keeps its length, and a mark without an end gets none", () => {
+  const laugh = { id: 6, kind: "highlight", source: "annotations", start: 100, end: 130 };
+  assert.deepEqual(movedTo(laugh, 90), { ...laugh, source: "user", start: 90, end: 120 });
+  assert.deepEqual(movedTo({ ...laugh, end: null }, 90), { ...laugh, source: "user", start: 90, end: null });
+  assert.deepEqual(movedTo({ ...marks[4], start: 5 }, 9), { id: 5, kind: "chapter", start: 9 });
 });
 
 /** markSources.ts `changed` (the mark is returned changed, the one given left as it was). */

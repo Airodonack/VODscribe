@@ -6,7 +6,7 @@ import * as backend from "./backend";
 import { storedId } from "./annotated";
 import { annotated } from "./annotations";
 import type { Mark as PageMark, SearchFilter } from "desktop/lib/api.ts";
-import { changed } from "desktop/lib/markSources.ts";
+import { changed, movedTo } from "desktop/lib/markSources.ts";
 import { cardId } from "desktop/lib/annotations.ts";
 
 type Args = Record<string, unknown>;
@@ -186,7 +186,7 @@ const commands: Record<string, (args: Args) => unknown> = {
   // An imported mark changed is the visitor's, as the app keeps it (crates/core db.rs `move_mark`).
   move_mark: ({ id, time }) => {
     const mark = marks.find((m) => m.id === id);
-    if (mark) Object.assign(mark, changed(mark, { start: time as number }));
+    if (mark) Object.assign(mark, movedTo(mark, time as number));
   },
   set_mark_text: ({ id, text }) => {
     const mark = marks.find((m) => m.id === id);

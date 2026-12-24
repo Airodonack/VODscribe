@@ -31,6 +31,19 @@ export function changed<M extends Pick<Mark, "source">>(mark: M, change: Partial
   return { ...mark, ...change, ...(isImported(mark) ? { source: "user" } : {}) };
 }
 
+/**
+ * `mark` moved to `start` by the user (`changed`), a highlight whole, its end as far after it as it was: it stops
+ * where its end meets that of its timeline, `length` seconds long (0: not known). One past that already goes no
+ * further on. An end that isn't after its start stays where it is. As the library puts it (crates/core db.rs
+ * `put_mark_at`).
+ */
+export function movedTo<M extends Pick<Mark, "source" | "start" | "end">>(mark: M, start: number, length = 0): M {
+  if (mark.end == null || mark.end <= mark.start) return changed(mark, { start } as Partial<M>);
+  const lasts = mark.end - mark.start;
+  const to = length > 0 ? Math.min(start, Math.max(length - lasts, mark.start)) : start;
+  return changed(mark, { start: to, end: to + lasts } as Partial<M>);
+}
+
 /** The marks of `marks` shown, in their order. */
 export function shownMarks<M extends Pick<Mark, "kind" | "source">>(marks: M[], shown: MarkSources): M[] {
   if (shown.user && shown.imported) return marks;

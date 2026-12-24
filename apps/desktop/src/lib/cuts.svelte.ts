@@ -16,7 +16,7 @@ import { DEFAULT_FPS, frameStart, inFrame, nudge } from "./media";
 import { is } from "./keys.svelte";
 import { inOut, isEscape, markFramesOf } from "./playerKeys";
 import { clearsMark, clearsStretch, snippets, stretchMade } from "./selection.svelte";
-import { changed, shownMarks, sourceOf, type MarkSources } from "./markSources";
+import { changed, movedTo, shownMarks, sourceOf, type MarkSources } from "./markSources";
 import { layers } from "./layers.svelte";
 import { toast } from "./toasts.svelte";
 
@@ -409,10 +409,22 @@ class Cuts {
     if (!this.at(time, this.fps)) await this.toggle(time, this.fps, false);
   }
 
-  /** Moves mark `id` to `time`; `held`, by a key held down since the move before, undone as one with it. */
-  move(id: number, time: number, held = false) {
-    this.all = this.#sorted(this.all.map((m) => (m.id === id ? changed(m, { start: time }) : m)));
-    this.#save(api.moveMark(id, time, held));
+  /** `mark` as it would be, moved to `time`: a highlight stops where its end meets the VOD's (`movedTo`). In an
+   *  edit, whose VODs may go on past what it plays, the app says where: news of it follows each change. */
+  moved(mark: Mark, time: number): Mark {
+    return movedTo(mark, time, this.doc?.kind === "vod" ? this.length : 0);
+  }
+
+  /** Moves mark `id` to `time`, or as near as it goes (`moved`); returns where it is now. One stopped where it
+   *  was already is no change. `held`, by a key held down since the move before, undone as one with it. */
+  move(id: number, time: number, held = false): number {
+    const mark = this.all.find((m) => m.id === id);
+    const moved = mark && this.moved(mark, time);
+    if (moved && moved.start === mark.start && moved.start !== time) return moved.start;
+    if (moved) this.all = this.#sorted(this.all.map((m) => (m.id === id ? moved : m)));
+    const to = moved?.start ?? time;
+    this.#save(api.moveMark(id, to, held));
+    return to;
   }
 
   /** Moves the selected mark, or the selection's selected edge, `frames`
@@ -430,9 +442,7 @@ class Cuts {
     }
     const mark = this.all.find((m) => m.id === this.selected);
     if (!mark) return null;
-    const time = nudge(mark.start, frames, fps, duration);
-    this.move(mark.id, time, held);
-    return time;
+    return this.move(mark.id, nudge(mark.start, frames, fps, duration), held);
   }
 
   remove(id: number) {

@@ -401,6 +401,50 @@ test("a selected mark moves a frame on, is saved there and the new time comes ba
   assert.equal(cuts.nudgeSelected(1, 30, 60), null, "nothing selected, nothing moves");
 });
 
+/**
+ * Opens a `kind` whose marks are one highlight, id 7, where `at` says, for test `t`.
+ * @param {import("node:test").TestContext} t
+ * @param {"vod" | "edit"} kind
+ * @param {{ start: number; end: number }} at
+ */
+async function withAHighlight(t, kind, at) {
+  const read = async () => /** @type {never[]} */ ([{ id: 7, kind: "highlight", source: "user", text: null, ...at }]);
+  const { listMarks, editMarks } = fake.api;
+  Object.assign(fake.api, { listMarks: read, editMarks: read });
+  t.after(() => Object.assign(fake.api, { listMarks, editMarks }));
+  await fresh(kind);
+}
+const spans = () => cuts.all.map((m) => [m.start, m.end]);
+
+/** cuts.svelte.ts `moved`: "a highlight stops where its end meets the VOD's". */
+test("a highlight moved against its VOD's end stops there whole, by its keys and at once", async (t) => {
+  await withAHighlight(t, "vod", { start: 50, end: 59.75 });
+  cuts.length = 60;
+  cuts.selected = 7;
+  for (let i = 0; i < 3; i++) {
+    assert.equal(cuts.nudgeSelected(10, 30, 60), 50.25, "where it is now, for the picture");
+    assert.deepEqual(spans(), [[50.25, 60]]);
+  }
+  assert.equal(cuts.move(7, 40), 40);
+  assert.deepEqual(spans(), [[40, 49.75]], "as long as it was");
+  assert.equal(cuts.move(7, 58), 50.25);
+  assert.deepEqual(
+    sent.map(([, to]) => to),
+    [50.25, 40, 50.25],
+    "what's saved is what's shown, and a key that moves it no further is no change to undo",
+  );
+});
+
+/** cuts.svelte.ts `moved`: "In an edit, whose VODs may go on past what it plays, the app says where". */
+test("a highlight moved in an edit shows where the app put it once that's saved", async (t) => {
+  await withAHighlight(t, "edit", { start: 10, end: 20 });
+  cuts.length = 20;
+  cuts.move(7, 12);
+  assert.deepEqual(spans(), [[12, 22]], "not stopped by the edit's end");
+  await cuts.reload({ kind: "edit", id: opened });
+  assert.deepEqual(spans(), [[10, 20]], "its VOD ends there: it stayed");
+});
+
 /** cuts.svelte.ts `nudgeSelected`: "Moves the selected mark, or the selection's selected edge, `frames` frames". */
 test("a selection's selected edge moves a frame away from the other edge", async () => {
   await fresh();

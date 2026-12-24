@@ -673,7 +673,9 @@
       }
       if (!drag.moved && Math.abs(e.clientX - drag.x) < DRAG_SLOP) return;
       drag.moved = true;
-      drag.at = frameStart(t, fps);
+      const { id } = drag;
+      const mark = cuts.all.find((m) => m.id === id);
+      drag.at = mark ? cuts.moved(mark, frameStart(t, fps)).start : frameStart(t, fps);
       onseek(inFrame(drag.at));
     }
   }
@@ -1203,7 +1205,7 @@
     {/each}
     {#if momentMark}
       {@const at = placed(momentMark)}
-      {@const until = endOf(momentMark)}
+      {@const until = endOf(cuts.moved(momentMark, at))}
       <!-- The highlight pointed at: a line at its start, and its stretch to its end. -->
       {#if until !== null && until > viewStart && at < viewStart + span}
         <span

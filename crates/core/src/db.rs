@@ -2758,16 +2758,45 @@ impl Db {
     }
 
     /// Moves mark `id` to `start` seconds of its VOD, if that's within it
-    /// (`clips::check_mark`); false if it's gone.
+    /// (`clips::check_mark`), a highlight whole (`put_mark_at`); false if it's
+    /// gone.
     pub fn move_mark(&self, id: i64, start: f64) -> Result<bool> {
         let vod = self.conn.query_row("SELECT vod_id FROM marks WHERE id = ?1", [id], |r| r.get(0)).optional()?;
         let Some(vod) = vod else { return Ok(false) };
         crate::clips::check_mark(start, self.vod_duration(vod)?).map_err(anyhow::Error::msg)?;
         self.change_mark(id, |db| {
-            let at = Flicks::from_seconds(start).0;
-            db.conn.execute("UPDATE marks SET at = ?2, source = ?3 WHERE id = ?1", params![id, at, USER_MARK])?;
+            db.put_mark_at(id, vod, start, 0.0)?;
+            db.conn.execute("UPDATE marks SET source = ?2 WHERE id = ?1", params![id, USER_MARK])?;
             Ok(())
         })
+    }
+
+    /// Puts mark `id` on moment `at` (seconds) of VOD `vod_id`. An imported
+    /// highlight goes whole, its end as far after it as it was: it stops where
+    /// its end meets the VOD's, if the VOD's length is known (0 isn't one:
+    /// `clips::check_mark`), though not before `from`, where what it's put in
+    /// begins. One past the VOD's end already goes no further on. An end that
+    /// isn't after its start (0.7.3 left it behind) stays where it is, so
+    /// moving the mark back before it mends it.
+    pub(crate) fn put_mark_at(&self, id: i64, vod_id: i64, at: f64, from: f64) -> Result<()> {
+        let (in_vod, was, mut end): (i64, i64, Option<i64>) =
+            self.conn.query_row("SELECT vod_id, at, end_at FROM marks WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        let mut at = Flicks::from_seconds(at).0;
+        if let Some(length) = end.map(|end| end - was).filter(|&length| length > 0) {
+            if let Some(duration) = self.vod_duration(vod_id)?.filter(|&d| d > 0.0) {
+                let from = Flicks::from_seconds(from).0;
+                let least = if in_vod == vod_id { from.max(was) } else { from };
+                at = at.min(least.max(Flicks::from_seconds(duration).0 - length));
+            }
+            end = Some(at + length);
+        }
+        self.conn.execute(
+            "UPDATE marks SET vod_id = ?2, at = ?3, end_at = ?4 WHERE id = ?1",
+            params![id, vod_id, at, end],
+        )?;
+        Ok(())
     }
 
     /// The document mark `id` is in, if it's there: its VOD's (the VOD's own

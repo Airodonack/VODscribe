@@ -268,6 +268,75 @@ fn an_imported_mark_the_user_changed_is_not_imported_again() {
     assert_eq!(find("Middle").detail.source, SOURCE);
 }
 
+/// VOD `vod_id`'s highlight, moved to `to`: its start and end then.
+fn highlight_moved(db: &Db, vod_id: i64, to: f64) -> (f64, Option<f64>) {
+    let highlight = || db.marks(vod_id).unwrap().into_iter().find(|m| m.kind == "highlight").unwrap();
+    assert!(db.move_mark(highlight().id, to).unwrap());
+    (highlight().start, highlight().detail.end)
+}
+
+/// Puts the highlights in `db` from `start` to `end`, as moves in 0.7.3 could leave them.
+fn highlight_left(db: &Db, start: f64, end: f64) {
+    let [start, end] = [start, end].map(|t| Flicks::from_seconds(t).0);
+    db.conn.execute("UPDATE marks SET at = ?1, end_at = ?2 WHERE kind = 'highlight'", [start, end]).unwrap();
+}
+
+/// db.rs `put_mark_at` ("An imported highlight goes whole, its end as far after it as it was: it stops where its end
+/// meets the VOD's"): against the end of its VOD, a minute long, it's as long as it was, moved a step at a time or
+/// at once, and so it is moved back, and with its moves undone (`restore_marks`).
+#[test]
+fn an_imported_highlight_moves_whole() {
+    let db = library();
+    let (vod, _) = db.import_annotations(&file("youtube", "abcdefghijk"), None).unwrap();
+    let before = db.mark_states(vod.id).unwrap();
+    assert_eq!(highlight_moved(&db, vod.id, 3.0), (3.0, Some(7.0)), "from 5 to 9 s");
+    assert_eq!(highlight_moved(&db, vod.id, 55.5), (55.5, Some(59.5)));
+    for to in [56.5, 57.0, 60.0] {
+        assert_eq!(highlight_moved(&db, vod.id, to), (56.0, Some(60.0)), "moved to {to}");
+    }
+    assert_eq!(highlight_moved(&db, vod.id, 50.0), (50.0, Some(54.0)));
+    db.restore_marks(vod.id, &before).unwrap();
+    let ends: Vec<_> = db.marks(vod.id).unwrap().into_iter().filter_map(|m| Some((m.start, m.detail.end?))).collect();
+    assert_eq!(ends, [(5.0, 9.0)]);
+}
+
+/// db.rs `put_mark_at` ("if the VOD's length is known (0 isn't one"): a highlight goes anywhere in a VOD whose length
+/// its site didn't say, or said as 0, as long as it was.
+#[test]
+fn a_highlight_moves_whole_in_a_vod_of_unknown_length() {
+    for length in ["0", "NULL"] {
+        let db = library();
+        let (vod, _) = db.import_annotations(&file("youtube", "abcdefghijk"), None).unwrap();
+        db.conn.execute_batch(&format!("UPDATE vods SET duration = {length}")).unwrap();
+        assert_eq!(highlight_moved(&db, vod.id, 3.0), (3.0, Some(7.0)), "{length}");
+        assert_eq!(highlight_moved(&db, vod.id, 5000.0), (5000.0, Some(5004.0)), "{length}");
+    }
+}
+
+/// db.rs `put_mark_at` ("An end that isn't after its start (0.7.3 left it behind) stays where it is, so moving the
+/// mark back before it mends it").
+#[test]
+fn a_highlight_left_past_its_end_is_mended_by_moving_it_back() {
+    let db = library();
+    let (vod, _) = db.import_annotations(&file("youtube", "abcdefghijk"), None).unwrap();
+    highlight_left(&db, 20.0, 9.0);
+    assert_eq!(highlight_moved(&db, vod.id, 30.0), (30.0, Some(9.0)));
+    assert_eq!(highlight_moved(&db, vod.id, 6.0), (6.0, Some(9.0)));
+}
+
+/// db.rs `put_mark_at` ("One past the VOD's end already goes no further on"), nor back to where it would end there:
+/// only moved back, by as much as it's moved.
+#[test]
+fn a_highlight_past_its_vods_end_already_goes_no_further_on() {
+    let db = library();
+    let (vod, _) = db.import_annotations(&file("youtube", "abcdefghijk"), None).unwrap();
+    highlight_left(&db, 58.0, 65.0);
+    assert_eq!(highlight_moved(&db, vod.id, 59.0), (58.0, Some(65.0)));
+    assert_eq!(highlight_moved(&db, vod.id, 57.0), (57.0, Some(64.0)));
+    assert_eq!(highlight_moved(&db, vod.id, 50.0), (50.0, Some(57.0)));
+    assert_eq!(highlight_moved(&db, vod.id, 55.0), (53.0, Some(60.0)));
+}
+
 /// db.rs `MarkDetail::source` ("annotations" for one an import brought, "which the next import replaces"):
 /// undo puts a mark back as it was, an imported one as imported, with what the import gave it, so the next
 /// import still replaces it.

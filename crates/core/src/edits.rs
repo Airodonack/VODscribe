@@ -1716,28 +1716,28 @@ impl Db {
     }
 
     /// Moves mark `id` of an edit to VOD `vod_id`'s moment `at` (seconds of
-    /// it), as `changing_mark`; false if it's gone.
+    /// it), as `changing_mark`, a highlight whole (`put_mark_at`); false if
+    /// it's gone.
     pub fn move_mark_to(&self, id: i64, vod_id: i64, at: f64) -> Result<bool> {
-        self.changing_mark(id, |db| {
-            db.conn.execute(
-                "UPDATE marks SET vod_id = ?2, at = ?3 WHERE id = ?1",
-                params![id, vod_id, Flicks::from_seconds(at).0],
-            )?;
-            Ok(())
+        self.changing_mark(id, |db, pieces| {
+            // No earlier than what plays it there begins: a highlight stopped
+            // by its VOD's end would show nowhere before that.
+            let there = played(pieces).find(|s| s.piece.vod_id == vod_id && s.from <= at && at < s.to);
+            db.put_mark_at(id, vod_id, at, there.map_or(at, |s| s.from))
         })
     }
 
     /// Takes mark `id` out of an edit, as `changing_mark`; false if it's gone.
     pub fn remove_edit_mark(&self, id: i64) -> Result<bool> {
-        self.changing_mark(id, |db| db.delete_mark(id))
+        self.changing_mark(id, |db, _| db.delete_mark(id))
     }
 
-    /// Runs `f`, which moves mark `id` of an edit or takes it out, as one
-    /// change. The chapters that would only show with it gone go too: their
-    /// footage is, and one of them would stand where a chapter was just taken
-    /// off the start of a piece (`place_marks`), then the next as that's taken
-    /// off. False, and nothing done, if the mark's gone.
-    fn changing_mark(&self, id: i64, f: impl FnOnce(&Db) -> Result<()>) -> Result<bool> {
+    /// Runs `f`, which moves mark `id` of an edit (its pieces given) or takes
+    /// it out, as one change. The chapters that would only show with it gone
+    /// go too: their footage is, and one of them would stand where a chapter
+    /// was just taken off the start of a piece (`place_marks`), then the next
+    /// as that's taken off. False, and nothing done, if the mark's gone.
+    fn changing_mark(&self, id: i64, f: impl FnOnce(&Db, &[EditPiece]) -> Result<()>) -> Result<bool> {
         let clip = self.conn.query_row("SELECT clip_id FROM marks WHERE id = ?1", [id], |r| r.get(0)).optional()?;
         let Some(clip) = clip else { return Ok(false) };
         self.change(clip, None, |db| {
@@ -1747,7 +1747,7 @@ impl Db {
             };
             let mut stays = shown()?;
             stays.push(id);
-            f(db)?;
+            f(db, &pieces)?;
             while let Some(uncovered) = shown()?.into_iter().find(|m| !stays.contains(m)) {
                 db.conn.execute("DELETE FROM marks WHERE id = ?1", [uncovered])?;
             }
