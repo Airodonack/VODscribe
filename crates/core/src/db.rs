@@ -2290,6 +2290,9 @@ impl Db {
                         db.clear_gone(existing.id)?;
                     }
                     db.add_vod_clip(existing.id, &existing.info.title)?;
+                    // Its marks went with the clip it had, an import's among them:
+                    // what's published for it is to bring in again, not what it has.
+                    db.conn.execute("UPDATE vods SET annotations_imported = NULL WHERE id = ?1", [existing.id])?;
                     Ok(gone)
                 })?;
                 return Ok((self.vod(existing.id)?.expect("just found"), anew));

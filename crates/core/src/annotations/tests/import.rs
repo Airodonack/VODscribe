@@ -426,6 +426,33 @@ fn a_vod_removed_with_its_video_is_added_again_by_an_import_with_the_chat_it_bri
     }
 }
 
+/// db.rs `add_vod` ("Its marks went with the clip it had, an import's among them: what's published for it is to
+/// bring in again, not what it has"): a VOD removed while an edit uses it, its video kept, and added back has none
+/// of its VODscription's chapters, and isn't said to have the latest; brought in again, it has both.
+#[test]
+fn a_vod_added_back_without_its_marks_has_its_vodscription_to_bring_in_again() {
+    let db = library();
+    let info = crate::edits::tests::info("abc");
+    let vod = db.add_vod(&info).unwrap().0.id;
+    let brings_in = || {
+        db.import_annotations(&file("youtube", "abc"), None).unwrap();
+        db.set_annotations_imported(vod, Some("v1")).unwrap();
+    };
+    brings_in();
+    let edit = db.add_edit("e").unwrap().id;
+    db.add_piece(edit, vod, (1.0, 2.0), "b", None).unwrap();
+    db.remove_entry(vod).unwrap();
+    let (back, created) = db.add_vod(&info).unwrap();
+    assert_eq!((back.id, back.listed, created), (vod, true, false));
+    assert!(db.marks(vod).unwrap().is_empty());
+    assert_eq!(
+        db.annotations_offer(vod).unwrap(),
+        Offer { available: Availability::Available, up_to_date: false, local_transcript: false, newer: false }
+    );
+    brings_in();
+    assert!(!db.marks(vod).unwrap().is_empty() && db.annotations_offer(vod).unwrap().up_to_date);
+}
+
 /// `import_annotations` ("adding the VOD if the library doesn't have it") and `add_vod` (one removed and erased,
 /// its row kept for the session, is "added anew rather than listed again empty"): one an import names is added
 /// anew, with what the import brings.
