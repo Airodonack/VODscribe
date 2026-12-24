@@ -405,7 +405,8 @@ fn removing_a_vod_whose_play_waits_for_a_transcription_ends_both() {
 }
 
 /// Delete all videos while Play waits for transcribing all of it: Play
-/// ends, and the transcription keeps the video it downloads.
+/// ends, and the transcription keeps the video it downloads, which the page
+/// is told is still coming (videos.rs `Left`).
 #[test]
 fn delete_all_videos_while_play_waits_for_a_transcription_ends_play() {
     let app = TestApp::new();
@@ -419,7 +420,7 @@ fn delete_all_videos_while_play_waits_for_a_transcription_ends_play() {
     play(&app, vod);
     waits.reached();
     waits.open();
-    app.invoke("delete_all_videos", json!({})).unwrap();
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 1 })));
     eventually("Play's download over", || last_heard(&app, vod)["progress"].is_null());
     begun.open();
     transcribed_from_the_kept_video(&app, vod, request);

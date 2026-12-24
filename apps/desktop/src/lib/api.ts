@@ -713,6 +713,14 @@ export interface EraseOutcome {
   web: boolean;
 }
 
+/** How many VODs have their video after Delete all downloaded videos, or will (src-tauri videos.rs `Left`). */
+export interface VideosLeft {
+  /** Kept, as their transcription is still stopping. */
+  stopping: number;
+  /** Being transcribed, or waiting to be, which downloads their video. */
+  coming: number;
+}
+
 /** What deleting all VODscribe's data would delete, in bytes and counts (crates/core erase.rs `Listing`). */
 export interface EraseListing {
   /** What has to be seen to first, a line each: nothing can be deleted while there's any. */
@@ -995,8 +1003,8 @@ export const api = {
   stopVideo: (id: number) => invoke<void>("stop_video", { id }),
   /** VODs whose video is downloading or waiting to. */
   videoDownloads: () => invoke<number[]>("video_downloads"),
-  /** Deletes every downloaded video; returns how many were kept, still needed to transcribe. */
-  deleteAllVideos: () => invoke<number>("delete_all_videos"),
+  /** Deletes every downloaded video, but for those it says are left. */
+  deleteAllVideos: () => invoke<VideosLeft>("delete_all_videos"),
   openVideosDir: () => invoke<void>("open_videos_dir"),
   listVods: () => invoke<Vod[]>("list_vods"),
   libraryOrder: () => invoke<LibraryItem[]>("library_order"),

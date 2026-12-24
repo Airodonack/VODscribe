@@ -861,7 +861,7 @@ fn delete_all_videos_cancels_the_transcriptions_reading_them_keeping_their_lines
     eventually("the request ready", || app.db().stretch(request).unwrap().unwrap().status == Status::Ready);
     let line = Segment { start: 12.0, end: 14.0, text: "The Eagle has landed".into(), words: Vec::new() };
     app.db().replace_segments(vod.id, request, (0.0, Some(30.0)), &[line], 30.0).unwrap();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!(0)), "a video kept");
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0 })), "a video kept");
     assert!(!Path::new(&file).exists(), "its video is still there");
     assert!(!app.db().vod(vod.id).unwrap().unwrap().media, "it says its video is kept");
     assert!(app.db().requests(vod.id).unwrap().is_empty(), "its transcription still waits");
@@ -947,7 +947,7 @@ fn delete_all_videos_takes_the_library_before_the_queue() {
         tauri::async_runtime::block_on(crate::videos::delete_all_videos(app.clone(), state))
     };
     let (first, deleted) = took_the_library_first(&app, delete);
-    assert_eq!(deleted, Ok(0));
+    assert_eq!(deleted.map(|_| ()), Ok(()));
     assert!(first, "the queue taken before the library");
 }
 

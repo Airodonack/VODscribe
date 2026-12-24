@@ -678,8 +678,8 @@ fn a_missing_video_asked_for_again_is_the_vods_till_another_is_in() {
 /// Settings › Delete all videos deletes every kept video, keeping the
 /// transcripts, and the page hears each VOD no longer has its video
 /// (videos.rs `delete_all_videos`: "Deletes every downloaded video, keeping
-/// the transcripts: they then play on their sites"; "returns how many"
-/// are kept).
+/// the transcripts: they then play on their sites"; "Returns how many are
+/// left").
 #[test]
 fn delete_all_videos_deletes_every_kept_video_keeping_the_transcripts() {
     let app = TestApp::new();
@@ -691,7 +691,7 @@ fn delete_all_videos_deletes_every_kept_video_keeping_the_transcripts() {
         files.push(app.db().media_path(vod.id).unwrap().unwrap());
         app.says(vod.id, 12.0, "The Eagle has landed");
     }
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!(0)), "a video kept");
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0 })), "a video kept");
     for (vod, file) in vods.iter().zip(&files) {
         assert!(!Path::new(file).exists(), "its video is still there");
         assert!(!app.db().vod(vod.id).unwrap().unwrap().media, "it says its video is kept");
@@ -742,7 +742,7 @@ fn delete_all_videos_stops_the_downloads_under_way_and_those_waiting() {
     keep(&app, first.id).unwrap();
     halfway.reached();
     keep(&app, next.id).unwrap();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!(0)));
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0 })));
     for vod in [&first, &next] {
         assert_eq!(over(&app, vod.id)["error"], Value::Null);
     }
@@ -765,7 +765,7 @@ fn delete_all_videos_deletes_the_parts_a_download_left() {
     let part = std::path::PathBuf::from(format!("{}.part", app.paths().source_video(vod.id, "mp4").display()));
     std::fs::create_dir_all(app.paths().media()).unwrap();
     std::fs::write(&part, b"half").unwrap();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!(0)));
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0 })));
     assert!(!part.exists(), "its parts stay");
 }
 
@@ -783,7 +783,7 @@ fn delete_all_videos_leaves_a_transcription_not_reading_a_video_to_go_on() {
     app.worker().holds(&gate);
     app.invoke("transcribe_stretch", json!({ "vodId": vod.id, "start": 0.0, "end": null })).unwrap();
     gate.reached();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!(0)));
+    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0 })));
     assert!(!app.db().requests(vod.id).unwrap().is_empty(), "its transcription was canceled");
     gate.open();
     eventually("its transcription over", || app.db().requests(vod.id).unwrap().is_empty());

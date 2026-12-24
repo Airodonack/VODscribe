@@ -841,14 +841,25 @@ pub(crate) async fn video_downloads(state: State<'_, AppState>) -> CmdResult<Vec
     Ok(state.videos.listed())
 }
 
+/// How many VODs have their video after Delete all videos, or will, for
+/// Settings to say.
+#[derive(Serialize)]
+pub(crate) struct Left {
+    /// Kept, as their transcription is still stopping.
+    stopping: usize,
+    /// Being transcribed, or waiting to be, which downloads their video (`asked_all`).
+    coming: usize,
+}
+
 /// Deletes every downloaded video, keeping the transcripts: they then play on
 /// their sites. Downloads under way stop, and so does transcribing from a
 /// video, keeping the lines so far, as the row's Delete video does
-/// (`vods::cancel_and_wait`). A video whose transcription is still stopping
-/// stays; returns how many. What's kept of a removed VOD for the edits that
-/// use it stays too (`footage::is_kept`): no site has it.
+/// (`vods::cancel_and_wait`). A transcription that downloads its video goes
+/// on, with that video. What's kept of a removed VOD for the edits that use
+/// it stays too (`footage::is_kept`): no site has it. Returns how many are
+/// left.
 #[tauri::command]
-pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>) -> CmdResult<usize> {
+pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Left> {
     state.videos.stop_all(&app);
     let transcribing: Vec<i64> = {
         let vods = state.db.lock().unwrap().vods().map_err(err)?;
@@ -859,13 +870,17 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
         // Still stopping, it's kept, below.
         let _ = tauri::async_runtime::spawn_blocking(move || crate::vods::cancel_and_wait(&handle, id)).await;
     }
-    let mut kept = 0;
+    let mut left = Left { stopping: 0, coming: 0 };
     let mut gone = Vec::new();
     {
         let db = state.db.lock().unwrap();
         for vod in db.vods().map_err(err)?.into_iter().filter(|v| !vodscribe_core::footage::is_kept(v)) {
             if crate::vods::busy(vod.status) {
-                kept += vod.media as usize;
+                if vod.media {
+                    left.stopping += 1;
+                } else if asked_all(&db, &vod).unwrap_or(false) {
+                    left.coming += 1;
+                }
                 continue;
             }
             if vod.media {
@@ -892,7 +907,7 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
         crate::storyboards::forget_gone(&app, id);
         crate::vods::delete_left(&app, id);
     }
-    Ok(kept)
+    Ok(left)
 }
 
 /// Opens the folder of downloaded videos in the system file manager. It

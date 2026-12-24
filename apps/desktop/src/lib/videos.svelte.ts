@@ -3,7 +3,7 @@
 // which failed. Their rows show it (VodRow.svelte).
 
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { api, events } from "./api";
+import { api, events, type VideosLeft } from "./api";
 import { DEMO } from "./demo";
 
 class VideoDownloads {
@@ -56,3 +56,19 @@ class VideoDownloads {
 }
 
 export const videoDownloads = new VideoDownloads();
+
+/** What Settings says of the videos Delete all downloaded videos left, if any. */
+export function videosLeft({ stopping, coming }: VideosLeft): string | null {
+  const notes: string[] = [];
+  if (stopping)
+    notes.push(
+      `${stopping} kept: ${stopping === 1 ? "its transcription is" : "their transcriptions are"} still stopping. Try again in a moment.`,
+    );
+  if (coming)
+    notes.push(
+      coming === 1
+        ? "1 is still to come: transcribing its VOD downloads it."
+        : `${coming} are still to come: transcribing their VODs downloads them.`,
+    );
+  return notes.join(" ") || null;
+}

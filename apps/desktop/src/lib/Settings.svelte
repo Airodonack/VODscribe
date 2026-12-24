@@ -29,6 +29,7 @@
   import { foundVodscription, shows } from "./asks";
   import Tip from "./Tip.svelte";
   import { updates } from "./updates.svelte";
+  import { videosLeft } from "./videos.svelte";
   import { SECTIONS, settingsWindow } from "./settingsWindow.svelte";
 
   /** `oncleared`: Repair is over, having deleted all it does (`whole`) or stopped partway: setup may be needed. */
@@ -159,9 +160,7 @@
   let videosNote = $state<string | null>(null);
   const deleteVideos = new Attempt(async () => {
     videosNote = null;
-    const kept = await api.deleteAllVideos();
-    if (kept)
-      videosNote = `${kept} kept: ${kept === 1 ? "its transcription is" : "their transcriptions are"} still stopping. Try again in a moment.`;
+    videosNote = videosLeft(await api.deleteAllVideos());
     mediaBytes = await api.mediaSize();
   });
   async function deleteAllVideos() {
