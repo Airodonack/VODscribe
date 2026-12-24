@@ -770,6 +770,28 @@ fn a_thumbnail_is_a_png_of_the_clip_s_first_frame() {
     assert!(fs::read(&real_png).unwrap().starts_with(b"\x89PNG"));
 }
 
+/// A picture being made as the app quits stops with it (core clips.rs,
+/// `thumbnail`: "Stopped with the app should it quit meanwhile"), and leaves
+/// none, not even the one of what the clip was before (there: "it may be of
+/// what the clip was before, and would stay if this one isn't finished").
+#[test]
+fn a_thumbnail_being_made_stops_as_the_app_quits_and_leaves_none() {
+    let cuts = Cuts::new("thumbnail-quit");
+    let clip = cuts.out("clip.mp4");
+    cuts.cut(&clip, (10.0, 20.0)).unwrap();
+    let png = cuts.dir.join("5.png");
+    fs::write(&png, "of what it was before").unwrap();
+    let gate = Gate::new();
+    cuts.ffmpeg.holds_stills(&gate);
+    let (ffmpeg, out) = (cuts.ffmpeg.path().to_path_buf(), png.clone());
+    let making = std::thread::spawn(move || thumbnail(&ffmpeg, &clip, &out));
+    gate.reached();
+    crate::testkit::tools::stop_tracked_in(&cuts.dir);
+    crate::testkit::eventually("its ffmpeg stopped", || making.is_finished());
+    assert!(making.join().unwrap().is_err());
+    assert!(!png.exists(), "a picture left");
+}
+
 /// A link where ffmpeg writes a clip, a kept video or a clip's picture (a
 /// library brought from elsewhere can hold one) is taken away, never written
 /// through (`tools::encode`: "Whatever file is at `part` is taken away

@@ -426,17 +426,21 @@ pub fn thumbnail(ffmpeg: &Path, clip: &Path, out: &Path) -> Result<()> {
         .args(["-frames:v", "1", "-vf", "scale=160:-2", "-c:v", "png", "-f", "image2", "-y"])
         .arg(out)
         .stdin(Stdio::null())
-        .stdout(Stdio::null());
-    // Never through a link there.
-    crate::fresh::clear_link(out)?;
-    // What ffmpeg says is read, not left to the app's stderr: it would wait
-    // for that to take it.
-    let run = tools::output(&mut cmd).context("run ffmpeg")?;
-    if !run.status.success() {
-        bail!(
-            "ffmpeg couldn't make the clip's picture: {}",
-            tools::last_lines(&String::from_utf8_lossy(&run.stderr), 3)
-        );
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    // Never through a link there. A picture there goes too: it may be of what
+    // the clip was before, and would stay if this one isn't finished.
+    crate::fresh::remove(out)?;
+    // Stopped with the app should it quit meanwhile.
+    let mut run = tools::spawn(&mut cmd).context("run ffmpeg")?;
+    let _tracked = run.track();
+    // What it says is read, not left to the app's stderr: it would wait for
+    // that to take it.
+    let errors = tools::drain(run.stderr.take().context("ffmpeg's errors")?);
+    let status = run.wait().context("run ffmpeg")?;
+    if !status.success() {
+        let said = errors.join().unwrap_or_default();
+        bail!("ffmpeg couldn't make the clip's picture: {}", tools::last_lines(&said, 3));
     }
     Ok(())
 }
