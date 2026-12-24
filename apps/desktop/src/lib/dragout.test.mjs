@@ -370,6 +370,22 @@ test("a long stretch of a site's VOD is made with no question at the edge", asyn
   await done;
 });
 
+test("a stretch whose waveform is still being read goes out of the window all the same", async () => {
+  reset();
+  const { peaks } = fake.api;
+  fake.api.peaks = () => new Promise(() => {});
+  try {
+    const done = carried(5);
+    move(0, 300);
+    await new Promise((r) => setTimeout(r, 600));
+    assert.deepEqual(fake.dragged, [[9]], "the system's drag waited for the waveform");
+    fake.ended?.({ delivered: true, failed: null, finished_only: false, receiver: null });
+    await done;
+  } finally {
+    fake.api.peaks = peaks;
+  }
+});
+
 test("at the window's edge, the note before a site's first download is asked instead of the system's drag", async () => {
   reset();
   // A site VOD's first download: a question can't be answered in the

@@ -444,6 +444,9 @@ export function rectOf(start: number, end: number): DOMRect | null {
 
 const PICTURE_WIDTH = 160;
 const WAVE_HEIGHT = 28;
+/** How long the system's drag waits for a stretch's waveform (ms): one not
+ *  read from its file yet can take minutes. */
+const WAVE_WITHIN = 300;
 
 /** A picture of the stretch: its first frame (or the VOD's thumbnail), as a URL; null if there's none.
  *  `own` if it's made here, to be revoked when done (a thumbnail's is shared, api.ts). */
@@ -489,8 +492,8 @@ interface Look {
  * A carry's ghost card: `look`'s first frame over its waveform, with
  * `caption` under them if given (a card behind another has none). Its
  * picture and waveform come in as they're read; `image` resolves once both
- * have (the picture, or null if there's none), and `done` lets go of what
- * was made for it.
+ * have, or the waveform's late (the picture, or null if there's none), and
+ * `done` lets go of what was made for it.
  */
 function card(look: Promise<Look | null>, caption?: string) {
   const el = document.createElement("div");
@@ -512,6 +515,7 @@ function card(look: Promise<Look | null>, caption?: string) {
     const levels = l.levels ?? (await api.peaks(l.vod.id).catch(() => new Uint8Array()));
     if (levels.length) drawWave(wave, levels, l.start, l.end);
   });
+  const late = look.then(() => new Promise((r) => setTimeout(r, WAVE_WITHIN)));
   let own: string | null = null;
   let gone = false;
   const picture = look
@@ -534,7 +538,7 @@ function card(look: Promise<Look | null>, caption?: string) {
   return {
     el,
     wave,
-    image: Promise.all([picture, drawn]).then(([img]) => img),
+    image: Promise.all([picture, Promise.race([drawn, late])]).then(([img]) => img),
     done() {
       gone = true;
       if (own) URL.revokeObjectURL(own);

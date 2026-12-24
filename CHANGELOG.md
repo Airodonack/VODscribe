@@ -55,6 +55,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Recordings without picture play as sound. A browser's or a call's in a .webm, .mp4, .mkv or .mov file, with no video in it, neither played nor made clips.
   - Missing files say they're missing. A video moved, renamed or on an unplugged drive was said to have no picture and no sound when opened.
   - Drag pictures show the right frame. The picture of a stretch dragged from a .ts file could be from seconds later.
+  - Dragging out doesn't wait for waveforms. A clip pulled out of the window from a long file just added waited until all of its sound had been read.
   - Deleted videos play black in edits. Where a piece's video was gone or still coming, the last picture stayed on the screen.
   - Unmuting brings back your volume. After the volume was dragged down to 0, it went to full, or took two presses.
   - Paused YouTube seeks stay paused. Moving the playhead of a YouTube VOD not played yet, or at its end, started it, with sound.
