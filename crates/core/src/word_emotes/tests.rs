@@ -472,6 +472,20 @@ fn whose_vod_it_is_not_kept_still_shows_its_emotes() {
     assert!(!providers.dir.join("kick-video-k5.channel.json").exists());
 }
 
+/// Nor is a folder that can't be made for the lists a reason to go without
+/// (word_emotes.rs `for_vod`: "Without it nothing is kept, which is only
+/// slower").
+#[test]
+fn emotes_whose_folder_cannot_be_made_are_shown_all_the_same() {
+    let providers = Providers::new("word-emotes-no-folder");
+    let taken = providers.dir.join("a file");
+    fs::write(&taken, "").unwrap();
+    providers.serves("https://kick.com/api/v2/channels/emotes-test-no-folder", json!({ "user_id": 129 }));
+    providers.serves("https://7tv.io/v3/users/kick/129", seven_account(&[seven("nowhereHi", "n1", 0)]));
+    let emotes = for_vod(&kick_vod("k7", "emotes-test-no-folder"), &taken, &["7tv"]).unwrap();
+    assert_eq!(emotes.iter().map(shown).collect::<Vec<_>>(), ["nowhereHi n1/1x.webp"]);
+}
+
 /// A link where a list is written before it's kept (a library brought from
 /// elsewhere can hold one) is taken away, never written through (fresh.rs,
 /// `write`: "in place of what's there").

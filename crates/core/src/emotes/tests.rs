@@ -93,6 +93,24 @@ fn an_emote_comes_with_its_image_type() {
     }
 }
 
+/// An emote whose copy can't be kept, in a folder that can't be made or
+/// under a name that's taken, is shown all the same, and leaves nothing half
+/// written (emotes.rs `get`: "Not kept … it's fetched again, not a reason to
+/// go without").
+#[test]
+fn an_emote_that_cannot_be_kept_is_shown_all_the_same() {
+    let (url, net, dir) = (link("unkept"), Net::new(), crate::TempDir::new("emotes-unkept"));
+    net.serves(&url, PNG);
+    fs::write(dir.join("a file"), "").unwrap();
+    assert_eq!(get(&url, &dir.join("a file")).unwrap(), (PNG.to_vec(), "image/png"));
+    fs::remove_file(dir.join("a file")).unwrap();
+    // A folder where it would go.
+    let name = format!("{}.png", net::hex(&Sha256::digest(url.as_bytes())[..16]));
+    fs::create_dir_all(dir.join(&name).join("in it")).unwrap();
+    assert_eq!(get(&url, &dir).unwrap(), (PNG.to_vec(), "image/png"));
+    assert_eq!(kept(&dir), [name], "left half written");
+}
+
 /// What a CDN answers that isn't an image is refused and not kept, so it's
 /// asked for again next time (emotes.rs `get`: "That emote isn't an image.").
 #[test]

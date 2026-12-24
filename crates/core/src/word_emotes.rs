@@ -120,7 +120,8 @@ pub fn for_vod(info: &VodInfo, dir: &Path, enabled: &[&str]) -> Result<Vec<WordE
     // views) would fetch the same lists twice and write the same files at once.
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    fs::create_dir_all(dir)?;
+    // Without it nothing is kept, which is only slower (below).
+    let _ = fs::create_dir_all(dir);
     // Whose VOD it is, looked up once per VOD and kept (a VOD's channel never
     // changes, where a channel's name can); the lists go by the channel's id.
     let channel_path = dir.join(format!("{video}.channel.json"));

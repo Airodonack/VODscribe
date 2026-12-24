@@ -47,10 +47,15 @@ pub fn get(url: &str, dir: &Path) -> Result<(Vec<u8>, &'static str)> {
     }
     let bytes = net::get_bytes(url, MAX_BYTES, &AtomicBool::new(false))?;
     let Some(ext) = crate::thumbs::image_ext(&bytes) else { bail!("That emote isn't an image.") };
-    fs::create_dir_all(dir)?;
     let part = dir.join(format!("{stem}.part"));
-    crate::fresh::write(&part, &bytes)?;
-    fs::rename(&part, dir.join(format!("{stem}.{ext}")))?;
+    let kept = fs::create_dir_all(dir)
+        .and_then(|()| crate::fresh::write(&part, &bytes))
+        .and_then(|()| fs::rename(&part, dir.join(format!("{stem}.{ext}"))));
+    // Not kept (the disk is full) it's fetched again, not a reason to go without.
+    if let Err(e) = kept {
+        eprintln!("{}: {e}", part.display());
+        let _ = fs::remove_file(&part);
+    }
     Ok((bytes, crate::thumbs::ext_mime(ext)))
 }
 
