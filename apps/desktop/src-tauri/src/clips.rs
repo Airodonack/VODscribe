@@ -1126,7 +1126,7 @@ fn make_edit_clips_in(
 /// if it failed, or if it was made otherwise than clips are made now (`now`,
 /// `clips::made_as`); it's then waiting to be. One waiting or being made, or
 /// made as wanted, is given as it is.
-fn again(db: &Db, had: &Clip, now: ClipEncoding) -> Result<bool> {
+pub(crate) fn again(db: &Db, had: &Clip, now: ClipEncoding) -> Result<bool> {
     let older = |file: &str| !clips::made_as(Path::new(file), had.encoding, now);
     let again = match had.status {
         ClipStatus::Error => true,
@@ -1445,11 +1445,17 @@ pub(crate) async fn rename_clip(app: AppHandle, id: i64, title: String) -> CmdRe
 
 /// Deletes clip `id`, and its file unless that was dragged out of the app
 /// (it's someone else's then). One only dragged out, not in the clip bar,
-/// leaves no step to undo: the bar is as it was.
+/// leaves no step to undo: the bar is as it was. One a cut holds stays.
 #[tauri::command]
 pub(crate) async fn delete_clip(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let db = state.db.lock().unwrap();
     let Some(clip) = db.clip(id).map_err(err)? else { return Ok(()) };
+    // One a cut holds stays for its pastes: a drag of its stretch used it, and
+    // is over (dragout.ts `forgetHidden`). The cut lets go of it once its copy
+    // is over (`clipboard::let_go_once_kept`).
+    if !clip.shown && crate::clipboard::held_by_cut(&app, id) {
+        return Ok(());
+    }
     history::change(&app, &db, bar_doc(&clip), "Clip deleted", |db| remove(&app, db, id)).map_err(err)
 }
 

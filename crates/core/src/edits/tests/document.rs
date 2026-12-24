@@ -1076,6 +1076,53 @@ fn a_clip_only_dragged_out_and_then_clipped_is_put_on_the_bar() {
     assert_eq!((kept.id, kept.shown), (out.id, true));
 }
 
+/// A stretch of an edit dropped on its clip bar whose clip is off the bar
+/// (dragged out of the window and brought back, or cut) is that clip, put on
+/// the bar, as C on the stretch does (edits.rs `Db::put`: "on its clip bar
+/// each is a clip of its own"; `Db::add_edit_clip`: "put on the bar if
+/// `shown` and it was only dragged out").
+#[test]
+fn a_stretch_dropped_on_the_bar_brings_back_its_clip_that_was_off_it() {
+    let (db, _, edit) = with_a_stretch_out();
+    let out = db.add_edit_clip(edit, 0.0, 1.0, "out", false).unwrap();
+    let put = db.put(edit, &[Put::Span { clip: edit, from: 0.0, to: 1.0 }], Onto::Bar).unwrap();
+    let bar: Vec<_> = db.bar_clips(edit).unwrap().iter().map(|c| (c.id, c.shown)).collect();
+    assert_eq!(bar, [(out.id, true)]);
+    assert_eq!(put, [out.id], "not said to be put on the bar");
+}
+
+/// Stretches dropped on the bar together go there in their order, one whose
+/// clip was off the bar too, wherever that was on it before (edits.rs
+/// `Db::put`: "one after another in their order").
+#[test]
+fn stretches_dropped_on_the_bar_go_last_in_their_order_with_one_brought_back() {
+    let (db, _, edit) = with_a_stretch_out();
+    let cut = db.add_edit_clip(edit, 0.0, 1.0, "cut", true).unwrap().id;
+    let there = db.add_edit_clip(edit, 1.0, 2.0, "there", true).unwrap().id;
+    db.hide_clip(cut).unwrap();
+    let spans = [(3.0, 4.0), (0.0, 1.0)].map(|(from, to)| Put::Span { clip: edit, from, to });
+    let put = db.put(edit, &spans, Onto::Bar).unwrap();
+    assert_eq!((put.len(), put.last()), (2, Some(&cut)), "{put:?}");
+    let bar: Vec<_> = db.bar_clips(edit).unwrap().iter().filter(|c| c.shown).map(|c| c.id).collect();
+    assert_eq!(bar, [there, put[0], cut]);
+}
+
+/// A stretch with a clip on the bar has that one, though another of it, a
+/// copy pasted beside, was cut: dropped there it's left as it is, and C
+/// gives it (edits.rs `Db::put`: "one already there is left as it is";
+/// `Db::bar_clip_of`: "one that's shown before one that isn't (cut)").
+#[test]
+fn a_stretch_with_a_clip_on_the_bar_doesn_t_bring_back_another_that_was_cut() {
+    let (db, _, edit) = with_a_stretch_out();
+    let cut = db.add_edit_clip(edit, 1.0, 10.0, "c", true).unwrap().id;
+    let copy = db.add_bar_clip(edit, &db.edit_state(cut).unwrap().unwrap()).unwrap();
+    db.hide_clip(cut).unwrap();
+    assert!(db.put(edit, &[Put::Span { clip: edit, from: 1.0, to: 10.0 }], Onto::Bar).unwrap().is_empty());
+    assert_eq!(db.add_edit_clip(edit, 1.0, 10.0, "c", true).unwrap().id, copy);
+    let shown: Vec<_> = db.bar_clips(edit).unwrap().iter().filter(|c| c.shown).map(|c| c.id).collect();
+    assert_eq!(shown, [copy]);
+}
+
 /// A clip of a VOD's or an edit's clip bar is opened as a clip, not listed
 /// as an edit (edits.rs, the module's doc: "A *snippet* has none, and hangs
 /// off a listed clip's clip bar"; `Edit::snippet_of`).

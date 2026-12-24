@@ -1321,14 +1321,15 @@ impl Db {
     }
 
     /// The clips on VOD `vod_id`'s clip bar listed at `start`..`end` seconds of
-    /// it (`vod_clip_of`), in the bar's order: one query.
+    /// it (`vod_clip_of`), in the bar's order, those on it before those off it
+    /// (one cut, its paste on the bar): one query.
     fn vod_clips_at(&self, vod_id: i64, start: f64, end: f64) -> Result<Vec<crate::db::Clip>> {
         let (start, end) = self.vod_span(vod_id, start, end)?;
         let sql = format!(
             "SELECT {CLIP_COLUMNS} FROM clips c {CLIP_JOIN}
              WHERE c.bar_of = (SELECT id FROM clips WHERE whole_of = ?1)
                AND abs(i.start - ?2) < ?4 AND abs(i.end - ?3) < ?4
-             ORDER BY c.bar_position, c.id"
+             ORDER BY c.shown DESC, c.bar_position, c.id"
         );
         let (start, end, near) =
             (Flicks::from_seconds(start).0, Flicks::from_seconds(end).0, Flicks::from_seconds(0.001).0);
@@ -1337,12 +1338,15 @@ impl Db {
         Ok(clips.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The clip on edit `edit`'s clip bar that plays just what `parts` do.
+    /// The clip on edit `edit`'s clip bar that plays just what `parts` do: of
+    /// several (one pasted beside itself), one that's shown before one that
+    /// isn't (cut).
     fn bar_clip_of(&self, edit: i64, parts: &[StretchPiece]) -> Result<Option<crate::db::Clip>> {
         let near = |a: f64, b: f64| (a - b).abs() < 0.001;
         let same_spans = |a: &[(f64, f64)], b: &[(f64, f64)]| {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| near(x.0, y.0) && near(x.1, y.1))
         };
+        let mut hidden = None;
         for clip in self.bar_clips(edit)? {
             let pieces = self.edit_pieces(clip.id)?;
             let same = pieces.len() == parts.len()
@@ -1351,10 +1355,13 @@ impl Db {
                     .zip(parts)
                     .all(|(p, s)| p.vod_id == s.vod_id && same_spans(&p.spans(), &spans(s.start, s.end)));
             if same {
-                return Ok(Some(clip));
+                if clip.shown {
+                    return Ok(Some(clip));
+                }
+                hidden = hidden.or(Some(clip));
             }
         }
-        Ok(None)
+        Ok(hidden)
     }
 
     /// A clip on listed clip `bar`'s clip bar, made anew as `state` has it
@@ -1384,6 +1391,16 @@ impl Db {
         self.order_bar(&order)
     }
 
+    /// Moves clip `id` of listed clip `bar`'s clip bar to its end. Part of a
+    /// change (`change`).
+    fn last_on_bar(&self, bar: i64, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE clips SET bar_position = (SELECT max(bar_position) + 1 FROM clips WHERE bar_of = ?2) WHERE id = ?1",
+            params![id, bar],
+        )?;
+        Ok(())
+    }
+
     /// Puts clips `ids` of one clip bar in that order (undo putting a bar
     /// back as it was). Part of a change (`change`).
     pub fn order_bar(&self, ids: &[i64]) -> Result<()> {
@@ -1399,7 +1416,9 @@ impl Db {
     /// several things picked, dropped on the edit or added from a menu. On
     /// its timeline each is a piece (a clip of an edit's clip bar, a group);
     /// on its clip bar each is a clip of its own, and one already there is
-    /// left as it is. The clips made on the bar, in order.
+    /// left as it is. A stretch of the edit whose clip is off the bar (only
+    /// dragged out, or cut) is that clip, shown. The clips put on the bar,
+    /// made or shown, in order.
     pub fn put(&self, edit: i64, items: &[Put], onto: Onto) -> Result<Vec<i64>> {
         self.revision(edit)?.context("That edit is gone.")?;
         self.atomically(|db| {
@@ -1435,10 +1454,17 @@ impl Db {
                         index = index.map(|i| i + 1);
                     }
                     (Put::Span { clip, from, to }, _) if *clip == edit && onto == Onto::Bar => {
-                        // One on the bar already is left as it is.
-                        if db.edit_clip_of(edit, *from, *to)?.is_none() {
+                        // One on the bar already is left as it is; one off it
+                        // is given, shown (`add_edit_clip`), and goes last as
+                        // one made does.
+                        let had = db.edit_clip_of(edit, *from, *to)?;
+                        if had.as_ref().is_none_or(|had| !had.shown) {
                             let title = db.span_title(edit, *from, *to)?;
-                            made.push(db.add_edit_clip(edit, *from, *to, &title, true)?.id);
+                            let id = db.add_edit_clip(edit, *from, *to, &title, true)?.id;
+                            if had.is_some() {
+                                db.last_on_bar(edit, id)?;
+                            }
+                            made.push(id);
                         }
                     }
                     _ => {

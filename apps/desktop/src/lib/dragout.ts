@@ -681,8 +681,8 @@ interface Payload {
   /** Says what's carried (`clips.carrying`, the stretch; `clips.carried`, how many). */
   lift: () => void;
   /** Puts it on `target`, a place that takes something of it (`takerAt`); true
-   *  if it saw to the clips `made` for a drag out itself (a VOD's clip bar
-   *  shows them; an edit's forgets them first), else they're forgotten. */
+   *  if it keeps the clips `made` for a drag out (the clip bar of the VOD or
+   *  the edit they're of shows them), else they're forgotten. */
   put: (target: Target, made: Promise<Clip[]> | null) => boolean;
   /** Makes the clips whose files go out past the window's edge (not in the
    *  clip bar: only for the drag); with none, the carry ends there. */
@@ -796,7 +796,7 @@ function carryWith(p: Payload): Promise<void> {
     const onUp = (e: PointerEvent) => {
       down = false;
       if (leaving) return;
-      // A drop on a VOD's clip bar keeps the clips made ahead (the same
+      // A drop on their clip bar keeps the clips made ahead (the same
       // stretches): waited for, then shown. Anywhere else they go, as in finish.
       const ahead = early;
       early = null;
@@ -1068,16 +1068,11 @@ export function carrySet(set: CarrySet): Promise<void> {
       else if (target.edit !== null) edits.put(target.edit, items, false);
       else if (target.timeline && edits.openId !== null) edits.put(edits.openId, items, false, target.timeline.index);
       else if (target.bar && clips.doc?.kind === "edit") {
+        // The clips made for a drag out are of the same stretches of this
+        // edit, so they're the ones put on its clip bar (core edits.rs
+        // `Db::put`): those made ahead waited for first, so they're not made twice.
         const id = clips.doc.id;
-        if (!made) {
-          edits.put(id, items, true);
-          return false;
-        }
-        // The clips made ahead for a drag out are of the same stretches of
-        // this edit: they go first, so the ones put on its clip bar are new.
-        void made
-          .then((list) => Promise.all(list.filter((c) => !c.shown).map((c) => api.deleteClip(c.id).catch(() => {}))))
-          .then(() => edits.put(id, items, true));
+        void (made ?? Promise.resolve([])).then(() => edits.put(id, items, true));
         return true;
       } else if (target.bar) {
         // On a VOD's clip bar, the clips made for a drag out are the ones

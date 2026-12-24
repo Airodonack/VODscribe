@@ -8,7 +8,7 @@ use std::fmt::Debug;
 
 use serde_json::{Value, json};
 
-use super::{COPIED, ctrl_c, edit_view, redo, undo, vod_view};
+use super::{COPIED, ctrl_c, edit_view, file_of, redo, undo, vod_view};
 use crate::testkit::TestApp;
 
 /// Makes each of `steps` in `view` (the label undo gives it, and the
@@ -156,6 +156,42 @@ fn an_edits_marks_clips_pieces_and_pastes_are_undone_latest_first_and_redone_in_
             }),
         ],
     );
+}
+
+/// A stretch of an edit dropped on its clip bar once its clip was cut is that
+/// clip back, its file with it. Undo of the drop holds the clip for the cut's
+/// pastes again, not deleted; undo of the cut then puts it back, and both are
+/// redone (CHANGELOG.md, 0.7.3: "keeps the clip and its file until you paste
+/// it, copy or cut again, or quit"; clipboard.rs, its module doc: "an undo or
+/// redo that takes a clip off while the last copy has its file", "holds it
+/// rather than deleting it").
+#[test]
+fn a_cut_clip_s_stretch_dropped_on_the_bar_brings_it_back_and_undo_holds_it_again() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 30.0)]);
+    let made = app.invoke("add_edit_clip", json!({ "editId": edit, "from": 10.0, "to": 14.0 })).unwrap();
+    let clip = made["id"].as_i64().unwrap();
+    let file = file_of(&app.made(clip));
+    let on_bar = || -> Vec<i64> {
+        let clips = app.db().bar_clips(edit).unwrap();
+        clips.iter().filter(|c| c.shown).map(|c| c.id).collect()
+    };
+    let held = || app.clip(clip).is_some_and(|c| !c.shown && file_of(&c) == file) && file.is_file();
+    ctrl_c(&app, json!({ "kind": "clip", "id": clip }));
+    app.invoke("cut_clips", json!({ "ids": [clip] })).unwrap();
+    assert!(on_bar().is_empty() && held(), "not cut");
+    let stretch = json!({ "kind": "span", "clip": edit, "from": 10.0, "to": 14.0 });
+    app.invoke("put_in_edit", json!({ "editId": edit, "items": [stretch], "bar": true })).unwrap();
+    assert_eq!(on_bar(), [clip], "the stretch dropped on the bar");
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Clip added"));
+    assert!(on_bar().is_empty(), "still on the bar once undone");
+    assert!(held(), "not held for the cut's pastes any more");
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Clip cut"));
+    assert_eq!(on_bar(), [clip], "the cut undone");
+    assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Clip cut"));
+    assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Clip added"));
+    assert_eq!(on_bar(), [clip], "the drop redone");
 }
 
 /// A change by one part takes away what another's undo left to redo: a

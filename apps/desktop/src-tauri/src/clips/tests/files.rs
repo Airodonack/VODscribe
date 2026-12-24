@@ -1005,8 +1005,7 @@ fn a_clip_cut_keeps_its_file_while_its_paste_waits() {
 
 /// The same for a paste canceled while it waited, once it's clipped again
 /// (clips.rs `Cutter::awaits`: "failed, canceled or redone"). On an edit's clip
-/// bar, where that's the paste itself: on the VOD's, the clip cut is found
-/// first, and comes back.
+/// bar here.
 #[test]
 fn a_paste_canceled_and_clipped_again_has_the_cut_clip_s_frames() {
     let app = TestApp::new();

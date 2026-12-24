@@ -240,6 +240,7 @@ const {
   carrySet,
   backOver,
   backLeft,
+  backDropped,
   dragEditOut,
   madeAsWanted,
   CODEC_NAMES,
@@ -368,12 +369,13 @@ test("the note at the window's edge said no to: nothing made, nothing said", asy
   assert.deepEqual(fake.toasts, []);
 });
 
-/** Two stretches picked, carried from (100, 100); `files` makes their clips. @param {boolean} early @param {() => Promise<unknown[]>} files */
-const carriedSet = (early, files, ofEdit = false) =>
+/** Two stretches picked, carried from (100, 100); `files` makes their clips; `items` is what an edit takes of them.
+ *  @param {boolean} early @param {() => Promise<unknown[]>} files @param {boolean} [ofEdit] @param {unknown[]} [items] */
+const carriedSet = (early, files, ofEdit = false, items = []) =>
   carrySet(
     /** @type {Parameters<typeof carrySet>[0]} */ (
       /** @type {unknown} */ ({
-        items: [],
+        items,
         label: "2 stretches",
         stretches: [
           { start: 0, end: 5 },
@@ -449,6 +451,57 @@ test("several made ahead, dropped on a VOD's clip bar: kept once they're made, n
     fake.clips.makeAll = makeAll;
   }
 });
+
+/** Runs `drag` with edit 4 open, two stretches of it to carry (`items`) and its clip bar under the pointer once `overBar` says so.
+ *  @param {(items: unknown[], overBar: () => void) => Promise<void>} drag */
+async function inEditFour(drag) {
+  reset();
+  const doc = fake.clips.doc;
+  fake.clips.doc = { kind: "edit", id: 4 };
+  const span = (/** @type {number} */ from, /** @type {number} */ to) => ({ kind: "span", clip: 4, from, to });
+  try {
+    await drag([span(0, 5), span(5, 10)], () => {
+      under = { closest: (/** @type {string} */ s) => (s === ".clip-bar" ? {} : null) };
+    });
+  } finally {
+    fake.clips.doc = doc;
+  }
+}
+
+// (0.7.1: "A drag called off makes nothing.", "dropped on the clip bar, it's
+// kept there": on an edit's clip bar as on a VOD's.)
+test("an edit's stretches dragged out and brought back onto its clip bar: the clips made for the drag stay there", () =>
+  inEditFour(async (items, overBar) => {
+    const done = carriedSet(true, async () => pair(), true, items);
+    move(120, 120);
+    move(0, 300);
+    await done;
+    overBar();
+    backDropped(300, 300);
+    // The app's answer and the bar's list are still to come as the drag ends.
+    fake.ended({ delivered: false, failed: null, finished_only: false, receiver: null });
+    await tick();
+    assert.deepEqual(fake.added, [["put", 4, items, true]]);
+    assert.deepEqual(fake.deleted, [], "the clips on the clip bar went once the drag was over");
+  }));
+
+test("an edit's stretches let go on its clip bar: put there once those made ahead are made, and those are kept", () =>
+  inEditFour(async (items, overBar) => {
+    /** @type {(list: unknown[]) => void} */
+    let finish = () => {};
+    const done = carriedSet(true, () => new Promise((r) => (finish = r)), true, items);
+    move(120, 120);
+    overBar();
+    move(300, 300);
+    up(300, 300);
+    await done;
+    await tick();
+    assert.deepEqual(fake.added, [], "put before those made ahead were there, to be made twice");
+    finish(pair());
+    await tick();
+    assert.deepEqual(fake.added, [["put", 4, items, true]]);
+    assert.deepEqual(fake.deleted, [], "those made ahead went, to be made a second time");
+  }));
 
 test("past the edge before its files are made: the system's drag begins at once, and they're forgotten only once it's over", async () => {
   reset();

@@ -51,6 +51,9 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Cutting leaves what you select next. A clip picked, or a stretch selected with I and O, just after Ctrl+X (⌘X) was let go, and a stretch cut just before opening another VOD or edit stayed in its edit.
   - Delete after Ctrl+X takes nothing more. Pressed right after cutting in an edit (⌘X on a Mac), it also removed the piece at the playhead.
   - Quick cuts take the right footage. Ctrl+X (⌘X), Delete, Split or Clip pressed before a cut in an edit finished could act on the wrong stretch.
+  - Stretches dropped on clip bars stay. In an edit, one whose clip was just cut, or one dragged out of the window and back, wasn't there once let go.
+  - Dragging keeps a clip you cut. A drag of the stretch it was made of deleted it and its file before you could paste.
+  - C finds the clip you pasted. After Ctrl+X (⌘X) and Ctrl+V (⌘V), C on that stretch brought back the one you cut as well.
   - Clips from .ts files keep their picture. A clip or edit made from one could have no picture at first, or none at all.
   - Edit pieces keep their length. A piece ending where a screen recording's picture stood still could run on, its last frame held, before the next one.
   - Dragged clips keep their real format. A clip still being made as you switched between MP4 and MOV could land under the other's name, and DaVinci Resolve could be given an MP4.

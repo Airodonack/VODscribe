@@ -2,7 +2,7 @@
 
 Integration tests across the app's parts, a file for each join: what one part leaves is what the next one finds.
 
-- `clipboard_files.rs`: what a copy or a cut keeps of a clip's file while the clip, its VOD or the app goes.
+- `clipboard_files.rs`: what a copy or a cut keeps of a clip's file while the clip, its VOD or the app goes, or its stretch is dragged, and which clip C then gives.
 - `encoding_and_drags.rs`: what a clip or an edit is made as and where it's dragged: held back from DaVinci Resolve, made again as MOV and taken, and named by what its file is.
 - `import_undo.rs`: an imported VODscription's marks, the user's changes to them, and undo.
 - `quit_and_queues.rs`: one quit or crash with a job in every queue, a second quit as they carry on, and each queue's order when asked in turn.

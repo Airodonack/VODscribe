@@ -546,6 +546,62 @@ fn what_an_edit_s_clip_bar_has_already_is_left_as_it_is() {
     }
 }
 
+/// The clips showing on edit `edit`'s clip bar, in order: those on it, not
+/// only dragged out.
+fn showing(app: &TestApp, edit: i64) -> Vec<i64> {
+    bar(app, edit).iter().filter(|c| c.shown).map(|c| c.id).collect()
+}
+
+/// `from`..`to` of edit `edit`'s timeline made a clip for a drag out of the
+/// window, off its clip bar: its id.
+fn dragged_out(app: &TestApp, edit: i64, from: f64, to: f64) -> i64 {
+    let args = json!({ "editId": edit, "from": from, "to": to, "shown": false });
+    app.invoke("add_edit_clip", args).unwrap()["id"].as_i64().unwrap()
+}
+
+/// A stretch of an edit dragged out of the window, brought back and let go on
+/// the edit's clip bar is the clip made for the drag, with its file, as a
+/// change undo takes back and redo makes again (core edits.rs `Db::put`: "on
+/// its clip bar each is a clip of its own"; CHANGELOG.md, 0.7.1: "A drag called
+/// off makes nothing.", "dropped on the clip bar, it's kept there").
+#[test]
+fn a_stretch_dragged_out_and_back_onto_the_edit_s_clip_bar_stays_there() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 30.0)]);
+    let out = dragged_out(&app, edit, 1.0, 2.0);
+    let file = app.made(out).file_path;
+    assert!(showing(&app, edit).is_empty(), "on the bar before it's dropped there");
+    let items = json!([{ "kind": "span", "clip": edit, "from": 1.0, "to": 2.0 }]);
+    app.invoke("put_in_edit", json!({ "editId": edit, "items": items, "bar": true })).unwrap();
+    assert_eq!(showing(&app, edit), [out]);
+    assert_eq!(app.made(out).file_path, file, "made a second time");
+    assert_eq!(undo(&app, edit).as_deref(), Some("Clip added"));
+    assert!(showing(&app, edit).is_empty(), "still on the bar once undone");
+    let redone = app.invoke("redo", json!({ "view": { "kind": "edit", "id": edit } })).unwrap();
+    assert_eq!((&redone["label"], showing(&app, edit)), (&json!("Clip added"), vec![out]));
+    assert_eq!(app.made(out).status, ClipStatus::Ready, "redone with no file");
+}
+
+/// A stretch dropped on the edit's clip bar whose clip couldn't be made for
+/// the drag is made again, as C on it makes it (clips.rs `make_edit_clips`:
+/// "gives that one, made again only if it failed or was made otherwise than
+/// clips are made now").
+#[test]
+fn a_stretch_dropped_on_the_edit_s_clip_bar_is_made_again_if_its_clip_failed() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 30.0)]);
+    app.ffmpeg.fails_at(0.5, "the source broke off");
+    let out = dragged_out(&app, edit, 1.0, 2.0);
+    assert_eq!(app.made(out).status, ClipStatus::Error);
+    app.ffmpeg.works();
+    let items = json!([{ "kind": "span", "clip": edit, "from": 1.0, "to": 2.0 }]);
+    app.invoke("put_in_edit", json!({ "editId": edit, "items": items, "bar": true })).unwrap();
+    assert_eq!(showing(&app, edit), [out]);
+    assert_eq!(app.made(out).status, ClipStatus::Ready);
+}
+
 /// A clip added to an edit brings its chapters and highlights along, on the
 /// same moments, but not its cuts (CHANGELOG.md, 0.5.0: "a clip added to an
 /// edit bring the chapters and highlights in them along, on the same moments";

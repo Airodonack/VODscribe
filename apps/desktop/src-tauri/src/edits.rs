@@ -563,8 +563,10 @@ pub(crate) async fn add_range_to_edit(
 
 /// Puts `items` (several things picked) in edit `edit_id`, in their order,
 /// as one change undo takes back whole: on its clip bar if `bar`, else on its
-/// timeline at `index` of its top level (or last). The clips made on the bar
-/// are queued to be made.
+/// timeline at `index` of its top level (or last). The clips put on the bar
+/// are queued to be made; one that was off it (`Db::put`) only if it isn't
+/// made yet, failed, or was made otherwise than clips are made now
+/// (`clips::again`).
 #[tauri::command]
 pub(crate) async fn put_in_edit(
     app: AppHandle,
@@ -580,15 +582,21 @@ pub(crate) async fn put_in_edit(
         (false, 1) => "Piece added",
         (false, _) => "Pieces added",
     };
-    let mut made = Vec::new();
+    let now = made_now(&app);
+    let mut unmade = Vec::new();
     let view = changing(&app, edit_id, label, |db| {
-        made = db.put(edit_id, &items, onto)?;
+        for id in db.put(edit_id, &items, onto)? {
+            let clip = db.clip(id)?.context("That clip is gone.")?;
+            if clip.status == ClipStatus::Waiting || crate::clips::again(db, &clip, now)? {
+                unmade.push(id);
+            }
+        }
         Ok(())
     })?;
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
-    for id in made {
-        state.clips.queue(&db, id);
+    for id in unmade {
+        state.clips.queue_once(&db, id);
     }
     Ok(view)
 }
