@@ -301,6 +301,11 @@ jobs:
       - name: Prepare the release
         run: python3 scripts/release.py artifacts "$VERSION" release
 
+      # What would be too late to find once latest.json offers the updates to
+      # every installed app: the script says what it looks at.
+      - name: Check the release before its upload
+        run: python3 -I scripts/verify-release.py --prepared release "$VERSION"
+
       - name: Upload to R2
         run: |
           s3() { aws s3 "$@" --endpoint-url "$R2" --only-show-errors; }

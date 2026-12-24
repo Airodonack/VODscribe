@@ -1,4 +1,17 @@
-"""Checks a published release from the outside, as the app and the website see it.
+"""Checks a release: before its upload, and once published from the outside, as
+the app and the website see it.
+
+    python3 scripts/verify-release.py --prepared <dir> <version>
+
+Run by the publish job on what release.py wrote into <dir>, before anything is
+uploaded. Fails (listing every problem) unless:
+
+  key          the release that's out is signed with tauri.conf.json's updater
+               key too: installed copies know no other
+  updates      each update file's signature in latest.json verifies, as below
+  files        none of releases/<version>/ is already served with other bytes:
+               they never change, since the app that installed one is not offered
+               the version again and winget has its hash
 
     python3 scripts/verify-release.py <version>
 
@@ -17,12 +30,15 @@ as their user agent, so they can be told apart in the site's analytics.
 """
 
 import base64
+import contextlib
 import hashlib
 import json
 import re
 import sys
+import urllib.error
 import urllib.request
 import uuid
+from http.client import HTTPException
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -111,8 +127,105 @@ def minisign_ok(public_key_file: str, sig_file: str, file_hash: bytes) -> str | 
     return None
 
 
+def updater_key() -> str:
+    """The public key file in tauri.conf.json."""
+    return base64.b64decode(json.loads(CONF.read_text())["plugins"]["updater"]["pubkey"]).decode()
+
+
+def key_id(minisign_file: str) -> bytes:
+    """Which key a minisign public key or signature file is of."""
+    return base64.b64decode(minisign_file.strip().splitlines()[1])[2:10]
+
+
+def keys_of(manifest: dict) -> set[bytes]:
+    """The keys latest.json's update files are signed with, by `key_id`; a
+    signature that can't be read is of none."""
+    keys = set()
+    for platform in manifest["platforms"].values():
+        with contextlib.suppress(ValueError, IndexError):
+            keys.add(key_id(base64.b64decode(platform["signature"]).decode()))
+    return keys
+
+
+def numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in version.split("."))
+
+
+def update_problem(signature: str, file_hash: bytes) -> str | None:
+    """None if the updater will take the file whose BLAKE2b-512 is `file_hash`
+    with `signature`, as latest.json has it; otherwise what's wrong."""
+    try:
+        return minisign_ok(updater_key(), base64.b64decode(signature).decode(), file_hash)
+    except (ValueError, IndexError):
+        return "its signature isn't one"
+
+
 def get(url: str, method: str = "GET"):
     return urllib.request.urlopen(urllib.request.Request(url, headers=AGENT, method=method), timeout=60)
+
+
+def read_hash(file) -> tuple[bytes, int]:
+    """What's left of `file`: its BLAKE2b-512, and how many bytes."""
+    h, size = hashlib.blake2b(), 0
+    while chunk := file.read(1 << 20):
+        h.update(chunk)
+        size += len(chunk)
+    return h.digest(), size
+
+
+def cut_short(response, size: int) -> bool:
+    """Whether a download of `size` bytes ended early. urllib says so itself
+    only where the server gave no length."""
+    return response.headers.get("Content-Length", str(size)) != str(size)
+
+
+def published() -> dict | None:
+    """latest.json as it's served now; None when there is none yet."""
+    try:
+        with get(f"{release.BASE}/latest.json?check={uuid.uuid4().hex}") as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
+def prepared(out: Path, version: str) -> None:
+    problems: list[str] = []
+    try:
+        latest = published()
+    except (OSError, HTTPException, ValueError) as e:
+        sys.exit(f"Nothing was uploaded. Couldn't ask which version is out: {e}")
+    if latest and (known := keys_of(latest)) and key_id(updater_key()) not in known:
+        problems.append(f"{latest['version']} is signed with another key than tauri.conf.json's: its copies would refuse this one")
+    if latest and numbers(latest["version"]) >= numbers(version):
+        changed = f"already published, with other bytes: {version} is out, and a fix takes the next number"
+    else:
+        changed = f"already uploaded, with other bytes: if {version} never was out, clear releases/{version}/ in R2 first"
+    platforms = json.loads((out / "latest.json").read_text())["platforms"]
+    for _, _, stable, keys in release.FILES:
+        name = release.versioned(stable, version)
+        print(f"checking {name}", flush=True)
+        with (out / "files" / name).open("rb") as f:
+            ours, _ = read_hash(f)
+        for signature in {platforms[key]["signature"] for key in keys}:
+            if problem := update_problem(signature, ours):
+                problems.append(f"{name}: {problem}")
+        try:
+            with get(f"{release.BASE}/{version}/{name}?check={uuid.uuid4().hex}") as r:
+                theirs, size = read_hash(r)
+                if theirs != ours and cut_short(r, size):
+                    problems.append(f"{name}: couldn't read the published one whole: run this again")
+                elif theirs != ours:
+                    problems.append(f"{name}: {changed}")
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                problems.append(f"{name}: couldn't ask whether it's published: {e}")
+        except (OSError, HTTPException) as e:
+            problems.append(f"{name}: couldn't ask whether it's published: {e}")
+    if problems:
+        sys.exit(f"Nothing was uploaded. {version} has problems:\n  " + "\n  ".join(problems))
+    print(f"{version}: every update file is signed, and none is published with other bytes")
 
 
 def main(version: str) -> None:
@@ -129,7 +242,6 @@ def main(version: str) -> None:
     if set(platforms) != set(expected):
         problems.append(f"latest.json's platforms are {sorted(platforms)}, expected {sorted(expected)}")
 
-    public_key = base64.b64decode(json.loads(CONF.read_text())["plugins"]["updater"]["pubkey"]).decode()
     checked: dict[str, str | None] = {}
     for platform, name in sorted(expected.items()):
         entry = platforms.get(platform)
@@ -141,12 +253,12 @@ def main(version: str) -> None:
             continue
         if url not in checked:
             print(f"checking {name}", flush=True)
-            h = hashlib.blake2b(digest_size=64)
             try:
                 with get(url) as r:
-                    while chunk := r.read(1 << 20):
-                        h.update(chunk)
-                checked[url] = minisign_ok(public_key, base64.b64decode(entry.get("signature", "")).decode(), h.digest())
+                    file_hash, size = read_hash(r)
+                    checked[url] = update_problem(entry.get("signature", ""), file_hash)
+                    if checked[url] and cut_short(r, size):
+                        checked[url] = "couldn't download it whole"
             except Exception as e:  # noqa: BLE001 (reported, with the others)
                 checked[url] = f"couldn't download: {e}"
         if checked[url]:
@@ -175,6 +287,11 @@ def main(version: str) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[1]):
+    if len(sys.argv) not in (2, 4) or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[-1]):
         sys.exit(__doc__)
-    main(sys.argv[1])
+    if len(sys.argv) == 2:
+        main(sys.argv[1])
+    elif sys.argv[1] == "--prepared":
+        prepared(Path(sys.argv[2]), sys.argv[3])
+    else:
+        sys.exit(__doc__)

@@ -1,12 +1,16 @@
 """Tests for release.py's changelog and version parsing, and verify-release.py's
-signature checks:
+checks of a signature and of a release about to be uploaded:
 python3 -I scripts/test_release.py"""
 
 import base64
+import contextlib
 import hashlib
+import http.server
 import importlib.util
+import io
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -148,6 +152,146 @@ def sign(secret: bytes, message: bytes) -> tuple[bytes, bytes]:
     big_r = encode(verify._mul(r, verify.G))
     k = int.from_bytes(hashlib.sha512(big_r + public + message).digest(), "little") % verify.L
     return public, big_r + ((r + k * a) % verify.L).to_bytes(32, "little")
+
+
+def minisign(secret: bytes, data: bytes, key_id: bytes = b"\x01" * 8) -> tuple[str, str]:
+    """The public key file and signature file minisign has for `data`, as text."""
+    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+    public, sig = sign(secret, hashlib.blake2b(data, digest_size=64).digest())
+    trusted = b"timestamp:1\tfile:installer"
+    global_sig = sign(secret, sig + trusted)[1]
+    return (
+        f"untrusted comment: key\n{b64(b'Ed' + key_id + public)}\n",
+        f"untrusted comment: sig\n{b64(b'ED' + key_id + sig)}\ntrusted comment: {trusted.decode()}\n{b64(global_sig)}\n",
+    )
+
+
+class Prepared(unittest.TestCase):
+    """verify-release.py --prepared, on a release laid out as release.py does
+    and a server of its own."""
+
+    SECRET = b"\x07" * 32
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out, self.served = Path(tmp.name) / "release", Path(tmp.name) / "served"
+        (self.out / "files").mkdir(parents=True)
+        (self.served / "9.9.9").mkdir(parents=True)
+        for _, _, stable, _ in release.FILES:
+            self.file(stable).write_bytes(stable.encode())
+        self.sign(self.SECRET)
+        conf = Path(tmp.name) / "tauri.conf.json"
+        pubkey = base64.b64encode(minisign(self.SECRET, b"")[0].encode()).decode()
+        conf.write_text(json.dumps({"plugins": {"updater": {"pubkey": pubkey}}}))
+
+        self.answers: dict[str, str] = {}
+        answers = self.answers
+
+        class Served(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                how = answers.get(self.path.split("?")[0].rsplit("/", 1)[1])
+                if how == "busy":
+                    self.send_error(502)
+                elif how == "cut short":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "1000")
+                    self.end_headers()
+                    self.wfile.write(b"VODscribe")
+                else:
+                    super().do_GET()
+
+        server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), lambda *a: Served(*a, directory=str(self.served))
+        )
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        saved = verify.CONF, verify.release.BASE
+        self.addCleanup(lambda: (setattr(verify, "CONF", saved[0]), setattr(verify.release, "BASE", saved[1])))
+        verify.CONF, verify.release.BASE = conf, f"http://127.0.0.1:{server.server_port}"
+
+    def file(self, stable: str) -> Path:
+        return self.out / "files" / release.versioned(stable, "9.9.9")
+
+    def sign(self, secret: bytes, **instead: str):
+        platforms = {}
+        for _, _, stable, keys in release.FILES:
+            for key in keys:
+                signature = base64.b64encode(minisign(secret, stable.encode())[1].encode()).decode()
+                platforms[key] = {"signature": instead.get(key.replace("-", "_"), signature)}
+        (self.out / "latest.json").write_text(json.dumps({"platforms": platforms}))
+
+    def publish(self, version: str, secret: bytes = SECRET, key_id: bytes = b"\x01" * 8):
+        """latest.json names `version`, signed so."""
+        signature = base64.b64encode(minisign(secret, b"it", key_id)[1].encode()).decode()
+        platforms = {"linux-x86_64-deb": {"signature": signature}, "linux-x86_64-rpm": {"signature": ""}}
+        (self.served / "latest.json").write_text(json.dumps({"version": version, "platforms": platforms}))
+
+    def problems(self) -> str:
+        """What the check refuses the release for, or nothing."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                verify.prepared(self.out, "9.9.9")
+            except SystemExit as e:
+                return str(e)
+        return ""
+
+    def test_a_signed_release_not_published_yet_passes(self):
+        self.assertEqual(self.problems(), "")
+        self.publish("9.9.8")
+        self.assertEqual(self.problems(), "")
+
+    def test_an_empty_or_garbage_signature_is_refused(self):
+        self.sign(self.SECRET, linux_x86_64_deb="", linux_x86_64_rpm="not a signature")
+        said = self.problems()
+        self.assertIn("VODscribe-9.9.9-linux-x64.deb: its signature isn't one", said)
+        self.assertIn("VODscribe-9.9.9-linux-x64.rpm: its signature isn't one", said)
+        self.assertEqual(said.count("\n"), 2)
+
+    def test_a_signature_by_another_key_or_of_another_file_is_refused(self):
+        self.sign(b"\x08" * 32)
+        self.assertEqual(self.problems().count("signature doesn't match the file"), 6)
+        self.sign(self.SECRET)
+        self.file("VODscribe-linux-x64.deb").write_bytes(b"another build")
+        self.assertIn("linux-x64.deb: signature doesn't match the file", self.problems())
+
+    def test_a_key_the_installed_copies_do_not_know_is_refused(self):
+        # The key pair changed in both places: the signatures fit the config.
+        self.publish("9.9.8", b"\x08" * 32, b"\x02" * 8)
+        said = self.problems()
+        self.assertIn("9.9.8 is signed with another key than tauri.conf.json's", said)
+        self.assertEqual(said.count("\n"), 1)
+
+    def test_a_published_file_keeps_its_bytes(self):
+        name = release.versioned("VODscribe-macos-x64.dmg", "9.9.9")
+        self.publish("9.9.8")
+        # The upload that stopped half way, taken up again with the same build.
+        (self.served / "9.9.9" / name).write_bytes(b"VODscribe-macos-x64.dmg")
+        self.assertEqual(self.problems(), "")
+        (self.served / "9.9.9" / name).write_bytes(b"an earlier build")
+        self.assertIn(f"{name}: already uploaded, with other bytes: if 9.9.9 never was out, clear", self.problems())
+        # Once it's out, nothing tells anyone to clear what people download.
+        self.publish("9.9.9")
+        said = self.problems()
+        self.assertIn(f"{name}: already published, with other bytes: 9.9.9 is out", said)
+        self.assertNotIn("clear", said)
+
+    def test_a_download_cut_short_is_not_another_file(self):
+        name = release.versioned("VODscribe-linux-x64.rpm", "9.9.9")
+        self.answers[name] = "cut short"
+        said = self.problems()
+        self.assertIn(f"{name}: couldn't read the published one whole", said)
+        self.assertNotIn("other bytes", said)
+
+    def test_a_server_that_does_not_answer_is_no_yes(self):
+        self.answers[release.versioned("VODscribe-linux-x64.deb", "9.9.9")] = "busy"
+        self.assertIn("linux-x64.deb: couldn't ask whether it's published", self.problems())
+        self.answers["latest.json"] = "busy"
+        self.assertIn("Couldn't ask which version is out", self.problems())
 
 
 class SignatureTest(unittest.TestCase):
