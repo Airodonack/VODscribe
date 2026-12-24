@@ -249,11 +249,11 @@ impl Gate {
         drop(cv.wait_while(state.lock().unwrap(), |s| !s.open).unwrap());
     }
 
-    /// Waits till a run has come to the gate (up to half a minute, as it may
-    /// first wait its turn behind other tests' runs; panics if none does):
-    /// the moment the test acts in.
+    /// Waits till a run has come to the gate (up to `WAIT`, as it may first
+    /// wait its turn behind other tests' runs; panics if none does): the
+    /// moment the test acts in.
     pub fn reached(&self) {
-        self.reached_within(Duration::from_secs(30));
+        self.reached_within(super::WAIT);
     }
 
     /// `reached`, within `limit`. The gate is open once it panics: a run

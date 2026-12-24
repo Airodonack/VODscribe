@@ -185,7 +185,7 @@ fn ends_failed(test: impl FnOnce() + Send + 'static) {
         let _ended = Ended(ended);
         test();
     });
-    assert!(done.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "the app's end hung");
+    assert!(done.recv_timeout(vodscribe_core::testkit::WAIT).is_ok(), "the app's end hung");
     assert!(failing.join().is_err(), "the test failed");
 }
 

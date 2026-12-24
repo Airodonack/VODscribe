@@ -9,7 +9,7 @@ use super::*;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
-use vodscribe_core::testkit::{Gate, eventually};
+use vodscribe_core::testkit::{Gate, WAIT, eventually};
 
 /// A queue whose jobs each wait at `gate` before they end, noting the order
 /// they end in and how many were being made at once at most.
@@ -292,7 +292,7 @@ fn a_job_canceled_as_it_ends_leaves_no_mark() {
     );
     assert!(canceled, "still running");
     opened.open();
-    assert_eq!(was_settled.recv_timeout(Duration::from_secs(5)), Ok((1, true)), "its end found the mark");
+    assert_eq!(was_settled.recv_timeout(WAIT), Ok((1, true)), "its end found the mark");
     assert!(marks.lock().unwrap().is_empty(), "a mark left behind: {:?}", marks.lock().unwrap());
     assert!(!jobs.stop_running_and_mark(|&j| j == 1, |_| panic!("not running")));
 }
@@ -321,7 +321,7 @@ fn a_job_stopped_and_waited_for_has_ended() {
     queue.running(1);
     assert!(queue.jobs.stop_and_wait(|&j| j == 2, Duration::ZERO), "another one: nothing to wait for");
     std::thread::scope(|scope| {
-        let waiting = scope.spawn(|| queue.jobs.stop_and_wait(|&j| j == 1, Duration::from_secs(5)));
+        let waiting = scope.spawn(|| queue.jobs.stop_and_wait(|&j| j == 1, WAIT));
         eventually("stopped", || !queue.jobs.is_wanted(|&j| j == 1));
         assert!(queue.ended.lock().unwrap().is_empty(), "ended before it was let go");
         queue.gate.open();

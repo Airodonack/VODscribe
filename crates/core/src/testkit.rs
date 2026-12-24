@@ -142,17 +142,19 @@ impl Default for Theirs {
     }
 }
 
-/// Waits up to five seconds for `done`, checking it every few milliseconds;
+/// How long a test waits for what is to happen before it says it never did
+/// (`eventually`, `Gate::reached`, a channel's `recv_timeout`). Only a test
+/// that fails waits this long. Every job of the app goes through files, and a
+/// disk can stop answering for tens of seconds: with the runner's kept busy
+/// by others, a new file of four bytes took 25 to write, and what the tests
+/// at that moment waited for came after it.
+pub const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Waits for `done` (up to `WAIT`), checking it every few milliseconds;
 /// panics with `what` if it never is. For what a test can only see happen
 /// (a queue's job ending); never a wait for time to pass.
-pub fn eventually(what: &str, done: impl FnMut() -> bool) {
-    eventually_within(std::time::Duration::from_secs(5), what, done);
-}
-
-/// `eventually`, within `limit`: for what is many steps one after another,
-/// each as slow as the machine is busy.
-pub fn eventually_within(limit: std::time::Duration, what: &str, mut done: impl FnMut() -> bool) {
-    let until = std::time::Instant::now() + limit;
+pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    let until = std::time::Instant::now() + WAIT;
     while !done() {
         assert!(std::time::Instant::now() < until, "never happened: {what}");
         std::thread::sleep(std::time::Duration::from_millis(2));

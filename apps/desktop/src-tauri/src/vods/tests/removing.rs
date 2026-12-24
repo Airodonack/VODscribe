@@ -23,7 +23,7 @@ use vodscribe_core::db::ChatStatus;
 use vodscribe_core::db::ClipStatus;
 use vodscribe_core::settings::ClipCodec;
 use vodscribe_core::testkit::sites::{self, KickVod, TwitchChat};
-use vodscribe_core::testkit::{Gate, Media, PowerCut, eventually, yt_dlp};
+use vodscribe_core::testkit::{Gate, Media, PowerCut, WAIT, eventually, yt_dlp};
 use vodscribe_core::transcript::Segment;
 
 use crate::testkit::{TestApp, checked_then, near};
@@ -846,7 +846,7 @@ fn a_vod_added_back_as_a_plain_remove_ends_stays_with_what_it_was_asked_since() 
     let request = app.asked(vod.id, 0.0, None);
     let before = app.heard("vod").len();
     gate.open();
-    assert_eq!(removing.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(None));
+    assert_eq!(removing.recv_timeout(WAIT).unwrap(), Ok(None));
     assert_eq!(app.heard("vod-removed"), Vec::<Value>::new(), "the page drops its row");
     let since = app.heard("vod").split_off(before);
     let shown = since.iter().rfind(|v| v["id"] == json!(vod.id));
@@ -872,7 +872,7 @@ fn a_video_asked_for_as_its_vod_is_removed_is_not_downloaded() {
     gate.reached();
     app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
     gate.open();
-    assert_eq!(removing.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(None));
+    assert_eq!(removing.recv_timeout(WAIT).unwrap(), Ok(None));
     eventually("its download stopped", || app.invoke("video_downloads", json!({})).unwrap() == json!([]));
 
     assert_eq!(app.invoke("keep_video", json!({ "id": vod.id })), Err(json!("That VOD is gone.")));
@@ -897,7 +897,7 @@ fn a_video_asked_for_once_its_vod_is_added_back_downloads_as_the_removal_ends() 
     app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
     begun.reached();
     gate.open();
-    assert_eq!(removing.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(None));
+    assert_eq!(removing.recv_timeout(WAIT).unwrap(), Ok(None));
     assert!(app.state().videos.wanted(vod.id), "its download was stopped");
     begun.open();
     eventually("its video kept", || app.db().vod(vod.id).unwrap().unwrap().media);

@@ -15,7 +15,7 @@ Fakes for what's outside the app, and helpers to set up a library, so a unit or 
 - `addon.rs`: the GPU add-on's pack, small, for a test to serve.
 - `sites.rs`: the sites' own APIs, answered as each site answers.
 - `library.rs`: a library in a folder of its own, VODs and words put in it, a connection of its own beside the app's, a full disk (`fills_up`), and a power cut that undoes its last commits; older libraries: one at any format, one taken back to a format, and those releases left; one a newer version changed; and one whose file is damaged.
-- `testkit.rs`, beside this folder: `TempDir`, `eventually`, and `Theirs`, a file of the user's that a library's links lead to and nothing may write to.
+- `testkit.rs`, beside this folder: `TempDir`, `eventually`, how long it and the gates wait (`WAIT`), and `Theirs`, a file of the user's that a library's links lead to and nothing may write to.
 - `tests.rs`: the kit's own tests, each fake beside the real program where it's installed.
 
 ## Writing a test
@@ -169,7 +169,7 @@ assert_eq!(Media::read(&drag.given()[0]), Some(app.clip_media(&clip)));
 
 The test says where a drag ends: `LetGo::CalledOff` (Escape), `Back` on the window, `Nowhere`, or `On` another app. That app takes the files themselves (`Receiver::taking_files`), copies written for it (`taking_copies`), or only files already made (`finished_only`). The first two wait for a file still being made, and the page hears that they wait. `drags().releases_early()` has the button come up before the next drag begins. On Linux an app named `resolve` is DaVinci Resolve. `names()`, `file_types()`, `image()` and `given()` tell what the drag offered and what the app got.
 
-Never sleep to wait for something. Wait for what shows it happened: `made`, an event `heard`, or `eventually(what, condition)`.
+Never sleep to wait for something. Wait for what shows it happened: `made`, an event `heard`, or `eventually(what, condition)`. A wait on a channel gives up after `WAIT`, as those do: a disk can stop answering for half a minute, so a shorter limit fails a test whose app did nothing wrong.
 
 The player plays fake media as the real one plays a file: the fake ffmpeg decodes it, and frame `n` of its picture says `n` (`media::frame_number` reads it from the frame's YUV, or from the RGB the page is given). Give a test's video a small picture, so it decodes in a moment:
 

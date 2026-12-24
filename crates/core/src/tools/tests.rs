@@ -1,11 +1,11 @@
 use super::*;
 
-/// Whether the launcher's child writes into `dir` within a few seconds.
+/// Whether the launcher's child writes into `dir` (within `testkit::WAIT`).
 /// Not a fixed wait: macOS checks a program the first time it runs, and
 /// on the Mac runner a script just written took about 750 ms to start.
 #[cfg(unix)]
 fn writes(dir: &Path) -> bool {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let until = std::time::Instant::now() + crate::testkit::WAIT;
     while std::fs::read_dir(dir).unwrap().count() == 0 {
         if std::time::Instant::now() > until {
             return false;
@@ -646,7 +646,7 @@ fn a_cancel_ends_ffmpeg_while_it_says_nothing() {
             let read = |_| cancel.store(true, Relaxed);
             tx.send(encode(command(ffmpeg.path()), &part, &out, 1.0, &cancel, read, "the clip"))
         });
-        let encoded = ended.recv_timeout(Duration::from_secs(10));
+        let encoded = ended.recv_timeout(crate::testkit::WAIT);
         // One not canceled goes on from here, for the test to end.
         silent.open();
         encoded

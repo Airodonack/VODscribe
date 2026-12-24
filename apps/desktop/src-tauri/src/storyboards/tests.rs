@@ -6,7 +6,7 @@ use super::*;
 
 use serde_json::{Value, json};
 use vodscribe_core::db::Db;
-use vodscribe_core::testkit::{Gate, Media, eventually, media};
+use vodscribe_core::testkit::{Gate, Media, WAIT, eventually, media};
 
 use crate::testkit::TestApp;
 
@@ -53,13 +53,13 @@ fn a_video_deleted_while_its_storyboard_is_made_is_deleted() {
         })
         .unwrap();
     storyboards.push(id);
-    is_reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    is_reading.recv_timeout(WAIT).unwrap();
 
     let remove = |paths: &vodscribe_core::Paths, id| crate::vods::remove_kept(&storyboards, &db, paths, id);
     crate::vods::delete_kept_video(&db, &videos, &paths, id, remove).unwrap();
     // Then `forget_gone`, as delete_video does.
     storyboards.stop(id);
-    let deleted_under_it = has_ended.recv_timeout(Duration::from_secs(5)).unwrap();
+    let deleted_under_it = has_ended.recv_timeout(WAIT).unwrap();
     let left = kept.exists();
     let _ = std::fs::remove_dir_all(&root);
     assert!(!deleted_under_it, "deleted while its storyboard's ffmpeg read it");
@@ -405,7 +405,7 @@ fn a_removed_vods_storyboards_are_deleted_without_reading_the_others() {
         delete(&folder, |vod, _| vod == 1);
         done.send(()).unwrap();
     });
-    assert!(deleted.recv_timeout(Duration::from_secs(60)).is_ok(), "it reads the other VOD's");
+    assert!(deleted.recv_timeout(WAIT).is_ok(), "it reads the other VOD's");
     assert!(!gone.exists());
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 
 use serde_json::{Value, json};
-use vodscribe_core::testkit::{Gate, eventually};
+use vodscribe_core::testkit::{Gate, WAIT, eventually};
 
 use crate::testkit::{LetGo, Receiver, TestApp, at};
 
@@ -164,12 +164,12 @@ fn several_clips_for_one_drag_are_made_in_their_order() {
     // The library each keeps its place in (`Db::keep_place`).
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     cutter.queue_made(&db, &[1], true);
-    assert_eq!(order.recv_timeout(Duration::from_secs(5)), Ok(1));
+    assert_eq!(order.recv_timeout(WAIT), Ok(1));
     // While 1 is being made: two for the clip bar, then two for a drag.
     cutter.queue_made(&db, &[2, 3], true);
     cutter.queue_made(&db, &[8, 9], false);
     go.send(()).unwrap();
-    let next: Vec<_> = (0..4).map(|_| order.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
+    let next: Vec<_> = (0..4).map(|_| order.recv_timeout(WAIT).unwrap()).collect();
     assert_eq!(next, [8, 9, 2, 3], "the drag's in the order picked, then the rest as they were");
 }
 

@@ -6,7 +6,7 @@
 use super::*;
 
 use serde_json::json;
-use vodscribe_core::testkit::{Gate, Media, eventually};
+use vodscribe_core::testkit::{Gate, Media, WAIT, eventually};
 
 use crate::testkit::TestApp;
 
@@ -562,7 +562,7 @@ fn a_kept_videos_transcribed_loudness_shows_while_its_own_is_read() {
         answered.send(levels.is_ok()).unwrap();
     });
     reading.reached();
-    let meanwhile = answer.recv_timeout(std::time::Duration::from_secs(10));
+    let meanwhile = answer.recv_timeout(WAIT);
     let told = || app.heard("vod").iter().filter(|v| v["id"] == vod.id).count();
     let before = told();
     reading.open();

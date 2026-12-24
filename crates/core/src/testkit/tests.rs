@@ -110,7 +110,7 @@ fn a_fake_ffmpeg_held_at_a_gate_is_stopped_by_a_cancel() {
     });
     gate.reached();
     cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-    let err = result.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap_err();
+    let err = result.recv_timeout(super::WAIT).unwrap().unwrap_err();
     assert!(crate::is_canceled(&err), "{err:#}");
     assert!(!out.exists() && !dir.join(".clip.mp4.part").exists());
 }
@@ -134,7 +134,7 @@ fn a_fake_ffmpegs_file_is_there_as_it_is_written_and_media_once_whole() {
     assert!(part.is_file(), "no part file while it's written");
     assert_eq!(Media::read(&part), None, "media before it's whole");
     gate.open();
-    result.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap();
+    result.recv_timeout(super::WAIT).unwrap().unwrap();
     assert!(Media::read(&out).is_some_and(|m| (m.duration - 30.0).abs() < 1e-3));
     assert!(!part.exists());
 }
@@ -155,7 +155,7 @@ fn a_fake_ffmpegs_still_held_at_a_gate_has_read_its_input() {
     gate.reached();
     std::fs::remove_file(&source).unwrap();
     gate.open();
-    result.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap();
+    result.recv_timeout(super::WAIT).unwrap().unwrap();
     assert!(out.is_file(), "no picture written");
 }
 
@@ -257,7 +257,7 @@ fn a_fake_yt_dlp_held_says_nothing_of_its_progress_till_let_go() {
     gate.reached();
     assert!(seen.lock().unwrap().is_empty(), "progress before it was let go");
     gate.open();
-    assert_eq!(result.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
+    assert_eq!(result.recv_timeout(super::WAIT), Ok(true));
     assert_eq!(*seen.lock().unwrap(), [0.25, 0.5, 0.75, 1.0]);
 }
 
@@ -678,7 +678,7 @@ fn a_fake_stuck_writing_ends_when_stopped() {
         child.kill_tree();
         done.send(child.wait().unwrap().success()).unwrap();
     });
-    assert_eq!(stopped.recv_timeout(std::time::Duration::from_secs(5)), Ok(false), "stopped, not hung");
+    assert_eq!(stopped.recv_timeout(super::WAIT), Ok(false), "stopped, not hung");
     drop(stdout);
 }
 
@@ -695,7 +695,7 @@ fn a_fake_stuck_writing_ends_when_its_output_is_let_go_of() {
     std::io::Read::read_exact(&mut child.stdout.take().unwrap(), &mut [0u8]).unwrap();
     let (done, ended) = mpsc::channel();
     std::thread::spawn(move || done.send(child.wait().unwrap().success()).unwrap());
-    assert_eq!(ended.recv_timeout(std::time::Duration::from_secs(5)), Ok(true), "ended, not hung");
+    assert_eq!(ended.recv_timeout(super::WAIT), Ok(true), "ended, not hung");
 }
 
 /// A fake writes 64 KB to each of its outputs before the app reads any of
@@ -1052,7 +1052,7 @@ fn a_site_gone_quiet_is_waited_on_only_by_a_client_without_a_limit() {
     picked.recv().unwrap();
     std::thread::scope(|s| {
         let waiting = s.spawn(|| read("https://kit-quiet.example/x", None));
-        picked.recv_timeout(Duration::from_secs(5)).expect("the second asked");
+        picked.recv_timeout(super::WAIT).expect("the second asked");
         let waited = !waiting.is_finished();
         net.let_go();
         assert!(waited, "ended while the site was quiet");

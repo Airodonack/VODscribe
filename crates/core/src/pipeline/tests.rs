@@ -11,7 +11,7 @@ use std::time::Instant;
 use super::*;
 use crate::fetch::VodInfo;
 use crate::playable::Playable;
-use crate::testkit::{Ffmpeg, Gate, Library, Media, TempDir, Theirs, real, said, yt_dlp};
+use crate::testkit::{Ffmpeg, Gate, Library, Media, TempDir, Theirs, WAIT, real, said, yt_dlp};
 
 /// A library whose site's VODs are served by the fake yt-dlp, with the fake
 /// ffmpeg reading what a download holds.
@@ -484,7 +484,7 @@ fn a_sections_progress_is_gauged_from_its_part_file() {
         halfway.reached();
         // Half of it is in, and the fake hasn't said so yet. Let go before
         // asserting, so a failure fails rather than waits.
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + WAIT;
         let gauged = std::iter::from_fn(|| seen.recv_timeout(until.saturating_duration_since(Instant::now())).ok())
             .any(|f| f == 0.5);
         halfway.open();

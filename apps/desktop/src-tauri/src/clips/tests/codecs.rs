@@ -148,7 +148,7 @@ fn an_edit_s_render_holds_no_library_while_ffmpeg_lists_its_encoders() {
         drop(handle.state::<AppState>().db.lock().unwrap());
         let _ = tx.send(());
     });
-    let free = rx.recv_timeout(std::time::Duration::from_secs(2));
+    let free = rx.recv_timeout(vodscribe_core::testkit::WAIT);
     listing.open();
     assert!(free.is_ok(), "the library was held while ffmpeg listed its encoders");
     assert_eq!(app.made(clip.id).status, ClipStatus::Ready);

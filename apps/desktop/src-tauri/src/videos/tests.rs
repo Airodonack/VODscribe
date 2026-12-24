@@ -42,11 +42,9 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 use vodscribe_core::db::Status;
 use vodscribe_core::fetch::VodInfo;
-use vodscribe_core::testkit::{Gate, Media, PowerCut, eventually, library::said};
+use vodscribe_core::testkit::{Gate, Media, PowerCut, WAIT, eventually, library::said};
 
 use crate::testkit::{TestApp, checked_then, near};
-
-const WAIT: Duration = Duration::from_secs(5);
 
 /// A minute of YouTube VOD, "A talk"; the fake site serves it.
 fn a_youtube_vod(app: &TestApp) -> Vod {

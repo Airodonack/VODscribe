@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::testkit::tools::limit_for;
-use crate::testkit::{Ffmpeg, Gate, Library, Media, TempDir, Worker, library, said};
+use crate::testkit::{Ffmpeg, Gate, Library, Media, TempDir, WAIT, Worker, library, said};
 
 /// What the VOD's note says when the card failed.
 const CARD_FAILED: &str = "The graphics card ran into a problem, so the rest was transcribed with the processor.";
@@ -86,7 +86,7 @@ impl Job {
 }
 
 fn ended(job: &mpsc::Receiver<Ended>) -> Ended {
-    job.recv_timeout(Duration::from_secs(20)).expect("still waiting for what may never come")
+    job.recv_timeout(WAIT).expect("still waiting for what may never come")
 }
 
 fn never() -> Arc<AtomicBool> {

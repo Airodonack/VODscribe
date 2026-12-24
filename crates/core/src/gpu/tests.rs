@@ -109,7 +109,7 @@ fn a_driver_that_hangs_is_no_card_and_is_not_asked_again_till_it_answers() {
         let bin = bin.clone();
         move || tx.send(detect(&bin).map(|card| card.name))
     });
-    let first = answer.recv_timeout(Duration::from_secs(20));
+    let first = answer.recv_timeout(crate::testkit::WAIT);
     assert_eq!(first, Ok(None), "nvidia-smi still waited for");
     assert!(detect(&bin).is_none());
     assert_eq!(smi.asked(), 1, "another was started beside the one that hangs");
