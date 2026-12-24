@@ -6,14 +6,15 @@
 // as a download stuck on the network would, so this needs the e2e build.
 //
 // The files are written in with the app stopped, as readd-erasing.mjs's
-// are: what's deleted is decided by name, not by what's in them.
+// are: what's deleted is decided by name, not by what's in them, but for the
+// kept video, which the VOD's row names.
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { MINUTE, until } from "../lib/app.mjs";
-import { dataDirs, libraryPath } from "../lib/data.mjs";
+import { dataDirs, keptVideo, libraryPath, recordVideo } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
 /** How long the old VOD's work won't stop: past the add's wait, short of the sweep's after it. */
@@ -37,7 +38,7 @@ function filesOf(id) {
   const local = dataDirs().at(-1);
   return [
     path.join(local, "work", `${id}.info.json`),
-    path.join(local, "media", `${id}.mp4`),
+    keptVideo(id, "mp4"),
     path.join(local, "thumbs", `${id}.jpg`),
     path.join(local, "peaks", `${id}.peaks`),
     path.join(local, "footage", `${id}-0-5000.mkv`),
@@ -65,6 +66,9 @@ export default {
       mkdirSync(path.dirname(at), { recursive: true });
       writeFileSync(at, "x");
     }
+    recordVideo(old.id, "mp4");
+    const theirs = path.join(path.dirname(keptVideo(old.id, "mp4")), `My talk [${old.id}].mp4`);
+    writeFileSync(theirs, "the user's own");
     app = await ctx.start();
     await app.toLibrary();
     const missing = planted.filter((at) => !existsSync(at));
@@ -99,6 +103,7 @@ export default {
         );
       },
     );
+    if (!existsSync(theirs)) throw new Error(`the user's own ${theirs} was deleted with the old VOD`);
     log(`the old VOD erased once its work stopped: its row and ${planted.length} files`);
 
     // The new one is listed, and nothing's left in the jobs list.

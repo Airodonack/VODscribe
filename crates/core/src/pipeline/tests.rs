@@ -744,11 +744,10 @@ fn refreshing_details_takes_the_channel_the_site_names() {
 /// VOD's own files go with it, whole or not (`remove_media`).
 #[test]
 fn tidies_media_of_vods_gone() {
-    let root = crate::TempDir::new("tidy-media");
-    let paths = Paths::new(root.to_path_buf());
+    let lib = Library::new();
+    let paths = lib.paths.clone();
     let media = paths.media();
     fs::create_dir_all(&media).unwrap();
-    let lib = Library::new();
     let ids = ["one", "two", "three", "four"].map(|id| lib.add_site_vod("vimeo", id, "A talk", 60.0).id);
     assert_eq!(ids, [1, 2, 3, 4]);
     let kept = [
@@ -787,14 +786,157 @@ fn tidies_media_of_vods_gone() {
         fs::remove_file(media.join(name)).unwrap();
     }
     fs::write(media.join("3.f1.mp4.part"), b"x").unwrap();
-    // And a VOD's own go, named either way, but not another's with its digits.
+    // And a VOD's own go: the video its row says it has, and its parts by
+    // their names; not a file only named for it, nor another's with its digits.
+    let video = paths.source_video(3, "mp4");
+    lib.db.set_media_path(3, Some(&video.to_string_lossy())).unwrap();
     fs::write(media.join("Version 3.1 [3].f137.mp4"), b"x").unwrap();
     fs::write(media.join("Other [34].mp4"), b"x").unwrap();
-    remove_media(&paths, 3);
+    assert!(!remove_media(&lib.db, &paths, 3).unwrap(), "some of it left");
     let mut left: Vec<String> =
         fs::read_dir(&media).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     left.sort();
-    assert_eq!(left, ["31.mp4", "31.mp4.part", "77", "Folder [32]", "Other [34].mp4", "notes.txt"]);
+    let stay =
+        ["31.mp4", "31.mp4.part", "77", "Folder [32]", "Other [34].mp4", "Version 3.1 [3].f137.mp4", "notes.txt"];
+    assert_eq!(left, stay);
+}
+
+/// A VOD's files among the kept videos are those its row knows and a
+/// download's parts, and no others (pipeline.rs `own_media`): not a whole
+/// video with its number, a link, a folder, or a file a VOD was added from.
+#[test]
+fn a_vods_own_videos_are_those_its_row_knows() {
+    let lib = Library::new();
+    let (db, paths) = (&lib.db, &lib.paths);
+    let vod = lib.add_site_vod("vimeo", "one", "A talk", 60.0).id;
+    let media = paths.media();
+    fs::create_dir_all(media.join(format!("{vod}.m4v"))).unwrap();
+    let file = |name: String| {
+        fs::write(media.join(&name), b"x").unwrap();
+        media.join(name)
+    };
+    let mp4 = file(format!("{vod}.mp4"));
+    let webm = file(format!("{vod}.webm"));
+    let stream = file(format!("{vod}.f137.mp4"));
+    let parts = [file(format!(".{vod}.mp4.part")), file(format!("{vod}.f251.webm.part"))];
+    for name in ["{}.txt", "{}.final.mp4", "0{}.mp4", "{}. My talk.mp4", "My talk [{}].mp4", "{}0.mp4"] {
+        file(name.replace("{}", &vod.to_string()));
+    }
+    let own = |db: &Db| {
+        let mut own = own_media(db, paths, vod).unwrap();
+        own.sort();
+        own
+    };
+    let with_parts = |whole: &[&PathBuf]| {
+        let mut all: Vec<PathBuf> = whole.iter().map(|p| p.to_path_buf()).chain(parts.clone()).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(own(db), with_parts(&[]), "no video of its own");
+    db.set_media_path(vod, Some(&mp4.to_string_lossy())).unwrap();
+    assert_eq!(own(db), with_parts(&[&mp4]), "the one it has");
+    db.set_media_path(vod, None).unwrap();
+    assert_eq!(own(db), with_parts(&[&mp4]), "the one it had");
+    db.claim_video(vod).unwrap();
+    assert_eq!(own(db), with_parts(&[&mp4, &webm, &stream]), "what its download makes");
+    // The same file, had another VOD been added from it (the folder a link to one of the user's).
+    crate::testkit::library::add_file(db, &media, &format!("{vod}.webm"), &Media::video(10.0));
+    assert_eq!(own(db), with_parts(&[&mp4, &stream]), "a VOD was added from the other");
+    db.release_video(vod).unwrap();
+    assert_eq!(own(db), with_parts(&[]));
+}
+
+/// The row knows the video a VOD had from the moment it says it has none
+/// till the file's gone (db.rs `VideoLeft`), however it's let go: deleted,
+/// or its VOD removed (sources.rs `set_gone`).
+#[test]
+fn a_vod_knows_the_video_it_had_till_its_deleted() {
+    let lib = Library::new();
+    let (db, paths) = (&lib.db, &lib.paths);
+    fs::create_dir_all(paths.media()).unwrap();
+    let forget: [fn(&Db, i64); 2] = [|db, id| db.set_media_path(id, None).unwrap(), |db, id| db.set_gone(id).unwrap()];
+    for (n, forget) in forget.into_iter().enumerate() {
+        let vod = lib.add_site_vod("vimeo", &n.to_string(), "A talk", 60.0).id;
+        let video = paths.source_video(vod, "webm");
+        fs::write(&video, b"x").unwrap();
+        db.set_media_path(vod, Some(&video.to_string_lossy())).unwrap();
+        for _ in 0..2 {
+            // Again, as an erasure begun again does.
+            forget(db, vod);
+            assert_eq!(db.media_path(vod).unwrap(), None);
+            assert_eq!(db.video_left(vod).unwrap(), Some(VideoLeft::Deleting("webm".into())));
+        }
+        assert!(!remove_media(db, paths, vod).unwrap());
+        assert!(!video.exists());
+        assert_eq!(db.video_left(vod).unwrap(), None);
+    }
+}
+
+/// A download is refused a name that something of the user's has in the kept
+/// videos' folder (pipeline.rs `claim_media`), whatever it is, and goes on
+/// with what it left itself.
+#[test]
+fn a_download_is_refused_a_name_that_is_taken() {
+    let mut site = Site::new();
+    let vod = site.vod("rumble", "v1");
+    let media = site.lib.paths.media();
+    fs::create_dir_all(&media).unwrap();
+    let video = site.lib.paths.source_video(vod.id, "webm");
+    fs::write(&video, b"a wedding").unwrap();
+    let (found, _) = site.find(&vod, 0.0, None, Some(&Playable::default()));
+    let refused = format!("{:#}", found.unwrap_err());
+    assert!(refused.contains(&format!("{}.webm", vod.id)), "{refused}");
+    assert_eq!(fs::read(&video).unwrap(), b"a wedding");
+    assert_eq!(site.lib.db.video_left(vod.id).unwrap(), None);
+    fs::remove_file(&video).unwrap();
+    // A folder too, in any case: `71.MP4` is `71.mp4` on Windows and macOS.
+    let folder = media.join(format!("{}.MP4", vod.id));
+    fs::create_dir(&folder).unwrap();
+    assert!(claim_media(&site.lib.db, &site.lib.paths, vod.id).is_err());
+    fs::remove_dir(&folder).unwrap();
+    // Its own streams, left as yt-dlp was about to join them, are in no one's way.
+    fs::write(media.join(format!("{}.f137.mp4", vod.id)), b"x").unwrap();
+    claim_media(&site.lib.db, &site.lib.paths, vod.id).unwrap();
+    // Nor is the whole of it, once claimed.
+    fs::write(site.lib.paths.source_video(vod.id, "mp4"), b"x").unwrap();
+    claim_media(&site.lib.db, &site.lib.paths, vod.id).unwrap();
+    assert!(!remove_media(&site.lib.db, &site.lib.paths, vod.id).unwrap());
+    assert_eq!(names(&media), Vec::<String>::new());
+}
+
+/// At the start (pipeline.rs `finish_media`): a video being deleted is, one
+/// kept again since by an older version stays and is the VOD's own again,
+/// and one downloaded and not recorded stays only for a download or a
+/// transcription still asked for.
+#[test]
+fn the_start_finishes_what_was_left_of_kept_videos() {
+    let lib = Library::new();
+    let (db, paths) = (&lib.db, &lib.paths);
+    fs::create_dir_all(paths.media()).unwrap();
+    let ids = ["deleting", "again", "asked", "transcribed", "stopped"]
+        .map(|name| lib.add_site_vod("vimeo", name, "A talk", 60.0).id);
+    let [deleting, again, asked, transcribed, stopped] = ids;
+    let video = |id: i64| paths.source_video(id, "mp4");
+    for id in ids {
+        fs::write(video(id), b"x").unwrap();
+    }
+    for id in [deleting, again] {
+        db.set_media_path(id, Some(&video(id).to_string_lossy())).unwrap();
+        db.set_media_path(id, None).unwrap();
+    }
+    // As 0.7.3 records one: it doesn't know the other column.
+    db.conn.execute("UPDATE vods SET video_ext = 'mp4' WHERE id = ?1", [again]).unwrap();
+    for id in [asked, transcribed, stopped] {
+        db.claim_video(id).unwrap();
+    }
+    db.set_video_wanted(asked, Some(720)).unwrap();
+    db.request(transcribed, 0.0, None).unwrap();
+    finish_media(db, paths).unwrap();
+    let there = ids.map(|id| video(id).is_file());
+    assert_eq!(there, [false, true, true, true, false]);
+    let left = ids.map(|id| db.video_left(id).unwrap());
+    let downloading = Some(VideoLeft::Downloading);
+    assert_eq!(left, [None, None, downloading.clone(), downloading, None]);
 }
 
 /// A VOD isn't given an id that a file in the kept videos' folder, or among

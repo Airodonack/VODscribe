@@ -118,6 +118,24 @@ export function makeSiteVod(id, platform, platformId, fields = {}) {
   }
 }
 
+/**
+ * Records `keptVideo(id, ext)` as the video kept for VOD `id`, as a download
+ * does (`Db::set_media_path`): what says that file is the app's, to delete
+ * with the VOD. With the app stopped.
+ *
+ * @param {number} id
+ * @param {string} ext
+ */
+export function recordVideo(id, ext) {
+  const db = new DatabaseSync(libraryPath());
+  try {
+    const set = db.prepare("UPDATE vods SET video_ext = ?, media_path = ? WHERE id = ?");
+    if (set.run(ext, keptVideo(id, ext), id).changes !== 1) throw new Error(`no VOD ${id} in the library`);
+  } finally {
+    db.close();
+  }
+}
+
 /** The line every yt-dlp stand-in of the tests carries (siteVod.mjs, scenarios/download-play.mjs). */
 export const YT_DLP_STAND_IN = "stand-in for yt-dlp";
 

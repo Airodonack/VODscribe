@@ -12,6 +12,7 @@ mod list;
 mod reading;
 mod removing;
 mod sharing_the_video;
+mod their_files;
 mod transcribing;
 
 /// The app with the transcription worker it runs faked and its model

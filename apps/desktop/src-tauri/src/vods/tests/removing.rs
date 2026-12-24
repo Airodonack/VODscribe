@@ -225,11 +225,11 @@ fn a_removed_vod_nothing_uses_is_erased_at_once_beside_whats_being_made() {
     assert_eq!(app.made(clip.id).status, ClipStatus::Ready);
 }
 
-/// An erasure erases the VOD's files, footage and pictures, by their names,
-/// and no other VOD's (vods.rs `erase_source`: "Erases VOD `id`'s files,
-/// footage and pictures"; tests/e2e/scenarios/readd-erasing.mjs: "its work
-/// files, kept video, thumbnail, peaks, storyboard and footage", "what's
-/// deleted is decided by name, not by what's in them").
+/// An erasure erases the VOD's files, footage and pictures, by their names
+/// and the video its row says it has, and no other VOD's (vods.rs
+/// `erase_source`: "Erases VOD `id`'s files, footage and pictures";
+/// tests/e2e/scenarios/readd-erasing.mjs: "its work files, kept video,
+/// thumbnail, peaks, storyboard and footage").
 #[test]
 fn an_erasure_erases_the_vods_files_footage_and_pictures() {
     let app = TestApp::new();
@@ -253,6 +253,9 @@ fn an_erasure_erases_the_vods_files_footage_and_pictures() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, b"made").unwrap();
     }
+    for id in [removed.id, other.id] {
+        app.db().set_media_path(id, Some(&paths.source_video(id, "mp4").to_string_lossy())).unwrap();
+    }
     remove(&app, removed.id);
     app.erasures_done();
     let left: Vec<PathBuf> = files_of(removed.id).into_iter().filter(|f| f.exists()).collect();
@@ -275,6 +278,7 @@ fn a_removed_vod_whose_video_cant_be_deleted_is_erased_once_it_can_be() {
     let video = app.paths().source_video(vod.id, "mp4");
     std::fs::create_dir_all(video.parent().unwrap()).unwrap();
     std::fs::write(&video, b"made").unwrap();
+    app.db().set_media_path(vod.id, Some(&video.to_string_lossy())).unwrap();
     let media = app.paths().media();
     let mode = |m| std::fs::set_permissions(&media, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
@@ -977,6 +981,7 @@ fn removed_with_its_video_anyway_a_vod_whose_work_outlasts_both_waits_is_erased_
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, b"made").unwrap();
     }
+    app.db().set_media_path(vod.id, Some(&files[1].to_string_lossy())).unwrap();
     let (work, waits, erasure_waits) = (Gate::new(), Gate::new(), Gate::new());
     app.busy_till(vod.id, &work);
     app.holds_work_waits(&waits);
@@ -1374,6 +1379,7 @@ fn quit_while_remove_waits_for_its_work_a_vod_removed_with_its_video_is_erased_a
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, b"made").unwrap();
     }
+    app.db().set_media_path(vod.id, Some(&files[1].to_string_lossy())).unwrap();
     let (work, waits) = (Gate::new(), Gate::new());
     app.busy_till(vod.id, &work);
     app.holds_work_waits(&waits);

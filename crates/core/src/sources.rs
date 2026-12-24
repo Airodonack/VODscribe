@@ -160,9 +160,14 @@ impl Db {
     }
 
     /// Notes that VOD `vod_id`'s files, transcript and chat are gone while
-    /// pieces of it stay: holes, till nothing uses it and it goes too.
+    /// pieces of it stay: holes, till nothing uses it and it goes too. Its
+    /// row still knows the video it had, to delete it by (`VideoLeft`).
     pub fn set_gone(&self, vod_id: i64) -> Result<()> {
-        self.conn.execute("UPDATE vods SET gone = 1, video_ext = NULL, media_path = NULL WHERE id = ?1", [vod_id])?;
+        self.conn.execute(
+            "UPDATE vods SET gone = 1, video_left = coalesce(video_ext, video_left), video_ext = NULL, media_path = NULL
+             WHERE id = ?1",
+            [vod_id],
+        )?;
         // Its cast and activity go with its transcript.
         self.conn.execute("DELETE FROM vod_annotations WHERE vod_id = ?1", [vod_id])?;
         Ok(())
@@ -264,6 +269,24 @@ mod tests {
         // Still there to name its files, and the next start erases it.
         assert!(db.vod(old).unwrap().is_some(), "its row deleted by the add");
         assert_eq!(db.unused_sources().unwrap(), vec![old]);
+    }
+
+    /// A VOD removed whose kept video isn't deleted yet keeps its row as it's
+    /// added again, which says the video is the app's to delete; the VOD is
+    /// added anew (db.rs `add_vod`: "Set aside while its video isn't known to
+    /// be deleted").
+    #[test]
+    fn a_vod_added_again_before_its_video_is_deleted_leaves_the_row_that_names_it() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let old = db.add_vod(&info("x")).unwrap().0.id;
+        let video = db.files().source_video(old, "mp4");
+        db.set_media_path(old, Some(&video.to_string_lossy())).unwrap();
+        db.remove_entry(old).unwrap();
+        db.set_gone(old).unwrap();
+        let (new, created) = db.add_vod(&info("x")).unwrap();
+        assert!(created && new.id != old && !new.media, "added anew");
+        assert_eq!(db.video_left(old).unwrap(), Some(crate::db::VideoLeft::Deleting("mp4".into())));
+        assert_eq!(db.unused_sources().unwrap(), [old], "erased at the next start");
     }
 
     /// VOD `vod_id`'s published annotations, imported in version "v1",

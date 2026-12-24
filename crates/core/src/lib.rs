@@ -243,8 +243,9 @@ impl Paths {
     /// Where VOD `vod_id`'s kept video downloads to, before its extension
     /// (`pipeline::keeps_video`); its part files start the same. The name a
     /// user sees is given only where it's handed out. Videos kept from 0.4.0
-    /// to 0.7.1 were named `<title> [<id>]` (`pipeline::owner` still knows
-    /// them, so they go with their VOD).
+    /// to 0.7.1 were named `<title> [<id>]`, and are renamed at the start
+    /// (`library::settle`). A name alone doesn't say a file is the VOD's
+    /// (`pipeline::own_media`).
     pub fn source_video_stem(&self, vod_id: i64) -> PathBuf {
         self.media().join(vod_id.to_string())
     }

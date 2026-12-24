@@ -884,6 +884,15 @@ CREATE INDEX asked_order ON asked (queue, at);";
 /// after this.
 const MIGRATE_V48: &str = "-- kept_lines";
 
+/// v49: which whole video among the kept ones is a VOD's while the VOD
+/// doesn't say it has it (`VideoLeft`): the extension of one being deleted,
+/// written as its record is cleared, so a deletion that didn't finish still
+/// knows its file; or `*` while its video downloads, written before the
+/// download begins, when no file had the name. Any other file named as the
+/// VOD's would be isn't the app's (`pipeline::own_media`). None for what an
+/// older version left. An older version never reads it.
+const MIGRATE_V49: &str = "ALTER TABLE vods ADD COLUMN video_left TEXT;";
+
 /// Version 39: no path to a file of the library's own is read from the
 /// library; each is built from its kind and its row's id (`Paths`), and the
 /// row keeps what can't be derived: the extension, which says too that the
@@ -1269,6 +1278,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATE_V46,
     MIGRATE_V47,
     MIGRATE_V48,
+    MIGRATE_V49,
 ];
 
 /// How many copies of the library from before upgrades are kept.
@@ -1814,6 +1824,16 @@ pub(crate) fn ext_of(ext: Option<String>) -> Option<String> {
         .map(|e| e.to_ascii_lowercase())
 }
 
+/// The whole video among the kept ones that's a VOD's though its row
+/// doesn't say it has it (`MIGRATE_V49`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoLeft {
+    /// The one it had, with this extension, not known to be deleted yet.
+    Deleting(String),
+    /// The one its download makes, whatever its extension.
+    Downloading,
+}
+
 /// Clip `id`'s file as its render row has it: built from its extension
 /// (`file_ext`) and which make it is (`make`, `Paths::clip_make`). A row `library::settle` left as 0.7.1 wrote it, with only
 /// the full path (`file_path`): the file in 0.7.1's clip folder
@@ -2083,9 +2103,13 @@ impl Db {
             }
             // Removed and erased, its row kept for the session as a gone
             // source nothing uses (an undo may yet): what's left goes, and
-            // it's added anew rather than listed again empty.
+            // it's added anew rather than listed again empty. Set aside while
+            // its video isn't known to be deleted, which its row says is its.
             if self.is_gone(existing.id)? && self.uses(existing.id)? <= 0 {
-                self.delete_vod(existing.id)?;
+                match self.video_left(existing.id)? {
+                    Some(_) => self.set_aside(existing.id)?,
+                    None => self.delete_vod(existing.id)?,
+                }
             } else {
                 // Taken out of the list but kept for other clips: listed
                 // again, anew if it was removed with its video (`clear_gone`).
@@ -2699,17 +2723,53 @@ impl Db {
     }
 
     /// Records VOD `id`'s kept video, at `path` (`Paths::source_video`), or
-    /// that it has none.
+    /// that it has none: the one it had is to be deleted (`VideoLeft`).
     pub fn set_media_path(&self, id: i64, path: Option<&str>) -> Result<()> {
         let ext = path.map(|p| built_ext(p, |ext| self.files.source_video(id, ext))).transpose()?;
         // The full path too, for 0.7.1 opening this library (`library`).
         // Kept, it's no longer one to download (`set_video_wanted`).
         self.conn.execute(
             "UPDATE vods SET video_ext = ?2, media_path = ?3,
+                 video_left = CASE WHEN ?2 IS NULL THEN coalesce(video_ext, video_left) END,
                  video_height = CASE WHEN ?2 IS NULL THEN video_height END WHERE id = ?1",
             params![id, ext, path],
         )?;
         Ok(())
+    }
+
+    /// The whole video that's VOD `id`'s though it doesn't say it has it.
+    pub fn video_left(&self, id: i64) -> Result<Option<VideoLeft>> {
+        let sql = "SELECT video_left FROM vods WHERE id = ?1";
+        let left: Option<String> = self.conn.query_row(sql, [id], |r| r.get(0)).optional()?.flatten();
+        let downloading = left.as_deref() == Some("*");
+        Ok(if downloading { Some(VideoLeft::Downloading) } else { ext_of(left).map(VideoLeft::Deleting) })
+    }
+
+    /// VOD `id`'s video is about to download: the whole file that makes is
+    /// its (`pipeline::claim_media`).
+    pub(crate) fn claim_video(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE vods SET video_left = '*' WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// No whole video is VOD `id`'s but the one it says it has.
+    pub(crate) fn release_video(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE vods SET video_left = NULL WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// The VODs with a `video_left`, but not those gone, whose erasure sees
+    /// to theirs.
+    pub(crate) fn videos_left(&self) -> Result<Vec<i64>> {
+        let mut stmt =
+            self.conn.prepare("SELECT id FROM vods WHERE video_left IS NOT NULL AND gone = 0 ORDER BY id")?;
+        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The files on this computer that VODs were added from.
+    pub(crate) fn source_paths(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT source_path FROM vods WHERE source_path IS NOT NULL")?;
+        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
     /// VOD `id`'s whole video is asked to download at most `height` tall

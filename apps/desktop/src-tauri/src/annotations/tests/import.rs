@@ -366,6 +366,7 @@ fn a_vod_brought_back_by_an_import_while_it_is_erased_leaves_none_of_its_old_fil
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, b"made").unwrap();
     }
+    app.db().set_media_path(vod.id, Some(&files[2].to_string_lossy())).unwrap();
     let erasing = Gate::new();
     app.holds_erasures(&erasing);
     app.invoke("delete_vod", json!({ "id": vod.id })).unwrap();

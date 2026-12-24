@@ -495,6 +495,9 @@ fn a_download_stopped_while_waiting_takes_its_vods_untracked_files() {
     let left = app.paths().source_video(next.id, "mp4");
     std::fs::create_dir_all(app.paths().media()).unwrap();
     std::fs::write(&left, b"video").unwrap();
+    for path in [Some(&*left.to_string_lossy()), None] {
+        app.db().set_media_path(next.id, path).unwrap();
+    }
     let begun = Gate::new();
     app.yt_dlp.holds(&begun);
     keep(&app, first.id).unwrap();
@@ -699,6 +702,12 @@ impl Setup {
             .unwrap();
     }
 
+    /// What "Delete video" does.
+    fn delete_video(&self) {
+        let remove = |paths: &Paths, id| crate::vods::remove_media(&self.db, paths, id);
+        crate::vods::delete_kept_video(&self.db, &self.videos, &self.paths, self.id, remove).unwrap();
+    }
+
     /// What "Keep video" does to the queue.
     fn keep_video(&self) {
         let id = self.id;
@@ -726,7 +735,7 @@ fn a_video_deleted_as_its_download_ends_is_deleted() {
     });
     s.keep_video();
     has_recorded.recv_timeout(WAIT).unwrap();
-    crate::vods::delete_kept_video(&s.db, &s.videos, &s.paths, s.id, pipeline::remove_media).unwrap();
+    s.delete_video();
     end.send(()).unwrap();
     assert_eq!(s.media_path(), None);
     assert!(!s.file("mp4").exists(), "deleted, not left untracked");
@@ -749,7 +758,7 @@ fn a_download_started_during_a_delete_keeps_its_files() {
         // time to start.
         s.keep_video();
         let _ = has_written.recv_timeout(Duration::from_millis(500));
-        pipeline::remove_media(paths, id);
+        crate::vods::remove_media(&s.db, paths, id);
     })
     .unwrap();
     // The download writes now, if it couldn't during the delete.
@@ -772,7 +781,7 @@ fn a_redownload_stopped_while_waiting_leaves_no_file() {
     let old = s.kept();
     // No queue thread: the download waits.
     s.keep_video();
-    crate::vods::delete_kept_video(&s.db, &s.videos, &s.paths, s.id, pipeline::remove_media).unwrap();
+    s.delete_video();
     assert!(!stop(&s.db, &s.videos, &s.paths, s.id), "it was waiting");
     assert_eq!(s.media_path(), None);
     assert!(!old.exists(), "not left untracked");

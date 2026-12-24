@@ -314,7 +314,7 @@ pub(crate) fn add_with(
         // record forgotten (`Db::set_gone`). Nothing new starts on it while
         // it's gone and out of the list; added back, it's a VOD to download
         // again (`Db::clear_gone`).
-        remove_kept(&state.storyboards, &state.paths, id);
+        remove_kept(&state.storyboards, &state.db, &state.paths, id);
         pipeline::remove_work_files(&state.paths.work(), id);
     }
     if let Some(id) = erasing {
@@ -572,12 +572,14 @@ pub(crate) fn end_unlisted_requests(app: &AppHandle) {
 /// erased already); then the VOD itself if nothing uses it and it isn't to
 /// be `kept`, or else it's gone (`Db::set_gone`), its pieces holes. So it is
 /// while a video or work file of it is still here (on Windows one that's open
-/// can't be deleted): its row is what says the file is the app's, and the next
-/// start erases it again (`Sweeper::run`).
+/// can't be deleted), or a download of its video, stopped as it was removed,
+/// is still ending: its row is what says the file is the app's
+/// (`pipeline::own_media`), and the next start erases it again
+/// (`Sweeper::run`).
 fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result<()> {
     let paths = &app.state::<AppState>().paths;
     pipeline::remove_work_files(&paths.work(), id);
-    pipeline::remove_media(paths, id);
+    let media_left = pipeline::remove_media(db, paths, id)?;
     // A file received from another app's drag is the app's own copy.
     if let Some(source) = db.vod(id)?.filter(|v| v.received).and_then(|v| v.source_path) {
         let _ = std::fs::remove_file(source);
@@ -586,7 +588,7 @@ fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result
     vodscribe_core::peaks::remove(&paths.peaks(), id);
     crate::storyboards::remove(app, id);
     crate::footage::remove(app, id);
-    let left = [paths.work(), paths.media()].iter().any(|dir| pipeline::file_owners(dir).contains(&id));
+    let left = media_left || crate::videos::played(paths, id) || pipeline::file_owners(&paths.work()).contains(&id);
     if kept || left || db.uses(id)? > 0 {
         db.set_gone(id)?;
         db.clear_segments(id)?;
@@ -644,6 +646,10 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
         let (new, out) = {
             let db = state.db.lock().unwrap();
             let new = db.add_realized(vod_id, start, end)?;
+            if let Err(e) = pipeline::claim_media(&db, &state.paths, new) {
+                db.delete_vod(new)?;
+                return Err(e);
+            }
             (new, state.paths.source_video(new, clips::extension(vod.audio_only, encoding.format())))
         };
         let within = (start - source.offset, end - source.offset);
@@ -659,9 +665,12 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
             }
         });
         if !matches!(moved, Ok(true)) {
-            // Not used: made again, or not at all.
-            let _ = std::fs::remove_file(&out);
-            db.delete_vod(new)?;
+            // Not used: made again, or not at all. While its file can't be
+            // deleted its row stays, to say whose it is: the next start
+            // erases both (`Db::unused_sources`).
+            if !pipeline::remove_media(&db, &state.paths, new)? {
+                db.delete_vod(new)?;
+            }
         }
         if moved? {
             return Ok(());
@@ -797,12 +806,19 @@ impl Sweeper {
 /// rest are `unused_sources`.
 fn unfinished_erasures(app: &AppHandle) -> anyhow::Result<Vec<i64>> {
     let state = app.state::<AppState>();
-    let owners: HashSet<i64> =
-        [state.paths.work(), state.paths.media()].iter().flat_map(|dir| pipeline::file_owners(dir)).collect();
+    let owners = pipeline::file_owners(&state.paths.work());
     let db = state.db.lock().unwrap();
     let mut unfinished = Vec::new();
     for id in db.gone_sources_used()? {
-        if owners.contains(&id) || db.erase_left(id)? > 0 || !db.stretches(id)?.is_empty() {
+        // A video it still knows of (`Db::video_left`) counts, though its file
+        // is gone: the app ended between the two, and a file put there since
+        // would be taken for it.
+        if owners.contains(&id)
+            || db.video_left(id)?.is_some()
+            || !pipeline::own_media(&db, &state.paths, id)?.is_empty()
+            || db.erase_left(id)? > 0
+            || !db.stretches(id)?.is_empty()
+        {
             unfinished.push(id);
         }
     }
@@ -904,20 +920,44 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
 pub(crate) async fn delete_video(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || cancel_and_wait(&handle, id)).await.map_err(err)??;
-    let remove = |paths: &Paths, id| remove_kept(&state.storyboards, paths, id);
+    let remove = |paths: &Paths, id| remove_kept(&state.storyboards, &state.db, paths, id);
     delete_kept_video(&state.db, &state.videos, &state.paths, id, remove)?;
     crate::storyboards::forget_gone(&app, id);
     emit_vod(&app, &state.db.lock().unwrap(), id)
 }
 
 /// Deletes VOD `id`'s kept video and what's left of downloading it
-/// (`pipeline::remove_media`), once its storyboard's ffmpeg has let go of
-/// them: a file another process has open can't be deleted on Windows, and
-/// would stay, its record gone. Called with the record forgotten already
-/// (no job starts on the file again) and the library let go of.
-pub(crate) fn remove_kept(storyboards: &crate::storyboards::Storyboards, paths: &Paths, id: i64) {
+/// (`remove_media`), once its storyboard's ffmpeg has let go of them: a file
+/// another process has open can't be deleted on Windows, and would stay till
+/// the next start. Called with the record forgotten already (no job starts on
+/// the file again) and the library let go of.
+pub(crate) fn remove_kept(storyboards: &crate::storyboards::Storyboards, db: &Mutex<Db>, paths: &Paths, id: i64) {
     storyboards.let_go(id);
-    pipeline::remove_media(paths, id);
+    remove_media(db, paths, id);
+}
+
+/// `pipeline::remove_media`, the library let go of while the files are
+/// deleted (a big video can take a moment). What can't be deleted now is at
+/// the next start (`pipeline::finish_media`).
+pub(crate) fn remove_media(db: &Mutex<Db>, paths: &Paths, id: i64) {
+    let removed = (|| -> anyhow::Result<()> {
+        let (own, left) = {
+            let db = db.lock().unwrap();
+            (pipeline::own_media(&db, paths, id)?, db.video_left(id)?)
+        };
+        for file in own {
+            let _ = std::fs::remove_file(file);
+        }
+        let db = db.lock().unwrap();
+        // Unless a download began meanwhile, which has recorded its own.
+        if db.video_left(id)? == left {
+            pipeline::release_media(&db, paths, id)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = removed {
+        eprintln!("VOD {id}: deleting its video: {e:#}");
+    }
 }
 
 /// `delete_video`'s work: `remove` deletes the files (`remove_kept`).

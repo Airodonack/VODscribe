@@ -1663,6 +1663,30 @@ fn v47_adds_the_asked_table_and_changes_no_other() {
     assert_eq!(after, before);
 }
 
+/// V49 only adds a column to the VODs (db.rs `MIGRATE_V49`: "An older
+/// version never reads it"), and it's empty for what an older version left
+/// ("None for what an older version left").
+#[test]
+fn v49_adds_which_video_a_vod_still_has_to_delete_and_changes_no_other() {
+    let format = MIGRATIONS.iter().position(|migration| *migration == MIGRATE_V49).unwrap();
+    let mut before = schema_at(format);
+    let after = schema_at(format + 1);
+    before.iter_mut().find(|(t, _)| t == "vods").unwrap().1.push("video_left".into());
+    assert_eq!(after, before);
+    let (_dir, path) = library("v49");
+    let vod = {
+        let db = Db::open(&path).unwrap();
+        let vod = db.add_vod(&info("a")).unwrap().0.id;
+        let video = db.files().source_video(vod, "mp4");
+        db.set_media_path(vod, Some(&video.to_string_lossy())).unwrap();
+        vod
+    };
+    back_to(&path, format);
+    let db = upgraded(&path);
+    assert!(db.media_path(vod).unwrap().is_some(), "its kept video forgotten");
+    assert_eq!(db.video_left(vod).unwrap(), None);
+}
+
 /// A library from before V47 has its work as it was and no places yet:
 /// the first start gives each unfinished job one in the order it always
 /// had (db.rs `MIGRATE_V47`; stretches.rs `requeue_interrupted`).

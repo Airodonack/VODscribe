@@ -493,7 +493,7 @@ pub fn cancel(db: &Db, paths: &Paths, stretch_id: i64) -> Result<()> {
     db.set_audio_path(vod_id, None)?;
     let partly = db.vod(vod_id)?.is_some_and(|v| pipeline::keeps_video(&v.info.platform) && !v.media);
     if whole && partly && !crate::videos::played(paths, vod_id) {
-        pipeline::remove_media(paths, vod_id);
+        pipeline::remove_media(db, paths, vod_id)?;
     }
     Ok(())
 }

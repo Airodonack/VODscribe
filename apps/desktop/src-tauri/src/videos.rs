@@ -130,7 +130,7 @@ impl Videos {
                         (db.media_path(id).ok().flatten().is_some(), db.writes_stopped())
                     };
                     if !kept && !quitting {
-                        pipeline::remove_media(&state.paths, id);
+                        crate::vods::remove_media(&state.db, &state.paths, id);
                     }
                     None
                 }
@@ -147,6 +147,8 @@ impl Videos {
                 if !state.videos.0.is_waiting(|(v, _)| *v == id) {
                     let _ = db.set_video_wanted(id, None);
                 }
+                // Failed, what it left whole is still its (`begin`).
+                let _ = pipeline::release_media(&db, &state.paths, id);
             }
             drop(turn);
             // Done (the VOD now says it has its video), stopped or failed.
@@ -363,10 +365,15 @@ fn stream_then_keep(
 
 /// The VOD a download of VOD `id`'s video is for, as it begins: after any
 /// delete of its files under way. None if it's gone, or has its video already
-/// (so a video recorded is never one a download is still writing).
+/// (so a video recorded is never one a download is still writing). The file
+/// it makes is recorded as the VOD's before there is one, and it fails if
+/// someone else's has the name (`pipeline::claim_media`).
 fn begin(db: &Mutex<Db>, videos: &Videos, id: i64) -> Result<Option<Vod>> {
     let _files = videos.files();
-    Ok(db.lock().unwrap().vod(id)?.filter(|vod| !vod.media))
+    let db = db.lock().unwrap();
+    let Some(vod) = db.vod(id)?.filter(|vod| !vod.media) else { return Ok(None) };
+    pipeline::claim_media(&db, db.files(), id)?;
+    Ok(Some(vod))
 }
 
 /// A player playing VOD `id` as its video downloads plays the video kept,
@@ -393,8 +400,10 @@ fn record(db: &Mutex<Db>, videos: &Videos, paths: &Paths, id: i64, file: &Path, 
         return Err(vodscribe_core::Canceled.into());
     }
     if db.vod(id)?.is_none() {
-        // Removed while downloading.
-        pipeline::remove_media(paths, id);
+        // Removed while downloading: the file is this download's own, though
+        // no row says so any more.
+        let _ = std::fs::remove_file(file);
+        pipeline::remove_media(&db, paths, id)?;
         return Ok(());
     }
     db.set_media_path(id, Some(&file.to_string_lossy()))?;
@@ -509,8 +518,11 @@ impl Turn {
         let state = self.app.state::<AppState>();
         let _files = state.videos.files();
         let db = state.db.lock().unwrap();
-        if !db.writes_stopped() && db.media_path(self.id).ok().flatten().is_none() {
-            pipeline::remove_media(&state.paths, self.id);
+        if !db.writes_stopped()
+            && db.media_path(self.id).ok().flatten().is_none()
+            && let Err(e) = pipeline::remove_media(&db, &state.paths, self.id)
+        {
+            eprintln!("VOD {}: what its other download left: {e:#}", self.id);
         }
     }
 }
@@ -638,8 +650,14 @@ fn stop(db: &Mutex<Db>, videos: &Videos, paths: &Paths, id: i64) -> bool {
     if taken {
         unpass(paths, id);
     }
-    if taken && db.lock().unwrap().media_path(id).ok().flatten().is_none() && !transcribing(paths, id) {
-        pipeline::remove_media(paths, id);
+    if taken {
+        let db = db.lock().unwrap();
+        if db.media_path(id).ok().flatten().is_none()
+            && !transcribing(paths, id)
+            && let Err(e) = pipeline::remove_media(&db, paths, id)
+        {
+            eprintln!("VOD {id}: what was left of its video: {e:#}");
+        }
     }
     videos.0.stop_running(queued)
 }
@@ -691,7 +709,7 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
     let _files = state.videos.files();
     for id in gone {
         if !state.videos.wanted(id) {
-            crate::vods::remove_kept(&state.storyboards, &state.paths, id);
+            crate::vods::remove_kept(&state.storyboards, &state.db, &state.paths, id);
         }
         crate::storyboards::forget_gone(&app, id);
     }

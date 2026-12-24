@@ -10,14 +10,15 @@
 //
 // The other files are written in with the app stopped, as a site's VOD
 // would have them (a file's VOD has a storyboard alone): what's deleted is
-// decided by name, not by what's in them.
+// decided by name, not by what's in them, but for the kept video, which the
+// VOD's row names. A video of the user's there named with its number stays.
 
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { MINUTE, until } from "../lib/app.mjs";
-import { dataDirs, libraryPath } from "../lib/data.mjs";
+import { dataDirs, keptVideo, libraryPath, recordVideo } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
 /** Chat messages the removed VOD has: enough that its erasure, 1000 at a time, outlasts the add. */
@@ -62,7 +63,7 @@ function filesOf(id) {
   const local = dataDirs().at(-1);
   return [
     path.join(local, "work", `${id}.info.json`),
-    path.join(local, "media", `A kept video [${String(id).padStart(6, "0")}].mp4`),
+    keptVideo(id, "mp4"),
     path.join(local, "thumbs", `${id}.jpg`),
     path.join(local, "peaks", `${id}.peaks`),
     path.join(local, "footage", `${id}-0-5000.mkv`),
@@ -93,6 +94,9 @@ export default {
       mkdirSync(path.dirname(at), { recursive: true });
       writeFileSync(at, "x");
     }
+    recordVideo(old.id, "mp4");
+    const theirs = path.join(path.dirname(keptVideo(old.id, "mp4")), `My talk [${old.id}].mp4`);
+    writeFileSync(theirs, "the user's own");
     log(`${leftOf(old.id).chat} chat messages and ${planted.length} files written in ${Date.now() - began} ms`);
     app = await ctx.start();
     await app.toLibrary();
@@ -125,6 +129,7 @@ export default {
     await until("the old VOD's files gone", () => files.every((at) => !existsSync(at)) || null, 30_000).catch(() => {
       throw new Error(`the old VOD's files are still there: ${files.filter(existsSync).join(", ")}`);
     });
+    if (!existsSync(theirs)) throw new Error(`the user's own ${theirs} was deleted with the old VOD`);
     log(`the old VOD erased: its row, its chat and ${files.length} files`);
 
     // The new one's transcription goes on (the old one's erasure pauses

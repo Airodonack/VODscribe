@@ -310,6 +310,10 @@ fn tidy_at_start(paths: &Paths, db: &Db) -> Vec<(i64, f64, f64)> {
         // Before a VOD can be added, which may be given a number they're named for.
         vodscribe_core::pipeline::tidy_downloads(paths, &vods);
     }
+    // Kept videos whose deletion, or download, an end partway left.
+    if let Err(e) = vodscribe_core::pipeline::finish_media(db, paths) {
+        eprintln!("kept videos left partway: {e:#}");
+    }
     sections
 }
 
