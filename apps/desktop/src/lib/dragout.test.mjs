@@ -1173,6 +1173,32 @@ test("an app that takes finished files only is named when its name is known", ()
   assert.equal(finishedOnly("", 1).startsWith("That app takes"), true, "an empty name is none");
 });
 
+/** dragout.ts `finishedOnly`: "a piece's of the open edit isn't the one shown": its clip is its VOD's
+ *  (clips.rs `add_piece_clip`), and the edit's own bar doesn't have it. */
+test("a piece's clip refused by such an app is said to be in its VOD's clip bar", async () => {
+  await inEditFour(async () => {
+    const { vodId } = fake.clips;
+    const { addPieceClip } = fake.api;
+    const piece = { id: 9, start: 0, end: 5, shown: false, status: "pending", file_path: null };
+    Object.assign(fake.clips, { vodId: null, list: [piece] });
+    fake.api.addPieceClip = async () => /** @type {any} */ (piece);
+    try {
+      const done = carried(5);
+      move(0, 300);
+      await tick();
+      fake.ended({ delivered: false, failed: null, finished_only: true, receiver: "Kdenlive" });
+      await done;
+      assert.deepEqual(fake.toasts, [
+        "Kdenlive takes finished files only. The clip is being made; drag it from its VOD's clip bar when it's ready.",
+      ]);
+      assert.deepEqual(fake.kept, [9]);
+    } finally {
+      Object.assign(fake.clips, { vodId });
+      fake.api.addPieceClip = addPieceClip;
+    }
+  });
+});
+
 /** Several clips refused by such an app are said as they (dragout.ts `finishedOnly`). */
 test("several clips refused by such an app are said as they", () => {
   assert.equal(

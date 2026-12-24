@@ -153,7 +153,7 @@ async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined, 
     await write(text);
     await api.copiedText(text);
     if (!cut) return void toast.show(copiedSaid(said));
-    await cutOut(doc, inEdit, played, picked, copiedSaid(said));
+    await cutOut(doc, inEdit, played, picked, copiedSaid(said), items.length);
   } catch (e) {
     toast.error(`Couldn't copy: ${e}`);
   }
@@ -163,7 +163,8 @@ async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined, 
  *  their bar, held for the cut's pastes (`api.cutClips`); `inEdit` (`doc`
  *  was the edit open when they were copied), the stretches picked or the
  *  selection too, out of the edit they were copied from, whatever is open
- *  by now. A VOD's stretches stay: they're splits. What's selected or
+ *  by now. A VOD's stretches stay, as they're splits, and so do the
+ *  library's rows (`rows` of them): that's said. What's selected or
  *  picked while the copy was made stays, on the same footage; one of
  *  footage taken out goes. An edit that plays something else by now
  *  (`played`: `playedBy` when copied) has nothing taken out: the
@@ -180,6 +181,7 @@ async function cutOut(
     acts: number;
   },
   said: string,
+  rows: number,
 ) {
   if (doc && inEdit) {
     const stretches: [number, number][] = picked.selection
@@ -207,9 +209,13 @@ async function cutOut(
     toast.show(`Cut ${what}`, undoOf(doc));
     return;
   }
-  if (picked.clips.length && doc) return void (await cutClips(picked.clips, doc));
-  toast.show(`${said} (a VOD's stretch stays)`);
+  const stretch = !!picked.selection || picked.segments.length > 0;
+  if (picked.clips.length && doc) return void (await cutClips(picked.clips, doc, stretch ? STAYS : ""));
+  toast.show(said + (stretch ? STAYS : ` (${rows > 1 ? "they stay" : "it stays"} in the library)`));
 }
+
+/** Said of a cut that left a VOD's stretch where it was. */
+const STAYS = " (a VOD's stretch stays)";
 
 /** Clips `ids`, being cut, are picked no more; any others picked meanwhile are. */
 const letGoOf = (ids: number[]) => snippets.keep((i) => i.kind !== "clip" || !ids.includes(i.id));
@@ -235,13 +241,13 @@ function moveSelected(gone: [number, number][]) {
 }
 
 /** Clips `ids` of `doc`'s bar taken off it by a cut, held for its pastes,
- *  with Undo for the bar. */
-async function cutClips(ids: number[], doc: Doc) {
+ *  with Undo for the bar; `also` said after how many. */
+async function cutClips(ids: number[], doc: Doc, also: string) {
   letGoOf(ids);
   clips.hovered = null;
   try {
     await api.cutClips(ids);
-    toast.show(`Cut ${count([[ids.length, "clip", "clips"]])}`, undoOf(doc));
+    toast.show(`Cut ${count([[ids.length, "clip", "clips"]])}${also}`, undoOf(doc));
   } catch (e) {
     clips.error = String(e);
   }

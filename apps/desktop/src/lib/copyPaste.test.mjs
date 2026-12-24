@@ -675,6 +675,28 @@ test("Ctrl+X on a VOD's timeline copies its stretch, which stays", async () => {
   assert.equal(fake.toasts.at(-1)?.message, "Copied 0:01 of “My file” (a VOD's stretch stays)");
 });
 
+// Source: copyPaste.ts `cutOut`: "A VOD's stretches stay, as they're splits, and so do the library's rows: that's said."
+test("Ctrl+X says what it left: a VOD's stretch, or the library's rows", async () => {
+  reset([2]);
+  fake.snippets.items.push({ kind: "segment", start: 1, end: 2 });
+  press("edit.cut");
+  await copied();
+  assert.deepEqual(fake.cut, [[2]]);
+  assert.equal(fake.toasts.at(-1)?.message, "Cut 1 clip (a VOD's stretch stays)");
+  for (const [items, stay] of /** @type {const} */ ([
+    [[{ kind: "edit", id: 5 }], "it stays"],
+    [[5, 6].map((id) => ({ kind: "edit", id })), "they stay"],
+  ])) {
+    reset([]);
+    Object.assign(fake.library, { picking: true, items });
+    press("edit.cut");
+    await copied();
+    assert.deepEqual([fake.removed, fake.cut], [[], []]);
+    assert.match(fake.toasts.at(-1)?.message ?? "", new RegExp(`^Copied .* \\(${stay} in the library\\)$`));
+  }
+  Object.assign(fake.library, { picking: false, items: [] });
+});
+
 // Source: copyPaste.ts `clipboardKey`: "A key held down is one press."
 test("Ctrl+C or Ctrl+X held down is one press, its repeats the app's too", async () => {
   for (const id of ["edit.copy", "edit.cut"]) {

@@ -115,10 +115,11 @@ function keepHidden(clip: Clip) {
 }
 
 /** What's said when `count` clips were let go on an app that takes only
- *  files already made (`receiver`, if its name is known) before theirs were. */
-export function finishedOnly(receiver: string | null, count: number): string {
+ *  files already made (`receiver`, if its name is known) before theirs were;
+ *  `bar`, the clip bar they're in: a piece's of the open edit isn't the one shown. */
+export function finishedOnly(receiver: string | null, count: number, bar = "the clip bar"): string {
   const making = count > 1 ? "The clips are being made; drag them" : "The clip is being made; drag it";
-  return `${receiver || "That app"} takes finished files only. ${making} from the clip bar when ${count > 1 ? "they're" : "it's"} ready.`;
+  return `${receiver || "That app"} takes finished files only. ${making} from ${bar} when ${count > 1 ? "they're" : "it's"} ready.`;
 }
 
 /** What's said when `count` clips pulled out of the window are downloaded
@@ -195,7 +196,8 @@ async function dragOut(
     // Let go on an app that takes only files already made, before they were:
     // said, and they're kept in the clip bar, to drag again once made.
     else if (end?.finished_only) {
-      toast.showUnlessUp(finishedOnly(end.receiver, list.length));
+      const shown = vodId === undefined || vodId === clips.vodId;
+      toast.showUnlessUp(finishedOnly(end.receiver, list.length, shown ? undefined : "its VOD's clip bar"));
       list.forEach(keepHidden);
     }
     // Made only for this: forgotten (the file stays, if it was handed out);

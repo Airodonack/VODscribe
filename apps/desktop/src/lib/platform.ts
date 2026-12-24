@@ -30,10 +30,13 @@ export function formatBytes(bytes: number): string {
   return mb >= 1000 ? `${(bytes / 1e9).toFixed(1)} GB` : `${bytes > 0 ? Math.max(1, mb) : 0} MB`;
 }
 
-/** 3725 -> "1:02:05", 65 -> "1:05". Cut to the second, not rounded, but not
- *  just under: from one frame's time to another's lands a hair below. */
+/** The whole second a time is written as: cut to the second, not rounded, but
+ *  not just under: from one frame's time to another's lands a hair below. */
+const wholeSecond = (seconds: number) => Math.max(0, Math.floor(seconds + 1e-6));
+
+/** 3725 -> "1:02:05", 65 -> "1:05": its whole second (`wholeSecond`). */
 export function formatTime(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds + 1e-6));
+  const s = wholeSecond(seconds);
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const sec = String(s % 60).padStart(2, "0");
@@ -212,4 +215,16 @@ export function chaptersText(chapters: { start: number; text: string | null }[])
   // shown as spaces) would start lines YouTube reads as chapters of their own.
   const title = (text: string | null) => text?.replace(/\s+/g, " ") ?? "Untitled chapter";
   return chapters.map((c) => `${formatTime(c.start)} ${title(c.text)}`).join("\n");
+}
+
+/** What's said once `chapters` of a video `length` seconds long (0: not known) are copied so: that
+ *  they're for YouTube, or why it wouldn't show them, by the times `chaptersText` writes (`wholeSecond`). */
+export function chaptersSaid(chapters: { start: number }[], length: number): string {
+  const starts = chapters.map((c) => wholeSecond(c.start));
+  const only = "Copied. YouTube shows chapters only when";
+  if (starts[0] > 0) return `${only} the first is at 0:00.`;
+  if (starts.length < 3) return `${only} there are three or more.`;
+  const ends = [...starts.slice(1), length ? wholeSecond(length) : Infinity];
+  if (starts.some((start, i) => ends[i] - start < 10)) return `${only} each is 10 seconds or longer.`;
+  return "Copied, for the video's description on YouTube.";
 }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULT_HEIGHT,
+  chaptersSaid,
   chaptersText,
   copyLinkTitle,
   fromSite,
@@ -70,6 +71,29 @@ test("chapters copy as YouTube reads them", () => {
     { start: 3725, text: "The race" },
   ]);
   assert.equal(text, "0:00 Intro\n1:15 Untitled chapter\n1:02:05 The race");
+});
+
+// Source: platform.ts `chaptersText` ("YouTube shows them only when the first is at 0:00, there are three or more, and
+// each is at least 10 seconds long"): chapters 3 seconds long were said to be for YouTube.
+test("copied chapters YouTube wouldn't show are said so, and why", () => {
+  const said = (/** @type {number[]} */ starts, length = 0) =>
+    chaptersSaid(
+      starts.map((start) => ({ start })),
+      length,
+    );
+  const only = "Copied. YouTube shows chapters only when";
+  assert.equal(said([0.4, 30, 60], 90), "Copied, for the video's description on YouTube.");
+  assert.equal(said([0, 10, 20]), "Copied, for the video's description on YouTube.", "a length not known");
+  assert.equal(said([1, 30, 60], 90), `${only} the first is at 0:00.`);
+  assert.equal(said([0, 30], 90), `${only} there are three or more.`);
+  assert.equal(said([0, 3, 60], 90), `${only} each is 10 seconds or longer.`);
+  assert.equal(said([0, 30.9, 40.1], 90), "Copied, for the video's description on YouTube.", "0:30 to 0:40");
+  assert.equal(said([0, 30, 60], 65), `${only} each is 10 seconds or longer.`, "the last, to the end");
+  // A hair under a second is written as that second (`formatTime`): "0:10", so 10 seconds after 0:00.
+  const shown = "Copied, for the video's description on YouTube.";
+  assert.equal(said([0, 9.999999999, 30], 90), shown, "0:00 to 0:10");
+  assert.equal(said([0, 30, 60], 69.999999999), shown, "1:00 to the end, 1:10");
+  assert.equal(said([0.999999999, 30, 60], 90), `${only} the first is at 0:00.`, "written as 0:01");
 });
 
 test("a chapter's title stays on its own line when copied", () => {
