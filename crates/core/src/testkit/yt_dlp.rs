@@ -30,6 +30,10 @@
 //! in, both as yt-dlp leaves them (`fetch::pieces`). A section that breaks
 //! off (`cuts_sections`) ends well all the same, ffmpeg saying so if it's
 //! asked to speak (`fetch::section`).
+//!
+//! A section is written as ffmpeg is told (`ffmpeg_o:`): without its picture
+//! (`-vn`), and in Matroska from the keyframe before its start, unless what's
+//! before is dropped (`-ss 0`).
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::RangeInclusive;
@@ -317,6 +321,9 @@ pub fn chat_item(at: f64, item: Value) -> String {
 /// many bytes as are in.
 const BEING_WRITTEN: &[u8] = b"FAKE MEDIA (being downloaded)\n";
 
+/// How long before a section's start the keyframe before it is.
+const KEYFRAME_BEFORE: f64 = 3.3;
+
 /// A download's size where its details give no bitrate (`tbr`).
 const SIZE: u64 = 4000;
 
@@ -390,15 +397,20 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
         Some((from.parse::<f64>().ok()?, to.parse::<f64>().ok()?))
     });
     let audio = run.has("--fixup") && run.after("--fixup").as_deref() == Some("never");
-    let matroska = args.iter().any(|a| a.contains("-f matroska"));
-    let (from, mut to) = section.unwrap_or((0.0, runs.unwrap_or(said)));
+    let written = args.iter().find_map(|a| a.strip_prefix("ffmpeg_o:")).filter(|_| section.is_some()).unwrap_or("");
+    let matroska = written.contains("-f matroska");
+    let (mut from, mut to) = section.unwrap_or((0.0, runs.unwrap_or(said)));
     if let Some(runs) = runs.filter(|_| section.is_some()) {
         // yt-dlp ends a section where the details say the video ends; ffmpeg
         // goes by the length it's told last (`-t`), and on to the video's end.
         to = told_length(&args).map_or(to.min(said), |long| from + long).min(runs);
     }
     let in_pieces = site.pieces.get(&url).filter(|_| section.is_none()).cloned();
-    let mut media = if audio { Media::sound(to - from) } else { Media::video(to - from) };
+    if matroska && !written.contains("-ss 0") {
+        from = (from - KEYFRAME_BEFORE).max(0.0);
+    }
+    let sound_alone = audio || written.contains("-vn");
+    let mut media = if sound_alone { Media::sound(to - from) } else { Media::video(to - from) };
     media.cut_from = Some((url, from));
     let ext = match (audio, matroska) {
         (true, _) => "m4a",

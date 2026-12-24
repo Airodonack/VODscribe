@@ -579,7 +579,8 @@ fn a_stretch_of_a_site_without_its_own_player_never_downloads_the_video() {
     let mut site = Site::new();
     let vod = site.vod("rumble", "v1");
     let (found, _) = site.find(&vod, 100.0, Some(130.0), Some(&Playable::default()));
-    assert!(matches!(found, Ok(Source::Section { start: 100.0, .. })));
+    let Ok(Source::Section { path, start: 100.0 }) = found else { panic!("not its section: {found:?}") };
+    assert!(Media::read(&path).unwrap().video.is_none(), "its sound alone");
     assert_eq!(site.lib.db.media_path(vod.id).unwrap(), None);
     assert_eq!(names(&site.lib.paths.media()), Vec::<String>::new());
 }

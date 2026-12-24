@@ -638,10 +638,9 @@ fn a_section_is_not_downloaded_with_an_ffmpeg_that_checks_no_certificates() {
     assert!(download(&beside_it).is_ok(), "VODscribe's own was asked");
 }
 
-/// The protocols the ffmpeg that yt-dlp downloads `wanted` with may read, if
-/// it's told.
-fn may_read(wanted: Wanted) -> Option<String> {
-    let dir = TempDir::new("fetch-may-read");
+/// What yt-dlp is given to download `wanted` with.
+fn given(wanted: Wanted) -> Vec<String> {
+    let dir = TempDir::new("fetch-given");
     let (tx, given) = mpsc::channel();
     let fake = crate::testkit::tools::fake(dir.join("yt-dlp"), move |run| {
         let _ = tx.send(run.args());
@@ -650,7 +649,13 @@ fn may_read(wanted: Wanted) -> Option<String> {
     let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
     let ended = download(&yt_dlp, &dir.join("info"), &dir.join("out"), wanted, &AtomicBool::new(false), |_| {});
     assert!(ended.is_err(), "it exits with 1");
-    let args = given.recv().unwrap();
+    given.recv().unwrap()
+}
+
+/// The protocols the ffmpeg that yt-dlp downloads `wanted` with may read, if
+/// it's told.
+fn may_read(wanted: Wanted) -> Option<String> {
+    let args = given(wanted);
     let ffmpegs = args.windows(2).find(|a| a[0] == "--downloader-args" && a[1].starts_with("ffmpeg_i:"))?;
     ffmpegs[1].split(' ').skip_while(|a| !a.ends_with("-protocol_whitelist")).nth(1).map(str::to_string)
 }
@@ -680,6 +685,35 @@ fn the_ffmpeg_yt_dlp_downloads_with_reads_only_https() {
     assert_eq!(may_read(Wanted::Audio).as_deref(), Some("file"));
     ffmpeg.trusts_anyone();
     assert_eq!(may_read(video).as_deref(), Some("file"));
+}
+
+/// A section's 0 is its start: what ffmpeg read before it, from the keyframe
+/// before, is dropped. But one from the VOD's start drops nothing, which would
+/// cost it its first picture; and one for its sound has no picture (fetch.rs
+/// `download`: "so the file's 0 wouldn't be `start`", "From the VOD's start
+/// there's nothing before to drop", "Sound only: the picture isn't written").
+#[test]
+fn a_section_is_written_from_its_start_and_for_its_sound_without_the_picture() {
+    let dir = TempDir::new("fetch-written");
+    let ffmpeg = Ffmpeg::at(dir.join("ffmpeg"));
+    for (start, sound_only, told) in [
+        (10.0, true, "ffmpeg_o:-ss 0 -f matroska -vn"),
+        (10.0, false, "ffmpeg_o:-ss 0 -f matroska"),
+        (0.0, true, "ffmpeg_o:-f matroska -vn"),
+        (0.0, false, "ffmpeg_o:-f matroska"),
+    ] {
+        let wanted = Wanted::Section {
+            selector: "b",
+            ffmpeg: ffmpeg.path(),
+            start,
+            end: 40.0,
+            to_end: false,
+            matroska: true,
+            sound_only,
+        };
+        let args = given(wanted);
+        assert_eq!(args.iter().find(|a| a.starts_with("ffmpeg_o:")).map(String::as_str), Some(told), "from {start}");
+    }
 }
 
 /// Behind a proxy, ffmpeg reaches a section's https stream with a protocol of
