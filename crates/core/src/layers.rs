@@ -5,7 +5,6 @@
 //! them, built-in toggles for chat events (subs, gifts, tips; see `chat::Kind`),
 //! and for whose chapters and highlights are shown (`MarkSources`).
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -157,10 +156,7 @@ pub fn save(path: &Path, timeline: &Timeline) -> Result<()> {
         }
         serde_json::to_string_pretty(&file)?
     };
-    let tmp = path.with_extension("tmp");
-    crate::fresh::write(&tmp, text)?;
-    fs::rename(tmp, path)?;
-    Ok(())
+    crate::settings::write_over(path, &text)
 }
 
 #[cfg(test)]

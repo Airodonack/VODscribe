@@ -103,10 +103,12 @@ impl PowerCut {
     }
 
     /// `file`, made since `coming`, is as the power cut leaves it: empty,
-    /// unless it was flushed (`db::flush_file`).
+    /// unless it was flushed (`db::flush_file`), under this name or the `.tmp`
+    /// one it had till it was whole (`settings::write_over`).
     pub fn reaches(&self, file: &Path) {
         assert!(file.is_file(), "no file at {}", file.display());
-        if !files_flushed().iter().any(|f| f == file) {
+        let before = file.with_extension("tmp");
+        if !files_flushed().iter().any(|f| f == file || *f == before) {
             std::fs::write(file, b"").unwrap();
         }
     }

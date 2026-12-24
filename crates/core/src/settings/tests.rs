@@ -535,6 +535,19 @@ fn settings_that_cant_be_read_are_no_leave_to_ask_the_file_host() {
     assert!(!Settings::may_ask(&path));
 }
 
+/// Settings just saved are whole after a power cut, not an empty file read as
+/// damaged (settings.rs `write_over`: "on the disk itself (`db::flush_file`),
+/// and only then in its place").
+#[test]
+fn settings_just_saved_outlast_a_power_cut() {
+    let library = crate::testkit::library::Library::new();
+    let path = library.paths.settings();
+    let cut = crate::testkit::library::PowerCut::coming(&library.paths);
+    Settings { theme: Theme::Dark, ..Settings::default() }.save(&path).unwrap();
+    cut.reaches(&path);
+    assert_eq!(Settings::load(&path).theme, Theme::Dark);
+}
+
 /// A clip's encoding goes in the file its codec does (settings.rs
 /// `ClipEncoding::format`: "The file it goes in"; `ClipCodec::format`).
 #[test]

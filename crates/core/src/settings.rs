@@ -371,8 +371,7 @@ impl Settings {
             None => serde_json::to_string_pretty(&settings)?,
             Some(written) => serde_json::to_string_pretty(&written)?,
         };
-        let tmp = path.with_extension("tmp");
-        crate::fresh::write(&tmp, text).and_then(|()| fs::rename(tmp, path)).context("Your settings can't be saved")
+        write_over(path, &text).context("Your settings can't be saved")
     }
 }
 
@@ -458,6 +457,18 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// A save's turn (`SAVING`), held till it's dropped.
 pub(crate) fn turn() -> std::sync::MutexGuard<'static, ()> {
     lock(&SAVING)
+}
+
+/// Writes `text` over the file at `path`, in a save's turn: whole in a file
+/// beside it, on the disk itself (`db::flush_file`), and only then in its
+/// place. Unflushed, the new name can be on the disk before what's in the
+/// file, and a power cut between the two leaves an empty file, damaged at the
+/// next start, with the one before gone.
+pub(crate) fn write_over(path: &Path, text: &str) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    crate::fresh::write(&tmp, text)?;
+    crate::db::flush_file(&tmp)?;
+    Ok(fs::rename(tmp, path)?)
 }
 
 /// Where the file at `path` was set aside as unreadable (`set_aside`)

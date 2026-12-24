@@ -3,6 +3,8 @@
 
 use super::*;
 
+use std::fs;
+
 use crate::TempDir;
 
 /// The timeline a new library starts with.
@@ -248,4 +250,18 @@ fn a_save_leaves_only_the_file() {
 fn a_save_that_cant_be_made_says_so() {
     let dir = TempDir::new("layers");
     assert!(save(&dir.join("missing").join("layers.json"), &fresh()).is_err());
+}
+
+/// Layers just saved are whole after a power cut, as the settings are
+/// (`settings::write_over`).
+#[test]
+fn layers_just_saved_outlast_a_power_cut() {
+    let library = crate::testkit::library::Library::new();
+    let path = library.paths.layers();
+    let cut = crate::testkit::library::PowerCut::coming(&library.paths);
+    let mut mine = fresh();
+    mine.layers[0].name = "Renamed".into();
+    save(&path, &mine).unwrap();
+    cut.reaches(&path);
+    assert_eq!(load(&path).unwrap(), mine);
 }
