@@ -73,7 +73,7 @@
         {#if shown.afterAdd}To find it, VODscribe sent only the VOD's site and id.{/if}
       </p>
       {#if shown.afterAdd && !shown.offer.local_transcript}
-        <label><input type="checkbox" bind:checked={hide} /> Don't ask again</label>
+        <label><input type="checkbox" bind:checked={hide} disabled={offers.busy} /> Don't ask again</label>
         {#if hide}<p class="muted">{WHERE_CHANGED}</p>{/if}
       {/if}
       {#if offers.error}<p class="error-text">{offers.error}</p>{/if}

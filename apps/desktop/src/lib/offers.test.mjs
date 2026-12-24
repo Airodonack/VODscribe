@@ -134,3 +134,48 @@ test("a VOD transcribed while it's offered is offered again, saying so, before U
   await settle();
   assert.deepEqual(fetched(), [1]);
 });
+
+test("Don't ask again keeps the answer given, and closing it after Use isn't another", async () => {
+  await offers.offer(vod(1), true);
+  void offers.use(true);
+  await settle();
+  // Escape while it's fetched, the box still ticked.
+  offers.close(true);
+  await fake.fetched[0].end();
+  assert.deepEqual(fake.kept, ["always"]);
+
+  fake.settings.value = { use_vodscription: "ask" };
+  await offers.offer(vod(2), true);
+  void offers.use(true);
+  await settle();
+  await fake.fetched[1].end("offline");
+  assert.equal(offers.error, "offline");
+  offers.close(true);
+  assert.deepEqual(fake.kept, ["always", "always"], "closed after it failed");
+
+  fake.settings.value = { use_vodscription: "ask" };
+  await offers.offer(vod(3), true);
+  offers.close(true);
+  assert.deepEqual(fake.kept, ["always", "always", "never"], "closed unanswered");
+});
+
+test("one VOD's being fetched doesn't hold another's offer", async () => {
+  await offers.offer(vod(1), false);
+  void offers.use();
+  await settle();
+  assert.equal(offers.busy, true);
+  offers.close();
+  await offers.offer(vod(2), false);
+  assert.equal(offers.busy, false);
+  void offers.use();
+  await settle();
+  assert.deepEqual(fetched(), [1, 2]);
+  await fake.fetched[0].end();
+  assert.equal(offers.shown?.vod.id, 2, "the first one's end closes only its own");
+  // Offered again meanwhile: still on its way, and closed as it's in.
+  offers.close();
+  await offers.offer(vod(2), false);
+  assert.equal(offers.busy, true);
+  await fake.fetched[1].end();
+  assert.equal(offers.shown, null);
+});

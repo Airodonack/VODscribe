@@ -38,8 +38,12 @@ const DOUBLE_CLICK = 500;
 class Offers {
   /** The offer shown, if any. */
   shown = $state<Offered | null>(null);
-  /** Being fetched and imported. */
-  busy = $state(false);
+  /** The VODs whose annotations are being fetched and imported, their offer answered Use. */
+  #using = new SvelteSet<number>();
+  /** Whether the offer shown is one of them. */
+  get busy() {
+    return this.shown !== null && this.#using.has(this.shown.vod.id);
+  }
   /** The file host being asked, for the gift button. */
   asking = $state(false);
   error = $state<string | null>(null);
@@ -155,14 +159,20 @@ class Offers {
     }
   }
 
+  /** The offer whose Use was kept ("Don't ask again" ticked): closing it after doesn't keep Not now. */
+  #kept: Offered | null = null;
+
   /** Use, and with `hide` ("Don't ask again" ticked) use them unasked after an add from now on. */
   async use(hide = false) {
     // The second click of a double click that put up the warning isn't an answer to it.
     if (performance.now() - this.#warnedAt < DOUBLE_CLICK) return;
     const shown = this.shown;
     if (!shown || this.busy) return;
-    if (hide && shown.afterAdd) void this.#keep("always");
-    this.busy = true;
+    if (hide && shown.afterAdd) {
+      this.#kept = shown;
+      void this.#keep("always");
+    }
+    this.#using.add(shown.vod.id);
     this.error = null;
     try {
       // Transcribed here since it was offered: the offer says now what goes, and Use is asked again.
@@ -177,14 +187,14 @@ class Offers {
       }
       // The page reads it again on the app's word (`annotations-imported`).
       await api.fetchAnnotations(shown.vod.id);
-      if (this.shown === shown) this.shown = null;
+      if (this.shown?.vod.id === shown.vod.id) this.shown = null;
       toast.show(`“${shown.vod.title}” has its VODscription now.`);
     } catch (e) {
       // Closed meanwhile: said in a toast instead.
-      if (this.shown === shown) this.error = String(e);
+      if (this.shown?.vod.id === shown.vod.id) this.error = String(e);
       else toast.show(String(e));
     } finally {
-      this.busy = false;
+      this.#using.delete(shown.vod.id);
     }
   }
 
@@ -196,10 +206,10 @@ class Offers {
   }
 
   /** Closes it (Not now, Escape, the close button), and with `hide` ("Don't
-   *  ask again" ticked) stops offering after an add; one being fetched
-   *  carries on, and says when it's done. */
+   *  ask again" ticked) stops offering after an add, unless its Use was kept;
+   *  one being fetched carries on, and says when it's done. */
   close(hide = false) {
-    if (hide && this.shown?.afterAdd) void this.#keep("never");
+    if (hide && this.shown?.afterAdd && this.#kept !== this.shown) void this.#keep("never");
     this.shown = null;
     this.error = null;
   }
