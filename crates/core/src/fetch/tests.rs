@@ -271,6 +271,29 @@ fn a_download_the_site_refused_is_tried_again_from_a_fresh_lookup() {
     assert_eq!(Media::read(&file).unwrap().cut_from, Some((site.url.to_string(), 0.0)));
 }
 
+/// A section's too, though it's ffmpeg the site refused, not yt-dlp; and one
+/// refused by the new look-up's link as well says so (fetch.rs `REFUSED`).
+#[test]
+fn a_section_the_site_refused_is_tried_again_from_a_fresh_lookup() {
+    let site = Site::new("fetch-section-reprobe");
+    let soured = format!("{}&session=soured", site.url);
+    site.fake.refuses(&soured);
+    let ffmpeg = site.out.with_file_name("ffmpeg");
+    let ask = || {
+        let looked_up = yt_dlp::details("youtube", "noa29qsTc4g", &soured, "The test video", 70.0);
+        fs::write(&site.info, looked_up.to_string()).unwrap();
+        let (start, end) = (10.0, 40.0);
+        let wanted = Wanted::Section { selector: "b", ffmpeg: &ffmpeg, start, end, matroska: true, sound_only: false };
+        let no = AtomicBool::new(false);
+        download_or_reprobe(&site.yt_dlp, site.url, &site.info, &site.out, wanted, &no, |_| {})
+    };
+    let file = ask().unwrap();
+    assert_eq!(Media::read(&file).unwrap().cut_from, Some((site.url.to_string(), 10.0)));
+    fs::remove_file(file).unwrap();
+    site.fake.refuses(site.url);
+    assert_eq!(ask().unwrap_err().to_string(), REFUSED);
+}
+
 /// The test video served in 24 pieces, as Twitch and Kick serve theirs, its
 /// details looked up.
 fn in_pieces(name: &str) -> Site {
@@ -441,6 +464,22 @@ fn a_section_that_breaks_off_each_time_fails() {
     let left: Vec<_> = fs::read_dir(site.out.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
     assert!(!left.iter().any(|name| name.to_string_lossy().starts_with("audio.")), "{left:?}");
     assert_eq!(Media::read(&section(&site).unwrap()).unwrap().duration, 30.0, "asked again, with the site well");
+}
+
+/// One the site answers partway with an error, each time, says which
+/// (fetch.rs `friendly`), and 403 has it looked up again.
+#[test]
+fn a_section_refused_partway_says_so() {
+    let site = Site::new("fetch-section-refused");
+    let lines = |of: &str| format!("HTTP error {of}\nSegment 6 of playlist 0 failed too many times, skipping");
+    for (error, says) in [
+        ("403 Forbidden", REFUSED),
+        ("503 Service Unavailable", "The site is having problems right now. Try again later."),
+    ] {
+        site.fake.cuts_sections(12.0, &lines(error));
+        site.fake.cuts_sections(18.0, &format!("{}\nStream ends prematurely at 1, should be 2", lines(error)));
+        assert_eq!(section(&site).unwrap_err().to_string(), says);
+    }
 }
 
 /// One whose connection goes quiet partway doesn't wait for it for good, with

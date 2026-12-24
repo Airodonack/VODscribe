@@ -346,7 +346,7 @@ fn download_with(
     let mut before: Option<section::Missing> = None;
     let mut cut_off = false;
     loop {
-        let ran = run(yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress)?;
+        let mut ran = run(yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress)?;
         if ran.stalled {
             // Stopped as it ended, it may have left a file, which isn't whole.
             if let Some(file) = finished_file(out_stem) {
@@ -362,6 +362,7 @@ fn download_with(
             // the finished download is still the one file named after `out_stem`.
             let file = ran.file.or_else(|| finished_file(out_stem));
             let file = file.context("yt-dlp finished without producing a file")?;
+            let why = ran.heard.why.take();
             let Some(missing) = wanted.section().and_then(|length| ran.heard.missing(&file, length)) else {
                 return Ok(file);
             };
@@ -372,13 +373,13 @@ fn download_with(
             // Or it would be used as it is the next time.
             crate::fresh::remove(&file)?;
             if before.replace(missing).is_some() {
-                bail!(CUT_OFF);
+                bail!(cut_off_by(why));
             }
             continue;
         }
         if ran.heard.cut_off() {
             if std::mem::replace(&mut cut_off, true) {
-                bail!(CUT_OFF);
+                bail!(cut_off_by(ran.heard.why));
             }
             continue;
         }
@@ -398,12 +399,19 @@ fn download_with(
                 continue;
             }
         }
+        ran.log.extend(ran.heard.why.map(|why| format!("ERROR: {why}")));
         bail!("{}", clean_error(&ran.log.join("\n")));
     }
 }
 
 /// The message when a section's download breaks off partway each time.
 const CUT_OFF: &str = "The download was cut off partway. Check your internet connection and try again.";
+
+/// `CUT_OFF`, or what the site answered instead of the rest, if that's `why`.
+fn cut_off_by(why: Option<String>) -> String {
+    let answered = why.filter(|why| why.starts_with("HTTP error "));
+    answered.map_or(CUT_OFF.into(), |why| clean_error(&format!("ERROR: {why}")))
+}
 
 /// What a run of yt-dlp came to.
 struct Ran {

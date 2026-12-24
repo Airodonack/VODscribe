@@ -217,6 +217,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Cut-off downloads aren't taken as whole. Where a site or the connection failed partway, or a stopped download carried on, a VOD could end up transcribed or kept with parts missing.
   - Fetched video isn't left cut short. Where a site or the connection failed partway, a stretch fetched for a clip or an edit could end black, or skip a piece and run early from there.
   - A quiet connection doesn't stall footage. Where a site stopped answering partway, a stretch being fetched for an edit, a clip or a transcript never ended, and the others waited behind it.
+  - Refused footage is looked up again. A stretch its site refused failed with only “ffmpeg exited with code 8”; now its video is looked up once more, as for whole videos, and the message says why.
   - Opening mid-download no longer stalls playback. A video opened just as the last of it came in could wait where it had got to, though the rest was there.
   - Long downloads spare the disk. What was in of a video was read again from its start twice a second, gigabytes each time for a long VOD.
   - Kept videos play without new gaps. A video whose download ended just as an edit fetched a piece of it could turn black past that piece until it was opened again.

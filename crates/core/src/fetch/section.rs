@@ -81,6 +81,9 @@ pub(super) struct Heard {
     since: Option<Instant>,
     /// The last thing it said was that one broke.
     breaking: bool,
+    /// The last it said of why the site or the connection failed: what a
+    /// section fails for, of which yt-dlp says only that ffmpeg did.
+    pub why: Option<String>,
 }
 
 impl Heard {
@@ -98,6 +101,11 @@ impl Heard {
         }
         self.breaking = breaks(said);
         self.broken += u32::from(self.breaking);
+        if self.breaking {
+            self.why = Some("Connection reset".into());
+        } else if ["HTTP error ", "Connection to ", "Failed to resolve "].iter().any(|why| said.starts_with(why)) {
+            self.why = Some(said.into());
+        }
         if let Some(piece) = said.strip_suffix(" failed too many times, skipping") {
             self.past.insert(piece.trim_start_matches("Segment ").into());
         } else if let Some(piece) = said.strip_prefix("Failed to open segment ").filter(|p| p.contains(" of playlist "))
@@ -123,6 +131,7 @@ impl Heard {
             let closed = ["Broken pipe", "Input/output error", "End of file"];
             if !closed.iter().any(|why| said.contains(&format!("with error: '{why}'"))) {
                 self.broken = self.broken.saturating_sub(1);
+                self.why = None;
             }
         }
     }

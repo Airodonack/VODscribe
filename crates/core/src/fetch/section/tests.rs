@@ -198,3 +198,20 @@ fn a_download_failing_for_a_minute_with_nothing_more_in_stalls() {
     assert!(!coming.stalls("Failed to open segment 7 of playlist 0", at(435), || 9_000));
     assert!(coming.stalls("Failed to open segment 8 of playlist 0", at(465), || 9_000));
 }
+
+/// What a section failed for is the last thing said of the site or the
+/// connection, not of a piece (section.rs `Heard::why`).
+#[test]
+fn why_it_failed_is_the_last_said_of_the_site() {
+    let why = |lines: &[&str]| heard(lines).why;
+    let refused = "[https @ 0x56522339ecc0] HTTP error 403 Forbidden";
+    let opening = "[in#0 @ 0x56522339e0c0] Error opening input: Server returned 403 Forbidden (access denied)";
+    assert_eq!(why(&[refused, opening]).as_deref(), Some("HTTP error 403 Forbidden"));
+    let gone = "[tcp @ 0x7f365803d700] Connection to tcp://example.com:443 failed: Connection timed out";
+    assert_eq!(why(&[refused, gone, SKIPS]).as_deref(), gone.split_once("] ").map(|(_, said)| said));
+    assert_eq!(why(&[SKIPS]), None);
+    // Of a connection it lost nothing by, nothing.
+    let asks = "[in#0/hls @ 0x5621d928ab80] keepalive request failed for 'https://example.com/a007.ts' with error: \
+                'Connection reset by peer' when opening url, retrying with new connection";
+    assert_eq!(why(&[RESET, asks]), None);
+}

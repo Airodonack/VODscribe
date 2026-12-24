@@ -295,6 +295,16 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
     };
     let url = info["webpage_url"].as_str().unwrap_or_default().to_string();
     let duration = info["duration"].as_f64().unwrap_or(0.0);
+    if site.refuses.contains(&url) && run.has("--download-sections") {
+        // ffmpeg fetches a section: yt-dlp doesn't know why it failed.
+        if speaks(&args) {
+            run.err("[https @ 0x55e8b99705c0] HTTP error 403 Forbidden\n");
+            run.err("[in#0 @ 0x55e8b99705c0] Error opening input: Server returned 403 Forbidden (access denied)\n");
+            run.err(&format!("Error opening input file {url}&signature=1.\n"));
+        }
+        run.err("ERROR: ffmpeg exited with code 8\n");
+        return 1;
+    }
     if site.refuses.contains(&url) {
         run.err(&format!("ERROR: [{}] {}: HTTP Error 403: Forbidden\n", info["extractor_key"], info["id"]));
         return 1;
@@ -340,7 +350,7 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
             run.hold(&Gate::new());
             return 255;
         }
-        if args.iter().any(|a| a.starts_with("ffmpeg_i:") && a.contains("-loglevel warning")) {
+        if speaks(&args) {
             for line in says.lines() {
                 run.err(&format!("[https @ 0x55e8b99705c0] {line}\n"));
             }
@@ -389,6 +399,12 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
     }
     run.out(&format!("[vodscribe-file]{file}\n"));
     0
+}
+
+/// Whether the ffmpeg fetching a section is told by `args` to say what goes
+/// wrong (yt-dlp has it say nothing otherwise).
+fn speaks(args: &[String]) -> bool {
+    args.iter().any(|a| a.starts_with("ffmpeg_i:") && a.contains("-loglevel warning"))
 }
 
 /// The part file at `part`, `bytes` long: no media yet.
