@@ -1,9 +1,9 @@
 //! The small choices the page remembers (apps/desktop/src/lib/stored.ts): the
-//! players' volume and speed, which columns show, and the like, each a short
-//! string under a short key. Only the page reads them. They're kept here
-//! rather than in the web view's storage, which is per origin: an installed
-//! app's page comes from a new port each launch (the desktop's app_server.rs),
-//! so the web view's was a new, empty one every time.
+//! players' volume and speed, which columns show, what waits to be added, and
+//! the like, each a string under a short key. Only the page reads them.
+//! They're kept here rather than in the web view's storage, which is per
+//! origin: an installed app's page comes from a new port each launch (the
+//! desktop's app_server.rs), so the web view's was a new, empty one every time.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,9 +15,10 @@ pub type Choices = BTreeMap<String, String>;
 
 /// The longest key, in bytes.
 pub const MAX_KEY: usize = 100;
-/// The longest value, in bytes: the longest kept now (search's sources, as
-/// JSON) is under a hundred.
-pub const MAX_VALUE: usize = 4096;
+/// The longest value, in bytes: room for the hundreds of links or files that
+/// may wait to be added (adder.svelte.ts), where the others are under a hundred
+/// bytes.
+pub const MAX_VALUE: usize = 1 << 16;
 /// The most choices kept: the page has about fifteen.
 pub const MAX_CHOICES: usize = 200;
 

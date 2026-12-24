@@ -40,7 +40,7 @@ const fakes = {
   "./api": `export const api = {};`,
   "./demo": `export const DEMO = false; export const demoOff = () => ({});`,
   "./links": `export const AUTHOR = ""; export const SITE = ""; export const releaseNotes = () => "";`,
-  "./adder.svelte": `export class Adder { pending = []; adding = false; error = null; }`,
+  "./adder.svelte": `export class Adder { pending = []; adding = false; error = null; takeUp() {} }`,
   "./annotated.svelte": `export const annotated = {};`,
   "./reorder.svelte": `export class Reorder { order = []; rows = {}; }`,
   "./clips.svelte": `export const clips = { carryingAny: false };`,

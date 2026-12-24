@@ -3,10 +3,15 @@
 // the errors of everything added together are shown together once the queue is
 // done. Links go through the app's check (yt-dlp's probe); files are probed
 // with ffmpeg. Adding doesn't transcribe; the first VOD of each add is opened
-// (`onadded`), to watch, clip or transcribe.
+// (`onadded`), to watch, clip or transcribe. What's still waiting as the app
+// quits is added at the next start (`takeUp`).
 
 import { api } from "./api";
 import { labelOf } from "./platform";
+import { load, save } from "./stored";
+
+/** Where what's waiting to be added or being added is kept, oldest first, till it's in, fails or is canceled. */
+const WAITING = "vodscribe.adding";
 import { toast } from "./toasts.svelte";
 
 /** The library's pane, which shows what's being added and what couldn't be:
@@ -19,6 +24,8 @@ export interface Pane {
 /** Something being added, shown as a stand-in row until its VOD arrives. */
 export interface Pending {
   key: number;
+  /** The link, or the file's path. */
+  item: string;
   /** A file's name, or a link's address. */
   label: string;
   /** Its turn has come (till then it waits behind the others). */
@@ -85,9 +92,15 @@ export class Adder {
 
   /** A stand-in for `item`, shown until it's #done or canceled. */
   #standIn(item: string): Pending {
-    const p = { key: this.#nextKey++, label: labelOf(item) };
-    this.pending = [p, ...this.pending];
+    const p = { key: this.#nextKey++, item, label: labelOf(item) };
+    this.#pend([p, ...this.pending]);
     return p;
+  }
+
+  /** What's pending is now `pending`, and kept so. */
+  #pend(pending: Pending[]) {
+    this.pending = pending;
+    save(WAITING, JSON.stringify(pending.map((p) => p.item).reverse()));
   }
 
   #start(p: Pending) {
@@ -95,7 +108,7 @@ export class Adder {
   }
 
   #done(p: Pending) {
-    this.pending = this.pending.filter((q) => q.key !== p.key);
+    this.#pend(this.pending.filter((q) => q.key !== p.key));
     this.#canceled.delete(p.key);
   }
 
@@ -107,7 +120,7 @@ export class Adder {
    */
   cancel(key: number) {
     this.#canceled.add(key);
-    this.pending = this.pending.filter((p) => p.key !== key);
+    this.#pend(this.pending.filter((p) => p.key !== key));
     void api.cancelAdd(key).catch(() => {});
   }
 
@@ -155,6 +168,22 @@ export class Adder {
    * file drop or the file picker, `allowFiles`) the files.
    */
   items(items: string[], allowFiles: boolean) {
+    this.#sort(items, allowFiles, true);
+  }
+
+  /** Adds what was still waiting as the app quit. None of it is opened: what
+   *  was open then is. */
+  takeUp() {
+    let waiting: unknown;
+    try {
+      waiting = JSON.parse(load(WAITING) ?? "[]");
+    } catch {
+      return;
+    }
+    if (Array.isArray(waiting)) this.#sort(waiting.map(String), true, false);
+  }
+
+  #sort(items: string[], allowFiles: boolean, opens: boolean) {
     const links: string[] = [];
     const files: string[] = [];
     const errors: string[] = [];
@@ -164,17 +193,18 @@ export class Adder {
       else if (allowFiles) files.push(item);
       else errors.push(`“${item.length > 80 ? item.slice(0, 80) + "…" : item}” isn't a link.`);
     }
-    if (links.length || files.length || errors.length) void this.#all(links, files, errors);
+    if (links.length || files.length || errors.length) void this.#all(links, files, errors, opens);
   }
 
-  /** Adds `links`, then `files`; `errors` are of what's neither. The links that failed. */
-  async #all(links: string[], files: string[] = [], errors: string[] = []): Promise<string[]> {
+  /** Adds `links`, then `files`, and opens the first that's in if it `opens`;
+   *  `errors` are of what's neither. The links that failed. */
+  async #all(links: string[], files: string[] = [], errors: string[] = [], opens = true): Promise<string[]> {
     const linkStandIns = links.map((link) => this.#standIn(link));
     const fileStandIns = files.map((file) => this.#standIn(file));
     const left: string[] = [];
     await this.#enqueue(async (failed) => {
       // The first one added is opened, as soon as it's in.
-      let opened = false;
+      let opened = !opens;
       const added = (id: number | null | undefined) => {
         if (id == null || opened) return;
         opened = true;

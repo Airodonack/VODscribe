@@ -31,7 +31,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `EditRow.svelte`: an edit's row, which takes dropped clips.
 - `Thumb.svelte`: a VOD's local thumbnail.
 - `ChannelDisc.svelte`: the streamer's picture beside the channel's name.
-- `adder.svelte.ts`: adds pasted links and dropped or picked files, one after another.
+- `adder.svelte.ts`: adds pasted links and dropped or picked files, one after another, and at the next start those a quit left waiting.
 - `actions.ts`: what can be done with a VOD or an edit, wherever it shows.
 - `refresh.svelte.ts`: a site's VOD's Refresh details, which asks its site and the file host again.
 - `removal.svelte.ts`: removing a VOD.

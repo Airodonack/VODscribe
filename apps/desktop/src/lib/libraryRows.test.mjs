@@ -19,7 +19,7 @@ const fakes = {
   "@tauri-apps/plugin-opener": nothing("openUrl"),
   "svelte/animate": nothing("flip"),
   "./actions": nothing("actionsFor"),
-  "./adder.svelte": `export class Adder { pending = []; adding = false; error = null; }`,
+  "./adder.svelte": `export class Adder { pending = []; adding = false; error = null; takeUp() {} }`,
   "./annotated.svelte": `export const annotated = {};`,
   "./api": `export const api = {};`,
   "./bulk": `export const chosenToTranscribe = () => globalThis.toTranscribe();

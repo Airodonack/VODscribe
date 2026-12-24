@@ -220,6 +220,7 @@
 
   let version = $state<string | null>(null);
   onMount(() => {
+    adder.takeUp();
     getVersion().then(
       (v) => (version = v || null),
       () => {},

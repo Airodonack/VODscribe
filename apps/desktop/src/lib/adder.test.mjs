@@ -7,11 +7,13 @@ import { test } from "node:test";
 import { loadStoresWithShell } from "./shellFake.mjs";
 
 loadStoresWithShell();
+const stored = await import("./stored.ts");
 
 /** @typedef {{ cmd: string, args: any, resolve: (v: any) => void, reject: (e: any) => void }} Call */
 
-/** The shell's side of adding: every request is held until the test answers it. */
-function shell() {
+/** The shell's side of adding: every request is held until the test answers it, but
+ *  for the page's choices, kept in `choices`. @param {Record<string, string>} [choices] */
+function shell(choices = {}) {
   /** @type {Call[]} */
   const waiting = [];
   /** Every request made, in order. @type {{ cmd: string, args: any }[]} */
@@ -19,6 +21,11 @@ function shell() {
   /** @type {any} */ (globalThis).shell = {
     listen: async () => () => {},
     invoke: (/** @type {string} */ cmd, /** @type {any} */ args) => {
+      if (cmd === "kept_choices") return Promise.resolve(choices);
+      if (cmd === "keep_choice") {
+        choices[args.key] = args.value;
+        return Promise.resolve();
+      }
       asked.push({ cmd, args });
       if (cmd === "cancel_add") {
         // A link being looked up stops.
@@ -39,6 +46,7 @@ function shell() {
   };
   return {
     asked,
+    choices,
     /** The VOD's id a link's lookup answers with. */
     async found(/** @type {string} */ url, /** @type {number} */ id) {
       (await request("add_vod", url)).resolve({ vod: { id }, created: true });
@@ -400,6 +408,51 @@ test("a file canceled before its turn is skipped", async () => {
   );
   assert.deepEqual(opened, [1]);
   assert.equal(a.adding, false);
+});
+
+/** The app started again, with the choices the one before kept. @param {Record<string, string>} choices */
+async function restarted(choices) {
+  const s = shell({ ...choices });
+  await stored.start();
+  return { s, ...(await adder()) };
+}
+
+// adder.svelte.ts `Adder.takeUp`: "Adds what was still waiting as the app quit. None of it is opened: what was open then is."
+test("what's still waiting as the app quits is added at the next start, and not opened", async () => {
+  const before = shell();
+  const { a, opened: openedBefore } = await adder();
+  a.items(["https://a.example/1", "https://b.example/2", "https://c.example/3", "/videos/d.mp4"], true);
+  a.cancel(/** @type {any} */ (a.pending.find((p) => p.label === "c.example/3")).key);
+  void a.link("https://e.example/5");
+  await before.found("https://a.example/1", 1);
+  // Quit as the second is looked up.
+  await idle();
+  assert.deepEqual(openedBefore, [1]);
+  assert.equal(before.held("add_vod", "https://b.example/2"), true);
+  const { s, a: next, opened } = await restarted(before.choices);
+  next.takeUp();
+  assert.deepEqual(labels(next), ["d.mp4", "e.example/5", "b.example/2"], "not one added, nor one canceled");
+  await s.found("https://b.example/2", 2);
+  await s.failed("https://e.example/5", "no");
+  await s.read("/videos/d.mp4", [4]);
+  await idle();
+  assert.deepEqual(opened, []);
+  assert.equal(next.error, "no");
+  assert.deepEqual(next.pending, []);
+  const { s: later, a: last } = await restarted(s.choices);
+  last.takeUp();
+  assert.deepEqual(last.pending, [], "added, or failed: not again at the start after");
+  assert.deepEqual(later.asked, []);
+});
+
+// adder.svelte.ts `Adder.takeUp`: a list that can't be read is none.
+test("a kept list of what waits that can't be read adds nothing", async () => {
+  for (const kept of ["{", "5", "null", ""]) {
+    const { s, a } = await restarted({ "vodscribe.adding": kept });
+    a.takeUp();
+    assert.deepEqual(a.pending, [], kept);
+    assert.deepEqual(s.asked, [], kept);
+  }
 });
 
 // adder.svelte.ts `Adder.#nextKey`: "the add's ticket in the app, so it starts somewhere new each launch: a reloaded window's keys don't meet tickets left from before."
