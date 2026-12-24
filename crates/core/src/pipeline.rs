@@ -200,7 +200,8 @@ pub fn audio_for(
 
 /// Where VOD `vod`'s info JSON is (`Paths::source_info`), probed again
 /// first if it's older than its URLs last, or a link (never the app's, and
-/// gone once the download starts: `fresh::clear_links`).
+/// gone once the download starts: `fresh::clear_links`), or not whole: one a
+/// full disk cut short would fail each try again till it's old.
 fn fresh_info(yt_dlp: &YtDlp, vod: &Vod, paths: &Paths, cancel: &AtomicBool) -> Result<PathBuf> {
     fs::create_dir_all(paths.work())?;
     let info = paths.source_info(vod.id);
@@ -208,7 +209,8 @@ fn fresh_info(yt_dlp: &YtDlp, vod: &Vod, paths: &Paths, cancel: &AtomicBool) -> 
         let young = |t| SystemTime::now().duration_since(t).unwrap_or_default() < INFO_MAX_AGE;
         m.is_file() && m.modified().is_ok_and(young)
     });
-    if !fresh {
+    let whole = || fs::read(&info).is_ok_and(|json| serde_json::from_slice::<serde::de::IgnoredAny>(&json).is_ok());
+    if !fresh || !whole() {
         fetch::probe(yt_dlp, &vod.info.url, &info, cancel)?;
     }
     Ok(info)

@@ -333,19 +333,28 @@ fn a_section_of_a_stretch_since_widened_is_downloaded_again() {
     assert_eq!(cut_at(found), (98.0, 98.0));
 }
 
+/// Has `vod`'s details looked up `minutes` ago, whole: the link they name, of
+/// the session they came from.
+fn looked_up_ago(site: &Site, vod: &Vod, minutes: u64) -> String {
+    let session = format!("{}&session=earlier", vod.info.url);
+    let looked_up = yt_dlp::details("youtube", &vod.info.platform_id, &session, "A talk", 600.0);
+    let info = site.lib.paths.source_info(vod.id);
+    fs::write(&info, looked_up.to_string()).unwrap();
+    let then = SystemTime::now() - Duration::from_secs(minutes * 60);
+    fs::File::options().write(true).open(&info).unwrap().set_modified(then).unwrap();
+    session
+}
+
 /// A download's details looked up over half an hour ago are looked up
-/// again before it starts: here the old ones can't be read, and the new
-/// look-up's download comes in (pipeline.rs `INFO_MAX_AGE`: "Stream URLs in
+/// again before it starts: here the old ones name a link of the session they
+/// came from, and the new look-up's download comes in (pipeline.rs `INFO_MAX_AGE`: "Stream URLs in
 /// a saved info JSON expire …, so a download that starts later than this
 /// probes the VOD again").
 #[test]
 fn details_looked_up_over_half_an_hour_ago_are_looked_up_again() {
     let mut site = Site::new();
     let vod = site.vod("youtube", "noa29qsTc4g");
-    let info = site.lib.paths.source_info(vod.id);
-    fs::write(&info, "expired").unwrap();
-    let then = SystemTime::now() - Duration::from_secs(31 * 60);
-    fs::File::options().write(true).open(&info).unwrap().set_modified(then).unwrap();
+    looked_up_ago(&site, &vod, 31);
     let Source::Whole { path, .. } = site.find(&vod, 0.0, None, None).0.unwrap() else { panic!("not whole") };
     assert_eq!(Media::read(&path).unwrap().cut_from, Some((vod.info.url.clone(), 0.0)));
 }
@@ -359,11 +368,24 @@ fn details_looked_up_over_half_an_hour_ago_are_looked_up_again() {
 fn details_looked_up_minutes_ago_are_used_as_they_are() {
     let mut site = Site::new();
     let vod = site.vod("youtube", "noa29qsTc4g");
-    let session = format!("{}&session=earlier", vod.info.url);
-    let looked_up = yt_dlp::details("youtube", "noa29qsTc4g", &session, "A talk", 600.0);
-    fs::write(site.lib.paths.source_info(vod.id), looked_up.to_string()).unwrap();
+    let session = looked_up_ago(&site, &vod, 29);
     let Source::Whole { path, .. } = site.find(&vod, 0.0, None, None).0.unwrap() else { panic!("not whole") };
     assert_eq!(Media::read(&path).unwrap().cut_from, Some((session, 0.0)));
+}
+
+/// Details cut short as they were written, as a full disk cuts them, aren't
+/// used, however new: they're looked up again, and the download comes in at
+/// the first try (pipeline.rs `fresh_info`: "one a full disk cut short would
+/// fail each try again till it's old").
+#[test]
+fn details_cut_short_are_looked_up_again() {
+    let mut site = Site::new();
+    let vod = site.vod("youtube", "noa29qsTc4g");
+    let session = format!("{}&session=earlier", vod.info.url);
+    let looked_up = yt_dlp::details("youtube", "noa29qsTc4g", &session, "A talk", 600.0).to_string();
+    fs::write(site.lib.paths.source_info(vod.id), &looked_up.as_bytes()[..looked_up.len() / 2]).unwrap();
+    let Source::Whole { path, .. } = site.find(&vod, 0.0, None, None).0.unwrap() else { panic!("not whole") };
+    assert_eq!(Media::read(&path).unwrap().cut_from, Some((vod.info.url.clone(), 0.0)));
 }
 
 /// A link where a download's details are kept isn't taken for ones looked
