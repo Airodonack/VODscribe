@@ -84,6 +84,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A zero window finds nothing. A search with within:0 runs and finds nothing, instead of asking for a length of time.
   - Escape keeps the search's words. In the search box it emptied the box and left the results, and the words couldn't be cleared.
   - Stalled chats no longer block others. A chat whose site went quiet halfway, as when the computer slept, kept every other VOD's from coming until the next start.
+  - Kick chats stay in time. When Kick failed for a moment as a chat began, the whole chat could end up a few seconds early, or not come at all.
   - Stopping a render keeps the last one. An edit rendered before showed as not rendered, without its video to drag out or show, until it was rendered again.
   - Stop ends a render asked twice. An edit asked to render again while it rendered went on after Stop, and its last video was replaced.
   - Renders fetch pieces added meanwhile. A piece put in an edit while its render was downloading video failed the render.

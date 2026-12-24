@@ -14,6 +14,14 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often a waiting download checks for cancellation.
 const CANCEL_POLL: Duration = Duration::from_millis(250);
 
+/// The HTTP status the server refused a request with, if that's what `e` is.
+pub fn refused_with(e: &anyhow::Error) -> Option<u16> {
+    e.chain().find_map(|c| match c.downcast_ref() {
+        Some(ureq::Error::StatusCode(status)) => Some(*status),
+        _ => None,
+    })
+}
+
 /// Whether `e` is the server saying the resource doesn't exist or isn't
 /// available (a 4xx status), as opposed to a failure worth retrying.
 pub fn is_client_error(e: &anyhow::Error) -> bool {

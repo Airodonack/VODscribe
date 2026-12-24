@@ -894,6 +894,72 @@ fn a_page_refused_for_a_moment_is_asked_again() {
     assert_eq!(refused, whole + 1, "Kick: the refused page asked again");
 }
 
+/// The first request for a link starting with `prefix` that's `ours` fails (503), as a site does for a moment. Said
+/// before what answers the others.
+fn fails_once(net: &Net, prefix: &str, ours: impl Fn(&Request) -> bool + Send + Sync + 'static) {
+    let failed = AtomicBool::new(false);
+    net.replies(prefix, move |request| {
+        (ours(request) && !failed.swap(true, Ordering::Relaxed)).then(|| Reply::status(503))
+    });
+}
+
+/// What's asked before a chat's pages (which channel a Kick VOD is on and when it started, which broadcast a Twitch
+/// clip is of) is asked again too when it fails for a moment, and the chat is whole, each message at its time
+/// (CHANGELOG.md, 0.6.0 Fixes: "Chat downloads retry a refused part."; kick.rs `chat_origin`: "A playlist that can't be
+/// had for a moment is an error worth asking again").
+#[test]
+fn what_is_asked_before_the_pages_is_asked_again_too() {
+    let all = spread(100, 500.0);
+    for (n, what) in ["its channel", "its playlist", "its start"].into_iter().enumerate() {
+        let (vod, _) = kick_of_own(500.0, &all);
+        let info = kick_vod(&vod, 500.0);
+        let playback = format!("https://web.kick.com/api/v1/stream/{}/playback", info.platform_id);
+        let net = Net::new();
+        fails_once(&net, &[playback, vod.master(), vod.playlist("1080p60")][n], |_| true);
+        net.kick_vod(&vod);
+        let (db, id) = library_of(&info);
+        assert!(fetched(&info, &db, id).unwrap(), "{what}");
+        assert_eq!(kept(&db, id), every(&all), "{what}");
+    }
+
+    // A clip: Twitch out of sorts by its status, then in its answer, as it does for a page (`twitch_service_error`).
+    let number = own_twitch_number();
+    let slug = format!("AClipOf{number}");
+    let net = Net::new();
+    let ours = {
+        let slug = slug.clone();
+        move |request: &Request| request.json().is_some_and(|body| body["variables"]["slug"] == slug.as_str())
+    };
+    fails_once(&net, TWITCH_GQL, ours.clone());
+    let refused = AtomicBool::new(false);
+    net.replies(TWITCH_GQL, move |request| {
+        let error = json!({ "errors": [{ "message": "service error", "path": ["clip"] }], "data": { "clip": null } });
+        (ours(request) && !refused.swap(true, Ordering::Relaxed)).then(|| Reply::json(&error))
+    });
+    net.twitch_chat(&number, &[(105.0, "bo", "o7")]).twitch_clip(&slug, Some((&number, 100.0)), 30.0);
+    let clip = VodInfo { platform_id: slug, ..twitch_vod(&number, Some(30.0)) };
+    let (db, id) = library_of(&clip);
+    assert!(fetched(&clip, &db, id).unwrap());
+    assert_eq!(kept(&db, id), [(us(5.0), "o7".to_string())], "a clip's");
+}
+
+/// A Kick chat whose start can't be had, asked five times, isn't fetched as if it started some other time: the fetch
+/// stops, saying why, for Try again (kick.rs `chat_origin`: "the id's would put the whole chat those seconds early, for
+/// good").
+#[test]
+fn a_kick_chat_whose_start_cannot_be_had_is_not_placed_by_a_guess() {
+    let (vod, _) = kick_of_own(500.0, &spread(100, 500.0));
+    let net = Net::new();
+    let asked = counting(&net, &vod.playlist("1080p60"));
+    net.answers(&vod.playlist("1080p60"), 503).kick_vod(&vod);
+    let info = kick_vod(&vod, 500.0);
+    let (db, id) = library_of(&info);
+    let e = fetched(&info, &db, id).unwrap_err();
+    assert_eq!(format!("{e:#}"), "Kick didn't say when this VOD started.");
+    assert_eq!(asked.load(Ordering::Relaxed), 5);
+    assert_eq!(count(&db, id), 0);
+}
+
 /// A page refused five times stops the fetch, saying why, with what it had kept, and once the site answers the fetch
 /// carries on from there (CHANGELOG.md, 0.6.0 Fixes: "Chat downloads retry a refused part."; chat.rs `PAGE_RETRIES`:
 /// "five tries over about half a minute, then the fetch stops (and keeps what it saved)").

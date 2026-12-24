@@ -209,6 +209,38 @@ fn a_kick_vods_chat_is_its_channels_from_when_it_started() {
     );
 }
 
+/// The time in a VOD's id does when Kick refuses its playlist for good, but
+/// not when the playlist can't be had for a moment, which is asked again
+/// (kick.rs `chat_origin`: "A playlist that can't be had for a moment is an
+/// error worth asking again (`Transient`), not a playlist with no time").
+#[test]
+fn a_kick_vods_start_is_its_ids_only_when_its_playlist_never_comes() {
+    let net = Net::new();
+    let origin = |n: u64, status: u16| {
+        let vod = a_kick_vod(n).started(STARTED);
+        net.answers(&vod.playlist("1080p60"), status).kick_vod(&vod);
+        chat_origin(&parse_vod_url(&vod.url()).unwrap().1)
+    };
+    for (n, status) in [(10, 403), (11, 404)] {
+        assert_eq!(origin(n, status).unwrap(), ChatOrigin { channel: 8_000_000 + n, start: 1790626540.0 }, "{status}");
+    }
+    for (n, status) in [(12, 429), (13, 503)] {
+        let e = origin(n, status).unwrap_err();
+        assert_eq!(format!("{e:#}"), "Kick didn't say when this VOD started.", "{status}");
+    }
+}
+
+/// A chat whose VOD Kick no longer has says so, as adding it does (kick.rs
+/// `playback`: "Kick says this VOD doesn't exist. It may have been deleted
+/// or made private.").
+#[test]
+fn a_deleted_kick_vods_chat_says_it_is_deleted() {
+    let net = Net::new();
+    playback_answers(&net, 14, 404, json!({}));
+    let gone = chat_origin(&parse_vod_url(&a_kick_vod(14).url()).unwrap().1).unwrap_err();
+    assert_eq!(format!("{gone:#}"), "Kick says this VOD doesn't exist. It may have been deleted or made private.");
+}
+
 #[test]
 fn finds_when_a_vod_starts() {
     // 01a0e9a8-a9e0 is 2026-09-28T20:15:40Z; the playlist's first segment is 3 s earlier.

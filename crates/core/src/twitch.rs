@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-use crate::chat::{TWITCH_CLIENT_ID, TWITCH_GQL, api};
+use crate::chat::{TWITCH_CLIENT_ID, TWITCH_GQL, Transient, api};
 
 /// Whether `platform_id` (a Twitch item's id in the library) is a clip's slug
 /// rather than a VOD's number (which yt-dlp may give as `v123`).
@@ -32,7 +32,14 @@ pub struct Clip {
 fn ask(query: &str, slug: &str) -> Result<Value> {
     let body = json!({ "query": query, "variables": { "slug": slug } });
     let json = api(TWITCH_GQL, Some(&body), &[("Client-ID", TWITCH_CLIENT_ID)], &AtomicBool::new(false))?;
-    json.pointer("/data/clip").filter(|c| !c.is_null()).cloned().context("Twitch doesn't know this clip.")
+    if let Some(clip) = json.pointer("/data/clip").filter(|c| !c.is_null()) {
+        return Ok(clip.clone());
+    }
+    // "service error", now and then, says nothing of the clip.
+    if let Some(e) = json.pointer("/errors/0/message").and_then(Value::as_str) {
+        return Err(Transient(format!("Twitch wouldn't say which clip this is: {e}")).into());
+    }
+    anyhow::bail!("Twitch doesn't know this clip.")
 }
 
 /// What Twitch says of clip `slug`.

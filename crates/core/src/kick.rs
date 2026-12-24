@@ -7,6 +7,7 @@
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
+use crate::chat::Transient;
 use crate::fetch::VodInfo;
 
 /// Returns (channel slug, video id) for a `kick.com/<channel>/videos/<id>` URL.
@@ -24,15 +25,7 @@ pub fn parse_vod_url(url: &str) -> Option<(String, String)> {
 /// Resolves a Kick VOD to its metadata and a (short-lived, signed) HLS manifest URL.
 pub fn resolve(url: &str) -> Result<(VodInfo, String)> {
     let (slug, id) = parse_vod_url(url).context("not a Kick VOD link")?;
-    let (status, json) = playback(&id)?;
-    if status == 404 {
-        bail!("Kick says this VOD doesn't exist. It may have been deleted or made private.");
-    }
-    if status != 200 {
-        let kind = json.pointer("/data/type").and_then(Value::as_str).unwrap_or("unknown error");
-        bail!("Kick isn't responding right now ({status} {kind}). Try again later.");
-    }
-    parse_playback(&json, &slug, &id)
+    parse_playback(&playback(&id)?, &slug, &id)
 }
 
 /// Kick's API responses and master playlists are a few KB.
@@ -51,23 +44,34 @@ pub struct ChatOrigin {
 
 /// Finds VOD `id`'s channel and start time. The start is the wall-clock time
 /// the media playlist gives its first segment; failing that, the time in the
-/// VOD's id (a UUIDv7, made when the stream started), a few seconds later.
+/// VOD's id (a UUIDv7, made when the stream started), a few seconds later. A
+/// playlist that can't be had for a moment is an error worth asking again
+/// (`Transient`), not a playlist with no time: the id's would put the whole
+/// chat those seconds early, for good.
 pub fn chat_origin(id: &str) -> Result<ChatOrigin> {
-    let (status, json) = playback(id)?;
-    if status != 200 {
-        bail!("Kick isn't responding right now ({status}). Try again later.");
-    }
+    let json = playback(id)?;
     let channel = json
         .pointer("/video_session/creator_id")
         .and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or(v.as_u64()))
         .context("Kick didn't say which channel this VOD is from.")?;
     let manifest = json.pointer("/playback_url/vod").and_then(Value::as_str).filter(|s| s.starts_with("https://"));
-    let start = manifest
-        .and_then(|m| playlist_start(m).inspect_err(|e| eprintln!("Kick VOD {id}'s start time: {e:#}")).ok().flatten())
-        .or_else(|| uuid_v7_time(id))
-        .context("Kick didn't say when this VOD started.")?;
+    let start = match manifest.map(playlist_start) {
+        None => None,
+        Some(Ok(start)) => start,
+        Some(Err(e)) => {
+            eprintln!("Kick VOD {id}'s start time: {e:#}");
+            // Refused for good, unless it's to slow down.
+            if !crate::net::is_client_error(&e) || crate::net::refused_with(&e) == Some(429) {
+                return Err(Transient(NO_START.into()).into());
+            }
+            None
+        }
+    };
+    let start = start.or_else(|| uuid_v7_time(id)).context(NO_START)?;
     Ok(ChatOrigin { channel, start })
 }
+
+const NO_START: &str = "Kick didn't say when this VOD started.";
 
 /// The time of the first segment in the first quality's media playlist.
 fn playlist_start(master_url: &str) -> Result<Option<f64>> {
@@ -91,16 +95,27 @@ fn uuid_v7_time(id: &str) -> Option<f64> {
     Some(u64::from_str_radix(&hex[..12], 16).ok()? as f64 / 1000.0)
 }
 
-/// The playback endpoint's status and JSON body.
-fn playback(id: &str) -> Result<(u16, Value)> {
+/// The playback endpoint's answer for VOD `id`. An error is one worth asking
+/// again (`Transient`) when Kick is out of sorts or can't be reached.
+fn playback(id: &str) -> Result<Value> {
     let body = json!({
         "video_player": { "player": {} },
         "video_session": {},
         "user_session": { "non_personalised_ads": true },
     });
     let url = format!("https://web.kick.com/api/v1/stream/{id}/playback");
-    let (status, text) = crate::net::ask(&url, Some(body.to_string()), &[], API_MAX_BYTES).context("contact Kick")?;
-    Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+    let (status, text) = crate::net::ask(&url, Some(body.to_string()), &[], API_MAX_BYTES)
+        .map_err(|e| Transient(format!("contact Kick: {e:#}")))?;
+    let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if status == 200 {
+        return Ok(json);
+    }
+    if status == 404 {
+        bail!("Kick says this VOD doesn't exist. It may have been deleted or made private.");
+    }
+    let kind = json.pointer("/data/type").and_then(Value::as_str).map(|kind| format!(" {kind}")).unwrap_or_default();
+    let why = format!("Kick isn't responding right now ({status}{kind}). Try again later.");
+    if status == 429 || status >= 500 { Err(Transient(why).into()) } else { bail!(why) }
 }
 
 fn parse_playback(json: &Value, slug: &str, id: &str) -> Result<(VodInfo, String)> {

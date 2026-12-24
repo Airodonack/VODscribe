@@ -381,9 +381,10 @@ fn is_transient(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Transient>())
 }
 
-/// How long a page that failed for a moment (`Transient`) waits before each
-/// ask again: five tries over about half a minute, then the fetch stops (and
-/// keeps what it saved). None in tests, which fail pages on purpose.
+/// How long what failed for a moment (`Transient`), a page or what's asked
+/// before them, waits before each ask again: five tries over about half a
+/// minute, then the fetch stops (and keeps what it saved). None in tests,
+/// which fail pages on purpose.
 const PAGE_RETRIES: &[Duration] = if cfg!(test) {
     &[Duration::ZERO; 4]
 } else {
@@ -489,8 +490,10 @@ fn fetch_kick(
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(f64),
 ) -> Result<()> {
-    let id = info.platform_id.clone();
-    let origin = crate::net::unless_canceled(cancel, move || kick::chat_origin(&id))?;
+    let origin = retrying(cancel, || {
+        let id = info.platform_id.clone();
+        crate::net::unless_canceled(cancel, move || kick::chat_origin(&id))
+    })?;
     let duration = info.duration.filter(|d| *d > 0.0).context("Kick didn't say how long this VOD is.")?;
     let page = |cursor: i64, stop: &AtomicBool| {
         let url = format!("https://web.kick.com/api/v1/chat/{}/history?cursor={cursor}", origin.channel);
@@ -712,8 +715,10 @@ pub fn fetch_twitch_from(
 ) -> Result<bool> {
     // A clip's chat is its broadcast's over the clip's stretch, at the clip's times.
     let (id, span) = if crate::twitch::is_clip(&info.platform_id) {
-        let slug = info.platform_id.clone();
-        let clip = crate::net::unless_canceled(cancel, move || crate::twitch::clip(&slug))?;
+        let clip = retrying(cancel, || {
+            let slug = info.platform_id.clone();
+            crate::net::unless_canceled(cancel, move || crate::twitch::clip(&slug))
+        })?;
         let Some((video, offset)) = clip.source else { return Ok(false) };
         (video, Span { start: offset, duration: Some(clip.duration), end: Some(offset + clip.duration) })
     } else {
