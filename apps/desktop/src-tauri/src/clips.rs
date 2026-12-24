@@ -25,7 +25,7 @@ use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Clip, ClipBar, ClipStatus, Db, Mark, MarkDoc};
-use vodscribe_core::settings::{ClipEncoding, ClipQuality, Settings};
+use vodscribe_core::settings::{ClipEncoding, ClipFormat, ClipQuality, Settings};
 use vodscribe_core::{clips, tools};
 
 use crate::AppHandle;
@@ -64,6 +64,10 @@ pub(crate) struct Cutter {
     /// how many such drags: the names it gives may yet be taken by the app
     /// it's let go on (`DragOut::taken`), so a remake leaves them (`giving`).
     giving: Arc<Mutex<HashMap<i64, usize>>>,
+    /// The clip (or edit) being made and the format it's made in, once that's
+    /// settled (`encoding_to_make`, or the file a pasted one is given a copy
+    /// of), whatever Settings › Encoding says since. Taken before `copies`.
+    making: Arc<Mutex<Option<(i64, ClipFormat)>>>,
     /// Pictures of clips to make again (`picture_again`), a listing's at a
     /// time: each clip's id and its file.
     pictures: Jobs<Vec<(i64, String)>>,
@@ -81,6 +85,7 @@ impl Cutter {
             copies: Arc::default(),
             out: Mutex::default(),
             giving: Arc::default(),
+            making: Arc::default(),
             pictures: Jobs::new(),
             pictured: Mutex::default(),
         }
@@ -124,6 +129,20 @@ impl Cutter {
         self.giving.lock().unwrap().contains_key(&id)
     }
 
+    /// The format clip `id`'s file will be in: the one it's being made in; if
+    /// it isn't yet, that of the file it's to be given a copy of (`copies`),
+    /// while it has none of its own (`lacks_file`); or else `now`, Settings ›
+    /// Encoding's, read before this asks (a make's own read of it holds
+    /// `making`, so a drag that read a later choice finds the make's).
+    fn format_of(&self, db: &Db, id: i64, now: ClipFormat) -> ClipFormat {
+        let making = self.making.lock().unwrap();
+        if let Some((_, format)) = making.filter(|&(making, _)| making == id) {
+            return format;
+        }
+        let copies = self.copies.lock().unwrap();
+        copies.get(&id).filter(|_| lacks_file(db, id)).and_then(copied_format).unwrap_or(now)
+    }
+
     /// Starts cutting, once the app's state is in place, beginning with the
     /// clips left unfinished when the app last stopped and the edits left
     /// rendering, in the order they were asked (`Db::ordered_as_asked`:
@@ -132,6 +151,7 @@ impl Cutter {
         let removing = self.removing.clone();
         let canceled = self.canceled.clone();
         let copies = self.copies.clone();
+        let making = self.making.clone();
         let news = app.clone();
         self.jobs.watch(move || crate::job_list::changed(&news));
         let unfinished = {
@@ -158,7 +178,12 @@ impl Cutter {
                 // canceled, or undone and redone, it's given that again, which
                 // a cut holds till then (`awaits`).
                 let lacks = lacks_file(&app.state::<AppState>().db.lock().unwrap(), id);
-                let copy = copies.lock().unwrap().get(&id).filter(|_| lacks).cloned();
+                let copy = {
+                    let mut making = making.lock().unwrap();
+                    let copy = copies.lock().unwrap().get(&id).filter(|_| lacks).cloned();
+                    *making = copy.as_ref().and_then(copied_format).map(|format| (id, format));
+                    copy
+                };
                 let copied = copy.is_some_and(|file| {
                     crate::clipboard::copy_file(&app, id, &file).unwrap_or_else(|e| {
                         eprintln!("clip {id}: copying its file: {e:#}");
@@ -168,6 +193,7 @@ impl Cutter {
                 if !copied {
                     make(&app, id, stop, &removing);
                 }
+                *making.lock().unwrap() = None;
             },
             // Canceled while it was being made (`cancel_job`): shown so now it
             // has stopped. Taken as the job ends, under the queue's lock, so a
@@ -756,6 +782,14 @@ fn fail(app: &AppHandle, id: i64, e: &anyhow::Error) {
     }
 }
 
+/// The format of `file`, which a pasted clip is to be given a copy of; None
+/// if it's no longer the file copied, and the clip is made instead
+/// (`clipboard::copy_file`).
+fn copied_format(file: &crate::clipboard::CopiedFile) -> Option<ClipFormat> {
+    let mov = |ext: &std::ffi::OsStr| ext.eq_ignore_ascii_case("mov") || ext.eq_ignore_ascii_case("wav");
+    file.unchanged().then(|| if file.path.extension().is_some_and(mov) { ClipFormat::Mov } else { ClipFormat::Mp4 })
+}
+
 /// `encoding`, refused with the app's sentence when `ffmpeg` can't make it
 /// with a picture (`video`) or sound alone (`clips::can_make`).
 fn makeable(app: &AppHandle, ffmpeg: &Path, encoding: ClipEncoding, video: bool) -> Result<ClipEncoding> {
@@ -763,10 +797,17 @@ fn makeable(app: &AppHandle, ffmpeg: &Path, encoding: ClipEncoding, video: bool)
     Ok(encoding)
 }
 
-/// The encoding clips and edits are made in (Settings › Encoding), refused
-/// when `ffmpeg` can't make it (`makeable`).
-pub(crate) fn encoding_to_make(app: &AppHandle, ffmpeg: &Path, video: bool) -> Result<ClipEncoding> {
-    let encoding = Settings::load(&app.state::<AppState>().paths.settings()).clip_encoding();
+/// The encoding clip (or edit) `id`, being made, is made in (Settings ›
+/// Encoding, as it is now), noted for a drag out of it meanwhile
+/// (`Cutter::format_of`); refused when `ffmpeg` can't make it (`makeable`).
+pub(crate) fn encoding_to_make(app: &AppHandle, id: i64, ffmpeg: &Path, video: bool) -> Result<ClipEncoding> {
+    let state = app.state::<AppState>();
+    let encoding = {
+        let mut making = state.clips.making.lock().unwrap();
+        let encoding = Settings::load(&state.paths.settings()).clip_encoding();
+        *making = Some((id, encoding.format()));
+        encoding
+    };
     makeable(app, ffmpeg, encoding, video)
 }
 
@@ -853,7 +894,7 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     let range = (clip.start, clip.end);
     let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).context(crate::worker::NO_FFMPEG)?;
     // Before its footage is fetched; failed here, it's shown by `fail`.
-    let encoding = encoding_to_make(app, &ffmpeg, !vod.audio_only)?;
+    let encoding = encoding_to_make(app, id, &ffmpeg, !vod.audio_only)?;
     // A file of its own for each make (`Db::next_clip_file`): the one before,
     // which another app may have been given, is never written over.
     let ext = clips::extension(vod.audio_only, encoding.format());
@@ -1788,20 +1829,26 @@ fn briefly(db: &Mutex<Db>) -> Option<std::sync::MutexGuard<'_, Db>> {
 }
 
 /// Clip `id`'s file as a drag hands it out, under `name` (`linked_out`), if
-/// it's made; still being made while the library is busy (`made`). Named
-/// under the library's lock: a delete lets go of the clip's names under it
-/// too (`remove`), so it comes wholly before or after. Between them, a name
-/// linked after the delete had looked for them stayed, a full-size file that
-/// no clip named and nothing removed. Where no name can be made, the clip's
-/// own file is handed out and noted so at once (`Db::hand_out_clip_file`),
-/// not when the drop is over: a remake ending in between would delete it
-/// from under the app that has it. If the drop never comes, it's kept all
-/// the same.
+/// it's made; still being made while the library is busy (`made`). With that
+/// file's own extension: `name` was given before it was made, and the format
+/// may have been switched before its making began. Named under the library's
+/// lock: a delete lets go of the clip's names under it too (`remove`), so it
+/// comes wholly before or after. Between them, a name linked after the
+/// delete had looked for them stayed, a full-size file that no clip named
+/// and nothing removed. Where no name can be made, the clip's own file is
+/// handed out and noted so at once (`Db::hand_out_clip_file`), not when the
+/// drop is over: a remake ending in between would delete it from under the
+/// app that has it. If the drop never comes, it's kept all the same.
 fn hand_out_made(db: &Mutex<Db>, paths: &vodscribe_core::Paths, id: i64, name: &str) -> Made {
     let Some(db) = briefly(db) else { return Made::Making };
     match made_in(&db, id) {
         Made::Ready(file) => {
-            let given = linked_out(paths, id, &file, name);
+            let own = file.extension().and_then(|e| e.to_str());
+            let name = match (name.rsplit_once('.'), own) {
+                (Some((stem, _)), Some(ext)) => format!("{stem}.{ext}"),
+                _ => name.to_string(),
+            };
+            let given = linked_out(paths, id, &file, &name);
             if !given.starts_with(paths.clip_names(id))
                 && let Err(e) = db.hand_out_clip_file(id)
             {
@@ -1887,8 +1934,8 @@ pub(crate) async fn drag_clip(
         let settings = Settings::load(&state.paths.settings());
         let format = settings.clip_encoding().format();
         let db = state.db.lock().unwrap();
-        let names: Vec<_> =
-            ids.iter().map(|&id| Outgoing { name: drag_name(&db, format, id), job: Some(id) }).collect();
+        let name = |id| drag_name(&db, state.clips.format_of(&db, id, format), id);
+        let names: Vec<_> = ids.iter().map(|&id| Outgoing { name: name(id), job: Some(id) }).collect();
         let named: Vec<_> = names.iter().map(|o| o.name.as_str()).collect();
         let resolve = crate::resolve::Watch::new(crate::resolve::applies(&settings, &named));
         (names, resolve)

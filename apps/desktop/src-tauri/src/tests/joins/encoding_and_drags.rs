@@ -9,7 +9,7 @@
 //! made now, which the app and the page answer from one table (core
 //! clips/tests.rs `a_file_is_as_wanted_for_the_app_exactly_when_it_is_for_the_page`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::json;
 use vodscribe_core::db::Clip;
@@ -38,17 +38,27 @@ fn being_made_as_mp4(app: &TestApp) -> (Clip, Gate) {
     (clip, halfway)
 }
 
-/// What the app named `on` was given of clip `clip`, being made as MP4, let
-/// go there before it was made.
-fn given_once_made(app: &TestApp, on: &str) -> Vec<PathBuf> {
-    let (clip, halfway) = being_made_as_mp4(app);
-    app.drag_out(&[clip.id]).unwrap();
-    let drag = app.drags().last();
-    drag.let_go(LetGo::On(Receiver::taking_files(on)));
-    halfway.open();
-    app.drag_ended();
-    drag.given()
+/// A clip copied as an MP4, clips switched to MOV, then pasted while another
+/// is being made, held at the gate: the pasted one, waiting to be given a
+/// copy of the MP4 (copyPaste.ts: Ctrl+C, then Ctrl+V on the clip bar).
+fn pasted_as_mp4(app: &TestApp) -> (i64, Gate) {
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let copied = app.make_clip(vod.id, "0:10", "0:20");
+    app.invoke("copy_items", json!({ "items": [{ "kind": "clip", "id": copied.id }] })).unwrap();
+    app.invoke("copied_text", json!({ "text": "copied" })).unwrap();
+    switch_to_mov(app);
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    app.add_clip(vod.id, "0:30", "0:40").unwrap();
+    halfway.reached();
+    let target = json!({ "kind": "vod", "id": vod.id });
+    let paste = json!({ "target": target, "bar": true, "at": null, "after": null, "text": "copied" });
+    let pasted = app.invoke("paste_items", paste).unwrap();
+    (pasted["clips"][0]["id"].as_i64().expect("a clip pasted"), halfway)
 }
+
+/// The name a clip of 0:10 to 0:20 of "Day 3" goes by as an MP4.
+const AS_MP4: &str = "Day 3 00h00m10.000s-00h00m20.000s.mp4";
 
 /// The container of the media in `file`, as ffmpeg names it.
 fn container(file: &Path) -> String {
@@ -61,13 +71,94 @@ fn container(file: &Path) -> String {
 /// have"; dragout.ts `remadeOnceMade`: one still being made "is made in the
 /// format its making began in").
 #[test]
-#[ignore = "disagreement: a clip being made as MP4 as clips are switched to MOV is dragged out as a .mov"]
 fn a_clip_dragged_while_it_is_made_goes_by_its_own_file_s_extension() {
     let app = TestApp::new();
-    let given = given_once_made(&app, "Kdenlive");
+    let (clip, halfway) = being_made_as_mp4(&app);
+    app.drag_out(&[clip.id]).unwrap();
+    is_dragged_and_given_as_mp4(&app, &halfway);
+}
+
+/// The last drag begun, of a clip not made yet, promises an MP4 by its name,
+/// as macOS and Explorer name the file from then; let go on Kdenlive, an MP4
+/// of that name is what it's given once `halfway` opens.
+fn is_dragged_and_given_as_mp4(app: &TestApp, halfway: &Gate) {
+    let drag = app.drags().last();
+    let promised = drag.names();
+    drag.let_go(LetGo::On(Receiver::taking_files("Kdenlive")));
+    halfway.open();
+    app.drag_ended();
+    let given = drag.given();
+    assert_eq!(promised, [AS_MP4]);
     let [file] = &given[..] else { panic!("given {given:?}") };
-    assert_eq!(container(file), "mp4", "not made in the format its making began in");
-    assert_eq!(file.extension().and_then(|e| e.to_str()), Some("mp4"), "an MP4 handed out as {}", file.display());
+    assert_eq!(container(file), "mp4");
+    assert_eq!(file.file_name().and_then(|n| n.to_str()), Some(AS_MP4));
+}
+
+/// A pasted clip waiting to be given a copy of an MP4 is dragged out as that
+/// MP4, clips switched to MOV since it was copied (clips.rs `drag_name`:
+/// "With its file's extension if it's made, else the one it will have";
+/// `Cutter::copy_file`: "given a copy of `file` when its turn comes ... not
+/// made").
+#[test]
+fn a_pasted_clip_dragged_before_its_copy_is_made_goes_by_the_copied_file_s_extension() {
+    let app = TestApp::new();
+    let (pasted, halfway) = pasted_as_mp4(&app);
+    app.drag_out(&[pasted]).unwrap();
+    is_dragged_and_given_as_mp4(&app, &halfway);
+}
+
+/// A pasted clip that has its copy, an MP4, and is changed once clips are
+/// switched to MOV is dragged out as the MOV it's to be made as (clips.rs
+/// `drag_name`: "With its file's extension if it's made, else the one it will
+/// have"; the copy it was given counts only while it "has never had a file").
+#[test]
+fn a_pasted_clip_changed_after_its_copy_goes_by_the_format_it_is_made_in_next() {
+    let app = TestApp::new();
+    let (pasted, halfway) = pasted_as_mp4(&app);
+    halfway.open();
+    let clip = app.made(pasted);
+    assert_eq!(container(Path::new(clip.file_path.as_ref().expect("its copy"))), "mp4");
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    app.add_clip(clip.vod_id, "0:40", "0:50").unwrap();
+    halfway.reached();
+    app.invoke("set_clip_range", json!({ "id": pasted, "start": clip.start, "end": clip.end + 5.0 })).unwrap();
+    app.drag_out(&[pasted]).unwrap();
+    let drag = app.drags().last();
+    let promised = drag.names();
+    drag.let_go(LetGo::On(Receiver::taking_files("Kdenlive")));
+    halfway.open();
+    app.drag_ended();
+    let given = drag.given();
+    let [file] = &given[..] else { panic!("given {given:?}") };
+    assert_eq!(container(file), "mov");
+    assert_eq!(promised, [file.file_name().unwrap().to_str().unwrap()]);
+}
+
+/// A clip dragged out before its making began goes by its own file's
+/// extension too, clips switched to another format before it did (clips.rs
+/// `drag_name`: "With its file's extension if it's made, else the one it will
+/// have").
+#[test]
+fn a_clip_dragged_before_its_making_began_goes_by_its_own_file_s_extension() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    let first = app.add_clip(vod.id, "0:30", "0:40").unwrap();
+    halfway.reached();
+    let waiting = app.add_clip(vod.id, "0:10", "0:20").unwrap();
+    app.drag_out(&[waiting.id]).unwrap();
+    let drag = app.drags().last();
+    drag.let_go(LetGo::On(Receiver::taking_files("Kdenlive")));
+    switch_to_mov(&app);
+    halfway.open();
+    app.drag_ended();
+    app.made(first.id);
+    let given = drag.given();
+    let [file] = &given[..] else { panic!("given {given:?}") };
+    assert_eq!(container(file), "mov", "not made as Settings says when its making began");
+    assert_eq!(file.extension().and_then(|e| e.to_str()), Some("mov"), "a MOV handed out as {}", file.display());
 }
 
 /// Drops on DaVinci Resolve, which only Linux asks of (resolve.rs: "Linux
@@ -75,6 +166,8 @@ fn a_clip_dragged_while_it_is_made_goes_by_its_own_file_s_extension() {
 #[cfg(target_os = "linux")]
 mod on_resolve {
     use super::*;
+
+    use std::path::PathBuf;
 
     use serde_json::Value;
     use vodscribe_core::testkit::eventually;
@@ -237,11 +330,31 @@ mod on_resolve {
     /// there"; the page then says "Clips are MOV now. Drag it again from the
     /// clip bar.": resolveDrop.svelte.ts `switched`).
     #[test]
-    #[ignore = "disagreement: a clip being made as MP4 as clips are switched to MOV is given to Resolve, as a .mov"]
     fn a_clip_still_being_made_as_mp4_is_held_back_from_resolve_after_a_switch_to_mov() {
         let app = TestApp::new();
-        let given = given_once_made(&app, "resolve");
-        let mp4s: Vec<_> = given.iter().filter(|f| container(f) == "mp4").collect();
-        assert!(mp4s.is_empty(), "Resolve was given {mp4s:?}, MP4s");
+        let (clip, halfway) = being_made_as_mp4(&app);
+        app.drag_out(&[clip.id]).unwrap();
+        held_back_once_made(&app, &halfway);
+    }
+
+    /// Nor one pasted since, waiting to be given a copy of an MP4 (resolve.rs:
+    /// "An MP4 clip or edit dragged out onto Resolve is refused there").
+    #[test]
+    fn a_pasted_clip_waiting_for_its_mp4_is_held_back_from_resolve_after_a_switch_to_mov() {
+        let app = TestApp::new();
+        let (pasted, halfway) = pasted_as_mp4(&app);
+        app.drag_out(&[pasted]).unwrap();
+        held_back_once_made(&app, &halfway);
+    }
+
+    /// The last drag begun, of a clip not made yet, let go on Resolve, is held
+    /// back, what's being made let go on so that one given it is seen.
+    fn held_back_once_made(app: &TestApp, halfway: &Gate) {
+        let drag = app.drags().last();
+        drag.let_go(LetGo::On(Receiver::taking_files("resolve")));
+        halfway.open();
+        let ended = app.drag_ended();
+        assert!(drag.given().is_empty(), "Resolve was given {:?}", drag.given());
+        assert_eq!(ended["resolve"], "refused", "{ended}");
     }
 }
