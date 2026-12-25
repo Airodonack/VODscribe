@@ -1088,7 +1088,8 @@ pub fn status(cmd: &mut Command) -> std::io::Result<std::process::ExitStatus> {
 /// pipe:1`, reporting how far it is through `length` seconds of output from 0
 /// to 1; once done, `part` becomes `out` (so `out` is never half written).
 /// Whatever file is at `part` is taken away first, so a link there, a hard
-/// one too, is never written through.
+/// one too, is never written through. A file ffmpeg couldn't read to the end
+/// is an error too (`cut_off`): what it made is short.
 /// `what` says what it was making, for its error.
 pub fn encode(
     mut cmd: Command,
@@ -1136,6 +1137,11 @@ pub fn encode(
     if !status.success() {
         let _ = fs::remove_file(part);
         bail!("ffmpeg couldn't make {what}: {}", last_lines(errors.trim(), 3));
+    }
+    if cut_off(&errors) {
+        let _ = fs::remove_file(part);
+        eprintln!("ffmpeg: {}", last_lines(&errors, 3));
+        bail!("ffmpeg couldn't read all of what {what} is made of. Check the drive it's on, then try again.");
     }
     fs::rename(part, out)?;
     progress(1.0);

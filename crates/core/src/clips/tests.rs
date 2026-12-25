@@ -733,6 +733,21 @@ fn a_cut_past_the_files_end_is_refused() {
     assert!(cuts.left_in_clips().is_empty(), "{:?}", cuts.left_in_clips());
 }
 
+/// "A file ffmpeg couldn't read to the end is an error too: what it made is
+/// short" (core tools.rs, `encode`), though ffmpeg exits as if it were whole:
+/// the clip there stays as it was.
+#[test]
+fn a_cut_of_a_file_that_cant_be_read_to_its_end_fails() {
+    let cuts = Cuts::new("cut-short");
+    let out = cuts.out("clip.mp4");
+    cuts.cut(&out, (10.0, 20.0)).unwrap();
+    cuts.ffmpeg.cuts_off_at(0.5);
+    let err = format!("{:#}", cuts.cut(&out, (10.0, 30.0)).unwrap_err());
+    assert_eq!(err, "ffmpeg couldn't read all of what the clip is made of. Check the drive it's on, then try again.");
+    assert!((Media::read(&out).unwrap().duration - 10.0).abs() < 1e-3, "the short one took its place");
+    assert_eq!(cuts.left_in_clips(), ["clip.mp4"]);
+}
+
 /// "Copies `source`'s picture and sound ... into an MP4 at `out` as they are
 /// (nothing encoded again ...)" (core clips.rs, `remux`). It is the kept
 /// video's (desktop videos.rs), not a clip's, so it may belong with the

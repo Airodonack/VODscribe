@@ -252,6 +252,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Flash videos keep their first seconds. A clip or edit from the start of an .flv could begin up to two seconds late, or be empty.
   - Edits stay in step throughout. Where a piece's sound or picture started late, ended early or had a part missing, its sound came early, or the render failed.
   - Long edits render on Windows. One of more than about thirty pieces failed at once.
+  - A lost disk fails the clip. A clip or edit whose file couldn't be read to the end was made short and marked ready.
   - Edit pieces keep their length. A piece ending where a screen recording's picture stood still could run on, its last frame held, before the next one.
   - Short pieces trim by a frame. In an edit, dragging or nudging the edge of one shorter than half a second made it half a second long.
   - Dragged clips keep their real format. A clip still being made as you switched between MP4 and MOV could land under the other's name, and DaVinci Resolve could be given an MP4.

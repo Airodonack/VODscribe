@@ -453,7 +453,8 @@ struct Comes {
 
 /// Looks for the first picture and the first sound (that alone, for
 /// `audio_only`) of `source`, read `from`, between `start` and `end` seconds
-/// on from there. None where ffmpeg fails: it says why as it makes the clip.
+/// on from there. None where ffmpeg fails, or can't read the file: it says
+/// why as it makes the clip.
 fn first_comes(
     ffmpeg: &Path,
     source: &Path,
@@ -485,7 +486,7 @@ fn first_comes(
         Some((at - start).max(0.0))
     };
     let comes = Comes { picture: first("[error] ").filter(|_| !audio_only), sound: first("[fatal] ") };
-    Ok(out.status.success().then_some(comes))
+    Ok((out.status.success() && !tools::cut_off(&said)).then_some(comes))
 }
 
 /// Copies `source`'s picture and sound, `length` seconds, into an MP4 at

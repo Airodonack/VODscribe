@@ -48,6 +48,8 @@ struct Plan {
     refuse: Option<String>,
     /// Fails once this far through (0 to 1), saying this.
     fail: Option<(f64, String)>,
+    /// Can't read its source past this far through (0 to 1).
+    cut_off: Option<f64>,
     /// Waits at the gate once this far through.
     hold: Option<(f64, Gate)>,
     /// Encoders it doesn't have (libx265, dnxhd…).
@@ -109,6 +111,13 @@ impl Ffmpeg {
     /// misses a library, or can't open its file just then, does.
     pub fn refuses(&self, message: &str) {
         self.plan.lock().unwrap().refuse = Some(message.into());
+    }
+
+    /// Each file it makes from now is made of the first `part` (0 to 1) of
+    /// what's asked, as when a drive goes away: it says the rest couldn't be
+    /// read, and exits with 0.
+    pub fn cuts_off_at(&self, part: f64) {
+        self.plan.lock().unwrap().cut_off = Some(part);
     }
 
     /// Each file it makes from now waits `at` (0 to 1) of the way until
@@ -382,7 +391,11 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
         return 1;
     }
     let available = (first.duration - inputs[0].seek - skip).max(0.0);
-    let duration = run.after("-t").map_or(available, |t| number(Some(&t)).min(available));
+    let asked = run.after("-t").map_or(available, |t| number(Some(&t)).min(available));
+    let duration = asked * plan.cut_off.unwrap_or(1.0);
+    if plan.cut_off.is_some() {
+        run.err("[in#0/mov,mp4,m4a,3gp,3g2,mj2 @ 0x55d0c8a0] Error during demuxing: Input/output error\n");
+    }
     let codec = |flag: &str, was: Option<&str>| match run.after(flag).as_deref() {
         None | Some("copy") => was.map(str::to_string),
         Some("libx264") => Some("h264".into()),
