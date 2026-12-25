@@ -352,7 +352,7 @@ pub fn cut(
     let mut from = if late {
         local::read_from(ffmpeg, source, seek, end)?
     } else {
-        local::seek_to(source, seek - local::lead(source))
+        local::seek_to(source, seek - local::lead(source, seek))
     };
     let look = |from: f64| first_comes(ffmpeg, source, from, (seek - from, seek - from + length), audio_only);
     let mut comes = look(from)?;

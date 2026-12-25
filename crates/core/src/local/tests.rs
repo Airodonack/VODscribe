@@ -1034,38 +1034,41 @@ fn a_time_past_the_end_has_no_frame() {
 }
 
 /// "`SEEK_BACK` in an MPEG-TS file, `lead` in any other" (core local.rs,
-/// `read_back`), which is "0 for most files, a few frames' time for one with
-/// open GOPs" (`lead`): only an MP4 or MOV file has an index that says so. One
-/// changed since is read again.
+/// `read_back`), which is, "just before a keyframe with an open GOP", "a few
+/// frames' time" (`lead`): only an MP4 or MOV file has an index that says so.
+/// One changed since is read again.
 #[test]
 fn a_file_is_read_from_further_back_only_where_its_index_says() {
     let dir = crate::TempDir::new("local-lead");
     let open = crate::mp4::tests::open_gop();
     let of = |name: &str, bytes: &[u8]| {
         fs::write(dir.join(name), bytes).unwrap();
-        read_back(&dir.join(name))
+        read_back(&dir.join(name), 0.8)
     };
     for name in ["a.mp4", "a.m4v", "a.MOV"] {
-        // Its 0.2 s, and the millisecond "for a seek rounded to one".
-        assert!((of(name, &open) - 0.201).abs() < 1e-9, "{name}: {}", read_back(&dir.join(name)));
-        assert_eq!(read_back(&dir.join(name)), of(name, &open), "{name}, the second time");
+        // It's gone to 0.133 s before, and "to a millisecond before" that.
+        let back = of(name, &open);
+        assert!((back - (0.8 - 400.0 / 600.0 + 0.001)).abs() < 1e-9, "{name}: {back}");
+        assert_eq!(read_back(&dir.join(name), 0.8), back, "{name}, the second time");
     }
     assert_eq!(of("a.mkv", &open), 0.0);
     assert_eq!(of("a.ts", &open), SEEK_BACK);
     assert_eq!(of("a.mp4", b"another file"), 0.0, "changed since");
-    assert_eq!(read_back(Path::new("http://127.0.0.1:4000/t/footage/7-1450-61450")), 0.0);
+    assert_eq!(read_back(Path::new("http://127.0.0.1:4000/t/footage/7-1450-61450"), 0.8), 0.0);
 }
 
-/// "A keyframe after a picture that stood still waits as long as that did"
-/// (core local.rs, `LONGEST_LEAD`): every seek in such a file was read from as
-/// far back, and took seconds longer.
+/// "in a picture that stands still up to one, as long as it has stood" (core
+/// local.rs, `lead`), and for no other time in the file: seeks elsewhere in it
+/// took seconds longer, and those in the still still showed what comes after.
 #[test]
-fn one_long_still_doesnt_have_a_whole_file_read_from_far_back() {
+fn only_a_time_in_a_long_still_is_read_from_before_it() {
     let dir = crate::TempDir::new("local-still");
     let still = dir.join("still.mp4");
-    fs::write(&still, crate::mp4::tests::leading(4 * 600)).unwrap();
-    assert_eq!(crate::mp4::lead(&still), Some(4.0));
-    assert_eq!(lead(&still), 1.0);
+    // Its last keyframe is gone to at 0.667 s, and shows at 4.667.
+    fs::write(&still, crate::mp4::tests::waiting(4 * 600)).unwrap();
+    let ms = |time: f64| (lead(&still, time) * 1000.0).round();
+    assert_eq!([0.0, 0.5, 0.665, 4.667, 5.0].map(ms), [0.0; 5]);
+    assert_eq!([0.667, 1.0, 3.0, 4.6].map(ms), [1.0, 334.0, 2334.0, 3934.0]);
 }
 
 /// "There ffmpeg is told that the seconds are the file's own" (core

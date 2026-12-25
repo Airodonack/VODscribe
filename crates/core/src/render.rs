@@ -42,7 +42,8 @@ pub fn picture_of(sources: &[Media], given: Option<Picture>) -> Option<Picture> 
 /// How far before a piece its file is read from, or a little more: from the
 /// keyframe before that, for the frame showing as the piece starts, which
 /// can be seconds older where the picture stands still. (An MPEG-TS file's
-/// is from further back: `local::read_from`.)
+/// is from further back, `local::read_from`, and an MP4's can be:
+/// `local::lead`.)
 const READ_BEFORE: f64 = 1.0;
 
 /// The most pieces one ffmpeg is given; an edit of more is made in parts,
@@ -255,7 +256,7 @@ fn encode_pieces(
             }
             local::read_from(ffmpeg, source, p.start, p.end)?
         } else {
-            local::seek_to(source, p.start - READ_BEFORE)
+            local::seek_to(source, p.start - READ_BEFORE.max(local::lead(source, p.start)))
         };
         let both = media.picture.is_some() && media.audio;
         let seek = if both { local::or_start(ffmpeg, source, seek) } else { seek };

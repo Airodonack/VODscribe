@@ -16,7 +16,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use vodscribe_core::local::{self, Colour, Matrix, Picture};
-pub(crate) use vodscribe_core::local::{SEEK_BACK, seeks_late};
 use vodscribe_core::{audio, tools};
 
 use crate::say::say;
@@ -329,10 +328,10 @@ impl Video {
         // is the average, and where frames come faster than that for a while,
         // half of one has whole frames in it that had ended by `from`.
         // A Flash video is so read near its start (`local::seek_to`).
-        let seek = local::seek_to(&self.path, from - local::read_back(&self.path));
+        let seek = local::seek_to(&self.path, from - local::read_back(&self.path, from));
         let filters = if seek < from {
             let back = from - seek;
-            let leeway = if seeks_late(&self.path) { 0.5 / fps } else { (0.5 / fps).min(0.008) };
+            let leeway = if local::seeks_late(&self.path) { 0.5 / fps } else { (0.5 / fps).min(0.008) };
             format!("trim=start={:.6},setpts=PTS-{back:.6}/TB,{scale}", (back - leeway).max(0.0))
         } else {
             scale

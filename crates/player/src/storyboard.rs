@@ -464,14 +464,13 @@ type Grabbed = (f64, Vec<u8>);
 /// `layout`'s size (`turned` as its display matrix says), as a JPEG with
 /// its pts: one ffmpeg, an input sought to each time, each input's first
 /// frame passed through `showinfo` (which says its pts) and the frames put
-/// in order of input. In MPEG-TS, where a seek lands on the keyframe after
-/// the time (`decode::SEEK_BACK`), each input is sought that much earlier
-/// and its last keyframe up to the time taken; none there (keyframes
-/// further apart), the slot has none.
+/// in order of input. Where a seek would land on the keyframe after the time,
+/// the input is sought earlier (`local::read_back`), and in MPEG-TS its last
+/// keyframe up to the time taken; none there (keyframes further apart), the
+/// slot has none.
 fn grab(ffmpeg: &Path, source: &Path, layout: Layout, turned: bool, times: &[f64]) -> Result<Vec<Option<Grabbed>>> {
-    let late = decode::seeks_late(source);
-    let seeks: Vec<f64> =
-        times.iter().map(|t| if late { (t - decode::SEEK_BACK).max(0.0) } else { t.max(0.0) }).collect();
+    let late = local::seeks_late(source);
+    let seeks: Vec<f64> = times.iter().map(|t| (t - local::read_back(source, *t)).max(0.0)).collect();
     let mut cmd = tools::command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "info"]);
     for seek in &seeks {

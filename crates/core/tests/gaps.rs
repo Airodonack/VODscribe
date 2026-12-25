@@ -251,6 +251,23 @@ fn a_clip_is_in_step_whatever_its_file_lacks() {
     }
 }
 
+/// "An MPEG-TS file's is from further back, `local::read_from`, and an MP4's can
+/// be: `local::lead`" (core render.rs, `READ_BEFORE`): in one with B-frames, a
+/// keyframe that comes after a still is gone to for any time in it, and it was
+/// what an edit's piece and a clip from there began with.
+#[test]
+fn a_still_before_a_keyframe_is_held_in_an_mp4_with_b_frames() {
+    let Some(files) = Files::new("gaps-still") else { return };
+    // The still is after the first 60 frames, so a keyframe ends it: none are
+    // put where the flashes are, as at a cut.
+    let source = files.source(&STILL, "source.mp4", &["-bf", "3", "-sc_threshold", "0"]).unwrap();
+    for (start, end) in [(3.5, 7.0), (2.5, 4.5)] {
+        let what = format!("{start} to {end}");
+        files.render(&[(&source, start, end)]).is(&format!("edit, {what}"), &[(&STILL, start, end)]);
+        files.cut(&source, (start, end), MP4).holds(&format!("clip, {what}"), &[(&STILL, start, end)]);
+    }
+}
+
 /// The start of a Flash video whose frames are out of order (B-frames),
 /// where ffmpeg's seeks land a keyframe late (core local.rs, `seek_to`): a
 /// clip and an edit have it, and a still shows it.
