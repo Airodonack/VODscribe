@@ -567,8 +567,33 @@ fn footage_that_waits_for_a_network_is_tried_at_once_when_asked() {
     eventually("it's tried", || fetched(&app, vod.id).len() == 1);
     app.yt_dlp.finds_network();
     app.invoke("retry_footage", json!({ "id": edit })).unwrap();
-    eventually("it's in", || fetched(&app, vod.id).len() == 2);
+    // (Said twice where the queue took it before the edit asked for it too.)
+    eventually("it's in", || fetched(&app, vod.id).len() >= 2);
     assert_eq!(fetched(&app, vod.id)[1]["error"], Value::Null);
+}
+
+/// So does the user's word given while a try is under way, if that fails: the
+/// next begins at once (footage.rs `Footage::unreached`: "The user's word
+/// given during the try (`told`) counts after it"; the clock stands still).
+#[test]
+fn a_word_during_a_try_without_a_network_has_the_next_at_once() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = a_site_vod(&app);
+    app.yt_dlp.loses_network();
+    let trying = Gate::new();
+    app.yt_dlp.holds_details(&trying);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    open_edit(&app, edit);
+    trying.reached();
+    app.invoke("retry_footage", json!({ "id": edit })).unwrap();
+    trying.open();
+    eventually("it's tried again", || fetched(&app, vod.id).len() == 2);
+    app.yt_dlp.finds_network();
+    app.invoke("retry_footage", json!({ "id": edit })).unwrap();
+    eventually("it's in", || fetched(&app, vod.id).len() >= 3);
+    let failed: Vec<bool> = fetched(&app, vod.id).iter().take(3).map(|f| f["error"].is_string()).collect();
+    assert_eq!(failed, [true, true, false]);
 }
 
 /// A site that can't be reached is left alone twice as long after each try,

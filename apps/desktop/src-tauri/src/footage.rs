@@ -83,6 +83,9 @@ pub(crate) struct Footage {
     refused: Mutex<Vec<(Ask, i64)>>,
     /// The sites that couldn't be reached when last tried.
     away: Mutex<Vec<Away>>,
+    /// Whether the user asked for footage, or to try again, since the queue
+    /// took what it's fetching. Set and read under the queue's lock.
+    told: AtomicBool,
     /// The site of each VOD asked for: the library isn't asked while the
     /// queue's locked, as what asks has the two the other way round.
     sites: Mutex<HashMap<i64, String>>,
@@ -589,6 +592,7 @@ impl Footage {
             if !askers.contains(&(ask, edit)) {
                 askers.push((ask, edit));
                 // Asked by the user, just now: its site is tried at once.
+                self.told.store(true, Ordering::Relaxed);
                 let sites = self.sites.lock().unwrap();
                 self.away.lock().unwrap().retain(|away| sites.get(&ask.0) != Some(&away.site));
                 new = true;
@@ -612,17 +616,24 @@ impl Footage {
             away.map_or(Duration::ZERO, |away| away.left(now))
         };
         let next = waiting.iter().position(|ask| left(ask).is_zero()).and_then(|at| waiting.remove(at));
+        if next.is_some() {
+            self.told.store(false, Ordering::Relaxed);
+        }
         next.ok_or_else(|| waiting.iter().map(left).min())
     }
 
     /// There was no way to stretch `ask`'s site at `now`: it waits again,
     /// after the others, so that each of that site's has its turn. Not if
-    /// it's no longer asked for (its VOD removed).
+    /// it's no longer asked for (its VOD removed). The user's word given
+    /// during the try (`told`) counts after it: the site isn't left alone.
     fn unreached(&self, ask: Ask, now: Instant) {
         let mut waiting = self.waiting.lock().unwrap();
         let asked = self.askers.lock().unwrap().iter().any(|(a, _)| *a == ask);
         if asked && !waiting.contains(&ask) {
             waiting.push_back(ask);
+        }
+        if self.told.load(Ordering::Relaxed) {
+            return;
         }
         let site = self.sites.lock().unwrap().get(&ask.0).cloned().unwrap_or_default();
         let mut away = self.away.lock().unwrap();
@@ -696,6 +707,7 @@ impl Footage {
         self.refused.lock().unwrap().retain(|&(_, e)| e != edit);
         // (Under the queue's lock, as in `reached`.)
         let _waiting = self.waiting.lock().unwrap();
+        self.told.store(true, Ordering::Relaxed);
         self.away.lock().unwrap().clear();
         self.wake.notify_one();
     }
