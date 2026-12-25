@@ -285,14 +285,16 @@ fn a_clip_has_as_many_frames_as_asked() {
     }
 }
 
-/// An edit of forty pieces, "made in parts, which are joined" (core
-/// render.rs, `AT_ONCE`), is as one of a few: each piece in step, to the last.
+/// "Each piece begins and ends on a frame of the edit, the one nearest its
+/// own time there" (core render.rs, `graph`): the last of forty pieces that
+/// aren't whole frames comes at its time, picture and sound, and an edit of
+/// that many, made in parts, is the same as one of a few.
 #[test]
 fn forty_pieces_are_as_long_as_they_say_together() {
     let Some(files) = Files::new("gaps-many") else { return };
     let mp4 = files.source(&PLAIN, "a.mp4", &[]).unwrap();
     let ts = files.source(&PLAIN, "b.ts", &[]).unwrap();
-    for length in [1.0] {
+    for length in [1.0, 1.011, 0.989] {
         let pieces: Vec<(&Path, f64, f64)> = (0..40)
             .map(|n| (if n % 3 == 2 { ts.as_path() } else { mp4.as_path() }, f64::from(n % 7) + 0.5))
             .map(|(path, start)| (path, start, start + length))

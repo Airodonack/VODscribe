@@ -249,7 +249,8 @@ fn an_edit_renders_a_piece_of_a_vod_deleted_anyway_black_and_silent() {
     render(&app, edit);
     assert!(rendered(&app, edit).is_file());
     let asked = last_render(&app).join(" ");
-    for hole in ["color=c=black:s=1920x1080:r=30:d=7.000000", "anullsrc=r=48000:cl=stereo,atrim=duration=7.000000"] {
+    // (7 s of frames: the last is there by half its time.)
+    for hole in ["color=c=black:s=1920x1080:r=30:d=6.983333", "anullsrc=r=48000:cl=stereo,atrim=duration=7.000000"] {
         assert!(asked.contains(hole), "no {hole} in {asked}");
     }
 }
@@ -275,7 +276,7 @@ fn an_edit_being_rendered_as_its_vod_is_deleted_anyway_is_still_rendered() {
     downloading.open();
     assert!(rendered(&app, edit).is_file());
     let asked = last_render(&app).join(" ");
-    assert!(asked.contains("color=c=black:s=1920x1080:r=30:d=7.000000"), "no hole in {asked}");
+    assert!(asked.contains("color=c=black:s=1920x1080:r=30:d=6.983333"), "no hole in {asked}");
 }
 
 /// An edit with a piece of a VOD deleted anyway plays that piece black, and

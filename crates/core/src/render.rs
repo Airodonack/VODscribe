@@ -80,19 +80,33 @@ const HELD: f64 = 3600.0;
 /// piece's start starts with it: a file's frames fall anywhere between two
 /// times (21 ms after the sound's, in ffmpeg's own .ts files), and one held
 /// for part of a frame would be shown twice.
-pub fn graph(pieces: &[(Option<usize>, f64, f64)], inputs: &[Media], picture: Option<Picture>) -> String {
+///
+/// Each piece begins and ends on a frame of the edit, the one nearest its own
+/// time there, so what a piece's length leaves over isn't added up over the
+/// pieces. `before` is how long the edit is up to these. Its sound is moved
+/// by as much as that is off, half a frame at most, and two stretches that
+/// follow on in their file still do.
+pub fn graph(pieces: &[(Option<usize>, f64, f64)], inputs: &[Media], picture: Option<Picture>, before: f64) -> String {
     const HOLE: Media = Media { picture: None, steady: None, audio: false, duration: None };
     const STEREO: &str = "aformat=sample_fmts=fltp:channel_layouts=stereo";
     let mut g = String::new();
+    // Where the piece begins in the edit, by its time and by its frame.
+    let nearest = |time: f64| picture.map_or(0.0, |p| (time * p.fps).round());
+    let (mut at, mut frame) = (before, nearest(before));
     for (i, &(input, start, end)) in pieces.iter().enumerate() {
         let media = input.map_or(HOLE, |n| inputs[n]);
         let input = input.unwrap_or(0);
-        let (from, to) = ((start - EARLY).max(0.0), end - EARLY);
-        let length = end - start;
+        let from = (start - EARLY).max(0.0);
+        // Its length as it's made, and how much later than its time it begins.
+        let (mut length, mut later) = (end - start, 0.0);
         if let Some(p) = picture {
             let (w, h, fps) = (p.width, p.height, p.fps);
+            let frames = (nearest(at + length) - frame).max(1.0);
+            later = frame / fps - at;
+            at += length;
+            frame += frames;
+            length = frames / fps;
             if media.picture.is_some() {
-                let frames = (length * fps).round().max(1.0);
                 // What's read before the piece's start is all put at its 0,
                 // where `fps` keeps the last of them. The first frame after
                 // it says how far each is moved.
@@ -109,7 +123,8 @@ pub fn graph(pieces: &[(Option<usize>, f64, f64)], inputs: &[Media], picture: Op
                     length + HELD
                 );
             } else {
-                let _ = write!(g, "color=c=black:s={w}x{h}:r={fps}:d={length:.6},format=yuv420p[v{i}];");
+                let lasts = (frames - 0.5) / fps;
+                let _ = write!(g, "color=c=black:s={w}x{h}:r={fps}:d={lasts:.6},format=yuv420p[v{i}];");
             }
         }
         let silence = format!("anullsrc=r=48000:cl=stereo,atrim=duration={length:.6},{STEREO}");
@@ -117,9 +132,11 @@ pub fn graph(pieces: &[(Option<usize>, f64, f64)], inputs: &[Media], picture: Op
             // Silence is put in before the sound and in it, and joined on
             // after it: with none of the piece's sound there at all, ffmpeg
             // has no format for it, and fails or waits for ever.
+            let from = from + later;
+            let to = from + length;
             let _ = write!(
                 g,
-                "[{input}:a:0]atrim=start={from:.6}:end={to:.6},asetpts=PTS-{from:.6}/TB,\
+                "[{input}:a:0]atrim=start={from:.6}:end={to:.6},asetpts=PTS-({from:.6})/TB,\
                  aresample=48000:async=1:first_pts=0,{STEREO}[s{i}];{silence}[q{i}];\
                  [s{i}][q{i}]concat=v=0:a=1,atrim=end={length:.6}[a{i}];"
             );
@@ -265,12 +282,12 @@ fn encode_pieces(
     // How much of the work is done by when the video itself is made.
     let mut done = 0.0;
     let (mut cmd, sources, streams) = if inputs.len() <= AT_ONCE {
-        reading(ffmpeg, &inputs, picture)
+        reading(ffmpeg, &inputs, picture, 0.0)
     } else {
         done = 0.95;
         let mut before = 0.0;
         for (n, some) in inputs.chunks(AT_ONCE).enumerate() {
-            let (mut cmd, _, streams) = reading(ffmpeg, some, picture);
+            let (mut cmd, _, streams) = reading(ffmpeg, some, picture, before);
             cmd.args(streams).args(part_args(&args)).args(["-progress", "pipe:1", "-y"]).arg(&part);
             let lasts: f64 = some.iter().map(|(p, _)| p.end - p.start).sum();
             let made = on_the_way.file(dir.join(format!(".{name}.{}.part", n + 1)));
@@ -322,11 +339,13 @@ struct Input<'a> {
 }
 
 /// An ffmpeg that reads `pieces`, how many inputs that makes, and the options
-/// that join them into a picture (at `picture`) and sound to encode.
+/// that join them into a picture (at `picture`) and sound to encode. The edit
+/// is `before` seconds long up to them (`graph`).
 fn reading(
     ffmpeg: &Path,
     pieces: &[(&Piece, Option<Input>)],
     picture: Option<Picture>,
+    before: f64,
 ) -> (Command, usize, Vec<String>) {
     let mut cmd = tools::command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
@@ -350,7 +369,7 @@ fn reading(
         }
         cmd.args(local::seek(input.source, input.seek)).arg("-i").arg(input.source);
     }
-    let mut streams = vec!["-filter_complex".to_string(), graph(&at, &media, picture)];
+    let mut streams = vec!["-filter_complex".to_string(), graph(&at, &media, picture, before)];
     for stream in picture.map(|_| "[v]").into_iter().chain(["[a]"]) {
         streams.extend(["-map".to_string(), stream.to_string()]);
     }
@@ -471,17 +490,18 @@ mod tests {
             &[(Some(0), 1.0, 2.5), (Some(1), 0.0, 1.0), (Some(2), 3.0, 4.0), (None, 0.0, 2.0)],
             &[VIDEO, SILENT, SOUND],
             p,
+            0.0,
         );
         assert!(g.starts_with("[0:v:0]tpad=") && g.contains("fps=30:start_time=0,trim=end_frame=45,scale=1920:1080:"));
         assert!(!g.contains("[1:a:0]"), "no sound to take from the silent one");
         assert!(g.contains("anullsrc=r=48000:cl=stereo,atrim=duration=1.000000"));
-        assert!(g.contains("color=c=black:s=1920x1080:r=30:d=1.000000,"), "a picture for sound alone");
-        assert!(g.contains("color=c=black:s=1920x1080:r=30:d=2.000000,format=yuv420p[v3];anullsrc"), "a hole");
+        assert!(g.contains("color=c=black:s=1920x1080:r=30:d=0.983333,"), "a picture for sound alone");
+        assert!(g.contains("color=c=black:s=1920x1080:r=30:d=1.983333,format=yuv420p[v3];anullsrc"), "a hole");
         assert!(g.ends_with("[v0][a0][v1][a1][v2][a2][v3][a3]concat=n=4:v=1:a=1[v][a]"));
-        let sound = graph(&[(Some(0), 0.0, 1.0)], &[SOUND], None);
+        let sound = graph(&[(Some(0), 0.0, 1.0)], &[SOUND], None, 0.0);
         assert_eq!(
             sound,
-            "[0:a:0]atrim=start=0.000000:end=0.999500,asetpts=PTS-0.000000/TB,\
+            "[0:a:0]atrim=start=0.000000:end=1.000000,asetpts=PTS-(0.000000)/TB,\
              aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo[s0];\
              anullsrc=r=48000:cl=stereo,atrim=duration=1.000000,\
              aformat=sample_fmts=fltp:channel_layouts=stereo[q0];\
@@ -493,6 +513,36 @@ mod tests {
             Some(Picture { width: 1080, height: 1920, turned: false, fps: 30.0, colour: Colour::UNTAGGED })
         );
         assert_eq!(picture_of(&[SOUND], Some(odd)), None, "no picture to make");
+    }
+
+    /// "Each piece begins and ends on a frame of the edit, the one nearest
+    /// its own time there" (`graph`), whichever run of ffmpeg makes it; "two
+    /// stretches that follow on in their file still do".
+    #[test]
+    fn pieces_begin_and_end_on_the_edits_frames() {
+        let p = picture_of(&[VIDEO], None);
+        let pieces: Vec<_> = (0..40).map(|n| (Some(0), 1.0 + n as f64 * 1.01, 1.0 + (n + 1) as f64 * 1.01)).collect();
+        let whole = graph(&pieces, &[VIDEO], p, 0.0);
+        let parts = graph(&pieces[..16], &[VIDEO], p, 0.0) + &graph(&pieces[16..], &[VIDEO], p, 16.0 * 1.01);
+        for g in [whole, parts] {
+            let after = |name: &str| -> Vec<f64> {
+                let found = g.split(name).skip(1).map(|rest| rest.split([',', ':']).next().unwrap().parse().unwrap());
+                found.collect()
+            };
+            assert_eq!(after("trim=end_frame=").iter().sum::<f64>(), 1212.0, "40.4 s at 30");
+            // Each one's sound goes on from where the one before it stopped.
+            let starts = after("atrim=start=");
+            let ends: Vec<f64> = g
+                .split("atrim=start=")
+                .skip(1)
+                .map(|rest| rest.split(":end=").nth(1).unwrap().split(',').next().unwrap().parse().unwrap())
+                .collect();
+            assert_eq!(starts.len(), 40);
+            assert!(
+                starts[1..].iter().zip(&ends).all(|(start, end)| (start - end).abs() < 1e-5),
+                "{starts:?} {ends:?}"
+            );
+        }
     }
 
     /// An edit of more pieces than one command line can say on Windows
