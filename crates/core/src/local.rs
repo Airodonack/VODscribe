@@ -504,8 +504,13 @@ pub fn picture_starts(ffmpeg: &Path, path: &Path) -> f64 {
     if let Some((_, starts)) = known.filter(|(of, _)| *of == version) {
         return starts;
     }
+    // By the file's own times (`-copyts`). By those ffmpeg makes, an MPEG-TS
+    // file's picture that's over `JUMP` after the last sound seen is pulled
+    // back to that, and the last seen can be the first: ffmpeg drops the sound
+    // once `sound_beside` has what it wants.
     let mut cmd = tools::command(ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-t", &LATE_PICTURE.to_string()]);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-copyts", "-start_at_zero"]);
+    cmd.args(["-t", &LATE_PICTURE.to_string()]);
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
         .arg("-i")
         .arg(path)

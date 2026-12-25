@@ -562,7 +562,8 @@ fn where_a_files_picture_starts_is_asked_once_till_it_changes() {
         assert_eq!(from(at), None, "from {at}");
     }
     assert_eq!(pc.ffmpeg.runs().len(), 1);
-    pc.file("a.mp4", &Media::video(61.5));
+    // (Of another length too: written so soon it can have the same time.)
+    pc.file("a.mp4", &Media { audio: None, ..Media::video(60.0) });
     assert_eq!(from(5.0), None);
     assert_eq!(pc.ffmpeg.runs().len(), 2);
 }
@@ -595,6 +596,11 @@ fn a_picture_starts_at_its_first_keyframe() {
     for name in ["later.mp4", "later.mkv", "later.ts"] {
         assert_eq!(starts(name, &late("trim=start=12")), LATE_PICTURE, "{name}");
     }
+    // Half a second of sound, and then nothing till the picture: however fast
+    // ffmpeg reads, that's the last sound it has seen ("an MPEG-TS file's
+    // picture that's over `JUMP` after the last sound seen is pulled back").
+    let hush = [&late("trim=start=12")[..], &["-af", "aselect=lt(t\\,0.5)+gte(t\\,12)"]].concat();
+    assert_eq!(starts("hush.ts", &hush), LATE_PICTURE);
     let cover = ["-map", "0:a", "-map", "1:v", "-frames:v", "1", "-c:v", "mjpeg", "-disposition:v", "attached_pic"];
     assert_eq!(starts("cover.mp3", &cover), LATE_PICTURE);
 }
