@@ -139,9 +139,9 @@ export class Selection<T> {
 
   /** Keeps only what `still` says is there yet (a cut moved, a clip deleted another way). */
   keep(still: (item: T) => boolean) {
-    if (this.items.every(still)) return;
-    this.items = this.items.filter(still);
+    // The anchor needn't be picked: a Ctrl-click takes one out, and it's the anchor then.
     if (this.anchor !== null && !still(this.anchor)) this.anchor = null;
+    if (!this.items.every(still)) this.items = this.items.filter(still);
   }
 
   /** Lets go: the open item alone stays picked, if there's one. */

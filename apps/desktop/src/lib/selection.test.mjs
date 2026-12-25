@@ -592,6 +592,21 @@ test("opening another row while several are picked picks it alone", () => {
   assert.deepEqual(library.items, [vod(3)]);
 });
 
+// selection.svelte.ts `keep`; pick.ts: "A Shift-click: the run from the anchor to here": a clip Ctrl-clicked out of the
+// set is its anchor, and may be deleted alone (its own button).
+test("with the clip last taken out of the set deleted, one Shift-click starts a run and the next picks it", () => {
+  fresh();
+  const clips = [1, 2, 3, 4].map(clip);
+  snippets.set([clip(2), clip(3)]);
+  snippets.click(clip(3), "toggle", clips);
+  snippets.keep((i) => i.kind === "clip" && i.id !== 3);
+  const left = clips.filter((c) => c.id !== 3);
+  snippets.click(clip(1), "range", left);
+  assert.deepEqual(snippets.items, [clip(1)]);
+  snippets.click(clip(4), "range", left);
+  assert.deepEqual(snippets.items, [clip(1), clip(2), clip(4)]);
+});
+
 // selection.svelte.ts `keep`: a set with nothing gone is left as it is, its anchor too.
 test("keeping a set with all still there leaves it, and an anchor still there stays", () => {
   fresh();
