@@ -190,10 +190,12 @@ impl Ffmpeg {
     }
 }
 
-/// An input: its path and where it's read from (`-ss` before it).
+/// An input: its path, where it's read from (`-ss` before it), and whether
+/// it's a list of files to read one after another (`-f concat`).
 struct Input {
     path: String,
     seek: f64,
+    list: bool,
 }
 
 /// ffmpeg's answer to `run`.
@@ -238,7 +240,10 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
             "-f" => format = args.get(i + 1).cloned(),
             // A render's chapters, which are no media.
             "-i" if format.as_deref() == Some("ffmetadata") => {}
-            "-i" => inputs.push(Input { path: args.get(i + 1).cloned().unwrap_or_default(), seek }),
+            "-i" => {
+                let list = format.as_deref() == Some("concat");
+                inputs.push(Input { path: args.get(i + 1).cloned().unwrap_or_default(), seek, list });
+            }
             _ => {
                 i += 1;
                 continue;
@@ -258,7 +263,7 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
     }
     let mut read = Vec::new();
     for input in &inputs {
-        match Media::read(Path::new(&input.path)) {
+        match if input.list { joined(Path::new(&input.path)) } else { Media::read(Path::new(&input.path)) } {
             Some(media) => read.push(media),
             None if !Path::new(&input.path).exists() => {
                 run.err(&format!("{}: No such file or directory\n", input.path));
@@ -297,6 +302,8 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
     let wants = |kind: &str| maps.is_empty() || maps.iter().any(|m| m.starts_with(&format!("0:{kind}")));
     for map in &maps {
         let has = match map.trim_end_matches('?') {
+            // (A render's part has what its graph gave, which isn't read: below.)
+            _ if inputs[0].list => true,
             m if m.starts_with("0:v") => first.video.is_some(),
             m if m.starts_with("0:a") => first.audio.is_some(),
             _ => true,
@@ -594,6 +601,16 @@ const ENCODERS: &str = "Encoders:
  VFS... prores_ks            Apple ProRes (iCodec Pro) (codec prores)
  A....D aac                  AAC (Advanced Audio Coding)
  A....D pcm_s16le            PCM signed 16-bit little-endian";
+
+/// The files a list for ffmpeg's concat demuxer names (render.rs), as the
+/// one they are together: like the first, and as long as all.
+fn joined(list: &Path) -> Option<Media> {
+    let list = std::fs::read_to_string(list).ok()?;
+    let files = list.lines().filter_map(|l| l.strip_prefix("file '")?.strip_suffix('\''));
+    let parts: Option<Vec<Media>> = files.map(|f| Media::read(Path::new(&f.replace("'\\''", "'")))).collect();
+    let parts = parts?;
+    Some(Media { duration: parts.iter().map(|p| p.duration).sum(), ..parts.first()?.clone() })
+}
 
 fn number(arg: Option<&String>) -> f64 {
     arg.and_then(|a| a.parse().ok()).unwrap_or(0.0)

@@ -10,6 +10,7 @@
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
@@ -41,6 +42,13 @@ pub fn picture_of(sources: &[Media], given: Option<Picture>) -> Option<Picture> 
 /// can be seconds older where the picture stands still. (An MPEG-TS file's
 /// is from further back: `local::read_from`.)
 const READ_BEFORE: f64 = 1.0;
+
+/// The most pieces one ffmpeg is given; an edit of more is made in parts,
+/// which are joined. Each piece is an input of its own, with what it may be
+/// read by and its filters: 1,500 characters, besides its path, of the 32,767
+/// a command line may have on Windows. It has decoders of its own too, all
+/// there from the start, so this is also what bounds a long edit's memory.
+const AT_ONCE: usize = 16;
 
 /// Seconds a cut's time is moved earlier, so neither rounding nor a time base
 /// puts a frame that starts there before it (as in `clips::cut`).
@@ -195,7 +203,7 @@ fn encode_pieces(
     encoding: ClipEncoding,
     out: &Path,
     cancel: &AtomicBool,
-    progress: impl FnMut(f64),
+    mut progress: impl FnMut(f64),
 ) -> Result<PathBuf> {
     if pieces.is_empty() {
         bail!("There's nothing to render.");
@@ -207,12 +215,9 @@ fn encode_pieces(
     // read from a little before it, so a piece hours into a file starts at once.
     let mut read: Vec<(&Path, Media)> = Vec::new();
     let mut inputs = Vec::new();
-    let mut late = Vec::new();
-    let mut files = Vec::new();
-    let mut at = Vec::new();
     for p in pieces {
         let Some(source) = &p.source else {
-            at.push((None, 0.0, p.end - p.start));
+            inputs.push((p, None));
             continue;
         };
         let media = match read.iter().find(|(s, _)| *s == source) {
@@ -235,12 +240,10 @@ fn encode_pieces(
         };
         let both = media.picture.is_some() && media.audio;
         let seek = if both { local::or_start(ffmpeg, source, seek) } else { seek };
-        at.push((Some(inputs.len()), p.start - seek, p.end - seek));
-        inputs.push(media);
-        late.push(seeks_late);
-        files.push((source, seek));
+        inputs.push((p, Some(Input { source, media, seek })));
     }
-    let picture = picture_of(&inputs, given);
+    let media: Vec<Media> = inputs.iter().filter_map(|(_, input)| Some(input.as_ref()?.media)).collect();
+    let picture = picture_of(&media, given);
     let length: f64 = pieces.iter().map(|p| p.end - p.start).sum();
     // Named for what it holds, found only now: sound alone is an .m4a or .wav
     // (beside, not over, a file of that name already there).
@@ -254,42 +257,46 @@ fn encode_pieces(
     std::fs::create_dir_all(dir)?;
     let name = out.file_name().context("no file name for the video")?.to_string_lossy();
     let part = dir.join(format!(".{name}.part"));
-    let mut cmd = tools::command(ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
-    // Each input limited on its own: what's allowed is set for the next
-    // input only, and a second piece's file would otherwise be read with
-    // any format and decoder ffmpeg has.
-    let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
-    let sources = files.len();
-    for ((source, seek), late) in files.into_iter().zip(late) {
-        tools::ffmpeg_allow_for(&mut cmd, &decoders, source);
-        // The frames from the keyframe on, not only those from `seek` on
-        // (`READ_BEFORE`). An MPEG-TS file has no keyframe to go by.
-        if !late {
-            cmd.arg("-noaccurate_seek");
+    let mut args = crate::clips::output_args(encoding, picture.is_some());
+    // What's made on the way, gone once this is done, however it ends.
+    let mut on_the_way = OnTheWay::default();
+    // How much of the work is done by when the video itself is made.
+    let mut done = 0.0;
+    let (mut cmd, sources, streams) = if inputs.len() <= AT_ONCE {
+        reading(ffmpeg, &inputs, picture)
+    } else {
+        done = 0.95;
+        let mut before = 0.0;
+        for (n, some) in inputs.chunks(AT_ONCE).enumerate() {
+            let (mut cmd, _, streams) = reading(ffmpeg, some, picture);
+            cmd.args(streams).args(part_args(&args)).args(["-progress", "pipe:1", "-y"]).arg(&part);
+            let lasts: f64 = some.iter().map(|(p, _)| p.end - p.start).sum();
+            let made = on_the_way.file(dir.join(format!(".{name}.{}.part", n + 1)));
+            let progress = |p: f64| progress((before + p * lasts) / length * done);
+            tools::encode(cmd, &part, made, lasts, cancel, progress, "the video")?;
+            before += lasts;
         }
-        cmd.args(local::seek(source, seek)).arg("-i").arg(source);
-    }
+        let list = parts_list(&on_the_way.0)?;
+        let listed = on_the_way.file(dir.join(format!(".{name}.parts.part")));
+        crate::fresh::write(listed, list)?;
+        args = joined_args(&args);
+        joining(ffmpeg, listed, picture.is_some())
+    };
     // The chapters, from a metadata file of their own read as the last input
     // (a WAV keeps none).
     let wav = out.extension().is_some_and(|e| e == "wav");
-    let marks = dir.join(format!(".{name}.chapters"));
     let with_chapters = !chapters.is_empty() && !wav;
     if with_chapters {
-        crate::fresh::write(&marks, chapters_file(chapters, length))?;
+        let marks = on_the_way.file(dir.join(format!(".{name}.chapters")));
+        crate::fresh::write(marks, chapters_file(chapters, length))?;
         cmd.args(["-format_whitelist", "ffmetadata", "-protocol_whitelist", "file", "-f", "ffmetadata", "-i"])
-            .arg(&marks);
+            .arg(marks);
     }
-    cmd.args(["-filter_complex", &graph(&at, &inputs, picture)]);
-    if picture.is_some() {
-        cmd.args(["-map", "[v]"]);
-    }
-    cmd.args(["-map", "[a]"]);
+    cmd.args(streams);
     // The output's tags and chapters are none of the sources' (`output_args`);
     // with chapters, the metadata file's instead, which has only those (its
     // chapters' titles come only with its metadata, not after a -1).
     let chapters_input = sources.to_string();
-    let mut args = crate::clips::output_args(encoding, picture.is_some());
     if with_chapters {
         for pair in args.chunks_mut(2) {
             if matches!(pair, ["-map_metadata" | "-map_chapters", "-1"]) {
@@ -299,12 +306,125 @@ fn encode_pieces(
     }
     cmd.args(args);
     cmd.args(["-progress", "pipe:1", "-y"]).arg(&part);
-    let made = tools::encode(cmd, &part, out, length, cancel, progress, "the video");
-    if with_chapters {
-        let _ = std::fs::remove_file(&marks);
-    }
-    made?;
+    let progress = |p: f64| progress(done + p * (1.0 - done));
+    tools::encode(cmd, &part, out, length, cancel, progress, "the video")?;
     Ok(out.clone())
+}
+
+/// A piece's file as ffmpeg's read it: what it holds, and from where, in
+/// seconds.
+struct Input<'a> {
+    source: &'a Path,
+    media: Media,
+    seek: f64,
+}
+
+/// An ffmpeg that reads `pieces`, how many inputs that makes, and the options
+/// that join them into a picture (at `picture`) and sound to encode.
+fn reading(
+    ffmpeg: &Path,
+    pieces: &[(&Piece, Option<Input>)],
+    picture: Option<Picture>,
+) -> (Command, usize, Vec<String>) {
+    let mut cmd = tools::command(ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
+    // Each input limited on its own: what's allowed is set for the next
+    // input only, and a second piece's file would otherwise be read with
+    // any format and decoder ffmpeg has.
+    let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
+    let (mut at, mut media) = (Vec::new(), Vec::new());
+    for (piece, input) in pieces {
+        let Some(input) = input else {
+            at.push((None, 0.0, piece.end - piece.start));
+            continue;
+        };
+        at.push((Some(media.len()), piece.start - input.seek, piece.end - input.seek));
+        media.push(input.media);
+        tools::ffmpeg_allow_for(&mut cmd, &decoders, input.source);
+        // The frames from the keyframe on, not only those from `seek` on
+        // (`READ_BEFORE`). An MPEG-TS file has no keyframe to go by.
+        if !local::seeks_late(input.source) {
+            cmd.arg("-noaccurate_seek");
+        }
+        cmd.args(local::seek(input.source, input.seek)).arg("-i").arg(input.source);
+    }
+    let mut streams = vec!["-filter_complex".to_string(), graph(&at, &media, picture)];
+    for stream in picture.map(|_| "[v]").into_iter().chain(["[a]"]) {
+        streams.extend(["-map".to_string(), stream.to_string()]);
+    }
+    (cmd, media.len(), streams)
+}
+
+/// The same (`reading`) for the parts of an edit in `list` (`parts_list`).
+/// Their picture is encoded already, to be copied (`joined_args`).
+fn joining(ffmpeg: &Path, list: &Path, picture: bool) -> (Command, usize, Vec<String>) {
+    let mut cmd = tools::command(ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-format_whitelist", "concat,mov"])
+        .args(["-codec_whitelist", &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE)])
+        .args(["-protocol_whitelist", "file", "-f", "concat", "-safe", "0", "-i"])
+        .arg(list);
+    let mut streams = if picture { vec!["-map", "0:v:0"] } else { Vec::new() };
+    // A part's sound can be a little shorter than its picture; the next one's
+    // starts with its picture.
+    streams.extend(["-map", "0:a:0", "-af", "aresample=async=1:min_hard_comp=0.001:first_pts=0"]);
+    (cmd, 1, streams.into_iter().map(str::to_string).collect())
+}
+
+/// `args` (`clips::output_args`) for a part of an edit: a MOV, which holds
+/// every picture an edit can have, and its sound not encoded yet, as that
+/// can't be cut at any sample once it is.
+fn part_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let changed = args.chunks(2).flat_map(|pair| match pair {
+        ["-c:a", _] => vec!["-c:a", "pcm_s16le"],
+        ["-f", _] => vec!["-f", "mov"],
+        ["-b:a" | "-movflags", _] => Vec::new(),
+        _ => pair.to_vec(),
+    });
+    changed.collect()
+}
+
+/// `args` for an edit's parts joined: their picture copied.
+fn joined_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let changed = args.chunks(2).flat_map(|pair| match pair {
+        ["-c:v", _] => vec!["-c:v", "copy"],
+        ["-preset" | "-crf" | "-pix_fmt" | "-profile:v" | "-x265-params" | "-force_key_frames", _] => Vec::new(),
+        _ => pair.to_vec(),
+    });
+    changed.collect()
+}
+
+/// `parts`, one after another, as ffmpeg's concat demuxer reads them.
+fn parts_list(parts: &[PathBuf]) -> Result<Vec<u8>> {
+    let mut list = b"ffconcat version 1.0\n".to_vec();
+    for part in parts {
+        let part = std::path::absolute(part)?;
+        list.extend(b"file '");
+        for &byte in part.as_os_str().as_encoded_bytes() {
+            // In quotes, all but a quote is as it's written.
+            list.extend(if byte == b'\'' { &b"'\\''"[..] } else { std::slice::from_ref(&byte) });
+        }
+        list.extend(b"'\n");
+    }
+    Ok(list)
+}
+
+/// Files made on the way to an edit's video, deleted with this.
+#[derive(Default)]
+struct OnTheWay(Vec<PathBuf>);
+
+impl OnTheWay {
+    fn file(&mut self, path: PathBuf) -> &Path {
+        self.0.push(path);
+        self.0.last().expect("the one just added")
+    }
+}
+
+impl Drop for OnTheWay {
+    fn drop(&mut self) {
+        for file in &self.0 {
+            let _ = std::fs::remove_file(file);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -369,6 +489,44 @@ mod tests {
             Some(Picture { width: 1080, height: 1920, turned: false, fps: 30.0, colour: Colour::UNTAGGED })
         );
         assert_eq!(picture_of(&[SOUND], Some(odd)), None, "no picture to make");
+    }
+
+    /// An edit of more pieces than one command line can say on Windows
+    /// (32,767 characters) is made by several, and joined; what's made on the
+    /// way goes, if it fails partway too (`AT_ONCE`, `OnTheWay`).
+    #[test]
+    fn an_edit_of_many_pieces_is_made_in_parts() {
+        use crate::testkit::{self, Ffmpeg};
+        let dir = crate::TempDir::new("render-parts");
+        let ffmpeg = Ffmpeg::at(dir.join("bin/ffmpeg"));
+        // Nearly as long as a path is on Windows.
+        let folder = dir.join("d".repeat(230usize.saturating_sub(dir.as_os_str().len()).max(20)));
+        let source = folder.join("vod.mp4");
+        std::fs::create_dir_all(&folder).unwrap();
+        testkit::Media::video(60.0).write(&source);
+        let pieces: Vec<Piece> =
+            (0..40).map(|n| Piece { source: Some(source.clone()), start: n as f64, end: n as f64 + 1.0 }).collect();
+        let clips = dir.join("it's clips");
+        let out = clips.join("5-1.mp4");
+        let left = || std::fs::read_dir(&clips).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+        // Stopped once it's `stop_at` of the way.
+        let make = |stop_at: f64| {
+            let (stop, mut seen) = (AtomicBool::new(false), Vec::new());
+            let made = render(ffmpeg.path(), &pieces, None, &[], ClipEncoding::default(), &out, &stop, |p| {
+                seen.push(p);
+                stop.store(p > stop_at, std::sync::atomic::Ordering::Relaxed);
+            });
+            made.map(|_| seen)
+        };
+        let seen = make(2.0).unwrap();
+        assert_eq!(left(), ["5-1.mp4"]);
+        assert!(seen.is_sorted() && seen.last() == Some(&1.0), "{seen:?}");
+        let made: Vec<usize> = ffmpeg.runs().iter().map(|run| run.iter().map(|a| a.len() + 3).sum()).collect();
+        assert!(made.iter().all(|&long| long < 32_767), "{made:?}");
+        // Stopped at its second part, the first one made.
+        std::fs::remove_file(&out).unwrap();
+        assert!(crate::is_canceled(&make(0.4).unwrap_err()));
+        assert!(left().is_empty(), "{:?}", left());
     }
 
     /// A link where ffmpeg writes a render, or where its chapters are

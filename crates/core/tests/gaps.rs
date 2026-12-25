@@ -250,3 +250,21 @@ fn a_flash_videos_first_seconds_are_there() {
     std::fs::write(&still, local::frame(ffmpeg(), &source, 0.0, 64).unwrap()).unwrap();
     assert_eq!(Made::read(&still).flashes(), [(0.0, 0)], "the still at 0 is another moment's");
 }
+
+/// An edit of forty pieces, "made in parts, which are joined" (core
+/// render.rs, `AT_ONCE`), is as one of a few: each piece in step, to the last.
+#[test]
+fn forty_pieces_are_as_long_as_they_say_together() {
+    let Some(files) = Files::new("gaps-many") else { return };
+    let mp4 = files.source(&PLAIN, "a.mp4", &[]).unwrap();
+    let ts = files.source(&PLAIN, "b.ts", &[]).unwrap();
+    for length in [1.0] {
+        let pieces: Vec<(&Path, f64, f64)> = (0..40)
+            .map(|n| (if n % 3 == 2 { ts.as_path() } else { mp4.as_path() }, f64::from(n % 7) + 0.5))
+            .map(|(path, start)| (path, start, start + length))
+            .collect();
+        let made = files.render(&pieces);
+        let kinds: Vec<_> = pieces.iter().map(|&(_, start, end)| (&PLAIN, start, end)).collect();
+        made.is(&format!("forty pieces of {length} s"), &kinds);
+    }
+}
