@@ -255,6 +255,15 @@ fn an_mpeg_ts_file_without_its_picture_or_much_of_its_sound_is_heard() {
     let heard = beeps(&file, 0.0, 1.0);
     let right = heard.len() == 10 && heard.iter().zip(10..).all(|(h, n)| (h - n as f64).abs() < 0.09);
     assert!(right, "with sound from 10 s on: beeps at {heard:.2?}");
+    // Later than ffmpeg takes for a pause ("Sound that starts more than `JUMP`
+    // after the last picture seen is taken for a jump in the file's times").
+    let file = dir.join("later-sound.ts");
+    std::fs::write(&file, damage::ts_without(&whole, |of, time| of == damage::SOUND && time < 12.7)).unwrap();
+    for from in [0.0, 1.5, 8.0] {
+        let heard = beeps(&file, from, 1.0);
+        let right = heard.len() == 7 && heard.iter().zip(13..).all(|(h, n)| (h - n as f64).abs() < 0.09);
+        assert!(right, "with sound from 13 s on, from {from}: beeps at {heard:.2?}");
+    }
 }
 
 /// Sound that changes from stereo to mono partway, as an advert's in a

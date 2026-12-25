@@ -513,6 +513,13 @@ fn an_mpeg_ts_file_without_its_picture_or_much_of_its_sound_is_read() {
     let path = dir.join("late-sound.ts");
     std::fs::write(&path, damage::ts_without(&whole, |of, time| of == damage::SOUND && time < 9.7)).unwrap();
     beeps_at(&ffmpeg, &path, (0.0, None), 10..20);
+    // Later than ffmpeg takes for a pause ("Sound that starts more than `JUMP`
+    // after the last picture seen is taken for a jump in the file's times").
+    let path = dir.join("later-sound.ts");
+    std::fs::write(&path, damage::ts_without(&whole, |of, time| of == damage::SOUND && time < 12.7)).unwrap();
+    for stretch in [(0.0, None), (1.5, Some(16.5)), (8.0, None)] {
+        beeps_at(&ffmpeg, &path, stretch, 13..20);
+    }
 }
 
 /// One time that's wrong in a damaged file moves none of its sound: the

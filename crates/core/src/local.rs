@@ -473,7 +473,12 @@ pub const SOUND: &str = "0:a:0?";
 /// it would say that it starts at 0 though it starts seconds after the other,
 /// and the two would play out of step. Nothing, for other files, and where
 /// ffmpeg can't copy the other (`can_copy`).
-pub(crate) const PICTURE_BESIDE: [&str; 9] = ["-map", "0:v:0", "-c", "copy", "-t", "0", "-f", "null", "-"];
+///
+/// The picture goes by all along, not just its start ("-t 0"). Sound that
+/// starts more than `JUMP` after the last picture seen is taken for a jump in
+/// the file's times, and heard at once. (A picture that starts so late in
+/// sound that goes on isn't found by `media`, and none is played.)
+pub(crate) const PICTURE_BESIDE: [&str; 7] = ["-map", "0:v:0", "-c", "copy", "-f", "null", "-"];
 pub(crate) const SOUND_BESIDE: [&str; 9] = ["-map", "0:a:0", "-c", "copy", "-t", "0", "-f", "null", "-"];
 
 /// `PICTURE_BESIDE`, for ffmpeg reading the sound of `path`.
