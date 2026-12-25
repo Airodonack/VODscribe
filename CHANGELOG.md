@@ -58,6 +58,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Timeline drags no longer leap ahead. Zoomed in, a drag near the timeline's right end jumped nearly a whole view with every move, and a cut or chapter could land far from where you let go.
   - Late sound stays with its picture. Sound that starts after the picture, as in some recordings, or has a part missing was heard early from there on, until the next seek.
   - Sound plays before a late picture. In a video cut out of a longer one, whose picture starts seconds in, the sound till then wasn't heard, and could be missing from a stretch's transcript.
+  - More videos show true colours. In the player they were slightly off for .ts and .flv files and some others.
   - Phone videos show upright. The player and the timeline's thumbnails showed a video filmed upright on its side, and an edit starting with one was rendered wide.
   - Huge windows no longer crash VODscribe. A picture more than 8192 pixels wide or tall, as in a window across several 4K monitors, closed it.
   - Video shows with larger text set. On Linux with the text size changed, as GNOME's Large Text does, the player was black with sound.

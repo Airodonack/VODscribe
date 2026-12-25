@@ -296,7 +296,9 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
         {
             return 255;
         }
-        let details = first.details(&inputs[0].path);
+        let decoders = run.after("-codec_whitelist");
+        let decoded = decoders.is_none_or(|allowed| allowed.split(',').any(|d| d == "h264"));
+        let details = first.details(&inputs[0].path, decoded);
         run.err(&details);
         return 1;
     }

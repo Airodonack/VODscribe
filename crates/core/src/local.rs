@@ -291,7 +291,9 @@ pub fn length(ffmpeg: &Path, path: &Path) -> Option<f64> {
 /// What's in `path` (`Media`), as ffmpeg reads it.
 pub fn media(ffmpeg: &Path, path: &Path) -> Result<Media> {
     let mut cmd = tools::command(ffmpeg);
-    tools::ffmpeg_allow_for(&mut cmd, tools::FFMPEG_AUDIO, path)
+    // The picture's decoders too: most files say how their colours are meant
+    // in the picture itself, which ffmpeg reads with those alone.
+    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
         .args(["-hide_banner", "-nostdin", "-i"])
         .arg(path)
         .stdin(Stdio::null());

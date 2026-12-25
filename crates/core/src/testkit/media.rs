@@ -136,8 +136,10 @@ impl Media {
     }
 
     /// What ffmpeg prints of a file it's given and asked nothing of, as
-    /// `local::probe` and the like read it.
-    pub(crate) fn details(&self, path: &str) -> String {
+    /// `local::probe` and the like read it. Of the picture's pixels and
+    /// colours it knows only what its decoder says (`decoded`: it may use
+    /// it), as of an MP4 whose picture alone has them.
+    pub(crate) fn details(&self, path: &str, decoded: bool) -> String {
         let demuxer = match self.container.as_str() {
             "mp4" | "mov" => "mov,mp4,m4a,3gp,3g2,mj2",
             "matroska" => "matroska,webm",
@@ -153,8 +155,9 @@ impl Media {
             format!("Input #0, {demuxer}, from '{path}':\n  Duration: {length}, start: 0.000000, bitrate: {rate}\n");
         let mut stream = 0;
         if let Some(v) = &self.video {
+            let pixels = if decoded { "yuv420p(tv, bt709, progressive)" } else { "none(progressive)" };
             text += &format!(
-                "  Stream #0:{stream}[0x1](und): Video: {} (avc1 / 0x31637661), yuv420p(tv, bt709, progressive), {}x{} [SAR 1:1 DAR 16:9], 6000 kb/s, {} fps, {} tbr, 15360 tbn (default)\n",
+                "  Stream #0:{stream}[0x1](und): Video: {} (avc1 / 0x31637661), {pixels}, {}x{} [SAR 1:1 DAR 16:9], 6000 kb/s, {} fps, {} tbr, 15360 tbn (default)\n",
                 v.codec, v.width, v.height, v.fps, v.fps
             );
             stream += 1;

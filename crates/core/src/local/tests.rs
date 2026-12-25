@@ -901,6 +901,34 @@ fn a_pc_tag_or_a_jpeg_format_is_full_range_and_a_tv_tag_limited() {
     assert_eq!(colour_of("yuv420p(tv, bt709)"), limited(Matrix::Bt709));
 }
 
+/// "most files say how their colours are meant in the picture itself, which
+/// ffmpeg reads with those alone" (core local.rs, `media`): BT.709 said there
+/// is found in every container, and a picture that says nothing is untagged,
+/// as the real ffmpeg prints them to the app. Skipped where it isn't
+/// installed, or has no x264.
+#[test]
+fn the_colours_a_picture_says_are_read_from_any_container() {
+    let Ok(ffmpeg) = which::which("ffmpeg") else { return };
+    let dir = crate::TempDir::new("local-colours");
+    let mut made = 0;
+    for (said, colour) in [("colormatrix=bt709", limited(Matrix::Bt709)), ("", Colour::UNTAGGED)] {
+        for ext in ["mp4", "mov", "mkv", "ts", "flv"] {
+            let video = dir.join(format!("{}{made}.{ext}", said.len()));
+            let ok = std::process::Command::new(&ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=red:d=1:s=160x90"])
+                .args(["-pix_fmt", "yuv420p", "-c:v", "libx264", "-x264-params", said])
+                .arg(&video)
+                .status();
+            if !ok.unwrap().success() {
+                eprintln!("skipped: this ffmpeg lacks x264");
+                return;
+            }
+            made += 1;
+            assert_eq!(media(&ffmpeg, &video).unwrap().picture.map(|p| p.colour), Some(colour), "{ext}, {said:?}");
+        }
+    }
+}
+
 /// "An RGB stream (a PNG's "rgb24(pc, gbr/…)") is turned into YUV by ffmpeg
 /// with BT.601" (core local.rs, `Colour::of`).
 #[test]
