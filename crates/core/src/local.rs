@@ -467,6 +467,26 @@ pub fn lead(path: &Path, time: f64) -> f64 {
 static EARLY_IN: LazyLock<Mutex<HashMap<PathBuf, (Version, Early)>>> = LazyLock::new(Default::default);
 type Early = Vec<Range<f64>>;
 
+/// A picture that comes sooner than this after the moment asked for (in
+/// seconds) is the file's next frame, and what's asked for starts with it. One
+/// that comes later stood still there, or hadn't begun. (Longer than a frame
+/// lasts at 24 a second. Not told by the file's own rate, which is an average:
+/// of one that stands still for minutes, a few frames a second.)
+pub(crate) const A_FRAME: f64 = 0.05;
+
+/// ffmpeg's filter for a picture to start with the frame showing `at` seconds
+/// into what's read. One that stands still there has none of its own at that
+/// time, and the next can be seconds later, so what comes before is read too
+/// (`from_keyframe`, `read_back`). All that's before `before` (`at`, less any
+/// leeway for a time on a frame's own) is put at 0, for an `fps` with
+/// `start_time=0` after this to hold the last of. The first frame after that
+/// says how far each is moved: it's at 0 itself if it's the next (`A_FRAME`).
+pub fn showing_from(before: f64, at: f64) -> String {
+    let next = before + A_FRAME;
+    let moved = format!("if(ld(1),ld(0),st(1,1)*st(0,if(lt(T,{next:.6}),PTS,{at:.6}/TB)))");
+    format!("setpts='if(lt(T,{before:.6}),0,PTS-{moved})'")
+}
+
 /// Where to seek to in `path` to read it from `seconds` on: there, but in
 /// the first quarter second of a Flash video its start, what's before
 /// `seconds` then dropped. ffmpeg seeks a little earlier than it's asked
@@ -475,6 +495,14 @@ type Early = Vec<Range<f64>>;
 pub fn seek_to(path: &Path, seconds: f64) -> f64 {
     let flash = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flv"));
     if flash && seconds < 0.25 { 0.0 } else { seconds.max(0.0) }
+}
+
+/// ffmpeg's option, to go before `seek`'s, to be given the picture of `path`
+/// from the keyframe it starts from, not only the frames from the time sought
+/// on: the one showing there can be seconds older. An MPEG-TS file has no
+/// keyframe to go by, and is read from further back (`read_back`).
+pub fn from_keyframe(path: &Path) -> Option<&'static str> {
+    (!seeks_late(path)).then_some("-noaccurate_seek")
 }
 
 /// ffmpeg's options for reading `path` from `seconds` into it, to go before
@@ -801,20 +829,21 @@ fn parse_packets(listed: &str) -> Vec<Packet> {
 /// wide, turned as its display matrix says.
 pub fn frame(ffmpeg: &Path, path: &Path, time: f64, width: u32) -> Result<Vec<u8>> {
     let time = time.max(0.0);
-    // Some files are read from further back and the frames before `time`
-    // dropped (a millisecond's leeway, for a time on a frame's own): see
-    // `read_back`. So is a Flash video near its start (`seek_to`).
+    // Some files are read from further back: see `read_back`. Any other from
+    // half a millisecond early, as a clip is cut (`clips::cut`): rounded past
+    // a frame's own time, it gave the next one.
     let back = read_back(path, time);
-    // Any other from half a millisecond early, as a clip is cut
-    // (`clips::cut`): rounded past a frame's own time, it gave the next one.
     let seek = seek_to(path, time - if back > 0.0 { back } else { 0.0005 });
-    let mut filters = format!("scale={width}:-2");
-    if seek < time - 1e-3 {
-        filters = format!("trim=start={:.6},setpts=PTS-STARTPTS,{filters}", (time - seek - 1e-3).max(0.0));
-    }
+    // The frames up to `time` (a millisecond's leeway, for a time on a frame's
+    // own) are all put at 0, and `fps` gives the last of them, once there's one
+    // later or the last ends later: past the end there's none. (Its rate
+    // matters little, for one frame.)
+    let up_to = time - seek + 1e-3;
+    let filters = format!("setpts='if(lt(T,{up_to:.6}),0,PTS)',fps=1000:start_time=0,scale={width}:-2");
     let mut cmd = tools::command(ffmpeg);
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
+        .args(from_keyframe(path))
         .args(self::seek(path, seek))
         .arg("-i")
         .arg(path)

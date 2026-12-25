@@ -57,13 +57,6 @@ const AT_ONCE: usize = 16;
 /// puts a frame that starts there before it (as in `clips::cut`).
 const EARLY: f64 = 0.0005;
 
-/// A picture that comes sooner than this after a stretch's start (in seconds)
-/// is the file's next frame, and the stretch starts with it. One that comes
-/// later stood still there, or hadn't begun. (Longer than a frame lasts at 24
-/// a second. Not told by the file's own rate, which is an average: of one that
-/// stands still for minutes, a few frames a second.)
-pub(crate) const A_FRAME: f64 = 0.05;
-
 /// How long a picture is held past its last frame, at most: a piece can
 /// start long after that, where a file's sound goes on without one. ffmpeg
 /// needs an end to it, though the piece's comes first.
@@ -108,20 +101,16 @@ pub fn graph(pieces: &[(Option<usize>, f64, f64)], inputs: &[Media], picture: Op
             frame += frames;
             length = frames / fps;
             if media.picture.is_some() {
-                // What's read before the piece's start is all put at its 0,
-                // where `fps` keeps the last of them. The first frame after
-                // it says how far each is moved.
-                let next = from + A_FRAME;
-                let moved = format!("if(ld(1),ld(0),st(1,1)*st(0,if(lt(T,{next:.6}),PTS,{from:.6}/TB)))");
                 // (Held before the times are set: that takes the picture's
                 // rate from it, by which it's held.)
                 let _ = write!(
                     g,
-                    "[{input}:v:0]tpad=stop_duration={:.0}:stop_mode=clone,setpts='if(lt(T,{from:.6}),0,PTS-{moved})',\
+                    "[{input}:v:0]tpad=stop_duration={:.0}:stop_mode=clone,{},\
                      fps={fps}:start_time=0,trim=end_frame={frames},\
                      scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,\
                      setsar=1,format=yuv420p[v{i}];",
-                    length + HELD
+                    length + HELD,
+                    local::showing_from(from, from)
                 );
             } else {
                 let lasts = (frames - 0.5) / fps;
@@ -363,11 +352,8 @@ fn reading(
         at.push((Some(media.len()), piece.start - input.seek, piece.end - input.seek));
         media.push(input.media);
         tools::ffmpeg_allow_for(&mut cmd, &decoders, input.source);
-        // The frames from the keyframe on, not only those from `seek` on
-        // (`READ_BEFORE`). An MPEG-TS file has no keyframe to go by.
-        if !local::seeks_late(input.source) {
-            cmd.arg("-noaccurate_seek");
-        }
+        // The frames from the keyframe on (`READ_BEFORE`).
+        cmd.args(local::from_keyframe(input.source));
         cmd.args(local::seek(input.source, input.seek)).arg("-i").arg(input.source);
     }
     let mut streams = vec!["-filter_complex".to_string(), graph(&at, &media, picture, before)];

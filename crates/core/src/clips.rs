@@ -358,8 +358,7 @@ pub fn cut(
     let mut comes = look(from)?;
     // With nothing there at once, the file's picture may not have begun, and
     // then the sound before it wasn't read (`local::or_start`).
-    let at_once =
-        |c: Comes| (if audio_only { c.sound } else { c.picture }).is_some_and(|at| at < crate::render::A_FRAME);
+    let at_once = |c: Comes| (if audio_only { c.sound } else { c.picture }).is_some_and(|at| at < local::A_FRAME);
     if comes.is_some_and(|c| !at_once(c)) {
         let earlier = local::or_start(ffmpeg, source, from);
         if earlier < from {
@@ -374,7 +373,7 @@ pub fn cut(
         // (On from `from`, where it's read from still: a seek near a file's
         // start may land elsewhere, `local::seek_to`.)
         match comes.picture {
-            Some(at) if at < crate::render::A_FRAME => seek += if at > 4.0 * EARLY { at - EARLY } else { 0.0 },
+            Some(at) if at < local::A_FRAME => seek += if at > 4.0 * EARLY { at - EARLY } else { 0.0 },
             _ => {
                 let piece = crate::render::Piece { source: Some(source.into()), start, end };
                 let made = crate::render::render(ffmpeg, &[piece], None, &[], encoding, out, cancel, progress)?;

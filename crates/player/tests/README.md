@@ -8,7 +8,7 @@ Each test makes its videos with ffmpeg and reads back what was decoded or drawn,
 - `timeline.rs`: what plays when, for a VOD as it downloads and an edit's pieces.
 - `frames.rs`: seeks and steps land on exactly the frame asked for.
 - `colours.rs`: every common kind of YUV and RGB comes out the right colour.
-- `media.rs`: awkward files, such as long GOPs, variable frame rates, rotation and odd sizes.
+- `media.rs`: awkward files, such as long GOPs, variable frame rates, pictures that stand still, rotation and odd sizes.
 - `preview.rs`: the preview decoder shows a frame without seeking, then plays on.
 - `preview_close.rs`: closing the player doesn't wait for a preview being decoded.
 - `growing.rs`: footage still downloading plays as far as it's in, and on.

@@ -1,8 +1,9 @@
 //! The player on awkward files, each made here by ffmpeg once per test run:
 //! a screen recording's long GOP (in MP4 and MPEG-TS), a variable frame
-//! rate, sound alone, phone videos turned by a display matrix, odd sizes,
-//! footage that doesn't start at 0 (B-frames, edit lists, MPEG-TS), and
-//! files cut short. For each: what the probe reads (the size, rate and
+//! rate, a picture that stands still, sound alone, phone videos turned by a
+//! display matrix, odd sizes, footage that doesn't start at 0 (B-frames, edit
+//! lists, MPEG-TS), and files cut short.
+//! For each: what the probe reads (the size, rate and
 //! length the app shows), the first frame, a seek, steps, the last second
 //! played to the end, and the storyboard's slots against the file's real
 //! keyframes.
@@ -71,6 +72,15 @@ enum Kind {
     /// ffmpeg reads as the average, 45) and a Matroska file (read as 60).
     VfrMp4,
     VfrMkv,
+    /// 8 s at 30 fps, but no frames from 2 s to 6 s, where a keyframe comes: a
+    /// screen recording while nothing moves. With B-frames, but in Matroska: a
+    /// seek there then starts 0.13 s early, and the thumbnail at a keyframe's
+    /// own time is of the one before.
+    StillMp4,
+    StillMkv,
+    StillTs,
+    /// A phone's: 4 s at 30 fps, every other frame 2 ms before its place.
+    Uneven,
     /// Sound alone, 2 s.
     Mp3,
     M4a,
@@ -119,6 +129,10 @@ impl Kind {
             Kind::LongGopTs => "long-gop.ts",
             Kind::VfrMp4 => "vfr.mp4",
             Kind::VfrMkv => "vfr.mkv",
+            Kind::StillMp4 => "still.mp4",
+            Kind::StillMkv => "still.mkv",
+            Kind::StillTs => "still.ts",
+            Kind::Uneven => "uneven.mp4",
             Kind::Mp3 => "sound.mp3",
             Kind::M4a => "sound.m4a",
             Kind::Rotated90 => "rotated-90.mp4",
@@ -166,6 +180,21 @@ impl Kind {
                 // at their times: 30 fps, then 60.
                 &format!("color=black:s=256x144:r=60:d=4,format=yuv420p,select='gte(t\\,2)+not(mod(n\\,2))',{BARCODE}"),
                 &[&x264[..], &["-fps_mode", "vfr", "-g", "30"]].concat(),
+            ),
+            // The still is after the first 60 frames, so a keyframe ends it; and
+            // the one before is near, for the MPEG-TS file, which is read from
+            // 5 s back (core local.rs, `SEEK_BACK`).
+            Kind::StillMp4 | Kind::StillMkv | Kind::StillTs => {
+                let b_frames = if self == Kind::StillMkv { "0" } else { "3" };
+                lavfi(
+                    &format!("color=black:s=256x144:r=30:d=8,format=yuv420p,select='lt(t\\,2)+gte(t\\,6)',{BARCODE}"),
+                    &[&x264[..], &["-fps_mode", "vfr", "-g", "15", "-bf", b_frames]].concat(),
+                )
+            }
+            Kind::Uneven => lavfi(
+                &format!("{},settb=1/90000,setpts='PTS-180*mod(N,2)'", bars("256x144", 30, 4.0)),
+                &[&x264[..], &["-fps_mode", "vfr", "-enc_time_base", "1:90000", "-video_track_timescale", "90000"]]
+                    .concat(),
             ),
             Kind::Mp3 => lavfi("sine=f=440:d=2", &["-c:a", "libmp3lame"]),
             Kind::M4a => lavfi("sine=f=440:d=2", &["-c:a", "aac"]),
@@ -620,6 +649,55 @@ fn vfr(fps: f64) -> Want {
     want.keyframes = vec![0.0, 1.0, 2.0, 2.5, 3.0, 3.5];
     want.slack = 1.5 / fps;
     want
+}
+
+/// Where a picture stands still, a seek shows the last frame before the time
+/// asked, as playing does, and not the next, seconds later (decode.rs's module
+/// doc: "the first frame out is the one showing there, however long the picture
+/// has stood still"); what's played on from there keeps it till the next one's
+/// time, and a picture of a moment there is it as well (core local.rs, `frame`).
+#[test]
+fn a_picture_that_stands_still_shows_its_last_frame_till_the_next() {
+    // (ffmpeg reads an MP4's rate as its average.)
+    for (kind, fps) in [(Kind::StillMp4, 15.0), (Kind::StillMkv, 30.0), (Kind::StillTs, 30.0)] {
+        let Some(path) = file_or_skip(kind) else { return };
+        let mut want = Want::constant((256, 144), fps, 8.0, 6.0);
+        want.frames = (0..60).chain(180..240).map(|i| i as f64 / 30.0).collect();
+        want.keyframes = vec![0.0, 0.5, 1.0, 1.5, 6.0, 6.5, 7.0, 7.5];
+        want.slack = if fps < 30.0 { 1.5 / fps } else { 0.0 };
+        plays_as_it_should(&path, &want, 3.5);
+
+        let picture = decode::probe(ffmpeg(), &path).unwrap().picture.unwrap();
+        let video = decode::Video::new(ffmpeg(), &path, picture);
+        for from in [2.4, 4.0, 5.8] {
+            let mut frames = video.from(from).unwrap();
+            for n in 0..((8.0 - from) * fps).round() as u32 {
+                let frame = frames.recv().unwrap_or_else(|| panic!("{kind:?}: no frame {n} from {from} s"));
+                want.check(&frame, frame.pts, &format!("{kind:?}: frame {n} from {from} s"));
+            }
+        }
+        for time in [1.98, 2.5, 5.9, 6.0, 7.99] {
+            let jpeg = local::frame(ffmpeg(), &path, time, 256).unwrap();
+            let said = said(&grey(&jpeg, 256, 144), 256, 144, Bars::Across);
+            let stored = want.stored_at(time);
+            assert!((said - stored).abs() < 1e-3, "{kind:?}: the picture at {time} s is of {said} s, not {stored}");
+        }
+    }
+}
+
+/// "One that comes just before `from` is the one asked for" (decode.rs,
+/// `Video::from`): a seek to a frame's place shows that frame, not the next,
+/// though it came 2 ms sooner.
+#[test]
+fn a_frame_a_little_before_its_place_shows_there() {
+    let Some(path) = file_or_skip(Kind::Uneven) else { return };
+    let picture = decode::probe(ffmpeg(), &path).unwrap().picture.unwrap();
+    let video = decode::Video::new(ffmpeg(), &path, picture);
+    for n in [1, 2, 45, 46, 59, 60, 119] {
+        let frame = video.from(f64::from(n) / 30.0).unwrap().recv().unwrap_or_else(|| panic!("no frame {n}"));
+        let said = said(frame.planes().0, 256, 144, Bars::Across);
+        assert!((said - f64::from(n) / 30.0).abs() < 1e-3, "frame {n}'s place shows {said} s");
+    }
 }
 
 /// A phone's upright video, stored on its side with a display matrix saying

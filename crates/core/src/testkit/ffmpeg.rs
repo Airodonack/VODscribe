@@ -473,9 +473,10 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
 
 /// `first`'s frames from `seek`, as the player's decoder asks (`-f rawvideo
 /// -pix_fmt yuv420p`): each scaled to the size its `-vf` scales to, at the
-/// rate `-r` says, from the one showing at `seek` (or, where the filters
-/// begin with a `trim`, the first from there on) to the file's end; `slowly`,
-/// at most that many a second.
+/// rate `-r` says, from the one showing at `seek` (or, where it's read from
+/// further back, the first from the time its filters hold what's before,
+/// `local::showing_from`) to the file's end; `slowly`, at most that many a
+/// second.
 fn decode_video(run: &mut Run, first: &Media, seek: f64, slowly: Option<f64>) -> i32 {
     let video = first.video.as_ref().expect("a picture, as mapped");
     let filters = run.after("-vf").unwrap_or_default();
@@ -487,14 +488,16 @@ fn decode_video(run: &mut Run, first: &Media, seek: f64, slowly: Option<f64>) ->
         })
         .unwrap_or((video.width, video.height));
     let fps = run.after("-r").and_then(|r| r.parse::<f64>().ok()).unwrap_or(video.fps);
-    // The frame showing at the time sought; after a trim, the first at or after it.
+    // The frame showing at the time sought; read from before the time asked,
+    // the first at or after it.
     // The app writes `-ss` to the microsecond, so a frame's own time (307/30
     // is 10.233333) can fall a little short of it: ffmpeg starts on that
     // frame still, as its times are the stream's ticks, so a few
     // microseconds short count as on it.
-    let from = match filter("trim=start=") {
-        Some(trim) => ((seek + number(Some(&trim))) * fps - 1e-6).ceil(),
-        None => (seek * fps + fps * 1e-5).floor(),
+    let held = filters.split_once("if(lt(T,").and_then(|(_, rest)| rest.split(')').next()?.parse::<f64>().ok());
+    let from = match held {
+        Some(before) if before > 0.0 => ((seek + before) * fps - 1e-6).ceil(),
+        _ => (seek * fps + fps * 1e-5).floor(),
     };
     let frames = (first.duration * fps - 1e-6).ceil();
     for n in from.max(0.0) as u64..frames.max(0.0) as u64 {

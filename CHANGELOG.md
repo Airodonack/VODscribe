@@ -88,6 +88,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Open on its site always opens. For a VOD added by a link with http instead of https, it did nothing, without a word.
   - Fetched video shows the right frame. Seeks, thumbnails, clips and edits in a downloaded stretch of a YouTube, Twitch or Kick VOD could be late.
   - H.265 seeks show the right frame. In many H.265 videos, some of the app's own clips among them, a seek or step could show a frame up to a few later, and a clip could miss its first ones.
+  - Seeks keep to a still picture. Where a screen recording stood still, one showed the picture that came after, up to seconds later.
   - Downloaded videos keep their last moment. Sites give lengths in whole seconds, and a video from a site without its own player ended there; so did transcribing from the playhead to the end.
   - Timelines reach a downloaded video's end. What it had past the length its site gives couldn't be marked or clipped.
   - The keyboard reaches every panel. A panel opened with a key, such as the search's filter, has the keyboard at once, and so has the note before a download, which could only be refused with it.

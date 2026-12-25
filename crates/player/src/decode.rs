@@ -1,8 +1,9 @@
 //! Decoding, by the ffmpeg the app ships: one process per stream, writing
 //! raw frames or samples down a pipe, read on a thread of its own into a
 //! short queue. A seek is a new process (ffmpeg's `-ss` before the input
-//! decodes from the keyframe before and drops what's before the time asked,
-//! so the first frame out is the one showing there). Frames come at the
+//! decodes from the keyframe before, and of what's before the time asked all
+//! but the last is dropped, so the first frame out is the one showing there,
+//! however long the picture has stood still). Frames come at the
 //! file's own rate, each stamped with its time in the file; nothing here
 //! knows about edits or the clock.
 
@@ -234,7 +235,7 @@ fn start<T: Send + 'static>(
         audio::say_times(&mut cmd);
         local::picture_beside(ffmpeg, path)
     } else {
-        cmd.args(["-loglevel", "error"]);
+        cmd.args(["-loglevel", "error"]).args(local::from_keyframe(path));
         local::sound_beside(ffmpeg, path)
     };
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
@@ -320,22 +321,21 @@ impl Video {
         // for RGB ffmpeg's BT.601, which is what `Colour` reads either as.
         let range = if colour.full_range { "pc" } else { "tv" };
         let scale = format!("scale={width}:{height}:out_range={range}");
-        // Some files are read from further back and the frames before `from`
-        // dropped, but for a leeway, for a time on a frame's own: see
-        // `local::read_back`. Their times count from `from` on, not from the
-        // first frame's, which comes later where the picture starts late.
+        // The frames before `from` are read too, and the last of them held
+        // where none comes at `from` (`local::showing_from`), but for a leeway:
+        // one that comes just before `from` is the one asked for. A phone's come
+        // a few milliseconds off an even rate, and a time on a frame's own is
+        // off it where a file is read from further back (`local::read_back`; a
+        // Flash video near its start, `local::seek_to`).
         // The leeway is half a frame, but outside MPEG-TS at most 8 ms: `fps`
         // is the average, and where frames come faster than that for a while,
         // half of one has whole frames in it that had ended by `from`.
-        // A Flash video is so read near its start (`local::seek_to`).
         let seek = local::seek_to(&self.path, from - local::read_back(&self.path, from));
-        let filters = if seek < from {
-            let back = from - seek;
-            let leeway = if local::seeks_late(&self.path) { 0.5 / fps } else { (0.5 / fps).min(0.008) };
-            format!("trim=start={:.6},setpts=PTS-{back:.6}/TB,{scale}", (back - leeway).max(0.0))
-        } else {
-            scale
-        };
+        let at = from - seek;
+        let leeway = if local::seeks_late(&self.path) { 0.5 / fps } else { (0.5 / fps).min(0.008) };
+        let showing = local::showing_from(at - leeway, at);
+        // (Scaled last, so only what's shown is.)
+        let filters = format!("{showing},fps={rate}:start_time=0,{scale}");
         let output = ["-vf", &filters, "-fps_mode", "cfr", "-r", &rate, "-f", "rawvideo", "-pix_fmt", "yuv420p"];
         #[cfg(feature = "counts")]
         VIDEO_STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
