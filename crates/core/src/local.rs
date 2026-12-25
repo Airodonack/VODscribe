@@ -210,6 +210,10 @@ pub fn frame_rate(ffmpeg: &Path, path: &Path) -> Result<Option<f64>> {
 pub struct Media {
     /// Its first video stream's size and frame rate, if it has a picture.
     pub picture: Option<Picture>,
+    /// The rate that picture's frames come at while they come steadily, where
+    /// its own is an average (`Picture::fps`): a screen recording's, which has
+    /// none while nothing moves.
+    pub steady: Option<f64>,
     pub audio: bool,
     /// Its length in seconds (`length`).
     pub duration: Option<f64>,
@@ -330,7 +334,13 @@ fn parse_media(details: &str) -> Media {
             colour: Colour::of(line),
         })
     });
-    Media { picture, audio: streams().any(|l| l.contains(": Audio: ")), duration: parse_streams(details).duration }
+    let steady = video.and_then(steady_rate);
+    Media {
+        picture,
+        steady,
+        audio: streams().any(|l| l.contains(": Audio: ")),
+        duration: parse_streams(details).duration,
+    }
 }
 
 /// How long `path` is, by ffmpeg's `details` of it; for a Matroska file whose
@@ -369,6 +379,18 @@ fn parse_frame_rate(details: &str) -> Option<f64> {
     // second for the first would be far worse than the second at the usual 30.
     let shown = line.split(", ").find_map(|part| part.strip_suffix(" fps")?.parse::<f64>().ok())?;
     (shown > 0.0).then(|| exact_rate(shown))
+}
+
+/// The rate a video stream's `line` gives as its frames' own (`tbr`, the one
+/// their times fit) where the one it gives for the whole file is lower and
+/// none a file is made at. (A usual rate is believed: interlaced video of 25
+/// frames can say 50 there. And 120 isn't: a phone's video that went from 24
+/// frames to 30, as in the dark, says that there, which both fit.)
+fn steady_rate(line: &str) -> Option<f64> {
+    let shown = |unit: &str| line.split(", ").find_map(|part| part.strip_suffix(unit)?.parse::<f64>().ok());
+    let usual = |rate: f64| [23.98, 24.0, 25.0, 29.97, 30.0, 47.95, 48.0, 50.0, 59.94, 60.0].contains(&rate);
+    let (average, steady) = (shown(" fps")?, shown(" tbr")?);
+    (usual(steady) && steady > average && !usual(average)).then(|| exact_rate(steady))
 }
 
 /// The exact rate behind ffmpeg's two decimals: 23.98, 29.97 and 59.94 are

@@ -253,6 +253,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Flash videos keep their first seconds. A clip or edit from the start of an .flv could begin up to two seconds late, or be empty.
   - Edits stay in step throughout. Where a piece's sound or picture started late, ended early or had a part missing, its sound came early, or the render failed.
   - Long edits render on Windows. One of more than about thirty pieces failed at once.
+  - Screen recordings stay smooth in edits. An edit starting with one that stood still for a while was made at too few frames a second.
   - A lost disk fails the clip. A clip or edit whose file couldn't be read to the end was made short and marked ready.
   - Edit pieces keep their length. A piece ending where a screen recording's picture stood still could run on, its last frame held, before the next one.
   - Short pieces trim by a frame. In an edit, dragging or nudging the edge of one shorter than half a second made it half a second long.

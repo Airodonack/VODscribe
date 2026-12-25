@@ -841,7 +841,25 @@ fn a_picture_is_found_after_a_sound_that_comes_first() {
 fn a_song_with_a_cover_holds_sound_and_no_picture() {
     let song = "  Stream #0:0: Audio: mp3, 44100 Hz, stereo, fltp, 320 kb/s
   Stream #0:1: Video: mjpeg (Baseline), yuvj420p(pc, bt470bg/unknown/unknown), 600x600 [SAR 1:1 DAR 1:1], 90k tbr, 90k tbn (attached pic)";
-    assert_eq!(parse_media(song), super::Media { picture: None, audio: true, duration: None });
+    assert_eq!(parse_media(song), super::Media { picture: None, steady: None, audio: true, duration: None });
+}
+
+/// "The rate a video stream's `line` gives as its frames' own ... where the one
+/// it gives for the whole file is lower and none a file is made at", but not 120
+/// (core local.rs, `steady_rate`): what ffmpeg says of a screen recording that
+/// mostly stands still, of a phone's video that went from 24 frames to 30, and
+/// of interlaced video.
+#[test]
+fn a_rate_is_steady_where_the_files_own_is_an_average() {
+    let steady = |rates: &str| {
+        let line =
+            format!("  Stream #0:0: Video: h264 (High), yuv420p(progressive), 1080x1920, 812 kb/s, {rates}, 90k tbn");
+        parse_media(&line).steady
+    };
+    assert_eq!(steady("4.50 fps, 30 tbr"), Some(30.0));
+    assert_eq!(steady("58.27 fps, 59.94 tbr"), Some(60000.0 / 1001.0));
+    assert_eq!(steady("29.70 fps, 120 tbr"), None);
+    assert_eq!(steady("25 fps, 50 tbr"), None);
 }
 
 // ----------------------------------------------------------------- colour

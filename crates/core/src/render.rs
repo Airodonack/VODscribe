@@ -30,7 +30,9 @@ pub struct Piece {
 
 /// The picture an edit's rendered at: as given, or else its first picture's.
 pub fn picture_of(sources: &[Media], given: Option<Picture>) -> Option<Picture> {
-    let first = sources.iter().find_map(|m| m.picture)?;
+    // At the rate its frames come at, not their average, or what moves in it,
+    // and in every other piece, would lose most of its frames.
+    let first = sources.iter().find_map(|m| Some(Picture { fps: m.steady.unwrap_or(m.picture?.fps), ..m.picture? }))?;
     // Even sizes, which 4:2:0 and 4:2:2 need.
     let even = |n: u32| n.max(2) & !1;
     let p = given.unwrap_or(first);
@@ -79,7 +81,7 @@ const HELD: f64 = 3600.0;
 /// times (21 ms after the sound's, in ffmpeg's own .ts files), and one held
 /// for part of a frame would be shown twice.
 pub fn graph(pieces: &[(Option<usize>, f64, f64)], inputs: &[Media], picture: Option<Picture>) -> String {
-    const HOLE: Media = Media { picture: None, audio: false, duration: None };
+    const HOLE: Media = Media { picture: None, steady: None, audio: false, duration: None };
     const STEREO: &str = "aformat=sample_fmts=fltp:channel_layouts=stereo";
     let mut g = String::new();
     for (i, &(input, start, end)) in pieces.iter().enumerate() {
@@ -435,15 +437,17 @@ mod tests {
 
     const VIDEO: Media = Media {
         picture: Some(Picture { width: 1920, height: 1080, turned: false, fps: 30.0, colour: Colour::UNTAGGED }),
+        steady: None,
         audio: true,
         duration: None,
     };
     const SILENT: Media = Media {
         picture: Some(Picture { width: 1280, height: 720, turned: false, fps: 60.0, colour: Colour::UNTAGGED }),
+        steady: None,
         audio: false,
         duration: None,
     };
-    const SOUND: Media = Media { picture: None, audio: true, duration: None };
+    const SOUND: Media = Media { picture: None, steady: None, audio: true, duration: None };
 
     #[test]
     fn chapter_titles_stay_on_their_line() {

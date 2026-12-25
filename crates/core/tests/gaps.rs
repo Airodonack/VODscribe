@@ -303,6 +303,18 @@ fn forty_pieces_are_as_long_as_they_say_together() {
     }
 }
 
+/// "At the rate its frames come at, not their average" (core render.rs,
+/// `picture_of`): an edit whose first file stands still for a third of its
+/// length has all the frames it has where it moves.
+#[test]
+fn an_edit_of_a_file_that_stands_still_has_all_its_frames() {
+    let Some(files) = Files::new("gaps-rate") else { return };
+    for ext in ["mp4", "mkv"] {
+        let still = files.source(&STILL, &format!("source.{ext}"), &[]).unwrap();
+        assert_eq!(files.render(&[(&still, 6.0, 8.0)]).frames.len(), 60, ".{ext}");
+    }
+}
+
 /// "Refused where the file has nothing at all" (core clips.rs, `cut`), and
 /// nothing is left of it.
 #[test]
