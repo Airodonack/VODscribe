@@ -1,11 +1,12 @@
 //! Rendering an edit: pieces of media files (stretches of clips, say), one
 //! after another, as one file encoded as clips are (`ClipEncoding`: MP4, or
-//! MOV for editors). Each piece is trimmed to the frame, brought to
-//! one picture size and frame rate (scaled to fit, with black bars) and one
-//! sound format, then they're joined. A piece without sound gets silence, and
-//! one without a picture a black one; one without a file at all (a hole: its
-//! footage is gone) both. An edit with no pictures at all makes sound alone
-//! (an M4A, or a WAV).
+//! MOV for editors). Each piece is trimmed to the frame, its picture and
+//! sound at their own times in its file, brought to one picture size and
+//! frame rate (scaled to fit, with black bars) and one sound format, then
+//! they're joined. A piece without sound gets silence, and one without a
+//! picture a black one; one without a file at all (a hole: its footage is
+//! gone) both. An edit with no pictures at all makes sound alone (an M4A, or
+//! a WAV).
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -35,76 +36,85 @@ pub fn picture_of(sources: &[Media], given: Option<Picture>) -> Option<Picture> 
     Some(Picture { width: even(p.width), height: even(p.height), fps: if p.fps > 0.0 { p.fps } else { 30.0 }, ..p })
 }
 
-/// How far before a piece its file is read from: the seek there needs no
-/// decoding of what's before it, and the trim from there is to the frame.
-/// (An MPEG-TS file's is from further back: `local::read_from`.)
+/// How far before a piece its file is read from, or a little more: from the
+/// keyframe before that, for the frame showing as the piece starts, which
+/// can be seconds older where the picture stands still. (An MPEG-TS file's
+/// is from further back: `local::read_from`.)
 const READ_BEFORE: f64 = 1.0;
 
 /// Seconds a cut's time is moved earlier, so neither rounding nor a time base
 /// puts a frame that starts there before it (as in `clips::cut`).
 const EARLY: f64 = 0.0005;
 
+/// A picture that comes sooner than this after a stretch's start (in seconds)
+/// is the file's next frame, and the stretch starts with it. One that comes
+/// later stood still there, or hadn't begun. (Longer than a frame lasts at 24
+/// a second. Not told by the file's own rate, which is an average: of one that
+/// stands still for minutes, a few frames a second.)
+pub(crate) const A_FRAME: f64 = 0.05;
+
+/// How long a picture is held past its last frame, at most: a piece can
+/// start long after that, where a file's sound goes on without one. ffmpeg
+/// needs an end to it, though the piece's comes first.
+const HELD: f64 = 3600.0;
+
 /// ffmpeg's filtergraph for `pieces`, each `(input, start, end)` (no input:
 /// a hole), of inputs holding `inputs`, at `picture` (None: sound alone).
-/// Its outputs are [v] (with a picture) and [a]. Of the inputs in `late`
-/// (MPEG-TS files, `local::seeks_late`), picture and sound keep their times
-/// from the piece's start: one that starts after it (the file's own does,
-/// or no keyframe was reached) stays in step with the other, its first
-/// frame held till then, or silence. But a picture that starts within a
-/// frame of it starts with it, as any other file's: frames fall anywhere
-/// between two times (ffmpeg's own files have them 21 ms after the sound's),
-/// and one held for part of a frame would be shown twice.
-pub fn graph(
-    pieces: &[(Option<usize>, f64, f64)],
-    inputs: &[Media],
-    late: &[bool],
-    picture: Option<Picture>,
-) -> String {
+/// Its outputs are [v] (with a picture) and [a].
+///
+/// Picture and sound keep their times from the piece's start, so they stay in
+/// step whichever of them starts late or has a part missing. Where the
+/// picture has no frame, the one showing is held (the first one, before it):
+/// a screen recording has none while it stands still. Where the sound has
+/// none, there's silence. But a picture that starts within a frame of the
+/// piece's start starts with it: a file's frames fall anywhere between two
+/// times (21 ms after the sound's, in ffmpeg's own .ts files), and one held
+/// for part of a frame would be shown twice.
+pub fn graph(pieces: &[(Option<usize>, f64, f64)], inputs: &[Media], picture: Option<Picture>) -> String {
     const HOLE: Media = Media { picture: None, audio: false, duration: None };
+    const STEREO: &str = "aformat=sample_fmts=fltp:channel_layouts=stereo";
     let mut g = String::new();
     for (i, &(input, start, end)) in pieces.iter().enumerate() {
         let media = input.map_or(HOLE, |n| inputs[n]);
-        let late = input.is_some_and(|n| late[n]);
         let input = input.unwrap_or(0);
         let (from, to) = ((start - EARLY).max(0.0), end - EARLY);
         let length = end - start;
         if let Some(p) = picture {
             let (w, h, fps) = (p.width, p.height, p.fps);
-            if let Some(source) = media.picture {
-                // No more frames than the piece's length has: `fps` holds
-                // the last one until the next in the file, past the trim,
-                // where the picture stands still (a variable frame rate).
-                // The hundredth is for a length of whole frames, rounded.
-                let frames = (length * fps - 0.01).ceil().max(1.0);
-                let (pts, first) = if late {
-                    let frame = from + 1.0 / if source.fps > 0.0 { source.fps } else { 30.0 };
-                    (format!("'PTS-if(lt(STARTPTS*TB,{frame:.6}),STARTPTS,{from:.6}/TB)'"), ":start_time=0")
-                } else {
-                    ("PTS-STARTPTS".to_string(), "")
-                };
+            if media.picture.is_some() {
+                let frames = (length * fps).round().max(1.0);
+                // What's read before the piece's start is all put at its 0,
+                // where `fps` keeps the last of them. The first frame after
+                // it says how far each is moved.
+                let next = from + A_FRAME;
+                let moved = format!("if(ld(1),ld(0),st(1,1)*st(0,if(lt(T,{next:.6}),PTS,{from:.6}/TB)))");
+                // (Held before the times are set: that takes the picture's
+                // rate from it, by which it's held.)
                 let _ = write!(
                     g,
-                    "[{input}:v:0]trim=start={from:.6}:end={to:.6},setpts={pts},\
+                    "[{input}:v:0]tpad=stop_duration={:.0}:stop_mode=clone,setpts='if(lt(T,{from:.6}),0,PTS-{moved})',\
+                     fps={fps}:start_time=0,trim=end_frame={frames},\
                      scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,\
-                     setsar=1,fps={fps}{first},trim=end_frame={frames},format=yuv420p[v{i}];"
+                     setsar=1,format=yuv420p[v{i}];",
+                    length + HELD
                 );
             } else {
                 let _ = write!(g, "color=c=black:s={w}x{h}:r={fps}:d={length:.6},format=yuv420p[v{i}];");
             }
         }
+        let silence = format!("anullsrc=r=48000:cl=stereo,atrim=duration={length:.6},{STEREO}");
         if media.audio {
-            let (pts, first) =
-                if late { (format!("PTS-{from:.6}/TB"), ":first_pts=0") } else { ("PTS-STARTPTS".to_string(), "") };
+            // Silence is put in before the sound and in it, and joined on
+            // after it: with none of the piece's sound there at all, ffmpeg
+            // has no format for it, and fails or waits for ever.
             let _ = write!(
                 g,
-                "[{input}:a:0]atrim=start={from:.6}:end={to:.6},asetpts={pts},\
-                 aresample=48000{first},aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}];"
+                "[{input}:a:0]atrim=start={from:.6}:end={to:.6},asetpts=PTS-{from:.6}/TB,\
+                 aresample=48000:async=1:first_pts=0,{STEREO}[s{i}];{silence}[q{i}];\
+                 [s{i}][q{i}]concat=v=0:a=1,atrim=end={length:.6}[a{i}];"
             );
         } else {
-            let _ = write!(
-                g,
-                "anullsrc=r=48000:cl=stereo,atrim=duration={length:.6},aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}];"
-            );
+            let _ = write!(g, "{silence}[a{i}];");
         }
     }
     for i in 0..pieces.len() {
@@ -223,6 +233,8 @@ fn encode_pieces(
         } else {
             local::seek_to(source, p.start - READ_BEFORE)
         };
+        let both = media.picture.is_some() && media.audio;
+        let seek = if both { local::or_start(ffmpeg, source, seek) } else { seek };
         at.push((Some(inputs.len()), p.start - seek, p.end - seek));
         inputs.push(media);
         late.push(seeks_late);
@@ -249,8 +261,13 @@ fn encode_pieces(
     // any format and decoder ffmpeg has.
     let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
     let sources = files.len();
-    for (source, seek) in files {
+    for ((source, seek), late) in files.into_iter().zip(late) {
         tools::ffmpeg_allow_for(&mut cmd, &decoders, source);
+        // The frames from the keyframe on, not only those from `seek` on
+        // (`READ_BEFORE`). An MPEG-TS file has no keyframe to go by.
+        if !late {
+            cmd.arg("-noaccurate_seek");
+        }
         cmd.args(local::seek(source, seek)).arg("-i").arg(source);
     }
     // The chapters, from a metadata file of their own read as the last input
@@ -263,7 +280,7 @@ fn encode_pieces(
         cmd.args(["-format_whitelist", "ffmetadata", "-protocol_whitelist", "file", "-f", "ffmetadata", "-i"])
             .arg(&marks);
     }
-    cmd.args(["-filter_complex", &graph(&at, &inputs, &late, picture)]);
+    cmd.args(["-filter_complex", &graph(&at, &inputs, picture)]);
     if picture.is_some() {
         cmd.args(["-map", "[v]"]);
     }
@@ -329,20 +346,22 @@ mod tests {
         let g = graph(
             &[(Some(0), 1.0, 2.5), (Some(1), 0.0, 1.0), (Some(2), 3.0, 4.0), (None, 0.0, 2.0)],
             &[VIDEO, SILENT, SOUND],
-            &[false; 3],
             p,
         );
-        assert!(g.starts_with("[0:v:0]trim=start=0.999500:end=2.499500,setpts=PTS-STARTPTS,scale=1920:1080:"));
+        assert!(g.starts_with("[0:v:0]tpad=") && g.contains("fps=30:start_time=0,trim=end_frame=45,scale=1920:1080:"));
         assert!(!g.contains("[1:a:0]"), "no sound to take from the silent one");
         assert!(g.contains("anullsrc=r=48000:cl=stereo,atrim=duration=1.000000"));
-        assert!(g.contains("color=c=black:s=1920x1080:r=30:d=1.000000"), "a picture for sound alone");
+        assert!(g.contains("color=c=black:s=1920x1080:r=30:d=1.000000,"), "a picture for sound alone");
         assert!(g.contains("color=c=black:s=1920x1080:r=30:d=2.000000,format=yuv420p[v3];anullsrc"), "a hole");
         assert!(g.ends_with("[v0][a0][v1][a1][v2][a2][v3][a3]concat=n=4:v=1:a=1[v][a]"));
-        let sound = graph(&[(Some(0), 0.0, 1.0)], &[SOUND], &[false], None);
+        let sound = graph(&[(Some(0), 0.0, 1.0)], &[SOUND], None);
         assert_eq!(
             sound,
-            "[0:a:0]atrim=start=0.000000:end=0.999500,asetpts=PTS-STARTPTS,aresample=48000,\
-             aformat=sample_fmts=fltp:channel_layouts=stereo[a0];[a0]concat=n=1:v=0:a=1[a]"
+            "[0:a:0]atrim=start=0.000000:end=0.999500,asetpts=PTS-0.000000/TB,\
+             aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo[s0];\
+             anullsrc=r=48000:cl=stereo,atrim=duration=1.000000,\
+             aformat=sample_fmts=fltp:channel_layouts=stereo[q0];\
+             [s0][q0]concat=v=0:a=1,atrim=end=1.000000[a0];[a0]concat=n=1:v=0:a=1[a]"
         );
         let odd = Picture { width: 1081, height: 1921, turned: false, fps: 0.0, colour: Colour::UNTAGGED };
         assert_eq!(

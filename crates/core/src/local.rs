@@ -479,6 +479,16 @@ pub fn seek(path: &Path, seconds: f64) -> Vec<String> {
     options
 }
 
+/// Where to read `path` from for its picture and its sound from `seconds` on:
+/// there, or from its start where its picture begins only after that
+/// (`picture_starts`). ffmpeg's seek would go on to where it begins, and leave
+/// out the sound till then. (Not an MPEG-TS file's, or a VOD's section's,
+/// whose times count from where it was cut: `seek`.)
+pub fn or_start(ffmpeg: &Path, path: &Path, seconds: f64) -> f64 {
+    let sought = seconds >= LATE_PICTURE || seeks_late(path) || crate::footage::is_footage(path);
+    if !sought && seconds > 0.0 && seconds < picture_starts(ffmpeg, path) { 0.0 } else { seconds }
+}
+
 /// The sound a file is played, cut and transcribed by: its first track, as
 /// ffmpeg's `-map` names it, if it has any. Left to choose, ffmpeg takes the
 /// track marked as the default or the one with the most channels, so words

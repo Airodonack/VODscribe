@@ -43,6 +43,29 @@ struct Kind {
 
 const PLAIN: Kind =
     Kind { name: "nothing missing", picture: "null", sound: "anull", flashes: |_| true, beeps: |_| true };
+const LATE_SOUND: Kind = Kind { name: "late sound", sound: "atrim=start=2.9", beeps: |n| n >= 3, ..PLAIN };
+const GAP: Kind = Kind {
+    name: "a gap in the sound",
+    sound: "aselect='lt(t\\,2.9)+gte(t\\,4.9)'",
+    beeps: |n| !(3..5).contains(&n),
+    ..PLAIN
+};
+const SHORT_SOUND: Kind = Kind { name: "sound that ends", sound: "atrim=end=5", beeps: |n| n < 5, ..PLAIN };
+const LATE_PICTURE: Kind = Kind { name: "a late picture", picture: "trim=start=2.5", flashes: |n| n >= 3, ..PLAIN };
+const STILL: Kind = Kind {
+    name: "a still picture",
+    picture: "select='lt(t\\,2)+gte(t\\,5)'",
+    flashes: |n| !(2..5).contains(&n),
+    ..PLAIN
+};
+const SHORT_PICTURE: Kind = Kind { name: "a picture that ends", picture: "trim=end=5", flashes: |n| n < 5, ..PLAIN };
+
+const KINDS: [Kind; 7] = [PLAIN, LATE_SOUND, GAP, SHORT_SOUND, LATE_PICTURE, STILL, SHORT_PICTURE];
+
+/// Stretches with a gap's start in them, its end, all of it, and none, and
+/// one from before a late picture that ends before it.
+const SPANS: [(f64, f64); 5] = [(0.0, 3.0), (1.5, 6.0), (3.5, 7.0), (6.0, 8.0), (0.5, 2.0)];
+
 const MP4: ClipEncoding = ClipEncoding { codec: ClipCodec::H264, quality: ClipQuality::Proxy };
 const MOV: ClipEncoding = ClipEncoding { codec: ClipCodec::Prores, quality: ClipQuality::Proxy };
 
@@ -187,6 +210,27 @@ impl Made {
         let length: f64 = pieces.iter().map(|(_, start, end)| end - start).sum();
         let ends = self.frames.last().unwrap().0 + 1.0 / 30.0;
         assert!((ends - length).abs() < 0.02, "{what}: the last frame ends at {ends} of {length}");
+    }
+}
+
+/// "its picture and sound at their own times in its file" (core render.rs's
+/// module doc): pieces whose sound starts late or stops for a while, or whose
+/// picture does, or that have none of one, are in step and as long as asked,
+/// and so is what comes after them.
+#[test]
+fn an_edit_has_each_piece_in_step_whatever_its_file_lacks() {
+    let Some(files) = Files::new("gaps-edit") else { return };
+    let plain = files.source(&PLAIN, "plain.mp4", &[]).unwrap();
+    for ext in ["mp4", "mkv", "ts"] {
+        for kind in &KINDS {
+            let source = files.source(kind, &format!("source.{ext}"), &[]).unwrap();
+            let mut pieces = vec![(plain.as_path(), 1.0, 2.0)];
+            pieces.extend(SPANS.iter().map(|&(start, end)| (source.as_path(), start, end)));
+            pieces.push((&plain, 2.0, 3.0));
+            let held = |path| if path == plain.as_path() { &PLAIN } else { kind };
+            let kinds: Vec<_> = pieces.iter().map(|&(path, start, end)| (held(path), start, end)).collect();
+            files.render(&pieces).is(&format!("{}, .{ext}", kind.name), &kinds);
+        }
     }
 }
 
