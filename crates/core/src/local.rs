@@ -444,8 +444,23 @@ const LONGEST_LEAD: f64 = 1.0;
 /// its index again.
 static LEADS: LazyLock<Mutex<HashMap<PathBuf, (Version, f64)>>> = LazyLock::new(Default::default);
 
+/// Where to seek to in `path` to read it from `seconds` on: there, but in
+/// the first quarter second of a Flash video its start, what's before
+/// `seconds` then dropped. ffmpeg seeks a little earlier than it's asked
+/// where a picture has B-frames (3/23 s), and where that's before a Flash
+/// video's first keyframe, it goes to the second, seconds later.
+pub fn seek_to(path: &Path, seconds: f64) -> f64 {
+    let flash = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flv"));
+    if flash && seconds < 0.25 { 0.0 } else { seconds.max(0.0) }
+}
+
 /// ffmpeg's options for reading `path` from `seconds` into it, to go before
-/// its `-i`. ffmpeg counts them from the file's first timestamp, which for
+/// its `-i`. For its start there are none: ffmpeg seeks by the picture's
+/// keyframes, so a seek to 0 leaves out the sound before a picture that
+/// starts late, and in a Flash video everything before the second keyframe
+/// (`seek_to`).
+///
+/// ffmpeg counts the seconds from the file's first timestamp, which for
 /// most files is what the app calls 0. A VOD's section
 /// (`footage::is_footage`) has its 0 where it was cut and its first
 /// timestamp at the first sound or picture kept after that: milliseconds
@@ -453,8 +468,12 @@ static LEADS: LazyLock<Mutex<HashMap<PathBuf, (Version, f64)>>> = LazyLock::new(
 /// before its next keyframe. Every seek landed that much late. There ffmpeg
 /// is told that the seconds are the file's own.
 pub fn seek(path: &Path, seconds: f64) -> Vec<String> {
+    let section = crate::footage::is_footage(path);
+    if seconds <= 0.0 && !section {
+        return Vec::new();
+    }
     let mut options = vec!["-ss".to_string(), format!("{seconds:.6}")];
-    if crate::footage::is_footage(path) {
+    if section {
         options.extend(["-seek_timestamp".to_string(), "1".to_string()]);
     }
     options
@@ -751,13 +770,13 @@ pub fn frame(ffmpeg: &Path, path: &Path, time: f64, width: u32) -> Result<Vec<u8
     let time = time.max(0.0);
     // Some files are read from further back and the frames before `time`
     // dropped (a millisecond's leeway, for a time on a frame's own): see
-    // `read_back`.
+    // `read_back`. So is a Flash video near its start (`seek_to`).
     let back = read_back(path);
     // Any other from half a millisecond early, as a clip is cut
     // (`clips::cut`): rounded past a frame's own time, it gave the next one.
-    let seek = (time - if back > 0.0 { back } else { 0.0005 }).max(0.0);
+    let seek = seek_to(path, time - if back > 0.0 { back } else { 0.0005 });
     let mut filters = format!("scale={width}:-2");
-    if back > 0.0 && seek < time {
+    if seek < time - 1e-3 {
         filters = format!("trim=start={:.6},setpts=PTS-STARTPTS,{filters}", (time - seek - 1e-3).max(0.0));
     }
     let mut cmd = tools::command(ffmpeg);

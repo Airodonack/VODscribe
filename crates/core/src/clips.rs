@@ -338,18 +338,18 @@ pub fn cut(
     // Some files are read from further back (`local::read_from`, `local::lead`),
     // and what's before the cut dropped on the way out.
     let late = local::seeks_late(source);
-    let from = if late { local::read_from(ffmpeg, source, seek, end)? } else { (seek - local::lead(source)).max(0.0) };
+    let from = if late {
+        local::read_from(ffmpeg, source, seek, end)?
+    } else {
+        local::seek_to(source, seek - local::lead(source))
+    };
     let dir = out.parent().context("no folder for the clip")?;
     fs::create_dir_all(dir)?;
     let name = out.file_name().context("no file name for the clip")?.to_string_lossy();
     let part = dir.join(format!(".{name}.part"));
     let mut cmd = tools::command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
-    // Nor is there a seek to an MPEG-TS file's start: it would land on its
-    // first picture, past any sound before it.
-    if from > 0.0 || !late {
-        cmd.args(local::seek(source, from));
-    }
+    cmd.args(local::seek(source, from));
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
         .arg("-i")
         .arg(source);

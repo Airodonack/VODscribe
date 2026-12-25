@@ -1,5 +1,6 @@
 # vodscribe-core test cases
 
+- `gaps.rs`: clips and edits of files whose picture or sound starts late, ends early or stops for a while are in step and as long as asked.
 - `mpeg_ts.rs`: clips and edits made from `.ts` files have their picture and sound from the moment asked.
 - `open_gop.rs`: thumbnails, clips and edits from just before a keyframe, in a file with open GOPs, have the frames asked for.
 - `phrase-search.json`: phrase search cases, run by `db.rs`'s tests and by the website's port of the search.

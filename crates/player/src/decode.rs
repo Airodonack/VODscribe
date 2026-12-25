@@ -328,8 +328,8 @@ impl Video {
         // The leeway is half a frame, but outside MPEG-TS at most 8 ms: `fps`
         // is the average, and where frames come faster than that for a while,
         // half of one has whole frames in it that had ended by `from`.
-        let back = local::read_back(&self.path);
-        let seek = if back > 0.0 { (from - back).max(0.0) } else { from };
+        // A Flash video is so read near its start (`local::seek_to`).
+        let seek = local::seek_to(&self.path, from - local::read_back(&self.path));
         let filters = if seek < from {
             let back = from - seek;
             let leeway = if seeks_late(&self.path) { 0.5 / fps } else { (0.5 / fps).min(0.008) };

@@ -221,7 +221,7 @@ fn encode_pieces(
             }
             local::read_from(ffmpeg, source, p.start, p.end)?
         } else {
-            (p.start - READ_BEFORE).max(0.0)
+            local::seek_to(source, p.start - READ_BEFORE)
         };
         at.push((Some(inputs.len()), p.start - seek, p.end - seek));
         inputs.push(media);
@@ -249,13 +249,9 @@ fn encode_pieces(
     // any format and decoder ffmpeg has.
     let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
     let sources = files.len();
-    for ((source, seek), &late) in files.into_iter().zip(&late) {
+    for (source, seek) in files {
         tools::ffmpeg_allow_for(&mut cmd, &decoders, source);
-        // (No seek to an MPEG-TS file's start, as in `clips::cut`.)
-        if seek > 0.0 || !late {
-            cmd.args(local::seek(source, seek));
-        }
-        cmd.arg("-i").arg(source);
+        cmd.args(local::seek(source, seek)).arg("-i").arg(source);
     }
     // The chapters, from a metadata file of their own read as the last input
     // (a WAV keeps none).
