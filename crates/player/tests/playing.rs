@@ -367,9 +367,10 @@ fn two_files(dir: &TempDir) -> (PathBuf, PathBuf, Media) {
 
 /// A seek into a file not read yet, on a drive that takes its time to answer,
 /// comes back at once, and lands on the frame showing there once it's read
-/// (clock.rs `Player::seek`: "once its file is read if that hasn't been, which
-/// isn't waited for"). It's made on the app's main thread: waited for, it
-/// froze the window.
+/// (clock.rs `Player::seek`: "Its file not read yet, which isn't waited for, or
+/// not here, it goes where that would be at the usual frame rate, and lands on
+/// the frame once the file is read"). It's made on the app's main thread:
+/// waited for, it froze the window.
 #[test]
 fn a_seek_into_a_file_not_read_yet_does_not_wait_for_it() {
     let dir = TempDir::new("seek-unread");
@@ -397,10 +398,76 @@ fn a_seek_into_a_file_not_read_yet_does_not_wait_for_it() {
         let at = back.then(|| (player.time(), player.settling()));
         gate.open();
         assert!(back, "it waited for the file to be read");
-        assert_eq!(at, Some((asked, true)), "it's there, its frame to come");
+        assert_eq!(at, Some((3.0, true)), "it's there, its frame to come");
     });
     heard.until("the frame there", |p| p.shown().is_some_and(|t| (t - (3.0 + 1.0 / 60.0)).abs() < 1e-6));
     assert!((player.time() - (3.0 + 1.0 / 60.0)).abs() < 1e-6, "the time is the frame's: {}", player.time());
+}
+
+/// A seek to the end goes to where the last frame is at the usual 30 a second,
+/// whether the file there isn't read yet or its footage isn't here, and once it
+/// is, to the last frame, which shows: as with a file that's read (clock.rs
+/// `Player::seek`). Play there starts over (`Player::play`: "Sought to the end,
+/// it stands on the last frame (or waits for it)"), but waits where the
+/// footage isn't here, and plays the last frame once it is.
+#[test]
+fn a_seek_to_the_end_lands_on_the_last_frame_whatever_has_been_read() {
+    let dir = TempDir::new("seek-end");
+    let fake = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let (one, two, media) = two_files(&dir);
+    media.write(&two);
+    let whole = || Timeline::from_stretches(vec![stretch(&one, 0.0, 2.0, 0.0), stretch(&two, 2.0, 2.0, 0.0)]);
+    let part = || Timeline::from_stretches(vec![stretch(&one, 0.0, 2.0, 0.0), gap(2.0, 2.0)]);
+    let near = |time: f64, end: f64| (time - end).abs() < 1e-6;
+    let (usual, last) = (4.0 - 1.0 / 30.0, 4.0 - 1.0 / 60.0);
+    let opened = |timeline| {
+        let heard = Heard::new(Player::open(fake.path(), timeline).unwrap());
+        heard.player.set_waits_for_footage(true);
+        heard.until("the first frame", |p| p.shown() == Some(0.0));
+        heard
+    };
+    let lands = |heard: &Heard| {
+        heard.until("the last frame", |p| p.shown().is_some_and(|t| near(t, last)));
+        assert!(near(heard.player.time(), last), "the time is the frame's: {}", heard.player.time());
+    };
+    let starts_over = |heard: &Heard| {
+        heard.player.play();
+        assert!(heard.player.time() < 1.0, "Play goes on from {}", heard.player.time());
+        heard.until("the start", |p| p.shown().is_some_and(|t| t < 1.0));
+    };
+
+    // Not read yet, then read.
+    let heard = opened(whole());
+    let gate = Gate::new();
+    fake.holds_details(&gate);
+    heard.player.seek(9.0);
+    let at = heard.player.time();
+    gate.open();
+    assert!(near(at, usual), "not read yet: {at}");
+    lands(&heard);
+    heard.player.seek(1.0);
+    heard.player.seek(9.0);
+    assert!(near(heard.player.time(), last), "read: {}", heard.player.time());
+    lands(&heard);
+    starts_over(&heard);
+
+    // Not here yet, sought and left paused; it comes in.
+    let heard = opened(part());
+    heard.player.seek(9.0);
+    assert!(near(heard.player.time(), usual), "not here: {}", heard.player.time());
+    heard.player.set_timeline(whole());
+    lands(&heard);
+    starts_over(&heard);
+
+    // Played there: it waits, and ends once it's played.
+    let heard = opened(part());
+    heard.player.seek(9.0);
+    heard.player.play();
+    assert!(heard.player.waiting_for_footage(), "Play goes on from {}", heard.player.time());
+    assert!(near(heard.player.time(), usual), "it stands there: {}", heard.player.time());
+    heard.player.set_timeline(whole());
+    heard.ended();
+    assert!(heard.player.shown().is_some_and(|t| near(t, last)), "on the last frame: {:?}", heard.player.shown());
 }
 
 /// A file that couldn't be read (its drive waking) is read again a little

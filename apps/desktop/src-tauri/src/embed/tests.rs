@@ -205,6 +205,12 @@ mod takeover {
         app.invoke("player_seek", json!({ "time": time, "play": false })).unwrap()
     }
 
+    /// Where a VOD of `length` whole seconds has its last frame: a seek to its
+    /// end or past it goes there.
+    fn last_frame(length: f64) -> f64 {
+        (length * 30.0 - 1.0) / 30.0
+    }
+
     /// Whether the player, played from `time`, waits there for footage to come.
     fn waits_at(app: &TestApp, time: f64) -> bool {
         let status = app.invoke("player_seek", json!({ "time": time, "play": true })).unwrap();
@@ -581,7 +587,8 @@ mod takeover {
         assert!(!waits_at(&app, 5.0));
         assert!(waits_at(&app, 9.0), "the picture played without its sound");
         assert!(waits_at(&app, 15.0), "nothing appended at 0:15");
-        assert_eq!(seek(&app, 100.0)["time"].as_f64(), Some(20.0), "the VOD's length");
+        assert_eq!(seek(&app, 100.0)["time"].as_f64(), Some(last_frame(20.0)), "the VOD's end");
+        assert!(waits_at(&app, 20.0), "nothing appended at its end");
         // Both to the end: it plays to the end, waiting nowhere.
         feeds(&app, token, PICTURE, &picture(64), (10.0, 20.0));
         feeds(&app, token, SOUND, &sound(), (8.0, 20.0));
@@ -630,7 +637,7 @@ mod takeover {
         shows(&app, 30, 64);
         append(&app, token, Append::media(PICTURE, &[(150.0, 1e300)], b" ")).unwrap();
         let end = seek(&app, 1000.0);
-        assert_eq!(end["time"].as_f64(), Some(160.0), "the VOD reaches past a minute after its end");
+        assert_eq!(end["time"].as_f64(), Some(last_frame(160.0)), "the VOD reaches past a minute after its end");
         // Times of no length, or backwards, are no times: a buffer's first media naming only those is kept nowhere.
         let other = (4, PICTURE.1);
         append(&app, token, Append::init(other, &picture(64))).unwrap();

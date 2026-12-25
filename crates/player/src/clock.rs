@@ -82,9 +82,10 @@ struct State {
     /// nothing to show there: until it does, the time stands and the sound
     /// waits, so picture and sound start together.
     ready: bool,
-    /// This epoch is a seek into a file not read yet: where its frames are
-    /// isn't known, so the time is as asked till it is (`Inner::land`).
-    unread: bool,
+    /// What the last seek asked for, where the file there isn't read yet or
+    /// its footage isn't here, until the picture is ready: where its frames
+    /// are isn't known, so it lands once that is (`Inner::land`).
+    asked: Option<f64>,
 }
 
 impl State {
@@ -111,7 +112,6 @@ impl State {
         self.at = at;
         self.epoch += 1;
         self.ready = false;
-        self.unread = false;
         self.resume();
     }
 
@@ -358,24 +358,27 @@ impl Inner {
         self.sources.lock().unwrap().get(&path)?.info.as_ref()?.picture
     }
 
-    /// Epoch `epoch` began at a time in a file not read yet (`State::unread`),
-    /// which has been now: it starts over from the frame showing there, if
-    /// that's not where it is. Whether it does.
+    /// Epoch `epoch` began where a seek went before the file there was read
+    /// (`State::asked`), which has been now: it starts over from the frame
+    /// showing at the time asked, if that's not where it is. Whether it does.
     fn land(&self, epoch: u64) -> bool {
         let s = self.state.lock().unwrap();
-        if s.epoch != epoch || !s.unread {
-            return false;
-        }
-        let asked = s.at;
+        let Some(asked) = s.asked.filter(|_| s.epoch == epoch) else { return false };
         drop(s);
         let time = self.snap(asked);
         let mut s = self.state.lock().unwrap();
-        if s.epoch != epoch || time == asked {
+        if s.epoch != epoch || time == s.at {
             return false;
         }
         s.restart(time);
         self.wake.notify_all();
         true
+    }
+
+    /// Whether `time` is where the footage isn't here, and is waited for.
+    fn waits_at(&self, time: f64) -> bool {
+        self.waits_for_footage.load(Ordering::Acquire)
+            && self.timeline.lock().unwrap().at(time).is_some_and(|stretch| stretch.source.is_none())
     }
 
     /// Where a seek to `time` lands (`Player::snap`).
@@ -459,7 +462,7 @@ impl Player {
                 output: false,
                 speed: 1.0,
                 ready: false,
-                unread: false,
+                asked: None,
             }),
             wake: Condvar::new(),
             frame: Mutex::new(None),
@@ -513,6 +516,7 @@ impl Player {
         // Nothing left to play (its last piece taken out): paused.
         if duration <= 0.0 && s.playing {
             s.at = 0.0;
+            s.asked = None;
             s.playing = false;
             s.sound = None;
         }
@@ -586,10 +590,12 @@ impl Player {
             return;
         }
         s.playing = true;
-        // Sought to the end, it stands on the last frame.
-        if s.ended || s.at >= last_frame(duration, fps) - 1e-6 {
+        // Sought to the end, it stands on the last frame (or waits for it).
+        let at_end = s.asked.unwrap_or(s.at) >= last_frame(duration, fps) - 1e-6;
+        if s.ended || at_end && !self.inner.waits_at(s.at) {
             // From the start again: the decoders start over.
             s.ended = false;
+            s.asked = None;
             s.restart(0.0);
         } else {
             s.resume();
@@ -621,16 +627,17 @@ impl Player {
         self.inner.snap(time)
     }
 
-    /// Goes to the frame showing at `time`: at once, or once its file is read
-    /// if that hasn't been, which isn't waited for.
+    /// Goes to the frame showing at `time`. Its file not read yet, which isn't
+    /// waited for, or not here, it goes where that would be at the usual
+    /// frame rate, and lands on the frame once the file is read.
     pub fn seek(&self, time: f64) {
-        let file = self.inner.file_at(time);
-        let unread = file.is_some_and(|path| !self.inner.sources.lock().unwrap().contains_key(&path));
-        let time = if unread { time.clamp(0.0, self.duration()) } else { self.snap(time) };
+        let known = self.inner.picture_at(time).is_some();
+        let asked = time.clamp(0.0, self.duration());
+        let time = self.snap(time);
         let mut s = self.inner.state.lock().unwrap();
         s.ended = false;
         s.restart(time);
-        s.unread = unread;
+        s.asked = (!known).then_some(asked);
         self.inner.wake.notify_all();
     }
 
@@ -713,14 +720,8 @@ impl Player {
 
     /// Whether the time stands where it is for footage not here yet.
     pub fn waiting_for_footage(&self) -> bool {
-        if !self.inner.waits_for_footage.load(Ordering::Acquire) {
-            return false;
-        }
         let s = self.inner.state.lock().unwrap();
-        let time = s.time(self.inner.duration());
-        let playing = s.playing;
-        drop(s);
-        playing && self.inner.timeline.lock().unwrap().at(time).is_some_and(|stretch| stretch.source.is_none())
+        s.playing && self.inner.waits_at(s.time(self.inner.duration()))
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -1006,6 +1007,7 @@ fn mark_ready(inner: &Inner, epoch: u64, frame: bool) {
         return;
     }
     s.ready = true;
+    s.asked = None;
     let by_clock = s.sound.is_none();
     if by_clock {
         s.since = Instant::now();
