@@ -234,6 +234,23 @@ fn an_edit_has_each_piece_in_step_whatever_its_file_lacks() {
     }
 }
 
+/// "they start and end on the exact frame asked for" (core clips.rs's module
+/// doc), with a picture from their start and their sound in step, in an MP4
+/// and in a MOV, whose sound has no times of its own (`cut`).
+#[test]
+fn a_clip_is_in_step_whatever_its_file_lacks() {
+    let Some(files) = Files::new("gaps-clip") else { return };
+    for (ext, kinds, encoding) in [("mp4", &KINDS[..], MP4), ("ts", &KINDS[..], MP4), ("mp4", &KINDS[1..3], MOV)] {
+        for kind in kinds {
+            let source = files.source(kind, &format!("source.{ext}"), &[]).unwrap();
+            for (start, end) in SPANS {
+                let what = format!("{}, .{ext}, {start} to {end}, {:?}", kind.name, encoding.codec);
+                files.cut(&source, (start, end), encoding).holds(&what, &[(kind, start, end)]);
+            }
+        }
+    }
+}
+
 /// The start of a Flash video whose frames are out of order (B-frames),
 /// where ffmpeg's seeks land a keyframe late (core local.rs, `seek_to`): a
 /// clip and an edit have it, and a still shows it.
@@ -251,6 +268,23 @@ fn a_flash_videos_first_seconds_are_there() {
     assert_eq!(Made::read(&still).flashes(), [(0.0, 0)], "the still at 0 is another moment's");
 }
 
+/// "they start and end on the exact frame asked for" (core clips.rs's module
+/// doc): no frame too many where a file's times are rounded (Matroska's, to
+/// the millisecond), and none too few where they're a little late (a .ts
+/// file's).
+#[test]
+fn a_clip_has_as_many_frames_as_asked() {
+    let Some(files) = Files::new("gaps-frames") else { return };
+    for ext in ["mp4", "mkv", "ts", "flv"] {
+        let source = files.source(&PLAIN, &format!("source.{ext}"), &[]).unwrap();
+        for frame in [30, 31, 32, 47, 58, 61] {
+            let (start, end) = (f64::from(frame) / 30.0, f64::from(frame + 40) / 30.0);
+            let made = files.cut(&source, (start, end), MP4);
+            assert_eq!(made.frames.len(), 40, ".{ext}, from frame {frame}");
+        }
+    }
+}
+
 /// An edit of forty pieces, "made in parts, which are joined" (core
 /// render.rs, `AT_ONCE`), is as one of a few: each piece in step, to the last.
 #[test]
@@ -266,5 +300,20 @@ fn forty_pieces_are_as_long_as_they_say_together() {
         let made = files.render(&pieces);
         let kinds: Vec<_> = pieces.iter().map(|&(_, start, end)| (&PLAIN, start, end)).collect();
         made.is(&format!("forty pieces of {length} s"), &kinds);
+    }
+}
+
+/// "Refused where the file has nothing at all" (core clips.rs, `cut`), and
+/// nothing is left of it.
+#[test]
+fn a_clip_of_nothing_is_refused() {
+    let Some(files) = Files::new("gaps-nothing") else { return };
+    for ext in ["mp4", "ts", "flv"] {
+        let source = files.source(&PLAIN, &format!("source.{ext}"), &[]).unwrap();
+        let out = files.0.join("nothing.mp4");
+        let made = cut(ffmpeg(), &source, &out, (12.0, 14.0), false, MP4, &AtomicBool::new(false), |_| {});
+        let error = format!("{:#}", made.expect_err("made of nothing"));
+        assert!(error.starts_with("There's nothing to see or hear at 0:12 in "), ".{ext}: {error}");
+        assert!(!out.exists(), ".{ext}");
     }
 }

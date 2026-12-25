@@ -246,8 +246,9 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Removed VODs' pieces drag out too. A piece whose VOD was removed from the library couldn't be pulled off the editor's timeline.
   - Trims stay right during a removal. While a VOD was being removed with its video, trimming an edit's piece of it could leave the wrong moments.
   - Clips from .ts files keep their picture. A clip or edit made from one could have no picture at first, or none at all.
-  - Empty clips are no longer made. A clip or edit from a gap in a .ts recording says there's nothing there.
+  - Empty clips are no longer made. A clip of a stretch where its file has nothing, or an edit from a gap in a .ts recording, says so.
   - Clips of encrypted streams work. On sites that serve such streams, a clip or an edit of a VOD never got its video.
+  - Clips start and end exactly. One could start black where the picture stood still, lose its last frame from a .ts file, or have one too many from fetched video.
   - Flash videos keep their first seconds. A clip or edit from the start of an .flv could begin up to two seconds late, or be empty.
   - Edits stay in step throughout. Where a piece's sound or picture started late, ended early or had a part missing, its sound came early, or the render failed.
   - Long edits render on Windows. One of more than about thirty pieces failed at once.

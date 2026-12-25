@@ -313,9 +313,19 @@ pub fn selector(height: u32) -> String {
     choices.iter().map(|c| crate::playable::with_web(c)).collect::<Vec<_>>().join("/")
 }
 
+/// Sound that comes sooner than this after a clip's start is taken as it
+/// comes, as the player takes it (audio.rs, `LEAST_SILENCE`).
+const LATE_SOUND: f64 = 0.1;
+
 /// Cuts `start`..`end` seconds of `source` into `out` (replacing it, only
 /// once the new one is whole), reporting progress from 0 to 1. Sound alone
 /// (`audio_only`, and cover art is left out) makes an M4A or a WAV.
+///
+/// A start between two of the file's frames is moved on to the second, and
+/// the end by as much, so the clip has as many frames as asked and starts
+/// with one. Where the picture stands still, or hasn't begun, the clip is
+/// made as an edit of one piece is, which holds the frame showing. Refused
+/// where the file has nothing at all.
 #[allow(clippy::too_many_arguments)]
 pub fn cut(
     ffmpeg: &Path,
@@ -334,15 +344,47 @@ pub fn cut(
     // Cuts are at frames' times: half a millisecond early, so neither rounding
     // nor a container's time base puts the first frame before the seek point
     // (and drops it). That's under half a frame up to 1000 fps.
-    let seek = (start - 0.0005).max(0.0);
+    const EARLY: f64 = 0.0005;
     // Some files are read from further back (`local::read_from`, `local::lead`),
     // and what's before the cut dropped on the way out.
     let late = local::seeks_late(source);
-    let from = if late {
+    let mut seek = (start - EARLY).max(0.0);
+    let mut from = if late {
         local::read_from(ffmpeg, source, seek, end)?
     } else {
         local::seek_to(source, seek - local::lead(source))
     };
+    let look = |from: f64| first_comes(ffmpeg, source, from, (seek - from, seek - from + length), audio_only);
+    let mut comes = look(from)?;
+    // With nothing there at once, the file's picture may not have begun, and
+    // then the sound before it wasn't read (`local::or_start`).
+    let at_once =
+        |c: Comes| (if audio_only { c.sound } else { c.picture }).is_some_and(|at| at < crate::render::A_FRAME);
+    if comes.is_some_and(|c| !at_once(c)) {
+        let earlier = local::or_start(ffmpeg, source, from);
+        if earlier < from {
+            from = earlier;
+            comes = look(from)?;
+        }
+    }
+    if comes.is_some_and(|c| c.picture.is_none() && c.sound.is_none()) {
+        bail!("There's nothing to see or hear at {} in {}.", stamp(start + 0.001), tools::shown(source));
+    }
+    if let Some(comes) = comes.filter(|_| !audio_only) {
+        // (On from `from`, where it's read from still: a seek near a file's
+        // start may land elsewhere, `local::seek_to`.)
+        match comes.picture {
+            Some(at) if at < crate::render::A_FRAME => seek += if at > 4.0 * EARLY { at - EARLY } else { 0.0 },
+            _ => {
+                let piece = crate::render::Piece { source: Some(source.into()), start, end };
+                let made = crate::render::render(ffmpeg, &[piece], None, &[], encoding, out, cancel, progress)?;
+                if made != out {
+                    fs::rename(made, out)?;
+                }
+                return Ok(());
+            }
+        }
+    }
     let dir = out.parent().context("no folder for the clip")?;
     fs::create_dir_all(dir)?;
     let name = out.file_name().context("no file name for the clip")?.to_string_lossy();
@@ -357,11 +399,27 @@ pub fn cut(
         cmd.args(["-ss", &format!("{:.6}", seek - from)]);
     }
     cmd.args(["-t", &format!("{length:.6}")]);
+    // Ended at its time in the file, as its picture is: `-t` counts from the
+    // first of it.
+    let end = seek - from + length;
+    let mut sound = format!("atrim=end={end:.6}");
+    if encoding.format() == ClipFormat::Mov {
+        // PCM has no times of its own, so where sound is missing, silence is
+        // put in, or all after it would come early. (Silence before the first
+        // is asked for only where there's some: a file whose sound changes
+        // format partway would have it again there.)
+        let starts = if comes.and_then(|c| c.sound).is_some_and(|at| at > LATE_SOUND) { ":first_pts=0" } else { "" };
+        sound.push_str(&format!(",aresample=async=1{starts}"));
+    }
+    cmd.args(["-af", &sound]);
     if audio_only {
         cmd.args(["-map", local::SOUND, "-vn"]);
     } else {
         cmd.args(["-map", "0:v:0", "-map", local::SOUND]);
-        cmd.args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]);
+        // Ended at its time in the file: `-t` counts from the first frame, and
+        // where times are rounded (Matroska's, to the millisecond) the frame
+        // after the last can come within that.
+        cmd.args(["-vf", &format!("trim=end={end:.6},scale=trunc(iw/2)*2:trunc(ih/2)*2")]);
     }
     cmd.args(output_args(encoding, !audio_only));
     cmd.args(["-progress", "pipe:1", "-y"]);
@@ -383,6 +441,51 @@ pub fn delete_left(dir: &Path, next: i64) {
             let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+/// When the first picture and the first sound of a stretch come, in seconds
+/// from its start: None for one it doesn't have.
+#[derive(Debug, Clone, Copy)]
+struct Comes {
+    picture: Option<f64>,
+    sound: Option<f64>,
+}
+
+/// Looks for the first picture and the first sound (that alone, for
+/// `audio_only`) of `source`, read `from`, between `start` and `end` seconds
+/// on from there. None where ffmpeg fails: it says why as it makes the clip.
+fn first_comes(
+    ffmpeg: &Path,
+    source: &Path,
+    from: f64,
+    (start, end): (f64, f64),
+    audio_only: bool,
+) -> Result<Option<Comes>> {
+    let mut cmd = tools::command(ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin"]);
+    crate::audio::say_times(&mut cmd);
+    cmd.args(local::seek(source, from));
+    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
+        .arg("-i")
+        .arg(source);
+    // Each says its time as it comes, the picture as an error and the sound
+    // as a fatal one, to tell them apart (as with `audio::SAY_TIMES`), and
+    // ends an output of its own.
+    let within = format!("start={start:.6}:end={end:.6}");
+    if !audio_only {
+        cmd.args(["-map", "0:v:0", "-vf", &format!("trim={within},select='1+0*print(t,16)'")]);
+        cmd.args(["-frames:v", "1", "-f", "null", "-"]);
+    }
+    cmd.args(["-map", if audio_only { "0:a:0" } else { local::SOUND }]);
+    cmd.args(["-af", &format!("atrim={within},aselect='1+0*print(t,8)'"), "-frames:a", "1", "-f", "null", "-"]);
+    let out = tools::output(cmd.stdin(Stdio::null())).context("run ffmpeg")?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    let first = |level: &str| {
+        let at = said.lines().find_map(|l| l.split_once(level)?.1.trim().parse::<f64>().ok())?;
+        Some((at - start).max(0.0))
+    };
+    let comes = Comes { picture: first("[error] ").filter(|_| !audio_only), sound: first("[fatal] ") };
+    Ok(out.status.success().then_some(comes))
 }
 
 /// Copies `source`'s picture and sound, `length` seconds, into an MP4 at

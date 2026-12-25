@@ -1,7 +1,7 @@
 //! A fake ffmpeg that answers as ffmpeg does to what the app asks of it:
 //! a file's details (`local::probe`), a cut or a render (`clips::cut`,
 //! `render`, through `tools::encode`, its progress included), a still
-//! frame, a thumbnail. It reads and writes fake media files (`Media`):
+//! frame, a thumbnail, when a stretch's picture and sound come. It reads and writes fake media files (`Media`):
 //! a cut of `-ss` 10 and `-t` 10 from a 60-second file is a 10-second file
 //! that says it's 10 s on of that one. It fails as ffmpeg does where the
 //! app could meet it: a file that isn't there or isn't media, a stream map
@@ -315,6 +315,19 @@ fn answer(run: &mut Run, plan: &Plan) -> i32 {
     }
     let picture = !run.has("-vn") && wants("v") && first.video.is_some();
     let sound = wants("a") && first.audio.is_some();
+
+    // Asked when a stretch's first picture and first sound come
+    // (`clips::cut`): with its start, as a fake file has both to its end.
+    let looks = args.iter().any(|a| a.contains("print(t,"));
+    let asked = args.iter().filter(|_| looks).find_map(|a| a.split_once("trim=start=")?.1.split(':').next());
+    if let Some(start) = asked.and_then(|start| start.parse::<f64>().ok()) {
+        for (there, level) in [(picture, "error"), (sound, "fatal")] {
+            if there && inputs[0].seek + start < first.duration {
+                run.err(&format!("[Eval @ 0x55d0c8a0] [{level}] {start:.6}\n"));
+            }
+        }
+        return 0;
+    }
 
     // Decoded, for the player (decode.rs) and the storyboards.
     let to_pipe = last == "pipe:1";

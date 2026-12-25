@@ -328,10 +328,12 @@ fn a_clip_where_a_ts_file_has_nothing_says_so() {
         assert!(made.unwrap_err().to_string().starts_with(&nothing));
         assert!(!clip.exists() && !edit.exists());
     }
-    // One that starts in the pause and goes on past it has what's after it.
+    // One that starts in the pause and goes on past it has what's after it,
+    // at its own time: what showed before the pause is held until then.
     let made = files.cut(&ts, 60.0, (18.0, 23.0));
-    let right = |said: Option<f64>| said.is_some_and(|said| (said - 16.0).abs() < 0.1);
-    assert!(right(made.seen(1.0)) && right(made.heard(1.0)), "{:?}, {:?}", made.seen(1.0), made.heard(1.0));
+    let near = |said: Option<f64>, moment: f64| said.is_some_and(|said| (said - moment).abs() < 0.1);
+    assert!(near(made.seen(3.0), 16.0) && near(made.heard(3.0), 16.0), "{:?}, {:?}", made.seen(3.0), made.heard(3.0));
+    assert!(near(made.seen(1.0), 15.0) && made.heard(1.0).is_none(), "{:?}, {:?}", made.seen(1.0), made.heard(1.0));
 }
 
 /// Where the picture has no keyframe yet after a jump, or doesn't jump with

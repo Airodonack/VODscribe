@@ -720,6 +720,19 @@ fn a_cut_that_ends_before_it_starts_is_refused() {
     assert!(!out.exists() && cuts.left_in_clips().is_empty());
 }
 
+/// "Refused where the file has nothing at all" (core clips.rs, `cut`), as
+/// after a download that ended early: nothing is made.
+#[test]
+fn a_cut_past_the_files_end_is_refused() {
+    let cuts = Cuts::new("cut-nothing");
+    let out = cuts.out("clip.mp4");
+    for audio_only in [false, true] {
+        let err = cuts.cut_with(&out, (70.0, 80.0), audio_only, ClipEncoding::default()).0.unwrap_err();
+        assert!(format!("{err:#}").starts_with("There's nothing to see or hear at 1:10 in "), "{err:#}");
+    }
+    assert!(cuts.left_in_clips().is_empty(), "{:?}", cuts.left_in_clips());
+}
+
 /// "Copies `source`'s picture and sound ... into an MP4 at `out` as they are
 /// (nothing encoded again ...)" (core clips.rs, `remux`). It is the kept
 /// video's (desktop videos.rs), not a clip's, so it may belong with the
