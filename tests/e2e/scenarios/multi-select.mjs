@@ -383,9 +383,13 @@ export default {
     await until("both clips gone", async () => (await shown()).length === 0, 10_000);
     await app.key("z", { cmd: true });
     await until("both clips back, at one undo", async () => (await shown()).length === 2, 10_000);
-    const toast = await app.js(`return document.querySelector(".toast .message")?.textContent ?? ""`);
-    ctx.log(`one undo: "${toast}"`);
-    if (!/Clips deleted/.test(toast)) throw new Error(`the undo says "${toast}"`);
+    // (The clips are back a moment before the undo's message is there: until
+    // then it's the deletion's, "2 clips deleted".)
+    const toast = () => app.js(`return document.querySelector(".toast .message")?.textContent ?? ""`);
+    await until("the undo's message", async () => /Clips deleted/.test(await toast()), 10_000).catch(async (e) => {
+      throw new Error(`${e.message}: it says "${await toast()}"`);
+    });
+    ctx.log(`one undo: "${await toast()}"`);
     // Undo makes them again under new ids (an id is never given twice): from
     // here on, the pills are the clips brought back, each of the same stretch.
     const again = await shown();
