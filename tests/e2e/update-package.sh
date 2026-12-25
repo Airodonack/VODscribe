@@ -33,7 +33,15 @@ case "$new" in
     # As Fedora Workstation is installed: GStreamer's H.264 plugin over a stub
     # of the decoder, which Cisco's repository has.
     dnf install -y -q --disablerepo=fedora-cisco-openh264 noopenh264 gstreamer1-plugin-openh264 >/dev/null
-    dnf install -y -q --setopt=install_weak_deps=False "$old" >/dev/null
+    # Cisco's repository is left out without a word when it can't be reached,
+    # and then "none of the providers can be installed": tried again. (The
+    # update below isn't: it fetches nothing.)
+    for wait in 20 60 0; do
+      dnf install -y -q --setopt=install_weak_deps=False "$old" >/dev/null && break
+      [ "$wait" != 0 ] || exit 1
+      echo "the last release wasn't installed; tried again in $wait s" >&2
+      sleep "$wait"
+    done
     echo "installed: $(rpm -q vodscribe)"
     rpm -U "$new"
     want=$(rpm -qp --qf '%{VERSION}' "$new")
