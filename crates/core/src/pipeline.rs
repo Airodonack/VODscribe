@@ -148,6 +148,10 @@ pub fn audio_for(
 ) -> Result<Source> {
     // Lines it would cut through are transcribed again whole.
     let asked = (stretch.start, stretch.end);
+    // Only a request for all of the VOD as asked has its turn at the video's
+    // file, which Play's download writes too (worker.rs `next_job`): one
+    // that's widened to all of it here downloads its sound alone.
+    let whole = stretch.is_whole();
     let stretch = &db.snap_stretch(stretch.id)?;
     if (stretch.start, stretch.end) != asked {
         // A section downloaded before is of the stretch as it was.
@@ -193,7 +197,6 @@ pub fn audio_for(
             }
         }
     }
-    let whole = stretch.is_whole();
     let path = download(db, vod, tools, paths, video.filter(|_| whole), cancel, report)?;
     Ok(Source::Whole { path, downloaded: true })
 }

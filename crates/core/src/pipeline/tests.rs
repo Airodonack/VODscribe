@@ -1706,6 +1706,23 @@ fn a_stretch_whose_section_fails_never_downloads_the_video() {
     assert_eq!(lib.db.media_path(vod.id).unwrap(), None);
 }
 
+/// Nor does one to the VOD's end that a line widens to all of the VOD: it
+/// began without its turn at the video's file, which Play's download may be
+/// writing (pipeline.rs `audio_for`: "one that's widened to all of it here
+/// downloads its sound alone").
+#[test]
+fn a_stretch_widened_to_all_of_its_vod_never_downloads_the_video() {
+    let mut site = Site::new();
+    let vod = site.vod("rumble", "v1");
+    site.lib.db.insert_segments(vod.id, &[line("Said from the start.", 0.0, 5.0)]).unwrap();
+    let playable = Playable::default();
+    let (found, _) = site.find(&vod, 3.0, None, Some(&playable));
+    let sound = site.lib.paths.source_audio(vod.id, "m4a");
+    assert_eq!(found.unwrap(), Source::Whole { path: sound, downloaded: true });
+    assert_eq!(site.lib.db.media_path(vod.id).unwrap(), None);
+    assert_eq!(names(&site.lib.paths.media()), Vec::<String>::new(), "written where Play's download writes");
+}
+
 /// A stretch of the Twitch test VOD (67 s long) downloads as a section
 /// of its own, sound alone, its 0 at the stretch's start. `VODSCRIBE_BIN`
 /// is a folder with yt-dlp (and ffmpeg, or one on PATH).
