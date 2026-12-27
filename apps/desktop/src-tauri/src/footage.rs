@@ -407,7 +407,8 @@ impl Footage {
         let end = Instant::now() + LET_GO_WITHIN;
         loop {
             // Each time round: an edit that's open asks again as its download stops.
-            self.stop(|_| true);
+            // (Each keeps its place: what's stopped here is still wanted.)
+            let _ = self.stop(|_| true);
             match self.fetching.try_lock() {
                 Ok(held) => return Some(held),
                 Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
@@ -554,21 +555,46 @@ impl Footage {
 
     /// Stops fetching VOD `vod_id`'s footage (it's being removed): what's
     /// waiting, and the download under way. A stretch with some of `used` in
-    /// it (seconds of the VOD that other clips still play) carries on.
-    pub(crate) fn stop_vod(&self, vod_id: i64, used: &[(f64, f64)]) {
-        self.stop(|&(v, from, to)| v == vod_id && !used.iter().any(|&(start, end)| start < to && end > from));
+    /// it (seconds of the VOD that other clips still play) carries on. The
+    /// edits with none left to come and one that failed before: their places
+    /// go, as when their last is over (`over`).
+    pub(crate) fn stop_vod(&self, vod_id: i64, used: &[(f64, f64)]) -> Vec<i64> {
+        let stopped =
+            self.stop(|&(v, from, to)| v == vod_id && !used.iter().any(|&(start, end)| start < to && end > from));
+        self.done_with(&self.askers.lock().unwrap(), stopped)
     }
 
     /// Stops fetching the stretches `stops` finds: what's waiting, and the
-    /// download under way.
-    fn stop(&self, stops: impl Fn(&Ask) -> bool) {
+    /// download under way. Each with the edits it was asked for.
+    fn stop(&self, stops: impl Fn(&Ask) -> bool) -> Vec<(Ask, i64)> {
         self.waiting.lock().unwrap().retain(|ask| !stops(ask));
-        self.askers.lock().unwrap().retain(|(ask, _)| !stops(ask));
+        let stopped = {
+            let mut askers = self.askers.lock().unwrap();
+            let (stopped, others) = askers.drain(..).partition(|(ask, _)| stops(ask));
+            *askers = others;
+            stopped
+        };
         if let Some((ask, stop)) = &*self.current.lock().unwrap()
             && stops(ask)
         {
             stop.store(true, Ordering::Relaxed);
         }
+        stopped
+    }
+
+    /// Of the edits of `over`, asks that are over, those that wait for none
+    /// of `askers` and had one that failed: they're no longer noted as such.
+    fn done_with(&self, askers: &[(Ask, i64)], over: Vec<(Ask, i64)>) -> Vec<i64> {
+        let mut with_failed = self.failed.lock().unwrap();
+        let mut done = Vec::new();
+        for (_, edit) in over {
+            let more = askers.iter().any(|&(_, e)| e == edit);
+            if !more && let Some(at) = with_failed.iter().position(|&e| e == edit) {
+                with_failed.swap_remove(at);
+                done.push(edit);
+            }
+        }
+        done
     }
 
     /// The footage of `start`..`end` of VOD `vod_id` in the section
@@ -667,22 +693,16 @@ impl Footage {
         }
         let (theirs, others): (Vec<_>, Vec<_>) = askers.drain(..).partition(|(a, _)| *a == ask);
         *askers = others;
-        let mut with_failed = self.failed.lock().unwrap();
-        let mut done = Vec::new();
         if failed {
             self.refused.lock().unwrap().extend(&theirs);
-        }
-        for (_, edit) in theirs {
-            if failed && !with_failed.contains(&edit) {
-                with_failed.push(edit);
-            }
-            let more = askers.iter().any(|&(_, e)| e == edit);
-            if !more && let Some(at) = with_failed.iter().position(|&e| e == edit) {
-                with_failed.swap_remove(at);
-                done.push(edit);
+            let mut with_failed = self.failed.lock().unwrap();
+            for &(_, edit) in &theirs {
+                if !with_failed.contains(&edit) {
+                    with_failed.push(edit);
+                }
             }
         }
-        done
+        self.done_with(&askers, theirs)
     }
 
     /// Fetches the footage of each of `stretches` that edit `edit` lacks,

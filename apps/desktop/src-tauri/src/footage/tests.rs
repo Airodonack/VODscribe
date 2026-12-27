@@ -1268,6 +1268,29 @@ fn an_edit_with_a_failed_fetch_loses_its_place_once_the_rest_are_in() {
     assert!(!app.db().is_asked(Queue::Footage, edit).unwrap(), "asked for again at the next start");
 }
 
+/// So does it where the rest is no longer to come, its VOD removed (footage.rs
+/// `Footage::stop_vod`: "The edits with none left to come and one that failed
+/// before: their places go").
+#[test]
+fn an_edit_with_a_failed_fetch_loses_its_place_as_the_rest_is_removed() {
+    let app = TestApp::new();
+    app.with_screen();
+    let refused = a_site_vod(&app);
+    let other = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    app.yt_dlp.refuses(&refused.info.url);
+    let begun = Gate::new();
+    app.yt_dlp.holds(&begun);
+    let edit = app.edit_of(&[(refused.id, 10.0, 20.0), (other.id, 10.0, 20.0)]);
+    open_edit(&app, edit);
+    begun.reached();
+    assert!(app.db().is_asked(Queue::Footage, edit).unwrap(), "its place gone with one still downloading");
+    let gone = json!({ "id": other.id, "deleteVideo": true, "anyway": true });
+    app.invoke("delete_vod", gone).unwrap();
+    let asked = app.db().is_asked(Queue::Footage, edit).unwrap();
+    begun.open();
+    assert!(!asked, "what failed is asked for again at the next start");
+}
+
 /// An edit that needs footage already waiting for another edit has a place
 /// of its own: the other edit deleted, then a quit, it's still fetched at
 /// the next start (footage.rs `Footage::ask`: "whether any was new: not

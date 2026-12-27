@@ -534,8 +534,14 @@ pub(crate) async fn delete_vod(
     // asks for what it lacks again when it's opened.
     let used =
         if delete_video { Vec::new() } else { stretches_used(&state.db.lock().unwrap(), id).unwrap_or_default() };
-    state.footage.stop_vod(id, &used);
-    state.clips.stop_vod(&state.db.lock().unwrap(), id);
+    let done = state.footage.stop_vod(id, &used);
+    {
+        let db = state.db.lock().unwrap();
+        for edit in done {
+            let _ = db.forget_asked(Queue::Footage, edit);
+        }
+        state.clips.stop_vod(&db, id);
+    }
     #[cfg(test)]
     crate::testkit::removes(&app);
     let removed = (|| {
