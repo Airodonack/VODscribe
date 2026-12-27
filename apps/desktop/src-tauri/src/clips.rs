@@ -24,7 +24,8 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 use vodscribe_core::asked::Queue;
-use vodscribe_core::db::{Clip, ClipBar, ClipStatus, Db, Mark, MarkDoc};
+use vodscribe_core::db::{Clip, ClipBar, ClipStatus, Db, Mark, MarkDoc, Vod};
+use vodscribe_core::edits::Before;
 use vodscribe_core::footage::Source;
 use vodscribe_core::settings::{ClipEncoding, ClipFormat, ClipQuality, Settings};
 use vodscribe_core::{clips, gone, tools};
@@ -1819,7 +1820,7 @@ pub(crate) async fn show_clip(app: AppHandle, state: State<'_, AppState>, id: i6
             });
         }
         let format = Settings::load(&state.paths.settings()).clip_encoding().format();
-        let name = as_file(&drag_name(&db, format, id), &path);
+        let name = as_file(&shown_name(&db, format, id), &path);
         let shown = handed_out(&state.paths, id, &path, &name);
         hand_out(&db, &state.paths, id, &shown).map_err(err)?;
         shown
@@ -2323,6 +2324,29 @@ pub(crate) fn drag_name(db: &Db, format: vodscribe_core::settings::ClipFormat, i
         }))
     };
     named().ok().flatten().unwrap_or_else(|| format!("Clip.{}", clips::extension(false, format)))
+}
+
+/// The name clip `id`'s file is shown by: `drag_name`, but the file from
+/// before a change goes by what it holds (`Db::made_before`). By the clip's
+/// new range it would be taken for what it isn't, and have that name when the
+/// clip is made again.
+fn shown_name(db: &Db, format: vodscribe_core::settings::ClipFormat, id: i64) -> String {
+    let before = || -> Result<Option<String>> {
+        Ok(match db.made_before(id)? {
+            Some(Before::Title(title)) if !title.is_empty() => {
+                Some(format!("{}.{}", clips::safe_name(&title), clips::extension(false, format)))
+            }
+            Some(Before::Range(vod_id, start, end)) => match db.vod(vod_id)? {
+                Some(Vod { info, audio_only, .. }) => {
+                    let day = db.stream_day(&info)?;
+                    Some(clips::file_name(day.as_deref(), &info.title, (start, end), audio_only, format))
+                }
+                None => None,
+            },
+            _ => None,
+        })
+    };
+    before().ok().flatten().unwrap_or_else(|| drag_name(db, format, id))
 }
 
 /// `name` (`drag_name`), ending as `file` itself does: a clip whose video is

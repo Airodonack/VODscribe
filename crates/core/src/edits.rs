@@ -687,6 +687,19 @@ pub(crate) enum Place {
     Bar(i64),
 }
 
+/// What a file was made of, as `Db::made_of` writes it: its name, what plays
+/// (each stretch's VOD, start and end, in microseconds) and its chapters.
+type MadeOf = (String, Vec<(i64, i64, i64)>, serde_json::Value);
+
+/// What a clip's file from before a change is of (`Db::made_before`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Before {
+    /// Cut straight from a VOD: which, from where to where (seconds).
+    Range(i64, f64, f64),
+    /// Rendered, with this title.
+    Title(String),
+}
+
 impl Db {
     /// The library's list, VODs and edits, in its order.
     pub fn library_order(&self) -> Result<Vec<LibraryItem>> {
@@ -944,7 +957,6 @@ impl Db {
     /// is still gone. Only those are looked for, as a file on a slow drive
     /// would hold up the list of edits.
     fn played_as(&self, pieces: &[EditPiece], made: &str) -> Result<Vec<EditPiece>> {
-        type MadeOf = (String, Vec<(i64, i64, i64)>, serde_json::Value);
         let plays = serde_json::from_str::<MadeOf>(made).map(|(_, plays, _)| plays).unwrap_or_default();
         let mut played = self.pieces_before_kept(pieces)?;
         // `plays` has a stretch for each piece that plays (`EditPiece::spans`).
@@ -977,6 +989,29 @@ impl Db {
     /// it's of was recorded is of the revision it was made at.
     pub fn still_plays(&self, id: i64) -> Result<bool> {
         self.still_has(id, 1..2)
+    }
+
+    /// What clip `id`'s file is of, if that isn't what the clip plays now
+    /// (`still_plays`): the file from before a change it wasn't made again
+    /// for. None too for one made before that was recorded.
+    pub fn made_before(&self, id: i64) -> Result<Option<Before>> {
+        if self.still_plays(id)? {
+            return Ok(None);
+        }
+        let made: Option<String> =
+            self.conn.query_row("SELECT made_of FROM renders WHERE clip_id = ?1", [id], |r| r.get(0))?;
+        let Some((title, plays, chapters)) = made.and_then(|made| serde_json::from_str::<MadeOf>(&made).ok()) else {
+            return Ok(None);
+        };
+        // One cut straight from its VOD has no chapters said (`made_playing`).
+        if !chapters.is_null() {
+            return Ok(Some(Before::Title(title)));
+        }
+        let seconds = |us: i64| us as f64 / 1e6;
+        Ok(match plays[..] {
+            [(vod, start, end)] => Some(Before::Range(vod.abs(), seconds(start), seconds(end))),
+            _ => None,
+        })
     }
 
     /// `still_plays`, with the chapters the clip has now: at most its name

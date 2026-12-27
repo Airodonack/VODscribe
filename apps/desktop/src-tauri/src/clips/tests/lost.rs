@@ -278,6 +278,31 @@ fn a_clip_resized_once_its_site_no_longer_has_its_vod_fails_and_keeps_its_file()
     refused(&now, &clip, &why);
 }
 
+/// Shown in its folder, that file goes by the stretch it holds, not by the
+/// one it couldn't be made for (clips.rs `shown_name`: "the file from before a
+/// change goes by what it holds").
+#[test]
+fn a_file_from_before_a_change_is_shown_by_the_stretch_it_holds() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    gone_from_its_site(&app, &vod);
+    let shown = || {
+        app.invoke("show_clip", json!({ "id": clip.id })).unwrap();
+        let shown = app.desktop().shown().pop().expect("nothing shown");
+        shown.file_name().unwrap().to_string_lossy().into_owned()
+    };
+    app.invoke("set_clip_range", json!({ "id": clip.id, "start": 5.0, "end": 25.0 })).unwrap();
+    assert_eq!(app.made(clip.id).status, ClipStatus::Error);
+    let name = shown();
+    assert!(name.ends_with("00h00m10.000s-00h00m20.000s.mp4"), "0:10 to 0:20 shown as {name}");
+    // In two pieces, it would be rendered, and go by its title.
+    app.invoke("set_clip_range", json!({ "id": clip.id, "start": 10.0, "end": 20.0 })).unwrap();
+    app.made(clip.id);
+    assert_eq!(without(&app, clip.id, 4.0, 6.0).status, ClipStatus::Error);
+    assert_eq!(shown(), name);
+}
+
 /// A clip of 0:00 to 0:08 of an edit of "A talk", a site's VOD, on the
 /// edit's clip bar, made, and that VOD then removed with its video
 /// (`delete_vod`), `anyway` or not.
