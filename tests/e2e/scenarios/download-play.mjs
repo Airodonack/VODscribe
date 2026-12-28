@@ -17,7 +17,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MINUTE, until } from "../lib/app.mjs";
-import { dataDirs, makeSiteVod, putBackYtDlp } from "../lib/data.mjs";
+import { dataDirs, makeSiteVod, putBackYtDlp, YT_DLP_STAND_IN } from "../lib/data.mjs";
 import { minute } from "../lib/fixtures.mjs";
 
 /** How many times its speed the stand-in reads the file: a minute in about 15 s. */
@@ -27,7 +27,7 @@ const RATE = 4;
 function standIn(file, info) {
   const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
   return `#!/bin/sh
-# The e2e tests' stand-in for yt-dlp (tests/e2e/scenarios/download-play.mjs).
+# The e2e tests' ${YT_DLP_STAND_IN} (tests/e2e/scenarios/download-play.mjs).
 json=0; out=""; ffmpeg=""
 while [ $# -gt 0 ]; do
   case "$1" in

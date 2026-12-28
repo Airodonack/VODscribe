@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { appLine, formatDump } from "./dump.mjs";
+import { appLine, formatDump, pageDump } from "./dump.mjs";
 
 const page = (over = {}) => ({
   errors: [],
@@ -137,4 +137,58 @@ test("the app's process: running, exited when asked, or on its own", () => {
     appLine({ pid: 5, closedAt: null, exitedAt: at, exit: "signal SIGSEGV" }),
     "app: pid 5 exited (signal SIGSEGV) at 12:00:01.234 UTC, without being asked to quit",
   );
+});
+
+test("what the page is asked runs in a page, and says what it has", async () => {
+  const range = [[0, 2.5]];
+  const media = {
+    ...{ tagName: "VIDEO", currentSrc: "http://127.0.0.1/a.mp4", readyState: 4, networkState: 1, paused: true },
+    ...{ seeking: false, ended: false, currentTime: 1.5, duration: Infinity, error: null },
+    buffered: { length: range.length, start: (i) => range[i][0], end: (i) => range[i][1] },
+  };
+  const document = {
+    querySelector: (what) => ({ "video, audio": media, "button.time": { textContent: " 0:01 / 0:05 " } })[what] ?? null,
+    querySelectorAll: () => [{ textContent: " No file " }, { textContent: "" }],
+    visibilityState: "visible",
+    hasFocus: () => true,
+    body: { innerText: "Library" },
+  };
+  const asked = [];
+  const window = {
+    __e2e: { console: ["error: x"] },
+    __TAURI_INTERNALS__: {
+      invoke: async (command) => {
+        asked.push(command);
+        return { open: false, doc: null, embed: null, player: null };
+      },
+    },
+  };
+  // As the drivers run it: the body of an async function, its arguments the function's around it.
+  const run = (body, args) =>
+    new Function("document", "window", `return function () { return (async () => { ${body} })() }`)(
+      document,
+      window,
+    )(...args);
+  const dump = await pageDump({ run, proc: null });
+  assert.deepEqual(asked, ["e2e_player_state"]);
+  assert.deepEqual(dump.split("\n"), [
+    "the page shows: No file",
+    "media element: <video> paused at 1.500 s of Infinity; readyState 4, networkState 1; " +
+      "buffered 0.000–2.500; error none; src http://127.0.0.1/a.mp4",
+    "native player: none open",
+    "time shown: 0:01 / 0:05",
+    "page: visible, focused",
+    "app: its process isn't known here",
+    'console errors: ["error: x"]',
+    "",
+    "Library",
+  ]);
+});
+
+test("a page that never answers is given up on after ten seconds", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const dump = pageDump({ run: () => new Promise(() => {}), proc: null });
+  t.mock.timers.tick(10_000);
+  const said = await Promise.race([dump, new Promise((resolve) => setImmediate(() => resolve("still waiting")))]);
+  assert.match(said, /^\(couldn't read the page: no answer in 10 s\)/);
 });

@@ -181,6 +181,10 @@ describe("emptying the data folder", { skip: process.platform !== "linux" }, () 
 });
 
 test("a file's VOD is made a site's, its file gone and its chat known to have none", () => {
+  // Each field with something to lose.
+  const db = new DatabaseSync(libraryPath());
+  db.exec("UPDATE vods SET received_ext = 'mp3', video_ext = 'mp4', media_path = '/kept.mp4', chat = NULL");
+  db.close();
   makeSiteVod(1, "twitch", "2901646294");
   assert.deepEqual(vod(), {
     id: 1,

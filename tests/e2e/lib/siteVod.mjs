@@ -16,12 +16,12 @@ import { chmodSync, existsSync, renameSync, rmSync, writeFileSync } from "node:f
 import path from "node:path";
 
 import { Failed, MINUTE, until } from "./app.mjs";
-import { dataDirs, putBackYtDlp } from "./data.mjs";
+import { dataDirs, putBackYtDlp, YT_DLP_STAND_IN } from "./data.mjs";
 import * as os from "./os.mjs";
 
 /** A yt-dlp answering `-J <link>` as YouTube's (or Dailymotion's) video of the link's last part. */
 const STAND_IN = `#!/bin/sh
-# The e2e tests' stand-in for yt-dlp (tests/e2e/lib/siteVod.mjs).
+# The e2e tests' ${YT_DLP_STAND_IN} (tests/e2e/lib/siteVod.mjs).
 json=0; chat=0; link=""
 for arg in "$@"; do
   [ "$arg" = "-J" ] && json=1
@@ -55,8 +55,9 @@ export const linkTo = (id, site = null) => `https://vods.example.invalid/${site 
 
 /**
  * Runs `fn(app)` with the stand-in in place: the app is started again with
- * it (and again after, without it, when `fn` is done or fails). Skips where
- * a shell script can't stand in (Windows).
+ * it. When `fn` is done or fails, the real yt-dlp is back in its place under
+ * that same app, which runs on. Skips where a shell script can't stand in
+ * (Windows).
  */
 export async function withSiteVods(ctx, fn) {
   if (process.platform === "win32") ctx.skip("the stand-in yt-dlp is a shell script");

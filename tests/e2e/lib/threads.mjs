@@ -85,7 +85,7 @@ Object.assign(CALLS, {
  * first argument names if that's a file it has open: "fsync(fd 12:
  * /…/library.sqlite-wal)". Null if it can't be read.
  */
-function callOf(task) {
+export function callOf(task) {
   const fields = read(`${task}/syscall`)?.trim().split(" ");
   if (!fields || !/^\d+$/.test(fields[0])) return fields?.[0] ?? null;
   const number = Number(fields[0]);

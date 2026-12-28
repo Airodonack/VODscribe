@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 
-import { formatThreads, sampled, startedBy, threadDump, threadsOf } from "./threads.mjs";
+import { callOf, formatThreads, sampled, startedBy, threadDump, threadsOf } from "./threads.mjs";
 
 test("each thread is a line: its id, state, name and where it waits", () => {
   const lines = formatThreads([
@@ -27,23 +29,98 @@ test("a thread in the kernel past waking says what it asked for", () => {
   assert.equal(line, "        7 D tokio-rt-worker  btrfs_sync_log  fsync(fd 12: /d/library.sqlite-wal)");
 });
 
+test("what it asked for names the file, by the thread's own table", () => {
+  const task = mkdtempSync(path.join(tmpdir(), "vodscribe-threads-test-"));
+  try {
+    mkdirSync(path.join(task, "fd"));
+    symlinkSync("/d/library.sqlite-wal", path.join(task, "fd", "12"));
+    const said = (line) => {
+      writeFileSync(path.join(task, "syscall"), `${line}\n`);
+      return callOf(task);
+    };
+    const [fsync, futex] = process.arch === "x64" ? ["fsync", "futex"] : ["syscall 74", "syscall 202"];
+    assert.equal(said("74 0xc 0x0 0x0 0x0 0x0 0x0 0x7ffd 0x7f3a"), `${fsync}(fd 12: /d/library.sqlite-wal)`);
+    assert.equal(said("202 0x7ffd3a10 0x80 0x0 0x0 0x0 0x0 0x7ffd 0x7f3a"), `${futex}(0x7ffd3a10, …)`);
+    assert.equal(said("running"), "running");
+    rmSync(path.join(task, "syscall"));
+    assert.equal(callOf(task), null);
+  } finally {
+    rmSync(task, { recursive: true, force: true });
+  }
+});
+
+/** Whether gdb is here and may attach to a process this one started. */
+function gdbMayAttach() {
+  if (spawnSync("gdb", ["--version"], { stdio: "ignore" }).status !== 0) return false;
+  try {
+    return process.getuid() === 0 || readFileSync("/proc/sys/kernel/yama/ptrace_scope", "utf8").trim() === "0";
+  } catch {
+    // No such limit in this kernel.
+    return true;
+  }
+}
+
 test(
-  "a process's dump has its threads and a backtrace or why there's none",
+  "a process's dump has every thread of it, each one's backtrace, and what it started",
   { skip: process.platform !== "linux" },
   async () => {
-    const child = spawn("sleep", ["30"], { stdio: "ignore" });
-    await once(child, "spawn");
+    // Node with a worker: threads of its own, one of them doing the worker's work.
+    const script = `const { Worker } = require("node:worker_threads");
+      new Worker("setInterval(() => {}, 1000); require('node:worker_threads').parentPort.postMessage(1)", { eval: true })
+        .once("message", () => {
+          const child = require("node:child_process").spawn("sleep", ["30"], { stdio: "ignore" });
+          child.once("spawn", () => console.log(child.pid));
+        });`;
+    const parent = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+    let started;
     try {
-      const [main] = threadsOf(child.pid);
-      assert.equal(main.tid, child.pid);
-      assert.equal(main.name, "sleep");
-      const dump = threadDump(child.pid);
-      assert.match(dump, new RegExp(`^pid ${child.pid}: sleep 30$`, "m"));
-      assert.match(dump, new RegExp(`^ +${child.pid} [RS] sleep `, "m"));
+      const [line] = await once(parent.stdout, "data");
+      started = Number(line);
+      const threads = threadsOf(parent.pid);
+      assert.equal(threads[0].tid, parent.pid);
+      assert.ok(threads.length > 2, `${threads.length} threads`);
+      assert.ok(
+        threads.every((t) => /^[RSD]$/.test(t.state) && t.name !== "?"),
+        JSON.stringify(threads),
+      );
+
+      const before = Date.now();
+      const dump = threadDump(parent.pid);
+      assert.ok(dump.startsWith(`pid ${parent.pid}: ${process.execPath} -e const { Worker }`), dump.slice(0, 200));
+      const taken = dump.match(/^taken (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})$/m)?.[1];
+      assert.ok(Math.abs(new Date(taken).getTime() - before) < 60_000, `taken ${taken}, the clock says ${new Date()}`);
+      for (const { tid } of threads) assert.match(dump, new RegExp(`^ +${tid} [RSD] `, "m"));
+      const [, below] = dump.split("processes it started:\n");
+      assert.match(below, new RegExp(`^  ${started} S sleep 30$`, "m"));
       // gdb's frames where it may attach, else what stopped it (no gdb, no leave to attach).
-      assert.match(dump, /backtraces:\n(.*#0 |\()/s);
+      const [, traces] = dump.split("backtraces:\n");
+      if (gdbMayAttach())
+        for (const { tid } of threads) assert.match(traces, new RegExp(`LWP ${tid}\\b[^\\n]*\\n#0 `), traces);
+      else assert.match(traces, /^\((no backtraces|no gdb here|gdb)/);
+    } finally {
+      if (started) process.kill(started, "SIGKILL");
+      parent.kill("SIGKILL");
+    }
+  },
+);
+
+test(
+  "a thread's state is read past a name with a parenthesis in it",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "vodscribe-threads-test-"));
+    const file = path.join(dir, "a) Z (b");
+    writeFileSync(file, "#!/bin/sh\necho up\nread -r _\n");
+    chmodSync(file, 0o755);
+    const child = spawn(file, { stdio: ["pipe", "pipe", "ignore"] });
+    try {
+      await once(child.stdout, "data");
+      const [thread] = threadsOf(child.pid);
+      assert.equal(thread.name, "a) Z (b");
+      assert.match(thread.state, /^[RS]$/);
     } finally {
       child.kill("SIGKILL");
+      rmSync(dir, { recursive: true, force: true });
     }
   },
 );
