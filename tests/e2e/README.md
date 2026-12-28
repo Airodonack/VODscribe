@@ -160,18 +160,20 @@ Write what a person should see, in one or two sentences, and nothing a check alr
 OPENROUTER_API_KEY=... E2E_VERIFY_MODEL='vendor/family*' node tests/e2e/verify.mjs tests/e2e/out
 ```
 
-`--model` or `E2E_VERIFY_MODEL` is a model id, or a prefix ending in `*` for the cheapest model with that prefix that takes pictures. `--only a,b` keeps those scenarios, `--concurrency N` caps the requests at once, default 4, and `--out` names the verdict sheet, default `verify.html` with `verify.json` beside it. Requests are retried on 429 and 5xx for up to 60 s, and `--dry-run` prints the prompts and calls nothing. The last line is `verify: P pass, F fail, U unsure, N without expectation; ~T tokens`, and it exits 1 on any fail.
+`--model` or `E2E_VERIFY_MODEL` is a model id, or a prefix ending in `*` for the cheapest model with that prefix that takes pictures. `--only a,b` keeps those scenarios, `--concurrency N` caps the requests at once, default 4, and `--out` names the verdict sheet, default `verify.html` with `verify.json` beside it. Requests are retried on 429 and 5xx for up to 60 s, and `--dry-run` prints the prompts and calls nothing. The last line is `verify: P pass, F fail, U unsure, N without expectation; ~T tokens`.
+
+It exits 1 on any fail, and 2 when it couldn't judge what it was asked to: a folder that isn't there or has no checkpoints, an `--only` that names none of them, an index that names pictures or scenarios not its own, a picture that can't be read, a request with no answer. An unsure doesn't fail.
 
 Without a key, a person or a model that reads image files judges them instead:
 
 ```sh
 node tests/e2e/verify.mjs tests/e2e/out --manifest verify-manifest.json   # [--only a,b]
 # read each picture the manifest lists, and write verdicts.jsonl, one line each:
-# {"file": "05-legend-legend-vod.png", "verdict": "pass", "reason": "...", "concerns": []}
+# {"file": "/.../out/checkpoints/05-legend-legend-vod.png", "verdict": "pass", "reason": "...", "concerns": []}
 node tests/e2e/verify.mjs tests/e2e/out --verdicts verdicts.jsonl         # [--only a,b]
 ```
 
-`file` is a picture's name or absolute path. A picture with no line counts as unsure; a line that isn't a verdict stops the run with exit 2. Verifying costs money per run, so it belongs in the full lane only; `e2e.yml`'s step is commented out until `OPENROUTER_API_KEY` is a repository secret.
+`file` is a picture's absolute path, or its name when only one run has it. A picture with no line counts as unsure. A line that isn't a verdict, fits no picture or is a picture's second stops the run with exit 2. Verifying costs money per run, so it belongs in the full lane only; `e2e.yml`'s step is commented out until `OPENROUTER_API_KEY` is a repository secret.
 
 ## A chat without Twitch
 

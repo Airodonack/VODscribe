@@ -135,6 +135,7 @@ test("the request: the rubric, then the expectation and the picture", () => {
   assert.equal(system.role, "system");
   assert.equal(system.content, RUBRIC);
   assert.match(RUBRIC, /Judge only what is visible/);
+  assert.match(RUBRIC, /"unsure": the picture can't tell/);
   assert.match(RUBRIC, /"verdict": "pass" \| "fail" \| "unsure"/);
   for (const word of ["broken", "cropped", "overlapping", "unreadable", "off-theme"])
     assert.match(RUBRIC, new RegExp(word));
@@ -264,23 +265,26 @@ test("--manifest writes the rubric, the answer format and the pairs, and judges 
       ["legend-vod", "legend-edit"].map((l) => ["legend", l, path.join(dir, "checkpoints", `${l}.png`), dir]),
     );
     for (const p of manifest.pairs) assert.ok(path.isAbsolute(p.file) && p.expectation.length > 20);
-    // --only narrows it as it does the other paths.
+    // --only narrows it as it does the other paths: with none left, there's nothing to hand on.
     const none = path.join(dir, "none.json");
-    assert.equal(verify(dir, "--manifest", none, "--only", "settings").status, 0);
-    assert.deepEqual(JSON.parse(readFileSync(none, "utf8")).pairs, []);
+    assert.equal(verify(dir, "--manifest", none, "--only", "legend").status, 0);
+    assert.equal(JSON.parse(readFileSync(none, "utf8")).pairs.length, 2);
+    rmSync(none);
+    assert.equal(verify(dir, "--manifest", none, "--only", "settings").status, 2);
+    assert.ok(!existsSync(none));
   }));
 
 test("--verdicts: a fail exits 1, an unmatched pair is unsure, the sheet lists the concerns", () =>
   withOutDir((dir) => {
     const lines = [
       { file: "legend-vod.png", verdict: "fail", reason: "The columns are missing.", concerns: ["text cut off"] },
-      { file: "elsewhere.png", verdict: "pass", reason: "Not a picture here.", concerns: [] },
     ];
     const verdicts = path.join(dir, "verdicts.jsonl");
     writeFileSync(verdicts, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
     const r = verify(dir, "--verdicts", verdicts);
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, /verdict for no picture to judge: elsewhere.png/);
+    assert.match(r.stdout, /^ {6}concern: text cut off$/m);
+    assert.match(r.stdout, /^ {2}no expectation: legend\/legend-other \(run\)$/m);
     assert.match(r.stdout, /verify: 0 pass, 1 fail, 1 unsure, 1 without expectation; ~0 tokens/);
     const json = JSON.parse(readFileSync(path.join(dir, "verify.json"), "utf8"));
     assert.deepEqual(
@@ -292,7 +296,6 @@ test("--verdicts: a fail exits 1, an unmatched pair is unsure, the sheet lists t
     );
     const html = readFileSync(path.join(dir, "verify.html"), "utf8");
     assert.match(html, /text cut off/);
-    assert.ok(html.indexOf("legend-vod") < html.indexOf("legend-edit"), "fails first");
   }));
 
 test("--verdicts matches an absolute path, passes exit 0, and refuses a line that isn't a verdict", () =>
@@ -312,6 +315,174 @@ test("--verdicts matches an absolute path, passes exit 0, and refuses a line tha
     const bad = verify(dir, "--verdicts", verdicts);
     assert.equal(bad.status, 2);
     assert.match(bad.stderr, /line 1/);
+  }));
+
+test("the sheet: fails, then unsure, then passes, then those not judged, whatever order they were taken in", () =>
+  withRuns(["a", "b"], ["legend-other", "legend-vod", "legend-edit"], (root, a, b) => {
+    // Taken in the order pass, unsure, unsure, fail.
+    const said = [
+      { file: path.join(a, "checkpoints", "legend-vod.png"), verdict: "pass" },
+      { file: path.join(b, "checkpoints", "legend-edit.png"), verdict: "fail", reason: '<b>No</b> lane & "none"' },
+    ];
+    const out = path.join(root, "sheets", "judged.html");
+    const r = verify(a, b, "--verdicts", answers(root, said), "--out", out);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    const html = readFileSync(out, "utf8");
+    const rows = html.matchAll(/<tr class="(\w+)"><th class="row">([^<]*)<span class="from">(\w+)/g);
+    assert.deepEqual(
+      [...rows].map((m) => m.slice(1).join(" ")),
+      [
+        "fail legend/legend-edit b",
+        "unsure legend/legend-edit a",
+        "unsure legend/legend-vod b",
+        "pass legend/legend-vod a",
+        "none legend/legend-other a",
+        "none legend/legend-other b",
+      ],
+    );
+    // What was said is text; each row has its picture, and what was expected of it.
+    assert.match(html, /&lt;b&gt;No&lt;\/b&gt; lane &amp; &quot;none&quot;/);
+    assert.equal(
+      html.split(`src="data:image/jpeg;base64,${jpeg(path.join(a, "checkpoints", "legend-vod.png"))}"`).length,
+      7,
+    );
+    assert.equal([...html.matchAll(/Expected: \S/g)].length, 4);
+    // Beside the sheet, each verdict with what it's of.
+    const json = JSON.parse(readFileSync(path.join(root, "sheets", "verify.json"), "utf8"));
+    const { expectation, ...first } = json[0];
+    assert.deepEqual(first, {
+      ...{ scenario: "legend", label: "legend-vod", run: "a", model: "agent", tokens: null },
+      ...{ judged: true, verdict: "pass", reason: "Said so.", concerns: [] },
+    });
+    assert.match(expectation, /\S.{20}/);
+    assert.ok(!existsSync(path.join(a, "verify.html")));
+  }));
+
+// A run whose pictures nobody judged, or judged as something else, isn't a pass.
+
+test("--verdicts: a line that fits no picture, or a picture's second, is said and exits 2", () =>
+  withRuns(["run"], ["legend-vod", "legend-edit"], (root, dir) => {
+    for (const [list, said] of [
+      [[{ file: "checkpoints/legend-vod.png", verdict: "fail" }], /line 1: no picture to judge is checkpoints/],
+      [
+        [
+          { file: "legend-vod.png", verdict: "pass" },
+          { file: path.join(dir, "checkpoints", "legend-vod.png"), verdict: "fail" },
+        ],
+        /line 2: .*legend-vod\.png has its verdict on line 1/,
+      ],
+    ]) {
+      const r = verify(dir, "--verdicts", answers(root, list));
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, said);
+      assert.ok(!existsSync(path.join(dir, "verify.json")));
+    }
+  }));
+
+test("--verdicts: a name two runs share is neither's; the path is its own run's", () =>
+  withRuns(["linux", "win"], ["legend-vod"], (root, linux, win) => {
+    const byName = verify(linux, win, "--verdicts", answers(root, [{ file: "legend-vod.png", verdict: "fail" }]));
+    assert.equal(byName.status, 2, byName.stdout + byName.stderr);
+    assert.match(byName.stderr, /line 1: 2 pictures are legend-vod\.png: give its absolute path/);
+    const file = path.join(win, "checkpoints", "legend-vod.png");
+    const byPath = verify(linux, win, "--verdicts", answers(root, [{ file, verdict: "fail" }]));
+    assert.equal(byPath.status, 1, byPath.stdout + byPath.stderr);
+    assert.match(byPath.stdout, /fail: legend\/legend-vod \(win\)/);
+    assert.match(byPath.stdout, /unsure: legend\/legend-vod \(linux\): no verdict/);
+  }));
+
+test("an unsure alone exits 0", () =>
+  withRuns(["run"], ["legend-vod", "legend-edit"], (root, dir) => {
+    const r = verify(dir, "--verdicts", answers(root, [{ file: "legend-vod.png", verdict: "pass" }]));
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /1 pass, 0 fail, 1 unsure/);
+  }));
+
+test("nothing judged isn't a pass: no such folder, no checkpoints, an --only of none, no answers", () =>
+  withRuns(["run", "bare"], ["legend-vod"], (root, dir, bare) => {
+    const pass = answers(root, [{ file: path.join(dir, "checkpoints", "legend-vod.png"), verdict: "pass" }]);
+    const ends = (r, said) => {
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, said);
+    };
+    const typo = path.join(root, "rnu");
+    ends(verify(typo, "--verdicts", pass), /there's no .*rnu/);
+    assert.ok(!existsSync(typo));
+    ends(verify(dir, "--verdicts", pass, "--only", "legend,serch"), /--only: no checkpoints of serch/);
+    ends(verify(dir, "--verdicts", path.join(root, "none.jsonl")), /there's no .*none\.jsonl/);
+    index(dir, [{ file: "legend-vod.png", scenario: "legend", label: "renamed" }]);
+    ends(verify(dir, "--dry-run"), /nothing to judge/);
+    take(dir, ["legend-vod"]);
+    // What an earlier run judged isn't written over by one that judges nothing.
+    writeFileSync(path.join(dir, "verify.json"), "earlier");
+    const empty = path.join(root, "empty.jsonl");
+    writeFileSync(empty, "\n");
+    ends(verify(dir, "--verdicts", empty), /nothing was judged/);
+    assert.equal(readFileSync(path.join(dir, "verify.json"), "utf8"), "earlier");
+    // One run of two without any: the other is judged, and it's said.
+    rmSync(path.join(bare, "checkpoints"), { recursive: true });
+    const r = verify(dir, bare, "--verdicts", pass);
+    ends(r, /bare has no checkpoints/);
+    assert.match(r.stdout, /1 pass, 0 fail, 0 unsure/);
+  }));
+
+test("a picture that can't be read is said in its cell and ends in 2, not in a crash", () =>
+  withRuns(["run"], ["legend-vod", "legend-edit", "legend-other"], (root, dir) => {
+    const picture = (label) => path.join(dir, "checkpoints", `${label}.png`);
+    const pass = answers(
+      root,
+      ["legend-vod", "legend-edit"].map((l) => ({ file: `${l}.png`, verdict: "pass" })),
+    );
+    // One nobody judges: only its cell says so.
+    writeFileSync(picture("legend-other"), "");
+    const other = verify(dir, "--verdicts", pass);
+    assert.equal(other.status, 0, other.stdout + other.stderr);
+    const cells = () =>
+      readFileSync(path.join(dir, "verify.html"), "utf8").split("the picture can't be read").length - 1;
+    assert.equal(cells(), 1);
+    // Cut short, and not there at all.
+    writeFileSync(picture("legend-vod"), GRAY.subarray(0, 60));
+    rmSync(picture("legend-edit"));
+    const r = verify(dir, "--verdicts", pass);
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /^verify: the picture of legend\/legend-vod \(run\) can't be read$/m);
+    assert.match(r.stderr, /^verify: the picture of legend\/legend-edit \(run\) can't be read$/m);
+    assert.match(r.stdout, /verify: 2 pass/);
+    assert.equal(cells(), 3);
+  }));
+
+test("without ffmpeg, or with --manifest and --verdicts at once, it ends in 2 and says why", () =>
+  withRuns(["run"], ["legend-vod"], (root, dir) => {
+    const pass = answers(root, [{ file: "legend-vod.png", verdict: "pass" }]);
+    const bare = { encoding: "utf8", env: { ...process.env, PATH: root, Path: root } };
+    const r = spawnSync(process.execPath, [VERIFY, dir, "--verdicts", pass], bare);
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /^verify: ffmpeg isn't on the PATH/m);
+    const both = verify(dir, "--verdicts", pass, "--manifest", path.join(root, "m.json"));
+    assert.equal(both.status, 2);
+    assert.match(both.stderr, /two steps; give one/);
+  }));
+
+test("a scenario that can't load is said and ends in 2; the others are gone on with", () =>
+  withRuns(["run"], ["legend-vod", "settings-dark"], (_, dir) => {
+    index(dir, [
+      { file: "legend-vod.png", scenario: "legend", label: "legend-vod" },
+      { file: "settings-dark.png", scenario: "settings", label: "settings-dark" },
+    ]);
+    const breaks = `import { registerHooks } from "node:module";
+      registerHooks({ load(url, context, next) {
+        if (url.endsWith("/scenarios/legend.mjs")) throw new Error("broken here");
+        return next(url, context);
+      } });`;
+    const load = ["--import", `data:text/javascript,${encodeURIComponent(breaks)}`];
+    const r = spawnSync(process.execPath, [...load, VERIFY, dir, "--dry-run"], { encoding: "utf8" });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /legend: can't read its expectations \(broken here\)/);
+    assert.match(r.stderr, /^verify: legend's expectations can't be read$/m);
+    assert.match(r.stdout, /^settings\/settings-dark \(run\): \S/m);
+    // What settings expects and this run didn't take.
+    assert.match(r.stdout, /expected, not taken: settings\/settings-help \(run\)/);
+    assert.match(r.stdout, /1 to judge, 1 without expectation/);
   }));
 
 // An out dir comes back from another computer: nothing in it may lead to code
@@ -397,7 +568,7 @@ test("a picture that's a list of files for ffmpeg opens none of them", () =>
   withRuns(["run"], ["legend-vod"], (_, dir) => {
     const list = path.join(dir, "checkpoints", "list.png");
     writeFileSync(list, "ffconcat version 1.0\nfile legend-vod.png\n");
-    assert.throws(() => jpeg(list));
+    assert.equal(jpeg(list), null);
   }));
 
 test("what an index or an answer says is printed on one line, without control characters", () =>
@@ -489,4 +660,42 @@ test("OpenRouter: the key isn't said, not when the API says it back nor when it 
     const ended = await judged(dir, () => says("pass"), { env: { OPENROUTER_API_KEY: `${KEY}\n` } });
     assert.equal(ended.status, 0, ended.stdout + ended.stderr);
     assert.equal(ended.asked[0].key, `Bearer ${KEY}`);
+  }));
+
+test("OpenRouter: --dry-run asks nothing; no key, no model, no list or no model of that name ends in 2", () =>
+  withRuns(["run"], ["legend-vod"], async (_, dir) => {
+    const model = ["--model", "v/m*"];
+    const dry = await judged(dir, () => says("pass"), { args: ["--dry-run", ...model] });
+    assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+    assert.match(dry.stdout, /^model: v\/m\*$[^]*You check screenshots[^]*^1 to judge, 0 without/m);
+    for (const [options, said] of [
+      [{ args: model, env: { OPENROUTER_API_KEY: "" } }, /OPENROUTER_API_KEY isn't set/],
+      [{ args: ["--concurrency", "1"] }, /no model: --model or E2E_VERIFY_MODEL/],
+      [{ args: model, env: { STAND_IN: "http://127.0.0.1:9" } }, /^verify: OpenRouter's model list: /m],
+      [{ args: ["--model", "nobody/*"] }, /^verify: no model on OpenRouter starts with nobody\/ /m],
+    ]) {
+      const r = await judged(dir, () => says("pass"), options);
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, said);
+      assert.equal(r.asked.length, 0);
+    }
+    assert.equal(dry.asked.length, 0);
+    assert.ok(!existsSync(path.join(dir, "verify.json")));
+  }));
+
+test("OpenRouter: answers that are no verdict leave their pictures unjudged, and that's no pass", () =>
+  withRuns(["run"], ["legend-vod", "legend-edit"], async (_, dir) => {
+    const prose = [200, { choices: [{ message: { content: "It looks fine." } }] }];
+    const none = await judged(dir, () => prose);
+    assert.equal(none.status, 2, none.stdout + none.stderr);
+    assert.match(none.stdout, /unsure: legend\/legend-vod \(run\): the answer wasn't the JSON asked for/);
+    assert.match(none.stderr, /^verify: nothing was judged$/m);
+    assert.ok(!existsSync(path.join(dir, "verify.json")));
+    const one = await judged(dir, (n) => (n === 1 ? prose : says("pass")));
+    assert.equal(one.status, 2, one.stdout + one.stderr);
+    assert.match(one.stderr, /^verify: 1 of 2 not judged$/m);
+    assert.match(one.stdout, /1 pass, 0 fail, 1 unsure/);
+    // The model's own "unsure" is a judgement.
+    const unsure = await judged(dir, () => says("unsure"));
+    assert.equal(unsure.status, 0, unsure.stdout + unsure.stderr);
   }));

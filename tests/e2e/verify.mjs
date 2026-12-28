@@ -17,7 +17,11 @@
 // cheapest model with that prefix that takes pictures, looked up at run time.
 // verify.json (each verdict) goes beside the verdict sheet (--out, default
 // the first out dir's verify.html), fails first. Exit 1 on a fail; unsure
-// doesn't fail. --dry-run prints the pairs and the prompt, calling nothing.
+// doesn't fail. Exit 2 when a picture that should have been judged wasn't, so
+// a run no one looked at isn't taken for a pass: an out dir that isn't there
+// or has no checkpoints, an --only that names none of them, an index with
+// what isn't the run's own, a request with no answer, or nothing judged at
+// all. --dry-run prints the pairs and the prompt, calling nothing.
 //
 // Without a key, an agent (a person, or a model with a file-reading tool)
 // judges the pictures instead:
@@ -26,19 +30,22 @@
 //                      of one answer line, and exits 0, calling nothing.
 //   --verdicts <file>  reads the agent's answers, one JSON object per line
 //                      ({file, verdict, reason, concerns}; `file` is a
-//                      picture's basename or absolute path), and does all
-//                      that the OpenRouter path does with its answers: the
-//                      sheet, verify.json, the summary, exit 1 on a fail. A
-//                      picture with no answer is unsure, "no verdict".
+//                      picture's absolute path, or its name where no other
+//                      run has it), and does all that the OpenRouter path
+//                      does with its answers: the sheet, verify.json, the
+//                      summary, exit 1 on a fail. A picture with no answer
+//                      is unsure, "no verdict"; a line that fits no picture,
+//                      or more than one, or one that has its verdict, is
+//                      exit 2, and nothing is written.
 // Both take --only.
 
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { Stop, checkpointsOf, esc, jpeg, oneLine, sheet, writeAnew } from "./contact-sheet.mjs";
+import { Stop, checkpointsOf, esc, img, jpeg, oneLine, sheet, writeAnew } from "./contact-sheet.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const API = "https://openrouter.ai/api/v1";
@@ -138,12 +145,12 @@ export function pickModel(wanted, models) {
     .map(price)
     .filter((m) => Number.isFinite(m.prompt))
     .sort((a, b) => a.prompt - b.prompt || a.id.localeCompare(b.id));
-  if (!fits.length) throw new Error(`no model on OpenRouter starts with ${prefix} and takes pictures`);
+  if (!fits.length) throw new Stop(`no model on OpenRouter starts with ${prefix} and takes pictures`);
   return fits[0];
 }
 
 /** The answer format an agent is asked for, one JSON object per line of the verdicts file. */
-export const ANSWER_FORMAT = `One line of JSON per picture, no other text: {"file": "<the picture's file name or absolute path>", "verdict": "pass" | "fail" | "unsure", "reason": "<one sentence>", "concerns": ["<a short phrase each>"]}`;
+export const ANSWER_FORMAT = `One line of JSON per picture, no other text: {"file": "<the picture's absolute path, as given>", "verdict": "pass" | "fail" | "unsure", "reason": "<one sentence>", "concerns": ["<a short phrase each>"]}`;
 
 /** The manifest an agent judges from: the rubric, the answer format and the pairs, the picture paths absolute. */
 export function manifestOf(judged) {
@@ -162,37 +169,36 @@ export function manifestOf(judged) {
 
 /**
  * An agent's verdicts (JSON Lines text) joined to the pairs: each pair's
- * verdict as the model path would have made it. `file` matches a pair by
- * absolute path or by basename (the first pair with it not yet answered).
- * A pair with no answer is unsure, "no verdict". Returns { verdicts,
- * stray }: stray are the answers that matched no pair. Throws on a line
- * that isn't a verdict, naming the line.
+ * verdict as the model path would have made it. `file` is a picture's
+ * absolute path, or its name where only one pair has it: two runs of the
+ * suite name their pictures alike. A pair with no answer is unsure, "no
+ * verdict". Returns { verdicts, wrong }: wrong says each line that isn't a
+ * verdict, or not one picture's only one.
  */
 export function joinVerdicts(text, judged) {
-  const answers = [];
+  const taken = new Map();
+  const wrong = [];
   text.split("\n").forEach((line, i) => {
     if (!line.trim()) return;
     try {
       const a = JSON.parse(line);
       if (typeof a?.file !== "string" || !a.file) throw new Error("no file");
-      answers.push({ file: a.file, ...parseVerdict(JSON.stringify(a)) });
+      const answer = parseVerdict(JSON.stringify(a));
+      const fits = judged.filter((j) =>
+        path.isAbsolute(a.file) ? path.resolve(j.file) === path.resolve(a.file) : path.basename(j.file) === a.file,
+      );
+      if (!fits.length) throw new Error(`no picture to judge is ${a.file}`);
+      if (fits.length > 1) throw new Error(`${fits.length} pictures are ${a.file}: give its absolute path`);
+      const first = taken.get(fits[0]);
+      if (first) throw new Error(`${a.file} has its verdict on line ${first.line}`);
+      taken.set(fits[0], { ...answer, line: i + 1 });
     } catch (e) {
-      throw new Error(`verdicts line ${i + 1}: ${e.message}`);
+      wrong.push(`verdicts line ${i + 1}: ${e.message}`);
     }
   });
-  const taken = new Map();
-  const stray = [];
-  for (const a of answers) {
-    const abs = path.isAbsolute(a.file);
-    const index = judged.findIndex(
-      (j, i) =>
-        !taken.has(i) && (abs ? path.resolve(j.file) === path.resolve(a.file) : path.basename(j.file) === a.file),
-    );
-    if (index < 0) stray.push(a.file);
-    else taken.set(index, a);
-  }
-  const verdicts = judged.map((j, i) => {
-    const base = {
+  const verdicts = judged.map((j) => {
+    const { line, ...answer } = taken.get(j) ?? { verdict: "unsure", reason: "no verdict", concerns: [] };
+    return {
       scenario: j.scenario,
       label: j.label,
       run: j.run,
@@ -200,13 +206,11 @@ export function joinVerdicts(text, judged) {
       file: j.file,
       model: "agent",
       tokens: null,
+      judged: taken.has(j),
+      ...answer,
     };
-    const a = taken.get(i);
-    return a
-      ? { ...base, verdict: a.verdict, reason: a.reason, concerns: a.concerns }
-      : { ...base, verdict: "unsure", reason: "no verdict", concerns: [] };
   });
-  return { verdicts, stray };
+  return { verdicts, wrong };
 }
 
 /** The line a run ends with. */
@@ -260,7 +264,12 @@ async function judge(item, model, key) {
     run: item.run,
     expectation: item.expectation,
     model: model.id,
+    judged: false,
+    tokens: null,
+    picture,
   };
+  const unsure = (reason) => ({ ...base, verdict: "unsure", reason, concerns: [] });
+  if (!picture) return unsure("the picture can't be read");
   let answer;
   try {
     answer = await post(
@@ -276,23 +285,15 @@ async function judge(item, model, key) {
     );
   } catch (e) {
     if (e instanceof Refused) throw e;
-    return { ...base, verdict: "unsure", reason: e.message, concerns: [], tokens: null, picture };
+    return unsure(e.message);
   }
   const tokens = { prompt: answer.usage?.prompt_tokens ?? 0, completion: answer.usage?.completion_tokens ?? 0 };
   const cost = answer.usage?.cost;
   const text = answer.choices?.[0]?.message?.content ?? "";
   try {
-    return { ...base, ...parseVerdict(text), tokens, cost, picture };
+    return { ...base, ...parseVerdict(text), judged: true, tokens, cost };
   } catch (e) {
-    return {
-      ...base,
-      verdict: "unsure",
-      reason: `the answer wasn't the JSON asked for (${e.message})`,
-      concerns: [],
-      tokens,
-      cost,
-      picture,
-    };
+    return { ...unsure(`the answer wasn't the JSON asked for (${e.message})`), tokens, cost };
   }
 }
 
@@ -317,18 +318,23 @@ function ownScenarios() {
   return new Map(files.map((f) => [path.basename(f, ".mjs"), path.join(dir, f)]));
 }
 
-/** The expectations of each scenario in `files` (name to its file), read from its module (none for one that can't load). */
+/**
+ * The expectations of each scenario in `files` (name to its file), read from
+ * its module, and the names of those that can't load: { expects, unread }.
+ */
 async function expectationsOf(files) {
   const expects = {};
+  const unread = [];
   for (const [name, file] of files) {
     try {
       const { default: scenario } = await import(pathToFileURL(file));
       if (scenario?.expects) expects[name] = scenario.expects;
     } catch (e) {
       console.error(`  ${name}: can't read its expectations (${e.message.split("\n")[0]})`);
+      unread.push(name);
     }
   }
-  return expects;
+  return { expects, unread };
 }
 
 const ORDER = { fail: 0, unsure: 1, pass: 2 };
@@ -337,7 +343,7 @@ function verdictSheet(verdicts, unpaired, title) {
   const row = (
     r,
   ) => `<tr class="${r.verdict ?? "none"}"><th class="row">${esc(`${r.scenario}/${r.label}`)}<span class="from">${esc(r.run)}</span></th>
-<td><img loading="lazy" src="data:image/jpeg;base64,${r.picture ?? jpeg(r.file)}" alt="${esc(`${r.scenario}/${r.label}`)}"></td>
+<td>${img(r.picture, `${r.scenario}/${r.label}`)}</td>
 <td class="say">${
     r.verdict
       ? `<p class="verdict">${esc(r.verdict)}</p><p>${esc(r.reason)}</p>${
@@ -361,8 +367,16 @@ function verdictSheet(verdicts, unpaired, title) {
   return sheet(title, [...sorted, ...unpaired].map(row).join("\n"), style);
 }
 
-/** What both paths do with the verdicts: verify.json, the sheet, the summary line. */
-function finish(verdicts, unpaired, dirs, opts) {
+/**
+ * What both paths do with the verdicts: verify.json, the sheet, the summary
+ * line. With nothing judged none is written: what an earlier run left stays.
+ */
+function finish(verdicts, unpaired, dirs, opts, wrong) {
+  if (!verdicts.some((r) => r.judged)) return end([...wrong, "nothing was judged"]);
+  const pictured = (r) => ("picture" in r ? r : { ...r, picture: jpeg(r.file) });
+  const [judged, listed] = [verdicts.map(pictured), unpaired.map(pictured)];
+  for (const r of judged)
+    if (!r.picture) wrong.push(`the picture of ${r.scenario}/${r.label} (${r.run}) can't be read`);
   const sheetFile = opts.out ?? path.join(dirs[0], "verify.html");
   const jsonFile = path.join(path.dirname(sheetFile), "verify.json");
   mkdirSync(path.dirname(sheetFile), { recursive: true });
@@ -374,10 +388,11 @@ function finish(verdicts, unpaired, dirs, opts) {
       2,
     ),
   );
-  writeAnew(sheetFile, verdictSheet(verdicts, unpaired, "End-to-end checkpoints, judged"));
+  writeAnew(sheetFile, verdictSheet(judged, listed, "End-to-end checkpoints, judged"));
   const cost = verdicts.reduce((sum, r) => sum + (r.cost ?? 0), 0);
   console.log(`${jsonFile}, ${sheetFile}${cost ? `; OpenRouter's cost: $${cost.toFixed(4)}` : ""}`);
   console.log(summary(verdicts, unpaired.length));
+  end(wrong, verdicts);
 }
 
 /** Ends the run: what was wrong said, exit 1 on a fail, else 2 if anything was wrong. */
@@ -419,19 +434,27 @@ async function main() {
   // is only looked up among the repository's own, never made a path, since a
   // scenario's module is run to read what it expects.
   const scenarios = ownScenarios();
+  const absent = dirs.filter((dir) => !existsSync(dir));
+  if (absent.length) throw new Stop(`there's no ${absent.join(", ")}`);
   const runs = dirs.map((dir) => {
     const name = path.basename(path.resolve(dir));
     const { list, refused } = checkpointsOf(dir);
+    if (!list.length && !refused.length) wrong.push(`${name} has no checkpoints`);
     for (const entry of refused) wrong.push(`not a picture of ${name}'s own: ${entry}`);
     for (const s of new Set(list.map((c) => c.scenario)))
       if (!scenarios.has(s)) wrong.push(`${name}'s index names a scenario there isn't: ${s}`);
     return { name, dir, list: list.filter((c) => scenarios.has(c.scenario)) };
   });
   const only = opts.only?.split(",").map((s) => s.trim()) ?? null;
-  const ran = [...scenarios].filter(([name]) => runs.some((r) => r.list.some((c) => c.scenario === name)));
-  const { judged, unpaired, missing } = pair(runs, await expectationsOf(ran), only);
+  const ran = new Map([...scenarios].filter(([name]) => runs.some((r) => r.list.some((c) => c.scenario === name))));
+  const none = only?.filter((name) => !ran.has(name)) ?? [];
+  if (none.length) throw new Stop([`--only: no checkpoints of ${none.join(", ")}`, ...wrong].join("; "));
+  const { expects, unread } = await expectationsOf(ran);
+  for (const name of unread) if (!only || only.includes(name)) wrong.push(`${name}'s expectations can't be read`);
+  const { judged, unpaired, missing } = pair(runs, expects, only);
   for (const m of missing) say(`  expected, not taken: ${m.scenario}/${m.label} (${m.run})`);
   for (const u of unpaired) say(`  no expectation: ${u.scenario}/${u.label} (${u.run})`);
+  if (!judged.length) return end([...wrong, "nothing to judge"]);
   const wanted = opts.model ?? process.env.E2E_VERIFY_MODEL;
 
   if (opts["dry-run"]) {
@@ -451,17 +474,11 @@ async function main() {
     return end(wrong);
   }
   if (opts.verdicts) {
-    let joined;
-    try {
-      joined = joinVerdicts(readFileSync(opts.verdicts, "utf8"), judged);
-    } catch (e) {
-      console.error(`verify: ${e.message}`);
-      process.exit(2);
-    }
-    for (const f of joined.stray) say(`  verdict for no picture to judge: ${f}`);
+    if (!existsSync(opts.verdicts)) throw new Stop(`there's no ${opts.verdicts}`);
+    const joined = joinVerdicts(readFileSync(opts.verdicts, "utf8"), judged);
+    if (joined.wrong.length) return end([...wrong, ...joined.wrong]);
     joined.verdicts.forEach(sayVerdict);
-    finish(joined.verdicts, unpaired, dirs, opts);
-    return end(wrong, joined.verdicts);
+    return finish(joined.verdicts, unpaired, dirs, opts, wrong);
   }
   const key = process.env.OPENROUTER_API_KEY?.trim();
   if (!key) {
@@ -477,10 +494,9 @@ async function main() {
     console.error('verify: no model: --model or E2E_VERIFY_MODEL, an id or a prefix ending in "*"');
     process.exit(2);
   }
-  const list = await fetch(`${API}/models`, { signal: AbortSignal.timeout(60_000) }).then((r) => {
-    if (!r.ok) throw new Error(`OpenRouter's model list: ${r.status}`);
-    return r.json();
-  });
+  const list = await fetch(`${API}/models`, { signal: AbortSignal.timeout(60_000) })
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status))))
+    .catch((e) => Promise.reject(new Stop(`OpenRouter's model list: ${e.message}`)));
   const model = pickModel(wanted, list.data ?? []);
   const perMillion = (p) => (Number.isFinite(p) ? `$${+(p * 1e6).toFixed(3)}` : "?");
   console.log(
@@ -500,13 +516,14 @@ async function main() {
     process.exit(2);
   }
 
-  finish(verdicts, unpaired, dirs, opts);
-  end(wrong, verdicts);
+  const left = verdicts.filter((r) => !r.judged).length;
+  if (left) wrong.push(`${left} of ${verdicts.length} not judged`);
+  finish(verdicts, unpaired, dirs, opts, wrong);
 }
 
 if (import.meta.main)
   await main().catch((e) => {
-    if (!(e instanceof Stop)) throw e;
-    console.error(`verify: ${oneLine(e.message)}`);
+    // Exit 1 is a fail's alone: a fault of this script's own ends as 2 too, with its stack.
+    console.error(`verify: ${e instanceof Stop ? oneLine(e.message) : e.stack}`);
     process.exit(2);
   });

@@ -6,7 +6,7 @@
 //   node tests/e2e/contact-sheet.mjs <out dir>... [--out sheet.html] [--title "..."]
 //
 // Pictures are scaled down and embedded, so the page stands alone. verify.mjs
-// makes its verdict sheet with the same pieces (jpeg, esc, sheet).
+// makes its verdict sheet with the same pieces (jpeg, img, esc, sheet).
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -58,17 +58,37 @@ export function checkpointsOf(dir) {
 }
 
 /**
- * A picture scaled to at most 960 wide, as a base64 JPEG. ffmpeg is given
- * its bytes and told they're a PNG, as run.mjs writes: left to guess, it
- * takes a "picture" that lists other files (ffconcat) and opens those.
+ * A picture scaled to at most 960 wide, as a base64 JPEG; null for one that
+ * can't be read (a copy from a runner cut short, or not there). ffmpeg is
+ * given its bytes and told they're a PNG, as run.mjs writes: left to guess,
+ * it takes a "picture" that lists other files (ffconcat) and opens those.
  */
-export const jpeg = (file) => {
+export function jpeg(file) {
   const smaller = ["-vf", "scale='min(960,iw)':-2", "-q:v", "5", "-f", "mjpeg", "-"];
-  return execFileSync("ffmpeg", ["-loglevel", "error", "-f", "png_pipe", "-i", "-", ...smaller], {
-    input: readFileSync(file),
-    maxBuffer: 1 << 26,
-  }).toString("base64");
-};
+  let png;
+  try {
+    png = readFileSync(file);
+  } catch {
+    return null;
+  }
+  try {
+    const made = execFileSync("ffmpeg", ["-loglevel", "error", "-f", "png_pipe", "-i", "-", ...smaller], {
+      input: png,
+      maxBuffer: 1 << 26,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    return made.length ? made.toString("base64") : null;
+  } catch (e) {
+    if (e.code === "ENOENT") throw new Stop("ffmpeg isn't on the PATH: the sheet's pictures are made with it");
+    return null;
+  }
+}
+
+/** A cell's picture, `picture` its JPEG, or that it can't be read. */
+export const img = (picture, alt) =>
+  picture
+    ? `<img loading="lazy" src="data:image/jpeg;base64,${picture}" alt="${esc(alt)}">`
+    : `<p class="none">the picture can't be read</p>`;
 
 /**
  * Writes `file` anew. A sheet goes in an out dir, which can come with a link
@@ -129,8 +149,8 @@ if (import.meta.main) {
       .map((run) => {
         const c = run.list.find((c) => `${c.scenario}/${c.label}` === row);
         if (!c) return `<td class="none">not taken</td>`;
-        const img = jpeg(path.join(run.dir, "checkpoints", c.file));
-        return `<td><img loading="lazy" src="data:image/jpeg;base64,${img}" alt="${esc(row)} on ${esc(run.name)}"><span class="from">${esc(c.from)} · ${esc(c.platform)}</span></td>`;
+        const picture = jpeg(path.join(run.dir, "checkpoints", c.file));
+        return `<td>${img(picture, `${row} on ${run.name}`)}<span class="from">${esc(c.from)} · ${esc(c.platform)}</span></td>`;
       })
       .join("");
 
