@@ -699,3 +699,147 @@ test("OpenRouter: answers that are no verdict leave their pictures unjudged, and
     const unsure = await judged(dir, () => says("unsure"));
     assert.equal(unsure.status, 0, unsure.stdout + unsure.stderr);
   }));
+
+test("OpenRouter: asked for each picture with what's expected of it; a fail exits 1", () =>
+  withRuns(["run"], ["legend-vod", "legend-edit"], async (_, dir) => {
+    const r = await judged(dir, (n) => says(n === 1 ? "pass" : "fail"));
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /^model: v\/m-1 \(\$1 in, \$2 out, per million tokens\)$/m);
+    assert.match(r.stdout, /verify: 1 pass, 1 fail, 0 unsure, 0 without expectation; ~30 tokens/);
+    const json = JSON.parse(readFileSync(path.join(dir, "verify.json"), "utf8"));
+    assert.deepEqual(
+      json.map((v) => [v.label, v.verdict, v.model]),
+      [
+        ["legend-vod", "pass", "v/m-1"],
+        ["legend-edit", "fail", "v/m-1"],
+      ],
+    );
+    assert.equal(r.asked.length, 2);
+    for (const [i, { url, key, body }] of r.asked.entries()) {
+      assert.equal(url, "/api/v1/chat/completions");
+      assert.equal(key, `Bearer ${KEY}`);
+      assert.equal(body.model, "v/m-1");
+      assert.deepEqual(
+        body.messages,
+        messages(json[i].expectation, jpeg(path.join(dir, "checkpoints", "legend-vod.png"))),
+      );
+      assert.ok(!JSON.stringify(body).includes(KEY));
+    }
+  }));
+
+test("OpenRouter: at most --concurrency at once, the verdicts in the pictures' order", () =>
+  withRuns(["run"], ["legend-vod", "legend-edit", "legend-other"], async (_, dir) => {
+    const entries = ["legend-vod", "legend-edit", "legend-vod", "legend-edit"];
+    index(
+      dir,
+      entries.map((label) => ({ file: `${label}.png`, scenario: "legend", label })),
+    );
+    // Two asked at once: the first is answered last, once the others have been.
+    let [open, most] = [0, 0];
+    let first;
+    const r = await judged(
+      dir,
+      async (n) => {
+        most = Math.max(most, ++open);
+        if (n === 1) await new Promise((done) => (first = done));
+        open -= 1;
+        if (n === entries.length) first();
+        return says(n === 1 ? "fail" : "pass");
+      },
+      { args: ["--model", "v/m-1", "--concurrency", "2"] },
+    );
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(most, 2);
+    const json = JSON.parse(readFileSync(path.join(dir, "verify.json"), "utf8"));
+    assert.deepEqual(
+      json.map((v) => v.label),
+      entries,
+    );
+    assert.equal(json.filter((v) => v.verdict === "fail").length, 1);
+    assert.equal(json.findIndex((v) => v.verdict === "fail") < 2, true);
+  }));
+
+/** The waits between tries, ms, as the stand-in says them. */
+const waits = (r) => [...r.stderr.matchAll(/^waits (\d+) ms$/gm)].map((m) => Number(m[1]));
+
+test("OpenRouter: asked again after its Retry-After or a longer wait each time, four times in all", () =>
+  withRuns(["run"], ["legend-vod"], async (_, dir) => {
+    const busy = (after) => [429, { error: { message: "slow down" } }, after ? { "retry-after": after } : {}];
+    const said = await judged(dir, (n) => (n < 3 ? busy(n === 1 ? "7" : "600") : says("pass")));
+    assert.equal(said.status, 0, said.stdout + said.stderr);
+    assert.deepEqual(waits(said), [7000, 60_000]);
+    const never = await judged(dir, () => [503, { error: { message: "no provider" } }]);
+    assert.equal(never.status, 2, never.stdout + never.stderr);
+    assert.equal(never.asked.length, 4);
+    assert.deepEqual(waits(never), [2000, 4000, 8000]);
+    assert.match(never.stdout, /unsure: legend\/legend-vod \(run\): OpenRouter answered 503: no provider/);
+  }));
+
+test("OpenRouter: an answer that fails after its headers is asked for again, as one before them", () =>
+  withRuns(["run"], ["legend-vod"], async (_, dir) => {
+    const begun = (res) => res.writeHead(200, { "content-type": "application/json" }).write('{"choices": [');
+    const error = { code: 502, message: "the provider went away" };
+    for (const [what, fails, env] of [
+      ["cut", (res) => begun(res) && void setTimeout(() => res.destroy(), 50)],
+      ["never ends", (res) => void begun(res), { LIMIT: "1000" }],
+      ["an error for a body", () => [200, { error }]],
+      ["an error for a choice", () => [200, { choices: [{ error, message: { content: "" } }] }]],
+      ["not JSON", (res) => void res.writeHead(200).end("<html>")],
+      ["408", () => [408, { error: { message: "timed out" } }]],
+    ]) {
+      const r = await judged(dir, (n, res) => (n === 1 ? fails(res) : says("pass")), { env });
+      assert.equal(r.status, 0, `${what}: ${r.stdout}${r.stderr}`);
+      assert.ok(r.asked.length >= 2, what);
+    }
+    const always = await judged(dir, () => [200, { error }]);
+    assert.equal(always.status, 2, always.stdout + always.stderr);
+    assert.equal(always.asked.length, 4);
+    assert.match(always.stdout, /: OpenRouter answered 502: the provider went away/);
+  }));
+
+test("OpenRouter: one picture refused is said, and the rest are judged", () =>
+  withRuns(["run"], ["legend-vod", "legend-edit"], async (_, dir) => {
+    for (const status of [400, 403]) {
+      const no = [status, { error: { message: "flagged" } }];
+      const r = await judged(dir, (n) => (n === 1 ? no : says("pass")));
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.equal(r.asked.length, 2);
+      assert.match(r.stdout, new RegExp(`unsure: legend/legend-vod \\(run\\): OpenRouter answered ${status}: flagged`));
+      assert.match(r.stdout, /verify: 1 pass, 0 fail, 1 unsure/);
+      assert.match(r.stderr, /^verify: 1 of 2 not judged$/m);
+    }
+    // One that can't be read is never sent.
+    writeFileSync(path.join(dir, "checkpoints", "legend-vod.png"), GRAY.subarray(0, 60));
+    const cut = await judged(dir, () => says("pass"));
+    assert.equal(cut.status, 2, cut.stdout + cut.stderr);
+    assert.equal(cut.asked.length, 1);
+    assert.match(cut.stdout, /unsure: legend\/legend-vod \(run\): the picture can't be read/);
+  }));
+
+test("OpenRouter: the key refused or the credit gone asks no more, and what was judged is kept", () =>
+  withRuns(["run"], ["legend-vod", "legend-edit", "legend-other"], async (_, dir) => {
+    index(
+      dir,
+      ["legend-vod", "legend-edit", "legend-vod"].map((label) => ({ file: `${label}.png`, scenario: "legend", label })),
+    );
+    const out = [402, { error: { message: "Insufficient credits" } }];
+    const first = await judged(dir, () => out);
+    assert.equal(first.status, 2, first.stdout + first.stderr);
+    assert.equal(first.asked.length, 1);
+    assert.match(first.stderr, /^verify: OpenRouter answered 402: Insufficient credits$/m);
+    assert.ok(!existsSync(path.join(dir, "verify.json")));
+    const second = await judged(dir, (n) => (n === 1 ? says("fail") : out));
+    assert.equal(second.status, 1, second.stdout + second.stderr);
+    assert.equal(second.asked.length, 2);
+    const json = JSON.parse(readFileSync(path.join(dir, "verify.json"), "utf8"));
+    assert.deepEqual(
+      json.map((v) => [v.verdict, v.judged]),
+      [
+        ["fail", true],
+        ["unsure", false],
+        ["unsure", false],
+      ],
+    );
+    assert.match(second.stderr, /^verify: 2 of 3 not judged$/m);
+    assert.match(readFileSync(path.join(dir, "verify.html"), "utf8"), /<tr class="fail">/);
+  }));

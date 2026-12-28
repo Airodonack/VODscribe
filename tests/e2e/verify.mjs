@@ -220,43 +220,68 @@ export function summary(verdicts, unpaired) {
   return `verify: ${count("pass")} pass, ${count("fail")} fail, ${count("unsure")} unsure, ${unpaired} without expectation; ~${tokens} tokens`;
 }
 
-/** A refusal that no retry mends (the key, the credit, the request itself). */
-class Refused extends Error {}
+/**
+ * One POST to OpenRouter with the key, 60 s for it: { answer }, or why
+ * there's none, { status, why, after } (status 0 for no answer at all,
+ * `after` the Retry-After it came with). The headers come before a word of
+ * the answer is written: past a 200 it can still time out, be cut, or say an
+ * error in its body, which is taken as the status the error's code names.
+ */
+async function ask(route, body, key) {
+  let res;
+  let text;
+  try {
+    res = await fetch(`${API}${route}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(60_000),
+    });
+    text = await res.text();
+  } catch (e) {
+    return { status: 0, why: `no answer: ${e.name === "TimeoutError" ? "timed out after 60 s" : e.message}` };
+  }
+  let answer = null;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    // Said below.
+  }
+  const error = answer?.error ?? answer?.choices?.[0]?.error;
+  if (res.ok && answer && !error) return { answer };
+  const status = res.ok ? Number(error?.code) || 502 : res.status;
+  // Only the status and the API's own message: never the request, nor the key if it's said back.
+  const said = String(error?.message ?? (res.ok ? "not JSON" : "")).replaceAll(key, "(the key)");
+  return {
+    status,
+    why: `OpenRouter answered ${status}${said ? `: ${said.slice(0, 200)}` : ""}`,
+    after: Number(res.headers.get("retry-after")),
+  };
+}
 
-/** POST to OpenRouter with the key, the answer's JSON; 429 and 5xx retried with backoff, 60 s each try. */
+/**
+ * `ask`'s answer, asked for up to four times, with a wait between, while
+ * another try can help: a timeout, a dropped connection, 408, 429 and 5xx.
+ * Throws why there's none, a Stop when no other picture would get one either
+ * (401, the key; 402, the credit).
+ */
 async function post(route, body, key, tries = 4) {
   for (let attempt = 1; ; attempt++) {
-    let res;
-    try {
-      res = await fetch(`${API}${route}`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(60_000),
-      });
-    } catch (e) {
-      // A timeout or a dropped connection: worth another try.
-      if (attempt >= tries)
-        throw new Error(`no answer: ${e.name === "TimeoutError" ? "timed out after 60 s" : e.message}`);
-      await sleep(2 ** attempt * 1000);
-      continue;
-    }
-    if (res.ok) return res.json();
-    // Only the status and the API's own message: never the request, nor the key if it's said back.
-    const said = await res
-      .json()
-      .then((j) => j?.error?.message ?? "")
-      .catch(() => "");
-    const why = `OpenRouter answered ${res.status}${said ? `: ${String(said).replaceAll(key, "(the key)").slice(0, 200)}` : ""}`;
-    if (res.status !== 429 && res.status < 500) throw new Refused(why);
-    if (attempt >= tries) throw new Error(why);
-    const after = Number(res.headers.get("retry-after"));
-    await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : 2 ** attempt * 1000);
+    const { answer, status, why, after } = await ask(route, body, key);
+    if (answer) return answer;
+    if (status === 401 || status === 402) throw new Stop(why);
+    const passing = status === 0 || status === 408 || status === 429 || status >= 500;
+    if (!passing || attempt >= tries) throw new Error(why);
+    await sleep(after > 0 ? Math.min(after, 60) * 1000 : 2 ** attempt * 1000);
   }
 }
 
-/** One checkpoint judged: its verdict, or unsure with why there's none. */
-async function judge(item, model, key) {
+/**
+ * One checkpoint judged: its verdict, or unsure with why there's none. What
+ * stops the run (post's Stop) is kept in `run.stopped`: the pictures after
+ * it aren't asked for, and what was judged before is still written.
+ */
+async function judge(item, model, key, run) {
   const picture = jpeg(item.file);
   const base = {
     scenario: item.scenario,
@@ -269,6 +294,7 @@ async function judge(item, model, key) {
     picture,
   };
   const unsure = (reason) => ({ ...base, verdict: "unsure", reason, concerns: [] });
+  if (run.stopped) return unsure("not asked");
   if (!picture) return unsure("the picture can't be read");
   let answer;
   try {
@@ -284,7 +310,7 @@ async function judge(item, model, key) {
       key,
     );
   } catch (e) {
-    if (e instanceof Refused) throw e;
+    if (e instanceof Stop) run.stopped ??= e.message;
     return unsure(e.message);
   }
   const tokens = { prompt: answer.usage?.prompt_tokens ?? 0, completion: answer.usage?.completion_tokens ?? 0 };
@@ -499,23 +525,16 @@ async function main() {
     .catch((e) => Promise.reject(new Stop(`OpenRouter's model list: ${e.message}`)));
   const model = pickModel(wanted, list.data ?? []);
   const perMillion = (p) => (Number.isFinite(p) ? `$${+(p * 1e6).toFixed(3)}` : "?");
-  console.log(
-    `model: ${model.id} (${perMillion(model.prompt)} in, ${perMillion(model.completion)} out, per million tokens)`,
-  );
+  say(`model: ${model.id} (${perMillion(model.prompt)} in, ${perMillion(model.completion)} out, per million tokens)`);
 
   const concurrency = Math.max(1, Number(opts.concurrency) || 4);
-  let verdicts;
-  try {
-    verdicts = await pool(judged, concurrency, async (item) => {
-      const r = await judge(item, model, key);
-      sayVerdict(r);
-      return r;
-    });
-  } catch (e) {
-    console.error(`verify: ${e.message}`);
-    process.exit(2);
-  }
-
+  const run = { stopped: null };
+  const verdicts = await pool(judged, concurrency, async (item) => {
+    const r = await judge(item, model, key, run);
+    sayVerdict(r);
+    return r;
+  });
+  if (run.stopped) wrong.push(run.stopped);
   const left = verdicts.filter((r) => !r.judged).length;
   if (left) wrong.push(`${left} of ${verdicts.length} not judged`);
   finish(verdicts, unpaired, dirs, opts, wrong);

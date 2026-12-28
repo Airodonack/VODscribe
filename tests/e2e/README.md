@@ -160,7 +160,7 @@ Write what a person should see, in one or two sentences, and nothing a check alr
 OPENROUTER_API_KEY=... E2E_VERIFY_MODEL='vendor/family*' node tests/e2e/verify.mjs tests/e2e/out
 ```
 
-`--model` or `E2E_VERIFY_MODEL` is a model id, or a prefix ending in `*` for the cheapest model with that prefix that takes pictures. `--only a,b` keeps those scenarios, `--concurrency N` caps the requests at once, default 4, and `--out` names the verdict sheet, default `verify.html` with `verify.json` beside it. Requests are retried on 429 and 5xx for up to 60 s, and `--dry-run` prints the prompts and calls nothing. The last line is `verify: P pass, F fail, U unsure, N without expectation; ~T tokens`.
+`--model` or `E2E_VERIFY_MODEL` is a model id, or a prefix ending in `*` for the cheapest model with that prefix that takes pictures. `--only a,b` keeps those scenarios, `--concurrency N` caps the requests at once, default 4, and `--out` names the verdict sheet, default `verify.html` with `verify.json` beside it. A request gets up to four tries of 60 s each, on a timeout, 408, 429 or 5xx, and `--dry-run` prints the prompts and calls nothing. The last line is `verify: P pass, F fail, U unsure, N without expectation; ~T tokens`.
 
 It exits 1 on any fail, and 2 when it couldn't judge what it was asked to: a folder that isn't there or has no checkpoints, an `--only` that names none of them, an index that names pictures or scenarios not its own, a picture that can't be read, a request with no answer. An unsure doesn't fail.
 
