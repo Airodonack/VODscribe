@@ -44,6 +44,8 @@
 //   E2E_SEED     a data folder with bin/ and models/ to start each run with
 //                (default: none, so first-run setup downloads them)
 //   E2E_WORK     scratch space: each run's data folder (default tests/e2e/out/distros)
+// The rest of run.mjs's own (E2E_NETWORK, E2E_TRACE, PROFILE_CG, ...) are
+// passed on to each cell as they're set here.
 // Results: tests/e2e/out/distros/<name>/ (results.json, run.log, screenshots;
 // install.log, what the package manager said). Every distribution runs; the
 // exit code says if one failed: a scenario, or its package didn't install.
@@ -233,6 +235,25 @@ const pkgs = Object.fromEntries(
     return [kind, found[0]];
   }),
 );
+/** The variables a cell sets for itself, and this script's own: not passed on. */
+const OURS = new Set([
+  "E2E_PODMAN",
+  "E2E_SEED",
+  "E2E_WORK",
+  "E2E_OUT",
+  "E2E_RESET_DATA",
+  "E2E_SCHEME",
+  "E2E_DISPLAY",
+  "E2E_DRIVER_PORT",
+  "E2E_WORKER",
+]);
+const passedOn = {
+  // What perf.json names the build by, as run.mjs asks: a cell has no git.
+  E2E_COMMIT: spawnSync("git", ["-C", here, "describe", "--tags", "--always", "--dirty"], {
+    encoding: "utf8",
+  }).stdout?.trim(),
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(E2E|PROFILE)_/.test(k) && !OURS.has(k))),
+};
 /** The cell's name: the distribution, then what differs from the default. */
 const cell = (name) =>
   [name, opts.env !== "x11" && opts.env, opts.scheme !== "light" && opts.scheme, opts.gpu].filter(Boolean).join("-");
@@ -328,10 +349,9 @@ for (const name of names) {
     `{ ${distro.install}; } > /out/install.log 2>&1 || { tail -n 20 /out/install.log; exit 4; }`,
     ...(distro.installed ? [distro.installed] : []),
     "export XDG_DATA_HOME=/work/data E2E_RESET_DATA=1 VODSCRIBE_NO_UPDATE_CHECK=1 E2E_OUT=/out TAURI_DRIVER=/opt/tools/tauri-driver",
-    // Passed on: scenarios that need the network, screenshots kept.
-    ...["E2E_NETWORK", "E2E_SHOTS", "E2E_SITE"]
-      .filter((k) => process.env[k])
-      .map((k) => `export ${k}=${quote(process.env[k])}`),
+    ...Object.entries(passedOn)
+      .filter(([, value]) => value)
+      .map(([k, value]) => `export ${k}=${quote(value)}`),
     `echo "installed: $(. /etc/os-release; echo $PRETTY_NAME)"`,
     // An app that can't load its libraries never starts: say which, rather than time out each scenario.
     `missing=$(ldd /usr/bin/vodscribe /usr/bin/vodscribe-worker | grep "not found" || true); if [ -n "$missing" ]; then echo "missing libraries: $missing" | tee /out/run.log; exit 3; fi`,

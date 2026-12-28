@@ -126,9 +126,9 @@ It prints one summary in `run.mjs`'s words, with a line per shard and per failur
 - `E2E_DISPLAY`: the Wayland compositor, `weston` or `gnome`; `distros.mjs` sets it from `--env`.
 - `E2E_SEED`: for `distros.mjs`, a data folder whose `bin/` and `models/` each cell starts with.
 - `E2E_WORK`: for `distros.mjs`, where each cell's data folder goes; default `tests/e2e/out/distros`.
-- `E2E_PODMAN`: the podman command for `distros.mjs`.
+- `E2E_PODMAN`: the podman command for `distros.mjs`, which passes `run.mjs`'s own variables on to each cell.
 - `E2E_BUDGET_SCALE`: multiplies every budget, for a slower computer.
-- `E2E_COMMIT`: what `perf.json` names the build by; default `git describe`.
+- `E2E_COMMIT`: what `perf.json` names the build by; default this checkout's `git describe`.
 - `TAURI_DRIVER`: the tauri-driver binary, if not on `PATH`.
 - `NATIVE_DRIVER`: the platform's WebDriver, if not where tauri-driver looks.
 - `XDG_DATA_HOME`: on Linux, where the app keeps its library, and so what the tests empty. An absolute path to a folder of their own; without it the run refuses.

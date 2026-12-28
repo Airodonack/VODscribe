@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 
+const bare = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(E2E|PROFILE)_/.test(k)));
 const work = mkdtempSync(path.join(tmpdir(), "distros-test-"));
 after(() => rmSync(work, { recursive: true, force: true }));
 
@@ -70,7 +71,8 @@ function distros(args, { cell = PASSES, packages = ["VODscribe.deb", "VODscribe.
   }
   const run = spawnSync(process.execPath, [path.join(e2e, "distros.mjs"), folder, ...args], {
     encoding: "utf8",
-    env: { ...process.env, E2E_PODMAN: podman, TAURI_DRIVER: "tauri-driver", KEPT: kept, CELL: cell, ...env },
+    // Without the harness's variables this test may itself be run with.
+    env: { ...bare, E2E_PODMAN: podman, TAURI_DRIVER: "tauri-driver", KEPT: kept, CELL: cell, ...env },
   });
   const scripts = readdirSync(kept)
     .sort((a, b) => parseInt(a) - parseInt(b))
@@ -157,3 +159,34 @@ for (const [what, args, why, packages] of REFUSED)
     assert.equal(run.scripts.length, 0);
     assert.notEqual(run.exit, 0);
   });
+
+test("a cell gets the harness's variables set beside it, but its own and this script's", () => {
+  const env = {
+    E2E_BUDGET_SCALE: "2",
+    E2E_SITE: "it's",
+    PROFILE_CG: "dwarf",
+    E2E_TRACE: "",
+    E2E_COMMIT: "v1",
+    E2E_OUT: "/elsewhere",
+    E2E_DRIVER_PORT: "4500",
+    E2E_SEED: "/seed",
+  };
+  const [script] = distros(["--only", "debian-13"], { env }).scripts;
+  const given = script.match(/^export (E2E|PROFILE)_.*$/gm);
+  assert.deepEqual(given.sort(), [
+    "export E2E_BUDGET_SCALE='2'",
+    "export E2E_COMMIT='v1'",
+    "export E2E_SITE='it'\\''s'",
+    "export PROFILE_CG='dwarf'",
+  ]);
+  assert.match(script, /^export XDG_DATA_HOME=\S+ .*E2E_OUT=\/out /m);
+});
+
+test("a cell's perf.json names the build as this checkout does, a cell having no git", () => {
+  const git = path.join(mkdtempSync(path.join(work, "git-")), "git");
+  writeFileSync(git, "#!/bin/sh\necho v0.7.3-12-gabcdef\n");
+  chmodSync(git, 0o755);
+  const env = { PATH: `${path.dirname(git)}:${process.env.PATH}` };
+  const [script] = distros(["--only", "debian-13"], { env }).scripts;
+  assert.match(script, /^export E2E_COMMIT='v0\.7\.3-12-gabcdef'$/m);
+});
