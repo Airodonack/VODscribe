@@ -1,0 +1,130 @@
+// distros.mjs run as it is from a terminal, with a stand-in for podman that
+// starts no container.
+
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+
+const work = mkdtempSync(path.join(tmpdir(), "distros-test-"));
+after(() => rmSync(work, { recursive: true, force: true }));
+
+/**
+ * Keeps the script a cell is given (`$KEPT/<n>.sh`), then does what the test
+ * has a cell do, `$CELL`, with the folder of its results in `$out` and its
+ * script in `$script`.
+ */
+const PODMAN = `#!/usr/bin/env bash
+for arg in "$@"; do case "$arg" in *:/out) export out="\${arg%:/out}" ;; esac; done
+export script="\${@: -1}"
+printf '%s' "$script" > "$KEPT/$(ls "$KEPT" | wc -l).sh"
+exec bash -c "$CELL"
+`;
+
+/** What a cell does that leaves `results` and ends with `exit`. */
+const leaves = (results, exit) =>
+  `echo '${JSON.stringify(results)}' > "$out/results.json"; echo log > "$out/run.log"; exit ${exit}`;
+const PASSES = leaves([{ name: "clip", ok: true }], 0);
+
+/**
+ * What a cell does that runs its script here, its /out the results' folder,
+ * with no command but the test's `stubs` (each one's script, by name) and
+ * grep and tail: nothing of this computer's is installed or changed.
+ */
+function runsItsScript(stubs) {
+  const bin = mkdtempSync(path.join(work, "bin-"));
+  for (const tool of ["grep", "tail"])
+    symlinkSync(execFileSync("which", [tool], { encoding: "utf8" }).trim(), path.join(bin, tool));
+  for (const [name, does] of Object.entries(stubs)) {
+    writeFileSync(path.join(bin, name), `#!/bin/sh\n${does}\n`);
+    chmodSync(path.join(bin, name), 0o755);
+  }
+  return `PATH=${bin} exec "$BASH" -c "\${script//\\/out/$out}"`;
+}
+
+/** Runs distros.mjs with `args` on a folder of `packages`, its cells doing `cell`. */
+function distros(args, { cell = PASSES, packages = ["VODscribe.deb", "VODscribe.rpm"], env = {} } = {}) {
+  // A copy, whose results go beside it and not over the checkout's.
+  const dir = mkdtempSync(path.join(work, "run-"));
+  const e2e = path.join(dir, "tests", "e2e");
+  const [podman, kept, folder] = ["podman", "kept", "packages"].map((f) => path.join(dir, f));
+  for (const made of [e2e, kept, folder]) mkdirSync(made, { recursive: true });
+  cpSync(path.join(import.meta.dirname, "distros.mjs"), path.join(e2e, "distros.mjs"));
+  writeFileSync(podman, PODMAN);
+  chmodSync(podman, 0o755);
+  for (const name of packages) writeFileSync(path.join(folder, name), "");
+  const run = spawnSync(process.execPath, [path.join(e2e, "distros.mjs"), folder, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, E2E_PODMAN: podman, TAURI_DRIVER: "tauri-driver", KEPT: kept, CELL: cell, ...env },
+  });
+  const scripts = readdirSync(kept)
+    .sort((a, b) => parseInt(a) - parseInt(b))
+    .map((f) => readFileSync(path.join(kept, f), "utf8"));
+  return { exit: run.status, said: run.stdout + run.stderr, scripts, out: path.join(e2e, "out", "distros") };
+}
+
+test("a run whose cells all pass ends well, skipped scenarios or not", () => {
+  const cell = leaves(
+    [
+      { name: "clip", ok: true },
+      { name: "drag-out", ok: true, skipped: "no nautilus to drop on" },
+    ],
+    0,
+  );
+  const run = distros(["--only", "debian-13"], { cell });
+  assert.match(run.said, /debian-13: 1 of 2 passed; skipped: drag-out$/m);
+  assert.equal(run.exit, 0);
+});
+
+test("a cell with a failed scenario fails the run, and the cells after it still run", () => {
+  const failed = leaves([{ name: "edits", ok: false, error: "boom" }], 1);
+  const cell = `case "$out" in */debian-12) ${failed} ;; *) ${PASSES} ;; esac`;
+  const run = distros(["--only", "debian-12,debian-13"], { cell });
+  assert.match(run.said, /debian-12: 0 of 1 passed; failed: edits\ndebian-13: 1 of 1 passed$/m);
+  assert.equal(run.exit, 1);
+});
+
+test("a cell whose run fails with every scenario passed fails the run", () => {
+  const run = distros(["--only", "debian-13"], { cell: leaves([{ name: "clip", ok: true }], 1) });
+  assert.match(run.said, /debian-13: 1 of 1 passed; ended with exit 1$/m);
+  assert.equal(run.exit, 1);
+});
+
+test("a cell that never started fails the run", () => {
+  const run = distros(["--only", "debian-13"], { cell: "exit 125" });
+  assert.match(run.said, /debian-13: the container didn't start \(exit 125\)$/m);
+  assert.equal(run.exit, 1);
+});
+
+// Each package manager refusing our package, in the way it's asked for there.
+const REFUSALS = {
+  "debian-13": {
+    "apt-cache": "exit 0",
+    "apt-get": '[ "$1" = update ] || { echo "Unable to locate it" >&2; exit 100; }',
+  },
+  // The rpm is its second install.
+  "fedora-44": { dnf: 'case "$*" in *app.rpm*) echo "Unable to locate it" >&2; exit 1 ;; esac' },
+  arch: { pacman: 'echo "Unable to locate it" >&2; exit 1' },
+};
+for (const [name, stubs] of Object.entries(REFUSALS))
+  test(`a package ${name} won't install ends its cell there, with the log that says why`, () => {
+    const run = distros(["--only", name], { cell: runsItsScript(stubs) });
+    const log = path.join(run.out, name, "install.log");
+    assert.match(run.said, /^Unable to locate it$/m);
+    assert.doesNotMatch(run.said, /^installed:/m);
+    assert.ok(run.said.endsWith(`\n${name}: the install failed: see ${log} (exit 4)\n`), run.said);
+    assert.equal(readFileSync(log, "utf8"), "Unable to locate it\n");
+    assert.equal(run.exit, 1);
+  });

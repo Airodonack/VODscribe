@@ -44,7 +44,9 @@
 //   E2E_SEED     a data folder with bin/ and models/ to start each run with
 //                (default: none, so first-run setup downloads them)
 //   E2E_WORK     scratch space: each run's data folder (default tests/e2e/out/distros)
-// Results: tests/e2e/out/distros/<name>/ (results.json, run.log, screenshots).
+// Results: tests/e2e/out/distros/<name>/ (results.json, run.log, screenshots;
+// install.log, what the package manager said). Every distribution runs; the
+// exit code says if one failed: a scenario, or its package didn't install.
 
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -115,7 +117,7 @@ const APT = (image) => ({
   install:
     `export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && ` +
     `driver=$(apt-cache policy webkit2gtk-driver | grep -q "Candidate: [0-9]" && echo webkit2gtk-driver || echo webkitgtk-webdriver) && ` +
-    `apt-get install -y -qq /pkg/app.deb $driver xvfb xauth openbox xdotool dbus procps nautilus file-roller file gdb $EXTRA >/dev/null`,
+    `apt-get install -y -qq /pkg/app.deb $driver xvfb xauth openbox xdotool dbus procps nautilus file-roller file gdb $EXTRA`,
 });
 const DNF = (image) => ({
   image,
@@ -127,9 +129,9 @@ const DNF = (image) => ({
   // swaps the stub for Cisco's openh264 by its `(openh264 if noopenh264)`,
   // and "h264:" says what came of it.
   install:
-    `dnf install -y -q --disablerepo=fedora-cisco-openh264 noopenh264 gstreamer1-plugin-openh264 >/dev/null && ` +
-    `dnf install -y -q /pkg/app.rpm webkitgtk6.0 xorg-x11-server-Xvfb xorg-x11-xauth openbox xdotool dbus-daemon procps-ng file gdb $EXTRA >/dev/null && ` +
-    `echo "h264: $(rpm -q openh264 noopenh264 gstreamer1-plugin-openh264 | tr '\\n' ' ')"`,
+    `dnf install -y -q --disablerepo=fedora-cisco-openh264 noopenh264 gstreamer1-plugin-openh264 && ` +
+    `dnf install -y -q /pkg/app.rpm webkitgtk6.0 xorg-x11-server-Xvfb xorg-x11-xauth openbox xdotool dbus-daemon procps-ng file gdb $EXTRA`,
+  installed: `echo "h264: $(rpm -q openh264 noopenh264 gstreamer1-plugin-openh264 | tr '\\n' ' ')"`,
 });
 // Arch: the libraries the .deb's binaries link, from Arch, and the .deb unpacked over /.
 const PACMAN = (image) => ({
@@ -141,7 +143,7 @@ const PACMAN = (image) => ({
     // links ALSA for the player's sound), and GStreamer's plugins, optional for WebKitGTK there,
     // without which its web process aborts at the first sound ("autoaudiosink not found").
     `pacman -Syu --noconfirm --needed webkit2gtk-4.1 webkitgtk-6.0 gtk3 libsoup3 alsa-lib gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav glycin bubblewrap ` +
-    `xorg-server-xvfb xorg-xauth openbox xdotool dbus libarchive procps-ng file gdb $EXTRA >/dev/null && ` +
+    `xorg-server-xvfb xorg-xauth openbox xdotool dbus libarchive procps-ng file gdb $EXTRA && ` +
     `mkdir -p /tmp/deb && cd /tmp/deb && bsdtar -xf /pkg/app.deb && tar -xf data.tar.* -C / && cd / && ` +
     // pacman's hooks can't all run in a container: GTK's settings schemas by hand.
     `glib-compile-schemas /usr/share/glib-2.0/schemas`,
@@ -152,7 +154,7 @@ const PACMAN = (image) => ({
 });
 
 /** Name: how to install there. Images as their registries name them. */
-export const DISTROS = {
+const DISTROS = {
   "ubuntu-22.04": APT("docker.io/library/ubuntu:22.04"),
   "ubuntu-24.04": APT("docker.io/library/ubuntu:24.04"),
   "ubuntu-26.04": APT("docker.io/library/ubuntu:26.04"),
@@ -264,6 +266,7 @@ function inEnvironment(run) {
 }
 
 const summary = [];
+let bad = false;
 for (const name of names) {
   const distro = DISTROS[name];
   if (!distro) throw new Error(`no distro ${name} (there are: ${Object.keys(DISTROS).join(", ")})`);
@@ -298,7 +301,9 @@ for (const name of names) {
       ...(opts.gpu ? GPU_PACKAGES[opts.gpu][distro.pm] : []),
       ...(opts.profile ? PERF_PACKAGES[distro.pm] : []),
     ].join(" ")}"`,
-    distro.install,
+    // Ended here if it fails: its commands are one list, where `set -e` stops for the last alone.
+    `{ ${distro.install}; } > /out/install.log 2>&1 || { tail -n 20 /out/install.log; exit 4; }`,
+    ...(distro.installed ? [distro.installed] : []),
     "export XDG_DATA_HOME=/work/data E2E_RESET_DATA=1 VODSCRIBE_NO_UPDATE_CHECK=1 E2E_OUT=/out TAURI_DRIVER=/opt/tools/tauri-driver",
     // Passed on: scenarios that need the network, screenshots kept.
     ...["E2E_NETWORK", "E2E_SHOTS", "E2E_SITE"]
@@ -348,13 +353,25 @@ for (const name of names) {
   const flaky = results.filter((r) => r.flaky);
   const line =
     results.length === 0
-      ? `no results (exit ${run.status}): see ${path.join(out, "run.log")}`
+      ? `${unfinished(out)} (exit ${run.status ?? run.signal ?? run.error?.message})`
       : `${results.length - failed.length - skipped.length - flaky.length} of ${results.length} passed` +
         (skipped.length ? `; skipped: ${skipped.map((r) => r.name).join(", ")}` : "") +
         (flaky.length ? `; flaky: ${flaky.map((r) => r.name).join(", ")}` : "") +
-        (failed.length ? `; failed: ${failed.map((r) => r.name).join(", ")}` : "");
+        (failed.length ? `; failed: ${failed.map((r) => r.name).join(", ")}` : "") +
+        // Each scenario passed, and the run failed all the same.
+        (run.status !== 0 && !failed.length ? `; ended with exit ${run.status ?? run.signal}` : "");
+  if (run.status !== 0 || results.length === 0 || failed.length) bad = true;
   console.log(`   ${line}`);
   summary.push(`${cell(name)}: ${line}`);
   rmSync(scratch, { recursive: true, force: true });
 }
 console.log(`\n${summary.join("\n")}`);
+process.exit(bad ? 1 : 0);
+
+/** How far a cell without results got, by the logs in its folder `out`. */
+function unfinished(out) {
+  const [run, install] = ["run.log", "install.log"].map((f) => path.join(out, f));
+  if (existsSync(run)) return `no results: see ${run}`;
+  if (existsSync(install)) return `the install failed: see ${install}`;
+  return "the container didn't start";
+}
