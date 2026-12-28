@@ -12,15 +12,15 @@
 //
 // Run it with the app's data in a folder of its own (XDG_DATA_HOME on Linux).
 
-import { copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import { App, MINUTE, until } from "../lib/app.mjs";
 import { dataDirs, resetData } from "../lib/data.mjs";
 import { webdriver } from "../lib/drivers.mjs";
 import { LANDED, longSpeech } from "../lib/fixtures.mjs";
+import { keepLibrary } from "../lib/keepLibrary.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [app, version] = process.argv.slice(2);
@@ -73,33 +73,13 @@ try {
   await driver.close();
 }
 
-// Its library, with its write-ahead log folded in, and the folders made placeholders.
+// Its library, the folders made placeholders.
 const dir = dataDirs()[0];
-const out = path.join(here, `library-${version}.sqlite`);
-const db = new DatabaseSync(path.join(dir, "library.sqlite"));
-db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-db.close();
-copyFileSync(path.join(dir, "library.sqlite"), out);
-const copy = new DatabaseSync(out);
-const places = [
-  [path.dirname(LANDED), "{FIXTURES}"],
-  [speechDir, "{SPEECH}"],
-];
-for (const { name } of copy.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()) {
-  const columns = copy.prepare(`SELECT name, type FROM pragma_table_info('${name}')`).all();
-  for (const { name: column } of columns.filter((c) => /TEXT/i.test(c.type))) {
-    for (const [from, to] of places)
-      copy
-        .prepare(`UPDATE "${name}" SET "${column}" = replace("${column}", ?, ?) WHERE "${column}" LIKE ?`)
-        .run(from, to, `%${from}%`);
-  }
-}
-copy.exec("VACUUM");
-copy.close();
-// Nothing of this computer's may be left in it.
-const text = readFileSync(out).toString("latin1");
-for (const home of [process.env.HOME, process.env.USERPROFILE, process.env.USER].filter(Boolean))
-  if (text.includes(home)) throw new Error(`${out} still has "${home}" in it`);
-writeFileSync(path.join(here, `settings-${version}.json`), readFileSync(path.join(dir, "settings.json")));
+const out = keepLibrary(
+  path.join(dir, "library.sqlite"),
+  readFileSync(path.join(dir, "settings.json"), "utf8"),
+  version,
+  { [path.dirname(LANDED)]: "{FIXTURES}", [speechDir]: "{SPEECH}" },
+);
 log(`made ${out}, from ${readdirSync(dir).join(", ")}`);
-process.exit(existsSync(out) ? 0 : 1);
+process.exit(0);

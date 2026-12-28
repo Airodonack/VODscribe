@@ -18,13 +18,14 @@
 // The files' folder is the placeholder {FIXTURES}, as in make-old-library.mjs.
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import { migrationSql } from "../lib/migrations.mjs";
+import { keepLibrary } from "../lib/keepLibrary.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -301,15 +302,8 @@ try {
     groups(db);
   }
   if (version === "0.5.2-dev") stretches(db);
-  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  db.exec("VACUUM");
   db.close();
-  const out = path.join(here, `library-${version}.sqlite`);
-  writeFileSync(out, readFileSync(file));
-  const text = readFileSync(out).toString("latin1");
-  for (const home of [process.env.HOME, process.env.USERPROFILE, process.env.USER].filter(Boolean))
-    if (text.includes(home)) throw new Error(`${out} still has "${home}" in it`);
-  writeFileSync(path.join(here, `settings-${version}.json`), JSON.stringify(release.settings, null, 2) + "\n");
+  const out = keepLibrary(file, JSON.stringify(release.settings, null, 2) + "\n", version);
   console.log(`made ${out} (format ${migrations.length}) from ${release.rev}'s migrations`);
 } finally {
   rmSync(tmp, { recursive: true, force: true });

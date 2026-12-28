@@ -7,6 +7,7 @@ What the scenarios and the runners share.
 - `os.mjs`: the OS's side: whole-screen screenshots, colours read from them, and real clicks and keys.
 - `data.mjs`: empties the app's data folders before each scenario, keeping the tools and model.
 - `migrations.mjs`: the library's migrations read out of a release's `db.rs`.
+- `keepLibrary.mjs`: keeps a library a release left as a fixture, nothing of this computer in it.
 - `fixtures.mjs`: test files made at test time with ffmpeg, and a synthetic chat.
 - `siteVod.mjs`: VODs "from a site" added and refreshed without the network, through a stand-in yt-dlp.
 - `fileHost.mjs`: a stand-in for the host of VODscriptions and the cast's pictures.

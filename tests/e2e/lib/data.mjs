@@ -299,17 +299,7 @@ export function oldLibrary(fixtures, version, places) {
   copyFileSync(path.join(fixtures, `library-${version}.sqlite`), library);
   copyFileSync(path.join(fixtures, `settings-${version}.json`), path.join(dir, "settings.json"));
   const db = new DatabaseSync(library);
-  // The paths a library holds: a file's, and (in the matrix's richer ones)
-  // the files of clips and rendered edits, in whichever table a version keeps them.
-  const paths = [
-    ["vods", "source_path"],
-    ["clips", "file_path"],
-    ["edits", "file_path"],
-    ["renders", "file_path"],
-  ].filter(([table, column]) => db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(column));
-  for (const [from, to] of Object.entries(places))
-    for (const [table, column] of paths)
-      db.prepare(`UPDATE ${table} SET ${column} = replace(${column}, ?, ?)`).run(from, to);
+  swapFolders(db, places);
   db.close();
 }
 
@@ -382,4 +372,21 @@ export function ffmpegAside(bin = tools()) {
       if (existsSync(aside)) renameSync(aside, ffmpeg);
     },
   };
+}
+
+/**
+ * Each of `places`' folders replaced by the other it names ({ from: to })
+ * wherever the library `db` has it in a text: a file's path, and the id and
+ * link of a VOD that is a file.
+ */
+export function swapFolders(db, places) {
+  for (const { name: table } of db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()) {
+    const columns = db.prepare("SELECT name FROM pragma_table_info(?) WHERE type LIKE '%TEXT%'").all(table);
+    for (const { name: column } of columns)
+      for (const [from, to] of Object.entries(places))
+        db.prepare(`UPDATE "${table}" SET "${column}" = replace("${column}", ?1, ?2) WHERE instr("${column}", ?1)`).run(
+          from,
+          to,
+        );
+  }
 }
