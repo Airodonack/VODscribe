@@ -14,7 +14,9 @@
 //   - clips, marks and the edits with their pieces (and group) are there,
 //     and an edit opens in the page with its pieces;
 //   - the settings kept their values, and have no key bindings;
-//   - the page logged no errors.
+//   - the page logged no errors from when the harness began to listen, once
+//     the page had loaded (App.pageErrors): what it logged as the library
+//     first opened can be earlier.
 
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -222,10 +224,10 @@ export function upgradeScenario(version, expect) {
       same("the key bindings", settings.key_bindings, {});
 
       // Nothing logged to the page's console as an error.
-      const logged = await app.js(`return window.__e2e?.console ?? []`);
+      const { logged, from } = await app.pageErrors();
       if (logged.length) fail(`the page logged errors: ${logged.join(" | ")}`);
       app.log(
-        `${version}: format ${expect.from} to ${format}; ${vods.length} VODs, search, clips, edits and settings kept`,
+        `${version}: format ${expect.from} to ${format}; ${vods.length} VODs, search, clips, edits and settings kept; no error logged from ${from} ms after the page began`,
       );
     },
   };

@@ -497,7 +497,8 @@ export class App {
       // the transcript together: on a short screen (CI's hosted Mac) short
       // mode stays off, unless a scenario asks for it (shortMode()).
       dispatchEvent(new CustomEvent("vodscribe-e2e-short", { detail: false }));
-      // The page's errors, for a failure's diagnosis (run.mjs).
+      // The page's errors from here on, for a failure's diagnosis (run.mjs) and pageErrors().
+      window.__e2e.listens = Math.round(performance.now());
       const error = console.error.bind(console);
       console.error = (...args) => {
         window.__e2e.console.push(args.map(String).join(" ").slice(0, 300));
@@ -624,6 +625,17 @@ export class App {
   /** How many questions the app has asked. */
   asked() {
     return this.js(`return window.__e2e.asked.length`);
+  }
+
+  /**
+   * What the page has logged as an error since the harness began to listen,
+   * and `from`, how long after its start that was, ms: an error as its first
+   * calls were answered can be earlier, and isn't here.
+   */
+  async pageErrors() {
+    const heard = await this.js(`return window.__e2e && { logged: window.__e2e.console, from: window.__e2e.listens }`);
+    if (!heard) throw new Failed("nobody listens for the page's errors: it was loaded again behind the harness");
+    return heard;
   }
 
   /**
