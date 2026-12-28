@@ -665,7 +665,10 @@ export class App {
     if (screen === "setup") {
       await this.clickText("Download");
       this.log("setup downloading");
-      await until("setup to finish", library, 30 * MINUTE);
+      // (A download that fails says why, and waits for Download again.)
+      const failed = () => this.js(`return document.querySelector(".error-text")?.textContent.trim()`);
+      const end = await until("setup to finish", async () => ((await library()) ? {} : failed()), 30 * MINUTE);
+      if (typeof end === "string") throw new Error(`setup failed: ${end}`);
     }
     return screen;
   }
