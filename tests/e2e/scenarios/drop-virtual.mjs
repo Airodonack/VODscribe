@@ -100,7 +100,7 @@ function listenToJobs(app) {
 }
 
 /** Pressed at `from`, moved past the drag's threshold, carried over the library, let go. */
-async function dragOntoLibrary(app, from) {
+export async function dragOntoLibrary(app, from) {
   const page = await os.windowRect(app);
   const on = { x: page.x + Math.round(page.w * 0.3), y: page.y + Math.round(page.h / 2) };
   await os.gesture([

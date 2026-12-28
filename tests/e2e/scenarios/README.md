@@ -86,6 +86,7 @@ One file per scenario, each on an empty library. A scenario's `expects` says wha
 - `upgrade-0.5.0.mjs`: opening 0.5.0's library, with a transcription paused part-way.
 - `upgrade-0.5.1.mjs`: opening 0.5.1's library and settings.
 - `upgrade-0.5.2-dev.mjs`: opening 0.5.2-dev's library and settings.
+- `upgrade-0.7.3.mjs`: opening 0.7.3's library and settings, all of it shown as 0.7.3 showed it.
 - `upgrade.mjs`: opening 0.3.0's library and settings.
 - `video-files.mjs`: video files of several kinds, each transcribed and played.
 - `vod-actions.mjs`: a VOD's Transcribe, Cancel, Pause and Resume.

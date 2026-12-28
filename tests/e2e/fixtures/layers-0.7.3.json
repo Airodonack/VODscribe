@@ -1,0 +1,110 @@
+{
+  "layers": [
+    {
+      "id": "laughter",
+      "name": "Laughter",
+      "color": "#f59e0b",
+      "terms": [
+        {
+          "text": "KEKW",
+          "emote": null
+        },
+        {
+          "text": "LUL",
+          "emote": null
+        },
+        {
+          "text": "OMEGALUL",
+          "emote": null
+        },
+        {
+          "text": "LMAO",
+          "emote": null
+        },
+        {
+          "text": "LOL",
+          "emote": null
+        },
+        {
+          "text": "ICANT",
+          "emote": null
+        }
+      ],
+      "visible": true,
+      "channel": null
+    },
+    {
+      "id": "hype",
+      "name": "Hype",
+      "color": "#ec4899",
+      "terms": [
+        {
+          "text": "Pog",
+          "emote": null
+        },
+        {
+          "text": "PogChamp",
+          "emote": null
+        },
+        {
+          "text": "POGGERS",
+          "emote": null
+        },
+        {
+          "text": "PogU",
+          "emote": null
+        },
+        {
+          "text": "W",
+          "emote": null
+        }
+      ],
+      "visible": false,
+      "channel": null
+    },
+    {
+      "id": "clip",
+      "name": "Clip it",
+      "color": "#ef4444",
+      "terms": [
+        {
+          "text": "clip",
+          "emote": null
+        },
+        {
+          "text": "clipped",
+          "emote": null
+        },
+        {
+          "text": "clip it",
+          "emote": null
+        }
+      ],
+      "visible": false,
+      "channel": null
+    },
+    {
+      "id": "lamp",
+      "name": "The lamp",
+      "color": "#ffcc00",
+      "terms": [
+        {
+          "text": "lamp",
+          "emote": null
+        }
+      ],
+      "visible": true,
+      "channel": {
+        "platform": "youtube",
+        "channel": "Marlowe"
+      }
+    }
+  ],
+  "events": [
+    "tip"
+  ],
+  "marks": {
+    "user": true,
+    "imported": false
+  }
+}

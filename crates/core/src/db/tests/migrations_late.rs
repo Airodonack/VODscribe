@@ -1644,6 +1644,126 @@ mod each_released_library_opens_with_every_row_it_kept {
             6,
         );
     }
+
+    /// The library 0.7.3 left (make-0.7.3-library.mjs, which lists what it
+    /// did): 0.5.2's development's, and one of everything it added. All that
+    /// a window shows of it is compared with what 0.7.3 showed by e2e
+    /// upgrade-0.7.3.
+    #[test]
+    fn v0_7_3() {
+        let (_released, db) = opened("0.7.3", 43);
+        let all = db.vods().unwrap();
+        let by = |title: &str| all.iter().find(|v| v.info.title == title).unwrap();
+
+        // Every VOD, listed or only an edit's by now, with its lines and
+        // messages; the paused one with as many lines as it got to.
+        let said = db.lines(by("Ten minutes with Marlowe").id).unwrap().len();
+        assert!(said > 0);
+        let vods: Vec<_> = all
+            .iter()
+            .map(|v| {
+                let counts = (db.lines(v.id).unwrap().len(), db.chat(v.id).unwrap().len());
+                (v.info.platform.as_str(), v.info.title.as_str(), v.listed, counts)
+            })
+            .collect();
+        assert_eq!(
+            vods,
+            [
+                ("local", "minute", true, (0, 0)),
+                ("local", "landed-10-minutes", true, (8, 0)),
+                ("dailymotion", "Marlowe on video", true, (0, 0)),
+                ("youtube", "Ten minutes with Marlowe", true, (said, 0)),
+                ("youtube", "A minute with Marlowe", true, (6, 4)),
+                ("kick", "Walking the wetland trail", true, (5, 0)),
+                ("twitch", "Speedrunning the old tutorial", true, (4, 4)),
+                ("youtube", "Building a lighthouse on the cliff", true, (6, 6)),
+                ("local", "eagle-has-landed", true, (1, 0)),
+                ("local", "received landing", true, (0, 0)),
+                ("realized", "landed", false, (1, 0)),
+                ("local", "landed-twice", false, (2, 0)),
+                ("dailymotion", "Marlowe, lost", false, (0, 0)),
+            ]
+        );
+        let (described, speech, picture) = (by("A minute with Marlowe"), by("landed-10-minutes"), by("minute"));
+        assert!(by("received landing").received && by("Marlowe on video").media);
+        let paused = stretches(&db, by("Ten minutes with Marlowe").id);
+        assert!(matches!(paused[..], [(0.0, None, Status::Paused, Some(reached))] if reached > 0.0), "{paused:?}");
+        assert_eq!(
+            stretches(&db, speech.id),
+            [(0.0, Some(20.0), Status::Done, None), (60.0, Some(80.0), Status::Done, None)]
+        );
+        // A kept piece's line, which 0.7.3 wrote with its words run together (V48).
+        let kept = db.segments(by("landed").id).unwrap().remove(0);
+        let words: Vec<_> = kept.words.iter().map(|w| w.text.as_str()).collect();
+        assert!(words.len() > 1);
+        assert_eq!(kept.text, words.join(" "));
+
+        // The VODscription's: its marks, one moved and so the user's now, one deleted, and the cast.
+        let marks = |vod: &Vod| -> Vec<_> {
+            let marks = db.marks(vod.id).unwrap().into_iter();
+            marks.map(|m| (m.kind, m.start, m.detail.end, m.text.unwrap_or_default(), m.detail.source)).collect()
+        };
+        let mark = |kind: &str, start: f64, end: Option<f64>, text: &str, source: &str| {
+            (kind.to_string(), start, end, text.to_string(), source.to_string())
+        };
+        assert_eq!(
+            marks(described),
+            [
+                mark("chapter", 0.0, None, "Hello", "annotations"),
+                mark("chapter", 16.0, None, "The game", "user"),
+                mark("highlight", 25.0, Some(30.0), "Close call", "annotations"),
+                mark("highlight", 35.0, Some(38.0), "The twist", "annotations"),
+                mark("highlight", 50.0, None, "Mine", "user"),
+            ]
+        );
+        let close_call = db.marks(described.id).unwrap().into_iter().find(|m| m.detail.end == Some(30.0)).unwrap();
+        assert_eq!(close_call.detail.cast, ["Mar", "Ada", "Jules"]);
+        assert_eq!(close_call.detail.category.as_deref(), Some("funny"));
+        assert!(!db.vod_annotations(described.id).unwrap().unwrap().cast.is_empty());
+
+        // Clips: one renamed, one whose title is what's said; one deleted and one cut are gone.
+        let clips = |clips: Vec<Clip>| -> Vec<_> {
+            clips.into_iter().map(|c| (c.title, c.start, c.end, c.length, c.status)).collect()
+        };
+        let speech_clips = clips(db.clips(speech.id).unwrap());
+        assert_eq!(speech_clips[0], ("The landing".into(), 0.0, 5.0, 5.0, ClipStatus::Ready));
+        assert_eq!(speech_clips.iter().map(|c| (c.1, c.2)).collect::<Vec<_>>(), [(0.0, 5.0), (6.0, 11.0)]);
+        assert_eq!(clips(db.clips(picture.id).unwrap()), [("Clip at 0:10".into(), 10.0, 14.0, 4.0, ClipStatus::Ready)]);
+
+        // The edits it made: of two VODs, with a clip on its bar; and of a
+        // highlight and what's left of three VODs taken out of the library.
+        let edits = db.edits(crate::edits::tests::at_first()).unwrap();
+        let edit = |title: &str| edits.iter().find(|e| e.title == title).unwrap();
+        assert_eq!(edits.len(), 4);
+        let pieces = |id: i64| -> Vec<_> {
+            let pieces = db.edit_pieces(id).unwrap().into_iter();
+            pieces.map(|p| (p.vod_title, p.start, p.end, p.title, p.group.map(|g| g.title))).collect()
+        };
+        let piece = |vod: &Vod, start: f64, end: f64, title: &str, group: Option<&str>| {
+            (vod.info.title.clone(), start, end, title.to_string(), group.map(str::to_string))
+        };
+        let both = edit("Two VODs");
+        assert_eq!(
+            pieces(both.id),
+            [
+                piece(speech, 0.0, 4.0, "The landing", None),
+                piece(speech, 6.0, 10.0, "The landing", None),
+                piece(picture, 20.0, 30.0, "The picture", None),
+                piece(speech, 0.0, 5.0, "", Some("The landing")),
+            ]
+        );
+        assert_eq!(both.status, ClipStatus::Ready);
+        assert_eq!(db.bar_clips(both.id).unwrap().iter().map(|c| c.length).collect::<Vec<_>>(), [5.0]);
+        assert_eq!(
+            pieces(edit("What's left").id),
+            [
+                piece(described, 25.0, 30.0, "Close call", Some("Close call")),
+                piece(by("landed"), 0.0, 4.0, "Kept", None),
+                piece(by("Marlowe, lost"), 1.0, 3.0, "Gone", None),
+                piece(by("landed-twice"), 0.0, 8.0, "Unlisted", None),
+            ]
+        );
+    }
 }
 
 /// The columns of each table at format `version` (`at_version`), by table.

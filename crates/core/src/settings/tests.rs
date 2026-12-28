@@ -608,6 +608,20 @@ mod every_released_settings_file_reads_with_its_values {
     fn v0_5_2_dev() {
         reads("0.5.2-dev", Theme::Light, ["ffz", "7tv", "bttv"], Some(720), ClipFormat::Mov);
     }
+
+    /// 0.7.3's, nearly every setting changed from its default, key bindings
+    /// too (make-0.7.3-library.mjs): each reads as the file has it.
+    #[test]
+    fn v0_7_3() {
+        let released = crate::testkit::Released::new("0.7.3");
+        let left: Value = serde_json::from_slice(&std::fs::read(&released.settings).unwrap()).unwrap();
+        let read = json!(Settings::load(&released.settings));
+        for (setting, value) in left.as_object().unwrap() {
+            assert_eq!(&read[setting], value, "{setting}");
+        }
+        let keys = json!({"mark.highlight": ["h", "Shift+H"], "play.toggle": ["p"], "seek.back10": []});
+        assert_eq!(read["key_bindings"], keys);
+    }
 }
 
 /// What a settings file holds besides `settings.json`, and whether it's there.

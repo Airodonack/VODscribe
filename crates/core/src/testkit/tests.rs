@@ -644,7 +644,7 @@ fn a_library_taken_back_keeps_its_rows_in_that_formats_columns() {
 #[test]
 fn a_releases_library_and_settings_are_copies_of_the_fixtures() {
     let versions = Released::versions();
-    assert_eq!(versions, ["0.3.0", "0.4.0", "0.5.0", "0.5.1", "0.5.2-dev"]);
+    assert_eq!(versions, ["0.3.0", "0.4.0", "0.5.0", "0.5.1", "0.5.2-dev", "0.7.3"]);
     for version in &versions {
         let fixture = Released::fixtures().join(format!("library-{version}.sqlite"));
         let before = std::fs::read(&fixture).unwrap();
