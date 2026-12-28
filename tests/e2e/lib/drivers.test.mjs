@@ -240,6 +240,17 @@ describe("sessions against a stand-in tauri-driver", { skip: process.platform !=
     }
   });
 
+  test("an app a script started is known as the app all the same", async () => {
+    const script = path.join(dir, "profile.sh");
+    writeFileSync(script, `#!/bin/sh\nexec "${app}" "$@"\n`);
+    chmodSync(script, 0o755);
+    const one = await webdriver(app, { starts: script });
+    const pid = one.proc.pid;
+    assert.ok(pid && running(pid), "the app isn't found");
+    assert.equal(await one.close(), null);
+    assert.equal(running(pid), false, "the app still runs after close()");
+  });
+
   test("a session closed says nothing of an app that quit, and gives it its time to", async () => {
     const one = await webdriver(app);
     const hung = [];

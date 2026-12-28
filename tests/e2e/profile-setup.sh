@@ -22,8 +22,9 @@ for pkg in libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0; do
     echo "$pkg-dbgsym $version: already there"
     continue
   fi
+  # (A version it doesn't have is a 404, which curl says.)
   hash=$(curl -fsS "https://snapshot.debian.org/mr/binary/$pkg-dbgsym/$version/binfiles" |
-    jq -r '.result[] | select(.architecture == "amd64") | .hash')
+    jq -r '.result[] | select(.architecture == "amd64") | .hash') || hash=
   [ -n "$hash" ] || {
     echo "no $pkg-dbgsym $version on snapshot.debian.org"
     continue

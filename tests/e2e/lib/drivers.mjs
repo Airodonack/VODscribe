@@ -308,11 +308,13 @@ export async function stopWebDriver() {
 }
 
 /**
- * A session of the app, through tauri-driver. `again` is set on the second
+ * A session of the app, through tauri-driver. `starts` is what to start for
+ * it, where that isn't its binary but a script that becomes it (lib/profile.sh):
+ * the app is known by its binary, `app`. `again` is set on the second
  * try after the first's app couldn't listen for WebDriver (inspectorRefused):
  * the new session gets a new port, and a second refusal fails the start.
  */
-export async function webdriver(app, { again = false } = {}) {
+export async function webdriver(app, { starts = app, again = false } = {}) {
   // Another port for runs side by side on one computer: E2E_DRIVER_PORT.
   const port = Number(process.env.E2E_DRIVER_PORT ?? 4444);
   const base = `http://127.0.0.1:${port}`;
@@ -453,7 +455,7 @@ export async function webdriver(app, { again = false } = {}) {
   }, 100);
   let session;
   try {
-    const caps = { capabilities: { alwaysMatch: { "tauri:options": { application: path.resolve(app) } } } };
+    const caps = { capabilities: { alwaysMatch: { "tauri:options": { application: path.resolve(starts) } } } };
     session = (await wd("POST", "/session", caps, AbortSignal.any([limit, early.signal]))).sessionId;
   } catch (e) {
     // The driver may be left waiting on that app: a new one for the next.
@@ -471,7 +473,7 @@ export async function webdriver(app, { again = false } = {}) {
         } catch {}
       }
       await waitFor("the app killed", async () => ![...seen].some((pid) => isApp(pid, app)), EXIT_WAIT).catch(() => {});
-      return webdriver(app, { again: true });
+      return webdriver(app, { starts, again: true });
     }
     if (early.signal.aborted) throw new Error(early.signal.reason);
     if (!limit.aborted) throw e;

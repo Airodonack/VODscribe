@@ -130,9 +130,11 @@ if (repeat > 1 && opts.profile) throw new Error("--profile with --repeat: profil
 const driverName = opts.driver ?? (process.platform === "linux" ? "webdriver" : "bridge");
 if (opts.profile && (process.platform !== "linux" || driverName !== "webdriver"))
   throw new Error("--profile is for Linux, through the webdriver driver");
-// Profiled, the driver starts lib/profile.sh, which starts the app under perf.
+// Profiled, the driver starts lib/profile.sh, which starts the app under perf
+// and becomes it: the driver is told both, to know the app by its binary.
 const profileDir = opts.profile && path.resolve(opts.profile);
-const app = profileDir ? profile.profiled(profileDir, positionals[0], process.env.PROFILE_CG) : positionals[0];
+const app = positionals[0];
+const starts = profileDir ? profile.profiled(profileDir, app, process.env.PROFILE_CG) : app;
 const startDriver = drivers[driverName];
 if (!startDriver) throw new Error(`no driver ${driverName}`);
 const parallel = Number(opts.parallel);
@@ -274,7 +276,7 @@ async function runTurn({ name, run }) {
   };
   const launch = async () => {
     const from = clock();
-    const driver = traced(await startDriver(app), log);
+    const driver = traced(await startDriver(app, { starts }), log);
     current = { driver, app: new App(driver, log) };
     Object.assign(current.app, { timed: time, timing });
     log("app started");
@@ -368,7 +370,7 @@ async function runTurn({ name, run }) {
   } finally {
     await measurePage();
     // The app's memory at the end, with its children's (Linux; lib/memory.mjs).
-    memory = current ? memoryOf(positionals[0]) : null;
+    memory = current ? memoryOf(app) : null;
     if (current) await close(current.driver);
     // What it had the file host answer isn't the next one's.
     const wrong = endServing();
@@ -563,7 +565,7 @@ function perfSummary() {
   return {
     date: new Date().toISOString(),
     commit: process.env.E2E_COMMIT ?? quiet("git", ["-C", here, "describe", "--tags", "--always", "--dirty"]),
-    app: positionals[0],
+    app,
     profiled: !!profileDir,
     repeat,
     on: {
@@ -701,7 +703,7 @@ async function runWorkers(chosen) {
       XDG_RUNTIME_DIR: runtime,
     };
     delete env.DBUS_SESSION_BUS_ADDRESS;
-    const args = [path.join(here, "run.mjs"), positionals[0], "--only", list.names.join(","), "--driver", driverName];
+    const args = [path.join(here, "run.mjs"), app, "--only", list.names.join(","), "--driver", driverName];
     if (repeat > 1) args.push("--repeat", String(repeat));
     // Its own session bus (the single-instance handoff goes over it) and X
     // display, with openbox as the window manager where it's installed.
