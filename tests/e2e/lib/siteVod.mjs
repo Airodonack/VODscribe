@@ -81,13 +81,17 @@ export async function withSiteVods(ctx, fn) {
   }
 }
 
-/** The test channel's VOD on each site (the project's own uploads): the only ones the tests open there. */
+/**
+ * The test channel's VOD on each site (the project's own uploads): the only
+ * ones the tests open there. Twitch's is a highlight, which it keeps; Kick
+ * keeps a VOD about a week: streamed again, its link changes here.
+ */
 export const TEST_VODS = {
-  twitch: { id: "2901646294", link: "https://www.twitch.tv/videos/2901646294" },
+  twitch: { id: "2971289997", link: "https://www.twitch.tv/videos/2971289997" },
   youtube: { id: "noa29qsTc4g", link: "https://www.youtube.com/watch?v=noa29qsTc4g" },
   kick: {
-    id: "01a1b43f-da70-76d4-88f2-d22fbea8ec73",
-    link: "https://kick.com/airodonack/videos/01a1b43f-da70-76d4-88f2-d22fbea8ec73",
+    id: "01a2a87f-ceb0-73c6-9b45-77ab5409cfb3",
+    link: "https://kick.com/airodonack/videos/01a2a87f-ceb0-73c6-9b45-77ab5409cfb3",
   },
 };
 

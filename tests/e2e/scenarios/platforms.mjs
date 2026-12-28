@@ -11,12 +11,9 @@
 
 import { Failed, MINUTE, until } from "../lib/app.mjs";
 import * as os from "../lib/os.mjs";
+import { TEST_VODS } from "../lib/siteVod.mjs";
 
-const SITES = [
-  ["twitch", "https://www.twitch.tv/videos/2901646294"],
-  ["kick", "https://kick.com/airodonack/videos/01a1b43f-da70-76d4-88f2-d22fbea8ec73"],
-  ["youtube", "https://www.youtube.com/watch?v=noa29qsTc4g"],
-];
+const SITES = ["twitch", "kick", "youtube"].map((site) => [site, TEST_VODS[site].link]);
 
 export default {
   name: "platforms",
