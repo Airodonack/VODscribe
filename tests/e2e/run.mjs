@@ -31,7 +31,8 @@
 //
 // --profile <dir> (Linux, webdriver): each scenario's app sampled by perf,
 // with its children (lib/profile.sh, lib/profile.mjs): <dir>/<scenario>/
-// gets the recordings, folded.txt and top.txt (README, "Profiling").
+// gets the recordings, folded.txt and top.txt (README, "Profiling"). <dir>
+// is emptied first: a new folder, or one an earlier profile made.
 // Without it, E2E_OUT/perf/<scenario>/page.json still has what the page
 // measured (App.pageMeasures).
 //

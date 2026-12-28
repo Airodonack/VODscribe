@@ -213,7 +213,7 @@ The `perf-*` scenarios take each measure several times and fail when a median is
 
 ### Profiling
 
-On Linux, `run.mjs --profile <dir>` samples each scenario's app with perf, and every process it starts, through `lib/profile.sh`. Into `<dir>/<scenario>/` go perf's recordings, `<scenario>-<n>.data`, one per start of the app; `folded.txt`, every stack for a flame graph; `top.txt`; and `page.json`, the page's own measures.
+On Linux, `run.mjs --profile <dir>` samples each scenario's app with perf, and every process it starts, through `lib/profile.sh`. It empties `<dir>` first, so that must be a new folder or an earlier profile's; any other with something in it is refused. Into `<dir>/<scenario>/` go perf's recordings, `<scenario>-<n>.data`, one per start of the app; `folded.txt`, every stack for a flame graph; `top.txt`; and `page.json`, the page's own measures.
 
 - **The profiling build** has our code's names: `scripts/build-profiling.sh`, after `prepare-sidecars.sh release`, makes `target/profiling/vodscribe` with the worker beside it, run directly: `node tests/e2e/run.mjs <target>/profiling/vodscribe --only player-picture --profile out/profile`.
 - **perf and symbols**: `tests/e2e/profile-setup.sh`, on Debian with sudo, installs perf, binutils, libc's debug symbols, and the debug symbols of the installed WebKitGTK from snapshot.debian.org; perf needs `kernel.perf_event_paranoid` at 1 or less, and a profile is read where it was recorded.

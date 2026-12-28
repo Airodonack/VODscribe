@@ -10,15 +10,36 @@
 // and a summary of it for perf.json. Each frame is put down to an owner by
 // its library or symbol (`owner`): our code, the web engine, graphics, and
 // so on, so the time in our own code reads apart from the engine's.
+//
+// The folder is emptied at each run's start, so only one a run made is taken
+// (`emptied`): any other with something in it is refused.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const perf = () => process.env.PERF ?? "perf";
+
+/** The file in a folder that says a profiled run made it, and the next may empty it. */
+const MADE = ".vodscribe-profile";
+
+/**
+ * `dir`, empty and marked as a profile's: made if it isn't there, emptied if
+ * a profiled run made it. Throws, leaving it as it is, for any other that
+ * holds something: it's a path typed by hand, and could be anyone's folder.
+ */
+export function emptied(dir) {
+  if (existsSync(dir) && !existsSync(path.join(dir, MADE)) && readdirSync(dir).length)
+    throw new Error(
+      `--profile ${dir}: there's something in it, and no profiled run made it. It would be emptied: name a new folder`,
+    );
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, MADE), "Made by run.mjs --profile, which empties this folder each time.\n");
+}
 
 /**
  * Makes the run profiled: the driver starts lib/profile.sh, which starts
@@ -30,8 +51,8 @@ export function profiled(dir, app, cg) {
   const found = spawnSync(perf(), ["--version"], { encoding: "utf8" });
   if (found.status !== 0) throw new Error(`--profile needs perf (${perf()}): install linux-perf (README)`);
   const raw = path.join(dir, "raw");
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(raw, { recursive: true });
+  emptied(dir);
+  mkdirSync(raw);
   Object.assign(process.env, { PROFILE_OUT: raw, PROFILE_APP: path.resolve(app), PROFILE_CG: cg ?? "fp" });
   return path.join(here, "profile.sh");
 }
