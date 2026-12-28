@@ -96,6 +96,23 @@ test("a run whose cells all pass ends well, skipped scenarios or not", () => {
   assert.equal(run.exit, 0);
 });
 
+test("a scenario with a step left out isn't counted as passed, and says which", () => {
+  const cell = leaves(
+    [
+      { name: "clip", ok: true },
+      { name: "drag-promise", ok: true, leftOut: ["no GTK 3 for /usr/bin/python3"] },
+      { name: "drop-virtual", ok: true, flaky: true, leftOut: ["no portal", "no stand-in"] },
+    ],
+    0,
+  );
+  const run = distros(["--only", "debian-13"], { cell });
+  const line =
+    "debian-13: 1 of 3 passed; in part: drag-promise (left out: no GTK 3 for /usr/bin/python3); " +
+    "flaky: drop-virtual (left out: no portal; no stand-in)\n";
+  assert.ok(run.said.endsWith(line), run.said);
+  assert.equal(run.exit, 0);
+});
+
 test("a cell with a failed scenario fails the run, and the cells after it still run", () => {
   const failed = leaves([{ name: "edits", ok: false, error: "boom" }], 1);
   const cell = `case "$out" in */debian-12) ${failed} ;; *) ${PASSES} ;; esac`;

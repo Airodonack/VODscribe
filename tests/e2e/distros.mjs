@@ -410,13 +410,18 @@ for (const name of names) {
   const skipped = results.filter((r) => r.ok && r.skipped);
   // Passed on a retry, by the flake ledger (run.mjs): counted apart.
   const flaky = results.filter((r) => r.flaky);
+  // Passed without the steps that can't run here (run.mjs, ctx.leftOut): no pass either.
+  const inPart = results.filter((r) => r.ok && !r.skipped && !r.flaky && r.leftOut?.length);
+  const named = (list) =>
+    list.map((r) => (r.leftOut?.length ? `${r.name} (left out: ${r.leftOut.join("; ")})` : r.name)).join(", ");
   const line =
     results.length === 0
       ? `${unfinished(out)} (exit ${run.status ?? run.signal ?? run.error?.message})`
-      : `${results.length - failed.length - skipped.length - flaky.length} of ${results.length} passed` +
-        (skipped.length ? `; skipped: ${skipped.map((r) => r.name).join(", ")}` : "") +
-        (flaky.length ? `; flaky: ${flaky.map((r) => r.name).join(", ")}` : "") +
-        (failed.length ? `; failed: ${failed.map((r) => r.name).join(", ")}` : "") +
+      : `${results.length - failed.length - skipped.length - flaky.length - inPart.length} of ${results.length} passed` +
+        (inPart.length ? `; in part: ${named(inPart)}` : "") +
+        (skipped.length ? `; skipped: ${named(skipped)}` : "") +
+        (flaky.length ? `; flaky: ${named(flaky)}` : "") +
+        (failed.length ? `; failed: ${named(failed)}` : "") +
         // Each scenario passed, and the run failed all the same.
         (run.status !== 0 && !failed.length ? `; ended with exit ${run.status ?? run.signal}` : "");
   if (run.status !== 0 || results.length === 0 || failed.length) bad = true;
