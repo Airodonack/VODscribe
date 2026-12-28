@@ -1,5 +1,5 @@
-"""Tests for release.py's changelog and version parsing, and verify-release.py's
-checks of a signature and of a release about to be uploaded:
+"""Tests for release.py, and verify-release.py's checks of a signature, of a
+release about to be uploaded and of one published:
 python3 -I scripts/test_release.py"""
 
 import base64
@@ -9,9 +9,11 @@ import http.server
 import importlib.util
 import io
 import json
+import shutil
 import tempfile
 import threading
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -113,45 +115,138 @@ class Versioned(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
+    """release.py on the artifacts of a build of 9.9.9, each file holding its stable name."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.artifacts, self.out = Path(tmp.name) / "artifacts", Path(tmp.name) / "out"
+        for target, suffix, name, keys in release.FILES:
+            built = self.built(target, suffix)
+            built.parent.mkdir(parents=True, exist_ok=True)
+            built.write_text(name)
+            if keys:
+                built.with_name(built.name + ".sig").write_text(f"sig of {name}\n")
+        changelog = Path(tmp.name) / "CHANGELOG.md"
+        changelog.write_text(CHANGELOG.replace("0.1.10 (unreleased)", "9.9.9 — 2026-01-01"))
+        patched = mock.patch.object(release, "CHANGELOG", changelog)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def built(self, target: str, suffix: str) -> Path:
+        return self.artifacts / f"vodscribe-{target}" / "bundle" / f"VODscribe_9.9.9{suffix}"
+
+    def lay_out(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            release.main(self.artifacts, "9.9.9", self.out)
+
+    def refused(self) -> str:
+        """What the release is refused for, with no latest.json written."""
+        shutil.rmtree(self.out, ignore_errors=True)
+        with self.assertRaises(SystemExit) as refusal:
+            self.lay_out()
+        self.assertFalse((self.out / "latest.json").exists())
+        return str(refusal.exception)
+
     def test_lays_out_the_release(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            for target, suffix, name, keys in release.FILES:
-                bundle = tmp / "artifacts" / f"vodscribe-{target}" / "bundle"
-                bundle.mkdir(parents=True, exist_ok=True)
-                (bundle / f"VODscribe_9.9.9{suffix}").write_text(name)
-                if keys:
-                    (bundle / f"VODscribe_9.9.9{suffix}.sig").write_text(f"sig of {name}\n")
-            changelog = tmp / "CHANGELOG.md"
-            changelog.write_text(CHANGELOG.replace("0.1.10 (unreleased)", "9.9.9 — 2026-01-01"))
-            release.CHANGELOG, saved = changelog, release.CHANGELOG
-            try:
-                release.main(tmp / "artifacts", "9.9.9", tmp / "out")
-            finally:
-                release.CHANGELOG = saved
-            out = tmp / "out"
+        self.lay_out()
+        files = sorted(p.name for p in (self.out / "files").iterdir())
+        self.assertEqual(files, sorted(release.versioned(name, "9.9.9") for _, _, name, _ in release.FILES))
+        # latest/ has the installers, the same files as their versioned copies, and latest.txt names both.
+        lines = (self.out / "latest.txt").read_text().splitlines()
+        self.assertEqual(sorted(p.name for p in (self.out / "latest").iterdir()), sorted(l.split()[0] for l in lines))
+        self.assertEqual(len(lines), 6)
+        for line in lines:
+            name, named = line.split()
+            self.assertEqual(named, release.versioned(name, "9.9.9"))
+            self.assertTrue((self.out / "latest" / name).samefile(self.out / "files" / named))
 
-            files = sorted(p.name for p in (out / "files").iterdir())
-            self.assertEqual(files, sorted(release.versioned(name, "9.9.9") for _, _, name, _ in release.FILES))
-            # latest/ has the installers, the same files as their versioned copies, and latest.txt names both.
-            lines = (out / "latest.txt").read_text().splitlines()
-            self.assertEqual(sorted(p.name for p in (out / "latest").iterdir()), sorted(l.split()[0] for l in lines))
-            self.assertEqual(len(lines), 6)
-            for line in lines:
-                name, named = line.split()
-                self.assertEqual(named, release.versioned(name, "9.9.9"))
-                self.assertTrue((out / "latest" / name).samefile(out / "files" / named))
+    def test_each_platform_is_offered_its_own_build(self):
+        self.lay_out()
+        manifest = json.loads((self.out / "latest.json").read_text())
+        self.assertEqual((manifest["version"], manifest["notes"]), ("9.9.9", "- Ten."))
+        self.assertRegex(manifest["pub_date"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        # Written out, not read from FILES: an installed copy asks for these names.
+        builds = {
+            "windows-x86_64": "windows-x64-setup.exe",
+            "windows-x86_64-nsis": "windows-x64-setup.exe",
+            "windows-x86_64-msi": "windows-x64.msi",
+            "darwin-aarch64": "macos-arm64.app.tar.gz",
+            "darwin-aarch64-app": "macos-arm64.app.tar.gz",
+            "darwin-x86_64": "macos-x64.app.tar.gz",
+            "darwin-x86_64-app": "macos-x64.app.tar.gz",
+            "linux-x86_64-deb": "linux-x64.deb",
+            "linux-x86_64-rpm": "linux-x64.rpm",
+        }
+        offered = {
+            platform: {
+                "url": f"https://dl.vodscribe.com/releases/9.9.9/VODscribe-9.9.9-{build}",
+                "signature": f"sig of VODscribe-{build}",
+            }
+            for platform, build in builds.items()
+        }
+        self.assertEqual(manifest["platforms"], offered)
+        # And each file is that system's build, by the artifact it came in.
+        for target, suffix, build in (
+            ("aarch64-apple-darwin", ".app.tar.gz", "macos-arm64.app.tar.gz"),
+            ("aarch64-apple-darwin", ".dmg", "macos-arm64.dmg"),
+            ("x86_64-apple-darwin", ".app.tar.gz", "macos-x64.app.tar.gz"),
+            ("x86_64-apple-darwin", ".dmg", "macos-x64.dmg"),
+            ("x86_64-pc-windows-msvc", "_x64-setup.exe", "windows-x64-setup.exe"),
+            ("x86_64-pc-windows-msvc", ".msi", "windows-x64.msi"),
+            ("x86_64-unknown-linux-gnu", ".deb", "linux-x64.deb"),
+            ("x86_64-unknown-linux-gnu", ".rpm", "linux-x64.rpm"),
+        ):
+            name = f"VODscribe-9.9.9-{build}"
+            self.assertEqual((self.out / "files" / name).read_bytes(), self.built(target, suffix).read_bytes(), name)
 
-            manifest = json.loads((out / "latest.json").read_text())
-            self.assertEqual(manifest["notes"], "- Ten.")
-            self.assertEqual(
-                manifest["platforms"]["windows-x86_64"],
-                {"url": f"{release.BASE}/9.9.9/VODscribe-9.9.9-windows-x64-setup.exe", "signature": "sig of VODscribe-windows-x64-setup.exe"},
-            )
-            for entry in manifest["platforms"].values():
-                self.assertIn(entry["url"].rsplit("/", 1)[1], files)
-            installer = (out / "winget" / f"{release.WINGET_ID}.installer.yaml").read_text()
-            self.assertIn(f"InstallerUrl: {release.BASE}/9.9.9/VODscribe-9.9.9-windows-x64-setup.exe\n", installer)
+    def test_winget_gets_the_versions_installer(self):
+        self.lay_out()
+        manifests = {p.name: p.read_text() for p in (self.out / "winget").iterdir()}
+        self.assertEqual(len(manifests), 3)
+        for name, text in manifests.items():
+            self.assertIn("\nPackageVersion: 9.9.9\n", text, name)
+        installer = manifests[f"{release.WINGET_ID}.installer.yaml"]
+        self.assertIn(f"InstallerUrl: {release.BASE}/9.9.9/VODscribe-9.9.9-windows-x64-setup.exe\n", installer)
+        sha256 = hashlib.sha256(b"VODscribe-windows-x64-setup.exe").hexdigest().upper()
+        self.assertIn(f"InstallerSha256: {sha256}\n", installer)
+
+    def test_a_build_without_one_of_its_files_is_refused(self):
+        for target, suffix, name, _ in release.FILES:
+            built = self.built(target, suffix)
+            with self.subTest(missing=name):
+                built.unlink()
+                self.assertIn(f"expected one *{suffix} for {target}, found []", self.refused())
+            with self.subTest(twice=name):
+                again = built.with_name(f"VODscribe_9.9.8{suffix}")
+                for path in (built, again):
+                    path.write_text(name)
+                self.assertIn(f"expected one *{suffix} for {target}, found", self.refused())
+                again.unlink()
+        self.lay_out_again()
+
+    def test_an_update_file_without_its_signature_is_refused(self):
+        for target, suffix, _, keys in release.FILES:
+            if not keys:
+                continue
+            built = self.built(target, suffix)
+            signature = built.with_name(built.name + ".sig")
+            with self.subTest(unsigned=built.name):
+                saved = signature.read_text()
+                signature.unlink()
+                self.assertIn(f"{built.name} has no .sig", self.refused())
+                signature.write_text(saved)
+        self.lay_out_again()
+
+    def lay_out_again(self):
+        """With everything back it's laid out: what was refused was what was taken away."""
+        shutil.rmtree(self.out, ignore_errors=True)
+        self.lay_out()
+
+    def test_without_its_notes_nothing_is_written(self):
+        release.CHANGELOG.write_text(CHANGELOG.replace("0.1.10", "9.9.9"))
+        self.assertIn("still marks 9.9.9 as unreleased", self.refused())
+        self.assertFalse(self.out.exists())
 
 
 class CargoVersion(unittest.TestCase):
@@ -333,6 +428,128 @@ class Prepared(unittest.TestCase):
         self.assertIn("Couldn't ask which version is out", self.problems())
 
 
+class Published(unittest.TestCase):
+    """verify-release.py on 9.9.9 as it's served, each file holding its stable name."""
+
+    SECRET = b"\x07" * 32
+
+    @classmethod
+    def setUpClass(cls):
+        cls.signatures = {
+            stable: base64.b64encode(minisign(cls.SECRET, stable.encode())[1].encode()).decode()
+            for _, _, stable, keys in release.FILES
+            if keys
+        }
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        conf, changelog = Path(tmp.name) / "tauri.conf.json", Path(tmp.name) / "CHANGELOG.md"
+        pubkey = base64.b64encode(minisign(self.SECRET, b"")[0].encode()).decode()
+        conf.write_text(json.dumps({"plugins": {"updater": {"pubkey": pubkey}}}))
+        changelog.write_text(CHANGELOG.replace("0.1.10 (unreleased)", "9.9.9 — 2026-01-01"))
+        for module, name, value in (
+            (verify, "CONF", conf),
+            (verify, "get", self.get),
+            (verify.release, "CHANGELOG", changelog),
+        ):
+            patched = mock.patch.object(module, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        self.publish()
+
+    def publish(self):
+        """What's served: each path under releases/, its bytes and its headers; and latest.json."""
+        self.served: dict[str, tuple[bytes, dict[str, str]]] = {}
+        platforms = {}
+        for _, _, stable, keys in release.FILES:
+            named = release.versioned(stable, "9.9.9")
+            self.served[f"9.9.9/{named}"] = stable.encode(), {}
+            if not stable.endswith(".app.tar.gz"):
+                saved_as = {"Content-Disposition": f'attachment; filename="{named}"'}
+                self.served[f"latest/{stable}"] = stable.encode(), saved_as
+            for key in keys:
+                url = f"{verify.release.BASE}/9.9.9/{named}"
+                platforms[key] = {"url": url, "signature": self.signatures[stable]}
+        self.latest = {"version": "9.9.9", "notes": "- Ten.", "platforms": platforms}
+
+    def get(self, url: str, method: str = "GET"):
+        path = url.removeprefix(f"{verify.release.BASE}/").split("?")[0]
+        served = {**self.served, "latest.json": (json.dumps(self.latest).encode(), {})}
+        if path not in served:
+            raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+        body, headers = served[path]
+        response = io.BytesIO(body if method == "GET" else b"")
+        response.headers = {"Content-Length": str(len(body)), **headers}
+        return response
+
+    def problems(self) -> list[str]:
+        """What the check finds wrong with the release, a line each."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                verify.main("9.9.9")
+            except SystemExit as e:
+                heading, *found = str(e).split("\n  ")
+                self.assertEqual(heading, "The release has problems:")
+                return found
+        return []
+
+    def test_a_release_as_it_should_be_passes(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_latest_json_names_the_version_and_its_notes(self):
+        self.latest["version"] = "9.9.8"
+        self.assertEqual(self.problems(), ["latest.json names 9.9.8, not 9.9.9"])
+        self.latest.update(version="9.9.9", notes="- Nine.")
+        self.assertEqual(self.problems(), ["latest.json's notes aren't CHANGELOG.md's for this version"])
+
+    def test_latest_json_has_every_platform_and_no_other(self):
+        arm = self.latest["platforms"].pop("darwin-aarch64")
+        self.assertIn("latest.json's platforms are", "".join(self.problems()))
+        self.latest["platforms"].update({"darwin-aarch64": arm, "linux-x64-deb": arm})
+        self.assertIn("latest.json's platforms are", "".join(self.problems()))
+
+    def test_each_platform_has_its_own_file(self):
+        platforms = self.latest["platforms"]
+        platforms["darwin-aarch64"] = platforms["darwin-x86_64"]
+        (found,) = self.problems()
+        self.assertRegex(found, r"^darwin-aarch64: url is .*macos-x64.*, expected .*macos-arm64")
+
+    def test_an_update_file_is_served_whole_and_signed(self):
+        deb = "9.9.9/VODscribe-9.9.9-linux-x64.deb"
+        named = "linux-x86_64-deb (VODscribe-9.9.9-linux-x64.deb)"
+        latest = "latest/VODscribe-linux-x64.deb"
+        cases = {
+            # (Of the same size, so nothing but the signature tells.)
+            "signature doesn't match the file": (b"VODscribe-linux-x64.rpm", {}),
+            "couldn't download it whole": (b"VODscribe", {"Content-Length": "23"}),
+        }
+        for problem, served in cases.items():
+            with self.subTest(problem):
+                self.publish()
+                self.served[deb] = served
+                self.assertEqual(self.problems(), [f"{named}: {problem}"])
+        self.publish()
+        del self.served[deb]
+        gone = "HTTP Error 404: Not Found"
+        self.assertEqual(self.problems(), [f"{named}: couldn't download: {gone}", f"{latest}: {gone}"])
+        self.publish()
+        self.latest["platforms"]["linux-x86_64-deb"]["signature"] = ""
+        self.assertEqual(self.problems(), [f"{named}: its signature isn't one"])
+
+    def test_the_websites_downloads_are_the_versions_files(self):
+        dmg = "latest/VODscribe-macos-arm64.dmg"
+        named = "VODscribe-9.9.9-macos-arm64.dmg"
+        body, headers = self.served[dmg]
+        self.served[dmg] = body, {"Content-Disposition": 'attachment; filename="VODscribe-9.9.8-macos-arm64.dmg"'}
+        (found,) = self.problems()
+        self.assertRegex(found, rf"^{dmg} saves as .*9\.9\.8.*, not {named}$")
+        self.served[dmg] = b"9.9.8's", headers
+        self.assertEqual(self.problems(), [f"{dmg} is 7 bytes, {named} is {len(body)}"])
+        del self.served[dmg]
+        self.assertEqual(self.problems(), [f"{dmg}: HTTP Error 404: Not Found"])
+
+
 class Signed(unittest.TestCase):
     """verify-release.py --signed, on a file downloaded from a release."""
 
@@ -368,6 +585,9 @@ class SignatureTest(unittest.TestCase):
         )
         self.assertTrue(verify.ed25519_ok(public, b"", sig))
         self.assertFalse(verify.ed25519_ok(public, b"x", sig))
+        # The same signature written another way: RFC 8032 refuses it.
+        over = int.from_bytes(sig[32:], "little") + verify.L
+        self.assertFalse(verify.ed25519_ok(public, b"", sig[:32] + over.to_bytes(32, "little")))
         self.assertEqual(sign(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"), b"")[1], sig)
 
     def test_minisign(self):
@@ -385,6 +605,9 @@ class SignatureTest(unittest.TestCase):
         self.assertEqual(verify.minisign_ok(public_file, sig_file, other), "signature doesn't match the file")
         wrong_key = public_file.replace(b64(b"Ed" + key_id + public), b64(b"Ed" + b"\x02" * 8 + public))
         self.assertEqual(verify.minisign_ok(wrong_key, sig_file, file_hash), "signed with a different key")
+        # Another way of signing (the file itself, not its hash) isn't the one tauri's signer has.
+        plain = sig_file.replace(b64(b"ED" + key_id + sig), b64(b"Ed" + key_id + sig))
+        self.assertIn("unexpected signature algorithm", verify.minisign_ok(public_file, plain, file_hash) or "")
         forged = sig_file.replace("file:installer", "file:other")
         self.assertIn("trusted comment", verify.minisign_ok(public_file, forged, file_hash) or "")
 
