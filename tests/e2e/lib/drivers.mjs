@@ -108,6 +108,15 @@ function freePort() {
   });
 }
 
+/** Whether 127.0.0.1:`port` can be listened on now. */
+function canListen(port) {
+  return new Promise((resolve) => {
+    const server = createServer();
+    server.once("error", () => resolve(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
+  });
+}
+
 /**
  * Thrown by a driver when the app's page is gone for good: its WebDriver
  * session ended under it, or tauri-driver isn't there. A wait gives up on it
@@ -238,12 +247,11 @@ export function holdersOf(port, app = null) {
       return `pid ${pid}`;
     }
   };
-  return sockets
-    .map(({ state, link }) => {
-      const pid = owners.get(link);
-      return `${pid ? named(pid) : link === "socket:[0]" ? "no process" : "a process not seen"}, ${state}`;
-    })
-    .join("; ");
+  const said = sockets.map(({ state, link }) => {
+    const pid = owners.get(link);
+    return `${pid ? named(pid) : link === "socket:[0]" ? "no process" : "a process not seen"}, ${state}`;
+  });
+  return [...new Set(said)].join("; ");
 }
 
 /** Whether process `pid` (a number) is still the app of binary `exe`. */
@@ -256,14 +264,14 @@ function isApp(pid, exe) {
 }
 
 /**
- * Ends tauri-driver with WebKitWebDriver and any app it started. An app left
- * running takes the next one's start: the app is single-instance, so the new
- * copy hands over to the old and quits, and the session never comes (CI,
- * 2026-10-25: every later scenario on the shard waited 300 s for it).
+ * Kills what `driver` (tauri-driver) started: WebKitWebDriver, and the apps.
+ * An app left running takes the next one's start: the app is
+ * single-instance, so the new copy hands over to the old and quits, and the
+ * session never comes (CI, 2026-10-25: every later scenario on the shard
+ * waited 300 s for it). Waits for nothing, so that it can be done as this
+ * process exits.
  */
-async function stopTauriDriver() {
-  const driver = tauriDriver;
-  tauriDriver = null;
+function killUnder(driver) {
   // (Found through /proc: elsewhere, tauri-driver alone.) A tauri-driver that
   // died has none under it any more: its apps were handed to another parent,
   // so those its sessions found are ended by their pids.
@@ -280,6 +288,13 @@ async function stopTauriDriver() {
     } catch {}
   }
   sessionApps.clear();
+}
+
+/** Ends tauri-driver with all it started. */
+async function stopTauriDriver() {
+  const driver = tauriDriver;
+  tauriDriver = null;
+  killUnder(driver);
   if (driver.exitCode === null && driver.signalCode === null) {
     const ended = new Promise((resolve) => driver.once("exit", resolve));
     driver.kill("SIGKILL");
@@ -306,6 +321,16 @@ export async function webdriver(app, { again = false } = {}) {
     await stopTauriDriver();
   }
   if (!tauriDriver) {
+    // One already there (a killed run's, or a person's own) would take this
+    // run's sessions, and start the app in its environment: on another data
+    // folder. Given a moment, for one that's just ending.
+    await waitFor("the port", () => canListen(port), EXIT_WAIT).catch(() => {
+      const holders = holdersOf(port);
+      throw new Error(
+        `port ${port}, for tauri-driver, is taken${holders ? ` (${holders})` : ""}: ` +
+          "end what has it, or name another with E2E_DRIVER_PORT",
+      );
+    });
     spoiled = null;
     // Paths as given, from this process's folder: the driver starts in another (below).
     const command = (cmd) => (cmd.includes("/") || cmd.includes("\\") ? path.resolve(cmd) : cmd);
@@ -336,9 +361,25 @@ export async function webdriver(app, { again = false } = {}) {
     });
     if (!stopOnExit) {
       stopOnExit = true;
-      process.on("exit", () => tauriDriver?.kill());
+      process.on("exit", () => {
+        if (!tauriDriver) return;
+        killUnder(tauriDriver);
+        tauriDriver.kill();
+      });
     }
-    await waitFor("tauri-driver", () => fetch(`${base}/status`).then((r) => r.ok), MINUTE);
+    let ended = null;
+    tauriDriver.once("exit", (code, signal) => (ended ??= signal ?? `code ${code}`));
+    tauriDriver.once("error", (e) => (ended ??= e.message));
+    await waitFor("tauri-driver", async () => ended !== null || (await fetch(`${base}/status`)).ok, MINUTE).catch(
+      (e) => {
+        spoiled = "it never answered";
+        throw e;
+      },
+    );
+    if (ended !== null) {
+      tauriDriver = null;
+      throw new Error(`tauri-driver ended before it answered on port ${port} (${ended}): see its output above`);
+    }
     // Once it answers, its WebKitWebDriver has started too; no app has yet.
     if (process.platform === "linux") allowCores(tauriDriver.pid);
   }
@@ -517,6 +558,9 @@ export async function bridge(app, { listenMs = MINUTE, quitMs = 20_000 } = {}) {
     env: { ...process.env, VODSCRIBE_E2E_PORT: String(port), VODSCRIBE_E2E_TOKEN: token },
     stdio: ["ignore", "inherit", "pipe"],
   });
+  // Ended with this process: left, it would take the next run's starts.
+  const stop = () => child.kill("SIGKILL");
+  process.once("exit", stop);
   let exited = null;
   const proc = { exe, pid: child.pid, closedAt: null, exitedAt: null, exit: null, stderr: "" };
   child.stderr.on("data", (chunk) => {
@@ -524,13 +568,16 @@ export async function bridge(app, { listenMs = MINUTE, quitMs = 20_000 } = {}) {
     proc.stderr = (proc.stderr + chunk).slice(-STDERR_KEPT);
   });
   child.on("exit", (code, signal) => {
+    process.off("exit", stop);
     exited = signal ?? code;
     proc.exitedAt = Date.now();
     proc.exit = signal ? `signal ${signal}` : `code ${code}`;
   });
   // One that can't be started at all (no such file, not a program) has no exit.
   child.on("error", (e) => {
-    if (child.pid === undefined) exited = e.message;
+    if (child.pid !== undefined) return;
+    process.off("exit", stop);
+    exited = e.message;
   });
   const post = (url, body) =>
     fetch(base + url, {

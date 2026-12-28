@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -9,13 +10,15 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { bridge, inspectorRefusal, sessionGone, stopWebDriver, webdriver } from "./drivers.mjs";
+import { bridge, inspectorRefusal, SessionLost, sessionGone, stopWebDriver, webdriver } from "./drivers.mjs";
+import { alive } from "./procs.mjs";
 
 test("a session WebKitWebDriver no longer has is gone", () => {
   // As CI's run got it, every poll after the app's web process died.
@@ -94,6 +97,8 @@ createServer(async (req, res) => {
   for await (const chunk of req) body += chunk;
   if (req.url === "/status") return send(res, 200, { ready: true });
   if (req.method === "POST" && req.url === "/session") {
+    // A copy that hands over before anything can see it: nothing to find, and no answer.
+    if (readFileSync(process.env.FAKE_LINGER_FILE, "utf8") === "unseen") return;
     const exe = JSON.parse(body).capabilities.alwaysMatch["tauri:options"].application;
     const script = exe.endsWith("python") ? process.env.FAKE_APP_THREADS_SCRIPT : process.env.FAKE_APP_SCRIPT;
     const env = { ...process.env, WEBKIT_INSPECTOR_SERVER: "127.0.0.1:" + (await inspectorPort()) };
@@ -138,7 +143,7 @@ setInterval(() => {}, 1000);
 // process's exit can: its first thread then reads as a zombie while another
 // still runs and holds its lock (python's, for a thread of its own to end).
 const FAKE_APP_THREADS = `
-import ctypes, os, signal, socket, sys, threading, time
+import ctypes, os, platform, signal, socket, sys, threading, time
 lock = socket.socket()
 lock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 lock.bind(("127.0.0.1", int(os.environ["FAKE_LOCK"])))
@@ -150,7 +155,7 @@ def last():
 def quit(*_):
     threading.Thread(target=last).start()
     # The first thread ends alone (the exit system call, not exit_group).
-    ctypes.CDLL(None).syscall(60, 0)
+    ctypes.CDLL(None).syscall(60 if platform.machine() == "x86_64" else 93, 0)
 signal.signal(signal.SIGTERM, quit)
 while True:
     time.sleep(1)
@@ -277,6 +282,20 @@ describe("sessions against a stand-in tauri-driver", { skip: process.platform !=
     return err.message;
   }
 
+  test("an app that hands over before it's ever seen fails its start in seconds, saying so", async () => {
+    const one = await webdriver(app);
+    writeFileSync(path.join(dir, "linger"), "unseen");
+    try {
+      assert.match(
+        await failedStart(),
+        /^no app of its own [\d.]+ s after its start, before its session started: another instance still running\?/,
+      );
+    } finally {
+      writeFileSync(path.join(dir, "linger"), "0");
+      await one.close();
+    }
+  });
+
   for (const linger of [0, 300])
     test(`an app that hands over to one still running (after ${linger} ms) fails its start at once, saying so`, async () => {
       writeFileSync(path.join(dir, "linger"), String(linger));
@@ -284,7 +303,7 @@ describe("sessions against a stand-in tauri-driver", { skip: process.platform !=
       const said = await failedStart();
       await one.close();
       assert.match(said, /before its session started: another instance still running\? pid \d+ of this run's is$/);
-      // Gone at once, it's never seen; running a moment, it is.
+      // Gone at once, it may not be seen; running a moment, it is.
       if (linger) assert.match(said, /^the app \(pid \d+\) exited [\d.]+ s after its start/);
     });
 
@@ -352,12 +371,73 @@ describe("sessions against a stand-in tauri-driver", { skip: process.platform !=
     const pid = one.proc.pid;
     // tauri-driver dies: its app, reparented, runs on.
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    process.kill(Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]), "SIGKILL");
-    await sleep(300);
+    const driver = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    process.kill(driver, "SIGKILL");
+    // (All of it: its first thread can end some ms before the last, and it holds its port till then.)
+    while (alive(driver)) await sleep(20);
     assert.ok(running(pid), "the app outlives its driver");
+    // What it's asked now fails as a session gone, which a wait gives up on
+    // (all but the first, whose connection was open and is cut).
+    await one.run("return 1").catch(() => {});
+    await assert.rejects(one.run("return 1"), SessionLost);
     const two = await webdriver(app);
     assert.equal(running(pid), false, "the dead driver's app still runs");
     await two.close();
+  });
+
+  test("a driver already on the port isn't taken for this run's: the start fails, naming what has it", async () => {
+    await stopWebDriver();
+    const asked = [];
+    const other = createHttpServer((req, res) => {
+      asked.push(req.url);
+      res.end(JSON.stringify({ value: { ready: true, sessionId: "theirs" } }));
+    }).listen(Number(process.env.E2E_DRIVER_PORT), "127.0.0.1");
+    await new Promise((ok) => other.once("listening", ok));
+    try {
+      const said = await failedStart();
+      assert.match(said, new RegExp(`^port ${process.env.E2E_DRIVER_PORT}, for tauri-driver, is taken`));
+      assert.ok(said.includes(`(pid ${process.pid} (`), said);
+      assert.deepEqual(asked, [], "it was spoken to");
+    } finally {
+      other.closeAllConnections();
+      await new Promise((ok) => other.close(ok));
+    }
+    // The port free again, the next start has a driver of its own.
+    await (await webdriver(app)).close();
+  });
+
+  test("a tauri-driver that ends at once, or isn't there, fails the start at once, saying so", async () => {
+    await stopWebDriver();
+    const { TAURI_DRIVER } = process.env;
+    const broken = path.join(dir, "broken-driver");
+    writeFileSync(broken, "#!/bin/sh\nexit 3\n");
+    chmodSync(broken, 0o755);
+    try {
+      process.env.TAURI_DRIVER = broken;
+      assert.match(await failedStart(), /^tauri-driver ended before it answered on port \d+ \(code 3\)/);
+      process.env.TAURI_DRIVER = path.join(dir, "no-driver");
+      assert.match(await failedStart(), /^tauri-driver ended before it answered on port \d+ \(spawn .* ENOENT\)/);
+    } finally {
+      process.env.TAURI_DRIVER = TAURI_DRIVER;
+    }
+    await (await webdriver(app)).close();
+  });
+
+  test("a process that exits ends its driver and the app", async () => {
+    await stopWebDriver();
+    const script = path.join(dir, "exits.mjs");
+    writeFileSync(
+      script,
+      `import { webdriver } from ${JSON.stringify(new URL("./drivers.mjs", import.meta.url).href)};
+       const { proc } = await webdriver(${JSON.stringify(app)});
+       console.log("app " + proc.pid);
+       process.exit(0);`,
+    );
+    const said = execFileSync(process.execPath, [script], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const pid = Number(said.match(/^app (\d+)$/m)?.[1]);
+    assert.ok(pid, said);
+    for (let i = 0; i < 100 && running(pid); i++) await sleep(20);
+    assert.equal(running(pid), false, "the app was left running");
   });
 });
 
@@ -370,7 +450,9 @@ test("an app that never listens on its test hook is stopped, not left running", 
   writeFileSync(app, `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 600\n`);
   chmodSync(app, 0o755);
   try {
-    await assert.rejects(bridge(app, { listenMs: 1500 }), /the app's test hook/);
+    const start = assert.rejects(bridge(app, { listenMs: 1500 }), /the app's test hook/);
+    while (!existsSync(pidFile) || !readFileSync(pidFile, "utf8").endsWith("\n")) await sleep(20);
+    await start;
     const pid = Number(readFileSync(pidFile, "utf8"));
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   } finally {

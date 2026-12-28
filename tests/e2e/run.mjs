@@ -117,6 +117,9 @@ if (!positionals[0]) {
 }
 // Before anything is written or started: never in a person's own library.
 refuseOwnLibrary();
+// Ended from outside, it still ends what it started (each on this process's
+// "exit"): a driver or an app left running takes the next run's.
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(130));
 const repeat = Number(opts.repeat);
 if (!Number.isInteger(repeat) || repeat < 1) throw new Error(`--repeat ${opts.repeat}: a whole number, 1 or more`);
 // Timings come from unprofiled runs; a profile is of one.
@@ -646,7 +649,6 @@ async function runWorkers(chosen) {
       }
     }),
   );
-  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(130));
   console.log(
     `${lists.length} workers: ${lists.map((l, i) => `${i + 1}: ${l.names.length} scenarios, ~${l.seconds} s`).join("; ")}`,
   );

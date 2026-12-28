@@ -80,7 +80,7 @@ function programs(exe) {
  * second; the test found the library locked, and the next copy started
  * handed over to it and quit).
  */
-function alive(pid) {
+export function alive(pid) {
   if (process.platform === "linux") {
     try {
       return readdirSync(`/proc/${pid}/task`).some((thread) => {

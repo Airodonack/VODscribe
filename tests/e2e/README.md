@@ -118,7 +118,7 @@ It prints one summary in `run.mjs`'s words, with a line per shard and per failur
 - `E2E_SITE`: the site the site scenarios play, `twitch` by default, or `youtube` or `kick`.
 - `E2E_SHOTS`: set, `site-embed` keeps a whole-screen screenshot at each step.
 - `E2E_TRACE`: `1` logs each call into the page and its time.
-- `E2E_DRIVER_PORT`: tauri-driver's port, default 4444; give two runs side by side different ones.
+- `E2E_DRIVER_PORT`: tauri-driver's port, default 4444; give two runs side by side different ones. A run whose port is taken fails, naming what has it.
 - `E2E_WORKER`: set by `--parallel` in each worker.
 - `E2E_SCREEN`: `hosted-mac` sizes the page as CI's hosted Mac's 1024 by 768 screen does, at most 613 px tall at open and 581 px after a resize.
 - `E2E_SCHEME`: the run's colour scheme, `light` or `dark`; `distros.mjs` sets it from `--scheme`.

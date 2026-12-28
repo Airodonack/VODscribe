@@ -23,6 +23,8 @@ export const cores = () => (fake.core ? [fake.core] : []);
 export const describeCore = (name) => name + " (from vodscribe)";
 export class SessionLost extends Error {}
 export async function webdriver() {
+  // What the real one started is ended as the process exits.
+  process.once("exit", () => writeFileSync(path.join(process.env.E2E_OUT, "ended"), ""));
   return {
     // A page with everything there and nothing wrong.
     run: async (body) => {
@@ -127,6 +129,16 @@ describe("the runner", { skip: process.platform !== "linux" }, () => {
         [true, undefined],
       ],
     );
+  });
+
+  test("a run told to end ends what it started", () => {
+    for (const signal of ["SIGTERM", "SIGINT"]) {
+      const { code, out } = run({
+        a: `process.kill(process.pid, "${signal}"); await new Promise(() => setInterval(() => {}, 1000));`,
+      });
+      assert.equal(code, 130, signal);
+      assert.ok(existsSync(path.join(out, "ended")), `${signal}: the driver was left`);
+    }
   });
 
   test("a scenario that failed keeps its own words, the bad end beside them", () => {
