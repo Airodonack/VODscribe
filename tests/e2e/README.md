@@ -43,7 +43,7 @@ scripts/prepare-sidecars.sh release
 pnpm --filter desktop tauri build --bundles deb,rpm
 ```
 
-The packages land in `deb/` and `rpm/` under `target/release/bundle/`, or under `CARGO_TARGET_DIR`; `distros.mjs` takes that folder. For runners, build with the `e2e` feature as `build.yml` does: on Windows `--features e2e --no-bundle`, whose `vodscribe.exe` goes to `runners.mjs` with `--test-app` beside the installer; on macOS `--features e2e --bundles app`.
+The packages land in `deb/` and `rpm/` under `target/release/bundle/`, or under `CARGO_TARGET_DIR`; `distros.mjs` takes that folder. Tauri leaves earlier versions' packages there: delete them first, as `distros.mjs` refuses two of a kind. For runners, build with the `e2e` feature as `build.yml` does: on Windows `--features e2e --no-bundle`, whose `vodscribe.exe` goes to `runners.mjs` with `--test-app` beside the installer; on macOS `--features e2e --bundles app`.
 
 ## Running
 
@@ -245,6 +245,7 @@ A scenario profiled at 999 samples a second with frame pointers has run no slowe
 
 - `distros.mjs` is Linux only.
 - ubuntu-22.04 needs a .deb built on Ubuntu 22.04, such as CI's; a newer one stops at "missing libraries".
+- `--env gnome` needs GNOME 45 or newer, so not ubuntu-22.04 or debian-12.
 - `--gpu nvidia` needs nvidia-container-toolkit and a CDI spec, `nvidia-ctk cdi generate`.
 - `--gpu dri` needs podman with crun; on a GPU without a Mesa driver it draws in software.
 - Under `--env weston` the window never has the keyboard and the OS's clicks aren't available, so the scenarios that need them skip.

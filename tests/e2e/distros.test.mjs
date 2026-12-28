@@ -64,7 +64,10 @@ function distros(args, { cell = PASSES, packages = ["VODscribe.deb", "VODscribe.
   cpSync(path.join(import.meta.dirname, "distros.mjs"), path.join(e2e, "distros.mjs"));
   writeFileSync(podman, PODMAN);
   chmodSync(podman, 0o755);
-  for (const name of packages) writeFileSync(path.join(folder, name), "");
+  for (const name of packages) {
+    mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+    writeFileSync(path.join(folder, name), "");
+  }
   const run = spawnSync(process.execPath, [path.join(e2e, "distros.mjs"), folder, ...args], {
     encoding: "utf8",
     env: { ...process.env, E2E_PODMAN: podman, TAURI_DRIVER: "tauri-driver", KEPT: kept, CELL: cell, ...env },
@@ -127,4 +130,30 @@ for (const [name, stubs] of Object.entries(REFUSALS))
     assert.ok(run.said.endsWith(`\n${name}: the install failed: see ${log} (exit 4)\n`), run.said);
     assert.equal(readFileSync(log, "utf8"), "Unable to locate it\n");
     assert.equal(run.exit, 1);
+  });
+
+test("the package tested is named, and two of a kind are refused", () => {
+  const one = ["deb/VODscribe_0.7.4_amd64.deb", "rpm/VODscribe-0.7.4-1.x86_64.rpm"];
+  const run = distros(["--only", "debian-13,fedora-44"], { packages: one });
+  assert.match(run.said, /^== debian-13 \(\S+, VODscribe_0\.7\.4_amd64\.deb\)$/m);
+  assert.match(run.said, /^== fedora-44 \(\S+, VODscribe-0\.7\.4-1\.x86_64\.rpm\)$/m);
+  const two = distros(["--only", "debian-13"], { packages: [...one, "deb/VODscribe_0.7.3_amd64.deb"] });
+  assert.match(two.said, /more than one \.deb in .*VODscribe_0\.7\.3_amd64\.deb/);
+  assert.match(two.said, /more than one \.deb in .*VODscribe_0\.7\.4_amd64\.deb/);
+  assert.equal(two.scripts.length, 0);
+});
+
+// Each run asks for something no cell can do, after or beside something one can.
+const REFUSED = [
+  ["a distribution there isn't", ["--only", "debian-13,fedora-99"], /no distro fedora-99 /],
+  ["a missing package", ["--only", "debian-13,fedora-44"], /no \.rpm in /, ["VODscribe.deb"]],
+  ["--parallel under Wayland", ["--only", "debian-13", "--env", "weston", "--parallel", "2"], /not with --env weston/],
+  ["a GNOME too old", ["--only", "debian-13,debian-12", "--env", "gnome"], /GNOME 45 or newer \(debian-12 has 43\)/],
+];
+for (const [what, args, why, packages] of REFUSED)
+  test(`${what} is refused before the first cell`, () => {
+    const run = distros(args, { ...(packages && { packages }) });
+    assert.match(run.said, why);
+    assert.equal(run.scripts.length, 0);
+    assert.notEqual(run.exit, 0);
   });

@@ -34,7 +34,7 @@
 //                        for a host with the cores and memory (default 1)
 //
 // Portals, real desktops and window managers' own ways aren't here: that's
-// the QA VMs'.
+// the runners' (runners.mjs).
 //
 // Behaviour on a few distributions, every environment, e.g.:
 //   node tests/e2e/distros.mjs pkgs --only debian-13,arch --env gnome --scheme dark -- --only site-embed
@@ -72,6 +72,9 @@ const ENV_PACKAGES = {
   weston: { apt: ["weston"], dnf: ["weston"], pacman: ["weston"] },
   gnome: { apt: ["gnome-shell", "libglib2.0-bin"], dnf: ["gnome-shell"], pacman: ["gnome-shell"] },
 };
+
+/** Whose GNOME Shell is older than the tests' extension (gnome-shell/) is written for, and its version. */
+const OLD_GNOME = { "ubuntu-22.04": 42, "debian-12": 43 };
 
 /** perf, by package manager (with binutils, whose c++filt names Rust's symbols). */
 const PERF_PACKAGES = { apt: ["linux-perf", "binutils"], dnf: ["perf", "binutils"], pacman: ["perf", "binutils"] };
@@ -185,19 +188,18 @@ if (!packages) {
   );
   process.exit(2);
 }
-const find = (ext) =>
-  readdirSync(packages, { recursive: true })
-    .map(String)
-    .find((f) => f.endsWith(ext));
-const pkgs = { deb: find(".deb"), rpm: find(".rpm") };
 const podman = (process.env.E2E_PODMAN ?? "podman").split(" ");
 const which = (cmd) => spawnSync("sh", ["-c", `command -v ${cmd}`], { encoding: "utf8" }).stdout.trim();
 // The test tools, from this computer, into each container (read-only).
 const node = path.dirname(path.dirname(process.execPath));
 const tauriDriver = process.env.TAURI_DRIVER ?? which("tauri-driver");
 if (!tauriDriver) throw new Error("no tauri-driver: put it on PATH or set TAURI_DRIVER");
+if (!which(podman[0])) throw new Error(`no ${podman[0]}: install podman or set E2E_PODMAN`);
 const work = process.env.E2E_WORK ?? path.join(here, "out", "distros");
+// What can't run is said before the first cell: each takes minutes.
 const names = opts.only?.split(",") ?? Object.keys(DISTROS);
+const unknown = names.filter((n) => !Object.hasOwn(DISTROS, n));
+if (unknown.length) throw new Error(`no distro ${unknown.join(", ")} (there are: ${Object.keys(DISTROS).join(", ")})`);
 if (!Object.hasOwn(ENV_PACKAGES, opts.env))
   throw new Error(`no environment ${opts.env} (there are: ${Object.keys(ENV_PACKAGES).join(", ")})`);
 if (!["light", "dark"].includes(opts.scheme)) throw new Error(`no scheme ${opts.scheme} (light, dark)`);
@@ -208,6 +210,29 @@ if (opts.profile) {
   if (ubuntu.length)
     throw new Error(`--profile: no perf for ${ubuntu.join(", ")} here (its perf must match the host's kernel)`);
 }
+if (opts.env === "gnome") {
+  const old = names.filter((n) => OLD_GNOME[n]);
+  if (old.length)
+    throw new Error(
+      `--env gnome: the tests' extension needs GNOME 45 or newer (${old.map((n) => `${n} has ${OLD_GNOME[n]}`).join(", ")})`,
+    );
+}
+if (opts.env !== "x11" && opts.parallel !== "1")
+  throw new Error(`--parallel gives each app an X display of its own: not with --env ${opts.env}`);
+/** The package of each kind the chosen distributions take, from the folder given. */
+const pkgs = Object.fromEntries(
+  [...new Set(names.map((n) => DISTROS[n].kind))].map((kind) => {
+    const found = readdirSync(packages, { recursive: true })
+      .map(String)
+      .filter((f) => f.endsWith(`.${kind}`));
+    // Tauri leaves each version's beside the last: which one is meant isn't ours to guess.
+    if (found.length !== 1)
+      throw new Error(
+        found.length ? `more than one .${kind} in ${packages}: ${found.join(", ")}` : `no .${kind} in ${packages}`,
+      );
+    return [kind, found[0]];
+  }),
+);
 /** The cell's name: the distribution, then what differs from the default. */
 const cell = (name) =>
   [name, opts.env !== "x11" && opts.env, opts.scheme !== "light" && opts.scheme, opts.gpu].filter(Boolean).join("-");
@@ -269,9 +294,7 @@ const summary = [];
 let bad = false;
 for (const name of names) {
   const distro = DISTROS[name];
-  if (!distro) throw new Error(`no distro ${name} (there are: ${Object.keys(DISTROS).join(", ")})`);
   const pkg = pkgs[distro.kind];
-  if (!pkg) throw new Error(`no .${distro.kind} in ${packages}`);
   const out = path.join(here, "out", "distros", cell(name));
   // The cell's scratch folder, its data folder in it: with --parallel, the
   // workers' data folders go beside that one, where their tools and model
@@ -315,7 +338,7 @@ for (const name of names) {
     "cd /repo",
     `(${inEnvironment(`exec /opt/node/bin/node tests/e2e/run.mjs /usr/bin/vodscribe ${args}`)}) > /out/run.log 2>&1`,
   ].join("\n");
-  console.log(`== ${cell(name)} (${distro.image}, .${distro.kind})`);
+  console.log(`== ${cell(name)} (${distro.image}, ${path.basename(pkg)})`);
   const run = spawnSync(
     podman[0],
     [
