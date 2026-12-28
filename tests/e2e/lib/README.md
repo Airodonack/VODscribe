@@ -16,6 +16,7 @@ What the scenarios and the runners share.
 - `screen.mjs`: a smaller screen than the computer's, for layout checks.
 - `preflight.mjs`: what a run needs of the computer, checked before any scenario.
 - `runnerScreen.mjs`: whether a runner's screen is clear before the suite.
+- `runnerTask.mjs`: the wait for a run on a Windows runner, and telling one that was cut off.
 - `procs.mjs`: processes the app started that are still running.
 - `dump.mjs`: what a failure leaves to look at, as text.
 - `threads.mjs`: every thread of an app that won't quit, with its stack (gdb's on Linux, `sample`'s on macOS), before it's killed.
