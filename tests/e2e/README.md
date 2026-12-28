@@ -57,7 +57,7 @@ node tests/e2e/distros.mjs target/release/bundle --only fedora-44 --scheme dark 
 
 `DISTROS` in `distros.mjs` lists the distributions. `--env weston` or `--env gnome` runs under a headless Wayland compositor instead of Xvfb with openbox. `--gpu nvidia` passes the host's NVIDIA GPU, and `--gpu dri` its render nodes with the distribution's Mesa.
 
-Directly against an installed app, headless, on a library of its own:
+Directly against an installed app, headless, on a library of its own. `XDG_DATA_HOME` must be an absolute path, and never the home's own data folder: the run refuses both, so no one's library is emptied.
 
 ```sh
 export XDG_DATA_HOME=$HOME/.cache/vodscribe-e2e-data E2E_RESET_DATA=1 VODSCRIBE_NO_UPDATE_CHECK=1
@@ -88,7 +88,7 @@ A system that pipes cores to systemd-coredump or apport keeps them there; `cored
 
 ### Several at once, and shards
 
-`--parallel N` runs N apps at once on Linux, each in a worker with its own D-Bus session, X display, driver port after `E2E_DRIVER_PORT`, and data folders: the `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` given, with `-1`, `-2`, … added. Each worker starts with the configured data folder's tools and model, hard-linked, so run setup there first. Output is marked `[w1]`, `[w2]`, …, and results merge into `E2E_OUT` in scenario order. It needs `XDG_DATA_HOME` set, and doesn't combine with `--profile`.
+`--parallel N` runs N apps at once on Linux, each in a worker with its own D-Bus session, X display, driver port after `E2E_DRIVER_PORT`, and data folders: the `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` given, with `-1`, `-2`, … added. Each worker starts with the configured data folder's tools and model, hard-linked, so run setup there first. Output is marked `[w1]`, `[w2]`, …, and results merge into `E2E_OUT` in scenario order. It doesn't combine with `--profile`.
 
 ```sh
 node tests/e2e/run.mjs /usr/bin/vodscribe --parallel 3
@@ -113,7 +113,7 @@ It prints one summary in `run.mjs`'s words, with a line per shard and per failur
 ## Environment
 
 - `E2E_OUT`: where `run.mjs` writes its results; default `tests/e2e/out`.
-- `E2E_RESET_DATA`: `1` lets a scenario empty a data folder that already holds a library; without it the run refuses.
+- `E2E_RESET_DATA`: `1` lets a scenario empty a data folder that already holds a library; without it the run refuses. On Linux it never allows the home's own.
 - `E2E_NETWORK`: `1` runs the scenarios that reach Twitch, YouTube or Kick.
 - `E2E_SITE`: the site the site scenarios play, `twitch` by default, or `youtube` or `kick`.
 - `E2E_SHOTS`: set, `site-embed` keeps a whole-screen screenshot at each step.
@@ -131,7 +131,7 @@ It prints one summary in `run.mjs`'s words, with a line per shard and per failur
 - `E2E_COMMIT`: what `perf.json` names the build by; default `git describe`.
 - `TAURI_DRIVER`: the tauri-driver binary, if not on `PATH`.
 - `NATIVE_DRIVER`: the platform's WebDriver, if not where tauri-driver looks.
-- `XDG_DATA_HOME`: on Linux, where the app keeps its library, and so what the tests empty.
+- `XDG_DATA_HOME`: on Linux, where the app keeps its library, and so what the tests empty. An absolute path to a folder of their own; without it the run refuses.
 - `VODSCRIBE_NO_UPDATE_CHECK`: read by the app; set, it doesn't look for updates.
 - `PROFILE_CG`: with `--profile`, `fp` for frame pointers, the default, or `dwarf`, deeper and about 60 times the disk.
 - `PROFILE_HZ`: with `--profile`, samples a second; default 999.

@@ -1,20 +1,42 @@
 // The library helpers scenarios share (data.mjs): where the library is and
-// where clips go, a file's VOD made a site's as if added by its link, and
-// the real yt-dlp put back over a stand-in a killed run left.
+// where clips go, the folders the tests never touch, what emptying one
+// keeps, a file's VOD made a site's as if added by its link, and the real
+// yt-dlp put back over a stand-in a killed run left.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 
-import { clipsDir, dataDirs, keptVideo, libraryPath, makeSiteVod, putBackYtDlp, YT_DLP_STAND_IN } from "./data.mjs";
+import {
+  clipsDir,
+  dataDirs,
+  keptVideo,
+  libraryPath,
+  makeSiteVod,
+  putBackYtDlp,
+  refuseOwnLibrary,
+  resetData,
+  YT_DLP_STAND_IN,
+} from "./data.mjs";
 
 const home = mkdtempSync(path.join(tmpdir(), "vodscribe-data-test-"));
 const saved = { ...process.env };
 
 before(() => {
+  // (HOME's too: a Mac's data folder is in it, whatever else is set.)
+  process.env.HOME = home;
   process.env.XDG_DATA_HOME = home;
   process.env.APPDATA = home;
   process.env.LOCALAPPDATA = home;
@@ -42,8 +64,117 @@ const vod = () => {
   }
 };
 
-test("the library is in the data folder", { skip: process.platform === "darwin" }, () => {
-  assert.equal(libraryPath(), path.join(home, "app.vodscribe", "library.sqlite"));
+test("the library is in the data folder", () => {
+  const inHome = process.platform === "darwin" ? path.join(home, "Library", "Application Support") : home;
+  assert.equal(libraryPath(), path.join(inHome, "app.vodscribe", "library.sqlite"));
+});
+
+/** Runs `fn` with these variables set (undefined: not set), then as they were. */
+function withEnv(vars, fn) {
+  const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  const set = (all) => {
+    for (const [k, v] of Object.entries(all)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+  set(vars);
+  try {
+    return fn();
+  } finally {
+    set(before);
+  }
+}
+
+/** Every file under `dir`, by its path from it. */
+const filesIn = (dir) =>
+  readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => path.relative(dir, path.join(e.parentPath, e.name)))
+    .sort();
+
+/** A data folder of its own holding a library, the tools and the models: XDG_DATA_HOME for it. */
+function libraryFolder() {
+  const at = mkdtempSync(path.join(home, "data-"));
+  for (const file of ["library.sqlite", "settings.json", "media/1.mp4", "bin/ffmpeg", "models/m.onnx", "gpu/lib.so"]) {
+    mkdirSync(path.dirname(path.join(at, "app.vodscribe", file)), { recursive: true });
+    writeFileSync(path.join(at, "app.vodscribe", file), file);
+  }
+  return at;
+}
+
+describe("a person's own library is never the tests'", { skip: process.platform !== "linux" }, () => {
+  test("a relative XDG_DATA_HOME, which the app leaves for the home's own, is refused", () => {
+    for (const relative of ["data", "./data", ".scratch/data", "~/data"])
+      withEnv({ XDG_DATA_HOME: relative, E2E_RESET_DATA: "1" }, () => {
+        assert.throws(dataDirs, /isn't an absolute path/);
+        assert.throws(resetData, /isn't an absolute path/);
+      });
+  });
+
+  test("the home's own data folder is refused, E2E_RESET_DATA or not", () => {
+    const own = path.join(home, ".local", "share");
+    mkdirSync(path.join(own, "app.vodscribe"), { recursive: true });
+    writeFileSync(path.join(own, "app.vodscribe", "library.sqlite"), "a person's");
+    for (const at of [undefined, "", own, `${own}/`, path.join(own, "..", "share")])
+      withEnv({ XDG_DATA_HOME: at, E2E_RESET_DATA: "1" }, () =>
+        assert.throws(resetData, /this home's own data folder/),
+      );
+    assert.equal(readFileSync(path.join(own, "app.vodscribe", "library.sqlite"), "utf8"), "a person's");
+  });
+
+  test("the user's own is refused under another HOME too", () => {
+    const theirs = path.join(userInfo().homedir, ".local", "share");
+    assert.notEqual(homedir(), userInfo().homedir);
+    withEnv({ XDG_DATA_HOME: theirs }, () => assert.throws(() => refuseOwnLibrary(), /this home's own data folder/));
+  });
+
+  test("a link to the home's own, or to its tools, is refused", () => {
+    const mine = mkdtempSync(path.join(home, "a-home-"));
+    const own = path.join(mine, ".local", "share", "app.vodscribe");
+    mkdirSync(path.join(own, "bin"), { recursive: true });
+    const whole = mkdtempSync(path.join(home, "linked-"));
+    symlinkSync(own, path.join(whole, "app.vodscribe"));
+    const tools = mkdtempSync(path.join(home, "linked-"));
+    mkdirSync(path.join(tools, "app.vodscribe"));
+    symlinkSync(path.join(own, "bin"), path.join(tools, "app.vodscribe", "bin"));
+    for (const at of [whole, tools])
+      withEnv({ XDG_DATA_HOME: at }, () =>
+        assert.throws(() => refuseOwnLibrary([mine]), /this home's own data folder/),
+      );
+    // One beside it, of the tests' own, isn't.
+    withEnv({ XDG_DATA_HOME: path.join(mine, ".local", "share-e2e") }, () => refuseOwnLibrary([mine]));
+  });
+});
+
+describe("emptying the data folder", { skip: process.platform !== "linux" }, () => {
+  test("a folder with a library is refused, and everything in it left", () => {
+    const at = libraryFolder();
+    const all = filesIn(at);
+    for (const allowed of [undefined, "", "0", "yes"])
+      withEnv({ XDG_DATA_HOME: at, E2E_RESET_DATA: allowed }, () =>
+        assert.throws(resetData, /library\.sqlite exists: set E2E_RESET_DATA=1/),
+      );
+    assert.deepEqual(filesIn(at), all);
+  });
+
+  test("allowed, only the tools and models stay", () => {
+    const at = libraryFolder();
+    withEnv({ XDG_DATA_HOME: at, E2E_RESET_DATA: "1" }, resetData);
+    assert.deepEqual(filesIn(at), [
+      "app.vodscribe/bin/ffmpeg",
+      "app.vodscribe/gpu/lib.so",
+      "app.vodscribe/models/m.onnx",
+    ]);
+  });
+
+  test("a folder with no library is emptied unasked, and one that isn't there is no error", () => {
+    const at = libraryFolder();
+    rmSync(path.join(at, "app.vodscribe", "library.sqlite"));
+    withEnv({ XDG_DATA_HOME: at, E2E_RESET_DATA: undefined }, resetData);
+    assert.equal(existsSync(path.join(at, "app.vodscribe", "settings.json")), false);
+    withEnv({ XDG_DATA_HOME: path.join(home, "none-yet"), E2E_RESET_DATA: undefined }, resetData);
+  });
 });
 
 test("a file's VOD is made a site's, its file gone and its chat known to have none", () => {

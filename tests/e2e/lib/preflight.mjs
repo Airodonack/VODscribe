@@ -3,9 +3,11 @@
 // timeout: another VODscribe running (the single-instance plugin hands each
 // test app to it, and every scenario fails "exited before it listened"), no
 // sound output (WebKit's <audio> never starts without one), a locked screen
-// (a hidden window gets no animation frames, and the player's time stands).
+// (a hidden window gets no animation frames, and the player's time stands),
+// data folders on Windows that aren't the ones the app opens.
 
 import { execFileSync } from "node:child_process";
+import path from "node:path";
 
 const run = (cmd, args) => {
   try {
@@ -37,6 +39,30 @@ function othersRunning() {
       return `${name} (${pid})`;
     });
 }
+
+/**
+ * The data folders the tests would empty that aren't the app's, as "APPDATA
+ * (…; the app's is …)": they're named by the variables of `env`, and the app
+ * asks Windows, which gives the signed-in user's own whatever those say.
+ * `said` is Windows' answer, the roaming folder's line, then the local's.
+ */
+export function foldersApart(env, said) {
+  const folder = (at) => path.win32.normalize(at).replace(/\\+$/, "").toLowerCase();
+  const given = said.split(/\r?\n/).map((line) => line.trim());
+  return ["APPDATA", "LOCALAPPDATA"].flatMap((name, i) =>
+    given[i] && folder(env[name] ?? "") !== folder(given[i])
+      ? [`${name} (${env[name] ?? "not set"}; the app's is ${given[i]})`]
+      : [],
+  );
+}
+
+/** Windows' own answer for `foldersApart`, or "" where it gives none. */
+const windowsFolders = () =>
+  run("powershell", [
+    "-NoProfile",
+    "-Command",
+    "[Environment]::GetFolderPath('ApplicationData'); [Environment]::GetFolderPath('LocalApplicationData')",
+  ]) ?? "";
 
 /** Whether there's a sound output to play to; null where it can't be told. */
 function soundOutput() {
@@ -73,9 +99,13 @@ function screenLocked() {
 
 /**
  * Looks the computer over: throws if the run can't work at all (another
- * VODscribe running), and returns warnings for what some scenarios need.
+ * VODscribe running) or would drive the app on a library it hasn't emptied,
+ * and returns warnings for what some scenarios need.
  */
 export function preflight() {
+  const apart = process.platform === "win32" ? foldersApart(process.env, windowsFolders()) : [];
+  if (apart.length)
+    throw new Error(`the tests would empty one folder and the app open another: ${apart.join(", ")}. Unset it.`);
   const others = othersRunning();
   if (others.length)
     throw new Error(

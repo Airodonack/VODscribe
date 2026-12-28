@@ -3,8 +3,9 @@
 // models, gpu), which setup would only fetch again.
 //
 // This deletes a library. It refuses unless E2E_RESET_DATA=1, or the folder
-// has no library yet: on a computer that's used, point XDG_DATA_HOME (Linux)
-// somewhere else, or run on a test machine.
+// has no library yet. On Linux it never touches the home's own data folder,
+// whatever is set (refuseOwnLibrary): XDG_DATA_HOME says where else. On
+// Windows and macOS the app's folder can't be moved: run on a test machine.
 
 import {
   closeSync,
@@ -14,26 +15,88 @@ import {
   openSync,
   readdirSync,
   readSync,
+  realpathSync,
   renameSync,
   rmSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const ID = "app.vodscribe";
 const KEPT = new Set(["bin", "models", "gpu"]);
 
-/** The app's data folders: [roaming, local], the same folder but on Windows. */
+/** The app's data folder in home folder `home` on Linux, where no XDG_DATA_HOME says otherwise. */
+const inHome = (home) => path.join(home, ".local", "share", ID);
+
+/**
+ * The app's data folders: [roaming, local], the same folder but on Windows.
+ * Throws where one isn't absolute: the app takes a relative XDG_DATA_HOME
+ * for none at all and opens the library in the home folder, while the
+ * folder emptied here would be another.
+ */
 export function dataDirs() {
+  const dirs = foldersNamed();
+  const relative = dirs.find((dir) => !path.isAbsolute(dir));
+  if (relative)
+    throw new Error(
+      `the data folder ${relative} isn't an absolute path: the app would leave it and open the library in the home folder` +
+        (process.platform === "linux" ? ` (XDG_DATA_HOME is "${process.env.XDG_DATA_HOME}")` : ""),
+    );
+  return dirs;
+}
+
+function foldersNamed() {
   switch (process.platform) {
     case "win32":
       return [path.join(process.env.APPDATA, ID), path.join(process.env.LOCALAPPDATA, ID)];
     case "darwin":
       return [path.join(homedir(), "Library", "Application Support", ID)];
     default:
-      return [path.join(process.env.XDG_DATA_HOME || path.join(homedir(), ".local", "share"), ID)];
+      return [process.env.XDG_DATA_HOME ? path.join(process.env.XDG_DATA_HOME, ID) : inHome(homedir())];
   }
+}
+
+/** Where `at` really is, its links followed as far as it exists. */
+function real(at) {
+  try {
+    return realpathSync(at);
+  } catch {
+    const up = path.dirname(at);
+    return up === at ? at : path.join(real(up), path.basename(at));
+  }
+}
+
+/**
+ * Throws, on Linux, when the tests would work in the home's own data folder
+ * (`homes`: HOME's and the user's), where a person's library is, whatever
+ * E2E_RESET_DATA says: XDG_DATA_HOME not set or naming it, or a link to it
+ * in its place, or in that of the tools the tests swap for stand-ins (bin,
+ * models, gpu).
+ */
+export function refuseOwnLibrary(homes = homeFolders()) {
+  const dirs = dataDirs();
+  if (process.platform !== "linux") return;
+  const own = homes.map((home) => real(inHome(home)));
+  for (const at of dirs.flatMap((dir) => [dir, ...[...KEPT].map((kept) => path.join(dir, kept))])) {
+    const there = real(at);
+    if (own.some((mine) => there === mine || there.startsWith(mine + path.sep)))
+      throw new Error(
+        `the tests would run in this home's own data folder (${at}${there === at ? "" : ` is ${there}`}): ` +
+          "set XDG_DATA_HOME to a folder of their own, an absolute path",
+      );
+  }
+}
+
+/** The home folders of whoever runs this: HOME's, and the one the system has for the user. */
+function homeFolders() {
+  const homes = [homedir()];
+  try {
+    homes.push(userInfo().homedir);
+  } catch {
+    // A user the system has no entry for (a container's).
+  }
+  return homes;
 }
 
 /** Where the app puts clips' and edits' files (`Paths::clips`): in its local data. */
@@ -174,7 +237,13 @@ function isStandIn(file) {
   }
 }
 
+/**
+ * Empties the data folders but for the tools and models (KEPT). Refuses a
+ * folder that holds a library unless E2E_RESET_DATA=1, and the home's own
+ * always (refuseOwnLibrary).
+ */
 export function resetData() {
+  refuseOwnLibrary();
   const dirs = [...new Set(dataDirs())];
   const library = dirs.map((d) => path.join(d, "library.sqlite")).find(existsSync);
   if (library && process.env.E2E_RESET_DATA !== "1") {

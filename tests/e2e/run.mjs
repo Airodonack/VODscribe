@@ -15,7 +15,7 @@
 //
 // Each scenario empties the app's data folder first (lib/data.mjs), keeping
 // the tools and speech model; set E2E_RESET_DATA=1 to allow it once there's
-// a library. On failure: the page's errors and a screenshot in E2E_OUT
+// a library. On Linux, XDG_DATA_HOME must name a folder of the tests' own. On failure: the page's errors and a screenshot in E2E_OUT
 // (default tests/e2e/out); an app that won't quit, every thread's backtrace
 // first (<scenario>.threads.txt, not on Windows: lib/threads.mjs). Every scenario
 // runs; the exit code says if any failed.
@@ -82,7 +82,7 @@ import { parseArgs } from "node:util";
 
 import { isUnplayable } from "../../apps/desktop/src/lib/media.ts";
 import { App, clock, sizePage, watchWith } from "./lib/app.mjs";
-import { dataDirs, putBackYtDlp, resetData } from "./lib/data.mjs";
+import { dataDirs, putBackYtDlp, refuseOwnLibrary, resetData } from "./lib/data.mjs";
 import * as drivers from "./lib/drivers.mjs";
 import { deal, parseShard, readDurations } from "./lib/durations.mjs";
 import { pageDump } from "./lib/dump.mjs";
@@ -112,6 +112,8 @@ if (!positionals[0]) {
   );
   process.exit(2);
 }
+// Before anything is written or started: never in a person's own library.
+refuseOwnLibrary();
 const repeat = Number(opts.repeat);
 if (!Number.isInteger(repeat) || repeat < 1) throw new Error(`--repeat ${opts.repeat}: a whole number, 1 or more`);
 // Timings come from unprofiled runs; a profile is of one.
@@ -603,8 +605,6 @@ async function runWorkers(chosen) {
   if (profileDir) throw new Error("--profile with --parallel: profile a run of its own, the computer to itself");
   if (process.env.WAYLAND_DISPLAY && process.env.GDK_BACKEND !== "x11")
     throw new Error("--parallel runs each worker on an X display of its own (Xvfb): not under Wayland");
-  if (!process.env.XDG_DATA_HOME)
-    throw new Error("--parallel needs XDG_DATA_HOME: each worker's data folder is made beside it");
   const lists = deal(chosen, durations, parallel).filter((l) => l.names.length);
   workers = lists.length;
   const base = Number(process.env.E2E_DRIVER_PORT ?? 4444);
