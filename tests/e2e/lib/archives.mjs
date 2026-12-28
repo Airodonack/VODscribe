@@ -12,6 +12,7 @@ import { closeSync, openSync, readFileSync, writeFileSync, existsSync } from "no
 import path from "node:path";
 import { crc32 } from "node:zlib";
 
+import { until } from "./app.mjs";
 import { openBeside } from "./fileManager.mjs";
 import * as os from "./os.mjs";
 
@@ -143,17 +144,23 @@ export async function openArchive(app, ctx, program, zip, home) {
   };
   const opened = await openBeside(app, ctx, [program, zip], env, path.basename(zip), "ignore");
   try {
-    // In front, then Ctrl+A as a real key (GTK ignores keys sent to a window).
-    execFileSync("xdotool", ["windowactivate", "--sync", opened.win]);
-    await new Promise((r) => setTimeout(r, 300));
-    execFileSync("xdotool", ["key", "ctrl+a"]);
-    await new Promise((r) => setTimeout(r, 700));
-    const shot = os.screenshot();
-    const row = pickedRow(shot, placeOf(opened.win));
-    if (!row) {
-      writeFileSync(path.join(ctx.out, `${program}-no-row.png`), shot);
-      throw new Error(`${program} shows no picked row (Ctrl+A) to drag (the screen: ${program}-no-row.png)`);
-    }
+    // In front, then Ctrl+A as a real key (GTK ignores keys sent to a window):
+    // again till a row is picked, as the window is there before its list is.
+    let shot = null;
+    const picked = async () => {
+      execFileSync("xdotool", ["windowactivate", "--sync", opened.win]);
+      await new Promise((r) => setTimeout(r, 300));
+      execFileSync("xdotool", ["key", "ctrl+a"]);
+      await new Promise((r) => setTimeout(r, 700));
+      shot = os.screenshot();
+      return pickedRow(shot, placeOf(opened.win));
+    };
+    const row = await until("a picked row", picked, 30_000).catch((e) => {
+      if (shot) writeFileSync(path.join(ctx.out, `${program}-no-row.png`), shot);
+      throw new Error(
+        `${program} shows no picked row (Ctrl+A) to drag (the screen: ${program}-no-row.png): ${e.message}`,
+      );
+    });
     os.activate(app.driver.proc);
     return { ...opened, from: row };
   } catch (e) {
