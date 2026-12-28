@@ -29,8 +29,16 @@ function othersRunning() {
       .filter((l) => l.toLowerCase().startsWith('"vodscribe.exe"'))
       .map((l) => `vodscribe.exe (${l.split(",")[1]?.replaceAll('"', "")})`);
   }
-  const out = run("pgrep", ["-lx", "VODscribe"]) ?? "";
-  return out
+  return onMac();
+}
+
+/**
+ * The VODscribes running, by pgrep: opened by a person, the app is
+ * `vodscribe`, as its program is named in the bundle; started by the tests,
+ * `VODscribe`, as they spell the path (lib/drivers.mjs).
+ */
+export function onMac() {
+  return (run("pgrep", ["-lix", "vodscribe"]) ?? "")
     .trim()
     .split("\n")
     .filter(Boolean)
