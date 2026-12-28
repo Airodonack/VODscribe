@@ -1,7 +1,7 @@
 {
   "uuid": "vodscribe-tests@vodscribe",
   "name": "VODscribe tests",
-  "description": "For headless test sessions only (tests/e2e/distros.mjs): lets the tests take screenshots through the Shell (unsafe mode).",
+  "description": "For headless test sessions only (tests/e2e/distros.mjs): lets the tests take screenshots through the Shell (unsafe mode), and gives the session a keyboard.",
   "shell-version": [
     "45",
     "46",
