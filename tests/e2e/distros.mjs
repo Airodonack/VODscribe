@@ -258,6 +258,22 @@ const passedOn = {
 const cell = (name) =>
   [name, opts.env !== "x11" && opts.env, opts.scheme !== "light" && opts.scheme, opts.gpu].filter(Boolean).join("-");
 
+/**
+ * Shell to follow a compositor just put in the background: waits till
+ * `check` says it's ready, or ends the cell with its `log`'s last lines when
+ * it stops first or isn't in two minutes (a busy computer takes its time).
+ * No single quotes: it may be put between some.
+ */
+const untilReady = (compositor, check, log) =>
+  `pid=$!; for i in $(seq 240); do ${check} && break; kill -0 $pid 2>/dev/null || break; sleep 0.5; done; ` +
+  `${check} || { echo "${compositor} never got ready:"; tail -n 40 ${log}; exit 5; }`;
+/** The compositor's socket is there. */
+const LISTENS = '[ -S "$XDG_RUNTIME_DIR/wl-e2e" ]';
+/** So is GNOME Shell's, it has started, and the tests' extension is on: without it the Shell evaluates nothing. */
+const SHELL_READY =
+  `${LISTENS} && gdbus call --session --timeout 5 --dest org.gnome.Shell --object-path /org/gnome/Shell ` +
+  `--method org.gnome.Shell.Eval "!Main.layoutManager._startingUp" 2>/dev/null | grep -q "true, .true"`;
+
 /** Starts the display environment and runs `run` (a shell command) in it. */
 function inEnvironment(run) {
   const dark = opts.scheme === "dark";
@@ -281,7 +297,7 @@ function inEnvironment(run) {
       ...gpu,
       runtime,
       `weston --backend=headless --renderer=gl --width=${SCREEN.width} --height=${SCREEN.height} --socket=wl-e2e --debug > /out/weston.log 2>&1 &`,
-      "sleep 3",
+      untilReady("weston", LISTENS, "/out/weston.log"),
       "unset DISPLAY; export WAYLAND_DISPLAY=wl-e2e GDK_BACKEND=wayland E2E_DISPLAY=weston",
       `dbus-run-session -- sh -c '${quoted}'`,
     ].join("\n");
@@ -302,7 +318,7 @@ function inEnvironment(run) {
       "dbus-daemon --session --nofork --address=unix:path=$XDG_RUNTIME_DIR/system_bus > /dev/null 2>&1 &",
       "export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/system_bus",
       "unset DISPLAY",
-      `dbus-run-session -- sh -c 'gnome-shell --headless --wayland --no-x11 --virtual-monitor ${SCREEN.width}x${SCREEN.height} --wayland-display wl-e2e > /out/shell.log 2>&1 & sleep 8; export WAYLAND_DISPLAY=wl-e2e GDK_BACKEND=wayland E2E_DISPLAY=gnome; ${quoted}'`,
+      `dbus-run-session -- sh -c 'gnome-shell --headless --wayland --no-x11 --virtual-monitor ${SCREEN.width}x${SCREEN.height} --wayland-display wl-e2e > /out/shell.log 2>&1 & ${untilReady("GNOME Shell", SHELL_READY, "/out/shell.log")}; export WAYLAND_DISPLAY=wl-e2e GDK_BACKEND=wayland E2E_DISPLAY=gnome; ${quoted}'`,
     ].join("\n");
   return [
     ...scheme,

@@ -41,18 +41,21 @@ const PASSES = leaves([{ name: "clip", ok: true }], 0);
 
 /**
  * What a cell does that runs its script here, its /out the results' folder,
- * with no command but the test's `stubs` (each one's script, by name) and
- * grep and tail: nothing of this computer's is installed or changed.
+ * with no commands but the test's `stubs` (each one's script, by name;
+ * `suite` for run.mjs) and TOOLS: nothing of this computer's is installed or
+ * changed.
  */
+const TOOLS = ["chmod", "grep", "mktemp", "seq", "sh", "tail", "tee"];
 function runsItsScript(stubs) {
   const bin = mkdtempSync(path.join(work, "bin-"));
-  for (const tool of ["grep", "tail"])
+  for (const tool of TOOLS)
     symlinkSync(execFileSync("which", [tool], { encoding: "utf8" }).trim(), path.join(bin, tool));
   for (const [name, does] of Object.entries(stubs)) {
     writeFileSync(path.join(bin, name), `#!/bin/sh\n${does}\n`);
     chmodSync(path.join(bin, name), 0o755);
   }
-  return `PATH=${bin} exec "$BASH" -c "\${script//\\/out/$out}"`;
+  return `script="\${script//\\/out/$out}"; script="\${script//\\/opt\\/node\\/bin\\/node/suite}"
+TMPDIR=${bin} PATH=${bin} exec "$BASH" -c "\${script//\\/repo/.}"`;
 }
 
 /** Runs distros.mjs with `args` on a folder of `packages`, its cells doing `cell`. */
@@ -190,3 +193,44 @@ test("a cell's perf.json names the build as this checkout does, a cell having no
   const [script] = distros(["--only", "debian-13"], { env }).scripts;
   assert.match(script, /^export E2E_COMMIT='v0\.7\.3-12-gabcdef'$/m);
 });
+
+// Each compositor under a stand-in: `sleep` is no wait to speak of, and the
+// suite passes if the compositor listens by the time it starts.
+const INSTALLS = Object.fromEntries(
+  ["apt-cache", "apt-get", "cp", "dbus-daemon", "gsettings", "ldd", "mkdir"].map((c) => [c, "exit 0"]),
+);
+const LISTENS = `sleep 1; exec ${process.execPath} -e 'require("net").createServer().listen(process.env.XDG_RUNTIME_DIR + "/wl-e2e"); setTimeout(() => process.exit(), 20000)'`;
+const COMPOSITORS = [
+  ["weston", "weston", {}],
+  // The Shell answers once the extension is on, some time after it listens.
+  [
+    "gnome",
+    "gnome-shell",
+    {
+      gdbus: `[ -e "$XDG_RUNTIME_DIR/on" ] && echo "(true, 'true')" && exit; echo "(false, '')"; : > "$XDG_RUNTIME_DIR/on"`,
+    },
+  ],
+];
+for (const [env, compositor, more] of COMPOSITORS) {
+  const stubs = {
+    ...INSTALLS,
+    ...more,
+    "dbus-run-session": 'shift; exec "$@"',
+    sleep: `exec ${process.execPath} -e "setTimeout(() => {}, process.argv[1] < 1 ? 20 : 500)" "$1"`,
+    suite: `[ -S "$XDG_RUNTIME_DIR/wl-e2e" ] || exit 9; echo '[{"name":"clip","ok":true}]' > "$E2E_OUT/results.json"`,
+  };
+  test(`the suite starts once ${compositor} is ready`, () => {
+    const cell = runsItsScript({ ...stubs, [compositor]: LISTENS });
+    const run = distros(["--only", "debian-13", "--env", env], { cell });
+    assert.match(run.said, new RegExp(`debian-13-${env}: 1 of 1 passed$`, "m"));
+    assert.equal(run.exit, 0);
+  });
+  test(`a ${compositor} that stops ends its cell with what it said`, () => {
+    const cell = runsItsScript({ ...stubs, [compositor]: "echo no renderer; exit 1" });
+    const run = distros(["--only", "debian-13", "--env", env], { cell });
+    const log = path.join(run.out, `debian-13-${env}`, "run.log");
+    assert.ok(run.said.endsWith(`: no results: see ${log} (exit 5)\n`), run.said);
+    assert.match(readFileSync(log, "utf8"), /never got ready:\nno renderer\n$/);
+    assert.equal(run.exit, 1);
+  });
+}
