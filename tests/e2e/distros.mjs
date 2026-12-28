@@ -109,20 +109,23 @@ const GPU_DEVICES = {
   ],
 };
 
+// In each: `install`, our package with what its own dependencies bring and no
+// more, so a library it doesn't ask for is found missing; then `tools`, what
+// the tests need.
 const APT = (image) => ({
   image,
   kind: "deb",
   pm: "apt",
+  install: `export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq /pkg/app.deb`,
   // The WebDriver package was renamed in Ubuntu 26.04 (webkitgtk-webdriver).
   // Nautilus, for the scenarios that drop a clip on a file manager (about 50
   // to 60 s more to install); File Roller, for drop-virtual to drag a video
   // out of a zip (before 43 it can: Ubuntu 22.04's); file, to name the
   // binary a crash's core is from; gdb, for the threads of an app that won't
   // quit (lib/threads.mjs).
-  install:
-    `export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && ` +
+  tools:
     `driver=$(apt-cache policy webkit2gtk-driver | grep -q "Candidate: [0-9]" && echo webkit2gtk-driver || echo webkitgtk-webdriver) && ` +
-    `apt-get install -y -qq /pkg/app.deb $driver xvfb xauth openbox xdotool dbus procps nautilus file-roller file gdb $EXTRA`,
+    `apt-get install -y -qq $driver xvfb xauth openbox xdotool dbus procps nautilus file-roller file gdb $EXTRA`,
 });
 const DNF = (image) => ({
   image,
@@ -135,7 +138,8 @@ const DNF = (image) => ({
   // and "h264:" says what came of it.
   install:
     `dnf install -y -q --disablerepo=fedora-cisco-openh264 noopenh264 gstreamer1-plugin-openh264 && ` +
-    `dnf install -y -q /pkg/app.rpm webkitgtk6.0 xorg-x11-server-Xvfb xorg-x11-xauth openbox xdotool dbus-daemon procps-ng file gdb $EXTRA`,
+    `dnf install -y -q /pkg/app.rpm`,
+  tools: `dnf install -y -q webkitgtk6.0 xorg-x11-server-Xvfb xorg-x11-xauth openbox xdotool dbus-daemon procps-ng file gdb $EXTRA`,
   installed: `echo "h264: $(rpm -q openh264 noopenh264 gstreamer1-plugin-openh264 | tr '\\n' ' ')"`,
 });
 // Arch: the libraries the .deb's binaries link, from Arch, and the .deb unpacked over /.
@@ -147,10 +151,12 @@ const PACMAN = (image) => ({
     // What an Arch package of ours would have to depend on beyond WebKitGTK: alsa-lib (the app
     // links ALSA for the player's sound), and GStreamer's plugins, optional for WebKitGTK there,
     // without which its web process aborts at the first sound ("autoaudiosink not found").
-    `pacman -Syu --noconfirm --needed webkit2gtk-4.1 webkitgtk-6.0 gtk3 libsoup3 alsa-lib gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav glycin bubblewrap ` +
-    `xorg-server-xvfb xorg-xauth openbox xdotool dbus libarchive procps-ng file gdb $EXTRA && ` +
+    `pacman -Syu --noconfirm --needed webkit2gtk-4.1 gtk3 libsoup3 alsa-lib gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav glycin bubblewrap libarchive && ` +
     `mkdir -p /tmp/deb && cd /tmp/deb && bsdtar -xf /pkg/app.deb && tar -xf data.tar.* -C / && cd / && ` +
     // pacman's hooks can't all run in a container: GTK's settings schemas by hand.
+    `glib-compile-schemas /usr/share/glib-2.0/schemas`,
+  tools:
+    `pacman -S --noconfirm --needed webkitgtk-6.0 xorg-server-xvfb xorg-xauth openbox xdotool dbus procps-ng file gdb $EXTRA && ` +
     `glib-compile-schemas /usr/share/glib-2.0/schemas`,
   // Images decode through glycin's loaders, each in a bubblewrap sandbox, as
   // on a desktop; bubblewrap makes namespaces, which rootless podman allows
@@ -361,8 +367,7 @@ for (const name of names) {
       ...(opts.gpu ? GPU_PACKAGES[opts.gpu][distro.pm] : []),
       ...(opts.profile ? PERF_PACKAGES[distro.pm] : []),
     ].join(" ")}"`,
-    // Ended here if it fails: its commands are one list, where `set -e` stops for the last alone.
-    `{ ${distro.install}; } > /out/install.log 2>&1 || { tail -n 20 /out/install.log; exit 4; }`,
+    installing(distro.install),
     ...(distro.installed ? [distro.installed] : []),
     "export XDG_DATA_HOME=/work/data E2E_RESET_DATA=1 VODSCRIBE_NO_UPDATE_CHECK=1 E2E_OUT=/out TAURI_DRIVER=/opt/tools/tauri-driver",
     ...Object.entries(passedOn)
@@ -371,6 +376,7 @@ for (const name of names) {
     `echo "installed: $(. /etc/os-release; echo $PRETTY_NAME)"`,
     // An app that can't load its libraries never starts: say which, rather than time out each scenario.
     `missing=$(ldd /usr/bin/vodscribe /usr/bin/vodscribe-worker | grep "not found" || true); if [ -n "$missing" ]; then echo "missing libraries: $missing" | tee /out/run.log; exit 3; fi`,
+    installing(distro.tools),
     "cd /repo",
     `(${inEnvironment(`exec /opt/node/bin/node tests/e2e/run.mjs /usr/bin/vodscribe ${args}`)}) > /out/run.log 2>&1`,
   ].join("\n");
@@ -431,6 +437,11 @@ for (const name of names) {
 }
 console.log(`\n${summary.join("\n")}`);
 process.exit(bad ? 1 : 0);
+
+/** Shell that runs `install`, and ends the cell if it fails: a list of commands, where `set -e` stops for the last alone. */
+function installing(install) {
+  return `{ ${install}; } >> /out/install.log 2>&1 || { tail -n 20 /out/install.log; exit 4; }`;
+}
 
 /** How far a cell without results got, by the logs in its folder `out`. */
 function unfinished(out) {

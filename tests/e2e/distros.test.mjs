@@ -251,3 +251,15 @@ for (const [env, compositor, more] of COMPOSITORS) {
     assert.equal(run.exit, 1);
   });
 }
+
+test("a library our package doesn't ask for is missing even if a tool of the tests would bring it", () => {
+  // The tools' install, were it before the look for missing libraries, would hide the gap.
+  const cell = runsItsScript({
+    ...INSTALLS,
+    "apt-get": `case "$*" in *nautilus*) : > "$E2E_OUT/tools" ;; esac`,
+    ldd: `[ -e "$E2E_OUT/tools" ] || echo "libgtk-3.so.0 => not found"`,
+  });
+  const run = distros(["--only", "debian-13"], { cell });
+  assert.match(run.said, /^missing libraries: libgtk-3\.so\.0 => not found$/m);
+  assert.match(run.said, /debian-13: no results: see .*run\.log \(exit 3\)$/m);
+});
