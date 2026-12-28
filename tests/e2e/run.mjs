@@ -87,7 +87,7 @@ import { parseArgs } from "node:util";
 import { isUnplayable } from "../../apps/desktop/src/lib/media.ts";
 import { App, clock, sizePage, watchWith } from "./lib/app.mjs";
 import { OverBudget } from "./lib/budgets.mjs";
-import { dataDirs, putBackYtDlp, refuseOwnLibrary, resetData } from "./lib/data.mjs";
+import { dataDirs, putBackFfmpeg, putBackYtDlp, refuseOwnLibrary, resetData } from "./lib/data.mjs";
 import * as drivers from "./lib/drivers.mjs";
 import { deal, parseShard, readDurations } from "./lib/durations.mjs";
 import { pageDump } from "./lib/dump.mjs";
@@ -173,10 +173,9 @@ const ledger = readLedger(path.join(here, "flaky.json"));
 // The computer first: a gap it has is named once, not found as timeouts
 // (by the run, not again by each of its workers).
 if (!worker) for (const warning of preflight()) console.log(`preflight: ${warning}`);
-// A yt-dlp stand-in a killed run left in the tools (lib/data.mjs putBackYtDlp)
-// would answer every site's lookup in this one. Each worker has its own.
-const putBack = putBackYtDlp();
-if (putBack) console.log(`preflight: ${putBack}`);
+// A stand-in a killed run left in the tools (lib/data.mjs) would answer every
+// site's lookup, or make every clip, in this one. Each worker has its own.
+for (const putBack of [putBackYtDlp(), putBackFfmpeg()]) if (putBack) console.log(`preflight: ${putBack}`);
 
 const started = Date.now();
 const results = [];

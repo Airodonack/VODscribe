@@ -1,10 +1,11 @@
 // The library helpers scenarios share (data.mjs): where the library is and
 // where clips go, the folders the tests never touch, what emptying one
 // keeps, a file's VOD made a site's as if added by its link, and the real
-// yt-dlp put back over a stand-in a killed run left.
+// yt-dlp and ffmpeg put back over a stand-in a killed run left.
 
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -22,9 +23,11 @@ import { after, before, describe, test } from "node:test";
 import {
   clipsDir,
   dataDirs,
+  ffmpegAside,
   keptVideo,
   libraryPath,
   makeSiteVod,
+  putBackFfmpeg,
   putBackYtDlp,
   refuseOwnLibrary,
   resetData,
@@ -258,4 +261,69 @@ test("the real yt-dlp, or none, is left as it is", () => {
   assert.equal(readFileSync(path.join(real, "yt-dlp"), "utf8"), "#!/usr/bin/env python3\n# yt-dlp\n");
   assert.equal(putBackYtDlp(binWith({})), null);
   assert.equal(putBackYtDlp(path.join(home, "no-bin")), null);
+});
+
+test("what a killed run's yt-dlp stand-in was told to say goes with it, whatever else is there", () => {
+  for (const files of [{ "yt-dlp": standIn, "yt-dlp.e2e-real": "the real one" }, { "yt-dlp": "the real one" }, {}]) {
+    const bin = binWith({ ...files, "yt-dlp.gone": "" });
+    putBackYtDlp(bin);
+    assert.equal(existsSync(path.join(bin, "yt-dlp.gone")), false, Object.keys(files).join(", "));
+  }
+});
+
+describe("ffmpeg stood in for", { skip: process.platform === "win32" }, () => {
+  const SCRIPT = "#!/bin/sh\n# A test's.\nexit 1\n";
+  /** What `bin` holds: { name: contents }. */
+  const inside = (bin) => Object.fromEntries(readdirSync(bin).map((f) => [f, readFileSync(path.join(bin, f), "utf8")]));
+
+  test("a stand-in a killed run left goes: the real one back, or none, and PATH's is used", () => {
+    const over = binWith({ ffmpeg: SCRIPT, "ffmpeg.e2e-real": "the real one" });
+    assert.match(putBackFfmpeg(over), /put the real ffmpeg back/);
+    assert.deepEqual(inside(over), { ffmpeg: "the real one" });
+    const alone = binWith({ ffmpeg: SCRIPT });
+    assert.match(putBackFfmpeg(alone), /removed a test's ffmpeg stand-in/);
+    assert.deepEqual(inside(alone), {});
+    const aside = binWith({ "ffmpeg.e2e-real": "the real one" });
+    putBackFfmpeg(aside);
+    assert.deepEqual(inside(aside), { ffmpeg: "the real one" });
+    const real = binWith({ ffmpeg: "the real one" });
+    assert.equal(putBackFfmpeg(real), null);
+    assert.deepEqual(inside(real), { ffmpeg: "the real one" });
+    assert.equal(putBackFfmpeg(path.join(home, "no-bin")), null);
+  });
+
+  test("the app's own is moved aside for one, and comes back once", () => {
+    const bin = binWith({ ffmpeg: "the real one" });
+    const { ffmpeg, real, putBack } = ffmpegAside(bin);
+    assert.deepEqual([ffmpeg, real], [path.join(bin, "ffmpeg"), path.join(bin, "ffmpeg.e2e-real")]);
+    writeFileSync(ffmpeg, SCRIPT);
+    putBack();
+    putBack();
+    assert.deepEqual(inside(bin), { ffmpeg: "the real one" });
+  });
+
+  test("a stand-in left in place is never taken for the real one, aside or not", () => {
+    const bin = binWith({ ffmpeg: SCRIPT, "ffmpeg.e2e-real": "the real one" });
+    const { ffmpeg, putBack } = ffmpegAside(bin);
+    assert.deepEqual(inside(bin), { "ffmpeg.e2e-real": "the real one" });
+    writeFileSync(ffmpeg, SCRIPT);
+    putBack();
+    assert.deepEqual(inside(bin), { ffmpeg: "the real one" });
+
+    // None of the app's own: PATH's is what the stand-in passes on to.
+    const onPath = binWith({ ffmpeg: SCRIPT });
+    chmodSync(path.join(onPath, "ffmpeg"), 0o755);
+    const before = process.env.PATH;
+    process.env.PATH = `${onPath}${path.delimiter}${before}`;
+    try {
+      const none = binWith({ ffmpeg: SCRIPT });
+      const aside = ffmpegAside(none);
+      assert.equal(aside.real, path.join(onPath, "ffmpeg"));
+      writeFileSync(aside.ffmpeg, SCRIPT);
+      aside.putBack();
+      assert.deepEqual(inside(none), {});
+    } finally {
+      process.env.PATH = before;
+    }
+  });
 });

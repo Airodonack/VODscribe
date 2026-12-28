@@ -36,13 +36,13 @@
 // one. Linux (X11), macOS and Windows (on File Explorer: `onWindows`);
 // E2E_FILE_MANAGER=dolphin drops on Dolphin outside a KDE session.
 
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MINUTE, resizeInner, until } from "../lib/app.mjs";
-import { clipsDir, dataDirs } from "../lib/data.mjs";
+import { clipsDir, dataDirs, ffmpegAside } from "../lib/data.mjs";
 import {
   FINISHED_ONLY_MAC_NAME,
   clearDropped,
@@ -136,16 +136,8 @@ export default {
     const dest = path.join(work, "drop-here");
     mkdirSync(work, { recursive: true });
 
-    // The stand-in for the app's ffmpeg (its bin is kept between scenarios:
-    // one there is moved aside, and back after).
-    const bin = path.join(dataDirs().at(-1), "bin");
-    mkdirSync(bin, { recursive: true });
-    const ffmpeg = path.join(bin, "ffmpeg");
-    const aside = path.join(bin, "ffmpeg.e2e-real");
-    if (existsSync(ffmpeg)) renameSync(ffmpeg, aside);
-    const real = existsSync(aside)
-      ? aside
-      : execFileSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).trim();
+    // The stand-in for the app's ffmpeg.
+    const { ffmpeg, real, putBack } = ffmpegAside();
     const mode = path.join(work, "ffmpeg-mode");
     /** How the stand-in makes a clip's file: after a wait, or failing after one. */
     const encodes = (how) => writeFileSync(mode, how);
@@ -750,8 +742,7 @@ exec '${real}' "$@"
       } catch (e) {
         ctx.log(`the file manager not closed: ${e.message}`);
       }
-      rmSync(ffmpeg, { force: true });
-      if (existsSync(aside)) renameSync(aside, ffmpeg);
+      putBack();
     }
   },
 };
@@ -840,22 +831,8 @@ async function onWindows(app, ctx) {
   const dest = path.join(work, "drop-here");
   mkdirSync(dest, { recursive: true });
 
-  // The stand-in for the app's ffmpeg (its bin is kept between scenarios:
-  // one there is moved aside, and back after).
-  const bin = path.join(dataDirs().at(-1), "bin");
-  mkdirSync(bin, { recursive: true });
-  const ffmpeg = path.join(bin, "ffmpeg.exe");
-  const aside = path.join(bin, "ffmpeg.e2e-real.exe");
-  // (One already aside is the real one: what's in its place is a stand-in a
-  // run that stopped short left there. Stand-ins put out of the way while
-  // still running go now.)
-  for (const f of readdirSync(bin).filter((f) => f.startsWith("ffmpeg.e2e-old-")))
-    rmSync(path.join(bin, f), { force: true });
-  if (existsSync(aside)) rmSync(ffmpeg, { force: true });
-  else if (existsSync(ffmpeg)) renameSync(ffmpeg, aside);
-  const real = existsSync(aside)
-    ? aside
-    : execFileSync("where.exe", ["ffmpeg"], { encoding: "utf8" }).split(/\r?\n/)[0].trim();
+  // The stand-in for the app's ffmpeg.
+  const { ffmpeg, real, putBack } = ffmpegAside();
   const mode = path.join(work, "ffmpeg-mode");
   const encodes = (how) => writeFileSync(mode, how);
   const source = path.join(work, "stand-in.cs");
@@ -1234,8 +1211,7 @@ async function onWindows(app, ctx) {
       // own ffmpeg may be busy a while), it can't be deleted, only moved out
       // of the way: the next run deletes it.
       encodes("fast");
-      if (existsSync(ffmpeg)) renameSync(ffmpeg, path.join(bin, `ffmpeg.e2e-old-${Date.now()}.exe`));
-      if (existsSync(aside)) renameSync(aside, ffmpeg);
+      putBack();
       for (const f of appFiles()) if (!had.has(f)) rmSync(f, { force: true });
     } catch (e) {
       ctx.log(`not all cleaned up: ${e.message}`);

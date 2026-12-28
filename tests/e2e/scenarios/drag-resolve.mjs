@@ -24,11 +24,10 @@
 // macOS and Windows never ask.
 
 import path from "node:path";
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, rmSync, writeFileSync } from "node:fs";
 
 import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
-import { dataDirs } from "../lib/data.mjs";
+import { ffmpegAside } from "../lib/data.mjs";
 import { noFinishedOnly, openFinishedOnly, probeVideo, setFormat, setQuality, windowsOf } from "../lib/fileManager.mjs";
 import { videos } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
@@ -140,24 +139,15 @@ export default {
         label,
       );
 
-    // The stand-in for the app's ffmpeg, from step 3b (its bin is kept
-    // between scenarios: one there is moved aside, and back after).
-    const bin = path.join(dataDirs().at(-1), "bin");
-    const ffmpeg = path.join(bin, "ffmpeg");
-    const aside = path.join(bin, "ffmpeg.e2e-real");
+    // The stand-in for the app's ffmpeg, from step 3b.
     const mode = path.join(work, "ffmpeg-mode");
     /** How the stand-in makes a clip's file: held up, or at once. */
     const encodes = (how) => writeFileSync(mode, how);
-    let standing = false;
+    /** The app's ffmpeg back as it was, once the stand-in has its place. */
+    let putBack = () => {};
     const standIn = () => {
-      mkdirSync(bin, { recursive: true });
-      standing = true;
-      // (One already aside is the real one, a run that stopped short left so.)
-      if (existsSync(aside)) rmSync(ffmpeg, { force: true });
-      else if (existsSync(ffmpeg)) renameSync(ffmpeg, aside);
-      const real = existsSync(aside)
-        ? aside
-        : execFileSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).trim();
+      const { ffmpeg, real, putBack: back } = ffmpegAside();
+      putBack = back;
       encodes("slow");
       writeFileSync(
         ffmpeg,
@@ -172,13 +162,6 @@ exec '${real}' "$@"
 `,
       );
       chmodSync(ffmpeg, 0o755);
-    };
-    /** The app's ffmpeg back as it was. */
-    const putBack = () => {
-      if (!standing) return;
-      standing = false;
-      rmSync(ffmpeg, { force: true });
-      if (existsSync(aside)) renameSync(aside, ffmpeg);
     };
 
     let taker = null;

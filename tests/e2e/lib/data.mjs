@@ -7,6 +7,7 @@
 // whatever is set (refuseOwnLibrary): XDG_DATA_HOME says where else. On
 // Windows and macOS the app's folder can't be moved: run on a test machine.
 
+import { execFileSync } from "node:child_process";
 import {
   closeSync,
   copyFileSync,
@@ -14,10 +15,12 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
@@ -199,6 +202,9 @@ export function recordVideo(id, ext) {
   }
 }
 
+/** The app's folder of tools (yt-dlp, ffmpeg), where a stand-in for one goes: the app looks nowhere else first. */
+const tools = () => path.join(dataDirs().at(-1), "bin");
+
 /** The line every yt-dlp stand-in of the tests carries (siteVod.mjs, scenarios/download-play.mjs). */
 export const YT_DLP_STAND_IN = "stand-in for yt-dlp";
 
@@ -208,11 +214,14 @@ export const YT_DLP_STAND_IN = "stand-in for yt-dlp";
  * that a killed run never reaches, and one left in place answers every
  * site's lookup in every run after (one sat on a runner for days). The real
  * one moved aside (yt-dlp.e2e-real) comes back; with none, the stand-in is
- * removed, and setup downloads yt-dlp again. Says what it did, or null.
+ * removed, and setup downloads yt-dlp again. And what a stand-in is told to
+ * say goes with it (yt-dlp.gone, siteVod.mjs `siteSaysGone`). Says what it
+ * did, or null.
  */
-export function putBackYtDlp(bin = path.join(dataDirs().at(-1), "bin")) {
+export function putBackYtDlp(bin = tools()) {
   const ytDlp = path.join(bin, "yt-dlp");
   const real = path.join(bin, "yt-dlp.e2e-real");
+  rmSync(`${ytDlp}.gone`, { force: true });
   if (existsSync(ytDlp) && !isStandIn(ytDlp)) return null;
   if (existsSync(real)) {
     renameSync(real, ytDlp);
@@ -302,4 +311,75 @@ export function oldLibrary(fixtures, version, places) {
     for (const [table, column] of paths)
       db.prepare(`UPDATE ${table} SET ${column} = replace(${column}, ?, ?)`).run(from, to);
   db.close();
+}
+
+/** In `bin`, the app's ffmpeg, and where it's moved while a stand-in has its place. */
+function ffmpegIn(bin) {
+  const exe = process.platform === "win32" ? ".exe" : "";
+  return { ffmpeg: path.join(bin, `ffmpeg${exe}`), aside: path.join(bin, `ffmpeg.e2e-real${exe}`) };
+}
+
+/**
+ * Whether `file`, in the app's ffmpeg's place, is one of the tests'
+ * stand-ins: a shell script, or on Windows a small program (drag-promise.mjs
+ * builds it). The app's own is a program of tens of MB.
+ */
+function isFfmpegStandIn(file) {
+  if (statSync(file).size > 1 << 20) return false;
+  return process.platform === "win32" || readFileSync(file).subarray(0, 9).toString("latin1") === "#!/bin/sh";
+}
+
+/**
+ * As putBackYtDlp, for a stand-in for ffmpeg (`ffmpegAside`): left in place,
+ * every clip of every run after is made by it. With no real one aside it's
+ * removed, and the app uses the one on PATH, as it did.
+ */
+export function putBackFfmpeg(bin = tools()) {
+  const { ffmpeg, aside } = ffmpegIn(bin);
+  // Windows: stand-ins put out of the way while they still ran (one that does yet is the next run's).
+  for (const f of existsSync(bin) ? readdirSync(bin) : []) {
+    if (!f.startsWith("ffmpeg.e2e-old-")) continue;
+    try {
+      rmSync(path.join(bin, f), { force: true });
+    } catch {}
+  }
+  if (existsSync(ffmpeg) && !isFfmpegStandIn(ffmpeg)) return null;
+  if (existsSync(aside)) {
+    renameSync(aside, ffmpeg);
+    return `put the real ffmpeg back over a test's stand-in in ${bin}`;
+  }
+  if (!existsSync(ffmpeg)) return null;
+  rmSync(ffmpeg, { force: true });
+  return `removed a test's ffmpeg stand-in from ${bin}`;
+}
+
+/**
+ * Moves the app's ffmpeg aside in its tools, for a scenario to write a
+ * stand-in at `ffmpeg` that passes what it doesn't change on to `real`: the
+ * one aside, or PATH's if the app has none of its own. `putBack` ends it. A
+ * stand-in a killed run left goes first: it's no real one to move aside.
+ */
+export function ffmpegAside(bin = tools()) {
+  mkdirSync(bin, { recursive: true });
+  putBackFfmpeg(bin);
+  const { ffmpeg, aside } = ffmpegIn(bin);
+  if (existsSync(ffmpeg)) renameSync(ffmpeg, aside);
+  const windows = process.platform === "win32";
+  const onPath = () =>
+    execFileSync(windows ? "where.exe" : "sh", windows ? ["ffmpeg"] : ["-c", "command -v ffmpeg"], { encoding: "utf8" })
+      .split(/\r?\n/)[0]
+      .trim();
+  let away = true;
+  return {
+    ffmpeg,
+    real: existsSync(aside) ? aside : onPath(),
+    putBack() {
+      if (!away) return;
+      away = false;
+      // Windows can't delete one that still runs, only move it (deleted by the next putBackFfmpeg).
+      if (windows && existsSync(ffmpeg)) renameSync(ffmpeg, path.join(bin, `ffmpeg.e2e-old-${Date.now()}.exe`));
+      rmSync(ffmpeg, { force: true });
+      if (existsSync(aside)) renameSync(aside, ffmpeg);
+    },
+  };
 }

@@ -222,6 +222,17 @@ describe("the runner", { skip: process.platform !== "linux" }, () => {
     ]);
   });
 
+  test("a stand-in a killed run left for a tool is gone before anything runs", () => {
+    const bin = path.join(work, "data", "app.vodscribe", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(path.join(bin, "ffmpeg"), "#!/bin/sh\nexit 1\n");
+    writeFileSync(path.join(bin, "ffmpeg.e2e-real"), "the real one");
+    const { said } = run({ a: "" });
+    assert.match(said, /preflight: put the real ffmpeg back over a test's stand-in/);
+    assert.equal(readFileSync(path.join(bin, "ffmpeg"), "utf8"), "the real one");
+    rmSync(bin, { recursive: true });
+  });
+
   test("a run told to end ends what it started", () => {
     for (const signal of ["SIGTERM", "SIGINT"]) {
       const { code, out } = run({
