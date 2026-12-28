@@ -485,6 +485,46 @@ test("a scenario that can't load is said and ends in 2; the others are gone on w
     assert.match(r.stdout, /1 to judge, 1 without expectation/);
   }));
 
+test("the contact sheet: a row for each time a checkpoint was taken, a cell for each run", () =>
+  withRuns(["linux", "win"], ["legend-vod", "legend-edit"], (root, linux, win) => {
+    const entry = (label, file = `${label}.png`) => ({
+      file,
+      scenario: "legend",
+      label,
+      from: "page",
+      platform: "<os>",
+    });
+    index(linux, [entry("legend-vod"), entry("legend-vod", "legend-edit.png"), entry('"<b>"', "odd.png")]);
+    index(win, [entry("legend-vod"), entry("legend-edit")]);
+    writeFileSync(path.join(linux, "checkpoints", "legend-edit.png"), png("red"));
+    rmSync(path.join(win, "checkpoints", "legend-vod.png"));
+    rmSync(path.join(linux, "checkpoints", "legend-vod.png"));
+    writeFileSync(path.join(linux, "checkpoints", "odd.png"), GRAY);
+    const file = path.join(root, "sheet.html");
+    const sheet = [path.join(HERE, "contact-sheet.mjs"), linux, win, "--out", file, "--title", "Two & two"];
+    const r = spawnSync(process.execPath, sheet, { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /^4 checkpoints from 2 runs: /);
+    const html = readFileSync(file, "utf8");
+    assert.match(html, /<h1>Two &amp; two<\/h1>/);
+    const gray = jpeg(path.join(win, "checkpoints", "legend-edit.png"));
+    const red = jpeg(path.join(linux, "checkpoints", "legend-edit.png"));
+    const shows = (cell) =>
+      ["not taken", "can't be read", gray, red].find((what) => cell.includes(what)) ?? "something else";
+    const rows = [...html.matchAll(/<tr><th class="row">(.*?)<\/th>(.*?)<\/tr>/gs)].map(([, name, cells]) => [
+      name,
+      ...cells.split("<td").slice(1).map(shows),
+    ]);
+    assert.deepEqual(rows, [
+      ["legend/legend-vod", "can't be read", "can't be read"],
+      ["legend/legend-vod, time 2", red, "not taken"],
+      ["legend/&quot;&lt;b&gt;&quot;", gray, "not taken"],
+      ["legend/legend-edit", "not taken", gray],
+    ]);
+    assert.ok(html.includes("page · &lt;os&gt;"));
+    assert.ok(!html.includes("<b>") && !html.includes("<os>"));
+  }));
+
 // An out dir comes back from another computer: nothing in it may lead to code
 // here, to another file of this computer, or to the key.
 

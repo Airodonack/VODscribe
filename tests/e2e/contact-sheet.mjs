@@ -1,6 +1,7 @@
 // A contact sheet of the end-to-end tests' checkpoints (ctx.checkpoint), for
-// looking at: one row per checkpoint, one column per run (a runner's
-// out/<name>/, or out/ itself), each picture where it was taken. It's the
+// looking at: one row per checkpoint, and for each time it was taken
+// (run.mjs --repeat), one column per run (a runner's out/<name>/, or out/
+// itself), each picture where it was taken. It's the
 // layer the tests can't judge: whether it looks right.
 //
 //   node tests/e2e/contact-sheet.mjs <out dir>... [--out sheet.html] [--title "..."]
@@ -139,15 +140,23 @@ if (import.meta.main) {
   const runs = dirs.map((dir) => ({ name: path.basename(path.resolve(dir)), dir, ...checkpointsOf(dir) }));
   for (const run of runs)
     for (const entry of run.refused) console.error(`  not a picture of ${run.name}'s own: ${oneLine(entry)}`);
+  // Each run's checkpoints by row, one taken again having a row of its own.
+  for (const run of runs) {
+    run.rows = new Map();
+    for (const c of run.list) {
+      const name = `${c.scenario}/${c.label}`;
+      let row = name;
+      for (let time = 2; run.rows.has(row); time++) row = `${name}, time ${time}`;
+      run.rows.set(row, c);
+    }
+  }
   // Rows in the order the checkpoints were first taken, across the runs.
-  const rows = [];
-  for (const run of runs)
-    for (const c of run.list) if (!rows.includes(`${c.scenario}/${c.label}`)) rows.push(`${c.scenario}/${c.label}`);
+  const rows = [...new Set(runs.flatMap((run) => [...run.rows.keys()]))];
 
   const cells = (row) =>
     runs
       .map((run) => {
-        const c = run.list.find((c) => `${c.scenario}/${c.label}` === row);
+        const c = run.rows.get(row);
         if (!c) return `<td class="none">not taken</td>`;
         const picture = jpeg(path.join(run.dir, "checkpoints", c.file));
         return `<td>${img(picture, `${row} on ${run.name}`)}<span class="from">${esc(c.from)} · ${esc(c.platform)}</span></td>`;
