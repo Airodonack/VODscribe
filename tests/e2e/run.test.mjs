@@ -277,10 +277,10 @@ describe("the runner", { skip: process.platform !== "linux" }, () => {
     );
   });
 
-  test("what workers say of their files names them where the run leaves them", () => {
-    // Stand-ins for what gives a worker its bus and its display: each runs what it's given.
+  /** For --parallel's `env`: stand-ins for what gives a worker its bus and its display, each running what it's given. */
+  function forWorkers() {
     const bin = path.join(work, "bin");
-    mkdirSync(bin);
+    mkdirSync(bin, { recursive: true });
     for (const [name, script] of [
       ["dbus-run-session", 'shift; exec "$@"'],
       ["xvfb-run", 'shift 4; exec "$@"'],
@@ -289,17 +289,34 @@ describe("the runner", { skip: process.platform !== "linux" }, () => {
       writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`);
       chmodSync(path.join(bin, name), 0o755);
     }
+    return { PATH: `${bin}:${process.env.PATH}` };
+  }
+
+  test("what workers say of their files names them where the run leaves them", () => {
     const leaves = `const { writeFileSync } = await import("node:fs");
       const file = process.env.E2E_OUT + "/core.4711"; writeFileSync(file, "a core"); fake.core = file;`;
     const { code, said, out, results } = run(
       { a: leaves, b: `throw new Error("no")` },
-      { args: ["--parallel", "2"], env: { PATH: `${bin}:${process.env.PATH}` } },
+      { args: ["--parallel", "2"], env: forWorkers() },
     );
     assert.equal(code, 1, said);
     assert.ok(results, said);
     assert.equal(results[0].error, `a crash left ${out}/core.4711 (from vodscribe)`);
     assert.match(said, new RegExp(`^\\[w2\\]   page: ${out}/b\\.txt$`, "m"));
     for (const [file] of said.matchAll(new RegExp(`${out}/[\\w./-]*\\w`, "g"))) assert.ok(existsSync(file), file);
+  });
+
+  test("a worker that's killed fails its scenarios, and what it left isn't waited for", () => {
+    const dies = `const { spawn } = await import("node:child_process");
+      spawn("sleep", ["60"], { stdio: "inherit" }); process.kill(process.pid, "SIGKILL"); await new Promise(() => {});`;
+    const begun = Date.now();
+    const { code, results } = run({ a: dies, b: "" }, { args: ["--parallel", "2"], env: forWorkers() });
+    assert.ok(Date.now() - begun < 50_000, `ended after ${Date.now() - begun} ms`);
+    assert.equal(code, 1);
+    assert.deepEqual(
+      results.map((r) => r.error),
+      ["worker 1 left no result for it (exit SIGKILL)", undefined],
+    );
   });
 
   test("a run told to end ends what it started", () => {

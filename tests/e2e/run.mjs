@@ -686,15 +686,14 @@ async function runWorkers(chosen) {
   // Each worker in a process group of its own, ended with the run: its
   // app, driver, display and bus with it.
   const children = new Set();
-  process.on("exit", () =>
-    children.forEach((c) => {
-      try {
-        process.kill(-c.pid, "SIGTERM");
-      } catch {
-        // Gone already.
-      }
-    }),
-  );
+  const end = (child, signal) => {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      // Gone already.
+    }
+  };
+  process.on("exit", () => children.forEach((c) => end(c, "SIGTERM")));
   console.log(
     `${lists.length} workers: ${lists.map((l, i) => `${i + 1}: ${l.names.length} scenarios, ~${l.seconds} s`).join("; ")}`,
   );
@@ -736,6 +735,9 @@ async function runWorkers(chosen) {
     children.add(child);
     prefixed(child.stdout, process.stdout, `[w${i}] `, workerOut);
     prefixed(child.stderr, process.stderr, `[w${i}] `, workerOut);
+    // What a worker leaves as it dies (its driver, its app) writes on where it
+    // wrote, and "close" waits for all of that to end.
+    child.on("exit", () => end(child, "SIGKILL"));
     const code = await new Promise((resolve) => child.on("close", (c, signal) => resolve(signal ?? c)));
     children.delete(child);
     rmSync(runtime, { recursive: true, force: true });
