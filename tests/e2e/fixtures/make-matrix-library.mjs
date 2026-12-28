@@ -94,8 +94,8 @@ const VODS = [
   {
     id: 2,
     platform: "youtube",
-    platform_id: "noa29qsTc4g",
-    url: "https://www.youtube.com/watch?v=noa29qsTc4g",
+    platform_id: "VodSample01",
+    url: "https://www.youtube.com/watch?v=VodSample01",
     title: "Building a lighthouse on the cliff",
     channel: "Airodonack",
     duration: 90,
