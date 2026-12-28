@@ -726,8 +726,8 @@ async function runWorkers(chosen) {
       { env, stdio: ["ignore", "pipe", "pipe"], detached: true },
     );
     children.add(child);
-    prefixed(child.stdout, process.stdout, `[w${i}] `);
-    prefixed(child.stderr, process.stderr, `[w${i}] `);
+    prefixed(child.stdout, process.stdout, `[w${i}] `, workerOut);
+    prefixed(child.stderr, process.stderr, `[w${i}] `, workerOut);
     const code = await new Promise((resolve) => child.on("close", (c, signal) => resolve(signal ?? c)));
     children.delete(child);
     rmSync(runtime, { recursive: true, force: true });
@@ -742,7 +742,7 @@ async function runWorkers(chosen) {
   const perfs = [];
   for (const { i, list, code, dir } of done) {
     const file = path.join(dir, "results.json");
-    const theirs = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+    const theirs = existsSync(file) ? JSON.parse(fromWorker(readFileSync(file, "utf8"), dir)) : [];
     merged.push(...theirs);
     // A worker that ended without results (it crashed, or never started): its scenarios failed.
     for (const name of list.names)
@@ -823,14 +823,19 @@ function which(cmd) {
   }
 }
 
-/** Copies a worker's output to ours line by line, each line marked as its. */
-function prefixed(from, to, mark) {
+/** A worker's text, the files in its folder `dir` named where the run puts them once all have ended: in `out`. */
+function fromWorker(text, dir) {
+  return text.replaceAll(dir + path.sep, out + path.sep);
+}
+
+/** Copies a worker's output to ours line by line, each line marked as its; `dir` is its folder (fromWorker). */
+function prefixed(from, to, mark, dir) {
   let rest = "";
   from.setEncoding("utf8");
   from.on("data", (chunk) => {
     const lines = (rest + chunk).split("\n");
     rest = lines.pop();
-    for (const line of lines) to.write(`${mark}${line}\n`);
+    for (const line of lines) to.write(`${mark}${fromWorker(line, dir)}\n`);
   });
-  from.on("end", () => rest && to.write(`${mark}${rest}\n`));
+  from.on("end", () => rest && to.write(`${mark}${fromWorker(rest, dir)}\n`));
 }

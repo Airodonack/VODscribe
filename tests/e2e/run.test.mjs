@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, test } from "node:test";
@@ -247,6 +247,31 @@ describe("the runner", { skip: process.platform !== "linux" }, () => {
       results.map((r) => r.error?.replace(/failed: .*/, "failed")),
       ["failed first", undefined, "the file host's answer to GET / failed", undefined],
     );
+  });
+
+  test("what workers say of their files names them where the run leaves them", () => {
+    // Stand-ins for what gives a worker its bus and its display: each runs what it's given.
+    const bin = path.join(work, "bin");
+    mkdirSync(bin);
+    for (const [name, script] of [
+      ["dbus-run-session", 'shift; exec "$@"'],
+      ["xvfb-run", 'shift 4; exec "$@"'],
+      ["openbox", "exit 0"],
+    ]) {
+      writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`);
+      chmodSync(path.join(bin, name), 0o755);
+    }
+    const leaves = `const { writeFileSync } = await import("node:fs");
+      const file = process.env.E2E_OUT + "/core.4711"; writeFileSync(file, "a core"); fake.core = file;`;
+    const { code, said, out, results } = run(
+      { a: leaves, b: `throw new Error("no")` },
+      { args: ["--parallel", "2"], env: { PATH: `${bin}:${process.env.PATH}` } },
+    );
+    assert.equal(code, 1, said);
+    assert.ok(results, said);
+    assert.equal(results[0].error, `a crash left ${out}/core.4711 (from vodscribe)`);
+    assert.match(said, new RegExp(`^\\[w2\\]   page: ${out}/b\\.txt$`, "m"));
+    for (const [file] of said.matchAll(new RegExp(`${out}/[\\w./-]*\\w`, "g"))) assert.ok(existsSync(file), file);
   });
 
   test("a run told to end ends what it started", () => {
