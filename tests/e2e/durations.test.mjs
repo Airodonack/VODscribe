@@ -17,9 +17,10 @@ test("deals longest first, each to the least loaded", () => {
   );
 });
 
-test("the same input deals the same way, whatever order the names come in", () => {
-  const names = Object.keys(durations);
-  assert.deepEqual(deal(names, durations, 2), deal([...names].reverse(), durations, 2));
+test("the same input deals the same way, whatever order the names come in, those of the same time too", () => {
+  const same = { ...durations, h: 20, i: 20, j: 5, k: 90 };
+  const names = Object.keys(same);
+  assert.deepEqual(deal(names, same, 2), deal([...names].reverse(), same, 2));
 });
 
 test("unknown scenarios come last, each counted as the median, spread out", () => {
@@ -28,6 +29,10 @@ test("unknown scenarios come last, each counted as the median, spread out", () =
   assert.deepEqual(
     lists.map((l) => l.names),
     [["a"], ["b", "y", "z"]],
+  );
+  assert.deepEqual(
+    lists.map((l) => l.seconds),
+    [10, 12],
   );
 });
 
@@ -42,21 +47,26 @@ test("shards are i/N, counted from 1", () => {
   for (const bad of ["0/3", "4/3", "1/0", "1", "a/b", undefined]) assert.throws(() => parseShard(bad));
 });
 
-test("refreshing keeps a failure's and an instant skip's old time, drops removed scenarios", () => {
+test("refreshing keeps a failure's and a skip's old time, drops removed scenarios", () => {
   const results = [
+    { name: "a", ok: true, seconds: 200 },
     { name: "a", ok: true, seconds: 100 },
     { name: "a", ok: true, seconds: 120 },
-    { name: "a", ok: true, seconds: 200 },
     { name: "b", ok: false, seconds: 600 },
     { name: "c", ok: true, skipped: "no network", seconds: 0 },
-    { name: "d", ok: true, skipped: "the window manager took it", seconds: 39 },
+    // The app was up before it could tell: a second or two, and nothing done.
+    { name: "e", ok: true, skipped: "this build has no e2e feature", seconds: 2 },
+    { name: "even", ok: true, seconds: 30 },
+    { name: "even", ok: true, seconds: 10 },
     { name: "new", ok: true, seconds: 7 },
   ];
-  assert.deepEqual(refreshed({ a: 1, b: 2, c: 3, gone: 4 }, results, ["a", "b", "c", "d", "new"]), {
+  const names = ["a", "b", "c", "e", "even", "new"];
+  assert.deepEqual(refreshed({ a: 1, b: 2, c: 3, e: 41, gone: 4 }, results, names), {
     a: 120,
     b: 2,
     c: 3,
-    d: 39,
+    e: 41,
+    even: 20,
     new: 7,
   });
 });
