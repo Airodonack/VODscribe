@@ -1,6 +1,6 @@
 // How long a clip dragged out of the window takes to be a whole file where
 // it's dropped: from the press to the file at its full size in a file
-// manager's folder (Nautilus, on the test's own display and bus). Each drag
+// manager's folder (on the test's own display and bus). Each drag
 // travels the same path at the same speed (about a second from the press to
 // over the folder), waits there for the system's drag if it hasn't begun
 // (today the drag begins once the files are made), and lets go. Logged per
@@ -11,10 +11,10 @@
 // half carried from the timeline (Clip pressed and dragged), the second half
 // as its pill, and both picked and carried together by the pill (its file
 // made, the stretch's not); last, a stretch carried while two long clips
-// wait to be made ahead of it. Linux (X11) with Nautilus, and macOS with
-// Finder (there the drag is up once the page has asked for it: the window
-// server draws its picture; and a file is whole once it isn't empty, as the
-// app writes Finder's copy at once).
+// wait to be made ahead of it. Linux (X11) with Nautilus or Dolphin, and
+// macOS with Finder (there the drag is up once the page has asked for it: the
+// window server draws its picture; and a file is whole once it isn't empty,
+// as the app writes Finder's copy at once).
 
 import { existsSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
@@ -24,6 +24,7 @@ import { MINUTE, resizeInner, SAVED, until } from "../lib/app.mjs";
 import { clipsDir, dataDirs } from "../lib/data.mjs";
 import {
   clearDropped,
+  fileManager,
   frontmost,
   droppedIn,
   findIn,
@@ -156,6 +157,9 @@ export default {
                 if (statSync(path.join(dest, f)).size === 0) return false;
                 continue;
               }
+              // (The app writes Dolphin's itself, under its name once it's whole;
+              // its own of a clip made for the drag alone is gone by then.)
+              if (fileManager() === "dolphin") continue;
               const source = sources.get(f) ?? appFile(f);
               if (!source) throw new Error(`${f} in the folder isn't one of the app's files`);
               sources.set(f, source);

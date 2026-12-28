@@ -109,28 +109,37 @@ const GPU_DEVICES = {
   ],
 };
 
+/** What the document portal needs of podman: FUSE, and the right to mount its folder (in the container's own namespace). */
+const FUSE_PODMAN = existsSync("/dev/fuse") ? ["--device", "/dev/fuse", "--cap-add", "SYS_ADMIN"] : [];
+
 // In each: `install`, our package with what its own dependencies bring and no
 // more, so a library it doesn't ask for is found missing; then `tools`, what
-// the tests need.
-const APT = (image) => ({
+// the tests need, with `files`, the file manager for the scenarios that drop
+// a clip on one: Nautilus, or Dolphin where Nautilus is 49 or newer, which
+// doesn't run as root, as everything in a cell does.
+const APT = (image, files = "nautilus") => ({
   image,
   kind: "deb",
   pm: "apt",
+  files,
   install: `export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq /pkg/app.deb`,
   // The WebDriver package was renamed in Ubuntu 26.04 (webkitgtk-webdriver).
-  // Nautilus, for the scenarios that drop a clip on a file manager (about 50
-  // to 60 s more to install); File Roller, for drop-virtual to drag a video
-  // out of a zip (before 43 it can: Ubuntu 22.04's); file, to name the
-  // binary a crash's core is from; gdb, for the threads of an app that won't
-  // quit (lib/threads.mjs).
+  // The file manager is about 50 to 60 s more to install. GTK 3 for python,
+  // which the tests' own apps to drag from and drop on run in
+  // (lib/fileManager.mjs, lib/archives.mjs); the document portal, and FUSE
+  // for it, for drop-virtual's file from a sandboxed app; File Roller, for it
+  // to drag a video out of a zip (before 43 it can: Ubuntu 22.04's); file, to
+  // name the binary a crash's core is from; gdb, for the threads of an app
+  // that won't quit (lib/threads.mjs).
   tools:
     `driver=$(apt-cache policy webkit2gtk-driver | grep -q "Candidate: [0-9]" && echo webkit2gtk-driver || echo webkitgtk-webdriver) && ` +
-    `apt-get install -y -qq $driver xvfb xauth openbox xdotool dbus procps nautilus file-roller file gdb $EXTRA`,
+    `apt-get install -y -qq $driver xvfb xauth openbox xdotool dbus procps $FILES python3-gi gir1.2-gtk-3.0 xdg-desktop-portal fuse3 file-roller file gdb $EXTRA`,
 });
 const DNF = (image) => ({
   image,
   kind: "rpm",
   pm: "dnf",
+  files: "dolphin",
   // Workstation as installed first: GStreamer's openh264 plugin over the
   // noopenh264 stub, both from Fedora's own repository (Cisco's, enabled in
   // the image, would bring the real library at once). The app's rpm then
@@ -139,7 +148,7 @@ const DNF = (image) => ({
   install:
     `dnf install -y -q --disablerepo=fedora-cisco-openh264 noopenh264 gstreamer1-plugin-openh264 && ` +
     `dnf install -y -q /pkg/app.rpm`,
-  tools: `dnf install -y -q webkitgtk6.0 xorg-x11-server-Xvfb xorg-x11-xauth openbox xdotool dbus-daemon procps-ng file gdb $EXTRA`,
+  tools: `dnf install -y -q webkitgtk6.0 xorg-x11-server-Xvfb xorg-x11-xauth openbox xdotool dbus-daemon procps-ng $FILES python3-gobject gtk3 xdg-desktop-portal fuse3 file gdb $EXTRA`,
   installed: `echo "h264: $(rpm -q openh264 noopenh264 gstreamer1-plugin-openh264 | tr '\\n' ' ')"`,
 });
 // Arch: the libraries the .deb's binaries link, from Arch, and the .deb unpacked over /.
@@ -147,6 +156,7 @@ const PACMAN = (image) => ({
   image,
   kind: "deb",
   pm: "pacman",
+  files: "dolphin",
   install:
     // What an Arch package of ours would have to depend on beyond WebKitGTK: alsa-lib (the app
     // links ALSA for the player's sound), and GStreamer's plugins, optional for WebKitGTK there,
@@ -156,7 +166,7 @@ const PACMAN = (image) => ({
     // pacman's hooks can't all run in a container: GTK's settings schemas by hand.
     `glib-compile-schemas /usr/share/glib-2.0/schemas`,
   tools:
-    `pacman -S --noconfirm --needed webkitgtk-6.0 xorg-server-xvfb xorg-xauth openbox xdotool dbus procps-ng file gdb $EXTRA && ` +
+    `pacman -S --noconfirm --needed webkitgtk-6.0 xorg-server-xvfb xorg-xauth openbox xdotool dbus procps-ng $FILES python-gobject xdg-desktop-portal fuse3 file gdb $EXTRA && ` +
     `glib-compile-schemas /usr/share/glib-2.0/schemas`,
   // Images decode through glycin's loaders, each in a bubblewrap sandbox, as
   // on a desktop; bubblewrap makes namespaces, which rootless podman allows
@@ -168,7 +178,7 @@ const PACMAN = (image) => ({
 const DISTROS = {
   "ubuntu-22.04": APT("docker.io/library/ubuntu:22.04"),
   "ubuntu-24.04": APT("docker.io/library/ubuntu:24.04"),
-  "ubuntu-26.04": APT("docker.io/library/ubuntu:26.04"),
+  "ubuntu-26.04": APT("docker.io/library/ubuntu:26.04", "dolphin"),
   "mint-22.3": APT("docker.io/linuxmintd/mint22.3-amd64"),
   "debian-12": APT("docker.io/library/debian:12"),
   "debian-13": APT("docker.io/library/debian:13"),
@@ -360,8 +370,10 @@ for (const name of names) {
   ]
     .map(quote)
     .join(" ");
+  const files = process.env.E2E_FILE_MANAGER || distro.files;
   const script = [
     "set -e",
+    `export FILES=${quote(files)} E2E_FILE_MANAGER=${quote(files)}`,
     `EXTRA="${[
       ...ENV_PACKAGES[opts.env][distro.pm],
       ...(opts.gpu ? GPU_PACKAGES[opts.gpu][distro.pm] : []),
@@ -387,6 +399,7 @@ for (const name of names) {
       ...podman.slice(1),
       "run",
       "--rm",
+      ...FUSE_PODMAN,
       ...(distro.podman ?? []),
       ...(opts.gpu ? GPU_DEVICES[opts.gpu]() : []),
       ...(opts.profile ? PERF_PODMAN : []),

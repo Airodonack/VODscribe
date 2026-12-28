@@ -70,9 +70,9 @@ Keep the private `XDG_RUNTIME_DIR`: with the shared one, the test session's gnom
 
 On a runner: `node tests/e2e/runners.mjs <runner> <app> [--test-app <exe>] --only edits`. Copy `runners.example.json` to `runners.json` and give each runner its name, SSH host, `windows` or `macos`, a folder to work in, and on Windows the folders to put first on `PATH`. Someone must be signed in on the runner, and its app data is emptied before each scenario, so use a computer kept for testing. The Windows machine takes one run at a time.
 
-The `setup` scenario always runs first when chosen, and downloads the tools and speech model the others keep. Without it, the first scenario goes through setup. Quit any VODscribe you have open: the run refuses to start beside one.
+The `setup` scenario always runs first when chosen, and downloads the tools and speech model the others keep. Without it, the first scenario goes through setup. In a cell choose it too, also to run one scenario again: a cell starts without the ffmpeg setup downloads, which the scenarios that make their videos need, and few distributions come with one. Quit any VODscribe you have open: the run refuses to start beside one.
 
-The screen is 1920 by 1080, as in the cells, so the drag scenarios have room for a file manager beside the app's window; on a smaller screen, or with a Nautilus older than 43, they skip. On Linux, drop-virtual drags a video out of a zip in an archive manager (File Roller before 43, Engrampa or Ark), or out of a stand-in where there's none. On the Windows machine, drag-promise drops on File Explorer and on PowerShell forms beside the app, and drop-virtual drags a video out of a zip folder onto the window. On the Mac, drag-promise drops on Finder in icon view and on an app built with swiftc that takes finished files only, and drop-virtual drags a file promise from another such app onto the window.
+The screen is 1920 by 1080, as in the cells, so the drag scenarios have room for a file manager beside the app's window; on a smaller screen, or with a Nautilus older than 43, or as root with one from 49 on, they skip. A cell runs as root, so those with such a Nautilus have Dolphin instead. On Linux, drop-virtual drags a video out of a zip in an archive manager (File Roller before 43, Engrampa or Ark), or out of a stand-in where there's none. On the Windows machine, drag-promise drops on File Explorer and on PowerShell forms beside the app, and drop-virtual drags a video out of a zip folder onto the window. On the Mac, drag-promise drops on Finder in icon view and on an app built with swiftc that takes finished files only, and drop-virtual drags a file promise from another such app onto the window.
 
 The app's short mode, the player alone in a short window, is off in every scenario but those that ask for it with `app.shortMode(true)`.
 
@@ -122,7 +122,7 @@ It prints one summary in `run.mjs`'s words, with a line per shard and per failur
 - `E2E_WORKER`: set by `--parallel` in each worker.
 - `E2E_SCREEN`: `hosted-mac` sizes the page as CI's hosted Mac's 1024 by 768 screen does, at most 613 px tall at open and 581 px after a resize.
 - `E2E_SCHEME`: the run's colour scheme, `light` or `dark`; `distros.mjs` sets it from `--scheme`.
-- `E2E_FILE_MANAGER`: `dolphin` or `nautilus` for the drag scenarios on Linux; unset, Dolphin in a KDE session, else Nautilus, and always Finder on the Mac.
+- `E2E_FILE_MANAGER`: `dolphin` or `nautilus` for the drag scenarios on Linux; unset, Dolphin in a KDE session, else Nautilus, and always Finder on the Mac. A cell installs the one set, else its own.
 - `E2E_DISPLAY`: the Wayland compositor, `weston` or `gnome`; `distros.mjs` sets it from `--env`.
 - `E2E_SEED`: for `distros.mjs`, a data folder whose `bin/` and `models/` each cell starts with.
 - `E2E_WORK`: for `distros.mjs`, where each cell's data folder goes; default `tests/e2e/out/distros`.

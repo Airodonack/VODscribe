@@ -263,3 +263,19 @@ test("a library our package doesn't ask for is missing even if a tool of the tes
   assert.match(run.said, /^missing libraries: libgtk-3\.so\.0 => not found$/m);
   assert.match(run.said, /debian-13: no results: see .*run\.log \(exit 3\)$/m);
 });
+
+test("a cell whose Nautilus doesn't run as root has Dolphin to drop clips on", () => {
+  const cells = "debian-13,ubuntu-26.04,fedora-44,arch";
+  const chosen = (env) =>
+    distros(["--only", cells], { env }).scripts.map((s) => {
+      // What's installed is what the suite is told to use.
+      assert.match(s, / \$FILES /);
+      return s
+        .match(/^export FILES='(\w+)' E2E_FILE_MANAGER='(\w+)'$/m)
+        .slice(1)
+        .join("/");
+    });
+  const [nautilus, dolphin] = ["nautilus/nautilus", "dolphin/dolphin"];
+  assert.deepEqual(chosen({}), [nautilus, dolphin, dolphin, dolphin]);
+  assert.deepEqual(chosen({ E2E_FILE_MANAGER: "dolphin" }), [dolphin, dolphin, dolphin, dolphin]);
+});

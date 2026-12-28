@@ -59,6 +59,8 @@ export function noFileManager() {
     return `no ${fileManager()} to drop on`;
   }
   const major = fileManager() === "nautilus" ? nautilusVersion() : null;
+  // (From 49 on it ends at once as root, whatever it's asked.)
+  if (fileManager() === "nautilus" && major === null && process.getuid() === 0) return "Nautilus doesn't run as root";
   if (major !== null && major < 43)
     return `Nautilus ${major} asks for the drag's data during the motion; the drag scenarios need 43 or newer`;
   return null;
