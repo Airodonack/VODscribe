@@ -6,7 +6,9 @@
 // to be `width` by `height` CSS pixels (without waiting for it to get there),
 // `close` ends the session and the app, calling `hung(pid)` first when the
 // app outlives its grace and is about to be killed (run.mjs keeps its
-// threads then, lib/threads.mjs), and `proc` is the app's process as far as it's known:
+// threads then, lib/threads.mjs), and says how it ended if that wasn't well
+// (a hang; through the bridge a crash or a failure's code too), or null, and
+// `proc` is the app's process as far as it's known:
 // { exe, pid, closedAt, exitedAt, exit } (times in ms since the epoch; null
 // where not known or not yet), for the page dump (lib/dump.mjs).
 //
@@ -40,6 +42,15 @@ async function waitFor(what, check, timeout) {
     await sleep(250);
   }
   throw new Error(`timed out waiting for ${what}`);
+}
+
+/** Calls `hung(pid)`, which only keeps evidence: its own failure (a full disk) mustn't leave the app running. */
+function keepHung(hung, pid) {
+  try {
+    hung?.(pid);
+  } catch (e) {
+    console.error(`the app's threads couldn't be kept: ${e.message}`);
+  }
 }
 
 /** Where the run's output goes (E2E_OUT, as run.mjs has it). */
@@ -465,15 +476,17 @@ export async function webdriver(app, { again = false } = {}) {
     close: async ({ hung } = {}) => {
       proc.closedAt = Date.now();
       await wd("DELETE", `/session/${session}`).catch(() => {});
-      if (!proc.pid) return;
+      if (!proc.pid) return null;
+      let end = null;
       // The driver answers before its app is gone: one still running takes
       // the next session's start (stopTauriDriver), so it's waited for. A lost
       // session can't end its app at all.
       if (!lost) await waitFor("the app to exit", async () => proc.exitedAt !== null, EXIT_WAIT).catch(() => {});
       if (proc.exitedAt === null) {
         if (!lost) {
-          console.log(`the app (pid ${proc.pid}) still ran ${EXIT_WAIT / 1000} s after its session closed: killed`);
-          hung?.(proc.pid);
+          end = `the app (pid ${proc.pid}) still ran ${EXIT_WAIT / 1000} s after its session closed: killed`;
+          console.log(end);
+          keepHung(hung, proc.pid);
         }
         try {
           process.kill(proc.pid, "SIGKILL");
@@ -481,6 +494,7 @@ export async function webdriver(app, { again = false } = {}) {
         await waitFor("the app killed", async () => proc.exitedAt !== null, EXIT_WAIT).catch(() => {});
       }
       sessionApps.delete(proc.pid);
+      return end;
     },
     proc,
   };
@@ -489,7 +503,11 @@ export async function webdriver(app, { again = false } = {}) {
 /** How much of the app's stderr the bridge keeps (characters, the last). */
 const STDERR_KEPT = 64 * 1024;
 
-export async function bridge(app, { listenMs = MINUTE } = {}) {
+/**
+ * The app, through its own test hook. `listenMs` is how long it has to
+ * listen, `quitMs` how long to quit once asked, before it's killed.
+ */
+export async function bridge(app, { listenMs = MINUTE, quitMs = 20_000 } = {}) {
   const port = await freePort();
   const token = randomBytes(24).toString("hex");
   const base = `http://127.0.0.1:${port}`;
@@ -510,6 +528,10 @@ export async function bridge(app, { listenMs = MINUTE } = {}) {
     proc.exitedAt = Date.now();
     proc.exit = signal ? `signal ${signal}` : `code ${code}`;
   });
+  // One that can't be started at all (no such file, not a program) has no exit.
+  child.on("error", (e) => {
+    if (child.pid === undefined) exited = e.message;
+  });
   const post = (url, body) =>
     fetch(base + url, {
       method: "POST",
@@ -519,14 +541,15 @@ export async function bridge(app, { listenMs = MINUTE } = {}) {
   await waitFor(
     "the app's test hook",
     async () => {
-      if (exited !== null) throw new Error(`the app exited (${exited})`);
+      // Gone already: no use waiting on (said below).
+      if (exited !== null) return true;
       // Any answer, even "no window yet", means it's listening.
       await post("/run", { script: "return 1", wait_ms: 1 });
       return true;
     },
     listenMs,
   ).catch(async (e) => {
-    if (exited !== null) throw new Error(`the app exited (${exited}) before it listened`);
+    if (exited !== null) return;
     // Nothing will close an app that never listened: left running, it holds
     // the data folder and, the app being single-instance, takes every later
     // start (each then "exits (0) before it listened").
@@ -534,6 +557,8 @@ export async function bridge(app, { listenMs = MINUTE } = {}) {
     await waitFor("the app killed", async () => exited !== null, 20_000).catch(() => {});
     throw e;
   });
+  if (child.pid === undefined) throw new Error(`the app couldn't be started: ${exited}`);
+  if (exited !== null) throw new Error(`the app exited (${exited}) before it listened`);
   const driver = {
     run: async (body, args = [], waitMs = 30_000) => {
       if (exited !== null) throw new Error(`the app exited (${exited})`);
@@ -564,12 +589,21 @@ export async function bridge(app, { listenMs = MINUTE } = {}) {
       ),
     close: async ({ hung } = {}) => {
       proc.closedAt = Date.now();
+      // (Gone before it was asked, a crash earlier on or a quit of the scenario's own, has its end told too.)
+      const early = exited !== null;
       await post("/quit").catch(() => {});
-      await waitFor("the app to quit", async () => exited !== null, 20_000).catch(() => {
-        console.log(`the app (pid ${child.pid}) still ran 20 s after it was asked to quit: killed`);
-        hung?.(child.pid);
+      await waitFor("the app to quit", async () => exited !== null, quitMs).catch(() => {});
+      if (exited === null) {
+        const end = `the app (pid ${child.pid}) still ran ${quitMs / 1000} s after it was asked to quit: killed`;
+        console.log(end);
+        keepHung(hung, child.pid);
         child.kill("SIGKILL");
-      });
+        // Till it's gone: it holds the data folder, and takes the next one's start.
+        await waitFor("the app killed", async () => exited !== null, EXIT_WAIT).catch(() => {});
+        return end;
+      }
+      if (proc.exit === "code 0") return null;
+      return `the app (pid ${child.pid}) ended with ${proc.exit} ${early ? "before it was asked to quit" : "as it quit"}`;
     },
     proc,
   };

@@ -127,7 +127,10 @@ server.on("error", () =>
   ),
 );
 server.listen(Number(at), host, start);
-process.on("SIGTERM", () => setTimeout(() => process.exit(0), 1500));
+process.on("SIGTERM", () => {
+  // One that won't quit, while the test says so.
+  if (readFileSync(process.env.FAKE_LINGER_FILE, "utf8") !== "never") setTimeout(() => process.exit(0), 1500);
+});
 setInterval(() => {}, 1000);
 `;
 
@@ -229,6 +232,35 @@ describe("sessions against a stand-in tauri-driver", { skip: process.platform !=
       assert.ok(free, "close() returned with a thread of the app still holding its lock");
     } finally {
       rmSync(threaded, { force: true });
+    }
+  });
+
+  test("a session closed says nothing of an app that quit, and gives it its time to", async () => {
+    const one = await webdriver(app);
+    const hung = [];
+    const asked = Date.now();
+    assert.equal(await one.close({ hung: (pid) => hung.push(pid) }), null);
+    // It takes 1.5 s over its quit: killed at once, it would be gone sooner.
+    assert.ok(one.proc.exitedAt - asked > 1000, `gone after ${one.proc.exitedAt - asked} ms`);
+    assert.deepEqual(hung, []);
+  });
+
+  test("an app that won't quit is killed, its threads asked for first, and the close says so", async () => {
+    const one = await webdriver(app);
+    writeFileSync(path.join(dir, "linger"), "never");
+    try {
+      const seen = [];
+      const end = await one.close({
+        hung: (pid) => {
+          seen.push([pid, running(pid)]);
+          throw new Error("no room for its threads");
+        },
+      });
+      assert.equal(end, `the app (pid ${one.proc.pid}) still ran 5 s after its session closed: killed`);
+      assert.deepEqual(seen, [[one.proc.pid, true]]);
+      assert.equal(running(one.proc.pid), false, "the app still runs after close()");
+    } finally {
+      writeFileSync(path.join(dir, "linger"), "0");
     }
   });
 
@@ -344,4 +376,76 @@ test("an app that never listens on its test hook is stopped, not left running", 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// The bridge against a stand-in app with a test hook of its own, whose end
+// after /quit is the test's to say.
+const FAKE_HOOK = `
+import { createServer } from "node:http";
+const [, , how] = process.argv;
+if (how === "never listens") process.exit(7);
+createServer((req, res) => {
+  res.end(JSON.stringify({ ok: true, value: null }));
+  if (req.url !== "/quit") return;
+  res.on("finish", () => {
+    if (how === "quits") process.exit(0);
+    if (how === "fails") process.exit(3);
+    if (how === "crashes") process.kill(process.pid, "SIGSEGV");
+  });
+}).listen(Number(process.env.VODSCRIBE_E2E_PORT), "127.0.0.1");
+`;
+
+describe("the end of an app driven through its own hook", { skip: process.platform === "win32" }, () => {
+  /** @type {string} */ let dir;
+  before(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "vodscribe-bridge-end-"));
+    writeFileSync(path.join(dir, "hook.mjs"), FAKE_HOOK);
+  });
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  /** A stand-in app that ends as `how` says. */
+  const appThat = (how) => {
+    const app = path.join(dir, how.replaceAll(" ", "-"));
+    writeFileSync(app, `#!/bin/sh\nexec "${process.execPath}" "${path.join(dir, "hook.mjs")}" "${how}"\n`);
+    chmodSync(app, 0o755);
+    return app;
+  };
+
+  test("a quit is no news", async () => {
+    const one = await bridge(appThat("quits"));
+    assert.equal(await one.close(), null);
+    assert.equal(one.proc.exit, "code 0");
+  });
+
+  test("a crash, or a failure's code, as it quits is told", async () => {
+    const crash = await bridge(appThat("crashes"));
+    assert.equal(await crash.close(), `the app (pid ${crash.proc.pid}) ended with signal SIGSEGV as it quit`);
+    const fail = await bridge(appThat("fails"));
+    assert.equal(await fail.close(), `the app (pid ${fail.proc.pid}) ended with code 3 as it quit`);
+  });
+
+  test("a crash before it's asked to quit is told", async () => {
+    const one = await bridge(appThat("quits"));
+    process.kill(one.proc.pid, "SIGSEGV");
+    while (one.proc.exitedAt === null) await sleep(20);
+    assert.equal(
+      await one.close(),
+      `the app (pid ${one.proc.pid}) ended with signal SIGSEGV before it was asked to quit`,
+    );
+  });
+
+  test("one that won't quit is killed, gone when the close is done, and told", async () => {
+    const one = await bridge(appThat("stays"), { quitMs: 500 });
+    const hung = [];
+    const end = await one.close({ hung: (pid) => hung.push(pid) });
+    assert.equal(end, `the app (pid ${one.proc.pid}) still ran 0.5 s after it was asked to quit: killed`);
+    assert.deepEqual(hung, [one.proc.pid]);
+    assert.equal(one.proc.exit, "signal SIGKILL");
+  });
+
+  test("one that exits before it listens, or can't be started, fails at once, saying so", async () => {
+    const began = Date.now();
+    await assert.rejects(bridge(appThat("never listens")), /^Error: the app exited \(7\) before it listened$/);
+    await assert.rejects(bridge(path.join(dir, "no-such-app")), /^Error: the app couldn't be started: .*ENOENT/);
+    assert.ok(Date.now() - began < 10_000, `it took ${Date.now() - began} ms`);
+  });
 });

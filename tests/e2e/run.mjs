@@ -17,8 +17,10 @@
 // the tools and speech model; set E2E_RESET_DATA=1 to allow it once there's
 // a library. On Linux, XDG_DATA_HOME must name a folder of the tests' own. On failure: the page's errors and a screenshot in E2E_OUT
 // (default tests/e2e/out); an app that won't quit, every thread's backtrace
-// first (<scenario>.threads.txt, not on Windows: lib/threads.mjs). Every scenario
-// runs; the exit code says if any failed.
+// first (<scenario>.threads.txt, not on Windows: lib/threads.mjs). A scenario
+// fails when its app crashed or had to be killed, whatever it checked itself
+// (`badEnds` in its result). Every scenario runs; the exit code says if any
+// failed.
 //
 // A scenario exports { name, before?(ctx), run(app, ctx), allowErrors?,
 // needs? } (needs: ["network"] runs only with E2E_NETWORK=1): `before` sets up
@@ -234,6 +236,12 @@ async function runTurn({ name, run }) {
   screen.newScenario();
   // The cores already there: one that appears is this scenario's crash.
   const coresBefore = new Set(drivers.cores());
+  // How an app of this scenario's ended, when it wasn't well: a hang, a crash.
+  const badEnds = [];
+  const close = async (driver) => {
+    const end = await driver.close({ hung });
+    if (end) badEnds.push(end);
+  };
   // The app as it is now: `ctx.restart()` (for what must survive one) replaces it.
   let current;
   // What the page measured, from each start of the app (App.pageMeasures),
@@ -293,7 +301,7 @@ async function runTurn({ name, run }) {
       await measurePage();
       const closing = current;
       current = null;
-      await closing?.driver.close({ hung });
+      if (closing) await close(closing.driver);
     },
     start: launch,
     skip: (why) => {
@@ -345,7 +353,7 @@ async function runTurn({ name, run }) {
     await measurePage();
     // The app's memory at the end, with its children's (Linux; lib/memory.mjs).
     memory = current ? memoryOf(positionals[0]) : null;
-    await current?.driver.close({ hung });
+    if (current) await close(current.driver);
     // A button or key a failed gesture left down would spoil the next scenario's.
     try {
       os.letGoOfAll();
@@ -372,6 +380,13 @@ async function runTurn({ name, run }) {
     .cores()
     .filter((f) => !coresBefore.has(f))
     .map(drivers.describeCore);
+  if (crashed.length) badEnds.push(`a crash left ${crashed.join(", ")}`);
+  // What the scenario checked may all hold: an app that crashed or hung fails it still.
+  if (badEnds.length && !error) {
+    error = badEnds.join("; ");
+    skipped = undefined;
+    console.error(`${name}: FAILED: ${error}`);
+  }
   const crashes = crashed.length ? `; a crash left ${crashed.join(", ")}` : "";
   log(`${error ? "failed" : skipped ? `skipped: ${skipped}` : "passed"}${crashes}`);
   return {
@@ -380,6 +395,7 @@ async function runTurn({ name, run }) {
     ok: !error,
     error,
     skipped,
+    ...(badEnds.length && { badEnds }),
     seconds: Math.round((Date.now() - begun) / 1000),
     timings: byStep(steps),
     ...(memory && { memory }),

@@ -78,7 +78,7 @@ The app's short mode, the player alone in a short window, is off in every scenar
 
 ### Crash cores
 
-On Linux the harness lifts tauri-driver's core limit with `prlimit` and starts it in `E2E_OUT`, so a crash leaves `E2E_OUT/core.<pid>`. The scenario's result line names the file and its binary. To read one, with the binary that crashed:
+On Linux the harness lifts tauri-driver's core limit with `prlimit` and starts it in `E2E_OUT`, so a crash leaves `E2E_OUT/core.<pid>`. The scenario fails, and its result line names the file and its binary. To read one, with the binary that crashed:
 
 ```sh
 gdb -batch -ex bt /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess tests/e2e/out/core.<pid>
@@ -139,7 +139,7 @@ It prints one summary in `run.mjs`'s words, with a line per shard and per failur
 
 ## Results
 
-`run.mjs` writes `results.json` to `E2E_OUT`, each scenario passed, failed, skipped or flaky and why, with its `timings` and, on Linux, `memory`. It ends with a summary: how many passed, a line per scenario, the ledger's size, and the wall time. A failure leaves `<scenario>.txt`, the page dump from `lib/dump.mjs`, and `<scenario>.png`; checkpoints go in `checkpoints/`. An app still running 5 s after its session closed (20 s after it was asked to quit, through the app's own hook) leaves `<scenario>.threads.txt` (`-<n>` for the n-th run of a `--repeat`) before it's killed: on Linux each thread's state, where the kernel has it waiting, and gdb's backtraces; on macOS each thread's stack, from `sample`; nothing on Windows (`lib/threads.mjs`). Every run also writes `perf.json`: each scenario's timed steps, the app's memory at its end, and what the run was on.
+`run.mjs` writes `results.json` to `E2E_OUT`, each scenario passed, failed, skipped or flaky and why, with its `timings` and, on Linux, `memory`. It ends with a summary: how many passed, a line per scenario, the ledger's size, and the wall time. A failure leaves `<scenario>.txt`, the page dump from `lib/dump.mjs`, and `<scenario>.png`; checkpoints go in `checkpoints/`. A scenario whose app crashed or had to be killed fails, whatever it checked itself, with what happened in its result's `badEnds`: a core left, on Linux; through the app's own hook, an exit by a signal or with a code other than 0, or no exit within 20 s of being asked. An app still running 5 s after its session closed (20 s after it was asked to quit, through the app's own hook) leaves `<scenario>.threads.txt` (`-<n>` for the n-th run of a `--repeat`) before it's killed: on Linux each thread's state, where the kernel has it waiting, and gdb's backtraces; on macOS each thread's stack, from `sample`; nothing on Windows (`lib/threads.mjs`). Every run also writes `perf.json`: each scenario's timed steps, the app's memory at its end, and what the run was on.
 
 `distros.mjs` keeps each cell's results in `tests/e2e/out/distros/<cell>/`, named like `debian-13-weston-dark`, with the whole log in `run.log`. Two runs of the same cell from one checkout wipe each other. `runners.mjs` brings a runner's back to `tests/e2e/out/<runner>/`, also with the whole log in `run.log`.
 

@@ -1,0 +1,136 @@
+// The runner itself (run.mjs), run as it is on scenarios of the test's own
+// and a stand-in driver: a copy of the harness, whose lib/drivers.mjs drives
+// no app. What a scenario did to it is told through `globalThis.fake`, since
+// the runner, the scenarios and the driver share a process.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const work = mkdtempSync(path.join(tmpdir(), "vodscribe-run-test-"));
+after(() => rmSync(work, { recursive: true, force: true }));
+
+const DRIVER = `
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+const fake = (globalThis.fake = { end: null, core: null });
+export const cores = () => (fake.core ? [fake.core] : []);
+export const describeCore = (name) => name + " (from vodscribe)";
+export class SessionLost extends Error {}
+export async function webdriver() {
+  return {
+    // A page with everything there and nothing wrong.
+    run: async (body) => {
+      // The failure's dump (lib/dump.mjs): no answer.
+      if (body.includes("e2e_player_state")) return null;
+      if (body.includes(".error-text")) return body.includes("join(") ? "" : [];
+      return /innerText\\.trim|readyState/.test(body) && !body.includes("getEntries") ? true : null;
+    },
+    screenshot: async () => null,
+    focus: async () => {},
+    resize: async () => {},
+    close: async () => {
+      const { end } = fake;
+      fake.end = null;
+      return end;
+    },
+    proc: { pid: null },
+  };
+}
+`;
+
+/**
+ * Runs run.mjs on `scenarios` (name: the body of its `run(app, ctx)`, or
+ * { file } for the whole file), with `ledger` as flaky.json. Returns its
+ * exit code, output, and E2E_OUT's results.json.
+ */
+function run(scenarios, { args = [], ledger = {}, env = {}, out = mkdtempSync(path.join(work, "out-")) } = {}) {
+  const root = mkdtempSync(path.join(work, "tree-"));
+  const e2e = path.join(root, "tests", "e2e");
+  mkdirSync(path.join(e2e, "scenarios"), { recursive: true });
+  cpSync(path.join(here, "lib"), path.join(e2e, "lib"), { recursive: true });
+  cpSync(path.join(here, "run.mjs"), path.join(e2e, "run.mjs"));
+  cpSync(path.join(here, "budgets.json"), path.join(e2e, "budgets.json"));
+  const media = path.join("apps", "desktop", "src", "lib", "media.ts");
+  cpSync(path.join(here, "..", "..", media), path.join(root, media));
+  writeFileSync(path.join(e2e, "lib", "drivers.mjs"), DRIVER);
+  writeFileSync(path.join(e2e, "flaky.json"), JSON.stringify(ledger));
+  for (const [name, body] of Object.entries(scenarios))
+    writeFileSync(
+      path.join(e2e, "scenarios", `${name}.mjs`),
+      typeof body === "string"
+        ? `export default { name: "${name}", async run(app, ctx) { const { fake } = globalThis; ${body} } };\n`
+        : body.file,
+    );
+  const done = spawnSync(process.execPath, [path.join(e2e, "run.mjs"), process.execPath, ...args], {
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      HOME: path.join(work, "home"),
+      XDG_DATA_HOME: path.join(work, "data"),
+      E2E_RESET_DATA: "1",
+      E2E_OUT: out,
+      ...env,
+    },
+  });
+  const file = path.join(out, "results.json");
+  return {
+    code: done.status,
+    said: `${done.stdout}${done.stderr}`,
+    out,
+    results: existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null,
+  };
+}
+
+describe("the runner", { skip: process.platform !== "linux" }, () => {
+  test("scenarios that hold pass, and the run with them", () => {
+    const { code, said, results } = run({ one: "", two: `ctx.skip("not here")` });
+    assert.equal(code, 0, said);
+    assert.deepEqual(
+      results.map((r) => [r.name, r.ok, r.skipped, "badEnds" in r]),
+      [
+        ["one", true, undefined, false],
+        ["two", true, "not here", false],
+      ],
+    );
+  });
+
+  test("an app that had to be killed fails its scenario, whatever that checked", () => {
+    const hung = "the app (pid 7) still ran 5 s after its session closed: killed";
+    const { code, said, results } = run({
+      // At its end, at a restart half way, and one that skips.
+      end: `fake.end = "${hung}";`,
+      restart: `fake.end = "${hung}"; await ctx.restart();`,
+      skips: `fake.end = "${hung}"; ctx.skip("not here");`,
+    });
+    assert.equal(code, 1, said);
+    assert.deepEqual(
+      results.map((r) => [r.name, r.ok, r.error, r.badEnds, r.skipped]),
+      ["end", "restart", "skips"].map((name) => [name, false, hung, [hung], undefined]),
+    );
+    assert.match(said, /e2e: 0 of 3 passed/);
+    assert.match(said, /FAIL end \(\d+ s\): the app \(pid 7\) still ran/);
+  });
+
+  test("a crash that left a core fails the scenario it was in, and that one alone", () => {
+    const { code, results } = run({ a: `fake.core = "core.4711";`, b: "" });
+    assert.equal(code, 1);
+    assert.deepEqual(
+      results.map((r) => [r.ok, r.error]),
+      [
+        [false, "a crash left core.4711 (from vodscribe)"],
+        [true, undefined],
+      ],
+    );
+  });
+
+  test("a scenario that failed keeps its own words, the bad end beside them", () => {
+    const { results } = run({ a: `fake.end = "the app hung"; throw new Error("no clip");` });
+    assert.deepEqual([results[0].error, results[0].badEnds], ["no clip", ["the app hung"]]);
+  });
+});
