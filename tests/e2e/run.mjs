@@ -187,6 +187,9 @@ const profiles = {};
 // How many checkpoints taken, numbering their files in order.
 let checkpoints = 0;
 rmSync(path.join(out, "checkpoints"), { recursive: true, force: true });
+// The run before's results too: a run that ends before it writes its own has
+// none, not another's (merge-results.mjs, durations.mjs, perf-compare.mjs).
+for (const file of ["results.json", "perf.json"]) rmSync(path.join(out, file), { force: true });
 // The scenarios chosen, and of them this shard's (in the same order).
 const durations = readDurations(path.join(here, "durations.json"));
 let chosen = names.filter((n) => !only || only.includes(n));
@@ -229,7 +232,6 @@ process.exit(failed.length ? 1 : 0);
 
 /** One run of a scenario: its result, for results.json. */
 async function runTurn({ name, run }) {
-  const { default: scenario } = await import(pathToFileURL(path.join(here, "scenarios", `${name}.mjs`)));
   const begun = Date.now();
   // This run's folder for its measures: <scenario>, then <scenario>-2, …
   const measures = path.join(perfOut, run === 1 ? name : `${name}-${run}`);
@@ -316,22 +318,25 @@ async function runTurn({ name, run }) {
       return launch();
     },
   };
-  // A wait gives up at once when the page says a video can't be played.
-  watchWith(
-    scenario.allowErrors
-      ? null
-      : async () => {
-          if (!current) return null;
-          const shown = await current.driver.run(
-            `return [...document.querySelectorAll(".error-text")].map((e) => e.textContent.trim()).join(" | ")`,
-          );
-          return isUnplayable(shown) ? `"${shown}"` : null;
-        },
-  );
   let error;
   let skipped;
   let memory = null;
   try {
+    // Loaded here: one that can't be fails alone, and the others run.
+    const file = pathToFileURL(path.join(here, "scenarios", `${name}.mjs`));
+    const { default: scenario } = await import(file);
+    // A wait gives up at once when the page says a video can't be played.
+    watchWith(
+      scenario.allowErrors
+        ? null
+        : async () => {
+            if (!current) return null;
+            const shown = await current.driver.run(
+              `return [...document.querySelectorAll(".error-text")].map((e) => e.textContent.trim()).join(" | ")`,
+            );
+            return isUnplayable(shown) ? `"${shown}"` : null;
+          },
+    );
     // Scenarios that reach the sites run only when asked: E2E_NETWORK=1.
     if (scenario.needs?.includes("network") && process.env.E2E_NETWORK !== "1")
       throw new Skip("needs the network: set E2E_NETWORK=1");

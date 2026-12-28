@@ -131,6 +131,33 @@ describe("the runner", { skip: process.platform !== "linux" }, () => {
     );
   });
 
+  test("a scenario that doesn't load fails alone: the others run, and the results are written", () => {
+    const { code, said, results } = run({
+      a: "",
+      b: {
+        file: `import { nothing } from "../lib/data.mjs";\nexport default { name: "b", async run() { nothing(); } };\n`,
+      },
+      c: "",
+    });
+    assert.equal(code, 1, said);
+    assert.deepEqual(
+      results.map((r) => [r.name, r.ok]),
+      [
+        ["a", true],
+        ["b", false],
+        ["c", true],
+      ],
+    );
+    assert.match(results[1].error, /does not provide an export named 'nothing'/);
+  });
+
+  test("a run cut off leaves no results, not the last run's", () => {
+    const { code, out, results } = run({ a: "" });
+    assert.deepEqual([code, results.length, existsSync(path.join(out, "perf.json"))], [0, 1, true]);
+    const cut = run({ a: "process.exit(9);" }, { out });
+    assert.deepEqual([cut.code, cut.results, existsSync(path.join(out, "perf.json"))], [9, null, false]);
+  });
+
   test("a run told to end ends what it started", () => {
     for (const signal of ["SIGTERM", "SIGINT"]) {
       const { code, out } = run({
