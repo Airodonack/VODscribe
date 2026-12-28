@@ -24,6 +24,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
+import { migrationSql } from "../lib/migrations.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 // The git revision whose db.rs is the release's, and the settings it wrote.
@@ -58,15 +60,7 @@ if (!release) {
 /** The migrations of db.rs at `rev`, in the order `Db::open` runs them. */
 function migrationsAt(rev) {
   const source = execFileSync("git", ["show", `${rev}:crates/core/src/db.rs`], { cwd: here, encoding: "utf8" });
-  const constants = new Map();
-  for (const m of source.matchAll(/^const (SCHEMA|MIGRATE_V\d+): &str =\s*(?:r#"([\s\S]*?)"#|"([\s\S]*?)");$/gm))
-    constants.set(m[1], m[2] ?? m[3]);
-  // A list in open_inner until 0.7.4's development, the constant MIGRATIONS since.
-  const list = source.match(/(?:let migrations = \[|const MIGRATIONS: &\[&str\] = &\[)([\s\S]*?)\];/)[1];
-  return [...list.matchAll(/(SCHEMA|MIGRATE_V\d+),/g)].map((m) => {
-    if (!constants.has(m[1])) throw new Error(`${m[1]} isn't a string constant of ${rev}'s db.rs`);
-    return constants.get(m[1]).replace(/FLICKS/g, String(FLICKS));
-  });
+  return migrationSql(source).map((sql) => sql.replace(/FLICKS/g, String(FLICKS)));
 }
 
 const BASE = Date.UTC(2026, 9, 18) / 1000;

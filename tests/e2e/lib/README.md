@@ -6,6 +6,7 @@ What the scenarios and the runners share.
 - `drivers.mjs`: the two ways into the page, WebDriver and the app's own test hook, behind one interface.
 - `os.mjs`: the OS's side: whole-screen screenshots, colours read from them, and real clicks and keys.
 - `data.mjs`: empties the app's data folders before each scenario, keeping the tools and model.
+- `migrations.mjs`: the library's migrations read out of a release's `db.rs`.
 - `fixtures.mjs`: test files made at test time with ffmpeg, and a synthetic chat.
 - `siteVod.mjs`: VODs "from a site" added and refreshed without the network, through a stand-in yt-dlp.
 - `fileHost.mjs`: a stand-in for the host of VODscriptions and the cast's pictures.

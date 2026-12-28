@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { MINUTE, until } from "../lib/app.mjs";
 import { dataDirs, oldLibrary } from "../lib/data.mjs";
 import { LANDED } from "../lib/fixtures.mjs";
+import { migrationNames } from "../lib/migrations.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -37,10 +38,7 @@ function latestFormat() {
   } catch {
     return null;
   }
-  // Found, or the check would quietly fall back to "newer than before".
-  const list = source.match(/const MIGRATIONS: &\[&str\] = &\[([\s\S]*?)\];/);
-  if (!list) throw new Error("crates/core/src/db.rs has no MIGRATIONS list to count");
-  return list[1].match(/\b(?:SCHEMA|MIGRATE_\w+),/g).length;
+  return migrationNames(source).length;
 }
 
 /**
