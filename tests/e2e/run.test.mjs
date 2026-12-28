@@ -233,6 +233,22 @@ describe("the runner", { skip: process.platform !== "linux" }, () => {
     rmSync(bin, { recursive: true });
   });
 
+  test("what a scenario left the file host serving isn't there for the next", () => {
+    const asks = `const at = process.env.VODSCRIBE_ANNOTATIONS_URL;
+      const { serveFiles } = await import("../lib/fileHost.mjs");`;
+    const { results } = run({
+      a: `${asks} serveFiles(() => ({ status: 200 })); throw new Error("failed first");`,
+      b: `${asks} await fetch(at).then(() => { throw new Error("answered by the one before"); }, () => {});`,
+      c: `${asks} serveFiles(() => undefined); const { status } = await fetch(at);
+        if (status !== 500) throw new Error("status " + status);`,
+      d: "",
+    });
+    assert.deepEqual(
+      results.map((r) => r.error?.replace(/failed: .*/, "failed")),
+      ["failed first", undefined, "the file host's answer to GET / failed", undefined],
+    );
+  });
+
   test("a run told to end ends what it started", () => {
     for (const signal of ["SIGTERM", "SIGINT"]) {
       const { code, out } = run({

@@ -98,7 +98,7 @@ import { preflight } from "./lib/preflight.mjs";
 import * as profile from "./lib/profile.mjs";
 import * as screen from "./lib/screen.mjs";
 import { threadDump } from "./lib/threads.mjs";
-import { startFileHost } from "./lib/fileHost.mjs";
+import { endServing, startFileHost } from "./lib/fileHost.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { values: opts, positionals } = parseArgs({
@@ -370,6 +370,13 @@ async function runTurn({ name, run }) {
     // The app's memory at the end, with its children's (Linux; lib/memory.mjs).
     memory = current ? memoryOf(positionals[0]) : null;
     if (current) await close(current.driver);
+    // What it had the file host answer isn't the next one's.
+    const wrong = endServing();
+    if (wrong && !error) {
+      error = wrong;
+      skipped = undefined;
+      console.error(`${name}: FAILED: ${error}`);
+    }
     // A button or key a failed gesture left down would spoil the next scenario's.
     try {
       os.letGoOfAll();
