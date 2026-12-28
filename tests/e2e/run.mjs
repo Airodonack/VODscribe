@@ -85,6 +85,7 @@ import { parseArgs } from "node:util";
 
 import { isUnplayable } from "../../apps/desktop/src/lib/media.ts";
 import { App, clock, sizePage, watchWith } from "./lib/app.mjs";
+import { OverBudget } from "./lib/budgets.mjs";
 import { dataDirs, putBackYtDlp, refuseOwnLibrary, resetData } from "./lib/data.mjs";
 import * as drivers from "./lib/drivers.mjs";
 import { deal, parseShard, readDurations } from "./lib/durations.mjs";
@@ -319,6 +320,8 @@ async function runTurn({ name, run }) {
     },
   };
   let error;
+  // Failed by its budgets alone: it measured all it does.
+  let overBudget = false;
   let skipped;
   let memory = null;
   try {
@@ -354,6 +357,7 @@ async function runTurn({ name, run }) {
       skipped = e.message;
     } else {
       error = e.message;
+      overBudget = e instanceof OverBudget;
       console.error(`${name}: FAILED: ${error}`);
       if (current) await diagnose(current.driver, name);
     }
@@ -403,6 +407,7 @@ async function runTurn({ name, run }) {
     ok: !error,
     error,
     skipped,
+    ...(overBudget && { overBudget }),
     ...(badEnds.length && { badEnds }),
     seconds: Math.round((Date.now() - begun) / 1000),
     timings: byStep(steps),
@@ -498,8 +503,9 @@ function median(values) {
 }
 
 /**
- * perf.json: what the run was on, and for each scenario its timings across
- * runs (each step's median, least and most, and every run's) and, profiled,
+ * perf.json: what the run was on, and for each scenario how many of its runs
+ * failed (`overBudget` of them by a budget alone), its timings across the
+ * others (each step's median, least and most, and every run's) and, profiled,
  * where its time went (lib/profile.mjs).
  */
 function perfSummary() {
@@ -515,9 +521,11 @@ function perfSummary() {
     const s = (scenarios[r.name] ??= { runs: 0, failed: 0, seconds: [], timings: {} });
     s.runs += 1;
     if (!r.ok) s.failed += 1;
+    if (r.overBudget) s.overBudget = (s.overBudget ?? 0) + 1;
     s.seconds.push(r.seconds);
-    // A failed run's numbers stop wherever it failed: they'd pull the medians.
-    if (!r.ok) continue;
+    // A failed run's numbers stop wherever it failed: they'd pull the
+    // medians. One over its budget has them all, and they're the point.
+    if (!r.ok && !r.overBudget) continue;
     for (const [step, ms] of Object.entries(r.timings)) (s.timings[step] ??= []).push(ms);
     if (r.memory) (s.memory ??= []).push(r.memory);
   }

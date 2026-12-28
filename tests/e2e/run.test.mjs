@@ -11,6 +11,8 @@ import path from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { loadBudgets } from "./lib/budgets.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const work = mkdtempSync(path.join(tmpdir(), "vodscribe-run-test-"));
 after(() => rmSync(work, { recursive: true, force: true }));
@@ -156,6 +158,34 @@ describe("the runner", { skip: process.platform !== "linux" }, () => {
     assert.deepEqual([code, results.length, existsSync(path.join(out, "perf.json"))], [0, 1, true]);
     const cut = run({ a: "process.exit(9);" }, { out });
     assert.deepEqual([cut.code, cut.results, existsSync(path.join(out, "perf.json"))], [9, null, false]);
+  });
+
+  test("a step over its budget fails its scenario, and its numbers are kept", () => {
+    const { code, out, results } = run({
+      "perf-page": {
+        file: `import { loadBudgets, Measures } from "../lib/budgets.mjs";
+          export default { name: "perf-page", async run(app, ctx) {
+            const measures = new Measures(ctx, "perf-page");
+            for (const step of Object.keys(loadBudgets().linux.scenarios["perf-page"])) measures.add(step, 99999, 0, 1);
+            measures.check();
+          } };`,
+      },
+      other: `ctx.timing("a step", 5, 0, 1); throw new Error("no clip");`,
+    });
+    assert.equal(code, 1);
+    assert.deepEqual(
+      results.map((r) => [r.name, r.ok, r.overBudget]),
+      [
+        ["other", false, undefined],
+        ["perf-page", false, true],
+      ],
+    );
+    const { scenarios } = JSON.parse(readFileSync(path.join(out, "perf.json"), "utf8"));
+    assert.deepEqual(scenarios.other.timings, {});
+    const { runs, failed, overBudget, timings } = scenarios["perf-page"];
+    assert.deepEqual([runs, failed, overBudget], [1, 1, 1]);
+    for (const step of Object.keys(loadBudgets().linux.scenarios["perf-page"]))
+      assert.equal(timings[step]?.median, 99999, step);
   });
 
   test("a run told to end ends what it started", () => {

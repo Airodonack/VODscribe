@@ -197,11 +197,11 @@ A performance pass starts from measurements: the scenarios time what a person wa
 | transcribed (the file's name)                                   | every scenario that adds and transcribes a file: the worker's time on it                           |
 | memory at the end                                               | every scenario, on Linux: the app's processes' proportional set size                               |
 
-A scenario times a step with `ctx.time` and `ctx.timing`. `--repeat N` runs the chosen scenarios N times, and `perf.json` keeps each step's median, least and most. `node tests/e2e/perf-compare.mjs <before perf.json> <after perf.json>` marks a step that moved clear of the other run's spread by more than 10% (`--threshold`), and exits 1 when one got worse. Time the release build, unprofiled.
+A scenario times a step with `ctx.time` and `ctx.timing`. `--repeat N` runs the chosen scenarios N times, and `perf.json` keeps each step's median, least and most. `node tests/e2e/perf-compare.mjs <before perf.json> <after perf.json>` marks a step that moved clear of the other run's spread by more than 10% (`--threshold`), and exits 1 when one got worse, or when a scenario it compares failed: a failed run's times aren't kept, but for one that failed by its budgets alone. Time the release build, unprofiled.
 
 ### Budgets
 
-The `perf-*` scenarios take each measure several times and fail when a median is over its budget in `budgets.json`, saying the numbers.
+The `perf-*` scenarios take each measure several times and fail when a median is over its budget in `budgets.json`, saying the numbers. A step with a budget that was never measured fails too, unless the scenario says why (`measures.without`).
 
 | Scenario       | Steps, each taken five times; the scroll three                                                                                   |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
