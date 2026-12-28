@@ -112,6 +112,11 @@ async function stillPlays(app, label, id) {
 
 export default {
   name: "download-play",
+  // What a person should see at each checkpoint (verify.mjs).
+  expects: {
+    downloading:
+      "A one-minute VOD from dailymotion.com, colour bars with a running clock, plays a few seconds in with the pause icon under it: its timeline is lighter from the start to some way past the playhead and darker from there to its end, with no percentage anywhere under the player. In the library its row has a part-drawn ring where the other VOD's row has a download icon.",
+  },
   async run(app, ctx) {
     if (process.platform === "win32") ctx.skip("the stand-in yt-dlp is a shell script");
     const dir = path.join(ctx.out, "fixtures");

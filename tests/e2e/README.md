@@ -154,7 +154,7 @@ expects: {
 },
 ```
 
-Write what a person should see, in one or two sentences, and nothing a check already asserts. Name what's there and where, so a wrong picture fails.
+Write what a person should see, in one or two sentences, and nothing a check already asserts. Name what's there and where, so a wrong picture fails. Every checkpoint needs one: `verify.test.mjs` fails without it.
 
 ```sh
 OPENROUTER_API_KEY=... E2E_VERIFY_MODEL='vendor/family*' node tests/e2e/verify.mjs tests/e2e/out

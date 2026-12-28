@@ -192,6 +192,50 @@ test("every scenario's expectations are one or two sentences, keyed by a label",
   assert.ok(count >= 10, `${count} expectations`);
 });
 
+test("every checkpoint has an expectation, and every expectation a checkpoint", async () => {
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "scenarios");
+  // Labels built as a scenario runs, that no expectation can name yet.
+  const unseen = {
+    // Taken where the test video's chat has messages in it: none of the sites' has.
+    "platforms.mjs": ["${site}-edit-chat"],
+  };
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".mjs"))) {
+    const own = readFileSync(path.join(dir, file), "utf8");
+    // Some are made by a module in fixtures/, which takes their pictures.
+    const from = [...own.matchAll(/ from "(\.\.\/fixtures\/[\w-]+\.mjs)"/g)].map((m) => path.join(dir, m[1]));
+    const text = [own, ...from.map((f) => readFileSync(f, "utf8"))].join("\n");
+    const calls = [...text.matchAll(/\bcheckpoint\(\s*(?:"([^"]+)"|`([^`]+)`|(\w+))\s*\)/g)];
+    const { default: scenario } = await import(pathToFileURL(path.join(dir, file)));
+    const expected = Object.keys(scenario.expects ?? {});
+    const literal = calls.map((c) => c[1]).filter(Boolean);
+    const built = calls.map((c) => c[2]).filter(Boolean);
+    assert.deepEqual(
+      literal.filter((label) => !expected.includes(label)),
+      [],
+      `${file}: no expectation`,
+    );
+    const fits = (template, label) =>
+      new RegExp(
+        `^${template
+          .split(/\$\{.*?\}+/)
+          .map(RegExp.escape)
+          .join(".+")}$`,
+      ).test(label);
+    assert.deepEqual(
+      built.filter((template) => !expected.some((label) => fits(template, label))),
+      unseen[file] ?? [],
+      `${file}: no expectation`,
+    );
+    // A label kept in a variable is a string elsewhere in the file (not a key, as it is in expects).
+    const named = (label) => calls.some((c) => c[3]) && new RegExp(`"${RegExp.escape(label)}"(?!:)`).test(text);
+    assert.deepEqual(
+      expected.filter((l) => !literal.includes(l) && !built.some((template) => fits(template, l)) && !named(l)),
+      [],
+      `${file}: no checkpoint`,
+    );
+  }
+});
+
 // The agent path, through the command line: a real out dir with two pictures of
 // the legend scenario (whose expectations are real), judged without a key.
 const VERIFY = path.join(path.dirname(fileURLToPath(import.meta.url)), "verify.mjs");

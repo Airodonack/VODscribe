@@ -94,6 +94,10 @@ export default {
   expects: {
     "jobs-list":
       "A three-minute video, not transcribed, is open; at the bottom of the library a bar reads Making 3 clips over a thin progress line, and above it a list: Clip at 0:00 saying Making the clip with a percentage and a progress bar, then Clip at 0:01 and Clip at 0:02 each saying Waiting, every row with an ×.",
+    "jobs-folded":
+      "At the bottom of the library a bar reads Making 4 clips over a thin progress line; the list above it shows three rows, Clip at 0:00 saying Making the clip with a percentage and a progress bar, then Clip at 0:01 and Clip at 0:02 each saying Waiting, every row with an ×, and under them 1 more with an arrow down.",
+    "jobs-all":
+      "At the bottom of the library a bar reads Making 4 clips; the list above it shows four rows in this order, Clip at 0:00 saying Making the clip with a percentage and a progress bar, then Clip at 0:02, Clip at 0:01 and Clip at 0:03 each saying Waiting, every row whole and with an ×, and no 1 more under them.",
   },
   async run(app, ctx) {
     const { log } = ctx;
