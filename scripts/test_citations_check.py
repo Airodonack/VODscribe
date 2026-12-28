@@ -1,9 +1,15 @@
 """Tests for citations-check.py, the check of what comments cite:
 python3 -I scripts/test_citations_check.py"""
 
+import contextlib
 import importlib.util
+import io
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("citations_check", HERE / "citations-check.py")
@@ -187,6 +193,86 @@ class Scope(unittest.TestCase):
         self.assertFalse(check.in_scope("scripts/README.md"))
         self.assertFalse(check.in_scope("apps/desktop/node_modules/x/index.js"))
         self.assertFalse(check.in_scope("crates/core/tests/data/vectors.json"))
+
+
+class Main(unittest.TestCase):
+    """The check run as a command, on a small repository of its own."""
+
+    BAD, GOOD = "// as TODO.md has it\n", "// as db.rs has it\n"
+    SAID = "names a document this repository doesn't have: 'TODO.md'"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        # A git hook's own variables would name the repository it runs in.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        for patched in (
+            mock.patch.object(check, "ROOT", self.root),
+            mock.patch.object(check, "ALLOW_FILE", self.root / "scripts/citations-allow.txt"),
+            mock.patch.dict(os.environ, env, clear=True),
+        ):
+            patched.start()
+            self.addCleanup(patched.stop)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+
+    def write(self, path: str, text: str):
+        """`path` holds `text`, and is tracked, staged so."""
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+        # (Forced: the computer's own ignored files are none of this repository's.)
+        subprocess.run(["git", "add", "--force", path], cwd=self.root, check=True)
+
+    def run_on(self, *args: str) -> tuple[int, list[str]]:
+        """What it exits with, given `args`, and the lines it prints."""
+        said = io.StringIO()
+        with mock.patch("sys.argv", ["citations-check.py", *args]), contextlib.redirect_stdout(said):
+            with self.assertRaises(SystemExit) as ended:
+                check.main()
+        return ended.exception.code, said.getvalue().splitlines()
+
+    def test_every_tracked_source_file_is_read(self):
+        self.write("tests/a.mjs", self.GOOD)
+        self.write("crates/a.rs", "// x (citations: allow a quote)\n")
+        self.write("docs/a.mjs", self.BAD)
+        (self.root / "tests/untracked.mjs").write_text(self.BAD)
+        self.assertEqual(self.run_on(), (0, ["1 allow marker"]))
+        self.write("apps/a.ts", self.BAD)
+        self.write("tests/a.mjs", self.GOOD + self.BAD)
+        lines = [f"apps/a.ts:1: {self.SAID}", f"tests/a.mjs:2: {self.SAID}"]
+        self.assertEqual(self.run_on(), (1, [*lines, "1 allow marker"]))
+        # A document of the repository's own may be named.
+        self.write("TODO.md", "")
+        self.assertEqual(self.run_on(), (0, ["1 allow marker"]))
+
+    def test_only_the_files_named_are_read(self):
+        self.write("tests/a.mjs", self.BAD)
+        self.write("tests/b.mjs", self.GOOD)
+        self.assertEqual(self.run_on(str(self.root / "tests/b.mjs")), (0, ["0 allow markers"]))
+        self.assertEqual(self.run_on(str(self.root / "tests/a.mjs"))[0], 1)
+
+    def test_staged_files_are_read_as_staged(self):
+        self.write("tests/a.mjs", self.BAD)
+        self.write("tests/b.mjs", self.GOOD)
+        # Each changed since it was staged.
+        (self.root / "tests/a.mjs").write_text(self.GOOD)
+        (self.root / "tests/b.mjs").write_text(self.BAD)
+        self.assertEqual(self.run_on("--staged"), (1, [f"tests/a.mjs:1: {self.SAID}", "0 allow markers"]))
+
+    def test_a_listed_file_is_left_out_till_it_is_clean(self):
+        self.write("scripts/citations-allow.txt", "# Not yet rewritten.\ntests/a.mjs\n")
+        self.write("tests/a.mjs", self.BAD)
+        self.write("tests/b.mjs", self.BAD)
+        self.assertEqual(self.run_on(), (1, [f"tests/b.mjs:1: {self.SAID}", "0 allow markers"]))
+        self.write("tests/b.mjs", self.GOOD)
+        self.assertEqual(self.run_on(), (0, ["0 allow markers"]))
+        self.write("tests/a.mjs", self.GOOD)
+        off = "tests/a.mjs: nothing left to refuse: take it off scripts/citations-allow.txt"
+        self.assertEqual(self.run_on(), (1, [off, "0 allow markers"]))
+        self.write("scripts/citations-allow.txt", "tests/gone.mjs\n")
+        gone = "scripts/citations-allow.txt: tests/gone.mjs isn't a source file here"
+        self.assertEqual(self.run_on(), (1, [gone, "0 allow markers"]))
 
 
 if __name__ == "__main__":
