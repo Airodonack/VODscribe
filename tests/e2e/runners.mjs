@@ -75,7 +75,7 @@ const ssh = (command, opts = {}) =>
 const scp = (...args) => execFileSync("scp", ["-q", ...shared, ...args], { stdio: "inherit" });
 const log = (what) => console.log(`[${name}] ${what}`);
 // The lines of run.mjs's output shown here as it goes: progress, results and what it found of the computer.
-const SHOWN = /^\[\d+ s\]|^e2e:|^preflight:|^  (ok|FAIL|flaky|wall)|FAILED/;
+const SHOWN = /^\[\d+ s\]|^e2e:|^preflight:|^  (ok|FAIL|flaky|skip|part|wall)|FAILED/;
 
 /** The variables passed on to the run as they are, those set here: [name, value]. */
 const passedOn = ["E2E_SITE", "E2E_COMMIT"].flatMap((v) => (process.env[v] ? [[v, process.env[v]]] : []));

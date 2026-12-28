@@ -254,8 +254,11 @@ export default {
     const edge = await os.windowRect(app);
     const [bx, by] = [bar.x + Math.round(bar.w * 0.8), bar.y + Math.round(bar.h / 2)];
     // The OS's mouse reaches only what's on the screen.
+    const atOnce = "a drag let go at once";
     if (edge.x < 0 || edge.y < 0 || bx < 0 || by < 0)
-      ctx.skip(`the window isn't all on the screen (at ${edge.x},${edge.y}): a bigger screen is needed`);
+      return ctx.leftOut(
+        `${atOnce}: the window isn't all on the screen (at ${edge.x},${edge.y}): a bigger screen is needed`,
+      );
     await os.gesture([
       ["hold", "alt"],
       ["down", bx, by],
@@ -269,8 +272,8 @@ export default {
     // some desktops do, and openbox here does even without its bindings).
     const moved = await os.windowRect(app);
     if (moved.x !== edge.x || moved.y !== edge.y)
-      ctx.skip(
-        `the window manager took the Alt-drag (it moved the window from ${edge.x},${edge.y} to ${moved.x},${moved.y})`,
+      return ctx.leftOut(
+        `${atOnce}: the window manager took the Alt-drag (it moved the window from ${edge.x},${edge.y} to ${moved.x},${moved.y})`,
       );
     const left = readdirSync(folder).filter((f) => !before.has(f));
     if (left.length) throw new Error(`a drag let go before its file was ready left ${left.join(", ")}`);

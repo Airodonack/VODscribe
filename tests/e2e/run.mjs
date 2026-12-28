@@ -26,10 +26,12 @@
 // needs? } (needs: ["network"] runs only with E2E_NETWORK=1): `before` sets up
 // the data folder before the app starts; `run` gets an App (lib/app.mjs) and
 // ctx: { fixtures, out, log, quit(), start(), restart(), skip(why),
-// checkpoint(label) }: quit ends the app, start starts it again and returns
-// the new App, restart does both; skip ends the scenario as skipped (it
-// can't run here), not failed; checkpoint keeps a picture of the window
-// for looking at (out/checkpoints, contact-sheet.mjs).
+// leftOut(why), checkpoint(label) }: quit ends the app, start starts it again
+// and returns the new App, restart does both; skip ends the scenario as
+// skipped (it can't run here), not failed; leftOut notes a step that can't,
+// where the rest can: the scenario goes on, and passes in part; checkpoint
+// keeps a picture of the window for looking at (out/checkpoints,
+// contact-sheet.mjs).
 //
 // --profile <dir> (Linux, webdriver): each scenario's app sampled by perf,
 // with its children (lib/profile.sh, lib/profile.mjs): <dir>/<scenario>/
@@ -319,6 +321,10 @@ async function runTurn({ name, run }) {
     skip: (why) => {
       throw new Skip(why);
     },
+    leftOut: (why) => {
+      leftOut.push(why);
+      log(`left out: ${why}`);
+    },
     checkpoint: (label) => checkpoint(current, name, label),
     restart: async () => {
       await ctx.quit();
@@ -329,6 +335,7 @@ async function runTurn({ name, run }) {
   // Failed by its budgets alone: it measured all it does.
   let overBudget = false;
   let skipped;
+  const leftOut = [];
   let memory = null;
   try {
     // Loaded here: one that can't be fails alone, and the others run.
@@ -422,6 +429,7 @@ async function runTurn({ name, run }) {
     skipped,
     ...(overBudget && { overBudget }),
     ...(badEnds.length && { badEnds }),
+    ...(leftOut.length && { leftOut }),
     seconds: Math.round((Date.now() - begun) / 1000),
     timings: byStep(steps),
     ...(memory && { memory }),
@@ -429,18 +437,27 @@ async function runTurn({ name, run }) {
 }
 
 /**
- * The run's summary: how many passed (flaky passes and skips counted apart), a line
- * for each scenario, the ledger's size, and the wall time on how many workers.
+ * The run's summary: how many passed (flaky passes, skips and those in part,
+ * with steps left out, counted apart), a line for each scenario, the ledger's
+ * size, and the wall time on how many workers.
  */
 function summarize() {
   const flaky = results.filter((r) => r.flaky);
   const skipped = results.filter((r) => r.ok && r.skipped && !r.flaky);
-  const passed = results.length - failed.length - flaky.length - skipped.length;
+  const inPart = results.filter((r) => r.ok && !r.flaky && !r.skipped && r.leftOut);
+  const passed = results.length - failed.length - flaky.length - skipped.length - inPart.length;
   const some = (rows, what) => (rows.length ? `, ${rows.length} ${what}` : "");
-  console.log(`\ne2e: ${passed} of ${results.length} passed${some(flaky, "flaky")}${some(skipped, "skipped")}`);
+  console.log(
+    `\ne2e: ${passed} of ${results.length} passed${some(flaky, "flaky")}${some(skipped, "skipped")}${some(inPart, "in part")}`,
+  );
   for (const r of results) {
-    const mark = r.flaky ? "flaky" : r.skipped ? "skip" : r.ok ? "ok  " : "FAIL";
-    const why = r.error ?? r.skipped ?? (r.flaky ? `failed first: ${r.firstError}` : null);
+    const mark = r.flaky ? "flaky" : r.skipped ? "skip" : inPart.includes(r) ? "part" : r.ok ? "ok  " : "FAIL";
+    const why = [
+      r.error ?? r.skipped ?? (r.flaky ? `failed first: ${r.firstError}` : null),
+      r.leftOut && `left out: ${r.leftOut.join("; ")}`,
+    ]
+      .filter(Boolean)
+      .join("; ");
     const again = !r.flaky && r.attempts > 1 ? " (twice)" : "";
     console.log(`  ${mark} ${r.name} (${r.seconds} s)${again}${why ? `: ${why}` : ""}`);
   }

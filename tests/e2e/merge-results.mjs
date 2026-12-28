@@ -43,10 +43,12 @@ export function summarize(shards, expect = 0) {
   const flaky = all.filter((r) => r.ok && r.flaky);
   // Recorded as ok (run.mjs), with why it never ran.
   const skipped = all.filter((r) => r.ok && r.skipped && !r.flaky);
-  const passed = all.length - failed.length - flaky.length - skipped.length;
+  // Passed without the steps that couldn't run there (run.mjs, ctx.leftOut).
+  const inPart = all.filter((r) => r.ok && !r.flaky && !r.skipped && r.leftOut);
+  const passed = all.length - failed.length - flaky.length - skipped.length - inPart.length;
   const some = (rows, what) => (rows.length ? `, ${rows.length} ${what}` : "");
   const lines = [
-    `e2e: ${passed} of ${all.length} passed${some(flaky, "flaky")}${some(skipped, "skipped")}, in ${shards.length} shard${shards.length === 1 ? "" : "s"}`,
+    `e2e: ${passed} of ${all.length} passed${some(flaky, "flaky")}${some(skipped, "skipped")}${some(inPart, "in part")}, in ${shards.length} shard${shards.length === 1 ? "" : "s"}`,
   ];
   for (const s of shards) {
     const bad = s.results.filter((r) => !r.ok).length;
@@ -56,9 +58,14 @@ export function summarize(shards, expect = 0) {
     );
   }
   for (const r of all) {
-    if (r.flaky) lines.push(`  flaky ${r.name} [${r.shard}] (${r.seconds} s): failed first: ${r.firstError}`);
+    const without = r.leftOut ? `left out: ${r.leftOut.join("; ")}` : "";
+    if (r.flaky)
+      lines.push(
+        `  flaky ${r.name} [${r.shard}] (${r.seconds} s): failed first: ${r.firstError}${without && `; ${without}`}`,
+      );
     else if (!r.ok) lines.push(`  FAIL ${r.name} [${r.shard}] (${r.seconds} s): ${r.error}`);
     else if (r.skipped) lines.push(`  skip ${r.name} [${r.shard}]: ${r.skipped}`);
+    else if (inPart.includes(r)) lines.push(`  part ${r.name} [${r.shard}] (${r.seconds} s): ${without}`);
   }
   let ok = failed.length === 0;
   for (const s of shards.filter((s) => !s.results.length)) {

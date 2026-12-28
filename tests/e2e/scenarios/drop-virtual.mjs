@@ -316,7 +316,7 @@ async function failedReceive(app, ctx, work, received) {
   } else {
     const archives = await import("../lib/archives.mjs");
     const no = archives.noStandIn();
-    if (no) return ctx.log(`no failed receive: ${no} for the stand-in`);
+    if (no) return ctx.leftOut(`the video its app fails to give: ${no} for the stand-in`);
     source = await archives.openStandIn(app, ctx, "xds", missing, failing);
   }
   try {
@@ -379,7 +379,7 @@ async function documentRefused(app, ctx, work, received) {
 async function fromSandbox(app, ctx, work, received) {
   const archives = await import("../lib/archives.mjs");
   const no = archives.noPortal();
-  if (no) return ctx.log(`no file sent through the portal: ${no}`);
+  if (no) return ctx.leftOut(`the file sent through the document portal: ${no}`);
   const file = path.join(work, SENT);
   copyFileSync(videos(path.join(ctx.out, "fixtures")).video, file);
   await app.js(`window.__kinds = []`);

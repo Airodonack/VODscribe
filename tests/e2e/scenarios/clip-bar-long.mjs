@@ -192,7 +192,7 @@ export default {
       await until(`pill ${id} deleted`, async () => (await clipsLeft()) === before - 1, 10_000);
       ctx.log(`the system's mouse on pill ${id}: its name opened with F2, its × deleted it`);
     };
-    if (why) ctx.log(`the system's mouse isn't driven here: ${why}`);
+    if (why) ctx.leftOut(`the system's mouse on a pill: ${why}`);
     else await pointAt("first");
 
     // Scrolled to its end: the same.

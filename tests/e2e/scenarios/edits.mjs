@@ -900,7 +900,7 @@ export default {
       ["-v", "error", "-show_entries", "chapter_tags=title", "-of", "csv=p=0", rendered.file_path],
       { encoding: "utf8" },
     );
-    if (probe.error) ctx.log(`no ffprobe here: the file's chapters aren't looked at (${probe.error.message})`);
+    if (probe.error) ctx.leftOut(`the rendered file's chapters: no ffprobe here (${probe.error.message})`);
     else if (!probe.stdout.includes("Landing"))
       throw new Error(`the rendered file's chapters: ${probe.stdout || probe.stderr}`);
     else ctx.log("its file has the edit's chapter");

@@ -28,7 +28,7 @@ export default {
     "line-marked-on-timeline":
       "Dark theme. The pointer is over the transcript line at 1:15, which is shaded; on the timeline a thin bright vertical mark stands at 1:15, a quarter of the way from the 1:00 tick to 2:00, while the playhead is at 0:00.",
   },
-  async run(app, { fixtures, out, checkpoint }) {
+  async run(app, { fixtures, out, leftOut, checkpoint }) {
     await app.toLibrary();
     const done = await app.addAndTranscribe(fixtures.landed);
     const text = (await app.invoke("transcript", { vodId: done.id })).map((l) => l.text).join(" ");
@@ -293,7 +293,7 @@ export default {
     // timeline, its moment on the transcript's minimap (moving the OS's
     // pointer is Linux-only, so far: hover needs a real pointer).
     if (process.platform !== "linux" || os.unavailable()) {
-      app.log(`hover marks not checked: ${os.unavailable() ?? "the OS pointer moves on Linux only, so far"}`);
+      leftOut(`the hover marks: ${os.unavailable() ?? "the OS pointer moves on Linux only, so far"}`);
       return;
     }
     await app.pause();

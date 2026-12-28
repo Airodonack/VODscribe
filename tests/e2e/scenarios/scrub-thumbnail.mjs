@@ -330,12 +330,14 @@ export default {
     ctx.log(`played from 4.5 s to ${status.shown?.toFixed(3)} s: decoders started ${before}, then ${after}`);
     if (after !== before) throw new Error(`play where the pointer rested started ${after - before} new decoder(s)`);
     if (!(status.shown >= 4.5 - 1e-6)) throw new Error(`the picture is at ${status.shown}, not from 4.5 s on`);
-    if (!os.unavailable()) {
+    const unseen = os.unavailable();
+    if (unseen) ctx.leftOut(`the picture on the screen: ${unseen}`);
+    else {
       let png;
       try {
         png = os.screenshot();
       } catch (e) {
-        ctx.log(`no screenshot here: ${e.message.split("\n")[0]}`);
+        ctx.leftOut(`the picture on the screen: no screenshot here (${e.message.split("\n")[0]})`);
       }
       if (png) {
         // Paused where it got to: magenta from 4.5 s, cyan if it ran past 5 s first.

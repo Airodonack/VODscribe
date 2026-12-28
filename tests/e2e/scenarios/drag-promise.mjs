@@ -649,7 +649,7 @@ exec '${real}' "$@"
       // its name, and keeps the clip as a pill, which once made drags there.
       const noTaker = noFinishedOnly();
       if (noTaker) {
-        ctx.log(`no app that takes finished files only to drop on: ${noTaker}`);
+        ctx.leftOut(`the drop on an app that takes finished files only: ${noTaker}`);
         return;
       }
       await nautilus.close();

@@ -1051,7 +1051,7 @@ export default {
         return { top: body.scrollTop, room: body.scrollHeight - body.clientHeight };`,
         BODY,
       );
-      if (scrolled.top < 40) ctx.log(`the transcript has ${scrolled.room} px to scroll: its place isn't checked`);
+      if (scrolled.top < 40) ctx.leftOut(`the transcript's place kept: it has ${scrolled.room} px to scroll`);
       await app.click(`${SWITCH} #tab-annotations`);
       await settledLook("the pane in the transcript's place, under the heading", {
         ...plain,

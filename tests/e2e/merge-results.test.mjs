@@ -39,6 +39,24 @@ test("a skipped scenario isn't counted as passed, and is named with why", () => 
   assert.ok(lines.includes("  skip drag-out [mac-1]: needs Accessibility"));
 });
 
+test("a pass with steps left out is counted apart, and says which", () => {
+  const leftOut = ["the drop: no GTK 3", "the portal: none"];
+  const { lines, ok } = summarize([
+    {
+      label: "linux-1",
+      results: [
+        { name: "a", ok: true, seconds: 5 },
+        { name: "part", ok: true, seconds: 7, leftOut },
+        { name: "late", ok: true, seconds: 9, flaky: true, firstError: "late", leftOut: ["the portal: none"] },
+      ],
+    },
+  ]);
+  assert.equal(ok, true);
+  assert.match(lines[0], /^e2e: 1 of 3 passed, 1 flaky, 1 in part, in 1 shard$/);
+  assert.ok(lines.includes("  part part [linux-1] (7 s): left out: the drop: no GTK 3; the portal: none"));
+  assert.ok(lines.includes("  flaky late [linux-1] (9 s): failed first: late; left out: the portal: none"));
+});
+
 test("a missing shard fails the run, and so does none at all", () => {
   assert.equal(summarize([{ label: "s", results: [ok("one")] }], 2).ok, false);
   assert.equal(summarize([], 0).ok, false);

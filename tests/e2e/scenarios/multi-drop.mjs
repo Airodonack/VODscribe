@@ -320,7 +320,7 @@ export default {
     // Two of the edit's pills dragged out of the window with the system's
     // mouse: one drag with both files (seen as they come back over it).
     const why = os.unavailable({ linuxOnly: "drags" });
-    if (why) ctx.log(`no drag out of the window: ${why}`);
+    if (why) ctx.leftOut(`two pills dragged out of the window: ${why}`);
     else await dragOutBoth();
     async function dragOutBoth() {
       const ready = await until(

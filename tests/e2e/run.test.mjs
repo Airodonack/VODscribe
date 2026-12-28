@@ -104,6 +104,34 @@ describe("the runner", { skip: process.platform !== "linux" }, () => {
     );
   });
 
+  test("a scenario that leaves steps out goes on, and passes in part", () => {
+    const { code, said, results } = run(
+      {
+        part: `ctx.leftOut("the drop: no GTK 3"); ctx.leftOut("the portal: none");`,
+        // Retried, it's counted once: as flaky.
+        retried: `if (!fake.again) { fake.again = true; throw new Error("the drop came late"); }
+          ctx.leftOut("the portal: none");`,
+        skips: `ctx.leftOut("the drop: no GTK 3"); ctx.skip("not here");`,
+        whole: "",
+      },
+      { ledger: { retried: { on: "linux", says: "the drop came late", why: "a test's" } } },
+    );
+    assert.equal(code, 0, said);
+    assert.deepEqual(
+      results.map((r) => [r.name, r.ok, r.flaky, r.leftOut]),
+      [
+        ["part", true, undefined, ["the drop: no GTK 3", "the portal: none"]],
+        ["retried", true, true, ["the portal: none"]],
+        ["skips", true, undefined, ["the drop: no GTK 3"]],
+        ["whole", true, undefined, undefined],
+      ],
+    );
+    assert.match(said, /^e2e: \d of 4 passed, 1 flaky, (?:\d skipped, )?1 in part$/m);
+    assert.match(said, /^ {2}part part \(\d+ s\): left out: the drop: no GTK 3; the portal: none$/m);
+    assert.match(said, /^ {2}flaky retried \(\d+ s\): failed first: the drop came late; left out: the portal: none$/m);
+    assert.match(said, /^ {2}ok {3}whole \(\d+ s\)$/m);
+  });
+
   test("an app that had to be killed fails its scenario, whatever that checked", () => {
     const hung = "the app (pid 7) still ran 5 s after its session closed: killed";
     const { code, said, results } = run({
