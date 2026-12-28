@@ -4,6 +4,7 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -143,7 +144,7 @@ setInterval(() => {}, 1000);
 // process's exit can: its first thread then reads as a zombie while another
 // still runs and holds its lock (python's, for a thread of its own to end).
 const FAKE_APP_THREADS = `
-import ctypes, os, platform, signal, socket, sys, threading, time
+import ctypes, os, platform, signal, socket, subprocess, sys, threading, time
 lock = socket.socket()
 lock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 lock.bind(("127.0.0.1", int(os.environ["FAKE_LOCK"])))
@@ -152,7 +153,17 @@ print("ready", flush=True)
 def last():
     time.sleep(1.5)
     os._exit(0)
+def held():
+    # As an fsync on a busy disk holds it: a thread waiting on vfork's child is
+    # in the same state (D), and the child waits 7 s for the other end of a pipe.
+    fifo = os.environ["FAKE_LINGER_FILE"] + ".fifo"
+    os.mkfifo(fifo)
+    subprocess.Popen(["sh", "-c", 'sleep 7; exec 3<> "$0"; sleep 1; rm "$0"', fifo])
+    os.posix_spawn("/bin/true", ["true"], os.environ, file_actions=[(os.POSIX_SPAWN_OPEN, 0, fifo, os.O_RDONLY, 0)])
+    os._exit(0)
 def quit(*_):
+    if open(os.environ["FAKE_LINGER_FILE"]).read() == "disk":
+        held()
     threading.Thread(target=last).start()
     # The first thread ends alone (the exit system call, not exit_group).
     ctypes.CDLL(None).syscall(60 if platform.machine() == "x86_64" else 93, 0)
@@ -179,6 +190,9 @@ const freePort = () =>
     });
   });
 
+/** What a close says of an app that had to be killed. */
+const killedAfter = (pid, what) => new RegExp(`^the app \\(pid ${pid}\\) still ran \\d+ s after ${what}: killed$`);
+
 describe("sessions against a stand-in tauri-driver", { skip: process.platform !== "linux" }, () => {
   /** @type {string} */ let dir;
   /** @type {string} */ let app;
@@ -204,6 +218,8 @@ describe("sessions against a stand-in tauri-driver", { skip: process.platform !=
       FAKE_INSPECTOR_FILE: path.join(dir, "inspector"),
       FAKE_LOCK: String(await freePort()),
       E2E_DRIVER_PORT: String(await freePort()),
+      // (Not the desktop's bus, which a person's own VODscribe may be on.)
+      DBUS_SESSION_BUS_ADDRESS: "",
     });
   });
   after(async () => {
@@ -272,11 +288,91 @@ describe("sessions against a stand-in tauri-driver", { skip: process.platform !=
           throw new Error("no room for its threads");
         },
       });
-      assert.equal(end, `the app (pid ${one.proc.pid}) still ran 5 s after its session closed: killed`);
+      assert.match(end, killedAfter(one.proc.pid, "its session closed"));
       assert.deepEqual(seen, [[one.proc.pid, true]]);
       assert.equal(running(one.proc.pid), false, "the app still runs after close()");
     } finally {
       writeFileSync(path.join(dir, "linger"), "0");
+    }
+  });
+
+  test("an app the disk holds as it quits isn't killed for it, and the next waits for it", async (t) => {
+    const python = ["/usr/bin/python3", "/usr/local/bin/python3"].find((p) => existsSync(p));
+    if (!python) return t.skip("no python3");
+    const threaded = path.join(dir, "python");
+    symlinkSync(python, threaded);
+    writeFileSync(path.join(dir, "linger"), "disk");
+    try {
+      const one = await webdriver(threaded);
+      const hung = [];
+      assert.equal(await one.close({ hung: (pid) => hung.push(pid) }), null);
+      assert.deepEqual(hung, []);
+      const took = one.proc.exitedAt - one.proc.closedAt;
+      assert.ok(took > 7000, `gone after ${took} ms`);
+      const two = await webdriver(app);
+      assert.ok(running(two.proc.pid));
+      writeFileSync(path.join(dir, "linger"), "0");
+      await two.close();
+    } finally {
+      writeFileSync(path.join(dir, "linger"), "0");
+      rmSync(threaded, { force: true });
+    }
+  });
+
+  test("while the last app isn't gone, killed as it was, none starts, and the start says so", async (t) => {
+    const one = await webdriver(app, { goneMs: 500 });
+    writeFileSync(path.join(dir, "linger"), "never");
+    // As one the disk holds, it doesn't end though it's killed.
+    const { pid } = one.proc;
+    const { kill } = process;
+    const spared = t.mock.method(process, "kill", (to, signal) => to === pid || kill.call(process, to, signal));
+    try {
+      assert.match(await one.close(), killedAfter(pid, "its session closed"));
+      const said = await failedStart();
+      assert.match(said, new RegExp(`^no app started: the last session's \\(pid ${pid}\\) isn't gone \\d+ s after`));
+      assert.match(said, new RegExp(`^ +${pid} [SR] `, "m"));
+    } finally {
+      writeFileSync(path.join(dir, "linger"), "0");
+      spared.mock.restore();
+      process.kill(pid, "SIGKILL");
+    }
+    // Gone since: the next starts.
+    await (await webdriver(app)).close();
+  });
+
+  test("a start waits for the app's name to be off the bus, and says who has it if it stays", async () => {
+    const { PATH } = process.env;
+    // Its answers: the name taken, and by whom, till the file's gone.
+    const held = path.join(dir, "held");
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, "dbus-send"),
+      `#!/bin/sh
+echo "$*" >> "${path.join(dir, "asked")}"
+case "$*" in
+  *NameHasOwner*) [ -e "${held}" ] && echo "   boolean true" || echo "   boolean false" ;;
+  *GetConnectionUnixProcessID*) echo "   uint32 4711" ;;
+esac
+`,
+    );
+    chmodSync(path.join(bin, "dbus-send"), 0o755);
+    Object.assign(process.env, { PATH: `${bin}:${PATH}`, DBUS_SESSION_BUS_ADDRESS: "unix:path=/nowhere" });
+    writeFileSync(held, "");
+    try {
+      assert.match(await failedStart(), /^no app started: another has its name .*SingleInstance, pid 4711\)/);
+      setTimeout(() => rmSync(held), 1000);
+      const begun = Date.now();
+      const one = await webdriver(app);
+      assert.ok(Date.now() - begun >= 1000, "it started with the name still held");
+      await one.close();
+      assert.match(
+        readFileSync(path.join(dir, "asked"), "utf8"),
+        /NameHasOwner string:app\.vodscribe\.SingleInstance$/m,
+      );
+    } finally {
+      Object.assign(process.env, { PATH, DBUS_SESSION_BUS_ADDRESS: "" });
+      rmSync(held, { force: true });
     }
   });
 
@@ -530,7 +626,7 @@ describe("the end of an app driven through its own hook", { skip: process.platfo
     const one = await bridge(appThat("stays"), { quitMs: 500 });
     const hung = [];
     const end = await one.close({ hung: (pid) => hung.push(pid) });
-    assert.equal(end, `the app (pid ${one.proc.pid}) still ran 0.5 s after it was asked to quit: killed`);
+    assert.match(end, killedAfter(one.proc.pid, "it was asked to quit"));
     assert.deepEqual(hung, [one.proc.pid]);
     assert.equal(one.proc.exit, "signal SIGKILL");
   });

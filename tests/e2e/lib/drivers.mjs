@@ -31,7 +31,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { appPid, appPids, processesUnder } from "./memory.mjs";
-import { watchExit } from "./procs.mjs";
+import { alive, watchExit } from "./procs.mjs";
+import { formatThreads, threadsOf } from "./threads.mjs";
 
 const MINUTE = 60_000;
 
@@ -164,6 +165,78 @@ const EXIT_WAIT = 5000;
  * at once (often before it can be seen), and the session never comes.
  */
 const HANDOVER_WAIT = 5000;
+/** How long a killed app, or one the disk holds, may take to be gone. */
+const GONE_WAIT = 2 * MINUTE;
+/** The name the app has on the session's bus while it runs (Linux): a copy started meanwhile hands over to it. */
+const BUS_NAME = "app.vodscribe.SingleInstance";
+
+/** The last session's app (its driver's `proc`) if it wasn't gone when that closed, or null. */
+let leaving = null;
+
+/**
+ * Whether the app of `proc` is gone, every thread of it, within `ms`. While
+ * the disk holds one (Linux's state D: an fsync, which on a busy disk takes
+ * many seconds) it can't end, even killed: that time isn't counted, up to
+ * GONE_WAIT in all.
+ */
+async function goneWithin(proc, ms) {
+  const asked = Date.now();
+  let left = ms;
+  let held = null;
+  while (proc.exitedAt === null) {
+    const from = Date.now();
+    if (left <= 0 || from - asked > GONE_WAIT) return false;
+    const onDisk = process.platform === "linux" && threadsOf(proc.pid).find((t) => t.state === "D");
+    if (onDisk) held = onDisk;
+    await sleep(100);
+    if (!onDisk) left -= Date.now() - from;
+  }
+  if (held && Date.now() - asked > EXIT_WAIT)
+    console.log(
+      `the app (pid ${proc.pid}) took ${seconds(asked)} s to be gone: the disk held it (${held.call ?? held.wchan})`,
+    );
+  return true;
+}
+
+const seconds = (since) => Math.round((Date.now() - since) / 1000);
+
+/** What the session's bus says to a question about BUS_NAME, or null: no bus, or nothing here to ask it with. */
+function busSays(question) {
+  // (Without its address dbus-send would start a bus of its own.)
+  if (process.platform !== "linux" || !process.env.DBUS_SESSION_BUS_ADDRESS) return null;
+  const to = ["--dest=org.freedesktop.DBus", "/org/freedesktop/DBus", `org.freedesktop.DBus.${question}`];
+  try {
+    return execFileSync("dbus-send", ["--session", "--print-reply=literal", ...to, `string:${BUS_NAME}`], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: EXIT_WAIT,
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Before an app starts: waits for the last one to be gone, and its name off
+ * the bus. Started sooner, the new one hands over to it, or dies as it goes
+ * ("failed to forward arguments to the running instance"), and that would
+ * read as the fault of the scenario it's started for. Throws, saying what's
+ * left of the last, if it doesn't go.
+ */
+async function lastGone() {
+  if (leaving && !(await goneWithin(leaving, EXIT_WAIT)))
+    throw new Error(
+      `no app started: the last session's (pid ${leaving.pid}) isn't gone ${seconds(leaving.closedAt)} s after ` +
+        `that closed; its threads:\n${formatThreads(threadsOf(leaving.pid))}`,
+    );
+  leaving = null;
+  await waitFor("the name", async () => busSays("NameHasOwner") !== "boolean true", EXIT_WAIT).catch(() => {
+    const pid = busSays("GetConnectionUnixProcessID")?.replace("uint32 ", "");
+    throw new Error(
+      `no app started: another has its name on the session's bus (${BUS_NAME}, pid ${pid ?? "unknown"}), and would be handed over to`,
+    );
+  });
+}
 
 /**
  * The apps (by pid) that said they couldn't listen where WebDriver reaches
@@ -269,37 +342,42 @@ function isApp(pid, exe) {
  * single-instance, so the new copy hands over to the old and quits, and the
  * session never comes (CI, 2026-10-25: every later scenario on the shard
  * waited 300 s for it). Waits for nothing, so that it can be done as this
- * process exits.
+ * process exits. Returns the pids killed.
  */
 function killUnder(driver) {
   // (Found through /proc: elsewhere, tauri-driver alone.) A tauri-driver that
   // died has none under it any more: its apps were handed to another parent,
   // so those its sessions found are ended by their pids.
-  for (const pid of process.platform === "linux" ? processesUnder(driver.pid) : []) {
+  const killed = (process.platform === "linux" ? processesUnder(driver.pid) : []).map(Number);
+  for (const pid of killed) {
     try {
-      process.kill(Number(pid), "SIGKILL");
+      process.kill(pid, "SIGKILL");
     } catch {}
   }
   for (const [pid, exe] of sessionApps) {
     if (!isApp(pid, exe)) continue;
     console.log(`tauri-driver: its app (pid ${pid}) outlived it: killed`);
+    killed.push(pid);
     try {
       process.kill(pid, "SIGKILL");
     } catch {}
   }
   sessionApps.clear();
+  return killed;
 }
 
 /** Ends tauri-driver with all it started. */
 async function stopTauriDriver() {
   const driver = tauriDriver;
   tauriDriver = null;
-  killUnder(driver);
+  const killed = killUnder(driver);
   if (driver.exitCode === null && driver.signalCode === null) {
     const ended = new Promise((resolve) => driver.once("exit", resolve));
     driver.kill("SIGKILL");
     await ended;
   }
+  // The apps too: one still going would take the next one's start. (Not gone by then, the next start says so.)
+  await waitFor("its apps gone", async () => !killed.some(alive), GONE_WAIT).catch(() => {});
 }
 
 /** Ends tauri-driver, if it runs, with whatever it started (as this process's exit does). */
@@ -313,8 +391,9 @@ export async function stopWebDriver() {
  * the app is known by its binary, `app`. `again` is set on the second
  * try after the first's app couldn't listen for WebDriver (inspectorRefused):
  * the new session gets a new port, and a second refusal fails the start.
+ * `goneMs` is how long the app has to be gone once killed, at the close.
  */
-export async function webdriver(app, { starts = app, again = false } = {}) {
+export async function webdriver(app, { starts = app, again = false, goneMs = GONE_WAIT } = {}) {
   // Another port for runs side by side on one computer: E2E_DRIVER_PORT.
   const port = Number(process.env.E2E_DRIVER_PORT ?? 4444);
   const base = `http://127.0.0.1:${port}`;
@@ -322,6 +401,7 @@ export async function webdriver(app, { starts = app, again = false } = {}) {
     console.log(`tauri-driver: started again (${spoiled ?? "it had ended"})`);
     await stopTauriDriver();
   }
+  await lastGone();
   if (!tauriDriver) {
     // One already there (a killed run's, or a person's own) would take this
     // run's sessions, and start the app in its environment: on another data
@@ -473,7 +553,7 @@ export async function webdriver(app, { starts = app, again = false } = {}) {
         } catch {}
       }
       await waitFor("the app killed", async () => ![...seen].some((pid) => isApp(pid, app)), EXIT_WAIT).catch(() => {});
-      return webdriver(app, { starts, again: true });
+      return webdriver(app, { starts, again: true, goneMs });
     }
     if (early.signal.aborted) throw new Error(early.signal.reason);
     if (!limit.aborted) throw e;
@@ -524,17 +604,16 @@ export async function webdriver(app, { starts = app, again = false } = {}) {
       // The driver answers before its app is gone: one still running takes
       // the next session's start (stopTauriDriver), so it's waited for. A lost
       // session can't end its app at all.
-      if (!lost) await waitFor("the app to exit", async () => proc.exitedAt !== null, EXIT_WAIT).catch(() => {});
-      if (proc.exitedAt === null) {
+      if (lost || !(await goneWithin(proc, EXIT_WAIT))) {
         if (!lost) {
-          end = `the app (pid ${proc.pid}) still ran ${EXIT_WAIT / 1000} s after its session closed: killed`;
+          end = `the app (pid ${proc.pid}) still ran ${seconds(proc.closedAt)} s after its session closed: killed`;
           console.log(end);
           keepHung(hung, proc.pid);
         }
         try {
           process.kill(proc.pid, "SIGKILL");
         } catch {}
-        await waitFor("the app killed", async () => proc.exitedAt !== null, EXIT_WAIT).catch(() => {});
+        if (!(await goneWithin(proc, goneMs))) leaving = proc;
       }
       sessionApps.delete(proc.pid);
       return end;
@@ -551,6 +630,7 @@ const STDERR_KEPT = 64 * 1024;
  * listen, `quitMs` how long to quit once asked, before it's killed.
  */
 export async function bridge(app, { listenMs = MINUTE, quitMs = 20_000 } = {}) {
+  await lastGone();
   const port = await freePort();
   const token = randomBytes(24).toString("hex");
   const base = `http://127.0.0.1:${port}`;
@@ -641,14 +721,13 @@ export async function bridge(app, { listenMs = MINUTE, quitMs = 20_000 } = {}) {
       // (Gone before it was asked, a crash earlier on or a quit of the scenario's own, has its end told too.)
       const early = exited !== null;
       await post("/quit").catch(() => {});
-      await waitFor("the app to quit", async () => exited !== null, quitMs).catch(() => {});
-      if (exited === null) {
-        const end = `the app (pid ${child.pid}) still ran ${quitMs / 1000} s after it was asked to quit: killed`;
+      if (!(await goneWithin(proc, quitMs))) {
+        const end = `the app (pid ${child.pid}) still ran ${seconds(proc.closedAt)} s after it was asked to quit: killed`;
         console.log(end);
         keepHung(hung, child.pid);
         child.kill("SIGKILL");
         // Till it's gone: it holds the data folder, and takes the next one's start.
-        await waitFor("the app killed", async () => exited !== null, EXIT_WAIT).catch(() => {});
+        if (!(await goneWithin(proc, GONE_WAIT))) leaving = proc;
         return end;
       }
       if (proc.exit === "code 0") return null;
