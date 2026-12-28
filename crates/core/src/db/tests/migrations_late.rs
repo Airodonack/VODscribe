@@ -1522,15 +1522,17 @@ mod each_released_library_opens_with_every_row_it_kept {
         let stone: Vec<_> = search("in:chat stone").into_iter().map(|h| h.author).collect();
         assert_eq!(stone, [Some("LoudLarry".into())]);
 
-        // Clips, with their ids and files; marks.
+        // Clips, with their ids, stretches and files; marks.
         let clips = |vod: &Vod| -> Vec<_> {
-            db.clips(vod.id).unwrap().into_iter().map(|c| (c.id, c.title, c.status, c.file_path)).collect()
+            let clips = db.clips(vod.id).unwrap().into_iter();
+            clips.map(|c| (c.id, c.title, (c.start, c.end), c.status, c.file_path)).collect()
         };
-        let clip =
-            |id: i64, title: &str| (id, title.into(), ClipStatus::Ready, Some(shown(&db.files().clip_file(id, "mp3"))));
-        assert_eq!(clips(&local), [clip(1, "Houston")]);
-        assert_eq!(clips(&youtube), [clip(2, "Welcome back"), clip(3, "The lamp")]);
-        assert_eq!(clips(&twitch), [clip(4, "Pelican skip")]);
+        let clip = |id: i64, title: &str, stretch: (f64, f64)| {
+            (id, title.into(), stretch, ClipStatus::Ready, Some(shown(&db.files().clip_file(id, "mp3"))))
+        };
+        assert_eq!(clips(&local), [clip(1, "Houston", (1.0, 3.0))]);
+        assert_eq!(clips(&youtube), [clip(2, "Welcome back", (0.0, 5.0)), clip(3, "The lamp", (32.0, 38.0))]);
+        assert_eq!(clips(&twitch), [clip(4, "Pelican skip", (7.0, 12.0))]);
         assert_eq!(clips(&kick), []);
         let marks = |vod: &Vod| -> Vec<_> {
             db.marks(vod.id).unwrap().into_iter().map(|m| (m.kind, m.start, m.text)).collect()
@@ -1545,14 +1547,27 @@ mod each_released_library_opens_with_every_row_it_kept {
         );
         assert_eq!(marks(&twitch), [("chapter".into(), 7.0, Some("The skip".into()))]);
 
-        // Edits with their pieces, a stretch struck taken out (V46), and the landing's group.
+        // Edits with their pieces, a stretch struck taken out (V46), and the
+        // landing's group and own chapter, where the release had groups.
         let edits = db.edits(crate::edits::tests::at_first()).unwrap();
         let edit = |title: &str| edits.iter().find(|e| e.title == title).unwrap().id;
         assert_eq!(edits.len(), 2);
         let landing = db.edit_pieces(edit("Landing highlights")).unwrap();
         let stream = db.edit_pieces(edit("Stream highlights")).unwrap();
         assert_eq!(landing.len(), pieces);
-        assert_eq!(landing.iter().filter(|p| p.group.is_some()).count(), pieces - 4);
+        let chapters: Vec<_> = db.clip_marks(edit("Landing highlights")).unwrap();
+        let chapters: Vec<_> = chapters.into_iter().map(|(_, m)| (m.vod_id, m.kind, m.at.seconds(), m.text)).collect();
+        if pieces > 4 {
+            let group = |p: &crate::edits::EditPiece| (p.group.clone().unwrap().title, p.vod_id, p.start, p.end);
+            assert_eq!(
+                landing[4..].iter().map(group).collect::<Vec<_>>(),
+                [("Houston, again".into(), local.id, 0.9, 1.6), ("Houston, again".into(), local.id, 1.8, 2.4)]
+            );
+            assert_eq!(chapters, [(local.id, "chapter".into(), 1.0, Some("Arrival".into()))]);
+        } else {
+            assert_eq!(chapters, []);
+        }
+        assert!(landing[..4].iter().all(|p| p.group.is_none()));
         let piece = |p: &crate::edits::EditPiece| (p.vod_id, p.title.clone(), p.start, p.end);
         assert_eq!(
             landing[..4].iter().map(piece).collect::<Vec<_>>(),
