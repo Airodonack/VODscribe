@@ -12,7 +12,7 @@
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 import { appLine } from "../lib/dump.mjs";
 import { landedTwice, longSpeech } from "../lib/fixtures.mjs";
 import { leftovers } from "../lib/procs.mjs";
@@ -68,9 +68,9 @@ export default {
       async () => {
         const vods = await app.invoke("list_vods");
         const [v, w] = [added, next].map((a) => vods.find((v) => v.id === a.id));
-        if (v?.status === "error") throw new Error(`after the restart it failed: ${v.error}`);
+        if (v?.status === "error") throw new Failed(`after the restart it failed: ${v.error}`);
         if (v?.status !== "done" && (w?.status === "transcribing" || w?.status === "done"))
-          throw new Error("after the restart the one asked after it went first");
+          throw new Failed("after the restart the one asked after it went first");
         return v?.status === "done" && v;
       },
       30 * MINUTE,

@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 import { dataDirs, keptVideo, libraryPath, recordVideo } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
@@ -138,9 +138,9 @@ export default {
       "the new VOD transcribed",
       async () => {
         const vod = (await app.invoke("list_vods")).find((v) => v.id === added.id);
-        if (!vod) throw new Error("the new VOD isn't listed");
+        if (!vod) throw new Failed("the new VOD isn't listed");
         if (vod.status === "paused" || vod.status === "error")
-          throw new Error(`the new VOD's transcription is ${vod.status}${vod.error ? `: ${vod.error}` : ""}`);
+          throw new Failed(`the new VOD's transcription is ${vod.status}${vod.error ? `: ${vod.error}` : ""}`);
         return vod.status === "done";
       },
       15 * MINUTE,

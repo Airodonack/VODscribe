@@ -29,7 +29,7 @@ import { copyFileSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 import { colours } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -142,7 +142,7 @@ export default {
       "two clips, made",
       async () => {
         const list = (await app.invoke("list_clips", { vodId: vod.id })).filter((c) => c.shown);
-        if (list.some((c) => c.status === "error")) throw new Error(`a clip failed: ${JSON.stringify(list)}`);
+        if (list.some((c) => c.status === "error")) throw new Failed(`a clip failed: ${JSON.stringify(list)}`);
         return list.length === 2 && list.every((c) => c.status === "ready") && list;
       },
       MINUTE,

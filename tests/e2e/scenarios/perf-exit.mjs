@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
-import { App, MINUTE, until } from "../lib/app.mjs";
+import { App, Failed, MINUTE, until } from "../lib/app.mjs";
 import { Measures, median } from "../lib/budgets.mjs";
 import { libraryPath, makeSiteVod } from "../lib/data.mjs";
 import { longSpeech, longVideo, minute, serveChat, TWITCH_VOD, videos } from "../lib/fixtures.mjs";
@@ -220,7 +220,7 @@ function states(dir) {
           "the transcription under way",
           async () => {
             const v = await listed(app, s.speech.id);
-            if (v.status === "done" || v.status === "error") throw new Error(`it's ${v.status}: make the file longer`);
+            if (v.status === "done" || v.status === "error") throw new Failed(`it's ${v.status}: make the file longer`);
             return v.status === "transcribing";
           },
           5 * MINUTE,

@@ -31,10 +31,19 @@ export const SAVED = MINUTE;
 export const CLICK_WAIT = 10_000;
 
 /**
+ * Thrown by a wait's check (`until`) when what it waits for can't come any
+ * more: the clip failed, the wrong one went first. The wait fails with it at
+ * once. Any other error a check throws only says what it saw, and is waited
+ * past, as a command that failed once is.
+ */
+export class Failed extends Error {}
+
+/**
  * Polls `check` until it returns something truthy, or fails after `timeout`
  * saying `what`; every half second, or `every` ms (a timed step's wait, for
- * a time not rounded up to the poll). A page gone for good (the driver's
- * SessionLost) fails it at once, with what it last saw.
+ * a time not rounded up to the poll). A check that throws `Failed` fails it
+ * at once, and so does a page gone for good (the driver's SessionLost), with
+ * what it last saw.
  */
 export async function until(what, check, timeout, { every = 500 } = {}) {
   const start = Date.now();
@@ -47,6 +56,7 @@ export async function until(what, check, timeout, { every = 500 } = {}) {
       last = await check();
       if (last) return last;
     } catch (e) {
+      if (e instanceof Failed) throw new Failed(`gave up waiting for ${what}: ${e.message}`);
       if (e instanceof SessionLost)
         throw new Error(`gave up waiting for ${what}: ${e.message} (last before: ${JSON.stringify(last)})`);
       last = e.message;
@@ -757,7 +767,7 @@ export class App {
         const error = await this.js(
           `return [...document.querySelectorAll(".error-text")].map((e) => e.textContent).join(" ")`,
         );
-        if (isUnplayable(error)) throw new Error(error);
+        if (isUnplayable(error)) throw new Failed(error);
         const now = await this.shownTime();
         return now >= from + 2 && now;
       },
@@ -851,7 +861,7 @@ export class App {
         "the clip's file",
         async () => {
           const [c] = await this.invoke("list_clips", { vodId });
-          if (c?.status === "error") throw new Error(`the clip failed: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`the clip failed: ${c.error}`);
           return c?.status === "ready" && c;
         },
         MINUTE,
@@ -893,7 +903,7 @@ export class App {
         "the transcription",
         async () => {
           const v = (await this.invoke("list_vods")).find((v) => v.id === id);
-          if (v.status === "error") throw new Error(`transcription failed: ${v.error}`);
+          if (v.status === "error") throw new Failed(`transcription failed: ${v.error}`);
           return v.status === "done" && v;
         },
         15 * MINUTE,

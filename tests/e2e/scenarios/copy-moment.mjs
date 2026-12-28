@@ -9,7 +9,7 @@
 // the app may only write; what's opened from the opener's command, which
 // goes no further (no browser opens).
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 
 const SITES = {
   youtube: "https://www.youtube.com/watch?v=noa29qsTc4g",
@@ -41,7 +41,7 @@ export default {
       `the ${SITE} VOD in the library`,
       async () => {
         const error = await app.js(`return document.querySelector(".add-error")?.textContent.trim() ?? ""`);
-        if (error) throw new Error(`adding it: ${error}`);
+        if (error) throw new Failed(`adding it: ${error}`);
         return (await app.invoke("list_vods")).find((v) => v.platform === SITE);
       },
       5 * MINUTE,

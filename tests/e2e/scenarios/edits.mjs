@@ -17,7 +17,7 @@ import { existsSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { MINUTE, TIMED_POLL, until } from "../lib/app.mjs";
+import { Failed, MINUTE, TIMED_POLL, until } from "../lib/app.mjs";
 import { libraryPath } from "../lib/data.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -798,7 +798,7 @@ export default {
       "the edit's clip, made",
       async () => {
         const [c, ...more] = await barClips();
-        if (c?.status === "error") throw new Error(`it failed: ${c.error}`);
+        if (c?.status === "error") throw new Failed(`it failed: ${c.error}`);
         if (more.length) throw new Error(`${more.length + 1} clips`);
         return c?.status === "ready" && existsSync(c.file_path ?? "") && c;
       },
@@ -882,7 +882,7 @@ export default {
         "the render",
         async () => {
           const [e] = await app.invoke("list_edits");
-          if (e?.status === "error") throw new Error(`the render failed: ${e.error}`);
+          if (e?.status === "error") throw new Failed(`the render failed: ${e.error}`);
           return e?.status === "ready" && e;
         },
         2 * MINUTE,
@@ -1086,7 +1086,7 @@ export default {
       "the second render",
       async () => {
         const [e] = await app.invoke("list_edits");
-        if (e?.status === "error") throw new Error(`the render failed: ${e.error}`);
+        if (e?.status === "error") throw new Failed(`the render failed: ${e.error}`);
         return e?.status === "ready" && existsSync(e.file_path) && statSync(e.file_path).ino !== renderedIno && e;
       },
       2 * MINUTE,
@@ -1162,7 +1162,7 @@ export default {
       "the edit rendered from what was kept",
       async () => {
         const [e] = await app.invoke("list_edits");
-        if (e?.status === "error") throw new Error(`the render failed: ${e.error}`);
+        if (e?.status === "error") throw new Failed(`the render failed: ${e.error}`);
         return e?.status === "ready" && e.current && existsSync(e.file_path) && e;
       },
       2 * MINUTE,
@@ -1238,7 +1238,7 @@ export default {
       "its VOD transcribed",
       async () => {
         const v = (await app.invoke("list_vods")).find((v) => v.id === readded[0].id);
-        if (v.status === "error") throw new Error(`transcription failed: ${v.error}`);
+        if (v.status === "error") throw new Failed(`transcription failed: ${v.error}`);
         return v.transcribed === "all";
       },
       10 * MINUTE,

@@ -7,7 +7,7 @@
 import path from "node:path";
 
 import { isUnplayable } from "../../../apps/desktop/src/lib/media.ts";
-import { MINUTE, SAVED, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 import { longSpeech } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -49,7 +49,7 @@ export default {
             error: [...document.querySelectorAll(".error-text")].map((e) => e.textContent).join(" "),
             playing: !!video && video.readyState >= 1 && video.currentTime > 0,
           };`);
-        if (isUnplayable(error)) throw new Error(error);
+        if (isUnplayable(error)) throw new Failed(error);
         return playing;
       },
       MINUTE,

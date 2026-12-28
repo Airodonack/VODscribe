@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 import { probeVideo, setFormat, setQuality } from "../lib/fileManager.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
@@ -58,7 +58,7 @@ export default {
           `the clip made as ${format} ${quality}`,
           async () => {
             const c = (await app.invoke("list_clips", { vodId: video.id })).find((c) => c.id === clip.id);
-            if (c?.status === "error") throw new Error(`the clip failed: ${c.error}`);
+            if (c?.status === "error") throw new Failed(`the clip failed: ${c.error}`);
             return c?.status === "ready" && c;
           },
           MINUTE,

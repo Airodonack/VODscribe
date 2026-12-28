@@ -26,7 +26,7 @@
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, SAVED, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 import { COLOURS, colourNamed, colours, GOP, LANDED, longGop } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -153,7 +153,7 @@ export default {
       "the video, with its picture",
       async () => {
         const [vod] = await app.invoke("list_vods");
-        if (vod?.status === "error") throw new Error(vod.error);
+        if (vod?.status === "error") throw new Failed(vod.error);
         return vod?.thumb && vod;
       },
       5 * MINUTE,
@@ -360,7 +360,7 @@ export default {
       "the long-GOP video, with its picture",
       async () => {
         const v = (await app.invoke("list_vods")).find((v) => v.source_path === gop);
-        if (v?.status === "error") throw new Error(v.error);
+        if (v?.status === "error") throw new Failed(v.error);
         return v?.thumb && v;
       },
       5 * MINUTE,

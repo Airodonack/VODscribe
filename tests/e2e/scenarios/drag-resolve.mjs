@@ -27,7 +27,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
-import { MINUTE, SAVED, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 import { dataDirs } from "../lib/data.mjs";
 import { noFinishedOnly, openFinishedOnly, probeVideo, setFormat, setQuality, windowsOf } from "../lib/fileManager.mjs";
 import { videos } from "../lib/fixtures.mjs";
@@ -68,7 +68,7 @@ export default {
         `the clip made as ${ext}`,
         async () => {
           const c = (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === made.id);
-          if (c?.status === "error") throw new Error(`the clip failed: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`the clip failed: ${c.error}`);
           return c?.status === "ready" && c.file_path?.endsWith(`.${ext}`) && c;
         },
         MINUTE,
@@ -256,7 +256,7 @@ exec '${real}' "$@"
         "the stretch's clip made again as MOV",
         async () => {
           const c = (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === stretch.id);
-          if (c?.status === "error") throw new Error(`the clip failed: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`the clip failed: ${c.error}`);
           return c?.status === "ready" && c.file_path?.endsWith(".mov") && c;
         },
         HELD * 1000 + MINUTE,
@@ -280,7 +280,7 @@ exec '${real}' "$@"
           `the edit rendered as ${ext}`,
           async () => {
             const e = (await app.invoke("list_edits")).find((e) => e.id === edit.id);
-            if (e?.status === "error") throw new Error(`the render failed: ${e.error}`);
+            if (e?.status === "error") throw new Failed(`the render failed: ${e.error}`);
             return e?.status === "ready" && e.file_path?.endsWith(`.${ext}`) && e;
           },
           2 * MINUTE,
@@ -354,7 +354,7 @@ exec '${real}' "$@"
         "the pill made again as H.265",
         async () => {
           const c = (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === made.id);
-          if (c?.status === "error") throw new Error(`the clip failed: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`the clip failed: ${c.error}`);
           return c?.status === "ready" && c.encoding?.codec === "h265" && c;
         },
         MINUTE,
@@ -389,7 +389,7 @@ exec '${real}' "$@"
           `the edit's clip made as H.265 ${quality}`,
           async () => {
             const c = (await app.invoke("edit_clips", { id: edit.id })).find((c) => c.id === barClip.id);
-            if (c?.status === "error") throw new Error(`the edit's clip failed: ${c.error}`);
+            if (c?.status === "error") throw new Failed(`the edit's clip failed: ${c.error}`);
             return c?.status === "ready" && c.encoding?.codec === "h265" && c.encoding.quality === quality && c;
           },
           MINUTE,
@@ -438,7 +438,7 @@ exec '${real}' "$@"
         "the edit rendered again as H.265 High",
         async () => {
           const e = (await app.invoke("list_edits")).find((e) => e.id === edit.id);
-          if (e?.status === "error") throw new Error(`the render failed: ${e.error}`);
+          if (e?.status === "error") throw new Failed(`the render failed: ${e.error}`);
           return e?.status === "ready" && e.encoding?.codec === "h265" && e.encoding.quality === "high" && e;
         },
         2 * MINUTE,

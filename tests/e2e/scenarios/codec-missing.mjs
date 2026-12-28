@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 import { dataDirs } from "../lib/data.mjs";
 import { setFormat } from "../lib/fileManager.mjs";
 import { videos } from "../lib/fixtures.mjs";
@@ -126,7 +126,7 @@ exec '${real}' "$@"
         "the clip failed",
         async () => {
           const c = (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === clip.id);
-          if (c?.status === "ready") throw new Error(`the clip was made as ${c.file_path}`);
+          if (c?.status === "ready") throw new Failed(`the clip was made as ${c.file_path}`);
           return c?.status === "error" && c;
         },
         MINUTE,

@@ -8,7 +8,7 @@
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 
 export default {
   name: "holes",
@@ -44,7 +44,7 @@ export default {
       "the edit rendered",
       async () => {
         const e = (await app.invoke("list_edits")).find((e) => e.id === edit.id);
-        if (e?.status === "error") throw new Error(`the render failed: ${e.error}`);
+        if (e?.status === "error") throw new Failed(`the render failed: ${e.error}`);
         return e?.status === "ready" && e;
       },
       MINUTE,

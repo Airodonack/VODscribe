@@ -15,7 +15,7 @@
 import { chmodSync, existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { MINUTE, until } from "./app.mjs";
+import { Failed, MINUTE, until } from "./app.mjs";
 import { dataDirs, putBackYtDlp } from "./data.mjs";
 import * as os from "./os.mjs";
 
@@ -104,7 +104,7 @@ export async function addByLink(app, link, platform, id, ms = MINUTE) {
     `${platform}'s VOD ${id} in the library`,
     async () => {
       const error = await app.js(`return document.querySelector(".add-error")?.textContent.trim() ?? ""`);
-      if (error) throw new Error(`adding ${link}: ${error}`);
+      if (error) throw new Failed(`adding ${link}: ${error}`);
       // Twitch's VOD ids come from yt-dlp as "v" and the number (platform.ts twitchNumber).
       const number = (v) => v.platform_id.replace(/^v(?=\d)/, "");
       return (await app.invoke("list_vods")).find((v) => v.platform === platform && number(v) === id);

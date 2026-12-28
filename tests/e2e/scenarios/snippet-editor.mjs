@@ -12,7 +12,7 @@
 
 import { existsSync } from "node:fs";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 
 export default {
   name: "snippet-editor",
@@ -81,7 +81,7 @@ export default {
         `the clip made again (${what})`,
         async () => {
           const [c] = await app.invoke("list_clips", { vodId: vod.id });
-          if (c?.status === "error") throw new Error(`it failed: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`it failed: ${c.error}`);
           return (
             c?.status === "ready" &&
             c.revision >= now &&
@@ -116,7 +116,7 @@ export default {
         `the clip made again (${what})`,
         async () => {
           const { edit } = await app.invoke("get_edit", { id: clip.id });
-          if (edit.status === "error") throw new Error(`it failed: ${edit.error}`);
+          if (edit.status === "error") throw new Failed(`it failed: ${edit.error}`);
           return edit.status === "ready" && edit.current && existsSync(edit.file_path ?? "") && edit;
         },
         MINUTE,
@@ -180,7 +180,7 @@ export default {
         if (pieces.length !== whole) throw new Error(`it came back with ${pieces.length} pieces, not ${whole}`);
         if (!marks.some((m) => m.kind === "chapter" && m.text === "The start"))
           throw new Error("it came back without its chapter");
-        if (c.status === "error") throw new Error(`it failed: ${c.error}`);
+        if (c.status === "error") throw new Failed(`it failed: ${c.error}`);
         return c.status === "ready" && existsSync(c.file_path ?? "") && c;
       },
       MINUTE,

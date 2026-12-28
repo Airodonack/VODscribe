@@ -20,7 +20,7 @@
 
 import path from "node:path";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 import { landedTwice, longSpeech } from "../lib/fixtures.mjs";
 
 /** `seconds` as the page writes a time (platform.ts formatTime). */
@@ -326,7 +326,7 @@ export default {
           `${start}-${end} transcribed`,
           async () => {
             const v = await now();
-            if (v.status === "error") throw new Error(`transcription failed: ${v.error}`);
+            if (v.status === "error") throw new Failed(`transcription failed: ${v.error}`);
             return v.status === "none" && v.transcribed === "some" && v;
           },
           10 * MINUTE,
@@ -485,7 +485,7 @@ export default {
       "0:00–2:00 transcribed",
       async () => {
         const v = await now();
-        if (v.status === "error") throw new Error(`transcription failed: ${v.error}`);
+        if (v.status === "error") throw new Failed(`transcription failed: ${v.error}`);
         return v.status === "none" && v;
       },
       10 * MINUTE,
@@ -552,7 +552,7 @@ export default {
         "all of it transcribed",
         async () => {
           const v = await now();
-          if (v.status === "error") throw new Error(`transcription failed: ${v.error}`);
+          if (v.status === "error") throw new Failed(`transcription failed: ${v.error}`);
           return v.status === "done" && v.transcribed === "all" && v;
         },
         10 * MINUTE,

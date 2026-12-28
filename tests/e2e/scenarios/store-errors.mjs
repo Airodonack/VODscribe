@@ -9,7 +9,7 @@
 // shows in full screen too.
 
 import { rmSync } from "node:fs";
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 
 export default {
   name: "store-errors",
@@ -38,7 +38,7 @@ export default {
       "the edit rendered",
       async () => {
         const e = (await app.invoke("list_edits")).find((e) => e.id === edit.id);
-        if (e?.status === "error") throw new Error(`it failed: ${e.error}`);
+        if (e?.status === "error") throw new Failed(`it failed: ${e.error}`);
         return e?.status === "ready" && e.file_path && e;
       },
       MINUTE,

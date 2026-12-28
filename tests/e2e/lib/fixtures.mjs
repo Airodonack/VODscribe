@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MINUTE, until } from "./app.mjs";
+import { Failed, MINUTE, until } from "./app.mjs";
 import { dataDirs, makeSiteVod } from "./data.mjs";
 import { distance } from "./os.mjs";
 
@@ -369,7 +369,7 @@ export async function fetchChat(app, ctx, id, fixture) {
     "the chat to be fetched",
     async () => {
       const v = (await app.invoke("list_vods")).find((v) => v.id === id);
-      if (v?.chat === "failed") throw new Error(`the chat fetch failed: ${v.chat_error}`);
+      if (v?.chat === "failed") throw new Failed(`the chat fetch failed: ${v.chat_error}`);
       return v?.chat === "done" && v;
     },
     2 * MINUTE,

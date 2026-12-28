@@ -50,7 +50,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 
 const sha = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const near = (a, b, slack = 0.05) => Math.abs(a - b) <= slack;
@@ -141,7 +141,7 @@ export default {
         what,
         async () => {
           const c = await find();
-          if (c?.status === "error") throw new Error(`${what}: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`${what}: ${c.error}`);
           return c?.status === "ready" && c;
         },
         MINUTE,

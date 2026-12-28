@@ -9,7 +9,7 @@
 // where it doesn't draw them itself (always on Kick; on YouTube and Twitch
 // unless the build takes their picture over: site-embed.mjs).
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 import * as os from "../lib/os.mjs";
 
 const SITES = [
@@ -144,7 +144,7 @@ export default {
             `${site}'s clip ${what}`,
             async () => {
               const c = (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === clip.id);
-              if (c?.status === "error") throw new Error(`its clip failed: ${c.error}`);
+              if (c?.status === "error") throw new Failed(`its clip failed: ${c.error}`);
               return c?.status === "ready" && c.start === clip.start && c.end === clip.end && c;
             },
             5 * MINUTE,

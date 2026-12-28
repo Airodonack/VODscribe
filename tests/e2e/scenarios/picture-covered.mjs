@@ -9,7 +9,7 @@
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 import { colourNamed, colours, NEAR } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -59,7 +59,7 @@ export default {
       "the edit's clip, made",
       async () => {
         const [c] = await app.invoke("edit_clips", { id: edit.id });
-        if (c?.status === "error") throw new Error(`it failed: ${c.error}`);
+        if (c?.status === "error") throw new Failed(`it failed: ${c.error}`);
         return c?.status === "ready" && c;
       },
       MINUTE,
