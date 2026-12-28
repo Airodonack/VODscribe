@@ -9,9 +9,9 @@
 // folders, one level down (what download-artifact makes of several artifacts).
 // The exit code is 1 when any scenario failed, when no results were found, or
 // when fewer shards reported than --expect: a shard that crashed before it
-// wrote results.json must not read as a pass. A skipped scenario fails nothing,
-// but is counted apart and named with why. When GITHUB_STEP_SUMMARY is set the
-// summary is added to the run's page too.
+// wrote results.json must not read as a pass, nor one that ran no scenario. A
+// skipped scenario fails nothing, but is counted apart and named with why. When
+// GITHUB_STEP_SUMMARY is set the summary is added to the run's page too.
 
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -61,6 +61,10 @@ export function summarize(shards, expect = 0) {
     else if (r.skipped) lines.push(`  skip ${r.name} [${r.shard}]: ${r.skipped}`);
   }
   let ok = failed.length === 0;
+  for (const s of shards.filter((s) => !s.results.length)) {
+    lines.push(`  FAIL ${s.label}: it ran no scenario`);
+    ok = false;
+  }
   if (!shards.length) {
     lines.push("  FAIL no results.json found: no shard reported");
     ok = false;
@@ -82,6 +86,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.error("usage: node tests/e2e/merge-results.mjs [--expect N] <results.json | folder>...");
     process.exit(2);
   }
+  // Read as no number, it would take any one shard for all of them.
+  if (!/^\d+$/.test(values.expect)) throw new Error(`--expect ${values.expect}: how many shards, a whole number`);
   const shards = findResults(positionals).map(({ label, file }) => ({
     label,
     results: JSON.parse(readFileSync(file, "utf8")),
