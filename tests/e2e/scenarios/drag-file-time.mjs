@@ -20,7 +20,7 @@ import { existsSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, resizeInner, until } from "../lib/app.mjs";
+import { MINUTE, resizeInner, SAVED, until } from "../lib/app.mjs";
 import { clipsDir, dataDirs } from "../lib/data.mjs";
 import {
   clearDropped,
@@ -233,7 +233,7 @@ export default {
             await until("the cut, selected", () => app.js(`return !!document.querySelector(".cut.selected")`), 10_000);
             await app.key("Escape");
           }
-          const [cut] = await until("the cut", () => app.invoke("list_marks", { vodId: vod.id }), 10_000);
+          const [cut] = await until("the cut", () => app.invoke("list_marks", { vodId: vod.id }), SAVED);
           const half = cut.start;
           // The first half, carried from the timeline: Clip pressed and dragged.
           await scrubTo(0, false);

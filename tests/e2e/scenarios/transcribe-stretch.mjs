@@ -20,7 +20,7 @@
 
 import path from "node:path";
 
-import { Failed, MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 import { landedTwice, longSpeech } from "../lib/fixtures.mjs";
 
 /** `seconds` as the page writes a time (platform.ts formatTime). */
@@ -276,7 +276,7 @@ export default {
       await app.key("Escape");
       await until("the cut let go", () => app.js(`return !document.querySelector(".cut.selected")`), 10_000);
     }
-    await until("two cuts", async () => (await cutCount()) === 2, 10_000);
+    await until("two cuts", async () => (await cutCount()) === 2, SAVED);
     await app.js(
       `const mac = /Mac/.test(navigator.platform);
        const bar = document.querySelector(".scrubber");
@@ -298,7 +298,7 @@ export default {
       10_000,
     );
     for (const s of [8, 3]) await cutAt(s);
-    await until("the cuts gone", async () => (await cutCount()) === 0, 10_000);
+    await until("the cuts gone", async () => (await cutCount()) === 0, SAVED);
     await app.js(
       `document.querySelector(arguments[0]).dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true, pointerId: 1, isPrimary: true }))`,
       CAPTIONS,
@@ -477,7 +477,7 @@ export default {
         );
         return requests.length && requests;
       },
-      10_000,
+      SAVED,
     );
     if (asked.start > EDGE || asked.end === null || Math.abs(asked.end - 120) > EDGE)
       throw new Error(`the row for 0:00–2:00 asked for ${JSON.stringify(asked)}`);
@@ -577,7 +577,7 @@ export default {
         if (asked.length === 1 && asked[0].start === 0 && asked[0].end === null) return asked[0];
         throw new Error(`asked for: ${JSON.stringify(asked)}`);
       },
-      10_000,
+      SAVED,
     );
     ctx.log(
       `the menu's first entry: the rest, then all of it again only once asked (request ${again.id}, 0 to the end)`,
@@ -598,7 +598,7 @@ export default {
     const asks = async () =>
       (await app.invoke("transcript_stretches", { vodId: other.id })).filter((s) => s.status !== "done");
     await app.key("t");
-    await until("the whole of it asked for", async () => (await asks()).length === 1, 10_000);
+    await until("the whole of it asked for", async () => (await asks()).length === 1, SAVED);
     await app.key("t");
     await new Promise((r) => setTimeout(r, 1000));
     const twiceT = await asks();

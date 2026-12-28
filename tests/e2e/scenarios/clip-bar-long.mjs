@@ -8,7 +8,7 @@
 // carried off. Last, the system's double-click on a pill not picked opens
 // it in the editor (the click that picks it moves nothing under the pointer).
 
-import { until } from "../lib/app.mjs";
+import { SAVED, until } from "../lib/app.mjs";
 import * as os from "../lib/os.mjs";
 
 /** Seven stretches of the landing, each a clip with words in its name, so the pills are wide. */
@@ -189,7 +189,7 @@ export default {
       const before = await clipsLeft();
       const x = await os.rectOf(app, `${pill} button[aria-label="Delete clip"]`);
       os.click(x.x + x.w / 2, x.y + x.h / 2, x.scale);
-      await until(`pill ${id} deleted`, async () => (await clipsLeft()) === before - 1, 10_000);
+      await until(`pill ${id} deleted`, async () => (await clipsLeft()) === before - 1, SAVED);
       ctx.log(`the system's mouse on pill ${id}: its name opened with F2, its × deleted it`);
     };
     if (why) ctx.leftOut(`the system's mouse on a pill: ${why}`);

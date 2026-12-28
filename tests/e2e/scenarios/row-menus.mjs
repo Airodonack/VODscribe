@@ -18,7 +18,7 @@ import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { dataDirs, libraryPath, makeSiteVod } from "../lib/data.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -270,7 +270,7 @@ export default {
     await until(
       "the paused VOD's row",
       async () => (await app.invoke("list_vods")).find((v) => v.id === vod.id)?.status === "paused",
-      10_000,
+      SAVED,
     );
     await until("its row", () => app.js(`return !!document.querySelector(arguments[0])`, vodRow), 10_000);
     if (await hasButton()) throw new Error("a paused download with no part file has Show in folder on its row");

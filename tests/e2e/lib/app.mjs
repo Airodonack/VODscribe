@@ -861,7 +861,7 @@ export class App {
         if (marks.length === 2) return marks;
         throw new Error(`cuts at ${JSON.stringify(marks.map((m) => m.start))}`);
       },
-      10_000,
+      SAVED,
     );
     const at = marks.map((m) => m.start).sort((a, b) => a - b);
     if (Math.abs(at[0] - 1) > 0.05 || Math.abs(at[1] - 3) > 0.05) throw new Error(`cuts at ${at}, not 1 and 3`);

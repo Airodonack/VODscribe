@@ -49,7 +49,7 @@ import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { Failed, MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 import * as os from "../lib/os.mjs";
 
 /** A click's modifier that picks one: ⌘ on a Mac, Ctrl elsewhere (in the page). */
@@ -158,7 +158,7 @@ export default {
       await app.key("Escape");
       await until("the cut let go", () => app.js(`return !document.querySelector(".cut.selected")`), 10_000);
     }
-    await until("three cuts", async () => (await app.invoke("list_marks", { vodId: vod.id })).length === 3, 10_000);
+    await until("three cuts", async () => (await app.invoke("list_marks", { vodId: vod.id })).length === 3, SAVED);
 
     // Ctrl-click on the timeline at a time: the stretch there picked.
     const pickAt = (time, { shift = false } = {}) =>
@@ -380,9 +380,9 @@ export default {
     // Delete: both go; one undo, both are back.
     const shown = async () => (await app.invoke("list_clips", { vodId: vod.id })).filter((c) => c.shown);
     await app.key("Delete");
-    await until("both clips gone", async () => (await shown()).length === 0, 10_000);
+    await until("both clips gone", async () => (await shown()).length === 0, SAVED);
     await app.key("z", { cmd: true });
-    await until("both clips back, at one undo", async () => (await shown()).length === 2, 10_000);
+    await until("both clips back, at one undo", async () => (await shown()).length === 2, SAVED);
     // (The clips are back a moment before the undo's message is there: until
     // then it's the deletion's, "2 clips deleted".)
     const toast = () => app.js(`return document.querySelector(".toast .message")?.textContent ?? ""`);
@@ -462,7 +462,7 @@ export default {
       },
     );
     await app.key("Delete");
-    await until("the cut gone", async () => (await marks()) === 2, 10_000);
+    await until("the cut gone", async () => (await marks()) === 2, SAVED);
     if ((await shown()).length !== 2)
       throw new Error(`Delete on the cut took clips too: ${(await shown()).length} left`);
 
@@ -757,7 +757,7 @@ export default {
     });
     const askedBefore = await app.asked();
     await app.key("Delete");
-    await until("the cut gone", async () => (await marks()) === 1, 10_000);
+    await until("the cut gone", async () => (await marks()) === 1, SAVED);
     const askedNow = await app.js(`return window.__e2e.asked.slice(arguments[0])`, askedBefore);
     if (askedNow.length) throw new Error(`Delete on the cut asked ${JSON.stringify(askedNow)}`);
     if (!(await app.invoke("list_vods")).some((v) => v.id === vod.id))
@@ -819,10 +819,10 @@ export default {
     const edit = await until(
       "the new edit",
       async () => (await app.invoke("list_edits")).find((e) => !editsBefore.has(e.id)),
-      15_000,
+      SAVED,
     );
     const pieces = async () => (await app.invoke("get_edit", { id: edit.id })).pieces.map((p) => Math.round(p.start));
-    await until("both in the edit, in the order picked", async () => (await pieces()).join() === "2,1", 15_000).catch(
+    await until("both in the edit, in the order picked", async () => (await pieces()).join() === "2,1", SAVED).catch(
       async (e) => {
         throw new Error(`${e.message}: the edit has ${JSON.stringify(await pieces())}`);
       },

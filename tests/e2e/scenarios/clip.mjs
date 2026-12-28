@@ -10,7 +10,7 @@
 
 import { existsSync, rmSync, statSync } from "node:fs";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 
 export default {
   name: "clip",
@@ -89,7 +89,7 @@ export default {
     await until(
       "the clip gone with its file",
       async () => (await app.invoke("list_clips", { vodId: done.id })).length === 0,
-      10_000,
+      SAVED,
     );
     await until("its pill gone", () => app.js(`return !document.querySelector(".chip")`), 10_000);
     app.log("its file deleted outside the app: the pill went");
@@ -102,7 +102,7 @@ export default {
     await madeAt(1, 3);
     if ((await chapters()) !== 1) throw new Error("undoing the file's deletion took the chapter away too");
     await undo();
-    await until("the chapter undone", async () => (await chapters()) === 0, 10_000);
+    await until("the chapter undone", async () => (await chapters()) === 0, SAVED);
     if ((await app.invoke("list_clips", { vodId: done.id })).length !== 1)
       throw new Error("undoing the chapter changed the clip bar too");
     app.log("undone: the file's deletion (the clip made again), then the chapter, one at a time");

@@ -4,7 +4,7 @@
 
 import path from "node:path";
 
-import { until } from "../lib/app.mjs";
+import { SAVED, until } from "../lib/app.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
 const mac = process.platform === "darwin";
@@ -119,7 +119,7 @@ export default {
     await until(
       "the second VOD gone",
       async () => !(await app.invoke("list_vods")).some((v) => v.id === second.id),
-      30_000,
+      SAVED,
     );
     await (mac ? press("[", { metaKey: true }) : press("ArrowLeft", { altKey: true }));
     await until("back to the first VOD", async () => (await open()) === first.id, 10_000);

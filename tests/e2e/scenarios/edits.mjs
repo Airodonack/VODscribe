@@ -17,7 +17,7 @@ import { existsSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { Failed, MINUTE, TIMED_POLL, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, TIMED_POLL, until } from "../lib/app.mjs";
 import { libraryPath } from "../lib/data.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -117,7 +117,7 @@ export default {
         const edits = await app.invoke("list_edits");
         return edits.length === 1 && edits;
       },
-      10_000,
+      SAVED,
     );
     ctx.log(`made "${made.title}"`);
 
@@ -151,7 +151,7 @@ export default {
     await app.js(`document.querySelector(arguments[0]).focus()`, title);
     await app.type(title, NAME);
     await app.blur(title);
-    await until("the new name", async () => (await app.invoke("list_edits"))[0]?.title === NAME, 10_000);
+    await until("the new name", async () => (await app.invoke("list_edits"))[0]?.title === NAME, SAVED);
     await until(
       "the row's new name",
       () => app.js(`return document.querySelector('.vod.edit[data-key="-${made.id}"] .title')?.textContent.trim()`),
@@ -227,7 +227,7 @@ export default {
         const list = await editCuts();
         return list.length === 1 && Math.abs(list[0].start - 1) < 0.05 && list;
       },
-      10_000,
+      SAVED,
     );
     if (pieces(await edit()).length !== 1) throw new Error("B split the piece, not put a cut");
     await until(
@@ -253,25 +253,25 @@ export default {
     await until(
       "the stretch after the cut taken out",
       async () => Math.abs((await lengthNow()) - 1) < 0.05 && (await editCuts()).length === 0,
-      10_000,
+      SAVED,
     );
     if (pieces(await edit()).length !== 1) throw new Error("Delete after a cut removed the piece");
     await app.key("z", { cmd: true });
     await until(
       "the stretch and its cut back",
       async () => Math.abs((await lengthNow()) - 2) < 0.05 && (await editCuts()).length === 1,
-      10_000,
+      SAVED,
     );
     await app.toStart();
     await app.key("ArrowRight", { shift: true });
     await until("1 s in again", async () => (await app.shownTime()) === 1, 10_000);
     await app.key("b");
-    await until("the cut taken away", async () => (await editCuts()).length === 0, 10_000);
+    await until("the cut taken away", async () => (await editCuts()).length === 0, SAVED);
     ctx.log("a cut on the edit: put, made a real split by a delete, undone, taken away");
     // Two pieces, for what follows: the piece split where the cut was.
     const one = pieces(await edit())[0];
     await app.invoke("split_piece", { id: one.id, at: one.start + 1 });
-    await until("two pieces", async () => pieces(await edit()).length === 2, 10_000);
+    await until("two pieces", async () => pieces(await edit()).length === 2, SAVED);
     // Made behind the page's back: opened again, it shows them.
     await app.click(`.vod[data-key="${vod.id}"] button.main`);
     await until(
@@ -418,15 +418,11 @@ export default {
         if (now[0] === before[1] && now[1] === before[0]) return true;
         throw new Error(`pieces ${JSON.stringify(now)}, were ${JSON.stringify(before)}`);
       },
-      10_000,
+      SAVED,
     );
     await until("the playhead with it, at 0 s", async () => (await app.shownTime()) === 0, 10_000);
     await move("ArrowRight");
-    await until(
-      "the pieces as they were",
-      async () => JSON.stringify(await order()) === JSON.stringify(before),
-      10_000,
-    );
+    await until("the pieces as they were", async () => JSON.stringify(await order()) === JSON.stringify(before), SAVED);
     await until("the playhead back at 1 s", async () => (await app.shownTime()) === 1, 10_000);
 
     // A piece's end dragged: a dashed guide down the waveform where the
@@ -521,7 +517,7 @@ export default {
     await until(
       "the line taken out",
       async () => (await lengthNow()) < played - 0.01 && (await lineCount()) < lines,
-      10_000,
+      SAVED,
     );
     const shorter = await until(
       "the timeline shorter",
@@ -532,7 +528,7 @@ export default {
     await until(
       "the line back",
       async () => Math.abs((await lengthNow()) - played) < 0.01 && (await lineCount()) === lines,
-      10_000,
+      SAVED,
     );
     await until(
       "the timeline showing all of the edit again",
@@ -572,7 +568,7 @@ export default {
         if (m?.kind === "chapter" && m.text === "Touchdown" && Math.abs(m.start - 1) < 0.05 && !more.length) return m;
         throw new Error(`marks: ${JSON.stringify([m, ...more])}`);
       },
-      10_000,
+      SAVED,
     );
     await until(
       "the chapter in the lane and over the transcript",
@@ -627,7 +623,7 @@ export default {
         if (length < playedThen - 0.01) return true;
         throw new Error(`the edit still plays ${length} s`);
       },
-      10_000,
+      SAVED,
     );
     // The toast's Undo brings the line back and then offers Redo, which takes
     // it out again (undo.ts, as Ctrl+Z's toast does); Ctrl+Z then brings it back.
@@ -648,9 +644,9 @@ export default {
         throw new Error(`${e.message}: the toast says "${says}"`);
       });
     await toastButton("Undo");
-    await until("the line back from the toast", async () => Math.abs((await lengthNow()) - playedThen) < 0.01, 10_000);
+    await until("the line back from the toast", async () => Math.abs((await lengthNow()) - playedThen) < 0.01, SAVED);
     await toastButton("Redo");
-    await until("the line out again from the toast", async () => (await lengthNow()) < playedThen - 0.01, 10_000);
+    await until("the line out again from the toast", async () => (await lengthNow()) < playedThen - 0.01, SAVED);
     await app.key("z", { cmd: true });
     await until(
       "the line back",
@@ -659,7 +655,7 @@ export default {
         if (Math.abs(length - playedThen) < 0.01 && count === linesThen) return true;
         throw new Error(`${length} s of ${playedThen} s, ${count} lines of ${linesThen}`);
       },
-      10_000,
+      SAVED,
     );
     ctx.log("a chapter selected, then a line: Delete took the line, the chapter stayed; the toast's Undo, then Redo");
 
@@ -734,7 +730,7 @@ export default {
           const [m] = await editMarks();
           return step === "its title undone" ? m && !m.text : !m;
         },
-        10_000,
+        SAVED,
       );
     }
     await until(
@@ -782,7 +778,7 @@ export default {
     await until(
       "the piece in the other edit",
       async () => (await app.invoke("get_edit", { id: other.id })).pieces.length >= 2,
-      10_000,
+      SAVED,
     );
     await app.invoke("delete_edit", { id: other.id });
     ctx.log("the edit's picture held: its piece carried onto another edit's row, in there");
@@ -846,7 +842,7 @@ export default {
     ctx.log(`the edit's clip double-clicked: open as a clip under "${crumb}", not listed; back to the edit, picked`);
     const undoKey = (shift) => app.key("z", { cmd: true, shift });
     await undoKey(false);
-    await until("the clip taken off", async () => (await barClips()).length === 0, 10_000);
+    await until("the clip taken off", async () => (await barClips()).length === 0, SAVED);
     await undoKey(true);
     const back = await until(
       "the clip back, made again",
@@ -861,7 +857,7 @@ export default {
     // window, the clip has left the bar; Ctrl+Z brings it back, made again.
     rmSync(back.file_path);
     await app.js(`window.dispatchEvent(new Event("focus"))`);
-    await until("the clip gone with its file", async () => (await barClips()).length === 0, 10_000);
+    await until("the clip gone with its file", async () => (await barClips()).length === 0, SAVED);
     await undoKey(false);
     const barKept = await until(
       "the clip back after its file went",
@@ -910,9 +906,9 @@ export default {
     await new Promise((r) => setTimeout(r, 500));
     if (!(await app.invoke("list_edits"))[0].current) throw new Error("a highlight made the render out of date");
     const later = await app.invoke("add_edit_mark", { editId: made.id, time: 1.5, kind: "chapter", text: "Later" });
-    await until("a chapter making it out of date", async () => !(await app.invoke("list_edits"))[0].current, 10_000);
+    await until("a chapter making it out of date", async () => !(await app.invoke("list_edits"))[0].current, SAVED);
     await app.invoke("delete_mark", { id: later.id });
-    await until("current again with the chapter gone", async () => (await app.invoke("list_edits"))[0].current, 10_000);
+    await until("current again with the chapter gone", async () => (await app.invoke("list_edits"))[0].current, SAVED);
 
     // A chapter put on with its key, then moved a frame: the edit's row says
     // it's changed since rendered, and its transcript, which reads the edit
@@ -1063,7 +1059,7 @@ export default {
         if (at > putAt + 0.005 && at < putAt + 0.1) return at;
         throw new Error(`it's at ${at} s, was at ${putAt} s`);
       },
-      10_000,
+      SAVED,
     );
     if (!(await asItWas("a chapter moved", heard)).focused)
       throw new Error("a chapter moved: the Chat button lost the focus");
@@ -1080,7 +1076,7 @@ export default {
     // writes a file of its own; its title is the name it's handed out by).
     const renderedIno = statSync(rendered.file_path).ino;
     await app.invoke("rename_edit", { id: made.id, title: `${NAME} 2` });
-    await until("the rename", async () => (await app.invoke("list_edits"))[0]?.title === `${NAME} 2`, 10_000);
+    await until("the rename", async () => (await app.invoke("list_edits"))[0]?.title === `${NAME} 2`, SAVED);
     await app.invoke("render_edit_now", { id: made.id });
     const again = await until(
       "the second render",
@@ -1099,7 +1095,7 @@ export default {
       throw new Error(`rendered again as ${again.file_path}, and ${rendered.file_path} is still there`);
     });
     await app.invoke("rename_edit", { id: made.id, title: NAME });
-    await until("the name back", async () => (await app.invoke("list_edits"))[0]?.title === NAME, 10_000);
+    await until("the name back", async () => (await app.invoke("list_edits"))[0]?.title === NAME, SAVED);
     ctx.log(`renamed and rendered again: ${again.file_path}, a new file, the one before gone`);
 
     // A name being typed stays while the edit changes under it (a render's news).
@@ -1196,7 +1192,7 @@ export default {
     await app.click(`.vod.edit[data-key="-${kept.id}"] button[aria-label="Delete edit"]`);
     await until("the edit gone", async () => (await app.invoke("list_edits")).length === 0, MINUTE);
     if ((await app.asked()) !== asked + 1) throw new Error("deleting didn't ask first");
-    await until("its clip's file gone with it", () => !existsSync(onBar.file_path), 10_000);
+    await until("its clip's file gone with it", () => !existsSync(onBar.file_path), SAVED);
     const records = new DatabaseSync(libraryPath());
     const row = records.prepare("SELECT id FROM clips WHERE id = ?").get(onBar.id);
     records.close();

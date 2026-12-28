@@ -31,7 +31,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, resizeInner, until } from "../lib/app.mjs";
+import { MINUTE, resizeInner, SAVED, until } from "../lib/app.mjs";
 import { dataDirs } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
@@ -221,15 +221,33 @@ function waitForVideo(app, name) {
   );
 }
 
+/**
+ * VOD `id`, received, once its file is in `received`: it's added where it
+ * arrived, and its row told once it's in its place (`vods::add_local`).
+ */
+function keptIn(app, id, received) {
+  let at;
+  return until(
+    "the file received in its place",
+    async () => {
+      const vod = (await app.invoke("list_vods")).find((v) => v.id === id);
+      at = vod?.source_path ?? "";
+      return path.dirname(at).toLowerCase() === received.toLowerCase() && vod;
+    },
+    SAVED,
+  ).catch((e) => {
+    throw new Error(`it isn't kept in ${received}: ${at} (${e.message})`);
+  });
+}
+
 /** The video received kept in `received`, whole, with no job, part file or saved copy left. */
 async function receivedIntoLibrary(app, ctx, received) {
-  const vod = await waitForVideo(app, NAME);
-  ctx.log(`received as ${vod.source_path}`);
+  const { id } = await waitForVideo(app, NAME);
   await until(
     "the video received, open",
     () =>
       app.js(
-        `return !!document.querySelector('.vod.selected[data-key="${vod.id}"]') && !!document.querySelector("button.time")`,
+        `return !!document.querySelector('.vod.selected[data-key="${id}"]') && !!document.querySelector("button.time")`,
       ),
     30_000,
   ).catch(async (e) => {
@@ -237,8 +255,8 @@ async function receivedIntoLibrary(app, ctx, received) {
     throw e;
   });
   ctx.log("it opened once received");
-  if (!vod.source_path || path.dirname(vod.source_path).toLowerCase() !== received.toLowerCase())
-    throw new Error(`it isn't kept in ${received}: ${vod.source_path}`);
+  const vod = await keptIn(app, id, received);
+  ctx.log(`kept as ${vod.source_path}`);
   if (!existsSync(vod.source_path)) throw new Error(`${vod.source_path} isn't there`);
   // Named for its VOD (`Paths::source_received`), so a library moved finds it.
   if (path.basename(vod.source_path, path.extname(vod.source_path)) !== String(vod.id))
@@ -254,10 +272,10 @@ async function receivedIntoLibrary(app, ctx, received) {
   const kinds = await app.js(`return window.__kinds`);
   ctx.log(`jobs heard meanwhile: ${[...new Set(kinds)].join(", ") || "(none)"}`);
   if (!kinds.includes(`receive:${NAME}`)) throw new Error(`no "Receiving" job was listed: ${kinds.join(", ")}`);
-  await until("the job's gone", async () => (await app.invoke("list_jobs")).length === 0, 30_000);
+  await until("the job's gone", async () => (await app.invoke("list_jobs")).length === 0, SAVED);
   // Part files, and (Linux) the hidden folder an archive manager saves into first.
   const leftovers = () => inReceived(received).filter((f) => f.endsWith(".part") || f.startsWith(".dragndrop-"));
-  await until("nothing left beside the video", () => leftovers().length === 0, 10_000).catch(() => {
+  await until("nothing left beside the video", () => leftovers().length === 0, SAVED).catch(() => {
     throw new Error(`left in ${received}: ${leftovers().join(", ")}`);
   });
 }
@@ -293,10 +311,9 @@ async function promiseAndFile(app, ctx, work, received) {
     offered(app, ctx);
     if (got.file.source_path !== plain)
       throw new Error(`the plain file isn't played where it is: ${got.file.source_path}`);
-    if (path.dirname(got.promised.source_path ?? "").toLowerCase() !== received.toLowerCase())
-      throw new Error(`the promise isn't received into ${received}: ${got.promised.source_path}`);
+    await keptIn(app, got.promised.id, received);
     ctx.log("a promise and a plain file dragged together: both came in");
-    await until("the job's gone", async () => (await app.invoke("list_jobs")).length === 0, 30_000);
+    await until("the job's gone", async () => (await app.invoke("list_jobs")).length === 0, SAVED);
   } finally {
     giver.close();
   }
@@ -341,12 +358,12 @@ async function failedReceive(app, ctx, work, received) {
     // Dismissed, as the harness takes an error left showing for a failure.
     await app.js(`document.querySelector(".toast .close").click()`);
     await until("the toast dismissed", async () => !(await app.toastSays()), 10_000);
-    await until("no job left", async () => (await app.invoke("list_jobs")).length === 0, 30_000);
+    await until("no job left", async () => (await app.invoke("list_jobs")).length === 0, SAVED);
     if ((await app.invoke("list_vods")).some((v) => v.title === path.parse(MISSING).name))
       throw new Error("a VOD was added for the file not received");
     const left = () =>
       inReceived(received).filter((f) => f.startsWith(".dragndrop-") || f.startsWith(path.parse(MISSING).name));
-    await until("nothing of it left", () => left().length === 0, 10_000).catch(() => {
+    await until("nothing of it left", () => left().length === 0, SAVED).catch(() => {
       throw new Error(`left in ${received}: ${left().join(", ")}`);
     });
   } finally {

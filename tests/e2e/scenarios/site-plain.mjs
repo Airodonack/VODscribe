@@ -14,7 +14,7 @@
 
 import path from "node:path";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { makeSiteVod } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
@@ -97,7 +97,7 @@ const keptAt = (app, value) =>
       if (kept === value) return true;
       throw new Error(`the volume kept is ${JSON.stringify(kept)}`);
     },
-    10_000,
+    SAVED,
   );
 
 export default {

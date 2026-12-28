@@ -12,7 +12,7 @@
 
 import { existsSync } from "node:fs";
 
-import { Failed, MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 
 export default {
   name: "snippet-editor",
@@ -63,7 +63,7 @@ export default {
         if (cut && Math.abs(cut.start - 1) > 0.05) throw new Error(`the cut is at ${cut.start} s, not 1 s`);
         return !!cut;
       },
-      10_000,
+      SAVED,
     );
     // The page has it too, or Delete takes out the whole piece.
     await until(
@@ -73,7 +73,7 @@ export default {
     );
     await app.key("Escape");
     await app.key("Delete");
-    await until("a second long", async () => Math.abs((await length()) - 1) < 0.05, 10_000);
+    await until("a second long", async () => Math.abs((await length()) - 1) < 0.05, SAVED);
     // Made again from the revision now (the cut was a change of its own, made too).
     const now = (await app.invoke("list_clips", { vodId: vod.id }))[0].revision;
     const made = (what) =>
@@ -96,7 +96,7 @@ export default {
     log(`shortened in the editor: made again, ${before} → ${split.file_path}`);
 
     await app.key("z", { cmd: true });
-    await until("two seconds again", async () => Math.abs((await length()) - 2) < 0.05, 10_000);
+    await until("two seconds again", async () => Math.abs((await length()) - 2) < 0.05, SAVED);
     const back = await until(
       "the clip made again after the undo",
       async () => {

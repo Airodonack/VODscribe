@@ -3,7 +3,7 @@
 // window's edge the same carry hands it to another app: drag-out.) A click,
 // pressed and let go in place, still clips as before (clip, export-whole).
 
-import { until } from "../lib/app.mjs";
+import { SAVED, until } from "../lib/app.mjs";
 
 export default {
   name: "clip-drag",
@@ -38,7 +38,7 @@ export default {
         if (c) return c;
         throw new Error(`clips: ${JSON.stringify(clips.map((c) => [c.start, c.end]))}`);
       },
-      30_000,
+      SAVED,
     );
     if (Math.abs(made.end - vod.duration) > 0.05 && made.end < 5) throw new Error(`the clip ends at ${made.end}`);
     const all = await app.invoke("list_clips", { vodId: vod.id });

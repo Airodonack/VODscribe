@@ -4,7 +4,7 @@
 // edit's source link then opens the VOD where its first piece starts, what
 // the edit plays of it lit.
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 
 const TOGGLE = `const mac = /Mac/.test(navigator.platform);
   const toggle = { ctrlKey: !mac, metaKey: mac };`;
@@ -71,7 +71,7 @@ export default {
         const view = made && (await app.invoke("get_edit", { id: made.id }));
         return view?.pieces.length === 2 && [made, view.pieces];
       },
-      10_000,
+      SAVED,
     );
     const spans = pieces.map((p) => `${Math.round(p.start)}-${Math.round(p.end)}`);
     if (spans.join() !== "2-3,0-1") throw new Error(`the edit has ${spans.join(", ")}, not 2-3, 0-1`);

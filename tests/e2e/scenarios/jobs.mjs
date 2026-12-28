@@ -19,7 +19,7 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { clipsDir, dataDirs, keptVideo, libraryPath, makeSiteVod } from "../lib/data.mjs";
 import { longVideo, TWITCH_VOD, videos } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
@@ -48,8 +48,8 @@ function partFiles() {
 /** How many chat messages the removed VOD has: enough that its erasure,
  *  a part of 1000 at a time, is still under way at the quit. */
 const MESSAGES = 120_000;
-/** Writing them takes no longer than this, ms (a second or two here; CI's runners are slower). */
-const WRITE_WITHIN = 30_000;
+/** Writing them takes no longer than this, ms (a few seconds here, but 40 with the disk busy; CI's runners are slower). */
+const WRITE_WITHIN = 2 * MINUTE;
 
 /**
  * Writes MESSAGES chat messages into the library for VOD `id`, with the app
@@ -213,7 +213,7 @@ export default {
         `clip-${c}`,
         `clip-${b}`,
       );
-    await until("the queue in the order dragged", async () => (await order()) === `${a}* ${c} ${b} ${d}`, 10_000).catch(
+    await until("the queue in the order dragged", async () => (await order()) === `${a}* ${c} ${b} ${d}`, SAVED).catch(
       async (e) => {
         throw new Error(`${e.message}: it's ${await order()}`);
       },
@@ -237,7 +237,7 @@ export default {
     if ((await moreSays()) !== null) throw new Error(`with all shown, the list still has "${await moreSays()}"`);
     await ctx.checkpoint("jobs-all");
     await app.click(`${LIST} [data-job="clip-${d}"] button.cancel`);
-    await until("the fourth out", async () => (await order()) === `${a}* ${c} ${b}`, 10_000).catch(async (e) => {
+    await until("the fourth out", async () => (await order()) === `${a}* ${c} ${b}`, SAVED).catch(async (e) => {
       throw new Error(`${e.message}: it's ${await order()}`);
     });
     await until("three shown", async () => (await rows()).length === 3, 10_000);
@@ -248,10 +248,10 @@ export default {
     // and the one dragged up is made next.
     const parts = partFiles();
     await app.click(`${LIST} [data-job="clip-${a}"] button.cancel`);
-    await until("the next one made", async () => (await order()).startsWith(`${c}* ${b}`), 30_000).catch(async (e) => {
+    await until("the next one made", async () => (await order()).startsWith(`${c}* ${b}`), SAVED).catch(async (e) => {
       throw new Error(`${e.message}: it's ${await order()}`);
     });
-    await until("its part file gone", () => parts.every((p) => !existsSync(p)) || null, 10_000).catch(() => {
+    await until("its part file gone", () => parts.every((p) => !existsSync(p)) || null, SAVED).catch(() => {
       throw new Error(`still there after its cancel: ${parts.filter(existsSync).join(", ")}`);
     });
     const canceled = (await app.invoke("list_clips", { vodId: vod.id })).find((m) => m.id === a);
@@ -262,11 +262,11 @@ export default {
 
     // The other two canceled (one made, one waiting): the list and its line go.
     for (const id of [b, c]) await app.click(`${LIST} [data-job="clip-${id}"] button.cancel`);
-    await until("no jobs", async () => (await jobs()).length === 0, 30_000);
+    await until("no jobs", async () => (await jobs()).length === 0, SAVED);
     await until("the jobs' line gone", () => app.js(`return !document.querySelector(".jobs-bar")`), 10_000);
     for (const m of await app.invoke("list_clips", { vodId: vod.id }))
       if (m.status !== "error" || m.error !== "Canceled") throw new Error(`a clip canceled is ${JSON.stringify(m)}`);
-    await until("no part files", () => partFiles().length === 0 || null, 10_000);
+    await until("no part files", () => partFiles().length === 0 || null, SAVED);
     if (held) await app.invoke("e2e_hold_cuts", { hold: false });
 
     // A site's VOD with its video kept here and a long chat, written into
@@ -338,12 +338,14 @@ export default {
     // At the next start, what's left of it is erased: its chat, its kept video, its row.
     app = await ctx.start();
     await app.toLibrary();
-    await until("it erased whole at the next start", () => leftOf(site.id).row === null || null, MINUTE).catch(() => {
+    // (A few seconds, but each part of 1000 messages is on the disk before the next: a busy one has taken minutes.)
+    const erased = () => leftOf(site.id).row === null || null;
+    await until("it erased whole at the next start", erased, 5 * MINUTE).catch(() => {
       throw new Error(`still in the library after the next start: ${JSON.stringify(leftOf(site.id))}`);
     });
     if (existsSync(kept)) throw new Error(`its kept video is still there: ${kept}`);
     if (leftOf(site.id).chat) throw new Error("some of its chat is still there");
-    await until("no jobs at the end", async () => (await jobs()).length === 0, 30_000);
+    await until("no jobs at the end", async () => (await jobs()).length === 0, SAVED);
     log("erased at the next start: its chat, its kept video and its row");
   },
 };

@@ -50,7 +50,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-import { Failed, MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 
 const sha = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const near = (a, b, slack = 0.05) => Math.abs(a - b) <= slack;
@@ -203,16 +203,16 @@ export default {
         const [c] = await pills();
         return c && near(c.start, 1) && near(c.end, 2) && (await picked()).includes(c.id) && c;
       },
-      10_000,
+      SAVED,
     );
     await ready(async () => (await pills()).find((c) => c.id === first.id), "the pasted pill made");
     await undo();
-    await until("Ctrl+Z took it off", async () => (await pills()).length === 0, 10_000);
+    await until("Ctrl+Z took it off", async () => (await pills()).length === 0, SAVED);
     await undo(true);
     const [again] = await until(
       "Ctrl+Shift+Z brought it back",
       async () => (await pills()).length === 1 && pills(),
-      10_000,
+      SAVED,
     );
     const one = await ready(async () => (await pills()).find((c) => c.id === again.id), "the pill brought back, made");
     ctx.log(`Ctrl+V over the clip bar: pill ${first.id}, 1-2 s, picked; undone and redone (now ${one.id})`);
@@ -278,11 +278,11 @@ export default {
     const fromSearch = await until(
       "a pill of 2.5-3 s, pasted",
       async () => (await pills()).find((c) => near(c.start, 2.5, 0.1) && near(c.end, 3)),
-      10_000,
+      SAVED,
     );
     await ready(async () => (await pills()).find((c) => c.id === fromSearch.id), "the pill from 2.5 s made");
     await undo();
-    await until("Ctrl+Z took it off", async () => (await pills()).every((c) => c.id !== fromSearch.id), 10_000);
+    await until("Ctrl+Z took it off", async () => (await pills()).every((c) => c.id !== fromSearch.id), SAVED);
     // Its id is free again for the next clip made (the library reuses the
     // last id once deleted): its news isn't that clip's.
     await app.js(`window.__clipNews = window.__clipNews.filter((n) => n.id !== arguments[0])`, fromSearch.id);
@@ -303,7 +303,7 @@ export default {
     await copiedSince(before, "the pill");
     await pointAt(".clip-bar");
     await paste();
-    const second = await until("a second pill", async () => (await pills()).find((c) => c.id !== one.id), 10_000);
+    const second = await until("a second pill", async () => (await pills()).find((c) => c.id !== one.id), SAVED);
     const copied = await ready(async () => (await pills()).find((c) => c.id === second.id), "the second pill made");
     if (!near(copied.start, one.start) || !near(copied.end, one.end))
       throw new Error(`the second pill runs ${copied.start}-${copied.end}, not ${one.start}-${one.end}`);
@@ -325,7 +325,7 @@ export default {
     await app.click(`.clip-bar .chip[data-clip="${one.id}"]`);
     await until("the first pill picked", async () => (await picked()).join() === String(one.id), 10_000);
     await app.key("Delete");
-    await until("the first pill gone", async () => (await pills()).every((c) => c.id !== one.id), 10_000);
+    await until("the first pill gone", async () => (await pills()).every((c) => c.id !== one.id), SAVED);
     if (!(await pills()).some((c) => c.id === copied.id) || !existsSync(copied.file_path))
       throw new Error("deleting the first pill took its copy, or the copy's file");
 
@@ -365,7 +365,7 @@ export default {
     const half = await seekTo(0.5);
     await pointAt(".scrubber");
     await paste();
-    const split = await until("three pieces", async () => ((await pieces()).length === 3 ? pieces() : null), 10_000);
+    const split = await until("three pieces", async () => ((await pieces()).length === 3 ? pieces() : null), SAVED);
     const shape = split.map(
       (p) => `${p.start.toFixed(2)}-${p.end.toFixed(2)}${p.group ? ` in “${p.group.title}”` : ""}`,
     );
@@ -406,7 +406,7 @@ export default {
     ctx.log(`Ctrl+V on the edit's timeline at ${half.toFixed(2)} s: ${shape.join(", ")}`);
     // Again, with that stretch selected: a second copy after it, nothing replaced.
     await paste();
-    const queued = await until("four pieces", async () => ((await pieces()).length === 4 ? pieces() : null), 10_000);
+    const queued = await until("four pieces", async () => ((await pieces()).length === 4 ? pieces() : null), SAVED);
     const lined = queued.map(
       (p) => `${p.start.toFixed(2)}-${p.end.toFixed(2)}${p.group ? ` in “${p.group.title}”` : ""}`,
     );
@@ -423,9 +423,9 @@ export default {
     const next = await pastedSelected("the second copy selected, the playhead at its start", at + 1, at + 2, 3);
     ctx.log(`Ctrl+V with the first copy selected: ${lined.join(", ")}; the playhead at ${next.head.toFixed(2)} s`);
     await undo();
-    await until("an undo: the second copy gone", async () => (await pieces()).length === 3, 10_000);
+    await until("an undo: the second copy gone", async () => (await pieces()).length === 3, SAVED);
     await undo();
-    await until("another: the one piece back", async () => (await pieces()).length === 1, 10_000);
+    await until("another: the one piece back", async () => (await pieces()).length === 1, SAVED);
     await app.key("Escape");
 
     // Another edit, 0-5 s: what's pressed before a cut is done goes by what
@@ -484,7 +484,7 @@ export default {
     };
     /** Waits for the edit to play `wanted`, and to go on playing it. */
     const plays = async (what, wanted) => {
-      await until(`${what}: ${wanted}`, async () => (await footage()) === wanted, 5_000).catch(async () => {
+      await until(`${what}: ${wanted}`, async () => (await footage()) === wanted, SAVED).catch(async () => {
         throw new Error(`${what}: the edit plays ${await footage()}, not ${wanted}`);
       });
       await new Promise((r) => setTimeout(r, 500));
@@ -543,7 +543,7 @@ export default {
     const [barClip] = await until(
       "a clip on the edit's bar",
       async () => (await barClips()).length === 1 && barClips(),
-      10_000,
+      SAVED,
     );
     const snapshot = await pieces(barClip.id);
     if (snapshot.length !== 1 || !near(snapshot[0].start, 1.2, 0.15) || !near(snapshot[0].end, 1.8, 0.15))
@@ -587,7 +587,7 @@ export default {
     await until(
       "the edit holding both VODs",
       async () => (await app.invoke("get_edit", { id: created.id })).edit.vod_ids.length === 2,
-      10_000,
+      SAVED,
     );
     await app.openVod(vod.id);
     await until("the first VOD's clip bar", () => app.js(`return !!document.querySelector(".clip-bar")`), MINUTE);
@@ -635,7 +635,7 @@ export default {
     await until(
       "the pasted stretch in the clip",
       async () => (await pieces(barClip.id)).some((p) => p.vod_id === other.id),
-      10_000,
+      SAVED,
     );
     await app.click("section.edit-view .sources button.back");
     await until("the edit back", () => app.js(`return !!document.querySelector(arguments[0])`, editTitle), 10_000);
@@ -655,14 +655,14 @@ export default {
     before = (await written()).length;
     await app.key("x", { cmd: true });
     await copiedSince(before, "Ctrl+X");
-    await until("Ctrl+X took it off", async () => (await barClips()).length === 0, 10_000);
+    await until("Ctrl+X took it off", async () => (await barClips()).length === 0, SAVED);
     if (!existsSync(cutFile)) throw new Error(`Ctrl+X deleted the clip's file ${cutFile}`);
     await pointAt(".clip-bar");
     await paste();
     const [pastedBack] = await until(
       "Ctrl+V brought it back",
       async () => (await barClips()).length === 1 && barClips(),
-      10_000,
+      SAVED,
     );
     if (pastedBack.id === barClip.id || pastedBack.title !== barClip.title)
       throw new Error(`pasted back as ${pastedBack.id} "${pastedBack.title}", cut ${barClip.id} "${barClip.title}"`);
@@ -716,7 +716,7 @@ export default {
     await openTimeline(third.id);
     await copyWhole("the third file");
     // That copy let the cut clip go, as Delete would.
-    await until("the cut clip gone at the next copy", async () => !existsSync(cutFile), 10_000);
+    await until("the cut clip gone at the next copy", async () => !existsSync(cutFile), SAVED);
     if ((await app.invoke("edit_clips", { id: created.id })).some((c) => c.id === barClip.id))
       throw new Error("the cut clip stayed in the library after the next copy");
     await app.invoke("delete_vod", { id: third.id });
@@ -744,7 +744,7 @@ export default {
     before = (await written()).length;
     await app.key("x", { cmd: true });
     await copiedSince(before, "Ctrl+X");
-    await until("Ctrl+X took it off", async () => (await barClips()).length === 0, 10_000);
+    await until("Ctrl+X took it off", async () => (await barClips()).length === 0, SAVED);
     if (!existsSync(back.file_path)) throw new Error(`Ctrl+X deleted the clip's file ${back.file_path}`);
     app = await ctx.restart();
     if (existsSync(back.file_path)) throw new Error(`cut and quit, its file ${back.file_path} is still there`);

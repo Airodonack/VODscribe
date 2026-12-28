@@ -41,7 +41,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, resizeInner, until } from "../lib/app.mjs";
+import { MINUTE, resizeInner, SAVED, until } from "../lib/app.mjs";
 import { clipsDir, dataDirs, ffmpegAside } from "../lib/data.mjs";
 import {
   FINISHED_ONLY_MAC_NAME,
@@ -192,7 +192,7 @@ exec '${real}' "$@"
         await until(`the playhead at ${time} s`, async () => Math.abs((await app.shownTime()) - time) <= 1, 10_000);
         const had = (await app.invoke("list_marks", { vodId: vod.id })).length;
         await app.key("b");
-        await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > had, 10_000);
+        await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > had, SAVED);
         await app.key("Escape");
       }
       const cuts = (await app.invoke("list_marks", { vodId: vod.id })).map((m) => m.start);
@@ -309,7 +309,7 @@ exec '${real}' "$@"
         until("the system's drag, over", () => app.js(`return window.__ended[0] ?? false`), 2 * MINUTE);
       const settle = async () => {
         await until("the carry over", () => app.js(`return !document.querySelector(".carry-ghost")`), MINUTE);
-        await until("no clip left made for a drag", async () => (await hidden()).length === 0, 30_000);
+        await until("no clip left made for a drag", async () => (await hidden()).length === 0, SAVED);
         await sleep(1000);
         clearDropped(dest);
       };
@@ -349,7 +349,7 @@ exec '${real}' "$@"
         ["wait", 100],
         ["move", clipAt.x + (mac ? -60 : 60), clipAt.y - 60],
       ]);
-      const early = await until("its clip, made from the press", async () => (await hidden())[0] ?? false, 10_000, {
+      const early = await until("its clip, made from the press", async () => (await hidden())[0] ?? false, SAVED, {
         every: 50,
       });
       const begun = Date.now() - pressed;
@@ -359,7 +359,7 @@ exec '${real}' "$@"
       if (await pill(early.id)) throw new Error("a pill showed for the clip made for a carry in the window");
       if (await listed(early.id)) throw new Error("the clip made for a carry in the window was listed with the jobs");
       await os.gesture([["key", "Escape"], ["wait", 300], ["up"]]);
-      await until("its clip gone", async () => (await hidden()).length === 0, 10_000);
+      await until("its clip gone", async () => (await hidden()).length === 0, SAVED);
       await until("its part file gone", () => !appFiles().some((f) => f.endsWith(".part")), 10_000);
       ctx.log(
         `carried in the window: its clip made ${begun} ms from the press, no pill, not listed with the jobs; Escape: it and its part file gone`,
@@ -380,7 +380,7 @@ exec '${real}' "$@"
       if (!making || making.status === "ready")
         throw new Error(`the clip was ${making?.status ?? "gone"} as it was dropped, not still being made`);
       await saysMaking(app);
-      await until("its making listed with the jobs, let go elsewhere", () => listed(making.id), 5000, { every: 100 });
+      await until("its making listed with the jobs, let go elsewhere", () => listed(making.id), SAVED, { every: 100 });
       await until(
         "the page sent the list of jobs with it",
         () => app.js(`return window.__jobs.some((ids) => ids.includes(arguments[0]))`, making.id),
@@ -483,7 +483,7 @@ exec '${real}' "$@"
       if (!copies) {
         await toStart();
         await carryOut();
-        await until("its clip failed", async () => (await hidden())[0]?.status === "error", 30_000, { every: 50 });
+        await until("its clip failed", async () => (await hidden())[0]?.status === "error", SAVED, { every: 50 });
         await sleep(1500);
         await os.gesture([["letgo", drop.x + 16, drop.y + 8]]);
         const letGo = Date.now();
@@ -631,7 +631,7 @@ exec '${real}' "$@"
         // 6c. Cancel in the list of jobs, while Finder waits for the file:
         // nothing lands, and nothing is said.
         const canceled = await waiting();
-        await until("its making listed with the jobs", () => listed(canceled.id), 5000, { every: 100 }).catch(
+        await until("its making listed with the jobs", () => listed(canceled.id), SAVED, { every: 100 }).catch(
           async (e) => {
             const clip = (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === canceled.id);
             throw new Error(
@@ -715,7 +715,7 @@ exec '${real}' "$@"
       await toTime(app, 160);
       const marks = (await app.invoke("list_marks", { vodId: vod.id })).length;
       await app.key("b");
-      await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, 10_000);
+      await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, SAVED);
       await app.key("Escape");
       await toTime(app, 170);
       await until("the last toast gone", async () => !(await app.toastSays()), 10_000);
@@ -865,7 +865,7 @@ async function onWindows(app, ctx) {
       await toTime(app, time);
       const marks = (await app.invoke("list_marks", { vodId: vod.id })).length;
       await app.key("b");
-      await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, 10_000);
+      await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, SAVED);
       await app.key("Escape");
     }
     // The stretches between the cuts, as made (the playhead lands within a second of each).
@@ -905,7 +905,7 @@ async function onWindows(app, ctx) {
     const droppedHere = () => readdirSync(dest);
     const settle = async () => {
       await until("the carry over", () => app.js(`return !document.querySelector(".carry-ghost")`), MINUTE);
-      await until("no clip left made for a drag", async () => (await hidden()).length === 0, 30_000);
+      await until("no clip left made for a drag", async () => (await hidden()).length === 0, SAVED);
       await sleep(1000);
       explorer.closeExplorerDialogs();
       for (const f of droppedHere()) rmSync(path.join(dest, f), { force: true });
@@ -966,7 +966,7 @@ async function onWindows(app, ctx) {
     if (!making || making.status === "ready")
       throw new Error(`the clip was ${making?.status ?? "gone"} as it was dropped, not still being made`);
     await saysMaking(app);
-    await until("its making listed with the jobs, let go elsewhere", () => listed(making.id), 5000, { every: 100 });
+    await until("its making listed with the jobs, let go elsewhere", () => listed(making.id), SAVED, { every: 100 });
     const copying = await until(
       "Explorer's copy dialog, while the file is made",
       () => explorer.explorerDialogs().find((d) => /cop/i.test(`${d.title} ${d.texts.join(" ")}`)) ?? false,
@@ -1047,7 +1047,7 @@ async function onWindows(app, ctx) {
     await toTime(app, 0);
     await carryOut([["letgo", target.drop.x + 16, target.drop.y + 8]]);
     const [waited] = await hidden();
-    await until("its making listed with the jobs", () => listed(waited.id), 5000, { every: 100 });
+    await until("its making listed with the jobs", () => listed(waited.id), SAVED, { every: 100 });
     const job = (await app.invoke("list_jobs")).find((j) => j.id === waited.id);
     // (What the list's Cancel does: Jobs.svelte.)
     await app.invoke("cancel_job", { kind: job.kind, id: job.id });
@@ -1180,7 +1180,7 @@ async function onWindows(app, ctx) {
     await toTime(app, 50);
     const marks = (await app.invoke("list_marks", { vodId: vod.id })).length;
     await app.key("b");
-    await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, 10_000);
+    await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, SAVED);
     await app.key("Escape");
     await toTime(app, 55);
     await until("the last toast gone", async () => !(await app.toastSays()), 10_000);

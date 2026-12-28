@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { Failed, MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 import { dataDirs, keptVideo, libraryPath, recordVideo } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
@@ -126,7 +126,7 @@ export default {
     });
     if (leftOf(old.id).chat) throw new Error(`${leftOf(old.id).chat} of the old VOD's chat messages are left`);
     const files = [...planted, ...boards];
-    await until("the old VOD's files gone", () => files.every((at) => !existsSync(at)) || null, 30_000).catch(() => {
+    await until("the old VOD's files gone", () => files.every((at) => !existsSync(at)) || null, SAVED).catch(() => {
       throw new Error(`the old VOD's files are still there: ${files.filter(existsSync).join(", ")}`);
     });
     if (!existsSync(theirs)) throw new Error(`the user's own ${theirs} was deleted with the old VOD`);
@@ -147,6 +147,6 @@ export default {
     );
     await app.openVod(added.id);
     log(`the new VOD transcribed and plays to ${await app.plays()} s`);
-    await until("no jobs at the end", async () => (await app.invoke("list_jobs")).length === 0, 30_000);
+    await until("no jobs at the end", async () => (await app.invoke("list_jobs")).length === 0, SAVED);
   },
 };

@@ -272,11 +272,10 @@ exec '${real}' "$@"
       await renderedAs("mp4");
       await app.click(`.vod.edit[data-key="-${edit.id}"] button.main`);
       const out = "section.edit-view button.out";
-      await until(
-        "the edit's Rendered button",
-        () => app.js(`return !!document.querySelector(arguments[0])`, out),
-        MINUTE,
-      );
+      // (The page says so a moment after the library does.)
+      const outShown = () =>
+        until("the edit's Rendered button", () => app.js(`return !!document.querySelector(arguments[0])`, out), MINUTE);
+      await outShown();
       let since = taker.said().length;
       heard = await dropOn(taker, out);
       if (heard.resolve !== "refused" || heard.delivered)
@@ -292,6 +291,7 @@ exec '${real}' "$@"
         throw new Error(`${e.message}: it says "${await app.toastSays()}"`);
       });
       await renderedAs("mov");
+      await outShown();
       since = taker.said().length;
       heard = await dropOn(taker, out);
       const movEdit = await took(taker, since);
@@ -360,11 +360,7 @@ exec '${real}' "$@"
       // and then lands. The clip of its bar is made again on its drag, as
       // the VOD's pill was, and then lands.
       await app.click(`.vod.edit[data-key="-${edit.id}"] button.main`);
-      await until(
-        "the edit's Rendered button",
-        () => app.js(`return !!document.querySelector(arguments[0])`, out),
-        MINUTE,
-      );
+      await outShown();
       const barClip = await app.invoke("add_edit_clip", { editId: edit.id, from: 0, to: 2, shown: true });
       /** The edit's clip, once made as H.265 at `quality`. */
       const barClipAs = (quality) =>

@@ -716,7 +716,7 @@ export default {
       "the user's highlight",
       async () =>
         (await app.invoke("list_marks", { vodId: vod.id })).find((m) => m.kind === "highlight" && m.source === "user"),
-      10_000,
+      SAVED,
     );
     const starAt = `.scrubber .star[data-mark="${star.id}"]`;
     const starBox = await until("its star", () => app.js(BOX, starAt), 10_000);
@@ -733,7 +733,7 @@ export default {
     await until(
       "the user's highlight gone",
       async () => !(await app.invoke("list_marks", { vodId: vod.id })).some((m) => m.source === "user"),
-      10_000,
+      SAVED,
     ).catch(() => wrong.push("Delete didn't remove the user's highlight"));
 
     // A click on the first highlight's row plays it, from its start.
@@ -842,7 +842,7 @@ export default {
         const all = await app.invoke("list_edits");
         return all.length === 1 && all;
       },
-      10_000,
+      SAVED,
     ).catch(() => []);
     /** Edit `id`'s pieces as "start-end group", for what's checked. */
     const shapeOf = async (id) =>
@@ -855,7 +855,7 @@ export default {
           const got = await shapeOf(made.id);
           return got.length === 1 && got;
         },
-        10_000,
+        SAVED,
       ).catch(() => shapeOf(made.id));
       if (shape.join(" | ") !== "25-30 Close call")
         wrong.push(`the dragged highlight came in as ${shape.join(" | ") || "nothing"}, not a group named for it`);
@@ -892,7 +892,7 @@ export default {
             const got = await shapeOf(made.id);
             return got.length === 2 && got;
           },
-          10_000,
+          SAVED,
         ).catch(() => shapeOf(made.id));
         if (both.join(" | ") !== "25-30 Close call | 35-38 The twist")
           wrong.push(`after A on the second highlight, the edit holds ${both.join(" | ")}`);
@@ -1575,7 +1575,7 @@ export default {
     const ours = await until(
       "the new chapter's title saved",
       async () => (await app.invoke("list_marks", { vodId: vod.id })).find((m) => m.text === "Ours"),
-      10_000,
+      SAVED,
     ).catch(() => undefined);
     const drawn = await until(
       "the new chapter on the timeline",

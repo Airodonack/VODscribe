@@ -3,7 +3,7 @@
 // line, as a YouTube video's description lists them. What's copied is read
 // from the clipboard command as the page sends it (as copy-moment.mjs does).
 
-import { MINUTE, resizeInner, until } from "../lib/app.mjs";
+import { MINUTE, resizeInner, SAVED, until } from "../lib/app.mjs";
 
 export default {
   name: "copy-chapters",
@@ -39,7 +39,7 @@ export default {
           marks.filter((m) => m.kind === "chapter" && m.text).length === 2 && marks.find((m) => m.text === "Landing")
         );
       },
-      10_000,
+      SAVED,
     );
     await app.js(`
       window.__copied = [];

@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { dataDirs, keptVideo, libraryPath, recordVideo } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
@@ -108,6 +108,6 @@ export default {
 
     // The new one is listed, and nothing's left in the jobs list.
     if (!(await app.invoke("list_vods")).some((v) => v.id === added.id)) throw new Error("the new VOD isn't listed");
-    await until("no jobs at the end", async () => (await app.invoke("list_jobs")).length === 0, 30_000);
+    await until("no jobs at the end", async () => (await app.invoke("list_jobs")).length === 0, SAVED);
   },
 };
