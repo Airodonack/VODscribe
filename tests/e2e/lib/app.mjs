@@ -178,29 +178,33 @@ export class App {
 
   /**
    * Finds what `find` (a function body: the element or null) gives, waiting
-   * up to CLICK_WAIT for it in the page, then does `act` (a function body
-   * with `el`) to it. A step a moment early (the page still drawing what the
-   * last one did) waits rather than fails; one that never comes fails
-   * saying what the page was at (the dump, without its text, in the log).
+   * up to CLICK_WAIT for it in the page, and enabled, then does `act` (a
+   * function body with `el`) to it. A step a moment early (the page still
+   * drawing what the last one did) waits rather than fails; one that never
+   * comes fails saying what the page was at (the dump, without its text, in
+   * the log). A click on a button that's disabled does nothing and says
+   * nothing: an edit's Clip is, till its pieces are read.
    */
   async onElement(what, find, act, ...args) {
-    const done = await this.js(
+    const missing = await this.js(
       `const find = () => { ${find} };
        const end = performance.now() + arguments[0];
+       const disabled = (el) => !!el.closest(":disabled");
        let el;
-       while (!(el = find()) && performance.now() < end) await new Promise((r) => setTimeout(r, 50));
-       if (!el) return false;
+       while ((!(el = find()) || disabled(el)) && performance.now() < end) await new Promise((r) => setTimeout(r, 50));
+       if (!el || disabled(el)) return el ? "disabled" : "gone";
        ${act}
-       return true;`,
+       return null;`,
       CLICK_WAIT,
       ...args,
     );
-    if (done) return;
-    await this.logPage(`no ${what} after ${CLICK_WAIT / 1000} s`);
-    throw new Error(`no ${what} on the page after ${CLICK_WAIT / 1000} s`);
+    if (!missing) return;
+    const why = missing === "disabled" ? `${what} still disabled` : `no ${what} on the page`;
+    await this.logPage(`${why} after ${CLICK_WAIT / 1000} s`);
+    throw new Error(`${why} after ${CLICK_WAIT / 1000} s`);
   }
 
-  /** Clicks `selector`, once it's on the page (onElement). */
+  /** Clicks `selector`, once it's on the page and enabled (onElement). */
   click(selector) {
     return this.onElement(selector, `return document.querySelector(arguments[1])`, `el.click();`, selector);
   }
@@ -328,7 +332,7 @@ export class App {
     if (item) await this.clickText(item);
   }
 
-  /** Clicks the button whose text is `text`, once it's on the page (onElement). */
+  /** Clicks the button whose text is `text`, once it's on the page and enabled (onElement). */
   clickText(text) {
     return this.onElement(
       `button ${text}`,
