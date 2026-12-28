@@ -567,7 +567,8 @@ exec '${real}' "$@"
       await until(
         "its pill being made",
         () => app.js(`return !!document.querySelector(arguments[0])`, `.chip[data-clip="${pair[0].id}"]:not(.ready)`),
-        10_000,
+        // (The page didn't ask for it, so it hears once it's begun: after the other, if that isn't done.)
+        2 * MINUTE,
         { every: 50 },
       );
       await carryOut([["letgo", drop.x + 16, drop.y + 8]], `.chip[data-clip="${pair[0].id}"] .length`);

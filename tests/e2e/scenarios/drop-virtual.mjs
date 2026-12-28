@@ -212,11 +212,14 @@ function offered(app, ctx) {
   for (const line of said) ctx.log(`the app: ${line.slice("drop: ".length)}`);
 }
 
-/** The library's video named as `name` once it's there. */
+/** Whether `vod`'s file is where it's kept: one received is moved there just after its VOD is added (vods.rs `add_local`). */
+const inPlace = (vod) => path.basename(path.dirname(vod.source_path ?? "")) !== "arriving";
+
+/** The library's video named as `name` once it's there, its file in place. */
 function waitForVideo(app, name) {
   return until(
     "the video received into the library",
-    async () => (await app.invoke("list_vods")).find((v) => v.title === path.parse(name).name) ?? false,
+    async () => (await app.invoke("list_vods")).find((v) => v.title === path.parse(name).name && inPlace(v)) ?? false,
     2 * MINUTE,
   );
 }
@@ -298,7 +301,7 @@ async function promiseAndFile(app, ctx, work, received) {
         const [promised, file] = [MIXED.promised, MIXED.plain].map((n) =>
           vods.find((v) => v.title === path.parse(n).name),
         );
-        return promised && file && { promised, file };
+        return promised && inPlace(promised) && file && { promised, file };
       },
       2 * MINUTE,
     ).catch(async (e) => {
