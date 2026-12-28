@@ -9,31 +9,78 @@
 // makes its verdict sheet with the same pieces (jpeg, esc, sheet).
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-/** The checkpoints a run took (its out dir's checkpoints/index.json), none if it took none.
- *  Only those whose file is a plain name in that folder: an out dir can come
- *  back from a runner, and a name leading elsewhere would put another
- *  picture in the sheet (and, for verify.mjs, send it to the model). */
-export function checkpointsOf(dir) {
-  const index = path.join(dir, "checkpoints", "index.json");
-  const list = existsSync(index) ? JSON.parse(readFileSync(index, "utf8")) : [];
-  const plain = (file) =>
-    typeof file === "string" && file !== "" && file === path.basename(file) && ![".", ".."].includes(file);
-  return list.filter((c) => plain(c?.file));
+/** What ends a run with its message alone, no stack: the results or this computer are at fault, not the script. */
+export class Stop extends Error {}
+
+/**
+ * Whether `name` in an out dir's checkpoints folder is that folder's own
+ * file, not a link to somewhere else. One that isn't there is let through:
+ * that's said where it's read.
+ */
+function own(dir, name) {
+  try {
+    const real = realpathSync(path.join(dir, "checkpoints", name));
+    return real === path.join(realpathSync(dir), "checkpoints", name) && statSync(real).isFile();
+  } catch (e) {
+    return e.code === "ENOENT";
+  }
 }
 
-/** A picture scaled to at most 960 wide, as a base64 JPEG. */
-export const jpeg = (file) =>
-  execFileSync(
-    "ffmpeg",
-    ["-loglevel", "error", "-i", file, "-vf", "scale='min(960,iw)':-2", "-q:v", "5", "-f", "mjpeg", "-"],
-    {
-      maxBuffer: 1 << 26,
-    },
-  ).toString("base64");
+/**
+ * The checkpoints a run took (its out dir's checkpoints/index.json), none if
+ * it took none, and the entries refused, as text: { list, refused }. An out
+ * dir can come back from a runner, so an entry is taken only with a plain
+ * name of a file in that folder: a name or a link leading elsewhere would
+ * put another picture in the sheet (and, for verify.mjs, send it to the model).
+ */
+export function checkpointsOf(dir) {
+  const index = path.join(dir, "checkpoints", "index.json");
+  if (!existsSync(index)) return { list: [], refused: [] };
+  let entries = null;
+  try {
+    if (own(dir, "index.json")) entries = JSON.parse(readFileSync(index, "utf8"));
+  } catch {
+    // Cut short, or not JSON: said below, without a word of what's in it.
+  }
+  if (!Array.isArray(entries)) throw new Stop(`${index} isn't a list of checkpoints`);
+  const plain = (file) =>
+    typeof file === "string" && file !== "" && file === path.basename(file) && ![".", ".."].includes(file);
+  const taken = (c) =>
+    typeof c?.scenario === "string" && typeof c.label === "string" && plain(c.file) && own(dir, c.file);
+  return {
+    list: entries.filter(taken),
+    refused: entries.filter((c) => !taken(c)).map((c) => JSON.stringify(c).slice(0, 200)),
+  };
+}
+
+/**
+ * A picture scaled to at most 960 wide, as a base64 JPEG. ffmpeg is given
+ * its bytes and told they're a PNG, as run.mjs writes: left to guess, it
+ * takes a "picture" that lists other files (ffconcat) and opens those.
+ */
+export const jpeg = (file) => {
+  const smaller = ["-vf", "scale='min(960,iw)':-2", "-q:v", "5", "-f", "mjpeg", "-"];
+  return execFileSync("ffmpeg", ["-loglevel", "error", "-f", "png_pipe", "-i", "-", ...smaller], {
+    input: readFileSync(file),
+    maxBuffer: 1 << 26,
+  }).toString("base64");
+};
+
+/**
+ * Writes `file` anew. A sheet goes in an out dir, which can come with a link
+ * of that name: written through, whatever it leads to would be lost.
+ */
+export function writeAnew(file, text) {
+  rmSync(file, { force: true });
+  writeFileSync(file, text, { flag: "wx" });
+}
+
+/** Text from outside (an index, a model's answer) for the terminal: on one line, with no control characters. */
+export const oneLine = (text) => String(text).replace(/\p{Cc}+/gu, " ");
 
 export const esc = (s) =>
   String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -69,7 +116,9 @@ if (import.meta.main) {
     process.exit(2);
   }
 
-  const runs = dirs.map((dir) => ({ name: path.basename(path.resolve(dir)), dir, list: checkpointsOf(dir) }));
+  const runs = dirs.map((dir) => ({ name: path.basename(path.resolve(dir)), dir, ...checkpointsOf(dir) }));
+  for (const run of runs)
+    for (const entry of run.refused) console.error(`  not a picture of ${run.name}'s own: ${oneLine(entry)}`);
   // Rows in the order the checkpoints were first taken, across the runs.
   const rows = [];
   for (const run of runs)
@@ -88,6 +137,6 @@ if (import.meta.main) {
   const table = `<tr><th></th>${runs.map((r) => `<th>${esc(r.name)}</th>`).join("")}</tr>
 ${rows.map((row) => `<tr><th class="row">${esc(row)}</th>${cells(row)}</tr>`).join("\n")}`;
   const file = opts.out ?? path.join(dirs[0], "contact-sheet.html");
-  writeFileSync(file, sheet(opts.title ?? "End-to-end checkpoints", table));
+  writeAnew(file, sheet(opts.title ?? "End-to-end checkpoints", table));
   console.log(`${rows.length} checkpoints from ${runs.length} runs: ${file}`);
 }

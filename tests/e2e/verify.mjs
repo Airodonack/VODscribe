@@ -32,13 +32,13 @@
 //                      picture with no answer is unsure, "no verdict".
 // Both take --only.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { checkpointsOf, esc, jpeg, sheet } from "./contact-sheet.mjs";
+import { Stop, checkpointsOf, esc, jpeg, oneLine, sheet, writeAnew } from "./contact-sheet.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const API = "https://openrouter.ai/api/v1";
@@ -106,7 +106,8 @@ export function pair(runs, expects, only = null) {
         label: c.label,
         file: path.join(run.dir, "checkpoints", c.file),
       };
-      const expectation = expects[c.scenario]?.[c.label];
+      const said = expects[c.scenario] ?? {};
+      const expectation = Object.hasOwn(said, c.label) && said[c.label];
       if (expectation) judged.push({ ...entry, expectation });
       else unpaired.push(entry);
     }
@@ -237,12 +238,12 @@ async function post(route, body, key, tries = 4) {
       continue;
     }
     if (res.ok) return res.json();
-    // Only the status and the API's own message: never the request.
+    // Only the status and the API's own message: never the request, nor the key if it's said back.
     const said = await res
       .json()
       .then((j) => j?.error?.message ?? "")
       .catch(() => "");
-    const why = `OpenRouter answered ${res.status}${said ? `: ${String(said).slice(0, 200)}` : ""}`;
+    const why = `OpenRouter answered ${res.status}${said ? `: ${String(said).replaceAll(key, "(the key)").slice(0, 200)}` : ""}`;
     if (res.status !== 429 && res.status < 500) throw new Refused(why);
     if (attempt >= tries) throw new Error(why);
     const after = Number(res.headers.get("retry-after"));
@@ -309,12 +310,17 @@ async function pool(items, n, work) {
   return results;
 }
 
-/** Each named scenario's expectations, read from its module (none for one that isn't there or can't load). */
-async function expectationsOf(names) {
+/** The repository's own scenarios, by name: { name: its file }. */
+function ownScenarios() {
+  const dir = path.join(here, "scenarios");
+  const files = readdirSync(dir).filter((f) => f.endsWith(".mjs"));
+  return new Map(files.map((f) => [path.basename(f, ".mjs"), path.join(dir, f)]));
+}
+
+/** The expectations of each scenario in `files` (name to its file), read from its module (none for one that can't load). */
+async function expectationsOf(files) {
   const expects = {};
-  for (const name of names) {
-    const file = path.join(here, "scenarios", `${name}.mjs`);
-    if (!existsSync(file)) continue;
+  for (const [name, file] of files) {
     try {
       const { default: scenario } = await import(pathToFileURL(file));
       if (scenario?.expects) expects[name] = scenario.expects;
@@ -355,12 +361,12 @@ function verdictSheet(verdicts, unpaired, title) {
   return sheet(title, [...sorted, ...unpaired].map(row).join("\n"), style);
 }
 
-/** What both paths do with the verdicts: verify.json, the sheet, the summary line, exit 1 on a fail. */
+/** What both paths do with the verdicts: verify.json, the sheet, the summary line. */
 function finish(verdicts, unpaired, dirs, opts) {
   const sheetFile = opts.out ?? path.join(dirs[0], "verify.html");
   const jsonFile = path.join(path.dirname(sheetFile), "verify.json");
   mkdirSync(path.dirname(sheetFile), { recursive: true });
-  writeFileSync(
+  writeAnew(
     jsonFile,
     JSON.stringify(
       verdicts.map(({ picture, file, ...r }) => r),
@@ -368,11 +374,24 @@ function finish(verdicts, unpaired, dirs, opts) {
       2,
     ),
   );
-  writeFileSync(sheetFile, verdictSheet(verdicts, unpaired, "End-to-end checkpoints, judged"));
+  writeAnew(sheetFile, verdictSheet(verdicts, unpaired, "End-to-end checkpoints, judged"));
   const cost = verdicts.reduce((sum, r) => sum + (r.cost ?? 0), 0);
   console.log(`${jsonFile}, ${sheetFile}${cost ? `; OpenRouter's cost: $${cost.toFixed(4)}` : ""}`);
   console.log(summary(verdicts, unpaired.length));
+}
+
+/** Ends the run: what was wrong said, exit 1 on a fail, else 2 if anything was wrong. */
+function end(wrong, verdicts = []) {
+  for (const w of wrong) console.error(`verify: ${oneLine(w)}`);
   if (verdicts.some((r) => r.verdict === "fail")) process.exit(1);
+  if (wrong.length) process.exit(2);
+}
+
+const say = (text) => console.log(oneLine(text));
+
+function sayVerdict(r) {
+  say(`  ${r.verdict}: ${r.scenario}/${r.label} (${r.run}): ${r.reason}`);
+  for (const c of r.concerns) say(`      concern: ${c}`);
 }
 
 async function main() {
@@ -394,19 +413,32 @@ async function main() {
     );
     process.exit(2);
   }
-  const runs = dirs.map((dir) => ({ name: path.basename(path.resolve(dir)), dir, list: checkpointsOf(dir) }));
+  // What keeps pictures from being judged, said at the end.
+  const wrong = [];
+  // An out dir can come back from a runner: what its index calls a scenario
+  // is only looked up among the repository's own, never made a path, since a
+  // scenario's module is run to read what it expects.
+  const scenarios = ownScenarios();
+  const runs = dirs.map((dir) => {
+    const name = path.basename(path.resolve(dir));
+    const { list, refused } = checkpointsOf(dir);
+    for (const entry of refused) wrong.push(`not a picture of ${name}'s own: ${entry}`);
+    for (const s of new Set(list.map((c) => c.scenario)))
+      if (!scenarios.has(s)) wrong.push(`${name}'s index names a scenario there isn't: ${s}`);
+    return { name, dir, list: list.filter((c) => scenarios.has(c.scenario)) };
+  });
   const only = opts.only?.split(",").map((s) => s.trim()) ?? null;
-  const names = new Set(runs.flatMap((r) => r.list.map((c) => c.scenario)));
-  const { judged, unpaired, missing } = pair(runs, await expectationsOf(names), only);
-  for (const m of missing) console.log(`  expected, not taken: ${m.scenario}/${m.label} (${m.run})`);
-  for (const u of unpaired) console.log(`  no expectation: ${u.scenario}/${u.label} (${u.run})`);
+  const ran = [...scenarios].filter(([name]) => runs.some((r) => r.list.some((c) => c.scenario === name)));
+  const { judged, unpaired, missing } = pair(runs, await expectationsOf(ran), only);
+  for (const m of missing) say(`  expected, not taken: ${m.scenario}/${m.label} (${m.run})`);
+  for (const u of unpaired) say(`  no expectation: ${u.scenario}/${u.label} (${u.run})`);
   const wanted = opts.model ?? process.env.E2E_VERIFY_MODEL;
 
   if (opts["dry-run"]) {
     console.log(`model: ${wanted ?? "(none set: --model or E2E_VERIFY_MODEL)"}\n\nThe rubric:\n${RUBRIC}\n`);
     for (const j of judged) console.log(`${j.scenario}/${j.label} (${j.run}): ${j.expectation}`);
     console.log(`\n${judged.length} to judge, ${unpaired.length} without expectation`);
-    return;
+    return end(wrong);
   }
   if (opts.manifest && opts.verdicts) {
     console.error("verify: --manifest and --verdicts are two steps; give one");
@@ -416,7 +448,7 @@ async function main() {
     mkdirSync(path.dirname(path.resolve(opts.manifest)), { recursive: true });
     writeFileSync(opts.manifest, JSON.stringify(manifestOf(judged), null, 2));
     console.log(`${opts.manifest}\n${judged.length} to judge, ${unpaired.length} without expectation`);
-    return;
+    return end(wrong);
   }
   if (opts.verdicts) {
     let joined;
@@ -426,17 +458,19 @@ async function main() {
       console.error(`verify: ${e.message}`);
       process.exit(2);
     }
-    for (const f of joined.stray) console.log(`  verdict for no picture to judge: ${f}`);
-    for (const r of joined.verdicts) {
-      console.log(`  ${r.verdict}: ${r.scenario}/${r.label} (${r.run}): ${r.reason}`);
-      for (const c of r.concerns) console.log(`      concern: ${c}`);
-    }
+    for (const f of joined.stray) say(`  verdict for no picture to judge: ${f}`);
+    joined.verdicts.forEach(sayVerdict);
     finish(joined.verdicts, unpaired, dirs, opts);
-    return;
+    return end(wrong, joined.verdicts);
   }
-  const key = process.env.OPENROUTER_API_KEY;
+  const key = process.env.OPENROUTER_API_KEY?.trim();
   if (!key) {
     console.error("verify: OPENROUTER_API_KEY isn't set (--dry-run shows what would be sent)");
+    process.exit(2);
+  }
+  // Here, not in the request: Node's error for a header it can't send says the header.
+  if (!/^[\x21-\x7e]+$/.test(key)) {
+    console.error("verify: OPENROUTER_API_KEY isn't a key: it has a space, a line break or a character beyond ASCII");
     process.exit(2);
   }
   if (!wanted) {
@@ -458,8 +492,7 @@ async function main() {
   try {
     verdicts = await pool(judged, concurrency, async (item) => {
       const r = await judge(item, model, key);
-      console.log(`  ${r.verdict}: ${r.scenario}/${r.label} (${r.run}): ${r.reason}`);
-      for (const c of r.concerns) console.log(`      concern: ${c}`);
+      sayVerdict(r);
       return r;
     });
   } catch (e) {
@@ -468,6 +501,12 @@ async function main() {
   }
 
   finish(verdicts, unpaired, dirs, opts);
+  end(wrong, verdicts);
 }
 
-if (import.meta.main) await main();
+if (import.meta.main)
+  await main().catch((e) => {
+    if (!(e instanceof Stop)) throw e;
+    console.error(`verify: ${oneLine(e.message)}`);
+    process.exit(2);
+  });
