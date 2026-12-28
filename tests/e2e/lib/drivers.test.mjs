@@ -109,6 +109,9 @@ createServer(async (req, res) => {
     return;
   }
   const m = req.url.match(/^\\/session\\/([^/]+)$/);
+  // Its page gone, as WebKitWebDriver has it: the session with it, and nothing ends the app.
+  if (m && readFileSync(process.env.FAKE_LINGER_FILE, "utf8") === "crashed")
+    return send(res, 404, { error: "invalid session id", message: "session deleted because of page crash or hang." });
   if (req.method === "DELETE" && m) { apps.get(m[1])?.kill("SIGTERM"); apps.delete(m[1]); return send(res, 200, null); }
   send(res, 404, { error: "unknown command", message: req.url });
 }).listen(port, "127.0.0.1");
@@ -291,6 +294,31 @@ describe("sessions against a stand-in tauri-driver", { skip: process.platform !=
       assert.match(end, killedAfter(one.proc.pid, "its session closed"));
       assert.deepEqual(seen, [[one.proc.pid, true]]);
       assert.equal(running(one.proc.pid), false, "the app still runs after close()");
+    } finally {
+      writeFileSync(path.join(dir, "linger"), "0");
+    }
+  });
+
+  test("an app that ran on without its page is killed, and one that ended before its close is told", async () => {
+    const one = await webdriver(app);
+    const { pid } = one.proc;
+    writeFileSync(path.join(dir, "linger"), "crashed");
+    try {
+      const end = await one.close();
+      assert.match(
+        end,
+        new RegExp(`^the app \\(pid ${pid}\\) ran on without its page \\(.*page crash or hang.*\\): killed$`),
+      );
+      assert.equal(running(pid), false, "the app still runs after close()");
+      // One that ended took its page with it: by itself, or as its scenario had it do.
+      for (const quits of [undefined, true]) {
+        writeFileSync(path.join(dir, "linger"), "0");
+        const { proc, close } = await webdriver(app);
+        writeFileSync(path.join(dir, "linger"), "crashed");
+        Object.assign(proc, { quits });
+        process.kill(proc.pid, "SIGKILL");
+        assert.equal(await close(), quits ? null : `the app (pid ${proc.pid}) had ended before its session was closed`);
+      }
     } finally {
       writeFileSync(path.join(dir, "linger"), "0");
     }

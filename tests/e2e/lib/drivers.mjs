@@ -7,10 +7,11 @@
 // `close` ends the session and the app, calling `hung(pid)` first when the
 // app outlives its grace and is about to be killed (run.mjs keeps its
 // threads then, lib/threads.mjs), and says how it ended if that wasn't well
-// (a hang; through the bridge a crash or a failure's code too), or null, and
-// `proc` is the app's process as far as it's known:
+// (a hang; its page or the app gone before; through the bridge a failure's
+// code too), or null, and `proc` is the app's process as far as it's known:
 // { exe, pid, closedAt, exitedAt, exit } (times in ms since the epoch; null
-// where not known or not yet), for the page dump (lib/dump.mjs).
+// where not known or not yet), for the page dump (lib/dump.mjs). A scenario
+// that has the app quit by itself sets its `quits` first.
 //
 // - webdriver: tauri-driver and the platform's driver (WebKitWebDriver on
 //   Linux, msedgedriver on Windows: NATIVE_DRIVER), for the installed app
@@ -598,22 +599,28 @@ export async function webdriver(app, { starts = app, again = false, goneMs = GON
     },
     close: async ({ hung } = {}) => {
       proc.closedAt = Date.now();
+      let early = proc.exitedAt !== null;
       await wd("DELETE", `/session/${session}`).catch(() => {});
       if (!proc.pid) return null;
+      early ||= !!lost;
       let end = null;
       // The driver answers before its app is gone: one still running takes
       // the next session's start (stopTauriDriver), so it's waited for. A lost
-      // session can't end its app at all.
-      if (lost || !(await goneWithin(proc, EXIT_WAIT))) {
-        if (!lost) {
-          end = `the app (pid ${proc.pid}) still ran ${seconds(proc.closedAt)} s after its session closed: killed`;
-          console.log(end);
-          keepHung(hung, proc.pid);
-        }
+      // session can't end its app: still running, its page crashed or hung;
+      // gone, the app ended first. Said whether or not a crash left a core.
+      if (!(await goneWithin(proc, EXIT_WAIT))) {
+        end = lost
+          ? `the app (pid ${proc.pid}) ran on without its page (${lost}): killed`
+          : `the app (pid ${proc.pid}) still ran ${seconds(proc.closedAt)} s after its session closed: killed`;
+        console.log(end);
+        keepHung(hung, proc.pid);
         try {
           process.kill(proc.pid, "SIGKILL");
         } catch {}
         if (!(await goneWithin(proc, goneMs))) leaving = proc;
+      } else if (early && !proc.quits) {
+        end = `the app (pid ${proc.pid}) had ended before its session was closed`;
+        console.log(end);
       }
       sessionApps.delete(proc.pid);
       return end;

@@ -324,6 +324,7 @@ export default {
       await ctx.quit();
     } else {
       const asked = Date.now();
+      proc.quits = true;
       // Its answer may never come: the app ends.
       await app.js(`window.__TAURI_INTERNALS__.invoke("quit_app").catch(() => {}); return true`).catch(() => {});
       await until("the app to end", () => proc.exitedAt !== null || null, 30_000, { every: 20 });
