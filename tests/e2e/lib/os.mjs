@@ -519,9 +519,19 @@ export async function windowRect(app) {
   return rectOf(app, "body");
 }
 
-/** A PNG of `rect` (screen pixels) cut from the PNG `png`. */
+/**
+ * A PNG of `rect` (screen pixels) cut from the PNG `png`: as much of it as
+ * is in the picture, as a window can be larger than its screen (GitHub's
+ * Windows runners have 1024 by 768) or stand partly off it.
+ */
 export function crop(png, rect) {
-  requireInts(rect);
+  // (A PNG's first chunk has its size.)
+  const within = (from, length, most) => [Math.max(0, from), Math.min(most, from + length)];
+  const [x, right] = within(rect.x, rect.w, png.readUInt32BE(16));
+  const [y, bottom] = within(rect.y, rect.h, png.readUInt32BE(20));
+  const seen = { x, y, w: right - x, h: bottom - y };
+  if (seen.w <= 0 || seen.h <= 0) throw new Error(`nothing of ${JSON.stringify(rect)} is on the screen`);
+  requireInts(seen);
   const file = temp("crop-in.png");
   try {
     writeFileSync(file, png);
@@ -533,7 +543,7 @@ export function crop(png, rect) {
         "-i",
         file,
         "-vf",
-        `crop=${rect.w}:${rect.h}:${rect.x}:${rect.y}`,
+        `crop=${seen.w}:${seen.h}:${seen.x}:${seen.y}`,
         "-frames:v",
         "1",
         "-f",
