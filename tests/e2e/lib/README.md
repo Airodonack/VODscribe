@@ -21,6 +21,7 @@ What the scenarios and the runners share.
 - `dump.mjs`: what a failure leaves to look at, as text.
 - `threads.mjs`: every thread of an app that won't quit, with its stack (gdb's on Linux, `sample`'s on macOS), before it's killed.
 - `memory.mjs`: the app's memory at a scenario's end, on Linux.
+- `ledger.mjs`: the flake ledger, and which failures it gives a second try.
 - `durations.mjs`: scenarios' last times, and dealing them out to workers and shards.
 - `budgets.mjs`: the performance budgets, and judging timings against them.
 - `profile.mjs`, `profile.sh`: running the app under perf, and reading the recordings.

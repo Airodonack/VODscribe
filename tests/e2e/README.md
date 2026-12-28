@@ -108,7 +108,7 @@ It prints one summary in `run.mjs`'s words, with a line per shard and per failur
 
 ### The flake ledger
 
-`flaky.json` names scenarios known to fail now and then for reasons outside what they check: `{ "<scenario>": "<what happened, where, when>" }`. A listed scenario that fails runs once more. If it passes then, it's reported `flaky`, counted apart from the passes, with `attempts: 2`, `flaky: true` and `firstError` in `results.json`, and its first page and screenshot kept as `<scenario>.first.txt` and `.png`. A scenario goes in once its failure is found to be the computer's or the runner's, and comes out when the cause is fixed or a few rounds pass without it.
+`flaky.json` names failures known to come now and then from outside what a scenario checks: `{ "<scenario>": { "on": "linux", "says": "<words of its failure>", "why": "<what happened, where, when>" } }`, with the system as node names it (`linux`, `darwin`, `win32`). A listed scenario that fails with those words on that system runs once more; any other failure of it stands, and so does one where the app crashed or hung. If it passes then, it's reported `flaky`, counted apart from the passes, with `attempts: 2`, `flaky: true` and `firstError` in `results.json`, and its first page and screenshot kept as `<scenario>.first.txt` and `.png`. If it can't run the second time, the first failure is its result. A scenario goes in once its failure is found to be the computer's or the runner's, and comes out when the cause is fixed or a few rounds pass without it.
 
 ## Environment
 

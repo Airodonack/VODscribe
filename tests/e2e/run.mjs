@@ -58,9 +58,10 @@
 // (lib/durations.mjs). --shard i/N runs the i-th of N such deals, for CI's
 // machines to split the suite between them.
 //
-// The flake ledger (flaky.json: scenario, the reason, dated): a listed
-// scenario that fails runs once more, and a pass then is reported "flaky",
-// apart from the passes, with `attempts` and `flaky: true` in results.json.
+// The flake ledger (flaky.json, lib/ledger.mjs): a scenario that fails as its
+// entry says, on the system it says, runs once more, and a pass then is
+// reported "flaky", apart from the passes, with `attempts` and `flaky: true`
+// in results.json.
 
 import { execFileSync, spawn } from "node:child_process";
 import {
@@ -90,6 +91,7 @@ import { dataDirs, putBackYtDlp, refuseOwnLibrary, resetData } from "./lib/data.
 import * as drivers from "./lib/drivers.mjs";
 import { deal, parseShard, readDurations } from "./lib/durations.mjs";
 import { pageDump } from "./lib/dump.mjs";
+import { readLedger, secondTry } from "./lib/ledger.mjs";
 import { memoryOf } from "./lib/memory.mjs";
 import * as os from "./lib/os.mjs";
 import { preflight } from "./lib/preflight.mjs";
@@ -165,8 +167,8 @@ if (only) {
 /** Thrown by ctx.skip: the scenario can't run here (said in the results, not a failure). */
 class Skip extends Error {}
 
-// The flake ledger: scenarios allowed one more run on a failure, with why.
-const ledger = JSON.parse(readFileSync(path.join(here, "flaky.json"), "utf8"));
+// The flake ledger: the failures that get their scenario one more run, with why.
+const ledger = readLedger(path.join(here, "flaky.json"));
 
 // The computer first: a gap it has is named once, not found as timeouts
 // (by the run, not again by each of its workers).
@@ -211,15 +213,18 @@ if (parallel > 1) {
   for (const turn of turns) {
     const taken = checkpoints;
     const first = await runTurn(turn);
-    if (first.ok || !ledger[turn.name]) {
+    const known = first.ok ? null : secondTry(ledger, turn.name, first);
+    if (!known) {
       results.push(first);
       continue;
     }
     // In the ledger: once more, the first attempt's evidence kept apart.
-    console.log(`${turn.name}: in the flake ledger (${ledger[turn.name]}): once more`);
+    console.log(`${turn.name}: in the flake ledger (${known.why}): once more`);
     keepFirstAttempt(turn.name, taken);
     const again = await runTurn(turn);
-    results.push({ ...again, attempts: 2, firstError: first.error, ...(again.ok && { flaky: true }) });
+    // One that couldn't run then hasn't passed: its failure stands.
+    if (again.skipped) results.push({ ...first, attempts: 2 });
+    else results.push({ ...again, attempts: 2, firstError: first.error, ...(again.ok && { flaky: true }) });
   }
 }
 

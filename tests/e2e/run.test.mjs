@@ -188,6 +188,40 @@ describe("the runner", { skip: process.platform !== "linux" }, () => {
       assert.equal(timings[step]?.median, 99999, step);
   });
 
+  test("a failure the ledger names gets a second try, and no other does", () => {
+    const ledger = { a: { on: "linux", says: "fetch failed", why: "the network" } };
+    // How it goes the first time, then the second.
+    const twice = (first, second = "") => ({
+      a: `fake.runs = (fake.runs ?? 0) + 1; if (fake.runs === 1) { ${first} } ${second}`,
+    });
+    const of = ({ code, results: [r] }) => [code, r.ok, r.error, r.flaky, r.attempts, r.firstError];
+    const known = `throw new Error("POST /session: fetch failed");`;
+    const said = "POST /session: fetch failed";
+    assert.deepEqual(of(run(twice(known), { ledger })), [0, true, undefined, true, 2, said]);
+    assert.deepEqual(of(run(twice(known, `throw new Error("no clip")`), { ledger })), [
+      1,
+      false,
+      "no clip",
+      undefined,
+      2,
+      said,
+    ]);
+    // Another failure, or the same one with a crash beside it: once.
+    const other = run(twice(`throw new Error("no clip")`), { ledger });
+    assert.deepEqual(of(other), [1, false, "no clip", undefined, undefined, undefined]);
+    const crashed = run(twice(`fake.core = "core.1"; ${known}`), { ledger });
+    assert.deepEqual(of(crashed), [1, false, said, undefined, undefined, undefined]);
+    // Failed, then not run: a failure, not a flake.
+    assert.deepEqual(of(run(twice(known, `ctx.skip("not here")`), { ledger })), [
+      1,
+      false,
+      said,
+      undefined,
+      2,
+      undefined,
+    ]);
+  });
+
   test("a run told to end ends what it started", () => {
     for (const signal of ["SIGTERM", "SIGINT"]) {
       const { code, out } = run({
