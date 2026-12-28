@@ -252,6 +252,23 @@ for (const [env, compositor, more] of COMPOSITORS) {
   });
 }
 
+for (const [version, help, args] of [
+  ["26.1", "-crtcs n[@WxH]", "-screen 0 1920x1080x24 -crtcs 1"],
+  ["21.1", "-screen scrn WxHxD", "-screen 0 1920x1080x24"],
+])
+  test(`the monitor of an Xvfb ${version} is as big as its screen`, () => {
+    const cell = runsItsScript({
+      ...INSTALLS,
+      Xvfb: `echo "${help}" >&2`,
+      "dbus-run-session": 'shift; exec "$@"',
+      // Called with -a -s <the server's arguments> <the command>.
+      "xvfb-run": `echo '[{"name":"clip","ok":true}]' > "$E2E_OUT/results.json"; echo "given: $3"`,
+    });
+    const run = distros(["--only", "debian-13"], { cell });
+    assert.equal(run.exit, 0, run.said);
+    assert.equal(readFileSync(path.join(run.out, "debian-13", "run.log"), "utf8"), `given: ${args}\n`);
+  });
+
 test("a library our package doesn't ask for is missing even if a tool of the tests would bring it", () => {
   // The tools' install, were it before the look for missing libraries, would hide the gap.
   const cell = runsItsScript({

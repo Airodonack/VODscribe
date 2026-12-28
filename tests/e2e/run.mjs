@@ -65,7 +65,7 @@
 // reported "flaky", apart from the passes, with `attempts` and `flaky: true`
 // in results.json.
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   cpSync,
@@ -679,6 +679,9 @@ async function runWorkers(chosen) {
   if (!kept.includes("models"))
     console.log(`no tools or model in ${seed} to give the workers: each one's first scenario downloads them`);
   const openbox = which("openbox");
+  // (From 26.1 on Xvfb's monitor stays at 1280 by 1024 unless it's made anew after the screen.)
+  const help = spawnSync("Xvfb", ["-help"], { encoding: "utf8" });
+  const screen = `-screen 0 1920x1080x24${/^-crtcs /m.test(help.stderr) ? " -crtcs 1" : ""}`;
   const displays = freeDisplays(lists.length);
   // Each worker in a process group of its own, ended with the run: its
   // app, driver, display and bus with it.
@@ -727,19 +730,7 @@ async function runWorkers(chosen) {
     const shell = `${openbox ? "openbox >/dev/null 2>&1 & sleep 1; " : ""}exec "$0" "$@"`;
     const child = spawn(
       "dbus-run-session",
-      [
-        "--",
-        "xvfb-run",
-        "-n",
-        String(displays[at]),
-        "-s",
-        "-screen 0 1920x1080x24",
-        "sh",
-        "-c",
-        shell,
-        process.execPath,
-        ...args,
-      ],
+      ["--", "xvfb-run", "-n", String(displays[at]), "-s", screen, "sh", "-c", shell, process.execPath, ...args],
       { env, stdio: ["ignore", "pipe", "pipe"], detached: true },
     );
     children.add(child);

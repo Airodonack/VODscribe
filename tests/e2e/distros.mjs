@@ -68,6 +68,13 @@ const repo = path.join(here, "..", "..");
  */
 const SCREEN = { width: 1920, height: 1080 };
 
+/**
+ * The same as Xvfb's arguments, for a shell to fill in: from 26.1 on its
+ * monitor, which windows are placed by, stays at 1280 by 1024 unless it's
+ * made anew after the screen (`-crtcs`, which an older one doesn't know).
+ */
+const XVFB_SCREEN = `-screen 0 ${SCREEN.width}x${SCREEN.height}x24$(Xvfb -help 2>&1 | grep -q -e -crtcs && echo " -crtcs 1")`;
+
 /** What each display environment needs installed, by package manager. */
 const ENV_PACKAGES = {
   x11: { apt: [], dnf: [], pacman: [] },
@@ -339,7 +346,7 @@ function inEnvironment(run) {
   return [
     ...scheme,
     ...gpu,
-    `dbus-run-session -- xvfb-run -a -s "-screen 0 ${SCREEN.width}x${SCREEN.height}x24" sh -c 'openbox & sleep 1; ${quoted}'`,
+    `dbus-run-session -- xvfb-run -a -s "${XVFB_SCREEN}" sh -c 'openbox & sleep 1; ${quoted}'`,
   ].join("\n");
 }
 
