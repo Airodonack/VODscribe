@@ -19,10 +19,17 @@ fn library_and_file(name: &str) -> (TempDir, Paths, PathBuf) {
     (dir, paths, file)
 }
 
-/// The disk `folder` is on away, the folder it's mounted on left, empty.
+/// The disk `folder` is on away, the folder it's mounted on left, empty. That
+/// one is another to `Folder`, as on a computer: Windows goes by when a folder
+/// was made, and two made within a tick of its clock are as one.
 fn unmounted(folder: &Path) {
+    let disk = super::folder(folder);
     fs::rename(folder, folder.with_file_name("the disk")).unwrap();
     fs::create_dir(folder).unwrap();
+    while super::folder(folder) == disk {
+        fs::remove_dir(folder).unwrap();
+        fs::create_dir(folder).unwrap();
+    }
 }
 
 /// gone.rs `is_gone`: "It is if it was seen in this very folder since the app
