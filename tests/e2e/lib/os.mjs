@@ -500,14 +500,22 @@ export async function parkPointer(app) {
  * The app's window in front, as a click on its title bar puts it (an app
  * can't bring another to the front from a script on a Mac any more, and the
  * app a drop went to comes to the front, with the keys), once the page says
- * it has the focus. On a Mac, a moment instead: the page can say it has the
+ * it has the focus. On a Mac, a moment first: the page can say it has the
  * focus while its window isn't in front, and a press right after the click
- * that brought it there goes nowhere.
+ * that brought it there goes nowhere. And there another click if it hasn't:
+ * after a drag held over Finder for a second, dropped there or not, the
+ * first click on the window leaves Finder in front (macOS 27.3).
  */
 export async function toFront(app) {
   const page = await windowRect(app);
-  click(page.x + Math.round(page.w / 2), page.y - 14, page.scale);
-  if (process.platform === "darwin") return new Promise((r) => setTimeout(r, 1500));
+  const press = () => click(page.x + Math.round(page.w / 2), page.y - 14, page.scale);
+  press();
+  if (process.platform === "darwin") {
+    await new Promise((r) => setTimeout(r, 1500));
+    if (await app.js(`return document.hasFocus()`)) return;
+    press();
+    await new Promise((r) => setTimeout(r, 1500));
+  }
   for (let waited = 0; !(await app.js(`return document.hasFocus()`)); waited += 50) {
     if (waited >= 5000) throw new Error("the app's page doesn't have the focus after a click on its title bar");
     await new Promise((r) => setTimeout(r, 50));
