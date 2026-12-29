@@ -352,12 +352,14 @@ function heard(
 
 /** What a site's player answers from its clock, given how to tell it to
  *  seek (`play`: to play there), play and pause (it says where it is only
- *  now and then). Where the app's player draws its picture (`bridged`), the
+ *  now and then), and whether it refuses to start: it's not playing then,
+ *  though its Play may still stand (on a Mac it's sent late, heldPlay.ts).
+ *  Where the app's player draws its picture (`bridged`), the
  *  frame shown and the frame rate are that player's, exactly; else as near
  *  as the site's reports say. */
 function clocked(
   clock: Clock,
-  tell: { seek(seconds: number, play: boolean): void; play(): void; pause(): void },
+  tell: { seek(seconds: number, play: boolean): void; play(): void; pause(): void; refused?(): boolean },
   starting: Starting,
   bridged: ReturnType<typeof bridge> | null,
 ) {
@@ -378,7 +380,9 @@ function clocked(
     // app's own player (playerReading.svelte.ts `holds`).
     settled: () => (bridged?.drawing() ? bridged.settled() : undefined),
     playing() {
-      if (starting.lapsed()) clock.playing = false;
+      const refused = tell.refused?.() ?? false;
+      if (refused) starting.stopped();
+      if (refused || starting.lapsed()) clock.playing = false;
       return clock.playing;
     },
     togglePlay() {
@@ -537,6 +541,7 @@ async function twitch(
             held.play();
           },
           pause,
+          refused: () => start.refused(),
         },
         starting,
         bridged,

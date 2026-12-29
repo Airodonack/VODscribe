@@ -487,6 +487,36 @@ test("Twitch on a Mac, paused while it loads, isn't played; played again, it is"
   player.destroy();
 });
 
+/** startWatch.ts: Twitch "says it's ready (or, paused before, idle) and stays so, never playing". */
+for (const [where, create, at] of /** @type {[string, typeof createPlayer, number][]} */ ([
+  ["on a Mac", createOnMac, 0.01],
+  ["on a Mac, its place never said", createOnMac, 0],
+  ["elsewhere", createPlayer, 0.01],
+]))
+  test(`Twitch refusing to start ${where}: the bar says Play as soon as the page asks for a press on its own`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let now = 1000;
+    t.mock.method(performance, "now", () => now);
+    const pass = (/** @type {number} */ ms) => ((now += ms), t.mock.timers.tick(ms));
+    const { made, says } = await twitch(0, true, create);
+    says("ready");
+    says("Ready");
+    const player = await made;
+    pass(900);
+    says("Ready", at);
+    pass(4000);
+    assert.deepEqual([player.refused?.(), player.playing()], [false, true], "it may still start");
+    pass(200);
+    assert.deepEqual([player.refused?.(), player.playing()], [true, false]);
+    // Play on the bar again: still refused, and the bar says so.
+    player.togglePlay();
+    assert.deepEqual([player.refused?.(), player.playing()], [true, false]);
+    // Started in its own player, or by itself once it's bigger.
+    says("Playing", 0.8);
+    assert.deepEqual([player.refused?.(), player.playing()], [false, true]);
+    player.destroy();
+  });
+
 test("Twitch elsewhere starts by itself", async () => {
   const { made, told, says, autoplay } = await twitch(0, true, createPlayer);
   assert.equal(autoplay, "true");
