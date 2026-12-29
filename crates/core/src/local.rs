@@ -898,8 +898,9 @@ pub fn source(path: &str) -> Result<PathBuf> {
 /// Whether the file at `path` ends before it says it does: a copy cut off,
 /// which ffmpeg gives the length of the whole, written at its start. An MP4
 /// or MOV says how long each of its parts is, an MKV or WebM how long all
-/// after its header is. Any other isn't asked, and one whose recorder never
-/// wrote its lengths doesn't know: false.
+/// after its header is. Any other isn't asked, one whose recorder never wrote
+/// its lengths doesn't know, and one of more than `MOST_PARTS` isn't read on:
+/// false.
 pub fn ends_early(path: &Path) -> std::io::Result<bool> {
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
@@ -911,7 +912,12 @@ pub fn ends_early(path: &Path) -> std::io::Result<bool> {
         return Ok(false);
     }
     let mut at = 0;
+    let mut parts = 0;
     while at < len {
+        parts += 1;
+        if parts > MOST_PARTS {
+            return Ok(false);
+        }
         // A box: its length (1: it's in the eight bytes after its name; 0: to the end), its name.
         let head = read_at(&mut file, at, 16)?;
         let (Some(short), Some(name)) = (number(head.get(..4)), head.get(4..8)) else { return Ok(true) };
@@ -931,6 +937,11 @@ pub fn ends_early(path: &Path) -> std::io::Result<bool> {
     }
     Ok(at > len)
 }
+
+/// The most parts of an MP4 `ends_early` goes through. A recording in pieces
+/// of a second, four parts each, has 170,000 in 12 hours; one made to have
+/// millions, small when packed, held the window up while they were read.
+const MOST_PARTS: usize = 1_000_000;
 
 /// The names of a Matroska file's two parts: its header, and the segment that
 /// holds the rest.

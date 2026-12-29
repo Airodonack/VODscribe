@@ -67,6 +67,22 @@ fn an_mp4_cut_off_within_a_part_ends_early() {
     }
 }
 
+/// `ends_early`: "one of more than `MOST_PARTS` isn't read on: false", though it's cut off at its end. One
+/// of as many is.
+#[test]
+fn an_mp4_of_too_many_parts_isnt_read_to_its_end() {
+    let dir = crate::TempDir::new("ends-early-parts");
+    let path = dir.join("a.mp4");
+    // (The first part is the ftyp, the last one cut off.)
+    for (parts, early) in [(MOST_PARTS, true), (MOST_PARTS + 1, false)] {
+        let mut file = mp4_part(b"ftyp", 16);
+        file.extend(mp4_part(b"free", 0).repeat(parts - 2));
+        file.extend(&mp4_part(b"mdat", 100)[..50]);
+        fs::write(&path, file).unwrap();
+        assert_eq!(ends_early(&path).unwrap(), early, "{parts} parts");
+    }
+}
+
 /// `ends_early`: "an MKV or WebM how long all after its header is".
 #[test]
 fn an_mkv_cut_off_ends_early() {
