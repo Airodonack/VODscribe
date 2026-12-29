@@ -656,6 +656,21 @@ function keepThreads(run, pid) {
 }
 
 /**
+ * Removes a worker's runtime folder, as its session has ended. A document
+ * portal killed with it leaves its folder there mounted with nothing behind
+ * it, which can't even be looked at: unmounted first. One that stays all the
+ * same is said, as it's the system's temporary folder: the results matter more.
+ */
+function removeRuntime(runtime) {
+  try {
+    spawnSync("fusermount3", ["-u", "-z", path.join(runtime, "doc")]);
+    rmSync(runtime, { recursive: true, force: true });
+  } catch (e) {
+    console.log(`${runtime} stays: ${e.message}`);
+  }
+}
+
+/**
  * --parallel: the chosen scenarios dealt between workers (this script
  * again, E2E_WORKER set), each with its own data folders, driver port,
  * D-Bus session, X display and out folder, all at once; then their results,
@@ -740,7 +755,7 @@ async function runWorkers(chosen) {
     child.on("exit", () => end(child, "SIGKILL"));
     const code = await new Promise((resolve) => child.on("close", (c, signal) => resolve(signal ?? c)));
     children.delete(child);
-    rmSync(runtime, { recursive: true, force: true });
+    removeRuntime(runtime);
     return { i, list, code, dir: workerOut };
   });
   const done = await Promise.all(runs);
