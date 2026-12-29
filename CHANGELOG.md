@@ -79,6 +79,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Paused YouTube seeks stay paused. Moving the playhead of a YouTube VOD not played yet, or at its end, started it, with sound.
   - Slow YouTube players keep their time. One that took over ten seconds to load played with the playhead, and cuts made then, at the start.
   - Kick VODs open where asked. One opened part way in showed 0:00, and the transcript its start, until the video loaded.
+  - Twitch no longer freezes VODscribe on Macs. As a VOD started, Twitch's player could stop the whole window.
   - Closed Twitch clips stop loading. One closed while it loaded went on downloading to its end.
   - A stalled Kick VOD plays again. When its video stopped loading, as on a lost connection, the picture stayed black or frozen until another VOD was opened. It now says so, and Play tries again.
   - Messages show in full screen. A clip that couldn't be made, or a deleted piece's Undo, was hidden behind the player.

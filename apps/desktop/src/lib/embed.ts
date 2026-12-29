@@ -16,6 +16,7 @@ import { cueAt, elementSound, unplayable } from "./media";
 import { landingSeeks } from "./mediaSeek";
 import { OwnStatus } from "./ownStatus";
 import { HeldMute } from "./heldMute";
+import { HeldPlay } from "./heldPlay";
 import { StartWatch } from "./startWatch";
 import { Starting } from "./starting";
 import { settling } from "./settle";
@@ -29,7 +30,7 @@ import * as overlay from "./screenOverlay";
 import { prefs } from "./playerPrefs.svelte";
 import LocalPlayer from "./LocalPlayer.svelte";
 import NativePlayer from "./NativePlayer.svelte";
-import { isTwitchClip, keepsVideo, twitchId, twitchTime } from "./platform";
+import { isTwitchClip, keepsVideo, os, twitchId, twitchTime } from "./platform";
 import { videoDownloads } from "./videos.svelte";
 
 export interface EmbeddedPlayer {
@@ -407,15 +408,24 @@ async function twitch(
   onerror?: (message: string | null) => void,
 ): Promise<EmbeddedPlayer> {
   if (isTwitchClip(vod)) return twitchClip(el, vod, time, play, onerror);
+  const ours = await bridgeable(vod);
+  // On a Mac it's opened paused, and played once it has loaded: played
+  // sooner, it freezes the window (heldPlay.ts).
+  const held = new HeldPlay(
+    () => {
+      starting.ask(true);
+      command(TWITCH_PLAY);
+    },
+    os === "mac" && !ours,
+  );
   const params = new URLSearchParams({
     video: twitchId(vod),
     // Twitch refuses to play unless `parent` names the embedding page's host.
     parent: location.hostname || "localhost",
     referrer: location.href,
     time: twitchTime(time),
-    autoplay: String(play),
+    autoplay: String(play && !held.waits),
   });
-  const ours = await bridgeable(vod);
   const frame = sandboxedFrame(el, `${TWITCH}/?${params}`, !ours);
   frame.title = "Twitch player";
   const bridged = ours
@@ -427,11 +437,13 @@ async function twitch(
         time,
         (at, playing) => {
           params.set("time", twitchTime(at));
-          params.set("autoplay", String(playing));
+          held.reloaded(os === "mac");
+          params.set("autoplay", String(playing && !held.waits));
           reloadPlain(frame, `${TWITCH}/?${params}`);
           resumeAt = at;
           start.reloaded();
           if (playing) start.play();
+          if (playing && held.waits) held.play();
         },
         (at) => command(TWITCH_SEEK, at),
       )
@@ -455,10 +467,12 @@ async function twitch(
   // Whether it refuses to start: opened to play (autoplay), that's the first ask.
   const start = new StartWatch();
   if (play) start.play();
+  if (play && held.waits) held.play();
   const command = (eventName: number, params: unknown = null) =>
     frame.contentWindow?.postMessage({ eventName, params, namespace: TWITCH_PROXY }, TWITCH);
   const pause = () => {
     start.pause();
+    held.pause();
     command(TWITCH_PAUSE);
   };
 
@@ -492,10 +506,12 @@ async function twitch(
           moving,
           playback ? ["Playing", "Buffering"].includes(playback) : undefined,
         );
+        if (typeof now === "number") held.heardAt(now);
         return true;
       }
       const ready =
         data?.namespace === "twitch-embed" && (data.eventName === "ready" || data.eventName === "video.ready");
+      if (ready) held.ready();
       // Told once it's ready, not at its first report: till then it takes
       // no volume, and puts its own (the last set on Twitch) in place.
       if (ready && !told) {
@@ -518,7 +534,7 @@ async function twitch(
           },
           play: () => {
             start.play();
-            command(TWITCH_PLAY);
+            held.play();
           },
           pause,
         },
@@ -542,6 +558,7 @@ async function twitch(
       },
       drawsCaptions: () => bridged?.drawing() ?? false,
       destroy: () => {
+        held.stop();
         bridged?.stop();
         cleanup();
       },

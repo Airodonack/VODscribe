@@ -21,8 +21,10 @@ const fakes = ${JSON.stringify(fakes)};
 const js = (source) => ({ url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true });
 export async function resolve(specifier, context, next) {
   if (fakes[specifier]) return js(fakes[specifier]);
+  // "./embed.ts?mac": the players as on a Mac.
+  if (specifier === "./platform" && context.parentURL?.endsWith("?mac")) return next("./platform.ts?mac", context);
   if (/^\\.\\/[A-Z]\\w*\\.svelte$/.test(specifier)) return js("export default null;");
-  if (specifier.startsWith("./") && !/\\.(ts|js|mjs)$/.test(specifier) && !context.parentURL?.includes("node_modules"))
+  if (specifier.startsWith("./") && !/\\.(ts|js|mjs)(\\?mac)?$/.test(specifier) && !context.parentURL?.includes("node_modules"))
     return next(specifier + ".ts", context);
   return next(specifier, context);
 }
@@ -185,6 +187,11 @@ Object.assign(globalThis, {
 });
 
 const { createPlayer } = await import("./embed.ts");
+/** The same on a Mac. */
+const platform = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+Object.defineProperty(globalThis, "navigator", { value: { platform: "MacIntel" }, configurable: true });
+const { createPlayer: createOnMac } = await import(/** @type {any} */ ("./embed.ts?mac"));
+if (platform) Object.defineProperty(globalThis, "navigator", platform);
 const { PlayerReading } = await import("./playerReading.svelte.ts");
 
 const YOUTUBE = "https://www.youtube-nocookie.com";
@@ -194,12 +201,12 @@ const settle = async () => {
 
 /** A site's VOD opened at `time`: its player once it's made, what it's in, and each thing told in the panel.
  *  @param {string} platform @param {string} id @param {number} time @param {boolean} play */
-function open(platform, id, time, play) {
+function open(platform, id, time, play, create = createPlayer) {
   const vod = { id: 1, platform, platform_id: id, url: `https://${platform}.test/${id}`, duration: 7200, media: null };
   const host = new El();
   /** @type {(string | null)[]} */
   const told = [];
-  const made = createPlayer(/** @type {any} */ (host), /** @type {any} */ (vod), time, play, (e) => told.push(e));
+  const made = create(/** @type {any} */ (host), /** @type {any} */ (vod), time, play, (e) => told.push(e));
   assert.ok(made);
   return { made, host, told };
 }
@@ -428,6 +435,65 @@ test("Twitch, paused as it loads, is paused again when it starts", async () => {
   says("Playing");
   assert.deepEqual([player.playing(), told], [true, [2, 2, 3]]);
   player.destroy();
+});
+
+/** A Twitch VOD opened: what it was told since (3 is Play, 2 is Pause: embed.ts), and `says` what it reports.
+ *  @param {number} time @param {boolean} play @param {typeof createPlayer} create */
+async function twitch(time, play, create) {
+  const { made, host } = open("twitch", "2500000000", time, play, create);
+  await settle();
+  const frame = host.children[0];
+  /** @type {number[]} */
+  const told = [];
+  frame.contentWindow.postMessage = (/** @type {any} */ m) => void told.push(m.eventName);
+  const says = (/** @type {string} */ playback, currentTime = 0) => {
+    const data =
+      playback === "ready"
+        ? { namespace: "twitch-embed", eventName: "ready" }
+        : { namespace: "twitch-embed-player-proxy", eventName: "UPDATE_STATE", params: { playback, currentTime } };
+    page.dispatchEvent(
+      Object.assign(new Event("message"), { source: frame.contentWindow, origin: "https://player.twitch.tv", data }),
+    );
+  };
+  return { made, told, says, autoplay: new URL(frame.src).searchParams.get("autoplay") };
+}
+
+test("Twitch on a Mac is opened paused, and played once it says where it is", async () => {
+  const { made, told, says, autoplay } = await twitch(0, true, createOnMac);
+  assert.equal(autoplay, "false");
+  says("Idle");
+  says("ready");
+  says("Ready");
+  const player = await made;
+  assert.deepEqual([player.playing(), told], [true, []], "the bar says Pause while it loads");
+  says("Ready", 0.01);
+  says("Buffering", 0.01);
+  says("Playing", 0.8);
+  assert.deepEqual([player.playing(), told], [true, [3]]);
+  player.destroy();
+});
+
+test("Twitch on a Mac, paused while it loads, isn't played; played again, it is", async () => {
+  const { made, told, says } = await twitch(25, true, createOnMac);
+  says("ready");
+  const player = await made;
+  says("Ready");
+  player.togglePlay();
+  assert.deepEqual([player.playing(), told], [false, [2]]);
+  player.togglePlay();
+  assert.deepEqual([player.playing(), told], [true, [2]]);
+  says("Ready", 25);
+  assert.deepEqual([player.playing(), told], [true, [2, 3]]);
+  player.destroy();
+});
+
+test("Twitch elsewhere starts by itself", async () => {
+  const { made, told, says, autoplay } = await twitch(0, true, createPlayer);
+  assert.equal(autoplay, "true");
+  says("ready");
+  says("Playing", 0.8);
+  assert.deepEqual(told, []);
+  (await made).destroy();
 });
 
 /** embed.ts `connect`: "after a timeout so commands still go through if the ready message never comes". */
