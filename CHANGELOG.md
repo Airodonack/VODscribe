@@ -4,7 +4,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 
 ## 0.7.4 (unreleased)
 
-VODscribe now picks up where it left off: downloads and renders go on after a restart, and transcriptions wait out a lost connection instead of failing. The rest is several hundred fixes, many of them to keep your clips, edits and transcripts safe when a disk is full, a drive is away or you undo in a hurry.
+VODscribe now picks up where it left off: after a restart downloads go on and renders start again by themselves, and transcriptions wait out a lost connection instead of failing. The rest is several hundred fixes, many of them to keep your clips, edits and transcripts safe when a disk is full, a drive is away or you undo in a hurry.
 
 - Unfinished work resumes after a restart. Video downloads and the GPU add-on carry on where a quit or a crash stopped them, clips and edits being made start again, and links still waiting their turn are added.
 - Transcriptions wait out a lost connection. They say so and go on by themselves once it's back, or once a full disk has room, instead of failing one after another.
