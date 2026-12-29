@@ -143,7 +143,6 @@ test("an event held while two commands are out is taken only if newer than the l
 
 // nativeDriver.ts `guessed`: "the reply to one before that says what shows,
 // but not where the player goes now, which the page has asked since".
-// CHANGELOG.md, 0.7.4 Fixes: "Every press of an arrow counts."
 test("the reply to an older command doesn't undo a newer one still out", async () => {
   const turn = () => new Promise((r) => setTimeout(r, 0));
   const driver = playing();
@@ -323,7 +322,7 @@ test("a seek, play and speed asked before it opens are done when it opens, speed
   assert.deepEqual(fakeApp.log, ["playerSetVolume(1)", "playerSetSpeed(2)", "playerSeek(9, true)"]);
 });
 
-/** nativeDriver.ts `wantedSpeed`: "told to each player that opens, as a new one plays at 1". CHANGELOG.md, 0.7.4 Fixes: "Edits keep the speed set." */
+/** nativeDriver.ts `wantedSpeed`: "told to each player that opens, as a new one plays at 1". */
 test("a speed set stays for the next edit opened in the same view", async () => {
   const driver = playing();
   driver.speed.set(2);

@@ -124,8 +124,8 @@ fn a_clip_an_older_version_asked_comes_after_those_with_a_place() {
 }
 
 /// Kept videos waiting or downloading at a quit carry on in the order they
-/// were asked, not the library's as before (CHANGELOG.md, 0.7.4:
-/// "Unfinished work resumes in the order asked.").
+/// were asked, not the library's as before (core asked.rs
+/// `ordered_as_asked`).
 #[test]
 fn kept_videos_carry_on_in_the_order_asked_not_the_librarys() {
     let app = TestApp::new();
@@ -187,7 +187,7 @@ fn removed_vods_are_erased_in_the_order_removed() {
 
 /// A transcription resumed or retried goes to the back of the line, after
 /// what was asked since, as anything asked now, within a session and after
-/// a quit (CHANGELOG.md, 0.7.4: "Resume and Retry put a job last."; core
+/// a quit (core
 /// stretches.rs `requeue_request`, `next_stretch`).
 #[test]
 fn a_transcription_resumed_or_retried_goes_to_the_back() {

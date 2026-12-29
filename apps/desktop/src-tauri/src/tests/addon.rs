@@ -1,9 +1,10 @@
-//! The GPU add-on's download as a job (CHANGELOG.md, 0.7.4: "The GPU add-on
-//! carries on after a restart. It shows in the jobs list with Cancel."): listed with the jobs, with Cancel, beside
-//! the clips; carried on after a quit from the files it had unpacked and
-//! the bytes it had of the one downloading (setup.rs `start_addon`,
-//! `settle_addon`, `resume_addon`; core gpu.rs `install`). The pack is the
-//! kit's (`TestApp::addon`), served by the app's fake network.
+//! The GPU add-on's download as a job (CHANGELOG.md, 0.7.4: "Video downloads
+//! and the GPU add-on carry on where a quit or a crash stopped them"): listed
+//! with the jobs, with Cancel, beside the clips; carried on after a quit from
+//! the files it had unpacked and the bytes it had of the one downloading
+//! (setup.rs `start_addon`, `settle_addon`, `resume_addon`; core gpu.rs
+//! `install`). The pack is the kit's (`TestApp::addon`), served by the app's
+//! fake network.
 
 use std::sync::Mutex;
 
@@ -193,9 +194,8 @@ fn removing_the_addon_deletes_what_its_install_had() {
 /// unpacking a large file, or what it had was still being deleted), the
 /// add-on isn't downloaded again at the next start: it's no longer asked for
 /// from the moment Cancel is pressed, in the list of jobs or in Settings
-/// (setup.rs `cancel_addon`: "its place in the library goes at once";
-/// CHANGELOG.md, 0.7.4: "It shows in the jobs list with Cancel."). What it
-/// had, not deleted yet, is as the next start begins (setup.rs
+/// (setup.rs `cancel_addon`: "its place in the library goes at once").
+/// What it had, not deleted yet, is as the next start begins (setup.rs
 /// `discard_addon`: "what couldn't be, or was still being as the app quit,
 /// goes at the next start").
 #[test]

@@ -326,8 +326,7 @@ fn a_seek_does_not_wait_for_the_frame_of_the_one_before_it() {
 /// Video that decodes slower than it plays goes on showing pictures, near the
 /// time, for as long as it plays, and paused it comes to the one at the time
 /// (clock.rs `STILL`: "a late one is better than none, while the sound plays
-/// on"; `BEHIND`: "it decodes no faster than it plays, and won't catch up";
-/// CHANGELOG.md, 0.7.4 Fixes: "The picture no longer freezes for good.").
+/// on"; `BEHIND`: "it decodes no faster than it plays, and won't catch up").
 #[test]
 fn video_slower_to_decode_than_to_play_keeps_near_the_time() {
     let dir = TempDir::new("slow");

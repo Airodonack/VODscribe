@@ -373,7 +373,7 @@ test("settings that can't be read are said with Try again, and nothing is saved 
 });
 
 test("settings set aside are said once, whenever they're read, with their folder to open", async () => {
-  // CHANGELOG.md, 0.7.4: "Unreadable settings are kept, not overwritten."; `#sayIfSetAside`.
+  // CHANGELOG.md, 0.7.4 Fixes: "Damaged settings are kept, not overwritten."; `#sayIfSetAside`.
   const settings = await page({ ...DEFAULTS });
   unread = "Your settings can't be read: Permission denied (os error 13)";
   await settings.load();

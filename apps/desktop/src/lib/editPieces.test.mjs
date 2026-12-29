@@ -169,7 +169,7 @@ async function withGroupOpen() {
   return look;
 }
 
-// Source: CHANGELOG.md, 0.7.4 Fixes: "Pieces move past an open group. …"; crates/core edits.rs `Db::move_piece` takes
+// Source: crates/core edits.rs `Db::move_piece` takes
 // a place among the edit's own pieces and groups.
 for (const [what, id, index, place] of /** @type {[string, number, number, number][]} */ ([
   // `index` is among the other bands, as Scrubber.svelte has it.
@@ -195,7 +195,7 @@ test("a piece of an open group moves among its pieces", async () => {
   assert.deepEqual(moves(), [[3, 2]]);
 });
 
-// Source: CHANGELOG.md, 0.7.4 Fixes: "Pieces move past an open group. …"; EditView.svelte `moveCurrent` ("a place
+// Source: EditView.svelte `moveCurrent` ("a place
 // earlier (-1) or later (1)").
 test("the keys move the piece at the playhead one place, an open group being one", async () => {
   const look = await withGroupOpen();
@@ -211,7 +211,7 @@ test("the keys move the piece at the playhead one place, an open group being one
   ]);
 });
 
-// Source: CHANGELOG.md, 0.7.4 Fixes: "Removed VODs' pieces drag out too. …"; ClipStrip.svelte carries such a clip so.
+// Source: ClipStrip.svelte, which carries such a clip so.
 test("a piece whose VOD was removed is pulled off the timeline as a stretch of the edit", async () => {
   const look = await opened([ten(1), ten(2, { vod_id: 9, start: 0 })]);
   look.onpiece.carry(2, 50, 90, {});
@@ -223,7 +223,7 @@ test("a piece whose VOD was removed is pulled off the timeline as a stretch of t
   assert.deepEqual([carried[1].vod.id, carried[1].start, carried[1].end], [7, 1, 11], "one in the library, as before");
 });
 
-// Source: CHANGELOG.md, 0.7.4 Fixes: "Trims stay right during a removal. …"; edits.svelte.ts `#readMoved`.
+// Source: edits.svelte.ts `#readMoved`.
 test("a piece kept from a VOD being removed is trimmed in the times it has from then on", async () => {
   const look = await opened([ten(1, { start: 100 }), ten(2, { start: 200 })]);
   pieces = [{ ...pieces[0], vod_id: 9, start: 0, end: 10 }, pieces[1]];

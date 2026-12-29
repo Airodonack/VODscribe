@@ -104,7 +104,7 @@ const toVideo = (edit) =>
     /<button[^>]*title="([^"]*)"[^>]*aria-label="Show in folder"/,
   )?.[1];
 
-// Source: CHANGELOG.md, 0.7.4 Fixes: "Edits keep offering their last video. …"; actions.ts `hasVideo`.
+// Source: actions.ts `hasVideo`.
 test("an edit that couldn't be rendered again offers the video it has, on its row", () => {
   assert.equal(toVideo(RENDERED), "Show the rendered video in its folder");
   assert.equal(toVideo({ ...RENDERED, status: "error", current: false }), "Show the video from before in its folder");

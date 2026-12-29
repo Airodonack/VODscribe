@@ -119,7 +119,7 @@ fn a_file_that_was_just_the_list_of_layers_is_read() {
 
 /// A file that can't be read gives the starting layers and is set aside, as
 /// an unreadable settings file is, so the next change isn't saved over it
-/// (CHANGELOG.md, 0.7.4 Fixes: "Unreadable layers are kept, not overwritten.";
+/// (CHANGELOG.md, 0.7.4 Fixes: "Damaged settings are kept, not overwritten.";
 /// `load`: "A file that isn't layers (damaged, cut short) is set aside").
 #[test]
 fn an_unreadable_layers_file_is_set_aside_not_saved_over() {

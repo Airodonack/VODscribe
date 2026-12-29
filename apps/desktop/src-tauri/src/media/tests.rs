@@ -524,8 +524,7 @@ fn keeps_a_minute(app: &TestApp, id: i64) {
 /// loudness read from that video, all of it, once, not left blank where it
 /// wasn't transcribed (media.rs `read_peaks`: "Reads VOD `id`'s loudness from
 /// the file it plays from here and saves it, unless what's saved is of that
-/// file as it is"; CHANGELOG.md, 0.7.4: "Kept videos show their whole
-/// waveform.").
+/// file as it is").
 #[test]
 fn a_video_kept_after_a_stretch_was_transcribed_has_its_whole_loudness() {
     let app = TestApp::new();

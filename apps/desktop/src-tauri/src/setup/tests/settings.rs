@@ -74,9 +74,7 @@ fn settings_chosen_are_read_back_and_kept_after_a_restart() {
 
 /// A choice this version doesn't have stays in the file through a change
 /// made in Settings, though the page never had it, and so does a setting
-/// only a newer version has (CHANGELOG.md, 0.7.4: "Settings from a newer
-/// version load. A choice this version doesn't have, such as a newer
-/// codec, falls back alone, and the newer version still finds it."). The
+/// only a newer version has: that version still finds them. The
 /// file's own rule is core settings.rs's
 /// (`what_a_newer_version_wrote_is_kept_until_its_setting_changes`); this
 /// is the page's way round it: read, changed and sent back whole.
@@ -211,12 +209,12 @@ fn reset_keeps_the_library_and_everything_beside_the_settings() {
 }
 
 /// A damaged settings file is said once, by the name it was set aside as,
-/// beside the library; the settings are every default meanwhile
-/// (CHANGELOG.md, 0.7.4: "Unreadable settings are kept, not overwritten. A
-/// damaged settings file is set aside beside your library, ..., and VODscribe
-/// says so."; setup.rs `settings_set_aside`: "for the page to say so once").
-/// With nothing set aside, nothing is said. That it isn't saved over is core
-/// settings.rs's (`an_unreadable_settings_file_is_set_aside_not_saved_over`).
+/// beside the library; the settings are every default meanwhile (CHANGELOG.md,
+/// 0.7.4 Fixes: "Damaged settings are kept, not overwritten. The file ... is
+/// set aside and a message says so"; setup.rs `settings_set_aside`: "for the
+/// page to say so once"). With nothing set aside, nothing is said. That it
+/// isn't saved over is core settings.rs's
+/// (`an_unreadable_settings_file_is_set_aside_not_saved_over`).
 #[test]
 fn an_unreadable_settings_file_is_said_once_by_the_name_it_was_set_aside_as() {
     let folder = Folder::new();

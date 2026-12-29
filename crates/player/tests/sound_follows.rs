@@ -68,8 +68,7 @@ fn silence(heard: &[f32]) -> f64 {
 /// A VOD played as it comes in keeps its sound, though each time more of it
 /// comes in the sound is queued past the footage there was (clock.rs
 /// `take_up`: "what's queued beyond where it plays the same is taken back, and
-/// what plays there now comes next"; CHANGELOG.md, 0.7.4 Fixes: "Sound stays
-/// while a video downloads.").
+/// what plays there now comes next").
 #[test]
 fn sound_goes_on_into_footage_that_came_in_just_ahead_of_it() {
     let _one = stand_in();

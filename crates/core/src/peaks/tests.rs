@@ -28,8 +28,7 @@ fn loudness_is_a_level_for_each_tenth_of_a_second() {
 /// levels at their place, zeros where nothing was read (peaks.rs, module
 /// doc: "A stretch transcribed from a section of its own adds that
 /// section's levels at their place (`merge`), with zeros where nothing was
-/// read"; 0.7.4 Fixes: "A request paused or failed after its audio came
-/// showed levels only up to where it stopped").
+/// read").
 #[test]
 fn a_sections_levels_go_at_their_place_among_the_saved_ones() {
     assert_eq!(merged(Vec::new(), 0.3, &[7, 8]), [0, 0, 0, 7, 8], "zeros before");

@@ -819,10 +819,7 @@ fn a_chapter_whose_start_is_trimmed_off_starts_where_its_piece_begins() {
 /// A chapter whose moment no piece plays starts where the next piece of its
 /// VOD begins, when it's the one running there: taken out with Remove (in a
 /// piece's middle, or to its end), between two pieces, or before them all; a
-/// highlight or cut there shows nowhere (CHANGELOG.md, 0.7.4 Fixes: "Chapters
-/// partly removed still show. A chapter whose start, but not its end, was
-/// taken out of an edit with Remove now starts where the next piece begins.";
-/// edits.rs `place_marks`).
+/// highlight or cut there shows nowhere (edits.rs `place_marks`).
 #[test]
 fn a_chapter_in_no_piece_starts_where_the_next_piece_begins() {
     // 10-20 s with 18-20 taken out (plays 0-8), then 30-35 s (8-13).
@@ -1213,8 +1210,7 @@ fn a_chapter_on_a_pieces_first_frame_shows_at_the_join_itself() {
 
 /// Clipping a piece from its first frame brings the chapter there, and
 /// clipping up to it doesn't, though the join (the length of 2-5 of 30
-/// frames) comes out a hair under the frame's time (CHANGELOG.md, 0.7.4
-/// Fixes: "Clips keep their first chapter."; edits.rs `Db::marks_inside`:
+/// frames) comes out a hair under the frame's time (edits.rs `Db::marks_inside`:
 /// "A mark a hair before `from` is at it, and one a hair before `to` is past
 /// it").
 #[test]

@@ -170,7 +170,7 @@ test("layers that failed to load are not saved over, and asking again brings the
   assert.equal(app.saved.length, 1);
 });
 
-// 0.7.4 Fixes: "Unreadable layers are kept, not overwritten." "VODscribe says so." (layers.svelte.ts,
+// CHANGELOG.md, 0.7.4 Fixes: "Damaged settings are kept, not overwritten." (layers.svelte.ts,
 // `#sayIfSetAside`: "it's said once, as for settings".)
 test("layers that couldn't be read are said to be back to the defaults, once, with the folder they're kept in", async (t) => {
   t.after(() => mock.timers.reset());

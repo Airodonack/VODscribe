@@ -1326,8 +1326,7 @@ mod struck_stretches_become_splits {
 
     /// A chapter struck to its piece's very end has no part after it there:
     /// it stays on its moment, and shows where the next piece of its VOD
-    /// begins ("A chapter cut away by Remove starts at the next piece",
-    /// CHANGELOG.md, 0.7.4), as 0.7.4 shows it with the stretch still struck.
+    /// begins, as 0.7.4 shows it with the stretch still struck.
     #[test]
     fn a_chapter_struck_to_its_pieces_end_starts_at_the_next_piece() {
         let (_dir, db, _vod, (edit, a)) = struck(

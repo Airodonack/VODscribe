@@ -616,8 +616,7 @@ fn yt_dlp_reads_no_config_or_plugins_and_only_sites_it_knows() {
 }
 
 /// yt-dlp keeps its cache in a folder of the app's in every run, VODscribe's
-/// own yt-dlp and the system's (CHANGELOG.md, 0.7.4: "The downloader's cache
-/// stays with VODscribe."; tools.rs `yt_dlp_cache`: "a folder with the programs, so
+/// own yt-dlp and the system's (tools.rs `yt_dlp_cache`: "a folder with the programs, so
 /// Repair … clears it with them").
 #[test]
 fn yt_dlp_keeps_its_cache_in_the_apps_folder_in_every_run() {

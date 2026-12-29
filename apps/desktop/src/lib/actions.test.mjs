@@ -159,7 +159,7 @@ test("Remove on a row by itself is that one's", () => {
   assert.equal(actionsFor(EDIT).at(-1)?.label, "Delete edit…");
 });
 
-// Source: CHANGELOG.md, 0.7.4 Fixes: "Edits keep offering their last video. …"; actions.ts `hasVideo`.
+// Source: actions.ts `hasVideo`.
 test("an edit's menu shows its video, one from before a render that failed too", () => {
   /** @param {object} edit */
   const shows = (edit) => actionsFor({ ...EDIT, edit: { ...EDIT.edit, ...edit } }).some((a) => a.id === "folder");

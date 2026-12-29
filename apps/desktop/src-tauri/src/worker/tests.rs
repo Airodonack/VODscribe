@@ -1022,8 +1022,7 @@ fn waveform(app: &TestApp, id: i64) -> Vec<u8> {
 
 /// worker.rs `download`: "The waveform, read while the audio is here … A
 /// section's levels go at their place; whole audio just downloaded is read
-/// anew over them"; 0.7.4 Fixes: "Paused requests show their whole
-/// waveform." A site's VOD's stretch 1:40–2:40, paused once its audio came,
+/// anew over them". A site's VOD's stretch 1:40–2:40, paused once its audio came,
 /// has its levels to its end; all of it, once its whole audio comes, to the
 /// VOD's.
 #[test]

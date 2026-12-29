@@ -64,7 +64,7 @@ fn deleting_every_layer_is_kept() {
 
 /// A file the app can't read gives the starting layers, and is said once, by
 /// the name it was set aside as beside the library; what's saved next isn't
-/// saved over it (CHANGELOG.md, 0.7.4 Fixes: "Unreadable layers are kept, not
+/// saved over it (CHANGELOG.md, 0.7.4 Fixes: "Damaged settings are kept, not
 /// overwritten."; chats.rs `layers_set_aside`: "for the page to say so once").
 /// With nothing set aside, nothing is said.
 #[test]

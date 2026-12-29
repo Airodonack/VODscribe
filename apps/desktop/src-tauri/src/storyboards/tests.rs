@@ -895,8 +895,7 @@ fn storyboards_wait_while_other_footage_plays_and_go_on_when_it_stops() {
 /// A VOD opened and played while another's storyboard waits for the playing
 /// to stop gets its own at once, and the other's is made on after, once
 /// nothing plays (storyboards.rs `wait_turn`: "that goes first, and this is
-/// asked for again"; CHANGELOG.md, 0.7.4: "Thumbnails come first for what's
-/// playing.").
+/// asked for again").
 #[test]
 fn what_is_playing_gets_its_storyboard_while_anothers_waits() {
     let app = TestApp::new();

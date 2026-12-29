@@ -554,10 +554,9 @@ fn listed(app: &TestApp) -> Vec<(i64, String)> {
 
 /// Undoing what was put in an edit made for it takes the edit away too, and
 /// redo brings it back with what was in it, from the VOD's view it was made
-/// from and by the edit itself, as the toast's buttons ask it (CHANGELOG.md,
-/// 0.7.4 Fixes: "Undo removes a new edit too."; history.rs, its module doc:
-/// "goes with the undo of that, and comes back with its redo, under its own
-/// id").
+/// from and by the edit itself, as the toast's buttons ask it (history.rs, its
+/// module doc: "goes with the undo of that, and comes back with its redo, under
+/// its own id").
 #[test]
 fn undoing_what_a_new_edit_was_made_for_takes_the_edit_away_and_redo_brings_it_back() {
     let app = TestApp::new();

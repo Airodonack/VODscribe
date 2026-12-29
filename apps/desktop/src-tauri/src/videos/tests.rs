@@ -223,8 +223,7 @@ fn keep_video_on_a_vod_whose_video_is_kept_downloads_nothing_again() {
 /// it's told to play once that's in, and then has the video kept; nor while
 /// only a stretch's sound downloads, which streams as ever (videos.rs
 /// `keep_video`: "Unless transcribing all of it has the file: then it
-/// waits for that (`try_turn`), and plays once it's in"; CHANGELOG.md,
-/// 0.7.4 Fixes: "Play and transcription share one download."). Was
+/// waits for that (`try_turn`), and plays once it's in"). Was
 /// `keep_video_is_refused_only_while_transcribing_all_of_it_downloads_the_video`,
 /// before 0.7.4's sharing (vods/tests/sharing_the_video.rs has the rest).
 #[test]

@@ -922,7 +922,7 @@ fn how_far_a_download_can_play_is_read_on_from_the_look_before() {
 /// A clip of a VOD whose video is downloading is cut once its stretch is in,
 /// not once all of the video is (footage.rs `ensure_once_in`: "behind
 /// another download it waits only till its footage is in of that one";
-/// CHANGELOG.md, 0.7.4: "Clips don't wait for whole videos."). The fake
+/// CHANGELOG.md, 0.7.4 Fixes: "Clips no longer wait for nothing."). The fake
 /// ffmpeg reads no URL, which footage still downloading is read through
 /// (`served`), so what it's asked is looked at, not the clip.
 #[test]

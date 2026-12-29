@@ -209,7 +209,7 @@ impl Work {
 /// `quit`: "The library's writes stop first, so the jobs whose processes
 /// stop don't record that as a failure: they carry on at the next start as
 /// after any quit"; CHANGELOG.md, 0.7.4: "Unfinished work resumes after a
-/// restart", "The GPU add-on carries on after a restart"). A file received
+/// restart."). A file received
 /// whole from another app's drop, which the end came before adding, is added
 /// beside them.
 #[test]
@@ -262,8 +262,7 @@ fn a_quit_just_as_the_jobs_carry_on_loses_none_of_them() {
 
 /// Each queue's line is its own after a quit, though the jobs were asked for
 /// in turn across the queues and those of two queues share their numbers
-/// (CHANGELOG.md, 0.7.4: "Unfinished work resumes in the order asked. Resume
-/// and Retry put a job last."; core asked.rs `in_asked_order`: a queue's
+/// (core asked.rs `in_asked_order`: a queue's
 /// start gives places to its own jobs, and takes away only its own). The
 /// same two VODs are transcribed in one order and their videos kept in the
 /// other.
