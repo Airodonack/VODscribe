@@ -187,15 +187,15 @@ export default {
         ["wait", 500],
         ["letgo", tx + 2, ty],
       ]);
-      const [made] = await until(
+      // (The edit is made first, then the stretch put in it: edits.svelte.ts `createWith`.)
+      const pieces = await until(
         "an edit made with it",
         async () => {
           const all = await app.invoke("list_edits");
-          return all.length === 1 && all;
+          return all.length === 1 && (await app.invoke("get_edit", { id: all[0].id })).pieces.length;
         },
         SAVED,
       );
-      const pieces = (await app.invoke("get_edit", { id: made.id })).pieces.length;
       if (pieces !== 1) throw new Error(`the new edit has ${pieces} pieces, not 1`);
       ctx.log('a clip dragged out and brought back onto "Make new edit" makes an edit of it');
       await sleep(1500);
