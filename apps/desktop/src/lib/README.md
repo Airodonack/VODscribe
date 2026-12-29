@@ -67,9 +67,11 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `heldMute.ts`: a mute set before Twitch's player takes one, held till it does.
 - `heldPlay.ts`: on a Mac, a Play held till Twitch's player has loaded.
 - `startWatch.ts`: whether Twitch's player refused to start on Play.
+- `starting.ts`: what a site's player was asked before it started, against what it says of itself as it loads.
 - `drivePlayer.svelte.ts`: the loop that reads a player every frame.
 - `playerReading.svelte.ts`: what a player's controls show.
 - `playerClock.ts`: a player's position, run on between reports.
+- `ffmpeg.svelte.ts`: VODscribe's own ffmpeg as it downloads, for a site's video on a computer whose ffmpeg is too old.
 - `playerPrefs.svelte.ts`: the volume, speed and captions every player shares.
 - `playerKeys.ts`: the keys both players share, and their legend.
 - `mediaSeek.ts`: seeks that land on WebKitGTK.
