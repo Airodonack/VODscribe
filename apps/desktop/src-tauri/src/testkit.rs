@@ -724,6 +724,9 @@ impl TestApp {
         addon.served_by(&self.net);
         self.invoke("install_gpu_pack", serde_json::json!({})).unwrap();
         eventually("the GPU add-on installed", || {
+            // Failed, it says why at once, not that it never happened.
+            let ends = self.heard("gpu-done");
+            assert!(!ends.iter().any(Value::is_string), "the GPU add-on's install failed: {ends:?}");
             self.invoke("gpu_status", serde_json::json!({})).unwrap()["installed"] == true
         });
         routed_worker(&self.paths(), "vodscribe-worker-cuda", self.paths().gpu_model_dir())
