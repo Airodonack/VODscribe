@@ -20,7 +20,7 @@ The name ends in `-bin` because the AUR requires it of a package made from a pre
 On Arch, in this folder:
 
 ```sh
-sed -i 's/^pkgver=.*/pkgver=0.7.4/; s/^pkgrel=.*/pkgrel=1/' PKGBUILD
+sed -i 's/^pkgver=.*/pkgver=0.7.5/; s/^pkgrel=.*/pkgrel=1/' PKGBUILD
 updpkgsums                          # from pacman-contrib
 makepkg --printsrcinfo > .SRCINFO
 makepkg --syncdeps --install        # then start it, and play and transcribe something
