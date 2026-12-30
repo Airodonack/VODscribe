@@ -12,7 +12,7 @@
 
 import { existsSync } from "node:fs";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 
 export default {
   name: "snippet-editor",
@@ -63,7 +63,7 @@ export default {
         if (cut && Math.abs(cut.start - 1) > 0.05) throw new Error(`the cut is at ${cut.start} s, not 1 s`);
         return !!cut;
       },
-      10_000,
+      SAVED,
     );
     // The page has it too, or Delete takes out the whole piece.
     await until(
@@ -73,7 +73,7 @@ export default {
     );
     await app.key("Escape");
     await app.key("Delete");
-    await until("a second long", async () => Math.abs((await length()) - 1) < 0.05, 10_000);
+    await until("a second long", async () => Math.abs((await length()) - 1) < 0.05, SAVED);
     // Made again from the revision now (the cut was a change of its own, made too).
     const now = (await app.invoke("list_clips", { vodId: vod.id }))[0].revision;
     const made = (what) =>
@@ -81,7 +81,7 @@ export default {
         `the clip made again (${what})`,
         async () => {
           const [c] = await app.invoke("list_clips", { vodId: vod.id });
-          if (c?.status === "error") throw new Error(`it failed: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`it failed: ${c.error}`);
           return (
             c?.status === "ready" &&
             c.revision >= now &&
@@ -96,7 +96,7 @@ export default {
     log(`shortened in the editor: made again, ${before} → ${split.file_path}`);
 
     await app.key("z", { cmd: true });
-    await until("two seconds again", async () => Math.abs((await length()) - 2) < 0.05, 10_000);
+    await until("two seconds again", async () => Math.abs((await length()) - 2) < 0.05, SAVED);
     const back = await until(
       "the clip made again after the undo",
       async () => {
@@ -116,7 +116,7 @@ export default {
         `the clip made again (${what})`,
         async () => {
           const { edit } = await app.invoke("get_edit", { id: clip.id });
-          if (edit.status === "error") throw new Error(`it failed: ${edit.error}`);
+          if (edit.status === "error") throw new Failed(`it failed: ${edit.error}`);
           return edit.status === "ready" && edit.current && existsSync(edit.file_path ?? "") && edit;
         },
         MINUTE,
@@ -180,7 +180,7 @@ export default {
         if (pieces.length !== whole) throw new Error(`it came back with ${pieces.length} pieces, not ${whole}`);
         if (!marks.some((m) => m.kind === "chapter" && m.text === "The start"))
           throw new Error("it came back without its chapter");
-        if (c.status === "error") throw new Error(`it failed: ${c.error}`);
+        if (c.status === "error") throw new Failed(`it failed: ${c.error}`);
         return c.status === "ready" && existsSync(c.file_path ?? "") && c;
       },
       MINUTE,

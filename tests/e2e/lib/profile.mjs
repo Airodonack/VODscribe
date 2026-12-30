@@ -10,28 +10,54 @@
 // and a summary of it for perf.json. Each frame is put down to an owner by
 // its library or symbol (`owner`): our code, the web engine, graphics, and
 // so on, so the time in our own code reads apart from the engine's.
+//
+// The folder is emptied at each run's start, so only one a run made is taken
+// (`emptied`): any other with something in it is refused.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { alive } from "./procs.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const perf = () => process.env.PERF ?? "perf";
 
+/** The file in a folder that says a profiled run made it, and the next may empty it. */
+const MADE = ".vodscribe-profile";
+
+/**
+ * `dir`, empty and marked as a profile's: made if it isn't there, emptied if
+ * a profiled run made it. Throws, leaving it as it is, for any other that
+ * holds something: it's a path typed by hand, and could be anyone's folder.
+ */
+export function emptied(dir) {
+  if (existsSync(dir) && !existsSync(path.join(dir, MADE)) && readdirSync(dir).length)
+    throw new Error(
+      `--profile ${dir}: there's something in it, and no profiled run made it. It would be emptied: name a new folder`,
+    );
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, MADE), "Made by run.mjs --profile, which empties this folder each time.\n");
+}
+
 /**
  * Makes the run profiled: the driver starts lib/profile.sh, which starts
- * `app` under perf. Returns what to give the driver as the app. The
+ * `app` under perf. Returns what the driver is to start for the app. The
  * environment is set here, before the driver starts, since the driver's
  * processes (and so the app's) take theirs from it.
  */
 export function profiled(dir, app, cg) {
   const found = spawnSync(perf(), ["--version"], { encoding: "utf8" });
   if (found.status !== 0) throw new Error(`--profile needs perf (${perf()}): install linux-perf (README)`);
+  // It names Rust's symbols, by which our own code is known.
+  if (spawnSync("c++filt", ["--version"]).status !== 0)
+    throw new Error("--profile needs c++filt: install binutils (README)");
   const raw = path.join(dir, "raw");
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(raw, { recursive: true });
+  emptied(dir);
+  mkdirSync(raw);
   Object.assign(process.env, { PROFILE_OUT: raw, PROFILE_APP: path.resolve(app), PROFILE_CG: cg ?? "fp" });
   return path.join(here, "profile.sh");
 }
@@ -41,14 +67,14 @@ export function recordingFor(dir, scenario) {
   writeFileSync(path.join(dir, "raw", ".scenario"), scenario);
 }
 
-/** Whether a process is still there. */
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+/** Whether process `pid` ends within `ms`. */
+async function ends(pid, ms) {
+  const end = Date.now() + ms;
+  while (alive(pid)) {
+    if (Date.now() > end) return false;
+    await sleep(200);
   }
+  return true;
 }
 
 /**
@@ -57,18 +83,23 @@ function alive(pid) {
  * top.txt. `steps` are the scenario's timed steps (run.mjs), each with its
  * `from` and `to` on the monotonic clock, in seconds, as perf's samples are;
  * `page` is what the page measured (page.json), if anything. Returns the
- * summary for perf.json, or null with nothing recorded.
+ * summary for perf.json, or null with nothing recorded. perf has `itself` ms
+ * to end after its app, and `told` more once it's stopped.
  */
-export async function finish(dir, scenario, steps = [], page = null) {
+export async function finish(dir, scenario, steps = [], page = null, { itself = 60_000, told = 60_000 } = {}) {
   const raw = path.join(dir, "raw");
   const mine = readdirSync(raw).filter((f) => f.startsWith(`${scenario}-`));
   for (const f of mine.filter((f) => f.endsWith(".pid"))) {
     const pid = Number(readFileSync(path.join(raw, f), "utf8"));
-    const end = Date.now() + 60_000;
-    while (alive(pid) && Date.now() < end) await sleep(200);
-    // Still going a minute after the app went: stopped as ^C would, which finishes its file.
-    if (alive(pid)) process.kill(pid, "SIGINT");
-    while (alive(pid)) await sleep(200);
+    if (!(await ends(pid, itself))) {
+      // Still going long after the app went: stopped as ^C would, which finishes its file.
+      process.kill(pid, "SIGINT");
+      if (!(await ends(pid, told))) {
+        process.kill(pid, "SIGKILL");
+        for (const left of mine) rmSync(path.join(raw, left), { force: true });
+        throw new Error(`perf (pid ${pid}) didn't end when it was stopped, so was killed with its file unfinished`);
+      }
+    }
     rmSync(path.join(raw, f));
   }
   if (!mine.some((f) => f.endsWith(".data"))) return null;
@@ -96,14 +127,18 @@ function read(file) {
   });
   // perf can't read Rust's symbols (v0 mangling); binutils' c++filt can.
   const demangled = spawnSync("c++filt", [], { input: script, encoding: "utf8", maxBuffer: 2 ** 30 });
-  const text = demangled.status === 0 ? demangled.stdout : script;
+  // (Left mangled, none of our code would be known for ours.)
+  if (demangled.status !== 0)
+    throw new Error(`c++filt failed (${demangled.error?.message ?? `code ${demangled.status}`})`);
   const samples = [];
-  for (const block of text.split(/\n\s*\n/)) {
+  for (const block of demangled.stdout.split(/\n\s*\n/)) {
     const [head, ...lines] = block.split("\n").filter((l) => l.trim());
     const m = head?.match(/^\s*(.+?)\s+(\d+)\/(\d+)\s+([\d.]+):\s*$/);
     if (!m) continue;
     const frames = lines
-      .map((l) => l.match(/^\s+[0-9a-f]+\s+(.*?)\s+\((.*)\)\s*$/))
+      // The library is in the last parentheses: a function's name can have some, after a space too
+      // (`WTF::Function<void ()>::operator()()`). (A file since deleted has a pair of its own after it.)
+      .map((l) => l.replace(/ \(deleted\)\)\s*$/, ")").match(/^\s+[0-9a-f]+\s+(.*)\s+\((.*?)\)\s*$/))
       .filter(Boolean)
       // Code made at run time (JavaScript's JIT, llvmpipe's shaders) has no file: perf names a map for it.
       .map(([, sym, dso]) => ({
@@ -176,11 +211,16 @@ function owner(sample, frame = sample.frames[0]) {
   return "other";
 }
 
-/** Every stack, folded (process;thread;outermost;…;innermost count), most sampled first. */
+/**
+ * Every stack, folded (process;thread;outermost;…;innermost count), most
+ * sampled first. A name's own semicolon (`[u8; 4]`) is a colon, or it would
+ * read as two frames.
+ */
 function folded(samples) {
   const counts = new Map();
   for (const s of samples) {
-    const key = [s.process, s.thread, ...s.frames.map(frameName).reverse()].join(";");
+    const names = [s.process, s.thread, ...s.frames.map(frameName).reverse()];
+    const key = names.map((n) => n.replaceAll(";", ":")).join(";");
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return [...counts]

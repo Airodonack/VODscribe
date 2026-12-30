@@ -2,19 +2,30 @@
 //! a VOD from a site and edits as they play (the app's own player), edits as
 //! they're rendered (`edits::render_pieces`), and clips cut from sites.
 //! First the VOD's own file, where it plays from one here (a file on this
-//! computer, or its video downloaded); then any clip's file covering the
-//! stretch; then a section downloaded for edits into the footage folder
-//! (`section`), a little longer than asked, so a piece grown a little needs
-//! no new download. Sections are named for the VOD and the stretch they hold.
+//! computer, or its video downloaded); then a section downloaded for clips
+//! and edits into the footage folder (`section`), a little longer than asked,
+//! so a piece grown a little needs no new download; then the file of any clip
+//! on its clip bar whose first piece covers the stretch: last, as it's encoded
+//! already, maybe at a lower quality than what's made of it now. Sections are
+//! named for the VOD and the stretch they hold. Those edits use of a downloaded
+//! video that's deleted are kept as sections too, copied from it (`keep`).
 //! One still downloading (`Growing`) plays as far as it's in.
 
+use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 
-use crate::db::{ClipStatus, Db};
+use crate::db::{CLIP_COLUMNS, CLIP_JOIN, Clip, Db, Vod, clip_from_row};
+use crate::edits::spans;
+use crate::looks::{self, Seen};
+use crate::{local, tools};
 
 /// How much more of the VOD a section holds than asked, either side.
 pub const MARGIN: f64 = 30.0;
@@ -87,25 +98,56 @@ fn picture_from(from: f64) -> f64 {
 enum Here {
     /// Its own file: a file's, or its kept video. It has all of it.
     Own(PathBuf),
-    /// Else each clip's file of it, then each section: from where it can
-    /// play to where it ends (the VOD's time), and what it is.
+    /// Else each section, then each clip's file that begins with it, those of
+    /// the higher quality first: from where it can play to where it ends (the
+    /// VOD's time), and what it is.
     Files(Vec<(f64, f64, Source)>),
+}
+
+/// Whether `vod` is a stretch kept of a VOD removed with its video
+/// (`Db::add_realized`). Its own file is all the footage there is of it: its
+/// link is the whole VOD's, whose times aren't its own.
+pub fn is_kept(vod: &Vod) -> bool {
+    vod.info.platform == "realized"
+}
+
+/// Whether VOD `vod_id`'s footage is gone for good: it was deleted without
+/// keeping what clips use (`Db::set_gone`), or it's a file on this computer
+/// that isn't where it was (deleted or moved outside the app), as a kept
+/// stretch's own can be (`is_kept`). Only when that's sure
+/// (`gone::is_gone`): a drive that's away (unmounted, unplugged, not
+/// answering: `looks::at`) loses nothing.
+pub fn lost(db: &Db, vod_id: i64) -> bool {
+    if db.is_gone(vod_id).unwrap_or(false) {
+        return true;
+    }
+    let Some(vod) = db.vod(vod_id).ok().flatten() else { return false };
+    let only = if is_kept(&vod) {
+        match db.media_path(vod_id) {
+            // Deleted with all downloaded videos, which 0.7.3 didn't leave it out of.
+            Ok(None) => return true,
+            path => path.ok().flatten(),
+        }
+    } else {
+        vod.source_path
+    };
+    only.is_some_and(|path| {
+        let path = Path::new(&path);
+        looks::at(path) != Seen::Away && crate::gone::is_gone(db.files(), path)
+    })
 }
 
 /// Where VOD `vod_id`'s footage is here; none if the VOD is gone.
 fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
     let Some(vod) = db.vod(vod_id)? else { return Ok(None) };
     let own = vod.source_path.clone().or(db.media_path(vod_id)?);
-    if let Some(path) = own.map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(path) = own.map(PathBuf::from).filter(|p| looks::at(p) == Seen::File) {
         return Ok(Some(Here::Own(path)));
     }
     let mut files: Vec<(f64, f64, Source)> = Vec::new();
-    for clip in db.clips(vod_id)? {
-        if clip.status == ClipStatus::Ready
-            && let Some(path) = clip.file_path.map(PathBuf::from).filter(|p| p.is_file())
-        {
-            files.push((clip.start, clip.end, Source { path, offset: clip.start, section: None }));
-        }
+    // (A section named for it, fetched till 0.7.3, is of other moments.)
+    if is_kept(&vod) {
+        return Ok(Some(Here::Files(files)));
     }
     for (path, from, to) in sections(dir, vod_id) {
         files.push((
@@ -114,10 +156,35 @@ fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
             Source { path, offset: from, section: Some(section_stem(vod_id, from, to)) },
         ));
     }
+    let mut clips = clips_beginning_with(db, vod_id)?;
+    // (Before what a clip was made as was recorded, its quality isn't known.)
+    clips.sort_by_key(|clip| Reverse(clip.encoding.map(|e| e.quality)));
+    for clip in clips {
+        // Its first piece is what's at the file's 0, if long enough to play.
+        if let Some((from, to)) = spans(clip.start, clip.end).pop()
+            && let Some(path) = clip.file_path.map(PathBuf::from).filter(|p| p.is_file())
+        {
+            files.push((from, to, Source { path, offset: from, section: None }));
+        }
+    }
     Ok(Some(Here::Files(files)))
 }
 
-/// The footage of `start`..`end` of VOD `vod_id`, if there is some here.
+/// The clips on VOD `vod_id`'s clip bar that are made and begin with a piece
+/// of it: a clip can begin with another VOD's piece. `Db::clips` without
+/// their lengths, which take reading a changed clip's pieces.
+fn clips_beginning_with(db: &Db, vod_id: i64) -> Result<Vec<Clip>> {
+    let sql = format!(
+        "SELECT {CLIP_COLUMNS} FROM clips c {CLIP_JOIN}
+         WHERE c.bar_of = (SELECT id FROM clips WHERE whole_of = ?1) AND i.vod_id = ?1 AND r.status = 'ready'
+         ORDER BY c.bar_position, c.id"
+    );
+    let mut stmt = db.conn.prepare(&sql)?;
+    Ok(stmt.query_map([vod_id], |r| clip_from_row(r, db.files()))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The footage of `start`..`end` of VOD `vod_id`, if there is some here: the
+/// first file that has all of it, in `Here`'s order.
 pub fn find(db: &Db, dir: &Path, vod_id: i64, start: f64, end: f64) -> Result<Option<Source>> {
     let files = match here(db, dir, vod_id)? {
         None => return Ok(None),
@@ -133,10 +200,14 @@ pub fn find(db: &Db, dir: &Path, vod_id: i64, start: f64, end: f64) -> Result<Op
     Ok(found)
 }
 
+/// A stretch (from, to: the VOD's time) and the file it plays from.
+pub type Covered = (f64, f64, Source);
+
 /// Where the footage of `start`..`end` of VOD `vod_id` is here, in order:
 /// each stretch (from, to: the VOD's time) and the file it plays from, the
-/// one reaching furthest at each point (the VOD's own file, a clip's, a
-/// section, or `growing`, the section downloading, as far as it's in).
+/// one reaching furthest at each point (the VOD's own file, a section, a
+/// clip's, or `growing`, the section downloading, as far as it's in): of
+/// those reaching as far, the first of them.
 /// What none of them holds is left out: there the player waits.
 pub fn cover(
     db: &Db,
@@ -145,21 +216,45 @@ pub fn cover(
     start: f64,
     end: f64,
     growing: Option<&Growing>,
-) -> Result<Vec<(f64, f64, Source)>> {
-    let mut files = match here(db, dir, vod_id)? {
-        None => return Ok(Vec::new()),
-        Some(Here::Own(path)) => return Ok(vec![(start, end, Source { path, offset: 0.0, section: None })]),
-        Some(Here::Files(files)) => files,
-    };
-    if let Some(g) = growing.filter(|g| g.vod_id == vod_id) {
-        let source = Source { path: g.path.clone(), offset: g.from, section: Some(section_stem(vod_id, g.from, g.to)) };
-        files.push((picture_from(g.from), g.usable(), source));
+) -> Result<Vec<Covered>> {
+    Ok(here(db, dir, vod_id)?.map(|here| covered(&here, vod_id, start, end, growing)).unwrap_or_default())
+}
+
+/// `cover`, for many stretches asked one after another, as an edit's pieces
+/// are: what's here of a VOD is looked for once, not for each of them. A bar
+/// can have thousands of clips, each with a file to look for on the disk.
+pub fn covering<'a>(
+    db: &'a Db,
+    dir: PathBuf,
+    growing: Option<Growing>,
+) -> impl Fn(i64, f64, f64) -> Result<Vec<Covered>> + 'a {
+    let known: RefCell<HashMap<i64, Option<Here>>> = RefCell::default();
+    move |vod_id, start, end| {
+        let mut known = known.borrow_mut();
+        let here = match known.entry(vod_id) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(here(db, &dir, vod_id)?),
+        };
+        Ok(here.as_ref().map(|here| covered(here, vod_id, start, end, growing.as_ref())).unwrap_or_default())
     }
-    let mut out: Vec<(f64, f64, Source)> = Vec::new();
+}
+
+/// `cover`, of what's `here` of the VOD.
+fn covered(here: &Here, vod_id: i64, start: f64, end: f64, growing: Option<&Growing>) -> Vec<Covered> {
+    let files = match here {
+        Here::Own(path) => return vec![(start, end, Source { path: path.clone(), offset: 0.0, section: None })],
+        Here::Files(files) => files,
+    };
+    let growing = growing.filter(|g| g.vod_id == vod_id).map(|g| {
+        let section = Some(section_stem(vod_id, g.from, g.to));
+        (picture_from(g.from), g.usable(), Source { path: g.path.clone(), offset: g.from, section })
+    });
+    let files = || files.iter().chain(&growing);
+    let mut out: Vec<Covered> = Vec::new();
     let mut at = start;
     while at < end - EPSILON {
-        let here = files
-            .iter()
+        let here = files()
+            .rev()
             .filter(|(from, to, _)| *from <= at + EPSILON && *to > at + EPSILON)
             .max_by(|a, b| a.1.total_cmp(&b.1));
         match here {
@@ -173,20 +268,166 @@ pub fn cover(
                 at = to;
             }
             // Nothing here: on from where the next file starts, if any does.
-            None => match files.iter().map(|(from, _, _)| *from).filter(|from| *from > at).min_by(f64::total_cmp) {
+            None => match files().map(|(from, _, _)| *from).filter(|from| *from > at).min_by(f64::total_cmp) {
                 Some(next) if next < end => at = next,
                 _ => break,
             },
         }
     }
-    Ok(out)
+    out
 }
 
 /// The section to download for `start`..`end` of a VOD `duration` seconds
-/// long (if known): `MARGIN` more either side, within the VOD.
+/// long (if known): `MARGIN` more either side, within the VOD. To the
+/// millisecond, as its file is cut and named: a seek in one downloading, if
+/// it were said to start a little earlier or later, could be a frame off.
 pub fn section(start: f64, end: f64, duration: Option<f64>) -> (f64, f64) {
     let to = end + MARGIN;
-    ((start - MARGIN).max(0.0), duration.map_or(to, |d| to.min(d)))
+    let to = duration.map_or(to, |d| to.min(d));
+    let millis = |seconds: f64| (seconds * 1000.0).round() / 1000.0;
+    (millis((start - MARGIN).max(0.0)), millis(to))
+}
+
+/// How much sooner than asked a section kept (`keep`) may end: a file's
+/// length is told by its last frame, and a site gives a VOD's to the second.
+const SHORT: f64 = 1.0;
+
+/// Keeps `stretches` (from, to: in seconds) of VOD `vod_id`, `duration` long
+/// if known, before its downloaded video, `video`, is deleted: each is
+/// copied as it is into a section in `dir`, as one downloaded has it, unless
+/// one there holds it already. Those whose sections would meet share one.
+/// They're on the disk itself once this is done; an error (a full disk)
+/// leaves those made before it. A quit partway leaves only what the next
+/// start deletes (`delete_left_aside`).
+pub fn keep(
+    ffmpeg: &Path,
+    video: &Path,
+    dir: &Path,
+    vod_id: i64,
+    stretches: &[(f64, f64)],
+    duration: Option<f64>,
+) -> Result<()> {
+    let held = sections(dir, vod_id);
+    let to_the_end = duration.unwrap_or(f64::INFINITY);
+    let mut lacking: Vec<(f64, f64)> = stretches.iter().map(|&(start, end)| (start, end.min(to_the_end))).collect();
+    lacking.retain(|&(start, end)| {
+        !held.iter().any(|&(_, from, to)| picture_from(from) <= start + EPSILON && to >= end - EPSILON)
+    });
+    if lacking.is_empty() {
+        return Ok(());
+    }
+    let media = local::media(ffmpeg, video)?;
+    let length = media.duration.context("ffmpeg couldn't read the downloaded video.")?;
+    lacking.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut joined: Vec<(f64, f64)> = Vec::new();
+    // (What the video doesn't have can't be kept from it.)
+    for (start, end) in lacking.into_iter().filter(|(start, _)| *start < length) {
+        let end = end.min(length);
+        match joined.last_mut() {
+            Some(last) if start - last.1 <= 2.0 * MARGIN => last.1 = last.1.max(end),
+            _ => joined.push((start, end)),
+        }
+    }
+    fs::create_dir_all(dir)?;
+    for stretch in joined {
+        keep_one(ffmpeg, video, dir, vod_id, stretch, (duration.unwrap_or(length), media.picture.is_some()))?;
+    }
+    Ok(())
+}
+
+/// Copies `start`..`end` of `video` into a section (`keep`): VOD `vod_id`'s,
+/// `duration` long, `pictured` if it has a picture.
+fn keep_one(
+    ffmpeg: &Path,
+    video: &Path,
+    dir: &Path,
+    vod_id: i64,
+    (start, end): (f64, f64),
+    (duration, pictured): (f64, bool),
+) -> Result<()> {
+    // How much further back than `section` it's read from.
+    let mut back = 0.0;
+    loop {
+        let (from, to) = section(start - back, end, Some(duration));
+        let stem = section_stem(vod_id, from, to);
+        let part = dir.join(format!("{stem}.{ASIDE}"));
+        copy(ffmpeg, video, &part, (from, to))?;
+        let whole = local::media(ffmpeg, &part)?.duration.is_some_and(|length| from + length >= end - SHORT);
+        let shows =
+            !pictured || first_picture(ffmpeg, &part)?.is_some_and(|at| from == 0.0 || from + at <= start + EPSILON);
+        if whole && shows {
+            let kept = dir.join(format!("{stem}.mkv"));
+            crate::db::flush_file(&part)?;
+            fs::rename(&part, &kept)?;
+            // Its name too.
+            return crate::db::flush_file(&kept);
+        }
+        fs::remove_file(&part)?;
+        if from == 0.0 {
+            bail!("ffmpeg couldn't copy it from the downloaded video.");
+        }
+        // The video's keyframes are further apart than most.
+        back = 4.0 * back + 3.0 * MARGIN;
+    }
+}
+
+/// Copies `from`..`to` seconds of `video`, nothing encoded again, into a
+/// Matroska file at `out` whose 0 is `from`, as yt-dlp has ffmpeg make a
+/// section (`fetch::Wanted::Section`): read from the keyframe before, and
+/// what's before its 0 dropped.
+fn copy(ffmpeg: &Path, video: &Path, out: &Path, (from, to): (f64, f64)) -> Result<()> {
+    let mut cmd = tools::command(ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
+    // Told to seek to the start, ffmpeg drops the first keyframe, which is
+    // decoded a little before 0.
+    if from > 0.0 {
+        cmd.args(local::seek(video, from));
+    }
+    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), video)
+        .arg("-i")
+        .arg(video);
+    cmd.args(["-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-t", &format!("{:.3}", to - from), "-ss", "0"]);
+    cmd.args(["-f", "matroska", "-y"]).arg(out);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    // Never through a link there.
+    crate::fresh::remove(out)?;
+    let mut child = tools::spawn(&mut cmd).context("start ffmpeg")?;
+    let _tracked = child.track();
+    let errors = tools::drain(child.stderr.take().context("ffmpeg's errors")?);
+    let status = child.wait()?;
+    let errors = errors.join().unwrap_or_default();
+    if !status.success() {
+        let _ = fs::remove_file(out);
+        bail!("ffmpeg couldn't copy it from the downloaded video: {}", tools::last_lines(errors.trim(), 1));
+    }
+    Ok(())
+}
+
+/// When the first picture of `path` is, in its own seconds: a section's can
+/// be seconds in, at its first keyframe. None if it has no picture.
+fn first_picture(ffmpeg: &Path, path: &Path) -> Result<Option<f64>> {
+    let mut cmd = tools::command(ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-copyts"]);
+    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
+        .arg("-i")
+        .arg(path)
+        .args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "pipe:1"])
+        .stdin(Stdio::null());
+    let out = tools::output(&mut cmd).context("run ffmpeg")?;
+    if !out.status.success() {
+        bail!("ffmpeg couldn't read the copy: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(first_packet(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// The time, in seconds, of the first packet ffmpeg's framecrc lists: after
+/// "#tb 0: 1/1000", its ticks a second, a line for each packet, "0, <decoded
+/// at>, <shown at>, <length>, <bytes>, <checksum>".
+fn first_packet(listed: &str) -> Option<f64> {
+    let (num, den) = listed.lines().find_map(|l| l.strip_prefix("#tb 0: "))?.split_once('/')?;
+    let tick = num.trim().parse::<f64>().ok()? / den.trim().parse::<f64>().ok()?;
+    let packet = listed.lines().find(|l| !l.starts_with('#'))?;
+    Some(packet.split(',').nth(2)?.trim().parse::<f64>().ok()? * tick)
 }
 
 /// What a section of VOD `vod_id` from `from` to `to` seconds is named, without its extension.
@@ -203,42 +444,98 @@ pub fn section_of(path: &Path) -> Option<(i64, f64, f64)> {
     Some((vod_id, from as f64 / 1000.0, to as f64 / 1000.0))
 }
 
+/// Whether a file is named exactly as the app names a section's: a VOD and
+/// a stretch of a second at least as `section_stem` writes them, which starts
+/// the VOD or has `MARGIN` before what was asked for. A version reads as a few
+/// milliseconds (`3-0-2.mkv`), and a date as that (`2024-10-15.mp4`) or as
+/// seconds (`24-12-2024.mp4`), from after the start. By the name alone:
+/// `is_footage` asks where the file is too.
+pub fn is_section(path: &Path) -> bool {
+    let stem = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next());
+    section_of(path).is_some_and(|(vod_id, from, to)| {
+        let least = if from == 0.0 { 1.0 } else { MARGIN - EPSILON };
+        to - from >= least && stem == Some(section_stem(vod_id, from, to).as_str())
+    })
+}
+
+/// Whether `path` is a section the app downloaded: named as one
+/// (`is_section`), and a Matroska file in a footage folder
+/// (`Paths::source_footage`), or one still downloading, at the URL the app's
+/// own server has it at (`/<token>/footage/<name>`, with no extension). A
+/// file of the user's can be named like one (`3-0-600000.mkv`).
+pub fn is_footage(path: &Path) -> bool {
+    let folder = path.parent().and_then(Path::file_name);
+    folder.is_some_and(|name| name == "footage") && path.extension().is_none_or(|e| e == "mkv") && is_section(path)
+}
+
+/// The VOD that file `name` of the footage folder is a section of, if the app
+/// named all of it: as a section (`is_section`), then only `.mkv`,
+/// `.part.mkv` (being moved into place) or what `tidy` puts there (`ASIDE`).
+pub fn section_for(name: &str) -> Option<i64> {
+    let (_, rest) = name.split_once('.')?;
+    let path = Path::new(name);
+    let (vod_id, _, _) = section_of(path).filter(|_| is_section(path))?;
+    let named = vod_id > 0 && ["mkv", MOVING, ASIDE].contains(&rest);
+    named.then_some(vod_id)
+}
+
+/// The VOD and stretch of a section's file in the footage folder: named as
+/// one (`is_section`), and `.mkv`, not one still being moved into place
+/// (`….part.mkv`).
+fn kept_section(path: &Path) -> Option<(i64, f64, f64)> {
+    let stem = path.file_name()?.to_str()?.strip_suffix(".mkv")?;
+    section_of(path).filter(|_| !stem.contains('.') && is_section(path))
+}
+
 /// VOD `vod_id`'s sections in `dir`: each file, and what it holds, from and to.
 pub fn sections(dir: &Path, vod_id: i64) -> Vec<(PathBuf, f64, f64)> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     entries
         .flatten()
-        .filter(|e| e.path().is_file() && !e.file_name().to_string_lossy().contains(".part"))
+        .filter(|e| e.path().is_file())
         .filter_map(|e| {
-            let (id, from, to) = section_of(&e.path())?;
+            let (id, from, to) = kept_section(&e.path())?;
             (id == vod_id).then(|| (e.path(), from, to))
         })
         .collect()
 }
 
-/// Deletes VOD `vod_id`'s sections in `dir` (it's removed), downloaded or not.
+/// Deletes VOD `vod_id`'s sections in `dir` (it's removed), downloaded or
+/// not, or taken out of use (`tidy`): files named as its sections are
+/// (`section_for`), never a link or anything else.
 pub fn remove(dir: &Path, vod_id: i64) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
-        if section_of(&entry.path()).is_some_and(|(id, _, _)| id == vod_id) {
+        let its_own = entry.file_name().to_str().and_then(section_for) == Some(vod_id);
+        if its_own && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = fs::remove_file(entry.path());
         }
     }
 }
 
-/// Removes files in `dir` not used for `max_age` (`touch`), then the least recently
-/// used until they take at most `max_bytes` (the app passes no limit, or 0
-/// to remove all at once); never those `kept` says to keep (footage an edit
-/// uses: its site may not have the VOD any more).
-pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) -> bool) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+/// Takes out of use the sections in `dir` not used for `max_age` (`touch`), then the
+/// least recently used until they take at most `max_bytes` (the app passes no
+/// limit, or 0 to remove all at once); never those `kept` says to keep (footage
+/// an edit uses: its site may not have the VOD any more), nor a file that isn't
+/// a section (`kept_section`), which the app didn't put there. Each is only
+/// renamed (`<stem>.part.gone`, which nothing looks for), quick however big it
+/// is; returns them, for the caller to delete. One that can't be renamed (open
+/// on Windows) stays as it is.
+pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut gone = Vec::new();
+    let mut set_aside = |path: &Path| {
+        let aside = path.with_extension(ASIDE);
+        if fs::rename(path, &aside).is_ok() {
+            gone.push(aside);
+        }
+    };
     let mut files: Vec<(PathBuf, SystemTime, u64)> = entries
         .flatten()
         .filter_map(|e| {
             let meta = e.metadata().ok()?;
             // Not a part file: one being moved into place.
-            let part = e.file_name().to_string_lossy().contains(".part");
-            (meta.is_file() && !part && !kept(&e.path()))
+            (meta.is_file() && kept_section(&e.path()).is_some() && !kept(&e.path()))
                 .then(|| (e.path(), meta.accessed().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()))
         })
         .collect();
@@ -246,7 +543,7 @@ pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) 
     files.retain(|(path, used, _)| {
         let old = now.duration_since(*used).unwrap_or_default() > max_age;
         if old {
-            let _ = fs::remove_file(path);
+            set_aside(path);
         }
         !old
     });
@@ -255,7 +552,47 @@ pub fn tidy(dir: &Path, max_age: Duration, max_bytes: u64, kept: impl Fn(&Path) 
     for (path, _, size) in files {
         total += size;
         if total > max_bytes {
-            let _ = fs::remove_file(path);
+            set_aside(&path);
+        }
+    }
+    gone
+}
+
+/// What a section `tidy` takes out of use has after its stem, and one being
+/// copied (`keep`).
+const ASIDE: &str = "part.gone";
+
+/// What a section being moved into place has after its stem (the desktop's
+/// footage.rs `ensure_as`).
+const MOVING: &str = "part.mkv";
+
+/// Deletes the sections in `dir` that `tidy` took out of use, or `keep` was
+/// copying, and a quit or a crash left there: plain files named exactly as
+/// they name a section's, and nothing else.
+pub fn delete_left_aside(dir: &Path) {
+    delete_left(dir, ASIDE);
+}
+
+/// Deletes the sections in `dir` a quit or a crash left on their way into
+/// place, perhaps copied in part: nothing looks for them, and one needed is
+/// downloaded again. As `delete_left_aside` does, and only at the start,
+/// before any section is moved.
+pub fn delete_left_moving(dir: &Path) {
+    delete_left(dir, MOVING);
+}
+
+/// Deletes the plain files in `dir` named exactly as a section with `end`
+/// after its stem.
+fn delete_left(dir: &Path, end: &str) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let named = section_of(&entry.path()).is_some_and(|(vod_id, from, to)| {
+            let name = format!("{}.{end}", section_stem(vod_id, from, to));
+            entry.file_name().to_str().is_some_and(|n| n == name)
+        });
+        // (Not a link: `file_type` doesn't follow one.)
+        if named && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(entry.path());
         }
     }
 }
@@ -275,169 +612,4 @@ pub fn used_at(path: &Path, when: SystemTime) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::edits::tests::info;
-
-    #[test]
-    fn footage_is_the_vods_file_a_clips_or_a_section() {
-        let dir = crate::TempDir::new("footage");
-        let db = Db::open(&dir.join("library.sqlite")).unwrap();
-        let vod = db.add_vod(&info("x")).unwrap().0.id;
-        assert_eq!(find(&db, &dir, vod, 10.0, 20.0).unwrap(), None, "nothing yet");
-
-        // A section downloaded for edits: 5 s to 50 s.
-        let section = dir.join(format!("{}.mp4", section_stem(vod, 5.0, 50.0)));
-        fs::write(&section, b"x").unwrap();
-        fs::write(dir.join(format!("{}.mp4.part", section_stem(vod, 0.0, 600.0))), b"x").unwrap();
-        assert_eq!(
-            find(&db, &dir, vod, 20.0, 30.0).unwrap(),
-            Some(Source { path: section.clone(), offset: 5.0, section: Some(section_stem(vod, 5.0, 50.0)) })
-        );
-        assert_eq!(find(&db, &dir, vod, 40.0, 60.0).unwrap(), None, "past its end (and not a part file)");
-        assert_eq!(find(&db, &dir, vod, 10.0, 20.0).unwrap(), None, "maybe before its first keyframe");
-
-        // A clip's file covering the stretch comes first.
-        let clip = db.add_clip(vod, 8.0, 30.0, "c", true).unwrap();
-        let file = db.files().clip_file(clip.id, "mp4");
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, b"x").unwrap();
-        db.set_clip_file(clip.id, 8.0, 30.0, ClipStatus::Ready, Some(&file.to_string_lossy()), None).unwrap();
-        assert_eq!(find(&db, &dir, vod, 20.0, 30.0).unwrap(), Some(Source { path: file, offset: 8.0, section: None }));
-
-        // The VOD's own file, before both.
-        let own = db.files().source_video(vod, "mp4");
-        fs::create_dir_all(own.parent().unwrap()).unwrap();
-        fs::write(&own, b"x").unwrap();
-        db.set_media_path(vod, Some(&own.to_string_lossy())).unwrap();
-        assert_eq!(find(&db, &dir, vod, 20.0, 30.0).unwrap(), Some(Source { path: own, offset: 0.0, section: None }));
-    }
-
-    #[test]
-    fn a_long_stretch_plays_from_each_section_with_waits_between() {
-        let dir = crate::TempDir::new("cover");
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let vod = db.add_vod(&info("x")).unwrap().0.id;
-        let file = |from: f64, to: f64| {
-            let path = dir.join(format!("{}.mkv", section_stem(vod, from, to)));
-            fs::write(&path, b"x").unwrap();
-            path
-        };
-        // Sections 0-100 and 80-200 (its picture from 90), then 300-400 (from 310).
-        let (a, b, c) = (file(0.0, 100.0), file(80.0, 200.0), file(300.0, 400.0));
-        let growing = Growing { vod_id: vod, from: 380.0, to: 500.0, path: "/w/g.part".into(), whole: 451.0 };
-        let got: Vec<(f64, f64, PathBuf)> = cover(&db, &dir, vod, 0.0, 600.0, Some(&growing))
-            .unwrap()
-            .into_iter()
-            .map(|(from, to, s)| (from, to, s.path))
-            .collect();
-        assert_eq!(
-            got,
-            [(0.0, 100.0, a), (100.0, 200.0, b), (310.0, 400.0, c), (400.0, 450.0, PathBuf::from("/w/g.part")),],
-            "the furthest reaching at each point; 200-310 and from 450 wait"
-        );
-        assert_eq!(cover(&db, &dir, vod, 210.0, 300.0, None).unwrap(), [], "none of it here");
-    }
-
-    #[test]
-    fn a_section_downloading_plays_as_far_as_it_is_in() {
-        let g = Growing { vod_id: 3, from: 40.0, to: 120.0, path: "/w/s.part".into(), whole: 75.0 };
-        let found = g.find(3, 50.0, 74.0).unwrap();
-        assert_eq!((found.offset, found.section.as_deref()), (40.0, Some("3-40000-120000")));
-        assert!(g.find(3, 50.0, 74.5).is_none(), "too near what's whole");
-        assert!(g.find(3, 45.0, 60.0).is_none(), "maybe before its first keyframe");
-        assert!(g.find(4, 50.0, 60.0).is_none(), "another VOD");
-    }
-
-    #[test]
-    fn a_section_downloading_reaches_as_far_as_it_is_in() {
-        let g = Growing { vod_id: 3, from: 40.0, to: 120.0, path: "/w/s.part".into(), whole: 75.0 };
-        let (source, until) = g.reach(3, 50.0, 100.0).unwrap();
-        assert_eq!((source.offset, until), (40.0, 74.0), "a second behind what's whole");
-        assert_eq!(g.reach(3, 50.0, 60.0).unwrap().1, 60.0, "all of a span that's in");
-        assert!(g.reach(3, 74.0, 100.0).is_none(), "none of it in yet");
-        assert!(g.reach(3, 45.0, 60.0).is_none(), "maybe before its first keyframe");
-    }
-
-    #[test]
-    fn sections_reach_past_what_is_asked() {
-        assert_eq!(section(10.0, 20.0, Some(600.0)), (0.0, 50.0));
-        assert_eq!(section(100.0, 590.0, Some(600.0)), (70.0, 600.0));
-        assert_eq!(section(100.0, 120.0, None), (70.0, 150.0));
-        assert_eq!(section_stem(7, 70.0, 150.5), "7-70000-150500");
-    }
-
-    #[test]
-    fn tidying_keeps_the_newest_within_the_cap() {
-        let dir = crate::TempDir::new("footage-tidy");
-        for (name, age) in [("old", 100), ("mid", 20), ("new", 0)] {
-            let p = dir.join(format!("{name}.mp4"));
-            fs::write(&p, [0u8; 100]).unwrap();
-            let when = SystemTime::now() - Duration::from_secs(age * 86_400);
-            used_at(&p, when);
-        }
-        tidy(&dir, Duration::from_secs(30 * 86_400), 150, |_| false);
-        let left: Vec<bool> = ["old", "mid", "new"].iter().map(|n| dir.join(format!("{n}.mp4")).exists()).collect();
-        assert_eq!(left, [false, false, true], "too old, then over the cap");
-    }
-
-    #[test]
-    fn tidying_keeps_what_edits_use_however_old() {
-        let dir = crate::TempDir::new("footage-tidy-kept");
-        for name in ["used", "unused"] {
-            let p = dir.join(format!("{name}.mkv"));
-            fs::write(&p, [0u8; 100]).unwrap();
-            let when = SystemTime::now() - Duration::from_secs(100 * 86_400);
-            used_at(&p, when);
-        }
-        tidy(&dir, Duration::from_secs(30 * 86_400), 50, |p| p.ends_with("used.mkv"));
-        assert!(dir.join("used.mkv").exists(), "an edit uses it");
-        assert!(!dir.join("unused.mkv").exists());
-    }
-
-    /// Found (a clip cut, a frame shown) or covering an edit's piece (an
-    /// edit planned, played, its thumbnails shown), a section is marked used
-    /// for tidying, and its modification time stays: what's made of the file
-    /// (its storyboard) is made of it as it was changed last, and made again
-    /// if it changes, so a look at it mustn't count as a change.
-    #[test]
-    fn finding_a_section_marks_it_used_and_leaves_it_unchanged() {
-        let dir = crate::TempDir::new("footage-find-touch");
-        let db = Db::open(&dir.join("library.db")).unwrap();
-        let (vod, _) = db.add_vod(&crate::edits::tests::info("a")).unwrap();
-        let path = dir.join(format!("{}.mkv", section_stem(vod.id, 0.0, 100.0)));
-        fs::write(&path, [0u8; 10]).unwrap();
-        let old = SystemTime::now() - Duration::from_secs(40 * 86_400);
-        fs::File::options().append(true).open(&path).unwrap().set_modified(old).unwrap();
-        let changed = fs::metadata(&path).unwrap().modified().unwrap();
-        for look in ["found", "covering"] {
-            used_at(&path, old);
-            match look {
-                "found" => assert!(find(&db, &dir, vod.id, 10.0, 20.0).unwrap().is_some()),
-                _ => assert_eq!(cover(&db, &dir, vod.id, 10.0, 20.0, None).unwrap().len(), 1),
-            }
-            let meta = fs::metadata(&path).unwrap();
-            let used = meta.accessed().unwrap();
-            assert!(SystemTime::now().duration_since(used).unwrap() < Duration::from_secs(60), "{look}: dated now");
-            assert_eq!(meta.modified().unwrap(), changed, "{look}: its modification time changed");
-        }
-        tidy(&dir, Duration::from_secs(30 * 86_400), u64::MAX, |_| false);
-        assert!(path.exists(), "used now, it's kept");
-    }
-
-    #[test]
-    fn removing_a_vod_removes_its_sections_only() {
-        let dir = crate::TempDir::new("footage-remove");
-        for name in ["7-0-1000.mkv", "7-0-2000.part.mkv", "70-0-1000.mkv", "8-0-1000.mkv", "notes.txt"] {
-            fs::write(dir.join(name), b"x").unwrap();
-        }
-        remove(&dir, 7);
-        let left: Vec<bool> = ["7-0-1000.mkv", "7-0-2000.part.mkv", "70-0-1000.mkv", "8-0-1000.mkv", "notes.txt"]
-            .iter()
-            .map(|n| dir.join(n).exists())
-            .collect();
-        assert_eq!(left, [false, false, true, true, true]);
-        assert_eq!(section_of(Path::new("12-1500-90250.mkv")), Some((12, 1.5, 90.25)));
-        assert_eq!(section_of(Path::new("notes.txt")), None);
-    }
-}
+mod tests;

@@ -8,7 +8,7 @@
 // Twitch: src-tauri/src/e2e.rs), so this needs no network; the VOD is the
 // test Twitch VOD's library entry, made from a file added here.
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 import { makeSiteVod } from "../lib/data.mjs";
 import { TWITCH_VOD, serveChat } from "../lib/fixtures.mjs";
 
@@ -58,7 +58,7 @@ export default {
       "the fetch to stop",
       async () => {
         const v = (await app.invoke("list_vods")).find((v) => v.id === id);
-        if (v?.chat === "done") throw new Error("the chat was fetched whole, though Twitch refused pages");
+        if (v?.chat === "done") throw new Failed("the chat was fetched whole, though Twitch refused pages");
         return v?.chat === "failed" && v;
       },
       2 * MINUTE,
@@ -114,6 +114,8 @@ export default {
     await app.clickText("Try again");
     let fewest = Infinity;
     let least = Infinity;
+    // Till the app takes it up again, the VOD still says it failed.
+    let going = false;
     await until(
       "the whole chat",
       async () => {
@@ -124,7 +126,8 @@ export default {
         ]);
         fewest = Math.min(fewest, p.shown);
         least = Math.min(least, o.count);
-        if (v?.chat === "failed") throw new Error(`the fetch failed again: ${v.chat_error}`);
+        if (v?.chat !== "failed") going = true;
+        else if (going) throw new Failed(`the fetch failed again: ${v.chat_error}`);
         return v?.chat === "done" && o.count === MESSAGES.length && p.shown > 0;
       },
       MINUTE,

@@ -34,6 +34,9 @@ def copy_metadata(src: onnx.ModelProto, dst_path: Path, external: bool) -> None:
 
 
 def save(model: onnx.ModelProto, path: Path, external: bool) -> None:
+    # onnx adds to a weights file that's there, and an earlier run's would
+    # stay in it, unused. `model` has its own in memory.
+    path.with_suffix(".weights").unlink(missing_ok=True)
     onnx.save(
         model,
         str(path),

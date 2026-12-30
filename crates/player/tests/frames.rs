@@ -6,43 +6,32 @@
 //! adapter (the compositor is asked for one only), except where
 //! VODSCRIBE_TESTS_NEED_ALL is set (CI).
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use common::{FPS, TempDir, numbered};
 use vodscribe_core::footage::Source;
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::compose::{Compositor, Gpu};
 use vodscribe_player::timeline::{Stretch, Timeline};
 
-const FPS: f64 = 30.0;
-
-/// A 4 s video at 30 fps whose frame N is grey 2N. Grey, as the player
-/// decodes to YUV: a grey's luma is the grey itself, where a colour's comes
-/// back from YUV a level or two off.
-fn numbered(dir: &Path) -> Option<PathBuf> {
-    let path = dir.join("numbered.mkv");
-    let made = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-        .arg("color=black:s=64x36:r=30:d=4,format=gbrp,geq=r='2*N':g='2*N':b='2*N'")
-        .args(["-c:v", "png"])
-        .arg(&path)
-        .status()
-        .ok()?;
-    made.success().then_some(path)
-}
-
-/// The number of the frame `image` is (`numbered`), read at its middle.
+/// The number of the frame `image` is (`common::numbered`), read at its middle.
 fn number(image: &vodscribe_player::compose::Image) -> u32 {
     let i = ((image.height / 2 * image.width + image.width / 2) * 4) as usize;
     (image.rgba[i] as u32).div_ceil(2)
 }
 
+/// A video opens on its first frame, and seeks and steps (, and .) show
+/// exactly the frame asked for, a seek to the very end its last
+/// (CHANGELOG.md, 0.4.0: "smooth, frame-exact (, and . step a frame)";
+/// 0.7.0: "A file or a kept video shows its first frame").
 #[test]
 fn seeks_and_steps_show_exactly_the_frame_asked_for() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-frames-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("frames");
     // Skipped without them, unless VODSCRIBE_TESTS_NEED_ALL is set (CI).
     let need = std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_some();
     let Some(file) = numbered(&dir) else {
@@ -64,35 +53,39 @@ fn seeks_and_steps_show_exactly_the_frame_asked_for() {
         let _ = tx.send(event);
     }));
     // The number of the frame showing, as drawn and read back.
-    let mut showing = || {
-        while rx.recv_timeout(Duration::from_secs(10)).is_ok_and(|e| e != Event::Frame) {}
+    let mut showing = |what: &str| {
+        while rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("no frame came {what}"))
+            != Event::Frame
+        {}
         while rx.try_recv().is_ok() {}
         let frame = player.frame().expect("a frame showing");
         let image = compositor.render((frame.width, frame.height), Some(&frame), None).unwrap();
         number(&image)
     };
 
-    assert_eq!(showing(), 0, "the first frame on opening");
+    assert_eq!(showing("on opening"), 0, "the first frame on opening");
     // 4.0 is the very end: the last frame shows there.
-    for (time, want) in [(2.0, 60), (1.0 / FPS * 7.5, 7), (3.999, 119), (4.0, 119), (0.5, 15), (1.0, 30)] {
+    for (time, want) in [(2.0, 60), (1.0 / FPS * 7.5, 7), (3.999, 119), (1.0, 30), (4.0, 119), (0.5, 15), (1.0, 30)] {
         player.seek(time);
-        assert_eq!(showing(), want, "after a seek to {time:.3} s");
+        let what = format!("after a seek to {time:.3} s");
+        assert_eq!(showing(&what), want, "{what}");
     }
     for (frames, want) in [(1, 31), (1, 32), (-1, 31), (5, 36), (-6, 30)] {
         player.step(frames);
-        assert_eq!(showing(), want, "after a step of {frames}");
+        let what = format!("after a step of {frames}");
+        assert_eq!(showing(&what), want, "{what}");
     }
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A re-plan that keeps the stretch under the playhead but changes the one
 /// after: playing on into it shows the new one's footage, not what was
 /// readied for the old.
+/// (clock.rs `Player::set_timeline`: "the threads take the new one up at
+/// the next stretch"; `Walk::readied`: "a timeline planned again since may
+/// have changed what comes after").
 #[test]
 fn a_replanned_next_stretch_plays_its_own_footage() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-replan-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("replan");
     let need = std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_some();
     let Some(file) = numbered(&dir) else {
         assert!(!need, "no ffmpeg on PATH");
@@ -148,17 +141,16 @@ fn a_replanned_next_stretch_plays_its_own_footage() {
             break;
         }
     }
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Play from the last frame, with sound: it plays out and ends, rather than
-/// standing "playing" with the time stopped. (Needs a sound output to show
+/// Play from the last frame but one, with sound: it plays out and ends, rather
+/// than standing "playing" with the time stopped. (Needs a sound output to show
 /// anything; passes without one.)
+/// (CHANGELOG.md, 0.4.1 Fixes: "On Linux, a sound-only file played from
+/// its last second could stay "playing" for good instead of ending.").
 #[test]
 fn play_from_the_last_frame_ends() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-end-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("end");
     let need = std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_some();
     let path = dir.join("sound.mkv");
     let made = Command::new("ffmpeg")
@@ -176,9 +168,10 @@ fn play_from_the_last_frame_ends() {
     player.on_frame(Box::new(move |event| {
         let _ = tx.send(event);
     }));
-    // Give the sound thread its output, then stand on the last frame.
+    // Give the sound thread its output, then stand on the last frame but one
+    // (from the last, Play starts over).
     std::thread::sleep(Duration::from_millis(500));
-    player.seek(player.duration() - 0.01);
+    player.seek(player.duration() - 1.5 / FPS);
     while rx.recv_timeout(Duration::from_secs(10)).is_ok_and(|e| e != Event::Frame) {}
     player.play();
     let ended = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok()).any(|e| e == Event::Ended);
@@ -189,16 +182,15 @@ fn play_from_the_last_frame_ends() {
         player.duration(),
         player.running()
     );
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A video wider than a GPU texture can be plays, scaled down, rather than
 /// failing in the compositor.
+/// (decode.rs `MAX_SIDE`: "a GPU texture can be no larger than 8192 ...
+/// and a frame 4096 across is already more than a screen shows").
 #[test]
 fn an_oversized_video_plays_scaled_down() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-wide-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("wide");
     let need = std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_some();
     let path = dir.join("wide.mkv");
     let made = Command::new("ffmpeg")
@@ -229,6 +221,4 @@ fn an_oversized_video_plays_scaled_down() {
     assert_eq!((frame.width, frame.height), (4096, 28));
     let image = compositor.render((frame.width, frame.height), Some(&frame), None).unwrap();
     assert!(image.rgba[0] > 240 && image.rgba[1] < 16, "red, not {:?}", &image.rgba[..3]);
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
 }

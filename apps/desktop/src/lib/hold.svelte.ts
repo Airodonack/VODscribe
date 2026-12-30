@@ -81,12 +81,13 @@ export class Hold {
   #move = (e: PointerEvent) => {
     const press = this.#press;
     if (press && (!holds(e) || Math.hypot(e.clientX - press.x, e.clientY - press.y) >= DRAG_SLOP)) this.#letGo();
-    // Its let-go missed (it happened outside the window): closed.
-    else if (this.open && this.#held && !holds(e)) {
+    // Its let-go missed (it happened outside the window): closed, and no click comes.
+    else if (this.#held && !holds(e)) {
       this.open = false;
       this.pointed = null;
+      this.#held = false;
     } else if (this.open && this.#held) this.pointed = this.#itemAt(e);
-    if (!this.#press && !(this.open && this.#held)) this.#stop();
+    if (!this.#press && !this.#held) this.#stop();
   };
 
   // By where the pointer is: the press began on the button, so the button may be the event's target.
@@ -98,10 +99,13 @@ export class Hold {
     this.#letGo();
     this.#stop();
     this.pointed = null;
-    if (!this.open || !this.#held) return;
-    this.open = false;
-    const item = this.#itemAt(e);
-    if (item) this.#pick(item);
+    if (!this.#held) return;
+    // Not where Escape closed the menu meanwhile.
+    if (this.open) {
+      this.open = false;
+      const item = this.#itemAt(e);
+      if (item) this.#pick(item);
+    }
     // The click that may follow (let go on the button) comes before this.
     setTimeout(() => (this.#held = false));
   };

@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
@@ -31,14 +32,32 @@ pub fn managed_yt_dlp(bin_dir: &Path) -> PathBuf {
     crate::deps::managed_path(bin_dir, "yt-dlp")
 }
 
+/// Where yt-dlp keeps what it works out about sites from one run to the next
+/// (how YouTube's links are signed, SoundCloud's client id): a folder with
+/// the programs, so Repair (`Paths::clear_cache`) clears it with them. Not
+/// yt-dlp's own place, in the user's cache folder: that's shared with every
+/// other program that runs yt-dlp.
+pub fn yt_dlp_cache(bin_dir: &Path) -> PathBuf {
+    bin_dir.join("yt-dlp-cache")
+}
+
 /// A yt-dlp binary plus the JavaScript runtime it needs for YouTube, if one exists.
 #[derive(Clone, Debug)]
 pub struct YtDlp {
     pub path: PathBuf,
     pub js_runtime: Option<(&'static str, PathBuf)>,
+    /// `yt_dlp_cache`, which `find_yt_dlp` always gives; none is for a test's
+    /// stand-in, which keeps nothing.
+    pub cache: Option<PathBuf>,
 }
 
 impl YtDlp {
+    /// The folder of the app's own programs it was found for (`find_yt_dlp`),
+    /// where its cache is; none for a test's stand-in.
+    pub fn bin_dir(&self) -> Option<&Path> {
+        self.cache.as_deref()?.parent()
+    }
+
     pub fn command(&self) -> Command {
         let mut cmd = self.command_any_extractor();
         // Only sites yt-dlp knows by name. The generic extractor reads any web
@@ -60,6 +79,11 @@ impl YtDlp {
         // Python writes to a pipe in Windows' ANSI code page unless told otherwise,
         // which mangles paths with characters outside it (a user named Jürgen).
         cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
+        // yt-dlp makes the folder when it has something to keep. One it can't
+        // make or write is a warning, not an error: it works things out again.
+        if let Some(cache) = &self.cache {
+            cmd.arg("--cache-dir").arg(cache);
+        }
         if let Some((name, path)) = &self.js_runtime {
             cmd.arg("--js-runtimes").arg(format!("{name}:{}", path.display()));
         }
@@ -67,29 +91,102 @@ impl YtDlp {
     }
 }
 
-/// Prefers the managed yt-dlp; a system install is often too stale for YouTube.
+/// yt-dlp as it's run: where it is (`yt_dlp_path`), and its JavaScript runtime,
+/// which may take a program of the computer's to find (`find_js_runtime`).
 pub fn find_yt_dlp(bin_dir: &Path) -> Option<YtDlp> {
-    let managed = managed_yt_dlp(bin_dir);
-    let path = if managed.is_file() { managed } else { which::which("yt-dlp").ok()? };
-    Some(YtDlp { path, js_runtime: find_js_runtime(bin_dir) })
+    let path = yt_dlp_path(bin_dir)?;
+    Some(YtDlp { path, js_runtime: find_js_runtime(bin_dir), cache: Some(yt_dlp_cache(bin_dir)) })
 }
 
-/// yt-dlp solves YouTube's JavaScript challenges with an external runtime.
+/// Prefers the managed yt-dlp; a system install is often too stale for YouTube.
+/// Never a snap (`is_snap`). It runs nothing, so it can be asked with a lock held.
+pub fn yt_dlp_path(bin_dir: &Path) -> Option<PathBuf> {
+    let managed = managed_yt_dlp(bin_dir);
+    if managed.is_file() {
+        return Some(managed);
+    }
+    all_on_path(bin_dir, "yt-dlp").into_iter().find(|path| !is_snap(path))
+}
+
+/// The JavaScript runtimes yt-dlp can be given, best first, each with the
+/// oldest version it takes (`MIN_SUPPORTED_VERSION` in its `_jsruntime.py`).
+const JS_RUNTIMES: [(&str, [u32; 3]); 3] = [("deno", [2, 3, 0]), ("node", [22, 0, 0]), ("bun", [1, 2, 11])];
+
+/// yt-dlp solves YouTube's JavaScript challenges with an external runtime:
+/// VODscribe's own Deno, or one on PATH that isn't too old for it, which it
+/// would leave unused. Those on PATH are run the first time (`known_version`),
+/// and one may hang: so never on the page's thread, nor with a lock held.
 pub fn find_js_runtime(bin_dir: &Path) -> Option<(&'static str, PathBuf)> {
-    ["deno", "node", "bun"].into_iter().find_map(|name| {
+    JS_RUNTIMES.into_iter().find_map(|(name, oldest)| {
         let local = crate::deps::managed_path(bin_dir, name);
-        let path = if local.is_file() { local } else { which::which(name).ok()? };
-        Some((name, path))
+        if local.is_file() {
+            return Some((name, local));
+        }
+        let new_enough = |path: &PathBuf| known_version(path).is_some_and(|version| version[..] >= oldest[..]);
+        Some((name, all_on_path(bin_dir, name).into_iter().find(new_enough)?))
     })
 }
 
-/// VODscribe's own ffmpeg in `bin_dir`, else the system's on PATH.
+/// How long a program already on this computer has to say its version; it
+/// takes tens of milliseconds.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The version of the system's `program`, asked once for the file that's
+/// there (`FileVersion`). None when it can't say, which is kept too: each
+/// download asks.
+fn known_version(program: &Path) -> Option<Vec<u32>> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Known = HashMap<PathBuf, (FileVersion, Option<Vec<u32>>)>;
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let meta = fs::metadata(program).ok()?;
+    let file: FileVersion = (meta.len(), meta.modified().ok());
+    if let Some((was, version)) = KNOWN.lock().unwrap().get_or_insert_default().get(program)
+        && *was == file
+    {
+        return version.clone();
+    }
+    let said = version(program, "--version", VERSION_TIMEOUT, &AtomicBool::new(false)).ok();
+    let version = said.and_then(|said| version_numbers(&said));
+    KNOWN.lock().unwrap().get_or_insert_default().insert(program.to_path_buf(), (file, version.clone()));
+    version
+}
+
+/// VODscribe's own ffmpeg in `bin_dir`, else the system's on PATH. Never a
+/// snap (`is_snap`).
 pub fn find_ffmpeg(bin_dir: &Path) -> Option<PathBuf> {
     let local = crate::deps::managed_path(bin_dir, "ffmpeg");
     if local.is_file() {
         return Some(local);
     }
-    which::which("ffmpeg").ok()
+    all_on_path(bin_dir, "ffmpeg").into_iter().find(|path| !is_snap(path))
+}
+
+/// Whether `program` is a snap's (Ubuntu's own packages): its name there is a
+/// link to `snap`, which runs it shut in. It can't open anything in a hidden
+/// folder of the user's, where the library is.
+fn is_snap(program: &Path) -> bool {
+    cfg!(target_os = "linux")
+        && program.canonicalize().is_ok_and(|at| at.file_name().is_some_and(|name| name == "snap"))
+}
+
+/// The system's program `name`: the first of `all_on_path`.
+pub fn on_path(bin_dir: &Path, name: &str) -> Option<PathBuf> {
+    all_on_path(bin_dir, name).into_iter().next()
+}
+
+/// The system's programs called `name`, in the order PATH has them, for the
+/// app whose own programs are in `bin_dir` (`Paths::bin`). In a test build, a
+/// test may give that folder a PATH of its own (`testkit::tools::path_for`):
+/// only that is looked in, so the tests' computer has no program it doesn't say.
+fn all_on_path(bin_dir: &Path, name: &str) -> Vec<PathBuf> {
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(dirs) = crate::testkit::tools::path_of(bin_dir) {
+        let Some(path) = std::env::join_paths(dirs).ok().filter(|p| !p.is_empty()) else { return Vec::new() };
+        return which::which_in_all(name, Some(path), bin_dir).map(|found| found.collect()).unwrap_or_default();
+    }
+    let _ = bin_dir;
+    which::which_all(name).map(|found| found.collect()).unwrap_or_default()
 }
 
 /// Whether `ffmpeg` (as `find_ffmpeg` found it) is VODscribe's own, the one
@@ -98,7 +195,7 @@ pub fn own_ffmpeg(bin_dir: &Path, ffmpeg: &Path) -> bool {
     ffmpeg == crate::deps::managed_path(bin_dir, "ffmpeg")
 }
 
-/// What tells one ffmpeg at a path from another there: its file's size and
+/// What tells one program at a path from another there: its file's size and
 /// time, which an update or a new download changes.
 type FileVersion = (u64, Option<std::time::SystemTime>);
 
@@ -121,58 +218,120 @@ pub fn encoders(ffmpeg: &Path) -> Option<Encoders> {
 /// The names of an ffmpeg's encoders (`encoders`).
 pub type Encoders = std::sync::Arc<std::collections::BTreeSet<String>>;
 
-/// What one path's ffmpeg answered, for the ffmpeg that was there then.
-type Asked = std::sync::Arc<std::sync::Mutex<Option<(FileVersion, Encoders)>>>;
+static ENCODERS: Answers<Encoders> = Answers::new();
 
 fn encoders_within(ffmpeg: &Path, timeout: std::time::Duration) -> Option<Encoders> {
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-    static PATHS: Mutex<Option<HashMap<PathBuf, Asked>>> = Mutex::new(None);
-    let meta = fs::metadata(ffmpeg).ok()?;
-    let version = (meta.len(), meta.modified().ok());
-    // Each path's answer behind its own lock, held while that ffmpeg answers:
-    // two asking of one ffmpeg at once (Settings and a cut) run it once
-    // between them, and one that hangs holds up no other path.
-    let asked = PATHS.lock().unwrap().get_or_insert_default().entry(ffmpeg.to_path_buf()).or_default().clone();
-    let mut asked = asked.lock().unwrap();
-    if let Some((was, list)) = asked.as_ref()
-        && *was == version
-    {
-        return Some(list.clone());
-    }
-    let list = Encoders::new(encoder_names(&list_encoders(ffmpeg, timeout)?)?);
-    *asked = Some((version, list.clone()));
-    Some(list)
+    ENCODERS.of(ffmpeg, || Some(Encoders::new(encoder_names(&say(ffmpeg, &["-encoders"], timeout)?)?)))
 }
 
-/// What `ffmpeg -encoders` writes, or None if it doesn't start, fails, or
-/// isn't done within `timeout` (then it's stopped).
-fn list_encoders(ffmpeg: &Path, timeout: std::time::Duration) -> Option<String> {
-    use std::io::Read;
-    use std::process::Stdio;
-    let mut cmd = command(ffmpeg);
-    cmd.args(["-hide_banner", "-encoders"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = spawn(&mut cmd).ok()?;
-    let _tracked = child.track();
-    let mut stdout = child.stdout.take()?;
-    let read = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stdout.read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
-    });
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => return None,
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(5)),
-            _ => {
-                child.kill_tree();
-                return None;
-            }
+/// How long ffmpeg has to say what its https reader does: a first run can
+/// wait for a virus scan, and no answer is taken for a no.
+const TLS_TIMEOUT: Duration = Duration::from_secs(30);
+
+static CHECKS: Answers<bool> = Answers::new();
+
+/// Whether `ffmpeg` checks the certificate of each server it reads https
+/// from, so that what it's given is known to be the site's. From version 9
+/// on it does; before, it doesn't, and told to (`-tls_verify 1`) it still
+/// doesn't for the servers a playlist names. So its own word is what counts:
+/// what its https reader does unless told otherwise. Asked once per ffmpeg,
+/// as `encoders` is; one that can't say is taken not to.
+pub fn checks_certificates(ffmpeg: &Path) -> bool {
+    let ask = || Some(verifies_tls(&say(ffmpeg, &["-h", "protocol=tls"], TLS_TIMEOUT)?));
+    CHECKS.of(ffmpeg, ask).unwrap_or(false)
+}
+
+/// Whether `ffmpeg -h protocol=tls` has certificates checked by default. The
+/// option's line ends `(default true)`, or, as a number, `(default 1)`.
+fn verifies_tls(help: &str) -> bool {
+    let line = help.lines().find(|l| l.split_whitespace().next() == Some("-tls_verify"));
+    line.is_some_and(|l| ["(default true)", "(default 1)"].iter().any(|on| l.trim_end().ends_with(on)))
+}
+
+/// Whether `ffmpeg` may read a site's streams, for the app whose own programs
+/// are in `bin_dir`: VODscribe's own, which checks who it reads from, and
+/// isn't asked, since no answer (a virus scan of it, just downloaded) would be
+/// taken for a no; or another that says it does (`checks_certificates`).
+pub fn may_read_links(bin_dir: Option<&Path>, ffmpeg: &Path) -> bool {
+    bin_dir.is_some_and(|bin| own_ffmpeg(bin, ffmpeg)) || checks_certificates(ffmpeg)
+}
+
+/// The ffmpeg to read a site's streams with: `found` (by `find_ffmpeg`), if
+/// it may (`may_read_links`); else VODscribe's own, downloaded now if it isn't
+/// here yet, `coming` told how far that is (`deps::install_missing`): it's
+/// over a hundred MB. Files are read with either.
+pub fn ffmpeg_for_links(
+    bin_dir: &Path,
+    found: &Path,
+    cancel: &AtomicBool,
+    coming: &dyn Fn(Option<f64>),
+) -> Result<PathBuf> {
+    if may_read_links(Some(bin_dir), found) {
+        return Ok(found.to_path_buf());
+    }
+    let dep = crate::deps::ffmpeg().context(UNCHECKED)?;
+    crate::deps::install_missing(&dep, bin_dir, cancel, coming)
+        .context("Couldn't get the ffmpeg that VODscribe downloads video with")
+}
+
+/// The message when the only ffmpeg here doesn't check who it reads from.
+pub(crate) const UNCHECKED: &str = "The ffmpeg on this computer doesn't check that video comes from the site it \
+     asked, so VODscribe won't download with it. Update it to version 9 or later.";
+
+/// What the programs at each path answered to one question, each asked once
+/// for the file that's there: one replaced since is asked again.
+struct Answers<T>(std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Answer<T>>>>);
+
+/// One path's answer, for the program that was there then.
+type Answer<T> = std::sync::Arc<std::sync::Mutex<Option<(FileVersion, T)>>>;
+
+impl<T: Clone> Answers<T> {
+    const fn new() -> Self {
+        Answers(std::sync::Mutex::new(None))
+    }
+
+    /// `program`'s answer, by `ask` the first time. None, which isn't kept,
+    /// if it can't say.
+    fn of(&self, program: &Path, ask: impl FnOnce() -> Option<T>) -> Option<T> {
+        let meta = fs::metadata(program).ok()?;
+        let version = (meta.len(), meta.modified().ok());
+        // Each path's answer behind its own lock, held while that program
+        // answers: two asking of one ffmpeg at once (Settings and a cut) run
+        // it once between them, and one that hangs holds up no other path.
+        let asked = self.0.lock().unwrap().get_or_insert_default().entry(program.to_path_buf()).or_default().clone();
+        let mut asked = asked.lock().unwrap();
+        if let Some((was, answer)) = asked.as_ref()
+            && *was == version
+        {
+            return Some(answer.clone());
+        }
+        let answer = ask()?;
+        *asked = Some((version, answer.clone()));
+        Some(answer)
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    fn forget(&self, program: &Path) {
+        if let Some(answers) = self.0.lock().unwrap().as_mut() {
+            answers.remove(program);
         }
     }
-    read.join().ok()
+}
+
+/// Forgets what the program at `path` answered, as a test puts another there:
+/// their files may have the same size and time (`FileVersion`).
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) fn forget_answers(path: &Path) {
+    ENCODERS.forget(path);
+    CHECKS.forget(path);
+}
+
+/// What `ffmpeg` writes when run with `args`, or None if it doesn't start,
+/// fails, or isn't done within `timeout` (then it's stopped).
+fn say(ffmpeg: &Path, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut cmd = command(ffmpeg);
+    let out = output_within(cmd.arg("-hide_banner").args(args), timeout, &AtomicBool::new(false)).ok()??;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The names in `ffmpeg -encoders`' list: after its line of dashes, an
@@ -209,8 +368,9 @@ const SUMS_MAX_BYTES: u64 = 1 << 20;
 
 /// Downloads the latest yt-dlp release into `bin_dir`, verified against the
 /// release's checksum list, which must carry the yt-dlp signing key's signature.
-/// Returns the binary's path and whether it changed. Its steps are named like
-/// the GPU add-on's; its size isn't known until it arrives.
+/// One that doesn't run here, or is older than the one there, isn't installed
+/// (`replace_yt_dlp`). Returns the binary's path and whether it changed. Its
+/// steps are named like the GPU add-on's; its size isn't known until it arrives.
 pub fn install_yt_dlp(
     bin_dir: &Path,
     cancel: &AtomicBool,
@@ -232,8 +392,27 @@ pub fn install_yt_dlp(
         on_progress(Progress::file("Downloading yt-dlp", n, None))
     })?;
     on_progress(Progress::step("yt-dlp matches its signed SHA‑256 · installing"));
-    crate::deps::install_executable(&new, &dest)?;
-    Ok((dest, true))
+    let replaced = replace_yt_dlp(&new, &dest, cancel);
+    // Nothing is left behind, whether it worked or not.
+    let _ = fs::remove_file(&new);
+    Ok((dest, replaced?))
+}
+
+/// Puts the yt-dlp at `new`, downloaded and checked, in place of the one at
+/// `dest`, which stays if the new one doesn't run here, or is the older of
+/// the two: the signed list doesn't say which release it's of, so an old one,
+/// with a hole closed since, could be passed off as the latest (yt-dlp's own
+/// update doesn't go back either). Whether it took its place.
+fn replace_yt_dlp(new: &Path, dest: &Path, cancel: &AtomicBool) -> Result<bool> {
+    let said = crate::deps::try_out(new, "The video downloader", "--version", cancel)?;
+    let had = if dest.is_file() { version(dest, "--version", FIRST_RUN_TIMEOUT, cancel).ok() } else { None };
+    if let (Some(new), Some(had)) = (version_numbers(&said), had.and_then(|had| version_numbers(&had)))
+        && new < had
+    {
+        return Ok(false);
+    }
+    crate::deps::install_executable(new, dest)?;
+    Ok(true)
 }
 
 fn file_sha256(path: &Path) -> Option<String> {
@@ -243,12 +422,45 @@ fn file_sha256(path: &Path) -> Option<String> {
     Some(net::hex(&hasher.finalize()))
 }
 
+/// How long a program has to say its version when it may never have run here:
+/// a moment, except that yt-dlp unpacks itself first, macOS checks a program
+/// it hasn't seen, and so may an antivirus.
+pub(crate) const FIRST_RUN_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The version `program` says it is when run with `flag`: the first line it
+/// writes. An error says why it doesn't: it can't start here, it fails, or it
+/// goes `limit` without answering.
+pub(crate) fn version(program: &Path, flag: &str, limit: Duration, cancel: &AtomicBool) -> Result<String> {
+    let Some(out) = output_within(command(program).arg(flag), limit, cancel)? else {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::Canceled.into());
+        }
+        bail!("it doesn't answer");
+    };
+    if !out.status.success() {
+        let said = last_lines(&String::from_utf8_lossy(&out.stderr), 1);
+        bail!("{}", if said.is_empty() { out.status.to_string() } else { said });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or_default().trim().to_string())
+}
+
+/// The numbers of the version in what a program says of itself (`version`):
+/// `2026.12.12`, `v20.19.2`, `deno 2.9.7 (stable, …)`. They compare as versions do.
+fn version_numbers(said: &str) -> Option<Vec<u32>> {
+    said.split_whitespace().find_map(|word| {
+        let word = word.strip_prefix('v').unwrap_or(word);
+        let numbers: Vec<u32> = word.split(['.', '-', '+']).map_while(|n| n.parse().ok()).collect();
+        (numbers.len() > 1).then_some(numbers)
+    })
+}
+
 /// Updates the managed yt-dlp the same verified way it was installed (rather
 /// than with its own `-U`) and describes the result.
 pub fn update_yt_dlp(bin_dir: &Path, on_progress: impl FnMut(Progress)) -> Result<String> {
-    let (path, changed) = install_yt_dlp(bin_dir, &AtomicBool::new(false), on_progress)?;
-    let out = command(&path).arg("--version").output().context("run yt-dlp --version")?;
-    let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let never = AtomicBool::new(false);
+    let (path, changed) = install_yt_dlp(bin_dir, &never, on_progress)?;
+    let version = version(&path, "--version", FIRST_RUN_TIMEOUT, &never)
+        .context("The video downloader doesn't run on this computer")?;
     Ok(if changed {
         format!("Updated yt-dlp to {version} · signature and SHA‑256 checked")
     } else {
@@ -260,9 +472,11 @@ pub fn update_yt_dlp(bin_dir: &Path, on_progress: impl FnMut(Progress)) -> Resul
 /// can't block on a full pipe; join the handle for the text.
 pub fn drain(mut stream: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stream.read_to_string(&mut s);
-        s
+        // Bytes that aren't UTF-8 are replaced, as in `send_lines`: one of
+        // them would otherwise lose the rest of the text.
+        let mut bytes = Vec::new();
+        let _ = stream.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
     })
 }
 
@@ -288,6 +502,17 @@ pub fn send_lines(
     })
 }
 
+/// Whether ffmpeg, in what it `said`, couldn't read a file to its end, as when
+/// a disk fails or goes away partway: it writes what it has and exits as if
+/// that were all, so its exit alone doesn't say. The reason is in the system's
+/// words, which on Windows are others, so any counts but the one for a damaged
+/// file: that's read as far as it can be. Versions before 6.1 give the reason
+/// after the file's name.
+pub fn cut_off(said: &str) -> bool {
+    let mut whys = said.lines().filter_map(|line| Some(line.split_once("Error during demuxing: ")?.1));
+    said.contains("Input/output error") || whys.any(|why| why != "Invalid data found when processing input")
+}
+
 /// The last `n` non-blank lines of `text`, for error messages from a tool's log.
 pub fn last_lines(text: &str, n: usize) -> String {
     let tail: Vec<&str> = text.lines().rev().filter(|l| !l.trim().is_empty()).take(n).collect();
@@ -295,7 +520,8 @@ pub fn last_lines(text: &str, n: usize) -> String {
 }
 
 /// `text` (a tool's error lines, which name the files it was given) with
-/// the home folder written `~`, as `shown` writes a path.
+/// the home folder written `~`, as `shown` writes a path: where a path begins
+/// with it, not in another's (`/home/anna`, `/mnt/disk/home/ann`).
 pub fn hide_home(text: &str) -> String {
     let Some(home) = std::env::home_dir().filter(|h| !h.as_os_str().is_empty()) else { return text.into() };
     let home = home.display().to_string();
@@ -304,7 +530,25 @@ pub fn hide_home(text: &str) -> String {
         return text.into();
     }
     // Windows tools may write it either way round.
-    text.replace(home, "~").replace(&home.replace('\\', "/"), "~")
+    write_home(&write_home(text, home), &home.replace('\\', "/"))
+}
+
+/// `text` with `home` written `~` where it's neither the end of a longer path
+/// nor the beginning of a longer name.
+fn write_home(text: &str, home: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in text.match_indices(home) {
+        let after = text[at + home.len()..].trim_start_matches(['.', '-', '_']);
+        let longer = text[..at].ends_with(|c: char| c.is_alphanumeric() || ".-_".contains(c))
+            || after.starts_with(char::is_alphanumeric);
+        if !longer {
+            out.push_str(&text[from..at]);
+            out.push('~');
+            from = at + home.len();
+        }
+    }
+    out + &text[from..]
 }
 
 /// A helper binary shipped next to the running executable, such as the worker.
@@ -340,9 +584,14 @@ pub fn ffmpeg_allow<'a>(cmd: &'a mut Command, decoders: &str) -> &'a mut Command
 }
 
 /// `ffmpeg_allow` for an `input` that may be the app's own media server
-/// rather than a file (`served`): then HTTP over TCP instead of files.
+/// rather than a file (`served`): then HTTP over TCP instead of files, and
+/// never through the network's proxy, which can't reach it.
 pub fn ffmpeg_allow_for<'a>(cmd: &'a mut Command, decoders: &str, input: &Path) -> &'a mut Command {
     let protocols = if served(input) { "http,tcp" } else { "file" };
+    if served(input) {
+        // In place of the environment's `http_proxy`.
+        cmd.args(["-http_proxy", ""]);
+    }
     cmd.args(["-format_whitelist", FFMPEG_FORMATS, "-codec_whitelist", decoders, "-protocol_whitelist", protocols])
 }
 
@@ -412,11 +661,91 @@ impl Registry {
 
 /// A tracked process, untracked when dropped: held beside its `Child` (made
 /// after it, so dropped first), till it's been waited for.
-pub struct Tracked(&'static std::sync::Mutex<Registry>, u32);
+pub struct Tracked(Untrack);
+
+/// What a `Tracked` takes out of its registry when it's dropped.
+enum Untrack {
+    /// A process, by its id.
+    Process(&'static std::sync::Mutex<Registry>, u32),
+    /// A run of a test's fake, by its number (`testkit::tools::track`).
+    #[cfg(any(test, feature = "testkit"))]
+    Fake(u64),
+}
+
+impl Tracked {
+    /// The tracked run `run` of a test's fake.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn fake(run: u64) -> Self {
+        Tracked(Untrack::Fake(run))
+    }
+}
 
 /// Tracks `child` (made by `command`) until the returned guard is dropped.
+/// On Windows it also ends with the app however that ends (`job`).
 pub fn track(child: &std::process::Child) -> Tracked {
+    #[cfg(windows)]
+    if let Some(app) = &*job::APP {
+        // (One that's over already can't be put in it.)
+        let _ = app.add(child);
+    }
     track_in(&TRACKED, child)
+}
+
+/// Windows' own way to end processes with the one that started them, which
+/// nothing has to run for: an update's installer ends the app at once, with
+/// none of its quit's work, and so do a crash and Task Manager. An encode
+/// that ran on held its file, and the same one asked again at the next start
+/// failed.
+#[cfg(windows)]
+mod job {
+    use std::io::{Error, Result};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::sync::LazyLock;
+
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+
+    /// What the processes this one tracks are in, and what those start: the
+    /// system closes it as this process ends, which ends them.
+    pub(super) static APP: LazyLock<Option<Job>> = LazyLock::new(|| {
+        Job::new().inspect_err(|e| eprintln!("What the app starts may outlive it, should it end at once: {e}")).ok()
+    });
+
+    /// Ends the processes in it once it's closed.
+    pub(super) struct Job(OwnedHandle);
+
+    impl Job {
+        fn new() -> Result<Job> {
+            // SAFETY: a plain call, with neither attributes nor a name.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return Err(Error::last_os_error());
+            }
+            // SAFETY: just made, and no one else's.
+            let job = Job(unsafe { OwnedHandle::from_raw_handle(handle) });
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: `limits` is what this kind of information is, of the
+            // size given, and is only read.
+            let set = unsafe {
+                SetInformationJobObject(
+                    job.0.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    size_of_val(&limits) as u32,
+                )
+            };
+            if set == 0 { Err(Error::last_os_error()) } else { Ok(job) }
+        }
+
+        pub(super) fn add(&self, child: &std::process::Child) -> Result<()> {
+            // SAFETY: a plain call; both handles are open while borrowed.
+            let added = unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) };
+            if added == 0 { Err(Error::last_os_error()) } else { Ok(()) }
+        }
+    }
 }
 
 fn track_in(registry: &'static std::sync::Mutex<Registry>, child: &std::process::Child) -> Tracked {
@@ -430,12 +759,16 @@ fn track_in(registry: &'static std::sync::Mutex<Registry>, child: &std::process:
     if stopping {
         stop_ids(&[child.id()]);
     }
-    Tracked(registry, child.id())
+    Tracked(Untrack::Process(registry, child.id()))
 }
 
 impl Drop for Tracked {
     fn drop(&mut self) {
-        self.0.lock().unwrap().ids.retain(|&id| id != self.1);
+        match self.0 {
+            Untrack::Process(registry, id) => registry.lock().unwrap().ids.retain(|&i| i != id),
+            #[cfg(any(test, feature = "testkit"))]
+            Untrack::Fake(run) => crate::testkit::tools::untrack(run),
+        }
     }
 }
 
@@ -583,7 +916,8 @@ pub(crate) trait Running: Send {
     fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
     /// Stops it and all it started, and waits till they're gone (`kill_tree`).
     fn kill_tree(&mut self);
-    /// `track`; None for a fake, which quitting needn't stop.
+    /// `track`; for a test's fake, tracked as the test's own
+    /// (`testkit::tools::stop_tracked_in`).
     fn track(&self) -> Option<Tracked>;
 }
 
@@ -627,6 +961,21 @@ impl Child {
         self.process.kill_tree()
     }
 
+    /// `kill_tree` for one that may be past stopping, waited for `limit` at
+    /// most. No signal reaches a program waiting in a driver (a graphics
+    /// card that stopped answering) or on a drive that's gone, till that lets
+    /// it go: it's then left to a thread of its own, which is returned and
+    /// ends with it.
+    pub(crate) fn kill_within(mut self, limit: Duration) -> Option<std::thread::JoinHandle<()>> {
+        let (running, ended) = std::sync::mpsc::channel::<()>();
+        let killer = std::thread::spawn(move || {
+            self.kill_tree();
+            drop(running);
+        });
+        let left = ended.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        left.then_some(killer)
+    }
+
     /// `track` for this program, until the guard is dropped.
     pub fn track(&self) -> Option<Tracked> {
         self.process.track()
@@ -657,6 +1006,75 @@ pub fn output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
     cmd.output()
 }
 
+/// Programs `output_within` stopped that haven't ended, by path, each with
+/// the thread waiting for it (`Child::kill_within`).
+static STUCK: std::sync::Mutex<Vec<(PathBuf, std::thread::JoinHandle<()>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a run of `program` that `output_within` stopped still hasn't
+/// ended: another would only get stuck beside it.
+pub(crate) fn is_stuck(program: &Path) -> bool {
+    let mut stuck = STUCK.lock().unwrap();
+    stuck.retain(|(_, ending)| !ending.is_finished());
+    stuck.iter().any(|(path, _)| path == program)
+}
+
+/// `output` of a program that may never answer: None when it isn't done
+/// within `limit`, or once `cancel` is set. It's stopped then, and not waited
+/// for if it can't be (`is_stuck`).
+pub(crate) fn output_within(
+    cmd: &mut Command,
+    limit: Duration,
+    cancel: &AtomicBool,
+) -> std::io::Result<Option<std::process::Output>> {
+    use std::process::Stdio;
+    /// How often it's asked whether it's done.
+    const POLL: Duration = Duration::from_millis(10);
+    let read = |stream: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stream.map(|mut s| s.read_to_end(&mut bytes));
+            bytes
+        })
+    };
+    let program = PathBuf::from(cmd.get_program());
+    let mut child = spawn(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    let _tracked = child.track();
+    child.stdin = None;
+    let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
+    // Counted wait by wait, each by the clock: a busy Mac can take five times
+    // as long over one. Not by one clock for all, which on Windows goes on
+    // while the computer sleeps: a sleep counts as a second.
+    let mut waited = Duration::ZERO;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if waited >= limit || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(ending) = child.kill_within(limit.min(Duration::from_secs(1))) {
+                STUCK.lock().unwrap().push((program, ending));
+            }
+            return Ok(None);
+        }
+        let from = std::time::Instant::now();
+        std::thread::sleep(POLL);
+        waited += from.elapsed().min(Duration::from_secs(1));
+    };
+    let (stdout, stderr) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
+    Ok(Some(std::process::Output { status, stdout, stderr }))
+}
+
+/// How long `program` may go without answering before it's taken to hang:
+/// `limit`, or in a test build what a test gave it
+/// (`testkit::tools::limit_for`).
+pub(crate) fn limit_of(program: &Path, limit: Duration) -> Duration {
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(limit) = crate::testkit::tools::limit_of(program) {
+        return limit;
+    }
+    let _ = program;
+    limit
+}
+
 /// `cmd.status()`, or a faked program's (`spawn`).
 pub fn status(cmd: &mut Command) -> std::io::Result<std::process::ExitStatus> {
     #[cfg(any(test, feature = "testkit"))]
@@ -669,6 +1087,9 @@ pub fn status(cmd: &mut Command) -> std::io::Result<std::process::ExitStatus> {
 /// Runs ffmpeg's `cmd`, which writes to `part` and was given `-progress
 /// pipe:1`, reporting how far it is through `length` seconds of output from 0
 /// to 1; once done, `part` becomes `out` (so `out` is never half written).
+/// Whatever file is at `part` is taken away first, so a link there, a hard
+/// one too, is never written through. A file ffmpeg couldn't read to the end
+/// is an error too (`cut_off`): what it made is short.
 /// `what` says what it was making, for its error.
 pub fn encode(
     mut cmd: Command,
@@ -679,21 +1100,31 @@ pub fn encode(
     mut progress: impl FnMut(f64),
     what: &str,
 ) -> Result<()> {
-    use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    crate::fresh::remove(part)?;
     let mut child =
         spawn(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).context("start ffmpeg")?;
     let _tracked = child.track();
     let errors = drain(child.stderr.take().context("ffmpeg's errors")?);
+    let (tx, lines) = mpsc::channel();
+    send_lines(child.stdout.take().context("ffmpeg's progress")?, tx);
     let mut canceled = false;
-    for line in BufReader::new(child.stdout.take().context("ffmpeg's progress")?).lines() {
+    // It can say nothing for seconds: at the end of a long video it writes the
+    // whole file again to put its index at the start.
+    loop {
+        let line = match lines.recv_timeout(STOP_POLL) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => String::new(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         if cancel.load(Ordering::Relaxed) {
             canceled = true;
             child.kill_tree();
             break;
         }
-        if let Some(us) = line?.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
+        if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
             progress((us / 1e6 / length).clamp(0.0, 1.0));
         }
     }
@@ -706,6 +1137,11 @@ pub fn encode(
     if !status.success() {
         let _ = fs::remove_file(part);
         bail!("ffmpeg couldn't make {what}: {}", last_lines(errors.trim(), 3));
+    }
+    if cut_off(&errors) {
+        let _ = fs::remove_file(part);
+        eprintln!("ffmpeg: {}", last_lines(&errors, 3));
+        bail!("ffmpeg couldn't read all of what {what} is made of. Check the drive it's on, then try again.");
     }
     fs::rename(part, out)?;
     progress(1.0);
@@ -725,251 +1161,4 @@ pub fn shown(path: impl AsRef<Path>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Whether the launcher's child writes into `dir` within a few seconds.
-    /// Not a fixed wait: macOS checks a program the first time it runs, and
-    /// on the Mac runner a script just written took about 750 ms to start.
-    #[cfg(unix)]
-    fn writes(dir: &Path) -> bool {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::fs::read_dir(dir).unwrap().count() == 0 {
-            if std::time::Instant::now() > until {
-                return false;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        true
-    }
-
-    /// What quitting stops: a tracked launcher and its child, and nothing
-    /// that isn't tracked.
-    #[cfg(unix)]
-    #[test]
-    fn stop_tracked_stops_what_quitting_would_leave_running() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::TempDir::new("stop-tracked");
-        let script = dir.join("launcher");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\n(i=0; while true; do i=$((i+1)); : > \"$1/f$i\"; sleep 0.05; done) &\nwait\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let (tracked_out, other_out) = (dir.join("tracked"), dir.join("other"));
-        std::fs::create_dir_all(&tracked_out).unwrap();
-        std::fs::create_dir_all(&other_out).unwrap();
-        let mut child = command(&script).arg(&tracked_out).spawn().unwrap();
-        let guard = track(&child);
-        let mut other = command(&script).arg(&other_out).spawn().unwrap();
-        assert!(writes(&tracked_out) && writes(&other_out), "they were writing");
-        let id = child.id();
-        stop_in(&TRACKED, |tracked| tracked == id, false);
-        let _ = child.wait();
-        let written = std::fs::read_dir(&tracked_out).unwrap().count();
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert_eq!(std::fs::read_dir(&tracked_out).unwrap().count(), written, "it and its child stopped");
-        let before = std::fs::read_dir(&other_out).unwrap().count();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(std::fs::read_dir(&other_out).unwrap().count() > before, "what isn't tracked runs on");
-        kill_tree(&mut other);
-        drop(guard);
-    }
-
-    /// A process started as the app quits: spawned before `stop_tracked`
-    /// ran and tracked after it (or started by a job after it). It stops
-    /// too, rather than running on after the app.
-    #[cfg(unix)]
-    #[test]
-    fn what_is_tracked_once_quitting_began_stops_too() {
-        static REGISTRY: std::sync::Mutex<Registry> = std::sync::Mutex::new(Registry::new());
-        let mut child = command(Path::new("/bin/sh")).args(["-c", "sleep 30"]).spawn().unwrap();
-        stop_in(&REGISTRY, |_| true, true);
-        let guard = track_in(&REGISTRY, &child);
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let stopped = loop {
-            match child.try_wait().unwrap() {
-                Some(_) => break true,
-                None if std::time::Instant::now() > until => break false,
-                None => std::thread::sleep(std::time::Duration::from_millis(20)),
-            }
-        };
-        if !stopped {
-            kill_tree(&mut child);
-        }
-        drop(guard);
-        assert!(stopped, "it ran on after quitting began");
-    }
-
-    /// A process its owner doesn't wait for as the app quits (the player's
-    /// decoder, held by a player that's never dropped): once stopped it's a
-    /// zombie till then, which mustn't hold the quit up.
-    #[cfg(unix)]
-    #[test]
-    fn quitting_doesnt_wait_for_a_stopped_process_no_one_waits_for() {
-        static REGISTRY: std::sync::Mutex<Registry> = std::sync::Mutex::new(Registry::new());
-        let mut child = command(Path::new("/bin/sh")).args(["-c", "sleep 30"]).spawn().unwrap();
-        let guard = track_in(&REGISTRY, &child);
-        let began = std::time::Instant::now();
-        stop_in(&REGISTRY, |_| true, true);
-        let took = began.elapsed();
-        let _ = child.wait();
-        drop(guard);
-        assert!(took < std::time::Duration::from_millis(500), "the quit waited {took:?} for it");
-    }
-
-    /// Like the managed yt-dlp: a launcher whose child does the work. Once
-    /// stopped, nothing more is written.
-    #[cfg(unix)]
-    #[test]
-    fn kill_tree_stops_the_child_too() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::TempDir::new("kill-tree");
-        let script = dir.join("launcher");
-        // The child writes a new file every 50 ms; the launcher waits on it.
-        std::fs::write(
-            &script,
-            "#!/bin/sh\n(i=0; while true; do i=$((i+1)); : > \"$1/f$i\"; sleep 0.05; done) &\nwait\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = dir.join("out");
-        std::fs::create_dir_all(&out).unwrap();
-        let mut child = command(&script).arg(&out).spawn().unwrap();
-        assert!(writes(&out), "the child was writing");
-        kill_tree(&mut child);
-        let written = std::fs::read_dir(&out).unwrap().count();
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert_eq!(std::fs::read_dir(&out).unwrap().count(), written, "nothing written once stopped");
-    }
-
-    #[test]
-    fn lines_survive_bytes_that_arent_utf8() {
-        // "C:\\Users\\Jürgen" as Windows-1252 writes it, then a normal line.
-        let input: &[u8] = b"C:\\Users\\J\xfcrgen\\a.m4a\r\nnext\n";
-        let (tx, rx) = std::sync::mpsc::channel();
-        send_lines(input, tx).join().unwrap();
-        let lines: Vec<String> = rx.iter().collect();
-        assert_eq!(lines, ["C:\\Users\\J\u{fffd}rgen\\a.m4a", "next"]);
-    }
-
-    #[test]
-    fn keeps_the_last_non_blank_lines() {
-        assert_eq!(last_lines("a\nb\n\nc\n  \n", 2), "b\nc");
-        assert_eq!(last_lines("", 3), "");
-        let home = std::env::home_dir().unwrap().display().to_string();
-        let error = format!("{home}/Videos/a.mp4.part: No space left on device");
-        assert_eq!(last_lines(&error, 1), format!("~{}Videos/a.mp4.part: No space left on device", "/"));
-    }
-
-    /// Installs the latest release into $VODSCRIBE_TEST_BIN_DIR, then again (a no-op).
-    #[test]
-    #[ignore]
-    fn installs_verified_yt_dlp() {
-        let dir = PathBuf::from(std::env::var("VODSCRIBE_TEST_BIN_DIR").expect("set VODSCRIBE_TEST_BIN_DIR"));
-        let (path, changed) = install_yt_dlp(&dir, &AtomicBool::new(false), |_| {}).unwrap();
-        assert!(changed && path.is_file());
-        assert!(!install_yt_dlp(&dir, &AtomicBool::new(false), |_| {}).unwrap().1);
-        assert!(update_yt_dlp(&dir, |_| {}).unwrap().contains("is up to date"));
-    }
-
-    /// The release published 2026.08.19: its checksum list and signature.
-    #[test]
-    fn verifies_signed_checksums() {
-        let sums = include_bytes!("../tests/data/yt-dlp-SHA2-256SUMS");
-        let sig = include_bytes!("../tests/data/yt-dlp-SHA2-256SUMS.sig");
-        let hash = signed_sha256(sums, sig, "yt-dlp_linux").unwrap();
-        assert_eq!(hash, "58162f9bfdc27458ea47bfcb311cf47028f17d8154a8bf7d689861d46399230a");
-        let mut tampered = sums.to_vec();
-        tampered[0] ^= 1;
-        assert!(signed_sha256(&tampered, sig, "yt-dlp_linux").is_err());
-        assert!(signed_sha256(sums, sig, "yt-dlp_nonexistent").is_err());
-    }
-
-    #[test]
-    fn paths_in_messages_hide_the_home_folder() {
-        let home = std::env::home_dir().unwrap();
-        assert_eq!(shown(&home), "~");
-        assert_eq!(
-            shown(home.join("Videos").join("a.mp4")),
-            Path::new("~").join("Videos").join("a.mp4").display().to_string()
-        );
-        let elsewhere = if cfg!(windows) { Path::new(r"D:\clips\a.mp4") } else { Path::new("/mnt/clips/a.mp4") };
-        assert_eq!(shown(elsewhere), elsewhere.display().to_string());
-    }
-
-    #[test]
-    fn reads_ffmpegs_list_of_encoders() {
-        let listed = "Encoders:\n V..... = Video\n A..... = Audio\n ------\n \
-            V....D libx264              libx264 H.264 / AVC (codec h264)\n \
-            VFS... prores_ks            Apple ProRes (iCodec Pro) (codec prores)\n \
-            A....D aac                  AAC (Advanced Audio Coding)\n";
-        let names: Vec<_> = encoder_names(listed).unwrap().into_iter().collect();
-        assert_eq!(names, ["aac", "libx264", "prores_ks"]);
-        assert_eq!(encoder_names("Unrecognized option 'encoders'.\n"), None, "not a list");
-    }
-
-    /// An ffmpeg that doesn't list its encoders in time is stopped and taken
-    /// as unable to say, holding up no other ffmpeg meanwhile; what it said
-    /// (nothing) isn't kept, so it's asked again.
-    #[cfg(unix)]
-    #[test]
-    fn an_ffmpeg_slow_to_list_its_encoders_holds_up_no_other_and_is_asked_again() {
-        use std::os::unix::fs::PermissionsExt;
-        use std::time::{Duration, Instant};
-        let dir = std::env::temp_dir().join(format!("vodscribe-encoders-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let script = |name: &str, body: &str| {
-            let path = dir.join(name);
-            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
-        let list = "echo ' ------'; echo ' V....D libx264  libx264 H.264'";
-        let (begun, quick) = (dir.join("begun"), dir.join("quick"));
-        let slow = script(
-            "ffmpeg-slow",
-            &format!("if [ -f '{}' ]; then {list}; exit 0; fi\ntouch '{}'\nsleep 30", quick.display(), begun.display()),
-        );
-        let other = script("ffmpeg-other", list);
-        let asked = std::thread::spawn({
-            let slow = slow.clone();
-            move || (encoders_within(&slow, Duration::from_secs(2)), Instant::now())
-        });
-        let waited = Instant::now();
-        while !begun.exists() {
-            assert!(waited.elapsed() < Duration::from_secs(5), "the slow one never began");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let other_asked = Instant::now();
-        assert!(encoders_within(&other, Duration::from_secs(2)).is_some_and(|l| l.contains("libx264")));
-        assert!(other_asked.elapsed() < Duration::from_secs(1), "waited {:?} on the slow one", other_asked.elapsed());
-        let (answer, ended) = asked.join().unwrap();
-        assert_eq!(answer, None, "stopped, it can't say");
-        assert!(ended - waited < Duration::from_secs(5), "not stopped at its time: {:?}", ended - waited);
-        fs::write(&quick, "").unwrap();
-        assert!(encoders_within(&slow, Duration::from_secs(2)).is_some(), "asked again, the same file");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// An ffmpeg that fails as it lists its encoders can't say, whatever it
-    /// wrote first, and is asked again.
-    #[cfg(unix)]
-    #[test]
-    fn an_ffmpeg_that_fails_listing_its_encoders_cant_say_and_is_asked_again() {
-        use std::os::unix::fs::PermissionsExt;
-        use std::time::Duration;
-        let dir = std::env::temp_dir().join(format!("vodscribe-encoders-failed-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let (ran, path) = (dir.join("ran"), dir.join("ffmpeg"));
-        let body =
-            format!("echo x >> '{}'\necho ' ------'; echo ' V....D libx264  libx264 H.264'\nexit 1", ran.display());
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(encoders_within(&path, Duration::from_secs(5)), None);
-        assert_eq!(encoders_within(&path, Duration::from_secs(5)), None);
-        assert_eq!(fs::read_to_string(&ran).unwrap().lines().count(), 2, "asked again");
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

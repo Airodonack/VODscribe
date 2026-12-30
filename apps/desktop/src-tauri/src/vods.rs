@@ -2,18 +2,20 @@
 //! their transcripts.
 
 use std::collections::HashSet;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use serde::Serialize;
 use tauri::{Manager, State};
-use vodscribe_core::db::{Db, SearchFilter, SearchHit, Status, Vod, give_way};
+use vodscribe_core::asked::Queue;
+use vodscribe_core::db::{Db, SearchFilter, SearchHit, Status, VideoLeft, Vod, give_way};
 use vodscribe_core::edits::LibraryItem;
 use vodscribe_core::query::QueryInfo;
 use vodscribe_core::search::AuthorSuggestion;
+use vodscribe_core::sources::Removal;
 use vodscribe_core::stretches::{self, Stretch};
 use vodscribe_core::{Paths, clips, fetch, local, pipeline, thumbs, tools};
 
@@ -27,6 +29,16 @@ pub(crate) struct Added {
     created: bool,
 }
 
+/// Registers an add under the interface's `ticket` till it ends, for
+/// `cancel_add`, which may have come first: set once it's canceled.
+fn register(state: &AppState, ticket: Option<u64>) -> (Arc<AtomicBool>, Unregister<'_>) {
+    let cancel = match ticket {
+        Some(ticket) => state.adding.lock().unwrap().entry(ticket).or_default().clone(),
+        None => Default::default(),
+    };
+    (cancel, Unregister(state, ticket))
+}
+
 /// Unregisters an add's ticket when the add ends, however it ends.
 struct Unregister<'a>(&'a AppState, Option<u64>);
 
@@ -38,10 +50,20 @@ impl Drop for Unregister<'_> {
     }
 }
 
-/// Stops looking up the link being added under `ticket` (add_vod), which then
-/// fails as canceled. A cancel that gets here before its add has started is
-/// left for the add to find; one after the add is done leaves a flag nothing
-/// reads (tickets aren't reused).
+/// A look-up's file (`Paths::temp_probe`), deleted as its add ends, unless
+/// it was moved to its VOD's place.
+struct LookedUp(PathBuf);
+
+impl Drop for LookedUp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Stops looking up the link, or reading the file, being added under `ticket`
+/// (`add_vod`, `add_files`), which then fails as canceled. A cancel that gets
+/// here before its add has started is left for the add to find; one after the
+/// add is done leaves a flag nothing reads (tickets aren't reused).
 #[tauri::command]
 pub(crate) async fn cancel_add(state: State<'_, AppState>, ticket: u64) -> CmdResult<()> {
     let mut adding = state.adding.lock().unwrap();
@@ -58,13 +80,7 @@ pub(crate) async fn add_vod(app: AppHandle, url: String, ticket: Option<u64>) ->
     let task_app = app.clone();
     let added = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Added> {
         let state = task_app.state::<AppState>();
-        // Registered under the interface's ticket while it's checked and looked
-        // up, for cancel_add, which may have come first.
-        let cancel = match ticket {
-            Some(ticket) => state.adding.lock().unwrap().entry(ticket).or_default().clone(),
-            None => Default::default(),
-        };
-        let _unregister = Unregister(&state, ticket);
+        let (cancel, _unregister) = register(&state, ticket);
         // Checked, and passed on as the name it resolves as. Resolving a name
         // can take a while, and the add may have been canceled meanwhile.
         let url = vodscribe_core::net::public_url(&url)?;
@@ -73,26 +89,21 @@ pub(crate) async fn add_vod(app: AppHandle, url: String, ticket: Option<u64>) ->
         }
         let yt_dlp = tools::find_yt_dlp(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(fetch::NO_YT_DLP))?;
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let probe_path = state.paths.temp_probe(nanos);
-        let info = fetch::probe(&yt_dlp, &url, &probe_path, &cancel);
+        let probe = LookedUp(state.paths.temp_probe(nanos));
+        let info = fetch::look_up(&yt_dlp, &url, &probe.0, &cancel);
         // Canceled once looked up, but before it's in the library: not added either.
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            let _ = std::fs::remove_file(&probe_path);
             return Err(vodscribe_core::Canceled.into());
         }
         let info = info?;
 
-        let (vod, created) = add_to_library(&task_app, &info, None)?;
+        let (vod, created) = add_to_library(&task_app, &info, None, &cancel)?;
         if created {
             // Hand the resolved info to the worker so a transcription asked
             // for soon doesn't probe again. Only a shortcut: if the file can't
             // be moved (a virus scanner holding it, say), the worker probes
             // again, and the VOD, already saved, must still be shown.
-            if std::fs::rename(&probe_path, state.paths.source_info(vod.id)).is_err() {
-                let _ = std::fs::remove_file(&probe_path);
-            }
-        } else {
-            let _ = std::fs::remove_file(&probe_path);
+            let _ = std::fs::rename(&probe.0, state.paths.source_info(vod.id));
         }
         Ok(Added { vod, created })
     })
@@ -106,8 +117,7 @@ pub(crate) async fn add_vod(app: AppHandle, url: String, ticket: Option<u64>) ->
     if added.created {
         state.chat.push(added.vod.id);
         crate::annotations::look_up_added(&app, &added.vod);
-        let (app, id) = (app.clone(), added.vod.id);
-        std::thread::spawn(move || thumbnails::cache_thumbnail(&app, id));
+        thumbnails::ask(&app, added.vod.id);
     }
     Ok(added)
 }
@@ -147,6 +157,7 @@ pub(crate) async fn refresh_details(app: AppHandle, vod_id: i64) -> CmdResult<Op
         let Some(_under_way) = Refreshing::claim(&state.refreshing, vod_id) else { return Ok(None) };
         let yt_dlp = tools::find_yt_dlp(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(fetch::NO_YT_DLP))?;
         let mut vod = pipeline::refresh_details(&state.db, &yt_dlp, &state.paths, vod_id, &AtomicBool::new(false))?;
+        state.videos.mark_missing(&state.db.lock().unwrap(), &mut vod);
         pipeline::mark_partial(&state.paths, &mut vod);
         crate::page::emit(&app, "vod", &vod);
         crate::annotations::look_up_refreshed(&app, &vod);
@@ -167,13 +178,15 @@ pub(crate) struct AddedFiles {
 /// Adds video or audio files on this computer, dropped on the window or picked
 /// with the file dialog. They're played and transcribed in place and never modified.
 #[tauri::command]
-pub(crate) async fn add_files(app: AppHandle, paths: Vec<String>) -> CmdResult<AddedFiles> {
+pub(crate) async fn add_files(app: AppHandle, paths: Vec<String>, ticket: Option<u64>) -> CmdResult<AddedFiles> {
     let task_app = app.clone();
     let (added, errors) = tauri::async_runtime::spawn_blocking(move || {
+        let state = task_app.state::<AppState>();
+        let (cancel, _unregister) = register(&state, ticket);
         let mut added = Vec::new();
         let mut errors = Vec::new();
         for path in paths {
-            match add_file(&task_app, Path::new(&path)) {
+            match add_file(&task_app, Path::new(&path), &cancel) {
                 Ok(vod) => added.push(vod),
                 Err(e) => errors.push(format!("{e:#}")),
             }
@@ -195,8 +208,7 @@ fn announce_file(app: &AppHandle, vod: &Vod, created: bool) {
     if created {
         // A file has no chat; the queue records that.
         app.state::<AppState>().chat.push(vod.id);
-        let (app, id) = (app.clone(), vod.id);
-        std::thread::spawn(move || thumbnails::cache_thumbnail(&app, id));
+        thumbnails::ask(app, vod.id);
     }
 }
 
@@ -205,32 +217,46 @@ fn announce_file(app: &AppHandle, vod: &Vod, created: bool) {
 /// it's erased with its VOD (`erase_source`). Its VOD's id.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn add_received(app: &AppHandle, path: &Path) -> anyhow::Result<i64> {
-    let (vod, created) = add_local(app, path, true)?;
+    let (vod, created) = add_local(app, path, true, &AtomicBool::new(false))?;
     announce_file(app, &vod, created);
     Ok(vod.id)
 }
 
-fn add_file(app: &AppHandle, path: &Path) -> anyhow::Result<(Vod, bool)> {
-    add_local(app, path, false)
+fn add_file(app: &AppHandle, path: &Path, cancel: &AtomicBool) -> anyhow::Result<(Vod, bool)> {
+    add_local(app, path, false, cancel)
 }
 
 /// Adds the file at `path`; one in the app's own data only if it's one
-/// `received` (into the kept videos' folder).
-fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vod, bool)> {
+/// `received` (into the kept videos' folder), and one received only from
+/// where files are received (`Paths::received_incoming`), never a file
+/// elsewhere that a link there points to. Not added if `cancel` is set
+/// before it's in the library.
+fn add_local(app: &AppHandle, path: &Path, received: bool, cancel: &AtomicBool) -> anyhow::Result<(Vod, bool)> {
     let state = app.state::<AppState>();
     let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
     // probe refuses network paths and non-media files before touching them.
-    let info = local::probe(&ffmpeg, path)?;
+    let info = local::probe(&ffmpeg, path, cancel)?;
     let canonical = Path::new(&info.url);
+    if received && !local::is_inside(canonical, &state.paths.received_incoming()) {
+        anyhow::bail!("{} isn't in the folder files are received into.", vodscribe_core::tools::shown(path));
+    }
     let own = local::is_inside(canonical, &state.paths.root) || local::is_inside(canonical, &state.paths.local);
-    if own && !(received && local::is_inside(canonical, &state.paths.media())) {
+    if own && !received {
         anyhow::bail!("{} is part of VODscribe's own data.", vodscribe_core::tools::shown(path));
     }
     // One transaction, so a file never shows up as an online VOD with a path for a link.
     // One received is always new: its name may be one a VOD received before arrived under.
     let (vod, created) = match received {
-        true => (state.db.lock().unwrap().add_received(&info)?, true),
-        false => add_to_library(app, &info, Some(&info.url))?,
+        true => {
+            // Where it arrived as the library's own paths write it, not as the
+            // system resolves them (a folder on the way a link, a short name
+            // on Windows): a start that finds it moved and its row not yet
+            // changed knows it for a received file by that (`library::settle`).
+            let named = canonical.file_name().map(|name| state.paths.received_incoming().join(name));
+            let url = named.filter(|p| p.is_file()).map_or(info.url.clone(), |p| p.to_string_lossy().into_owned());
+            (state.db.lock().unwrap().add_received(&fetch::VodInfo { url, ..info.clone() })?, true)
+        }
+        false => add_to_library(app, &info, Some(&info.url), cancel)?,
     };
     let Some(ext) = canonical.extension().and_then(|e| e.to_str()).filter(|_| received) else {
         return Ok((vod, created));
@@ -238,38 +264,99 @@ fn add_local(app: &AppHandle, path: &Path, received: bool) -> anyhow::Result<(Vo
     // The app's own copy goes where the library keeps a received file, named
     // for its VOD, before anything reads it (nothing's asked of it yet).
     let to = state.paths.source_received(vod.id, ext);
+    // Moved only once its VOD is on the disk: a power cut that undid the add
+    // would leave it to no VOD, there for good (`receive::tidy` leaves it),
+    // where one still among those that arrived is added at the next start
+    // (`receive::take_up`).
     // Never over another file (one a VOD has, or an older VOD's leftover).
-    if let Err(e) = crate::receive::rename_new(canonical, &to) {
-        // Played where it arrived, moved by `library::settle` at the next start.
-        eprintln!("VOD {}: its received file stays where it arrived: {e}", vod.id);
+    let moved = vodscribe_core::db::flush(&state.paths)
+        .and_then(|()| crate::receive::rename_new(canonical, &to).map_err(Into::into));
+    if let Err(e) = moved {
+        // Played where it arrived, moved by `library::settle` at a start that
+        // finds nothing there.
+        eprintln!("VOD {}: its received file stays where it arrived: {e:#}", vod.id);
         return Ok((vod, created));
     }
     let db = state.db.lock().unwrap();
-    db.set_received(vod.id, &to.to_string_lossy())?;
-    Ok((db.vod(vod.id)?.unwrap_or(vod), created))
+    // From here it's in the library, whatever fails: no failure to say.
+    if let Err(e) = db.set_received(vod.id, &to.to_string_lossy()) {
+        // Back where its row says it is, or else found there by `library::settle`.
+        eprintln!("VOD {}: its received file goes back where it arrived: {e:#}", vod.id);
+        let _ = crate::receive::rename_new(&to, canonical);
+    }
+    Ok((db.vod(vod.id).ok().flatten().unwrap_or(vod), created))
 }
 
 /// Adds a VOD (a file at `source`, if given), in one transaction; one
 /// already there is left as it is. Nothing is transcribed till asked for.
+/// One removed is added back as `add_with` says, unless `cancel` is set by the
+/// time what was left of it is cleared away, which can take a while.
+fn add_to_library(
+    app: &AppHandle,
+    info: &fetch::VodInfo,
+    source: Option<&str>,
+    cancel: &AtomicBool,
+) -> anyhow::Result<(Vod, bool)> {
+    add_with(app, &info.platform, &info.platform_id, |db| {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(vodscribe_core::Canceled.into());
+        }
+        let (vod, created) = db.add_vod(info)?;
+        if created && let Some(source) = source {
+            db.set_source_path(vod.id, source)?;
+        }
+        Ok((db.vod(vod.id)?.unwrap_or(vod), created))
+    })
+}
+
+/// Adds `platform`'s VOD `platform_id` with `add`, in one transaction (its
+/// answer: the VOD, and whether it's new to the library), after clearing
+/// away what's left of one removed.
 ///
 /// One removed and not yet erased, or being erased (nothing else uses it),
 /// is erased whole first, the sweep's job taken over (`Sweeper::hand_over`):
 /// added back, it's added anew. Otherwise the add would take its row from
 /// under the sweep, which would stop there and leave its files. One whose
 /// work doesn't stop in time (`WORK_STOPPING`) is set aside instead
-/// (`Db::set_aside`), its files erased once it has (`Sweeper::left`).
-fn add_to_library(app: &AppHandle, info: &fetch::VodInfo, source: Option<&str>) -> anyhow::Result<(Vod, bool)> {
+/// (`Db::set_aside`), its files erased once it has (`Sweeper::left`). One
+/// removed with its video while clips use it has its files deleted first,
+/// and is listed again, not gone, new to the library as one added anew is
+/// (`Db::clear_gone`): its chat, picture and VODscription are got again.
+pub(crate) fn add_with(
+    app: &AppHandle,
+    platform: &str,
+    platform_id: &str,
+    add: impl FnOnce(&Db) -> anyhow::Result<(Vod, bool)>,
+) -> anyhow::Result<(Vod, bool)> {
     let state = app.state::<AppState>();
-    let erasing = {
+    let (erasing, gone) = {
         let db = state.db.lock().unwrap();
-        match db.find_vod(&info.platform, &info.platform_id)? {
-            Some(vod) if !vod.listed && db.uses(vod.id)? <= 0 => Some(vod.id),
-            _ => None,
+        match db.find_vod(platform, platform_id)? {
+            Some(vod) if !vod.listed && db.uses(vod.id)? <= 0 => (Some(vod.id), None),
+            Some(vod) if !vod.listed && db.is_gone(vod.id)? => (None, Some(vod.id)),
+            _ => (None, None),
         }
     };
+    if let Some(id) = gone {
+        // Removed with its video while clips use it, its erasure maybe not
+        // done (it stops once it's listed): its files go first, as the
+        // erasure would delete them, or its kept video would stay, its
+        // record forgotten (`Db::set_gone`). Nothing new starts on it while
+        // it's gone and out of the list; added back, it's a VOD to download
+        // again (`Db::clear_gone`).
+        remove_kept(&state.storyboards, &state.db, &state.paths, id);
+        pipeline::remove_work_files(&state.paths.work(), id);
+        // Then its chat and transcript, as the erasure erases them: all in
+        // one go as it's listed, a busy chat would hold the library for
+        // seconds, longer than a transcription's writes wait.
+        erase_in_parts(app, |db| {
+            let gone = db.vod(id)?.is_some_and(|v| !v.listed) && db.is_gone(id)?;
+            if gone { db.delete_some_of(id, ERASE_PART) } else { Ok(0) }
+        })?;
+    }
     if let Some(id) = erasing {
         state.sweeper.hand_over(id);
-        erase_unused(app, Sweep { vod: id, kept: false }, &AtomicBool::new(false))?;
+        erase_unused(app, Sweep { vod: id, kept: false, anyway: false }, &AtomicBool::new(false))?;
     }
     let db = state.db.lock().unwrap();
     let mut left = None;
@@ -281,15 +368,10 @@ fn add_to_library(app: &AppHandle, info: &fetch::VodInfo, source: Option<&str>) 
             db.set_aside(id)?;
             left = Some(id);
         }
-        let (vod, created) = db.add_vod(info)?;
-        if created && let Some(source) = source {
-            db.set_source_path(vod.id, source)?;
-        }
-        Ok((db.vod(vod.id)?.unwrap_or(vod), created))
+        add(db)
     })?;
-    drop(db);
     if let Some(id) = left {
-        state.sweeper.left(id);
+        state.sweeper.left(&db, id);
     }
     Ok(added)
 }
@@ -307,10 +389,16 @@ pub(crate) async fn open_file(app: AppHandle, state: State<'_, AppState>, id: i6
     crate::system::open(&app, Path::new(&source))
 }
 
-/// The file extensions VODscribe accepts, for the file picker.
+/// The file extensions VODscribe accepts, for the file picker. Linux's tells
+/// capitals from small letters, and hid a camera's .MP4: there each is a
+/// pattern that takes both (`[mM][pP]4`), as GTK and the desktop portals read them.
 #[tauri::command]
-pub(crate) async fn media_extensions() -> CmdResult<Vec<&'static str>> {
-    Ok(local::MEDIA_TYPES.iter().map(|(ext, _)| *ext).collect())
+pub(crate) async fn media_extensions() -> CmdResult<Vec<String>> {
+    let either = |c: char| match c.is_ascii_alphabetic() && cfg!(target_os = "linux") {
+        true => format!("[{c}{}]", c.to_ascii_uppercase()),
+        false => c.to_string(),
+    };
+    Ok(local::MEDIA_TYPES.iter().map(|(ext, _)| ext.chars().map(either).collect()).collect())
 }
 
 /// Shows the file VOD `id` is on this computer as in the system file
@@ -326,10 +414,14 @@ pub(crate) async fn show_file(app: AppHandle, state: State<'_, AppState>, id: i6
 
 #[tauri::command]
 pub(crate) async fn list_vods(app: AppHandle) -> CmdResult<Vec<Vod>> {
-    let paths = app.state::<AppState>().paths.clone();
+    let handle = app.clone();
     crate::with_reads(app, move |db| {
+        let state = handle.state::<AppState>();
         let mut vods = db.listed_vods()?;
-        vods.iter_mut().for_each(|vod| pipeline::mark_partial(&paths, vod));
+        for vod in &mut vods {
+            state.videos.mark_missing(db, vod);
+        }
+        pipeline::mark_partials(&state.paths, &mut vods);
         Ok(vods)
     })
     .await
@@ -351,38 +443,69 @@ pub(crate) async fn reorder_library(state: State<'_, AppState>, items: Vec<Libra
 /// the library is free in between for everything else.
 const ERASE_PART: usize = 1000;
 
-/// Runs `part` on a blocking thread until it erases nothing more, taking the
-/// library's lock for each part only: a VOD with a busy chat and a long
-/// transcript is a hundred thousand rows and more.
-async fn erase_in_parts(
-    app: &AppHandle,
-    part: impl Fn(&Db) -> anyhow::Result<usize> + Send + 'static,
-) -> CmdResult<()> {
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
-        let state = handle.state::<AppState>();
-        // Letting go between parts, so what's waiting gets its turn.
-        while part(&state.db.lock().unwrap())? > 0 {
-            give_way();
-        }
-        Ok(())
-    })
-    .await
-    .map_err(err)?
-    .map_err(err)
+/// Runs `part` until it erases nothing more, taking the library's lock for
+/// each part only: a VOD with a busy chat and a long transcript is a hundred
+/// thousand rows and more. Then tidies the search indexes, if it erased any
+/// (`tidy_indexes`).
+fn erase_in_parts(app: &AppHandle, part: impl Fn(&Db) -> anyhow::Result<usize>) -> anyhow::Result<()> {
+    let state = app.state::<AppState>();
+    let mut erased = false;
+    while part(&state.db.lock().unwrap())? > 0 {
+        erased = true;
+        #[cfg(test)]
+        crate::testkit::between_parts(app);
+        give_way();
+    }
+    if erased {
+        tidy_indexes(&state.db, || false);
+    }
+    Ok(())
+}
+
+/// What removing VODs `vods` and deleting edits `edits`, together, takes and
+/// leaves: the page says it as it asks (`delete_vod`, `edits::delete_edit`).
+#[tauri::command]
+pub(crate) async fn removal(state: State<'_, AppState>, vods: Vec<i64>, edits: Vec<i64>) -> CmdResult<Removal> {
+    state.db.lock().unwrap().removal(&vods, &edits).map_err(err)
+}
+
+/// Has the words of rows just erased out of the search indexes
+/// (`db::tidy`), unless `stopped`: before their VOD's row goes, with the
+/// library free in between, as `erase_source` holds it and the queue of
+/// transcriptions. Only tidying: an error is said, and passed over.
+fn tidy_indexes(db: &Mutex<Db>, stopped: impl Fn() -> bool) {
+    if let Err(e) = vodscribe_core::db::tidy(db, stopped) {
+        eprintln!("the search indexes: {e:#}");
+    }
+}
+
+/// The stretches of VOD `id` (its seconds) that clips other than its own and
+/// its clip bar's play: what they use of it once it's removed.
+fn stretches_used(db: &Db, id: i64) -> anyhow::Result<Vec<(f64, f64)>> {
+    let pieces = db.pieces_using(id)?;
+    // (A piece without an end runs to the VOD's.)
+    Ok(pieces.iter().map(|p| (p.start.seconds(), p.end.map_or(f64::INFINITY, |end| end.seconds()))).collect())
 }
 
 /// Takes VOD `id` out of the library's list: its own clip goes, with its
 /// marks and its clip bar (the clips' files too, unless dragged out of the
-/// app), and its download or transcription stops where it is. What other
-/// clips use of it stays, a source only, until nothing does; if nothing
-/// does now, it's erased at once, a job beside the encodes (`Sweeper`).
+/// app), and its download stops where it is. Its transcription, started
+/// from it, ends, whatever uses it: each request is canceled, its lines so
+/// far kept, as Stop does (`cancel_requests`). What other clips use of it
+/// stays, a source only, until nothing does, and what they show of it
+/// carries on downloading: its footage, and its chat (`chats::shows_chat`).
+/// If nothing does now, it's erased at once, a job beside the encodes
+/// (`Sweeper`). Refused by the library (a full disk), nothing is removed, and
+/// a download of its video begins again.
 ///
 /// With `delete_video`, it's erased now: first each stretch other clips use
 /// is realized (`realize_all`); if one can't be (offline, a full disk),
-/// nothing is removed and the answer is why, for the page to ask what then
-/// (otherwise none). With `anyway` too, it's erased without that: the
-/// pieces other clips have of it are holes.
+/// nothing is removed, a download of its video begins again, and the answer
+/// is why, for the page to ask what then (otherwise none). With `anyway`
+/// too, it's erased without that: the pieces other clips have of it are
+/// holes. Its transcription stops first (a moment); still stopping after a
+/// while, it's erased once it has, by the sweeper's job. Added back
+/// meanwhile, it's left as it is.
 #[tauri::command]
 pub(crate) async fn delete_vod(
     app: AppHandle,
@@ -392,71 +515,222 @@ pub(crate) async fn delete_vod(
     anyway: Option<bool>,
 ) -> CmdResult<Option<String>> {
     let (delete_video, anyway) = (delete_video.unwrap_or(false), anyway.unwrap_or(false));
+    let downloading = state.db.lock().unwrap().wanted_videos().unwrap_or_default().into_iter().find(|&(v, _)| v == id);
+    // Before what's used of it is kept, which waits for the download under way.
+    let _ = crate::videos::stop_video(app.clone(), state.clone(), id).await;
     if delete_video && !anyway {
         let handle = app.clone();
         let realized = tauri::async_runtime::spawn_blocking(move || realize_all(&handle, id)).await.map_err(err)?;
         if let Err(e) = realized {
+            // It may stay: its video downloads as before, from its start.
+            if let Some((_, height)) = downloading {
+                let _ = crate::videos::keep_video(app.clone(), state.clone(), id, Some(height)).await;
+            }
             return Ok(Some(format!("{e:#}")));
         }
     }
-    state.chat.stop(id);
-    state.history.forget(crate::history::Doc::Vod(id));
-    let _ = crate::videos::stop_video(app.clone(), state.clone(), id).await;
-    state.footage.stop_vod(id);
-    state.clips.stop_vod(&state.db.lock().unwrap(), id);
+    // What other clips still play of it carries on downloading; erased with
+    // its video, none of it does. Failing to tell, it all stops: an edit
+    // asks for what it lacks again when it's opened.
+    let used =
+        if delete_video { Vec::new() } else { stretches_used(&state.db.lock().unwrap(), id).unwrap_or_default() };
+    let done = state.footage.stop_vod(id, &used);
+    {
+        let db = state.db.lock().unwrap();
+        for edit in done {
+            let _ = db.forget_asked(Queue::Footage, edit);
+        }
+        state.clips.stop_vod(&db, id);
+    }
+    #[cfg(test)]
+    crate::testkit::removes(&app);
     let removed = (|| {
         let db = state.db.lock().unwrap();
-        for clip in db.clips(id)? {
-            crate::clips::remove(&app, &db, clip.id)?;
+        // All of it or none: refused partway (a full disk), the VOD stays as
+        // it was, its clips with it.
+        let gone = db.atomically(|db| {
+            let mut gone = Vec::new();
+            for clip in db.clips(id)? {
+                gone.extend(crate::clips::delete_in(db, clip.id)?);
+            }
+            // Those an undo put back as it was being kept, too.
+            if delete_video && !anyway {
+                db.use_kept(id)?;
+            }
+            db.remove_entry(id)?;
+            // With its video, gone at once, its pieces holes: so it's still
+            // erased if the app quits first or its work outlasts the waits for
+            // it (the next start's `Sweeper::run`), what its work writes as it
+            // ends goes (`worker::forget_if_erased`), and added back meanwhile
+            // it's a VOD like any other (`add_to_library`).
+            if delete_video {
+                db.set_gone(id)?;
+            }
+            Ok(gone)
+        })?;
+        crate::clips::let_go(&app, gone);
+        state.history.forget(crate::history::Doc::Vod(id));
+        // Its chat's fetch ends with it, unless an edit still shows it.
+        if delete_video || db.uses(id).unwrap_or(0) <= 0 {
+            state.chat.stop(id);
         }
-        db.remove_entry(id)?;
-        state.worker.control_vod(id, Stop::Pause, |_| Ok(()))?;
         anyhow::Ok(())
     })();
     state.clips.vod_removed(&state.db.lock().unwrap(), id);
-    removed.map_err(err)?;
-    let mut erased = false;
-    if delete_video {
-        // Its chat and transcript a part at a time, then the rest; one whose
-        // work is still stopping is left to the sweeper's job, below.
-        erase_in_parts(&app, move |db| db.delete_some_of(id, ERASE_PART)).await?;
-        let db = state.db.lock().unwrap();
-        state
-            .worker
-            .control_vod(id, Stop::Pause, |running| {
-                erased = running.is_empty();
-                if erased { erase_source(&app, &db, id, false) } else { Ok(()) }
-            })
-            .map_err(err)?;
+    if let (Err(_), Some((_, height))) = (&removed, downloading) {
+        // It stays: its video downloads as before, from its start.
+        let _ = crate::videos::keep_video(app.clone(), state.clone(), id, Some(height)).await;
     }
-    if !erased && state.db.lock().unwrap().uses(id).map_err(err)? <= 0 {
-        state.sweeper.removed(id);
+    removed.map_err(err)?;
+    #[cfg(test)]
+    crate::testkit::removed(&app);
+    // One asked for since the stop above: none is from here, the VOD out of
+    // the list (`keep_video`), till it's added back.
+    if state.videos.wanted(id) {
+        crate::videos::stop_unlisted(&app, &state, id);
+    }
+    // It's out of the library from here: what goes wrong below is only said in
+    // the log, and what's left of it is the sweeper's, or the next start's.
+    let listed = |db: &Db| match db.vod(id) {
+        Ok(vod) => vod.is_some_and(|v| v.listed),
+        Err(e) => {
+            eprintln!("VOD {id}, removed: {e:#}");
+            false
+        }
+    };
+    let (mut erased, mut added_back) = (false, false);
+    {
+        // Added back since it was taken out, its requests are the VOD's
+        // listed now: looked at in the same hold of the library.
+        let db = state.db.lock().unwrap();
+        if listed(&db) {
+            added_back = true;
+        } else if let Err(e) = cancel_requests_in(&state, &db, id, |_| true) {
+            // It's out of the list all the same: no stage takes a request of
+            // a VOD out of it (`Db::next_stretch`), and the next start ends
+            // them (`end_unlisted_requests`).
+            eprintln!("VOD {id}'s requests: {e:#}");
+        }
+    }
+    if delete_video && !added_back {
+        // Each step looks first that it's still out of the list: added back
+        // meanwhile, it's left as it is.
+        let unlisted = move |db: &Db| -> anyhow::Result<bool> { Ok(db.vod(id)?.is_some_and(|v| !v.listed)) };
+        // Its transcription stopped first: one still stopping would write its
+        // last lines after them and end done over lines erased. Still
+        // stopping after a while, it's left to the sweeper's job, below,
+        // which waits for it.
+        let handle = app.clone();
+        let stopped = tauri::async_runtime::spawn_blocking(move || cancel_and_wait_while(&handle, id, unlisted))
+            .await
+            .unwrap_or_else(|e| Err(err(e)));
+        match stopped {
+            Ok(false) => added_back = true,
+            Ok(true) => {
+                let erase = async {
+                    // Its chat and transcript a part at a time, then the rest.
+                    let part = move |db: &Db| if unlisted(db)? { db.delete_some_of(id, ERASE_PART) } else { Ok(0) };
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || erase_in_parts(&handle, part))
+                        .await
+                        .map_err(err)?
+                        .map_err(err)?;
+                    // Its storyboard's ffmpeg lets go of its video first (`erase_unused`).
+                    let handle = app.clone();
+                    let let_go = move || handle.state::<AppState>().storyboards.let_go(id);
+                    tauri::async_runtime::spawn_blocking(let_go).await.map_err(err)?;
+                    let db = state.db.lock().unwrap();
+                    state
+                        .worker
+                        .control_vod(id, Stop::Pause, |running| {
+                            added_back = !unlisted(&db)?;
+                            if added_back || !running.is_empty() {
+                                return Ok(());
+                            }
+                            erase_source(&app, &db, id, false)?;
+                            erased = true;
+                            Ok(())
+                        })
+                        .map_err(err)
+                };
+                if let Err(e) = erase.await {
+                    eprintln!("erasing VOD {id}: {e}");
+                }
+            }
+            // Still stopping: added back meanwhile, the sweeper's job isn't
+            // needed either.
+            Err(_) => added_back = !unlisted(&state.db.lock().unwrap()).unwrap_or(true),
+        }
+    }
+    // The look and what the page is told in one hold of the library: added
+    // back after it, the page hears of that after.
+    let db = state.db.lock().unwrap();
+    if added_back || listed(&db) {
+        // The page keeps its row, as it is now (`removeVod` ends its
+        // "removing" with the answer): told it was removed, it would drop it,
+        // and close it if it's open.
+        emit_vod(&app, &db, id)?;
+        return Ok(None);
+    }
+    if delete_video && !erased {
+        // Whatever uses it: with `anyway`, clips may still.
+        state.sweeper.removed_anyway(&db, id);
+    } else if !delete_video && db.uses(id).unwrap_or(0) <= 0 {
+        // (The sweeper looks for itself.)
+        state.sweeper.removed(&db, id);
     }
     crate::page::emit(&app, "vod-removed", id);
     Ok(None)
 }
 
+/// At start, before the queue runs: the requests an older version left
+/// paused or waiting on VODs out of the list (it paused them as they were
+/// removed) are ended, their lines so far kept, as Remove now does. Only
+/// tidying: an error is said, and passed over; no stage takes them meanwhile
+/// (`Db::next_stretch`).
+pub(crate) fn end_unlisted_requests(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let vods = match state.db.lock().unwrap().vods() {
+        Ok(vods) => vods,
+        Err(e) => return eprintln!("VODs out of the list: {e:#}"),
+    };
+    for vod in vods.into_iter().filter(|v| !v.listed) {
+        if let Err(e) = cancel_requests(&state, vod.id, |_| true) {
+            eprintln!("VOD {}'s requests: {e:#}", vod.id);
+        }
+    }
+}
+
 /// Erases VOD `id`'s files, footage and pictures (its transcript and chat
-/// erased already); then the VOD itself if nothing uses it and it isn't to
-/// be `kept`, or else it's gone (`Db::set_gone`), its pieces holes.
+/// erased already, their words out of the search indexes: `tidy_indexes`);
+/// then the VOD itself if nothing uses it and it isn't to be `kept`, or else
+/// it's gone (`Db::set_gone`), its pieces holes. So it is while a video, work
+/// or received file of it is still here (on Windows one that's open can't be
+/// deleted), or a download of its video, stopped as it was removed, is still
+/// ending: its row is what says the file is the app's (`pipeline::own_media`),
+/// and the next start erases it again (`Sweeper::run`). A received file left
+/// where it arrived with no row would be added as a new VOD then
+/// (`receive::take_up`).
 fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result<()> {
     let paths = &app.state::<AppState>().paths;
     pipeline::remove_work_files(&paths.work(), id);
-    pipeline::remove_media(paths, id);
-    // A file received from another app's drag is the app's own copy.
-    if let Some(source) = db.vod(id)?.filter(|v| v.received).and_then(|v| v.source_path) {
-        let _ = std::fs::remove_file(source);
-    }
+    let media_left = pipeline::remove_media(db, paths, id)?;
+    let received_left = !vodscribe_core::library::delete_received(db, id)?;
     thumbs::remove(&paths.thumbs(), id);
     vodscribe_core::peaks::remove(&paths.peaks(), id);
     crate::storyboards::remove(app, id);
     crate::footage::remove(app, id);
-    if kept || db.uses(id)? > 0 {
+    let left = media_left
+        || received_left
+        || crate::videos::played(paths, id)
+        || pipeline::file_owners(&paths.work()).contains(&id);
+    if kept || left || db.uses(id)? > 0 {
         db.set_gone(id)?;
         db.clear_segments(id)?;
         db.clear_stretches(id)?;
-        // What the search indexes had of its words goes now too, not with the row.
-        db.tidy_indexes()?;
+        // Its words, gone from the indexes, go from the library's log now too,
+        // not with the row.
+        db.empty_log()?;
         return Ok(());
     }
     db.delete_vod(id)
@@ -468,18 +742,27 @@ fn realize_all(app: &AppHandle, id: i64) -> anyhow::Result<()> {
     let state = app.state::<AppState>();
     let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).context(worker::NO_FFMPEG)?;
     let stop = AtomicBool::new(false);
+    // Its footage stays till every stretch is made, though no edit uses it (a clip's).
+    let _using = crate::footage::using(app, id);
     loop {
         // Each realized piece leaves the list.
-        let Some(piece) = state.db.lock().unwrap().pieces_using(id)?.first().map(|p| p.id) else { return Ok(()) };
+        let Some(piece) = state.db.lock().unwrap().pieces_using(id)?.first().map(|p| p.id) else { break };
         realize(app, &ffmpeg, id, piece, &stop)?;
     }
+    // The VOD's files go next (`delete_vod`): a power cut that undid a piece's
+    // move would leave it to files that are gone, and its own to no VOD. None
+    // left to realize, too: an earlier try may have moved them and failed here,
+    // or been killed.
+    vodscribe_core::db::flush(&state.paths)
 }
 
 /// Makes the stretch of VOD `vod_id` that piece `piece` is into a source of
 /// its own, exactly that stretch, cut from its footage (downloaded first if
 /// need be) into the kept videos' folder (in `clips::encoding_to_keep`,
 /// refused as a clip is if `ffmpeg` can't make it), and moves the piece to it
-/// (`Db::realize_piece`). Made from the clip at one revision and moved
+/// (`Db::realize_piece`), which the page is told at once: the piece's times
+/// are that source's from then on, and the VOD's other stretches can take
+/// minutes yet, or fail. Made from the clip at one revision and moved
 /// against it: if the clip changed meanwhile, made again.
 fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &AtomicBool) -> anyhow::Result<()> {
     let state = app.state::<AppState>();
@@ -493,7 +776,7 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
         let (start, end) = (row.start.seconds(), row.end.context("A piece without an end.")?.seconds());
         // Before its footage is fetched.
         let encoding = crate::clips::encoding_to_keep(app, ffmpeg, !vod.audio_only)?;
-        crate::footage::ensure(app, vod_id, start, end, stop, &|_| {})?;
+        crate::footage::ensure_once_in(app, vod_id, start, end, stop, &|_| {})?;
         let source = {
             let db = state.db.lock().unwrap();
             crate::footage::find(app, &db, vod_id, start, end).context("Its footage didn't download.")?
@@ -501,24 +784,42 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
         let (new, out) = {
             let db = state.db.lock().unwrap();
             let new = db.add_realized(vod_id, start, end)?;
-            (new, state.paths.source_video(new, clips::extension(vod.audio_only, encoding.format())))
+            let ext = clips::extension(vod.audio_only, encoding.format());
+            if let Err(e) = pipeline::claim_media(&db, &state.paths, new, Some(ext)) {
+                db.delete_vod(new)?;
+                return Err(e);
+            }
+            (new, state.paths.source_video(new, ext))
         };
         let within = (start - source.offset, end - source.offset);
-        let made = clips::cut(ffmpeg, &source.path, &out, within, vod.audio_only, encoding, stop, |_| {});
+        // On the disk too, before what it was cut from is deleted.
+        let made = clips::cut(ffmpeg, &source.path, &out, within, vod.audio_only, encoding, stop, |_| {})
+            .and_then(|()| vodscribe_core::db::flush_file(&out));
+        // Cut from a download that went meanwhile: made again.
+        let went =
+            !stop.load(std::sync::atomic::Ordering::Relaxed) && crate::footage::went(app, vod_id, start, end, &source);
         let db = state.db.lock().unwrap();
-        let moved = made.and_then(|()| {
-            db.set_media_path(new, Some(&out.to_string_lossy()))?;
-            match db.realize_piece(piece, new, base) {
-                Err(e) if e.downcast_ref::<vodscribe_core::edits::Stale>().is_some() => Ok(false),
-                moved => moved,
-            }
-        });
+        let moved = if went {
+            Ok(false)
+        } else {
+            made.and_then(|()| {
+                db.set_media_path(new, Some(&out.to_string_lossy()))?;
+                match db.realize_piece(piece, new, base) {
+                    Err(e) if e.downcast_ref::<vodscribe_core::edits::Stale>().is_some() => Ok(false),
+                    moved => moved,
+                }
+            })
+        };
         if !matches!(moved, Ok(true)) {
-            // Not used: made again, or not at all.
-            let _ = std::fs::remove_file(&out);
-            db.delete_vod(new)?;
+            // Not used: made again, or not at all. While its file can't be
+            // deleted its row stays, to say whose it is: the next start
+            // erases both (`Db::unused_sources`).
+            if !pipeline::remove_media(&db, &state.paths, new)? {
+                db.delete_vod(new)?;
+            }
         }
         if moved? {
+            crate::edits::emit(app, &db, row.clip_id);
             return Ok(());
         }
     }
@@ -528,15 +829,17 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
 /// A VOD nothing uses any more, to erase (`Sweeper`): one just removed
 /// keeps its row as a gone source till the next start (`kept`), so an undo
 /// in an edit that puts back a piece of it finds it, a hole; one left from
-/// before the app started goes whole.
+/// before the app started goes whole. One removed with its video `anyway`
+/// is erased though clips use it, their pieces of it holes.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Sweep {
     pub(crate) vod: i64,
     kept: bool,
+    anyway: bool,
 }
 
 /// How long an erasure waits for the VOD's download or transcription to
-/// stop (paused as it was removed) before leaving it to the next start.
+/// stop (canceled as it was removed) before leaving it to the next start.
 const WORK_STOPPING: Duration = Duration::from_secs(10);
 
 /// The sources nothing uses (`Db::unused_sources`) erased one at a time, a
@@ -559,9 +862,25 @@ impl Sweeper {
         self.jobs.close();
     }
 
-    /// Starts erasing, with what was left from before.
+    /// Starts erasing, with what was left from before: the sources nothing
+    /// uses, and those removed with their videos whose erasure didn't
+    /// finish, in the order they were removed (`Db::ordered_as_asked`).
     pub(crate) fn run(&self, app: AppHandle) -> anyhow::Result<()> {
         let left = app.state::<AppState>().db.lock().unwrap().unused_sources()?;
+        // Only tidying from before: a library that can't be read for it
+        // isn't a reason not to start.
+        let unfinished = unfinished_erasures(&app).unwrap_or_else(|e| {
+            eprintln!("erasures left unfinished: {e:#}");
+            Vec::new()
+        });
+        let sweeps = left.into_iter().map(|vod| Sweep { vod, kept: false, anyway: false });
+        let sweeps: Vec<Sweep> =
+            sweeps.chain(unfinished.into_iter().map(|vod| Sweep { vod, kept: true, anyway: true })).collect();
+        let sweeps = {
+            let state = app.state::<AppState>();
+            let db = state.db.lock().unwrap();
+            db.ordered_as_asked(Queue::Erase, sweeps, |s: &Sweep| s.vod)
+        };
         let news = app.clone();
         self.jobs.watch(move || crate::job_list::changed(&news));
         self.jobs.run("sweep", move |job, stop| {
@@ -569,21 +888,35 @@ impl Sweeper {
                 eprintln!("erasing unused VOD {}: {e:#}", job.vod);
             }
         })?;
-        for vod in left {
-            self.jobs.push_new(Sweep { vod, kept: false }, |j| j.vod == vod);
+        for sweep in sweeps {
+            self.jobs.push_new(sweep, |j| j.vod == sweep.vod);
         }
         Ok(())
     }
 
+    /// Queues `sweep` unless its VOD is waiting or being erased already,
+    /// its place kept in `db` for a start after a quit (`Db::keep_place`).
+    fn queue(&self, db: &Db, sweep: Sweep) {
+        if self.jobs.push_new(sweep, |j| j.vod == sweep.vod) {
+            db.keep_place(Queue::Erase, sweep.vod);
+        }
+    }
+
     /// VOD `id` was removed and nothing uses it: it's erased.
-    pub(crate) fn removed(&self, id: i64) {
-        self.jobs.push_new(Sweep { vod: id, kept: true }, |j| j.vod == id);
+    pub(crate) fn removed(&self, db: &Db, id: i64) {
+        self.queue(db, Sweep { vod: id, kept: true, anyway: false });
+    }
+
+    /// VOD `id` was removed with its video, its work still stopping
+    /// (`delete_vod`): it's erased once that's stopped, whatever uses it.
+    pub(crate) fn removed_anyway(&self, db: &Db, id: i64) {
+        self.queue(db, Sweep { vod: id, kept: true, anyway: true });
     }
 
     /// VOD `id` was set aside by its add, its work still stopping
-    /// (`add_to_library`): it's erased, row and all, once that's stopped.
-    pub(crate) fn left(&self, id: i64) {
-        self.jobs.push_new(Sweep { vod: id, kept: false }, |j| j.vod == id);
+    /// (`add_with`): it's erased, row and all, once that's stopped.
+    pub(crate) fn left(&self, db: &Db, id: i64) {
+        self.queue(db, Sweep { vod: id, kept: false, anyway: false });
     }
 
     /// Stops erasing VOD `id`, or takes it out of the queue: what's left of
@@ -600,6 +933,12 @@ impl Sweeper {
         self.jobs.stop_and_wait(|j| j.vod == id, WORK_STOPPING);
     }
 
+    /// Whether VOD `id` waits to be erased, or is being and isn't asked to stop.
+    #[cfg(test)]
+    pub(crate) fn erases(&self, id: i64) -> bool {
+        self.jobs.is_wanted(|j| j.vod == id)
+    }
+
     /// The VOD being erased, if one is, and those waiting, in order.
     pub(crate) fn listed(&self) -> (Option<i64>, Vec<i64>) {
         let (running, waiting) = self.jobs.snapshot();
@@ -607,15 +946,48 @@ impl Sweeper {
     }
 }
 
-/// Erases the VOD `job` names, unless something uses it (again): gone
-/// first (so adding it back adds it anew: `Db::add_vod`), then its chat and
-/// transcript a part at a time, the library free in between, then its
-/// files once its work has stopped. Stopped (`stop`), it's left as it is,
-/// for the next start.
+/// The VODs removed with their videos while clips used them (out of the
+/// list, gone: `delete_vod`) whose erasure didn't finish, the app quitting
+/// first or their work not stopping in time: some of their rows or files
+/// are left (a received file, as long as its row names it). Among those
+/// clips still use (`Db::gone_sources_used`); the rest are `unused_sources`.
+fn unfinished_erasures(app: &AppHandle) -> anyhow::Result<Vec<i64>> {
+    let state = app.state::<AppState>();
+    let owners = pipeline::file_owners(&state.paths.work());
+    let db = state.db.lock().unwrap();
+    let mut unfinished = Vec::new();
+    for id in db.gone_sources_used()? {
+        // A video it still knows of (`Db::video_left`) counts, though its file
+        // is gone: the app ended between the two, and a file put there since
+        // would be taken for it.
+        let received = db.vod(id)?.is_some_and(|v| vodscribe_core::library::received_file(&state.paths, &v).is_some());
+        if received
+            || owners.contains(&id)
+            || db.video_left(id)?.is_some()
+            || !pipeline::own_media(&db, &state.paths, id)?.is_empty()
+            || db.erase_left(id)? > 0
+            || !db.stretches(id)?.is_empty()
+        {
+            unfinished.push(id);
+        }
+    }
+    Ok(unfinished)
+}
+
+/// Erases the VOD `job` names, while it's out of the list, unless something
+/// uses it (again) and it's not to go `anyway`: gone first (so adding it
+/// back adds it anew: `Db::add_vod`), then its chat and
+/// transcript a part at a time, the library free in between, and their words
+/// in the search indexes the same way, then its files once its work has
+/// stopped. Stopped (`stop`), it's left as it is, for the next start.
 fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Result<()> {
     let state = app.state::<AppState>();
     let id = job.vod;
-    let unused = |db: &Db| -> anyhow::Result<bool> { Ok(db.vod(id)?.is_some() && db.uses(id)? <= 0) };
+    // Added back meanwhile, it's left as it is (`Db::add_vod`).
+    let unused = |db: &Db| -> anyhow::Result<bool> {
+        Ok(db.vod(id)?.is_some_and(|v| !v.listed) && (job.anyway || db.uses(id)? <= 0))
+    };
+    let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
     crate::job_list::begun(app, crate::job_list::Queue::Erase, id);
     let total = {
         let db = state.db.lock().unwrap();
@@ -623,6 +995,8 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
             return Ok(());
         }
         db.set_gone(id)?;
+        // Its chat may be on its way still, for the edit that used it last.
+        state.chat.stop(id);
         db.erase_left(id)?
     };
     let mut done = 0;
@@ -632,6 +1006,10 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
             return Ok(());
         }
         let n = db.delete_some_of(id, ERASE_PART)?;
+        #[cfg(test)]
+        if n > 0 {
+            crate::testkit::in_a_part(app);
+        }
         drop(db);
         if n == 0 {
             break;
@@ -640,18 +1018,32 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
         // The files are the rest.
         let progress = 0.95 * (done as f64 / total.max(1) as f64).min(1.0);
         crate::job_list::progressed_on(app, crate::job_list::Queue::Erase, id, progress);
-        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        #[cfg(test)]
+        crate::testkit::between_parts(app);
+        if stopped() {
             return Ok(());
         }
         give_way();
+    }
+    // While its row is there, by which the next start takes this up if it's
+    // stopped; not one that goes `anyway`, whose row says nothing of it once
+    // these are erased (`unfinished_erasures`), so that isn't.
+    let stops = || !job.anyway && stopped();
+    tidy_indexes(&state.db, stops);
+    if stops() {
+        return Ok(());
     }
     // Its storyboard's ffmpeg lets go of its files first (on Windows a file
     // open elsewhere can't be deleted): it may have been at work on it as
     // it was removed.
     state.storyboards.let_go(id);
-    let began = Instant::now();
+    let began = crate::system::now(app);
     loop {
         let db = state.db.lock().unwrap();
+        // Added back meanwhile, work begun on it since isn't paused.
+        if !unused(&db)? {
+            return Ok(());
+        }
         let mut erased = false;
         state.worker.control_vod(id, Stop::Pause, |running| {
             // Used again meanwhile (an undo): kept.
@@ -665,8 +1057,14 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
         if erased || !unused(&state.db.lock().unwrap())? {
             return Ok(());
         }
-        if stop.load(std::sync::atomic::Ordering::Relaxed) || began.elapsed() > WORK_STOPPING {
-            // Its work still stopping: the next start erases it.
+        #[cfg(test)]
+        crate::testkit::work_waits(app);
+        let waited = crate::system::now(app).duration_since(began);
+        if stopped() || waited > WORK_STOPPING {
+            // Its work still stopping: the next start erases it
+            // (`unused_sources`, or `unfinished_erasures` for one that goes
+            // `anyway`; what its work writes as it ends goes meanwhile:
+            // `worker::forget_if_erased`).
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -675,23 +1073,122 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
 
 /// Deletes the video kept for VOD `id`, keeping its transcript. It then
 /// plays in its site's player where the app shows one, and elsewhere is
-/// downloaded again when played (`pipeline::keeps_video`).
+/// downloaded again when played (`pipeline::keeps_video`). Its transcription,
+/// running or waiting, is canceled first, as Stop does (`cancel_vod`): its
+/// audio may be the video. What edits use of it is kept first
+/// (`footage::keep_used`); if it can't be (a full disk), nothing is deleted
+/// and the answer is why, for the page to ask what then (otherwise none).
+/// With `anyway`, it's deleted without that.
 #[tauri::command]
-pub(crate) async fn delete_video(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    let remove = |paths: &Paths, id| remove_kept(&state.storyboards, paths, id);
-    delete_kept_video(&state.db, &state.videos, &state.paths, id, remove)?;
+pub(crate) async fn delete_video(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    anyway: Option<bool>,
+) -> CmdResult<Option<String>> {
+    let anyway = anyway.unwrap_or(false);
+    let handle = app.clone();
+    let kept = tauri::async_runtime::spawn_blocking(move || -> CmdResult<anyhow::Result<()>> {
+        let keep = || if anyway { Ok(()) } else { crate::footage::keep_used(&handle, id) };
+        if let Err(e) = keep() {
+            return Ok(Err(e));
+        }
+        cancel_and_wait(&handle, id)?;
+        // With what an edit was given meanwhile.
+        Ok(keep())
+    })
+    .await
+    .map_err(err)??;
+    if let Err(e) = kept {
+        return Ok(Some(format!("{e:#}")));
+    }
+    {
+        // Transcribing all of it, asked from here, waits till its files are gone.
+        let _turn = crate::videos::turn_to_delete(&app, id);
+        let remove = |paths: &Paths, id| remove_kept(&state.storyboards, &state.db, paths, id);
+        delete_kept_video(&state.db, &state.videos, &state.paths, id, remove)?;
+    }
     crate::storyboards::forget_gone(&app, id);
-    emit_vod(&app, &state.db.lock().unwrap(), id)
+    crate::footage::moved(&app, id);
+    emit_vod(&app, &state.db.lock().unwrap(), id)?;
+    delete_left(&app, id);
+    Ok(None)
 }
 
 /// Deletes VOD `id`'s kept video and what's left of downloading it
-/// (`pipeline::remove_media`), once its storyboard's ffmpeg has let go of
-/// them: a file another process has open can't be deleted on Windows, and
-/// would stay, its record gone. Called with the record forgotten already
-/// (no job starts on the file again) and the library let go of.
-pub(crate) fn remove_kept(storyboards: &crate::storyboards::Storyboards, paths: &Paths, id: i64) {
+/// (`remove_media`), once its storyboard's ffmpeg has let go of them: a file
+/// another process has open can't be deleted on Windows, and would stay till
+/// the next start. Called with the record forgotten already (no job starts on
+/// the file again) and the library let go of.
+pub(crate) fn remove_kept(storyboards: &crate::storyboards::Storyboards, db: &Mutex<Db>, paths: &Paths, id: i64) {
     storyboards.let_go(id);
-    pipeline::remove_media(paths, id);
+    remove_media(db, paths, id);
+}
+
+/// `pipeline::remove_left`, the library let go of while the files are
+/// deleted (a big video can take a moment). What can't be deleted now is at
+/// the next start (`pipeline::finish_media`).
+pub(crate) fn remove_media(db: &Mutex<Db>, paths: &Paths, id: i64) {
+    #[cfg(test)]
+    crate::testkit::deletes_video(paths);
+    let removed = (|| -> anyhow::Result<()> {
+        let (own, left) = {
+            let db = db.lock().unwrap();
+            (pipeline::left_media(&db, paths, id)?, db.video_left(id)?)
+        };
+        for file in own {
+            let _ = std::fs::remove_file(file);
+        }
+        let db = db.lock().unwrap();
+        // Unless a download began meanwhile, which has recorded its own.
+        if db.video_left(id)? == left {
+            pipeline::release_media(&db, paths, id)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = removed {
+        eprintln!("VOD {id}: deleting its video: {e:#}");
+    }
+}
+
+/// How often a deleted video that's still here is tried again, and how long
+/// after each (`delete_left`): ten seconds in all.
+const TRIES: u32 = 40;
+const TRY_AFTER: Duration = Duration::from_millis(250);
+
+/// Deletes VOD `id`'s deleted video if it's still here, once it can be: on
+/// Windows one open in the player can't, and the page closes that as it's
+/// told the video is gone, so this is called after that. Tried for a while,
+/// beside what called it; what's still here then goes at the next start
+/// (`pipeline::finish_media`).
+pub(crate) fn delete_left(app: &AppHandle, id: i64) {
+    // (Downloading again, its files are that download's. Quitting, it's left
+    // for the next start.)
+    fn is_left(state: &AppState, id: i64) -> bool {
+        let db = state.db.lock().unwrap();
+        !db.writes_stopped() && matches!(db.video_left(id), Ok(Some(VideoLeft::Deleting(_))))
+    }
+    if !is_left(&app.state::<AppState>(), id) {
+        return;
+    }
+    let handle = app.clone();
+    let thread = std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        for _ in 0..TRIES {
+            std::thread::sleep(TRY_AFTER);
+            let _turn = crate::videos::turn_to_delete(&handle, id);
+            let _files = state.videos.files();
+            if !is_left(&state, id) {
+                return;
+            }
+            remove_media(&state.db, &state.paths, id);
+        }
+    });
+    // A test's app waits for it before it ends.
+    #[cfg(test)]
+    crate::testkit::started(app, thread);
+    #[cfg(not(test))]
+    drop(thread);
 }
 
 /// `delete_video`'s work: `remove` deletes the files (`remove_kept`).
@@ -738,8 +1235,10 @@ pub(crate) fn forget_video(db: &Db, id: i64) -> anyhow::Result<()> {
 }
 
 /// Puts VOD `id`'s requests in one of `which` (paused, failed) back in their
-/// queues, at whichever stage each needs next. With no request at all and
-/// some of it not transcribed, asks for each part that isn't.
+/// queues, at whichever stage each needs next, at the back of the line, as
+/// anything asked for now (decided for 0.7.4: Resume and Retry go to the
+/// back, as a clip's Retry does). With no request at all and some of it
+/// not transcribed, asks for each part that isn't.
 pub(crate) fn requeue(db: &Db, id: i64, which: &[Status]) -> anyhow::Result<()> {
     let requests = db.requests(id)?;
     if requests.is_empty() {
@@ -755,7 +1254,7 @@ pub(crate) fn requeue(db: &Db, id: i64, which: &[Status]) -> anyhow::Result<()> 
         let downloaded = whole || stretch.audio.as_ref().is_some_and(|p| Path::new(p).is_file());
         let progress = if stretch.status == Status::Paused { stretch.progress } else { 0.0 };
         let status = if downloaded { Status::Ready } else { Status::Queued };
-        db.set_stretch_status(stretch.id, status, progress, None)?;
+        db.requeue_request(stretch.id, status, progress)?;
     }
     Ok(())
 }
@@ -765,7 +1264,7 @@ pub(crate) async fn retry_vod(app: AppHandle, state: State<'_, AppState>, id: i6
     let db = state.db.lock().unwrap();
     requeue(&db, id, &[Status::Paused, Status::Error]).map_err(err)?;
     emit_vod(&app, &db, id)?;
-    state.worker.wake();
+    state.worker.asked();
     Ok(())
 }
 
@@ -801,7 +1300,7 @@ pub(crate) async fn retranscribe_vod(
     })
     .map_err(err)?;
     emit_vod(&app, &db, id)?;
-    state.worker.wake();
+    state.worker.asked();
     Ok(())
 }
 
@@ -809,10 +1308,11 @@ pub(crate) async fn retranscribe_vod(
 #[tauri::command]
 pub(crate) async fn pause_vod(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     // A running job is paused by its stage once its process has stopped.
+    // The library's lock before the queue's (`Worker::control`).
+    let db = state.db.lock().unwrap();
     state
         .worker
         .control_vod(id, Stop::Pause, |running| {
-            let db = state.db.lock().unwrap();
             for stretch in db.requests(id)? {
                 if !running.contains(&stretch.id) && matches!(stretch.status, Status::Queued | Status::Ready) {
                     db.set_stretch_status(stretch.id, Status::Paused, stretch.progress, None)?;
@@ -821,7 +1321,7 @@ pub(crate) async fn pause_vod(app: AppHandle, state: State<'_, AppState>, id: i6
             Ok(())
         })
         .map_err(err)?;
-    emit_vod(&app, &state.db.lock().unwrap(), id)
+    emit_vod(&app, &db, id)
 }
 
 #[tauri::command]
@@ -830,7 +1330,7 @@ pub(crate) async fn resume_vod(app: AppHandle, state: State<'_, AppState>, id: i
     if db.requests(id).map_err(err)?.iter().any(|s| s.status == Status::Paused) {
         requeue(&db, id, &[Status::Paused]).map_err(err)?;
         emit_vod(&app, &db, id)?;
-        state.worker.wake();
+        state.worker.asked();
     }
     Ok(())
 }
@@ -839,29 +1339,69 @@ pub(crate) async fn resume_vod(app: AppHandle, state: State<'_, AppState>, id: i
 /// Retry then asks for the rest.
 #[tauri::command]
 pub(crate) async fn cancel_vod(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    state
-        .worker
-        .control_vod(id, Stop::Cancel, |running| {
-            let db = state.db.lock().unwrap();
-            for stretch in db.requests(id)?.into_iter().filter(|s| !running.contains(&s.id)) {
-                worker::cancel(&db, &state.paths, stretch.id)?;
-            }
-            Ok(())
-        })
-        .map_err(err)?;
+    cancel_requests(&state, id, |_| true).map_err(err)?;
     emit_vod(&app, &state.db.lock().unwrap(), id)
+}
+
+/// `cancel_vod`'s work, on the requests `which` picks: the running ones are
+/// told to stop (their stage ends them), the rest ended now. Returns whether
+/// one was running.
+fn cancel_requests(state: &AppState, id: i64, which: impl Fn(&Stretch) -> bool) -> anyhow::Result<bool> {
+    // The library's lock before the queue's (`Worker::control`).
+    cancel_requests_in(state, &state.db.lock().unwrap(), id, which)
+}
+
+/// `cancel_requests`, the library's lock taken already (`db`).
+fn cancel_requests_in(state: &AppState, db: &Db, id: i64, which: impl Fn(&Stretch) -> bool) -> anyhow::Result<bool> {
+    state.worker.control_vod(id, Stop::Cancel, |running| {
+        for stretch in db.requests(id)?.into_iter().filter(|s| !running.contains(&s.id) && which(s)) {
+            worker::cancel(db, &state.paths, stretch.id)?;
+        }
+        Ok(())
+    })
+}
+
+/// Cancels VOD `id`'s transcription, running or waiting (a paused or failed
+/// request stays as it is), and waits till none of it is running, so
+/// nothing reads its files once this returns.
+pub(crate) fn cancel_and_wait(app: &AppHandle, id: i64) -> CmdResult<()> {
+    cancel_and_wait_while(app, id, |_| Ok(true)).map(|_| ())
+}
+
+/// `cancel_and_wait` for as long as `wanted` holds, asked under the
+/// library's lock before each look: whether it still did once nothing was
+/// running. Once it doesn't, what's running is left as it is.
+fn cancel_and_wait_while(app: &AppHandle, id: i64, wanted: impl Fn(&Db) -> anyhow::Result<bool>) -> CmdResult<bool> {
+    let state = app.state::<AppState>();
+    let began = crate::system::now(app);
+    loop {
+        {
+            let db = state.db.lock().unwrap();
+            if !wanted(&db).map_err(err)? {
+                return Ok(false);
+            }
+            if !cancel_requests_in(&state, &db, id, |s| busy(s.status)).map_err(err)? {
+                return Ok(true);
+            }
+        }
+        #[cfg(test)]
+        crate::testkit::work_waits(app);
+        if crate::system::now(app).duration_since(began) > WORK_STOPPING {
+            return Err("Its transcription is still stopping. Try again in a moment.".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Ends request `id` alone (the transcript's Stop), keeping the lines it
 /// wrote, as `cancel_vod` does for all of a VOD's.
 #[tauri::command]
 pub(crate) async fn cancel_stretch(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    let Some(vod_id) = state.db.lock().unwrap().stretch(id).map_err(err)?.map(|s| s.vod_id) else { return Ok(()) };
-    state
-        .worker
-        .control(id, Stop::Cancel, || worker::cancel(&state.db.lock().unwrap(), &state.paths, id))
-        .map_err(err)?;
-    emit_vod(&app, &state.db.lock().unwrap(), vod_id)
+    // The library's lock before the queue's (`Worker::control`).
+    let db = state.db.lock().unwrap();
+    let Some(vod_id) = db.stretch(id).map_err(err)?.map(|s| s.vod_id) else { return Ok(()) };
+    state.worker.control(id, Stop::Cancel, || worker::cancel(&db, &state.paths, id)).map_err(err)?;
+    emit_vod(&app, &db, vod_id)
 }
 
 /// Asks for `start`..`end` seconds of VOD `vod_id` (`end` None: to its end)
@@ -880,7 +1420,7 @@ pub(crate) async fn transcribe_stretch(
     check_stretch(vod.info.duration, start, end)?;
     let stretch = db.request(vod_id, start, end).map_err(err)?;
     emit_vod(&app, &db, vod_id)?;
-    state.worker.wake();
+    state.worker.asked();
     Ok(stretch)
 }
 
@@ -974,10 +1514,16 @@ pub(crate) async fn transcript(
     Ok(lines.into_iter().map(|l| Line { start: l.start, end: l.end, text: l.text, speaker: l.speaker }).collect())
 }
 
-/// VOD `vod_id`'s captions, for the player of a file played here.
+/// VOD `vod_id`'s captions, for the player of a file played here. With `all`
+/// false (captions are off), its first line's alone: whether it has any.
 #[tauri::command]
-pub(crate) async fn captions(app: AppHandle, vod_id: i64) -> CmdResult<Vec<vodscribe_core::transcript::Cue>> {
-    crate::with_reads(app, move |db| Ok(vodscribe_core::transcript::cues(&db.segments(vod_id)?))).await
+pub(crate) async fn captions(
+    app: AppHandle,
+    vod_id: i64,
+    all: Option<bool>,
+) -> CmdResult<Vec<vodscribe_core::transcript::Cue>> {
+    let most = (all == Some(false)).then_some(1);
+    crate::with_reads(app, move |db| Ok(vodscribe_core::transcript::cues(&db.first_segments(vod_id, most)?))).await
 }
 
 /// A URL that plays Twitch clip `slug`'s video (see `vodscribe_core::twitch`).
@@ -999,30 +1545,4 @@ pub(crate) async fn kick_stream(url: String) -> CmdResult<Vec<vodscribe_core::ki
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A second Refresh details of a VOD while its first is under way gets
-    /// nothing to do; another VOD's goes ahead, and once the first ends, its next does.
-    #[test]
-    fn one_refresh_of_a_vod_at_a_time() {
-        let under_way = Mutex::default();
-        let first = Refreshing::claim(&under_way, 7).unwrap();
-        assert!(Refreshing::claim(&under_way, 7).is_none());
-        assert!(Refreshing::claim(&under_way, 8).is_some());
-        drop(first);
-        assert!(Refreshing::claim(&under_way, 7).is_some());
-    }
-
-    #[test]
-    fn a_stretch_asked_for_is_within_the_vod() {
-        assert_eq!(check_stretch(Some(600.0), 100.0, Some(200.0)), Ok(()));
-        assert_eq!(check_stretch(Some(600.0), 100.0, None), Ok(()));
-        assert_eq!(check_stretch(None, 100.0, None), Ok(()), "a length not known");
-        assert!(check_stretch(Some(600.0), 600.0, None).is_err(), "past the end");
-        assert!(check_stretch(Some(600.0), 200.0, Some(100.0)).is_err(), "empty");
-        assert!(check_stretch(Some(600.0), f64::NAN, None).is_err());
-        // A length its site or ffmpeg gave as 0 isn't known: all of it can be asked for.
-        assert_eq!(check_stretch(Some(0.0), 0.0, None), Ok(()));
-    }
-}
+mod tests;

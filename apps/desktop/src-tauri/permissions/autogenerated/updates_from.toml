@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-updates-from"
+description = "Enables the updates_from command without any pre-configured scope."
+commands.allow = ["updates_from"]
+
+[[permission]]
+identifier = "deny-updates-from"
+description = "Denies the updates_from command without any pre-configured scope."
+commands.deny = ["updates_from"]

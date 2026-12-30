@@ -85,11 +85,12 @@ export default {
     });
 
     // The entry made a YouTube VOD's (its chat known to have none, so
-    // nothing is fetched), the file the section of it the piece needs.
+    // nothing is fetched), the file the section of it the piece needs, named
+    // as the app names one (`.mkv`; it's read by what's in it).
     await ctx.quit();
     const footage = path.join(dataDirs().at(-1), "footage");
     mkdirSync(footage, { recursive: true });
-    const section = path.join(footage, `${id}-0-${Math.round(vod.duration * 1000)}.mp4`);
+    const section = path.join(footage, `${id}-0-${Math.round(vod.duration * 1000)}.mkv`);
     copyFileSync(own, section);
     makeSiteVod(id, "youtube", "noa29qsTc4g", { title: "A VOD from a site" });
     app = await ctx.start();

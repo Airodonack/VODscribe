@@ -14,6 +14,7 @@ import {
   defaultsOf,
   label,
   matches,
+  pressIn,
   type Action,
   type ActionId,
   type KeyLike,
@@ -41,7 +42,12 @@ class Keys {
 
   /** Whether the key press `e` fires action `id`. */
   is(e: KeyLike, id: ActionId): boolean {
-    return matches(e, this.bindingsOf(id));
+    return matches(e, id, this.#map, os);
+  }
+
+  /** The binding press `e` is, for Settings › Controls to record; null if it's none. */
+  pressed(e: KeyLike): string | null {
+    return pressIn(this.#map, e, os);
   }
 
   /** `id`'s first key as this OS writes it ("⌘F", "Ctrl+F"), or "" if it has none. */
@@ -53,6 +59,11 @@ class Keys {
   /** The actions live with `id` that already have `binding`; empty if none. */
   conflicts(binding: string, id: ActionId): Action[] {
     return conflictsIn(this.#map, binding, id, os);
+  }
+
+  /** The keys `id` gets back when it's reset. */
+  defaultsOf(id: ActionId): string[] {
+    return defaults(id);
   }
 
   /** Whether `id`'s bindings are other than its defaults. */

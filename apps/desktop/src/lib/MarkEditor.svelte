@@ -2,7 +2,7 @@
   // A chapter's title or a highlight's note, written in a panel by its mark
   // on the timeline (Scrubber.svelte): opened by a double-click, Enter on a
   // selected one, or a new mark (cuts.svelte.ts `editing`).
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { cuts } from "./cuts.svelte";
   import { formatTime } from "./platform";
   import { copyChapters as copy } from "./actions";
@@ -11,20 +11,19 @@
   /** The timeline, where the marks are drawn; `fallback` if one isn't (yet). */
   let { root, fallback }: { root: HTMLElement | undefined; fallback: HTMLElement | undefined } = $props();
 
-  // The title (a chapter's) or note (a highlight's) being written: in a
-  // panel by it, saved when it closes, kept as it was on Escape.
+  // The title (a chapter's) or note (a highlight's) being written
+  // (`cuts.draft`): in a panel by it, saved when it closes, kept as it was
+  // on Escape.
   const editing = $derived(cuts.all.find((m) => m.id === cuts.editing) ?? null);
-  let draft = $state("");
   let keep = true;
   let anchor = $state<HTMLElement>();
   // Set up when a mark's box opens: not again when the marks reload (an undo,
-  // a save that failed), which would undo what's being written.
+  // a save that failed).
   $effect(() => {
     if (cuts.editing === null) return;
     const m = untrack(() => editing);
     if (!m) return;
     untrack(() => {
-      draft = m.text ?? "";
       keep = true;
       copied = null;
     });
@@ -37,37 +36,33 @@
   let copied = $state<string | null>(null);
   async function copyChapters() {
     const id = editing?.id;
-    copied = await copy(cuts.chapters.map((c) => (c.id === id ? { ...c, text: draft.trim() || null } : c)));
+    copied = await copy(cuts.chapters.map((c) => (c.id === id ? { ...c, text: cuts.draft.trim() || null } : c)));
   }
 
   // Enter, or a click away, keeps what's written; Escape doesn't, and takes
   // away a mark just added (its key pressed by mistake).
   function closeEditor() {
-    if (editing && keep) cuts.setText(editing.id, draft);
-    else if (editing && editing.id === cuts.fresh) cuts.cancel(editing.id);
-    cuts.editing = null;
-    cuts.fresh = null;
+    if (keep) cuts.editing = null;
+    else cuts.dropText();
   }
+  // The player closed by the click away, which the box then never hears of.
+  // Once it's gone: till then what's read of the marks is as it was before
+  // that click, which may have opened another VOD's.
+  onDestroy(() => queueMicrotask(() => (cuts.editing = null)));
   const focus = (el: HTMLInputElement) => {
     requestAnimationFrame(() => el.focus());
   };
 </script>
 
-<svelte:window
-  onkeydowncapture={(e) => {
-    // Escape while a mark's box is open, wherever it's pressed: what's written
-    // isn't kept, and a mark just added goes (closeEditor). Before the box's
-    // own Escape (Popover) closes it.
-    if (e.key === "Escape" && editing) keep = false;
-  }}
-/>
-
+<!-- Escape while a mark's box is open, wherever it's pressed: what's written
+     isn't kept, and a mark just added goes (closeEditor). -->
 <Popover
   bind:open={() => !!editing, (open) => !open && closeEditor()}
   {anchor}
   label={editing?.kind === "chapter" ? "Chapter title" : "Highlight note"}
   width={280}
   padding={10}
+  onescape={() => (keep = false)}
 >
   {#if editing}
     <form
@@ -79,7 +74,7 @@
     >
       <input
         use:focus
-        bind:value={draft}
+        bind:value={cuts.draft}
         maxlength="200"
         autocorrect="off"
         autocapitalize="off"

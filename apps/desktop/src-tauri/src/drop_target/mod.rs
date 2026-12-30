@@ -31,7 +31,8 @@ pub(crate) use windows::register;
 
 /// A drag over the window, as it goes. Positions are from the window's top
 /// left, as Tauri's own events give them: in device pixels on Windows, in
-/// points on macOS, in the page's pixels (GTK's) on Linux.
+/// points on macOS, in GTK's pixels on Linux (the page's are larger with text
+/// made larger). The page makes them its own (platform.ts `dragPoint`).
 #[derive(Debug, PartialEq)]
 pub(crate) enum Event {
     /// It came over the window with `paths` (files that are where they are),
@@ -101,7 +102,9 @@ pub(crate) trait Target {
     /// none it takes (and no paths) is refused as it comes over.
     fn takes(&self, name: &str) -> bool;
     /// Virtual files `items` were let go on the window, together: those it
-    /// receives, each with where its bytes go (the rest are left).
+    /// receives, each with where its bytes go (the rest are left). On Linux
+    /// they may all be ones it doesn't take, for it to say so: an archive
+    /// manager's names are known only once it has saved them.
     fn incoming(
         &self,
         items: Vec<dragndrop_target::Item>,
@@ -110,6 +113,11 @@ pub(crate) trait Target {
     /// manager) saves them first, or None to refuse such drops.
     #[cfg(target_os = "linux")]
     fn stage(&self) -> Option<PathBuf>;
+    /// Virtual file `name`, one it takes, is saved at `file` and received
+    /// from there next (Linux). `cut`: it looks as if the app that saved it
+    /// was stopped before its end.
+    #[cfg(target_os = "linux")]
+    fn saved(&self, name: &str, file: &std::path::Path, cut: bool);
     /// A drop's source gave nothing, and why (Linux: an archive manager
     /// that couldn't save, a portal transfer that didn't come).
     #[cfg(target_os = "linux")]

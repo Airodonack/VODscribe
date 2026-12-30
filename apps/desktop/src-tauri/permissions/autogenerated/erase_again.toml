@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-erase-again"
+description = "Enables the erase_again command without any pre-configured scope."
+commands.allow = ["erase_again"]
+
+[[permission]]
+identifier = "deny-erase-again"
+description = "Denies the erase_again command without any pre-configured scope."
+commands.deny = ["erase_again"]

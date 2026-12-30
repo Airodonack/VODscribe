@@ -27,12 +27,25 @@ drag.returned(hr, effect);
 ```
 
 ```rust
-// Linux: the drag's targets, and its signals passed on.
+// Linux: the drag's targets, and its own signals passed on (the widget has every drag's).
 let drag = dragndrop_source::linux::Drag::new(items, on_event);
+let begun = drag.clone();
+widget.connect_drag_begin(move |_, context| {
+    begun.begun(context);
+});
 let asked = drag.clone();
-widget.connect_drag_data_get(move |_, context, data, info, _| asked.data_get(context, data, info));
+widget.connect_drag_data_get(move |_, context, data, info, _| {
+    if asked.owns(context) {
+        asked.data_get(context, data, info);
+    }
+});
 // ...drag-failed, drag-end and drop-performed likewise, then:
 widget.drag_begin_with_coordinates(&drag.targets(), gdk::DragAction::COPY, 1, None, -1, -1);
+
+// Dolphin has your program write the copies: what its end cut short goes at the next start.
+std::thread::spawn(|| dragndrop_source::linux::keep_copies_in(your_folder.join("copies-out")));
+// ...and as it quits:
+dragndrop_source::linux::stop_copies();
 ```
 
 - [`src`](src): the code.

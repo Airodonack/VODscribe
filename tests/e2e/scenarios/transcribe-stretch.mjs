@@ -20,7 +20,7 @@
 
 import path from "node:path";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 import { landedTwice, longSpeech } from "../lib/fixtures.mjs";
 
 /** `seconds` as the page writes a time (platform.ts formatTime). */
@@ -276,7 +276,7 @@ export default {
       await app.key("Escape");
       await until("the cut let go", () => app.js(`return !document.querySelector(".cut.selected")`), 10_000);
     }
-    await until("two cuts", async () => (await cutCount()) === 2, 10_000);
+    await until("two cuts", async () => (await cutCount()) === 2, SAVED);
     await app.js(
       `const mac = /Mac/.test(navigator.platform);
        const bar = document.querySelector(".scrubber");
@@ -298,7 +298,7 @@ export default {
       10_000,
     );
     for (const s of [8, 3]) await cutAt(s);
-    await until("the cuts gone", async () => (await cutCount()) === 0, 10_000);
+    await until("the cuts gone", async () => (await cutCount()) === 0, SAVED);
     await app.js(
       `document.querySelector(arguments[0]).dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true, pointerId: 1, isPrimary: true }))`,
       CAPTIONS,
@@ -326,7 +326,7 @@ export default {
           `${start}-${end} transcribed`,
           async () => {
             const v = await now();
-            if (v.status === "error") throw new Error(`transcription failed: ${v.error}`);
+            if (v.status === "error") throw new Failed(`transcription failed: ${v.error}`);
             return v.status === "none" && v.transcribed === "some" && v;
           },
           10 * MINUTE,
@@ -359,6 +359,19 @@ export default {
     if (once.length !== 1 || JSON.stringify(done(once)) !== JSON.stringify([[120, 180, "done"]]))
       throw new Error(`after 2:00–3:00 the stretches are ${JSON.stringify(once)}`);
     ctx.log(`2:00–3:00: ${first.length} lines, ${hits.length} "landed", captions only there`);
+    // The player, open since before anything was transcribed, shows them
+    // too: at 2:30 its caption is the cue there.
+    await app.js(`const v = document.querySelector(".player video"); v.pause(); v.currentTime = 150;`);
+    const caption = () => app.js(`return document.querySelector(".player .caption")?.textContent.trim() ?? null`);
+    await until(
+      "the caption at 2:30",
+      async () => {
+        const shown = await caption();
+        if (shown === at(150).text) return true;
+        throw new Error(`at 2:30 the player shows the caption ${JSON.stringify(shown)}, not "${at(150).text}"`);
+      },
+      10_000,
+    );
 
     // The transcript: those lines, with a row before and after them for
     // the parts not transcribed; the captions button now works.
@@ -464,7 +477,7 @@ export default {
         );
         return requests.length && requests;
       },
-      10_000,
+      SAVED,
     );
     if (asked.start > EDGE || asked.end === null || Math.abs(asked.end - 120) > EDGE)
       throw new Error(`the row for 0:00–2:00 asked for ${JSON.stringify(asked)}`);
@@ -472,7 +485,7 @@ export default {
       "0:00–2:00 transcribed",
       async () => {
         const v = await now();
-        if (v.status === "error") throw new Error(`transcription failed: ${v.error}`);
+        if (v.status === "error") throw new Failed(`transcription failed: ${v.error}`);
         return v.status === "none" && v;
       },
       10 * MINUTE,
@@ -539,7 +552,7 @@ export default {
         "all of it transcribed",
         async () => {
           const v = await now();
-          if (v.status === "error") throw new Error(`transcription failed: ${v.error}`);
+          if (v.status === "error") throw new Failed(`transcription failed: ${v.error}`);
           return v.status === "done" && v.transcribed === "all" && v;
         },
         10 * MINUTE,
@@ -564,7 +577,7 @@ export default {
         if (asked.length === 1 && asked[0].start === 0 && asked[0].end === null) return asked[0];
         throw new Error(`asked for: ${JSON.stringify(asked)}`);
       },
-      10_000,
+      SAVED,
     );
     ctx.log(
       `the menu's first entry: the rest, then all of it again only once asked (request ${again.id}, 0 to the end)`,
@@ -585,7 +598,7 @@ export default {
     const asks = async () =>
       (await app.invoke("transcript_stretches", { vodId: other.id })).filter((s) => s.status !== "done");
     await app.key("t");
-    await until("the whole of it asked for", async () => (await asks()).length === 1, 10_000);
+    await until("the whole of it asked for", async () => (await asks()).length === 1, SAVED);
     await app.key("t");
     await new Promise((r) => setTimeout(r, 1000));
     const twiceT = await asks();

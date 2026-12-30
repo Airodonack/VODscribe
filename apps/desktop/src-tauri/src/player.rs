@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use tauri::{Manager, State};
-use vodscribe_core::db::Db;
-use vodscribe_core::tools;
+use vodscribe_core::db::{Db, Vod};
+use vodscribe_core::{local, tools};
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::decode::{Frame, Layout};
 use vodscribe_player::timeline::Timeline;
@@ -31,6 +31,10 @@ pub(crate) struct Native {
     /// are made off the main thread, so an older one can be done last.
     plans: AtomicU64,
     planned: Mutex<u64>,
+    /// Held by `footage_grew` from its read of what's in till the player has
+    /// it, so an older read never goes over a newer one. Taken before the
+    /// library's lock and the player's, never with either held.
+    growing: Mutex<()>,
 }
 
 struct Open {
@@ -40,6 +44,14 @@ struct Open {
     /// For a VOD played from what its site's player fetches: its session's
     /// token (embed.rs), so only that session changes or closes it.
     embed: Option<u64>,
+}
+
+impl Open {
+    /// Whether it plays VOD `id` as its video downloads (`streamed`): not a
+    /// site's player, nor one on a file (the video kept, once `refile`d).
+    fn streams(&self, id: i64) -> bool {
+        self.doc == Doc::Vod(id) && self.embed.is_none() && self.player.waits_for_footage()
+    }
 }
 
 impl Native {
@@ -116,6 +128,8 @@ pub(crate) struct Status {
     shown: Option<f64>,
     /// The time stands for footage still to come (a VOD from a site).
     waiting: bool,
+    /// The last seek's picture is still to come: `shown` is from before it.
+    settling: bool,
     /// The frame rate of what plays at the frame shown (else at the time), if
     /// known: frames are counted by it.
     fps: Option<f64>,
@@ -147,6 +161,7 @@ fn status(player: &Player) -> Status {
         speed: player.speed(),
         shown: player.shown(),
         waiting: player.waiting_for_footage(),
+        settling: player.settling(),
         fps: player.fps_at(player.shown().unwrap_or_else(|| player.time())),
     }
 }
@@ -159,24 +174,39 @@ pub(crate) fn player_available(app: AppHandle) -> bool {
 
 /// Opens VOD `id`'s file at `at` seconds, playing if `play`. The one open
 /// for it already is kept, moved there. Fails if the page closed the player,
-/// or opened another, while the file was being probed.
+/// or opened another, while the file was being probed, and if the file isn't
+/// where it was, saying so: to ffmpeg it only has no picture and no sound.
 ///
 /// A VOD from a site without its own player whose video is still
-/// downloading (videos.rs) plays as far as it's in (`streamed`).
+/// downloading (videos.rs) plays as far as it's in (`streamed`), also in
+/// place of one that's missing.
 #[tauri::command]
 pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) -> CmdResult<Opened> {
     let make = move |app: &AppHandle| {
+        let missing = crate::videos::look_for_kept(app, id);
         let state = app.state::<AppState>();
         let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
-        let file = crate::media::playable_file(&state.db.lock().unwrap(), id);
+        let coming = missing && state.videos.wanted(id);
+        let file = if coming { None } else { crate::media::playable_file(&state.db.lock().unwrap(), id) };
         match file {
-            Some(file) => Player::open_file(&ffmpeg, file.as_ref()),
+            Some(file) => {
+                let player = Player::open_file(&ffmpeg, &local::source(&file)?)?;
+                // A VOD whose video 0.7.3 kept is still as long as its site said.
+                let db = state.db.lock().unwrap();
+                if db.lengthen(id, Some(player.duration())).unwrap_or(false) {
+                    let _ = crate::emit_vod(app, &db, id);
+                }
+                Ok(player)
+            }
             None => streamed(app, &ffmpeg, id),
         }
     };
     let opened = open_with(app.clone(), Doc::Vod(id), at, play, None, make).await?;
     let state = app.state::<AppState>();
     catch_up(&state.player, &state.db, id);
+    // And what came in while it opened, which found no player to tell: the
+    // player is in place, so what comes from here on finds it.
+    footage_grew(&app, id);
     Ok(opened)
 }
 
@@ -190,7 +220,8 @@ fn catch_up(native: &Native, db: &Mutex<Db>, id: i64) {
     // before this.
     let kept = {
         let db = db.lock().unwrap();
-        let vod = db.vod(id).ok().flatten().filter(|v| v.media && v.source_path.is_none());
+        let here = |v: &Vod| v.source_path.is_none() && crate::videos::is_here(&db, v.id);
+        let vod = db.vod(id).ok().flatten().filter(here);
         vod.and_then(|v| Some((crate::media::playable_file(&db, id)?, v.info.duration?)))
     };
     if let Some((path, duration)) = kept {
@@ -207,42 +238,57 @@ fn catch_up(native: &Native, db: &Mutex<Db>, id: i64) {
 /// video kept (`refile`).
 ///
 /// The risk: the length is the site's, not the file's (not known till it's
-/// all in); a video that turns out shorter ends early in the wait, and one
-/// longer is cut short till it's kept. What's in is read through a growing
-/// Matroska file, up to its last whole cluster less a second (`footage::Growing`).
+/// all in: `Db::lengthen`); a video that turns out shorter ends early in the
+/// wait, and one longer is cut short till it's kept. What's in is read
+/// through a growing Matroska file, up to its last whole cluster less a
+/// second (`footage::Growing`).
 fn streamed(app: &AppHandle, ffmpeg: &std::path::Path, id: i64) -> anyhow::Result<Player> {
     let state = app.state::<AppState>();
     let timeline = {
         let db = state.db.lock().unwrap();
         let vod = db.vod(id)?.ok_or_else(|| anyhow::anyhow!("That VOD is gone."))?;
-        let duration = vod.info.duration.filter(|d| *d > 0.0);
-        let Some(duration) = duration.filter(|_| vodscribe_core::pipeline::keeps_video(&vod.info.platform)) else {
-            anyhow::bail!("This VOD has no file here to play.");
-        };
-        crate::footage::whole_timeline(app, &db, id, duration)
+        so_far(app, &db, &vod).ok_or_else(|| anyhow::anyhow!("This VOD has no file here to play."))?
     };
     let player = Player::open(ffmpeg, timeline)?;
     player.set_waits_for_footage(true);
     Ok(player)
 }
 
+/// `vod`'s video as far as it's in, to play as it downloads. None for a VOD
+/// whose video isn't kept to play here (a site's with its own player, a
+/// file on this computer), or whose length isn't known.
+fn so_far(app: &AppHandle, db: &Db, vod: &Vod) -> Option<Timeline> {
+    let duration = vod.info.duration.filter(|d| *d > 0.0)?;
+    vodscribe_core::pipeline::keeps_video(&vod.info.platform)
+        .then(|| crate::footage::whole_timeline(app, db, vod.id, duration))
+}
+
 /// More of VOD `vod_id`'s footage is in (or it's moved): if the player
-/// open plays it as it downloads (`streamed`: not a site's player, and no
-/// file of its own yet), it plays on into what came.
+/// open plays it as it downloads (`Open::streams`: not a site's player, and
+/// no file of its own yet), it plays on into what came. Called with neither
+/// the library's lock nor the player's held (`Native::growing`).
 pub(crate) fn footage_grew(app: &AppHandle, vod_id: i64) {
     let state = app.state::<AppState>();
-    let streaming = |open: &Option<Open>| open.as_ref().is_some_and(|o| o.doc == Doc::Vod(vod_id) && o.embed.is_none());
-    if !streaming(&state.player.open.lock().unwrap()) {
+    let _one_at_a_time = state.player.growing.lock().unwrap();
+    if !state.player.open.lock().unwrap().as_ref().is_some_and(|o| o.streams(vod_id)) {
         return;
     }
     let timeline = {
         let db = state.db.lock().unwrap();
         let Ok(Some(vod)) = db.vod(vod_id) else { return };
-        let Some(duration) = vod.info.duration.filter(|_| !vod.media && vod.source_path.is_none()) else { return };
-        crate::footage::whole_timeline(app, &db, vod_id, duration)
+        // Kept meanwhile: `refile` puts the player on the video kept.
+        if vod.source_path.is_some() || crate::videos::is_here(&db, vod_id) {
+            return;
+        }
+        so_far(app, &db, &vod)
     };
+    let Some(timeline) = timeline else { return };
+    #[cfg(test)]
+    crate::testkit::growth_read(app);
     let open = state.player.open.lock().unwrap();
-    if let Some(o) = open.as_ref().filter(|_| streaming(&open))
+    // Looked at again: kept since the library was read, it plays the video
+    // kept, and what was read is the section that's gone.
+    if let Some(o) = open.as_ref().filter(|o| o.streams(vod_id))
         && o.player.timeline() != timeline
     {
         o.player.set_timeline(timeline);
@@ -260,8 +306,7 @@ pub(crate) fn refile(app: &AppHandle, vod_id: i64, path: &std::path::Path, durat
 /// video downloads (a player opened on the video kept has it already).
 fn refile_open(native: &Native, vod_id: i64, path: &std::path::Path, duration: f64) {
     let open = native.open.lock().unwrap();
-    let streaming = |o: &&Open| o.doc == Doc::Vod(vod_id) && o.embed.is_none() && o.player.waits_for_footage();
-    if let Some(o) = open.as_ref().filter(streaming) {
+    if let Some(o) = open.as_ref().filter(|o| o.streams(vod_id)) {
         o.player.set_timeline(Timeline::file(path, duration));
         o.player.set_waits_for_footage(false);
     }
@@ -269,12 +314,14 @@ fn refile_open(native: &Native, vod_id: i64, path: &std::path::Path, duration: f
 
 /// Opens edit `id`, its pieces end to end from their footage, at `at`
 /// seconds, playing if `play`. Footage not here yet is fetched, and the
-/// page asks for a plan again (`player_plan`) as it comes in.
+/// page asks for a plan again (`player_plan`) as it comes in. What couldn't
+/// be fetched the last time it was open is tried again.
 #[tauri::command]
 pub(crate) async fn player_open_edit(app: AppHandle, id: i64, at: f64, play: bool) -> CmdResult<Opened> {
     let make = move |app: &AppHandle| {
         let state = app.state::<AppState>();
         let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
+        state.footage.opened(id);
         let (timeline, _) = edit_timeline(app, id)?;
         Player::open(&ffmpeg, timeline)
     };
@@ -284,14 +331,30 @@ pub(crate) async fn player_open_edit(app: AppHandle, id: i64, at: f64, play: boo
 /// Edit `id`'s timeline as its pieces and the footage here are now, and
 /// its stretches for the page. The footage missing is asked for.
 fn edit_timeline(app: &AppHandle, id: i64) -> anyhow::Result<(Timeline, Vec<PlannedStretch>)> {
-    let state = app.state::<AppState>();
-    let missing = {
-        let db = state.db.lock().unwrap();
-        let pieces = crate::edits::pieces(app, &db, id)?;
-        crate::edits::missing(app, &db, &pieces)
-    };
-    state.footage.ask(missing);
+    ask_for_missing(app, id)?;
     clip_timeline(app, id)
+}
+
+/// Asks for the footage edit `id` lacks.
+fn ask_for_missing(app: &AppHandle, id: i64) -> anyhow::Result<()> {
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    let pieces = crate::edits::pieces(app, &db, id)?;
+    state.footage.ask_for(&db, id, crate::edits::missing(app, &db, &pieces));
+    Ok(())
+}
+
+/// What couldn't be fetched of the footage of edit `id`, open already, is
+/// asked for again: the user opened it again, or said to try again.
+#[tauri::command]
+pub(crate) async fn retry_footage(app: AppHandle, id: i64) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>().footage.opened(id);
+        ask_for_missing(&app, id)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
 
 /// Clip `id`'s timeline (an edit's) as its pieces and the footage here are
@@ -300,7 +363,7 @@ fn clip_timeline(app: &AppHandle, id: i64) -> anyhow::Result<(Timeline, Vec<Plan
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
     let pieces = crate::edits::pieces(app, &db, id)?;
-    let timeline = Timeline::of(&pieces, |vod, a, b| crate::footage::cover(app, &db, vod, a, b));
+    let timeline = Timeline::of(&pieces, crate::footage::covering(app, &db));
     drop(db);
     let stretches = timeline
         .stretches()
@@ -327,8 +390,15 @@ pub(crate) struct PlannedStretch {
 pub(crate) async fn player_plan(app: AppHandle, id: i64) -> CmdResult<Vec<PlannedStretch>> {
     let handle = app.clone();
     let plan = app.state::<AppState>().player.plans.fetch_add(1, Ordering::AcqRel) + 1;
-    let (timeline, stretches) =
-        tauri::async_runtime::spawn_blocking(move || edit_timeline(&handle, id)).await.map_err(err)?.map_err(err)?;
+    let (timeline, stretches) = tauri::async_runtime::spawn_blocking(move || {
+        let planned = edit_timeline(&handle, id);
+        #[cfg(test)]
+        crate::testkit::planned(&handle);
+        planned
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
     let state = app.state::<AppState>();
     let mut planned = state.player.planned.lock().unwrap();
     if plan > *planned {
@@ -367,11 +437,12 @@ async fn open_with(
             // then, and at once when it starts to move or the end is reached.
             let (shown, told) = (app.clone(), app.clone());
             player.on_frame(Box::new(move |event| {
-                let state = shown.state::<AppState>();
+                // Its thread can outlive the state (a test's app ending): then there's none to tell.
+                let Some(state) = shown.try_state::<AppState>() else { return };
                 let open = state.player.open.lock().unwrap();
                 let Some(open) = open.as_ref() else { return };
                 if event == Event::Frame {
-                    // None when there's nothing to play: black.
+                    // None when there's nothing to play, or no picture there: black.
                     crate::screen::show(&shown, open.player.frame());
                 }
                 crate::page::emit(&told, "player-time", status(&open.player));
@@ -380,7 +451,10 @@ async fn open_with(
             if state.player.asked.load(Ordering::Acquire) != asked {
                 return Err(CLOSED.into());
             }
-            *open = Some(Open { player, doc, embed });
+            // The one it replaces is let go of after the lock, as in `close`.
+            let replaced = open.replace(Open { player, doc, embed });
+            drop(open);
+            drop(replaced);
             opened
         }
     };
@@ -475,8 +549,8 @@ pub(crate) fn player_still(app: AppHandle) -> tauri::ipc::Response {
 }
 
 /// The frame showing now, for the page to draw itself where the picture
-/// can't go under the page (X11; screen_under): empty if it's frame `since`
-/// (or none shows), else its width and height (4 bytes each, little-endian)
+/// can't go under the page (X11; screen_under) or the screen can't draw it
+/// (set_screen): empty if it's frame `since` (or none shows), else its width and height (4 bytes each, little-endian)
 /// and number (8 bytes), then RGBA pixels, scaled down to fit in `width` by
 /// `height` (never up). Async, so the scaling is off the main thread.
 #[tauri::command]
@@ -619,10 +693,13 @@ pub(crate) fn player_close(app: AppHandle) {
 }
 
 /// Closes whatever player is open, clearing the screen.
-fn close(app: &AppHandle) {
+pub(crate) fn close(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.player.asked.fetch_add(1, Ordering::AcqRel);
-    drop(state.player.open.lock().unwrap().take());
+    // Let go of after the lock: a player stopping isn't waited for by every
+    // other player command (this runs on the main thread).
+    let closed = state.player.open.lock().unwrap().take();
+    drop(closed);
     crate::screen::show(app, None);
 }
 
@@ -679,134 +756,4 @@ pub(crate) fn player_set_volume(state: State<'_, AppState>, volume: f32) -> CmdR
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use vodscribe_core::fetch::VodInfo;
-
-    /// The tests' account of the player: none open, then one, as JSON the dump reads.
-    #[test]
-    fn the_player_seen_says_whether_one_is_open_and_what_its_threads_are_at() {
-        let native = Native::default();
-        let none = serde_json::to_value(native.seen()).unwrap();
-        assert_eq!(none["open"], false);
-        assert!(none["player"].is_null());
-        let player = Player::open(std::path::Path::new("ffmpeg"), Timeline::default()).unwrap();
-        *native.open.lock().unwrap() = Some(Open { player, doc: Doc::Vod(7), embed: None });
-        let seen = serde_json::to_value(native.seen()).unwrap();
-        assert_eq!(seen["open"], true);
-        assert_eq!(seen["doc"], serde_json::json!({ "kind": "vod", "id": 7 }));
-        assert_eq!(seen["player"]["thread_alive"], true);
-        assert_eq!(seen["player"]["decoding"], false);
-        assert_eq!(seen["player"]["state"]["playing"], false);
-        // Held by a stuck thread: said so, not waited on.
-        let held = native.open.lock().unwrap();
-        let begun = std::time::Instant::now();
-        let stuck = std::thread::scope(|s| s.spawn(|| serde_json::to_value(native.seen()).unwrap()).join().unwrap());
-        assert!(stuck["open"].is_null());
-        assert!(begun.elapsed() < std::time::Duration::from_secs(2));
-        drop(held);
-    }
-
-    /// A VOD from a site without its own player, its video downloading
-    /// (videos.rs `stream_then_keep`), opened while the download ends: the
-    /// open reads the library before the video is recorded, and the
-    /// recording's `refile` comes before the open is in place.
-    #[test]
-    fn a_vod_opened_as_its_video_is_kept_plays_the_video_kept() {
-        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
-        let info = VodInfo {
-            platform: "vimeo".into(),
-            platform_id: "x".into(),
-            url: "https://vimeo.com/x".into(),
-            title: "t".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(60.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let id = db.add_vod(&info).unwrap().0.id;
-        let db = Mutex::new(db);
-        let native = Native::default();
-        // player_open's `streamed`: what's in of the section (none, here), waiting for the rest.
-        assert!(!db.lock().unwrap().vod(id).unwrap().unwrap().media, "no video kept yet");
-        let player = Player::open(std::path::Path::new("ffmpeg"), Timeline::covering(60.0, Vec::new())).unwrap();
-        player.set_waits_for_footage(true);
-        // Meanwhile (the probe), the download ends: recorded, then refiled, with no player open yet.
-        let kept = db.lock().unwrap().files().source_video(id, "mp4");
-        db.lock().unwrap().set_media_path(id, Some(&kept.to_string_lossy())).unwrap();
-        refile_open(&native, id, &kept, 60.0);
-        // The open is in place (open_with), and catches up.
-        *native.open.lock().unwrap() = Some(Open { player, doc: Doc::Vod(id), embed: None });
-        catch_up(&native, &db, id);
-        let open = native.open.lock().unwrap();
-        let player = &open.as_ref().unwrap().player;
-        assert_eq!(player.timeline(), Timeline::file(&kept, 60.0), "the video kept, not the section it replaced");
-        assert!(!player.waits_for_footage());
-    }
-
-    /// An edit playing holds back the storyboards of other VODs only: those
-    /// of its own pieces' VODs are made meanwhile, as the edit's timeline
-    /// shows them.
-    #[test]
-    fn an_edit_playing_holds_back_only_other_vods_work() {
-        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
-        let vod = |id: &str| {
-            let info = VodInfo {
-                platform: "vimeo".into(),
-                platform_id: id.into(),
-                url: format!("https://vimeo.com/{id}"),
-                title: "t".into(),
-                channel: None,
-                channel_login: None,
-                channel_url: None,
-                duration: Some(60.0),
-                thumbnail: None,
-                published: None,
-                started_at: None,
-            };
-            db.add_vod(&info).unwrap().0.id
-        };
-        let (own, other, third) = (vod("a"), vod("b"), vod("c"));
-        let edit = db.add_edit("e").unwrap().id;
-        db.add_piece(edit, own, (10.0, 20.0), "a", None).unwrap();
-        let native = Native::default();
-        let player = Player::open(std::path::Path::new("ffmpeg"), Timeline::covering(60.0, Vec::new())).unwrap();
-        player.play();
-        assert!(player.playing());
-        *native.open.lock().unwrap() = Some(Open { player, doc: Doc::Edit(edit), embed: None });
-        let db = Mutex::new(db);
-        assert!(!native.playing_other(&db, own), "the edit's own piece's VOD isn't held back");
-        assert!(native.playing_other(&db, other), "another VOD's is");
-        assert!(native.playing_other(&db, third), "and a third's");
-        // A piece of the other added while it plays: its work goes on too.
-        db.lock().unwrap().add_piece(edit, other, (0.0, 5.0), "b", None).unwrap();
-        assert!(!native.playing_other(&db, other), "a piece added since counts");
-        // Paused: nothing waits.
-        native.open.lock().unwrap().as_ref().unwrap().player.pause();
-        assert!(!native.playing_other(&db, third), "nothing waits while it's paused");
-    }
-
-    #[test]
-    fn frames_scale_down_by_mixing_or_by_area() {
-        // 4 by 2: a white column, then black ones, over two rows.
-        let row = [255u8, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        let rgb = [row, row].concat();
-        // Halved: each pixel the mean of the two under it.
-        let mut out = Vec::new();
-        scale_rgba(&rgb, 4, 2, 2, 1, &mut out);
-        assert_eq!(out, [128, 128, 128, 255, 0, 0, 0, 255]);
-        // To one pixel, a quarter: the mean of all four columns, not two of them.
-        let mut out = Vec::new();
-        scale_rgba(&rgb, 4, 2, 1, 1, &mut out);
-        assert_eq!(out, [64, 64, 64, 255]);
-        // A thin line in a 12x reduction still counts, as bilinear's taps would miss it.
-        let mut wide = vec![0u8; 24 * 3];
-        wide[13 * 3..14 * 3].copy_from_slice(&[240, 240, 240]);
-        let mut out = Vec::new();
-        scale_rgba(&wide, 24, 1, 2, 1, &mut out);
-        assert_eq!(out, [0, 0, 0, 255, 20, 20, 20, 255]);
-    }
-}
+mod tests;

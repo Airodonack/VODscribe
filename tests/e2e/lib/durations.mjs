@@ -51,16 +51,15 @@ export function parseShard(text) {
 /**
  * `durations` refreshed from runs' results (results.json's entries): each
  * scenario that passed gets its seconds (the median, if it ran more than
- * once), and so does one skipped part way (drag-out, when the window manager
- * takes its gesture); a failed one keeps what it had (a failure stops early
- * or waits out a timeout), and so does one skipped at once (the network's,
- * offline). Scenarios not in `names` (removed since) are dropped. Keys
- * sorted, for a quiet diff.
+ * once); a failed one keeps what it had (a failure stops early or waits out
+ * a timeout), and so does a skipped one: its second or two is the app's
+ * start, not the scenario's time. Scenarios not in `names` (removed since)
+ * are dropped. Keys sorted, for a quiet diff.
  */
 export function refreshed(durations, results, names) {
   const seconds = new Map();
   for (const r of results) {
-    if (!r.ok || !Number.isFinite(r.seconds) || (r.skipped && r.seconds < 1)) continue;
+    if (!r.ok || r.skipped || !Number.isFinite(r.seconds)) continue;
     seconds.set(r.name, [...(seconds.get(r.name) ?? []), r.seconds]);
   }
   const next = { ...durations };

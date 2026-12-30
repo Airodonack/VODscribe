@@ -12,6 +12,8 @@ import hashlib
 import json
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -24,6 +26,23 @@ UPSTREAM = (
 )
 
 
+def fetch(url: str) -> bytes:
+    """What `url` holds. GitHub's file server is sometimes too busy for a
+    moment (503), which says nothing about the template: tried four times
+    over half a minute. A page that isn't there is an answer."""
+    for wait in (2, 8, 20, None):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                return response.read()
+        except (urllib.error.URLError, TimeoutError) as e:
+            busy = not isinstance(e, urllib.error.HTTPError) or e.code == 429 or e.code >= 500
+            if wait is None or not busy:
+                raise
+            print(f"{url}: {e}; trying again in {wait} s", file=sys.stderr)
+            time.sleep(wait)
+    raise AssertionError("the last try returns or raises")
+
+
 def main() -> int:
     version = json.loads(CLI.read_text())["version"]
     header = COPY.read_text()[:1000]
@@ -31,8 +50,7 @@ def main() -> int:
     if not made_from:
         print(f"{COPY}: no sha256 of the template it was made from in its header")
         return 1
-    with urllib.request.urlopen(UPSTREAM.format(version=version), timeout=30) as response:
-        upstream = hashlib.sha256(response.read()).hexdigest()
+    upstream = hashlib.sha256(fetch(UPSTREAM.format(version=version))).hexdigest()
     if upstream != made_from.group(1):
         print(
             f"Tauri CLI {version}'s installer template (sha256 {upstream}) isn't the one "

@@ -9,11 +9,14 @@
 //!
 //!   cargo test -p vodscribe-player --test growing -- --ignored --nocapture
 
+mod common;
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use common::TempDir;
 use vodscribe_core::edits::EditPiece;
 use vodscribe_core::footage::Source;
 use vodscribe_core::mkv;
@@ -29,7 +32,6 @@ fn plan(path: &Path) -> Timeline {
         start: 0.0,
         end: 10.0,
         title: String::new(),
-        struck: Vec::new(),
         vod_title: String::new(),
         hole: false,
         group: None,
@@ -39,11 +41,13 @@ fn plan(path: &Path) -> Timeline {
     Timeline::of(&[piece], |_, _, _| if until > 0.0 { vec![(0.0, until, source.clone())] } else { vec![] })
 }
 
+/// An edit's footage still downloading plays as far as it's in and on as
+/// more comes, without a break (clock.rs `Player::set_timeline`: "without a
+/// break where what's under the playhead is the same").
 #[test]
 #[ignore]
 fn footage_still_coming_plays_on_without_a_break() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-growing-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("growing");
     let file = dir.join("section.mkv");
     // Written in real time, a cluster each half second, each packet flushed
     // (else ffmpeg writes 256 KB at a time: here six seconds at once).
@@ -77,7 +81,7 @@ fn footage_still_coming_plays_on_without_a_break() {
     }));
     player.play();
     // Measured once the time runs: the first play after opening can stand a
-    // while (TODO.md), which isn't what's tested here.
+    // while (a known issue), which isn't what's tested here.
     let replan = |player: &Player| player.set_timeline(plan(&file));
     while !(player.running() && player.time() > 0.2) {
         std::thread::sleep(Duration::from_millis(50));
@@ -105,7 +109,6 @@ fn footage_still_coming_plays_on_without_a_break() {
         shown.len(),
         longest * 1e3
     );
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(last_pts > first_end + 2.0, "played on past the first plan's end");
     assert!(ran > played - 0.3, "the time ran {ran:.2} s in {played:.2} s");
     assert!(longest < 0.2, "a break of {:.0} ms", longest * 1e3);

@@ -10,14 +10,15 @@
 //
 // The other files are written in with the app stopped, as a site's VOD
 // would have them (a file's VOD has a storyboard alone): what's deleted is
-// decided by name, not by what's in them.
+// decided by name, not by what's in them, but for the kept video, which the
+// VOD's row names. A video of the user's there named with its number stays.
 
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { MINUTE, until } from "../lib/app.mjs";
-import { dataDirs, libraryPath } from "../lib/data.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
+import { dataDirs, keptVideo, libraryPath, recordVideo } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
 /** Chat messages the removed VOD has: enough that its erasure, 1000 at a time, outlasts the add. */
@@ -62,10 +63,10 @@ function filesOf(id) {
   const local = dataDirs().at(-1);
   return [
     path.join(local, "work", `${id}.info.json`),
-    path.join(local, "media", `A kept video [${String(id).padStart(6, "0")}].mp4`),
+    keptVideo(id, "mp4"),
     path.join(local, "thumbs", `${id}.jpg`),
     path.join(local, "peaks", `${id}.peaks`),
-    path.join(local, "footage", `${id}-0-5000.mp4`),
+    path.join(local, "footage", `${id}-0-5000.mkv`),
   ];
 }
 
@@ -76,7 +77,14 @@ export default {
     const file = videos(path.join(ctx.out, "fixtures")).video;
     await app.toLibrary();
     const [old] = await app.addFiles([file]);
-    await until("its storyboard", () => storyboards(old.id).length > 0 || null, MINUTE);
+    // Its picture taken, which comes once the first frames of its storyboard
+    // are in (all of them, for a video this short). Quit before that, the next
+    // start takes it, beside the erasure this is about.
+    await until(
+      "its picture",
+      async () => (await app.invoke("list_vods")).find((v) => v.id === old.id)?.thumb || null,
+      MINUTE,
+    );
 
     await ctx.quit();
     const began = Date.now();
@@ -86,6 +94,9 @@ export default {
       mkdirSync(path.dirname(at), { recursive: true });
       writeFileSync(at, "x");
     }
+    recordVideo(old.id, "mp4");
+    const theirs = path.join(path.dirname(keptVideo(old.id, "mp4")), `My talk [${old.id}].mp4`);
+    writeFileSync(theirs, "the user's own");
     log(`${leftOf(old.id).chat} chat messages and ${planted.length} files written in ${Date.now() - began} ms`);
     app = await ctx.start();
     await app.toLibrary();
@@ -115,9 +126,10 @@ export default {
     });
     if (leftOf(old.id).chat) throw new Error(`${leftOf(old.id).chat} of the old VOD's chat messages are left`);
     const files = [...planted, ...boards];
-    await until("the old VOD's files gone", () => files.every((at) => !existsSync(at)) || null, 30_000).catch(() => {
+    await until("the old VOD's files gone", () => files.every((at) => !existsSync(at)) || null, SAVED).catch(() => {
       throw new Error(`the old VOD's files are still there: ${files.filter(existsSync).join(", ")}`);
     });
+    if (!existsSync(theirs)) throw new Error(`the user's own ${theirs} was deleted with the old VOD`);
     log(`the old VOD erased: its row, its chat and ${files.length} files`);
 
     // The new one's transcription goes on (the old one's erasure pauses
@@ -126,15 +138,15 @@ export default {
       "the new VOD transcribed",
       async () => {
         const vod = (await app.invoke("list_vods")).find((v) => v.id === added.id);
-        if (!vod) throw new Error("the new VOD isn't listed");
+        if (!vod) throw new Failed("the new VOD isn't listed");
         if (vod.status === "paused" || vod.status === "error")
-          throw new Error(`the new VOD's transcription is ${vod.status}${vod.error ? `: ${vod.error}` : ""}`);
+          throw new Failed(`the new VOD's transcription is ${vod.status}${vod.error ? `: ${vod.error}` : ""}`);
         return vod.status === "done";
       },
       15 * MINUTE,
     );
     await app.openVod(added.id);
     log(`the new VOD transcribed and plays to ${await app.plays()} s`);
-    await until("no jobs at the end", async () => (await app.invoke("list_jobs")).length === 0, 30_000);
+    await until("no jobs at the end", async () => (await app.invoke("list_jobs")).length === 0, SAVED);
   },
 };

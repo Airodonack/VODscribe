@@ -1,14 +1,15 @@
-//! A format (codec) the ffmpeg in use can't make (handbook plans/clips-pilot.md,
-//! "Decided", 3: the clip fails with the app's own sentence, which format and
-//! Settings › Encoding, and that format's option in Settings is greyed out):
-//! through `add_clip`, `render_edit` by way of `remove_stretch`, `delete_vod`
-//! keeping an edit's stretch (`realize`), and `missing_clip_codecs`, which
-//! the page asks for the options to grey out.
+//! A format (codec) the ffmpeg in use can't make (decided: the clip fails with
+//! the app's own sentence, which format and Settings › Encoding, and that
+//! format's option in Settings is greyed out): through `add_clip`,
+//! `render_edit` by way of `remove_stretch`, `delete_vod` keeping an edit's
+//! stretch (`realize`), and `missing_clip_codecs`, which the page asks for
+//! the options to grey out.
 
 use super::*;
 
 use serde_json::{Value, json};
 use vodscribe_core::settings::ClipCodec;
+use vodscribe_core::testkit::{eventually, library};
 
 use crate::testkit::TestApp;
 
@@ -49,6 +50,24 @@ fn a_clip_in_a_codec_ffmpeg_lacks_fails_saying_which_and_where_to_pick_another()
     let talk = app.add_file("Talk.m4a", &vodscribe_core::testkit::Media::sound(60.0));
     let sound = app.make_clip(talk.id, "0:10", "0:20");
     assert_eq!((sound.status, sound.error), (ClipStatus::Ready, None), "sound alone is made");
+}
+
+/// A clip whose failure the library refuses (its disk full) says why it failed
+/// once the library takes that, not that it's being made for good (jobs.rs
+/// `till_taken`: "what the job was of would say it's under way for good, with
+/// no job left to end it").
+#[test]
+fn a_clip_whose_failure_the_library_refused_says_it_once_it_takes_it() {
+    let app = TestApp::new();
+    app.ffmpeg.lacks("libx265");
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    clips_are(&app, ClipCodec::H265);
+    let refusing = library::refuses(&app.paths().db(), "UPDATE ON renders WHEN NEW.status = 'error'");
+    let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap();
+    eventually("its failure refused", || refusing.tried());
+    refusing.takes();
+    eventually("its failure shown", || app.clip(clip.id).unwrap().status == ClipStatus::Error);
+    assert_eq!(app.clip(clip.id).unwrap().error.as_deref(), Some(NO_H265));
 }
 
 /// An edit of `range` of VOD `vod_id`, and a clip of its 0:05–0:09 on its
@@ -114,7 +133,7 @@ fn the_ffmpeg_s_encoders_are_asked_once_and_again_when_it_changes() {
 }
 
 /// An edit of a site's VOD rendered again in a codec the ffmpeg in use
-/// lacks fails before its footage is fetched again (review M1).
+/// lacks fails before its footage is fetched again.
 #[test]
 fn an_edit_in_a_codec_ffmpeg_lacks_fetches_no_footage_for_it() {
     let app = TestApp::new();
@@ -131,7 +150,7 @@ fn an_edit_in_a_codec_ffmpeg_lacks_fetches_no_footage_for_it() {
 }
 
 /// While an edit's render waits on ffmpeg's list of encoders, the library
-/// isn't held: the app goes on (review M2).
+/// isn't held: the app goes on.
 #[test]
 fn an_edit_s_render_holds_no_library_while_ffmpeg_lists_its_encoders() {
     let app = TestApp::new();
@@ -148,7 +167,7 @@ fn an_edit_s_render_holds_no_library_while_ffmpeg_lists_its_encoders() {
         drop(handle.state::<AppState>().db.lock().unwrap());
         let _ = tx.send(());
     });
-    let free = rx.recv_timeout(std::time::Duration::from_secs(2));
+    let free = rx.recv_timeout(vodscribe_core::testkit::WAIT);
     listing.open();
     assert!(free.is_ok(), "the library was held while ffmpeg listed its encoders");
     assert_eq!(app.made(clip.id).status, ClipStatus::Ready);
@@ -156,7 +175,7 @@ fn an_edit_s_render_holds_no_library_while_ffmpeg_lists_its_encoders() {
 
 /// An ffmpeg without AAC makes no MP4: both MP4 formats are greyed out,
 /// and a clip in one says so in the app's words, not ffmpeg's; MOV, whose
-/// sound is PCM, is made (review L4).
+/// sound is PCM, is made.
 #[test]
 fn an_ffmpeg_without_aac_makes_no_mp4() {
     let app = TestApp::new();
@@ -190,24 +209,12 @@ fn an_edit_whose_only_video_is_a_hole_is_made_as_sound_without_the_picture_s_enc
         db.add_piece(edit, day.id, (0.0, 10.0), "b", None).unwrap();
         edit
     };
-    let made = app.invoke("add_edit_clip", json!({ "editId": edit, "from": 0.0, "to": 18.0 })).unwrap();
-    let clip = app.made(made["id"].as_i64().unwrap());
-    std::fs::remove_file(app.db().vod(day.id).unwrap().unwrap().source_path.unwrap()).unwrap();
+    std::fs::remove_file(day.source_path.unwrap()).unwrap();
     app.ffmpeg.lacks("libx265");
-    app.ffmpeg.updated();
-    app.invoke("remove_stretch", json!({ "id": clip.id, "from": 1.0, "to": 2.0 })).unwrap();
-    let after = app.made(clip.id);
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    let after = app.made(edit);
     assert_eq!((after.status, after.error), (ClipStatus::Ready, None));
     assert!(after.file_path.is_some_and(|f| f.ends_with(".m4a")), "sound alone");
-}
-
-/// An edit of VOD `vod_id`'s 0:05–0:15: Delete video keeps that stretch as
-/// a video of its own first (`realize`).
-fn in_an_edit(app: &TestApp, vod_id: i64) -> i64 {
-    let db = app.db();
-    let edit = db.add_edit("e").unwrap().id;
-    db.add_piece(edit, vod_id, (5.0, 15.0), "a", None).unwrap();
-    edit
 }
 
 /// The value after `flag` in the ffmpeg run that encoded with `encoder`.
@@ -220,7 +227,7 @@ fn after(app: &TestApp, encoder: &str, flag: &str) -> Option<String> {
 /// Remove and delete the video on a VOD an edit uses, then the file the
 /// edit's stretch was kept in (`realize`).
 fn delete_kept(app: &TestApp, vod_id: i64) -> String {
-    let edit = in_an_edit(app, vod_id);
+    let edit = app.edit_of(&[(vod_id, 5.0, 15.0)]);
     let answer = app.invoke("delete_vod", json!({ "id": vod_id, "deleteVideo": true })).unwrap();
     assert_eq!(answer, Value::Null, "the delete refused");
     let kept = app.db().piece_rows(edit).unwrap()[0].vod_id;
@@ -228,8 +235,7 @@ fn delete_kept(app: &TestApp, vod_id: i64) -> String {
 }
 
 /// The stretch an edit keeps replaces the VOD's footage, which goes next:
-/// it's made as before, H.264 at CRF 18, whatever quality clips are made in
-/// (re-review of fix-codecs-073, 1).
+/// it's made as before, H.264 at CRF 18, whatever quality clips are made in.
 #[test]
 fn a_kept_stretch_is_made_as_before_whatever_the_clips_quality() {
     let app = TestApp::new();
@@ -254,7 +260,7 @@ fn a_kept_stretch_is_made_as_before_with_clips_made_as_mov() {
 
 /// With an ffmpeg without H.264, the stretch is kept in the codec Settings ›
 /// Encoding names, at High quality, so the delete goes ahead as clips are
-/// made (correctness review 0.7.3, 1).
+/// made.
 #[test]
 fn without_h264_a_kept_stretch_is_made_in_the_chosen_codec_at_high_quality() {
     let app = TestApp::new();
@@ -276,7 +282,7 @@ fn without_h264_or_the_chosen_codec_delete_video_refuses_saying_which() {
     app.ffmpeg.lacks("libx265");
     clips_are(&app, ClipCodec::H265);
     let vod = app.add_video_file("Day 3.mp4", 60.0);
-    in_an_edit(&app, vod.id);
+    app.edit_of(&[(vod.id, 5.0, 15.0)]);
     let answer = app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true })).unwrap();
     assert_eq!(answer, json!(NO_H265));
     assert!(app.db().vod(vod.id).unwrap().is_some(), "the VOD kept");

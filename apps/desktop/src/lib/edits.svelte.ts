@@ -12,8 +12,9 @@ import { nav } from "./nav.svelte";
 import { api, events, type Edit, type EditPiece, type EditView, type Fetching, type Put } from "./api";
 import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
-import { toast } from "./toasts.svelte";
-import { saving } from "./writes";
+import { snippets } from "./selection.svelte";
+import { toast, type Shown } from "./toasts.svelte";
+import { inTurn } from "./writes";
 
 /** A stretch of a VOD dropped on an edit, and its name if it was a clip's;
  *  `clip` if it's a clip of the clip bar, which an edit takes as itself (a
@@ -34,11 +35,17 @@ export const putOf = (s: Stretch): Put =>
     ? { kind: "highlight", vodId: s.vodId, start: s.start, end: s.end, title: s.title ?? "Highlight" }
     : { kind: "range", vodId: s.vodId, start: s.start, end: s.end, title: s.title };
 
+/** What `pieces` play, to tell whether the timeline has changed. */
+const playedBy = (pieces: EditPiece[]) => JSON.stringify(pieces.map((p) => [p.vod_id, p.start, p.end]));
+
 class Edits {
   list = $state.raw<Edit[]>([]);
   /** The edit open in the Edit view, and its pieces. */
   openId = $state<number | null>(null);
   pieces = $state.raw<EditPiece[]>([]);
+  /** The group of it opened (double-clicked): its pieces show, move and go one
+   *  by one, among themselves. Closed once it's gone. */
+  openGroup = $state<number | null>(null);
   /** Whether all the open edit's footage is in files here (each piece's VOD
    *  plays from one, EditView.svelte): a clip of it dragged is made as the
    *  carry begins, needing no download (dragout.ts). */
@@ -48,6 +55,12 @@ class Edits {
   /** Each VOD's section downloading (for edits, or all of it for a VOD played
    *  as its video downloads, videos.rs), and how far it is. */
   fetching = new SvelteMap<number, Fetching>();
+  /** The VODs whose footage last failed to download since the edit open was
+   *  opened (EditView.svelte) or tried again (`retryFootage`), which is when
+   *  it's asked for again (footage.rs `opened`), and what was said of each.
+   *  Without a network it's tried again by itself (footage.rs `away`), and is
+   *  still here till some of it is in. */
+  unfetched = new SvelteMap<number, string>();
   /** How far each edit being rendered is, 0..1. */
   progress = new SvelteMap<number, number>();
   /** What last went wrong, if anything: shown as a toast (toasts.svelte.ts)
@@ -60,8 +73,12 @@ class Edits {
     return this.#error;
   }
   set error(message: string | null) {
+    this.#tell(message);
+  }
+  /** Sets `error`, its toast offering `action`. */
+  #tell(message: string | null, action?: Shown["action"]) {
     this.#error = message;
-    if (message) this.#errorShown = toast.error(message);
+    if (message) this.#errorShown = toast.error(message, action);
     else toast.drop(this.#errorShown);
   }
   /** The edit whose link in a clip bar is hovered: what it plays of that VOD lights up. */
@@ -75,10 +92,16 @@ class Edits {
   /** Where the open edit's player was asked to go (a transcript line clicked:
    *  playing; the end of what was pasted: not), once each. */
   wanted = $state.raw<{ time: number; play?: boolean } | null>(null);
+  /** How many times a VOD the open edit uses has changed (its "vod" event,
+   *  told as a stretch of it is transcribed, not at each line): what's read
+   *  of its transcript is then read again. */
+  vodNews = $state(0);
   /** A clip of a clip bar open in the editor (not in the library's list). */
   #snippet = $state.raw<Edit | null>(null);
   #started = false;
   #seq = 0;
+  /** The revision of the edit open that `pieces` are of. */
+  #revision = 0;
 
   get open(): Edit | undefined {
     return (
@@ -93,7 +116,12 @@ class Edits {
     events.edit((edit) => {
       if (edit.status !== "cutting") this.progress.delete(edit.id);
       this.#heard(edit.id);
+      // A render that fails is said wherever the user is by then, as a clip's.
+      const was = this.list.find((e) => e.id === edit.id)?.status;
+      if (edit.status === "error" && (was === "waiting" || was === "cutting"))
+        this.error = `Couldn't render “${edit.title}”: ${edit.error ?? "unknown error"}`;
       this.#put(edit);
+      this.#readMoved(edit);
     });
     events.editProgress((id, p) => this.progress.set(id, p));
     events.editRemoved((id) => {
@@ -105,21 +133,42 @@ class Edits {
     // deleted (from its bar, or with the edit or VOD whose bar it's on), as
     // an edit does.
     events.clipRemoved((id) => {
-      if (this.openId !== id || this.list.some((e) => e.id === id)) return;
+      if (this.list.some((e) => e.id === id)) return;
+      // (Not open now, there may still be steps to it.)
+      if (this.openId !== id) return nav.forget({ kind: "edit", id });
       this.#heard(id);
       nav.forget({ kind: "edit", id });
       this.#gone(id);
     });
-    events.footageProgress((f) => this.fetching.set(f.vod_id, f));
+    events.vod((vod) => {
+      if (this.open?.vod_ids.includes(vod.id)) this.vodNews++;
+    });
+    events.footageProgress((f) => {
+      this.fetching.set(f.vod_id, f);
+      if (f.progress > 0 || f.usable !== null) this.#comesIn(f.vod_id);
+    });
     events.footage(({ vod_id, error }) => {
       this.fetching.delete(vod_id);
       this.footage.set(vod_id, (this.footage.get(vod_id) ?? 0) + 1);
-      if (error && this.open?.vod_ids.includes(vod_id)) this.error = `Couldn't download the footage: ${error}`;
+      if (!error) return this.#comesIn(vod_id);
+      const said = `Couldn't download the footage: ${error}`;
+      // Said once, however often it's tried again by itself.
+      const known = this.unfetched.get(vod_id) === said;
+      this.unfetched.set(vod_id, said);
+      if (!known && this.open?.vod_ids.includes(vod_id))
+        this.#tell(said, { label: "Try again", run: () => this.retryFootage() });
     });
     events.vodRemoved(() => {
       this.#reloadList();
       if (this.openId !== null) this.#load(this.openId);
     });
+  }
+
+  /** VOD `vodId`'s footage downloads after all: what was said of it no longer holds. */
+  #comesIn(vodId: number) {
+    const said = this.unfetched.get(vodId);
+    this.unfetched.delete(vodId);
+    if (said && said === this.#error && ![...this.unfetched.values()].includes(said)) this.error = null;
   }
 
   #reloadList() {
@@ -202,6 +251,7 @@ class Edits {
     if (this.openId === id) {
       this.openId = null;
       this.pieces = [];
+      this.openGroup = null;
     }
   }
 
@@ -213,33 +263,67 @@ class Edits {
     if (this.openId !== null) this.#load(this.openId);
   }
 
-  /** Loads edit `id` again (undo or redo changed it), if it's in the list or open. */
-  reload(id: number) {
-    if (id === this.openId) this.#load(id);
-    else if (this.list.some((e) => e.id === id)) {
-      const since = this.#serial;
-      api.getEdit(id).then(
-        (view) => this.#current(id, since) && this.#put(view.edit),
-        () => {},
-      );
+  /** Loads edit `id` again (undo or redo changed it), if it's in the list or
+   *  open; resolves once it's shown. With its pieces changed, what's selected
+   *  or picked on its timeline is let go: the times are other footage's now.
+   *  (Over an open edit a search result can show a VOD, whose timeline it is.) */
+  async reload(id: number): Promise<void> {
+    cuts.justCut = false;
+    if (id === this.openId) {
+      const was = playedBy(this.pieces);
+      await this.#load(id);
+      if (id !== this.openId || playedBy(this.pieces) === was || !cuts.isOf({ kind: "edit", id })) return;
+      cuts.clearSelection();
+      snippets.keep((i) => i.kind !== "segment");
+      return;
     }
+    if (!this.list.some((e) => e.id === id)) return;
+    const since = this.#serial;
+    const view = await api.getEdit(id).catch(() => null);
+    if (view && this.#current(id, since)) this.#put(view.edit);
   }
 
-  #load(id: number) {
+  /** Reads the pieces of `edit` again, if it's the one open and its news
+   *  names a VOD none of those shown is of: as a VOD is removed with its
+   *  video, each piece of it becomes one of the stretch kept, with times of
+   *  its own (vods.rs `realize`). Not for a change on its way, whose answer
+   *  brings the pieces. */
+  #readMoved({ id, vod_ids }: Edit) {
+    const moved = () => vod_ids.some((vod) => !this.pieces.some((p) => p.vod_id === vod));
+    if (id !== this.openId || !moved()) return;
+    void this.inTurn(async () => {
+      if (moved()) await this.#load(id);
+    });
+  }
+
+  /** The open edit's reading asked for last (`#load`). */
+  #loading: Promise<void> = Promise.resolve();
+
+  /** Loads edit `id`; resolves once it's shown, or one asked for since in its place. */
+  #load(id: number): Promise<void> {
     const mine = ++this.#seq;
     const since = this.#serial;
-    api.getEdit(id).then(
-      (view) => mine === this.#seq && this.#show(view, since),
-      (e) => mine === this.#seq && (this.error = String(e)),
-    );
+    return (this.#loading = api.getEdit(id).then(
+      (view) => (mine === this.#seq ? this.#show(view, since) : this.#loading),
+      (e) => {
+        if (mine !== this.#seq) return this.#loading;
+        this.error = String(e);
+      },
+    ));
   }
 
   /** Shows `view`, a command's answer to one sent when the news was at
-   *  `since`: its pieces (only commands change them), and the edit itself
-   *  unless news of it has come since. */
+   *  `since`: its pieces (only commands change them) unless a later change's
+   *  are shown already, and the edit itself unless news of it has come since. */
   #show(view: EditView, since: number) {
     if (this.#current(view.edit.id, since)) this.#put(view.edit);
-    if (view.edit.id === this.openId) this.pieces = view.pieces;
+    if (view.edit.id !== this.openId || view.edit.revision < this.#revision) return;
+    this.#revision = view.edit.revision;
+    this.pieces = view.pieces;
+    // The group opened, or the piece the selection is, gone: closed, and a selection like any other.
+    const there = (id: number | null) => view.pieces.some((p) => p.id === id || p.group?.id === id);
+    if (!there(this.openGroup)) this.openGroup = null;
+    if (!there(cuts.piece)) cuts.piece = null;
   }
 
   /** Shows `view`, what a change made elsewhere (a paste: copyPaste.ts) left
@@ -250,9 +334,12 @@ class Edits {
 
   /** Runs a change to an edit; what comes back is the edit as it is now. */
   async #change(action: Promise<EditView>): Promise<boolean> {
+    // Ctrl+X's own says so again once it's sent (copyPaste.ts). Not `acted`:
+    // that one isn't something done since the next Ctrl+X was pressed.
+    cuts.justCut = false;
     const since = this.#serial;
     try {
-      this.#show(await saving(action), since);
+      this.#show(await action, since);
       this.error = null;
       return true;
     } catch (e) {
@@ -261,15 +348,30 @@ class Edits {
     }
   }
 
+  /** Asks again for what couldn't be downloaded of the open edit's footage. */
+  retryFootage() {
+    if (this.openId === null) return;
+    this.unfetched.clear();
+    this.error = null;
+    api.retryFootage(this.openId).catch((e) => (this.error = String(e)));
+  }
+
   openEdit(id: number | null) {
+    const again = id !== null && id === this.openId;
+    // Here too, for the same edit opened again: its marks never closed (cuts.svelte.ts `openDoc`).
+    cuts.acted();
     this.hovered = null;
     this.lit = null;
     this.openId = id;
     this.pieces = [];
+    this.openGroup = null;
+    this.#revision = 0;
     if (cuts.doc?.kind === "edit") cuts.clearSelection();
     this.wanted = null;
     this.error = null;
     if (id !== null) this.#load(id);
+    // Its player has it open already, so opening it there asks for nothing.
+    if (again) this.retryFootage();
   }
 
   /** How long the open edit plays: its pieces' played stretches end to end. */
@@ -280,6 +382,15 @@ class Edits {
   /** Plays the open edit from `time` (seconds of its timeline). */
   playAt(time: number) {
     this.wanted = { time };
+  }
+
+  /** Acts on the open edit's timeline once the changes sent are answered, at
+   *  once if none are waited for (writes.ts `inTurn`): `act` reads what's
+   *  selected or at the playhead then, as a cut leaves it; not if another is
+   *  open by then. */
+  inTurn<T>(act: () => Promise<T>): Promise<T | undefined> {
+    const id = this.openId;
+    return inTurn(async () => (this.openId === id ? act() : undefined));
   }
 
   /** Takes the stretch selected (cuts.svelte.ts, the open edit's) out of
@@ -299,12 +410,19 @@ class Edits {
     return this.#change(api.removeStretch(this.openId, from, to));
   }
 
-  /** Takes what's picked out of the open edit, as one change: pieces
-   *  `pieces`, stretches `stretches` of its timeline, clips `clipIds` of its clip bar;
-   *  with `cut` (Ctrl+X), the clips are held for its pastes. */
-  async removeFrom(pieces: number[], stretches: [number, number][], clipIds: number[], cut = false): Promise<boolean> {
-    if (this.openId === null) return false;
-    return this.#change(api.removeFromEdit(this.openId, pieces, stretches, clipIds, cut));
+  /** Takes what's picked out of the open edit (or edit `id`, open when Ctrl+X
+   *  copied it), as one change: pieces `pieces`, stretches `stretches` of its
+   *  timeline, clips `clipIds` of its clip bar; with `cut` (Ctrl+X), the
+   *  clips are held for its pastes. */
+  async removeFrom(
+    pieces: number[],
+    stretches: [number, number][],
+    clipIds: number[],
+    cut = false,
+    id = this.openId,
+  ): Promise<boolean> {
+    if (id === null) return false;
+    return this.#change(api.removeFromEdit(id, pieces, stretches, clipIds, cut));
   }
 
   async create(): Promise<Edit | null> {
@@ -343,7 +461,9 @@ class Edits {
   }
   rename = (id: number, title: string) => this.#change(api.renameEdit(id, title));
   move = (pieceId: number, index: number) => this.#change(api.movePiece(pieceId, index));
-  trim = (pieceId: number, start: number, end: number) => this.#change(api.trimPiece(pieceId, start, end));
+  /** `held`: by a key held down since the trim before, undone as one with it. */
+  trim = (pieceId: number, start: number, end: number, held = false) =>
+    this.#change(api.trimPiece(pieceId, start, end, held));
   removePiece = (pieceId: number) => this.#change(api.removePiece(pieceId));
 
   async render(id: number) {

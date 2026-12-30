@@ -2,10 +2,10 @@
 // "## <version> — <date>" heading, the "- " changes under it (each with any
 // indented "  - " items under it: the fixes, under "Fixes:"), and any plain
 // text before them, the entry's lead ("First release."). A version still being
-// worked on ("## 0.3.0 (unreleased)") is left out, since the site is published
-// on every push, before the release is. The page shows each change's first
-// sentence plainly and the rest quieter (`sentences`), and the fixes folded
-// under their count (`counts`).
+// worked on ("## 0.3.0 (unreleased)") is left out: a change to the site alone,
+// or a branch's preview, is published before the release is. The page shows
+// each change's first sentence plainly and the rest quieter (`sentences`), and
+// the fixes folded under their count (`counts`).
 
 export interface Release {
   version: string;

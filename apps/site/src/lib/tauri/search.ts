@@ -301,11 +301,13 @@ class Stream {
     fixed: Range,
     within: number,
   ): { span: number; set: Range[] } | null {
+    // Times are seconds as floats: a hair over the window is in it.
+    const most = within + 1e-9;
     const [fixedStart, fixedEnd] = this.span(places, fixed);
     const firsts = found
       .flat()
       .map((r) => this.span(places, r)[0])
-      .filter((s) => s < fixedStart && s >= fixedEnd - within);
+      .filter((s) => s < fixedStart && s >= fixedEnd - most);
     firsts.push(fixedStart);
     // Each piece's occurrences with their times, soonest-ending first.
     const byEnd = found.map((occurrences) =>
@@ -322,8 +324,7 @@ class Stream {
       chosen[k] = fixed;
       const soonest: { end: number; set: Range[] | null } = { end: Infinity, set: null };
       const budget = { left: MOST_TRIES };
-      // Times are seconds as floats: a hair over the window is in it.
-      const window = { start: first, end: first + within + 1e-9 };
+      const window = { start: first, end: first + most };
       const assign = (j: number, end: number) => {
         if (j === byEnd.length) {
           if (soonest.set === null || end < soonest.end) {
@@ -569,7 +570,10 @@ export function searchLibrary(vods: LibraryVod[], query: string, filter: Filter,
     if (e instanceof QueryError) return none({ ...info, error: e.message });
     throw e;
   }
-  const within = parsed.within ?? (filter.within != null && filter.within > 0 ? filter.within : null) ?? DEFAULT_WITHIN;
+  // What was typed can't be looked for: not all that the filters pass, as if it weren't there.
+  if (parsed.wordless && alternatives.every((c) => c.pieces.length === 0))
+    return none({ ...info, error: "Search can't find punctuation or most emoji: add a word, or take them out." });
+  const within = parsed.within ?? filter.within ?? DEFAULT_WITHIN;
   // The filter's names, as `from:` takes them: "a, b" is either.
   const from = names(filter.from ?? "");
   // Nothing typed but a name in the filter: what `from:` typed alone lists.
@@ -584,6 +588,8 @@ export function searchLibrary(vods: LibraryVod[], query: string, filter: Filter,
     // Exclusions alone have nothing to leave things out of.
     if (c.pieces.length === 0 && !filtered(c)) continue;
     ran = true;
+    // No text fits in a window of no time.
+    if (within <= 0) continue;
     const speech = c.sources ? c.sources.audio : filter.speech !== false;
     const chat = c.sources ? c.sources.chat : filter.chat !== false;
     if (speech) found.push(...lib.speech(c, vodId, within, limit));

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { pixelRatio } from "./pixelRatio.svelte";
+  import { holds } from "./pressToDrag";
   import { theme } from "./theme.svelte";
   // A strip beside the transcript with the whole VOD top to bottom: how busy
   // it was at each moment, drawn as a mirrored waveform, and a box for the part
@@ -94,7 +96,7 @@
     // The colors are read from the page, so a change of theme redraws.
     void theme.dark;
     if (!canvas || !ctx || width === 0 || height === 0) return;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = pixelRatio.now;
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -177,6 +179,7 @@
   onpointerdown={(e) => {
     // Not the start of a text selection, or of dragging a selection away.
     e.preventDefault();
+    if (e.button !== 0) return;
     dragging = true;
     try {
       // Keeps the drag going outside the strip.
@@ -187,6 +190,8 @@
     seekTo(e);
   }}
   onpointermove={(e) => {
+    // Its release missed (a menu that opened took it): let go.
+    if (dragging && !holds(e)) release();
     if (dragging) seekTo(e);
     if (e.pointerType === "touch") return;
     const box = e.currentTarget.getBoundingClientRect();

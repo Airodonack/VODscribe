@@ -30,7 +30,7 @@ Try it in your browser first: the demo at [vodscribe.com](https://vodscribe.com)
 
 ## Install
 
-Download VODscribe from [vodscribe.com](https://vodscribe.com/#download). It runs on 64-bit Windows 10 and 11, macOS 12 and later on Apple silicon and Intel, and Linux as a .deb or .rpm package.
+Download VODscribe from [vodscribe.com](https://vodscribe.com/#download). It runs on 64-bit Windows 10 and 11, macOS 12.3 and later on Apple silicon and Intel, and Linux as a .deb or .rpm package.
 
 To open it the first time on Windows, choose More info, then Run anyway. On a Mac, drag VODscribe into Applications, open it, choose Done, then Open Anyway in System Settings › Privacy & Security and enter your password. On macOS 14 or earlier, Control-click it in Applications and choose Open.
 
@@ -49,13 +49,13 @@ On first start it downloads what it needs to transcribe, about 1 GB, and checks 
 - **Clip format.** Clips are MP4 with H.264 unless Settings › Encoding picks H.265, DNxHR or ProRes, at a Proxy, Standard or High quality. DaVinci Resolve on Linux needs DNxHR or ProRes.
 - **Keys.** The keyboard button at the right of the player's controls lists them, and Settings › Controls changes them.
 - **Search.** Quote a phrase to match it exactly, and add `from:name` to search one chatter's messages.
-- **Updates.** VODscribe checks at start and once a day, and installs only when you say so; [vodscribe.com/releases](https://vodscribe.com/releases) has every version's changes.
+- **Updates.** VODscribe checks at start and once a day, and installs only when you say so; [vodscribe.com/releases](https://vodscribe.com/releases) has every version's changes. A package that something else updates can [turn this off](packaging/README.md#turning-the-apps-updates-off).
 
 Your library, transcripts and searches stay on your computer. There is no account and nothing is collected. The [privacy page](https://vodscribe.com/privacy) lists every server the app talks to. Everything is in VODscribe's data folder:
 
 - Linux: `~/.local/share/app.vodscribe`
 - macOS: `~/Library/Application Support/app.vodscribe`
-- Windows: `%APPDATA%\app.vodscribe`, with downloads and caches in `%LOCALAPPDATA%\app.vodscribe`
+- Windows: `%APPDATA%\app.vodscribe`, with your clips and videos in `%LOCALAPPDATA%\app.vodscribe`
 
 ## Reporting a problem
 
@@ -75,6 +75,7 @@ VODscribe is a Tauri 2 app: a Svelte 5 page in the system's web view, a Rust she
 - [`tests`](tests): the end-to-end harness.
 - [`third_party`](third_party): patched copies of crates.
 - [`tools`](tools): the speech model's export.
+- [`packaging`](packaging): notes for packagers, and an Arch Linux package, not published yet.
 - [`licenses`](licenses): what the third-party notices are made from.
 - [`.github`](.github): CI workflows, Dependabot and the issue forms.
 - [`.githooks`](.githooks): checks before a commit.

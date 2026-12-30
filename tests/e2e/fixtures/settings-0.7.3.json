@@ -1,0 +1,39 @@
+{
+  "device": "cpu",
+  "theme": "dark",
+  "emote_providers": [
+    {
+      "id": "ffz",
+      "on": false
+    },
+    {
+      "id": "7tv",
+      "on": false
+    },
+    {
+      "id": "bttv",
+      "on": false
+    }
+  ],
+  "video_height": 480,
+  "clip_format": "mp4",
+  "clip_codec": "h265",
+  "clip_quality": "high",
+  "key_bindings": {
+    "mark.highlight": [
+      "h",
+      "Shift+H"
+    ],
+    "play.toggle": [
+      "p"
+    ],
+    "seek.back10": []
+  },
+  "show_keys": true,
+  "ask_for_annotations": false,
+  "load_cast_pictures": false,
+  "ask_before_downloading": false,
+  "suggest_mov_for_resolve": false,
+  "use_vodscription": "never",
+  "ask_to_use_vodscription": false
+}

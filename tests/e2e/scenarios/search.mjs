@@ -92,9 +92,13 @@ export default {
     if (shown.query !== "landed") throw new Error(`the search box says "${shown.query}", not "landed"`);
     if (!shown.open) throw new Error("the result's VOD isn't open");
     await app.js(`document.getElementById("e2e-room").remove()`);
+    // The focus alone, as Tab gives it on its way through the toolbar, leaves the transcript; a click doesn't.
     await app.focus(SEARCH);
+    await new Promise((r) => setTimeout(r, 300));
+    if ((await results()).rows) throw new Error("the results came back as the box got the focus, not a click");
+    await app.click(SEARCH);
     await until("the results again", async () => (await results()).rows === 2, 10_000);
-    ctx.log("a double-clicked result shows its line in the transcript; the box focused, the results");
+    ctx.log("a double-clicked result shows its line in the transcript; the box clicked, the results");
 
     // The audio file opened, then the search narrowed to it.
     await app.type(SEARCH, "");

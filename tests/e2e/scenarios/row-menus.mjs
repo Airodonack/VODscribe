@@ -9,7 +9,8 @@
 // row and in its menu, beside Open on its site, Copy link and Refresh
 // details; the menu is
 // as wide as its longest item, and a click on the row closes it without
-// opening or picking the row. So has one
+// opening or picking the row. Open and paused 2 s in, the menu's Copy link
+// is to that moment. So has one
 // whose download is paused part way, for the part file as it is; with no
 // part file, neither, and the app says there's no file.
 
@@ -17,7 +18,7 @@ import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { dataDirs, libraryPath, makeSiteVod } from "../lib/data.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -69,11 +70,11 @@ export default {
     if (items.includes("Refresh details")) throw new Error(`a file's menu has ${JSON.stringify(items)}`);
     await until("the focus on its first item", async () => (await focused()) === items[0], 10_000);
     await app.js(
-      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))`,
+      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))`,
     );
     await until("the focus on its second item", async () => (await focused()) === items[1], 10_000);
     await app.js(
-      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`,
+      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`,
     );
     await until(
       "the menu closed, the focus back on the row",
@@ -96,7 +97,9 @@ export default {
     const question = JSON.parse(await app.js(`return String(window.__e2e.asked.at(-1))`)).message;
     if (
       !question.includes(`Remove “${vod.title}”?`) ||
-      !question.includes("transcript and any downloaded audio or video are erased")
+      !question.includes(
+        "transcript and its clips are erased from this computer, except clip files you dragged into other apps or showed in their folder. The file you added stays where it is.",
+      )
     )
       throw new Error(`Remove asked: ${question}`);
     if (!(await app.invoke("list_vods")).some((v) => v.id === vod.id)) throw new Error("Keep removed the VOD");
@@ -121,7 +124,7 @@ export default {
       10_000,
     );
     await app.js(
-      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`,
+      `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`,
     );
     await until("it closed", () => app.js(`return !document.querySelector("[role=dialog] .pick")`), 10_000);
     await app.answer("Delete");
@@ -219,6 +222,32 @@ export default {
       `a downloaded site VOD's menu: ${siteItems.join(", ")}; as wide as its items, closed by a click on the row, which stays ${after}`,
     );
 
+    // The same VOD open, its playhead at 2 s: its menu's link is to there.
+    await app.openPaused(vod.id);
+    await app.toStart();
+    for (const s of [1, 2]) {
+      await app.key("ArrowRight", { shift: true });
+      await app.standsAt(s);
+    }
+    // What the page asks the clipboard to hold, noted as the command goes out.
+    await app.js(`
+      window.__copied = [];
+      const fetch = window.fetch;
+      window.fetch = (url, init) => {
+        const command = decodeURIComponent(String(url)).split("/").pop();
+        if (command === "plugin:clipboard-manager|write_text") window.__copied.push(JSON.parse(init.body).text);
+        return fetch(url, init);
+      };`);
+    await app.rowMenu(vod.id);
+    const openItems = await menu("VOD menu");
+    if (!openItems.includes("Copy link to this moment"))
+      throw new Error(`the open VOD's menu, 2 s in, has ${JSON.stringify(openItems)}, no Copy link to this moment`);
+    await pick("VOD menu", "Copy link");
+    const link = await until("the link copied", () => app.js(`return window.__copied.at(-1)`), 10_000);
+    if (new URL(link).searchParams.get("t") !== "2")
+      throw new Error(`the open VOD's menu, 2 s in, copied ${link}, not a link to 2 s`);
+    log(`the open VOD's menu, 2 s in, copied ${link}`);
+
     // A YouTube VOD whose transcription is paused while its audio downloads.
     // With no part file yet: no Show in folder, and the app says so if asked.
     // The reveal itself isn't asked for: it would open the system's file
@@ -241,7 +270,7 @@ export default {
     await until(
       "the paused VOD's row",
       async () => (await app.invoke("list_vods")).find((v) => v.id === vod.id)?.status === "paused",
-      10_000,
+      SAVED,
     );
     await until("its row", () => app.js(`return !!document.querySelector(arguments[0])`, vodRow), 10_000);
     if (await hasButton()) throw new Error("a paused download with no part file has Show in folder on its row");

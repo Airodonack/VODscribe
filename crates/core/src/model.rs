@@ -125,9 +125,30 @@ pub fn is_installed(dir: &Path, spec: &ModelSpec) -> bool {
     spec.files.iter().all(|f| fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.size))
 }
 
+/// Where `install` gathers the model's files before moving them into place.
+pub(crate) fn staging_dir(models_root: &Path, spec: &ModelSpec) -> PathBuf {
+    models_root.join(format!(".{}.partial", spec.id))
+}
+
 /// Downloads the model's files, verifying each. Files finished by an earlier,
-/// interrupted attempt are kept.
+/// interrupted attempt are kept, and the file it was downloading carries on
+/// from the bytes it had (`net::download_resumable`): each is checked whole
+/// before it's renamed into the staging folder, and from then on trusted by
+/// its size. What this app may have left there of a file and doesn't carry
+/// on from (another version's part file) goes, rather than into the model's
+/// folder with the rest; anything else there is left as it is.
 pub fn install(
+    models_root: &Path,
+    spec: &ModelSpec,
+    cancel: &AtomicBool,
+    on_progress: impl FnMut(Progress),
+) -> Result<PathBuf> {
+    install_from(&base_url(), models_root, spec, cancel, on_progress)
+}
+
+/// `install`, from the server at `base`.
+fn install_from(
+    base: &str,
     models_root: &Path,
     spec: &ModelSpec,
     cancel: &AtomicBool,
@@ -137,11 +158,15 @@ pub fn install(
     if is_installed(&dest, spec) {
         return Ok(dest);
     }
-    let staging = models_root.join(format!(".{}.partial", spec.id));
+    let staging = staging_dir(models_root, spec);
     fs::create_dir_all(&staging)?;
+    // Where versions before 0.7.4 downloaded a file, and left what they had
+    // if they quit meanwhile (`net::download_verified`'s part file).
+    for file in spec.files {
+        let _ = fs::remove_file(staging.join(file.name).with_extension("part"));
+    }
 
     let total = spec.total_bytes();
-    let base = base_url();
     let mut done = 0;
     let parts = spec.files.len();
     for (i, file) in spec.files.iter().enumerate() {
@@ -151,11 +176,14 @@ pub fn install(
         if !fs::metadata(&path).is_ok_and(|m| m.len() == size) {
             let url = format!("{}/{}/{}", base.trim_end_matches('/'), spec.id, file.name);
             let step = format!("Downloading {} · {}", spec.name, file.name);
-            net::download_verified(&url, &path, Some(size), file.sha256, cancel, |n| {
+            net::download_resumable(&url, &path, size, file.sha256, cancel, |n| {
                 on_progress(Progress::file(&step, n, Some(size)).within(done, Some(total), part, parts))
             })
             .with_context(|| format!("download {}", file.name))?;
         }
+        // Whole now, but maybe finished by a version that didn't carry on
+        // from this one's part.
+        let _ = fs::remove_file(net::part_of(&path));
         let step = format!("{} matches its SHA‑256", file.name);
         on_progress(Progress::file(&step, size, Some(size)).within(done, Some(total), part, parts));
         done += size;
@@ -166,14 +194,45 @@ pub fn install(
     Ok(dest)
 }
 
-/// Deletes model dirs that aren't in `keep`, such as the sherpa-onnx int8
-/// release earlier versions used, which drops stretches of speech.
+/// Bytes of `spec`'s files that `install` wouldn't download again: all of
+/// them once installed; before that, the files its staging folder has whole
+/// and what it has of the others.
+pub fn downloaded(models_root: &Path, spec: &ModelSpec) -> u64 {
+    if is_installed(&model_dir(models_root, spec), spec) {
+        return spec.total_bytes();
+    }
+    let staging = staging_dir(models_root, spec);
+    spec.files.iter().map(|f| net::had_of(&staging.join(f.name), f.size)).sum()
+}
+
+/// Deletes what an install of `spec` had downloaded so far (Cancel's).
+pub fn discard(models_root: &Path, spec: &ModelSpec) -> std::io::Result<()> {
+    crate::remove_folder(&staging_dir(models_root, spec))
+}
+
+/// Removes `spec`'s files, installed or on their way (`discard`).
+pub fn uninstall(models_root: &Path, spec: &ModelSpec) -> std::io::Result<()> {
+    discard(models_root, spec)?;
+    crate::remove_folder(&model_dir(models_root, spec))
+}
+
+/// The models earlier versions used, by their folders' names: a model no
+/// longer used is added here, for `remove_others`. The sherpa-onnx int8
+/// release drops stretches of speech.
+const EARLIER: [&str; 1] = ["sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"];
+
+/// Deletes the model dirs of earlier versions (`EARLIER`) that aren't in
+/// `keep`. Any other folder there is the user's own. None when `models_root`
+/// is a link to another folder (a junction on Windows too): other apps may
+/// keep their models there.
 pub fn remove_others(models_root: &Path, keep: &[&ModelSpec]) {
-    let Ok(entries) = fs::read_dir(models_root) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with('.') && keep.iter().all(|s| s.id != name) && entry.path().is_dir() {
-            let _ = fs::remove_dir_all(entry.path());
-        }
+    if !fs::symlink_metadata(models_root).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    for id in EARLIER.into_iter().filter(|id| keep.iter().all(|s| s.id != *id)) {
+        let _ = crate::remove_folder(&models_root.join(id));
     }
 }
+
+#[cfg(test)]
+mod tests;

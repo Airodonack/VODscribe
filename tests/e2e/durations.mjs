@@ -6,7 +6,7 @@
 //
 // Each <out dir> is one with a results.json (E2E_OUT, a cell's or a
 // runner's). A scenario that ran in several gets the median of its times;
-// one that failed (or was skipped at once) everywhere keeps the time it had.
+// one that failed or was skipped everywhere keeps the time it had.
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";

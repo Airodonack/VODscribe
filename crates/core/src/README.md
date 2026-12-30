@@ -3,47 +3,98 @@
 One module per subject.
 
 - `lib.rs`: the crate's root, and `Paths`, where the data folder's parts live and every file of the library's is built.
+- `tests.rs`, `tests/`: the specs of `lib.rs`.
 - `library.rs`: moves files recorded by full path before 0.7.2 to where `Paths` builds them.
+- [`library`](library): its tests.
 - `db.rs`: the library, one SQLite file with full-text indexes over transcripts and chat.
+- [`db`](db): its tests, the migrations' among them.
 - `stretches.rs`: what of each VOD is transcribed, and what is asked to be.
+- [`stretches`](stretches): its tests.
+- `asked.rs`: the order work was asked in, so the queues carry on in it after a quit.
+- [`asked`](asked): its tests.
 - `transcript.rs`: words and lines as the model gives them.
+- [`transcript`](transcript): its tests, and the search index's tokenizer as a table.
 - `fetch.rs`: a VOD's details and audio through yt-dlp.
-- `kick.rs`: Kick's VODs, which yt-dlp can't read yet.
+- [`fetch`](fetch): fetch's tests.
+- `kick.rs`: Kick's VODs, asked of Kick's own API: what yt-dlp doesn't say of one, its playlists and its chat's place.
+- [`kick`](kick): kick's tests.
 - `twitch.rs`: Twitch clips, and a VOD's channel.
+- [`twitch`](twitch): twitch's tests.
 - `youtube.rs`: a YouTube video's channel, through oEmbed.
+- [`youtube`](youtube): youtube's tests.
 - `local.rs`: files on this computer, read in place.
+- [`local`](local): its tests.
+- `looks.rs`: looks at the user's files that a drive may not answer, given up after a while.
+- [`looks`](looks): its tests.
 - `pipeline.rs`: gets a stretch's audio and runs the worker on it.
-- `audio.rs`: decodes any media to 16 kHz mono with ffmpeg.
+- [`pipeline`](pipeline): pipeline's tests.
+- `audio.rs`: decodes any media to 16 kHz mono with ffmpeg; reads the raw sound ffmpeg writes, with silence where the file has none.
+- [`audio`](audio): its tests.
 - `asr.rs`: runs the speech model through sherpa-onnx.
 - `model.rs`: the speech model's files, pinned by size and SHA-256; `VODSCRIBE_MODELS_URL` overrides their server in debug builds.
+- [`model`](model): its tests.
 - `gpu.rs`: the optional NVIDIA GPU add-on.
+- [`gpu`](gpu): its tests.
 - `deps.rs`: the pinned ffmpeg and Deno downloads.
+- [`deps`](deps): its tests.
 - `tools.rs`: finds and updates yt-dlp and ffmpeg, asks ffmpeg which encoders it has, and starts programs.
+- [`tools`](tools): its tests.
 - `yt-dlp-signing-key.asc`: the key yt-dlp's releases are checked against.
-- `net.rs`: downloads, with stall and cancel handling.
+- `net.rs`: downloads, with stall and cancel handling, carried on from the bytes they had.
+- [`net`](net): its tests of downloads carried on.
+- `newer.rs`: whether a library is marked for a newer version, and isn't to be opened by this one.
+- [`newer`](newer): its tests.
 - `query.rs`: the search box's language, parsed.
+- [`query`](query): its tests.
 - `search.rs`: a query run against what was said and what chat wrote.
 - `searcher.rs`: search's own read connection, so a slow search never holds up the views.
+- [`search`](search): the evaluator's own tests.
 - `chat.rs`: chat replays from Kick, Twitch and YouTube.
+- [`chat`](chat): chat replays' tests.
 - `emotes.rs`: local copies of emote images.
+- [`emotes`](emotes): its tests.
+- `erase.rs`: deletes everything the app made, at the next start, and nothing of the user's.
+- [`erase`](erase): its tests.
 - `word_emotes.rs`: 7TV, BetterTTV and FrankerFaceZ emotes that chat writes as words.
+- [`word_emotes`](word_emotes): its tests.
 - `layers.rs`: saved chat searches drawn on the timeline.
+- [`layers`](layers): its tests.
 - `clips.rs`: clips cut to the frame with ffmpeg, in the codec and quality Settings picks.
 - [`clips`](clips): clips' tests.
 - `edits.rs`: edits, documents of pieces of VODs.
+- [`edits`](edits): its tests.
 - `render.rs`: renders an edit as one file, encoded as clips are.
 - `footage.rs`: where a stretch's picture and sound come from.
+- [`footage`](footage): its tests.
+- `fresh.rs`: writes a file where a link may be, never through it.
+- `gone.rs`: whether a file that isn't where it was is surely gone, not on a disk that's away.
+- [`gone`](gone): its tests.
 - `sources.rs`: the VODs clips are made of, kept while any clip uses them.
-- `mkv.rs`: how much of a Matroska file still being written is whole.
+- [`sources`](sources): its tests.
+- `kept.rs`: the stretches kept of VODs removed with their videos, found again for undo, redo and paste.
+- [`kept`](kept): its tests.
+- `mkv.rs`: how much of a Matroska file still being written is whole, and where one ends whose header doesn't say.
+- [`mkv`](mkv): its tests.
+- `mp4.rs`: how far before a time an MP4 file has to be read from for its frame.
+- [`mp4`](mp4): its tests.
 - `time.rs`: time in flicks, a whole number per frame at every common rate.
+- [`time`](time): time's tests.
 - `clipboard.rs`: what Ctrl+C copies and Ctrl+V puts back.
+- [`clipboard`](clipboard): its tests.
 - `annotations.rs`: importing a VOD's published annotations, and fetching streamer cards.
+- [`annotations`](annotations): its tests.
 - `annotations_filter.rs`: the Bloom filter of published VODs, so the host never learns the library.
+- [`annotations_filter`](annotations_filter): its tests.
 - `thumbs.rs`: local copies of VOD thumbnails.
+- [`thumbs`](thumbs): its tests.
 - `peaks.rs`: a VOD's waveform.
+- [`peaks`](peaks): its tests.
 - `playable.rs`: what this computer's web view can play.
+- [`playable`](playable): its tests.
 - `settings.rs`: the app's settings.
+- [`settings`](settings): its tests.
 - `choices.rs`: the small choices the page remembers.
+- [`choices`](choices): its tests.
 - `testkit.rs`: what tests stand in for programs, the network and media with; tests and the `testkit` feature only.
 - [`testkit`](testkit): the fakes, the library helper, and how to write a test with them.
 - [`bin`](bin): the developer CLI.

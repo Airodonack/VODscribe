@@ -12,7 +12,7 @@
 
 import path from "node:path";
 
-import { MINUTE, resizeInner, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, resizeInner, until } from "../lib/app.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
 const DIALOG = '[role="dialog"][aria-label="Settings"]';
@@ -180,7 +180,7 @@ export default {
     const play = await keysFor(app, "play/pause");
     if (play !== "Space or K") throw new Error(`the legend's play/pause keys are "${play}"`);
     await ctx.checkpoint("legend-vod");
-    await until("the legend's being open saved", async () => (await app.invoke("get_settings")).show_keys, 10_000);
+    await until("the legend's being open saved", async () => (await app.invoke("get_settings")).show_keys, SAVED);
     ctx.log(`open: the stage stayed at ${before}; groups ${GROUPS.join(", ")}; ${vodFit}`);
 
     // Shorter windows: the legend scrolls within what's left, and opening or
@@ -199,7 +199,7 @@ export default {
       ctx.log(`at ${at}: the legend ${fit}; the stage stayed at ${open}`);
     }
     await resize(app, ctx.log, width, height);
-    await until("the legend's being open saved", async () => (await app.invoke("get_settings")).show_keys, 10_000);
+    await until("the legend's being open saved", async () => (await app.invoke("get_settings")).show_keys, SAVED);
 
     // All controls › opens Settings on Controls; B taken from Cut here, the
     // legend shows the key left (Ctrl+B, ⌘B).
@@ -260,7 +260,7 @@ export default {
     await until(
       "the legend's being closed saved",
       async () => (await app.invoke("get_settings")).show_keys === false,
-      10_000,
+      SAVED,
     );
     ctx.log("open again after a restart, in the VOD and the edit; closed, saved closed");
   },

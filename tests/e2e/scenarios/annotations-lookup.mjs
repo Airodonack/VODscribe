@@ -16,7 +16,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { notFilter, serveFiles } from "../lib/fileHost.mjs";
 import { addSiteVod, OFFER, offerShown, withSiteVods } from "../lib/siteVod.mjs";
 
@@ -40,7 +40,7 @@ export default {
     "offer-stopped":
       'A small dialog titled "VODscription found" offers the VOD\'s VODscription; its box "Don\'t ask again" is ticked, with a gray line under it saying it can be turned back on in Settings › Privacy, then "Not now" and a highlighted "Use".',
     "lookup-setting":
-      'Settings at Privacy: under the paragraphs about privacy, an unticked box "Enable VODscription annotations for VODs" with a gray line under it saying it sends the VOD\'s site and its id, nothing else, then "When a VODscription is found" over a row of three choices, Ask, Use it and Don\'t use it, with Don\'t use it picked, and a gray line under them.',
+      'Settings at Privacy: under the paragraphs about privacy, an unticked box "Enable VODscription annotations for VODs" with a gray line under it saying it sends the VOD\'s site and its id and, for a streamer\'s card, whose it is, nothing else, then "When a VODscription is found" over a row of three choices, Ask, Use it and Don\'t use it, with Don\'t use it picked, and a gray line under them.',
   },
   async run(app, ctx) {
     const host = serveFiles((method, at) =>
@@ -102,7 +102,7 @@ export default {
             const now = await app.invoke("get_settings");
             return now.use_vodscription === "never" && now;
           },
-          10_000,
+          SAVED,
         ).catch(() => app.invoke("get_settings"));
         if (stopped.use_vodscription !== "never" || stopped.ask_to_use_vodscription !== false)
           wrong.push(
@@ -140,7 +140,7 @@ export default {
         await until(
           "asking off, saved",
           async () => (await app.invoke("get_settings")).ask_for_annotations === false,
-          10_000,
+          SAVED,
         );
         await app.key("Escape");
 
@@ -150,7 +150,7 @@ export default {
         await sleep(3000);
         await app.rowMenu(off.id, "Check for a VODscription");
         const toast = await until("the menu's toast", () => app.toastSays(), 10_000).catch(() => "");
-        if (toast !== "VODscription is turned off in Settings › Privacy.") wrong.push(`the menu's toast: "${toast}"`);
+        if (toast !== "VODscription annotations are turned off in Settings › Privacy.") wrong.push(`the menu's toast: "${toast}"`);
         if (host.requests.length !== before)
           wrong.push(`with the setting off, the file host was asked: ${JSON.stringify(host.requests.slice(before))}`);
         if (await settingTicked(app)) wrong.push("Settings shows asking on after it was turned off");
@@ -165,7 +165,7 @@ export default {
         await until(
           "the setting saved",
           async () => (await app.invoke("get_settings")).ask_for_annotations === true,
-          10_000,
+          SAVED,
         );
         await app.key("Escape");
         await app.rowMenu(off.id, "Check for a VODscription");

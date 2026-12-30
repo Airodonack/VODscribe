@@ -24,11 +24,14 @@
 // picks it alone, and a Ctrl-click on another then picks both, the open one
 // first; Escape lets go of all but the open one, so a Ctrl-click adds to it
 // again. ↓ (or ↑) on a row opens the next one alone, and Shift with the other
-// arrow picks the run back. The open one removed with its own Remove leaves
-// the set (the other two numbered 1 and 2, the list saying 2 VODs);
-// Remove… asks once, naming them, and both go (the first VOD and the fourth
-// file stay). With only the open row picked, Delete isn't the library's;
-// Escape lets go of a row picked beside it.
+// arrow picks the run back. With three picked, the trash button of one asks
+// to remove 3 VODs, and Keep keeps them all, picked. The open one
+// Ctrl-clicked out, its trash removes it alone (the other two numbered 1 and
+// 2, the list saying 2 VODs); a right click on one of those has Remove 2
+// VODs…, which asks the same. Remove… above the list asks once, naming
+// them, and both go (the first VOD and the fourth file stay). With only the
+// open row picked, Delete isn't the library's; Escape lets go of a row
+// picked beside it.
 //
 // One kind picked at a time: two pills picked, then a cut clicked, the pills
 // are let go (the bar says nothing's picked) and Delete takes the cut only;
@@ -46,7 +49,7 @@ import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 import * as os from "../lib/os.mjs";
 
 /** A click's modifier that picks one: ⌘ on a Mac, Ctrl elsewhere (in the page). */
@@ -155,7 +158,7 @@ export default {
       await app.key("Escape");
       await until("the cut let go", () => app.js(`return !document.querySelector(".cut.selected")`), 10_000);
     }
-    await until("three cuts", async () => (await app.invoke("list_marks", { vodId: vod.id })).length === 3, 10_000);
+    await until("three cuts", async () => (await app.invoke("list_marks", { vodId: vod.id })).length === 3, SAVED);
 
     // Ctrl-click on the timeline at a time: the stretch there picked.
     const pickAt = (time, { shift = false } = {}) =>
@@ -210,7 +213,7 @@ export default {
       "two clips, made",
       async () => {
         const list = (await app.invoke("list_clips", { vodId: vod.id })).filter((c) => c.shown);
-        if (list.some((c) => c.status === "error")) throw new Error(`a clip failed: ${JSON.stringify(list)}`);
+        if (list.some((c) => c.status === "error")) throw new Failed(`a clip failed: ${JSON.stringify(list)}`);
         return list.length === 2 && list.every((c) => c.status === "ready") && list;
       },
       MINUTE,
@@ -377,12 +380,16 @@ export default {
     // Delete: both go; one undo, both are back.
     const shown = async () => (await app.invoke("list_clips", { vodId: vod.id })).filter((c) => c.shown);
     await app.key("Delete");
-    await until("both clips gone", async () => (await shown()).length === 0, 10_000);
+    await until("both clips gone", async () => (await shown()).length === 0, SAVED);
     await app.key("z", { cmd: true });
-    await until("both clips back, at one undo", async () => (await shown()).length === 2, 10_000);
-    const toast = await app.js(`return document.querySelector(".toast .message")?.textContent ?? ""`);
-    ctx.log(`one undo: "${toast}"`);
-    if (!/Clips deleted/.test(toast)) throw new Error(`the undo says "${toast}"`);
+    await until("both clips back, at one undo", async () => (await shown()).length === 2, SAVED);
+    // (The clips are back a moment before the undo's message is there: until
+    // then it's the deletion's, "2 clips deleted".)
+    const toast = () => app.js(`return document.querySelector(".toast .message")?.textContent ?? ""`);
+    await until("the undo's message", async () => /Clips deleted/.test(await toast()), 10_000).catch(async (e) => {
+      throw new Error(`${e.message}: it says "${await toast()}"`);
+    });
+    ctx.log(`one undo: "${await toast()}"`);
     // Undo makes them again under new ids (an id is never given twice): from
     // here on, the pills are the clips brought back, each of the same stretch.
     const again = await shown();
@@ -455,7 +462,7 @@ export default {
       },
     );
     await app.key("Delete");
-    await until("the cut gone", async () => (await marks()) === 2, 10_000);
+    await until("the cut gone", async () => (await marks()) === 2, SAVED);
     if ((await shown()).length !== 2)
       throw new Error(`Delete on the cut took clips too: ${(await shown()).length} left`);
 
@@ -569,7 +576,7 @@ export default {
     await click(b, "plain");
     await says("", "a plain click on one of three picked");
     await until("the clicked row open", async () => (await openRow()) === b, 10_000);
-    // The owner's case: one clicked (opened), another Ctrl-clicked: both, the open one first.
+    // The case reported: one clicked (opened), another Ctrl-clicked: both, the open one first.
     await click(c, "toggle");
     await says("2 VODs", "one opened, another Ctrl-clicked");
     await pickedAre({ [b]: "1", [c]: "2" }, "one opened, another Ctrl-clicked");
@@ -649,15 +656,37 @@ export default {
       await says("2 VODs", `Shift+${back} back again`);
     }
 
-    // The open one removed with its own Remove: it
-    // leaves the set, the others numbered 1 and 2.
+    // Three picked: the trash of any of them is for all three.
+    /** What `act` asks, answered Keep: one question, `want`; what's picked stays. */
+    const asksToRemove = async (want, act) => {
+      const before = await app.asked();
+      await app.answer("Keep");
+      await act();
+      await until(`"${want}" asked`, async () => (await app.asked()) > before, 10_000);
+      const asked = await app.js(`return window.__e2e.asked.slice(arguments[0])`, before);
+      if (asked.length !== 1 || !String(asked[0]).includes(want))
+        throw new Error(`asked ${JSON.stringify(asked)}, not once "${want}"`);
+    };
     await click(a, "toggle");
     await says("3 VODs", "a third Ctrl-clicked");
     await pickedAre({ [upper]: "1", [lower]: "2", [a]: "3" }, "a third Ctrl-clicked");
+    const trash = await app.js(
+      `return arguments[0].map((id) => document.querySelector('.list .vod[data-key="' + id + '"] .actions').lastElementChild.getAttribute("aria-label"))`,
+      [a, b, c, d],
+    );
+    if (trash.join() !== "Remove 3 VODs,Remove 3 VODs,Remove 3 VODs,Remove")
+      throw new Error(`with three of four picked, the rows' trash buttons say ${JSON.stringify(trash)}`);
+    await asksToRemove("Remove 3 VODs?", () =>
+      app.click(`.list .vod[data-key="${a}"] button[aria-label="Remove 3 VODs"]`),
+    );
+    await says("3 VODs", "Keep answered");
+    // The open one Ctrl-clicked out, then removed by its trash: it alone goes.
+    await click(c, "toggle");
+    await says("2 VODs", "the open one Ctrl-clicked out");
     await app.answer("Remove");
     await app.click(`.list .vod[data-key="${c}"] button[aria-label="Remove"]`);
     await until("its row gone", () => app.js(`return !document.querySelector(arguments[0])`, row(c)), MINUTE);
-    await says("2 VODs", "the open one removed by its own Remove");
+    await says("2 VODs", "the open one, not picked, removed by its own Remove");
     const left = await until(
       "the two left numbered 1 and 2",
       async () => {
@@ -671,6 +700,10 @@ export default {
     if (Object.keys(left).sort().join() !== [a, b].sort().join())
       throw new Error(`picked rows ${JSON.stringify(left)}, not ${a} and ${b}`);
     await ctx.checkpoint("library-picked");
+
+    // A right click on one of the two: Remove 2 VODs….
+    await asksToRemove("Remove 2 VODs?", () => app.rowMenu(b, "Remove 2 VODs…"));
+    await says("2 VODs", "Keep answered");
 
     // Remove… above the list: one ask, both go.
     const before = await app.asked();
@@ -724,7 +757,7 @@ export default {
     });
     const askedBefore = await app.asked();
     await app.key("Delete");
-    await until("the cut gone", async () => (await marks()) === 1, 10_000);
+    await until("the cut gone", async () => (await marks()) === 1, SAVED);
     const askedNow = await app.js(`return window.__e2e.asked.slice(arguments[0])`, askedBefore);
     if (askedNow.length) throw new Error(`Delete on the cut asked ${JSON.stringify(askedNow)}`);
     if (!(await app.invoke("list_vods")).some((v) => v.id === vod.id))
@@ -786,10 +819,10 @@ export default {
     const edit = await until(
       "the new edit",
       async () => (await app.invoke("list_edits")).find((e) => !editsBefore.has(e.id)),
-      15_000,
+      SAVED,
     );
     const pieces = async () => (await app.invoke("get_edit", { id: edit.id })).pieces.map((p) => Math.round(p.start));
-    await until("both in the edit, in the order picked", async () => (await pieces()).join() === "2,1", 15_000).catch(
+    await until("both in the edit, in the order picked", async () => (await pieces()).join() === "2,1", SAVED).catch(
       async (e) => {
         throw new Error(`${e.message}: the edit has ${JSON.stringify(await pieces())}`);
       },

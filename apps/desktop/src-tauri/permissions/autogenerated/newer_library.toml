@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-newer-library"
+description = "Enables the newer_library command without any pre-configured scope."
+commands.allow = ["newer_library"]
+
+[[permission]]
+identifier = "deny-newer-library"
+description = "Denies the newer_library command without any pre-configured scope."
+commands.deny = ["newer_library"]

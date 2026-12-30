@@ -1,6 +1,7 @@
 //! Deleting files the app made (clips' and renders'), where Windows won't
 //! while something has them open: those go later, and if the app quits
-//! first, at its next start (`keep_leftovers_in`).
+//! first, at its next start (`keep_leftovers_in`). So does a file a new one
+//! was replacing when the app was killed (`Replaced`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -24,6 +25,56 @@ impl Leftover {
     }
 }
 
+/// File `file` of clip (or edit) `clip`, listed while the library is told of
+/// the one that replaces it (`by`), until it's deleted (`clips::replacing`).
+/// One still listed at start is where the app was killed in between: it goes
+/// then only if the library has the one that was replacing it, as it was, or
+/// one that replaced that (`clips::let_go_replaced`). Any other the clip has
+/// came later, made perhaps by a version before 0.7.4, which knows nothing of
+/// these and may have given `file` itself to another app since. They're kept
+/// in a file of their own (`Paths::replaced`): such a version deletes whatever
+/// the leftovers' list names, and one entry it can't read loses it the list.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Replaced {
+    pub(crate) clip: i64,
+    /// Whether the names it was handed out by go with it: no other app may
+    /// have one (`clips::let_go_make`).
+    pub(crate) names: bool,
+    #[serde(rename = "replaced")]
+    file: Leftover,
+    /// The new file, whole as it's listed. An entry without it lets nothing go.
+    by: Option<Leftover>,
+}
+
+impl Replaced {
+    pub(crate) fn path(&self) -> &Path {
+        &self.file.path
+    }
+
+    /// Whether `now` is the file that was replacing it, unchanged, and not
+    /// left empty as a power cut may leave one; or replaced that one in turn,
+    /// as the entries listed after this one say (`later`).
+    pub(crate) fn is_by(&self, now: &Path, later: &[Replaced]) -> bool {
+        let is = |file: &Leftover| {
+            self.by.as_ref().is_some_and(|by| {
+                by.path.file_name() == file.path.file_name() && (by.size, by.modified) == (file.size, file.modified)
+            })
+        };
+        Leftover::of(now).is_some_and(|now| is(&now) && now.size > 0)
+            || later.iter().enumerate().any(|(i, next)| is(&next.file) && next.is_by(now, &later[i + 1..]))
+    }
+}
+
+/// An entry of either list as its store has it: the leftovers' may hold
+/// `Replaced` ones too, from builds before those had a file of their own.
+/// The two are told apart by their fields.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Kept {
+    Left(Leftover),
+    Replaced(Replaced),
+}
+
 /// Files that couldn't be deleted when they were to go: on Windows a file
 /// can't be while something has it open (a render or the player reading a
 /// clip's file, or a paste's copy of a cut clip's). Tried again as renders
@@ -34,28 +85,57 @@ impl Leftover {
 #[derive(Default)]
 pub(crate) struct Leftovers {
     store: Option<PathBuf>,
+    /// Where `replaced` is kept, as `list` is in `store`.
+    replaced_store: Option<PathBuf>,
     list: Vec<Leftover>,
+    replaced: Vec<Replaced>,
 }
 
 impl Leftovers {
     const fn new() -> Self {
-        Leftovers { store: None, list: Vec::new() }
+        Leftovers { store: None, replaced_store: None, list: Vec::new(), replaced: Vec::new() }
     }
 
-    /// Keeps the list in `store` from now: what it held (the files left when
-    /// the app last quit) is added and tried again. Only what it names in
-    /// `clips`, the one folder the app deletes in, on disk as well as by name
+    /// Keeps the list in `paths`' store from now: what it held (the files left
+    /// when the app last quit) is added and tried again. Only what it names in
+    /// the clips folder, the one the app deletes in, on disk as well as by name
     /// (`library::may_take`): the store is in the library's folder, and a
     /// library from elsewhere may bring one listing a file anywhere.
-    pub(crate) fn keep_in(&mut self, store: PathBuf, clips: &Path) {
-        let kept: Vec<Leftover> =
-            std::fs::read(&store).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        for left in kept.into_iter().filter(|l| vodscribe_core::library::may_take(&l.path, clips)) {
-            if !self.list.contains(&left) {
-                self.list.push(left);
+    pub(crate) fn keep_in(&mut self, paths: &vodscribe_core::Paths) {
+        let (store, replaced_store, clips) = (paths.leftovers(), paths.replaced(), paths.clips());
+        let read = |store: &Path| -> Vec<Kept> {
+            std::fs::read(store).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        };
+        let kept = read(&store).into_iter().chain(read(&replaced_store));
+        let ours = |path: &Path| vodscribe_core::library::may_take(path, &clips);
+        // By its name alone: the library may have moved since. One of the
+        // names a clip was handed out by is in the clip's own folder there.
+        let now = |path: &Path| {
+            let id = path.parent().and_then(|dir| dir.file_name()?.to_str()?.parse::<i64>().ok());
+            match (id, path.file_name()) {
+                (Some(id), Some(name)) => paths.clip_names(id).join(name),
+                _ => paths.clip_moved(path),
+            }
+        };
+        for kept in kept {
+            match kept {
+                Kept::Left(mut left) => {
+                    left.path = now(&left.path);
+                    if ours(&left.path) && !self.list.contains(&left) {
+                        self.list.push(left);
+                    }
+                }
+                Kept::Replaced(mut replaced) => {
+                    replaced.file.path = paths.clip_moved(replaced.path());
+                    if ours(replaced.path()) {
+                        // In both files, if the app was killed as it moved to its own.
+                        self.replaced.retain(|r| r.path() != replaced.path());
+                        self.replaced.push(replaced);
+                    }
+                }
             }
         }
-        self.store = Some(store);
+        (self.store, self.replaced_store) = (Some(store), Some(replaced_store));
         self.retry();
     }
 
@@ -70,11 +150,33 @@ impl Leftovers {
 
     /// `path` is being written anew: it isn't left to delete.
     pub(crate) fn writing(&mut self, path: &Path) {
-        let before = self.list.len();
+        let listed = |l: &Self| l.list.len() + l.replaced.len();
+        let before = listed(self);
         self.list.retain(|l| l.path != path);
-        if self.list.len() != before {
+        self.replaced.retain(|r| r.path() != path);
+        if listed(self) != before {
             self.save();
         }
+    }
+
+    /// `path`, a file of clip `clip`, is being replaced by `by` (`Replaced`).
+    fn replacing(&mut self, clip: i64, path: &Path, by: &Path, names: bool) {
+        if let (Some(file), by @ Some(_)) = (Leftover::of(path), Leftover::of(by)) {
+            self.replaced.retain(|r| r.path() != path);
+            self.replaced.push(Replaced { clip, names, file, by });
+            self.save();
+        }
+    }
+
+    /// `path` is no longer being replaced: it was, or it stays. Its entry stays
+    /// while the file it replaced is listed too (`Replacing::keep_listed`): it
+    /// says which came after (`Replaced::is_by`).
+    fn no_longer_replacing(&mut self, path: &Path) {
+        let after = |r: &Replaced| r.by.as_ref().is_some_and(|by| by.path.file_name() == path.file_name());
+        if !self.replaced.iter().any(after) {
+            self.replaced.retain(|r| r.path() != path);
+        }
+        self.save();
     }
 
     /// Deletes each file listed that is still the one listed; keeps those
@@ -93,21 +195,14 @@ impl Leftovers {
         self.save();
     }
 
-    /// Writes the list to its store (removed once it's empty), under a name
-    /// of its own first so a write cut short leaves the last one whole.
+    /// Writes each list to its store: those being replaced first, so one
+    /// the leftovers' store had is in its own before it leaves that one.
     fn save(&self) {
-        let Some(store) = &self.store else { return };
-        if self.list.is_empty() {
-            let _ = std::fs::remove_file(store);
-            return;
+        if let Some(store) = &self.replaced_store {
+            write_list(store, &self.replaced);
         }
-        let part = store.with_extension("json.part");
-        let written = serde_json::to_vec(&self.list)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| std::fs::write(&part, bytes))
-            .and_then(|()| std::fs::rename(&part, store));
-        if let Err(e) = written {
-            eprintln!("keeping the files left to delete in {}: {e}", store.display());
+        if let Some(store) = &self.store {
+            write_list(store, &self.list);
         }
     }
 
@@ -115,6 +210,23 @@ impl Leftovers {
     #[cfg(all(test, unix))]
     pub(crate) fn listed(&self) -> Vec<PathBuf> {
         self.list.iter().map(|l| l.path.clone()).collect()
+    }
+}
+
+/// Writes `list` to `store` (removed once it's empty), under a name of its
+/// own first so a write cut short leaves the last one whole.
+fn write_list<T: Serialize>(store: &Path, list: &[T]) {
+    if list.is_empty() {
+        let _ = std::fs::remove_file(store);
+        return;
+    }
+    let part = store.with_extension("json.part");
+    let written = serde_json::to_vec(list)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| vodscribe_core::fresh::write(&part, bytes))
+        .and_then(|()| std::fs::rename(&part, store));
+    if let Err(e) = written {
+        eprintln!("keeping the files left to delete in {}: {e}", store.display());
     }
 }
 
@@ -185,11 +297,66 @@ pub(crate) fn delete_leftovers() {
     with_leftovers(None, |l| l.retry());
 }
 
+/// A file listed as being replaced (`replacing`) till this is dropped, or
+/// till the next start (`keep_listed`).
+pub(crate) struct Replacing(PathBuf);
+
+impl Replacing {
+    /// The file stays for now, its new one not on the disk yet: still listed,
+    /// so the next start lets go of it (`clips::let_go_replaced`).
+    pub(crate) fn keep_listed(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for Replacing {
+    fn drop(&mut self) {
+        with_leftovers(Some(&self.0), |l| l.no_longer_replacing(&self.0));
+    }
+}
+
+/// Lists `path`, a file of clip `clip`, as being replaced by `by`, whole by
+/// now, before the library is told of it (`Replaced`; `names`: with the names
+/// it was handed out by), till what this gives is dropped: the app killed
+/// meanwhile, the next start sees to it.
+pub(crate) fn replacing(clip: i64, path: &Path, by: &Path, names: bool) -> Replacing {
+    with_leftovers(Some(path), |l| l.replacing(clip, path, by, names));
+    Replacing(path.to_path_buf())
+}
+
+/// At start, after `keep_leftovers_in`: whether any file was being replaced
+/// when the app last stopped, for `settle_replaced`.
+pub(crate) fn any_replaced(paths: &vodscribe_core::Paths) -> bool {
+    with_leftovers(Some(&paths.clips()), |l| !l.replaced.is_empty())
+}
+
+/// At start, after `keep_leftovers_in`: `settle` is given each file that was
+/// being replaced when the app was killed, if it's still the file listed, with
+/// the entries listed after it (`Replaced::is_by`), and says whether it's done
+/// with it. If it isn't with one, all stay listed for the next start: those
+/// listed after it say what came after it.
+pub(crate) fn settle_replaced(paths: &vodscribe_core::Paths, settle: impl Fn(&Replaced, &[Replaced]) -> bool) {
+    let replaced = with_leftovers(Some(&paths.clips()), |l| l.replaced.clone());
+    let mut done = true;
+    for (i, file) in replaced.iter().enumerate() {
+        if Leftover::of(file.path()).as_ref() == Some(&file.file) {
+            done &= settle(file, &replaced[i + 1..]);
+        }
+    }
+    // Only now, so a start killed meanwhile leaves them for the next.
+    if done && !replaced.is_empty() {
+        with_leftovers(Some(&paths.clips()), |l| {
+            l.replaced.clear();
+            l.save();
+        });
+    }
+}
+
 /// At start: the leftovers are kept in the library's folder (`paths`) from
 /// now, and those the app last quit with are tried again (`Leftovers::keep_in`).
 #[cfg(not(test))]
 pub(crate) fn keep_leftovers_in(paths: &vodscribe_core::Paths) {
-    with_leftovers(None, |l| l.keep_in(paths.leftovers(), &paths.clips()));
+    with_leftovers(None, |l| l.keep_in(paths));
 }
 
 /// At a test app's start (`keep_leftovers_in`): its library's list begins
@@ -203,7 +370,7 @@ pub(crate) fn keep_leftovers_in(paths: &vodscribe_core::Paths) {
     }
     lists.retain(|l| l.store.as_ref() != Some(&store));
     let mut list = Leftovers::new();
-    list.keep_in(store, &paths.clips());
+    list.keep_in(paths);
     lists.push(list);
 }
 
@@ -213,25 +380,59 @@ pub(crate) fn forget_leftovers(store: &Path) {
     LEFTOVERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|l| l.store.as_deref() != Some(store));
 }
 
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
+/// The gates a file being replaced waits at (`holds_replaced`), each with the
+/// clips folder it's for: the tests run at once, in one process.
+#[cfg(test)]
+static HELD: Mutex<Vec<(PathBuf, vodscribe_core::testkit::Gate)>> = Mutex::new(Vec::new());
 
-    /// On Windows a file another program has open can't be deleted: it goes
-    /// once that program lets go.
-    #[test]
-    fn a_file_in_use_goes_once_let_go() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let path = std::env::temp_dir().join(format!("vodscribe-in-use-{}.mp4", std::process::id()));
-        std::fs::write(&path, b"video").unwrap();
-        // Shared for reading only, as ffmpeg opens what it reads.
-        let reader = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
-        delete_file(&path);
-        assert!(path.exists(), "still open");
-        delete_leftovers();
-        assert!(path.exists(), "still open");
-        drop(reader);
-        delete_leftovers();
-        assert!(!path.exists(), "gone once let go");
+/// The next file replaced in `paths`' clips folder (`clips::let_go_make`)
+/// waits at `gate` before it's deleted, the new one recorded and the library
+/// held: nothing that takes the library can run till the gate opens.
+#[cfg(test)]
+pub(crate) fn holds_replaced(paths: &vodscribe_core::Paths, gate: &vodscribe_core::testkit::Gate) {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).push((paths.clips(), gate.clone()));
+}
+
+/// `old`, a file replaced, is about to be deleted: it waits there if its
+/// test holds it (`holds_replaced`).
+#[cfg(test)]
+pub(crate) fn replaced_held(old: &Path) {
+    let gate = {
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        held.iter().position(|(dir, _)| old.starts_with(dir)).map(|i| held.remove(i).1)
+    };
+    if let Some(gate) = gate {
+        gate.wait();
     }
 }
+
+/// The library at `paths` as it is on disk this moment, copied into `to`:
+/// what the next start finds had the app been killed now. (Its database,
+/// its clips folder and the lists of files left to delete and being
+/// replaced, with their times; no other file of it.) The lists are copied as
+/// they are, so they name the files where the library was: it has moved.
+#[cfg(test)]
+pub(crate) fn copy_as_killed(paths: &vodscribe_core::Paths, to: &vodscribe_core::Paths) {
+    fn copy(from: &Path, to: &Path) {
+        if from.is_dir() {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap().flatten() {
+                copy(&entry.path(), &to.join(entry.file_name()));
+            }
+        } else if from.is_file() {
+            std::fs::copy(from, to).unwrap();
+            let modified = std::fs::metadata(from).unwrap().modified().unwrap();
+            std::fs::File::options().write(true).open(to).unwrap().set_modified(modified).unwrap();
+        }
+    }
+    to.ensure().unwrap();
+    let wal = |db: PathBuf| db.with_extension("sqlite-wal");
+    copy(&paths.db(), &to.db());
+    copy(&wal(paths.db()), &wal(to.db()));
+    copy(&paths.clips(), &to.clips());
+    copy(&paths.leftovers(), &to.leftovers());
+    copy(&paths.replaced(), &to.replaced());
+}
+
+#[cfg(test)]
+mod tests;

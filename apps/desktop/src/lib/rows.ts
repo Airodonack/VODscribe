@@ -8,7 +8,7 @@
 // transcribed, and in a stretch of more than a minute without speech, so the
 // minimap can scroll through it minute by minute rather than past one row of it.
 
-import type { Line } from "./api";
+import type { ChatWindow, Line } from "./api";
 import type { Gap } from "./stretches";
 
 /** Where a row with nothing after it ends. */
@@ -111,6 +111,24 @@ export function buildRows(lines: Line[], duration: number, withChat: boolean, ga
   return [...out, ...tail];
 }
 
+/** Whether `window`, a row's chat, shows it as far as moment `time`: not yet
+ *  come, or cut short before it (its first messages of more), it doesn't. */
+export function shownTo(window: ChatWindow | undefined, time: number): boolean {
+  if (!window) return false;
+  return window.messages.length >= window.total || (window.messages.at(-1)?.time ?? -Infinity) > time;
+}
+
+/** Which of `rows` row `was` of the rows before them is: itself, or the same
+ *  line, part or minute ending elsewhere now (chat shown or hidden, a line
+ *  more after it); -1 if it's gone. `at` is where it was, looked at first. */
+export function rowAgain(rows: Row[], was: Row, at = -1): number {
+  if (rows[at]?.key === was.key) return at;
+  const same = rows.findIndex((row) => row.key === was.key);
+  if (same >= 0) return same;
+  const what = (row: Row) => row.key.slice(0, row.key.lastIndexOf(" to "));
+  return rows.findIndex((row) => what(row) === what(was));
+}
+
 /**
  * The time `lines[first]` to `lines[last]` (either way round) take: from the
  * first one's start to the last one's end, or where the next line starts if
@@ -147,7 +165,8 @@ export function linesFrom(lines: Line[], a: number, b: number): [number, number]
 export const HEAD_HEIGHT = 44;
 
 /** The index of the line in `lines` (in time order, at least one) that starts
- *  nearest `time`; of anything else with a start, likewise (rows with a line or a gap). */
+ *  nearest `time`, the first of those that start together; of anything else
+ *  with a start, likewise (rows with a line or a gap). */
 export function nearestLine(lines: { start: number }[], time: number): number {
   let lo = 0;
   let hi = lines.length - 1;
@@ -159,7 +178,9 @@ export function nearestLine(lines: { start: number }[], time: number): number {
   }
   // ...or the one after it, if that starts nearer.
   const next = lines[lo + 1];
-  return next && next.start - time < Math.abs(time - lines[lo].start) ? lo + 1 : lo;
+  let at = next && next.start - time < Math.abs(time - lines[lo].start) ? lo + 1 : lo;
+  while (at > 0 && lines[at - 1].start === lines[at].start) at--;
+  return at;
 }
 
 /** About how many chat messages a row from `from` to `to` holds, from a
@@ -180,3 +201,6 @@ export function messagesIn(histogram: number[], duration: number, from: number, 
 export const CHAT_BINS = 1000;
 /** A row shows this many messages at first, so a burst of chat doesn't push the transcript apart. */
 export const CHAT_SHOWN = 8;
+
+/** Where whether the chat column shows is kept (stored.ts): "false" while it's hidden. */
+export const CHAT_OPEN = "vodscribe.chatOpen";

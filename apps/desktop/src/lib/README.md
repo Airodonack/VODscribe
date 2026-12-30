@@ -2,7 +2,9 @@
 
 Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The website builds the same files with stand-ins for the shell.
 
-- `*.test.mjs`: unit tests of the module of the same name, run with `node --test`; `modules.test.mjs` checks that no two module names differ only in case.
+- `*.test.mjs`: unit tests of the module of the same name, or of what the file says at its top, run with `node --test`; `modules.test.mjs` checks that no two module names differ only in case.
+- `shellFake.mjs`: loads the stores (`.svelte.ts`) under node with Tauri's `invoke` and `listen` faked, for the tests that go through them.
+- `componentText.mjs`: renders a component as text under node with everything it imports faked, for the tests of what the page says by its state (`words.test.mjs`).
 - [`logos`](logos): the emote providers' logos.
 
 ## The window
@@ -14,13 +16,16 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `shortMode.svelte.ts`: a short window shows the player alone.
 - `EdgeStrip.svelte`: a side column's edge, which hides and shows it.
 - `LibraryProblem.svelte`: the recovery screen when the library won't open.
+- `NewerLibrary.svelte`: the screen for a library that needs a newer version, which this one doesn't open.
 - `Setup.svelte`: first-run setup.
 - `UpdateBanner.svelte`: the note that a newer version is out.
 - `updates.svelte.ts`: checks for updates and installs one when asked.
 - `theme.svelte.ts`: light, dark or the system's colours.
+- `pixelRatio.svelte.ts`: the scale of the screen the window is on, for what draws in its pixels.
 - `platform.ts`: this computer's OS.
 - `demo.ts`: what the website's demo turns off; nothing in the app.
 - `links.ts`: the website's addresses and the source's.
+- `openLink.ts`: opens a link in the browser, and says so when it can't.
 
 ## Library
 
@@ -29,10 +34,11 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `EditRow.svelte`: an edit's row, which takes dropped clips.
 - `Thumb.svelte`: a VOD's local thumbnail.
 - `ChannelDisc.svelte`: the streamer's picture beside the channel's name.
-- `adder.svelte.ts`: adds pasted links and dropped or picked files, one after another.
+- `adder.svelte.ts`: adds pasted links and dropped or picked files, one after another, and at the next start those a quit left waiting.
 - `actions.ts`: what can be done with a VOD or an edit, wherever it shows.
 - `refresh.svelte.ts`: a site's VOD's Refresh details, which asks its site and the file host again.
-- `removal.svelte.ts`: removing a VOD.
+- `removal.svelte.ts`: removing a VOD, and deleting its downloaded video.
+- `removeWords.ts`: what's asked before VODs are removed and edits deleted.
 - `reorder.svelte.ts`: drag to reorder a list, with Alt+↑ and Alt+↓.
 - `readAhead.ts`: reads a VOD before it's opened, so it opens at once.
 - `kept.ts`: what's been read of recent VODs, kept for the session.
@@ -59,14 +65,20 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `embed.ts`: drives YouTube's and Twitch's players over postMessage, and plays Kick's stream.
 - `settle.ts`: a site player's play or pause, passed on once it settles.
 - `heldMute.ts`: a mute set before Twitch's player takes one, held till it does.
+- `heldPlay.ts`: on a Mac, a Play held till Twitch's player has loaded.
 - `startWatch.ts`: whether Twitch's player refused to start on Play.
+- `starting.ts`: what a site's player was asked before it started, against what it says of itself as it loads.
 - `drivePlayer.svelte.ts`: the loop that reads a player every frame.
 - `playerReading.svelte.ts`: what a player's controls show.
 - `playerClock.ts`: a player's position, run on between reports.
+- `ffmpeg.svelte.ts`: VODscribe's own ffmpeg as it downloads, for a site's video on a computer whose ffmpeg is too old.
 - `playerPrefs.svelte.ts`: the volume, speed and captions every player shares.
 - `playerKeys.ts`: the keys both players share, and their legend.
 - `mediaSeek.ts`: seeks that land on WebKitGTK.
 - `media.ts`: the arithmetic of captions, waveforms, frame steps and cuts.
+- `captions.svelte.ts`: each VOD's captions, read once for all its players.
+- `editCaptions.svelte.ts`: the open edit's captions.
+- `editWaveform.svelte.ts`: the open edit's waveform.
 - `hold.svelte.ts`: a bar button right-clicked or held opens its menu.
 - `TranscribeFrom.svelte`: the Transcribe menu.
 - `Shortcuts.svelte`: a player's keyboard legend.
@@ -107,23 +119,26 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `copyPaste.ts`: Ctrl+C, Ctrl+X and Ctrl+V.
 - `clipboardText.ts`: the text a copy puts on the system's clipboard.
 - `undo.ts`: undo and redo.
-- `writes.ts`: changes sent and not answered yet.
+- `writes.ts`: changes sent and not answered yet, and what waits its turn after them.
 
 ## Transcript, chat and search
 
 - `Transcript.svelte`: the transcript with its chat, or an edit's.
-- `TranscriptHead.svelte`: the switch between transcript and chapters on a narrow window.
+- `TranscriptHead.svelte`: its header: how far it is, the Chat and Timeline buttons, and on a narrow window the switch between transcript and chapters.
 - `rows.ts`: the transcript's rows, each line with its chat.
 - `transcriptGroups.ts`: a speaker's lines grouped under one head.
+- `transcriptReads.ts`: the transcript read whole or by range, one read at a time.
 - `pinned.ts`: headings pinned at the top while their lines show.
+- `tabToView.ts`: Tab from the transcript's header to the first line in view.
 - `follow.ts`: the transcript following the playhead.
+- `glide.ts`: its view gliding there, and what would end the glide.
 - `ChatMessage.svelte`: one chat message.
 - `chatParts.ts`: a chat message's text and emotes.
 - `Emote.svelte`: one emote image.
 - `EmoteProviders.svelte`: the 7TV, BetterTTV and FrankerFaceZ switches.
 - `marks.svelte.ts`: what the transcript marks in chat.
-- `Results.svelte`: search results, speech and chat side by side.
-- `SearchFilter.svelte`: whether a search looks through speech, chat or both.
+- `Results.svelte`, `results.ts`: search results, speech and chat side by side.
+- `SearchFilter.svelte`: the search's From filter: speech, chat or both, whose lines, how near and in which VOD.
 - `SearchGrouping.svelte`, `queryChips.ts`: how the search was read, as chips.
 - `textFocus.ts`: text fields and the timeline's keys taking turns.
 
@@ -145,6 +160,9 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 ## Settings and small parts
 
 - `Settings.svelte`: Settings, a section at a time.
+- `DeleteAll.svelte`, `deleteAll.ts`: Settings' Delete all VODscribe data, and what it lists.
+- `DeleteOutcome.svelte`: what's said after, where something is left.
+- `attempt.svelte.ts`: something a button asks for that can fail, and why it did, for Settings to say beside it.
 - `settingsWindow.svelte.ts`: whether Settings is open, and at which section.
 - `codecs.ts`: the clip formats Settings offers, greyed out where ffmpeg can't make them.
 - `appSettings.svelte.ts`: the settings, loaded once and saved whole.
@@ -152,12 +170,16 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `keymap.ts`: every keyboard control and its default keys.
 - `keys.svelte.ts`: the keys in force, with the user's own over the defaults.
 - `stored.ts`: small choices kept in the data folder.
+- `uncaught.ts`: what nothing on the page catches, to the app's log.
 - `DownloadStep.svelte`: a download's current step.
 - `Modal.svelte`: a window over the app.
 - `Popover.svelte`: a panel opened from a button, or at the pointer.
+- `panelFocus.ts`: the focus given to a panel a key opened, and given back.
 - `swallowClick.ts`: the press that closed a menu, kept from the page.
+- `middleClick.ts`: a middle click on a link opens it as a click does.
 - `portal.ts`: moves an element to the end of `<body>`.
-- `Menu.svelte`: a menu's choice.
+- `overPage.ts`: which open window or panel has Escape and Tab.
+- `Menu.svelte`: a menu, opened from a button or at the pointer.
 - `Tip.svelte`: a tooltip.
 - `Toast.svelte`, `toasts.svelte.ts`: short messages at the bottom of the window.
 - `ask.ts`: asks before something that can't be undone.

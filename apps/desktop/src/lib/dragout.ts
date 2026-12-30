@@ -57,12 +57,14 @@ import { DRAG_SLOP, holds } from "./pressToDrag";
 export const HOLD_MS = 250;
 const FLY_MS = 150;
 
-/** The files of the clips being dragged out, so the library doesn't add
- *  them if they're dropped back on the window (Library.svelte). */
-let outgoing: string[] = [];
+/** The files of the clips being dragged out, and the folder of the names
+ *  each is handed out by, so the library doesn't add them if they're
+ *  dropped back on the window (Library.svelte). */
+let outgoing: { file: string; names: string }[] = [];
 
-/** While a clip's file is being dragged out (until the system's drag is
- *  over): brought back over the window, it isn't something dropped in to add. */
+/** While a clip's file is being dragged out (until it's let go on another
+ *  app, or the system's drag is over): brought back over the window, it isn't
+ *  something dropped in to add. */
 let out = false;
 /** The number the last drag of clips out was given; `numbered`, the last
  *  given any drag out (an edit's too), so each hears its own end. */
@@ -75,15 +77,21 @@ const handing = new Map<number, number>();
 export const draggingOut = () => out;
 
 /** Whether `paths` are just the clips being dragged out: their files, or
- *  the names they're handed out by, in a folder beside each file named by
- *  its clip's id (`Paths::clip_names`): `clips/7/` for `clips/7.mp4` and for
- *  its later makes, `clips/7-1.mp4` (`Paths::clip_make`). */
+ *  the names they're handed out by. */
 export function isOutgoing(paths: string[]): boolean {
-  const named = (p: string, file: string) => {
-    const folder = file.replace(/([/\\]\d+)-\d+(\.[^./\\]*)$/, "$1$2").replace(/\.[^./\\]*$/, "");
-    return p.startsWith(folder + "/") || p.startsWith(folder + "\\");
-  };
-  return outgoing.length > 0 && paths.length > 0 && paths.every((p) => outgoing.some((f) => p === f || named(p, f)));
+  const named = (p: string, names: string) => p.startsWith(names + "/") || p.startsWith(names + "\\");
+  return (
+    outgoing.length > 0 &&
+    paths.length > 0 &&
+    paths.every((p) => outgoing.some((o) => p === o.file || named(p, o.names)))
+  );
+}
+
+/** The folder clip `id`'s file `file` is handed out by its names in: beside
+ *  the file, named by the clip's id (`Paths::clip_names`), whichever make
+ *  the file is. */
+function namesOf(file: string, id: number): string {
+  return file.slice(0, Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")) + 1) + id;
 }
 
 /** Whether the system's drag can begin before the files are made (the app
@@ -92,7 +100,7 @@ const beforeMade = () => api.dragBeforeMade().catch(() => false);
 
 /** Forgets `clip` if it was made only to be dragged out (no pill in the clip
  *  bar): its making stopped, and its file deleted unless it was handed out. */
-function forgetHidden(clip: Clip | null | undefined) {
+export function forgetHidden(clip: Clip | null | undefined) {
   // As it is now: kept in the clip bar meanwhile (C, or a drop there), or
   // in a drag out still being handed over (`handing`), it stays.
   const now = clip && (clips.list.find((c) => c.id === clip.id) ?? clip);
@@ -107,10 +115,11 @@ function keepHidden(clip: Clip) {
 }
 
 /** What's said when `count` clips were let go on an app that takes only
- *  files already made (`receiver`, if its name is known) before theirs were. */
-export function finishedOnly(receiver: string | null, count: number): string {
+ *  files already made (`receiver`, if its name is known) before theirs were;
+ *  `bar`, the clip bar they're in: a piece's of the open edit isn't the one shown. */
+export function finishedOnly(receiver: string | null, count: number, bar = "the clip bar"): string {
   const making = count > 1 ? "The clips are being made; drag them" : "The clip is being made; drag it";
-  return `${receiver || "That app"} takes finished files only. ${making} from the clip bar when ${count > 1 ? "they're" : "it's"} ready.`;
+  return `${receiver || "That app"} takes finished files only. ${making} from ${bar} when ${count > 1 ? "they're" : "it's"} ready.`;
 }
 
 /** What's said when `count` clips pulled out of the window are downloaded
@@ -144,7 +153,9 @@ async function dragOut(
   vodId?: number,
 ): Promise<boolean> {
   if (!list.length || list.some((c) => c.status === "error")) return false;
-  outgoing = list.filter((c) => c.status === "ready" && c.file_path).map((c) => c.file_path!);
+  outgoing = list
+    .filter((c) => c.status === "ready" && c.file_path)
+    .map((c) => ({ file: c.file_path!, names: namesOf(c.file_path!, c.id) }));
   out = true;
   // Over a moment after the system says so (events about the drag can come
   // just after), unless another's begun. The system says so only once the
@@ -155,6 +166,7 @@ async function dragOut(
   const mine = (drags = ++numbered);
   const own = back;
   let stop: (() => void) | undefined;
+  let stopLetGo: (() => void) | undefined;
   let stopMaking: (() => void) | undefined;
   // What's said of it while it's still being made (`making`), till it's over.
   let told: number | undefined;
@@ -168,6 +180,7 @@ async function dragOut(
       else handing.delete(c.id);
     }
     stop?.();
+    stopLetGo?.();
     stopMaking?.();
     if (told !== undefined) toast.drop(told);
     if (end?.failed) clips.error = `Couldn't make the clip: ${end.failed}`;
@@ -183,17 +196,14 @@ async function dragOut(
     // Let go on an app that takes only files already made, before they were:
     // said, and they're kept in the clip bar, to drag again once made.
     else if (end?.finished_only) {
-      toast.showUnlessUp(finishedOnly(end.receiver, list.length));
+      const shown = vodId === undefined || vodId === clips.vodId;
+      toast.showUnlessUp(finishedOnly(end.receiver, list.length, shown ? undefined : "its VOD's clip bar"));
       list.forEach(keepHidden);
     }
     // Made only for this: forgotten (the file stays, if it was handed out);
     // unless it was brought back and dropped on the clip bar, which keeps it.
     else if (!own?.kept) list.forEach(forgetHidden);
-    // (A later one, on screen now, can still be brought back over the window.)
-    if (back === own) {
-      back = null;
-      backLeft();
-    }
+    noWayBack(own);
     setTimeout(() => {
       if (mine !== drags) return;
       out = false;
@@ -201,6 +211,7 @@ async function dragOut(
     }, 1000);
   };
   stop = await events.dragEnded(over).catch(() => undefined);
+  stopLetGo = await letGoElsewhere(mine, own);
   // Let go on another app before they're all made: said once.
   stopMaking = await events
     .dragMaking((made) => {
@@ -212,6 +223,7 @@ async function dragOut(
   // never end. Nothing begun; undone as if never asked.
   if (!held()) {
     stop?.();
+    stopLetGo?.();
     stopMaking?.();
     backLeft();
     if (mine === drags) out = false;
@@ -234,6 +246,33 @@ async function dragOut(
   // `start_drag`, said by the result, not an error): a drag that never was.
   if (!began) over();
   return true;
+}
+
+/** A drag out can't be brought back over the window any more, as `own` was
+ *  to (`back`). Not a later one's, on screen now. One with none lit nothing
+ *  up: what's carried by its end, which can be minutes after it was let go,
+ *  is something else. */
+function noWayBack(own: typeof back) {
+  if (!own || back !== own) return;
+  back = null;
+  backLeft();
+}
+
+/**
+ * Once drag `mine` is let go on another app, it can't come back over the
+ * window as `own`, and files dropped there are others', to add: its clips may
+ * be minutes being made or copied yet, and "drag-ended" comes only then.
+ * Unless another drag has begun since, whose window it is. Gives what stops
+ * listening for it.
+ */
+function letGoElsewhere(mine: number, own: typeof back): Promise<(() => void) | undefined> {
+  return events
+    .dragLetGo((drag) => {
+      if (drag !== mine || mine !== drags) return;
+      out = false;
+      noWayBack(own);
+    })
+    .catch(() => undefined);
 }
 
 /** The format clip (or edit) `clip`'s file is in, by its extension. */
@@ -327,9 +366,10 @@ export function madeAsWanted(
 async function remade(clip: Clip, vodId?: number): Promise<Clip | null> {
   await settings.load();
   if (clip.status !== "ready" || madeAsWanted(clip, settings.value ?? { clip_format: "mp4" })) return clip;
-  // An edit's clip can hold several pieces, and a range is only its first
-  // one's: rendered again as it is, as one opened in the editor is.
-  if (vodId === undefined) {
+  // An edit's clip can hold several pieces, as can a VOD's changed in the
+  // editor, and a range is only the first one's: rendered again as it is, as
+  // one opened in the editor is.
+  if (vodId === undefined || clip.plain === false) {
     await edits.render(clip.id);
     return { ...clip, status: "cutting", file_path: null };
   }
@@ -406,6 +446,9 @@ export function rectOf(start: number, end: number): DOMRect | null {
 
 const PICTURE_WIDTH = 160;
 const WAVE_HEIGHT = 28;
+/** How long the system's drag waits for a stretch's waveform (ms): one not
+ *  read from its file yet can take minutes. */
+const WAVE_WITHIN = 300;
 
 /** A picture of the stretch: its first frame (or the VOD's thumbnail), as a URL; null if there's none.
  *  `own` if it's made here, to be revoked when done (a thumbnail's is shared, api.ts). */
@@ -451,8 +494,8 @@ interface Look {
  * A carry's ghost card: `look`'s first frame over its waveform, with
  * `caption` under them if given (a card behind another has none). Its
  * picture and waveform come in as they're read; `image` resolves once both
- * have (the picture, or null if there's none), and `done` lets go of what
- * was made for it.
+ * have, or the waveform's late (the picture, or null if there's none), and
+ * `done` lets go of what was made for it.
  */
 function card(look: Promise<Look | null>, caption?: string) {
   const el = document.createElement("div");
@@ -474,6 +517,7 @@ function card(look: Promise<Look | null>, caption?: string) {
     const levels = l.levels ?? (await api.peaks(l.vod.id).catch(() => new Uint8Array()));
     if (levels.length) drawWave(wave, levels, l.start, l.end);
   });
+  const late = look.then(() => new Promise((r) => setTimeout(r, WAVE_WITHIN)));
   let own: string | null = null;
   let gone = false;
   const picture = look
@@ -496,7 +540,7 @@ function card(look: Promise<Look | null>, caption?: string) {
   return {
     el,
     wave,
-    image: Promise.all([picture, drawn]).then(([img]) => img),
+    image: Promise.all([picture, Promise.race([drawn, late])]).then(([img]) => img),
     done() {
       gone = true;
       if (own) URL.revokeObjectURL(own);
@@ -672,8 +716,8 @@ interface Payload {
   /** Says what's carried (`clips.carrying`, the stretch; `clips.carried`, how many). */
   lift: () => void;
   /** Puts it on `target`, a place that takes something of it (`takerAt`); true
-   *  if it saw to the clips `made` for a drag out itself (a VOD's clip bar
-   *  shows them; an edit's forgets them first), else they're forgotten. */
+   *  if it keeps the clips `made` for a drag out (the clip bar of the VOD or
+   *  the edit they're of shows them), else they're forgotten. */
   put: (target: Target, made: Promise<Clip[]> | null) => boolean;
   /** Makes the clips whose files go out past the window's edge (not in the
    *  clip bar: only for the drag); with none, the carry ends there. */
@@ -730,7 +774,7 @@ function carryWith(p: Payload): Promise<void> {
   const ghost = p.ghost.el;
   const place = showGhost(ghost, p.from, p.x, p.y);
   p.lift();
-  document.body.classList.add("timeline-drag");
+  document.body.classList.add("carrying");
   // Text the press began selecting (a pill's name) isn't carried along.
   window.getSelection()?.removeAllRanges();
 
@@ -752,7 +796,7 @@ function carryWith(p: Payload): Promise<void> {
       clips.carrying = null;
       clips.carried = 0;
       showTarget(NOWHERE);
-      document.body.classList.remove("timeline-drag");
+      document.body.classList.remove("carrying");
       ghost.remove();
       for (const c of [p.ghost.front, ...p.ghost.behind]) c.done();
       resolve();
@@ -787,7 +831,7 @@ function carryWith(p: Payload): Promise<void> {
     const onUp = (e: PointerEvent) => {
       down = false;
       if (leaving) return;
-      // A drop on a VOD's clip bar keeps the clips made ahead (the same
+      // A drop on their clip bar keeps the clips made ahead (the same
       // stretches): waited for, then shown. Anywhere else they go, as in finish.
       const ahead = early;
       early = null;
@@ -884,12 +928,13 @@ export function carry({
   highlight,
   home,
 }: Carry): Promise<void> {
-  // A stretch of the VOD shown is made a clip through its clip bar, as its
-  // footage (a clip's pill, as that clip); another's (an edit's piece)
-  // directly, as a clip that plays just the piece.
+  // A clip's pill is that clip, by its id: another can be of the same
+  // stretch. A stretch of the VOD shown is made a clip through its clip bar,
+  // as its footage; another's (an edit's piece) directly, as a clip that
+  // plays just the piece.
   const make = async (shown: boolean): Promise<Clip | null> => {
-    if (vod.id === clips.vodId)
-      return clip !== undefined ? exportStretch(start, end, shown) : pullStretch(start, end, shown);
+    if (clip !== undefined) return clips.of({ kind: "vod", id: vod.id }, clip);
+    if (vod.id === clips.vodId) return pullStretch(start, end, shown);
     return api.addPieceClip(vod.id, start, end, shown).catch((e) => {
       clips.error = String(e);
       return null;
@@ -1059,16 +1104,11 @@ export function carrySet(set: CarrySet): Promise<void> {
       else if (target.edit !== null) edits.put(target.edit, items, false);
       else if (target.timeline && edits.openId !== null) edits.put(edits.openId, items, false, target.timeline.index);
       else if (target.bar && clips.doc?.kind === "edit") {
+        // The clips made for a drag out are of the same stretches of this
+        // edit, so they're the ones put on its clip bar (core edits.rs
+        // `Db::put`): those made ahead waited for first, so they're not made twice.
         const id = clips.doc.id;
-        if (!made) {
-          edits.put(id, items, true);
-          return false;
-        }
-        // The clips made ahead for a drag out are of the same stretches of
-        // this edit: they go first, so the ones put on its clip bar are new.
-        void made
-          .then((list) => Promise.all(list.filter((c) => !c.shown).map((c) => api.deleteClip(c.id).catch(() => {}))))
-          .then(() => edits.put(id, items, true));
+        void (made ?? Promise.resolve([])).then(() => edits.put(id, items, true));
         return true;
       } else if (target.bar) {
         // On a VOD's clip bar, the clips made for a drag out are the ones

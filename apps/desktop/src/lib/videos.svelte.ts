@@ -3,8 +3,12 @@
 // which failed. Their rows show it (VodRow.svelte).
 
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { api, events } from "./api";
+import { api, events, type VideosLeft } from "./api";
 import { DEMO } from "./demo";
+
+/** Why a download failed, as the page says it: after "Couldn't download the video: ", which says already what the
+ *  app does of a reason it has no words of its own for (crates/core fetch.rs `clean_error`), and before what to do. */
+const why = (error: string) => error.replace(/^Couldn't get this video: /, "").replace(/[^.!?…]$/, "$&.");
 
 class VideoDownloads {
   /** How far each download is, 0..1 (0 while waiting its turn). */
@@ -30,7 +34,7 @@ class VideoDownloads {
       else this.progress.set(id, progress);
       if (progress === null || streamed) this.playsOnceIn.delete(id);
       else this.playsOnceIn.add(id);
-      if (error) this.errors.set(id, error);
+      if (error) this.errors.set(id, why(error));
     });
     api.videoDownloads().then(
       (ids) => ids.forEach((id) => heard.has(id) || this.progress.has(id) || this.progress.set(id, 0)),
@@ -46,7 +50,7 @@ class VideoDownloads {
       await api.keepVideo(id, height);
     } catch (e) {
       this.progress.delete(id);
-      this.errors.set(id, String(e));
+      this.errors.set(id, why(String(e)));
     }
   }
 
@@ -56,3 +60,23 @@ class VideoDownloads {
 }
 
 export const videoDownloads = new VideoDownloads();
+
+/** What Settings says of the videos Delete all downloaded videos left, if any. */
+export function videosLeft({ stopping, coming, unkept }: VideosLeft): string | null {
+  const notes: string[] = [];
+  if (stopping)
+    notes.push(
+      `${stopping} kept: ${stopping === 1 ? "its transcription is" : "their transcriptions are"} still stopping. Try again in a moment.`,
+    );
+  if (unkept)
+    notes.push(
+      `${unkept} kept: what your edits use of ${unkept === 1 ? "it" : "them"} couldn't be kept (a full disk, say, or one that isn't connected). Try again later.`,
+    );
+  if (coming)
+    notes.push(
+      coming === 1
+        ? "1 is still to come: transcribing its VOD downloads it."
+        : `${coming} are still to come: transcribing their VODs downloads them.`,
+    );
+  return notes.join(" ") || null;
+}

@@ -1,15 +1,20 @@
-use std::fs;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::tools::{self, YtDlp};
 use crate::{kick, playable};
+
+mod pieces;
+mod section;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct VodInfo {
@@ -43,6 +48,11 @@ pub struct VodInfo {
 
 fn platform_of(extractor_key: &str) -> String {
     let key = extractor_key.to_lowercase();
+    // Other sites, whose names only start as Kick's and YouTube's do: their
+    // videos are kept to play here, as any other site's.
+    if ["kicker", "kickstarter", "youtubewebarchive"].contains(&key.as_str()) {
+        return key;
+    }
     for p in ["youtube", "twitch", "kick"] {
         if key.starts_with(p) {
             return p.to_string();
@@ -51,13 +61,17 @@ fn platform_of(extractor_key: &str) -> String {
     key
 }
 
+/// What a stream still running is answered with, whether yt-dlp or Kick
+/// (`kick::finished`) says it is.
+pub(crate) const STILL_LIVE: &str = "That stream is still live. Add it once the VOD is available.";
+
 pub fn parse_info(json: &Value) -> Result<VodInfo> {
     let s = |k: &str| json.get(k).and_then(Value::as_str).map(str::to_string);
     if s("_type").as_deref() == Some("playlist") {
         bail!("That's a playlist or channel link. Paste a link to a single VOD.");
     }
     if json.get("is_live").and_then(Value::as_bool) == Some(true) {
-        bail!("That stream is still live. Add it once the VOD is available.");
+        bail!(STILL_LIVE);
     }
     // Digits only: slicing at byte positions would panic inside a multi-byte character.
     let published = s("upload_date")
@@ -113,30 +127,69 @@ pub fn channel_page(page: &str, vod_url: &str) -> Option<String> {
 
 /// When the site says a VOD started, from yt-dlp's info: a Twitch VOD's
 /// `timestamp` (when Twitch made the video, about when the stream began),
-/// or a YouTube livestream's `release_timestamp` (when it went live). Not a
-/// clip's (when it was clipped), an uploaded video's or another site's:
-/// those say when it was put up, not recorded.
+/// or a YouTube livestream's `release_timestamp` (when it went live), also
+/// while YouTube still makes its video (`post_live`). Not a clip's (when it
+/// was clipped), an uploaded video's or another site's: those say when it was
+/// put up, not recorded.
 fn started_by_site(json: &Value, extractor: &str) -> Option<String> {
     let secs = |k: &str| json.get(k).and_then(Value::as_f64).filter(|t| t.is_finite() && *t > 0.0);
     let started = match extractor {
         "TwitchVod" => secs("timestamp"),
-        "Youtube" if json.get("live_status").and_then(Value::as_str) == Some("was_live") => secs("release_timestamp"),
+        "Youtube" if matches!(json.get("live_status").and_then(Value::as_str), Some("was_live" | "post_live")) => {
+            secs("release_timestamp")
+        }
         _ => None,
     };
     started.map(crate::db::utc_time)
+}
+
+/// What a link to add leads to: `probe`'s answer, and for a Kick VOD what
+/// yt-dlp doesn't say of it, asked of Kick (`kick::finished`): the picture,
+/// and for a VOD not among its channel's 30 newest its title, channel and
+/// length too. Without a length its chat can't be fetched, nor its times
+/// shown, so such a VOD is only added once Kick has answered.
+pub fn look_up(yt_dlp: &YtDlp, url: &str, info_path: &Path, cancel: &AtomicBool) -> Result<VodInfo> {
+    let info = probe(yt_dlp, url, info_path, cancel)?;
+    let known = info.channel.is_some() && info.duration.is_some_and(|d| d > 0.0);
+    if kick::parse_vod_url(url).is_none() || (known && info.thumbnail.is_some()) {
+        return Ok(info);
+    }
+    let link = url.to_string();
+    let kick = match crate::net::unless_canceled(cancel, move || kick::finished(&link)) {
+        Ok((kick, _)) => kick,
+        Err(e) if known && !crate::is_canceled(&e) => {
+            eprintln!("Kick VOD {}'s picture: {e:#}", info.platform_id);
+            return Ok(info);
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(VodInfo {
+        // yt-dlp makes a title up where it has no channel either.
+        title: if info.channel.is_some() { info.title } else { kick.title },
+        channel: info.channel.or(kick.channel),
+        channel_login: info.channel_login.or(kick.channel_login),
+        duration: info.duration.filter(|d| *d > 0.0).or(kick.duration),
+        thumbnail: info.thumbnail.or(kick.thumbnail),
+        published: info.published.or(kick.published),
+        ..info
+    })
 }
 
 /// Fetches metadata and saves yt-dlp's info JSON to `info_path`, so the later
 /// download reuses it instead of resolving the URL a second time.
 /// `cancel` stops it (yt-dlp can take a while to look a link up).
 pub fn probe(yt_dlp: &YtDlp, url: &str, info_path: &Path, cancel: &AtomicBool) -> Result<VodInfo> {
-    let result = dump_json(yt_dlp.command(), url, cancel).and_then(|(json, raw)| Ok((parse_info(&json)?, raw)));
-    let (info, raw) = match result {
-        Ok(ok) => ok,
-        // yt-dlp can't read Kick's current VOD links yet. Resolve those
-        // ourselves and have yt-dlp treat the manifest as a plain HLS stream.
+    let (info, raw) = match dump_json(yt_dlp.command(), url, cancel) {
+        // What the app won't add of what yt-dlp read (a stream still live)
+        // isn't asked of Kick again.
+        Ok((json, raw)) => (parse_info(&json)?, raw),
+        // yt-dlp couldn't read a Kick VOD's link, as its releases before
+        // Kick's new VODs can't. Resolve it ourselves and have yt-dlp treat
+        // the manifest as a plain HLS stream. Kick's own answer says best why
+        // it can't be had.
         Err(e) if kick::parse_vod_url(url).is_some() && !crate::is_canceled(&e) => {
-            let (info, manifest) = kick::resolve(url).map_err(|kick_err| e.context(kick_err))?;
+            let link = url.to_string();
+            let (info, manifest) = crate::net::unless_canceled(cancel, move || kick::finished(&link))?;
             // Checked like any link, which leaves a plain host to compare exactly.
             let manifest = crate::net::public_url(&manifest)?;
             if !is_kick_host(&manifest) {
@@ -148,7 +201,7 @@ pub fn probe(yt_dlp: &YtDlp, url: &str, info_path: &Path, cancel: &AtomicBool) -
         }
         Err(e) => return Err(e),
     };
-    fs::write(info_path, raw)?;
+    crate::fresh::write(info_path, raw)?;
     Ok(info)
 }
 
@@ -160,8 +213,12 @@ fn is_kick_host(url: &str) -> bool {
     host == "kick.com" || host.ends_with(".kick.com")
 }
 
+/// yt-dlp's details of the video at `url`. A channel or playlist answers as
+/// one without its videos (`--playlist-items 0`): it's refused (`parse_info`),
+/// and looking up each of its videos first took minutes, and failed at one
+/// that's private.
 fn dump_json(mut cmd: std::process::Command, url: &str, cancel: &AtomicBool) -> Result<(Value, Vec<u8>)> {
-    cmd.args(["-J", "--no-playlist", "--no-warnings", "--", url])
+    cmd.args(["-J", "--no-playlist", "--playlist-items", "0", "--no-warnings", "--", url])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -212,17 +269,36 @@ pub enum Wanted<'a> {
     },
     /// Only `start`..`end` seconds of a video (a clip), in an MP4; or, if
     /// `matroska`, in Matroska, which can be read while it's written (`mkv`).
+    /// `ffmpeg` reads it from the site: one from `tools::ffmpeg_for_links`.
     /// With `sound_only`, the picture isn't written (a stretch to transcribe,
-    /// from `audio_selector`).
+    /// from `audio_selector`). With `to_end`, `end` is where the site says the
+    /// video ends, and what there is past that is downloaded too (`PAST_END`).
     Section {
         selector: &'a str,
         ffmpeg: &'a Path,
         start: f64,
         end: f64,
+        to_end: bool,
         matroska: bool,
         sound_only: bool,
     },
 }
+
+impl Wanted<'_> {
+    /// How long it is, for a section.
+    fn section(&self) -> Option<f64> {
+        match self {
+            Wanted::Section { start, end, .. } => Some(end - start),
+            _ => None,
+        }
+    }
+}
+
+/// How far past the end its site gives a video is downloaded, in seconds.
+/// Sites give lengths in whole seconds, up to a second or so short (by their
+/// videos: Twitch, Kick, YouTube and Dailymotion). No further: a stream still
+/// on has no end.
+const PAST_END: f64 = 10.0;
 
 /// The smallest stream that carries audio: audio-only when offered (YouTube,
 /// Twitch), otherwise the lowest quality muxed stream. Web streams only.
@@ -244,8 +320,8 @@ fn section_output(drop_before: bool, matroska: bool, sound_only: bool) -> Vec<St
 }
 
 /// ffmpeg's arguments for files it reads after a download (merging, fixing
-/// up): the app's lists, with picture decoders, which merging needs to read
-/// a video's format.
+/// up), and nothing else: the app's lists, with picture decoders, which
+/// merging needs to read a video's format.
 fn ffmpeg_reading_files() -> String {
     format!(
         "ffmpeg_i:-format_whitelist {} -codec_whitelist {},{} -protocol_whitelist file",
@@ -255,10 +331,70 @@ fn ffmpeg_reading_files() -> String {
     )
 }
 
+/// ffmpeg's arguments for a stream it reads from a site: over https only
+/// (`section_protocols`; no local files, nor plain http), through `proxy` if
+/// there's one, and only the formats and codecs the app reads anyway, HLS
+/// playlists among them.
+fn ffmpeg_reading_links(proxy: Option<&OsStr>) -> String {
+    format!(
+        "ffmpeg_i:-protocol_whitelist {} -format_whitelist {},hls -codec_whitelist {},{}",
+        section_protocols(proxy),
+        tools::FFMPEG_FORMATS,
+        tools::FFMPEG_AUDIO,
+        tools::FFMPEG_PICTURE
+    )
+}
+
+/// What ffmpeg may read a section's stream over: https, `crypto`, which it
+/// reads pieces encrypted with a key through (AES-128 HLS), over https too,
+/// and `httpproxy`, its own protocol for https behind a `proxy`. That only
+/// there: a playlist can name it too, and with it any host on the local
+/// network.
+fn section_protocols(proxy: Option<&OsStr>) -> &'static str {
+    if proxy.is_some_and(|proxy| !proxy.is_empty()) { "https,tls,tcp,crypto,httpproxy" } else { "https,tls,tcp,crypto" }
+}
+
+/// Has the ffmpeg that yt-dlp (`cmd`) hands streams to read them through the
+/// proxy yt-dlp itself reads https links through, by the environment `var`,
+/// and returns it, if there's one. ffmpeg looks at `http_proxy` alone, and at
+/// `no_proxy` only in small letters. It takes only an `http://` proxy: past
+/// any other it connects directly, so another is an error.
+fn stream_proxy(cmd: &mut Command, var: impl Fn(&str) -> Option<OsString>) -> Result<Option<OsString>> {
+    // The name in small letters counts first, even when it's set to nothing.
+    let either = |name: &str| var(name).or_else(|| var(&name.to_uppercase())).filter(|v| !v.is_empty());
+    let without = either("no_proxy");
+    if let Some(sites) = &without {
+        cmd.env("no_proxy", sites);
+    }
+    // yt-dlp's own order for an https link.
+    let Some(mut proxy) = ["https_proxy", "http_proxy", "all_proxy"].into_iter().find_map(either) else {
+        return Ok(None);
+    };
+    if without.is_some_and(|sites| sites == "*") {
+        return Ok(None);
+    }
+    // One without a scheme is an HTTP one.
+    if !proxy.to_string_lossy().contains("://") {
+        let mut whole = OsString::from("http://");
+        whole.push(&proxy);
+        proxy = whole;
+    }
+    if !proxy.to_string_lossy().starts_with("http://") {
+        bail!(PROXY_NOT_HTTP);
+    }
+    cmd.env("http_proxy", &proxy);
+    Ok(Some(proxy))
+}
+
+/// The message when a section can't be read through the computer's proxy.
+const PROXY_NOT_HTTP: &str = "VODscribe can download part of a VOD only through an http:// proxy, and this computer uses \
+                              another kind. Set one in https_proxy.";
+
 /// `download`, probing `url` again (into `info_path`) and trying once more if
 /// the site refuses: the probe's media URLs are tied to a session the site may
 /// have soured on (YouTube answers 403 past the first kilobyte of such URLs),
-/// and a new probe is a new session.
+/// and a new probe is a new session. The file is on the disk itself, whole
+/// (`db::flush_file`: seconds, perhaps, so call it with no lock held).
 pub fn download_or_reprobe(
     yt_dlp: &YtDlp,
     url: &str,
@@ -268,22 +404,55 @@ pub fn download_or_reprobe(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(f64),
 ) -> Result<PathBuf> {
-    match download(yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress) {
+    let file = match download_with(false, yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress) {
         Err(e) if is_refused(&e) => {
             probe(yt_dlp, url, info_path, cancel)?;
             download(yt_dlp, info_path, out_stem, wanted, cancel, on_progress)
         }
         result => result,
-    }
+    }?;
+    // Before the library or the file's name says it's there: what's there is
+    // taken as whole from then on, and a power cut in the half minute the
+    // system may take to write it out left it empty or cut short.
+    crate::db::flush_file(&file)?;
+    Ok(file)
 }
+
+/// How yt-dlp waits before it asks again after a connection failed (or the
+/// site did): 1, 2, 4 and 8 seconds, then 10 each time, over a minute in all.
+/// It asks ten times, and told nothing it asks them all at once, so a few
+/// seconds without a network failed a download.
+const RETRY_SLEEP: [&str; 2] = ["--retry-sleep", "http:exp=1:10"];
 
 /// The message when yt-dlp is needed and missing.
 pub const NO_YT_DLP: &str = "The video downloader isn't installed yet.";
 
 /// Downloads what's `wanted`, reporting a 0..1 fraction. Returns the path of
-/// the downloaded file. An interrupted download resumes, and a finished one is
-/// reused, when called again with the same `out_stem`.
+/// the downloaded file, which is all of it: a whole download that comes in
+/// pieces fails at the first it can't get, unless that's one the site hasn't
+/// got (`pieces::Lacking`), and a section that comes in with some missing,
+/// breaks off or stops coming in is downloaded once more, then fails, unless
+/// that's how the site has it (`section::Missing::is_the_sites`). An interrupted
+/// download resumes, and a finished one is reused, when called again with
+/// the same `out_stem`; a section starts over. A link among its files is
+/// taken away first, never written through.
 pub fn download(
+    yt_dlp: &YtDlp,
+    info_path: &Path,
+    out_stem: &Path,
+    wanted: Wanted,
+    cancel: &AtomicBool,
+    on_progress: impl FnMut(f64),
+) -> Result<PathBuf> {
+    download_with(true, yt_dlp, info_path, out_stem, wanted, cancel, on_progress)
+}
+
+/// `download`, with details looked up just now (`fresh`) or a while ago. A
+/// piece refused then may be one whose address has run out, so it isn't gone
+/// past, nor taken for the end of a section, but refused, for a new look-up
+/// to tell.
+fn download_with(
+    fresh: bool,
     yt_dlp: &YtDlp,
     info_path: &Path,
     out_stem: &Path,
@@ -291,49 +460,171 @@ pub fn download(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(f64),
 ) -> Result<PathBuf> {
+    // yt-dlp checks who it reads from; the ffmpeg it hands a section to may not.
+    if let Wanted::Section { ffmpeg, .. } = wanted
+        && !tools::may_read_links(yt_dlp.bin_dir(), ffmpeg)
+    {
+        bail!(tools::UNCHECKED);
+    }
+    // How often each piece the site may lack couldn't be got.
+    let mut lacking = HashMap::new();
+    let mut count = None;
+    // What the section before lacked.
+    let mut before: Option<section::Missing> = None;
+    let mut cut_off = false;
+    loop {
+        let mut ran = run(yt_dlp, info_path, out_stem, wanted, cancel, &mut on_progress)?;
+        if ran.stalled {
+            // Stopped as it ended, it may have left a file, which isn't whole.
+            if let Some(file) = finished_file(out_stem) {
+                crate::fresh::remove(&file)?;
+            }
+            if std::mem::replace(&mut cut_off, true) {
+                bail!(CUT_OFF);
+            }
+            continue;
+        }
+        if ran.ended_well {
+            // The printed path is the reliable way to find the file; if it got lost,
+            // the finished download is still the one file named after `out_stem`.
+            let file = ran.file.or_else(|| finished_file(out_stem));
+            let file = file.context("yt-dlp finished without producing a file")?;
+            let why = ran.heard.why.take();
+            let Some(missing) = wanted.section().and_then(|length| ran.heard.missing(&file, length)) else {
+                return Ok(file);
+            };
+            eprintln!("{} came in with some missing: {missing:?}", tools::shown(&file));
+            if before.as_ref().is_some_and(|before| missing.is_the_sites(before, fresh)) {
+                return Ok(file);
+            }
+            // Or it would be used as it is the next time.
+            crate::fresh::remove(&file)?;
+            if before.replace(missing).is_some() {
+                bail!(cut_off_by(why));
+            }
+            continue;
+        }
+        if ran.heard.cut_off() {
+            if std::mem::replace(&mut cut_off, true) {
+                bail!(cut_off_by(ran.heard.why));
+            }
+            continue;
+        }
+        // Said only as pieces come in, which none may the second time.
+        count = ran.pieces.or(count);
+        if let Some(piece) = pieces::gave_up(out_stem, &ran.log, count)? {
+            if piece.refused && !fresh {
+                bail!(REFUSED);
+            }
+            let goes = lacking.entry(piece.at()).or_insert(0);
+            *goes += 1;
+            if *goes <= 2 {
+                // It may be refused for a moment only: once more from there first.
+                if *goes == 2 {
+                    piece.go_past()?;
+                }
+                continue;
+            }
+        }
+        ran.log.extend(ran.heard.why.map(|why| format!("ERROR: {why}")));
+        return Err(failed(&ran.log));
+    }
+}
+
+/// The message when a section's download breaks off partway each time.
+const CUT_OFF: &str = "The download was cut off partway. Check your internet connection and try again.";
+
+/// `CUT_OFF`, or what the site answered instead of the rest, if that's `why`.
+fn cut_off_by(why: Option<String>) -> String {
+    let answered = why.filter(|why| why.starts_with("HTTP error "));
+    answered.map_or(CUT_OFF.into(), |why| clean_error(&format!("ERROR: {why}")))
+}
+
+/// What a run of yt-dlp came to.
+struct Ran {
+    ended_well: bool,
+    /// The file it says it made.
+    file: Option<PathBuf>,
+    /// What it said, but for its progress.
+    log: Vec<String>,
+    /// How many pieces the file it was downloading comes in, if it does.
+    pieces: Option<u32>,
+    /// What ffmpeg said, downloading a section.
+    heard: section::Heard,
+    /// Stopped, with nothing more of the section coming in, or some of it
+    /// lost on the way.
+    stalled: bool,
+}
+
+/// Runs yt-dlp once for `download`.
+fn run(
+    yt_dlp: &YtDlp,
+    info_path: &Path,
+    out_stem: &Path,
+    wanted: Wanted,
+    cancel: &AtomicBool,
+    on_progress: &mut impl FnMut(f64),
+) -> Result<Ran> {
     let template = format!(
         "download:{PROGRESS} %(progress.downloaded_bytes)s %(progress.total_bytes)s \
          %(progress.total_bytes_estimate)s %(progress.fragment_index)s %(progress.fragment_count)s"
     );
     let mut cmd = yt_dlp.command();
     cmd.arg("--load-info-json").arg(info_path);
+    let proxy = stream_proxy(&mut cmd, |name| std::env::var_os(name));
     let audio = audio_selector();
     match wanted {
         // Audio-only when offered (YouTube, Twitch); otherwise the lowest quality muxed stream.
         // HLS downloads aren't remuxed: only the audio is used, and ffmpeg reads the raw stream.
-        // Web streams only, fetched by yt-dlp itself, as for video.
-        Wanted::Audio => cmd.args(["-f", &audio, "--fixup", "never", "--downloader", "m3u8:native"]),
+        // Web streams only, fetched by yt-dlp itself, as for video. HLS it
+        // can't read (some encrypted streams) it hands to an ffmpeg all the
+        // same, whichever it finds, with nothing to stop a playlist sending it
+        // to an address on the local network: that one reads files only.
+        Wanted::Audio => cmd
+            .args(["-f", &audio, "--fixup", "never", "--downloader", "m3u8:native"])
+            .args(pieces::GIVE_UP)
+            .arg("--downloader-args")
+            .arg(ffmpeg_reading_files()),
         // Kept to play: video and audio in one MP4, which every webview reads;
         // a single file in a container none read (Flash video, QuickTime) is
         // rewrapped as one.
         // yt-dlp's own ffmpeg runs (merging, fixing up HLS) read what the site
         // sent, so they get the app's lists too, with picture decoders, which
         // merging needs to read a video's format; and HLS is fetched by
-        // yt-dlp itself, never by ffmpeg.
+        // yt-dlp itself. What it can't read (as for the sound) this ffmpeg
+        // fetches as it does a section, if it checks who it reads from and
+        // can use the computer's proxy.
         Wanted::Video { selector, ffmpeg } => cmd
             .args(["-f", selector, "--merge-output-format", "mp4", "--remux-video", "flv>mp4/mov>mp4"])
             .args(["--downloader", "m3u8:native"])
+            .args(pieces::GIVE_UP)
+            .arg("--downloader-args")
+            .arg(match &proxy {
+                Ok(proxy) if tools::may_read_links(yt_dlp.bin_dir(), ffmpeg) => ffmpeg_reading_links(proxy.as_deref()),
+                _ => ffmpeg_reading_files(),
+            })
             .arg("--postprocessor-args")
             .arg(ffmpeg_reading_files())
             .arg("--ffmpeg-location")
             .arg(ffmpeg),
-        // A section is the one download yt-dlp hands to ffmpeg, which seeks in
-        // the stream itself. It reads the stream at the URL given only: over
-        // https (no local files, nor plain http), and only the formats and
-        // codecs the app reads anyway, HLS playlists among them.
+        // A section is the one download yt-dlp always hands to ffmpeg, which
+        // seeks in the stream itself.
         // Matroska keeps what ffmpeg's seek reads before `start` (from the
         // keyframe before it), where MP4 hides it, so the file's 0 wouldn't be
         // `start`: it's dropped (`-ss 0` on the output).
-        Wanted::Section { selector, ffmpeg, start, end, matroska, sound_only } => cmd
+        // yt-dlp ends every section where the site says the video does,
+        // whatever's asked for (`inf` too), so the last one's length is said
+        // to ffmpeg itself, after yt-dlp's own: of two `-t`, the later counts.
+        Wanted::Section { selector, ffmpeg, start, end, to_end, matroska, sound_only } => cmd
             .args(["-f", selector, "--merge-output-format", "mp4"])
             .arg("--download-sections")
             .arg(format!("*{start:.3}-{end:.3}"))
             .arg("--downloader-args")
             .arg(format!(
-                "ffmpeg_i:-protocol_whitelist https,tls,tcp -format_whitelist {},hls -codec_whitelist {},{}",
-                tools::FFMPEG_FORMATS,
-                tools::FFMPEG_AUDIO,
-                tools::FFMPEG_PICTURE
+                "{} {}{}",
+                ffmpeg_reading_links(proxy?.as_deref()),
+                section::OPTIONS,
+                if to_end { format!(" -t {:.3}", end - start + PAST_END) } else { String::new() }
             ))
             // (From the VOD's start there's nothing before to drop, and the
             // copy, which can only start at a keyframe, would lose the first
@@ -348,16 +639,14 @@ pub fn download(
     // A section is downloaded by ffmpeg, which yt-dlp reports nothing of until
     // it's done; its progress is gauged from the part files' growth against
     // the size the stream's bitrate makes of its length.
-    let section = match wanted {
-        Wanted::Section { start, end, .. } => {
-            cmd.args(["--print", &format!("before_dl:{RATE}%(tbr)s")]);
-            Some(end - start)
-        }
-        _ => None,
-    };
+    let section = wanted.section();
+    if section.is_some() {
+        cmd.args(["--print", &format!("before_dl:{RATE}%(tbr)s")]);
+    }
     let mut expected: Option<f64> = None;
     cmd.args(["-N", "8", "--no-mtime", "--newline", "--progress"])
         .args(["--progress-template", &template])
+        .args(RETRY_SLEEP)
         // A runaway download (a stream that never ends) stops instead of filling the disk.
         .args(["--max-filesize", "40G"])
         .args(["--print", &format!("after_move:{FILE}%(filepath)s"), "-o"])
@@ -365,6 +654,8 @@ pub fn download(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::fresh::clear_links(out_stem)?;
+    pieces::settle(out_stem)?;
     let mut child = tools::spawn(&mut cmd).context("start yt-dlp")?;
     let _tracked = child.track();
 
@@ -375,8 +666,12 @@ pub fn download(
         tools::send_lines(child.stderr.take().unwrap(), tx),
     ];
 
-    let mut path = None;
+    let mut file = None;
     let mut log = Vec::new();
+    let mut count = None;
+    let mut heard = section::Heard::default();
+    let mut coming = section::Coming::new(Instant::now());
+    let mut stalled = false;
     loop {
         // Wake regularly so a stop takes effect even while yt-dlp is quiet.
         let line = match rx.recv_timeout(tools::STOP_POLL) {
@@ -394,6 +689,11 @@ pub fn download(
                 on_progress((written as f64 / bytes).min(0.98));
             }
         }
+        if heard.broke_off(Instant::now()) {
+            child.kill_tree();
+            stalled = true;
+            break;
+        }
         if line.is_empty() {
             continue;
         }
@@ -406,10 +706,20 @@ pub fn download(
             if let Some(f) = parse_progress(rest) {
                 on_progress(f);
             }
-        } else if let Some(file) = line.strip_prefix(FILE) {
-            let file = PathBuf::from(file.trim());
-            if file.parent() == out_stem.parent() && file.is_file() {
-                path = Some(file);
+            count = rest.split_whitespace().nth(4).and_then(|n| n.parse().ok()).or(count);
+        } else if let Some(said) = line.strip_prefix(FILE) {
+            let said = PathBuf::from(said.trim());
+            if said.parent() == out_stem.parent() && said.is_file() {
+                file = Some(said);
+            }
+        } else if let Some(said) = section::said(&line).filter(|_| section.is_some()) {
+            // Not kept: a stream with something wrong in it can have it say
+            // so of each frame.
+            heard.hear(said);
+            if coming.stalls(said, Instant::now(), || part_bytes(out_stem)) {
+                child.kill_tree();
+                stalled = true;
+                break;
             }
         } else {
             log.push(line);
@@ -418,18 +728,47 @@ pub fn download(
     for r in readers {
         let _ = r.join();
     }
-    let status = child.wait()?;
-    if !status.success() {
-        bail!("{}", clean_error(&log.join("\n")));
+    Ok(Ran { ended_well: child.wait()?.success(), file, log, pieces: count, heard, stalled })
+}
+
+/// Whether a file `has` seconds long, meant to be `of` seconds, lacks some:
+/// more than the last frame's start and a site rounding a VOD's length
+/// account for.
+pub(crate) fn is_short(has: f64, of: f64) -> bool {
+    has < of - (of / 100.0).max(5.0)
+}
+
+/// Deletes the finished download to `out_stem` of a VOD `duration` seconds
+/// long, if it's shorter than that: till 0.7.3 one whose site stopped
+/// answering partway could end so, and would now be used as all of it.
+pub fn drop_short(ffmpeg: &Path, out_stem: &Path, duration: Option<f64>) -> Result<()> {
+    let Some((file, duration)) = finished_file(out_stem).zip(duration) else { return Ok(()) };
+    let has = crate::local::probe(ffmpeg, &file, &AtomicBool::new(false)).ok().and_then(|info| info.duration);
+    if let Some(has) = has.filter(|has| is_short(*has, duration)) {
+        eprintln!("{} has {has} s of {duration}, so it's downloaded again", tools::shown(&file));
+        crate::fresh::remove(&file)?;
     }
-    // The printed path is the reliable way to find the file; if it got lost,
-    // the finished download is still the one file named after `out_stem`.
-    path.or_else(|| finished_file(out_stem)).context("yt-dlp finished without producing a file")
+    Ok(())
 }
 
 /// Bytes in the part files of a download to `out_stem` (`<stem>.….part`).
 fn part_bytes(out_stem: &Path) -> u64 {
     part_files(out_stem).iter().map(|(_, len)| len).sum()
+}
+
+/// The numbers `<n>` that folder `dir` has part files of downloads to
+/// (`<n>.….part`): `part_files`, for many asked at once.
+pub(crate) fn numbered_parts(dir: &Path) -> HashSet<i64> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return HashSet::new() };
+    let number = |e: &std::fs::DirEntry| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let (stem, _) = name.split_once('.').filter(|_| name.ends_with(".part"))?;
+        let number: i64 = stem.parse().ok()?;
+        // As it's written, which `007` and `+7` aren't.
+        (number.to_string() == stem && e.metadata().is_ok_and(|m| m.is_file())).then_some(number)
+    };
+    entries.flatten().filter_map(|e| number(&e)).collect()
 }
 
 /// The part files of a download to `out_stem` (`<stem>.….part`), with their sizes.
@@ -478,14 +817,32 @@ fn parse_progress(rest: &str) -> Option<f64> {
     }
 }
 
+/// What a download failed with, from what yt-dlp said of it (`clean_error`):
+/// the system's own error if the disk is full, which the download can wait
+/// out (`db::unsaved`). It's told by its number too, as the words can be in
+/// the computer's language.
+fn failed(log: &[String]) -> anyhow::Error {
+    let why = clean_error(&log.join("\n"));
+    let full = ["No space left on device", "[Errno 28]", "[WinError 112]"];
+    if log.iter().any(|line| line.starts_with("ERROR: ") && full.iter().any(|said| line.contains(said))) {
+        return std::io::Error::new(std::io::ErrorKind::StorageFull, why).into();
+    }
+    anyhow!(why)
+}
+
 /// Turns yt-dlp's stderr into a message for people: a plain sentence for the
 /// common failures, otherwise its ERROR lines (the full log goes to stderr).
 pub(crate) fn clean_error(stderr: &str) -> String {
+    clean_error_of("video", stderr)
+}
+
+/// `clean_error`, for `what` was being got.
+pub(crate) fn clean_error_of(what: &str, stderr: &str) -> String {
     eprintln!("yt-dlp: {}", tools::last_lines(stderr, 10));
     let errors: Vec<&str> = stderr.lines().filter_map(|l| l.strip_prefix("ERROR: ")).collect();
     let raw = if errors.is_empty() { tools::last_lines(stderr, 3) } else { tools::hide_home(&errors.join("\n")) };
     let msg = strip_tag(&raw);
-    friendly(msg).map_or_else(|| format!("Couldn't get this video: {msg}"), str::to_string)
+    friendly(msg).map_or_else(|| format!("Couldn't get this {what}: {msg}"), str::to_string)
 }
 
 /// Drops yt-dlp's "[extractor] video-id: " prefix, when the message starts with one.
@@ -501,9 +858,22 @@ fn strip_tag(raw: &str) -> &str {
 /// so a download that was refused usually works from a fresh probe.
 pub const REFUSED: &str = "The site refused the download. Updating the video downloader in Settings often fixes this.";
 
+/// The message when who answered isn't the site, by its certificate.
+pub(crate) const NOT_THE_SITE: &str = "Something else answered in the site's place, so VODscribe didn't use it. A \
+     security program, or a work or school network that reads web traffic, can do that.";
+
 /// Whether `e` is the media being refused (`REFUSED`), which a new probe may fix.
 pub fn is_refused(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.to_string() == REFUSED)
+}
+
+/// The message when a site couldn't be reached.
+pub const NO_CONNECTION: &str = "Couldn't connect. Check your internet connection and try again.";
+
+/// Whether `e` is a site that couldn't be reached (`NO_CONNECTION`): it says
+/// nothing of the video, and is worth trying again later as it is.
+pub fn is_offline(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.to_string() == NO_CONNECTION)
 }
 
 /// A plain sentence for the failures people actually hit, from the message
@@ -535,13 +905,16 @@ fn friendly(msg: &str) -> Option<&'static str> {
         _ if has(&["confirm your age", "age-restricted", "age restricted"]) => {
             "That video is age-restricted, so VODscribe can't get it."
         }
+        _ if has(&["certificate_verify_failed"]) => NOT_THE_SITE,
         _ if has(&["not a bot"]) => "YouTube is asking to check that you're not a bot. Try again in a little while.",
         // After the specific cases: yt-dlp adds its sign-in hint ("Use
         // --cookies…") to private and age-restricted videos too.
         _ if has(&["--cookies", "logged-in", "log in to", "login required", "sign in to view"]) => {
             "That site wants you signed in to get this video, and VODscribe doesn't sign in to sites."
         }
-        _ if has(&["requested format is not available"]) => "That video has no audio VODscribe can download.",
+        _ if has(&["requested format is not available"]) => {
+            "The site has no form of that video VODscribe can download."
+        }
         _ if has(&[
             "video unavailable",
             "video is unavailable",
@@ -559,313 +932,18 @@ fn friendly(msg: &str) -> Option<&'static str> {
             "network is unreachable",
             "connection refused",
             "connection reset",
+            "connection aborted",
+            "remote end closed",
+            "more expected",
+            // Its reason follows in the system's own words, which on Windows are its language's.
+            "failed to establish a new connection",
         ]) =>
         {
-            "Couldn't connect. Check your internet connection and try again."
+            NO_CONNECTION
         }
         _ => return None,
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_403_reads_as_refused_through_context() {
-        let e =
-            anyhow::anyhow!("{}", clean_error("ERROR: [youtube] abc: HTTP Error 403: Forbidden")).context("download");
-        assert!(is_refused(&e));
-        assert!(!is_refused(&anyhow::anyhow!("{}", clean_error("ERROR: [youtube] abc: HTTP Error 404: Not Found"))));
-    }
-
-    #[test]
-    fn finds_the_finished_download_without_its_printed_path() {
-        let dir = crate::TempDir::new("finished");
-        let stem = dir.join("12");
-        for name in ["12.info.json", "12.m4a.part", "123.m4a", "12.f251.webm"] {
-            std::fs::write(dir.join(name), b"x").unwrap();
-        }
-        assert_eq!(finished_file(&stem), None, "nothing finished yet");
-        std::fs::write(dir.join("12.m4a"), b"x").unwrap();
-        assert_eq!(finished_file(&stem), Some(dir.join("12.m4a")));
-        std::fs::write(dir.join("12.webm"), b"x").unwrap();
-        assert_eq!(finished_file(&stem), None, "two candidates: don't guess");
-    }
-
-    #[test]
-    fn errors_read_as_plain_sentences() {
-        assert_eq!(
-            clean_error("[info] x\nERROR: [youtube] abc123: Video unavailable\nmore"),
-            "That video isn't available. It may have been deleted or made private."
-        );
-        assert_eq!(clean_error("ERROR: [youtube] abc: Private video. Sign in"), "That video is private.");
-        let hint = " Use --cookies-from-browser or --cookies for the authentication.";
-        assert_eq!(
-            clean_error(&format!("ERROR: [youtube] abc: Private video. Sign in if you've been granted access.{hint}")),
-            "That video is private."
-        );
-        assert!(
-            clean_error(&format!("ERROR: [youtube] abc: Sign in to confirm your age.{hint}"))
-                .contains("age-restricted")
-        );
-        assert_eq!(
-            clean_error("ERROR: [twitch:vod] v12: Something odd happened"),
-            "Couldn't get this video: Something odd happened"
-        );
-        assert_eq!(clean_error("one\ntwo\nthree\nfour\n"), "Couldn't get this video: two\nthree\nfour");
-        // A video id containing "404" isn't a 404, and the format error still reads right.
-        assert_eq!(
-            clean_error("ERROR: [twitch:vod] v2404123: Requested format is not available"),
-            "That video has no audio VODscribe can download."
-        );
-        assert!(clean_error("ERROR: [youtube] x: HTTP Error 503: Service Unavailable").contains("having problems"));
-        assert!(
-            clean_error("ERROR: [youtube] x: Unable to download webpage: HTTP Error 429: Too Many Requests")
-                .contains("limiting")
-        );
-        assert!(clean_error("ERROR: [youtube] x: HTTP Error 403: Forbidden").contains("refused"));
-        assert!(
-            clean_error("ERROR: No suitable extractor found for URL https://example.com/").contains("isn't a site")
-        );
-        assert!(
-            clean_error("ERROR: [vimeo] 76979871: The web client only works when logged-in. Use --cookies, …")
-                .contains("signed in")
-        );
-        assert!(clean_error("yt-dlp: error: no such option: --no-plugin-dirs").contains("out of date"));
-        assert!(
-            clean_error("ERROR: [youtube] x: Sign in to confirm you're not a bot. Use --cookies-from-browser")
-                .contains("not a bot")
-        );
-        // Only a leading tag is stripped.
-        assert_eq!(
-            clean_error("ERROR: unable to open for writing: [Errno 28] No space left on device"),
-            "Couldn't get this video: unable to open for writing: [Errno 28] No space left on device"
-        );
-    }
-
-    #[test]
-    fn progress_parsing() {
-        assert_eq!(parse_progress(" 50 100 NA NA NA"), Some(0.5));
-        assert_eq!(parse_progress(" 50 NA 200 NA NA"), Some(0.25));
-        assert_eq!(parse_progress(" 50 NA NA 3 12"), Some(0.25));
-        assert_eq!(parse_progress(" NA NA NA NA NA"), None);
-    }
-
-    /// A link's lookup stops when canceled: a stand-in yt-dlp that never answers.
-    #[cfg(unix)]
-    #[test]
-    fn a_lookup_stops_when_canceled() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::TempDir::new("probe-cancel");
-        let path = dir.join("yt-dlp");
-        fs::write(&path, "#!/bin/sh\nsleep 30\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        let yt_dlp = YtDlp { path, js_runtime: None };
-        let cancel = std::sync::Arc::new(AtomicBool::new(false));
-        let stopper = {
-            let cancel = cancel.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                cancel.store(true, Ordering::Relaxed);
-                std::time::Instant::now()
-            })
-        };
-        let result = probe(&yt_dlp, "https://example.com/v/1", &dir.join("info.json"), &cancel);
-        let stopped = stopper.join().unwrap();
-        assert!(result.is_err_and(|e| crate::is_canceled(&e)));
-        assert!(stopped.elapsed() < std::time::Duration::from_secs(1), "{:?} after the cancel", stopped.elapsed());
-    }
-
-    #[test]
-    fn kick_streams_only_from_kick() {
-        assert!(is_kick_host("https://web.kick.com/api/v1/stream/manifest.m3u8?init=x"));
-        assert!(is_kick_host("https://kick.com/x"));
-        for bad in [
-            "https://evil.com?x.kick.com/m.m3u8",
-            "https://evil.com#.kick.com/",
-            "https://evilkick.com/",
-            "http://web.kick.com/",
-            "https://kick.com@evil.com/",
-            "https://web.kick.com.evil.com/",
-        ] {
-            assert!(!is_kick_host(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn info_parsing() {
-        let json = serde_json::json!({
-            "id": "abc", "extractor_key": "TwitchVod", "webpage_url": "https://www.twitch.tv/videos/abc",
-            "title": "Stream", "uploader": "someone", "duration": 3600.5, "upload_date": "20260102"
-        });
-        let info = parse_info(&json).unwrap();
-        assert_eq!(info.platform, "twitch");
-        assert_eq!(info.channel.as_deref(), Some("someone"));
-        assert_eq!(info.published.as_deref(), Some("2026-01-02"));
-        assert_eq!(info.started_at, None, "no timestamp");
-        assert!(parse_info(&serde_json::json!({"_type": "playlist"})).is_err());
-        let clip = serde_json::json!({
-            "id": "1431111279", "display_id": "CoweringRudeDiamondMikeHogu-somPr5Um-WHGc4ga",
-            "extractor_key": "TwitchClips", "webpage_url": "https://www.twitch.tv/crelly/clip/CoweringRudeDiamondMikeHogu-somPr5Um-WHGc4ga"
-        });
-        let clip = parse_info(&clip).unwrap();
-        assert_eq!(
-            (clip.platform.as_str(), clip.platform_id.as_str()),
-            ("twitch", "CoweringRudeDiamondMikeHogu-somPr5Um-WHGc4ga")
-        );
-        // Eight bytes, but not eight digits: no date, and no panic.
-        for date in ["202é102", "2026-1-2"] {
-            let json = serde_json::json!({ "id": "abc", "webpage_url": "https://www.twitch.tv/videos/abc", "upload_date": date });
-            assert_eq!(parse_info(&json).unwrap().published, None);
-        }
-    }
-
-    #[test]
-    fn a_channels_login_is_kept_beside_its_name() {
-        let login = |json: serde_json::Value| parse_info(&json).unwrap().channel_login;
-        // A Twitch VOD: its channel's display name and login, which can differ.
-        let vod = serde_json::json!({ "id": "v1", "extractor_key": "TwitchVod", "webpage_url": "https://www.twitch.tv/videos/1",
-            "uploader": "마를로", "uploader_id": "marlowe" });
-        assert_eq!(login(vod).as_deref(), Some("marlowe"));
-        let kick = serde_json::json!({ "id": "k1", "extractor_key": "KickVOD", "webpage_url": "https://kick.com/ada_plays/videos/k1",
-            "channel": "Ada Plays", "uploader": "Ada Plays", "uploader_id": "ada_plays" });
-        assert_eq!(login(kick).as_deref(), Some("ada_plays"));
-        // A Twitch clip's uploader is who clipped it, not the channel: no login.
-        let clip = serde_json::json!({ "id": "1", "display_id": "Slug", "extractor_key": "TwitchClips",
-            "webpage_url": "https://www.twitch.tv/ea/clip/Slug", "channel": "EA", "uploader": "stereotype_", "uploader_id": "43566419" });
-        assert_eq!(login(clip), None);
-        let none = serde_json::json!({ "id": "v2", "extractor_key": "TwitchVod", "webpage_url": "https://www.twitch.tv/videos/2",
-            "uploader": "someone" });
-        assert_eq!(login(none), None);
-    }
-
-    #[test]
-    fn a_channels_page_is_kept_from_its_own_site_only() {
-        let page = |json: serde_json::Value| parse_info(&json).unwrap().channel_url;
-        // YouTube: the handle's page before the channel id's.
-        let yt = serde_json::json!({ "id": "noa29qsTc4g", "extractor_key": "Youtube",
-            "webpage_url": "https://www.youtube.com/watch?v=noa29qsTc4g", "channel": "Quill", "uploader": "Quill",
-            "uploader_id": "@quill", "uploader_url": "https://www.youtube.com/@quill",
-            "channel_id": "UCabcdefghijklmnopqrstuv", "channel_url": "https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv" });
-        assert_eq!(page(yt).as_deref(), Some("https://www.youtube.com/@quill"));
-        let id_only = serde_json::json!({ "id": "v", "extractor_key": "Youtube", "webpage_url": "https://www.youtube.com/watch?v=v",
-            "channel_url": "https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv" });
-        assert_eq!(page(id_only).as_deref(), Some("https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv"));
-        // Another site, on its own host.
-        let other = serde_json::json!({ "id": "x9", "extractor_key": "Dailymotion", "webpage_url": "https://www.dailymotion.com/video/x9",
-            "uploader": "Quill", "uploader_url": "https://www.dailymotion.com/quill" });
-        assert_eq!(page(other).as_deref(), Some("https://www.dailymotion.com/quill"));
-        // Elsewhere, not https, or none: no page. A clip's uploader's isn't the channel's.
-        let elsewhere = serde_json::json!({ "id": "x9", "extractor_key": "Dailymotion", "webpage_url": "https://www.dailymotion.com/video/x9",
-            "uploader_url": "https://dailymotion.com.example/quill", "channel_url": "http://www.dailymotion.com/quill" });
-        assert_eq!(page(elsewhere), None);
-        let clip = serde_json::json!({ "id": "1", "display_id": "Slug", "extractor_key": "TwitchClips",
-            "webpage_url": "https://www.twitch.tv/ea/clip/Slug", "channel": "EA", "uploader": "stereotype_",
-            "uploader_url": "https://www.twitch.tv/stereotype_" });
-        assert_eq!(page(clip), None);
-        let none = serde_json::json!({ "id": "v2", "extractor_key": "TwitchVod", "webpage_url": "https://www.twitch.tv/videos/2" });
-        assert_eq!(page(none), None);
-    }
-
-    #[test]
-    fn a_channels_page_must_be_https_on_the_vods_site() {
-        let vod = "https://www.youtube.com/watch?v=noa29qsTc4g";
-        for ok in [
-            "https://www.youtube.com/@quill",
-            "https://youtube.com/@quill",
-            "https://m.youtube.com/channel/UC1",
-            "https://music.youtube.com/@q",
-        ] {
-            assert_eq!(channel_page(ok, vod).as_deref(), Some(ok), "{ok}");
-        }
-        for refused in [
-            "http://www.youtube.com/@quill",
-            "https://www.youtube.com.example/@quill",
-            "https://evil.example/www.youtube.com",
-            "https://notyoutube.com/@quill",
-            "https://user@www.youtube.com/@quill",
-            "https://www.youtube.com:8443/@quill",
-            "https://www.youtube.com/@quill name",
-            "https://www.youtube.com\\@evil.example/",
-            "javascript:alert(1)",
-            "",
-        ] {
-            assert_eq!(channel_page(refused, vod), None, "{refused}");
-        }
-        // A VOD with no plain https host of its own has no page to match.
-        assert_eq!(channel_page("https://www.youtube.com/@quill", "file:///a.mp4"), None);
-        assert_eq!(channel_page("https://localhost/x", "https://localhost/v"), None, "a bare name isn't a site");
-    }
-
-    #[test]
-    fn when_the_site_says_a_vod_started() {
-        let started = |json: serde_json::Value| parse_info(&json).unwrap().started_at;
-        let vod = serde_json::json!({ "id": "v1", "extractor_key": "TwitchVod", "webpage_url": "https://www.twitch.tv/videos/1",
-            "timestamp": 1790631005 });
-        assert_eq!(started(vod).as_deref(), Some("2026-09-28T21:30:05Z"));
-        let clip = serde_json::json!({ "id": "1", "display_id": "Slug", "extractor_key": "TwitchClips",
-            "webpage_url": "https://www.twitch.tv/x/clip/Slug", "timestamp": 1790631005 });
-        assert_eq!(started(clip), None, "when it was clipped");
-        let youtube = |live: &str| {
-            serde_json::json!({ "id": "abc", "extractor_key": "Youtube", "webpage_url": "https://www.youtube.com/watch?v=abc",
-                "timestamp": 1790640000, "release_timestamp": 1790631005, "live_status": live })
-        };
-        assert_eq!(started(youtube("was_live")).as_deref(), Some("2026-09-28T21:30:05Z"));
-        assert_eq!(started(youtube("not_live")), None, "when it was uploaded");
-    }
-
-    /// Keeps a real video in a format that plays, merged with ffmpeg:
-    /// `VODSCRIBE_BIN=<data dir>/bin cargo test -p vodscribe-core -- --ignored keeps_videos_live --nocapture`.
-    #[test]
-    #[ignore = "network"]
-    fn keeps_videos_live() {
-        let bin = std::env::var("VODSCRIBE_BIN").expect("VODSCRIBE_BIN: the folder with yt-dlp");
-        let yt_dlp = crate::tools::find_yt_dlp(Path::new(&bin)).expect("yt-dlp");
-        let ffmpeg = crate::tools::find_ffmpeg(Path::new(&bin)).expect("ffmpeg");
-        let dir = crate::TempDir::new("keep-video");
-        let selector = crate::playable::Playable::default().selector(480);
-        for (name, url) in [
-            ("dailymotion", "https://www.dailymotion.com/video/x7tgad0"),
-            ("soundcloud", "https://soundcloud.com/forss/flickermood"),
-            (
-                "rumble",
-                "https://rumble.com/v76ea7s-president-trump-announces-major-combat-operations-against-iran.html",
-            ),
-        ] {
-            let info = dir.join(format!("{name}.info.json"));
-            probe(&yt_dlp, url, &info, &AtomicBool::new(false)).unwrap();
-            let wanted = Wanted::Video { selector: &selector, ffmpeg: &ffmpeg };
-            let file = download(&yt_dlp, &info, &dir.join(name), wanted, &AtomicBool::new(false), |_| {}).unwrap();
-            let streams = crate::local::codecs(&ffmpeg, &file).unwrap();
-            assert!(crate::playable::Playable::default().plays(&streams), "{name}: {streams:?}");
-            let out = std::process::Command::new(&ffmpeg).arg("-hide_banner").arg("-i").arg(&file).output().unwrap();
-            let streams: Vec<String> = String::from_utf8_lossy(&out.stderr)
-                .lines()
-                .filter(|l| l.contains("Stream #"))
-                .map(|l| l.trim().to_string())
-                .collect();
-            eprintln!(
-                "{name}: {} ({} bytes)\n  {}",
-                file.display(),
-                file.metadata().unwrap().len(),
-                streams.join("\n  ")
-            );
-        }
-    }
-
-    /// A Kick VOD, which yt-dlp can't read itself, through the app's own Kick
-    /// lookup: `VODSCRIBE_BIN=<data dir>/bin cargo test -p vodscribe-core -- --ignored kick_vod_live`.
-    #[test]
-    #[ignore = "network"]
-    fn kick_vod_live() {
-        let bin = std::env::var("VODSCRIBE_BIN").expect("VODSCRIBE_BIN: the folder with yt-dlp");
-        let yt_dlp = crate::tools::find_yt_dlp(Path::new(&bin)).expect("yt-dlp");
-        let dir = crate::TempDir::new("kick-live");
-        let url = std::env::var("KICK_URL")
-            .unwrap_or_else(|_| "https://kick.com/geega/videos/01a0db44-6218-70fb-977c-6bbe91a018d1".into());
-        let info = probe(&yt_dlp, &url, &dir.join("info.json"), &AtomicBool::new(false)).unwrap();
-        eprintln!("{} · {:?} · {:?}", info.title, info.channel, info.duration);
-        assert_eq!(info.platform, "kick");
-    }
-}
+mod tests;

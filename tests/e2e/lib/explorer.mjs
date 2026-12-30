@@ -192,7 +192,8 @@ async function ready(child, said, what) {
 // while it writes; Add-Content doesn't, so the tests' reads of it while it
 // wrote failed with EBUSY, and its writes during theirs were lost.
 
-/** The WinForms receiver: takes a drop only as real files (FileDrop), logs what it got; or, with $refuse, refuses every drag. */
+/** The WinForms receiver: takes a drop only as real files (FileDrop), logs what it got; or, with $refuse, refuses
+ *  every drag. First it logs the name its own program gives itself (the FileDescription in its version information). */
 const RECEIVER = `param([string]$log, [int]$x, [int]$y, [int]$w, [int]$h, [int]$refuse)
 Add-Type -AssemblyName System.Windows.Forms
 function L($m) { [IO.File]::AppendAllText($log, "$m\`r\`n") }
@@ -206,16 +207,18 @@ $f.Add_DragDrop({ param($s, $e)
   $files = @($e.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop))
   if (-not $files -or -not $files[0]) { L 'gave nothing' }
   foreach ($p in $files) { if ($p) { if (Test-Path $p) { L "took $p" } else { L "missing $p" } } } })
+L "named $((Get-Process -Id $PID).MainModule.FileVersionInfo.FileDescription)"
 $f.Add_Shown({ L 'ready' })
 [System.Windows.Forms.Application]::Run($f)
 `;
 
 /**
  * Opens an app that takes real files only (CF_HDROP: Windows PowerShell's
- * WinForms form, named "Windows PowerShell" by its program) at `rect`:
- * where to drop on it, what it has said (`said()`: "gave nothing", "took
- * <path>", "missing <path>"), and `close()`. With `refuses`, it refuses
- * every drag instead (and says "refused").
+ * WinForms form) at `rect`: where to drop on it, the `name` its program gives
+ * itself (which differs between Windows images: "Windows PowerShell",
+ * "Windows PowerShell 5.1"), what it has said (`said()`: "gave nothing",
+ * "took <path>", "missing <path>"), and `close()`. With `refuses`, it
+ * refuses every drag instead (and says "refused").
  */
 export async function openFilesOnly(work, rect, { refuses = false } = {}) {
   const script = path.join(work, "files-only.ps1");
@@ -232,7 +235,16 @@ export async function openFilesOnly(work, rect, { refuses = false } = {}) {
   );
   const said = () => (existsSync(log) ? readFileSync(log, "utf8").split(/\r?\n/).filter(Boolean) : []);
   await ready(child, said, "the app that takes real files only");
+  const name = said()
+    .find((l) => l.startsWith("named "))
+    ?.slice("named ".length)
+    .trim();
+  if (!name) {
+    child.kill();
+    throw new Error(`PowerShell gives itself no name: it says ${JSON.stringify(said())}`);
+  }
   return {
+    name,
     drop: { x: rect.x + Math.round(rect.w / 2), y: rect.y + Math.round(rect.h / 2) },
     said,
     close: () => child.kill(),

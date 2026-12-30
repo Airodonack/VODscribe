@@ -30,6 +30,17 @@ export function percentile(values, p) {
   return sorted[Math.min(sorted.length, Math.max(1, Math.ceil((p / 100) * sorted.length))) - 1];
 }
 
+/**
+ * `value` (an option's or a variable's text, named `what`) as a number above
+ * `least`: throws for anything else. Read as NaN, "1,5" would put nothing
+ * over: no comparison with NaN is true.
+ */
+export function numberAbove(least, what, value) {
+  const n = String(value).trim() === "" ? NaN : Number(value);
+  if (!(n > least && n < Infinity)) throw new Error(`${what} ${value}: a number above ${least}`);
+  return n;
+}
+
 /** The budgets file's entry for `platform`, or null when it has none. */
 export function budgetsFor(doc, platform) {
   return doc?.[platform]?.scenarios ? doc[platform] : null;
@@ -49,27 +60,35 @@ export function judge(budgets, scenario, medians, scale = 1) {
   });
 }
 
+/** The steps `scenario` has a budget for in `budgets` that `medians` has no number of. */
+export function unmeasured(budgets, scenario, medians) {
+  return Object.keys(budgets?.scenarios?.[scenario] ?? {}).filter((step) => typeof medians[step] !== "number");
+}
+
 /**
  * A run's perf.json against the budgets file: every scenario's step with a
  * budget on the run's platform (perf.json's `on.platform`), its median
  * across the run's repeats against the budget. Returns { platform, rows:
  * [{ scenario, step, ms, budget, over }], unbudgeted: ["<scenario>: <step>"]
- * of the perf-* scenarios' own steps without one }.
+ * of the perf-* scenarios' own steps without one, missing: those with a
+ * budget the run has no number of, though its scenario ran }.
  */
 export function againstBudgets(perf, doc, scale = 1) {
   const platform = String(perf.on?.platform ?? "").split(" ")[0];
   const budgets = budgetsFor(doc, platform);
   const rows = [];
   const unbudgeted = [];
+  const missing = [];
   for (const [scenario, s] of Object.entries(perf.scenarios ?? {})) {
     const medians = Object.fromEntries(Object.entries(s.timings ?? {}).map(([step, t]) => [step, t.median]));
+    missing.push(...unmeasured(budgets, scenario, medians).map((step) => `${scenario}: ${step}`));
     for (const row of judge(budgets, scenario, medians, scale)) {
       if (row.budget !== null) rows.push({ scenario, ...row });
       else if (scenario.startsWith("perf-") && !HARNESS_STEPS.test(row.step))
         unbudgeted.push(`${scenario}: ${row.step}`);
     }
   }
-  return { platform, rows, unbudgeted };
+  return { platform, rows, unbudgeted, missing };
 }
 
 /** The steps every scenario's start or transcription times (run.mjs, App): not a perf scenario's own. */
@@ -81,18 +100,35 @@ export function loadBudgets(file = BUDGETS) {
 }
 
 /**
+ * Thrown by Measures.check when a step is over its budget: the scenario did
+ * all it does, so its timings are whole, and run.mjs keeps them in perf.json.
+ */
+export class OverBudget extends Error {}
+
+/**
  * What a perf scenario measures: each sample kept with the scenario's
  * timings (ctx.timing: results.json and perf.json get each step's median),
  * then judged at the end against the budgets, the misses failing the
- * scenario with their numbers. E2E_BUDGET_SCALE multiplies every budget
+ * scenario with their numbers. A step with a budget and no sample fails it
+ * too (a renamed one would otherwise never be judged again), unless the
+ * scenario said why with `without`. E2E_BUDGET_SCALE multiplies every budget
  * (a slower computer than the one they were set on). Under --parallel the
  * numbers are taken beside other apps, so they're logged, not judged.
  */
 export class Measures {
-  constructor(ctx, scenario) {
+  /** `budgets`: the budgets file's, for the tests. */
+  constructor(ctx, scenario, budgets = budgetsFor(loadBudgets(), process.platform)) {
     this.ctx = ctx;
     this.scenario = scenario;
+    this.budgets = budgets;
     this.samples = new Map();
+    this.excused = new Set();
+  }
+
+  /** `step` isn't measured in this run, and `why` (logged). */
+  without(step, why) {
+    this.excused.add(step);
+    this.ctx.log(`${step}: not measured (${why})`);
   }
 
   /** One sample of `step` (ms), taken between `from` and `to` on ctx.clock (the profile's window for it). */
@@ -101,11 +137,11 @@ export class Measures {
     this.samples.set(step, [...(this.samples.get(step) ?? []), ms]);
   }
 
-  /** Each step's median against its budget, logged; throws naming the misses. */
+  /** Each step's median against its budget, logged; throws naming the misses (OverBudget), or the steps never measured. */
   check() {
     const medians = Object.fromEntries([...this.samples].map(([step, ms]) => [step, median(ms)]));
-    const scale = Number(process.env.E2E_BUDGET_SCALE || 1);
-    const rows = judge(budgetsFor(loadBudgets(), process.platform), this.scenario, medians, scale);
+    const scale = numberAbove(0, "E2E_BUDGET_SCALE", process.env.E2E_BUDGET_SCALE || 1);
+    const rows = judge(this.budgets, this.scenario, medians, scale);
     const said = (r) =>
       `${r.step}: ${r.ms} ms (median of ${this.samples.get(r.step).join(", ")})` +
       (r.budget === null ? ", no budget here" : `, budget ${r.budget} ms${r.over ? ": OVER" : ""}`);
@@ -114,7 +150,9 @@ export class Measures {
       this.ctx.log("taken beside other apps (--parallel): the budgets aren't judged");
       return;
     }
+    const missing = unmeasured(this.budgets, this.scenario, medians).filter((step) => !this.excused.has(step));
+    if (missing.length) throw new Error(`in budgets.json, and never measured: ${missing.join("; ")}`);
     const over = rows.filter((r) => r.over);
-    if (over.length) throw new Error(`over budget: ${over.map(said).join("; ")}`);
+    if (over.length) throw new OverBudget(`over budget: ${over.map(said).join("; ")}`);
   }
 }

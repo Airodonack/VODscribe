@@ -8,7 +8,7 @@
 // carried off. Last, the system's double-click on a pill not picked opens
 // it in the editor (the click that picks it moves nothing under the pointer).
 
-import { until } from "../lib/app.mjs";
+import { SAVED, until } from "../lib/app.mjs";
 import * as os from "../lib/os.mjs";
 
 /** Seven stretches of the landing, each a clip with words in its name, so the pills are wide. */
@@ -119,6 +119,8 @@ export default {
     const chosen = () =>
       app.js(`return [...document.querySelectorAll(".chip.chosen")].map((c) => c.dataset.clip).join()`);
     await until("a pill picked", async () => (await chosen()) === keep, 5_000);
+    // A paste made of the button's release would bring copied clips (Linux).
+    await app.js(`window.__pastes = 0; window.addEventListener("paste", () => window.__pastes++, true);`);
     if (why)
       await app.js(
         `const el = document.querySelector(arguments[0]);
@@ -143,8 +145,9 @@ export default {
       5_000,
     );
     const after = await app.js(
-      `return { chosen: [...document.querySelectorAll(".chip.chosen")].map((c) => c.dataset.clip).join(), box: !!document.querySelector(".select-box"), carried: !!document.querySelector(".clip-bar .drop") }`,
+      `return { chosen: [...document.querySelectorAll(".chip.chosen")].map((c) => c.dataset.clip).join(), box: !!document.querySelector(".select-box"), carried: !!document.querySelector(".clip-bar .drop"), pastes: window.__pastes }`,
     );
+    if (after.pastes) throw new Error(`the middle drag pasted (${after.pastes} times)`);
     if (after.chosen !== keep) throw new Error(`the middle drag changed what's picked: ${keep} → "${after.chosen}"`);
     if (after.box || after.carried)
       throw new Error(`the middle drag drew a box (${after.box}) or carried a pill (${after.carried})`);
@@ -186,10 +189,10 @@ export default {
       const before = await clipsLeft();
       const x = await os.rectOf(app, `${pill} button[aria-label="Delete clip"]`);
       os.click(x.x + x.w / 2, x.y + x.h / 2, x.scale);
-      await until(`pill ${id} deleted`, async () => (await clipsLeft()) === before - 1, 10_000);
+      await until(`pill ${id} deleted`, async () => (await clipsLeft()) === before - 1, SAVED);
       ctx.log(`the system's mouse on pill ${id}: its name opened with F2, its × deleted it`);
     };
-    if (why) ctx.log(`the system's mouse isn't driven here: ${why}`);
+    if (why) ctx.leftOut(`the system's mouse on a pill: ${why}`);
     else await pointAt("first");
 
     // Scrolled to its end: the same.

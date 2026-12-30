@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{Manager, State};
-use vodscribe_core::db::{ChatLine, ChatStatus, ChatWindow, LibraryChat};
+use vodscribe_core::db::{ChatLine, ChatStatus, ChatWindow, Db, LibraryChat, Vod};
 use vodscribe_core::layers::{self, Timeline};
 use vodscribe_core::word_emotes::{self, WordEmote};
 use vodscribe_core::{chat, emotes, tools};
@@ -35,7 +35,9 @@ impl ChatQueue {
         let _ = self.tx.lock().unwrap().send(id);
     }
 
-    /// Stops fetching VOD `id`'s chat, if that's under way (it's being deleted).
+    /// Stops fetching VOD `id`'s chat, if that's under way. For a VOD being
+    /// removed, said with the library held: the fetch looks and begins under
+    /// it.
     pub(crate) fn stop(&self, id: i64) {
         if let Some((current, flag)) = &*self.current.lock().unwrap()
             && *current == id
@@ -47,20 +49,38 @@ impl ChatQueue {
 
 /// Fetches the chat of every VOD that needs it, then of each VOD pushed.
 pub(crate) fn run(app: AppHandle, rx: Receiver<i64>) {
-    let pending = app.state::<AppState>().db.lock().unwrap().chat_pending().unwrap_or_default();
+    let pending = app.state::<AppState>().db.lock().unwrap().chat_pending().unwrap_or_else(|e| {
+        eprintln!("chats left to fetch: {e:#}");
+        Vec::new()
+    });
     for id in pending.into_iter().chain(rx) {
         fetch(&app, id);
     }
 }
 
+/// Whether anything shows `vod`'s chat: the library's list has it, or a
+/// clip or an edit still uses it, shown with it. One removed while it waited
+/// its turn here that nothing uses, or that went with its video, is being
+/// erased. `Db::chat_pending` has the same VODs at a start, but for those out
+/// of the list whose chat failed.
+fn shows_chat(db: &Db, vod: &Vod) -> bool {
+    vod.listed || (db.uses(vod.id).unwrap_or(0) > 0 && !db.is_gone(vod.id).unwrap_or(true))
+}
+
 fn fetch(app: &AppHandle, id: i64) {
     let state = app.state::<AppState>();
-    let Ok(Some(vod)) = state.db.lock().unwrap().vod(id) else { return };
-    if matches!(vod.chat, ChatStatus::Done | ChatStatus::None) {
-        return;
-    }
     let flag = Arc::new(AtomicBool::new(false));
-    *state.chat.current.lock().unwrap() = Some((id, flag.clone()));
+    // One hold of the library for the looks and the fetch being known: a
+    // removal comes before them, or finds the fetch to stop.
+    let vod = {
+        let db = state.db.lock().unwrap();
+        let Ok(Some(vod)) = db.vod(id) else { return };
+        if matches!(vod.chat, ChatStatus::Done | ChatStatus::None) || !shows_chat(&db, &vod) {
+            return;
+        }
+        *state.chat.current.lock().unwrap() = Some((id, flag.clone()));
+        vod
+    };
     let yt_dlp = tools::find_yt_dlp(&state.paths.bin());
     let mut shown = -1;
     // Saved a batch at a time, so the view can show chat as it arrives
@@ -68,6 +88,7 @@ fn fetch(app: &AppHandle, id: i64) {
     let mut store = LibraryChat {
         db: &state.db,
         vod_id: id,
+        stopped: flag.clone(),
         on_save: Box::new(|| {
             crate::page::emit(app, "chat-saved", id);
         }),
@@ -93,23 +114,36 @@ fn fetch(app: &AppHandle, id: i64) {
     };
     let started = chat::vod_start(&store.starts);
     drop(store);
-    *state.chat.current.lock().unwrap() = None;
-    let db = state.db.lock().unwrap();
-    // The VOD may have been deleted meanwhile, which is no error. A failure
-    // keeps what was saved, and where it got to, for the next try.
-    let saved = match result {
-        // A chat that says when the VOD started says it best (`db::MIGRATE_V33`).
-        Ok(true) => started.map_or(Ok(()), |secs| db.set_chat_start(id, secs)).and_then(|()| db.finish_chat(id)),
-        Ok(false) => db.set_chat_status(id, ChatStatus::None, None),
-        Err(e) if vodscribe_core::is_canceled(&e) => return,
-        Err(e) => {
-            eprintln!("chat for VOD {id}: {e:#}");
-            db.set_chat_status(id, ChatStatus::Failed, Some(&format!("{e:#}")))
-        }
-    };
-    if saved.is_ok() {
-        let _ = emit_vod(app, &db, id);
+    let canceled = result.as_ref().is_err_and(vodscribe_core::is_canceled);
+    if let Err(e) = &result
+        && !canceled
+    {
+        eprintln!("chat for VOD {id}: {e:#}");
     }
+    // The fetch is the queue's till its end is written, for a stop to find.
+    crate::jobs::till_taken(app, &format!("how the chat fetch of VOD {id} ended"), |db| {
+        // Another chat may have become the VOD's meanwhile (an import's), or the
+        // VOD been removed (added back since, it awaits another fetch), or
+        // deleted: then how this fetch ended says nothing of it.
+        let ended = !canceled && !flag.load(Ordering::Relaxed) && db.awaits_chat(id).unwrap_or(true);
+        if ended {
+            // A failure keeps what was saved, and where it got to, for the next try.
+            match &result {
+                // A chat that says when the VOD started says it best (`db::MIGRATE_V33`).
+                Ok(true) => {
+                    started.map_or(Ok(()), |secs| db.set_chat_start(id, secs)).and_then(|()| db.finish_chat(id))?
+                }
+                Ok(false) => db.set_chat_status(id, ChatStatus::None, None)?,
+                Err(e) => db.set_chat_status(id, ChatStatus::Failed, Some(&format!("{e:#}")))?,
+            }
+        }
+        // With the library held: a stop comes before this look, or finds no fetch.
+        *state.chat.current.lock().unwrap() = None;
+        if ended {
+            let _ = emit_vod(app, db, id);
+        }
+        Ok(())
+    });
 }
 
 // The transcript view asks for the chat it shows, not all of it: a busy VOD's
@@ -232,9 +266,19 @@ pub(crate) async fn emote(state: State<'_, AppState>, url: String) -> CmdResult<
 }
 
 /// The timeline's layers and event toggles (see `layers`), or the starting ones.
+/// An error if they can't be read just now: the page then saves nothing over
+/// them, and asks again (layers.svelte.ts `load`).
 #[tauri::command]
 pub(crate) async fn get_timeline(state: State<'_, AppState>) -> CmdResult<Timeline> {
-    Ok(layers::load(&state.paths.layers()))
+    layers::load(&state.paths.layers()).map_err(err)
+}
+
+/// The name of the layers' file set aside since this was last asked, as it
+/// couldn't be read (`layers::load`), for the page to say so once.
+#[tauri::command]
+pub(crate) async fn layers_set_aside(state: State<'_, AppState>) -> CmdResult<Option<String>> {
+    let aside = layers::taken_aside(&state.paths.layers());
+    Ok(aside.and_then(|aside| aside.file_name().map(|n| n.to_string_lossy().into_owned())))
 }
 
 #[tauri::command]
@@ -251,3 +295,6 @@ pub(crate) async fn chat_matches(
 ) -> CmdResult<Vec<Vec<(i64, f64)>>> {
     crate::with_reads(app, move |db| terms.iter().map(|t| db.chat_matches(vod_id, t)).collect()).await
 }
+
+#[cfg(test)]
+mod tests;

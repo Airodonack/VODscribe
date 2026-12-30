@@ -3,7 +3,9 @@
 // together: a change there is made here too, and query.test.mjs runs
 // query.rs's tests against this file (same cases, same trees), so
 // `node --test apps/site/src/lib/tauri/query.test.mjs` catches a drift.
-// No imports, so Node can test it directly.
+// Its one import is the tokenizer's table, so Node can test it directly.
+
+import { FOLDS, SEPARATORS } from "./unicode61.ts";
 
 /** How far apart a match's pieces may be when `within:` isn't typed, in seconds. */
 export const DEFAULT_WITHIN = 20;
@@ -16,6 +18,9 @@ export const TOO_WIDE = "within: is at most 1h.";
 
 /** More alternatives than this is refused rather than run one by one. */
 const MOST_ALTERNATIVES = 64;
+
+/** More words and phrases than this to find together are refused. */
+const MOST_PIECES = 1000;
 
 /** Brackets inside each other deeper than this are refused. */
 export const MOST_BRACKETS = 32;
@@ -60,6 +65,9 @@ export interface Query {
   tree: Node | null;
   /** The window, if typed: the last `within:` anywhere in the query. */
   within: number | null;
+  /** Something typed is no word to the index (`terms`), as punctuation and
+   *  most emoji aren't: it's left out of the tree. */
+  wordless: boolean;
 }
 
 /** What the typed text set (desktop api.ts `SearchQuery`). */
@@ -78,14 +86,49 @@ export interface QueryInfo {
 /** A query that can't be run: the message says what to fix. */
 export class QueryError extends Error {}
 
-/** Lowercased alphanumeric runs with accents removed, like the app's `terms`. */
+/** The terms the search index makes of `text`, as the app's `terms`
+ *  (crates/core transcript.rs): SQLite's `unicode61 remove_diacritics 2`
+ *  tokenizer, character by character, so lowercase, accents off Latin
+ *  letters, and every other script as written. */
 export function terms(text: string): string[] {
-  return text
-    .normalize("NFD")
-    .replace(/\p{M}/gu, "")
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
+  const out: string[] = [];
+  let term = "";
+  for (const c of text) {
+    const f = fold(c);
+    if (f !== null) term += f;
+    else if (term !== "") {
+      out.push(term);
+      term = "";
+    }
+  }
+  if (term !== "") out.push(term);
+  return out;
+}
+
+/** What a character is in a word ("" where it's left out, a combining
+ *  accent), or null where it parts words. */
+function fold(c: string): string | null {
+  const n = c.codePointAt(0)!;
+  if (n < 0x80) return /[0-9A-Za-z]/.test(c) ? c.toLowerCase() : null;
+  const s = startingAtOrBefore(SEPARATORS, 2, n);
+  if (s >= 0 && n <= SEPARATORS[s + 1]) return null;
+  const r = startingAtOrBefore(FOLDS, 5, n);
+  if (r < 0 || n > FOLDS[r + 1] || (n - FOLDS[r]) % FOLDS[r + 2] !== 0) return c;
+  const becomes = FOLDS[r + 3] + ((n - FOLDS[r]) / FOLDS[r + 2]) * FOLDS[r + 4];
+  return becomes === 0 ? "" : String.fromCodePoint(becomes);
+}
+
+/** Where in `table`, entries of `size` numbers in order of their first,
+ *  the last entry whose first is `n` or less starts; -1 for none. */
+function startingAtOrBefore(table: readonly number[], size: number, n: number): number {
+  let lo = 0;
+  let hi = table.length / size;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (table[mid * size] <= n) lo = mid + 1;
+    else hi = mid;
+  }
+  return (lo - 1) * size;
 }
 
 /** Whether a search's last term matches as a prefix: once it's two characters
@@ -195,6 +238,8 @@ function alternatives(node: Node): Conjunction[] {
         const next = alternatives(item);
         if (out.length * next.length > MOST_ALTERNATIVES) throw new QueryError(tooMany());
         out = out.flatMap((a) => next.map((b) => both(a, b)));
+        if (out.some((c) => c.pieces.length > MOST_PIECES))
+          throw new QueryError("This search has more than 1,000 words and phrases to find together; use fewer.");
       }
       return out;
     }
@@ -227,21 +272,32 @@ function filter(key: Key, value: string): Conjunction {
 
 /** The names in a `from:` value (`tokens`), or in the filter's From whom:
  *  one, or several separated by commas, any of them in quotes; a comma
- *  inside quotes is the name's. */
+ *  inside quotes is the name's. Quotes that aren't round a whole name are
+ *  the name's own: `5'10" Joe`, `"Weird Al" Yankovic`. */
 export function names(value: string): string[] {
   const out: string[] = [];
   let name = "";
   let quoted = false;
-  for (const c of [...value, ","]) {
-    if (c === '"') quoted = !quoted;
-    else if (c === "," && !quoted) {
-      const n = name.trim();
-      if (n !== "") out.push(n);
-      name = "";
-    } else name += c;
+  const add = () => {
+    const n = trim(unquoted(trim(name)));
+    if (n !== "") out.push(n);
+    name = "";
+  };
+  for (const c of value) {
+    if (c === "," && !quoted) {
+      add();
+      continue;
+    }
+    if (c === '"' && (quoted || trim(name) === "")) quoted = !quoted;
+    name += c;
   }
+  add();
   return out;
 }
+
+/** `name` without the quotes round it, or the one before it if the other
+ *  isn't typed yet. */
+const unquoted = (name: string) => name.replace(/^"([^"]*)"?$/, "$1");
 
 function sources(value: string): Sources {
   const v = value.toLowerCase();
@@ -252,7 +308,7 @@ function sources(value: string): Sources {
 
 /** Seconds from `1:20:00`, `20:00`, `90`, `90s`, `2m`, `1h` or `1h30m`; a bare number is seconds. */
 export function seconds(input: string): number | null {
-  const text = input.trim().toLowerCase();
+  const text = trim(input).toLowerCase();
   if (text === "") return null;
   const finite = (n: number) => (Number.isFinite(n) ? n : null);
   if (text.includes(":")) {
@@ -297,7 +353,10 @@ type Token =
   | { t: "notQuoted"; text: string }
   | { t: "filter"; key: Key; value: string };
 
-const isSpace = (c: string) => /\s/u.test(c);
+/** Rust's `char::is_whitespace`: JavaScript's \s takes U+FEFF for a space, and not U+0085. */
+const isSpace = (c: string) => /\p{White_Space}/u.test(c);
+/** Rust's `trim`, by the same spaces. */
+const trim = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 /** Characters that end a word: brackets and quotes stand on their own. */
 const endsWord = (c: string) => isSpace(c) || c === "(" || c === ")" || c === '"';
 
@@ -408,6 +467,8 @@ class Parser {
   at = 0;
   /** How many brackets are open where it's reading. */
   depth = 0;
+  /** `Query.wordless`, of what's read so far. */
+  wordless = false;
   readonly tokens: Token[];
   constructor(tokens: Token[]) {
     this.tokens = tokens;
@@ -419,6 +480,13 @@ class Parser {
 
   is(t: Token["t"]): boolean {
     return this.peek()?.t === t;
+  }
+
+  /** Whether `text` has a word to find; noted if it's something else. */
+  hasWords(text: string): boolean {
+    const has = terms(text).length > 0;
+    if (!has && trim(text) !== "") this.wordless = true;
+    return has;
   }
 
   /** An OR or AND with nothing on one side (while typing `a OR`) is left out. */
@@ -464,7 +532,9 @@ class Parser {
 
   atom(): Node | null {
     const token = this.peek();
-    if (token === undefined) return null;
+    // Nothing to read: an OR or AND is the last thing typed, or the last
+    // inside brackets, whose end is `sequence`'s.
+    if (token === undefined || token.t === "close") return null;
     this.at++;
     switch (token.t) {
       case "word": {
@@ -475,24 +545,23 @@ class Parser {
           this.at++;
         }
         const text = words.join(" ");
-        const t = terms(text);
         // The phrase the query ends with is the one being typed.
-        const prefix = this.at === this.tokens.length && lastIsPrefix(t);
-        return t.length > 0 ? { kind: "phrase", text, strict: false, prefix } : null;
+        const prefix = this.at === this.tokens.length && lastIsPrefix(terms(text));
+        return this.hasWords(text) ? { kind: "phrase", text, strict: false, prefix } : null;
       }
       case "quoted":
-        return terms(token.text).length > 0
-          ? { kind: "phrase", text: token.text.trim(), strict: true, prefix: false }
+        return this.hasWords(token.text)
+          ? { kind: "phrase", text: trim(token.text), strict: true, prefix: false }
           : null;
       case "notWord":
       case "notQuoted":
-        if (terms(token.text).length === 0) return null;
+        if (!this.hasWords(token.text)) return null;
         return {
           kind: "not",
           item:
             token.t === "notWord"
               ? { kind: "phrase", text: token.text, strict: false, prefix: false }
-              : { kind: "phrase", text: token.text.trim(), strict: true, prefix: false },
+              : { kind: "phrase", text: trim(token.text), strict: true, prefix: false },
         };
       case "filter":
         return { kind: "filter", key: token.key, value: token.value };
@@ -506,8 +575,6 @@ class Parser {
         this.at++;
         return inside;
       }
-      case "close":
-        throw new Error("sequence stops at a closing bracket");
       case "or":
       case "and":
         return null;
@@ -529,14 +596,15 @@ export function parse(text: string): Query {
   const parser = new Parser(tokens(text));
   const tree = parser.sequence();
   if (parser.is("close")) throw new QueryError("A bracket is closed that wasn't opened: take out a ).");
-  const query: Query = { tree, within: null };
+  const query: Query = { tree, within: null, wordless: parser.wordless };
   // Each filter's value checked, and the window read: the last `within:` typed.
   let error: string | null = null;
   const visit = (node: Node) => {
     if (node.kind === "filter" && node.value !== "") {
       if (node.key === "within") {
         const s = seconds(node.value);
-        if (s === null || !(s > 0)) error = "within: takes a length of time, such as within:20s, 2m or 1h.";
+        // No time, within:0, is a window too: the search finds nothing in it.
+        if (s === null) error = "within: takes a length of time, such as within:20s, 2m or 1h.";
         else if (s > MOST_WITHIN) error = TOO_WIDE;
         else query.within = s;
       } else {
@@ -572,7 +640,7 @@ export function show(node: Node): string {
       return `-${show(node.item)}`;
     case "filter":
       // A list of names (`fromValue`) has its own quotes.
-      return /\s/u.test(node.value) && !node.value.includes('"')
+      return (isSpace(node.value) || /[()]/.test(node.value)) && !node.value.includes('"')
         ? `${node.key}:"${node.value}"`
         : `${node.key}:${node.value}`;
   }

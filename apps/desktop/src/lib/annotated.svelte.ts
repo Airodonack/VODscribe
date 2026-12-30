@@ -1,7 +1,7 @@
 // The open VOD's cast and activity, from an annotations import
 // (crates/core annotations.rs), read through `vod_annotations` once per VOD
 // and again whenever the app says one was imported (`annotations-imported`),
-// whatever started it.
+// whatever started it, or when it's shown again after it was removed.
 // The timeline (Scrubber.svelte) draws the activity, the transcript
 // (Transcript.svelte) colours its lines by speaker and heads them with the
 // cast member's picture, and its header lists the cast.
@@ -17,12 +17,18 @@ class Annotated {
   #of = new SvelteMap<number, VodAnnotations | null>();
   /** How many imports each VOD has had this run: what's read of it is read again at each. */
   #imports = new SvelteMap<number, number>();
+  /** How many times each VOD's have been asked for: only the last answer is kept, whatever order they come in. */
+  #reads = new Map<number, number>();
+  /** VODs read again the next time they're shown: ones removed since (added back, they may
+   *  have none of it) and ones that couldn't be read. */
+  #again = new Set<number>();
 
   #avatarBase = $state<string | null>(null);
   #askedBase = false;
 
   constructor() {
     void events.annotationsImported((id) => this.imported(id));
+    void events.vodRemoved((id) => void this.#again.add(id));
   }
 
   /**
@@ -52,9 +58,9 @@ class Annotated {
     return id == null ? null : (this.#of.get(id) ?? null);
   }
 
-  /** Reads VOD `id`'s, the first time: from an effect, not while drawing (it changes state). */
+  /** Reads VOD `id`'s, the first time (or `#again`): from an effect, not while drawing (it changes state). */
   load(id: number | null | undefined) {
-    if (id == null || this.#of.has(id)) return;
+    if (id == null || (this.#of.has(id) && !this.#again.has(id))) return;
     // Asked once: until it's read, it has none.
     this.#of.set(id, null);
     void this.#read(id);
@@ -66,7 +72,18 @@ class Annotated {
   }
 
   async #read(id: number) {
-    const got = await api.vodAnnotations(id).catch(() => null);
+    const read = (this.#reads.get(id) ?? 0) + 1;
+    this.#reads.set(id, read);
+    this.#again.delete(id);
+    let got: VodAnnotations | null = null;
+    let failed = false;
+    try {
+      got = await api.vodAnnotations(id);
+    } catch {
+      failed = true;
+    }
+    if (this.#reads.get(id) !== read) return;
+    if (failed) this.#again.add(id);
     this.#of.set(id, got);
   }
 

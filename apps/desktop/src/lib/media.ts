@@ -23,15 +23,17 @@ export function cueAt(cues: Cue[], time: number): Cue | null {
 
 /**
  * The waveform squeezed into `columns` columns, each the loudest level (0 to 1)
- * in its stretch of `duration` seconds. Levels past the end of `levels` are 0.
+ * in its stretch of `duration` seconds, from `start` on. Levels past the end of
+ * `levels` are 0.
  */
-export function columns(levels: Uint8Array, duration: number, columns: number): Float32Array {
+export function columns(levels: Uint8Array, duration: number, columns: number, start = 0): Float32Array {
   const out = new Float32Array(Math.max(0, columns));
   if (!levels.length || !(duration > 0)) return out;
   const perColumn = (duration * PEAKS_RATE) / columns;
+  const first = start * PEAKS_RATE;
   for (let c = 0; c < columns; c++) {
-    const from = Math.floor(c * perColumn);
-    const to = Math.min(levels.length, Math.max(from + 1, Math.floor((c + 1) * perColumn)));
+    const from = Math.floor(first + c * perColumn);
+    const to = Math.min(levels.length, Math.max(from + 1, Math.floor(first + (c + 1) * perColumn)));
     let max = 0;
     for (let i = from; i < to; i++) if (levels[i] > max) max = levels[i];
     out[c] = max / 255;
@@ -43,15 +45,16 @@ export function columns(levels: Uint8Array, duration: number, columns: number): 
  * Where a VOD from a site has no waveform yet, in order: its levels are read
  * from the audio fetched to transcribe each stretch (crates/core peaks.rs
  * `merge`), so they're there for what's transcribed, and all of a request
- * whose audio is here (ready or transcribing); elsewhere they're 0, as
- * silence is, hence asked of its stretches rather than read from its levels.
+ * whose audio is here (ready or transcribing, or paused or failed after it
+ * came); elsewhere they're 0, as silence is, hence asked of its stretches
+ * rather than read from its levels.
  */
 export function waveformGaps(stretches: Stretch[], duration: number): { start: number; end: number }[] {
   const heard = stretches
     .map((s) => ({
       start: s.start,
       end:
-        s.status === "done" || s.status === "ready" || s.status === "transcribing"
+        s.status === "done" || s.status === "ready" || s.status === "transcribing" || s.audio
           ? (s.end ?? duration)
           : (s.reached ?? s.start),
     }))
@@ -148,41 +151,31 @@ export function stretchIn(cuts: number[], duration: number, time: number): { sta
 }
 
 /**
- * What plays of `start`..`end` with the `struck` stretches jumped over (as an
- * edit's piece plays; crates/core edits.rs `spans`): what's left, in order,
- * less slivers under 0.04 s.
+ * What an edit's piece of `start`..`end` plays (crates/core edits.rs
+ * `EditPiece::spans`): all of it, or nothing if it's a sliver under 0.04 s.
  */
-export function playedSpans(start: number, end: number, struck: [number, number][]): [number, number][] {
-  const cuts = struck.filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
-  const out: [number, number][] = [];
-  let at = start;
-  for (const [a, b] of cuts) {
-    if (a > at) out.push([at, Math.min(a, end)]);
-    at = Math.max(at, b);
-    if (at >= end) break;
-  }
-  if (at < end) out.push([at, end]);
-  return out.filter(([a, b]) => b - a >= 0.04);
+export function playedSpans(start: number, end: number): [number, number][] {
+  return end - start >= 0.04 ? [[start, end]] : [];
 }
 
 /** How long an edit's piece plays: its `playedSpans` end to end. */
-export const playedLength = (piece: { start: number; end: number; struck: [number, number][] }) =>
-  playedSpans(piece.start, piece.end, piece.struck).reduce((sum, [a, b]) => sum + b - a, 0);
+export const playedLength = (piece: { start: number; end: number }) =>
+  playedSpans(piece.start, piece.end).reduce((sum, [a, b]) => sum + b - a, 0);
 
 /**
  * Where the stretch `from`..`to` of an edit's timeline starts in its VOD, for
  * pieces `pieces` played end to end (each its `playedSpans`): the VOD and the
- * stretch of it from there, no further than the span it starts in. Undefined
+ * stretch of it from there, no further than the piece it starts in. Undefined
  * past the edit's end.
  */
 export function inEdit(
-  pieces: { vod_id: number; start: number; end: number; struck: [number, number][] }[],
+  pieces: { vod_id: number; start: number; end: number }[],
   from: number,
   to: number,
 ): { vodId: number; start: number; end: number } | undefined {
   let at = 0;
   for (const piece of pieces)
-    for (const [a, b] of playedSpans(piece.start, piece.end, piece.struck)) {
+    for (const [a, b] of playedSpans(piece.start, piece.end)) {
       if (from < at + b - a - 1e-6) {
         const start = a + Math.max(0, from - at);
         return { vodId: piece.vod_id, start, end: Math.min(b, start + to - from) };
@@ -190,6 +183,51 @@ export function inEdit(
       at += b - a;
     }
   return undefined;
+}
+
+/** Whether an edit plays the same at its moment `time` with pieces `now` as it did with `was`. */
+export function playsSame(was: Parameters<typeof inEdit>[0], now: typeof was, time: number): boolean {
+  const [a, b] = [inEdit(was, time, time), inEdit(now, time, time)];
+  return a?.vodId === b?.vodId && Math.abs((a?.start ?? 0) - (b?.start ?? 0)) < 0.01;
+}
+
+/**
+ * Where a VOD's moment first plays in an edit of `pieces` played end to end
+ * (each its `playedSpans`); null where it doesn't. The pieces are gone
+ * through once, not for each moment asked: a word's matches in a long chat
+ * can be hundreds of thousands.
+ */
+export function firstPlays(pieces: { vod_id: number; start: number; end: number }[]) {
+  // Each VOD's stretches that play, in its time and none over another: what
+  // plays again is the earlier piece's. `at`: where `start` plays.
+  const played = new Map<number, { from: number; to: number; start: number; at: number }[]>();
+  let at = 0;
+  for (const piece of pieces)
+    for (const [start, end] of playedSpans(piece.start, piece.end)) {
+      const before = played.get(piece.vod_id) ?? [];
+      const now = [];
+      let from = start;
+      for (const s of before) {
+        if (s.from > from && from < end) now.push({ from, to: Math.min(s.from, end), start, at });
+        from = Math.max(from, s.to);
+        now.push(s);
+      }
+      if (from < end) now.push({ from, to: end, start, at });
+      played.set(piece.vod_id, now);
+      at += end - start;
+    }
+  return (vodId: number, time: number): number | null => {
+    const spans = played.get(vodId) ?? [];
+    // The first that ends after it.
+    let [low, high] = [0, spans.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (spans[middle].to > time) high = middle;
+      else low = middle + 1;
+    }
+    const s = spans[low];
+    return s && s.from <= time ? s.at + time - s.start : null;
+  };
 }
 
 /** What the web view's player says when a file won't play: that its format

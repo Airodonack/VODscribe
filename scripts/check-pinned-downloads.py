@@ -4,12 +4,12 @@
 
 Setup and the GPU add-on download fixed URLs (ffmpeg and Deno builds, NVIDIA's
 wheels, sherpa-onnx's CUDA release, the speech models on dl.vodscribe.com), and
-the sidecar build downloads sherpa-onnx's prebuilt libraries. Each is pinned by
-SHA-256, so a moved or replaced file is refused rather than used, but a vanished
-one breaks setup for every new user, silently, until someone complains. This
-sends a HEAD request for each (nothing is downloaded) and fails if any is
-missing or, where its size is pinned, a different size. The Pinned downloads
-workflow runs it weekly.
+the sidecar build downloads sherpa-onnx's prebuilt libraries, and CI the Mac's
+ffprobe. Each is pinned by SHA-256, so a moved or replaced file is refused rather
+than used, but a vanished one breaks setup for every new user, silently, until
+someone complains. This sends a HEAD request for each (nothing is downloaded) and
+fails if any is missing or, where its size is pinned, a different size. The
+Pinned downloads workflow runs it weekly.
 """
 
 import re
@@ -34,11 +34,11 @@ def pinned() -> list[tuple[str, int | None]]:
     the list.
     """
     pins: list[tuple[str, int | None]] = []
-    # deps.rs and gpu.rs: `url: "...", size: N` or, in a tuple, `"...", N`.
-    for file in ("deps.rs", "gpu.rs"):
-        text = (CORE / file).read_text()
+    # `url: "...", size: N` or, in a tuple, `"...", N`.
+    for file in (CORE / "deps.rs", CORE / "gpu.rs", ROOT / "scripts" / "fetch-ffmpeg.py"):
+        text = file.read_text()
         found = re.findall(r'"(https://[^"]+)",\s*(?:size:\s*)?(\d+)', text)
-        expect(file, len(found), len(HASH.findall(text)))
+        expect(file.name, len(found), len(HASH.findall(text)))
         pins += [(url, int(size)) for url, size in found]
     # model.rs: files under each model id, served from MODELS_BASE_URL.
     text = (CORE / "model.rs").read_text()

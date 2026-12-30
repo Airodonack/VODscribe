@@ -14,7 +14,9 @@
 //   - clips, marks and the edits with their pieces (and group) are there,
 //     and an edit opens in the page with its pieces;
 //   - the settings kept their values, and have no key bindings;
-//   - the page logged no errors.
+//   - the page logged no errors from when the harness began to listen, once
+//     the page had loaded (App.pageErrors): what it logged as the library
+//     first opened can be earlier.
 
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -24,17 +26,19 @@ import { fileURLToPath } from "node:url";
 import { MINUTE, until } from "../lib/app.mjs";
 import { dataDirs, oldLibrary } from "../lib/data.mjs";
 import { LANDED } from "../lib/fixtures.mjs";
+import { migrationNames } from "../lib/migrations.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /** The format this version's library is at: the migrations `Db::open` runs, if the source is here. */
 function latestFormat() {
+  let source;
   try {
-    const source = readFileSync(path.join(here, "..", "..", "..", "crates", "core", "src", "db.rs"), "utf8");
-    return source.match(/let migrations = \[([\s\S]*?)\];/)[1].match(/\b(?:SCHEMA|MIGRATE_\w+),/g).length;
+    source = readFileSync(path.join(here, "..", "..", "..", "crates", "core", "src", "db.rs"), "utf8");
   } catch {
     return null;
   }
+  return migrationNames(source).length;
 }
 
 /**
@@ -167,20 +171,31 @@ export function upgradeScenario(version, expect) {
       same(
         "the stream edit's VODs",
         streamed.pieces.map((p) => p.vod_id),
-        [by("youtube").id, by("twitch").id, kick.id],
+        [by("youtube").id, by("twitch").id, by("twitch").id, kick.id],
+      );
+      // Each stretch struck (0.4.x) taken out, its piece split there (format 46).
+      same(
+        "the stream edit's pieces",
+        streamed.pieces.map((p) => [p.start, p.end]),
+        [
+          [16, 24],
+          [7, 10],
+          [11.5, 15],
+          [20, 45],
+        ],
       );
       same(
-        "the stretches struck from the stream edit",
-        streamed.pieces.map((p) => p.struck.length),
-        [0, 1, 0],
-      );
-      same(
-        "the stretches struck from the landing edit",
-        landed.pieces.slice(0, 3).map((p) => p.struck.length),
-        [0, 1, 0],
+        "the landing edit's pieces",
+        landed.pieces.slice(0, 4).map((p) => [p.title, p.start, p.end]),
+        [
+          ["Houston", 0.9, 2],
+          ["Base", 2.2, 2.6],
+          ["Base", 3, 4],
+          ["Landed", 4.2, 5.2],
+        ],
       );
       const groups = landed.pieces.filter((p) => p.group);
-      if (groups.length !== expect.pieces - 3) fail(`the landing edit's group has ${groups.length} pieces`);
+      if (groups.length !== expect.pieces - 4) fail(`the landing edit's group has ${groups.length} pieces`);
 
       // The edit opens in the page with its pieces.
       await app.click(`.vod.edit[data-key="-${landing.id}"] button.main`);
@@ -207,10 +222,10 @@ export function upgradeScenario(version, expect) {
       same("the key bindings", settings.key_bindings, {});
 
       // Nothing logged to the page's console as an error.
-      const logged = await app.js(`return window.__e2e?.console ?? []`);
+      const { logged, from } = await app.pageErrors();
       if (logged.length) fail(`the page logged errors: ${logged.join(" | ")}`);
       app.log(
-        `${version}: format ${expect.from} to ${format}; ${vods.length} VODs, search, clips, edits and settings kept`,
+        `${version}: format ${expect.from} to ${format}; ${vods.length} VODs, search, clips, edits and settings kept; no error logged from ${from} ms after the page began`,
       );
     },
   };

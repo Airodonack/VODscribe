@@ -13,7 +13,7 @@
   // selected are a slice of the timeline that Delete takes out as any other.
 
   import { onDestroy, onMount, untrack } from "svelte";
-  import { api, type Cue, type Doc, type EditPiece, type PlayerStretch, type Vod } from "./api";
+  import { api, type Doc, type EditPiece, type PlayerStretch, type Vod } from "./api";
   import { keysForApp } from "./demo";
   import { is, keyHint, labelOf } from "./keys.svelte";
   import { editShortcuts, forPlayer, isEscape, markFramesOf, transportKey } from "./playerKeys";
@@ -26,9 +26,12 @@
   import { clips } from "./clips.svelte";
   import ClipStrip from "./ClipStrip.svelte";
   import { cuts, edgeNudged, markKey } from "./cuts.svelte";
+  import { EditCaptions } from "./editCaptions.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
+  import { EditWaveform } from "./editWaveform.svelte";
   import Icon from "./Icon.svelte";
-  import { PEAKS_RATE, cueAt, frameStart, playedLength, playedSpans, stretchIn } from "./media";
+  import { cueAt, frameStart, playedLength, playedSpans, stretchIn } from "./media";
   import { prefs } from "./playerPrefs.svelte";
   import PlayerBar, { toggleMute } from "./PlayerBar.svelte";
   import PlayerPanel from "./PlayerPanel.svelte";
@@ -37,11 +40,11 @@
   import Scrubber, { type LanePiece } from "./Scrubber.svelte";
   import Spinner from "./Spinner.svelte";
   import { toast } from "./toasts.svelte";
-  import { undoIn } from "./undo";
-  import { removeEntries, showEditFile } from "./actions";
+  import { undoOf } from "./undo";
+  import { hasVideo, removeEntries, showEditFile } from "./actions";
   import { nav } from "./nav.svelte";
   import * as overlay from "./screenOverlay";
-  import { carryChosen, carrySnippets, chosenClips, chosenSegments, clipSegments } from "./bulk";
+  import { carryChosen, carrySnippets, chosenClips, chosenSegments, clipSegments, onSelected } from "./bulk";
   import { count, snippets } from "./selection.svelte";
   import { legendBindings } from "./copyPaste";
 
@@ -56,6 +59,8 @@
   } = $props();
 
   const edit = $derived(edits.open);
+  // Only its id: the edit itself is another at each news of it.
+  const editId = $derived(edit?.id);
   const pieces = $derived(edits.pieces);
   // Its footage all in files here: a clip of it dragged out is made from the press.
   $effect(() => {
@@ -87,7 +92,7 @@
     const out: Played[] = [];
     let at = 0;
     for (const piece of pieces) {
-      for (const [a, b] of playedSpans(piece.start, piece.end, piece.struck)) {
+      for (const [a, b] of playedSpans(piece.start, piece.end)) {
         out.push({ piece, at, vodFrom: a, length: b - a });
         at += b - a;
       }
@@ -99,56 +104,16 @@
   $effect(() => {
     if (edit && cuts.isOf({ kind: "edit", id: edit.id })) cuts.length = total;
   });
-  // The real splits: wherever what plays jumps, between pieces or over a
-  // stretch struck out.
+  // The real splits: wherever what plays jumps, between pieces.
   const joins = $derived(segments.slice(1).map((s) => s.at));
 
-  // The waveform: each segment's stretch of its VOD's, end to end.
-  const peaksOf = new Map<number, Promise<Uint8Array>>();
-  let waveform = $state.raw<Uint8Array>(new Uint8Array());
-  let waveSeq = 0;
-  $effect(() => {
-    const segs = segments;
-    const mine = ++waveSeq;
-    Promise.all(
-      segs.map((s) => {
-        const vodId = s.piece.vod_id;
-        let got = peaksOf.get(vodId);
-        if (!got) peaksOf.set(vodId, (got = api.peaks(vodId).catch(() => new Uint8Array())));
-        return got.then((levels) => {
-          const n = Math.max(0, Math.round(s.length * PEAKS_RATE));
-          const first = Math.floor(s.vodFrom * PEAKS_RATE);
-          const part = new Uint8Array(n);
-          part.set(levels.subarray(first, first + n));
-          return part;
-        });
-      }),
-    ).then((parts) => {
-      if (mine !== waveSeq) return;
-      const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-      let at = 0;
-      for (const p of parts) {
-        all.set(p, at);
-        at += p.length;
-      }
-      waveform = all.some((l) => l > 0) ? all : new Uint8Array();
-    });
-  });
+  const waveform = new EditWaveform(() =>
+    segments.map((s) => ({ vodId: s.piece.vod_id, from: s.vodFrom, length: s.length })),
+  );
 
-  // Captions, on the edit's timeline, from its pieces' transcripts: asked
-  // for again at each change to the edit.
-  let cues = $state.raw<Cue[]>([]);
-  $effect(() => {
-    const id = edit?.id;
-    void edit?.revision;
-    if (id === undefined) return;
-    let stale = false;
-    api.editCaptions(id).then(
-      (c) => !stale && (cues = c),
-      (e) => console.error("captions", e),
-    );
-    return () => (stale = true);
-  });
+  // Captions, on the edit's timeline.
+  const captions = new EditCaptions();
+  const cues = $derived(captions.cues);
 
   // The player, and what the controls show, read from it every frame.
   let host = $state<HTMLDivElement>();
@@ -159,38 +124,62 @@
   const now = $derived(reading.now);
   const fps = $derived(reading.fps);
   const cue = $derived(prefs.captions ? cueAt(cues, now) : null);
+  /** Whether the app says edits play in this window; not till it has. */
+  let plays = $state(false);
   // The app's own player (editPlayer.ts), drawing on the window's screen;
   // where the screen couldn't be put in the window, the edit can't play here.
   onMount(() => {
-    let gone = false;
-    const show = (message: string | null) => (playError = message);
     api.playerAvailable().then(
       (native) => {
-        if (gone) return;
-        if (native) player = new EditPlayer(host!, show);
+        if (native) plays = true;
         else playError = "Edits can't play in this window. Render the edit to watch it.";
       },
       (e) => (edits.error = String(e)),
     );
-    return () => {
-      gone = true;
-    };
   });
-  // The frame is made again when the open edit goes for a moment (a clip of
-  // a clip bar opening is undefined till it's loaded): the screen follows it.
+  // Made in the frame once that's there: a clip of a clip bar opening is
+  // undefined till it's loaded, which can be after the app has said. The frame
+  // is made again when the open edit goes for a moment: the screen follows it.
   $effect(() => {
-    const [el, p] = [host, player];
-    if (el && p instanceof EditPlayer) untrack(() => p.moveTo(el));
+    const el = host;
+    if (!plays || !el) return;
+    untrack(() => {
+      if (player instanceof EditPlayer) player.moveTo(el);
+      else player = new EditPlayer(el, (message) => (playError = message));
+    });
   });
   // How many tens of seconds of the sections downloading are in: each ten
   // more, the edit is planned again, so the player plays further into them.
   const reached = $derived(
     (edit?.vod_ids ?? []).reduce((sum, vodId) => sum + Math.floor(Math.max(0, edits.usable(vodId) ?? 0) / 10), 0),
   );
+  /** Whether it has no pieces: not while they're still being read, or couldn't be. */
+  const empty = $derived(edit?.pieces === 0);
   const EMPTY =
     `Empty for now. Carry clips onto this edit's row in the list on the left (drag a clip's pill, or ${os === "mac" ? "Option" : "Alt"}-drag a ` +
     "stretch of a VOD's timeline). What's put in an edit is its own copy.";
 
+  // Another edit opened in this view: the one playing pauses, and the new one
+  // starts where its playhead was left this session (nav.svelte.ts), paused.
+  // Before the plan opens the new one in the player: from then on nothing is
+  // sent to the one before, which would play on till that's open, or for good
+  // if it can't be.
+  let bringTime: number | null = null;
+  /** The edit the player's playhead is of: none while it still shows the one before. */
+  let playsEdit: number | null = null;
+  $effect(() => {
+    const id = editId;
+    untrack(() => player?.playing() && player.togglePlay());
+    // A clip of a clip bar, till it's loaded.
+    if (id === undefined) return;
+    edits.unfetched.clear();
+    planned = [];
+    playsEdit = null;
+    const doc = { kind: "edit" as const, id };
+    const left = untrack(() => nav.bringBack(doc));
+    // (An edit not seen yet starts at its start, not where the last one was.)
+    bringTime = left?.time ?? untrack(() => nav.lastSeen(doc))?.time ?? 0;
+  });
   // The player's plan, asked for again whenever the pieces change, footage
   // of their VODs comes in, or what's downloading reaches more of them.
   let planSeq = 0;
@@ -199,10 +188,10 @@
     void segments;
     void reached;
     // Where it opens, the first time (it plays on from wherever it is after).
-    const from = untrack(() => now);
-    for (const vodId of edit?.vod_ids ?? []) void edits.footage.get(vodId);
+    const from = bringTime ?? untrack(() => now);
+    for (const piece of pieces) void edits.footage.get(piece.vod_id);
     const p = player;
-    const id = edit?.id;
+    const id = editId;
     if (!p || id === undefined) return;
     const mine = ++planSeq;
     p.plan(id, from).then(
@@ -220,23 +209,6 @@
       (e) => (edits.error = String(e)),
     );
   });
-  // Another edit opened in this view: the one playing pauses, and the new one
-  // starts where its playhead was left this session (nav.svelte.ts), paused.
-  let bringTime: number | null = null;
-  /** The edit the player's playhead is of: none while it still shows the one before. */
-  let playsEdit: number | null = null;
-  // Only the edit's id: the edit itself is replaced each time it's loaded again.
-  const editId = $derived(edit?.id);
-  $effect(() => {
-    const id = editId;
-    if (id === undefined) return;
-    untrack(() => player?.playing() && player.togglePlay());
-    playsEdit = null;
-    const doc = { kind: "edit" as const, id };
-    const left = untrack(() => nav.bringBack(doc));
-    // (An edit not seen yet starts at its start, not where the last one was.)
-    bringTime = left?.time ?? untrack(() => nav.lastSeen(doc))?.time ?? 0;
-  });
   drivePlayer(reading, () => (edit ? { kind: "edit", id: edit.id } : undefined), {
     player: () => player,
     each() {
@@ -250,6 +222,7 @@
   });
 
   const seekTo = (time: number) => {
+    cuts.acted();
     reading.at(time);
     // Still waiting to seek to where it was left (no plan yet to seek in):
     // this is where it goes instead, and it's what's remembered meanwhile.
@@ -260,22 +233,20 @@
     }
     player?.seek(time, false);
   };
+  const togglePlay = () => {
+    cuts.acted();
+    player?.togglePlay();
+  };
 
-  /** The group opened (double-clicked): its pieces show, move and go one by
-   *  one, among themselves. */
-  let openGroup = $state<number | null>(null);
-  // Gone (removed, undone): closed.
-  $effect(() => {
-    if (openGroup !== null && !pieces.some((p) => p.group?.id === openGroup)) openGroup = null;
-  });
+  const openGroup = $derived(edits.openGroup);
   /** What `piece` moves, shows and goes as: the group it's in (a clip
    *  dropped into the edit), unless that's open, or itself. */
   const unitOf = (piece: EditPiece) => (piece.group && piece.group.id !== openGroup ? piece.group.id : piece.id);
-  /** The pieces `piece` moves among: its open group's, or the edit's bands. */
+  /** The pieces `piece` moves among: its open group's, or the edit's own and its groups, the open one too. */
   const unitsBeside = (piece: EditPiece) =>
     piece.group && piece.group.id === openGroup
       ? pieces.filter((p) => p.group?.id === openGroup).map((p) => p.id)
-      : [...new Set(pieces.map(unitOf))];
+      : [...new Set(pieces.map((p) => p.group?.id ?? p.id))];
   /** What `piece` is called: its own title, or its group's. */
   const nameOf = (piece: EditPiece) => piece.title || piece.group?.title || "";
 
@@ -301,22 +272,21 @@
   let removeHover = $state(false);
 
   /** Remove: the piece at the playhead out of the edit (the one on screen). */
-  function removeCurrent() {
+  async function removeCurrent() {
     const id = edit?.id;
     if (!atNow || id === undefined) return;
-    edits
-      .removePiece(unitOf(atNow.piece))
-      .then(
-        (removed) => removed && toast.show("Piece removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) }),
-      );
+    if (await edits.removePiece(unitOf(atNow.piece))) toast.show("Piece removed", undoOf({ kind: "edit", id }));
   }
 
   /** The selection, or else the stretch at the playhead (between split
    *  marks, or the piece), a clip on the edit's clip bar. */
   function clipNow() {
-    if (chosenSegments().length) return void clipSegments();
-    const range = cuts.selection ?? stretchNow;
-    if (range && clips.doc?.kind === "edit") void clips.make(range.start, range.end);
+    const make = async (range?: { start: number; end: number } | null) => {
+      if (range && clips.doc?.kind === "edit") await clips.make(range.start, range.end);
+    };
+    if (chosenSegments().length) void onSelected(clipSegments);
+    else if (cuts.selection) void onSelected(() => make(cuts.selection));
+    else void edits.inTurn(() => make(stretchNow));
   }
 
   /** What's carried from the picture held (`hold`) or Clip dragged
@@ -343,66 +313,53 @@
   }
   // A press held still on the picture carries the stretch at the playhead,
   // as on a VOD's; a click plays or pauses.
-  const hold = holdToCarry(
-    () => carryNow("hold"),
-    () => player?.togglePlay(),
-  );
+  const hold = holdToCarry(() => carryNow("hold"), togglePlay);
 
   /** Delete with nothing selected: the stretch at the playhead between split
    *  marks (which become a real split), or else the piece. */
-  function removeHere() {
-    const id = edit?.id;
-    const s = stretchNow;
-    if (id === undefined || !s) return;
-    if (s.whole) return removeCurrent();
-    edits
-      .removeStretch(s.start, s.end)
-      .then(
-        (removed) =>
-          removed && toast.show("Stretch removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) }),
-      );
-  }
+  const removeHere = () =>
+    void edits.inTurn(async () => {
+      const id = edit?.id;
+      const s = stretchNow;
+      if (id === undefined || !s) return;
+      if (s.whole) return removeCurrent();
+      if (await edits.removeStretch(s.start, s.end)) toast.show("Stretch removed", undoOf({ kind: "edit", id }));
+    });
 
   /** What's picked on the timeline and in the clip bar (selection.svelte.ts)
    *  out of the edit, as one change: a stretch that's a whole band goes as
    *  that piece (or group), as Remove takes one; the others as stretches. */
-  function removeChosen() {
-    const id = edit?.id;
-    const picked = chosenSegments();
-    const clipIds = chosenClips();
-    if (id === undefined || (!picked.length && !clipIds.length)) return;
-    const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
-    const units: number[] = [];
-    const stretches: [number, number][] = [];
-    for (const s of picked) {
-      const band = lane.find((b) => near(b.start, s.start) && near(b.end, s.end));
-      if (band) units.push(band.id);
-      else stretches.push([s.start, s.end]);
-    }
-    snippets.clear();
-    const what = count([
-      [units.length + stretches.length, "piece", "pieces"],
-      [clipIds.length, "clip", "clips"],
-    ]);
-    edits
-      .removeFrom(units, stretches, clipIds)
-      .then(
-        (removed) =>
-          removed && toast.show(`${what} removed`, { label: "Undo", run: () => undoIn({ kind: "edit", id }) }),
-      );
-  }
+  const removeChosen = () =>
+    void onSelected(async () => {
+      const id = edit?.id;
+      const picked = chosenSegments();
+      const clipIds = chosenClips();
+      if (id === undefined || (!picked.length && !clipIds.length)) return;
+      const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+      const units: number[] = [];
+      const stretches: [number, number][] = [];
+      for (const s of picked) {
+        const band = lane.find((b) => near(b.start, s.start) && near(b.end, s.end));
+        if (band) units.push(band.id);
+        else stretches.push([s.start, s.end]);
+      }
+      snippets.clear();
+      const what = count([
+        [units.length + stretches.length, "piece", "pieces"],
+        [clipIds.length, "clip", "clips"],
+      ]);
+      if (await edits.removeFrom(units, stretches, clipIds))
+        toast.show(`${what} removed`, undoOf({ kind: "edit", id }));
+    });
 
   /** The lines selected in the transcript: their slice of the timeline out
    *  of the edit (the pieces split at its ends); the transcript then has them no more. */
-  function removeSelection() {
-    const id = edit?.id;
-    if (id === undefined) return;
-    edits
-      .removeSelection()
-      .then(
-        (removed) => removed && toast.show("Lines removed", { label: "Undo", run: () => undoIn({ kind: "edit", id }) }),
-      );
-  }
+  const removeSelection = () =>
+    void onSelected(async () => {
+      const id = edit?.id;
+      if (id !== undefined && (await edits.removeSelection()))
+        toast.show("Lines removed", undoOf({ kind: "edit", id }));
+    });
 
   // The edit's chapters and highlights (cuts.svelte.ts), on its timeline:
   // placed again whenever it changes, since its pieces place them.
@@ -425,34 +382,38 @@
     if (!wanted) return;
     untrack(() => {
       edits.wanted = null;
+      cuts.acted();
       if (bringTime !== null || !player) seekTo(wanted.time);
       else {
         reading.at(wanted.time);
         player.seek(wanted.time, wanted.play ?? true);
+        // Now, as the time is (Player.svelte `go`).
+        reading.playing = player.playing();
       }
     });
   });
 
   /** Moves the piece at the playhead a place earlier (-1) or later (1), the
-   *  playhead with it, so pressing again moves it on. */
-  async function moveCurrent(by: -1 | 1) {
-    const piece = atNow?.piece;
-    if (!piece) return;
-    const unit = unitOf(piece);
-    const units = unitsBeside(piece);
-    const index = units.indexOf(unit);
-    if (index + by < 0 || index + by >= units.length) return;
-    const into = now - (segments.find((s) => unitOf(s.piece) === unit)?.at ?? now);
-    if (await edits.move(unit, index + by)) {
-      const first = segments.find((s) => unitOf(s.piece) === unit);
-      if (first) seekTo(first.at + into);
-    }
-  }
+   *  playhead with it, so pressing again moves it on, once it's there. */
+  const moveCurrent = (by: -1 | 1) =>
+    void edits.inTurn(async () => {
+      const piece = atNow?.piece;
+      if (!piece) return;
+      const unit = unitOf(piece);
+      const units = unitsBeside(piece);
+      const index = units.indexOf(unit);
+      if (index + by < 0 || index + by >= units.length) return;
+      const into = now - (segments.find((s) => unitOf(s.piece) === unit)?.at ?? now);
+      if (await edits.move(unit, index + by)) {
+        const first = segments.find((s) => unitOf(s.piece) === unit);
+        if (first) seekTo(first.at + into);
+      }
+    });
 
   /** Split: a cut at both ends of the selection, else one here (or
    *  the one here taken away), as on a VOD. A delete at one makes it real. */
   async function split() {
-    if (cuts.selection) await cuts.cutSelection(total, joins);
+    if (cuts.selection) await onSelected(() => cuts.cutSelection(total, joins));
     else await cuts.toggle(now, fps, !reading.playing);
   }
 
@@ -472,9 +433,12 @@
       e.preventDefault();
       return;
     }
-    if (!player) return;
+    // Till it's known whether edits play here. Where they can't, all that
+    // isn't playing still works, as its buttons do.
+    if (!player && !playError) return;
     // Shift with a letter is the player's own: captions (C) and mute (M).
     if (is(e, "captions.toggle") || is(e, "mute.toggle")) {
+      if (e.repeat) return e.preventDefault();
       if (is(e, "captions.toggle")) prefs.toggleCaptions();
       else toggleMute(player);
       e.preventDefault();
@@ -527,12 +491,12 @@
       return;
     }
     // The selected mark: renamed, moved, taken away (as on a VOD).
-    if (markKey(e, { fps, length: total, pause: () => p.playing() && p.togglePlay(), seekTo })) {
+    if (markKey(e, { fps, length: total, pause: () => p?.playing() && p.togglePlay(), seekTo })) {
       e.preventDefault();
       return;
     }
     if (isEscape(e) && openGroup !== null) {
-      openGroup = null;
+      edits.openGroup = null;
     } else if ((is(e, "edit.remove") || is(e, "clips.remove")) && snippets.size) {
       // What's picked on the timeline and in the clip bar goes, at once.
       if (!e.repeat) removeChosen();
@@ -542,14 +506,16 @@
       if (e.repeat) {
         // Nothing more.
       } else if (cuts.selection) removeSelection();
-      else removeHere();
+      // Pressed for what Ctrl+X just took (cuts.svelte.ts): not the piece the
+      // cut left at the playhead, too. The Remove button still takes that.
+      else if (!cuts.justCut) removeHere();
     } else if (
       !transportKey(
         e,
         {
-          togglePlay: () => p.togglePlay(),
-          seekBy: (step) => seekTo(Math.max(0, (bringTime ?? p.time()) + step)),
-          step: p.step && ((n) => p.step!(n)),
+          togglePlay,
+          seekBy: (step) => seekTo(Math.max(0, (bringTime ?? p?.time() ?? now) + step)),
+          step: p?.step && ((n) => (cuts.acted(), p.step!(n))),
           fullscreen,
           setFullscreen,
         },
@@ -587,7 +553,9 @@
         waiting.set(unit, { wanted: sum.wanted + w.end - w.start, done: sum.done + w.done });
       }
       const sum = waiting.get(unit);
-      const loading = sum && sum.wanted > 0 ? sum.done / sum.wanted : undefined;
+      // None once it couldn't be downloaded: the band stays dark there.
+      const coming = sum && sum.wanted > 0 && !edits.unfetched.has(piece.vod_id);
+      const loading = coming ? sum.done / sum.wanted : undefined;
       const lit = hoveredSource === piece.vod_id;
       const last = out[out.length - 1];
       if (piece.group && last?.id === unit) {
@@ -617,6 +585,9 @@
     }
     return out;
   });
+
+  // Footage it waits for is read with an ffmpeg that's to come first.
+  const getting = $derived(lane.some((piece) => piece.loading === 0) ? ffmpeg.said : null);
 
   // The band at the playhead, and the stretch of it between its cuts
   // (as a VOD's between its cuts) that the playhead is in: all of it if it has none.
@@ -694,7 +665,7 @@
     const { width, height } = hostSize;
     if (!width || !height) return;
     if (edgeFrame) overlay.show(overlay.framed(edgePicture, edgeLabel, width, height));
-    else if (!segments.length) overlay.show(overlay.hint(EMPTY, width, height));
+    else if (empty) overlay.show(overlay.hint(EMPTY, width, height));
     else if (playError) overlay.show(overlay.hint(playError, width, height));
     else if (cue) overlay.show(overlay.caption(cue.text, width, height, fullscreen));
     else overlay.show(null);
@@ -738,11 +709,12 @@
   }
   /** A trim of piece `id`'s edge on its way: , and . wait for it, so each moves a frame from where it got to. */
   let trimming = false;
-  /** Makes piece `id` `range` of its VOD (its `side` dragged, or moved by a key), then selects that edge. */
-  async function trimEdge(id: number, range: { start: number; end: number }, side: "start" | "end") {
+  /** Makes piece `id` `range` of its VOD (its `side` dragged, or moved by a
+   *  key, `held` down since the last move), then selects that edge. */
+  async function trimEdge(id: number, range: { start: number; end: number }, side: "start" | "end", held = false) {
     trimming = true;
     try {
-      if (await edits.trim(id, range.start, range.end)) edgeHandled(id, side);
+      if (await edits.trim(id, range.start, range.end, held)) edgeHandled(id, side);
     } finally {
       trimming = false;
     }
@@ -758,7 +730,7 @@
     const range = lane.find((b) => b.id === id)?.range;
     if (!range) return false;
     if (player?.playing()) player.togglePlay();
-    if (!trimming) void trimEdge(id, edgeNudged(range, side, frames, fps), side);
+    if (!trimming) void trimEdge(id, edgeNudged(range, side, frames, fps), side, e.repeat);
     return true;
   }
 
@@ -770,13 +742,19 @@
         const first = lane.findIndex((b) => b.inGroup);
         const count = pieces.filter((p) => p.group?.id === openGroup).length;
         index = Math.max(0, Math.min(count - 1, index - first));
+      } else {
+        // The open group is one place, though its pieces show one by one: let go among them, it goes past it.
+        const others = lane.filter((b) => b.id !== id);
+        const places = (bands: LanePiece[]) => new Set(bands.map((b) => (b.inGroup ? openGroup : b.id))).size;
+        const back = index < lane.findIndex((b) => b.id === id);
+        index = back ? places(others) - places(others.slice(index)) : places(others.slice(0, index));
       }
       edits.move(id, index);
     },
     open(id: number) {
       const piece = pieces.find((p) => p.id === id);
-      if (piece?.group && piece.group.id === openGroup) openGroup = null;
-      else if (pieces.some((p) => p.group?.id === id)) openGroup = id;
+      if (piece?.group && piece.group.id === openGroup) edits.openGroup = null;
+      else if (pieces.some((p) => p.group?.id === id)) edits.openGroup = id;
     },
     resize: (id: number, start: number, end: number, side: "start" | "end") => trimEdge(id, { start, end }, side),
     handled: (id: number, side: "start" | "end") => edgeHandled(id, side),
@@ -791,7 +769,12 @@
       const band = lane.find((b) => b.id === id);
       const picked = band && snippets.has({ kind: "segment", start: band.start, end: band.end });
       if (picked && (snippets.size > 1 || !piece || !vod)) return void carryChosen(from, x, y, home);
-      if (!piece || !vod) return;
+      if (!piece || !band) return;
+      // Its VOD out of the library, it goes as a stretch of this edit.
+      if (!vod) {
+        if (!snippet) void carrySnippets([{ kind: "segment", start: band.start, end: band.end }], from, x, y, home);
+        return;
+      }
       const { start, end } = piece;
       carry({ vod, start, end, title: nameOf(piece), ownPlayer: playsFromFile(vod), from, x, y, home });
     },
@@ -886,14 +869,18 @@
         class="title"
         bind:value={title}
         onblur={rename}
-        onkeydown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        onkeydown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          // Escape lets go of the field too (textFocus.ts): the name stays as it was.
+          else if (e.key === "Escape") title = edit?.title ?? "";
+        }}
         aria-label={snippet ? "Clip name" : "Edit name"}
         autocorrect="off"
         autocapitalize="off"
         spellcheck="false"
       />
       <span class="grow"></span>
-      {#if edit.status === "ready" && edit.file_path}
+      {#if hasVideo(edit)}
         <button
           class="out"
           use:pressToDrag={{ start: onOutDrag }}
@@ -907,11 +894,12 @@
       <!-- Making the video: after the link to it, so it stays put when that appears. -->
       {#if edit.status === "cutting"}
         <span class="rendering muted">
-          <Spinner size={12} /> Rendering{progress ? ` ${Math.round(progress * 100)}%` : "…"}
+          <Spinner size={12} />
+          {progress ? `Rendering ${Math.round(progress * 100)}%` : (ffmpeg.said ?? "Rendering…")}
         </span>
         <button onclick={() => edits.stop(edit.id)}>Stop</button>
       {:else if !snippet}
-        {@const again = edit.status === "ready"}
+        {@const again = hasVideo(edit)}
         <button
           class="make"
           onclick={() => edits.render(edit.id)}
@@ -948,7 +936,7 @@
       onpointerup={hold.up}
       onpointercancel={hold.up}
     ></div>
-    {#if !segments.length}
+    {#if empty}
       <p class="hint">{EMPTY}</p>
     {:else if playError}
       <p class="hint">{playError}</p>
@@ -969,7 +957,7 @@
     <div class="drop-in" use:dropsInEdit={insertionAt}>
       <Scrubber
         memo={edit ? { kind: "edit", id: edit.id } : undefined}
-        {waveform}
+        waveform={waveform.levels}
         pieces={lane}
         {pending}
         selectedPiece={atNow ? unitOf(atNow.piece) : null}
@@ -998,10 +986,11 @@
     rate={reading.rate}
     {fps}
     captionsAvailable={cues.length > 0}
+    edit
     captionsOn={prefs.captions}
     {fullscreen}
     canFullscreen
-    ontoggleplay={() => player?.togglePlay()}
+    ontoggleplay={togglePlay}
     onfullscreen={setFullscreen}
   >
     {#snippet actions()}
@@ -1076,6 +1065,9 @@
 {/snippet}
 
 {#snippet editBelow()}
+  {#if getting}
+    <p class="muted note">{getting}.</p>
+  {/if}
   <!-- An edit's links to its VODs sit on its clip bar, where a VOD's bar has
        its links to edits; a clip open in the editor has no bar, so a row of
        their own, after its way back to the bar it's on. -->
@@ -1106,6 +1098,11 @@
   .kind {
     display: flex;
     color: var(--accent);
+  }
+
+  .note {
+    margin: 0;
+    padding: 0 16px 12px;
   }
 
   .title {
@@ -1316,13 +1313,6 @@
     flex: none;
     font-size: 14px;
     line-height: 1;
-  }
-
-  .back .name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .back .what {

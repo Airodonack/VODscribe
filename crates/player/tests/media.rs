@@ -1,10 +1,12 @@
 //! The player on awkward files, each made here by ffmpeg once per test run:
 //! a screen recording's long GOP (in MP4 and MPEG-TS), a variable frame
-//! rate, sound alone, a rotated phone video, odd sizes, footage that
-//! doesn't start at 0 (B-frames, edit lists, MPEG-TS), and files cut
-//! short. For each: what the probe reads (the size, rate and length the
-//! app shows), the first frame, a seek, steps, the last second played to
-//! the end, and the storyboard's slots against the file's real keyframes.
+//! rate, a picture that stands still, sound alone, phone videos turned by a
+//! display matrix, odd sizes, footage that doesn't start at 0 (B-frames, edit
+//! lists, MPEG-TS), and files cut short.
+//! For each: what the probe reads (the size, rate and
+//! length the app shows), the first frame, a seek, steps, the last second
+//! played to the end, and the storyboard's slots against the file's real
+//! keyframes.
 //!
 //! Most of the videos say their own time in each frame: sixteen bars across
 //! the picture, black or white, the frame's time in 600ths of a second in
@@ -21,6 +23,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use vodscribe_core::settings::ClipEncoding;
+use vodscribe_core::testkit::TempDir;
+use vodscribe_core::{local, render};
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::decode::{self, Frame};
 use vodscribe_player::storyboard;
@@ -67,12 +72,25 @@ enum Kind {
     /// ffmpeg reads as the average, 45) and a Matroska file (read as 60).
     VfrMp4,
     VfrMkv,
+    /// 8 s at 30 fps, but no frames from 2 s to 6 s, where a keyframe comes: a
+    /// screen recording while nothing moves. With B-frames, but in Matroska: a
+    /// seek there then starts 0.13 s early, and the thumbnail at a keyframe's
+    /// own time is of the one before.
+    StillMp4,
+    StillMkv,
+    StillTs,
+    /// A phone's: 4 s at 30 fps, every other frame 2 ms before its place.
+    Uneven,
     /// Sound alone, 2 s.
     Mp3,
     M4a,
-    /// 3 s at 30 fps, 256x144 stored, a display matrix saying turn it 90°
-    /// (a phone's upright video as phones write it).
-    RotatedMatrix,
+    /// 3 s at 30 fps, 256x144 stored, and a display matrix saying to turn it
+    /// a quarter round either way (a phone's upright video as phones write
+    /// it), a half round, or to mirror it.
+    Rotated90,
+    Rotated180,
+    Rotated270,
+    Mirrored,
     /// The same picture turned for real: stored 144x256.
     Transposed,
     /// Odd sizes, 1 s at 30 fps each.
@@ -111,9 +129,16 @@ impl Kind {
             Kind::LongGopTs => "long-gop.ts",
             Kind::VfrMp4 => "vfr.mp4",
             Kind::VfrMkv => "vfr.mkv",
+            Kind::StillMp4 => "still.mp4",
+            Kind::StillMkv => "still.mkv",
+            Kind::StillTs => "still.ts",
+            Kind::Uneven => "uneven.mp4",
             Kind::Mp3 => "sound.mp3",
             Kind::M4a => "sound.m4a",
-            Kind::RotatedMatrix => "rotated.mp4",
+            Kind::Rotated90 => "rotated-90.mp4",
+            Kind::Rotated180 => "rotated-180.mp4",
+            Kind::Rotated270 => "rotated-270.mp4",
+            Kind::Mirrored => "mirrored.mp4",
             Kind::Transposed => "transposed.mp4",
             Kind::Pixel => "1x1.mkv",
             Kind::Odd17x11 => "17x11.mkv",
@@ -156,14 +181,35 @@ impl Kind {
                 &format!("color=black:s=256x144:r=60:d=4,format=yuv420p,select='gte(t\\,2)+not(mod(n\\,2))',{BARCODE}"),
                 &[&x264[..], &["-fps_mode", "vfr", "-g", "30"]].concat(),
             ),
+            // The still is after the first 60 frames, so a keyframe ends it; and
+            // the one before is near, for the MPEG-TS file, which is read from
+            // 5 s back (core local.rs, `SEEK_BACK`).
+            Kind::StillMp4 | Kind::StillMkv | Kind::StillTs => {
+                let b_frames = if self == Kind::StillMkv { "0" } else { "3" };
+                lavfi(
+                    &format!("color=black:s=256x144:r=30:d=8,format=yuv420p,select='lt(t\\,2)+gte(t\\,6)',{BARCODE}"),
+                    &[&x264[..], &["-fps_mode", "vfr", "-g", "15", "-bf", b_frames]].concat(),
+                )
+            }
+            Kind::Uneven => lavfi(
+                &format!("{},settb=1/90000,setpts='PTS-180*mod(N,2)'", bars("256x144", 30, 4.0)),
+                &[&x264[..], &["-fps_mode", "vfr", "-enc_time_base", "1:90000", "-video_track_timescale", "90000"]]
+                    .concat(),
+            ),
             Kind::Mp3 => lavfi("sine=f=440:d=2", &["-c:a", "libmp3lame"]),
             Kind::M4a => lavfi("sine=f=440:d=2", &["-c:a", "aac"]),
-            Kind::RotatedMatrix => {
+            Kind::Rotated90 | Kind::Rotated180 | Kind::Rotated270 | Kind::Mirrored => {
                 // `-metadata:s:v rotate=90`, the old way, writes nothing in
                 // ffmpeg 7 or 9; `-display_rotation` on a copy does.
-                let plain = dir.join("unrotated.mp4");
+                let matrix: &[&str] = match self {
+                    Kind::Rotated90 => &["-display_rotation", "90"],
+                    Kind::Rotated180 => &["-display_rotation", "180"],
+                    Kind::Rotated270 => &["-display_rotation", "270"],
+                    _ => &["-display_hflip"],
+                };
+                let plain = dir.join(format!("plain-{}", self.name()));
                 lavfi_to(&bars("256x144", 30, 3.0), &[&x264[..], &["-g", "30"]].concat(), &plain)
-                    && run(&["-display_rotation", "90", "-i", plain.to_str().unwrap(), "-c", "copy", out])
+                    && run(&[matrix, &["-i", plain.to_str().unwrap(), "-c", "copy", out]].concat())
             }
             Kind::Transposed => {
                 lavfi(&format!("{},transpose=clock", bars("256x144", 30, 3.0)), &[&x264[..], &["-g", "30"]].concat())
@@ -253,8 +299,12 @@ fn file_or_skip(kind: Kind) -> Option<PathBuf> {
 enum Bars {
     /// Left to right across the middle row.
     Across,
+    /// Right to left (a picture turned half round, or mirrored).
+    Back,
     /// Top to bottom down the middle column (a picture turned clockwise).
     Down,
+    /// Bottom to top (one turned the other way).
+    Up,
 }
 
 /// The time (in the file, from its first frame) a picture's bars say, read
@@ -265,7 +315,9 @@ fn said(luma: &[u8], width: u32, height: u32, bars: Bars) -> f64 {
     for i in 0..n {
         let at = match bars {
             Bars::Across => h / 2 * w + (2 * i + 1) * w / (2 * n),
+            Bars::Back => h / 2 * w + (2 * (n - 1 - i) + 1) * w / (2 * n),
             Bars::Down => (2 * i + 1) * h / (2 * n) * w + w / 2,
+            Bars::Up => (2 * (n - 1 - i) + 1) * h / (2 * n) * w + w / 2,
         };
         ticks = ticks << 1 | (luma[at] > 128) as u32;
     }
@@ -492,18 +544,78 @@ fn storyboard_maps_to_keyframes(path: &Path, want: &Want) {
     }
 }
 
+/// A screen recording, a keyframe every five seconds, opens, seeks, steps
+/// and plays out frame-exact (CHANGELOG.md, 0.4.0: "smooth, frame-exact (, and . step a frame)").
 #[test]
 fn a_long_gop_screen_recording() {
     let Some(path) = file_or_skip(Kind::LongGop) else { return };
     plays_as_it_should(&path, &Want::constant((256, 144), 60.0, 20.0, 5.0), 7.3);
 }
 
+/// The same in MPEG-TS, which ffmpeg seeks in without an index: a seek or
+/// a step shows the frame there, not the next keyframe's (CHANGELOG.md,
+/// 0.6.0 Fixes: "Seeking in .ts files shows the right frame. In an MPEG-TS
+/// video file, moving the playhead or stepping a frame showed one from up
+/// to a few seconds later, the next keyframe, and stepping there stood
+/// still on it.").
 #[test]
 fn a_long_gop_in_mpeg_ts() {
     let Some(path) = file_or_skip(Kind::LongGopTs) else { return };
     plays_as_it_should(&path, &Want::constant((256, 144), 60.0, 20.0, 5.0), 7.3);
 }
 
+/// That the picture of `path` at frame `n`'s time, `n / fps`, is that frame:
+/// its bars say the time (core local.rs `frame`: "The frame showing at `time`
+/// seconds into `path`").
+fn pictured_at(path: &Path, fps: f64, n: u32) {
+    let time = n as f64 / fps;
+    let jpeg = local::frame(ffmpeg(), path, time, 256).unwrap();
+    let said = said(&grey(&jpeg, 256, 144), 256, 144, Bars::Across);
+    let name = path.file_name().unwrap().to_string_lossy();
+    assert!((said - time).abs() < 1e-3, "{name}: the picture of frame {n}, at {time:.4} s, is of {said:.4} s");
+}
+
+/// The picture shown while a stretch of an MPEG-TS file is dragged is the
+/// frame at the time asked, as the player shows it, not the next keyframe's
+/// (core local.rs `SEEK_BACK`: "Read from here, a keyframe before the time
+/// is reached").
+#[test]
+fn a_picture_from_mpeg_ts_is_the_frame_at_its_time() {
+    let Some(path) = file_or_skip(Kind::LongGopTs) else { return };
+    // The first, on a keyframe (5 s), between them, within `SEEK_BACK` of
+    // the start and further in, and the last.
+    for n in [0, 120, 300, 438, 723, 1199] {
+        pictured_at(&path, 60.0, n);
+    }
+}
+
+/// So it is with B-frames, whose packets aren't in the order they show, up
+/// to the last one (core local.rs `frame`).
+#[test]
+fn a_picture_from_mpeg_ts_with_b_frames_is_the_frame_at_its_time() {
+    let Some(path) = file_or_skip(Kind::BFramesTs) else { return };
+    for n in [0, 1, 2, 5, 30, 44, 61, 88, 89] {
+        pictured_at(&path, 30.0, n);
+    }
+}
+
+/// A picture at a frame's own time is that frame, not the one after, where
+/// the time isn't a whole number of milliseconds: frame 2 at 30 fps is at
+/// 0.0667 s (core local.rs `frame`: "The frame showing at `time` seconds into
+/// `path`").
+#[test]
+fn a_picture_at_a_frames_own_time_is_that_frame() {
+    let Some(path) = file_or_skip(Kind::BFramesEditList) else { return };
+    for n in [0, 1, 2, 5, 8, 30, 89] {
+        pictured_at(&path, 30.0, n);
+    }
+}
+
+/// A variable-rate MP4 plays at the rate the probe reads, its average
+/// (decode.rs `Video::from`: "ffmpeg is told that rate: left to itself it
+/// makes a variable-rate file constant at the stream's nominal rate, which
+/// can differ from the average the probe reads, and the frames would be
+/// stamped at the wrong speed").
 #[test]
 fn a_variable_rate_mp4_plays_at_its_average_rate() {
     // A design limit: the player decodes at one rate, the probe's (ffmpeg's
@@ -516,6 +628,11 @@ fn a_variable_rate_mp4_plays_at_its_average_rate() {
     plays_as_it_should(&path, &vfr(45.0), 2.7);
 }
 
+/// A variable-rate Matroska file plays at the rate the probe reads, its
+/// fastest part's (decode.rs `Video::from`: "ffmpeg is told that rate: left to itself it
+/// makes a variable-rate file constant at the stream's nominal rate, which
+/// can differ from the average the probe reads, and the frames would be
+/// stamped at the wrong speed").
 #[test]
 fn a_variable_rate_mkv_plays_at_its_fastest_rate() {
     // Matroska has no average: ffmpeg reads the rate as 60, the fastest
@@ -534,15 +651,199 @@ fn vfr(fps: f64) -> Want {
     want
 }
 
+/// Where a picture stands still, a seek shows the last frame before the time
+/// asked, as playing does, and not the next, seconds later (decode.rs's module
+/// doc: "the first frame out is the one showing there, however long the picture
+/// has stood still"); what's played on from there keeps it till the next one's
+/// time, and a picture of a moment there is it as well (core local.rs, `frame`).
 #[test]
-fn a_rotated_phone_video_shows_as_stored() {
-    // As the storyboard's plan chose (-noautorotate everywhere the player
-    // and storyboards read): a display matrix is not followed, so the
-    // probe's size and the picture are the stored 256x144, on its side.
-    let Some(path) = file_or_skip(Kind::RotatedMatrix) else { return };
-    plays_as_it_should(&path, &Want::constant((256, 144), 30.0, 3.0, 1.0), 1.5);
+fn a_picture_that_stands_still_shows_its_last_frame_till_the_next() {
+    // (ffmpeg reads an MP4's rate as its average.)
+    for (kind, fps) in [(Kind::StillMp4, 15.0), (Kind::StillMkv, 30.0), (Kind::StillTs, 30.0)] {
+        let Some(path) = file_or_skip(kind) else { return };
+        let mut want = Want::constant((256, 144), fps, 8.0, 6.0);
+        want.frames = (0..60).chain(180..240).map(|i| i as f64 / 30.0).collect();
+        want.keyframes = vec![0.0, 0.5, 1.0, 1.5, 6.0, 6.5, 7.0, 7.5];
+        want.slack = if fps < 30.0 { 1.5 / fps } else { 0.0 };
+        plays_as_it_should(&path, &want, 3.5);
+
+        let picture = decode::probe(ffmpeg(), &path).unwrap().picture.unwrap();
+        let video = decode::Video::new(ffmpeg(), &path, picture);
+        for from in [2.4, 4.0, 5.8] {
+            let mut frames = video.from(from).unwrap();
+            for n in 0..((8.0 - from) * fps).round() as u32 {
+                let frame = frames.recv().unwrap_or_else(|| panic!("{kind:?}: no frame {n} from {from} s"));
+                want.check(&frame, frame.pts, &format!("{kind:?}: frame {n} from {from} s"));
+            }
+        }
+        for time in [1.98, 2.5, 5.9, 6.0, 7.99] {
+            let jpeg = local::frame(ffmpeg(), &path, time, 256).unwrap();
+            let said = said(&grey(&jpeg, 256, 144), 256, 144, Bars::Across);
+            let stored = want.stored_at(time);
+            assert!((said - stored).abs() < 1e-3, "{kind:?}: the picture at {time} s is of {said} s, not {stored}");
+        }
+    }
 }
 
+/// "One that comes just before `from` is the one asked for" (decode.rs,
+/// `Video::from`): a seek to a frame's place shows that frame, not the next,
+/// though it came 2 ms sooner.
+#[test]
+fn a_frame_a_little_before_its_place_shows_there() {
+    let Some(path) = file_or_skip(Kind::Uneven) else { return };
+    let picture = decode::probe(ffmpeg(), &path).unwrap().picture.unwrap();
+    let video = decode::Video::new(ffmpeg(), &path, picture);
+    for n in [1, 2, 45, 46, 59, 60, 119] {
+        let frame = video.from(f64::from(n) / 30.0).unwrap().recv().unwrap_or_else(|| panic!("no frame {n}"));
+        let said = said(frame.planes().0, 256, 144, Bars::Across);
+        assert!((said - f64::from(n) / 30.0).abs() < 1e-3, "frame {n}'s place shows {said} s");
+    }
+}
+
+/// A phone's upright video, stored on its side with a display matrix saying
+/// which way to turn it, shows upright: the probe's size, each frame, and the
+/// storyboard's (CHANGELOG.md, 0.7.4 Fixes: "Phone videos show upright.").
+#[test]
+fn a_phones_upright_video_shows_upright_turned_either_way() {
+    for (kind, bars) in [(Kind::Rotated90, Bars::Up), (Kind::Rotated270, Bars::Down)] {
+        let Some(path) = file_or_skip(kind) else { return };
+        let mut want = Want::constant((144, 256), 30.0, 3.0, 1.0);
+        want.bars = Some(bars);
+        plays_as_it_should(&path, &want, 1.5);
+    }
+}
+
+/// A video whose display matrix says to turn it half round, or to mirror it
+/// (a front camera's), shows so, its size the one stored (decode.rs `start`:
+/// "A picture `turned` by a display matrix … comes out turned").
+#[test]
+fn a_video_upside_down_or_mirrored_by_its_matrix_shows_as_it_says() {
+    for kind in [Kind::Rotated180, Kind::Mirrored] {
+        let Some(path) = file_or_skip(kind) else { return };
+        let mut want = Want::constant((256, 144), 30.0, 3.0, 1.0);
+        want.bars = Some(Bars::Back);
+        plays_as_it_should(&path, &want, 1.5);
+    }
+}
+
+/// Which corners of a picture (its luma, `width` by `height`) are white: top
+/// left, top right, bottom left, bottom right.
+fn white_corners(luma: &[u8], width: u32, height: u32) -> [bool; 4] {
+    let (w, h) = (width as usize, height as usize);
+    [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| luma[y * h / 4 * w + x * w / 4] > 128)
+}
+
+/// However a display matrix turns and mirrors a picture, the player, the
+/// timeline's thumbnail and the picture of a drag show it the same way: a
+/// white corner, stored at the top left, is where the matrix puts it
+/// (decode.rs `start`: "comes out turned"; core local.rs `frame`: "turned as
+/// its display matrix says").
+#[test]
+fn every_way_a_matrix_turns_a_picture_is_the_same_everywhere() {
+    let dir = TempDir::new("matrices");
+    let plain = dir.join("plain.mp4");
+    let graph = "color=black:s=256x144:r=30:d=1,drawbox=0:0:128:72:white:fill";
+    if !lavfi_to(graph, &["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"], &plain) {
+        assert!(!needed(), "ffmpeg couldn't make a picture with a white corner");
+        eprintln!("skipped: no ffmpeg");
+        return;
+    }
+    const TOP_LEFT: usize = 0;
+    const TOP_RIGHT: usize = 1;
+    const BOTTOM_LEFT: usize = 2;
+    const BOTTOM_RIGHT: usize = 3;
+    type Way = (&'static str, &'static [&'static str], (u32, u32), usize);
+    let ways: [Way; 8] = [
+        ("none", &[], (256, 144), TOP_LEFT),
+        ("90", &["-display_rotation", "90"], (144, 256), BOTTOM_LEFT),
+        ("180", &["-display_rotation", "180"], (256, 144), BOTTOM_RIGHT),
+        ("270", &["-display_rotation", "270"], (144, 256), TOP_RIGHT),
+        ("across", &["-display_hflip"], (256, 144), TOP_RIGHT),
+        ("down", &["-display_vflip"], (256, 144), BOTTOM_LEFT),
+        ("90-across", &["-display_rotation", "90", "-display_hflip"], (144, 256), BOTTOM_RIGHT),
+        ("90-down", &["-display_rotation", "90", "-display_vflip"], (144, 256), TOP_LEFT),
+    ];
+    for (name, matrix, size, corner) in ways {
+        let path = dir.join(format!("{name}.mp4"));
+        let made = run(&[matrix, &["-i", plain.to_str().unwrap(), "-c", "copy", path.to_str().unwrap()]].concat());
+        assert!(made, "ffmpeg couldn't make {name}");
+        let white = [0, 1, 2, 3].map(|c| c == corner);
+
+        let picture = decode::probe(ffmpeg(), &path).unwrap().picture.unwrap();
+        assert_eq!((picture.width, picture.height), size, "{name}: the probe's size");
+        let frame = decode::Video::new(ffmpeg(), &path, picture).from(0.5).unwrap().recv().expect("a frame");
+        assert_eq!((frame.width, frame.height), size, "{name}: a frame's size");
+        assert_eq!(white_corners(frame.planes().0, size.0, size.1), white, "{name}: the player's frame");
+
+        let jpeg = local::frame(ffmpeg(), &path, 0.5, size.0).unwrap();
+        assert_eq!(white_corners(&grey(&jpeg, size.0, size.1), size.0, size.1), white, "{name}: a drag's picture");
+
+        let stop = AtomicBool::new(false);
+        let board = storyboard::make(ffmpeg(), &path, &dir.join(format!("{name}.sb")), &stop, |_| true);
+        let board = board.unwrap().expect("a storyboard");
+        let (w, h) = (board.layout.width, board.layout.height);
+        assert_eq!(w > h, size.0 > size.1, "{name}: the thumbnail's shape");
+        let jpeg = board.frame(board.slot(0).unwrap()).unwrap();
+        assert_eq!(white_corners(&grey(&jpeg, w, h), w, h), white, "{name}: the thumbnail");
+    }
+}
+
+/// An edit is rendered at its first picture's size as shown, and a piece of
+/// the other shape fits within it, upright (core render.rs `picture_of`: "as
+/// given, or else its first picture's"; its module doc: "scaled to fit, with
+/// black bars").
+#[test]
+fn an_edit_of_upright_and_wide_pieces_shows_each_the_right_way_up() {
+    let (Some(phone), Some(wide)) = (file_or_skip(Kind::Rotated90), file_or_skip(Kind::BFramesEditList)) else {
+        return;
+    };
+    let dir = TempDir::new("render-turned");
+    let phone = (phone, Bars::Up);
+    let wide = (wide, Bars::Across);
+    for (name, first, second, size) in [("phone", &phone, &wide, (144, 256)), ("wide", &wide, &phone, (256, 144))] {
+        let piece = |source: &Path| render::Piece { source: Some(source.into()), start: 1.0, end: 2.0 };
+        let out = render::render(
+            ffmpeg(),
+            &[piece(&first.0), piece(&second.0)],
+            None,
+            &[],
+            ClipEncoding::default(),
+            &dir.join(format!("{name}.mp4")),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        let picture = decode::probe(ffmpeg(), &out).unwrap().picture.unwrap();
+        assert_eq!((picture.width, picture.height), size, "{name} first");
+        for (time, bars) in [(0.5, first.1), (1.5, second.1)] {
+            let jpeg = local::frame(ffmpeg(), &out, time, size.0).unwrap();
+            let said = said_within(&grey(&jpeg, size.0, size.1), size, bars, time < 1.0);
+            assert!((said - 1.5).abs() < 1e-3, "{name} first: at {time} s it shows the moment {said} s");
+        }
+    }
+}
+
+/// What the bars say (`said`) of a picture that fills a render of `size`
+/// (`whole`), or one of the other shape fitted in its middle.
+fn said_within(luma: &[u8], (width, height): (u32, u32), bars: Bars, whole: bool) -> f64 {
+    if whole {
+        return said(luma, width, height, bars);
+    }
+    // 16:9 within 9:16 or the other way round: all of one side, and of the
+    // other what keeps the shape.
+    let (w, h) = if width < height { (width, width * 9 / 16) } else { (height * 9 / 16, height) };
+    let (left, top) = (((width - w) / 2) as usize, ((height - h) / 2) as usize);
+    let inner: Vec<u8> = (0..h as usize)
+        .flat_map(|y| {
+            let from = (top + y) * width as usize + left;
+            luma[from..from + w as usize].iter().copied()
+        })
+        .collect();
+    said(&inner, w, h, bars)
+}
+
+/// A video whose frames are stored upright shows upright (decode.rs
+/// `start`: "the frame size stays the probe's").
 #[test]
 fn a_video_turned_for_real_shows_upright() {
     let Some(path) = file_or_skip(Kind::Transposed) else { return };
@@ -551,6 +852,9 @@ fn a_video_turned_for_real_shows_upright() {
     plays_as_it_should(&path, &want, 1.5);
 }
 
+/// A one-pixel video plays at its own size (decode.rs `Video::from`: "Frames are scaled to the probe's size ...
+/// so each is the size read"; CHANGELOG.md, 0.4.0: "VODscribe's own player
+/// plays your files").
 #[test]
 fn a_one_pixel_video() {
     let Some(path) = file_or_skip(Kind::Pixel) else { return };
@@ -559,6 +863,9 @@ fn a_one_pixel_video() {
     plays_as_it_should(&path, &want, 0.4);
 }
 
+/// A video of odd sides, 17 by 11, plays at its own size (decode.rs `Video::from`: "Frames are scaled to the probe's size ...
+/// so each is the size read"; CHANGELOG.md, 0.4.0: "VODscribe's own player
+/// plays your files").
 #[test]
 fn an_odd_sized_video() {
     let Some(path) = file_or_skip(Kind::Odd17x11) else { return };
@@ -567,36 +874,56 @@ fn an_odd_sized_video() {
     plays_as_it_should(&path, &want, 0.4);
 }
 
+/// A video of odd height in 4:2:0 plays at its own size (decode.rs `Video::from`: "Frames are scaled to the probe's size ...
+/// so each is the size read"; CHANGELOG.md, 0.4.0: "VODscribe's own player
+/// plays your files").
 #[test]
 fn an_odd_height_in_yuv420p() {
     let Some(path) = file_or_skip(Kind::OddHeight) else { return };
     plays_as_it_should(&path, &Want::constant((64, 37), 30.0, 1.0, 1.0), 0.4);
 }
 
+/// A strip 4096 by 8 plays at its own size (decode.rs `Video::from`: "Frames are scaled to the probe's size ...
+/// so each is the size read"; CHANGELOG.md, 0.4.0: "VODscribe's own player
+/// plays your files").
 #[test]
 fn a_strip_4096_by_8() {
     let Some(path) = file_or_skip(Kind::Strip4096x8) else { return };
     plays_as_it_should(&path, &Want::constant((4096, 8), 30.0, 1.0, 10.0), 0.4);
 }
 
+/// A 4K video plays at its own size (decode.rs `Video::from`: "Frames are scaled to the probe's size ...
+/// so each is the size read"; CHANGELOG.md, 0.4.0: "VODscribe's own player
+/// plays your files").
 #[test]
 fn a_short_4k_video() {
     let Some(path) = file_or_skip(Kind::Uhd) else { return };
     plays_as_it_should(&path, &Want::constant((3840, 2160), 30.0, 1.0, 10.0), 0.4);
 }
 
+/// A file whose first frame is at 10 s opens on that frame and plays
+/// frame-exact from it (decode.rs: "Frames come at the file's own rate, each stamped with its
+/// time in the file"; CHANGELOG.md, 0.7.0: "A file or a kept video shows its
+/// first frame").
 #[test]
 fn a_file_starting_at_10_s() {
     let Some(path) = file_or_skip(Kind::Offset) else { return };
     plays_as_it_should(&path, &Want::constant((256, 144), 30.0, 3.0, 1.0), 1.5);
 }
 
+/// An MP4 with B-frames and no edit list, its first frame shown after
+/// its first decoded, opens on that frame and plays frame-exact (decode.rs: "Frames come at the file's own rate, each stamped with its
+/// time in the file"; CHANGELOG.md, 0.7.0: "A file or a kept video shows its
+/// first frame").
 #[test]
 fn b_frames_in_an_mp4_without_an_edit_list() {
     let Some(path) = file_or_skip(Kind::BFramesMp4) else { return };
     plays_as_it_should(&path, &Want::constant((256, 144), 30.0, 3.0, 1.0), 1.5);
 }
 
+/// MPEG-TS with B-frames, starting at 1.4 s, opens on its first frame and
+/// seeks to the frame there (CHANGELOG.md, 0.6.0 Fixes: "Seeking in .ts
+/// files shows the right frame.").
 #[test]
 fn b_frames_in_mpeg_ts_starting_at_1_4_s() {
     let Some(path) = file_or_skip(Kind::BFramesTs) else { return };
@@ -629,11 +956,19 @@ fn sound_alone(kind: Kind) {
     assert!(storyboard::make(ffmpeg(), &path, &board, &stop, |_| true).unwrap().is_none(), "a storyboard of sound");
 }
 
+/// An MP3 is refused alone and plays out in a timeline, then ends
+/// (clock.rs `Player::open_file`: "no picture in the file"; CHANGELOG.md,
+/// 0.4.1 Fixes: "a sound-only file played from its last second could stay
+/// "playing" for good instead of ending").
 #[test]
 fn an_mp3() {
     sound_alone(Kind::Mp3);
 }
 
+/// An M4A is refused alone and plays out in a timeline, then ends
+/// (clock.rs `Player::open_file`: "no picture in the file"; CHANGELOG.md,
+/// 0.4.1 Fixes: "a sound-only file played from its last second could stay
+/// "playing" for good instead of ending").
 #[test]
 fn an_m4a() {
     sound_alone(Kind::M4a);
@@ -676,15 +1011,13 @@ fn cut_short(kind: Kind) {
     let last = said(opened.player.frame().unwrap().planes().0, 256, 144, Bars::Across);
     assert!((last - reaches).abs() < 1e-6, "ended showing {last} s, not the last frame there, {reaches} s");
     assert!((opened.player.time() - duration).abs() < 1e-6, "ended at {}", opened.player.time());
-    // A seek past the cut: no frame there, so the one showing stays,
-    // and the time stands where it was sent. (A limit: the picture isn't
-    // of that time, and the page isn't told. The file's own length would
-    // be read only by decoding it to its end.)
-    let shown = opened.player.shown();
-    opened.player.seek(duration - 0.5);
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(opened.player.shown(), shown, "a frame shown past the cut");
-    assert!((opened.player.time() - opened.player.snap(duration - 0.5)).abs() < 1e-6);
+    // A seek past the cut shows the last frame there is too, and the time
+    // stands where it was sent.
+    opened.seek(0.0);
+    let (frame, landed) = opened.seek(duration - 0.05);
+    let last = said(frame.planes().0, 256, 144, Bars::Across);
+    assert!((last - reaches).abs() < 1e-6, "{last} s past the cut, not the last frame there, {reaches} s");
+    assert!((opened.player.time() - landed).abs() < 1e-6);
     drop(opened);
 
     // The storyboard: a slot past the cut has the last keyframe there
@@ -711,11 +1044,19 @@ fn cut_short(kind: Kind) {
     }
 }
 
+/// A Matroska recording stopped by a crash plays to the cut and on to its
+/// length, then ends
+/// (clock.rs `run`: "The file ran out before the stretch's end: the time
+/// passes the rest").
 #[test]
 fn a_matroska_recording_cut_short() {
     cut_short(Kind::TruncatedMkv);
 }
 
+/// An MP4 with its index in front, cut short, plays to the cut and on to
+/// its length, then ends
+/// (clock.rs `run`: "The file ran out before the stretch's end: the time
+/// passes the rest").
 #[test]
 fn an_mp4_with_its_index_in_front_cut_short() {
     cut_short(Kind::TruncatedMp4);
@@ -723,6 +1064,8 @@ fn an_mp4_with_its_index_in_front_cut_short() {
 
 /// An MP4 whose index (at its end) was cut off can't be read at all: the
 /// probe says so, and it isn't opened.
+/// A file with neither a picture nor sound to be read is refused, saying
+/// so (decode.rs `probe`: "has no picture and no sound").
 #[test]
 fn an_mp4_cut_before_its_index() {
     let Some(path) = file_or_skip(Kind::TruncatedNoIndex) else { return };
@@ -731,12 +1074,20 @@ fn an_mp4_cut_before_its_index() {
     assert!(Player::open_file(ffmpeg(), &path).is_err());
 }
 
+/// An MP4 with B-frames and an edit list, as ffmpeg writes one, opens on
+/// its first frame and plays frame-exact (decode.rs: "Frames come at the file's own rate, each stamped with its
+/// time in the file"; CHANGELOG.md, 0.7.0: "A file or a kept video shows its
+/// first frame").
 #[test]
 fn b_frames_in_an_mp4_with_an_edit_list() {
     let Some(path) = file_or_skip(Kind::BFramesEditList) else { return };
     plays_as_it_should(&path, &Want::constant((256, 144), 30.0, 3.0, 1.0), 1.5);
 }
 
+/// An MP4 whose edit list hides its first half second, as a trimmed file
+/// does, opens on the first frame it shows (decode.rs: "Frames come at the file's own rate, each stamped with its
+/// time in the file"; CHANGELOG.md, 0.7.0: "A file or a kept video shows its
+/// first frame").
 #[test]
 fn an_mp4_whose_first_half_second_is_hidden() {
     let Some(path) = file_or_skip(Kind::NegativeStart) else { return };

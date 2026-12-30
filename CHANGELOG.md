@@ -2,6 +2,102 @@
 
 What changed in each release, for people who use VODscribe. The entry for the version being released is also the release notes in `latest.json` (`scripts/release.py` reads it), so write it for them, not for developers. The newest release is first; a version still being worked on is marked "(unreleased)". An entry opens with two or three plain sentences on what's new, as you'd tell a friend, then its changes. Each change opens with a headline of six words or fewer (eight when a feature's name takes two), a plain statement ending in a full stop with no colon, dash or parenthesis, then one sentence of detail (a second only for a key, a menu name or a limit). A change goes beside the others about the same part of the app (the player and its timeline, clips and the editor, the transcript and search, chat, chapters, highlights and VODscriptions, the library, settings and privacy, the website), the bigger first, and the fixes under the closing "Fixes:" are grouped the same way.
 
+## 0.7.4 — 2026-12-29
+
+VODscribe now picks up where it left off: after a restart downloads go on and renders start again by themselves, and transcriptions wait out a lost connection instead of failing. The rest is several hundred fixes, many of them to keep your clips, edits and transcripts safe when a disk is full, a drive is away or you undo in a hurry.
+
+- Unfinished work resumes after a restart. Video downloads and the GPU add-on carry on where a quit or a crash stopped them, clips and edits being made start again, and links still waiting their turn are added.
+- Transcriptions wait out a lost connection. They say so and go on by themselves once it's back, or once a full disk has room, instead of failing one after another.
+- Captions come as a VOD transcribes. They no longer wait until all of it is done, and the transcript's first lines show sooner.
+- Paste several links at once. Each is added, and those that fail are named and stay in the box.
+- Try again where something failed. Footage an edit couldn't get and a chat replay that wasn't ready yet have Try again, and T goes on with a transcription that failed or was paused.
+- Failed clips and renders say why. A message gives the reason wherever you are by then, not only a sign on the clip.
+- Delete video works during a transcription. The transcription stops first, and what's transcribed so far stays; removing the VOD ends it too.
+- Remove takes every row picked. With several VODs or edits picked in the library, the trash button or right-click menu of one removes them all and says how many.
+- Updating asks before interrupting a render. Update and restart says what starts over, and which files from other apps you'd have to drop again.
+- Delete all VODscribe data at once. The button in Settings › Help lists what goes, and video files you added from your computer stay.
+- Fixes:
+  - Double-clicking a VOD opens it. The second click closed it again, and a Ctrl+click (⌘-click) beside a row's buttons let go of what was picked.
+  - Large libraries stay quick. With hundreds of VODs, or in an edit of long ones, a change could hold the window for seconds, and a long download read gigabytes off the disk over and over.
+  - Kick VODs come with their details. Older ones could lack their title, length and chat, and one still live went in cut short; it's now refused until the stream ends.
+  - Fewer pictures and waveforms are missing. A VOD added while its site was busy never got its picture, and thumbnails over the timeline or part of a waveform could stay away.
+  - Videos dropped from apps aren't lost. One that couldn't be added, with the disk full, say, was deleted, and of many dropped at once some were left out or cut short.
+  - Deleting says what goes and stays. Remove said the files of a VOD's clips stay in your Videos folder, though they're deleted, and Settings counted received videos it doesn't delete.
+  - Edits survive removed VODs and videos. Their chapters, highlights and cuts could go with the VOD, and deleting downloaded videos could take footage no site had any more.
+  - Failed removals remove nothing. With the disk full, Remove could delete a VOD's clips and then fail, and a clip that couldn't be deleted came back without its file.
+  - Deleted videos leave no files behind. A removed VOD's video could stay on the disk or still be downloaded, and files of clips could stay for good after a crash.
+  - VODs added again come back whole. One could vanish from the list until the next start, stay black in the edits that use it, or miss its VODscription.
+  - Your own files stay put. VODscribe could delete or replace a file of yours in one of its folders, or in a folder of yours that one of them linked to.
+  - Play works where it did nothing. While a site's player loaded, after a failed download or with the downloaded video gone, it was ignored or left a black box.
+  - Twitch no longer freezes VODscribe on Macs. As a VOD started, Twitch's player could stop the whole window.
+  - The playhead stays put. It went back when dragged to a video's end or at quick presses of an arrow, moving it could start a paused YouTube VOD, and a finished download could jump back to a line clicked earlier.
+  - The player's keys act once. Space or F held a moment too long went on and off over and over, and once you'd dragged the volume, Space did nothing.
+  - The zoomed timeline no longer jumps. Zooming out went back to the playhead, a cut dragged near the end could land far from where you let go, and sounds were drawn a little late.
+  - Seeks show the right frame. In H.265 videos, stretches downloaded from a site and screen recordings that stood still, seeks and thumbnails could show a later picture and clips start late or black, and a VOD could play another's picture from its clip bar.
+  - Sound, picture and transcript line up. Sound that starts late or has a gap came early, in clips and edits too, and a file with several sound tracks could be transcribed from the wrong one; Transcribe again puts old lines right.
+  - Phone videos show upright. They played on their side, and an edit starting with one came out wide; render it again to put it right.
+  - More videos play and make clips. Recordings without a length or a picture, .ts files and some sites' videos wouldn't open or gave clips with no picture, and Linux's file picker hid names with a capital .MP4 or .MOV.
+  - Downloaded videos play to their end. Their last moment could be cut off at the length the site gives, and one played as it came in could go silent, or stop where the download had been.
+  - Links open in your browser. Some opened with the middle button or from the right-click menu took over VODscribe's own window, with no way back.
+  - Dragging works in more places. A stretch stopped at a site's player, files dropped on the window while a clip was on its way were ignored, and on Windows nothing went out with the mouse's buttons swapped.
+  - Dragged clips arrive as they should. One could go out as another clip or under the wrong format, and on Linux land nowhere or be deleted as the other app took it.
+  - Clips no longer wait for nothing. One could show as being made with nothing making it, or wait for a VOD's whole video when its own part was already in.
+  - Clips carry the right date. An evening stream's could be dated the day after, a Kick VOD's had no date, and an edit of one piece went out under its VOD's name.
+  - Clips survive a missing drive. With the drive of their files away, clips left their bars, and an edit rendered again could turn black; a drive lost partway could leave a clip cut short and marked ready.
+  - Clips outlast deleted videos. Changing a clip whose video was gone could replace it with black and silence; it now says so and keeps the clip from before.
+  - Cut clips always reach their paste. One could be lost for good if the next copy failed, its stretch was dragged, or other clips were still being made.
+  - Files other apps use stay. A clip dragged into an editing app while the disk was full lost its file once you deleted it in VODscribe.
+  - Undo takes back the right change. Pressed quickly, or with something else on screen, it could undo another, and bringing in a VODscription emptied it.
+  - Delete and Ctrl+X take what's shown. Pressed right after an undo or a cut in an edit, they could take out other footage too (⌘X on a Mac).
+  - Edits keep their last rendered video. Stopping a render, or one that failed, hid it until the next, and an edit still said Rendered after a chapter changed.
+  - Long edits render on Windows. One of more than about thirty pieces failed at once.
+  - Edits show their captions and waveforms. One open while its VODs were transcribed kept the old ones, and one of VODs not transcribed read as if nothing were said.
+  - Chapters and highlights keep their place. Moved, pasted or trimmed in an edit, they could double, jump back or vanish, and in a video file hidden ones couldn't be shown again.
+  - Edits get what you paste. A clip changed in the editor could go in without its changes, and a piece you dropped could land one place off.
+  - Edits are exact to the frame. A single frame couldn't be removed, trimming a short piece made it half a second long, one of many pieces ran on by up to a second, and one starting with a screen recording could lose frames.
+  - Titles being written are always kept. A chapter's title or a highlight's note was lost when you clicked another VOD, and Escape saved an edit's half-typed name.
+  - The transcript keeps your place. Lines coming in, a resized window or a change to an edit could move it, and with chat shown it followed along every few lines instead of once a screenful.
+  - Rows say how VODs are doing. One transcribed in full could still say Failed, one just paused could say 100%, and the progress lagged behind.
+  - Cancel and Stop aren't ignored. Pressed just as something began or ended, or while the speech model or a drive didn't answer, they did nothing.
+  - New transcripts read and search better. Numbers ran into the word before, so a search missed them, and the last word before a pause stayed up; Transcribe again puts an old one right.
+  - Search results match your search. The last one's could show under the new words or outlive them, and a match could open out of sight or at another message.
+  - Search misses less. Korean and Greek words, newer emoji and names with quotes weren't found, and VODs transcribed only in part weren't mentioned.
+  - Unfinished searches no longer close VODscribe. One with OR or AND right before a closing bracket did, as when you deleted a word to type another.
+  - Your transcript isn't replaced unasked. With Use it chosen in Settings › Privacy, Refresh details put a VODscription over one made here, and a Space meant for typing could accept an offer.
+  - Corrected words show in captions. Captions and search went by the words as first heard, not as a VODscription corrected them; import it again to put old captions right.
+  - Transcribing in parts keeps every word. Two parts asked for together could lose or repeat the words where they met.
+  - A lost drive keeps your transcript. When a file's drive went away partway, the VOD was marked transcribed and its old lines after that were deleted.
+  - Chats come in whole. Long Kick chats lost messages, a YouTube chat the site refused counted as empty, and one stalled chat held up every other.
+  - Chats line up with the video. Kick's could be seconds early and read backwards within a second, and YouTube's began with messages sent before the stream; chats already fetched stay as they are.
+  - Chat keeps its emotes. Those of 7TV, BetterTTV and FrankerFaceZ could show as words for a day, or be another channel's in an edit.
+  - Names are easier to read. Some in chat and VODscriptions, and some badges, were too pale or too dark for the theme, and a title cut short now shows whole when pointed at.
+  - Super Chats count what they paid. One whose message starts with a number could count as thousands of dollars on the timeline, and words and emotes could count as bits.
+  - Streamer cards and VODscriptions fail less. A link listed twice stopped every card after it, and a VODscription was refused once a transcription had failed.
+  - Short connection drops don't stop downloads. A few seconds offline could fail one, a site gone quiet held up the others, and Retry failed again on a damaged file.
+  - Cut-off downloads aren't taken as whole. Where the site or the connection failed partway, a VOD, a clip or an edit could end up with parts missing and nothing said.
+  - Downloads go through your proxy. With one set, footage, chat, emotes and setup could go past it or fail; one VODscribe can't use is now named, never bypassed.
+  - Video downloads check who sends them. With an FFmpeg of your system's older than version 9, someone in control of the network could swap the footage; VODscribe now downloads its own for this.
+  - Encrypted streams reach no local addresses. A site's stream could send VODscribe to addresses on your computer or local network as its video was downloaded.
+  - The keyboard reaches every panel. One opened with a key, such as the search filter, has the keyboard at once, Escape closes only what's on top, and screen readers name each row's buttons.
+  - Shortcuts work as you set them. On a Russian or Greek layout, say, Ctrl+Z did nothing, and Reset took back a key you'd given to another action; now it asks.
+  - Failures now say why. Setup, a drop or a button in Settings could fail without a word or with only an error code, and in full screen the message was behind the player.
+  - Repair and setup leave working tools. Repair asks you to let clips and downloads finish first, and setup passes over an ffmpeg installed as a snap and a Node too old for YouTube; Repair puts an old setup right.
+  - The GPU add-on can be removed. Settings had no button for it with the card gone or after a download that failed, and a full disk could be blamed on the card.
+  - Settings no longer leaves things out. Privacy lists streamers' cards and emotes among what VODscribe goes online for and, on Windows, the folder of your clips; Updates says how your copy gets new versions.
+  - Damaged settings are kept, not overwritten. The file, or that of your timeline layers, is set aside and a message says so; a change that couldn't be saved says so too.
+  - Opening right after quitting works. On Linux and Windows, VODscribe opened again while it was still closing, which takes seconds on a busy disk, didn't start.
+  - An unreachable library isn't replaced. With its drive away or the disk full, VODscribe offered to start a new one, or showed no window; it now says what's wrong.
+  - VODscribe starts with a damaged library. It says so and can start a new one, and a folder without its permissions, or another account on the Mac, no longer keeps it closed.
+  - VODscribe starts on a newer library. After you go back a version, it opens and says what doesn't work, and leaves alone a library it could spoil.
+  - Upgrades keep your videos and clips. Coming from 0.7.1, a video on a disk that was away could be forgotten, and a clip could get another's file.
+  - Power cuts spoil less. A clip, a video or the speech model finished just before one could be left cut short, and a transcription that ended while a busy disk stood still failed.
+  - Many rare crashes and stalls are gone. A window across several 4K screens, a drop on an app that was closing, a drive that didn't answer or a refused update could close, freeze or hide VODscribe.
+  - Video shows on more computers. On one too slow for a video, the picture froze while the sound went on; on Linux, larger text or an older graphics card left the player black, and on Windows a restarted graphics driver froze it.
+  - Middle clicks no longer paste clips. On Linux, one outside a text field put in the clips copied last, and could close VODscribe.
+  - Drags from GIMP keep your work. On Linux, an unsaved image dragged onto VODscribe was taken by GIMP as saved, so closing GIMP lost it unasked.
+  - Uninstalling deletes nothing through links. On Windows, with the box for VODscribe's data ticked, files in folders it linked to went too; the box now says your library, clips and videos go.
+  - Macs need macOS 12.3 or later. On 12.0 to 12.2 VODscribe opened to an error; such a Mac is now asked to update macOS first.
+
 ## 0.7.3 — 2026-11-08
 
 Cut clips now wait for a paste, formats your ffmpeg can't make are grayed out, and a link dragged from a browser adds a VOD on Windows and macOS too. Clips hold up better: a file another app is using stays put, Undo changes the right clip, and starting over keeps your videos. If your library is on exFAT or a network drive, don't go back to 0.7.2, which can overwrite a clip file another app is using.

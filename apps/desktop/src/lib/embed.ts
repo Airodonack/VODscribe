@@ -16,18 +16,21 @@ import { cueAt, elementSound, unplayable } from "./media";
 import { landingSeeks } from "./mediaSeek";
 import { OwnStatus } from "./ownStatus";
 import { HeldMute } from "./heldMute";
+import { HeldPlay } from "./heldPlay";
 import { StartWatch } from "./startWatch";
+import { Starting } from "./starting";
 import { settling } from "./settle";
 import { Clock } from "./playerClock";
 import { mount, unmount } from "svelte";
 import { invoke } from "@tauri-apps/api/core";
 import Screen from "./Screen.svelte";
-import { api, events, type Cue, type Vod } from "./api";
+import { api, events, type Vod } from "./api";
+import { captions } from "./captions.svelte";
 import * as overlay from "./screenOverlay";
 import { prefs } from "./playerPrefs.svelte";
 import LocalPlayer from "./LocalPlayer.svelte";
 import NativePlayer from "./NativePlayer.svelte";
-import { isTwitchClip, keepsVideo, twitchId, twitchTime } from "./platform";
+import { isTwitchClip, keepsVideo, os, twitchId, twitchTime } from "./platform";
 import { videoDownloads } from "./videos.svelte";
 
 export interface EmbeddedPlayer {
@@ -46,9 +49,10 @@ export interface EmbeddedPlayer {
   /** Where the frame on screen is, where the player knows (the app's own;
    *  null: none shows). The playhead follows it; `time` may run ahead. */
   shown?(): number | null;
-  /** When its last seek's reply came (performance.now()), null while one is
-   *  out (the app's own player: playerReading.svelte.ts). */
-  settled?(): number | null;
+  /** When its last seek settled (performance.now()), null till then (the
+   *  app's own player, also where it draws a site's picture:
+   *  playerReading.svelte.ts); undefined where the player doesn't say. */
+  settled?(): number | null | undefined;
   /** Its sound, where the app's controls set it (0..1): through a site's
    *  API where it has one, read back from its reports (its own controls may
    *  change it too). */
@@ -89,24 +93,21 @@ function sandboxedFrame(el: HTMLElement, src: string, plain = true): HTMLIFrameE
 
 /**
  * Listens for messages from `frame` (and only it), and resolves with `player`
- * once `isReady` sees a ready message, or after a timeout so commands still go
- * through if the ready message never comes.
+ * once `onMessage` says one was its ready message, or after a timeout so
+ * commands still go through if that never comes.
  */
 function connect(
   frame: HTMLIFrameElement,
   origin: string,
   onMessage: (data: unknown) => boolean,
   player: (cleanup: () => void) => EmbeddedPlayer,
-  onStart?: () => () => void,
 ): Promise<EmbeddedPlayer> {
   return new Promise((resolve) => {
     let done = false;
-    const stopStart = onStart?.();
     const finish = () => {
       if (done) return;
       done = true;
       clearTimeout(timeout);
-      stopStart?.();
       resolve(p);
     };
     const listener = (e: MessageEvent) => {
@@ -118,7 +119,6 @@ function connect(
     const p = player(() => {
       window.removeEventListener("message", listener);
       clearTimeout(timeout);
-      stopStart?.();
       frame.remove();
     });
   });
@@ -142,6 +142,7 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
   });
   const embedUrl = () => `${YOUTUBE}/embed/${encodeURIComponent(vod.platform_id)}?${params}`;
   const frame = sandboxedFrame(el, embedUrl(), !ours);
+  frame.title = "YouTube player";
   // Their plain player (fallen back, or never ours): its own captions and all.
   let plain = !ours;
   const bridged = ours
@@ -158,19 +159,34 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
           params.set("start", String(Math.floor(at)));
           params.set("autoplay", playing ? "1" : "0");
           reloadPlain(frame, embedUrl());
-          // It reports to a page that says it's listening, again.
-          const timer = setInterval(() => post({ event: "listening" }), 250);
-          setTimeout(() => clearInterval(timer), 10_000);
+          listening();
         },
         (at) => command("seekTo", [at, true]),
       )
     : null;
   const clock = new Clock(time, play, { waitsForPlayer: true });
+  const starting = new Starting(play);
   // Its sound as last set in any player, till it says (`remembered`).
   const sound = { volume: prefs.volume() ?? 1, muted: false, rate: 1 };
   const post = (message: object) =>
     frame.contentWindow?.postMessage(JSON.stringify({ ...message, id: 1, channel: "widget" }), YOUTUBE);
   const command = (func: string, args: unknown[] = []) => post({ event: "command", func, args });
+  // The player only reports to a page that has said it's listening, which is
+  // heard only once its frame has loaded: said till it answers, however long
+  // that takes.
+  let saying: ReturnType<typeof setInterval> | undefined;
+  const listening = () => {
+    clearInterval(saying);
+    saying = setInterval(() => post({ event: "listening" }), 250);
+  };
+  listening();
+  // Whether it's to play: as last asked, or as it was last seen (playing,
+  // paused, at its end). What it says as it loads or buffers is neither.
+  let plays = play;
+  const pause = () => {
+    plays = false;
+    command("pauseVideo");
+  };
   // Whether their captions module has loaded, and whether it was turned
   // off since (or since ours last came on).
   let captionsLoaded = false;
@@ -204,10 +220,17 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
       } catch {
         return false;
       }
-      // State 1 is "playing", 3 is "buffering" (moving soon, not yet).
+      // State 1 is "playing", 3 is "buffering" (moving soon, not yet), 2 is
+      // paused, 0 at its end.
       const state = data.info?.playerState;
       const moving = typeof state === "number" ? state === 1 : undefined;
-      heard(clock, data.info?.currentTime, moving, typeof state === "number" ? [1, 3].includes(state) : undefined);
+      if (state === 1) plays = true;
+      else if (state === 2 || state === 0) {
+        plays = false;
+        starting.stopped();
+      }
+      const playing = typeof state === "number" ? [1, 3].includes(state) : undefined;
+      heard(clock, starting, pause, data.info?.currentTime, moving, playing);
       if (typeof data.info?.volume === "number") sound.volume = data.info.volume / 100;
       if (typeof data.info?.muted === "boolean") sound.muted = data.info.muted;
       if (typeof data.info?.playbackRate === "number") {
@@ -235,19 +258,27 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
         captionsLoaded = true;
         if (!plain || inStrip) theirsOff();
       }
-      return data.event === "onReady" || data.event === "initialDelivery";
+      const ready = data.event === "onReady" || data.event === "initialDelivery";
+      if (ready) clearInterval(saying);
+      return ready;
     },
     (cleanup) => ({
       ...clocked(
         clock,
         {
-          seek: (seconds) => {
+          seek: (seconds, play) => {
             bridged?.asked();
             command("seekTo", [seconds, true]);
+            // Not played yet, or at its end, a seek starts it.
+            if (!play && !plays) command("pauseVideo");
           },
-          play: () => command("playVideo"),
-          pause: () => command("pauseVideo"),
+          play: () => {
+            plays = true;
+            command("playVideo");
+          },
+          pause,
         },
+        starting,
         bridged,
       ),
       volume: {
@@ -282,14 +313,10 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
       },
       destroy: () => {
         bridged?.stop();
+        clearInterval(saying);
         cleanup();
       },
     }),
-    // The player only reports to a page that has said it's listening.
-    () => {
-      const timer = setInterval(() => post({ event: "listening" }), 250);
-      return () => clearInterval(timer);
-    },
   );
 }
 
@@ -303,35 +330,63 @@ function remembered(tell: (volume: number) => void) {
 }
 
 /** What a site's player reported, told to its clock: where it is (if it
- *  said), whether it's moving, and whether it's playing (buffering counts). */
-function heard(clock: Clock, at: unknown, moving: boolean | undefined, playing: boolean | undefined) {
+ *  said), whether it's moving, and whether it's playing (buffering counts).
+ *  One paused as it loaded that starts all the same is told to `pause` again. */
+function heard(
+  clock: Clock,
+  starting: Starting,
+  pause: () => void,
+  at: unknown,
+  moving: boolean | undefined,
+  playing: boolean | undefined,
+) {
   // The state first: a position said with a change of it is judged as after
   // the change (taken exactly, not as agreeing with where it ran to).
-  if (playing !== undefined) clock.playing = playing;
+  if (playing !== undefined) {
+    clock.playing = starting.heard(playing, !!moving);
+    if (playing && !clock.playing) pause();
+  }
   if (typeof at === "number") clock.heardAt(at, moving);
   else if (moving !== undefined) clock.heardMoving(moving);
 }
 
 /** What a site's player answers from its clock, given how to tell it to
- *  seek, play and pause (it says where it is only now and then). Where the
- *  app's player draws its picture (`bridged`), the frame shown and the frame
- *  rate are that player's, exactly; else as near as the site's reports say. */
+ *  seek (`play`: to play there), play and pause (it says where it is only
+ *  now and then), and whether it refuses to start: it's not playing then,
+ *  though its Play may still stand (on a Mac it's sent late, heldPlay.ts).
+ *  Where the app's player draws its picture (`bridged`), the
+ *  frame shown and the frame rate are that player's, exactly; else as near
+ *  as the site's reports say. */
 function clocked(
   clock: Clock,
-  tell: { seek(seconds: number): void; play(): void; pause(): void },
+  tell: { seek(seconds: number, play: boolean): void; play(): void; pause(): void; refused?(): boolean },
+  starting: Starting,
   bridged: ReturnType<typeof bridge> | null,
 ) {
   return {
     seek(seconds: number, play: boolean) {
-      tell.seek(seconds);
+      if (play) starting.ask(true);
+      tell.seek(seconds, play);
       if (play) tell.play();
       clock.asked(seconds, play);
     },
     time: () => clock.now(),
     shown: () => (bridged?.drawing() ? bridged.own.shown() : clock.shown()),
     fps: () => (bridged?.drawing() ? bridged.own.fps() : null),
-    playing: () => clock.playing,
+    // Where the app's player draws the picture, the frame shown is its own
+    // while the time is their player's clock, which may run a little ahead
+    // of it after a seek and never come within a frame: the readout's hold
+    // ends a moment after the app's player answered the seek, as for the
+    // app's own player (playerReading.svelte.ts `holds`).
+    settled: () => (bridged?.drawing() ? bridged.settled() : undefined),
+    playing() {
+      const refused = tell.refused?.() ?? false;
+      if (refused) starting.stopped();
+      if (refused || starting.lapsed()) clock.playing = false;
+      return clock.playing;
+    },
     togglePlay() {
+      starting.ask(!clock.playing);
       if (clock.playing) tell.pause();
       else tell.play();
       clock.set(clock.now());
@@ -357,16 +412,26 @@ async function twitch(
   onerror?: (message: string | null) => void,
 ): Promise<EmbeddedPlayer> {
   if (isTwitchClip(vod)) return twitchClip(el, vod, time, play, onerror);
+  const ours = await bridgeable(vod);
+  // On a Mac it's opened paused, and played once it has loaded: played
+  // sooner, it freezes the window (heldPlay.ts).
+  const held = new HeldPlay(
+    () => {
+      starting.ask(true);
+      command(TWITCH_PLAY);
+    },
+    os === "mac" && !ours,
+  );
   const params = new URLSearchParams({
     video: twitchId(vod),
     // Twitch refuses to play unless `parent` names the embedding page's host.
     parent: location.hostname || "localhost",
     referrer: location.href,
     time: twitchTime(time),
-    autoplay: String(play),
+    autoplay: String(play && !held.waits),
   });
-  const ours = await bridgeable(vod);
   const frame = sandboxedFrame(el, `${TWITCH}/?${params}`, !ours);
+  frame.title = "Twitch player";
   const bridged = ours
     ? bridge(
         el,
@@ -376,16 +441,19 @@ async function twitch(
         time,
         (at, playing) => {
           params.set("time", twitchTime(at));
-          params.set("autoplay", String(playing));
+          held.reloaded(os === "mac");
+          params.set("autoplay", String(playing && !held.waits));
           reloadPlain(frame, `${TWITCH}/?${params}`);
           resumeAt = at;
           start.reloaded();
           if (playing) start.play();
+          if (playing && held.waits) held.play();
         },
         (at) => command(TWITCH_SEEK, at),
       )
     : null;
   const clock = new Clock(time, play, { waitsForPlayer: true });
+  const starting = new Starting(play);
   // Opened at `time`, as if sought there: as it loads, it says it's at the
   // start (0) for a second or so, set aside till it's seen at `time`, so the
   // playhead and I and O stay where the page put it.
@@ -403,8 +471,14 @@ async function twitch(
   // Whether it refuses to start: opened to play (autoplay), that's the first ask.
   const start = new StartWatch();
   if (play) start.play();
+  if (play && held.waits) held.play();
   const command = (eventName: number, params: unknown = null) =>
     frame.contentWindow?.postMessage({ eventName, params, namespace: TWITCH_PROXY }, TWITCH);
+  const pause = () => {
+    start.pause();
+    held.pause();
+    command(TWITCH_PAUSE);
+  };
 
   return connect(
     frame,
@@ -430,14 +504,18 @@ async function twitch(
         const moving = playback ? playback === "Playing" : undefined;
         heard(
           clock,
+          starting,
+          pause,
           data.params?.currentTime,
           moving,
           playback ? ["Playing", "Buffering"].includes(playback) : undefined,
         );
+        if (typeof now === "number") held.heardAt(now);
         return true;
       }
       const ready =
         data?.namespace === "twitch-embed" && (data.eventName === "ready" || data.eventName === "video.ready");
+      if (ready) held.ready();
       // Told once it's ready, not at its first report: till then it takes
       // no volume, and puts its own (the last set on Twitch) in place.
       if (ready && !told) {
@@ -460,13 +538,12 @@ async function twitch(
           },
           play: () => {
             start.play();
-            command(TWITCH_PLAY);
+            held.play();
           },
-          pause: () => {
-            start.pause();
-            command(TWITCH_PAUSE);
-          },
+          pause,
+          refused: () => start.refused(),
         },
+        starting,
         bridged,
       ),
       refused: () => start.refused(),
@@ -486,6 +563,7 @@ async function twitch(
       },
       drawsCaptions: () => bridged?.drawing() ?? false,
       destroy: () => {
+        held.stop();
         bridged?.stop();
         cleanup();
       },
@@ -493,51 +571,82 @@ async function twitch(
   );
 }
 
+/** What brings a <video> its data (videoPlayer). */
+interface Source {
+  /** Loads again, after it gave up. */
+  again(): void;
+  stop?(): void;
+}
+
 /** A plain <video> in `el`, under the app's controls, for streams from a site
- *  (Kick, Twitch clips). `attach` points it at its source and returns any cleanup. */
+ *  (Kick, Twitch clips). `attach` points it at its source, which calls
+ *  `failed`, with what to say, when it gives up without the <video> knowing. */
 function videoPlayer(
   el: HTMLElement,
   time: number,
   play: boolean,
-  attach: (video: HTMLMediaElement) => (() => void) | void,
+  attach: (video: HTMLMediaElement, failed: (message: string) => void) => Source,
   onerror?: (message: string | null) => void,
 ): EmbeddedPlayer {
   const video = document.createElement("video");
   video.playsInline = true;
   // A click on the picture plays or pauses, as on the app's own player.
-  video.addEventListener("click", () => (video.paused ? video.play().catch(() => {}) : video.pause()));
+  video.addEventListener("click", () => togglePlay());
   video.style.cssText = "display: block; width: 100%; height: 100%; background: #000";
-  video.addEventListener("error", () => {
-    onerror?.(unplayable(video.error));
-  });
+  // Its source gave up: it loads again on the next Play or seek, or once
+  // the computer is back online (`again`).
+  let gaveUp = false;
+  const failed = (message: string) => {
+    gaveUp = true;
+    onerror?.(message);
+  };
+  video.addEventListener("error", () => failed(unplayable(video.error)));
   // A later successful play (after a retry or seek) clears an earlier error.
   video.addEventListener("playing", () => onerror?.(null));
   // As last set, in any player (or on the bar before this one was made).
   video.volume = prefs.volume() ?? 1;
   el.appendChild(video);
-  const detach = attach(video);
+  const source = attach(video, failed);
   const seeks = landingSeeks(video);
   // Where it was before a seek: the element says it's at the new place at
-  // once, before it has the picture there.
+  // once, before it has the picture there. Null while it has shown none.
   let before: number | null = null;
   const seekTo = (seconds: number) => {
-    before = seeks.wanted() === null && !video.seeking ? video.currentTime : before;
+    if (seeks.wanted() === null && !video.seeking)
+      before = video.readyState < video.HAVE_CURRENT_DATA ? null : video.currentTime;
     seeks.seek(seconds);
   };
+  const now = () => seeks.wanted() ?? video.currentTime;
+  const again = () => {
+    if (!gaveUp) return;
+    gaveUp = false;
+    onerror?.(null);
+    const [at, playing] = [now(), !video.paused];
+    source.again();
+    // Loaded anew, it's at its start, paused.
+    if (video.currentTime !== at) seekTo(at);
+    if (playing) video.play().catch(() => {});
+  };
+  window.addEventListener("online", again);
+  const start = () => {
+    again();
+    video.play().catch(() => {});
+  };
+  // Given up on, it plays what it still has, then stands, though not paused.
+  const playing = () => !video.paused && !(gaveUp && (video.error || video.readyState < video.HAVE_FUTURE_DATA));
+  const togglePlay = () => (playing() ? video.pause() : start());
   if (time > 0) seekTo(time);
-  if (play) video.play().catch(() => {});
+  if (play) start();
   return {
     seek(seconds, play) {
+      again();
       seekTo(seconds);
-      if (play) video.play().catch(() => {});
+      if (play) start();
     },
-    time: () => seeks.wanted() ?? video.currentTime,
+    time: now,
     shown: () => (seeks.wanted() !== null || video.seeking ? before : video.currentTime),
-    playing: () => !video.paused,
-    togglePlay() {
-      if (video.paused) video.play().catch(() => {});
-      else video.pause();
-    },
+    playing,
+    togglePlay,
     duration: () => (Number.isFinite(video.duration) ? video.duration : 0),
     volume: elementSound(
       () => video,
@@ -545,10 +654,29 @@ function videoPlayer(
     ),
     rate: { get: () => video.playbackRate, set: (rate) => (video.playbackRate = rate) },
     destroy() {
-      detach?.();
+      window.removeEventListener("online", again);
+      source.stop?.();
+      // Its download too: a <video> taken off the page while it loads goes on fetching.
+      video.removeAttribute("src");
+      video.load();
       video.remove();
     },
   };
+}
+
+/** The file at `src`, which the <video> loads by itself. */
+function fileSource(video: HTMLMediaElement, src: string): Source {
+  video.src = src;
+  return { again: () => video.load() };
+}
+
+/** Where Kick says VOD `vod`'s stream is, for now: the address doesn't last. */
+async function kickStream(vod: Vod): Promise<string> {
+  const variants = await api.kickStream(vod.url);
+  // 720p is plenty for a preview pane and keeps bandwidth down.
+  const pick = variants.filter((v) => v.height <= 720).sort((a, b) => b.height - a.height)[0] ?? variants[0];
+  if (!pick) throw new Error("Kick didn't return a playable stream for this VOD.");
+  return pick.url;
 }
 
 /** Kick has no VOD embed, so play its HLS stream in a plain <video>. */
@@ -559,26 +687,51 @@ async function kick(
   play: boolean,
   onerror?: (message: string | null) => void,
 ): Promise<EmbeddedPlayer> {
-  const variants = await api.kickStream(vod.url);
-  // 720p is plenty for a preview pane and keeps bandwidth down.
-  const pick = variants.filter((v) => v.height <= 720).sort((a, b) => b.height - a.height)[0] ?? variants[0];
-  if (!pick) throw new Error("Kick didn't return a playable stream for this VOD.");
+  const stream = await kickStream(vod);
   // Loaded only when a Kick VOD plays, which keeps it out of the website's demo.
   const { default: Hls } = await import("hls.js");
   return videoPlayer(
     el,
     time,
     play,
-    (video) => {
-      if (!Hls.isSupported()) {
-        video.src = pick.url;
-        video.currentTime = time;
-        return;
-      }
+    (video, failed) => {
+      if (!Hls.isSupported()) return fileSource(video, stream);
       const hls = new Hls({ startPosition: time });
-      hls.loadSource(pick.url);
+      // What it gives up on (after some tries of its own) it says here
+      // alone, and then loads nothing till it's asked to.
+      let decoding = false;
+      hls.on(Hls.Events.ERROR, (_, { fatal, type }) => {
+        if (!fatal) return;
+        decoding = type === Hls.ErrorTypes.MEDIA_ERROR;
+        failed(decoding ? unplayable(null) : "Kick's video isn't loading. Press Play to try again.");
+      });
+      hls.loadSource(stream);
       hls.attachMedia(video);
-      return () => hls.destroy();
+      let stopped = false;
+      return {
+        again() {
+          const at = video.currentTime;
+          if (decoding || video.error) hls.recoverMediaError();
+          // On from where it is; or, its playlist never in, from Kick's word on.
+          if (hls.levels.length) return hls.startLoad(at);
+          kickStream(vod).then(
+            (stream) => {
+              if (stopped) return;
+              // (Another address takes the <video> back to its start, paused.)
+              const playing = !video.paused;
+              hls.loadSource(stream);
+              if (playing) video.play().catch(() => {});
+            },
+            (e) => {
+              if (!stopped) failed(String(e));
+            },
+          );
+        },
+        stop() {
+          stopped = true;
+          hls.destroy();
+        },
+      };
     },
     onerror,
   );
@@ -594,16 +747,7 @@ async function twitchClip(
   onerror?: (message: string | null) => void,
 ): Promise<EmbeddedPlayer> {
   const src = await api.twitchClipVideo(vod.platform_id);
-  return videoPlayer(
-    el,
-    time,
-    play,
-    (video) => {
-      video.src = src;
-      video.currentTime = time;
-    },
-    onerror,
-  );
+  return videoPlayer(el, time, play, (video) => fileSource(video, src), onerror);
 }
 
 /** A file on this computer in the app's own player (NativePlayer.svelte); or
@@ -742,6 +886,10 @@ function bridge(
   drawing: () => boolean;
   /** The app's controls asked their player to seek. */
   asked: () => void;
+  /** When the app's player answered the seek their player made after the
+   *  app's controls last asked for one (performance.now()), null while it's
+   *  out, -Infinity if it failed or none was asked. */
+  settled: () => number | null;
   adStarted: () => void;
   adEnded: () => void;
 } {
@@ -754,6 +902,10 @@ function bridge(
   // When their player last resumed, and when the app's controls last asked it to seek.
   let resumedAt = -Infinity;
   let askedAt = -Infinity;
+  // When the app's player answered the seek that followed the last asked
+  // (`settled`), and which of the seeks passed on is the latest.
+  let settledAt: number | null = -Infinity;
+  let seeks = 0;
   /** Twitch's player, resumed after a pause, now and then seeks itself to
    *  the very start while what it stands in for is elsewhere (never by
    *  itself, alone). A seek to the start just after resuming, not asked
@@ -877,7 +1029,11 @@ function bridge(
           seekTheirs(at);
           return;
         }
-        api.playerSeek(m.time, m.paused === false).catch(() => {});
+        const mine = ++seeks;
+        api.playerSeek(m.time, m.paused === false).then(
+          () => mine === seeks && settledAt === null && (settledAt = performance.now()),
+          () => mine === seeks && settledAt === null && (settledAt = -Infinity),
+        );
       }
       // The sound is the app's player's: their element is silent.
       else if (m.kind === "media" && m.event === "volume")
@@ -893,16 +1049,9 @@ function bridge(
   const own = new OwnStatus();
   // Our captions, drawn over our picture (under their frame, as it is): the
   // cue at the player's time, again whenever it, the box or full screen changes.
-  // Asked again as the VOD changes: a VOD just added gets its transcript
-  // (so its captions) after it opens.
-  let cues: Cue[] = [];
-  const fetchCues = () =>
-    api.captions(vod.id).then(
-      (c) => !stopped && (cues = c),
-      (e) => console.error("captions", e),
-    );
-  void fetchCues();
-  const changed = events.vod((v) => v.id === vod.id && void fetchCues());
+  // Read again as the VOD changes (captions.svelte.ts): a VOD just added gets
+  // its transcript (so its captions) after it opens.
+  const watchingCaptions = captions.watch(vod.id);
   let at = time;
   let drawn = "";
   let controlsCover = 0;
@@ -910,7 +1059,7 @@ function bridge(
     if (stopped) return;
     const r = host.getBoundingClientRect();
     const fullscreen = !!host.closest(".fullscreen");
-    const text = prefs.captions && r.width && r.height ? (cueAt(cues, at)?.text ?? null) : null;
+    const text = prefs.captions && r.width && r.height ? (cueAt(captions.of(vod.id), at)?.text ?? null) : null;
     const key = JSON.stringify([text, r.width, r.height, fullscreen, controlsCover]);
     if (key === drawn) return;
     drawn = key;
@@ -939,7 +1088,7 @@ function bridge(
     overlay.show(null);
     window.removeEventListener("message", listener);
     void told.then((unlisten) => unlisten());
-    void changed.then((unlisten) => unlisten());
+    watchingCaptions();
     unmount(screen);
     host.remove();
     // Only this session's: a later VOD's is left be.
@@ -964,7 +1113,11 @@ function bridge(
     stop,
     own,
     drawing: () => !stopped,
-    asked: () => (askedAt = performance.now()),
+    asked: () => {
+      askedAt = performance.now();
+      settledAt = null;
+    },
+    settled: () => settledAt,
     // An ad began (their player said): the frame hands new sources to their
     // element. If none comes, the ad is in the stream itself: fall back.
     adStarted: () => {

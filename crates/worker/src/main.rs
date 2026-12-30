@@ -7,7 +7,8 @@
 //!                         [--exit-on-stdin-close] <audio>
 //!
 //! Prints JSON lines to stdout: `{"ready":true}` once the model has loaded,
-//! then `{"end":<secs>,"words":[...]}` per batch of audio. Exits non-zero on error.
+//! then `{"end":<secs>,"words":[...]}` per batch of audio. Exits non-zero on
+//! error: with `pipeline::AUDIO_FAILED` when the audio couldn't be read, else 1.
 //!
 //! With --exit-on-stdin-close (the app's way), stdin is a pipe from the app,
 //! which never writes to it: when it closes, the app is gone (quit, crashed or
@@ -113,7 +114,9 @@ fn check_onnxruntime_is_the_pack_copy() -> Result<()> {
     Ok(())
 }
 
-fn run() -> Result<()> {
+/// Transcribes what it's asked. The error within is the audio's, which
+/// another device would fail on too.
+fn run() -> Result<Result<()>> {
     let args = parse_args()?;
     // Stopped any other way than by its own quit (a crash, a kill), the app
     // can't stop its worker, which would otherwise run on till its next
@@ -154,12 +157,15 @@ fn run() -> Result<()> {
         Ok(())
     });
     transcriber.transcribe_stream(rx, |end, words| emit(json!({ "end": end, "words": words })))?;
-    decoder.join().map_err(|_| anyhow::anyhow!("decoding the audio crashed"))?
+    Ok(decoder.join().unwrap_or_else(|_| Err(anyhow::anyhow!("decoding the audio crashed"))))
 }
 
 fn main() {
-    if let Err(e) = run() {
-        eprintln!("error: {e:#}");
-        std::process::exit(1);
-    }
+    let (error, code) = match run() {
+        Ok(Ok(())) => return,
+        Ok(Err(audio)) => (audio, vodscribe_core::pipeline::AUDIO_FAILED),
+        Err(e) => (e, 1),
+    };
+    eprintln!("error: {error:#}");
+    std::process::exit(code);
 }

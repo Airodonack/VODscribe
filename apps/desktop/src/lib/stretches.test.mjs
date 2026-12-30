@@ -4,10 +4,17 @@ import { test } from "node:test";
 import { formatTime } from "./platform.ts";
 import {
   covered,
+  editWithoutLines,
   gaps,
+  lineStep,
+  noteOf,
+  partToCome,
   requestDetail,
+  requestSays,
   showsProgress,
   shownGaps,
+  statusLabel,
+  statusOf,
   transcribeChoices,
   transcribeRest,
   transcribeStretchOf,
@@ -29,6 +36,7 @@ const stretch = (start, end, status = "done", reached = null) => ({
   reached,
   error: null,
   model: null,
+  audio: false,
 });
 /** @param {import("./stretches").Gap[]} list */
 const spans = (list) => list.map((g) => [g.start, g.end, g.request ? g.request.status : null]);
@@ -96,6 +104,42 @@ test("transcribing the rest asks for each gap not asked for, and nothing else", 
     [7, 180, 300],
     [7, 360, null],
   ]);
+});
+
+/**
+ * stretches.ts `transcribeRest`: "the requests that failed or are paused go
+ * on, as with Retry in its row, then one request a gap". T did nothing over
+ * a VOD whose transcription had failed or was paused.
+ */
+test("the rest of a VOD goes on with what failed or is paused, and asks for what wasn't", async () => {
+  /** @type {unknown[]} */
+  let asked = [];
+  const calls = (/** @type {import("./api").Stretch[]} */ have) => ({
+    transcriptStretches: async () => have,
+    transcribeStretch: async (
+      /** @type {number} */ _id,
+      /** @type {number} */ start,
+      /** @type {number | null} */ end,
+    ) => {
+      asked.push([start, end]);
+      return stretch(start, end, "queued");
+    },
+    retryVod: async (/** @type {number} */ id) => void asked.push(`retry ${id}`),
+  });
+  const of = async (/** @type {import("./api").Stretch[]} */ have) => {
+    asked = [];
+    // @ts-ignore: a VOD with only what's read of it.
+    await transcribeRest({ id: 7, duration: 600 }, calls(have));
+    return asked;
+  };
+  assert.deepEqual(await of([stretch(0, null, "error")]), ["retry 7"]);
+  assert.deepEqual(await of([stretch(0, null, "paused", 240)]), ["retry 7"]);
+  assert.deepEqual(await of([stretch(0, 120, "error"), stretch(300, 420, "paused")]), [
+    "retry 7",
+    [120, 300],
+    [420, null],
+  ]);
+  assert.deepEqual(await of([stretch(0, null, "transcribing", 60)]), [], "it's being done");
 });
 
 test("the rest of a VOD with nothing transcribed is all of it, once: not again while that's asked for", async () => {
@@ -189,4 +233,293 @@ test("the Transcribe menu offers each stretch once, near the end as well", () =>
   assert.deepEqual(offered(0, 600), ['300 {"start":0,"end":300}', 'whole {"start":0,"end":null}']);
   // With no length known, nothing reaches the end but to the end.
   assert.equal(offered(600, null).length, 5);
+});
+
+/**
+ * stretches.ts `covered`: "The ranges `stretches` transcribed, in order and
+ * apart: the done ones, and what requests have reached".
+ */
+test("covered ranges come in time order, whatever order the stretches are in", () => {
+  assert.deepEqual(covered([stretch(300, 400), stretch(0, 60), stretch(120, 180)]), [
+    [0, 60],
+    [120, 180],
+    [300, 400],
+  ]);
+  assert.deepEqual(covered([]), []);
+});
+
+/** stretches.ts `covered`: "what requests have reached" (a request that has reached nothing has covered nothing). */
+test("a request that hasn't reached anything covers nothing, one that has covers as far as it reached", () => {
+  assert.deepEqual(covered([stretch(0, 600, "queued"), stretch(100, 200, "downloading", null)]), []);
+  assert.deepEqual(covered([stretch(100, 200, "transcribing", 100)]), [], "reached its own start");
+  assert.deepEqual(covered([stretch(100, 200, "transcribing", 130), stretch(300, null, "paused", 340)]), [
+    [100, 130],
+    [300, 340],
+  ]);
+  assert.deepEqual(covered([stretch(100, 200, "error", 150)]), [[100, 150]]);
+});
+
+/** stretches.ts `covered`: "ranges this close (EDGE) count as touching", and ranges that overlap are one. */
+test("stretches that overlap are covered as one range", () => {
+  assert.deepEqual(covered([stretch(0, 100), stretch(50, 80), stretch(90, 150)]), [[0, 150]]);
+  assert.deepEqual(covered([stretch(0, null), stretch(500, 700)]), [[0, Infinity]]);
+});
+
+/**
+ * 0.7.1 Fixes: "The Transcribe menu lists each stretch once. Near a VOD's end,
+ * lengths that would run past the end are left out, as To the end covers them."
+ */
+test("near the end, the menu offers only what reaches the end once, as to the end", () => {
+  /** @param {number} from @param {number | null} duration */
+  const keys = (from, duration) => transcribeChoices(from, duration).map((c) => c.key);
+  assert.deepEqual(keys(7000, 7200), ["end", "whole"], "even 5 min would run past the end");
+  assert.deepEqual(keys(6000, 7200), ["300", "900", "end", "whole"], "an hour runs past it, 15 min doesn't");
+  assert.deepEqual(keys(0, null), ["300", "900", "3600", "whole"], "from the start the whole VOD is all of it");
+});
+
+/**
+ * stretches.ts `gaps`: "The parts of a VOD that `stretches` don't cover, split
+ * where requests will transcribe them, in time order."
+ */
+test("gaps come in time order, whatever order the requests are in", () => {
+  const late = stretch(400, 500, "queued");
+  const early = stretch(100, 200, "queued");
+  assert.deepEqual(spans(gaps([late, early], 600)), [
+    [0, 100, null],
+    [100, 200, "queued"],
+    [200, 400, null],
+    [400, 500, "queued"],
+    [500, null, null],
+  ]);
+});
+
+/** stretches.ts `EDGE`: "Ranges this close count as touching". */
+test("what's left within half a second of the start or of a request's edge isn't a gap of its own", () => {
+  // Transcribed from 0.3: the 0.3 s before it touches the start.
+  assert.deepEqual(spans(gaps([stretch(0.3, 600)], 600)), []);
+  // A request starting 0.3 s into the gap takes all of it; one ending 0.2 s short of the end leaves nothing after.
+  assert.deepEqual(spans(gaps([stretch(0.3, 100, "queued")], 600)), [
+    [0, 100, "queued"],
+    [100, null, null],
+  ]);
+  assert.deepEqual(spans(gaps([stretch(0, 599.8, "queued")], 600)), [[0, 599.8, "queued"]]);
+});
+
+/**
+ * stretches.ts `statusLabel`: "A request's status in words, as a VOD's row and
+ * the transcript's rows say it; none for done or nothing asked"; e2e
+ * transcribe-stretch.mjs (`AT_WORK`): "Waiting to download", "Downloading",
+ * "Waiting to transcribe", "Transcribing".
+ */
+test("a request's status is said in words, and a done one or none asked says nothing", () => {
+  assert.deepEqual(statusLabel, {
+    queued: "Waiting to download",
+    downloading: "Downloading",
+    ready: "Waiting to transcribe",
+    transcribing: "Transcribing",
+    paused: "Paused",
+    done: "",
+    error: "Failed",
+    none: "",
+  });
+});
+
+/**
+ * stretches.ts `statusOf`: "one whose file is on this computer, its own or its
+ * video kept, has nothing to wait to download"; pipeline.rs `audio_for`: "A
+ * local file is transcribed where it is: there's nothing to download."
+ */
+test("a request waiting its turn doesn't wait to download what's on this computer", () => {
+  const site = { platform: /** @type {const} */ ("twitch"), media: false };
+  assert.equal(statusOf("queued", site), "Waiting to download");
+  assert.equal(statusOf("queued", { ...site, media: true }), "Waiting to transcribe", "its video is kept");
+  assert.equal(statusOf("queued", { platform: "local", media: false }), "Waiting to transcribe", "a file");
+  assert.equal(statusOf("downloading", { ...site, media: true }), "Downloading", "what it's doing is said as it is");
+});
+
+/**
+ * stretches.ts `requestSays`: "its status, or that it waits for its site":
+ * the reason it's kept waiting is the request's error (crates/core
+ * `Stretch::error`), which one that failed has too.
+ */
+test("a request whose site can't be reached says it waits for a connection", () => {
+  const site = { platform: /** @type {const} */ ("twitch"), media: false };
+  assert.equal(requestSays({ status: "queued", error: "Couldn't connect." }, site), "Waiting for a connection");
+  assert.equal(requestSays({ status: "queued", error: null }, site), "Waiting to download");
+  assert.equal(requestSays({ status: "error", error: "Couldn't connect." }, site), "Failed");
+  // Tried again: the row has its new status before the VOD's own news comes.
+  assert.equal(requestSays({ status: "downloading", error: "Couldn't connect." }, site), "Downloading");
+});
+
+/**
+ * stretches.ts `partToCome`: "a part of a VOD with none of its sound in yet:
+ * that's read with an ffmpeg, which may have to download first"; "All of a
+ * VOD needs none".
+ */
+test("only a part of a VOD, none of its sound in yet, waits for an ffmpeg to download", () => {
+  const begun = { status: /** @type {const} */ ("downloading"), progress: 0 };
+  assert.equal(partToCome({ start: 60, end: 120 }, begun), true);
+  assert.equal(partToCome({ start: 0, end: 120 }, begun), true, "from the VOD's start");
+  assert.equal(partToCome({ start: 60, end: null }, begun), true, "to its end");
+  assert.equal(partToCome({ start: 0, end: null }, begun), false, "all of it");
+  assert.equal(partToCome({ start: 60, end: 120 }, { ...begun, progress: 0.01 }), false, "coming in");
+  assert.equal(partToCome({ start: 60, end: 120 }, { ...begun, status: "queued" }), false, "waiting its turn");
+  assert.equal(partToCome(null, begun), false, "its range not read yet");
+});
+
+/**
+ * stretches.ts `lineStep`: "Close together at first, when nothing's there yet
+ * and there's little to read; ten hours' first is in seconds." A twentieth
+ * of ten hours, half an hour of it, passed before its first line showed.
+ */
+test("the first lines of a long VOD are read soon after they're written", () => {
+  const steps = (/** @type {number} */ minute) => lineStep(minute / 600);
+  assert.equal(steps(0), 0);
+  assert.ok(steps(1) > 0, "a minute in");
+  assert.ok(steps(10) > steps(5), "five minutes later");
+  assert.ok(steps(600) > steps(580), "near its end");
+  assert.ok(steps(600) <= 60, "read no more often than that in all");
+});
+
+/**
+ * stretches.ts `requestDetail`: "the stretch's range, its times put as
+ * `format` says, unless it's all of it"; 0.6.0: "a part waiting or being
+ * transcribed says how far it is".
+ */
+test("a row's range is said for any stretch but all of the VOD, and for one from the start that ends", () => {
+  assert.equal(requestDetail({ start: 0, end: 600 }, 3600, 0, formatTime), " · 0:00–10:00");
+  assert.equal(requestDetail({ start: 0, end: null }, null, 0, formatTime), "", "all of it, its length unknown");
+  assert.equal(requestDetail({ start: 10, end: null }, 3600, 0, formatTime), " · 0:10–1:00:00", "to the VOD's end");
+  assert.equal(requestDetail(null, 3600, 3, formatTime), " · 3 more waiting", "nothing shown, others waiting");
+});
+
+/**
+ * 0.6.0: "Hold Transcribe to start at the playhead. Pick 5 minutes, 15
+ * minutes, an hour, to the end, or the whole VOD"; stretches.ts
+ * `transcribeStretchOf`: "a length in seconds from where it opened, on to the
+ * end, or all of it from the start".
+ */
+test("a length asks for that long from the playhead, to the end for the rest, the whole VOD for all of it", () => {
+  /** @param {string} key @param {number} from @param {number | null} duration */
+  const asks = (key, from, duration) => {
+    // The menu far from the end offers all five; the choice is asked for at `from`.
+    const choice = transcribeChoices(600, 100000).find((c) => c.key === key);
+    assert.ok(choice, key);
+    return transcribeStretchOf(choice, from, duration);
+  };
+  assert.deepEqual(asks("300", 600, 7200), { start: 600, end: 900 });
+  assert.deepEqual(asks("900", 600, 7200), { start: 600, end: 1500 });
+  assert.deepEqual(asks("3600", 600, 7200), { start: 600, end: 4200 });
+  assert.deepEqual(asks("end", 600, 7200), { start: 600, end: null });
+  assert.deepEqual(asks("whole", 600, 7200), { start: 0, end: null }, "from the start, wherever the playhead is");
+  assert.deepEqual(asks("300", 600, null), { start: 600, end: 900 }, "a length not known reaches nothing");
+  assert.deepEqual(asks("3600", 6000, 7200), { start: 6000, end: null }, "an hour past the end is to it");
+});
+
+/**
+ * stretches.ts `gaps`, `shownGaps`: "once some is [transcribed or asked for],
+ * even with no lines, so the rest can be asked for"; 0.6.0: "a part waiting or
+ * being transcribed says how far it is, with Stop".
+ */
+test("a request over part of a VOD shows all its gaps, the parts not asked for too", () => {
+  const found = shownGaps([stretch(0, 100, "queued")], 600, "none", 0);
+  assert.deepEqual(spans(found), [
+    [0, 100, "queued"],
+    [100, null, null],
+  ]);
+});
+
+/** stretches.ts `gaps`, `covered`: "(null: unknown)": a length of 0, as a site or ffmpeg may give, isn't known either. */
+test("a VOD whose length is 0 is of a length not known", () => {
+  assert.deepEqual(spans(gaps([], 0)), [[0, null, null]]);
+  assert.deepEqual(spans(gaps([stretch(0, 60)], 0)), [[60, null, null]]);
+  assert.equal(requestDetail({ start: 60, end: null }, 0, 0, formatTime), " · from 1:00", "not 1:00–0:00");
+});
+
+/** 0.6.0: "Pick 5 minutes, 15 minutes, an hour, to the end, or the whole VOD", in that order, each in words. */
+test("the Transcribe menu offers 5 minutes, 15 minutes, an hour, to the end and the whole VOD, each with words", () => {
+  const menu = transcribeChoices(600, 7200);
+  assert.deepEqual(
+    menu.map((c) => [c.key, c.length ?? null, c.whole ?? false]),
+    [
+      ["300", 300, false],
+      ["900", 900, false],
+      ["3600", 3600, false],
+      ["end", null, false],
+      ["whole", null, true],
+    ],
+  );
+  assert.ok(menu.every((c) => c.label.length > 0));
+  assert.equal(new Set(menu.map((c) => c.label)).size, menu.length, "no two say the same");
+});
+
+/** 0.7.1 Fixes: "The Transcribe menu lists each stretch once": a length ending exactly at the VOD's end is to the end. */
+test("a length that ends exactly at the VOD's end is not offered beside to the end", () => {
+  assert.deepEqual(
+    transcribeChoices(300, 600).map((c) => c.key),
+    ["end", "whole"],
+  );
+  assert.deepEqual(transcribeStretchOf({ key: "300", label: "5 min", length: 300 }, 300, 600), {
+    start: 300,
+    end: null,
+  });
+});
+
+/** Transcript.svelte's page of a VOD ("Not transcribed yet."), for an edit: it said nothing is said in one that's
+ *  just not transcribed. */
+test("an edit without lines says whether what it uses is transcribed", () => {
+  const pieces = [
+    { vod_id: 1, start: 10, end: 20 },
+    { vod_id: 2, start: 100, end: 160 },
+  ];
+  /** @param {import("./api").Stretch[]} one @param {import("./api").Stretch[]} two @param {number[]} listed */
+  const words = (one, two, listed = [1, 2]) =>
+    editWithoutLines(
+      pieces,
+      new Map([
+        [1, one],
+        [2, two],
+      ]),
+      (id) => listed.includes(id),
+    );
+  const advice = " Transcribe the VODs it uses to read what's said here.";
+  assert.equal(words([stretch(0, null)], [stretch(100, 160)]), "Nothing is said in this edit.");
+  assert.equal(words([], [stretch(300, 400)]), "Not transcribed yet." + advice);
+  assert.equal(words([stretch(0, 60)], []), "Nothing is said in what's transcribed of this edit." + advice);
+  assert.equal(words([], [], []), "Not transcribed yet.", "none of its VODs in the library to transcribe");
+  assert.equal(words([], [stretch(0, null)], [2]), "Nothing is said in what's transcribed of this edit.");
+  assert.equal(
+    editWithoutLines([], new Map(), () => true),
+    "Nothing is said in this edit.",
+  );
+  // One VOD, which a clip open in the editor mostly has.
+  assert.equal(
+    editWithoutLines([pieces[0], { vod_id: 1, start: 40, end: 50 }], new Map(), () => true),
+    "Not transcribed yet. Transcribe the VOD it uses to read what's said here.",
+  );
+  // Asked for already: as a VOD's own page says it (Transcript.svelte), not to transcribe it.
+  const coming = "The transcript appears here as it is produced.";
+  assert.equal(words([stretch(0, null, "queued")], [stretch(0, null, "transcribing", 120)]), coming);
+  assert.equal(words([stretch(0, null)], [stretch(90, 200, "downloading")]), coming, "the other has nothing said");
+  for (const status of /** @type {const} */ (["paused", "error"]))
+    assert.equal(words([stretch(0, null, status)], [stretch(0, null, "queued")]), "Not transcribed yet." + advice);
+  assert.equal(words([stretch(0, 5, "queued")], [stretch(0, null, "queued")]), "Not transcribed yet." + advice);
+});
+
+/** worker.rs `transcribe` notes what a VOD is transcribed with as it starts, not once it's done. */
+test("a row says what a VOD was transcribed with once it has been, and is while it goes on", () => {
+  /** @param {string | null} note @param {import("./api").Status} status @param {import("./api").Vod["transcribed"]} transcribed */
+  const said = (note, status, transcribed) => noteOf({ note, status, transcribed });
+  const card = "Transcribed with the graphics card.";
+  const rest = "The graphics card ran into a problem, so the rest was transcribed with the processor.";
+  assert.equal(said(card, "done", "all"), card);
+  assert.equal(said(card, "transcribing", "none"), "Transcribing with the graphics card.");
+  assert.equal(
+    said(rest, "transcribing", "some"),
+    "The graphics card ran into a problem, so the rest is transcribed with the processor.",
+  );
+  assert.equal(said(rest, "done", "all"), rest);
+  assert.equal(said(card, "none", "none"), null, "canceled before its first line");
+  assert.equal(said("Its disk is away.", "queued", "none"), "Its disk is away.", "a note of something else");
+  assert.equal(said(null, "none", "none"), null);
 });

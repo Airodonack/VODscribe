@@ -500,14 +500,22 @@ export async function parkPointer(app) {
  * The app's window in front, as a click on its title bar puts it (an app
  * can't bring another to the front from a script on a Mac any more, and the
  * app a drop went to comes to the front, with the keys), once the page says
- * it has the focus. On a Mac, a moment instead: the page can say it has the
+ * it has the focus. On a Mac, a moment first: the page can say it has the
  * focus while its window isn't in front, and a press right after the click
- * that brought it there goes nowhere.
+ * that brought it there goes nowhere. And there another click if it hasn't:
+ * after a drag held over Finder for a second, dropped there or not, the
+ * first click on the window leaves Finder in front (macOS 27.3).
  */
 export async function toFront(app) {
   const page = await windowRect(app);
-  click(page.x + Math.round(page.w / 2), page.y - 14, page.scale);
-  if (process.platform === "darwin") return new Promise((r) => setTimeout(r, 1500));
+  const press = () => click(page.x + Math.round(page.w / 2), page.y - 14, page.scale);
+  press();
+  if (process.platform === "darwin") {
+    await new Promise((r) => setTimeout(r, 1500));
+    if (await app.js(`return document.hasFocus()`)) return;
+    press();
+    await new Promise((r) => setTimeout(r, 1500));
+  }
   for (let waited = 0; !(await app.js(`return document.hasFocus()`)); waited += 50) {
     if (waited >= 5000) throw new Error("the app's page doesn't have the focus after a click on its title bar");
     await new Promise((r) => setTimeout(r, 50));
@@ -519,9 +527,19 @@ export async function windowRect(app) {
   return rectOf(app, "body");
 }
 
-/** A PNG of `rect` (screen pixels) cut from the PNG `png`. */
+/**
+ * A PNG of `rect` (screen pixels) cut from the PNG `png`: as much of it as
+ * is in the picture, as a window can be larger than its screen (GitHub's
+ * Windows runners have 1024 by 768) or stand partly off it.
+ */
 export function crop(png, rect) {
-  requireInts(rect);
+  // (A PNG's first chunk has its size.)
+  const within = (from, length, most) => [Math.max(0, from), Math.min(most, from + length)];
+  const [x, right] = within(rect.x, rect.w, png.readUInt32BE(16));
+  const [y, bottom] = within(rect.y, rect.h, png.readUInt32BE(20));
+  const seen = { x, y, w: right - x, h: bottom - y };
+  if (seen.w <= 0 || seen.h <= 0) throw new Error(`nothing of ${JSON.stringify(rect)} is on the screen`);
+  requireInts(seen);
   const file = temp("crop-in.png");
   try {
     writeFileSync(file, png);
@@ -533,7 +551,7 @@ export function crop(png, rect) {
         "-i",
         file,
         "-vf",
-        `crop=${rect.w}:${rect.h}:${rect.x}:${rect.y}`,
+        `crop=${seen.w}:${seen.h}:${seen.x}:${seen.y}`,
         "-frames:v",
         "1",
         "-f",

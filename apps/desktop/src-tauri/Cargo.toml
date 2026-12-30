@@ -52,6 +52,15 @@ dragndrop-source = { path = "../../../crates/dragndrop-source" }
 tauri = { version = "2", features = ["test"] }
 # The fakes the tests stand in for programs and the network with.
 vodscribe-core = { path = "../../../crates/core", features = ["testkit"] }
+# The player's sound on a stand-in, not the computer's speakers.
+vodscribe-player = { path = "../../../crates/player", features = ["counts"] }
+# Drops onto the window played without a system's drag.
+dragndrop-target = { path = "../../../crates/dragndrop-target", features = ["fake"] }
+
+# The speech model's files as the tests have them: long, and empty (testkit.rs);
+# and another copy's mutex (last_copy/tests.rs: Win32_Security).
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_Security", "Win32_System_IO", "Win32_System_Ioctl"] }
 
 # macOS: the app starts the drag itself (drag_source), and takes drops
 # (drop_target).
@@ -92,6 +101,9 @@ webview2-com = "0.39"
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 glib = "0.18"
+# What the window's page may be replaced by (webview.rs); the version and
+# features tauri builds.
+webkit2gtk = { version = "2", features = ["v2_40"] }
 # The drag's picture decoded here, not by gdk-pixbuf, whose loaders a system
 # may run in a sandbox that isn't there (clips.rs drag_picture).
 png = "0.18"

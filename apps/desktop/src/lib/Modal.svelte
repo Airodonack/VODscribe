@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
+  import { isTab } from "./keymap";
+  import { opened } from "./overPage";
   import { portal } from "./portal";
 
   // A window of its own over the app (Settings): the rest is dimmed and out of
@@ -8,9 +10,10 @@
   // Popover does, so nothing clips it or draws over it. Escape, the close
   // button or a click on the dimmed backdrop closes it. Focus moves into it
   // when it opens, Tab goes round inside it, and focus goes back to what had
-  // it (the button that opened it) when it closes. The backdrop is marked
-  // data-over-screen, so a player's picture drawn over the page (Screen.svelte)
-  // steps behind it and is dimmed with the rest.
+  // it (the button that opened it) when it closes. With another dialog or a
+  // panel opened over it, the keys are that one's (overPage.ts). The backdrop
+  // is marked data-over-screen, so a player's picture drawn over the page
+  // (Screen.svelte) steps behind it and is dimmed with the rest.
   let {
     open = $bindable(),
     label,
@@ -32,8 +35,11 @@
 
   // Where the focus was before it opened, to give it back on close.
   let opener: HTMLElement | null = null;
+  /** Its place among what's open over the page, while it's open. */
+  let over: ReturnType<typeof opened> | null = null;
   $effect(() => {
     if (!open) return;
+    const mine = (over = opened(true));
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     // What the content marks data-autofocus (Settings' chosen section), or
     // else the first thing in it, rather than the close button.
@@ -42,6 +48,7 @@
       (body?.querySelector<HTMLElement>("[data-autofocus]") ?? focusables(body)[0] ?? panel)?.focus();
     });
     return () => {
+      mine.closed();
       if (opener?.isConnected) opener.focus();
       opener = null;
     };
@@ -52,11 +59,13 @@
   function onKey(e: KeyboardEvent) {
     if (!open) return;
     if (e.key === "Escape") {
+      // Not one that closed what was over this.
+      if (e.defaultPrevented || !over?.hasEscape()) return;
       e.preventDefault();
       open = false;
       return;
     }
-    if (e.key !== "Tab") return;
+    if (!isTab(e) || !over?.hasTab()) return;
     const all = focusables();
     if (all.length === 0) {
       e.preventDefault();

@@ -3,7 +3,7 @@
 ; sha256 d00089d3b1a2c4a30d7b6e098079100cb8f25e980f84d4515aca4597b95e967d),
 ; used through bundle.windows.nsis.template. Changed only where marked
 ; "VODscribe:". When the Tauri CLI is updated, take its template again and
-; reapply the change (scripts/check-nsis-template.py, run in CI, says when).
+; reapply the changes (scripts/check-nsis-template.py, run in CI, says when).
 
 Unicode true
 ManifestDPIAware true
@@ -266,7 +266,7 @@ Function PageReinstall
   ${ElseIf} $R0 = 1
     ; VODscribe: an upgrade installs over the old version, as the in-app
     ; updater does (/UPDATE), instead of offering to run the old version's
-    ; uninstaller, whose "Delete the application data" box would erase the
+    ; uninstaller, whose box for the app's data would erase the
     ; library. (Skipping the page skips PageLeaveReinstall, so nothing is
     ; uninstalled.) A WiX install still goes through the page: it must be
     ; uninstalled.
@@ -487,12 +487,15 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   ${EndIf}
   IntOp $5 100 * $2
   IntOp $6 400 * $2
-  IntOp $7 25 * $2
+  IntOp $7 45 * $2
   IntOp $4 $4 / 96
   IntOp $5 $5 / 96
   IntOp $6 $6 / 96
   IntOp $7 $7 / 96
-  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
+  ; VODscribe: Tauri's words, "Delete the application data" (`deleteAppData`), don't
+  ; say what that is, and its box was 25 high, room for one line of them.
+  StrCpy $8 "Delete all VODscribe data too: your library, transcripts, clips, edits, downloaded videos and settings. It can't be undone."
+  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w r8, i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
   Pop $DeleteAppDataCheckbox
   SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
   SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
@@ -834,6 +837,41 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
+; VODscribe: deletes the file or folder on the stack, with all that's in it.
+; `RmDir /r` goes into a linked folder (a junction, a symbolic link) and deletes
+; the files there, which may be other apps' or the user's own. Here the link goes,
+; and they stay: the app doesn't delete through links either (crates/core erase.rs).
+Function un.DeleteAll
+  Exch $0
+  Push $1
+  Push $2
+  ; A link's own attributes, not those of what it leads to.
+  System::Call 'kernel32::GetFileAttributesW(w r0) i .r1'
+  IntOp $2 $1 & 0x10 ; FILE_ATTRIBUTE_DIRECTORY
+  ${If} $2 = 0
+    Delete "$0"
+  ${Else}
+    IntOp $2 $1 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
+    ${If} $2 = 0
+      FindFirst $1 $2 "$0\*"
+      ${While} $2 != ""
+        ${If} $2 != "."
+        ${AndIf} $2 != ".."
+          Push "$0\$2"
+          Call un.DeleteAll
+        ${EndIf}
+        FindNext $1 $2
+      ${EndWhile}
+      FindClose $1
+    ${EndIf}
+    ; Without /r: a link, or a folder that's empty by now.
+    RmDir "$0"
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
 Section Uninstall
 
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
@@ -940,8 +978,11 @@ Section Uninstall
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
     SetShellVarContext current
-    RmDir /r "$APPDATA\${BUNDLEID}"
-    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    ; VODscribe: `RmDir /r` in Tauri's, which goes through links (`un.DeleteAll`).
+    Push "$APPDATA\${BUNDLEID}"
+    Call un.DeleteAll
+    Push "$LOCALAPPDATA\${BUNDLEID}"
+    Call un.DeleteAll
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL

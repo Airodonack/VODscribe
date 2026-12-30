@@ -15,21 +15,28 @@
 //
 // Each scenario empties the app's data folder first (lib/data.mjs), keeping
 // the tools and speech model; set E2E_RESET_DATA=1 to allow it once there's
-// a library. On failure: the page's errors and a screenshot in E2E_OUT
-// (default tests/e2e/out). Every scenario runs; the exit code says if any failed.
+// a library. On Linux, XDG_DATA_HOME must name a folder of the tests' own. On failure: the page's errors and a screenshot in E2E_OUT
+// (default tests/e2e/out); an app that won't quit, every thread's backtrace
+// first (<scenario>.threads.txt, not on Windows: lib/threads.mjs). A scenario
+// fails when its app crashed or had to be killed, whatever it checked itself
+// (`badEnds` in its result). Every scenario runs; the exit code says if any
+// failed.
 //
 // A scenario exports { name, before?(ctx), run(app, ctx), allowErrors?,
 // needs? } (needs: ["network"] runs only with E2E_NETWORK=1): `before` sets up
 // the data folder before the app starts; `run` gets an App (lib/app.mjs) and
 // ctx: { fixtures, out, log, quit(), start(), restart(), skip(why),
-// checkpoint(label) }: quit ends the app, start starts it again and returns
-// the new App, restart does both; skip ends the scenario as skipped (it
-// can't run here), not failed; checkpoint keeps a picture of the window
-// for looking at (out/checkpoints, contact-sheet.mjs).
+// leftOut(why), checkpoint(label) }: quit ends the app, start starts it again
+// and returns the new App, restart does both; skip ends the scenario as
+// skipped (it can't run here), not failed; leftOut notes a step that can't,
+// where the rest can: the scenario goes on, and passes in part; checkpoint
+// keeps a picture of the window for looking at (out/checkpoints,
+// contact-sheet.mjs).
 //
 // --profile <dir> (Linux, webdriver): each scenario's app sampled by perf,
 // with its children (lib/profile.sh, lib/profile.mjs): <dir>/<scenario>/
-// gets the recordings, folded.txt and top.txt (README, "Profiling").
+// gets the recordings, folded.txt and top.txt (README, "Profiling"). <dir>
+// is emptied first: a new folder, or one an earlier profile made.
 // Without it, E2E_OUT/perf/<scenario>/page.json still has what the page
 // measured (App.pageMeasures).
 //
@@ -53,11 +60,12 @@
 // (lib/durations.mjs). --shard i/N runs the i-th of N such deals, for CI's
 // machines to split the suite between them.
 //
-// The flake ledger (flaky.json: scenario, the reason, dated): a listed
-// scenario that fails runs once more, and a pass then is reported "flaky",
-// apart from the passes, with `attempts` and `flaky: true` in results.json.
+// The flake ledger (flaky.json, lib/ledger.mjs): a scenario that fails as its
+// entry says, on the system it says, runs once more, and a pass then is
+// reported "flaky", apart from the passes, with `attempts` and `flaky: true`
+// in results.json.
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   cpSync,
@@ -80,16 +88,19 @@ import { parseArgs } from "node:util";
 
 import { isUnplayable } from "../../apps/desktop/src/lib/media.ts";
 import { App, clock, sizePage, watchWith } from "./lib/app.mjs";
-import { dataDirs, putBackYtDlp, resetData } from "./lib/data.mjs";
+import { OverBudget } from "./lib/budgets.mjs";
+import { dataDirs, putBackFfmpeg, putBackYtDlp, refuseOwnLibrary, resetData } from "./lib/data.mjs";
 import * as drivers from "./lib/drivers.mjs";
 import { deal, parseShard, readDurations } from "./lib/durations.mjs";
 import { pageDump } from "./lib/dump.mjs";
+import { readLedger, secondTry } from "./lib/ledger.mjs";
 import { memoryOf } from "./lib/memory.mjs";
 import * as os from "./lib/os.mjs";
 import { preflight } from "./lib/preflight.mjs";
 import * as profile from "./lib/profile.mjs";
 import * as screen from "./lib/screen.mjs";
-import { startFileHost } from "./lib/fileHost.mjs";
+import { threadDump } from "./lib/threads.mjs";
+import { endServing, startFileHost } from "./lib/fileHost.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { values: opts, positionals } = parseArgs({
@@ -109,6 +120,11 @@ if (!positionals[0]) {
   );
   process.exit(2);
 }
+// Before anything is written or started: never in a person's own library.
+refuseOwnLibrary();
+// Ended from outside, it still ends what it started (each on this process's
+// "exit"): a driver or an app left running takes the next run's.
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(130));
 const repeat = Number(opts.repeat);
 if (!Number.isInteger(repeat) || repeat < 1) throw new Error(`--repeat ${opts.repeat}: a whole number, 1 or more`);
 // Timings come from unprofiled runs; a profile is of one.
@@ -116,9 +132,11 @@ if (repeat > 1 && opts.profile) throw new Error("--profile with --repeat: profil
 const driverName = opts.driver ?? (process.platform === "linux" ? "webdriver" : "bridge");
 if (opts.profile && (process.platform !== "linux" || driverName !== "webdriver"))
   throw new Error("--profile is for Linux, through the webdriver driver");
-// Profiled, the driver starts lib/profile.sh, which starts the app under perf.
+// Profiled, the driver starts lib/profile.sh, which starts the app under perf
+// and becomes it: the driver is told both, to know the app by its binary.
 const profileDir = opts.profile && path.resolve(opts.profile);
-const app = profileDir ? profile.profiled(profileDir, positionals[0], process.env.PROFILE_CG) : positionals[0];
+const app = positionals[0];
+const starts = profileDir ? profile.profiled(profileDir, app, process.env.PROFILE_CG) : app;
 const startDriver = drivers[driverName];
 if (!startDriver) throw new Error(`no driver ${driverName}`);
 const parallel = Number(opts.parallel);
@@ -153,16 +171,15 @@ if (only) {
 /** Thrown by ctx.skip: the scenario can't run here (said in the results, not a failure). */
 class Skip extends Error {}
 
-// The flake ledger: scenarios allowed one more run on a failure, with why.
-const ledger = JSON.parse(readFileSync(path.join(here, "flaky.json"), "utf8"));
+// The flake ledger: the failures that get their scenario one more run, with why.
+const ledger = readLedger(path.join(here, "flaky.json"));
 
 // The computer first: a gap it has is named once, not found as timeouts
 // (by the run, not again by each of its workers).
 if (!worker) for (const warning of preflight()) console.log(`preflight: ${warning}`);
-// A yt-dlp stand-in a killed run left in the tools (lib/data.mjs putBackYtDlp)
-// would answer every site's lookup in this one. Each worker has its own.
-const putBack = putBackYtDlp();
-if (putBack) console.log(`preflight: ${putBack}`);
+// A stand-in a killed run left in the tools (lib/data.mjs) would answer every
+// site's lookup, or make every clip, in this one. Each worker has its own.
+for (const putBack of [putBackYtDlp(), putBackFfmpeg()]) if (putBack) console.log(`preflight: ${putBack}`);
 
 const started = Date.now();
 const results = [];
@@ -176,6 +193,9 @@ const profiles = {};
 // How many checkpoints taken, numbering their files in order.
 let checkpoints = 0;
 rmSync(path.join(out, "checkpoints"), { recursive: true, force: true });
+// The run before's results too: a run that ends before it writes its own has
+// none, not another's (merge-results.mjs, durations.mjs, perf-compare.mjs).
+for (const file of ["results.json", "perf.json"]) rmSync(path.join(out, file), { force: true });
 // The scenarios chosen, and of them this shard's (in the same order).
 const durations = readDurations(path.join(here, "durations.json"));
 let chosen = names.filter((n) => !only || only.includes(n));
@@ -196,15 +216,18 @@ if (parallel > 1) {
   for (const turn of turns) {
     const taken = checkpoints;
     const first = await runTurn(turn);
-    if (first.ok || !ledger[turn.name]) {
+    const known = first.ok ? null : secondTry(ledger, turn.name, first);
+    if (!known) {
       results.push(first);
       continue;
     }
     // In the ledger: once more, the first attempt's evidence kept apart.
-    console.log(`${turn.name}: in the flake ledger (${ledger[turn.name]}): once more`);
+    console.log(`${turn.name}: in the flake ledger (${known.why}): once more`);
     keepFirstAttempt(turn.name, taken);
     const again = await runTurn(turn);
-    results.push({ ...again, attempts: 2, firstError: first.error, ...(again.ok && { flaky: true }) });
+    // One that couldn't run then hasn't passed: its failure stands.
+    if (again.skipped) results.push({ ...first, attempts: 2 });
+    else results.push({ ...again, attempts: 2, firstError: first.error, ...(again.ok && { flaky: true }) });
   }
 }
 
@@ -218,14 +241,21 @@ process.exit(failed.length ? 1 : 0);
 
 /** One run of a scenario: its result, for results.json. */
 async function runTurn({ name, run }) {
-  const { default: scenario } = await import(pathToFileURL(path.join(here, "scenarios", `${name}.mjs`)));
   const begun = Date.now();
   // This run's folder for its measures: <scenario>, then <scenario>-2, …
   const measures = path.join(perfOut, run === 1 ? name : `${name}-${run}`);
   const log = (what) => console.log(`[${((Date.now() - started) / 1000).toFixed(0)} s] ${name}: ${what}`);
+  // An app that won't quit: its threads, before it's killed (lib/threads.mjs).
+  const hung = (pid) => keepThreads(run === 1 ? name : `${name}-${run}`, pid);
   screen.newScenario();
   // The cores already there: one that appears is this scenario's crash.
   const coresBefore = new Set(drivers.cores());
+  // How an app of this scenario's ended, when it wasn't well: a hang, a crash.
+  const badEnds = [];
+  const close = async (driver) => {
+    const end = await driver.close({ hung });
+    if (end) badEnds.push(end);
+  };
   // The app as it is now: `ctx.restart()` (for what must survive one) replaces it.
   let current;
   // What the page measured, from each start of the app (App.pageMeasures),
@@ -248,7 +278,7 @@ async function runTurn({ name, run }) {
   };
   const launch = async () => {
     const from = clock();
-    const driver = traced(await startDriver(app), log);
+    const driver = traced(await startDriver(app, { starts }), log);
     current = { driver, app: new App(driver, log) };
     Object.assign(current.app, { timed: time, timing });
     log("app started");
@@ -285,11 +315,15 @@ async function runTurn({ name, run }) {
       await measurePage();
       const closing = current;
       current = null;
-      await closing?.driver.close();
+      if (closing) await close(closing.driver);
     },
     start: launch,
     skip: (why) => {
       throw new Skip(why);
+    },
+    leftOut: (why) => {
+      leftOut.push(why);
+      log(`left out: ${why}`);
     },
     checkpoint: (label) => checkpoint(current, name, label),
     restart: async () => {
@@ -297,22 +331,28 @@ async function runTurn({ name, run }) {
       return launch();
     },
   };
-  // A wait gives up at once when the page says a video can't be played.
-  watchWith(
-    scenario.allowErrors
-      ? null
-      : async () => {
-          if (!current) return null;
-          const shown = await current.driver.run(
-            `return [...document.querySelectorAll(".error-text")].map((e) => e.textContent.trim()).join(" | ")`,
-          );
-          return isUnplayable(shown) ? `"${shown}"` : null;
-        },
-  );
   let error;
+  // Failed by its budgets alone: it measured all it does.
+  let overBudget = false;
   let skipped;
+  const leftOut = [];
   let memory = null;
   try {
+    // Loaded here: one that can't be fails alone, and the others run.
+    const file = pathToFileURL(path.join(here, "scenarios", `${name}.mjs`));
+    const { default: scenario } = await import(file);
+    // A wait gives up at once when the page says a video can't be played.
+    watchWith(
+      scenario.allowErrors
+        ? null
+        : async () => {
+            if (!current) return null;
+            const shown = await current.driver.run(
+              `return [...document.querySelectorAll(".error-text")].map((e) => e.textContent.trim()).join(" | ")`,
+            );
+            return isUnplayable(shown) ? `"${shown}"` : null;
+          },
+    );
     // Scenarios that reach the sites run only when asked: E2E_NETWORK=1.
     if (scenario.needs?.includes("network") && process.env.E2E_NETWORK !== "1")
       throw new Skip("needs the network: set E2E_NETWORK=1");
@@ -330,14 +370,22 @@ async function runTurn({ name, run }) {
       skipped = e.message;
     } else {
       error = e.message;
+      overBudget = e instanceof OverBudget;
       console.error(`${name}: FAILED: ${error}`);
       if (current) await diagnose(current.driver, name);
     }
   } finally {
     await measurePage();
     // The app's memory at the end, with its children's (Linux; lib/memory.mjs).
-    memory = current ? memoryOf(positionals[0]) : null;
-    await current?.driver.close();
+    memory = current ? memoryOf(app) : null;
+    if (current) await close(current.driver);
+    // What it had the file host answer isn't the next one's.
+    const wrong = endServing();
+    if (wrong && !error) {
+      error = wrong;
+      skipped = undefined;
+      console.error(`${name}: FAILED: ${error}`);
+    }
     // A button or key a failed gesture left down would spoil the next scenario's.
     try {
       os.letGoOfAll();
@@ -364,6 +412,13 @@ async function runTurn({ name, run }) {
     .cores()
     .filter((f) => !coresBefore.has(f))
     .map(drivers.describeCore);
+  if (crashed.length) badEnds.push(`a crash left ${crashed.join(", ")}`);
+  // What the scenario checked may all hold: an app that crashed or hung fails it still.
+  if (badEnds.length && !error) {
+    error = badEnds.join("; ");
+    skipped = undefined;
+    console.error(`${name}: FAILED: ${error}`);
+  }
   const crashes = crashed.length ? `; a crash left ${crashed.join(", ")}` : "";
   log(`${error ? "failed" : skipped ? `skipped: ${skipped}` : "passed"}${crashes}`);
   return {
@@ -372,6 +427,9 @@ async function runTurn({ name, run }) {
     ok: !error,
     error,
     skipped,
+    ...(overBudget && { overBudget }),
+    ...(badEnds.length && { badEnds }),
+    ...(leftOut.length && { leftOut }),
     seconds: Math.round((Date.now() - begun) / 1000),
     timings: byStep(steps),
     ...(memory && { memory }),
@@ -379,16 +437,27 @@ async function runTurn({ name, run }) {
 }
 
 /**
- * The run's summary: how many passed (a flaky pass counted apart), a line
- * for each scenario, the ledger's size, and the wall time on how many workers.
+ * The run's summary: how many passed (flaky passes, skips and those in part,
+ * with steps left out, counted apart), a line for each scenario, the ledger's
+ * size, and the wall time on how many workers.
  */
 function summarize() {
   const flaky = results.filter((r) => r.flaky);
-  const passed = results.length - failed.length - flaky.length;
-  console.log(`\ne2e: ${passed} of ${results.length} passed${flaky.length ? `, ${flaky.length} flaky` : ""}`);
+  const skipped = results.filter((r) => r.ok && r.skipped && !r.flaky);
+  const inPart = results.filter((r) => r.ok && !r.flaky && !r.skipped && r.leftOut);
+  const passed = results.length - failed.length - flaky.length - skipped.length - inPart.length;
+  const some = (rows, what) => (rows.length ? `, ${rows.length} ${what}` : "");
+  console.log(
+    `\ne2e: ${passed} of ${results.length} passed${some(flaky, "flaky")}${some(skipped, "skipped")}${some(inPart, "in part")}`,
+  );
   for (const r of results) {
-    const mark = r.flaky ? "flaky" : r.skipped ? "skip" : r.ok ? "ok  " : "FAIL";
-    const why = r.error ?? r.skipped ?? (r.flaky ? `failed first: ${r.firstError}` : null);
+    const mark = r.flaky ? "flaky" : r.skipped ? "skip" : inPart.includes(r) ? "part" : r.ok ? "ok  " : "FAIL";
+    const why = [
+      r.error ?? r.skipped ?? (r.flaky ? `failed first: ${r.firstError}` : null),
+      r.leftOut && `left out: ${r.leftOut.join("; ")}`,
+    ]
+      .filter(Boolean)
+      .join("; ");
     const again = !r.flaky && r.attempts > 1 ? " (twice)" : "";
     console.log(`  ${mark} ${r.name} (${r.seconds} s)${again}${why ? `: ${why}` : ""}`);
   }
@@ -406,7 +475,7 @@ function summarize() {
  * so the second's don't overwrite them or read as the same picture.
  */
 function keepFirstAttempt(name, taken) {
-  for (const ext of ["txt", "png"]) {
+  for (const ext of ["txt", "png", "threads.txt"]) {
     const file = path.join(out, `${name}.${ext}`);
     if (existsSync(file)) renameSync(file, path.join(out, `${name}.first.${ext}`));
   }
@@ -464,8 +533,9 @@ function median(values) {
 }
 
 /**
- * perf.json: what the run was on, and for each scenario its timings across
- * runs (each step's median, least and most, and every run's) and, profiled,
+ * perf.json: what the run was on, and for each scenario how many of its runs
+ * failed (`overBudget` of them by a budget alone), its timings across the
+ * others (each step's median, least and most, and every run's) and, profiled,
  * where its time went (lib/profile.mjs).
  */
 function perfSummary() {
@@ -481,9 +551,11 @@ function perfSummary() {
     const s = (scenarios[r.name] ??= { runs: 0, failed: 0, seconds: [], timings: {} });
     s.runs += 1;
     if (!r.ok) s.failed += 1;
+    if (r.overBudget) s.overBudget = (s.overBudget ?? 0) + 1;
     s.seconds.push(r.seconds);
-    // A failed run's numbers stop wherever it failed: they'd pull the medians.
-    if (!r.ok) continue;
+    // A failed run's numbers stop wherever it failed: they'd pull the
+    // medians. One over its budget has them all, and they're the point.
+    if (!r.ok && !r.overBudget) continue;
     for (const [step, ms] of Object.entries(r.timings)) (s.timings[step] ??= []).push(ms);
     if (r.memory) (s.memory ??= []).push(r.memory);
   }
@@ -510,7 +582,7 @@ function perfSummary() {
   return {
     date: new Date().toISOString(),
     commit: process.env.E2E_COMMIT ?? quiet("git", ["-C", here, "describe", "--tags", "--always", "--dirty"]),
-    app: positionals[0],
+    app,
     profiled: !!profileDir,
     repeat,
     on: {
@@ -568,6 +640,36 @@ async function diagnose(driver, name) {
   }
 }
 
+/** An app that outlived its session: every thread's state and backtrace, in E2E_OUT/<run>.threads.txt.
+ *  One that can't be had is only said: the app is still to be killed. */
+function keepThreads(run, pid) {
+  try {
+    const threads = threadDump(pid);
+    if (!threads) return;
+    mkdirSync(out, { recursive: true });
+    const file = path.join(out, `${run}.threads.txt`);
+    writeFileSync(file, threads);
+    console.error(`  threads: ${file}`);
+  } catch (e) {
+    console.error(`  threads: not kept: ${e.message}`);
+  }
+}
+
+/**
+ * Removes a worker's runtime folder, as its session has ended. A document
+ * portal killed with it leaves its folder there mounted with nothing behind
+ * it, which can't even be looked at: unmounted first. One that stays all the
+ * same is said, as it's the system's temporary folder: the results matter more.
+ */
+function removeRuntime(runtime) {
+  try {
+    spawnSync("fusermount3", ["-u", "-z", path.join(runtime, "doc")]);
+    rmSync(runtime, { recursive: true, force: true });
+  } catch (e) {
+    console.log(`${runtime} stays: ${e.message}`);
+  }
+}
+
 /**
  * --parallel: the chosen scenarios dealt between workers (this script
  * again, E2E_WORKER set), each with its own data folders, driver port,
@@ -581,8 +683,6 @@ async function runWorkers(chosen) {
   if (profileDir) throw new Error("--profile with --parallel: profile a run of its own, the computer to itself");
   if (process.env.WAYLAND_DISPLAY && process.env.GDK_BACKEND !== "x11")
     throw new Error("--parallel runs each worker on an X display of its own (Xvfb): not under Wayland");
-  if (!process.env.XDG_DATA_HOME)
-    throw new Error("--parallel needs XDG_DATA_HOME: each worker's data folder is made beside it");
   const lists = deal(chosen, durations, parallel).filter((l) => l.names.length);
   workers = lists.length;
   const base = Number(process.env.E2E_DRIVER_PORT ?? 4444);
@@ -594,20 +694,21 @@ async function runWorkers(chosen) {
   if (!kept.includes("models"))
     console.log(`no tools or model in ${seed} to give the workers: each one's first scenario downloads them`);
   const openbox = which("openbox");
+  // (From 26.1 on Xvfb's monitor stays at 1280 by 1024 unless it's made anew after the screen.)
+  const help = spawnSync("Xvfb", ["-help"], { encoding: "utf8" });
+  const screen = `-screen 0 1920x1080x24${/^-crtcs /m.test(help.stderr) ? " -crtcs 1" : ""}`;
   const displays = freeDisplays(lists.length);
   // Each worker in a process group of its own, ended with the run: its
   // app, driver, display and bus with it.
   const children = new Set();
-  process.on("exit", () =>
-    children.forEach((c) => {
-      try {
-        process.kill(-c.pid, "SIGTERM");
-      } catch {
-        // Gone already.
-      }
-    }),
-  );
-  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(130));
+  const end = (child, signal) => {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      // Gone already.
+    }
+  };
+  process.on("exit", () => children.forEach((c) => end(c, "SIGTERM")));
   console.log(
     `${lists.length} workers: ${lists.map((l, i) => `${i + 1}: ${l.names.length} scenarios, ~${l.seconds} s`).join("; ")}`,
   );
@@ -636,34 +737,25 @@ async function runWorkers(chosen) {
       XDG_RUNTIME_DIR: runtime,
     };
     delete env.DBUS_SESSION_BUS_ADDRESS;
-    const args = [path.join(here, "run.mjs"), positionals[0], "--only", list.names.join(","), "--driver", driverName];
+    const args = [path.join(here, "run.mjs"), app, "--only", list.names.join(","), "--driver", driverName];
     if (repeat > 1) args.push("--repeat", String(repeat));
     // Its own session bus (the single-instance handoff goes over it) and X
     // display, with openbox as the window manager where it's installed.
     const shell = `${openbox ? "openbox >/dev/null 2>&1 & sleep 1; " : ""}exec "$0" "$@"`;
     const child = spawn(
       "dbus-run-session",
-      [
-        "--",
-        "xvfb-run",
-        "-n",
-        String(displays[at]),
-        "-s",
-        "-screen 0 1920x1080x24",
-        "sh",
-        "-c",
-        shell,
-        process.execPath,
-        ...args,
-      ],
+      ["--", "xvfb-run", "-n", String(displays[at]), "-s", screen, "sh", "-c", shell, process.execPath, ...args],
       { env, stdio: ["ignore", "pipe", "pipe"], detached: true },
     );
     children.add(child);
-    prefixed(child.stdout, process.stdout, `[w${i}] `);
-    prefixed(child.stderr, process.stderr, `[w${i}] `);
+    prefixed(child.stdout, process.stdout, `[w${i}] `, workerOut);
+    prefixed(child.stderr, process.stderr, `[w${i}] `, workerOut);
+    // What a worker leaves as it dies (its driver, its app) writes on where it
+    // wrote, and "close" waits for all of that to end.
+    child.on("exit", () => end(child, "SIGKILL"));
     const code = await new Promise((resolve) => child.on("close", (c, signal) => resolve(signal ?? c)));
     children.delete(child);
-    rmSync(runtime, { recursive: true, force: true });
+    removeRuntime(runtime);
     return { i, list, code, dir: workerOut };
   });
   const done = await Promise.all(runs);
@@ -675,7 +767,7 @@ async function runWorkers(chosen) {
   const perfs = [];
   for (const { i, list, code, dir } of done) {
     const file = path.join(dir, "results.json");
-    const theirs = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+    const theirs = existsSync(file) ? JSON.parse(fromWorker(readFileSync(file, "utf8"), dir)) : [];
     merged.push(...theirs);
     // A worker that ended without results (it crashed, or never started): its scenarios failed.
     for (const name of list.names)
@@ -756,14 +848,19 @@ function which(cmd) {
   }
 }
 
-/** Copies a worker's output to ours line by line, each line marked as its. */
-function prefixed(from, to, mark) {
+/** A worker's text, the files in its folder `dir` named where the run puts them once all have ended: in `out`. */
+function fromWorker(text, dir) {
+  return text.replaceAll(dir + path.sep, out + path.sep);
+}
+
+/** Copies a worker's output to ours line by line, each line marked as its; `dir` is its folder (fromWorker). */
+function prefixed(from, to, mark, dir) {
   let rest = "";
   from.setEncoding("utf8");
   from.on("data", (chunk) => {
     const lines = (rest + chunk).split("\n");
     rest = lines.pop();
-    for (const line of lines) to.write(`${mark}${line}\n`);
+    for (const line of lines) to.write(`${mark}${fromWorker(line, dir)}\n`);
   });
-  from.on("end", () => rest && to.write(`${mark}${rest}\n`));
+  from.on("end", () => rest && to.write(`${mark}${fromWorker(rest, dir)}\n`));
 }

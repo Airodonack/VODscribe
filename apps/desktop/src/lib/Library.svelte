@@ -14,16 +14,16 @@
   import { backDropped, backLeft, backOver, draggingOut, isOutgoing } from "./dragout";
   import { getVersion } from "@tauri-apps/api/app";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { openUrl } from "@tauri-apps/plugin-opener";
   import { onMount, tick, untrack } from "svelte";
-  import { flip } from "svelte/animate";
   import { api, type Put, type Vod } from "./api";
-  import { fromSite } from "./platform";
+  import { asDropped, dragPoint, fromSite } from "./platform";
   import { DEMO, demoOff } from "./demo";
   import Icon from "./Icon.svelte";
   import { AUTHOR, SITE, releaseNotes } from "./links";
   import Logo from "./Logo.svelte";
+  import { openLink } from "./openLink";
   import { Adder } from "./adder.svelte";
   import { annotated } from "./annotated.svelte";
   import Spinner from "./Spinner.svelte";
@@ -34,7 +34,14 @@
   import Jobs from "./Jobs.svelte";
   import { clips } from "./clips.svelte";
   import { edits } from "./edits.svelte";
-  import { carryEntries, chosenEntries, chosenToTranscribe, removeChosenEntries, transcribeChosen } from "./bulk";
+  import {
+    carryEntries,
+    chosenEntries,
+    chosenToTranscribe,
+    removeAllSaid,
+    removeChosenEntries,
+    transcribeChosen,
+  } from "./bulk";
   import AddToEdit from "./AddToEdit.svelte";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import { actionsFor } from "./actions";
@@ -50,12 +57,20 @@
   let {
     rows,
     selectedId,
+    read = true,
+    hidden = false,
+    onshow = () => {},
     onselect,
     onreorder,
     onopenedit,
   }: {
     rows: LibraryRow[];
     selectedId: number | null;
+    /** Whether the library has been read: until then, no rows doesn't mean it's empty. */
+    read?: boolean;
+    /** Whether the pane is hidden (its drops still add), and showing it again. */
+    hidden?: boolean;
+    onshow?: () => void;
     onselect: (id: number | null) => void;
     onreorder: (items: LibraryItem[]) => void;
     onopenedit: (id: number) => void;
@@ -81,11 +96,12 @@
     const row = menuFor?.row;
     if (!row) return [];
     const addToEdit = () => (addingRow = true);
-    if (row.kind === "edit") return actionsFor({ kind: "edit", edit: row.edit }, { addToEdit });
+    if (row.kind === "edit")
+      return actionsFor({ kind: "edit", edit: row.edit }, { addToEdit, removeAll: removeAll(row) });
     const vod = row.vod;
     const items: MenuItem[] = actionsFor(
       { kind: "vod", vod },
-      { addToEdit, onremove: (id) => id === selectedId && onselect(null) },
+      { addToEdit, onremove: (id) => id === selectedId && onselect(null), removeAll: removeAll(row) },
     );
     // Before Remove…: asking its site again, for a VOD from one, and
     // annotations, published for VODs from sites (a file's id is this computer's own).
@@ -101,24 +117,30 @@
   });
 
   let url = $state("");
-  // Adding links and files, one after another (adder.svelte.ts). Its error is
-  // also where a row's failed action shows, under the form.
+  // Adding links and files, one after another (adder.svelte.ts). What it
+  // couldn't add shows under the form, and so does a row's action that failed
+  // (`failed`), each until it's dismissed or its like is tried again.
   // What's added is opened, paused, to watch, clip or transcribe.
-  const adder = new Adder((id) => onselect(id));
+  const adder = new Adder((id) => onselect(id), { hidden: () => hidden, show: () => onshow() });
+  let failed = $state<string | null>(null);
 
   async function add(event: SubmitEvent) {
     event.preventDefault();
-    if (await adder.link(url)) url = "";
+    url = await adder.pasted(url);
   }
 
   async function pickFiles() {
+    failed = null;
     const extensions = await api.mediaExtensions().catch(() => []);
     const picked = await open({
       multiple: true,
       directory: false,
       // No list (it failed to load) means no filter: an empty one would hide every file.
       filters: extensions.length ? [{ name: "Video and audio", extensions }] : [],
-    }).catch(() => null);
+    }).catch((e) => {
+      failed = `The file picker didn't open: ${e}. Drop the files here instead.`;
+      return null;
+    });
     if (picked) adder.items(Array.isArray(picked) ? picked : [picked], true);
   }
 
@@ -197,21 +219,33 @@
 
   let version = $state<string | null>(null);
   onMount(() => {
+    adder.takeUp();
     getVersion().then(
       (v) => (version = v || null),
       () => {},
     );
     let stop: (() => void) | undefined;
     let unmounted = false;
+    // The window's scale, for where a drag is (`dragPoint`): asked again as
+    // one comes over, as the window may be on another screen by then.
+    let windowScale = 1;
+    const askScale = () =>
+      getCurrentWindow()
+        .scaleFactor()
+        .then(
+          (scale) => (windowScale = scale),
+          () => {},
+        );
+    askScale();
     getCurrentWebview()
       .onDragDropEvent(({ payload }) => {
         // A clip of ours being dragged out, back over the window: it can go
-        // where a carry inside could (dragout.ts). Positions come in device pixels.
+        // where a carry inside could (dragout.ts).
         if (draggingOut()) {
-          const at = "position" in payload ? payload.position : null;
-          const [x, y] = at ? [at.x / devicePixelRatio, at.y / devicePixelRatio] : [0, 0];
-          if (payload.type === "leave") backLeft();
-          else if (payload.type === "drop") backDropped(x, y);
+          if (payload.type === "leave") return backLeft();
+          if (payload.type === "enter") askScale();
+          const [x, y] = dragPoint(payload.position, windowScale);
+          if (payload.type === "drop") backDropped(x, y);
           else backOver(x, y);
           return;
         }
@@ -226,7 +260,7 @@
         } else if (payload.type === "drop") {
           filesOver = false;
           const paths = inside.drop(payload.paths);
-          if (!draggingOut() && !isOutgoing(paths)) adder.items(paths, true);
+          if (!draggingOut() && !isOutgoing(paths)) adder.items(paths.map(asDropped), true);
         }
       })
       .then(
@@ -261,6 +295,10 @@
   // above the list, with Remove…, and the open row stays the one lit at its edge.
   const entryOf = (row: LibraryRow): Entry =>
     row.kind === "vod" ? { kind: "vod", id: row.vod.id } : { kind: "edit", id: row.edit.id };
+  const entryKey = (e: Entry) => (e.kind === "vod" ? e.id : -e.id);
+  // Each picked row's place in the order picked, by its key: looked up by
+  // every row, which a search of what's picked would make slow with many.
+  const places = $derived(new Map(library.items.map((e, i) => [entryKey(e), i + 1])));
   const isOpen = (row: LibraryRow) => (row.kind === "vod" ? row.vod.id === selectedId : edits.openId === row.edit.id);
   const openEntry = $derived<Entry | null>(
     selectedId !== null
@@ -278,12 +316,16 @@
     wasOpen = now;
   });
   function onRowClick(e: MouseEvent, row: LibraryRow) {
-    if ((e.target as HTMLElement).closest(".actions")) return;
+    if (onAction(e)) return;
+    // Clicked anywhere on it, the row has the keyboard (↑ and ↓): its title's
+    // button too, which a click doesn't focus on a Mac.
+    focusRow(rowKey(row), { preventScroll: true });
     const how = howOf(e);
     if (how === "plain") {
       // The open row clicked with others picked: it's picked alone and stays
-      // open (else its click would close a VOD). Alone, its click closes it.
-      if (isOpen(row) && library.picking) {
+      // open (else its click would close a VOD). Alone, its click closes it,
+      // but not the second of a double-click, whose first opened it.
+      if (isOpen(row) && (library.picking || e.detail > 1)) {
         e.preventDefault();
         e.stopPropagation();
       }
@@ -294,6 +336,8 @@
     e.stopPropagation();
     library.click(entryOf(row), how, shown.map(entryOf));
   }
+  /** Whether `e` is on one of a row's action buttons, not the space beside them: theirs, not the row's. */
+  const onAction = (e: MouseEvent) => (e.target as HTMLElement).closest(".actions button") !== null;
   /** Opens `row`, as a plain click on it does (an open VOD stays open). */
   function openRow(row: LibraryRow) {
     if (row.kind === "vod") onselect(row.vod.id);
@@ -307,16 +351,25 @@
         return el && overlaps(box, el.getBoundingClientRect());
       })
       .map(entryOf);
-  // A row picked that's gone another way (its own Remove, an edit deleted
-  // from its view) goes from the set too: else it would still count in the
+  // A row picked that's gone another way (an edit deleted from its view)
+  // goes from the set too: else it would still count in the
   // numbers shown, and go along in a drag or Add to edit… as a VOD that's gone.
   $effect(() => {
     const here = new Set(rows.map(rowKey));
-    library.keep((e) => here.has(e.kind === "vod" ? e.id : -e.id));
+    library.keep((e) => here.has(entryKey(e)));
   });
-  const vodsPicked = $derived(rows.filter((r) => r.kind === "vod" && library.has(entryOf(r))).length);
-  const editsPicked = $derived(rows.filter((r) => r.kind === "edit" && library.has(entryOf(r))).length);
+  const vodsPicked = $derived(rows.filter((r) => r.kind === "vod" && places.has(rowKey(r))).length);
+  const editsPicked = $derived(rows.filter((r) => r.kind === "edit" && places.has(rowKey(r))).length);
   const removePicked = () => removeChosenEntries(rows, (id) => id === selectedId && onselect(null));
+  /** How many are picked, if `row` is one of several: 0 if it isn't. */
+  const withOthers = (row: LibraryRow) => (places.size > 1 && places.has(rowKey(row)) ? places.size : 0);
+  /** Remove on `row`, picked with others: them all, as Remove… above the list
+   *  and Delete. On a row that isn't, it's that one's alone. */
+  function removeAll(row: LibraryRow) {
+    if (allSaid === null || !withOthers(row)) return undefined;
+    return { label: allSaid, run: () => void removePicked() };
+  }
+  const allSaid = $derived(library.size ? removeAllSaid(library.items[0], vodsPicked, editsPicked) : null);
 
   // "Add to edit…" for what's picked: the edits, then where in one.
   let adding = $state(false);
@@ -328,7 +381,7 @@
   let pressing = false;
   function onRowDown(e: PointerEvent, row: LibraryRow, key: number) {
     // A clip carried over the list is dropped, not a row dragged.
-    if (clips.carryingAny || (e.target as HTMLElement).closest(".actions")) return false;
+    if (clips.carryingAny || onAction(e)) return false;
     pressing = e.button === 0 && library.picking && library.has(entryOf(row));
     if (!pressing) reorder.start(e, key);
     return pressing;
@@ -364,16 +417,20 @@
   // Transcribe on a VOD picked with others that can be: hovered, they all
   // light up; clicked, they're all asked for, in the order picked.
   const toTranscribe = $derived(chosenToTranscribe(rows));
+  const transcribeKeys = $derived(new Set(toTranscribe.map((v) => v.id)));
   let transcribeLit = $state(false);
+  // Let go of (Escape, or asked for) with the button still hovered: it says no more of what it lights.
+  $effect(() => {
+    if (toTranscribe.length < 2) transcribeLit = false;
+  });
   function together(vod: Vod) {
-    if (toTranscribe.length < 2 || !toTranscribe.some((v) => v.id === vod.id)) return undefined;
+    if (toTranscribe.length < 2 || !transcribeKeys.has(vod.id)) return undefined;
     return {
       count: toTranscribe.length,
       lit: (on: boolean) => (transcribeLit = on),
       run: () => {
-        transcribeLit = false;
-        adder.error = null;
-        void transcribeChosen(toTranscribe, (message) => (adder.error = message));
+        failed = null;
+        void transcribeChosen(toTranscribe, (message) => (failed = message));
       },
     };
   }
@@ -395,7 +452,8 @@
     if (!e.shiftKey && !isOpen(row)) openRow(row);
     focusRow(rowKey(row));
   }
-  const focusRow = (key: number) => reorder.rows[key]?.querySelector<HTMLElement>(".main")?.focus();
+  const focusRow = (key: number, options?: FocusOptions) =>
+    reorder.rows[key]?.querySelector<HTMLElement>(".main")?.focus(options);
 </script>
 
 <svelte:window
@@ -417,7 +475,7 @@
        header, the credit inside it under the name, and the version number
        on top of it at the right, linking to what's new in it. -->
   <div class="brand">
-    <button class="site" onclick={() => openUrl(SITE)} title="vodscribe.com">
+    <button class="site" onclick={() => openLink(SITE)} title="vodscribe.com">
       <Logo size={28} tile />
       <span class="name">VODscribe</span>
       <span class="credit">Made by {AUTHOR}</span>
@@ -426,7 +484,7 @@
     {#if version}
       <button
         class="version"
-        onclick={() => openUrl(releaseNotes(version!))}
+        onclick={() => openLink(releaseNotes(version!))}
         title="What's new in {version.split(/[_+-]/)[0]}">v{version}</button
       >
     {/if}
@@ -438,21 +496,20 @@
       type="url"
       placeholder="Paste a VOD link…"
       bind:value={url}
-      disabled={adder.adding}
-      readonly={DEMO}
+      readonly={DEMO || adder.adding}
       aria-label="VOD link"
       autocorrect="off"
       autocapitalize="off"
       spellcheck="false"
       {...demoOff(
-        "The web demo can't transcribe. In the app, paste a Kick, Twitch, YouTube or other video link here and it's transcribed on your computer.",
+        "The web demo can't transcribe. In the app, paste a Kick, Twitch, YouTube or other video link here, then transcribe it on your computer.",
       )}
     />
     <button
       class="primary"
       disabled={adder.adding || (!url.trim() && !DEMO)}
       {...demoOff(
-        "The web demo can't transcribe. In the app, paste a Kick, Twitch, YouTube or other video link here and it's transcribed on your computer.",
+        "The web demo can't transcribe. In the app, paste a Kick, Twitch, YouTube or other video link here, then transcribe it on your computer.",
       )}>{adder.adding ? "Adding…" : "Add"}</button
     >
   </form>
@@ -466,9 +523,14 @@
     >
     {#if !DEMO}or drop files and links anywhere{/if}
   </p>
-  {#if adder.error}
-    <p class="error-text add-error">{adder.error}</p>
-  {/if}
+  {#snippet problem(what: string, close: () => void)}
+    <div class="add-error" role="alert">
+      <p class="error-text">{what}</p>
+      <button class="clear" onclick={close} title="Dismiss" aria-label="Dismiss"><Icon name="x" size={13} /></button>
+    </div>
+  {/snippet}
+  {#if adder.error}{@render problem(adder.error, () => (adder.error = null))}{/if}
+  {#if failed}{@render problem(failed, () => (failed = null))}{/if}
 
   {#if library.picking && vodsPicked + editsPicked}
     <!-- What's picked in the list, and what can be done with it. -->
@@ -535,23 +597,22 @@
     {/each}
     {#each shown as row (rowKey(row))}
       {@const key = rowKey(row)}
-      {@const picked = library.has(entryOf(row))}
-      {@const n = library.number(entryOf(row))}
+      {@const place = places.get(key)}
       <!-- The row's own button has the focus and the keys (VodRow, EditRow). -->
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus -->
       <div
         class="vod"
         class:edit={row.kind === "edit"}
-        class:selected={row.kind === "vod" ? row.vod.id === selectedId : edits.openId === row.edit.id}
-        class:chosen={picked && library.picking}
-        class:lit={transcribeLit && row.kind === "vod" && toTranscribe.some((v) => v.id === row.vod.id)}
+        class:selected={isOpen(row)}
+        class:chosen={place !== undefined && library.picking}
+        class:lit={transcribeLit && transcribeKeys.has(key)}
         class:lifted={reorder.lifted(key)}
         role="option"
-        aria-selected={picked}
+        aria-selected={place !== undefined}
         data-key={key}
         style:transform={reorder.transform(key)}
         bind:this={reorder.rows[key]}
-        animate:flip={{ duration: reorder.flipDuration(key) }}
+        animate:reorder.glide={key}
         onclickcapture={(e) => {
           reorder.clickCapture(e);
           if (!e.defaultPrevented) onRowClick(e, row);
@@ -560,9 +621,6 @@
           if ((e.target as HTMLElement).closest("button")) return;
           if (row.kind === "vod") toggle(row.vod);
           else onopenedit(row.edit.id);
-          // Clicked anywhere on it, the row has the keyboard (↑ and ↓), as
-          // a click on its title gives it.
-          focusRow(key);
         }}
         use:pressToDrag={{
           press: (e) => onRowDown(e, row, key),
@@ -572,7 +630,7 @@
         use:restOver={() => restedOn(row)}
         oncontextmenu={(e) => openMenu(e, row)}
       >
-        {#if n !== null}<span class="order row-order">{n}</span>{/if}
+        {#if place !== undefined && places.size > 1}<span class="order row-order">{place}</span>{/if}
         {#if row.kind === "vod"}
           {@const vod = row.vod}
           <VodRow
@@ -580,21 +638,23 @@
             reorderable={rows.length > 1}
             ontoggle={() => toggle(vod)}
             together={together(vod)}
+            removeAll={removeAll(row)}
             onkey={(e) => onRowKey(e, key)}
             onremove={() => selectedId === vod.id && onselect(null)}
-            onerror={(e) => (adder.error = e)}
+            onerror={(e) => (failed = e)}
           />
         {:else}
           <EditRow
             edit={row.edit}
             reorderable={rows.length > 1}
+            removeAll={removeAll(row)}
             onopen={() => onopenedit(row.edit.id)}
             onkey={(e) => onRowKey(e, key)}
           />
         {/if}
       </div>
     {:else}
-      {#if adder.pending.length === 0}
+      {#if read && adder.pending.length === 0}
         <p class="muted empty">No VODs yet. Paste a link above to add one.</p>
       {/if}
     {/each}
@@ -731,11 +791,25 @@
   }
 
   .add-error {
-    margin: 0;
-    padding: 8px 12px;
+    flex: none;
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 5px 8px 5px 12px;
     font-size: 12px;
     border-bottom: 1px solid var(--border);
+  }
+
+  /* A line for each failure, dozens of them for a folder dropped: it scrolls, and the list keeps its room. */
+  .add-error p {
+    flex: 1;
+    min-width: 0;
+    max-height: 30vh;
+    overflow-y: auto;
+    margin: 0;
+    padding: 3px 0;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .list {
@@ -885,7 +959,8 @@
     font-size: 12px;
   }
 
-  .picked .clear {
+  .clear {
+    flex: none;
     margin-left: auto;
     width: 22px;
     height: 22px;
@@ -899,7 +974,7 @@
     justify-content: center;
   }
 
-  .picked .clear:hover {
+  .clear:hover {
     background: var(--surface-3);
     color: var(--text);
   }

@@ -9,8 +9,9 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::Paths;
-use crate::db::{Db, Status, Vod};
+use crate::db::{Db, Status, VideoLeft, Vod};
 use crate::fetch;
+use crate::footage;
 use crate::stretches::Stretch;
 use crate::tools::{self, YtDlp};
 use crate::transcript::{Segment, Segmenter, Word};
@@ -19,10 +20,46 @@ use crate::transcript::{Segment, Segmenter, Word};
 /// sooner), so a download that starts later than this probes the VOD again.
 const INFO_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 
+/// How long the speech process may go without an answer (`run_worker`)
+/// before it's taken to hang. Far longer than any takes: the first comes once
+/// the model has loaded and half a minute of sound is transcribed, a quarter
+/// of a minute on one core of a desktop computer and a few minutes on the
+/// slowest, and each after it sooner. What can take longer is reading up to
+/// where it resumes, in a big file without an index on a slow drive. Better
+/// late than wrong: a run stopped for being slow would be stopped at every
+/// try, while one that hangs can be paused or canceled meanwhile.
+const SILENCE: Duration = Duration::from_secs(20 * 60);
+
+/// How long a speech process told to stop is waited for: it ends at once but
+/// for one stuck in the graphics card's driver, which is left behind.
+const STOPPING: Duration = Duration::from_secs(10);
+
+/// What the speech process exits with when it's the audio that couldn't be
+/// read, which no other device would help with; 1 for all else.
+pub const AUDIO_FAILED: i32 = 66;
+
+/// The speech process itself failed: it didn't start, crashed, ended with an
+/// error of its own, hung, or wrote what can't be read. It may be the
+/// graphics card's, so another device is tried (`transcribe`), as it isn't
+/// for the audio's failure, the library's or a stop.
+#[derive(Debug)]
+struct WorkerFailed(String);
+
+impl std::fmt::Display for WorkerFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WorkerFailed {}
+
 pub struct Tools<'a> {
     /// Not needed for local files.
     pub yt_dlp: Option<&'a YtDlp>,
     pub ffmpeg: &'a Path,
+    /// Told how far VODscribe's own ffmpeg is, where a section needs it and
+    /// it isn't here yet (`tools::ffmpeg_for_links`).
+    pub ffmpeg_coming: &'a dyn Fn(Option<f64>),
 }
 
 /// How to launch a `vodscribe-worker` process.
@@ -42,7 +79,7 @@ pub struct WorkerSpec {
 
 pub struct Transcription {
     pub worker: WorkerSpec,
-    /// Used if `worker` fails, e.g. the GPU runs out of memory.
+    /// Used if `worker` itself fails, e.g. the GPU runs out of memory.
     pub fallback: Option<WorkerSpec>,
 }
 
@@ -83,10 +120,17 @@ pub fn remove_section(paths: &Paths, vod_id: i64, stretch_id: i64) {
 /// 2. the VOD's whole audio, already in the work dir for another request;
 /// 3. a section of the VOD for the stretch alone (yt-dlp's
 ///    `--download-sections`): sites serve audio over https or HLS, which
-///    ffmpeg fetches only the needed parts of;
+///    ffmpeg fetches only the needed parts of. One to the VOD's end runs to
+///    where its sound does, which can be past the length its site gives;
 /// 4. the VOD's whole audio, downloaded as for a request for all of it,
-///    when the section fails for any reason but a stop. A request for all
-///    of it goes straight here.
+///    when the section fails for any reason but a stop or a site that can't
+///    be reached. A request for all of it goes straight here.
+///
+/// A section that couldn't connect doesn't say its site can't be reached:
+/// ffmpeg fetches it, which may be kept off the network where yt-dlp isn't,
+/// and VODscribe's own ffmpeg comes from elsewhere (`ffmpeg_for_links`). So
+/// yt-dlp asks the site, and if it's there the section is tried once more, as
+/// the connection may only have dropped, before 4.
 ///
 /// Footage already here (sections downloaded for edits, `footage::find`)
 /// could serve too, ahead of 3; it's left for when the takeover's footage
@@ -103,7 +147,16 @@ pub fn audio_for(
     mut report: impl FnMut(Status, f64),
 ) -> Result<Source> {
     // Lines it would cut through are transcribed again whole.
+    let asked = (stretch.start, stretch.end);
+    // Only a request for all of the VOD as asked has its turn at the video's
+    // file, which Play's download writes too (worker.rs `next_job`): one
+    // that's widened to all of it here downloads its sound alone.
+    let whole = stretch.is_whole();
     let stretch = &db.snap_stretch(stretch.id)?;
+    if (stretch.start, stretch.end) != asked {
+        // A section downloaded before is of the stretch as it was.
+        remove_section(paths, vod.id, stretch.id);
+    }
     // A local file is transcribed where it is: there's nothing to download.
     if let Some(source) = &vod.source_path {
         return Ok(Source::Whole { path: crate::local::source(source)?, downloaded: false });
@@ -120,7 +173,19 @@ pub fn audio_for(
     report(Status::Downloading, 0.0);
     let end = stretch.end.or(vod.info.duration.filter(|_| stretch.start > 0.0));
     if let Some(end) = end.filter(|_| !stretch.is_whole()) {
-        match download_section(vod, stretch.id, (stretch.start, end), tools, paths, cancel, &mut report) {
+        let span = (stretch.start, end, stretch.end.is_none());
+        let mut section = || download_section(vod, stretch.id, span, tools, paths, cancel, &mut report);
+        let mut got = section();
+        if got.as_ref().is_err_and(fetch::is_offline)
+            && let Some(yt_dlp) = tools.yt_dlp
+        {
+            match fetch::probe(yt_dlp, &vod.info.url, &paths.source_info(vod.id), cancel) {
+                // Nor would all of it download, with its site out of reach.
+                Err(e) if crate::is_canceled(&e) || fetch::is_offline(&e) => return Err(e),
+                _ => got = section(),
+            }
+        }
+        match got {
             Ok(path) => return Ok(Source::Section { path, start: stretch.start }),
             Err(e) if crate::is_canceled(&e) => return Err(e),
             Err(e) => {
@@ -132,44 +197,50 @@ pub fn audio_for(
             }
         }
     }
-    let whole = stretch.is_whole();
     let path = download(db, vod, tools, paths, video.filter(|_| whole), cancel, report)?;
     Ok(Source::Whole { path, downloaded: true })
 }
 
 /// Where VOD `vod`'s info JSON is (`Paths::source_info`), probed again
-/// first if it's older than its URLs last.
+/// first if it's older than its URLs last, or a link (never the app's, and
+/// gone once the download starts: `fresh::clear_links`), or not whole: one a
+/// full disk cut short would fail each try again till it's old.
 fn fresh_info(yt_dlp: &YtDlp, vod: &Vod, paths: &Paths, cancel: &AtomicBool) -> Result<PathBuf> {
     fs::create_dir_all(paths.work())?;
     let info = paths.source_info(vod.id);
-    let fresh = fs::metadata(&info)
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() < INFO_MAX_AGE);
-    if !fresh {
+    let fresh = fs::symlink_metadata(&info).is_ok_and(|m| {
+        let young = |t| SystemTime::now().duration_since(t).unwrap_or_default() < INFO_MAX_AGE;
+        m.is_file() && m.modified().is_ok_and(young)
+    });
+    let whole = || fs::read(&info).is_ok_and(|json| serde_json::from_slice::<serde::de::IgnoredAny>(&json).is_ok());
+    if !fresh || !whole() {
         fetch::probe(yt_dlp, &vod.info.url, &info, cancel)?;
     }
     Ok(info)
 }
 
 /// Downloads `start`..`end` seconds of a VOD's audio alone, for request
-/// `stretch_id`, in Matroska, its 0 at `start`. Returns its path.
+/// `stretch_id`, in Matroska, its 0 at `start`; `to_end` if `end` is the
+/// VOD's (`fetch::Wanted::Section`). Returns its path.
 fn download_section(
     vod: &Vod,
     stretch_id: i64,
-    (start, end): (f64, f64),
+    (start, end, to_end): (f64, f64, bool),
     tools: &Tools,
     paths: &Paths,
     cancel: &AtomicBool,
     report: &mut impl FnMut(Status, f64),
 ) -> Result<PathBuf> {
     let yt_dlp = tools.yt_dlp.context(fetch::NO_YT_DLP)?;
+    let ffmpeg = crate::tools::ffmpeg_for_links(&paths.bin(), tools.ffmpeg, cancel, tools.ffmpeg_coming)?;
     let info = fresh_info(yt_dlp, vod, paths, cancel)?;
     let selector = fetch::audio_selector();
     let wanted = fetch::Wanted::Section {
         selector: &selector,
-        ffmpeg: tools.ffmpeg,
+        ffmpeg: &ffmpeg,
         start,
         end,
+        to_end,
         matroska: true,
         sound_only: true,
     };
@@ -191,23 +262,47 @@ fn download(
     let keep = video.filter(|_| keeps_video(&vod.info.platform));
     let yt_dlp = tools.yt_dlp.context(fetch::NO_YT_DLP)?;
     let info = fresh_info(yt_dlp, vod, paths, cancel)?;
-    let selector = keep.map(|(playable, height)| playable.selector(height));
+    let selector = keep.map(|(playable, height)| (playable.selector(height), height));
     let (out, wanted) = match &selector {
-        Some(selector) => {
+        Some((selector, height)) => {
             fs::create_dir_all(paths.media())?;
-            (paths.source_video_stem(vod.id), fetch::Wanted::Video { selector, ffmpeg: tools.ffmpeg })
+            (paths.source_video_part_stem(vod.id, *height), fetch::Wanted::Video { selector, ffmpeg: tools.ffmpeg })
         }
         None => (paths.source_audio_stem(vod.id), fetch::Wanted::Audio),
     };
-    let file = fetch::download_or_reprobe(yt_dlp, &vod.info.url, &info, &out, wanted, cancel, |f| {
-        report(Status::Downloading, f)
-    })?;
-    let Some((playable, _)) = keep else { return Ok(file) };
+    let mut fetched = || {
+        fetch::drop_short(tools.ffmpeg, &out, vod.info.duration)?;
+        fetch::download_or_reprobe(yt_dlp, &vod.info.url, &info, &out, wanted, cancel, |f| {
+            report(Status::Downloading, f)
+        })
+    };
+    let Some((playable, _)) = keep else { return fetched() };
+    claim_media(db, paths, vod.id, None)?;
+    let kept = fetched().and_then(|file| keep_downloaded(db, vod, tools, paths, playable, file));
+    // Kept, stopped or failed: only a whole file still there is the VOD's.
+    let _ = release_media(db, paths, vod.id);
+    kept
+}
+
+/// Records `file`, VOD `vod`'s video just downloaded among the kept ones, as
+/// its kept video, and the VOD's length by it (`Db::lengthen`). Its path, or
+/// where it was moved to if it isn't kept.
+fn keep_downloaded(
+    db: &Db,
+    vod: &Vod,
+    tools: &Tools,
+    paths: &Paths,
+    playable: &crate::playable::Playable,
+    file: PathBuf,
+) -> Result<PathBuf> {
     // Kept to play only if what arrived plays here: sites only claim their
     // codecs. Otherwise it's still transcribed, from the work dir, and goes
     // with the rest of the work files after.
     let streams = crate::local::codecs(tools.ffmpeg, &file)?;
     if playable.plays(&streams) {
+        db.lengthen(vod.id, crate::local::length(tools.ffmpeg, &file))?;
+        let file = place_video(db, paths, vod.id, &file)?;
+        remove_parts(db, paths, vod.id, &file)?;
         db.set_media_path(vod.id, Some(&file.to_string_lossy()))?;
         return Ok(file);
     }
@@ -228,9 +323,9 @@ pub fn keeps_video(platform: &str) -> bool {
     !SITE_PLAYERS.contains(&platform) && platform != crate::local::PLATFORM
 }
 
-/// The VOD a work or media file belongs to: `<id>.…` (the work dir, and
-/// videos kept before 0.4.0) or `<title> [<id>]` followed by its extension
-/// or a download's part suffixes (`Paths::source_video_stem`).
+/// The VOD a file in the work folder belongs to: `<id>.…`, or `<title> [<id>]`
+/// followed by its extension or a download's part suffixes. Not a kept video,
+/// whose folder holds files that aren't the app's too (`own_media`).
 fn owner(name: &str) -> Option<i64> {
     let digits = |s: &str| s.parse::<i64>().ok().filter(|_| s.bytes().all(|b| b.is_ascii_digit()));
     // The last " [digits]" followed by the end or a dot (titles have no square
@@ -250,18 +345,68 @@ fn owner(name: &str) -> Option<i64> {
     found.or_else(|| name.split_once('.').and_then(|(id, _)| digits(id)))
 }
 
-/// Removes files in `Paths::media` (named `<vod id>.…` or `<vod id> …`) of VODs not in `library`:
-/// left by a crash, say, mid-way through removing one. Files of VODs still
-/// there stay, as a paused download carries on from its parts.
-pub fn tidy_media(paths: &Paths, library: &[i64]) {
+/// The VOD whose kept video's download left file `name` unfinished:
+/// `<id>.….part`, a fragment beside it (`….part-Frag7`) or yt-dlp's notes on
+/// one (`….ytdl`), at the names downloads have (`Paths::source_video_part_stem`).
+/// Or a video being copied or cut into its place there, `.<id>.<ext>.part`
+/// (`tools::encode`). Not `<title> [<id>]`, theirs till 0.7.1, which is also
+/// what yt-dlp names a download someone makes with it, nor a name with a
+/// space (`12. My talk.mp4.part`): the app's have none.
+pub(crate) fn unfinished(name: &str) -> Option<i64> {
+    let hidden = name.strip_prefix('.');
+    let (id, rest) = hidden.unwrap_or(name).split_once('.')?;
+    if rest.contains(char::is_whitespace) || (hidden.is_some() && !rest.ends_with(".part")) {
+        return None;
+    }
+    let fragment = |end: &str| {
+        let number = end.strip_prefix("part-Frag");
+        number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let (_, end) = rest.rsplit_once('.')?;
+    if !matches!(end, "part" | "ytdl") && !fragment(end) {
+        return None;
+    }
+    id.parse::<i64>().ok().filter(|n| n.to_string() == id)
+}
+
+/// Removes from `Paths::media` what downloads left unfinished (`unfinished`)
+/// for VODs no longer in the library, whose VODs are `vods` and whose next
+/// one gets id `next` (`Db::next_vod_id`): left by a crash, say, as one was
+/// removed. Files of VODs still there stay, as a paused download carries on
+/// from its parts.
+///
+/// The folder can be opened from Settings, so what's in it may be someone's
+/// own, and only what's shown to be a download's goes. A whole video stays:
+/// nothing in it or its name says who put it there, and a removed VOD's is
+/// deleted by its row, which is kept till its files are gone (the app's
+/// `erase_source`). So does a file with an id the library never gave a VOD.
+/// Nor does a link go, which no download leaves, nor a file a VOD was added
+/// from (`added_from`; none should be named as these are: adding one is
+/// refused).
+pub fn tidy_media(paths: &Paths, vods: &[Vod], next: i64) {
     let Ok(entries) = fs::read_dir(paths.media()) else { return };
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let id = owner(&name);
-        if id.is_some_and(|id| !library.contains(&id)) && entry.path().is_file() {
+        let Some(id) = unfinished(&entry.file_name().to_string_lossy()) else { continue };
+        // (An entry's type is its own, not its target's.)
+        let removed = (1..next).contains(&id) && vods.iter().all(|v| v.id != id);
+        if removed && entry.file_type().is_ok_and(|t| t.is_file()) && !added_from(&entry.path(), vods) {
             let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+/// Whether one of `vods` was added from `file`, as both are found on disk
+/// (the paths rows keep may be spelled otherwise). Only sources named as it
+/// are looked at, as the start asks this before the window opens: another
+/// may be on a drive that's slow or away.
+pub fn added_from(file: &Path, vods: &[Vod]) -> bool {
+    let named = |path: &Path| path.file_name().map(|n| n.to_ascii_lowercase());
+    let sources = vods.iter().filter_map(|v| v.source_path.as_deref().map(Path::new));
+    let mut sources = sources.filter(|source| named(source) == named(file)).peekable();
+    // One that can't be found may be theirs.
+    sources.peek().is_some()
+        && fs::canonicalize(file)
+            .map_or(true, |file| sources.any(|source| fs::canonicalize(source).is_ok_and(|source| source == file)))
 }
 
 /// Fills in the channel's login and page of `vods` added before the library
@@ -285,6 +430,78 @@ pub fn fill_channels(db: &Db, paths: &Paths, vods: &[Vod]) {
             continue;
         }
         let _ = db.fill_channel(vod.id, info.channel_login.as_deref(), info.channel_url.as_deref());
+    }
+}
+
+/// The VOD that file `name` of `Paths::work` was downloaded for, if it's named
+/// exactly as the app has yt-dlp name one: what the site said of it
+/// (`Paths::source_info`, `source_video_info`), its audio (`source_audio`) or a
+/// section of that (`source_section`), either's `.temp` as ffmpeg puts it
+/// right, and what's unfinished of them (`.part`, `.part-Frag7`, `.ytdl`).
+/// yt-dlp is asked for one format (`fetch::audio_selector`), so it names no
+/// file for one of two (`.f251`).
+fn downloaded_for(name: &str) -> Option<i64> {
+    let video = name.strip_prefix("video-");
+    let (id, rest) = video.unwrap_or(name).split_once('.')?;
+    let vod = id.parse::<i64>().ok().filter(|n| *n > 0 && n.to_string() == id)?;
+    if video.is_some() || rest == "info.json" {
+        return (rest == "info.json").then_some(vod);
+    }
+    let number = |s: &str| s.parse::<u64>().is_ok_and(|n| n.to_string() == s);
+    let rest = match rest.split_once('.') {
+        Some((section, file)) if section.strip_prefix('s').is_some_and(number) => file,
+        _ => rest,
+    };
+    let rest = rest.strip_prefix("temp.").unwrap_or(rest);
+    let (ext, unfinished) = rest.split_once('.').map_or((rest, None), |(ext, left)| (ext, Some(left)));
+    let fragment =
+        |left: &str| left.strip_prefix("part-Frag").is_some_and(|n| number(n.strip_suffix(".part").unwrap_or(n)));
+    let named = crate::local::MEDIA_TYPES.iter().any(|(e, _)| *e == ext)
+        && unfinished.is_none_or(|left| left == "part" || left == "ytdl" || fragment(left));
+    named.then_some(vod)
+}
+
+/// Removes from `Paths::work` and `Paths::source_footage` what was downloaded
+/// for VODs not in the library, whose VODs are `vods`: left by a crash, or by
+/// a power cut that undid a VOD's add. The next VOD added is given that one's
+/// number, and would take these for its own: another VOD's sound for its
+/// transcript, say. So before any VOD can be added.
+///
+/// Only files named exactly as the app names them (`downloaded_for`,
+/// `footage::section_for`), never a link, which no download leaves, nor a file
+/// a VOD was added from (`added_from`).
+pub fn tidy_downloads(paths: &Paths, vods: &[Vod]) {
+    tidy_downloads_in(&paths.work(), downloaded_for, vods);
+    tidy_downloads_in(&paths.source_footage(), footage::section_for, vods);
+}
+
+/// `tidy_downloads` in `dir`, where `vod_of` says which VOD a file is of by its
+/// name.
+fn tidy_downloads_in(dir: &Path, vod_of: fn(&str) -> Option<i64>, vods: &[Vod]) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let Some(id) = vod_of(&entry.file_name().to_string_lossy()) else { continue };
+        // (An entry's type is its own, not its target's.)
+        if vods.iter().all(|v| v.id != id)
+            && entry.file_type().is_ok_and(|t| t.is_file())
+            && !added_from(&entry.path(), vods)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Removes from `Paths::work` the links' look-ups (`Paths::temp_probe`) that a
+/// quit or a crash left: as the app starts, nothing is being looked up. Only
+/// files named as those are.
+pub fn tidy_look_ups(paths: &Paths) {
+    let Ok(entries) = fs::read_dir(paths.work()) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let number = name.strip_prefix("probe-").and_then(|n| n.strip_suffix(".json"));
+        if number.is_some_and(|n| n.parse::<u128>().is_ok()) && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -316,8 +533,7 @@ pub fn refresh_details(
     }
     let channel = match channel_by_api(&vod.info, cancel) {
         Some(Ok(channel)) => channel,
-        // yt-dlp can't read Kick's VOD links yet: `fetch::probe` would ask
-        // it, fail, then ask Kick again.
+        // yt-dlp would only ask Kick the same.
         Some(Err(e)) if vod.info.platform == "kick" => return Err(e),
         // The site's answer is the same either way, slower: the video gone
         // says so in yt-dlp's words.
@@ -352,7 +568,7 @@ pub fn refresh_details(
 /// about, so yt-dlp is. Each gives what yt-dlp would of the channel, or
 /// fails, so a refresh keeps the same either way:
 /// - Kick (`kick::resolve`): the login, its slug, and no page. Its failure
-///   is the refresh's: yt-dlp can't read Kick's VOD links yet.
+///   is the refresh's: yt-dlp asks Kick the same.
 /// - Twitch, a VOD (`twitch::vod_channel`): the login, and no page, as
 ///   yt-dlp names none for a Twitch VOD. Not a clip: yt-dlp names whoever
 ///   clipped it, which isn't kept.
@@ -362,7 +578,8 @@ fn channel_by_api(vod: &fetch::VodInfo, cancel: &AtomicBool) -> Option<Result<(O
     let id = vod.platform_id.as_str();
     match vod.platform.as_str() {
         "kick" if crate::kick::parse_vod_url(&vod.url).is_some() => {
-            Some(crate::kick::resolve(&vod.url).and_then(|(info, _)| {
+            let link = vod.url.clone();
+            Some(crate::net::unless_canceled(cancel, move || crate::kick::resolve(&link)).and_then(|(info, _)| {
                 anyhow::ensure!(info.platform_id == id, "The site answered with another video, so nothing changed.");
                 Ok((info.channel_login, info.channel_url))
             }))
@@ -377,16 +594,261 @@ fn channel_by_api(vod: &fetch::VodInfo, cancel: &AtomicBool) -> Option<Result<(O
     }
 }
 
-/// Removes VOD `vod_id`'s kept video, and any part of one, from `Paths::media`.
-pub fn remove_media(paths: &Paths, vod_id: i64) {
-    remove_work_files(&paths.media(), vod_id);
+/// The VOD whose kept video, or its download on the way there, has the name of
+/// file `name`, whole: `<id>.<ext>` itself; or with a height after the id
+/// (`Paths::source_video_part`), `<id>.720p.mp4`, and before yt-dlp joins them
+/// the streams that's made of (`<id>.720p.f137.mp4`, `<id>.720p.f251.webm`)
+/// and what it joins them into (`<id>.720p.temp.mp4`).
+///
+/// None for a stream's name without a height (`<id>.f137.mp4`): no download
+/// reads or writes one, so nothing of the app's touches it, whether a version
+/// before 0.7.4 left it, quit as it downloaded, or it's someone's own.
+fn downloaded(name: &str) -> Option<i64> {
+    let (id, rest) = name.split_once('.')?;
+    let file = past_height(rest);
+    let stream = |middle: &str| {
+        let format = middle.strip_prefix('f').filter(|f| !f.contains(char::is_whitespace));
+        middle == "temp" || format.is_some_and(|f| f.bytes().any(|b| b.is_ascii_digit()))
+    };
+    let made = file.rsplit_once('.').is_none_or(|(middle, _)| file != rest && stream(middle));
+    id.parse::<i64>().ok().filter(|n| made && n.to_string() == id && crate::local::is_media(Path::new(name)))
+}
+
+/// `rest`, a download's name after its VOD's id, past the height it says
+/// (`Paths::source_video_part_stem`), if it says one: `f137.mp4` of
+/// `720p.f137.mp4`.
+fn past_height(rest: &str) -> &str {
+    let height = |s: &str| {
+        let number = s.strip_suffix('p');
+        number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    rest.split_once('.').filter(|&(first, _)| height(first)).map_or(rest, |(_, after)| after)
+}
+
+/// The VOD whose download has file `name`, whole, on its way to a kept video:
+/// as `downloaded`, but only one that says its height, as each does till it's
+/// in its place (`place_video`). One that doesn't may be someone's own, put
+/// there since the download began.
+pub(crate) fn on_its_way(name: &str) -> Option<i64> {
+    let says_height = name.split_once('.').is_some_and(|(_, rest)| past_height(rest) != rest);
+    downloaded(name).filter(|_| says_height)
+}
+
+/// What a file among the kept videos is to its VOD (`own_files`).
+#[derive(Clone, Copy, PartialEq)]
+enum Own {
+    /// The video its row says it has.
+    Kept,
+    /// A whole one its row knows of otherwise (`VideoLeft`).
+    Left,
+    /// What a download of it left unfinished.
+    Part,
+}
+
+/// `own_media`, with what each file is.
+fn own_files(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<(Own, PathBuf)>> {
+    let is_file = |path: &PathBuf| fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+    let left = db.video_left(vod_id)?;
+    let mut own: Vec<(Own, PathBuf)> = Vec::new();
+    own.extend(db.media_path(vod_id)?.map(PathBuf::from).filter(is_file).map(|file| (Own::Kept, file)));
+    if let Some(VideoLeft::Deleting(ext) | VideoLeft::Downloading(Some(ext))) = &left {
+        own.extend(Some(paths.source_video(vod_id, ext)).filter(is_file).map(|file| (Own::Left, file)));
+    }
+    let downloading = matches!(left, Some(VideoLeft::Downloading(_)));
+    for entry in fs::read_dir(paths.media()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let what = if unfinished(&name) == Some(vod_id) {
+            Own::Part
+        } else if downloading && on_its_way(&name) == Some(vod_id) {
+            Own::Left
+        } else {
+            continue;
+        };
+        let path = entry.path();
+        // (An entry's type is its own, not its target's.)
+        if entry.file_type().is_ok_and(|t| t.is_file()) && own.iter().all(|(_, p)| *p != path) {
+            own.push((what, path));
+        }
+    }
+    if own.is_empty() {
+        return Ok(own);
+    }
+    // Only sources named as one of them are looked at: another may be on a drive that's slow or away.
+    let named = |path: &Path| path.file_name().map(|n| n.to_ascii_lowercase());
+    let sources: Vec<PathBuf> = db.source_paths()?.into_iter().map(PathBuf::from).collect();
+    let sources: Vec<PathBuf> = sources
+        .into_iter()
+        .filter(|source| own.iter().any(|(_, path)| named(path) == named(source)))
+        .filter_map(|source| fs::canonicalize(source).ok())
+        .collect();
+    own.retain(|(_, path)| fs::canonicalize(path).map_or(sources.is_empty(), |path| !sources.contains(&path)));
+    Ok(own)
+}
+
+/// The files among the kept videos (`Paths::media`) that are VOD `vod_id`'s,
+/// to delete with it. The folder can be opened from Settings, and what's in
+/// it may be someone's own, so no whole video is taken for the VOD's by its
+/// name: it's the one the VOD's row says it has, or had till its deletion
+/// began, or one made by a download that was recorded before it began
+/// (`claim_media`), on its way (`on_its_way`) or in its place
+/// (`place_video`). Only what a download leaves unfinished is known by its
+/// name (`unfinished`). Never a link or a folder, nor a file a VOD was added
+/// from.
+pub fn own_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<PathBuf>> {
+    Ok(own_files(db, paths, vod_id)?.into_iter().map(|(_, path)| path).collect())
+}
+
+/// `own_media` but the video the VOD's row says it has: what downloads left,
+/// and what's being deleted. That one is never among them, though its file was
+/// missing (`Db::wanted_videos`) and is back just now.
+pub fn left_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<PathBuf>> {
+    let kept = db.media_path(vod_id)?.map(PathBuf::from);
+    Ok(own_media(db, paths, vod_id)?.into_iter().filter(|file| Some(file) != kept.as_ref()).collect())
+}
+
+/// Deletes what `left_media` finds of VOD `vod_id`'s.
+pub fn remove_left(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
+    for file in left_media(db, paths, vod_id)? {
+        let _ = fs::remove_file(file);
+    }
+    release_media(db, paths, vod_id)
+}
+
+/// Deletes VOD `vod_id`'s kept video, and any part of one (`own_media`); and
+/// whether some of it is still here (on Windows a file that's open can't be
+/// deleted). Its row then goes on knowing it's the VOD's, to delete later.
+pub fn remove_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<bool> {
+    for file in own_media(db, paths, vod_id)? {
+        let _ = fs::remove_file(file);
+    }
+    release_media(db, paths, vod_id)?;
+    Ok(!own_media(db, paths, vod_id)?.is_empty())
+}
+
+/// VOD `vod_id`'s video is about to be made among the kept ones, downloaded
+/// or cut: recorded first, so a whole file it leaves is known to be the
+/// VOD's, killed before it's recorded as kept or not. One that isn't put in
+/// its place by `place_video` but made there, by a cut, says its extension,
+/// `ext`.
+///
+/// Fails if a file, folder or link that isn't the VOD's has the name of its
+/// kept video, or one a download has on its way there, at any height
+/// (`downloaded`): a download would take it for its video, finished, or
+/// delete it as another's. What an earlier download of the VOD's left on its
+/// way stays, to carry on from; one it had put in its place, or one being
+/// deleted, goes, as this one goes there.
+pub fn claim_media(db: &Db, paths: &Paths, vod_id: i64, ext: Option<&str>) -> Result<()> {
+    let own = own_files(db, paths, vod_id)?;
+    for entry in fs::read_dir(paths.media()).into_iter().flatten().flatten() {
+        let (name, path) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
+        // `71.MP4` too, the same file as `71.mp4` on Windows and macOS.
+        if downloaded(&name.to_ascii_lowercase()) != Some(vod_id) {
+            continue;
+        }
+        let left = own.iter().any(|(what, file)| *what == Own::Left && *file == path);
+        if !left || (on_its_way(&name).is_none() && fs::remove_file(&path).is_err()) {
+            return Err(taken(&name));
+        }
+    }
+    db.claim_video(vod_id, ext)
+}
+
+/// What a download says when something else in the videos' folder, `name`,
+/// has the name its VOD's video goes by.
+fn taken(name: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "There's already a file named {name} in the videos folder. \
+         Open the folder from Settings and move the file somewhere else."
+    )
+}
+
+/// VOD `vod_id`'s download or deletion is over: no whole video but the one
+/// it says it has is its, unless one is still here (`VideoLeft`).
+pub fn release_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
+    if db.video_left(vod_id)?.is_some() && own_files(db, paths, vod_id)?.iter().all(|(own, _)| *own != Own::Left) {
+        db.release_video(vod_id)?;
+    }
+    Ok(())
+}
+
+/// At the start, before anything runs on the library: finishes what an end
+/// partway left of the VODs' kept videos (`VideoLeft`). A video being
+/// deleted is deleted. One downloaded and not recorded yet stays for the
+/// download asked for, which finds it whole at its height, or makes it again
+/// if it was in its place already (`claim_media`); it's deleted when none is,
+/// or the VOD has its video: one that was missing as it was asked again, and
+/// is back. Not those of VODs removed, which their erasure deletes.
+pub fn finish_media(db: &Db, paths: &Paths) -> Result<()> {
+    let wanted = db.wanted_videos()?;
+    for id in db.videos_left()? {
+        let deleting = !matches!(db.video_left(id)?, Some(VideoLeft::Downloading(_)));
+        let asked = wanted.iter().any(|&(vod, _)| vod == id) || !db.requests(id)?.is_empty();
+        if db.media_path(id)?.is_some_and(|kept| Path::new(&kept).is_file()) {
+            // Back, or kept again since, by an older version. (Its file gone, it's one downloaded again.)
+            remove_left(db, paths, id)?;
+            db.release_video(id)?;
+        } else if deleting || !asked {
+            remove_left(db, paths, id)?;
+        } else {
+            release_media(db, paths, id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Puts `file`, all of VOD `vod_id`'s video just downloaded
+/// (`Paths::source_video_part`), where its kept video goes
+/// (`Paths::source_video`), for it to be recorded; returns it there. The row
+/// says so first (`Db::claim_video`), so killed in between, the file is still
+/// known to be the VOD's.
+///
+/// Fails if something is there already, put there since the download began
+/// (`claim_media`): it's someone's own, and a rename would replace it. `file`
+/// then stays where it is, for the next download to find whole. But if that's
+/// the video the VOD has, missing till now, it's kept, and `file` goes with
+/// what else is left (`remove_parts`).
+pub fn place_video(db: &Db, paths: &Paths, vod_id: i64, file: &Path) -> Result<PathBuf> {
+    let ext = file.extension().context("no extension for the video")?.to_string_lossy();
+    let kept = paths.source_video(vod_id, &ext);
+    // (A link that leads nowhere is there too.)
+    if fs::symlink_metadata(&kept).is_ok() {
+        if own_files(db, paths, vod_id)?.iter().any(|(own, path)| *own == Own::Kept && *path == kept) {
+            return Ok(kept);
+        }
+        return Err(taken(&format!("{vod_id}.{ext}")));
+    }
+    db.claim_video(vod_id, Some(&ext))?;
+    if let Err(e) = fs::rename(file, &kept) {
+        db.claim_video(vod_id, None)?;
+        return Err(e).context("put the video in its place");
+    }
+    Ok(kept)
+}
+
+/// Deletes what downloads of VOD `vod_id`'s video left (`own_media`), at any
+/// height or none, but `kept`, its video just put in its place
+/// (`place_video`). Before that's recorded: once it is, a whole file but
+/// that one is no longer known to be the VOD's (`Db::set_media_path`), and
+/// would stay for good.
+pub fn remove_parts(db: &Db, paths: &Paths, vod_id: i64, kept: &Path) -> Result<()> {
+    // `71.MP4` is `71.mp4` on Windows and macOS.
+    let is_kept = |file: &Path| {
+        let names = file.file_name().zip(kept.file_name());
+        names.is_some_and(|(name, kept)| name.eq_ignore_ascii_case(kept))
+    };
+    for file in own_media(db, paths, vod_id)? {
+        if !is_kept(&file) {
+            let _ = fs::remove_file(file);
+        }
+    }
+    Ok(())
 }
 
 /// The file VOD `vod`'s download is being written to, as it is: the biggest
 /// of yt-dlp's part files (`fetch::part_files`) at either of `download`'s
-/// stems, the kept video's (`Paths::source_video_stem`) and the audio's
-/// (`Paths::source_audio_stem`). None when no download has begun, or it has
-/// finished.
+/// stems, the kept video's at whatever height (`Paths::source_video_stem`)
+/// and the audio's (`Paths::source_audio_stem`). None when no download has
+/// begun, or it has finished.
 pub fn partial_download(paths: &Paths, vod: &Vod) -> Option<PathBuf> {
     let stems = [paths.source_video_stem(vod.id), paths.source_audio_stem(vod.id)];
     stems.iter().flat_map(|stem| fetch::part_files(stem)).max_by_key(|(_, len)| *len).map(|(path, _)| path)
@@ -403,13 +865,29 @@ pub fn file_on_disk(db: &Db, paths: &Paths, id: i64) -> Result<Option<PathBuf>> 
 }
 
 /// Sets `vod.partial`: whether its download so far is a file to show. Only
-/// a download that's begun and not finished is looked for on disk, so a
-/// library's list reads a folder for those alone.
+/// a download that's begun and not finished is looked for on disk.
 pub fn mark_partial(paths: &Paths, vod: &mut Vod) {
-    vod.partial = vod.source_path.is_none()
+    vod.partial = may_be_partial(vod) && partial_download(paths, vod).is_some();
+}
+
+/// `mark_partial`, for a list: the folders are read once, not for each VOD
+/// of it, and not at all with no download to look for.
+pub fn mark_partials(paths: &Paths, vods: &mut [Vod]) {
+    if !vods.iter().any(may_be_partial) {
+        return;
+    }
+    // (Where `partial_download` looks: both name them by the VOD's id.)
+    let [media, work] = [paths.media(), paths.work()].map(|dir| fetch::numbered_parts(&dir));
+    for vod in vods {
+        vod.partial = may_be_partial(vod) && (media.contains(&vod.id) || work.contains(&vod.id));
+    }
+}
+
+/// Whether `vod`'s download may be begun and not finished.
+fn may_be_partial(vod: &Vod) -> bool {
+    vod.source_path.is_none()
         && !vod.media
         && matches!(vod.status, Status::Queued | Status::Downloading | Status::Paused | Status::Error)
-        && partial_download(paths, vod).is_some();
 }
 
 /// Audio to transcribe a stretch from: a file, and the VOD's time at its 0
@@ -417,6 +895,25 @@ pub fn mark_partial(paths: &Paths, vod: &mut Vod) {
 pub struct Audio {
     pub path: PathBuf,
     pub offset: f64,
+}
+
+/// ffmpeg finds nothing in the file a stretch was to be transcribed from: it's
+/// damaged, or no video or audio at all.
+#[derive(Debug)]
+pub struct Unreadable(String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} couldn't be read.", self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// Whether `e` is the library's, not the worker's or the graphics card's: a
+/// write that waited too long for another, or a full disk.
+fn is_librarys(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| cause.is::<rusqlite::Error>())
 }
 
 /// Transcribes `stretch` of the audio, writing segments to the index as they
@@ -437,9 +934,9 @@ pub fn transcribe(
 ) -> Result<()> {
     // A video without sound has nothing to transcribe: done, with no lines.
     // Nothing found at all is a file ffmpeg couldn't read, not a silent one.
-    let streams = crate::local::codecs(ffmpeg, &audio.path)?;
+    let streams = crate::local::codecs_until(ffmpeg, &audio.path, cancel)?;
     if streams.audio.is_none() && streams.video.is_none() {
-        bail!("{} couldn't be read.", tools::shown(&audio.path));
+        return Err(Unreadable(tools::shown(&audio.path)).into());
     }
     if streams.audio.is_none() {
         db.set_stretch_model(stretch.id, Some(transcription.worker.model_id))?;
@@ -456,13 +953,28 @@ pub fn transcribe(
     if stretch.from() > stretch.start && !stretch.model.as_deref().is_some_and(crate::model::is_current) {
         db.set_reached(stretch.id, None)?;
     }
+    // Lines written since it was asked for that it would cut through stay.
+    db.fit_stretch(stretch.id)?;
     let mut used = &transcription.worker;
     db.set_stretch_model(stretch.id, Some(used.model_id))?;
-    let replaced = match attempt(used, db, report) {
+    let mut run = attempt(used, db, report);
+    if let Err(e) = &run
+        && is_librarys(e)
+        // The disk full, a second try ends as the first: the queue begins it
+        // again once there may be room.
+        && crate::db::unsaved(e).is_none()
+        && !cancel.load(Ordering::Relaxed)
+    {
+        eprintln!("a transcription, writing to the library: {e:#}");
+        // It carries on from where it reached. What it replaced till then
+        // isn't known: counted as some.
+        run = attempt(used, db, report).map(|replaced| replaced.max(1));
+    }
+    let replaced = match run {
         Ok(replaced) => replaced,
         Err(e) => {
             let Some(fallback) = &transcription.fallback else { return Err(e) };
-            if cancel.load(Ordering::Relaxed) {
+            if !e.is::<WorkerFailed>() || cancel.load(Ordering::Relaxed) {
                 return Err(e);
             }
             eprintln!("GPU transcription failed: {e:#}");
@@ -494,6 +1006,26 @@ pub fn remove_work_files(work_dir: &Path, vod_id: i64) {
     }
 }
 
+/// The VODs that files in `dir` (the work folder) belong to, as
+/// `remove_work_files` finds them. Not folders: the app makes none there.
+pub fn file_owners(dir: &Path) -> std::collections::HashSet<i64> {
+    let Ok(entries) = fs::read_dir(dir) else { return Default::default() };
+    let files = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
+    files.filter_map(|e| owner(&e.file_name().to_string_lossy())).collect()
+}
+
+/// The numbers files or folders in `dir` are named with as a VOD's are
+/// (`<id>.…`, or `.<id>.…` while one is made), whoever put them there: ids
+/// not to give a VOD (`Db::id_for_vod`).
+pub fn numbered(dir: &Path) -> std::collections::HashSet<i64> {
+    let Ok(entries) = fs::read_dir(dir) else { return Default::default() };
+    let id = |name: &str| {
+        let (id, _) = name.strip_prefix('.').unwrap_or(name).split_once('.')?;
+        id.parse::<i64>().ok().filter(|n| n.to_string() == id)
+    };
+    entries.flatten().filter_map(|e| id(&e.file_name().to_string_lossy())).collect()
+}
+
 /// Deletes the files in `work_dir` named `prefix` and then a dot or a dash
 /// (a download's pieces: `clip-12.info.json`, `clip-12-1000-2000.mp4.part`),
 /// not another's whose name only starts the same (`clip-123.info.json`).
@@ -517,7 +1049,10 @@ struct WorkerLine {
 
 /// Runs one worker over request `stretch_id`'s stretch of `audio`, from
 /// where it reached, writing segments as they stream in over the lines
-/// there (`Db::replace_segments`). Returns how many lines it replaced.
+/// there (`Db::replace_segments`). Returns how many lines it replaced. One
+/// that says nothing for `SILENCE` is stopped, as a stop asked for (`cancel`)
+/// stops it; either way it isn't waited for past `STOPPING`. The error is a
+/// `WorkerFailed` where the worker is to blame.
 #[allow(clippy::too_many_arguments)]
 fn run_worker(
     db: &mut Db,
@@ -554,10 +1089,11 @@ fn run_worker(
         // An empty entry would mean the working directory to the loader.
         let paths =
             spec.lib_dirs.iter().cloned().chain(std::env::split_paths(&existing)).filter(|p| !p.as_os_str().is_empty());
-        cmd.env(var, std::env::join_paths(paths)?);
+        cmd.env(var, std::env::join_paths(paths).map_err(|e| WorkerFailed(e.to_string()))?);
     }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = tools::spawn(&mut cmd).with_context(|| format!("start {}", tools::shown(&spec.program)))?;
+    let mut child =
+        tools::spawn(&mut cmd).with_context(|| WorkerFailed(format!("start {}", tools::shown(&spec.program))))?;
     let _tracked = child.track();
     // Never written to: the worker stops when it closes, which it does
     // however this process ends, even where quitting's `stop_tracked` never
@@ -576,18 +1112,39 @@ fn run_worker(
     // The old lines from here on are still to be transcribed over.
     let mut over = start;
     let mut replaced = 0;
-    let result = (|| -> Result<()> {
+    let limit = tools::limit_of(&spec.program, SILENCE);
+    // Since its last line, counted in waits: a clock would count the time the
+    // computer slept too (Windows' does).
+    let mut silent = Duration::ZERO;
+    let result = (|| -> Result<std::process::ExitStatus> {
         loop {
-            let line = match rx.recv_timeout(tools::STOP_POLL) {
-                Ok(line) => Some(line),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            let (line, waited) = match rx.recv_timeout(tools::STOP_POLL) {
+                Ok(line) => (Some(line), Duration::ZERO),
+                Err(mpsc::RecvTimeoutError::Timeout) => (None, tools::STOP_POLL),
+                // Its output is closed: it has ended, or is about to.
+                Err(mpsc::RecvTimeoutError::Disconnected) => match child.try_wait()? {
+                    Some(status) => return Ok(status),
+                    None => {
+                        let moment = tools::STOP_POLL / 20;
+                        std::thread::sleep(moment);
+                        (None, moment)
+                    }
+                },
             };
             if cancel.load(Ordering::Relaxed) {
                 return Err(crate::Canceled.into());
             }
-            let Some(line) = line else { continue };
-            let line: WorkerLine = serde_json::from_str(&line).context("unreadable worker output")?;
+            let Some(line) = line else {
+                silent += waited;
+                if silent >= limit {
+                    let hung = "The speech model stopped answering. Try again: it carries on from where it stopped.";
+                    return Err(WorkerFailed(hung.into()).into());
+                }
+                continue;
+            };
+            silent = Duration::ZERO;
+            let line: WorkerLine = serde_json::from_str(&line)
+                .context(WorkerFailed("Transcribing went wrong: its output can't be read".into()))?;
             if let Some(batch_end) = line.end {
                 let batch_end = batch_end + audio.offset;
                 let words = line
@@ -607,759 +1164,42 @@ fn run_worker(
             }
         }
     })();
-    if result.is_err() {
-        child.kill_tree();
-        // On a stop, the words held back are written too (the lines they
-        // replace already went), so it ends, or resumes, where the audio
-        // was transcribed to. Failing to (the app quitting) loses nothing:
-        // it resumes from them.
-        if let Some(held) = segmenter.finish().filter(|_| cancel.load(Ordering::Relaxed)) {
-            let _ = db.replace_segments(vod.id, stretch_id, (over, Some(over)), &[held], over);
+    let status = match result {
+        Ok(status) => status,
+        Err(e) => {
+            child.kill_within(limit.min(STOPPING));
+            // On a stop, the words held back are written too (the lines they
+            // replace already went), so it ends, or resumes, where the audio
+            // was transcribed to. Failing to (the app quitting) loses nothing:
+            // it resumes from them.
+            if let Some(held) = segmenter.finish().filter(|_| cancel.load(Ordering::Relaxed)) {
+                let _ = db.replace_segments(vod.id, stretch_id, (over, Some(over)), &[held], over);
+            }
+            // Don't wait for the stderr reader: a process the worker started may
+            // still hold the pipe open, and the error at hand is what matters.
+            return Err(e);
         }
-        // Don't wait for the stderr reader: a process the worker started may
-        // still hold the pipe open, and the error at hand is what matters.
-        return result.map(|()| replaced);
-    }
-    let status = child.wait()?;
+    };
     let stderr = stderr_thread.join().unwrap_or_default();
     if !status.success() {
         let msg = tools::last_lines(&stderr, 3);
-        bail!("{}", if msg.is_empty() { format!("worker exited with {status}") } else { msg });
+        let msg =
+            if msg.is_empty() { format!("Transcribing stopped unexpectedly ({status}). Try again.") } else { msg };
+        if status.code() == Some(AUDIO_FAILED) {
+            bail!("{msg}");
+        }
+        return Err(WorkerFailed(msg).into());
     }
     let last: Vec<Segment> = segmenter.finish().into_iter().collect();
     let reached = end.unwrap_or_else(|| last.last().map_or(over, |s| s.end.max(over)));
-    replaced += db.replace_segments(vod.id, stretch_id, (over, end), &last, reached)?;
+    // A file whose sound ends before the stretch does says nothing of what's
+    // after: the old lines there stay.
+    replaced += db.replace_segments(vod.id, stretch_id, (over, Some(over)), &last, reached)?;
     Ok(replaced)
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
-    use std::sync::Arc;
-    use std::time::Instant;
+mod tests;
 
-    use super::*;
-    use crate::fetch::VodInfo;
-
-    #[test]
-    fn videos_are_kept_for_sites_without_players_of_their_own() {
-        for platform in SITE_PLAYERS {
-            assert!(!keeps_video(platform), "{platform}");
-        }
-        assert!(!keeps_video(crate::local::PLATFORM), "files are played in place");
-        assert!(keeps_video("rumble") && keeps_video("dailymotion"));
-    }
-
-    /// The page keeps its own copies of these (it can't ask for them before
-    /// drawing): they must say what the app does.
-    #[test]
-    fn the_page_agrees_on_site_players_and_the_default_height() {
-        let page = include_str!("../../../apps/desktop/src/lib/platform.ts");
-        let players = SITE_PLAYERS.map(|p| format!("{p:?}")).join(", ");
-        assert!(page.contains(&format!("[{players}].includes(vod.platform)")), "hasSitePlayer lists {players}");
-        let height = crate::settings::DEFAULT_VIDEO_HEIGHT;
-        assert!(page.contains(&format!("export const DEFAULT_HEIGHT = {height};")), "DEFAULT_HEIGHT is {height}");
-    }
-
-    #[test]
-    fn work_files_go_by_their_prefix_only() {
-        let dir = crate::TempDir::new("prefix");
-        for name in ["clip-12.info.json", "clip-12-1000-2000.mp4.part", "clip-123.info.json", "clip-12x"] {
-            fs::write(dir.join(name), b"").unwrap();
-        }
-        remove_work_prefix(&dir, "clip-12");
-        let mut left: Vec<_> =
-            fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        left.sort();
-        assert_eq!(left, ["clip-123.info.json", "clip-12x"]);
-    }
-
-    /// A video without sound is done at once, with no lines: no worker runs
-    /// (the one given doesn't exist). Skipped where ffmpeg isn't installed.
-    #[test]
-    fn a_video_without_sound_is_done_without_transcribing() {
-        let Ok(ffmpeg) = which::which("ffmpeg") else {
-            eprintln!("skipped: no ffmpeg on PATH");
-            return;
-        };
-        let dir = crate::TempDir::new("silent");
-        let file = dir.join("silent.mp4");
-        let made = std::process::Command::new(&ffmpeg)
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=1:s=160x90"])
-            .arg(&file)
-            .status()
-            .unwrap();
-        assert!(made.success());
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let (vod, _) = db.add_vod(&crate::local::probe(&ffmpeg, &file).unwrap()).unwrap();
-        let stretch = db.request(vod.id, 0.0, None).unwrap();
-        let none = WorkerSpec {
-            program: dir.join("no-such-worker"),
-            model_id: "none",
-            model_dir: dir.join("none"),
-            provider: "cpu",
-            batch: 1,
-            lib_dirs: Vec::new(),
-        };
-        let transcription = Transcription { worker: none, fallback: None };
-        let mut seen = Vec::new();
-        let (cancel, mut notice) = (AtomicBool::new(false), |_: String| {});
-        let mut report = |s, _| seen.push(s);
-        let audio = Audio { path: file, offset: 0.0 };
-        transcribe(&mut db, &vod, &stretch, &ffmpeg, &audio, &transcription, &cancel, &mut report, &mut notice)
-            .unwrap();
-        assert_eq!(seen, [Status::Done]);
-        let vod = db.vod(vod.id).unwrap().unwrap();
-        assert_eq!((vod.status, vod.transcribed), (Status::Done, crate::stretches::Transcribed::All));
-        assert_eq!(db.transcribed_until(vod.id).unwrap(), 0.0, "no lines");
-    }
-
-    #[test]
-    fn fills_in_a_channel_from_the_info_kept() {
-        let root = crate::TempDir::new("fill-channels");
-        let paths = Paths::new(root.to_path_buf());
-        fs::create_dir_all(paths.work()).unwrap();
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let add = |id: &str| {
-            let info = VodInfo { platform: "youtube".into(), ..crate::edits::tests::info(id) };
-            db.add_vod(&info).unwrap().0
-        };
-        let (kept, other, none) = (add("aaa"), add("bbb"), add("ccc"));
-        let info = |id: &str| {
-            serde_json::json!({ "id": id, "extractor_key": "Youtube", "webpage_url": format!("https://www.youtube.com/watch?v={id}"),
-                "uploader_id": "@quill", "uploader_url": "https://www.youtube.com/@quill" })
-            .to_string()
-        };
-        fs::write(paths.source_info(kept.id), info("aaa")).unwrap();
-        // Another video's info under this VOD's name isn't its.
-        fs::write(paths.source_info(other.id), info("zzz")).unwrap();
-        fill_channels(&db, &paths, &db.vods().unwrap());
-        let channel = |id: i64| {
-            let info = db.vod(id).unwrap().unwrap().info;
-            (info.channel_login, info.channel_url)
-        };
-        assert_eq!(channel(kept.id), (Some("@quill".into()), Some("https://www.youtube.com/@quill".into())));
-        assert_eq!(channel(other.id), (None, None));
-        assert_eq!(channel(none.id), (None, None), "nothing kept, nothing known");
-    }
-
-    /// Refresh details takes the channel's login and page from what the
-    /// site says now (a stand-in yt-dlp answering with `answer` beside it),
-    /// only for the VOD's own video, and only what's named; the VOD's own
-    /// info JSON, which the pipeline reads, stays as it was, and nothing of
-    /// the look-up is left in the work folder.
-    #[test]
-    fn refreshing_details_takes_the_channel_the_site_names() {
-        let root = crate::TempDir::new("refresh-details");
-        let paths = Paths::new(root.join("data"));
-        fs::create_dir_all(paths.work()).unwrap();
-        let answer = root.join("answer.json");
-        let path = root.join("yt-dlp");
-        fs::write(&path, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        let yt_dlp = YtDlp { path, js_runtime: None };
-        let db = std::sync::Mutex::new(Db::open(Path::new(":memory:")).unwrap());
-        let info = VodInfo {
-            platform: "youtube".into(),
-            url: "https://www.youtube.com/watch?v=aaa".into(),
-            title: "As added".into(),
-            ..crate::edits::tests::info("aaa")
-        };
-        let vod = db.lock().unwrap().add_vod(&info).unwrap().0;
-        // What the pipeline found when it was added, and reads for a download.
-        fs::write(paths.source_info(vod.id), b"{\"kept\":true}").unwrap();
-        let say = |id: &str, channel: serde_json::Value| {
-            let mut json = serde_json::json!({ "id": id, "extractor_key": "Youtube", "title": "Renamed since",
-                "webpage_url": format!("https://www.youtube.com/watch?v={id}"), "duration": 99.0 });
-            json.as_object_mut().unwrap().extend(channel.as_object().unwrap().clone());
-            fs::write(&answer, json.to_string()).unwrap();
-        };
-        let no = AtomicBool::new(false);
-        let refresh = || refresh_details(&db, &yt_dlp, &paths, vod.id, &no);
-        let channel = || {
-            let info = db.lock().unwrap().vod(vod.id).unwrap().unwrap().info;
-            (info.channel_login, info.channel_url)
-        };
-
-        // Nothing named, nothing guessed: what's kept stays as it is.
-        say("aaa", serde_json::json!({ "channel": "Quill" }));
-        refresh().unwrap();
-        assert_eq!(channel(), (None, None));
-
-        // Another video's info isn't this VOD's.
-        say("zzz", serde_json::json!({ "uploader_id": "@other", "uploader_url": "https://www.youtube.com/@other" }));
-        assert!(refresh().unwrap_err().to_string().contains("another video"));
-        assert_eq!(channel(), (None, None));
-
-        // Its own: the channel's login and page, and nothing else of it.
-        say("aaa", serde_json::json!({ "uploader_id": "@quill", "uploader_url": "https://www.youtube.com/@quill" }));
-        let refreshed = refresh().unwrap();
-        assert_eq!(
-            (refreshed.info.channel_login.as_deref(), refreshed.info.channel_url.as_deref()),
-            (Some("@quill"), Some("https://www.youtube.com/@quill"))
-        );
-        assert_eq!((refreshed.info.title.as_str(), refreshed.info.duration), ("As added", info.duration));
-
-        // A page off the VOD's site isn't one; the login named still is. And
-        // what the site no longer names stays.
-        say("aaa", serde_json::json!({ "uploader_id": "@quill2", "uploader_url": "https://evil.example/@quill" }));
-        refresh().unwrap();
-        assert_eq!(channel(), (Some("@quill2".into()), Some("https://www.youtube.com/@quill".into())));
-
-        // The site can't be asked: an error, and nothing changes.
-        fs::remove_file(&answer).unwrap();
-        assert!(refresh().is_err());
-        assert_eq!(channel(), (Some("@quill2".into()), Some("https://www.youtube.com/@quill".into())));
-
-        assert_eq!(fs::read(paths.source_info(vod.id)).unwrap(), b"{\"kept\":true}");
-        let left: Vec<_> = fs::read_dir(paths.work()).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left, [paths.source_info(vod.id).file_name().unwrap()], "nothing of the look-ups left");
-
-        // A file on this computer has no site to ask.
-        let file = VodInfo { platform: crate::local::PLATFORM.into(), ..crate::edits::tests::info("f") };
-        let file = db.lock().unwrap().add_vod(&file).unwrap().0;
-        assert!(refresh_details(&db, &yt_dlp, &paths, file.id, &no).is_err());
-    }
-
-    #[test]
-    fn tidies_media_of_vods_gone() {
-        let root = crate::TempDir::new("tidy-media");
-        let paths = Paths::new(root.to_path_buf());
-        let media = paths.media();
-        fs::create_dir_all(&media).unwrap();
-        for name in
-            ["3.mp4", "A title [4].mp4.part-Frag7.part", "29.mp4.part-Frag65.part", "Gone [30].m4a", "notes.txt", "77"]
-        {
-            fs::write(media.join(name), b"x").unwrap();
-        }
-        // Folders stay, even named as a VOD's file would be.
-        fs::create_dir_all(media.join("31.mp4")).unwrap();
-        fs::create_dir_all(media.join("Folder [32]")).unwrap();
-        tidy_media(&paths, &[3, 4]);
-        let mut left: Vec<String> =
-            fs::read_dir(&media).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        left.sort();
-        assert_eq!(left, ["3.mp4", "31.mp4", "77", "A title [4].mp4.part-Frag7.part", "Folder [32]", "notes.txt"]);
-        // And a VOD's own go, named either way, but not another's with its digits.
-        fs::write(media.join("Version 3.1 [3].f137.mp4"), b"x").unwrap();
-        fs::write(media.join("Other [34].mp4"), b"x").unwrap();
-        remove_media(&paths, 3);
-        let mut left: Vec<String> =
-            fs::read_dir(&media).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        left.sort();
-        assert_eq!(
-            left,
-            ["31.mp4", "77", "A title [4].mp4.part-Frag7.part", "Folder [32]", "Other [34].mp4", "notes.txt"]
-        );
-    }
-
-    #[test]
-    fn a_download_so_far_is_its_biggest_part_file() {
-        let root = crate::TempDir::new("partial");
-        let paths = Paths::new(root.to_path_buf());
-        let (work, media) = (paths.work(), paths.media());
-        fs::create_dir_all(&media).unwrap();
-        let db = Db::open(&root.join("library.sqlite")).unwrap();
-        let info = |id: &str| VodInfo {
-            platform: "youtube".into(),
-            platform_id: id.into(),
-            url: format!("https://www.youtube.com/watch?v={id}"),
-            title: "A talk".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(60.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let (vod, _) = db.add_vod(&info("one")).unwrap();
-        let (other, _) = db.add_vod(&info("two")).unwrap();
-        let stretch = db.request(vod.id, 0.0, None).unwrap();
-        db.set_stretch_status(stretch.id, Status::Paused, 0.3, None).unwrap();
-        let listed = |db: &Db, id: i64| {
-            let mut vod = db.vod(id).unwrap().unwrap();
-            mark_partial(&paths, &mut vod);
-            vod
-        };
-
-        // Nothing begun: no file, nothing to show.
-        assert_eq!(file_on_disk(&db, &paths, vod.id).unwrap(), None);
-        assert!(!listed(&db, vod.id).partial);
-
-        // The audio's parts in the work dir and a kept video's in media: the
-        // biggest, as it is; another VOD's (its id a prefix of none) aren't.
-        let id = vod.id;
-        fs::create_dir_all(&work).unwrap();
-        fs::write(work.join(format!("{id}.f140.m4a.part")), [0; 10]).unwrap();
-        fs::write(media.join(format!("{id}.f137.mp4.part")), [0; 30]).unwrap();
-        fs::write(work.join(format!("{id}.info.json")), [0; 99]).unwrap();
-        fs::write(work.join(format!("{id}0.m4a.part")), [0; 99]).unwrap();
-        fs::write(work.join(format!("{}.m4a.part", other.id)), [0; 99]).unwrap();
-        let shown = media.join(format!("{id}.f137.mp4.part"));
-        assert_eq!(file_on_disk(&db, &paths, id).unwrap(), Some(shown));
-        assert!(listed(&db, id).partial);
-        fs::write(work.join(format!("{id}.f251.webm.part")), [0; 50]).unwrap();
-        assert_eq!(file_on_disk(&db, &paths, id).unwrap(), Some(work.join(format!("{id}.f251.webm.part"))));
-
-        // Not asked for (the other VOD), its parts aren't looked for in the list.
-        assert!(!listed(&db, other.id).partial);
-
-        // Kept, it's the kept file, and the list doesn't call it partial.
-        let kept = media.join(format!("{id}.mp4"));
-        fs::write(&kept, b"x").unwrap();
-        db.set_media_path(id, Some(&kept.to_string_lossy())).unwrap();
-        assert_eq!(file_on_disk(&db, &paths, id).unwrap(), Some(kept));
-        assert!(!listed(&db, id).partial);
-    }
-
-    #[test]
-    fn files_say_whose_they_are() {
-        assert_eq!(owner("12.info.json"), Some(12));
-        assert_eq!(owner("12.m4a.part"), Some(12));
-        assert_eq!(owner("Version 1.2 [7].mp4"), Some(7), "not the 1 of 1.2");
-        assert_eq!(owner("Day 3 [7].f399.mp4.part"), Some(7));
-        assert_eq!(owner("Talk (3) [7]"), Some(7));
-        assert_eq!(owner("Talk [000007].mp4"), Some(7), "padded");
-        assert_eq!(owner("2024.10.15 Stream [000007].mp4"), Some(7), "not 2024");
-        assert_eq!(owner("12. Intro [000007].f399.mp4.part"), Some(7), "not 12");
-        assert_eq!(owner("clip-12-1000-5000.mp4"), None);
-        assert_eq!(owner("video-12.info.json"), None);
-        assert_eq!(owner("notes.txt"), None);
-        assert_eq!(owner("A [b] [x].mp4"), None);
-    }
-
-    /// Every path that cleans up after a VOD leaves a local file alone.
-    #[test]
-    fn local_files_survive_every_cleanup() {
-        let root = crate::TempDir::new("local");
-        let paths = crate::Paths::new(root.join("data"));
-        paths.ensure().unwrap();
-        let mine = root.join("mine");
-        fs::create_dir_all(&mine).unwrap();
-        let source = mine.join("1.mp4");
-        fs::write(&source, b"the user's video").unwrap();
-
-        let mut db = Db::open(&paths.db()).unwrap();
-        let info = VodInfo {
-            platform: crate::local::PLATFORM.into(),
-            platform_id: source.to_string_lossy().into_owned(),
-            url: source.to_string_lossy().into_owned(),
-            title: "1".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(1.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let vod = db.add_vod(&info).unwrap().0;
-        db.set_source_path(vod.id, &source.to_string_lossy()).unwrap();
-        let vod = db.vod(vod.id).unwrap().unwrap();
-        let stretch = db.request(vod.id, 0.0, None).unwrap();
-
-        let yt_dlp = YtDlp { path: "/nonexistent/yt-dlp".into(), js_runtime: None };
-        let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: Path::new("/nonexistent/ffmpeg") };
-        let no = AtomicBool::new(false);
-        let found = audio_for(&mut db, &vod, &stretch, &tools, &paths, None, &no, |_, _| {}).unwrap();
-        assert_eq!(found, Source::Whole { path: source.clone(), downloaded: false }, "transcribed in place");
-        db.set_audio_path(vod.id, Some(&source.to_string_lossy())).unwrap();
-
-        remove_work_files(&paths.work(), vod.id);
-        paths.clear_cache().unwrap();
-        db.forget_downloads().unwrap();
-        db.delete_vod(vod.id).unwrap();
-        assert_eq!(fs::read(&source).unwrap(), b"the user's video");
-
-        fs::remove_file(&source).unwrap();
-        assert!(audio_for(&mut db, &vod, &stretch, &tools, &paths, None, &no, |_, _| {}).is_err());
-    }
-
-    /// A VOD whose video is kept is transcribed from that file, with nothing
-    /// downloaded (the tools here don't exist), until the file is gone.
-    #[test]
-    fn a_kept_video_is_used_rather_than_downloaded_again() {
-        let root = crate::TempDir::new("kept");
-        let paths = crate::Paths::new(root.join("data"));
-        paths.ensure().unwrap();
-        let mut db = Db::open(&paths.db()).unwrap();
-        let info = VodInfo {
-            platform: "rumble".into(),
-            platform_id: "v1".into(),
-            url: "https://rumble.com/v1-x.html".into(),
-            title: "x".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(1.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let vod = db.add_vod(&info).unwrap().0;
-        let stretch = db.request(vod.id, 0.0, None).unwrap();
-        let kept = paths.source_video(vod.id, "mp4");
-        fs::create_dir_all(kept.parent().unwrap()).unwrap();
-        fs::write(&kept, b"video").unwrap();
-        db.set_media_path(vod.id, Some(&kept.to_string_lossy())).unwrap();
-        let yt_dlp = YtDlp { path: "/nonexistent/yt-dlp".into(), js_runtime: None };
-        let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: Path::new("/nonexistent/ffmpeg") };
-        let no = AtomicBool::new(false);
-        let found = audio_for(&mut db, &vod, &stretch, &tools, &paths, None, &no, |_, _| {}).unwrap();
-        assert_eq!(found, Source::Whole { path: kept.clone(), downloaded: false });
-        fs::remove_file(&kept).unwrap();
-        assert!(audio_for(&mut db, &vod, &stretch, &tools, &paths, None, &no, |_, _| {}).is_err(), "downloads again");
-    }
-
-    /// A "yt-dlp" that writes its arguments to `args` beside it, and
-    /// downloads (a file saying so) unless asked for a section and `sections` is false.
-    fn fake_yt_dlp(dir: &Path, sections: bool) -> YtDlp {
-        let path = dir.join(if sections { "yt-dlp-sections" } else { "yt-dlp-whole" });
-        let refuse = if sections { "" } else { "--download-sections) echo 'ERROR: no' >&2; exit 1;;" };
-        let script = format!(
-            "#!/bin/sh\necho \"$@\" > '{args}'\nprev=\nfor a in \"$@\"; do\n  case \"$a\" in {refuse} esac\n  \
-             [ \"$prev\" = -o ] && out=$a\n  prev=$a\ndone\nfile=$(echo \"$out\" | sed 's/%(ext)s/m4a/')\n\
-             echo audio > \"$file\"\necho \"[vodscribe-file]$file\"\n",
-            args = dir.join("args").display()
-        );
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        YtDlp { path, js_runtime: None }
-    }
-
-    /// A stretch gets a section of its own, its 0 at its start; if that
-    /// fails, the whole audio, which then serves the VOD's other stretches;
-    /// a request for all of it gets the whole audio straight away.
-    #[test]
-    fn a_stretch_downloads_its_section_or_else_the_whole_audio() {
-        let root = crate::TempDir::new("sections");
-        let paths = crate::Paths::new(root.join("data"));
-        paths.ensure().unwrap();
-        let work = paths.work();
-        fs::create_dir_all(&work).unwrap();
-        let mut db = Db::open(&paths.db()).unwrap();
-        let info = VodInfo {
-            platform: "twitch".into(),
-            platform_id: "v1".into(),
-            url: "https://www.twitch.tv/videos/1".into(),
-            title: "x".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(600.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let vod = db.add_vod(&info).unwrap().0;
-        // Probed a moment ago: not probed again.
-        fs::write(paths.source_info(vod.id), b"{}").unwrap();
-        let no = AtomicBool::new(false);
-        let ffmpeg = Path::new("/nonexistent/ffmpeg");
-        let args = || fs::read_to_string(root.join("args")).unwrap();
-
-        let sections = fake_yt_dlp(&root, true);
-        let tools = Tools { yt_dlp: Some(&sections), ffmpeg };
-        let part = db.request(vod.id, 100.0, Some(130.0)).unwrap();
-        let found = audio_for(&mut db, &vod, &part, &tools, &paths, None, &no, |_, _| {}).unwrap();
-        let section = work.join(format!("{}.s{}.m4a", vod.id, part.id));
-        assert_eq!(found, Source::Section { path: section, start: 100.0 });
-        assert!(args().contains("--download-sections *100.000-130.000"), "{}", args());
-        assert!(args().contains("ffmpeg_o:-ss 0 -f matroska -vn"), "{}", args());
-
-        let whole = db.request(vod.id, 0.0, None).unwrap();
-        let found = audio_for(&mut db, &vod, &whole, &tools, &paths, None, &no, |_, _| {}).unwrap();
-        assert_eq!(found, Source::Whole { path: work.join(format!("{}.m4a", vod.id)), downloaded: true });
-        assert!(!args().contains("--download-sections"), "all of it: {}", args());
-        fs::remove_file(work.join(format!("{}.m4a", vod.id))).unwrap();
-
-        let refused = fake_yt_dlp(&root, false);
-        let tools = Tools { yt_dlp: Some(&refused), ffmpeg };
-        let found = audio_for(&mut db, &vod, &part, &tools, &paths, None, &no, |_, _| {}).unwrap();
-        let downloaded = work.join(format!("{}.m4a", vod.id));
-        assert_eq!(found, Source::Whole { path: downloaded.clone(), downloaded: true }, "the section failed");
-        db.set_audio_path(vod.id, Some(&downloaded.to_string_lossy())).unwrap();
-        let none = YtDlp { path: "/nonexistent/yt-dlp".into(), js_runtime: None };
-        let tools = Tools { yt_dlp: Some(&none), ffmpeg };
-        let other = db.request(vod.id, 300.0, Some(310.0)).unwrap();
-        let found = audio_for(&mut db, &vod, &other, &tools, &paths, None, &no, |_, _| {}).unwrap();
-        assert_eq!(found, Source::Whole { path: downloaded, downloaded: false }, "already here");
-    }
-
-    /// A stretch of the Twitch test VOD (67 s long) downloads as a section
-    /// of its own, sound alone, its 0 at the stretch's start. `VODSCRIBE_BIN`
-    /// is a folder with yt-dlp (and ffmpeg, or one on PATH).
-    #[test]
-    #[ignore = "network"]
-    fn a_twitch_stretch_downloads_as_a_section_live() {
-        let bin = std::env::var("VODSCRIBE_BIN").expect("VODSCRIBE_BIN: the folder with yt-dlp");
-        let yt_dlp = tools::find_yt_dlp(Path::new(&bin)).expect("yt-dlp");
-        let ffmpeg = tools::find_ffmpeg(Path::new(&bin)).expect("ffmpeg");
-        let root = crate::TempDir::new("section-live");
-        let paths = crate::Paths::new(root.join("data"));
-        paths.ensure().unwrap();
-        let work = paths.work();
-        fs::create_dir_all(&work).unwrap();
-        let mut db = Db::open(&paths.db()).unwrap();
-        let no = AtomicBool::new(false);
-        let probe = root.join("probe.json");
-        let info = fetch::probe(&yt_dlp, "https://www.twitch.tv/videos/2901646294", &probe, &no).unwrap();
-        let vod = db.add_vod(&info).unwrap().0;
-        fs::rename(&probe, paths.source_info(vod.id)).unwrap();
-        let stretch = db.request(vod.id, 30.0, Some(50.0)).unwrap();
-        let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: &ffmpeg };
-        let started = Instant::now();
-        let found = audio_for(&mut db, &vod, &stretch, &tools, &paths, None, &no, |_, _| {}).unwrap();
-        let Source::Section { path, start } = found else { panic!("not a section: {found:?}") };
-        eprintln!("{} in {:?}", path.display(), started.elapsed());
-        assert_eq!(start, 30.0);
-        let streams = crate::local::codecs(&ffmpeg, &path).unwrap();
-        assert!(streams.audio.is_some() && streams.video.is_none(), "{streams:?}");
-        let mut samples = 0;
-        crate::audio::decode(&ffmpeg, &path, 0.0, None, &no, |s| {
-            samples += s.len();
-            Ok(())
-        })
-        .unwrap();
-        let secs = samples as f64 / crate::audio::SAMPLE_RATE as f64;
-        eprintln!("{secs:.2} s of audio");
-        assert!((secs - 20.0).abs() < 1.5, "{secs} s");
-    }
-
-    #[test]
-    fn a_stop_kills_a_quiet_worker_promptly() {
-        // A "worker" that prints nothing for 30 s.
-        let dir = crate::TempDir::new("stop");
-        let program = dir.join("worker.sh");
-        fs::write(&program, "#!/bin/sh\nsleep 30\n").unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let info = VodInfo {
-            platform: "youtube".into(),
-            platform_id: "x".into(),
-            url: "u".into(),
-            title: "t".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(60.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let (vod, _) = db.add_vod(&info).unwrap();
-        let stretch = db.request(vod.id, 0.0, None).unwrap();
-        let spec = WorkerSpec {
-            program,
-            model_id: "m",
-            model_dir: dir.to_path_buf(),
-            provider: "cpu",
-            batch: 1,
-            lib_dirs: Vec::new(),
-        };
-
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = cancel.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            flag.store(true, Ordering::Relaxed);
-        });
-        let started = Instant::now();
-        let result = run_worker(
-            &mut db,
-            &vod,
-            stretch.id,
-            &spec,
-            Path::new("ffmpeg"),
-            &Audio { path: "audio".into(), offset: 0.0 },
-            &cancel,
-            &mut |_, _| {},
-        );
-        assert!(result.is_err());
-        assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
-    }
-
-    /// A "worker" that writes its arguments to `args` beside it, prints
-    /// `lines` (whatever it's asked), then waits `then` seconds.
-    fn fake_worker(dir: &Path, lines: &[String], then: u32) -> WorkerSpec {
-        let program = dir.join(format!("worker-{}.sh", lines.len()));
-        let mut script = format!("#!/bin/sh\necho \"$@\" > '{}'\n", dir.join("args").display());
-        for line in lines {
-            script += &format!("echo '{line}'\n");
-        }
-        script += &format!("sleep {then}\n");
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        WorkerSpec {
-            program,
-            model_id: crate::model::CPU_MODEL.id,
-            model_dir: dir.to_path_buf(),
-            provider: "cpu",
-            batch: 1,
-            lib_dirs: Vec::new(),
-        }
-    }
-
-    /// A worker's batch: the audio transcribed up to `end`, and `words` as (text, start).
-    fn batch(end: f64, words: &[(&str, f64)]) -> String {
-        let words: Vec<Word> =
-            words.iter().map(|&(text, start)| Word { text: text.into(), start, end: start + 0.3 }).collect();
-        serde_json::json!({ "end": end, "words": words }).to_string()
-    }
-
-    fn texts(db: &Db, vod: i64) -> Vec<String> {
-        db.segments(vod).unwrap().into_iter().map(|s| s.text).collect()
-    }
-
-    fn line(text: &str, start: f64, end: f64) -> crate::transcript::Segment {
-        crate::transcript::Segment { start, end, text: text.into(), words: Vec::new() }
-    }
-
-    /// A stretch widens to the lines its edges cut through, and its lines
-    /// replace the old ones as they come: stopped part-way, the old lines
-    /// beyond where it got stay; ended, it's done as far as it got.
-    #[test]
-    fn a_stretch_snaps_to_lines_and_replaces_them_as_it_goes() {
-        let dir = crate::TempDir::new("replace");
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let info = VodInfo {
-            platform: "youtube".into(),
-            platform_id: "x".into(),
-            url: "u".into(),
-            title: "t".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(60.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let (vod, _) = db.add_vod(&info).unwrap();
-        let old =
-            [line("old a", 0.0, 5.0), line("old b", 8.0, 12.0), line("old c", 20.0, 25.0), line("old d", 40.0, 45.0)];
-        db.insert_segments(vod.id, &old).unwrap();
-        let whole = db.request(vod.id, 0.0, None).unwrap().id;
-        db.set_stretch_model(whole, Some(crate::model::CPU_MODEL.id)).unwrap();
-        db.finish_stretch(whole).unwrap();
-
-        // 10-22 cuts through "old b" and "old c": it's 8-25.
-        let ask = db.request(vod.id, 10.0, Some(22.0)).unwrap().id;
-        let snapped = db.snap_stretch(ask).unwrap();
-        assert_eq!((snapped.start, snapped.end), (8.0, Some(25.0)));
-        db.set_stretch_model(ask, Some(crate::model::CPU_MODEL.id)).unwrap();
-        // One batch to 16 s, a line and two words held back; then it's stopped.
-        let first = batch(16.0, &[("New", 9.0), ("first", 9.3), ("line.", 9.6), ("And", 14.0), ("more", 14.5)]);
-        let spec = fake_worker(&dir, &[first], 30);
-        // Stopped once that batch is in, not after a fixed wait: a script just
-        // written may take most of a second to start on macOS.
-        let cancel = AtomicBool::new(false);
-        let audio = Audio { path: "audio".into(), offset: 0.0 };
-        let stopped = run_worker(&mut db, &vod, ask, &spec, Path::new("ffmpeg"), &audio, &cancel, &mut |_, done| {
-            if done > 0.0 {
-                cancel.store(true, Ordering::Relaxed);
-            }
-        });
-        assert!(stopped.is_err());
-        let args = fs::read_to_string(dir.join("args")).unwrap();
-        assert!(args.contains("--exit-on-stdin-close"), "{args}");
-        assert_eq!(
-            args.trim().split(' ').skip(9).collect::<Vec<_>>(),
-            ["--start", "8.000", "--end", "25.000", "audio"]
-        );
-        // "old b" went with the first batch; "old c", beyond it, stays; the
-        // words held back are written at the stop.
-        assert_eq!(texts(&db, vod.id), ["old a", "New first line.", "And more", "old c", "old d"]);
-        assert_eq!(db.stretch(ask).unwrap().unwrap().reached, Some(16.0));
-        // Ended there: done to 16 s, one with the rest by the same model.
-        db.end_request(ask).unwrap();
-        let done: Vec<_> = db.stretches(vod.id).unwrap().into_iter().map(|s| (s.start, s.end, s.status)).collect();
-        assert_eq!(done, [(0.0, None, Status::Done)]);
-
-        // Again, to the end of it: what it wrote before is replaced too.
-        let again = db.request(vod.id, 8.0, Some(25.0)).unwrap().id;
-        db.snap_stretch(again).unwrap();
-        let spec = fake_worker(&dir, &[batch(25.0, &[("Said", 10.0), ("over", 10.5), ("again.", 11.0)])], 0);
-        let no = AtomicBool::new(false);
-        let replaced =
-            run_worker(&mut db, &vod, again, &spec, Path::new("ffmpeg"), &audio, &no, &mut |_, _| {}).unwrap();
-        assert_eq!(replaced, 3);
-        assert_eq!(texts(&db, vod.id), ["old a", "Said over again.", "old d"]);
-    }
-
-    /// Words held back for the next line, then a batch with none (silence):
-    /// the old lines there went with it, so a run that fails then (the GPU
-    /// running out, say, before the processor takes over) carries on from
-    /// the held words, not past them, or they'd never be written.
-    #[test]
-    fn a_failed_run_resumes_from_the_words_it_held_back() {
-        let dir = crate::TempDir::new("held-back");
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let info = VodInfo {
-            platform: "youtube".into(),
-            platform_id: "x".into(),
-            url: "u".into(),
-            title: "t".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(60.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let (vod, _) = db.add_vod(&info).unwrap();
-        db.insert_segments(vod.id, &[line("old a", 0.0, 5.0), line("old b", 15.0, 17.0)]).unwrap();
-        let ask = db.request(vod.id, 0.0, None).unwrap().id;
-        db.set_stretch_model(ask, Some(crate::model::CPU_MODEL.id)).unwrap();
-        let program = dir.join("failing-worker.sh");
-        let script = format!(
-            "#!/bin/sh\necho '{}'\necho '{}'\necho 'out of memory' >&2\nexit 1\n",
-            batch(20.0, &[("A", 2.0), ("line.", 2.5), ("Held", 15.0), ("back", 15.5)]),
-            batch(30.0, &[])
-        );
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        let spec = WorkerSpec { program, ..fake_worker(&dir, &[], 0) };
-        let audio = Audio { path: "audio".into(), offset: 0.0 };
-        let no = AtomicBool::new(false);
-        assert!(run_worker(&mut db, &vod, ask, &spec, Path::new("ffmpeg"), &audio, &no, &mut |_, _| {}).is_err());
-        assert_eq!(texts(&db, vod.id), ["A line."], "\"old b\" went with the first batch");
-        assert_eq!(db.stretch(ask).unwrap().unwrap().reached, Some(15.0), "from the words held back");
-    }
-
-    /// A section's words are in its own time, from 0: they're moved to the
-    /// VOD's, and the worker is asked for the stretch in the section's.
-    #[test]
-    fn a_sections_lines_are_in_the_vods_time() {
-        let dir = crate::TempDir::new("section-offset");
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let info = VodInfo {
-            platform: "twitch".into(),
-            platform_id: "x".into(),
-            url: "u".into(),
-            title: "t".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(600.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let (vod, _) = db.add_vod(&info).unwrap();
-        let ask = db.request(vod.id, 100.0, Some(130.0)).unwrap().id;
-        let spec = fake_worker(&dir, &[batch(30.0, &[("Hello", 1.0), ("there", 2.0), ("friend.", 3.0)])], 0);
-        let audio = Audio { path: "section.mka".into(), offset: 100.0 };
-        let mut seen = Vec::new();
-        let no = AtomicBool::new(false);
-        run_worker(&mut db, &vod, ask, &spec, Path::new("ffmpeg"), &audio, &no, &mut |_, p| seen.push(p)).unwrap();
-        let args = fs::read_to_string(dir.join("args")).unwrap();
-        assert!(args.contains("--start 0.000 --end 30.000 section.mka"), "{args}");
-        let segments = db.segments(vod.id).unwrap();
-        assert_eq!((segments[0].start, segments[0].words[2].start), (101.0, 103.0));
-        assert_eq!(seen, [0.0, 1.0], "progress within the stretch");
-    }
-}
+#[cfg(test)]
+mod worker;

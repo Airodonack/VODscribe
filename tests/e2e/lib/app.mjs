@@ -21,14 +21,29 @@ import { heightFor } from "./screen.mjs";
 
 export const MINUTE = 60_000;
 
+/**
+ * How long what the app saves gets to be in its file: the disk is told to
+ * write it out first, which takes over 10 s with other jobs writing.
+ */
+export const SAVED = MINUTE;
+
 /** How long a click waits for what it clicks to be on the page. */
 export const CLICK_WAIT = 10_000;
 
 /**
+ * Thrown by a wait's check (`until`) when what it waits for can't come any
+ * more: the clip failed, the wrong one went first. The wait fails with it at
+ * once. Any other error a check throws only says what it saw, and is waited
+ * past, as a command that failed once is.
+ */
+export class Failed extends Error {}
+
+/**
  * Polls `check` until it returns something truthy, or fails after `timeout`
  * saying `what`; every half second, or `every` ms (a timed step's wait, for
- * a time not rounded up to the poll). A page gone for good (the driver's
- * SessionLost) fails it at once, with what it last saw.
+ * a time not rounded up to the poll). A check that throws `Failed` fails it
+ * at once, and so does a page gone for good (the driver's SessionLost), with
+ * what it last saw.
  */
 export async function until(what, check, timeout, { every = 500 } = {}) {
   const start = Date.now();
@@ -41,6 +56,7 @@ export async function until(what, check, timeout, { every = 500 } = {}) {
       last = await check();
       if (last) return last;
     } catch (e) {
+      if (e instanceof Failed) throw new Failed(`gave up waiting for ${what}: ${e.message}`);
       if (e instanceof SessionLost)
         throw new Error(`gave up waiting for ${what}: ${e.message} (last before: ${JSON.stringify(last)})`);
       last = e.message;
@@ -69,6 +85,11 @@ let watch = null;
 export function watchWith(check) {
   watch = check;
 }
+
+/** How long the time shown must stay for `standsAt` (ms): well past the
+ *  250 ms a paused seek's new time shows for once the seek has settled,
+ *  whatever frame is on screen (playerReading.svelte.ts `SETTLING`). */
+const STANDS = 1500;
 
 /** How often a timed step's wait looks (ms). */
 export const TIMED_POLL = 50;
@@ -157,29 +178,33 @@ export class App {
 
   /**
    * Finds what `find` (a function body: the element or null) gives, waiting
-   * up to CLICK_WAIT for it in the page, then does `act` (a function body
-   * with `el`) to it. A step a moment early (the page still drawing what the
-   * last one did) waits rather than fails; one that never comes fails
-   * saying what the page was at (the dump, without its text, in the log).
+   * up to CLICK_WAIT for it in the page, and enabled, then does `act` (a
+   * function body with `el`) to it. A step a moment early (the page still
+   * drawing what the last one did) waits rather than fails; one that never
+   * comes fails saying what the page was at (the dump, without its text, in
+   * the log). A click on a button that's disabled does nothing and says
+   * nothing: an edit's Clip is, till its pieces are read.
    */
   async onElement(what, find, act, ...args) {
-    const done = await this.js(
+    const missing = await this.js(
       `const find = () => { ${find} };
        const end = performance.now() + arguments[0];
+       const disabled = (el) => !!el.closest(":disabled");
        let el;
-       while (!(el = find()) && performance.now() < end) await new Promise((r) => setTimeout(r, 50));
-       if (!el) return false;
+       while ((!(el = find()) || disabled(el)) && performance.now() < end) await new Promise((r) => setTimeout(r, 50));
+       if (!el || disabled(el)) return el ? "disabled" : "gone";
        ${act}
-       return true;`,
+       return null;`,
       CLICK_WAIT,
       ...args,
     );
-    if (done) return;
-    await this.logPage(`no ${what} after ${CLICK_WAIT / 1000} s`);
-    throw new Error(`no ${what} on the page after ${CLICK_WAIT / 1000} s`);
+    if (!missing) return;
+    const why = missing === "disabled" ? `${what} still disabled` : `no ${what} on the page`;
+    await this.logPage(`${why} after ${CLICK_WAIT / 1000} s`);
+    throw new Error(`${why} after ${CLICK_WAIT / 1000} s`);
   }
 
-  /** Clicks `selector`, once it's on the page (onElement). */
+  /** Clicks `selector`, once it's on the page and enabled (onElement). */
   click(selector) {
     return this.onElement(selector, `return document.querySelector(arguments[1])`, `el.click();`, selector);
   }
@@ -307,7 +332,7 @@ export class App {
     if (item) await this.clickText(item);
   }
 
-  /** Clicks the button whose text is `text`, once it's on the page (onElement). */
+  /** Clicks the button whose text is `text`, once it's on the page and enabled (onElement). */
   clickText(text) {
     return this.onElement(
       `button ${text}`,
@@ -369,13 +394,13 @@ export class App {
   /** Presses `key` (a KeyboardEvent key), with Shift if `shift`, and with
    *  `cmd` the command modifier of the computer the app runs on: ⌘ on a Mac,
    *  Ctrl elsewhere (the app's undo is ⌘Z there, not Ctrl+Z), as the window
-   *  gets it. */
+   *  gets it: cancelable, so that what takes it keeps it from the rest. */
   async key(key, { shift = false, cmd = false } = {}) {
     await this.focused();
     return this.js(
       `const mac = arguments[2] && /Mac/.test(navigator.platform);
        document.body.dispatchEvent(new KeyboardEvent("keydown",
-         { key: arguments[0], shiftKey: arguments[1], ctrlKey: arguments[2] && !mac, metaKey: mac, bubbles: true }))`,
+         { key: arguments[0], shiftKey: arguments[1], ctrlKey: arguments[2] && !mac, metaKey: mac, bubbles: true, cancelable: true }))`,
       key,
       shift,
       cmd,
@@ -476,7 +501,8 @@ export class App {
       // the transcript together: on a short screen (CI's hosted Mac) short
       // mode stays off, unless a scenario asks for it (shortMode()).
       dispatchEvent(new CustomEvent("vodscribe-e2e-short", { detail: false }));
-      // The page's errors, for a failure's diagnosis (run.mjs).
+      // The page's errors from here on, for a failure's diagnosis (run.mjs) and pageErrors().
+      window.__e2e.listens = Math.round(performance.now());
       const error = console.error.bind(console);
       console.error = (...args) => {
         window.__e2e.console.push(args.map(String).join(" ").slice(0, 300));
@@ -606,6 +632,17 @@ export class App {
   }
 
   /**
+   * What the page has logged as an error since the harness began to listen,
+   * and `from`, how long after its start that was, ms: an error as its first
+   * calls were answered can be earlier, and isn't here.
+   */
+  async pageErrors() {
+    const heard = await this.js(`return window.__e2e && { logged: window.__e2e.console, from: window.__e2e.listens }`);
+    if (!heard) throw new Failed("nobody listens for the page's errors: it was loaded again behind the harness");
+    return heard;
+  }
+
+  /**
    * Gets to the library: through first-run setup if the app asks for it
    * (the tools and the speech model, about 1 GB unless they're there).
    */
@@ -632,7 +669,10 @@ export class App {
     if (screen === "setup") {
       await this.clickText("Download");
       this.log("setup downloading");
-      await until("setup to finish", library, 30 * MINUTE);
+      // (A download that fails says why, and waits for Download again.)
+      const failed = () => this.js(`return document.querySelector(".error-text")?.textContent.trim()`);
+      const end = await until("setup to finish", async () => ((await library()) ? {} : failed()), 30 * MINUTE);
+      if (typeof end === "string") throw new Error(`setup failed: ${end}`);
     }
     return screen;
   }
@@ -653,31 +693,78 @@ export class App {
       return text.split(":").reduce((total, part) => total * 60 + Number(part), 0);`);
   }
 
+  /** Whether the app's own player is still to show the last seek's picture
+   *  (its status's `settling`, api.ts; false where it isn't open), as it
+   *  answers the speed it has already (1). */
+  settling() {
+    return this.invoke("player_set_speed", { speed: 1 }).then(
+      (status) => !!status?.settling,
+      () => false,
+    );
+  }
+
+  /**
+   * Waits, paused, until the time shown is `seconds` and stays there with
+   * its picture. Just after a seek the page shows the time asked for before
+   * the player has a frame there, and goes back if none comes: seen only
+   * once, or with the picture still to come, it may be that.
+   */
+  async standsAt(seconds) {
+    let since = null;
+    await until(
+      `the time to stand at ${seconds} s`,
+      async () => {
+        const shown = await this.shownTime();
+        if (shown !== seconds) {
+          const stood = since === null ? "" : `, after ${Date.now() - since} ms at ${seconds} s`;
+          since = null;
+          throw new Error(`at ${shown} s${stood}`);
+        }
+        if (await this.settling()) {
+          since = null;
+          throw new Error(`at ${shown} s, the picture there still to come`);
+        }
+        since ??= Date.now();
+        return Date.now() - since >= STANDS;
+      },
+      30_000,
+      { every: 100 },
+    );
+  }
+
   /**
    * Checks the time by the play button is the frame the app's own player
    * shows: by frame, the number of the frame it says is on screen, at its
-   * frame rate; with no picture (sound alone), its time. Exactly, paused; within `slack` seconds of frames, playing
-   * (the two are read a moment apart). The time shown as a clock is switched to frames to
-   * read, and back. Returns what it saw.
+   * frame rate; with no picture (sound alone), its time. Exactly, paused.
+   * Playing, the picture moves on while the time is read (a busy page can
+   * take a few frames to draw it after the click), so the player is asked
+   * before and after the reading, and the time shown may be any frame
+   * between, or `slack` seconds of frames either side. The time shown as a
+   * clock is switched to frames to read, and back. Returns what it saw.
    */
   async timeIsPicture(label, { playing = false, slack = 0.1 } = {}) {
-    const { text, status } = await this.js(`
-      const status = await window.__TAURI_INTERNALS__.invoke("player_set_speed", { speed: 1 });
+    const { text, before, after } = await this.js(`
+      const status = () => window.__TAURI_INTERNALS__.invoke("player_set_speed", { speed: 1 });
+      const before = await status();
       const button = document.querySelector(".bar button.time");
       const byFrame = !!button.querySelector(".stack");
       const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       if (!byFrame) { button.click(); await frames(); }
       const text = button.querySelector(".now:not(.clock) > span:not(.widest)")?.textContent ?? "";
+      const after = await status();
       if (!byFrame) { button.click(); await frames(); }
-      return { text, status };`);
-    if (!status) throw new Error(`${label}: the app's player isn't open`);
-    const fps = status.fps ?? 30;
-    const at = status.shown ?? status.time;
-    const want = Math.floor(at * fps + 1e-3);
+      return { text, before, after };`);
+    if (!before || !after) throw new Error(`${label}: the app's player isn't open`);
+    const fps = before.fps ?? 30;
+    const at = (s) => s.shown ?? s.time;
+    const [from, to] = [before, after].map((s) => Math.floor(at(s) * fps + 1e-3));
     const got = Number(text);
-    const what = status.shown === null ? "no picture: the time is" : "the picture is";
-    const seen = `${label}: the time shows frame ${text}, ${what} frame ${want} (${at.toFixed(3)} s at ${fps} fps)`;
-    if (!Number.isInteger(got) || Math.abs(got - want) > (playing ? Math.ceil(slack * fps) : 0)) throw new Error(seen);
+    const what = before.shown === null ? "no picture: the time is" : "the picture is";
+    const frames = from === to ? `frame ${from}` : `frames ${from} to ${to}`;
+    const seen = `${label}: the time shows frame ${text}, ${what} ${frames} (${at(before).toFixed(3)} s at ${fps} fps)`;
+    const off = playing ? Math.ceil(slack * fps) : 0;
+    if (!Number.isInteger(got) || got < Math.min(from, to) - off || got > Math.max(from, to) + off)
+      throw new Error(seen);
     return seen;
   }
 
@@ -699,7 +786,7 @@ export class App {
         const error = await this.js(
           `return [...document.querySelectorAll(".error-text")].map((e) => e.textContent).join(" ")`,
         );
-        if (isUnplayable(error)) throw new Error(error);
+        if (isUnplayable(error)) throw new Failed(error);
         const now = await this.shownTime();
         return now >= from + 2 && now;
       },
@@ -721,8 +808,8 @@ export class App {
   /**
    * Opens VOD `id` from the library, paused near its start: played (the
    * web view's player is made on the first play; the app's own opens with
-   * a file), paused once it plays. Not from a
-   * search hit: WebKitGTK stalls an mp3 started in its last second (TODO.md).
+   * a file), paused once it plays. Not from a search hit: WebKitGTK stalls
+   * an mp3 started in its last second (a known issue).
    */
   async openPaused(id) {
     await this.openVod(id);
@@ -781,7 +868,7 @@ export class App {
         if (marks.length === 2) return marks;
         throw new Error(`cuts at ${JSON.stringify(marks.map((m) => m.start))}`);
       },
-      10_000,
+      SAVED,
     );
     const at = marks.map((m) => m.start).sort((a, b) => a - b);
     if (Math.abs(at[0] - 1) > 0.05 || Math.abs(at[1] - 3) > 0.05) throw new Error(`cuts at ${at}, not 1 and 3`);
@@ -793,7 +880,7 @@ export class App {
         "the clip's file",
         async () => {
           const [c] = await this.invoke("list_clips", { vodId });
-          if (c?.status === "error") throw new Error(`the clip failed: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`the clip failed: ${c.error}`);
           return c?.status === "ready" && c;
         },
         MINUTE,
@@ -835,7 +922,7 @@ export class App {
         "the transcription",
         async () => {
           const v = (await this.invoke("list_vods")).find((v) => v.id === id);
-          if (v.status === "error") throw new Error(`transcription failed: ${v.error}`);
+          if (v.status === "error") throw new Failed(`transcription failed: ${v.error}`);
           return v.status === "done" && v;
         },
         15 * MINUTE,

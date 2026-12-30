@@ -1,5 +1,5 @@
 // A site's VOD in its own player, left as it is (a release: no embed-takeover;
-// site-embed.mjs is the other way): the owner's test VOD on Twitch (or
+// site-embed.mjs is the other way): our test VOD on Twitch (or
 // YouTube, with E2E_SITE=youtube), played, jumped, paused and resumed from
 // the app's controls. Nothing of the app's runs in their frame, the app's own
 // player stays shut, and the time under the player follows theirs. The bar's
@@ -14,7 +14,7 @@
 
 import path from "node:path";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { makeSiteVod } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
@@ -97,7 +97,7 @@ const keptAt = (app, value) =>
       if (kept === value) return true;
       throw new Error(`the volume kept is ${JSON.stringify(kept)}`);
     },
-    10_000,
+    SAVED,
   );
 
 export default {

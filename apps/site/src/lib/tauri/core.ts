@@ -5,8 +5,8 @@
 import * as backend from "./backend";
 import { storedId } from "./annotated";
 import { annotated } from "./annotations";
-import type { SearchFilter } from "desktop/lib/api.ts";
-import { changed } from "desktop/lib/markSources.ts";
+import type { Mark as PageMark, SearchFilter } from "desktop/lib/api.ts";
+import { changed, movedTo } from "desktop/lib/markSources.ts";
 import { cardId } from "desktop/lib/annotations.ts";
 
 type Args = Record<string, unknown>;
@@ -48,10 +48,13 @@ let lastMark = 0;
 // annotations makes them in the app (list_marks): there from the first time
 // they're asked for, and changed for this visit only, as the visitor's own are.
 const seeded = new Set<number>();
+/** The open VOD's, as its file has them. */
+let inFile: Mark[] = [];
 function seedMarks(vodId: number) {
   const open = annotated();
   if (open?.vod.id !== vodId || seeded.has(vodId)) return;
   seeded.add(vodId);
+  const before = marks.length;
   const from = { vod_id: vodId, source: "annotations" };
   for (const c of open.chapters)
     marks.push({ ...from, id: ++lastMark, kind: "chapter", start: c.start, text: c.title, icon: c.icon ?? null });
@@ -68,6 +71,14 @@ function seedMarks(vodId: number) {
       // As the app's import keeps it: names trimmed, blanks left out, none at all left out.
       ...(h.cast?.some((n) => n.trim()) ? { cast: h.cast.map((n) => n.trim()).filter(Boolean) } : {}),
     });
+  inFile = marks.slice(before).map((m) => ({ ...m }));
+}
+
+/** The chapters and highlights the file of VOD `vodId`, the one open, came with, whatever the visitor
+ *  moves, renames or adds after: what its review judges (review.svelte.ts). */
+export function marksInFile(vodId: number): PageMark[] {
+  seedMarks(vodId);
+  return inFile.filter((m) => m.vod_id === vodId) as PageMark[];
 }
 
 const commands: Record<string, (args: Args) => unknown> = {
@@ -96,6 +107,9 @@ const commands: Record<string, (args: Args) => unknown> = {
   transcript_stretches: ({ vodId }) => backend.transcriptStretches(vodId as number),
   thumbnail: async ({ name }) => (await fetch(`/demo/thumbs/${encodeURIComponent(name as string)}`)).arrayBuffer(),
   get_settings: () => ({ device: "cpu" }),
+  settings_set_aside: () => null,
+  not_started: () => [],
+  erase_outcome: () => null,
   // The page's small choices (the app keeps them in its data folder: crates/core
   // choices.rs), in this browser's storage, as the page kept them before.
   kept_choices: () => {
@@ -119,6 +133,7 @@ const commands: Record<string, (args: Args) => unknown> = {
     }
   },
   self_updatable: () => true,
+  updates_from: () => null,
   chat_overview: ({ vodId, duration, bins }) =>
     backend.chatOverview(vodId as number, duration as number, bins as number),
   chat_windows: ({ vodId, ranges, cap }) =>
@@ -129,12 +144,17 @@ const commands: Record<string, (args: Args) => unknown> = {
   chat_matches: ({ vodId, terms }) => backend.chatMatches(vodId as number, terms as string[][]),
   // The layers a new library starts with (crates/core layers.rs `defaults`), changed for this visit only.
   get_timeline: () => timeline,
+  layers_set_aside: () => null,
   set_timeline: ({ timeline: next }) => void (timeline = next as typeof timeline),
   // Clips are made in the app only; marks on the timeline last this visit.
   list_clips: () => [],
+  forget_gone_clips: () => {},
+  // The transcript is beside the player here: no captions over it.
+  captions: () => [],
   list_marks: ({ vodId }) => {
     seedMarks(vodId as number);
-    return marks.filter((m) => m.vod_id === vodId);
+    // In time order, as the app gives them.
+    return marks.filter((m) => m.vod_id === vodId).sort((a, b) => a.start - b.start || a.id - b.id);
   },
   // The cast's pictures come from the app's own server, unless the build names another.
   avatar_base: () => __AVATAR_BASE__,
@@ -166,7 +186,7 @@ const commands: Record<string, (args: Args) => unknown> = {
   // An imported mark changed is the visitor's, as the app keeps it (crates/core db.rs `move_mark`).
   move_mark: ({ id, time }) => {
     const mark = marks.find((m) => m.id === id);
-    if (mark) Object.assign(mark, changed(mark, { start: time as number }));
+    if (mark) Object.assign(mark, movedTo(mark, time as number));
   },
   set_mark_text: ({ id, text }) => {
     const mark = marks.find((m) => m.id === id);

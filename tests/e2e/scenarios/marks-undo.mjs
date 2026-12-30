@@ -6,7 +6,7 @@
 // be redone. Enter on a selected highlight reopens its note. Last, a cut undone at once:
 // the arrow keys seek again.
 
-import { until } from "../lib/app.mjs";
+import { SAVED, until } from "../lib/app.mjs";
 
 export default {
   name: "marks-undo",
@@ -21,7 +21,8 @@ export default {
     await app.toLibrary();
     const vod = await app.addAndTranscribe(fixtures.landed);
     // Played from a search hit (undo there is what 8867f3d fixed), on the
-    // first word: one in the file's last second stalls WebKitGTK (TODO.md).
+    // first word: one in the file's last second stalls WebKitGTK (a known
+    // issue).
     await app.playFromSearch("Swift");
     await until(
       "it to play",
@@ -83,7 +84,7 @@ export default {
         if (h?.text === "Tranquility Base" && c?.text === "The landing") return { h, c };
         throw new Error(`marks: ${JSON.stringify(all.map((m) => [m.kind, m.start, m.text]))}`);
       },
-      10_000,
+      SAVED,
     );
     if (Math.abs(made.h.start - 1) > 0.05 || Math.abs(made.c.start - 3) > 0.05)
       throw new Error(`the highlight is at ${made.h.start} and the chapter at ${made.c.start}, not 1 and 3`);
@@ -97,7 +98,7 @@ export default {
 
     // The chapter is the selected mark (just made): Delete removes it.
     await app.key("Delete");
-    await until("the chapter gone", async () => !(await marks()).some((m) => m.kind === "chapter"), 10_000);
+    await until("the chapter gone", async () => !(await marks()).some((m) => m.kind === "chapter"), SAVED);
     const toast = () => app.js(`return document.querySelector(".toast .message")?.textContent.trim() ?? ""`);
     await app.key("z", { cmd: true });
     await until(
@@ -106,11 +107,11 @@ export default {
         if ((await marks()).some((m) => m.kind === "chapter")) return true;
         throw new Error(`the toast says "${await toast()}"`);
       },
-      10_000,
+      SAVED,
     );
     const undone = await until("the toast", async () => (await toast()).startsWith("Undone") && toast(), 10_000);
     await app.key("z", { cmd: true, shift: true });
-    await until("the chapter gone again", async () => !(await marks()).some((m) => m.kind === "chapter"), 10_000);
+    await until("the chapter gone again", async () => !(await marks()).some((m) => m.kind === "chapter"), SAVED);
     const redone = await until("the toast", async () => (await toast()).startsWith("Redone") && toast(), 10_000);
     log(`${undone}; ${redone}`);
     if ((await marks()).find((m) => m.kind === "highlight")?.text !== "Tranquility Base")
@@ -122,7 +123,7 @@ export default {
     const box = `[role=dialog][aria-label="Chapter title"] input`;
     await until("the chapter box", () => app.js(`return !!document.querySelector(arguments[0])`, box), 10_000);
     await app.js(
-      `document.querySelector(arguments[0]).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`,
+      `document.querySelector(arguments[0]).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`,
       box,
     );
     await until("the box to close", () => app.js(`return !document.querySelector(arguments[0])`, box), 10_000);
@@ -133,7 +134,7 @@ export default {
         if (!left.length) return true;
         throw new Error(`chapters: ${JSON.stringify(left.map((m) => [m.start, m.text]))}`);
       },
-      10_000,
+      SAVED,
     );
     await app.key("z", { cmd: true });
     const back = await until(
@@ -143,7 +144,7 @@ export default {
         if (left.length === 1 && left[0].text === "The landing") return left[0];
         throw new Error(`chapters: ${JSON.stringify(left.map((m) => [m.start, m.text]))}; "${await toast()}"`);
       },
-      10_000,
+      SAVED,
     );
     if (Math.abs(back.start - 3) > 0.05) throw new Error(`the chapter came back at ${back.start}, not 3`);
     log("a chapter cancelled with Escape: gone, and Ctrl+Z undid the change before it");
@@ -161,24 +162,24 @@ export default {
         if (left.length === 1) return true;
         throw new Error(`chapters: ${JSON.stringify(left.map((m) => [m.start, m.text]))}`);
       },
-      10_000,
+      SAVED,
     );
     // What Ctrl+Z undid can still be redone: the chapters taken back with
     // Escape left the redo as it was.
     const chapters = async () => (await marks()).filter((m) => m.kind === "chapter").length;
     await app.key("z", { cmd: true, shift: true });
-    await until("the chapter deleted again (redo)", async () => (await chapters()) === 0, 10_000);
+    await until("the chapter deleted again (redo)", async () => (await chapters()) === 0, SAVED);
     await app.key("z", { cmd: true });
-    await until("the chapter back again", async () => (await chapters()) === 1, 10_000);
+    await until("the chapter back again", async () => (await chapters()) === 1, SAVED);
     log("redo still there after chapters taken back with Escape");
 
     // A cut (B, selected as it's made) undone: the arrows seek again, rather
     // than moving a cut that isn't there.
     const at = await app.shownTime();
     await app.key("b");
-    await until("the cut", async () => (await marks()).some((m) => m.kind === "cut"), 10_000);
+    await until("the cut", async () => (await marks()).some((m) => m.kind === "cut"), SAVED);
     await app.key("z", { cmd: true });
-    await until("the cut undone", async () => !(await marks()).some((m) => m.kind === "cut"), 10_000);
+    await until("the cut undone", async () => !(await marks()).some((m) => m.kind === "cut"), SAVED);
     await app.key("ArrowRight", { shift: true });
     await until(
       `the player at ${at + 1} s (the arrow seeking)`,

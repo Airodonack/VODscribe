@@ -56,47 +56,66 @@ jobs:
       # The version being worked on has a CHANGELOG.md entry, and the parsing works.
       - run: python3 -I scripts/release.py --check
       - run: python3 -I scripts/test_release.py
+      # The unreleased changelog entry's shape: short headlines, fixes last under "- Fixes:".
+      - run: python3 -I scripts/changelog-check.py
+      - run: python3 -I scripts/test_changelog_check.py
+      # Comments cite no private plan, no owner, and no code by line number.
+      - run: python3 -I scripts/citations-check.py
+      - run: python3 -I scripts/test_citations_check.py
+      # The demo's tokenizer table is the app's: scripts/unicode61.py writes both.
+      - run: python3 -I scripts/unicode61.py --check
 
       - run: pnpm install --frozen-lockfile
       # The workflow files parse as workflows (after pnpm install: the checker needs the yaml package; a dropped indent ran no Checks job at all once).
       - run: node scripts/check-workflows.mjs
+      # The Arch package's files against each other, the changelog and the app.
+      - run: node scripts/check-linux-packages.mjs
+      - run: node --test scripts/check-linux-packages.test.mjs
+      # (makepkg reads a PKGBUILD's variables, and gives it srcdir and pkgdir.)
+      - run: shellcheck --shell=bash --exclude=SC2034,SC2154 packaging/aur/PKGBUILD
       - run: pnpm lint
       - run: pnpm check
       # Our copy of Tauri's installer template still matches the CLI in use.
       - run: python3 -I scripts/check-nsis-template.py
       # The demo's search against the cases the Rust search is tested with, and a VOD page's files.
       - run: node --test apps/site/src/lib/tauri/search.test.mjs apps/site/src/lib/tauri/query.test.mjs apps/site/src/lib/tauri/annotated.test.mjs apps/site/src/lib/changelog.test.mjs apps/site/src/lib/verdicts.test.mjs
-      - run: node --test apps/desktop/src/lib/events.test.mjs apps/desktop/src/lib/rows.test.mjs apps/desktop/src/lib/stretches.test.mjs apps/desktop/src/lib/follow.test.mjs apps/desktop/src/lib/transcriptGroups.test.mjs apps/desktop/src/lib/chatParts.test.mjs apps/desktop/src/lib/theme.test.mjs apps/desktop/src/lib/modules.test.mjs apps/desktop/src/lib/media.test.mjs apps/desktop/src/lib/scrubFrame.test.mjs apps/desktop/src/lib/platform.test.mjs apps/desktop/colorMix.test.mjs apps/desktop/src/lib/playerClock.test.mjs apps/desktop/src/lib/ownStatus.test.mjs apps/desktop/src/lib/settle.test.mjs apps/desktop/src/lib/mediaSeek.test.mjs apps/desktop/src/lib/playerKeys.test.mjs apps/desktop/src/lib/keymap.test.mjs apps/desktop/src/lib/queryChips.test.mjs apps/desktop/src-tauri/src/embed_shim.test.mjs apps/desktop/src/lib/nativeDriver.test.mjs apps/desktop/src/lib/annotated.test.mjs apps/desktop/src/lib/castNames.test.mjs apps/desktop/src/lib/annotationRows.test.mjs apps/desktop/src/lib/markSources.test.mjs apps/desktop/src/lib/pinned.test.mjs apps/desktop/src/lib/povs.test.mjs apps/desktop/src/lib/streamers.test.mjs apps/desktop/src/lib/pick.test.mjs apps/desktop/src/lib/insideDrag.test.mjs apps/desktop/src/lib/kept.test.mjs apps/desktop/src/lib/resting.test.mjs apps/desktop/src/lib/pressToDrag.test.mjs apps/desktop/src/lib/latest.test.mjs apps/desktop/src/lib/fanout.test.mjs apps/desktop/src/lib/dragout.test.mjs apps/desktop/src/lib/textWrap.test.mjs apps/desktop/src/lib/jobs.test.mjs apps/desktop/src/lib/cuts.test.mjs apps/desktop/src/lib/undo.test.mjs apps/desktop/src/lib/where.test.mjs apps/desktop/src/lib/clipboardText.test.mjs apps/desktop/src/lib/drivePlayer.test.mjs apps/desktop/src/lib/copyPaste.test.mjs apps/desktop/src/lib/selection.test.mjs apps/desktop/src/lib/textFocus.test.mjs apps/desktop/src/lib/asks.test.mjs apps/desktop/src/lib/swallowClick.test.mjs apps/desktop/src/lib/heldMute.test.mjs apps/desktop/src/lib/startWatch.test.mjs apps/desktop/src/lib/edits.test.mjs apps/desktop/src/lib/clips.test.mjs apps/desktop/src/lib/videos.test.mjs apps/desktop/src/lib/codecs.test.mjs apps/desktop/src/lib/resolveDrop.test.mjs apps/desktop/src/lib/LibraryProblem.test.mjs
+      - run: node --test apps/desktop/src/lib/events.test.mjs apps/desktop/src/lib/reorderGlide.test.mjs apps/desktop/src/lib/nav.test.mjs apps/desktop/src/lib/adder.test.mjs apps/desktop/src/lib/layers.test.mjs apps/desktop/src/lib/rows.test.mjs apps/desktop/src/lib/results.test.mjs apps/desktop/src/lib/stretches.test.mjs apps/desktop/src/lib/follow.test.mjs apps/desktop/src/lib/glide.test.mjs apps/desktop/src/lib/Transcript.test.mjs apps/desktop/src/lib/transcriptGroups.test.mjs apps/desktop/src/lib/transcriptSpeakers.test.mjs apps/desktop/src/lib/TranscriptHead.test.mjs apps/desktop/src/lib/accounts.test.mjs apps/desktop/src/lib/transcriptReads.test.mjs apps/desktop/src/lib/chatParts.test.mjs apps/desktop/src/lib/theme.test.mjs apps/desktop/src/lib/pixelRatio.test.mjs apps/desktop/src/lib/modules.test.mjs apps/desktop/src/lib/media.test.mjs apps/desktop/src/lib/scrubFrame.test.mjs apps/desktop/src/lib/platform.test.mjs apps/desktop/colorMix.test.mjs apps/desktop/src/lib/playerClock.test.mjs apps/desktop/src/lib/ownStatus.test.mjs apps/desktop/src/lib/settle.test.mjs apps/desktop/src/lib/mediaSeek.test.mjs apps/desktop/src/lib/playerKeys.test.mjs apps/desktop/src/lib/playerPrefs.test.mjs apps/desktop/src/lib/keymap.test.mjs apps/desktop/src/lib/queryChips.test.mjs apps/desktop/src-tauri/src/embed_shim.test.mjs apps/desktop/src/lib/nativeDriver.test.mjs apps/desktop/src/lib/annotated.test.mjs apps/desktop/src/lib/castNames.test.mjs apps/desktop/src/lib/annotationRows.test.mjs apps/desktop/src/lib/markSources.test.mjs apps/desktop/src/lib/pinned.test.mjs apps/desktop/src/lib/tabToView.test.mjs apps/desktop/src/lib/overPage.test.mjs apps/desktop/src/lib/toasts.test.mjs apps/desktop/src/lib/povs.test.mjs apps/desktop/src/lib/streamers.test.mjs apps/desktop/src/lib/annotations.test.mjs apps/desktop/src/lib/pick.test.mjs apps/desktop/src/lib/insideDrag.test.mjs apps/desktop/src/lib/kept.test.mjs apps/desktop/src/lib/resting.test.mjs apps/desktop/src/lib/pressToDrag.test.mjs apps/desktop/src/lib/latest.test.mjs apps/desktop/src/lib/captions.test.mjs apps/desktop/src/lib/fanout.test.mjs apps/desktop/src/lib/dragout.test.mjs apps/desktop/src/lib/textWrap.test.mjs apps/desktop/src/lib/jobs.test.mjs apps/desktop/src/lib/cuts.test.mjs apps/desktop/src/lib/undo.test.mjs apps/desktop/src/lib/changes.test.mjs apps/desktop/src/lib/onScreen.test.mjs apps/desktop/src/lib/where.test.mjs apps/desktop/src/lib/clipboardText.test.mjs apps/desktop/src/lib/drivePlayer.test.mjs apps/desktop/src/lib/copyPaste.test.mjs apps/desktop/src/lib/selection.test.mjs apps/desktop/src/lib/bulk.test.mjs apps/desktop/src/lib/actions.test.mjs apps/desktop/src/lib/textFocus.test.mjs apps/desktop/src/lib/readAhead.test.mjs apps/desktop/src/lib/asks.test.mjs apps/desktop/src/lib/swallowClick.test.mjs apps/desktop/src/lib/Popover.test.mjs apps/desktop/src/lib/Toast.test.mjs apps/desktop/src/lib/heldMute.test.mjs apps/desktop/src/lib/heldPlay.test.mjs apps/desktop/src/lib/startWatch.test.mjs apps/desktop/src/lib/Player.test.mjs apps/desktop/src/lib/embed.test.mjs apps/desktop/src/lib/hold.test.mjs apps/desktop/src/lib/edits.test.mjs apps/desktop/src/lib/editPieces.test.mjs apps/desktop/src/lib/EditRow.test.mjs apps/desktop/src/lib/markNews.test.mjs apps/desktop/src/lib/EditView.test.mjs apps/desktop/src/lib/editCaptions.test.mjs apps/desktop/src/lib/editWaveform.test.mjs apps/desktop/src/lib/removal.test.mjs apps/desktop/src/lib/clips.test.mjs apps/desktop/src/lib/clipNote.test.mjs apps/desktop/src/lib/videos.test.mjs apps/desktop/src/lib/ffmpeg.test.mjs apps/desktop/src/lib/codecs.test.mjs apps/desktop/src/lib/resolveDrop.test.mjs apps/desktop/src/lib/LibraryProblem.test.mjs apps/desktop/src/lib/chatReplay.test.mjs apps/desktop/src/lib/marks.test.mjs apps/desktop/src/lib/libraryRows.test.mjs apps/desktop/src/lib/Library.test.mjs apps/desktop/src/lib/deleteAll.test.mjs apps/desktop/src/lib/Settings.test.mjs apps/desktop/src/lib/attempt.test.mjs apps/desktop/src/lib/NewerLibrary.test.mjs apps/desktop/src/lib/keys.test.mjs apps/desktop/src/lib/stored.test.mjs apps/desktop/src/lib/appSettings.test.mjs apps/desktop/src/lib/updates.test.mjs apps/desktop/src/lib/capabilities.test.mjs apps/desktop/src/lib/words.test.mjs apps/desktop/src/lib/offers.test.mjs apps/desktop/src/lib/AnnotationsOffer.test.mjs apps/desktop/src/lib/middleClick.test.mjs apps/desktop/src/lib/annotatedStore.test.mjs apps/desktop/src/lib/streamerCards.test.mjs apps/desktop/src/lib/uncaught.test.mjs
       # verify.mjs turns checkpoints into JPEGs with ffmpeg, and its tests
       # make their pictures with it. The pinned build, cached as in the player
       # job: apt's download of Ubuntu's ffmpeg kept running out the job's time.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/ffmpeg
-          key: ffmpeg-${{ hashFiles('crates/core/src/deps.rs') }}
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('crates/core/src/deps.rs', 'scripts/fetch-ffmpeg.py') }}
 
       - name: FFmpeg
         run: |
           python3 -I scripts/fetch-ffmpeg.py ~/ffmpeg
           echo "$HOME/ffmpeg" >> "$GITHUB_PATH"
-      # The end-to-end harness's own parts.
-      - run: node --test tests/e2e/verify.test.mjs
-      - run: node --test tests/e2e/durations.test.mjs tests/e2e/merge-results.test.mjs tests/e2e/lib/budgets.test.mjs tests/e2e/lib/drivers.test.mjs tests/e2e/lib/fileHost.test.mjs tests/e2e/lib/data.test.mjs tests/e2e/lib/dump.test.mjs tests/e2e/lib/runnerScreen.test.mjs
+      # The end-to-end harness's own parts, every test of them (verify.test.mjs is the one with ffmpeg).
+      - run: node --test 'tests/e2e/*.test.mjs' 'tests/e2e/lib/*.test.mjs'
       # Also catches app code the website's demo stand-ins don't provide.
       - run: pnpm --filter site build
 
       # cargo-about, pinned by SHA-256 in the script. Fails on a dependency whose
-      # license isn't accepted in licenses/about.toml, or a notices file left out
-      # of date. On a Dependabot PR, notices.yml regenerates the file.
+      # license is missing or isn't accepted in licenses/about.toml, or a notices
+      # file left out of date. On a Dependabot PR, notices.yml regenerates the file.
       - name: Check third-party notices
         run: |
           CARGO_ABOUT=$(bash scripts/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about")
           export CARGO_ABOUT
           cargo fetch --locked
           python3 scripts/third-party-notices.py --check
+      # The packages in the interface's JavaScript against the notices' list.
+      - name: Check the interface's notices
+        run: |
+          pnpm --filter desktop exec vite build --sourcemap
+          python3 scripts/third-party-notices.py --page apps/desktop/build
 
-  # The core's tests and lints. The worker needs sherpa-onnx, so the release
-  # build (build.yml) covers it; the tests job runs the desktop app's tests.
+  # The core's tests and lints, some of the tests with the ffmpeg the app
+  # ships: VODSCRIBE_TESTS_NEED_ALL fails one that would skip without it. The
+  # worker needs sherpa-onnx, so the release build (build.yml) compiles it; the
+  # tests job runs the desktop app's tests.
   rust:
     timeout-minutes: 20
     runs-on: ubuntu-22.04
@@ -111,8 +130,20 @@ jobs:
 
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('crates/core/src/deps.rs', 'scripts/fetch-ffmpeg.py') }}
+
+      - name: FFmpeg
+        run: |
+          python3 -I scripts/fetch-ffmpeg.py ~/ffmpeg
+          echo "$HOME/ffmpeg" >> "$GITHUB_PATH"
+
       - run: cargo clippy --locked -p vodscribe-core --all-targets -- -D warnings
       - run: cargo test --locked -p vodscribe-core
+        env:
+          VODSCRIBE_TESTS_NEED_ALL: "1"
 
   # The player's lints and tests: its compositor on lavapipe (Mesa's software
   # Vulkan; tests ask for a software adapter and fail here without one), its
@@ -139,7 +170,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/ffmpeg
-          key: ffmpeg-${{ hashFiles('crates/core/src/deps.rs') }}
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('crates/core/src/deps.rs', 'scripts/fetch-ffmpeg.py') }}
 
       - name: FFmpeg
         run: |
@@ -197,5 +228,7 @@ jobs:
       - if: runner.os != 'Linux'
         run: cargo test --locked -p vodscribe-core
       - run: cargo test --locked -p vodscribe
-      - run: cargo test --locked -p vodscribe --features e2e
-      - run: cargo test --locked -p dragndrop-target
+      # The tests' build also takes a site's player over (embed.rs's specs).
+      - run: cargo test --locked -p vodscribe --features e2e,embed-takeover
+      - run: cargo test --locked -p dragndrop-target --features fake
+      - run: cargo test --locked -p dragndrop-source

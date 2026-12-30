@@ -16,7 +16,9 @@
 // - Linux (X11): the video inside a zip, open in an archive manager (File
 //   Roller before 43, Engrampa or Ark, lib/archives.mjs), which saves it
 //   where the app says once it's let go; where there's none, a stand-in that
-//   saves it the same way (XdndDirectSave). Then, where the document portal
+//   saves it the same way (XdndDirectSave). Then an unsaved image, which its
+//   editor offers that way too: it's never asked for, as the editor would
+//   hold it for saved. Then, where the document portal
 //   can run, a file from a stand-in for a sandboxed app, sent through the
 //   portal: it's a file on disk, so it's played where it is, as a file
 //   dropped from a file manager is, and nothing is received.
@@ -25,11 +27,11 @@
 // Linux; Explorer has no way to fail one, so Windows has no failure step.
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, resizeInner, until } from "../lib/app.mjs";
+import { MINUTE, resizeInner, SAVED, until } from "../lib/app.mjs";
 import { dataDirs } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
@@ -40,6 +42,8 @@ const NAME = process.platform === "darwin" ? "promised landing.mp4" : "zipped la
 const SENT = "portal landing.mp4";
 /** The name of the video its app fails to give. */
 const MISSING = "missing landing.mp4";
+/** The name an image editor suggests for an image not saved yet. */
+const DOCUMENT = "Untitled.xcf";
 /** The names of the promise and the plain file dragged together (macOS). */
 const MIXED = { promised: "promised beside.mp4", plain: "plain beside.mp4" };
 
@@ -68,15 +72,18 @@ export default {
     }
     if (process.platform === "darwin") await promiseAndFile(app, ctx, work, received);
     await failedReceive(app, ctx, work, received);
-    if (process.platform === "linux") await fromSandbox(app, ctx, work, received);
+    if (process.platform === "linux") {
+      await documentRefused(app, ctx, work, received);
+      await fromSandbox(app, ctx, work, received);
+    }
   },
 };
 
-/** What's in the received files' folder `received`, and in its `incoming`,
- *  where they're written till they're added (receive.rs `incoming`). */
+/** What's in the received files' folder `received`, and in its `arriving`,
+ *  where they're written till they're added (receive.rs `make_incoming`). */
 function inReceived(received) {
-  const incoming = path.join(received, "incoming");
-  return [...readdirSync(received), ...(existsSync(incoming) ? readdirSync(incoming) : [])];
+  const arriving = path.join(received, "arriving");
+  return [...readdirSync(received), ...(existsSync(arriving) ? readdirSync(arriving) : [])];
 }
 
 /** The page keeps each job it hears of ("kind:label"), in window.__kinds, and what it hears of each file received, in window.__received. */
@@ -93,7 +100,7 @@ function listenToJobs(app) {
 }
 
 /** Pressed at `from`, moved past the drag's threshold, carried over the library, let go. */
-async function dragOntoLibrary(app, from) {
+export async function dragOntoLibrary(app, from) {
   const page = await os.windowRect(app);
   const on = { x: page.x + Math.round(page.w * 0.3), y: page.y + Math.round(page.h / 2) };
   await os.gesture([
@@ -186,9 +193,17 @@ async function fromArchiveManager(app, ctx, work) {
       throw e;
     });
     offered(app, ctx);
+    if (source.said) await stillUnsaved(source);
   } finally {
     source?.close();
   }
+}
+
+/** The stand-in's drag over, its file not held for saved: what the app is given to keep is the app's to let go of. */
+async function stillUnsaved(source) {
+  const said = () => source.said().find((l) => l.includes("drag ends")) ?? false;
+  const end = await until("the drag's end at its app", async () => said(), 30_000);
+  if (!end.endsWith("isn't saved")) throw new Error(`its app holds the file for saved: ${source.said().join(" | ")}`);
 }
 
 /** What the app said each drag offered, where it says (its builds for the tests, through the bridge). */
@@ -197,24 +212,45 @@ function offered(app, ctx) {
   for (const line of said) ctx.log(`the app: ${line.slice("drop: ".length)}`);
 }
 
-/** The library's video named as `name` once it's there. */
+/** Whether `vod`'s file is where it's kept: one received is moved there just after its VOD is added (vods.rs `add_local`). */
+const inPlace = (vod) => path.basename(path.dirname(vod.source_path ?? "")) !== "arriving";
+
+/** The library's video named as `name` once it's there, its file in place. */
 function waitForVideo(app, name) {
   return until(
     "the video received into the library",
-    async () => (await app.invoke("list_vods")).find((v) => v.title === path.parse(name).name) ?? false,
+    async () => (await app.invoke("list_vods")).find((v) => v.title === path.parse(name).name && inPlace(v)) ?? false,
     2 * MINUTE,
   );
 }
 
+/**
+ * VOD `id`, received, once its file is in `received`: it's added where it
+ * arrived, and its row told once it's in its place (`vods::add_local`).
+ */
+function keptIn(app, id, received) {
+  let at;
+  return until(
+    "the file received in its place",
+    async () => {
+      const vod = (await app.invoke("list_vods")).find((v) => v.id === id);
+      at = vod?.source_path ?? "";
+      return path.dirname(at).toLowerCase() === received.toLowerCase() && vod;
+    },
+    SAVED,
+  ).catch((e) => {
+    throw new Error(`it isn't kept in ${received}: ${at} (${e.message})`);
+  });
+}
+
 /** The video received kept in `received`, whole, with no job, part file or saved copy left. */
 async function receivedIntoLibrary(app, ctx, received) {
-  const vod = await waitForVideo(app, NAME);
-  ctx.log(`received as ${vod.source_path}`);
+  const { id } = await waitForVideo(app, NAME);
   await until(
     "the video received, open",
     () =>
       app.js(
-        `return !!document.querySelector('.vod.selected[data-key="${vod.id}"]') && !!document.querySelector("button.time")`,
+        `return !!document.querySelector('.vod.selected[data-key="${id}"]') && !!document.querySelector("button.time")`,
       ),
     30_000,
   ).catch(async (e) => {
@@ -222,8 +258,8 @@ async function receivedIntoLibrary(app, ctx, received) {
     throw e;
   });
   ctx.log("it opened once received");
-  if (!vod.source_path || path.dirname(vod.source_path).toLowerCase() !== received.toLowerCase())
-    throw new Error(`it isn't kept in ${received}: ${vod.source_path}`);
+  const vod = await keptIn(app, id, received);
+  ctx.log(`kept as ${vod.source_path}`);
   if (!existsSync(vod.source_path)) throw new Error(`${vod.source_path} isn't there`);
   // Named for its VOD (`Paths::source_received`), so a library moved finds it.
   if (path.basename(vod.source_path, path.extname(vod.source_path)) !== String(vod.id))
@@ -239,10 +275,10 @@ async function receivedIntoLibrary(app, ctx, received) {
   const kinds = await app.js(`return window.__kinds`);
   ctx.log(`jobs heard meanwhile: ${[...new Set(kinds)].join(", ") || "(none)"}`);
   if (!kinds.includes(`receive:${NAME}`)) throw new Error(`no "Receiving" job was listed: ${kinds.join(", ")}`);
-  await until("the job's gone", async () => (await app.invoke("list_jobs")).length === 0, 30_000);
+  await until("the job's gone", async () => (await app.invoke("list_jobs")).length === 0, SAVED);
   // Part files, and (Linux) the hidden folder an archive manager saves into first.
   const leftovers = () => inReceived(received).filter((f) => f.endsWith(".part") || f.startsWith(".dragndrop-"));
-  await until("nothing left beside the video", () => leftovers().length === 0, 10_000).catch(() => {
+  await until("nothing left beside the video", () => leftovers().length === 0, SAVED).catch(() => {
     throw new Error(`left in ${received}: ${leftovers().join(", ")}`);
   });
 }
@@ -265,7 +301,7 @@ async function promiseAndFile(app, ctx, work, received) {
         const [promised, file] = [MIXED.promised, MIXED.plain].map((n) =>
           vods.find((v) => v.title === path.parse(n).name),
         );
-        return promised && file && { promised, file };
+        return promised && inPlace(promised) && file && { promised, file };
       },
       2 * MINUTE,
     ).catch(async (e) => {
@@ -278,10 +314,9 @@ async function promiseAndFile(app, ctx, work, received) {
     offered(app, ctx);
     if (got.file.source_path !== plain)
       throw new Error(`the plain file isn't played where it is: ${got.file.source_path}`);
-    if (path.dirname(got.promised.source_path ?? "").toLowerCase() !== received.toLowerCase())
-      throw new Error(`the promise isn't received into ${received}: ${got.promised.source_path}`);
+    await keptIn(app, got.promised.id, received);
     ctx.log("a promise and a plain file dragged together: both came in");
-    await until("the job's gone", async () => (await app.invoke("list_jobs")).length === 0, 30_000);
+    await until("the job's gone", async () => (await app.invoke("list_jobs")).length === 0, SAVED);
   } finally {
     giver.close();
   }
@@ -301,7 +336,7 @@ async function failedReceive(app, ctx, work, received) {
   } else {
     const archives = await import("../lib/archives.mjs");
     const no = archives.noStandIn();
-    if (no) return ctx.log(`no failed receive: ${no} for the stand-in`);
+    if (no) return ctx.leftOut(`the video its app fails to give: ${no} for the stand-in`);
     source = await archives.openStandIn(app, ctx, "xds", missing, failing);
   }
   try {
@@ -326,14 +361,35 @@ async function failedReceive(app, ctx, work, received) {
     // Dismissed, as the harness takes an error left showing for a failure.
     await app.js(`document.querySelector(".toast .close").click()`);
     await until("the toast dismissed", async () => !(await app.toastSays()), 10_000);
-    await until("no job left", async () => (await app.invoke("list_jobs")).length === 0, 30_000);
+    await until("no job left", async () => (await app.invoke("list_jobs")).length === 0, SAVED);
     if ((await app.invoke("list_vods")).some((v) => v.title === path.parse(MISSING).name))
       throw new Error("a VOD was added for the file not received");
     const left = () =>
       inReceived(received).filter((f) => f.startsWith(".dragndrop-") || f.startsWith(path.parse(MISSING).name));
-    await until("nothing of it left", () => left().length === 0, 10_000).catch(() => {
+    await until("nothing of it left", () => left().length === 0, SAVED).catch(() => {
       throw new Error(`left in ${received}: ${left().join(", ")}`);
     });
+  } finally {
+    source.close();
+  }
+}
+
+/** Linux: an editor's document dragged over the window and let go: not asked for, so its app keeps it as unsaved. */
+async function documentRefused(app, ctx, work, received) {
+  const archives = await import("../lib/archives.mjs");
+  const no = archives.noStandIn();
+  if (no) return ctx.log(`no document dragged: ${no} for the stand-in`);
+  const document = path.join(work, DOCUMENT);
+  writeFileSync(document, "an image");
+  const source = await archives.openStandIn(app, ctx, "xds", document, work);
+  try {
+    await dragOntoLibrary(app, source.from);
+    await stillUnsaved(source);
+    const asked = source.said().filter((l) => l.includes("asked for"));
+    if (asked.length) throw new Error(`its app was asked for it: ${source.said().join(" | ")}`);
+    const left = inReceived(received).filter((f) => f.startsWith(".dragndrop-"));
+    if (left.length) throw new Error(`left in ${received}: ${left.join(", ")}`);
+    ctx.log("an unsaved image: refused, and still unsaved at its app");
   } finally {
     source.close();
   }
@@ -343,7 +399,7 @@ async function failedReceive(app, ctx, work, received) {
 async function fromSandbox(app, ctx, work, received) {
   const archives = await import("../lib/archives.mjs");
   const no = archives.noPortal();
-  if (no) return ctx.log(`no file sent through the portal: ${no}`);
+  if (no) return ctx.leftOut(`the file sent through the document portal: ${no}`);
   const file = path.join(work, SENT);
   copyFileSync(videos(path.join(ctx.out, "fixtures")).video, file);
   await app.js(`window.__kinds = []`);

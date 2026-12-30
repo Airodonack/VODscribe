@@ -7,7 +7,7 @@
 import path from "node:path";
 
 import { isUnplayable } from "../../../apps/desktop/src/lib/media.ts";
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 import { longSpeech } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -28,7 +28,7 @@ export default {
     "line-marked-on-timeline":
       "Dark theme. The pointer is over the transcript line at 1:15, which is shaded; on the timeline a thin bright vertical mark stands at 1:15, a quarter of the way from the 1:00 tick to 2:00, while the playhead is at 0:00.",
   },
-  async run(app, { fixtures, out, checkpoint }) {
+  async run(app, { fixtures, out, leftOut, checkpoint }) {
     await app.toLibrary();
     const done = await app.addAndTranscribe(fixtures.landed);
     const text = (await app.invoke("transcript", { vodId: done.id })).map((l) => l.text).join(" ");
@@ -49,7 +49,7 @@ export default {
             error: [...document.querySelectorAll(".error-text")].map((e) => e.textContent).join(" "),
             playing: !!video && video.readyState >= 1 && video.currentTime > 0,
           };`);
-        if (isUnplayable(error)) throw new Error(error);
+        if (isUnplayable(error)) throw new Failed(error);
         return playing;
       },
       MINUTE,
@@ -92,7 +92,7 @@ export default {
       await until(
         `the ${theme.toLowerCase()} theme`,
         async () => (await app.invoke("get_settings")).theme === theme.toLowerCase(),
-        10_000,
+        SAVED,
       );
       const contrast = await until("the caption", () => app.contrast(".player .caption"), 10_000);
       app.log(`${theme}: the caption's contrast is ${contrast.toFixed(1)}:1`);
@@ -293,7 +293,7 @@ export default {
     // timeline, its moment on the transcript's minimap (moving the OS's
     // pointer is Linux-only, so far: hover needs a real pointer).
     if (process.platform !== "linux" || os.unavailable()) {
-      app.log(`hover marks not checked: ${os.unavailable() ?? "the OS pointer moves on Linux only, so far"}`);
+      leftOut(`the hover marks: ${os.unavailable() ?? "the OS pointer moves on Linux only, so far"}`);
       return;
     }
     await app.pause();

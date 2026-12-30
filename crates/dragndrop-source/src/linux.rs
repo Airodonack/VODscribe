@@ -4,7 +4,10 @@
 //! [`Drag::targets`], and pass on its signals, on GTK's thread:
 //! `drag-data-get` to [`Drag::data_get`], the context's `drop-performed` to
 //! [`Drag::drop_performed`], `drag-failed` to [`Drag::failed`] and
-//! `drag-end` to [`Drag::end`]; and say when the drag is over a window of
+//! `drag-end` to [`Drag::end`]. The widget has those of every drag begun
+//! from it, and one let go on another app may end while the next is carried:
+//! tell each as it begins ([`Drag::begun`], in `drag-begin`), and pass on
+//! only its own ([`Drag::owns`]). Say when a drag is over a window of
 //! your own ([`Drag::over_own`]), which X11 tells by itself and Wayland
 //! doesn't. Where X11 names the app asking ([`names_receivers`]), you may
 //! have some apps given none of the files ([`Drag::refuse`]): one known to
@@ -25,7 +28,9 @@
 //!   `-path`), which Dolphin takes: it asks a D-Bus object of yours to put
 //!   the files in its folder, its drop done at once, and each is copied
 //!   there as it's made. Offered in every drag where there's a session bus:
-//!   apps that don't know it never ask for it.
+//!   apps that don't know it never ask for it. You are the one writing the
+//!   copies then, so what your program's end cuts short is yours to take
+//!   away: [`keep_copies_in`] as you start, [`stop_copies`] as you quit.
 //!
 //! # The hold
 //!
@@ -46,12 +51,14 @@
 //! What runs meanwhile is what the main loop dispatches. A toolkit that
 //! takes its own work only between turns of its own event loop (Tauri's,
 //! tao's) waits for the hold's end: tell the window what it must hear from
-//! inside the loop (a GLib source), not through that event loop.
+//! inside the loop (a GLib source), not through that event loop. So does its
+//! being asked to close: end the hold then ([`stop_waiting`]).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gtk::glib;
@@ -62,6 +69,10 @@ use crate::{Ending, Event, Failure, Item, Outcome, State, settled, trace};
 /// How often a hold looks at the files.
 pub(crate) const TICK: Duration = Duration::from_millis(100);
 
+/// How long the app a drag was let go on has to end it once it can't be
+/// given its files (`Drag::end_if_left`).
+const LEFT: Duration = Duration::from_millis(500);
+
 thread_local! {
     /// Asks for a drag's files being held, one inside another.
     static HOLDING: Cell<u32> = const { Cell::new(0) };
@@ -71,6 +82,47 @@ thread_local! {
 /// begun now would run inside it, so don't begin one.
 pub fn holding() -> bool {
     HOLDING.with(Cell::get) > 0
+}
+
+/// Lists the copies being written for Dolphin in the file `list`, one of your
+/// own, from now; and takes away the ones it lists from before, cut short as
+/// your program ended or was killed. Call it as you start, on a thread of its
+/// own: a folder they were going to may be slow to answer.
+pub fn keep_copies_in(list: PathBuf) {
+    crate::ark::keep_parts_in(list);
+}
+
+/// As your program quits: the copies being written for Dolphin go, and no
+/// other begins.
+pub fn stop_copies() {
+    crate::ark::stop();
+}
+
+/// Your program is ending ([`stop_waiting`]).
+static LEAVING: AtomicBool = AtomicBool::new(false);
+
+/// Your program is asked to end, its window to close: an ask being held is
+/// answered with none, and none waits from now on. Call it as you're asked,
+/// from inside the hold (the window's `event`, a key), if you hear of it only
+/// between turns of your own event loop: that waits for the files.
+pub fn stop_waiting() {
+    LEAVING.store(true, Ordering::SeqCst);
+}
+
+/// Runs GTK's main loop till `over`, looked at every [`TICK`], or till your
+/// program is asked to end ([`stop_waiting`]).
+fn run_until(over: impl Fn() -> bool + 'static) {
+    let main = glib::MainLoop::new(None, false);
+    let quit = main.clone();
+    // (The tick ends itself as it ends the wait.)
+    glib::timeout_add_local(TICK, move || {
+        if LEAVING.load(Ordering::SeqCst) || over() {
+            quit.quit();
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+    main.run();
 }
 
 /// Whether the first mouse button is down on `window`'s display (None if it
@@ -91,6 +143,8 @@ struct Inner {
     items: Arc<Vec<Box<dyn Item>>>,
     on: Arc<dyn Fn(Event) + Send + Sync>,
     ark: Option<Arc<crate::ark::Offer>>,
+    /// GTK's context for it, once it's begun (GTK's to free).
+    context: OnceCell<glib::WeakRef<gtk::gdk::DragContext>>,
     /// Asks for the files so far, for the trace.
     asks: Cell<u32>,
     /// Another app was given all the files' addresses.
@@ -134,6 +188,7 @@ impl Drag {
             items,
             on: Arc::new(on),
             ark,
+            context: OnceCell::new(),
             asks: Cell::new(0),
             given: Cell::new(false),
             failed: Cell::new(false),
@@ -161,6 +216,26 @@ impl Drag {
             targets.add(&gtk::gdk::Atom::intern(crate::ark::OBJECT_TARGET), other, crate::ark::OBJECT);
         }
         targets
+    }
+
+    /// A drag began from your widget: call it from `drag-begin`. The first
+    /// to begin is this one, and `context` is its own for good; false for
+    /// another's, begun since (this one may be over by then, and its context
+    /// freed, with your handlers still there: [`Drag::end`]).
+    pub fn begun(&self, context: &gtk::gdk::DragContext) -> bool {
+        self.0.context.get_or_init(|| context.downgrade());
+        self.owns(context)
+    }
+
+    /// Whether `context`, that a signal of your widget's came with, is this
+    /// drag's: not that of another begun from the same widget.
+    pub fn owns(&self, context: &gtk::gdk::DragContext) -> bool {
+        self.context().as_ref() == Some(context)
+    }
+
+    /// This drag's context, while GTK has it.
+    fn context(&self) -> Option<gtk::gdk::DragContext> {
+        self.0.context.get()?.upgrade()
     }
 
     /// Answers an ask for the drag's data: call it from your source
@@ -221,8 +296,9 @@ impl Drag {
             Some(Err(why)) => {
                 trace(&format!("ask {n}: not answered, a file couldn't be made: {why}"));
                 *drag.failure.borrow_mut() = Some(why);
+                self.end_if_left(context);
             }
-            None => trace(&format!("ask {n}: not answered, the drag is over")),
+            None => trace(&format!("ask {n}: not answered, the wait is over")),
         }
     }
 
@@ -244,32 +320,62 @@ impl Drag {
     }
 
     /// Waits, running GTK's main loop, until the files are all made or one
-    /// won't be, or the drag is over.
+    /// won't be, the drag is over, or the program is asked to end.
     fn hold(&self) {
         let drag = &self.0;
         HOLDING.with(|h| h.set(h.get() + 1));
         drag.holding.set(drag.holding.get() + 1);
-        let main = glib::MainLoop::new(None, false);
-        let (quit, watched) = (main.clone(), self.0.clone());
-        // (The tick ends itself as it ends the wait.)
-        glib::timeout_add_local(TICK, move || {
-            if watched.failed.get() || watched.ended.get() || settled(watched.states()).is_some() {
-                quit.quit();
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
-        });
-        main.run();
+        let watched = self.0.clone();
+        run_until(move || watched.failed.get() || watched.ended.get() || settled(watched.states()).is_some());
         drag.holding.set(drag.holding.get() - 1);
         HOLDING.with(|h| h.set(h.get() - 1));
     }
 
-    /// The drag is over a window of yours (its `drag-motion` and
-    /// `drag-drop`: GTK leaves a widget just before a drop on it, so say so
-    /// again at the drop), or has left it (`drag-leave`). An ask then is your
-    /// own: X11 tells by the window asking; Wayland doesn't.
-    pub fn over_own(&self, over: bool) {
-        self.0.over_own.set(over);
+    /// A drag is over a window of yours (its `drag-motion` and `drag-drop`:
+    /// GTK leaves a widget just before a drop on it, so say so again at the
+    /// drop), or has left it (`drag-leave`), with the `context` that signal
+    /// came with. An ask then is your own: X11 tells by the window asking;
+    /// Wayland doesn't.
+    ///
+    /// Heeded only for this drag, and until it's over: your next one, or
+    /// another app's, may be over your window while this one's files are
+    /// still being taken elsewhere. GTK has a window of its own for each drag
+    /// that's under way, and both of a drag's contexts name it.
+    pub fn over_own(&self, context: &gtk::gdk::DragContext, over: bool) {
+        let from = self.context().and_then(|own| source_window(&own));
+        if !self.0.ended.get() && from.is_some() && from == source_window(context) {
+            self.0.over_own.set(over);
+        }
+    }
+
+    /// Let go on an app of GTK 4's kind that was told a file couldn't be made
+    /// (as the drag was over it, or since), it's ended here unless that app
+    /// does within a moment ([`LEFT`]). Told so while the drag was still over
+    /// it, it doesn't: it forgets the drag, then takes no notice of the drop
+    /// (Files), and GTK gives up on its answer only after five minutes. It
+    /// ends as if that app had said it was done, and cuts nothing off: not one
+    /// given the files, or whose ask is held.
+    ///
+    /// Only for the apps whose ask is held as the drag goes over them (GTK
+    /// 4's, or not known: `holds_ask`), and on X11: the others say they're
+    /// done, late perhaps, and on Wayland the compositor tells the end of a
+    /// drop that's forgotten.
+    fn end_if_left(&self, context: &gtk::gdk::DragContext) {
+        let drag = &self.0;
+        if !drag.dropped.get()
+            || drag.failure.borrow().is_none()
+            || other_window(context).is_none()
+            || !holds_ask(context, false)
+        {
+            return;
+        }
+        let (drag, context) = (drag.clone(), context.clone());
+        glib::timeout_add_local_once(LEFT, move || {
+            if !drag.ended.get() && !drag.given.get() && drag.holding.get() == 0 {
+                trace("not ended by the app it was let go on: ended here");
+                context.emit_by_name::<()>("dnd-finished", &[]);
+            }
+        });
     }
 
     /// It was let go: call it from the drag context's `drop-performed`
@@ -284,6 +390,7 @@ impl Drag {
             if drag.holding.get() > 0 {
                 drag.waited();
             }
+            self.end_if_left(context);
         }
     }
 
@@ -429,6 +536,19 @@ pub fn names_receivers(display: &gtk::gdk::Display) -> bool {
     display.type_().name().starts_with("GdkX11")
 }
 
+/// The window a drag comes from, as `context` says, its own or the one of a
+/// widget it's over: another app's too, on X11; on Wayland, one that stands
+/// for all of them.
+fn source_window(context: &gtk::gdk::DragContext) -> Option<gtk::gdk::Window> {
+    use gtk::glib::translate::{FromGlibPtrNone, ToGlibPtr};
+    // SAFETY: the context is alive for the call; the window it gives may be
+    // null (none known), checked before it's taken.
+    unsafe {
+        let window = gtk::gdk::ffi::gdk_drag_context_get_source_window(context.to_glib_none().0);
+        (!window.is_null()).then(|| gtk::gdk::Window::from_glib_none(window))
+    }
+}
+
 /// The window a drag is over, asking for its data or let go on (`context`'s
 /// destination), if it's another app's: X11 says; Wayland doesn't.
 fn other_window(context: &gtk::gdk::DragContext) -> Option<gtk::gdk::Window> {
@@ -503,10 +623,21 @@ fn kde_session() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("kde")))
 }
 
+/// What another app's window `window` says of itself in its property `name`,
+/// of type `kind`, `length` bytes of it at most; None if it says nothing, or
+/// is gone. A window may close as it takes a drop, and to ask one that's gone
+/// is an X error, at which GDK ends the program unless it's caught.
+fn window_property(window: &gtk::gdk::Window, name: &str, kind: &str, length: std::ffi::c_ulong) -> Option<Vec<u8>> {
+    let atom = gtk::gdk::Atom::intern;
+    gtk::gdk::error_trap_push();
+    let said = gtk::gdk::property_get(window, &atom(name), &atom(kind), 0, length, 0);
+    gtk::gdk::error_trap_pop_ignored();
+    said.map(|(_, _, bytes)| bytes)
+}
+
 /// The process another app's window `window` is of, as it says (_NET_WM_PID).
 fn window_pid(window: &gtk::gdk::Window) -> Option<u32> {
-    let atom = gtk::gdk::Atom::intern;
-    let (_, _, bytes) = gtk::gdk::property_get(window, &atom("_NET_WM_PID"), &atom("CARDINAL"), 0, 1, 0)?;
+    let bytes = window_property(window, "_NET_WM_PID", "CARDINAL", 1)?;
     // A 32-bit property comes as the machine's longs.
     match bytes.len() {
         8.. => u64::from_ne_bytes(bytes[..8].try_into().ok()?).try_into().ok(),
@@ -541,8 +672,7 @@ fn toolkit_in(maps: &str) -> Toolkit {
 /// Another app's window `window`'s class (WM_CLASS's second part: "dolphin",
 /// "org.gnome.Nautilus").
 fn window_class(window: &gtk::gdk::Window) -> Option<String> {
-    let atom = gtk::gdk::Atom::intern;
-    let (_, _, bytes) = gtk::gdk::property_get(window, &atom("WM_CLASS"), &atom("STRING"), 0, 1024, 0)?;
+    let bytes = window_property(window, "WM_CLASS", "STRING", 1024)?;
     let class = bytes.split(|&b| b == 0).nth(1).filter(|c| !c.is_empty())?;
     Some(String::from_utf8_lossy(class).into_owned())
 }
@@ -604,40 +734,4 @@ fn desktop_entry(text: &str) -> (Option<String>, Option<&str>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The receiving app is named as its desktop entry names it: the entry
-    /// naming its window's class, else the class.
-    #[test]
-    fn an_app_is_named_by_its_desktop_entry() {
-        let entry = "[Desktop Entry]\nName=Kdenlive\nStartupWMClass=kdenlive\n[Desktop Action new]\nName=New\n";
-        assert_eq!(desktop_entry(entry), (Some("Kdenlive".into()), Some("kdenlive")));
-        assert_eq!(desktop_entry("[Desktop Entry]\nExec=x\n"), (None, None));
-        assert_eq!(desktop_entry("[Desktop Action new]\nName=New\n"), (None, None), "another group's name");
-        assert_eq!(app_name("org.example.NoSuchApp"), "NoSuchApp", "a reverse domain name's last part");
-        assert_eq!(app_name("No-such-app"), "No-such-app");
-    }
-
-    /// The app asking is told by the program its process runs.
-    #[test]
-    fn an_apps_program_is_read_from_its_process() {
-        assert_eq!(program_of(std::process::id()), std::env::current_exe().ok());
-        assert_eq!(program_of(u32::MAX), None);
-    }
-
-    /// Qt's apps are answered at once, GTK 4's held, the others held only
-    /// once it's let go there; one not known is held, as GTK 4's.
-    #[test]
-    fn an_ask_is_held_by_the_toolkit_asking() {
-        assert_eq!(toolkit_in("7f0 r-xp /usr/lib/libQt6Core.so.6\n"), Toolkit::Qt);
-        assert_eq!(toolkit_in("7f0 r-xp /usr/lib/x86_64-linux-gnu/libgtk-4.so.1\n"), Toolkit::Gtk4);
-        assert_eq!(toolkit_in("7f0 r-xp /usr/lib/libgtk-3.so.0\n"), Toolkit::Other);
-        for dropped in [false, true] {
-            assert!(!holds(Some(Toolkit::Qt), dropped));
-            assert!(holds(Some(Toolkit::Gtk4), dropped));
-            assert!(holds(None, dropped));
-            assert_eq!(holds(Some(Toolkit::Other), dropped), dropped);
-        }
-    }
-}
+mod tests;

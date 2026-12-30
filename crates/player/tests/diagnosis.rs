@@ -3,14 +3,20 @@
 //! the clock's epoch. The part with a file is skipped where there's no
 //! ffmpeg on PATH, except where VODSCRIBE_TESTS_NEED_ALL is set (CI).
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use common::TempDir;
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::timeline::Timeline;
 
+/// An empty player says its thread is alive, nothing decoding and nothing
+/// shown (clock.rs `Player::diagnosis`: "What the player's threads are at,
+/// for telling why it stalls ... Never waits long on a lock").
 #[test]
 fn an_empty_player_is_alive_with_nothing_decoding_or_shown() {
     let player = Player::open(Path::new("ffmpeg"), Timeline::default()).unwrap();
@@ -25,10 +31,13 @@ fn an_empty_player_is_alive_with_nothing_decoding_or_shown() {
     assert_eq!(seen.duration, Some(0.0));
 }
 
+/// A seek counts an epoch, and the frame said to show is the one there
+/// (clock.rs `StateSeen::epoch`: "Counted up at every seek and play from
+/// the end"; `Diagnosis::frame_pts`: "The pts (in its file) of the frame
+/// showing").
 #[test]
 fn a_seek_counts_an_epoch_and_the_frame_shown_is_the_one_there() {
-    let dir = std::env::temp_dir().join(format!("vodscribe-diagnosis-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("diagnosis");
     let file = dir.join("grey.mkv");
     let made = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=64x36:r=30:d=3", "-c:v", "png"])
@@ -57,6 +66,4 @@ fn a_seek_counts_an_epoch_and_the_frame_shown_is_the_one_there() {
     let after = player.diagnosis();
     assert_eq!(after.state.as_ref().map(|s| s.epoch), first.state.map(|s| s.epoch + 1));
     assert!(after.frame_pts.is_some_and(|pts| (pts - 2.0).abs() < 0.02), "{:?}", after.frame_pts);
-    drop(player);
-    std::fs::remove_dir_all(&dir).unwrap();
 }

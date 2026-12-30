@@ -1,8 +1,8 @@
 <script lang="ts">
   // Shown at the top of the library when a newer version is out.
-  import { openUrl } from "@tauri-apps/plugin-opener";
   import Icon from "./Icon.svelte";
   import { releaseNotes } from "./links";
+  import { openLink } from "./openLink";
   import Progress from "./Progress.svelte";
   import { updates } from "./updates.svelte";
 </script>
@@ -16,7 +16,7 @@
       <span><Icon name="download" size={14} /> VODscribe {updates.available.version} is out.</span>
       <div class="actions">
         <button class="primary" onclick={() => updates.install()}>Update and restart</button>
-        <button class="link accent" onclick={() => openUrl(releaseNotes(updates.available!.version))}
+        <button class="link accent" onclick={() => openLink(releaseNotes(updates.available!.version))}
           >What's new <Icon name="external" size={12} /></button
         >
       </div>

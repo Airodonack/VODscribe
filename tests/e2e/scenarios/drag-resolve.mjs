@@ -24,11 +24,10 @@
 // macOS and Windows never ask.
 
 import path from "node:path";
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, rmSync, writeFileSync } from "node:fs";
 
-import { MINUTE, until } from "../lib/app.mjs";
-import { dataDirs } from "../lib/data.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
+import { ffmpegAside } from "../lib/data.mjs";
 import { noFinishedOnly, openFinishedOnly, probeVideo, setFormat, setQuality, windowsOf } from "../lib/fileManager.mjs";
 import { videos } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
@@ -68,7 +67,7 @@ export default {
         `the clip made as ${ext}`,
         async () => {
           const c = (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === made.id);
-          if (c?.status === "error") throw new Error(`the clip failed: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`the clip failed: ${c.error}`);
           return c?.status === "ready" && c.file_path?.endsWith(`.${ext}`) && c;
         },
         MINUTE,
@@ -140,24 +139,15 @@ export default {
         label,
       );
 
-    // The stand-in for the app's ffmpeg, from step 3b (its bin is kept
-    // between scenarios: one there is moved aside, and back after).
-    const bin = path.join(dataDirs().at(-1), "bin");
-    const ffmpeg = path.join(bin, "ffmpeg");
-    const aside = path.join(bin, "ffmpeg.e2e-real");
+    // The stand-in for the app's ffmpeg, from step 3b.
     const mode = path.join(work, "ffmpeg-mode");
     /** How the stand-in makes a clip's file: held up, or at once. */
     const encodes = (how) => writeFileSync(mode, how);
-    let standing = false;
+    /** The app's ffmpeg back as it was, once the stand-in has its place. */
+    let putBack = () => {};
     const standIn = () => {
-      mkdirSync(bin, { recursive: true });
-      standing = true;
-      // (One already aside is the real one, a run that stopped short left so.)
-      if (existsSync(aside)) rmSync(ffmpeg, { force: true });
-      else if (existsSync(ffmpeg)) renameSync(ffmpeg, aside);
-      const real = existsSync(aside)
-        ? aside
-        : execFileSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).trim();
+      const { ffmpeg, real, putBack: back } = ffmpegAside();
+      putBack = back;
       encodes("slow");
       writeFileSync(
         ffmpeg,
@@ -172,13 +162,6 @@ exec '${real}' "$@"
 `,
       );
       chmodSync(ffmpeg, 0o755);
-    };
-    /** The app's ffmpeg back as it was. */
-    const putBack = () => {
-      if (!standing) return;
-      standing = false;
-      rmSync(ffmpeg, { force: true });
-      if (existsSync(aside)) renameSync(aside, ffmpeg);
     };
 
     let taker = null;
@@ -218,7 +201,7 @@ exec '${real}' "$@"
           const s = await app.invoke("get_settings");
           return s.clip_codec === "dnxhr" && s.clip_format === "mov";
         },
-        10_000,
+        SAVED,
       );
       await until("the toast", async () => (await app.toastSays()) === SWITCHED, 10_000).catch(async (e) => {
         throw new Error(`${e.message}: it says "${await app.toastSays()}"`);
@@ -256,7 +239,7 @@ exec '${real}' "$@"
         "the stretch's clip made again as MOV",
         async () => {
           const c = (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === stretch.id);
-          if (c?.status === "error") throw new Error(`the clip failed: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`the clip failed: ${c.error}`);
           return c?.status === "ready" && c.file_path?.endsWith(".mov") && c;
         },
         HELD * 1000 + MINUTE,
@@ -280,7 +263,7 @@ exec '${real}' "$@"
           `the edit rendered as ${ext}`,
           async () => {
             const e = (await app.invoke("list_edits")).find((e) => e.id === edit.id);
-            if (e?.status === "error") throw new Error(`the render failed: ${e.error}`);
+            if (e?.status === "error") throw new Failed(`the render failed: ${e.error}`);
             return e?.status === "ready" && e.file_path?.endsWith(`.${ext}`) && e;
           },
           2 * MINUTE,
@@ -289,11 +272,10 @@ exec '${real}' "$@"
       await renderedAs("mp4");
       await app.click(`.vod.edit[data-key="-${edit.id}"] button.main`);
       const out = "section.edit-view button.out";
-      await until(
-        "the edit's Rendered button",
-        () => app.js(`return !!document.querySelector(arguments[0])`, out),
-        MINUTE,
-      );
+      // (The page says so a moment after the library does.)
+      const outShown = () =>
+        until("the edit's Rendered button", () => app.js(`return !!document.querySelector(arguments[0])`, out), MINUTE);
+      await outShown();
       let since = taker.said().length;
       heard = await dropOn(taker, out);
       if (heard.resolve !== "refused" || heard.delivered)
@@ -309,6 +291,7 @@ exec '${real}' "$@"
         throw new Error(`${e.message}: it says "${await app.toastSays()}"`);
       });
       await renderedAs("mov");
+      await outShown();
       since = taker.said().length;
       heard = await dropOn(taker, out);
       const movEdit = await took(taker, since);
@@ -332,7 +315,7 @@ exec '${real}' "$@"
       await until(
         "the note turned off",
         async () => (await app.invoke("get_settings")).suggest_mov_for_resolve === false,
-        10_000,
+        SAVED,
       );
       if ((await app.invoke("get_settings")).clip_format !== "mp4") throw new Error("Not now changed the clip format");
       const from = taker.said().length;
@@ -354,7 +337,7 @@ exec '${real}' "$@"
         "the pill made again as H.265",
         async () => {
           const c = (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === made.id);
-          if (c?.status === "error") throw new Error(`the clip failed: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`the clip failed: ${c.error}`);
           return c?.status === "ready" && c.encoding?.codec === "h265" && c;
         },
         MINUTE,
@@ -377,11 +360,7 @@ exec '${real}' "$@"
       // and then lands. The clip of its bar is made again on its drag, as
       // the VOD's pill was, and then lands.
       await app.click(`.vod.edit[data-key="-${edit.id}"] button.main`);
-      await until(
-        "the edit's Rendered button",
-        () => app.js(`return !!document.querySelector(arguments[0])`, out),
-        MINUTE,
-      );
+      await outShown();
       const barClip = await app.invoke("add_edit_clip", { editId: edit.id, from: 0, to: 2, shown: true });
       /** The edit's clip, once made as H.265 at `quality`. */
       const barClipAs = (quality) =>
@@ -389,7 +368,7 @@ exec '${real}' "$@"
           `the edit's clip made as H.265 ${quality}`,
           async () => {
             const c = (await app.invoke("edit_clips", { id: edit.id })).find((c) => c.id === barClip.id);
-            if (c?.status === "error") throw new Error(`the edit's clip failed: ${c.error}`);
+            if (c?.status === "error") throw new Failed(`the edit's clip failed: ${c.error}`);
             return c?.status === "ready" && c.encoding?.codec === "h265" && c.encoding.quality === quality && c;
           },
           MINUTE,
@@ -438,7 +417,7 @@ exec '${real}' "$@"
         "the edit rendered again as H.265 High",
         async () => {
           const e = (await app.invoke("list_edits")).find((e) => e.id === edit.id);
-          if (e?.status === "error") throw new Error(`the render failed: ${e.error}`);
+          if (e?.status === "error") throw new Failed(`the render failed: ${e.error}`);
           return e?.status === "ready" && e.encoding?.codec === "h265" && e.encoding.quality === "high" && e;
         },
         2 * MINUTE,

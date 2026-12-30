@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 
 /** Said in every VOD once, at its middle: a search with one hit a VOD. */
 export const RARE = "tranquility base relay";
-/** In about one line in eight: a search with many. */
+/** In about one line in five (planted in one in eight, and one of WORDS): a search with many. */
 export const COMMON = "chat";
 
 const WORDS = (

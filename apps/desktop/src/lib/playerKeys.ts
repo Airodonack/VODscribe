@@ -80,12 +80,16 @@ export type Transport = {
   setFullscreen(on: boolean): void;
 };
 
-/** Does what `e` means for any player; false if it means nothing here. */
-export function transportKey(e: KeyLike, t: Transport, is: Is): boolean {
+/** Does what `e` means for any player; false if it means nothing here. Held
+ *  down, a toggle is one press; the seeks and frame steps go on. */
+export function transportKey(e: KeyLike & { repeat?: boolean }, t: Transport, is: Is): boolean {
   const seconds = seekOf(e, is);
-  if (is(e, "fullscreen.toggle")) t.setFullscreen(!t.fullscreen);
-  else if (isEscape(e) && t.fullscreen) t.setFullscreen(false);
-  else if (is(e, "play.toggle")) t.togglePlay();
+  const fullscreen = is(e, "fullscreen.toggle");
+  if (fullscreen || is(e, "play.toggle")) {
+    if (e.repeat) return true;
+    if (fullscreen) t.setFullscreen(!t.fullscreen);
+    else t.togglePlay();
+  } else if (isEscape(e) && t.fullscreen) t.setFullscreen(false);
   else if ((is(e, "frame.back") || is(e, "frame.forward")) && t.step) t.step(is(e, "frame.back") ? -1 : 1);
   else if (seconds !== undefined) t.seekBy(seconds);
   else return false;

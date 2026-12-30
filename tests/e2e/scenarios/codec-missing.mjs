@@ -7,13 +7,12 @@
 //
 // The stand-in is a shell script, so not on Windows.
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
-import { dataDirs } from "../lib/data.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
+import { ffmpegAside } from "../lib/data.mjs";
 import { setFormat } from "../lib/fileManager.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
@@ -54,21 +53,13 @@ export default {
     const [vod] = await app.addFiles([videos(path.join(ctx.out, "fixtures")).video]);
     await until("the video read", async () => (await app.invoke("list_vods"))[0]?.duration > 0, MINUTE);
 
-    // The stand-in for the app's ffmpeg (its bin is kept between scenarios:
-    // one there is moved aside, and back after; one already aside is the
-    // real one, a run that stopped short left so).
-    const bin = path.join(dataDirs().at(-1), "bin");
-    const ffmpeg = path.join(bin, "ffmpeg");
-    const aside = path.join(bin, "ffmpeg.e2e-real");
-    mkdirSync(bin, { recursive: true });
-    if (existsSync(aside)) rmSync(ffmpeg, { force: true });
-    else if (existsSync(ffmpeg)) renameSync(ffmpeg, aside);
-    const real = existsSync(aside)
-      ? aside
-      : execFileSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).trim();
     const settings = await app.invoke("get_settings");
+    /** The app's ffmpeg back as it was (none, if it was the one on PATH), once one has its place. */
+    let putBack = () => {};
     /** An ffmpeg without H.265 in the app's ffmpeg's place. */
     const standIn = () => {
+      const { ffmpeg, real, putBack: back } = ffmpegAside();
+      putBack = back;
       writeFileSync(
         ffmpeg,
         `#!/bin/sh
@@ -83,11 +74,6 @@ exec '${real}' "$@"
 `,
       );
       chmodSync(ffmpeg, 0o755);
-    };
-    /** The app's ffmpeg back as it was (none, if it was the one on PATH). */
-    const putBack = () => {
-      rmSync(ffmpeg, { force: true });
-      if (existsSync(aside)) copyFileSync(aside, ffmpeg);
     };
     const everyCodec = (s) => Object.keys(s.codecs).length === 4 && !Object.values(s.codecs).some((c) => c.greyed);
     try {
@@ -126,7 +112,7 @@ exec '${real}' "$@"
         "the clip failed",
         async () => {
           const c = (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === clip.id);
-          if (c?.status === "ready") throw new Error(`the clip was made as ${c.file_path}`);
+          if (c?.status === "ready") throw new Failed(`the clip was made as ${c.file_path}`);
           return c?.status === "error" && c;
         },
         MINUTE,
@@ -135,8 +121,7 @@ exec '${real}' "$@"
       if ((await app.invoke("get_settings")).clip_codec !== "h265") throw new Error("the choice was changed");
       ctx.log(`the clip says "${failed.error}"; MP4 H.265 still picked`);
     } finally {
-      rmSync(ffmpeg, { force: true });
-      if (existsSync(aside)) renameSync(aside, ffmpeg);
+      putBack();
       await app.invoke("set_settings", { settings }).catch(() => {});
     }
   },

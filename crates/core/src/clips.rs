@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
 
+use crate::local;
 use crate::settings::{ClipCodec, ClipEncoding, ClipFormat, ClipQuality};
 use crate::tools;
 use crate::transcript::Word;
@@ -52,14 +53,30 @@ pub fn check_span(start: f64, end: f64, end_of: Option<f64>) -> Result<(), &'sta
     Ok(())
 }
 
+/// Said of a mark at no real time, or outside its video.
+pub const MARK_OUTSIDE: &str = "A mark has to be within the video.";
+
+/// Whether a mark can go at `time` seconds of a video `end_of` seconds long,
+/// if that's known: a real time from its start to its very end, which the
+/// timeline reaches. A length of 0 (as a site or ffmpeg may give one it
+/// doesn't know) isn't one, and an unknown length bounds nothing, as the
+/// page then goes by its player's.
+pub fn check_mark(time: f64, end_of: Option<f64>) -> Result<(), &'static str> {
+    let past_the_end = end_of.is_some_and(|d| d > 0.0 && time > d);
+    if !(time.is_finite() && time >= 0.0) || past_the_end {
+        return Err(MARK_OUTSIDE);
+    }
+    Ok(())
+}
+
 /// A title or note as written for a clip, an edit, a piece or a mark:
 /// trimmed, at most 200 characters; None if nothing's left.
 pub fn written_title(text: &str) -> Option<String> {
     Some(text.trim().chars().take(200).collect::<String>()).filter(|t| !t.is_empty())
 }
 
-/// `seconds` as 1:02:03, for a title.
-fn stamp(seconds: f64) -> String {
+/// `seconds` as 1:02:03, for a title or a message.
+pub(crate) fn stamp(seconds: f64) -> String {
     let s = seconds.max(0.0).floor() as u64;
     let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
     if h == 0 { format!("{m}:{s:02}") } else { format!("{h}:{m:02}:{s:02}") }
@@ -75,9 +92,10 @@ fn file_stamp(seconds: f64) -> String {
 
 /// The name a clip goes by where it's handed out (dragged to another app,
 /// copied, shown in its folder): the stream's date (ISO 8601, when the site
-/// says), the VOD's title made safe, and the clip's start and end to the
-/// millisecond: `2026-10-15 Title 01h02m03.125s-01h02m30.500s.mp4`. The
-/// clip's own file is named by its id (`Paths::clip_file`).
+/// says: `Db::stream_day`), the VOD's title made safe, and the clip's start
+/// and end to the millisecond:
+/// `2026-10-15 Title 01h02m03.125s-01h02m30.500s.mp4`. The clip's own file is
+/// named by its id (`Paths::clip_file`).
 pub fn file_name(
     published: Option<&str>,
     vod_title: &str,
@@ -277,24 +295,37 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
 
 /// yt-dlp's format selection for a clip's section: video at most `height`
 /// tall, the best there is; else the smallest taller one (a small channel's
-/// Twitch VOD has only its source, often 1080p, besides audio alone); only
-/// then audio alone. Any codec will do, as clips are encoded again; only
-/// streams fetched over the web.
+/// Twitch VOD has only its source, often 1080p, besides audio alone); else
+/// one whose height the site doesn't give ("<=?"; `Playable::selector` says
+/// why not sooner); only then audio alone. Any codec will do, as clips are
+/// encoded again; only streams fetched over the web.
 pub fn selector(height: u32) -> String {
     let choices = [
         format!("bv*[height<={height}]+ba"),
         format!("b[height<={height}]"),
         format!("wv*[height>{height}]+ba"),
         format!("w[height>{height}]"),
+        format!("bv*[height<=?{height}]+ba"),
+        format!("b[height<=?{height}]"),
         "ba".to_string(),
         "b".to_string(),
     ];
     choices.iter().map(|c| crate::playable::with_web(c)).collect::<Vec<_>>().join("/")
 }
 
+/// Sound that comes sooner than this after a clip's start is taken as it
+/// comes, as the player takes it (audio.rs, `LEAST_SILENCE`).
+const LATE_SOUND: f64 = 0.1;
+
 /// Cuts `start`..`end` seconds of `source` into `out` (replacing it, only
 /// once the new one is whole), reporting progress from 0 to 1. Sound alone
 /// (`audio_only`, and cover art is left out) makes an M4A or a WAV.
+///
+/// A start between two of the file's frames is moved on to the second, and
+/// the end by as much, so the clip has as many frames as asked and starts
+/// with one. Where the picture stands still, or hasn't begun, the clip is
+/// made as an edit of one piece is, which holds the frame showing. Refused
+/// where the file has nothing at all.
 #[allow(clippy::too_many_arguments)]
 pub fn cut(
     ffmpeg: &Path,
@@ -313,27 +344,148 @@ pub fn cut(
     // Cuts are at frames' times: half a millisecond early, so neither rounding
     // nor a container's time base puts the first frame before the seek point
     // (and drops it). That's under half a frame up to 1000 fps.
-    let seek = (start - 0.0005).max(0.0);
+    const EARLY: f64 = 0.0005;
+    // Some files are read from further back (`local::read_from`, `local::lead`),
+    // and what's before the cut dropped on the way out.
+    let late = local::seeks_late(source);
+    let mut seek = (start - EARLY).max(0.0);
+    let mut from = if late {
+        local::read_from(ffmpeg, source, seek, end)?
+    } else {
+        local::seek_to(source, seek - local::lead(source, seek))
+    };
+    let look = |from: f64| first_comes(ffmpeg, source, from, (seek - from, seek - from + length), audio_only);
+    let mut comes = look(from)?;
+    // With nothing there at once, the file's picture may not have begun, and
+    // then the sound before it wasn't read (`local::or_start`).
+    let at_once = |c: Comes| (if audio_only { c.sound } else { c.picture }).is_some_and(|at| at < local::A_FRAME);
+    if comes.is_some_and(|c| !at_once(c)) {
+        let earlier = local::or_start(ffmpeg, source, from);
+        if earlier < from {
+            from = earlier;
+            comes = look(from)?;
+        }
+    }
+    if comes.is_some_and(|c| c.picture.is_none() && c.sound.is_none()) {
+        bail!("There's nothing to see or hear at {} in {}.", stamp(start + 0.001), tools::shown(source));
+    }
+    if let Some(comes) = comes.filter(|_| !audio_only) {
+        // (On from `from`, where it's read from still: a seek near a file's
+        // start may land elsewhere, `local::seek_to`.)
+        match comes.picture {
+            Some(at) if at < local::A_FRAME => seek += if at > 4.0 * EARLY { at - EARLY } else { 0.0 },
+            _ => {
+                let piece = crate::render::Piece { source: Some(source.into()), start, end };
+                let made = crate::render::render(ffmpeg, &[piece], None, &[], encoding, out, cancel, progress)?;
+                if made != out {
+                    fs::rename(made, out)?;
+                }
+                return Ok(());
+            }
+        }
+    }
     let dir = out.parent().context("no folder for the clip")?;
     fs::create_dir_all(dir)?;
     let name = out.file_name().context("no file name for the clip")?.to_string_lossy();
     let part = dir.join(format!(".{name}.part"));
     let mut cmd = tools::command(ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", &format!("{seek:.6}")]);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
+    cmd.args(local::seek(source, from));
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
         .arg("-i")
         .arg(source);
+    if from < seek {
+        cmd.args(["-ss", &format!("{:.6}", seek - from)]);
+    }
     cmd.args(["-t", &format!("{length:.6}")]);
+    // Ended at its time in the file, as its picture is: `-t` counts from the
+    // first of it.
+    let end = seek - from + length;
+    let mut sound = format!("atrim=end={end:.6}");
+    if encoding.format() == ClipFormat::Mov {
+        // PCM has no times of its own, so where sound is missing, silence is
+        // put in, or all after it would come early. (Silence before the first
+        // is asked for only where there's some: a file whose sound changes
+        // format partway would have it again there.)
+        let starts = if comes.and_then(|c| c.sound).is_some_and(|at| at > LATE_SOUND) { ":first_pts=0" } else { "" };
+        sound.push_str(&format!(",aresample=async=1{starts}"));
+    }
+    cmd.args(["-af", &sound]);
     if audio_only {
-        cmd.args(["-map", "0:a:0", "-vn"]);
+        cmd.args(["-map", local::SOUND, "-vn"]);
     } else {
-        cmd.args(["-map", "0:v:0", "-map", "0:a:0?"]);
-        cmd.args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]);
+        cmd.args(["-map", "0:v:0", "-map", local::SOUND]);
+        // Ended at its time in the file: `-t` counts from the first frame, and
+        // where times are rounded (Matroska's, to the millisecond) the frame
+        // after the last can come within that.
+        cmd.args(["-vf", &format!("trim=end={end:.6},scale=trunc(iw/2)*2:trunc(ih/2)*2")]);
     }
     cmd.args(output_args(encoding, !audio_only));
     cmd.args(["-progress", "pipe:1", "-y"]);
     cmd.arg(&part);
     tools::encode(cmd, &part, out, length, cancel, progress, "the clip")
+}
+
+/// Deletes what clips being made when the app ended had written in `dir`, the
+/// clips folder: plain files named as theirs until they're whole (`cut`,
+/// `render::render`), for a clip below `next` (`Db::next_clip_id`). Only
+/// before any clip is made: one made again writes its own anew, and one made
+/// just for a drag, forgotten by then, never is.
+pub fn delete_left(dir: &Path, next: i64) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let named = entry.file_name().to_str().is_some_and(|name| crate::erase::being_made(name, next));
+        // (Not a link: `file_type` doesn't follow one.)
+        if named && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// When the first picture and the first sound of a stretch come, in seconds
+/// from its start: None for one it doesn't have.
+#[derive(Debug, Clone, Copy)]
+struct Comes {
+    picture: Option<f64>,
+    sound: Option<f64>,
+}
+
+/// Looks for the first picture and the first sound (that alone, for
+/// `audio_only`) of `source`, read `from`, between `start` and `end` seconds
+/// on from there. None where ffmpeg fails, or can't read the file: it says
+/// why as it makes the clip.
+fn first_comes(
+    ffmpeg: &Path,
+    source: &Path,
+    from: f64,
+    (start, end): (f64, f64),
+    audio_only: bool,
+) -> Result<Option<Comes>> {
+    let mut cmd = tools::command(ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin"]);
+    crate::audio::say_times(&mut cmd);
+    cmd.args(local::seek(source, from));
+    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
+        .arg("-i")
+        .arg(source);
+    // Each says its time as it comes, the picture as an error and the sound
+    // as a fatal one, to tell them apart (as with `audio::SAY_TIMES`), and
+    // ends an output of its own.
+    let within = format!("start={start:.6}:end={end:.6}");
+    if !audio_only {
+        cmd.args(["-map", "0:v:0", "-vf", &format!("trim={within},select='1+0*print(t,16)'")]);
+        cmd.args(["-frames:v", "1", "-f", "null", "-"]);
+    }
+    cmd.args(["-map", if audio_only { "0:a:0" } else { local::SOUND }]);
+    cmd.args(["-af", &format!("atrim={within},aselect='1+0*print(t,8)'"), "-frames:a", "1", "-f", "null", "-"]);
+    let out = tools::output(cmd.stdin(Stdio::null())).context("run ffmpeg")?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    let first = |level: &str| {
+        let at = said.lines().find_map(|l| l.split_once(level)?.1.trim().parse::<f64>().ok())?;
+        Some((at - start).max(0.0))
+    };
+    let comes = Comes { picture: first("[error] ").filter(|_| !audio_only), sound: first("[fatal] ") };
+    Ok((out.status.success() && !tools::cut_off(&said)).then_some(comes))
 }
 
 /// Copies `source`'s picture and sound, `length` seconds, into an MP4 at
@@ -358,7 +510,7 @@ pub fn remux(
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
         .arg("-i")
         .arg(source);
-    cmd.args(["-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", "-f", "mp4"]);
+    cmd.args(["-map", "0:v:0?", "-map", local::SOUND, "-c", "copy", "-movflags", "+faststart", "-f", "mp4"]);
     cmd.args(["-progress", "pipe:1", "-y"]);
     cmd.arg(&part);
     tools::encode(cmd, &part, out, length, cancel, progress, "the video")
@@ -377,10 +529,21 @@ pub fn thumbnail(ffmpeg: &Path, clip: &Path, out: &Path) -> Result<()> {
         .args(["-frames:v", "1", "-vf", "scale=160:-2", "-c:v", "png", "-f", "image2", "-y"])
         .arg(out)
         .stdin(Stdio::null())
-        .stdout(Stdio::null());
-    let status = tools::status(&mut cmd).context("run ffmpeg")?;
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    // Never through a link there. A picture there goes too: it may be of what
+    // the clip was before, and would stay if this one isn't finished.
+    crate::fresh::remove(out)?;
+    // Stopped with the app should it quit meanwhile.
+    let mut run = tools::spawn(&mut cmd).context("run ffmpeg")?;
+    let _tracked = run.track();
+    // What it says is read, not left to the app's stderr: it would wait for
+    // that to take it.
+    let errors = tools::drain(run.stderr.take().context("ffmpeg's errors")?);
+    let status = run.wait().context("run ffmpeg")?;
     if !status.success() {
-        bail!("ffmpeg couldn't read the clip's first frame");
+        let said = errors.join().unwrap_or_default();
+        bail!("ffmpeg couldn't make the clip's picture: {}", tools::last_lines(&said, 3));
     }
     Ok(())
 }

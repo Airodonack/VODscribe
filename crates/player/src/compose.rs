@@ -9,8 +9,16 @@
 //! Where there's no GPU (a VM, CI), wgpu's software adapters draw the same
 //! (WARP, lavapipe), slowly. `Gpu::Software` asks for one only: tests use it,
 //! so they never take a machine's real GPU.
+//!
+//! wgpu ends the program on an error nothing takes: a picture larger than the
+//! GPU draws, or no memory left for one. Here that costs the picture alone.
+//! Every device is made by `open_device`, which has such errors written out,
+//! and what's drawn is `watched`, so whoever asked for it hears that it failed.
 
-use anyhow::{Context, Result};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::Overlay;
 use crate::decode::{self, Frame};
@@ -134,8 +142,13 @@ impl Compositor {
             ..Default::default()
         }))
         .context("no GPU adapter (nor a software one)")?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
-        Ok(Compositor::with_device(device, queue, OFFSCREEN, adapter.get_info()))
+        let (device, queue) = open_device(&adapter)?;
+        let (compositor, wrong) =
+            watched(&device.clone(), || Compositor::with_device(device, queue, OFFSCREEN, adapter.get_info()));
+        if let Some(wrong) = wrong {
+            bail!(wrong);
+        }
+        Ok(compositor)
     }
 
     /// A compositor on `device`, drawing into targets of `format`.
@@ -253,6 +266,7 @@ impl Compositor {
 
     /// Draws `frame` fitted in `target` (`size` pixels) on black, and
     /// `overlay` over it (its box in CSS pixels, `scale` device pixels each).
+    /// An overlay larger than the GPU draws is left out.
     pub fn draw(
         &mut self,
         target: &wgpu::TextureView,
@@ -276,6 +290,14 @@ impl Compositor {
             let uniform = [clip(fx, fy, fw, fh), r, g, b].concat();
             self.queue.write_buffer(&self.picture.as_ref().unwrap().uniform, 0, &bytes(&uniform));
         }
+        let largest = self.device.limits().max_texture_dimension_2d;
+        let overlay = overlay.filter(|(overlay, _)| {
+            let fits = overlay.size.0.max(overlay.size.1) <= largest;
+            if !fits {
+                say("what goes over it is larger than the GPU draws");
+            }
+            fits
+        });
         if let Some((overlay, scale)) = overlay {
             if self.over.as_ref().is_none_or(|q| q.id != overlay.id) {
                 let quad = self.over.take();
@@ -323,6 +345,21 @@ impl Compositor {
         overlay: Option<(&Overlay, f64)>,
     ) -> Result<Image> {
         anyhow::ensure!(self.format == OFFSCREEN, "this compositor draws for a window");
+        let (image, wrong) = watched(&self.device.clone(), || self.read_back(size, frame, overlay));
+        if let Some(wrong) = wrong {
+            self.forget();
+            bail!(wrong);
+        }
+        image
+    }
+
+    /// `render`, whose errors are the caller's to take.
+    fn read_back(
+        &mut self,
+        size: (u32, u32),
+        frame: Option<&Frame>,
+        overlay: Option<(&Overlay, f64)>,
+    ) -> Result<Image> {
         let (width, height) = (size.0.max(1), size.1.max(1));
         let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -374,6 +411,12 @@ impl Compositor {
         drop(mapped);
         buffer.unmap();
         Ok(Image { width, height, rgba })
+    }
+
+    /// Lets go of the pictures it holds, which are no good if there was no
+    /// memory for them: the next `draw` makes them anew.
+    fn forget(&mut self) {
+        (self.picture, self.over) = (None, None);
     }
 
     /// `quad` (made anew if there's none or its size differs) holding
@@ -496,51 +539,199 @@ impl Compositor {
     }
 }
 
+/// How many paints in a row may fail before the GPU is given up: a third of a
+/// second of playing.
+const FAILURES: u32 = 10;
+
+/// Paints failed since the last one that drew.
+#[derive(Default)]
+struct FailedPaints(u32);
+
+/// What came of trying to paint.
+enum Tried {
+    Drew,
+    /// The window is hidden, busy or out of date: the next paint draws.
+    Skipped,
+    /// What was wrong.
+    Failed(String),
+    /// The GPU is lost, and why.
+    Gone(String),
+}
+
+impl FailedPaints {
+    /// Counts a paint in. An error once the GPU is to be given up: at once
+    /// when it's gone, as a lost device never comes back, or when so many
+    /// paints have failed in a row.
+    fn count(&mut self, tried: Tried) -> Result<()> {
+        match tried {
+            Tried::Drew => self.0 = 0,
+            Tried::Skipped => {}
+            Tried::Failed(wrong) => {
+                self.0 += 1;
+                ensure!(self.0 < FAILURES, wrong);
+            }
+            Tried::Gone(why) => bail!("the GPU is gone: {why}"),
+        }
+        Ok(())
+    }
+}
+
 /// The compositor drawing into a window's wgpu surface (Linux's and
 /// Windows' screens; each makes the surface and sets it up its own way).
 pub struct SurfacePainter {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     compositor: Compositor,
+    /// The largest side the GPU draws, in pixels.
+    largest: u32,
+    failed: FailedPaints,
+    /// Why the device is lost, once it is.
+    lost: Arc<OnceLock<String>>,
 }
 
 impl SurfacePainter {
-    /// Draws on `surface` with `device`, configured as `config` says.
+    /// Draws on `surface` with `device` (`open_device`), configured as
+    /// `config` says. An error if the GPU can't.
     pub fn new(
         surface: wgpu::Surface<'static>,
-        config: wgpu::SurfaceConfiguration,
+        mut config: wgpu::SurfaceConfiguration,
         (device, queue): (wgpu::Device, wgpu::Queue),
         info: wgpu::AdapterInfo,
-    ) -> SurfacePainter {
-        surface.configure(&device, &config);
-        let compositor = Compositor::with_device(device, queue, config.format, info);
-        SurfacePainter { surface, config, compositor }
+    ) -> Result<SurfacePainter> {
+        let largest = device.limits().max_texture_dimension_2d;
+        (config.width, config.height) = decode::within(config.width, config.height, largest);
+        // Painting on a surface that was never set up panics, whatever takes
+        // wgpu's errors, and a device lost here is no error to it.
+        let lost = Arc::new(OnceLock::new());
+        let gone = lost.clone();
+        device.set_device_lost_callback(move |_, why| {
+            let _ = gone.set(why);
+        });
+        let (compositor, wrong) = watched(&device.clone(), || {
+            surface.configure(&device, &config);
+            Compositor::with_device(device, queue, config.format, info)
+        });
+        if let Some(wrong) = wrong {
+            bail!(wrong);
+        }
+        if let Some(why) = lost.get() {
+            bail!("the GPU is gone: {why}");
+        }
+        Ok(SurfacePainter { surface, config, compositor, largest, failed: FailedPaints::default(), lost })
+    }
+
+    /// The largest side it draws, in pixels: the picture of a larger window is
+    /// drawn that large, and Windows stretches it over the window.
+    pub fn largest(&self) -> u32 {
+        self.largest
+    }
+
+    /// Whether the GPU is lost (`paint` has given an error for it).
+    pub fn is_lost(&self) -> bool {
+        self.lost.get().is_some()
     }
 
     /// Draws `frame` fitted in the window of `size` pixels, on black, and
     /// `overlay` over it (its box in CSS pixels, `scale` device pixels
-    /// each). A surface out of date (the window's display or size changed
-    /// under it) is set up again, and the next frame draws.
-    pub fn paint(&mut self, size: (u32, u32), frame: Option<&Frame>, overlay: Option<(&Overlay, f64)>) {
-        let (width, height) = (size.0.max(1), size.1.max(1));
+    /// each). A paint that fails is written out once and the next one starts
+    /// afresh; an error once the GPU is of no use (`FailedPaints::count`).
+    pub fn paint(&mut self, size: (u32, u32), frame: Option<&Frame>, overlay: Option<(&Overlay, f64)>) -> Result<()> {
+        let mut tried = self.watched_paint(size, frame, overlay);
+        if matches!(tried, Tried::Failed(_)) {
+            // Once more at once: a paused picture has no next paint.
+            tried = self.watched_paint(size, frame, overlay);
+        }
+        self.failed.count(tried)
+    }
+
+    /// `try_paint`, with what wgpu had to say against it.
+    fn watched_paint(&mut self, size: (u32, u32), frame: Option<&Frame>, overlay: Option<(&Overlay, f64)>) -> Tried {
+        let device = self.compositor.device().clone();
+        let (tried, wrong) = watched(&device, || self.try_paint(size, frame, overlay));
+        // That the device is lost is no error to wgpu, and says more than one
+        // that came of it.
+        if let Some(why) = self.lost.get() {
+            return Tried::Gone(why.clone());
+        }
+        let Some(wrong) = wrong else { return tried };
+        say(&wrong);
+        // The surface is set up again too.
+        self.config.width = 0;
+        self.compositor.forget();
+        Tried::Failed(wrong)
+    }
+
+    /// Paints, or leaves it to the next paint where the window is hidden or
+    /// busy. One that's out of date (its display or size changed under it) is
+    /// set up again first.
+    fn try_paint(&mut self, size: (u32, u32), frame: Option<&Frame>, overlay: Option<(&Overlay, f64)>) -> Tried {
+        let (width, height) = decode::within(size.0.max(1), size.1.max(1), self.largest);
+        let overlay = overlay.map(|(o, scale)| (o, scale * width as f64 / size.0.max(1) as f64));
         if (self.config.width, self.config.height) != (width, height) {
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(self.compositor.device(), &self.config);
         }
-        let output = match self.surface.get_current_texture() {
+        let mut current = self.surface.get_current_texture();
+        if matches!(current, wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost) {
+            // Once more at once, here too.
+            self.surface.configure(self.compositor.device(), &self.config);
+            current = self.surface.get_current_texture();
+        }
+        let output = match current {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(self.compositor.device(), &self.config);
-                return;
-            }
-            // Hidden, or the screen is busy: the next frame draws.
-            _ => return,
+            // For an error, which is told, or a lost device.
+            wgpu::CurrentSurfaceTexture::Validation => return Tried::Gone("nothing to draw in".into()),
+            // Hidden, the screen is busy, or its display is still changing:
+            // the next frame draws.
+            _ => return Tried::Skipped,
         };
         let view = output.texture.create_view(&Default::default());
         let drawn = self.compositor.draw(&view, (width, height), frame, overlay);
         self.compositor.submit(drawn);
         self.compositor.present(output);
+        Tried::Drew
+    }
+}
+
+/// A device of `adapter`'s to draw with, for pictures as large as it draws.
+/// It's asked for no more than that and what any GPU has, as an old one's
+/// OpenGL has no compute shaders, which the defaults ask for.
+/// What goes wrong on it is written out, where wgpu would end the program.
+pub fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue)> {
+    let required_limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+    let wanted = wgpu::DeviceDescriptor { required_limits, ..Default::default() };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wanted))?;
+    device.on_uncaptured_error(Arc::new(|error: wgpu::Error| say(&cause(&error))));
+    Ok((device, queue))
+}
+
+/// What `work` gives, and what wgpu had to say against it, if anything. Only
+/// what this thread does is watched.
+fn watched<T>(device: &wgpu::Device, work: impl FnOnce() -> T) -> (T, Option<String>) {
+    let kinds = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::Validation];
+    let scopes = kinds.map(|kind| device.push_error_scope(kind));
+    let done = work();
+    // The last one opened is the first to close.
+    let wrong: Vec<_> = scopes.into_iter().rev().filter_map(|scope| pollster::block_on(scope.pop())).collect();
+    // What there was no memory for is refused wherever it's used next, so the
+    // want of memory, which comes last here, is why.
+    (done, wrong.last().map(cause))
+}
+
+/// The last line of a wgpu error, which is where the reason is: the lines
+/// before say which call it was in.
+fn cause(error: &wgpu::Error) -> String {
+    let text = error.to_string();
+    text.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("no reason given").to_string()
+}
+
+/// Says what's wrong, once and not for every frame. A paint does, with the
+/// screen's lock held, so it mustn't wait for that to be written (`say.rs`).
+fn say(wrong: &str) {
+    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if SAID.lock().unwrap().insert(wrong.to_string()) {
+        crate::say::say(format!("The player's picture: {wrong}"));
     }
 }
 
@@ -553,144 +744,16 @@ pub fn fit(frame: &Frame, size: (f64, f64)) -> (f64, f64, f64, f64) {
     (((w - fw) / 2.0).round(), ((h - fh) / 2.0).round(), fw, fh)
 }
 
+/// How many pixels a surface of `size` has to each of the page's: `scale`, or
+/// the most at which neither side is over `largest`.
+pub fn scale_within(size: (i32, i32), scale: i32, largest: u32) -> i32 {
+    scale.min(largest as i32 / size.0.max(size.1).max(1)).max(1)
+}
+
 /// Floats as bytes, for a uniform buffer.
 fn bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Rect;
-    use vodscribe_core::local::{Colour, Matrix};
-
-    const BT709: Colour = Colour { matrix: Matrix::Bt709, full_range: false };
-    const JPEG: Colour = Colour { matrix: Matrix::Bt601, full_range: true };
-
-    /// A frame `w` by `h` of luma `luma(x, y)` and of chroma
-    /// `chroma(x, y)` for each two by two pixels from (x, y).
-    fn frame(
-        id: u64,
-        (w, h): (u32, u32),
-        colour: Colour,
-        luma: impl Fn(u32, u32) -> u8,
-        chroma: impl Fn(u32, u32) -> [u8; 2],
-    ) -> Frame {
-        let points = |w: u32, h: u32, k: u32| (0..h).flat_map(move |y| (0..w).map(move |x| (x * k, y * k)));
-        let mut yuv: Vec<u8> = points(w, h, 1).map(|(x, y)| luma(x, y)).collect();
-        let (cw, ch) = decode::chroma(w, h);
-        yuv.extend(points(cw, ch, 2).map(|(x, y)| chroma(x, y)[0]));
-        yuv.extend(points(cw, ch, 2).map(|(x, y)| chroma(x, y)[1]));
-        Frame { id, pts: 0.0, width: w, height: h, yuv, colour }
-    }
-
-    /// A frame of one colour, `yuv`.
-    fn flat(id: u64, size: (u32, u32), colour: Colour, [y, u, v]: [u8; 3]) -> Frame {
-        frame(id, size, colour, |_, _| y, |_, _| [u, v])
-    }
-
-    fn at(image: &Image, x: u32, y: u32) -> [u8; 4] {
-        let i = ((y * image.width + x) * 4) as usize;
-        image.rgba[i..i + 4].try_into().unwrap()
-    }
-
-    fn near(got: [u8; 4], want: [u8; 3], within: i32) -> bool {
-        got[3] == 255 && got.iter().zip(want).all(|(&g, w)| (g as i32 - w as i32).abs() <= within)
-    }
-
-    /// A software adapter, or None where there isn't one (skipped then,
-    /// unless VODSCRIBE_TESTS_NEED_ALL is set, as in CI).
-    fn compositor() -> Option<Compositor> {
-        match Compositor::new(Gpu::Software) {
-            Ok(c) => Some(c),
-            Err(e) if std::env::var_os("VODSCRIBE_TESTS_NEED_ALL").is_none() => {
-                eprintln!("skipped: {e:#}");
-                None
-            }
-            Err(e) => panic!("{e:#}"),
-        }
-    }
-
-    #[test]
-    fn the_cpu_turns_yuv_into_the_colours_meant() {
-        // Each matrix and range's red, green, blue, white and black.
-        let cases = [
-            (BT709, [63, 102, 240], [255, 0, 0]),
-            (BT709, [173, 42, 26], [0, 255, 0]),
-            (BT709, [32, 240, 118], [0, 0, 255]),
-            (BT709, [235, 128, 128], [255, 255, 255]),
-            (BT709, [16, 128, 128], [0, 0, 0]),
-            (Colour::UNTAGGED, [81, 90, 240], [255, 0, 0]),
-            (Colour::UNTAGGED, [145, 54, 34], [0, 255, 0]),
-            (Colour::UNTAGGED, [41, 240, 110], [0, 0, 255]),
-            (JPEG, [76, 85, 255], [255, 0, 0]),
-            (JPEG, [150, 44, 21], [0, 255, 0]),
-            (JPEG, [255, 128, 128], [255, 255, 255]),
-            (JPEG, [0, 128, 128], [0, 0, 0]),
-        ];
-        for (colour, yuv, want) in cases {
-            let mut rgb = Vec::new();
-            flat(0, (2, 2), colour, yuv).to_rgb(decode::Layout::Rgb, &mut rgb);
-            let got = [rgb[0], rgb[1], rgb[2], 255];
-            assert!(near(got, want, 2), "{colour:?} {yuv:?}: {got:?}, not {want:?}");
-            let mut bgrx = Vec::new();
-            flat(0, (2, 2), colour, yuv).to_rgb(decode::Layout::Bgrx, &mut bgrx);
-            assert_eq!([bgrx[2], bgrx[1], bgrx[0]], [rgb[0], rgb[1], rgb[2]], "the same, laid out the other way");
-        }
-    }
-
-    #[test]
-    fn a_frame_at_its_own_size_reads_back_as_the_cpu_turns_it() {
-        let Some(mut c) = compositor() else { return };
-        assert_eq!(c.adapter().device_type, wgpu::DeviceType::Cpu, "never a real GPU in tests");
-        // Luma that changes from pixel to pixel; one chroma, as the GPU
-        // blends chroma between its samples where the CPU doesn't.
-        // An odd size too: its chroma planes are half each side rounded up.
-        for (id, size) in [(1, (64, 36)), (5, (33, 17))] {
-            let f = frame(id, size, BT709, |x, y| (16 + (x * 3 + y * 5) % 220) as u8, |_, _| [90, 200]);
-            let image = c.render(size, Some(&f), None).unwrap();
-            let mut rgb = Vec::new();
-            f.to_rgb(decode::Layout::Rgb, &mut rgb);
-            assert_eq!(image.rgba.len() / 4, rgb.len() / 3);
-            for (i, (got, want)) in image.rgba.as_chunks::<4>().0.iter().zip(rgb.as_chunks::<3>().0).enumerate() {
-                assert!(near(*got, *want, 1), "{size:?}, pixel {i}: {got:?}, not {want:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_gpu_turns_yuv_into_the_colours_meant() {
-        let Some(mut c) = compositor() else { return };
-        // Four quarters: red, green, blue and white in BT.709's limited range.
-        let quarters = [[63, 102, 240], [173, 42, 26], [32, 240, 118], [235, 128, 128]];
-        let quarter = |x: u32, y: u32| quarters[(x / 16 + y / 16 * 2) as usize];
-        let f = frame(3, (32, 32), BT709, |x, y| quarter(x, y)[0], |x, y| [quarter(x, y)[1], quarter(x, y)[2]]);
-        let image = c.render((32, 32), Some(&f), None).unwrap();
-        for ((x, y), want) in
-            [((8, 8), [255, 0, 0]), ((24, 8), [0, 255, 0]), ((8, 24), [0, 0, 255]), ((24, 24), [255; 3])]
-        {
-            assert!(near(at(&image, x, y), want, 2), "at {x}, {y}: {:?}, not {want:?}", at(&image, x, y));
-        }
-        // Full range (a JPEG's): red.
-        let image = c.render((8, 8), Some(&flat(4, (8, 8), JPEG, [76, 85, 255])), None).unwrap();
-        assert!(near(at(&image, 4, 4), [255, 0, 0], 2), "{:?}", at(&image, 4, 4));
-    }
-
-    #[test]
-    fn a_frame_is_fitted_on_black_and_the_overlay_blended_over_it() {
-        let Some(mut c) = compositor() else { return };
-        // A wide frame in a square box: black bars above and below.
-        // (200, 100, 50) in full-range BT.601.
-        let f = flat(2, (40, 20), JPEG, [124, 86, 182]);
-        let image = c.render((40, 40), Some(&f), None).unwrap();
-        assert_eq!(at(&image, 20, 2), [0, 0, 0, 255], "bar above");
-        assert!(near(at(&image, 20, 20), [200, 100, 50], 1), "picture: {:?}", at(&image, 20, 20));
-        assert_eq!(at(&image, 20, 37), [0, 0, 0, 255], "bar below");
-        // Half-transparent white over the top-left quarter (premultiplied).
-        let overlay =
-            Overlay::new(Rect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 }, (1, 1), vec![128, 128, 128, 128]);
-        let image = c.render((40, 40), Some(&f), Some((&overlay, 2.0))).unwrap();
-        assert!(near(at(&image, 5, 15), [228, 178, 153], 2), "{:?}", at(&image, 5, 15));
-        assert!(near(at(&image, 30, 15), [200, 100, 50], 1), "outside it, as it was");
-    }
-}
+mod tests;

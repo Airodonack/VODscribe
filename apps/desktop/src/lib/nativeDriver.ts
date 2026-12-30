@@ -2,7 +2,7 @@
 // whichever view plays in it: a file's player (NativePlayer.svelte) and an
 // edit's (editPlayer.ts). It keeps what the player last told (its
 // `player-time` events and its commands' replies, the newest by `seq`; while
-// a command is out, its reply alone), runs
+// a command is out, its reply first, then any newer event), runs
 // the time on by the page's clock while the player's runs (after play it
 // stands until the sound starts), and sends what's asked; until the player is
 // open, a seek, play or speed asked is kept for then.
@@ -34,38 +34,53 @@ export class NativeDriver {
   private gone = false;
   private open = false;
   private wanted: { time: number; play: boolean } | null = null;
+  /** The speed asked last, if any: told to each player that opens, as a new
+   *  one plays at 1 (an edit's view has one driver for all it opens). */
   private wantedSpeed: number | null = null;
+  /** Whether what's opening plays once it's open, unless it's paused before. */
+  private starts: boolean;
   private loud = 1;
   private quiet = false;
   /** How long what's open is, once known (the time stays within it). */
   length = 0;
   /** Its frame rate at the start, once known. */
   private startFps: number | null = null;
-  /** Seeks sent; when the last one's reply came (null while it's out). */
+  /** Seeks sent; whether the last one was answered, and when it settled (`settled`). */
   private seeks = 0;
+  private answered = false;
   private seekSettled: number | null = -Infinity;
   /** Commands out whose reply says where the player is. Meanwhile events
-   *  aren't taken: one made before the command, arriving after the page's
-   *  guess, would put the time back where it was (seen in CI); the reply,
-   *  made after, is what's so. Those after the reply are newer by `seq`. */
+   *  aren't taken but held (`held`): one made before the command, arriving
+   *  after the page's guess, would put the time back where it was (seen in
+   *  CI); the reply, made after, is what's so. One made after the reply can
+   *  still come before it (a paused seek's new frame, its last event: seen
+   *  in CI too), so the newest held is taken once the replies are, if it's
+   *  newer by `seq` than they are. */
   private pending = 0;
+  /** Commands sent, and which of them the page's last guess goes with: the
+   *  reply to one before that says what shows, but not where the player goes
+   *  now, which the page has asked since. (It put the time back: an arrow
+   *  pressed just then went on from there, and a press was lost.) */
+  private sent = 0;
+  private guessed = 0;
   /** Opens begun (`opening`): a command's reply sent before the newest is
    *  of what was open then, and says nothing of what opens now. */
   private opens = 0;
-  /** The newest of the player's events while this opens: until the open's
-   *  reply they may be of what it had open before (another VOD's file,
-   *  playing on while this one's is read), so they aren't taken; one made
-   *  after the reply's status is this one's, taken then. */
+  /** The newest of the player's events not taken yet: while this opens
+   *  (until the open's reply they may be of what it had open before, another
+   *  VOD's file playing on while this one's is read), or while a command is
+   *  out (`pending`). One made after the reply is taken then. */
   private held: PlayerStatus | null = null;
 
-  constructor(start = 0) {
+  constructor(start = 0, playing = false) {
     this.clock = new Clock(start, false);
+    this.isPlaying = this.starts = playing;
     events
       .playerTime((s) => {
         if (this.gone) return;
-        if (!this.open) {
+        if (!this.open || this.pending) {
           if ((s.seq ?? 0) > (this.held?.seq ?? 0)) this.held = s;
-        } else if (!this.pending) this.tell(s);
+        } else this.tell(s);
       })
       .then((u) => (this.gone ? u() : (this.unlisten = u)));
   }
@@ -84,6 +99,12 @@ export class NativeDriver {
     this.clock.playing = status.running;
     this.clock.speed = status.speed;
     this.isPlaying = status.playing;
+    this.settle();
+  }
+
+  /** Notes when the last seek settles: answered, and its picture no longer to come. */
+  private settle() {
+    if (this.seekSettled === null && this.answered && !this.status.settling()) this.seekSettled = performance.now();
   }
 
   /** Sends a command whose reply says where the player is; resolves true
@@ -91,24 +112,53 @@ export class NativeDriver {
    *  opening before the reply (`opens`), which then isn't taken. */
   private command(sent: Promise<PlayerStatus>): Promise<boolean> {
     const opens = this.opens;
+    const nth = ++this.sent;
     this.pending++;
     return sent.then(
       (s) => {
         if (opens !== this.opens) return false;
         this.pending--;
-        this.tell(s);
+        this.tell(nth < this.guessed ? { ...s, ...this.asked() } : s);
+        this.takeHeld();
         return true;
       },
       () => {
-        if (opens === this.opens) this.pending--;
+        if (opens === this.opens) {
+          this.pending--;
+          this.takeHeld();
+        }
         return false;
       },
     );
   }
 
+  /** Once no command is out, the newest event held meanwhile, unless the
+   *  replies were newer (`tell` keeps the newest by `seq`). While opening,
+   *  what's held is `opened`'s to take. */
+  private takeHeld() {
+    if (this.pending || !this.open) return;
+    const held = this.held;
+    this.held = null;
+    if (held) this.tell(held);
+  }
+
+  /** What the page has it at, its last guess: where, playing or not, how fast. */
+  private asked() {
+    return { time: this.time(), playing: this.isPlaying, running: this.clock.playing, speed: this.clock.speed };
+  }
+
   /** What the page guesses until the player says: at `time`, not running. */
   private guess(time: number, playing: boolean, speed = this.clock.speed) {
-    this.tell({ time, playing, running: false, speed, shown: this.status.shown(), fps: this.status.fps() });
+    this.guessed = this.sent + 1;
+    this.tell({
+      time,
+      playing,
+      running: false,
+      speed,
+      shown: this.status.shown(),
+      settling: this.status.settling(),
+      fps: this.status.fps(),
+    });
   }
 
   /** Something else is being opened, at `time`: nothing's sent until it is. */
@@ -118,6 +168,7 @@ export class NativeDriver {
     this.pending = 0;
     this.held = null;
     this.wanted = null;
+    this.starts = false;
     this.guess(time, false);
   }
 
@@ -133,9 +184,10 @@ export class NativeDriver {
     this.length = duration;
     api.playerSetVolume(this.quiet ? 0 : this.loud).catch(() => {});
     if (this.wantedSpeed !== null) this.speed.set(this.wantedSpeed);
+    // Opened playing, but paused meanwhile: a seek alone would let it play on.
+    if (this.wanted && !this.wanted.play && this.isPlaying) this.togglePlay();
     if (this.wanted) this.seek(this.wanted.time, this.wanted.play);
     this.wanted = null;
-    this.wantedSpeed = null;
   }
 
   time() {
@@ -178,7 +230,7 @@ export class NativeDriver {
     if (!this.open) {
       // Not open, what it says of playing may be the last file's (a late
       // event): only what's been asked of this one counts.
-      const asked = play || (this.wanted?.play ?? false);
+      const asked = play || (this.wanted?.play ?? this.starts);
       this.guess(seconds, asked);
       this.wanted = { time: seconds, play: asked };
       return;
@@ -186,13 +238,18 @@ export class NativeDriver {
     this.guess(seconds, play || this.isPlaying);
     const mine = ++this.seeks;
     this.seekSettled = null;
+    this.answered = false;
     this.command(api.playerSeek(seconds, play)).then((took) => {
-      if (mine === this.seeks) this.seekSettled = took ? performance.now() : -Infinity;
+      if (mine !== this.seeks) return;
+      this.answered = true;
+      if (took) this.settle();
+      else this.seekSettled = -Infinity;
     });
   }
 
-  /** When the last seek's reply came (performance.now()), null while it's
-   *  out, -Infinity if it was refused or none was sent. */
+  /** When the last seek's picture was in hand, or none was to come
+   *  (performance.now()): null till then, however long its decoding takes,
+   *  -Infinity if it was refused or none was sent. */
   settled() {
     return this.seekSettled;
   }
@@ -206,12 +263,9 @@ export class NativeDriver {
   speed = {
     get: () => this.clock.speed,
     set: (speed: number) => {
+      this.wantedSpeed = speed;
       this.guess(this.time(), this.isPlaying, speed);
-      if (!this.open) {
-        this.wantedSpeed = speed;
-        return;
-      }
-      this.command(api.playerSetSpeed(speed));
+      if (this.open) this.command(api.playerSetSpeed(speed));
     },
   };
 

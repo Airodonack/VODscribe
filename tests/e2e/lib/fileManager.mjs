@@ -19,7 +19,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writ
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "./app.mjs";
+import { MINUTE, SAVED, until } from "./app.mjs";
 import { ffmpeg } from "./fixtures.mjs";
 import * as os from "./os.mjs";
 
@@ -59,6 +59,8 @@ export function noFileManager() {
     return `no ${fileManager()} to drop on`;
   }
   const major = fileManager() === "nautilus" ? nautilusVersion() : null;
+  // (From 49 on it ends at once as root, whatever it's asked.)
+  if (fileManager() === "nautilus" && major === null && process.getuid() === 0) return "Nautilus doesn't run as root";
   if (major !== null && major < 43)
     return `Nautilus ${major} asks for the drag's data during the motion; the drag scenarios need 43 or newer`;
   return null;
@@ -336,7 +338,7 @@ async function choose(app, group, option, saved) {
     buttons,
     option,
   );
-  await until(`${option} chosen`, async () => saved(await app.invoke("get_settings")), 10_000);
+  await until(`${option} chosen`, async () => saved(await app.invoke("get_settings")), SAVED);
   await app.key("Escape");
 }
 

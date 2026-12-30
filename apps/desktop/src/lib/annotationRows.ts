@@ -92,13 +92,18 @@ export function nestRows(chapters: ChapterRow[], highlights: HighlightRow[]): Ch
   return before.length ? [{ chapter: null, highlights: before }, ...groups] : groups;
 }
 
+/** Whether `group`'s highlights are hidden: it's collapsed (by `groupKey`),
+ *  unless `groups` have no chapter, when nothing would show them again. */
+export const isShut = (groups: ChapterGroup[], group: ChapterGroup, collapsed: ReadonlySet<number>): boolean =>
+  collapsed.has(groupKey(group)) && groups.some((g) => g.chapter);
+
 /** The rows shown, top to bottom, as the keyboard goes through them: each
- *  chapter, then its highlights unless it's collapsed (by `groupKey`); a
- *  group with no chapter has no row of its own. */
+ *  chapter, then its highlights unless they're hidden (`isShut`); a group
+ *  with no chapter has no row of its own. */
 export function shownRows(groups: ChapterGroup[], collapsed: ReadonlySet<number>): PaneRow[] {
   return groups.flatMap((g) => [
     ...(g.chapter ? [g.chapter] : []),
-    ...(collapsed.has(groupKey(g)) ? [] : g.highlights),
+    ...(isShut(groups, g, collapsed) ? [] : g.highlights),
   ]);
 }
 
@@ -107,23 +112,24 @@ export const hasDetail = (row: HighlightRow): boolean => !!(row.why || row.cast.
 
 /** What ← or → does on row `i` of `rows` (shownRows), tree-style: → opens a
  *  row that's closed and has something under it, ← closes one that's open,
- *  and ← on a closed highlight goes to its chapter. `open` says whether a row
- *  is open, `opens` whether it has anything to open. Null for anything else. */
+ *  and ← on a closed highlight goes to its chapter. "stay" on a row that
+ *  opens, with no more to do: → pressed twice isn't the player's the second
+ *  time. `open` says whether a row is open, `opens` whether it has anything
+ *  to open. Null for anything else. */
 export function sideStep(
   rows: PaneRow[],
   i: number,
   key: string,
   open: (row: PaneRow) => boolean,
   opens: (row: PaneRow) => boolean,
-): { toggle: PaneRow } | { focus: number } | null {
+): { toggle: PaneRow } | { focus: number } | "stay" | null {
   const row = rows[i];
-  if (!row) return null;
-  if (key === "ArrowRight") return opens(row) && !open(row) ? { toggle: row } : null;
-  if (key !== "ArrowLeft") return null;
-  if (opens(row) && open(row)) return { toggle: row };
-  if (row.kind === "chapter") return null;
+  if (!row || (key !== "ArrowLeft" && key !== "ArrowRight")) return null;
+  const none = opens(row) ? "stay" : null;
+  if (opens(row) && open(row) === (key === "ArrowLeft")) return { toggle: row };
+  if (key === "ArrowRight" || row.kind === "chapter") return none;
   for (let j = i - 1; j >= 0; j--) if (rows[j].kind === "chapter") return { focus: j };
-  return null;
+  return none;
 }
 
 /** The place in `chapters` (in time order) of the one `time` is in: the last

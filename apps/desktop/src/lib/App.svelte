@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick, untrack, type Snippet } from "svelte";
+  import { onDestroy, onMount, untrack, type Snippet } from "svelte";
   import {
     api,
     docKey,
     docOfKey,
     events,
     OVERTAKEN,
+    type EraseOutcome,
     type LibraryItem,
     type SearchHit,
     type SearchResponse,
@@ -22,11 +23,14 @@
   import Settings from "./Settings.svelte";
   import { settingsWindow } from "./settingsWindow.svelte";
   import Setup from "./Setup.svelte";
+  import DeleteOutcome from "./DeleteOutcome.svelte";
+  import { isAll } from "./deleteAll";
   import Transcript from "./Transcript.svelte";
   import type { PaneTabs } from "./TranscriptHead.svelte";
   import { ownPlayer } from "./ownPlayer.svelte";
   import EditView from "./EditView.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
   import EdgeStrip from "./EdgeStrip.svelte";
   import Icon from "./Icon.svelte";
   import { load, save } from "./stored";
@@ -36,6 +40,7 @@
   import { DEMO, demoOff, keysForApp } from "./demo";
   import { is, keyHint, labelOf } from "./keys.svelte";
   import { typesText, type ActionId } from "./keymap";
+  import { os } from "./platform";
   import { updates } from "./updates.svelte";
   import { savePlayable } from "./playable";
   import { settings } from "./appSettings.svelte";
@@ -43,7 +48,7 @@
   import { cuts } from "./cuts.svelte";
   import { clips } from "./clips.svelte";
   import { toast } from "./toasts.svelte";
-  import { undoRedo as undoRedoIn } from "./undo";
+  import { readAgain, undoRedo as undoRedoIn } from "./undo";
   import Toast from "./Toast.svelte";
   import AnnotationsOffer from "./AnnotationsOffer.svelte";
   import ResolveNote from "./ResolveNote.svelte";
@@ -53,8 +58,9 @@
   import { showsProgress } from "./stretches";
   import { removing } from "./removal.svelte";
   import { pointerAt, selectionKey } from "./bulk";
+  import { library as pickedRows } from "./selection.svelte";
   import { clipboardKey, clipboardPaste } from "./copyPaste";
-  import { escapeLetsGoOfText, pressLetsGoOfText } from "./textFocus";
+  import { escapeLetsGoOfText, middlePastesInFieldOnly, pressLetsGoOfText } from "./textFocus";
   import AnnotationsPane from "./AnnotationsPane.svelte";
   import { isShort, shortMode } from "./shortMode.svelte";
   import { canEmbed } from "./embed";
@@ -78,9 +84,13 @@
   } = $props();
 
   let setup = $state<SetupStatus | null>(null);
+  /** How deleting everything went, where not all of it is gone. */
+  let erased = $state<EraseOutcome | null>(null);
   let ready = $derived(setup !== null && setup.model && setup.yt_dlp && setup.ffmpeg && !setup.running);
 
   let vods = $state<Vod[]>([]);
+  /** Whether the library has been read: until then, no VODs doesn't mean there are none. */
+  let read = $state(false);
   let vodsById = $derived(new Map(vods.map((v) => [v.id, v])));
   let selectedId = $state<number | null>(null);
   let selected = $derived(selectedId === null ? undefined : vodsById.get(selectedId));
@@ -112,15 +122,31 @@
   // within: and from: override.
   let within = $state(DEFAULT_WITHIN);
   let from = $state("");
-  let results = $state<SearchResponse | null>(null);
-  // The sources the results are from: typed in: over the filter's.
-  const lookingThrough = $derived(results?.query.sources ?? sources);
+  /** What the box, the filter and the VOD open ask for now. */
+  const asking = $derived({
+    text: query.trim(),
+    filter: { vodId: scopeId, speech: sources.audio, chat: sources.chat, within, from: from.trim() || null },
+  });
+  /** The last answer, with what it answers: it stays up while the next one is
+   *  looked for, which can take seconds, and is shown under its own words. */
+  let results = $state.raw<(SearchResponse & { asked: typeof asking }) | null>(null);
   let searchError = $state<string | null>(null);
   // The results set aside for the VOD under them (a match double-clicked),
-  // the words kept in the box: back again when the box is focused or
-  // edited, a VOD is picked from the list, or Back takes them there.
+  // the words kept in the box: back again when the box is clicked or edited,
+  // Enter or the search key is pressed, a VOD is picked from the list, or Back
+  // takes them there. Not as Tab goes through the box.
   let aside = $state(false);
   const showResults = $derived(!aside && (results !== null || searchError !== null));
+  /** A search of `q` in one text, to compare it by. */
+  const searchOf = (q: string, vodId: number | null, s: Omit<Search, "query" | "all" | "aside">) =>
+    JSON.stringify([q.trim(), vodId, s.audio, s.chat, s.within, s.from.trim()]);
+  /** What the results are of (`searchOf`): the words and the filter they were asked with. */
+  const resultsOf = $derived.by(() => {
+    if (!results) return null;
+    const { text, filter } = results.asked;
+    const { vodId, speech, chat, within, from } = filter;
+    return searchOf(text, vodId, { audio: speech, chat, within, from: from ?? "" });
+  });
 
   let searchInput = $state<HTMLInputElement>();
   // The search shortcut, as this computer writes it.
@@ -136,9 +162,7 @@
   const keyTips = $derived(
     KEY_TIPS.map((t) => ({ does: t.does, keys: t.ids.map(labelOf).filter(Boolean) })).filter((t) => t.keys.length),
   );
-  // The document in view, whose history undo and redo go through: the edit
-  // open, or else the VOD shown (its marks and clip bar). The backend's told,
-  // as changes made now are made from it.
+  // The document open, which back and forward go by: an edit, or else a VOD.
   const view = $derived<Doc | null>(
     edits.openId !== null
       ? { kind: "edit", id: edits.openId }
@@ -146,9 +170,6 @@
         ? { kind: "vod", id: selectedId }
         : null,
   );
-  $effect(() => {
-    if (!DEMO) api.setView(view).catch(() => {});
-  });
 
   // Back and forward (nav.svelte.ts): a step each time what's open changes,
   // or a search's results come up in its place or go.
@@ -172,10 +193,12 @@
     });
   });
   nav.attach(goTo);
-  /** How far the body (the results, or else the transcript) is scrolled, for back and forward. */
+  /** How far the body (the results, or the page with nothing open) is
+   *  scrolled, for back and forward; a transcript says it itself (Transcript.svelte). */
   function noteScroll() {
     const top = body?.scrollTop ?? 0;
-    nav.note(view, searching(search) ? { results: top } : { scroll: top });
+    if (searching(search)) nav.note(view, { results: top });
+    else if (!view) nav.note(view, { scroll: top });
   }
   /** Takes step `step`: its view open again, paused where it was, with its
    *  search, and the search's results if it had them, scrolled as they were
@@ -188,28 +211,57 @@
     sources = { audio: step.search.audio, chat: step.search.chat };
     within = step.search.within;
     from = step.search.from;
-    const top = searching(step.search) ? step.left.results : step.left.scroll;
     const doc = step.doc;
-    if (doc?.kind === "edit") {
-      edits.openEdit(doc.id);
-      if (top) bringScroll(top);
+    if (doc?.kind === "edit") edits.openEdit(doc.id);
+    else {
+      edits.openEdit(null);
+      selectedId = doc?.id ?? null;
+      // Brought back as it was left (Player.svelte reads nav.bringBack).
+      if (doc) playing = { vodId: doc.id, at: null };
+    }
+    if (searching(search)) {
+      // Over an edit it's of every VOD.
+      const vodId = scopeAll || doc?.kind !== "vod" ? null : doc.id;
+      bringing = { of: searchOf(query, vodId, search), top: step.left.results ?? 0 };
       return;
     }
-    edits.openEdit(null);
-    selectedId = doc?.id ?? null;
-    // Brought back as it was left (Player.svelte reads nav.bringBack).
-    if (doc) playing = { vodId: doc.id, at: null };
-    if (top) bringScroll(top);
+    bringing = null;
+    // No words: the results go now, not once typing would have paused, so
+    // what's scrolled is the view under them.
+    if (!query.trim() && !from.trim()) void runSearch();
+    // (A transcript puts itself back once its lines are in: only from the top till then.)
+    bringScroll(step.left.scroll ?? 0, !!doc);
   }
-  /** Scrolls the transcript (or results) back to `top`, as it fills in. */
-  function bringScroll(top: number) {
+  /** The results a step goes to, and how far they were scrolled. */
+  let bringing = $state.raw<{ of: string; top: number } | null>(null);
+  // The results and the transcript take turns in one scroller, which keeps
+  // its scroll: results that come up, or are of another search, begin at
+  // their top, or where the step to them left them. The same search run again
+  // (more of a VOD transcribed) stays where it is.
+  const listed = $derived(showResults ? resultsOf : null);
+  let wasListed: string | null = null;
+  $effect(() => {
+    if (bringing && bringing.of === listed) {
+      bringScroll(bringing.top, true);
+      bringing = null;
+    } else if (listed !== null && listed !== wasListed) bringScroll(0, true);
+    wasListed = listed;
+  });
+  let scrolling = 0;
+  /** Scrolls the results (or the page with nothing open) back to `top`, as they fill in: from
+   *  the next frame, or at once if it's `drawn` (a scroll since is the user's). */
+  function bringScroll(top: number, drawn = false) {
     const until = performance.now() + 2000;
+    // One asked for since has the scroller.
+    const mine = ++scrolling;
     const step = () => {
       const list = body;
+      if (mine !== scrolling) return;
       if (list) list.scrollTop = top;
       if (performance.now() < until && (!list || Math.abs(list.scrollTop - top) > 1)) requestAnimationFrame(step);
     };
-    requestAnimationFrame(step);
+    if (drawn) step();
+    else requestAnimationFrame(step);
   }
   /** What a step goes to, for the arrows' titles. */
   function named(step: Step | undefined): string {
@@ -219,31 +271,40 @@
     const edit = edits.list.find((e) => e.id === doc.id) ?? (edits.open?.id === doc.id ? edits.open : undefined);
     return `“${edit?.title ?? "the edit"}”`;
   }
-  // The mouse's back and forward buttons.
+  // The mouse's back and forward buttons, but not behind a modal window, as
+  // with the keys. (On the website they're the browser's.)
   function onMouseNav(e: MouseEvent) {
-    if (e.button !== 3 && e.button !== 4) return;
+    if (DEMO || (e.button !== 3 && e.button !== 4)) return;
     e.preventDefault();
-    if (e.type === "mouseup") e.button === 3 ? nav.goBack() : nav.goForward();
+    if (e.type !== "mouseup" || document.querySelector('[aria-modal="true"]')) return;
+    if (e.button === 3) nav.goBack();
+    else nav.goForward();
   }
 
-  /** Undoes (or redoes) the newest change in the view's history, and says what it was (undo.ts). */
-  function undoRedo(redo: boolean) {
-    // Playing a search result shows its VOD (marks, clip bar) without
-    // selecting it: what's changed there is undone there too.
-    undoRedoIn(redo, view ?? (playing && edits.openId === null ? { kind: "vod" as const, id: playing.vodId } : null));
-  }
+  /** Undoes (or redoes) the newest change in the history of what's on screen, and says what it was (undo.ts). */
+  const undoRedo = (redo: boolean) => undoRedoIn(redo, onScreen);
 
   function onWindowKey(e: KeyboardEvent) {
     // Taken already by what has the focus (Alt+← moving an emote provider).
     if (!keysForApp() || e.defaultPrevented) return;
+    const target = e.target as HTMLElement | null;
+    const typing = !!target?.closest("input, textarea, select, [contenteditable]");
+    // Ctrl+Q (⌘Q) quits, as many apps do, over a modal window too; the app has
+    // no menu to offer it. (On the website it's the browser's.) A key given to
+    // it that types a character is the text field's, as with those below, and
+    // isn't meant for it in an open window either.
+    const modal = document.querySelector('[aria-modal="true"]');
+    if (!DEMO && is(e, "app.quit") && !((typing || modal) && typesText(e, os))) {
+      e.preventDefault();
+      if (!e.repeat) void api.quit();
+      return;
+    }
     // A modal window (Settings) has the keys while it's open: undo, back and
     // search mustn't reach the view behind it. Escape closes it (Modal.svelte).
-    if (document.querySelector('[aria-modal="true"]')) return;
+    if (modal) return;
     // Escape in a text field lets go of it: the keys are the selection's again (textFocus.ts).
     if (escapeLetsGoOfText(e)) return;
     // Ctrl/Cmd+Z undoes, Ctrl/Cmd+Shift+Z or Ctrl+Y redoes; text fields keep their own.
-    const target = e.target as HTMLElement | null;
-    const typing = !!target?.closest("input, textarea, select, [contenteditable]");
     const undo = is(e, "undo");
     if (!typing && (undo || is(e, "redo"))) {
       e.preventDefault();
@@ -269,34 +330,32 @@
     // picked copied, and pasted where the pointer is (copyPaste.ts; Ctrl+V
     // goes on to the web view, whose paste brings the text); a text field's
     // are its own.
-    if (!typing && clipboardKey(e, (id) => vodsById.get(id))) {
+    if (!typing && clipboardKey(e, (id) => vodsById.get(id), editOpen || playerVod !== null)) {
       e.preventDefault();
       return;
     }
-    // Ctrl/Cmd+F jumps to search from anywhere, even another text field;
-    // a key of Search's that types a character there (Search on "/") is the field's.
+    // A key given to one of these that types a character (Search on "/") is
+    // the field's while one's typed in.
+    if (typing && typesText(e, os)) return;
+    // Ctrl/Cmd+F jumps to search from anywhere, even another text field.
     // Ctrl+Shift+B (⇧⌘B) shows or hides the library, Ctrl+Alt+B (⌥⌘B) the
     // pane's column, from anywhere: chords, so a text field has no use for them.
-    // Held down, a key repeats: one press, one toggle.
-    // Ctrl+Q (⌘Q) quits, as many apps do; the app has no menu to offer it.
-    // (On the website it's the browser's.)
-    if (!DEMO && is(e, "app.quit")) {
-      e.preventDefault();
-      if (!e.repeat) void api.quit();
-      return;
-    }
+    // Held down, a key repeats: one press, one toggle. A player in full
+    // screen lies over all three, so there they do nothing.
+    const covered = !!document.querySelector("section.fullscreen");
     if (library && is(e, "view.library")) {
       e.preventDefault();
-      if (!e.repeat) toggleLibrary();
+      if (!e.repeat && !covered) toggleLibrary();
       return;
     }
     if (roomForColumn && is(e, "view.pane")) {
       e.preventDefault();
-      if (!e.repeat) togglePane();
+      if (!e.repeat && !covered) togglePane();
       return;
     }
-    if (is(e, "search.focus") && !(typing && typesText(e))) {
+    if (is(e, "search.focus")) {
       e.preventDefault();
+      if (covered) return;
       aside = false;
       searchInput?.focus();
       searchInput?.select();
@@ -322,12 +381,14 @@
   }
 
   // News of a VOD taken out of the list (kept for edits) doesn't put it back.
+  // One added or taken out makes a new list: moving them all along in this one
+  // tells every row of each that moved, so a long library froze the page.
   function upsert(vod: Vod) {
     const i = vods.findIndex((v) => v.id === vod.id);
     if (!vod.listed) {
-      if (i >= 0) vods.splice(i, 1);
+      if (i >= 0) vods = vods.filter((v) => v.id !== vod.id);
     } else if (i >= 0) vods[i] = vod;
-    else vods.unshift(vod);
+    else vods = [vod, ...vods];
   }
 
   // The library's list: VODs and edits in one order (`library_order`), by
@@ -369,13 +430,16 @@
     // One save at a time, in order: holding Alt+↓ sends many.
     const all: LibraryItem[] = order.map(docOfKey);
     reordering = reordering.then(() =>
-      api.reorderLibrary(all).catch(async (e) => {
-        console.error("reorder failed", e);
-        // If reloading fails too, the chain must still go on for the next reorder.
-        await reload().catch(() => {});
-      }),
+      api
+        .reorderLibrary(all)
+        .catch(async (e) => {
+          toast.error(`Couldn't reorder the library: ${e}`);
+          // If reloading fails too, the chain must still go on for the next reorder.
+          await reload().catch(() => {});
+        })
+        // Results come in the library's order as saved: once it is.
+        .then(() => void runSearch()),
     );
-    runSearch();
   }
 
   // Events that arrive while the list loads (at the start, or again after a
@@ -391,11 +455,18 @@
     loaded = false;
     try {
       vods = await api.listVods();
+      read = true;
       await loadOrder();
     } finally {
       loaded = true;
       early.splice(0).forEach((apply) => apply());
     }
+  }
+
+  /** The library's list couldn't be read: said, with another try, as an empty list says nothing's in it. */
+  function unread(e: unknown) {
+    const again = () => void refreshSetup().then(reload).catch(unread);
+    toast.error(`Your library couldn't be read: ${e}`, { label: "Try again", run: again });
   }
 
   // The theme chosen in Settings, and again whenever it changes.
@@ -413,23 +484,30 @@
     // window may never get one.)
     await settings.load();
     theme.apply(settings.value?.theme ?? "system");
+    // Everything deleted before this start, as asked in Settings, and what's
+    // left of it if anything (DeleteOutcome.svelte).
+    void api
+      .eraseOutcome()
+      .then((o) => {
+        if (o && isAll(o)) toast.stay("All VODscribe data was deleted.");
+        else erased = o;
+      })
+      .catch(() => {});
+    // Work the library couldn't be read for: the rest of VODscribe goes on without it.
+    void api
+      .notStarted()
+      .then(
+        (work) =>
+          work.length > 0 &&
+          toast.errorInTurn(`Part of your library couldn't be read, so these don't work: ${work.join(", ")}.`),
+      )
+      .catch(() => {});
     void getCurrentWindow()
       .show()
       .catch(() => {});
     unlisten.push(updates.start());
     // A document put back by undo or redo: what shows it loads it again.
-    unlisten.push(
-      await events.restored((doc) => {
-        if (doc.kind === "edit") {
-          edits.reload(doc.id);
-          cuts.reload(doc);
-          clips.reload(doc);
-        } else {
-          cuts.reload(doc);
-          clips.reload(doc);
-        }
-      }),
-    );
+    unlisten.push(await events.restored(readAgain));
     // What this computer plays, for videos kept from other sites; in the background.
     void savePlayable();
     if (!DEMO) {
@@ -472,11 +550,19 @@
           if (vod) void offers.offer(vod, true);
         }),
       ),
+      // One used replaced the VOD's transcript, though it was transcribed whole
+      // before too (`changed`, above): its old lines are in no search now.
+      await events.annotationsImported(afterLoad(() => void runSearch())),
       // A file dropped with no path, received: the first of its drop opens,
-      // as a dropped file on disk does (the Adder); one that failed says so.
+      // as a dropped file on disk does (the Adder); one that failed, or may
+      // have been cut short, says so.
       await events.received(
         afterLoad((received) => {
           if (received.kind === "open") return pick(received.vod);
+          if (received.kind === "cut")
+            return toast.stay(
+              `“${received.name}” may be cut short. If the app it came from was stopped, drop it again.`,
+            );
           const what = received.name ? `“${received.name}”` : "the dropped file";
           toast.error(`Couldn't receive ${what}. ${received.why}`);
         }),
@@ -485,8 +571,8 @@
         afterLoad((id) => {
           nav.forget({ kind: "vod", id });
           removing.delete(id);
-          // Its annotations offered: nothing to offer them for now.
-          if (offers.shown?.vod.id === id) offers.close();
+          // Its annotations offered or on their way: nothing to have them for now.
+          offers.forget(id);
           vods = vods.filter((v) => v.id !== id);
           if (selectedId === id) selectedId = null;
           if (playing?.vodId === id) playing = null;
@@ -501,6 +587,8 @@
       // Its player carried on meanwhile and is opened again with it.
       if (openVod !== null) select(openVod);
       else if (!DEMO) nav.restore();
+    } catch (e) {
+      unread(e);
     } finally {
       // The busy cursor (app.css `html.starting`) goes once the library is in.
       document.documentElement.classList.remove("starting");
@@ -516,44 +604,33 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   async function runSearch() {
     const mine = ++seq;
-    const q = query.trim();
+    const asked = asking;
     // A name in From whom lists what it passes with nothing typed, as
     // `from:` typed alone does; nothing typed and no name is no search.
-    if (!q && !from.trim()) {
+    if (!asked.text && !asked.filter.from) {
       results = null;
       searchError = null;
       return;
     }
     try {
-      const r = await api.search(
-        q,
-        {
-          vodId: scopeId,
-          speech: sources.audio,
-          chat: sources.chat,
-          within,
-          from: from.trim() || null,
-        },
-        true,
-      );
+      const r = await api.search(asked.text, asked.filter, true);
       if (mine === seq) {
-        results = r;
+        results = { ...r, asked };
         searchError = null;
       }
     } catch (e) {
       if (mine !== seq) return;
       if (String(e) === OVERTAKEN) void runSearch();
-      else searchError = String(e);
+      else {
+        // With the last search's gone, so nothing above says what they were of.
+        results = null;
+        searchError = String(e);
+      }
     }
   }
 
   $effect(() => {
-    void query;
-    void scopeId;
-    void sources.audio;
-    void sources.chat;
-    void within;
-    void from;
+    void asking;
     clearTimeout(timer);
     timer = setTimeout(runSearch, 120);
     return () => clearTimeout(timer);
@@ -566,6 +643,17 @@
   // An edit open shows in the player's place, its transcript in the body's,
   // unless a search's results are up.
   const editOpen = $derived(edits.openId !== null && !showResults);
+
+  // The document on screen, whose history undo and redo go through: the edit,
+  // or else the VOD in the player (its marks and clip bar), which a search's
+  // result plays without opening it; with neither up (a search's results over
+  // an edit), the one open. The backend's told, as changes made now are made
+  // from it.
+  const playerVod = $derived(editOpen ? null : (playingVod?.id ?? null));
+  const onScreen = $derived<Doc | null>(playerVod === null ? view : { kind: "vod", id: playerVod });
+  $effect(() => {
+    if (!DEMO) api.setView(onScreen).catch(() => {});
+  });
 
   function play(vodId: number, time: number) {
     edits.openEdit(null);
@@ -621,8 +709,14 @@
   let libraryHidden = $state(load(LIBRARY) === "hidden");
   let paneHidden = $state(load(PANE) === "hidden");
   const libraryShown = $derived(library && !libraryHidden);
+  /** Where the home page says the library is. */
+  const inLibrary = $derived(
+    libraryShown ? "on the left" : `in the library, hidden at the left edge${keyHint("view.library")}`,
+  );
   function toggleLibrary() {
     libraryHidden = !libraryHidden;
+    // What's picked there isn't Delete's with nothing on screen to say so.
+    if (libraryHidden) pickedRows.clear();
     save(LIBRARY, libraryHidden ? "hidden" : "shown");
   }
   function togglePane() {
@@ -728,23 +822,6 @@
     if (inTab) paneKeptFor = paneKey;
   });
   const tabPane = $derived(tabbed && paneShown && (inTab || (paneKey !== null && paneKeptFor === paneKey)));
-  // How far the transcript was scrolled when the pane took its place, put
-  // back when it's shown again: hidden, it has no height, and its scroll
-  // went back to the top. Kept before the pane is laid out in its place.
-  let leftAt: { key: string | null; top: number } | null = null;
-  let wasInTab = false;
-  $effect.pre(() => {
-    const away = inTab;
-    untrack(() => {
-      if (away === wasInTab) return;
-      wasInTab = away;
-      if (away) leftAt = { key: paneKey, top: body?.scrollTop ?? 0 };
-      else if (leftAt && leftAt.key === paneKey && leftAt.top > 0) {
-        const top = leftAt.top;
-        void tick().then(() => bringScroll(top));
-      }
-    });
-  });
   const paneTabs = $derived<PaneTabs | null>(
     tabbed
       ? {
@@ -801,11 +878,16 @@
    *  results give way to its VOD's transcript, scrolled to it in the
    *  transcript or the chat (a step: back brings the results back). The
    *  words stay in the box, and the search's scope with them: results over
-   *  every VOD stay so with this one open, to come back as they were. */
+   *  every VOD stay so with this one open, to come back as they were. The
+   *  transcript is brought out where something else would have its place: the
+   *  pane's tab (the one chosen is still what the next start opens), or the
+   *  player in a short window. */
   function reveal(hit: SearchHit) {
     if (scopeId !== hit.vod_id) scopeAll = true;
     select(hit.vod_id);
     aside = true;
+    tab = "transcript";
+    shortMode.pane = true;
     revealing = hit;
   }
 
@@ -852,6 +934,7 @@
   // Edits show in the clip bar under the player (ClipStrip.svelte); one opened
   // there takes the main area, and a VOD picked (or played) takes it back.
   edits.start();
+  ffmpeg.start();
   // Whether a rendered edit is current depends on how clips are made, so a
   // change of that in Settings reads them again once it's saved.
   const madeWith = (s: SettingsValues | null) => s && `${s.clip_format} ${s.clip_codec} ${s.clip_quality}`;
@@ -875,6 +958,8 @@
   ondrop={keepDropsInApp}
   onmousedown={onMouseNav}
   onmouseup={onMouseNav}
+  onpointerupcapture={(e) => DEMO || middlePastesInFieldOnly(e, document.activeElement as HTMLElement | null)}
+  onmouseupcapture={(e) => DEMO || middlePastesInFieldOnly(e, document.activeElement as HTMLElement | null)}
 />
 <svelte:document onpaste={clipboardPaste} />
 
@@ -892,6 +977,7 @@
   <!-- Loading -->
 {:else if !ready}
   <Setup status={setup} onchange={refreshSetup} />
+  <Toast />
 {:else}
   <div
     class="app"
@@ -901,7 +987,16 @@
     bind:this={appEl}
   >
     {#if library}
-      <Library {rows} {selectedId} onselect={pick} onreorder={reorder} onopenedit={(id) => edits.openEdit(id)} />
+      <Library
+        {rows}
+        {selectedId}
+        {read}
+        hidden={libraryHidden}
+        onshow={() => libraryHidden && toggleLibrary()}
+        onselect={pick}
+        onreorder={reorder}
+        onopenedit={(id) => edits.openEdit(id)}
+      />
       <EdgeStrip
         side="left"
         open={libraryShown}
@@ -950,8 +1045,8 @@
             placeholder="Search for a phrase…"
             bind:value={query}
             bind:this={searchInput}
-            onfocus={() => (aside = false)}
             onclick={() => (aside = false)}
+            onkeydown={(e) => e.key === "Enter" && (aside = false)}
             oninput={() => (aside = false)}
             aria-label="Search"
             autocorrect="off"
@@ -981,8 +1076,9 @@
         >
         <Modal bind:open={settingsWindow.open} label="Settings">
           <Settings
-            oncleared={() => {
-              settingsWindow.open = false;
+            oncleared={(whole) => {
+              // Else it says there why it stopped, unless setup is needed.
+              if (whole) settingsWindow.open = false;
               refreshSetup();
             }}
           />
@@ -1008,13 +1104,15 @@
           {:else if showResults && results?.query.error}
             <!-- What's wrong with the text shows under the box, in the grouping's place. -->
           {:else if showResults && results}
+            {@const { text, filter } = results.asked}
             <Results
               hits={results.hits}
               truncated={results.truncated}
+              waiting={results.asked !== asking}
               vods={vodsById}
-              query={query.trim() || `from ${from.trim()}`}
-              scope={scopeAll ? undefined : selected}
-              columns={lookingThrough.audio && lookingThrough.chat}
+              query={text || `from ${filter.from}`}
+              scope={filter.vodId === null ? undefined : vodsById.get(filter.vodId)}
+              sources={results.query.sources ?? { audio: filter.speech, chat: filter.chat }}
               onplay={play}
               onreveal={reveal}
               onclearscope={() => (scopeAll = true)}
@@ -1035,15 +1133,16 @@
                 onplay={(time) => play(selected.id, time)}
               />
             {/key}
-          {:else}
+          {:else if read}
             <div class="home">
               <div class="empty">
                 <span class="glyph muted"><Icon name={vods.length === 0 ? "film" : "search"} size={28} /></span>
                 {#if vods.length === 0}
-                  <h2>Your library is empty</h2>
+                  <h2>{edits.list.length ? "No VODs in your library" : "Your library is empty"}</h2>
                   <p class="muted">
-                    Paste a link from Kick, Twitch, YouTube or another video site on the left, or drop a video file
-                    here. VODscribe turns what's said into text on your computer, and then you can search every word.
+                    Paste a link from Kick, Twitch, YouTube or another video site {inLibrary}, or drop a video file
+                    here. Transcribe it, and what's said is turned into text on your computer, every word of it
+                    searchable.
                   </p>
                 {:else}
                   <h2>Search every VOD</h2>
@@ -1054,7 +1153,8 @@
                     {:else}
                       Search
                     {/if}
-                    all {vods.length} VOD{vods.length === 1 ? "" : "s"}, or pick one on the left to read its transcript.
+                    {vods.length === 1 ? "your VOD, or pick it" : `all ${vods.length} VODs, or pick one`}
+                    {inLibrary}{libraryShown ? "" : ","} to read its transcript.
                   </p>
                   {#if keyTips.length}
                     <p class="keys muted">
@@ -1104,6 +1204,7 @@
   <StreamerCard />
   <ResolveNote />
 {/if}
+<DeleteOutcome bind:outcome={erased} />
 
 <style>
   /* The library, the main column and the chapters and highlights pane (a

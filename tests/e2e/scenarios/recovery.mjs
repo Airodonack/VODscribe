@@ -34,6 +34,9 @@ export default {
       () => app.js(`return document.querySelector("h1")?.textContent.includes("couldn't be opened")`),
       MINUTE,
     );
+    // It waits for the person: the busy cursor of the start is gone.
+    const cursor = await app.js(`return getComputedStyle(document.querySelector("button")).cursor`);
+    if (cursor !== "pointer") throw new Error(`the cursor over the recovery screen's buttons is ${cursor}`);
     await ctx.checkpoint("recovery-screen");
     await app.clickText("Start a new library");
     await until("the app to ask to restart", async () => (await app.restarts()) === 1, 10_000);

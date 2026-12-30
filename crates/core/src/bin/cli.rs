@@ -29,7 +29,7 @@ fn main() -> Result<()> {
             let mut db = Db::open(&paths.db())?;
             let vod = if args[0] == "add-file" {
                 // A file on this computer, transcribed where it is.
-                let info = vodscribe_core::local::probe(&ffmpeg, std::path::Path::new(source))?;
+                let info = vodscribe_core::local::probe(&ffmpeg, std::path::Path::new(source), &cancel)?;
                 let (vod, _) = db.add_vod(&info)?;
                 db.set_source_path(vod.id, &info.url)?;
                 db.vod(vod.id)?.context("just added")?
@@ -53,7 +53,7 @@ fn main() -> Result<()> {
                 },
                 fallback: None,
             };
-            let tools = pipeline::Tools { yt_dlp: yt_dlp.as_ref(), ffmpeg: &ffmpeg };
+            let tools = pipeline::Tools { yt_dlp: yt_dlp.as_ref(), ffmpeg: &ffmpeg, ffmpeg_coming: &|_| {} };
             let mut report = |s, f: f64| eprint!("\r{s:?} {:5.1}%  {:6.1}s   ", f * 100.0, t.elapsed().as_secs_f64());
             let stretch = db.request(vod.id, 0.0, None)?;
             let audio =

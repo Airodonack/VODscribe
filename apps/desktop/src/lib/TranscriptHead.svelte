@@ -16,13 +16,13 @@
 
 <script lang="ts">
   import { tick } from "svelte";
-  import { api, type CastMember, type Stretch, type Vod } from "./api";
+  import { api, type CastMember, type Mark, type Stretch, type Vod } from "./api";
   import { castDetail, isVoice, speakerColor } from "./annotated";
   import { showCard } from "./streamers.svelte";
   import { cuts } from "./cuts.svelte";
   import { displayName } from "./castNames";
   import Popover from "./Popover.svelte";
-  import { formatSpan } from "./platform";
+  import { chatMayCome, formatSpan } from "./platform";
   import type { EventKind } from "./events";
   import CastDisc from "./CastDisc.svelte";
   import Icon from "./Icon.svelte";
@@ -32,7 +32,8 @@
 
   // The transcript view's header (Transcript.svelte), across the transcript and
   // the minimap: how far transcription is, the chat's status and its Chat
-  // button, and the Timeline button. On a window too narrow for the chapters
+  // button, and the Timeline button (without chat, once there are chapters or
+  // highlights to hide and show). On a window too narrow for the chapters
   // and highlights' column, its label is the switch between the transcript
   // and them. An edit's (no `vod`) has its line count,
   // its Chat button, and the Timeline button of the VOD with most time in it.
@@ -53,6 +54,7 @@
     emotes,
     counts,
     eventCounts,
+    named,
     height = $bindable(),
     tabs = null,
   }: {
@@ -80,19 +82,26 @@
     emotes: Map<string, string>;
     counts: Map<string, number>;
     eventCounts: Map<EventKind, number>;
+    /** The chapters and highlights on it, hidden ones too: with some, there's a Timeline button without chat as well. */
+    named: Mark[];
     /** The header's height, for what's laid out below it. */
     height: number;
     tabs?: PaneTabs | null;
   } = $props();
 
   // The switch's two segments are tabs: ← and → between them, as tabs go,
-  // the keyboard's focus going with the one picked.
+  // the keyboard's focus going with the one picked. Focused without a scroll:
+  // the header is always in view, but the web view counts it as covered (the
+  // transcript's scroll padding) and moved the transcript to show it, at
+  // times after App.svelte had put its scroll back.
   let switchEl = $state<HTMLElement>();
   function onSwitchKey(e: KeyboardEvent) {
     if (!tabs?.enabled || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
     e.preventDefault();
     tabs.onopen(tabs.open === "transcript" ? "annotations" : "transcript");
-    void tick().then(() => switchEl?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus());
+    void tick().then(() =>
+      switchEl?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true }),
+    );
   }
 
   // Why the chat fetch stopped, short enough for the header: the site's own
@@ -101,7 +110,7 @@
   const chatWhy = $derived.by(() => {
     const full = vod?.chat_error?.trim() ?? "";
     const why = full.split(": ").at(-1) ?? "";
-    return why.length > 48 ? `${why.slice(0, 47)}…` : why;
+    return why.length > 48 ? `${why.slice(0, 48).replace(/\s+\S*$/, "")}…` : why;
   });
 
   // Which stretch is being transcribed; the whole VOD needs no saying.
@@ -116,6 +125,13 @@
   // The Cast list's cards link to their streams at the playhead, when it's this VOD's.
   const playhead = $derived(vod && cuts.vodId === vod.id ? cuts.now : null);
 </script>
+
+<!-- Asks the site for the chat of VOD `id` again. -->
+{#snippet again(id: number)}
+  <button class="link accent" onclick={() => api.retryChat(id).catch((e) => (chatError = `Couldn't try again: ${e}`))}
+    >Try again</button
+  >
+{/snippet}
 
 <div class="head" bind:offsetHeight={height}>
   <div class="lead">
@@ -145,7 +161,11 @@
           tabindex={tabs.open === "annotations" ? 0 : -1}
           disabled={!tabs.enabled}
           use:restOver={() => tabs.onnear?.()}
-          title={tabs.enabled ? undefined : "No chapters or highlights here"}
+          title={tabs.enabled
+            ? undefined
+            : named.length
+              ? "Its chapters and highlights are hidden: show them from Timeline"
+              : "No chapters or highlights here"}
           onclick={() => tabs.onopen("annotations")}
           onkeydown={onSwitchKey}>{tabs.label}</button
         >
@@ -157,7 +177,7 @@
         <span class="sep">·</span><Spinner label="Transcribing" />
         Transcribing {span}{Math.round(vod.progress * 100)}%
       {:else if lineCount > 0}
-        <span class="sep">·</span>{lineCount} line{lineCount === 1 ? "" : "s"}
+        <span class="sep">·</span>{lineCount.toLocaleString("en-US")} line{lineCount === 1 ? "" : "s"}
       {/if}
     </p>
   </div>
@@ -174,7 +194,8 @@
       </button>
       <Popover bind:open={castOpen} anchor={castAnchor} label="Cast" width={280}>
         <ul class="cast">
-          {#each cast as member (member.name)}
+          <!-- By place: two people can go by one name. -->
+          {#each cast as member, i (i)}
             {@const name = displayName(member)}
             {@const color = speakerColor(cast, member.name)}
             <!-- Their name and disc open their card, which has their links: their channel, and their
@@ -204,7 +225,7 @@
         class="muted chat-status"
         class:count={vod?.chat !== "pending" && vod?.chat !== "none" && vod?.chat !== "failed" && !chatError}
         title={vod?.chat === "pending"
-          ? `Fetching chat: ${chatCount.toLocaleString()} message${chatCount === 1 ? "" : "s"} so far`
+          ? `Fetching chat: ${chatCount.toLocaleString("en-US")} message${chatCount === 1 ? "" : "s"} so far`
           : undefined}
       >
         {#if vod?.chat === "pending"}
@@ -212,21 +233,22 @@
           <Spinner label="Fetching chat" />
           {chatProgress !== null ? `${Math.round(chatProgress * 100)}%` : ""}
         {:else if vod?.chat === "none"}
-          No chat replay
+          {#if chatError}<span class="error-text">{chatError}</span>{:else}No chat replay{/if}
+          {#if chatMayCome(vod)}{@render again(vod.id)}{/if}
         {:else if vod?.chat === "failed"}
-          <!-- What was fetched stays, and Try again carries on from where it stopped. -->
+          <!-- What was fetched stays, and Try again carries on from where it stopped; if it can't, that's said instead. -->
           <span
             class="error-text"
-            title={`${vod.chat_error ?? "The chat fetch failed"}${chatCount > 0 ? `. ${chatCount.toLocaleString()} message${chatCount === 1 ? "" : "s"} fetched before it stopped; Try again fetches the rest.` : ""}`}
-            >{chatCount > 0 ? "Chat stopped partway" : "Couldn't fetch chat"}{chatWhy ? `: ${chatWhy}` : ""}</span
+            title={chatError ??
+              `${(vod.chat_error ?? "The chat fetch failed").replace(/\.$/, "")}${chatCount > 0 ? `. ${chatCount.toLocaleString("en-US")} message${chatCount === 1 ? "" : "s"} fetched before it stopped; Try again fetches the rest.` : "."}`}
+            >{chatError ??
+              `${chatCount > 0 ? "Chat stopped partway" : "Couldn't fetch chat"}${chatWhy ? `: ${chatWhy}` : ""}`}</span
           >
-          <button class="link accent" onclick={() => api.retryChat(vod.id).catch((e) => (chatError = String(e)))}
-            >Try again</button
-          >
+          {@render again(vod.id)}
         {:else if chatError}
           <span class="error-text">{chatError}</span>
         {:else if chatRead}
-          {chatCount.toLocaleString()} message{chatCount === 1 ? "" : "s"}
+          {chatCount.toLocaleString("en-US")} message{chatCount === 1 ? "" : "s"}
         {/if}
       </span>
       <button
@@ -239,8 +261,10 @@
       >
         <Icon name="message" size={14} /> Chat <Icon name={showChat ? "chevron-up" : "chevron-down"} size={14} />
       </button>
-      {#if timelineVod}<Timeline vod={timelineVod} {emotes} {counts} {eventCounts} />{/if}
+      {#if timelineVod}<Timeline vod={timelineVod} {emotes} {counts} {eventCounts} {named} />{/if}
     </div>
+  {:else if timelineVod && named.length}
+    <Timeline vod={timelineVod} chat={false} {emotes} {counts} {eventCounts} {named} />
   {/if}
 </div>
 

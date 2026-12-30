@@ -23,7 +23,8 @@
 //
 // The runner's app data is emptied before each scenario: runners are for
 // testing only. E2E_NETWORK=1 here is passed on (scenarios that reach the sites),
-// and on the Mac, E2E_SCREEN (lib/screen.mjs).
+// with E2E_SITE (which site) and E2E_COMMIT (what perf.json says was run, which
+// the runner can't tell), and on the Mac, E2E_SCREEN (lib/screen.mjs).
 // run.mjs's options pass through as they are: --shard splits the suite
 // between runners; --parallel is Linux's only, so 1 here (the app's data
 // folder on Windows and macOS can't be moved per worker).
@@ -36,6 +37,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { macNotClear, macScreen, windowsNotClear } from "./lib/runnerScreen.mjs";
+import { asked, taskEnd } from "./lib/runnerTask.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, "..", "..");
@@ -68,11 +70,15 @@ const shared = [
   "ControlPersist=120",
 ];
 const ssh = (command, opts = {}) =>
-  execFileSync("ssh", [...shared, runner.host, command], { encoding: "utf8", ...opts });
+  // (Room for a whole run's log: past the 1 MiB there is by default, every answer would fail.)
+  execFileSync("ssh", [...shared, runner.host, command], { encoding: "utf8", maxBuffer: 1 << 28, ...opts });
 const scp = (...args) => execFileSync("scp", ["-q", ...shared, ...args], { stdio: "inherit" });
 const log = (what) => console.log(`[${name}] ${what}`);
 // The lines of run.mjs's output shown here as it goes: progress, results and what it found of the computer.
-const SHOWN = /^\[\d+ s\]|^e2e:|^preflight:|^  (ok|FAIL|flaky|wall)|FAILED/;
+const SHOWN = /^\[\d+ s\]|^e2e:|^preflight:|^  (ok|FAIL|flaky|skip|part|wall)|FAILED/;
+
+/** The variables passed on to the run as they are, those set here: [name, value]. */
+const passedOn = ["E2E_SITE", "E2E_COMMIT"].flatMap((v) => (process.env[v] ? [[v, process.env[v]]] : []));
 
 /** Copies the harness (tests/e2e and what it imports, as committed plus what's new) to the runner's folder. */
 function sendHarness(mkdir) {
@@ -143,6 +149,8 @@ exit 3
 `;
 
 async function windows() {
+  // A release doesn't let WebDriver in (lib.rs webview_args): the test build goes over the one installed.
+  if (!testApp) throw new Error("Windows needs --test-app: vodscribe.exe built with the e2e feature");
   const dir = runner.dir.replaceAll("/", "\\");
   // PowerShell reads the script from stdin: no quoting through cmd.exe.
   const ps = (script) => ssh("powershell -NoProfile -NonInteractive -Command -", { input: `${script}\n` }).trim();
@@ -188,9 +196,7 @@ async function windows() {
   if (!exe) throw new Error("the installer put no vodscribe.exe in %LOCALAPPDATA%\\VODscribe");
   log(`installed ${exe}`);
 
-  // A release doesn't let WebDriver in (lib.rs webview_args): the test build,
-  // over the one installed, with everything else as installed.
-  if (!testApp) throw new Error("Windows needs --test-app: vodscribe.exe built with the e2e feature");
+  // The test build over it, with everything else as installed.
   scp(testApp, `${runner.host}:${runner.dir}/vodscribe-e2e.exe`);
   ps(`Copy-Item -Force '${dir}\\vodscribe-e2e.exe' '${exe}'`);
   log("the test build put over it");
@@ -204,6 +210,7 @@ async function windows() {
     "set E2E_RESET_DATA=1",
     "set VODSCRIBE_NO_UPDATE_CHECK=1",
     ...(process.env.E2E_NETWORK === "1" ? ["set E2E_NETWORK=1"] : []),
+    ...passedOn.map(([v, value]) => `set ${v}=${value}`),
     `set E2E_OUT=${dir}\\out`,
     `cd /d "${dir}"`,
     `if exist out rmdir /s /q out`,
@@ -253,36 +260,17 @@ async function windows() {
   if (left === "True") throw new Error(`couldn't clear ${runner.dir}/out on ${name}: a file in it is in use`);
   ssh(`schtasks /run /tn vodscribe-e2e`, { stdio: "ignore" });
   log("running");
-  const begun = Date.now();
   let shown = 0;
-  for (let lost = 0; ;) {
-    await sleep(15_000);
-    // The tests go on in the task if the connection drops: keep asking.
-    // "log:" first once run.cmd has made run.log (node started), even while it's empty.
-    let text, logged;
-    try {
-      const said = ps(`if (Test-Path '${dir}\\out\\run.log') { 'log:' + (Get-Content -Raw '${dir}\\out\\run.log') }`);
-      logged = said.startsWith("log:");
-      text = logged ? said.slice(4) : "";
-      lost = 0;
-    } catch (e) {
-      if (++lost > 40) throw e;
-      if (lost === 1) log(`lost the connection (${e.message.split("\n").at(-2) ?? e.message}); still waiting`);
-      continue;
-    }
-    const lines = text.split(/\r?\n/).filter((l) => SHOWN.test(l));
-    for (const l of lines.slice(shown)) console.log(`  ${l}`);
-    shown = lines.length;
-    if (ps(`Test-Path '${dir}\\out\\exit.txt'`) === "True") break;
-    // A minute is plenty for the task and desktop.ps1 to get node going. But
-    // run.log's first line comes only once the first scenario's app is up,
-    // and the first start of a freshly installed app can be slow (win-11's
-    // took 112 s, 2026-11-06), so that gets five.
-    if (!logged && Date.now() - begun > 60_000)
-      throw new Error("the scheduled task hasn't started the tests in a minute (is desktop.ps1 behind a window?)");
-    if (!text.trim() && Date.now() - begun > 300_000)
-      throw new Error("the tests have printed nothing in five minutes: the first scenario's app didn't start");
-  }
+  const cutOff = await taskEnd({
+    ask: () => ps(asked(dir)),
+    show: (text) => {
+      const lines = text.split(/\r?\n/).filter((l) => SHOWN.test(l));
+      for (const l of lines.slice(shown)) console.log(`  ${l}`);
+      shown = lines.length;
+    },
+    log,
+    sleep,
+  });
   scp("-r", `${runner.host}:${runner.dir}/out/*`, out);
   // Nothing left to start on its own.
   ps(`Unregister-ScheduledTask -TaskName vodscribe-e2e -Confirm:$false -ErrorAction SilentlyContinue; exit 0`);
@@ -297,7 +285,15 @@ async function windows() {
     const front = said.split(/\r?\n/).find((l) => l.startsWith("{"));
     if (said) log(`${when}: ${front ? windowsNotClear(JSON.parse(front)) : said}`);
   }
-  return Number(readFileSync(path.join(out, "exit.txt"), "utf8").trim());
+  if (cutOff) {
+    log(`the run was cut off: ${cutOff}; what it had written is brought back`);
+    return 1;
+  }
+  const code = readFileSync(path.join(out, "exit.txt"), "utf8").trim();
+  // (Empty, it would read as 0.)
+  if (/^-?\d+$/.test(code)) return Number(code);
+  log(`no exit code in the run's exit.txt: "${code}"`);
+  return 1;
 }
 
 /** What's on the Mac's screen, read by JavaScript for Automation from the
@@ -358,7 +354,8 @@ async function mac() {
       runner.host,
       `export PATH="$HOME/.local/node/bin:$PATH" E2E_RESET_DATA=1 VODSCRIBE_NO_UPDATE_CHECK=1 E2E_OUT='${runner.dir}/out'` +
         `${process.env.E2E_NETWORK === "1" ? " E2E_NETWORK=1" : ""}` +
-        `${process.env.E2E_SCREEN ? ` E2E_SCREEN='${process.env.E2E_SCREEN}'` : ""}; ` +
+        `${process.env.E2E_SCREEN ? ` E2E_SCREEN='${process.env.E2E_SCREEN}'` : ""}` +
+        `${passedOn.map(([v, value]) => ` ${v}='${value}'`).join("")}; ` +
         `caffeinate -u -t 1; cd '${runner.dir}' && rm -rf out && node tests/e2e/run.mjs '${target}' ${args} 2>&1`,
     ],
     { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", maxBuffer: 1 << 28 },
@@ -367,7 +364,8 @@ async function mac() {
   spawnSync("scp", ["-q", ...shared, "-r", `${runner.host}:${runner.dir}/out/*`, out], { stdio: "inherit" });
   // The whole log, as Windows keeps it: a scenario's own lines, which SHOWN leaves out.
   writeFileSync(path.join(out, "run.log"), run.stdout);
-  return run.status;
+  if (run.status === null) log(`the connection to the run ended (${run.signal ?? run.error?.message})`);
+  return run.status ?? 1;
 }
 
 const code = runner.os === "windows" ? await windows() : runner.os === "macos" ? await mac() : null;

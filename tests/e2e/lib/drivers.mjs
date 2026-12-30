@@ -1,12 +1,17 @@
 // The two ways into the app's page, behind one interface: each starts the app
 // and returns { run(body, args, waitMs), screenshot(), focus(), resize(width,
-// height), close(), proc }, where `run` does what WebDriver's "execute script"
+// height), close({ hung }), proc }, where `run` does what WebDriver's "execute script"
 // does (a function body, its `arguments`, the awaited result), `focus` asks
 // for the window to be given the keyboard, `resize` asks for the window's page
 // to be `width` by `height` CSS pixels (without waiting for it to get there),
-// and `proc` is the app's process as far as it's known:
+// `close` ends the session and the app, calling `hung(pid)` first when the
+// app outlives its grace and is about to be killed (run.mjs keeps its
+// threads then, lib/threads.mjs), and says how it ended if that wasn't well
+// (a hang; its page or the app gone before; through the bridge a failure's
+// code too), or null, and `proc` is the app's process as far as it's known:
 // { exe, pid, closedAt, exitedAt, exit } (times in ms since the epoch; null
-// where not known or not yet), for the page dump (lib/dump.mjs).
+// where not known or not yet), for the page dump (lib/dump.mjs). A scenario
+// that has the app quit by itself sets its `quits` first.
 //
 // - webdriver: tauri-driver and the platform's driver (WebKitWebDriver on
 //   Linux, msedgedriver on Windows: NATIVE_DRIVER), for the installed app
@@ -27,7 +32,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { appPid, appPids, processesUnder } from "./memory.mjs";
-import { watchExit } from "./procs.mjs";
+import { alive, watchExit } from "./procs.mjs";
+import { formatThreads, threadsOf } from "./threads.mjs";
 
 const MINUTE = 60_000;
 
@@ -38,6 +44,15 @@ async function waitFor(what, check, timeout) {
     await sleep(250);
   }
   throw new Error(`timed out waiting for ${what}`);
+}
+
+/** Calls `hung(pid)`, which only keeps evidence: its own failure (a full disk) mustn't leave the app running. */
+function keepHung(hung, pid) {
+  try {
+    hung?.(pid);
+  } catch (e) {
+    console.error(`the app's threads couldn't be kept: ${e.message}`);
+  }
 }
 
 /** Where the run's output goes (E2E_OUT, as run.mjs has it). */
@@ -95,6 +110,15 @@ function freePort() {
   });
 }
 
+/** Whether 127.0.0.1:`port` can be listened on now. */
+function canListen(port) {
+  return new Promise((resolve) => {
+    const server = createServer();
+    server.once("error", () => resolve(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
+  });
+}
+
 /**
  * Thrown by a driver when the app's page is gone for good: its WebDriver
  * session ended under it, or tauri-driver isn't there. A wait gives up on it
@@ -142,6 +166,167 @@ const EXIT_WAIT = 5000;
  * at once (often before it can be seen), and the session never comes.
  */
 const HANDOVER_WAIT = 5000;
+/** How long a killed app, or one the disk holds, may take to be gone. */
+const GONE_WAIT = 2 * MINUTE;
+/** The name the app has on the session's bus while it runs (Linux): a copy started meanwhile hands over to it. */
+const BUS_NAME = "app.vodscribe.SingleInstance";
+
+/** The last session's app (its driver's `proc`) if it wasn't gone when that closed, or null. */
+let leaving = null;
+
+/**
+ * Whether the app of `proc` is gone, every thread of it, within `ms`. While
+ * the disk holds one (Linux's state D: an fsync, which on a busy disk takes
+ * many seconds) it can't end, even killed: that time isn't counted, up to
+ * GONE_WAIT in all.
+ */
+async function goneWithin(proc, ms) {
+  const asked = Date.now();
+  let left = ms;
+  let held = null;
+  while (proc.exitedAt === null) {
+    const from = Date.now();
+    if (left <= 0 || from - asked > GONE_WAIT) return false;
+    const onDisk = process.platform === "linux" && threadsOf(proc.pid).find((t) => t.state === "D");
+    if (onDisk) held = onDisk;
+    await sleep(100);
+    if (!onDisk) left -= Date.now() - from;
+  }
+  if (held && Date.now() - asked > EXIT_WAIT)
+    console.log(
+      `the app (pid ${proc.pid}) took ${seconds(asked)} s to be gone: the disk held it (${held.call ?? held.wchan})`,
+    );
+  return true;
+}
+
+const seconds = (since) => Math.round((Date.now() - since) / 1000);
+
+/** What the session's bus says to a question about BUS_NAME, or null: no bus, or nothing here to ask it with. */
+function busSays(question) {
+  // (Without its address dbus-send would start a bus of its own.)
+  if (process.platform !== "linux" || !process.env.DBUS_SESSION_BUS_ADDRESS) return null;
+  const to = ["--dest=org.freedesktop.DBus", "/org/freedesktop/DBus", `org.freedesktop.DBus.${question}`];
+  try {
+    return execFileSync("dbus-send", ["--session", "--print-reply=literal", ...to, `string:${BUS_NAME}`], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: EXIT_WAIT,
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Before an app starts: waits for the last one to be gone, and its name off
+ * the bus. Started sooner, the new one hands over to it, or dies as it goes
+ * ("failed to forward arguments to the running instance"), and that would
+ * read as the fault of the scenario it's started for. Throws, saying what's
+ * left of the last, if it doesn't go.
+ */
+async function lastGone() {
+  if (leaving && !(await goneWithin(leaving, EXIT_WAIT)))
+    throw new Error(
+      `no app started: the last session's (pid ${leaving.pid}) isn't gone ${seconds(leaving.closedAt)} s after ` +
+        `that closed; its threads:\n${formatThreads(threadsOf(leaving.pid))}`,
+    );
+  leaving = null;
+  await waitFor("the name", async () => busSays("NameHasOwner") !== "boolean true", EXIT_WAIT).catch(() => {
+    const pid = busSays("GetConnectionUnixProcessID")?.replace("uint32 ", "");
+    throw new Error(
+      `no app started: another has its name on the session's bus (${BUS_NAME}, pid ${pid ?? "unknown"}), and would be handed over to`,
+    );
+  });
+}
+
+/**
+ * The apps (by pid) that said they couldn't listen where WebDriver reaches
+ * them, with the address and why, from what they write to tauri-driver's
+ * stderr (passed down to them). WebKitWebDriver picks a port for each
+ * session by binding a socket to port 0 and closing it, and hands it to the
+ * app in WEBKIT_INSPECTOR_SERVER; anything that binds that port before the
+ * app's WebKit does (the app's own servers bind 127.0.0.1:0 first, in its
+ * setup) leaves the app with no inspector server, and the session never
+ * comes (CI run 43070303802: upgrade-0.5.1 waited out its 120 s).
+ */
+const inspectorRefused = new Map();
+
+/**
+ * What a line of an app's stderr says of its inspector server not starting
+ * ({ pid, address, why }), or null: GLib's warning, as WebKitGTK writes it.
+ */
+export function inspectorRefusal(line) {
+  const m = line.match(/\([^():]*:(\d+)\): WARNING \*\*:.* Failed to start remote inspector server on (\S+): (.*)$/);
+  return m && { pid: Number(m[1]), address: m[2], why: m[3] };
+}
+
+/** The TCP states /proc/net/tcp numbers. */
+const TCP_STATES = {
+  "01": "ESTABLISHED",
+  "02": "SYN_SENT",
+  "03": "SYN_RECV",
+  "04": "FIN_WAIT1",
+  "05": "FIN_WAIT2",
+  "06": "TIME_WAIT",
+  "07": "CLOSE",
+  "08": "CLOSE_WAIT",
+  "09": "LAST_ACK",
+  "0A": "LISTEN",
+  "0B": "CLOSING",
+};
+
+/**
+ * What has local TCP port `port` now, in words: each socket's state and the
+ * process holding it (Linux, through /proc; null elsewhere). `app` is the
+ * pid to call "the app itself".
+ */
+export function holdersOf(port, app = null) {
+  if (process.platform !== "linux") return null;
+  const sockets = [];
+  for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    let rows;
+    try {
+      rows = readFileSync(file, "utf8").split("\n").slice(1);
+    } catch {
+      continue;
+    }
+    for (const row of rows) {
+      const [, local, , state, , , , , , inode] = row.trim().split(/\s+/);
+      if (inode !== undefined && parseInt(local.split(":")[1], 16) === port)
+        sockets.push({ state: TCP_STATES[state] ?? state, link: `socket:[${inode}]` });
+    }
+  }
+  if (!sockets.length) return "nothing by now";
+  const owners = new Map();
+  const wanted = new Set(sockets.map((s) => s.link));
+  for (const pid of readdirSync("/proc").filter((d) => /^\d+$/.test(d))) {
+    let fds;
+    try {
+      fds = readdirSync(`/proc/${pid}/fd`);
+    } catch {
+      continue;
+    }
+    for (const fd of fds) {
+      try {
+        const link = readlinkSync(`/proc/${pid}/fd/${fd}`);
+        if (wanted.has(link)) owners.set(link, pid);
+      } catch {}
+    }
+  }
+  const named = (pid) => {
+    if (Number(pid) === app) return `pid ${pid} (the app itself)`;
+    try {
+      return `pid ${pid} (${readFileSync(`/proc/${pid}/comm`, "utf8").trim()})`;
+    } catch {
+      return `pid ${pid}`;
+    }
+  };
+  const said = sockets.map(({ state, link }) => {
+    const pid = owners.get(link);
+    return `${pid ? named(pid) : link === "socket:[0]" ? "no process" : "a process not seen"}, ${state}`;
+  });
+  return [...new Set(said)].join("; ");
+}
 
 /** Whether process `pid` (a number) is still the app of binary `exe`. */
 function isApp(pid, exe) {
@@ -153,35 +338,47 @@ function isApp(pid, exe) {
 }
 
 /**
- * Ends tauri-driver with WebKitWebDriver and any app it started. An app left
- * running takes the next one's start: the app is single-instance, so the new
- * copy hands over to the old and quits, and the session never comes (CI,
- * 2026-10-25: every later scenario on the shard waited 300 s for it).
+ * Kills what `driver` (tauri-driver) started: WebKitWebDriver, and the apps.
+ * An app left running takes the next one's start: the app is
+ * single-instance, so the new copy hands over to the old and quits, and the
+ * session never comes (CI, 2026-10-25: every later scenario on the shard
+ * waited 300 s for it). Waits for nothing, so that it can be done as this
+ * process exits. Returns the pids killed.
  */
-async function stopTauriDriver() {
-  const driver = tauriDriver;
-  tauriDriver = null;
+function killUnder(driver) {
   // (Found through /proc: elsewhere, tauri-driver alone.) A tauri-driver that
   // died has none under it any more: its apps were handed to another parent,
   // so those its sessions found are ended by their pids.
-  for (const pid of process.platform === "linux" ? processesUnder(driver.pid) : []) {
+  const killed = (process.platform === "linux" ? processesUnder(driver.pid) : []).map(Number);
+  for (const pid of killed) {
     try {
-      process.kill(Number(pid), "SIGKILL");
+      process.kill(pid, "SIGKILL");
     } catch {}
   }
   for (const [pid, exe] of sessionApps) {
     if (!isApp(pid, exe)) continue;
     console.log(`tauri-driver: its app (pid ${pid}) outlived it: killed`);
+    killed.push(pid);
     try {
       process.kill(pid, "SIGKILL");
     } catch {}
   }
   sessionApps.clear();
+  return killed;
+}
+
+/** Ends tauri-driver with all it started. */
+async function stopTauriDriver() {
+  const driver = tauriDriver;
+  tauriDriver = null;
+  const killed = killUnder(driver);
   if (driver.exitCode === null && driver.signalCode === null) {
     const ended = new Promise((resolve) => driver.once("exit", resolve));
     driver.kill("SIGKILL");
     await ended;
   }
+  // The apps too: one still going would take the next one's start. (Not gone by then, the next start says so.)
+  await waitFor("its apps gone", async () => !killed.some(alive), GONE_WAIT).catch(() => {});
 }
 
 /** Ends tauri-driver, if it runs, with whatever it started (as this process's exit does). */
@@ -189,7 +386,15 @@ export async function stopWebDriver() {
   if (tauriDriver) await stopTauriDriver();
 }
 
-export async function webdriver(app) {
+/**
+ * A session of the app, through tauri-driver. `starts` is what to start for
+ * it, where that isn't its binary but a script that becomes it (lib/profile.sh):
+ * the app is known by its binary, `app`. `again` is set on the second
+ * try after the first's app couldn't listen for WebDriver (inspectorRefused):
+ * the new session gets a new port, and a second refusal fails the start.
+ * `goneMs` is how long the app has to be gone once killed, at the close.
+ */
+export async function webdriver(app, { starts = app, again = false, goneMs = GONE_WAIT } = {}) {
   // Another port for runs side by side on one computer: E2E_DRIVER_PORT.
   const port = Number(process.env.E2E_DRIVER_PORT ?? 4444);
   const base = `http://127.0.0.1:${port}`;
@@ -197,7 +402,18 @@ export async function webdriver(app) {
     console.log(`tauri-driver: started again (${spoiled ?? "it had ended"})`);
     await stopTauriDriver();
   }
+  await lastGone();
   if (!tauriDriver) {
+    // One already there (a killed run's, or a person's own) would take this
+    // run's sessions, and start the app in its environment: on another data
+    // folder. Given a moment, for one that's just ending.
+    await waitFor("the port", () => canListen(port), EXIT_WAIT).catch(() => {
+      const holders = holdersOf(port);
+      throw new Error(
+        `port ${port}, for tauri-driver, is taken${holders ? ` (${holders})` : ""}: ` +
+          "end what has it, or name another with E2E_DRIVER_PORT",
+      );
+    });
     spoiled = null;
     // Paths as given, from this process's folder: the driver starts in another (below).
     const command = (cmd) => (cmd.includes("/") || cmd.includes("\\") ? path.resolve(cmd) : cmd);
@@ -212,13 +428,41 @@ export async function webdriver(app) {
     mkdirSync(outDir(), { recursive: true });
     tauriDriver = spawn(command(process.env.TAURI_DRIVER ?? "tauri-driver"), ["--port", String(port), ...native], {
       cwd: outDir(),
-      stdio: ["ignore", "inherit", "inherit"],
+      stdio: ["ignore", "inherit", "pipe"],
+    });
+    // Passed on as it comes, and read for an app that couldn't listen for WebDriver.
+    let partial = "";
+    tauriDriver.stderr.setEncoding("utf8");
+    tauriDriver.stderr.on("data", (chunk) => {
+      process.stderr.write(chunk);
+      const lines = (partial + chunk).split("\n");
+      partial = lines.pop();
+      for (const line of lines) {
+        const refused = inspectorRefusal(line);
+        if (refused) inspectorRefused.set(refused.pid, refused);
+      }
     });
     if (!stopOnExit) {
       stopOnExit = true;
-      process.on("exit", () => tauriDriver?.kill());
+      process.on("exit", () => {
+        if (!tauriDriver) return;
+        killUnder(tauriDriver);
+        tauriDriver.kill();
+      });
     }
-    await waitFor("tauri-driver", () => fetch(`${base}/status`).then((r) => r.ok), MINUTE);
+    let ended = null;
+    tauriDriver.once("exit", (code, signal) => (ended ??= signal ?? `code ${code}`));
+    tauriDriver.once("error", (e) => (ended ??= e.message));
+    await waitFor("tauri-driver", async () => ended !== null || (await fetch(`${base}/status`)).ok, MINUTE).catch(
+      (e) => {
+        spoiled = "it never answered";
+        throw e;
+      },
+    );
+    if (ended !== null) {
+      tauriDriver = null;
+      throw new Error(`tauri-driver ended before it answered on port ${port} (${ended}): see its output above`);
+    }
     // Once it answers, its WebKitWebDriver has started too; no app has yet.
     if (process.platform === "linux") allowCores(tauriDriver.pid);
   }
@@ -262,10 +506,22 @@ export async function webdriver(app) {
   const earlier = new Set(appPids(app));
   const asked = Date.now();
   const seen = new Set();
+  // This session's app couldn't listen for WebDriver: what it said, and what had the port.
+  let refused = null;
   const watch = setInterval(() => {
     const now = appPids(app);
     const mine = now.filter((pid) => !earlier.has(pid));
     for (const pid of mine) seen.add(pid);
+    const said = mine.map((pid) => inspectorRefused.get(Number(pid))).find(Boolean);
+    if (said) {
+      inspectorRefused.delete(said.pid);
+      const port = Number(said.address.split(":").pop());
+      refused = { ...said, holders: holdersOf(port, said.pid) };
+      early.abort(
+        `the app (pid ${said.pid}) couldn't listen for WebDriver on ${said.address} (${said.why}; the port has: ${refused.holders})`,
+      );
+      return;
+    }
     const others = now.filter((pid) => earlier.has(pid));
     const after = ((Date.now() - asked) / 1000).toFixed(1);
     const still = others.length
@@ -280,11 +536,26 @@ export async function webdriver(app) {
   }, 100);
   let session;
   try {
-    const caps = { capabilities: { alwaysMatch: { "tauri:options": { application: path.resolve(app) } } } };
+    const caps = { capabilities: { alwaysMatch: { "tauri:options": { application: path.resolve(starts) } } } };
     session = (await wd("POST", "/session", caps, AbortSignal.any([limit, early.signal]))).sessionId;
   } catch (e) {
     // The driver may be left waiting on that app: a new one for the next.
     spoiled ??= "the last session didn't start";
+    // Once more, on a new port: the port was taken in the moment after
+    // WebKitWebDriver chose it (inspectorRefused), not refused by the app.
+    // This app ended first: still running, it would take the next one's
+    // start (single-instance).
+    if (refused && !again) {
+      clearInterval(watch);
+      console.log(`tauri-driver: ${early.signal.reason}: the session once more`);
+      for (const pid of seen) {
+        try {
+          process.kill(Number(pid), "SIGKILL");
+        } catch {}
+      }
+      await waitFor("the app killed", async () => ![...seen].some((pid) => isApp(pid, app)), EXIT_WAIT).catch(() => {});
+      return webdriver(app, { starts, again: true, goneMs });
+    }
     if (early.signal.aborted) throw new Error(early.signal.reason);
     if (!limit.aborted) throw e;
     const older = appPid(app);
@@ -326,23 +597,33 @@ export async function webdriver(app) {
         height: height + rect.height - page.height,
       });
     },
-    close: async () => {
+    close: async ({ hung } = {}) => {
       proc.closedAt = Date.now();
+      let early = proc.exitedAt !== null;
       await wd("DELETE", `/session/${session}`).catch(() => {});
-      if (!proc.pid) return;
+      if (!proc.pid) return null;
+      early ||= !!lost;
+      let end = null;
       // The driver answers before its app is gone: one still running takes
       // the next session's start (stopTauriDriver), so it's waited for. A lost
-      // session can't end its app at all.
-      if (!lost) await waitFor("the app to exit", async () => proc.exitedAt !== null, EXIT_WAIT).catch(() => {});
-      if (proc.exitedAt === null) {
-        if (!lost)
-          console.log(`the app (pid ${proc.pid}) still ran ${EXIT_WAIT / 1000} s after its session closed: killed`);
+      // session can't end its app: still running, its page crashed or hung;
+      // gone, the app ended first. Said whether or not a crash left a core.
+      if (!(await goneWithin(proc, EXIT_WAIT))) {
+        end = lost
+          ? `the app (pid ${proc.pid}) ran on without its page (${lost}): killed`
+          : `the app (pid ${proc.pid}) still ran ${seconds(proc.closedAt)} s after its session closed: killed`;
+        console.log(end);
+        keepHung(hung, proc.pid);
         try {
           process.kill(proc.pid, "SIGKILL");
         } catch {}
-        await waitFor("the app killed", async () => proc.exitedAt !== null, EXIT_WAIT).catch(() => {});
+        if (!(await goneWithin(proc, goneMs))) leaving = proc;
+      } else if (early && !proc.quits) {
+        end = `the app (pid ${proc.pid}) had ended before its session was closed`;
+        console.log(end);
       }
       sessionApps.delete(proc.pid);
+      return end;
     },
     proc,
   };
@@ -351,7 +632,12 @@ export async function webdriver(app) {
 /** How much of the app's stderr the bridge keeps (characters, the last). */
 const STDERR_KEPT = 64 * 1024;
 
-export async function bridge(app, { listenMs = MINUTE } = {}) {
+/**
+ * The app, through its own test hook. `listenMs` is how long it has to
+ * listen, `quitMs` how long to quit once asked, before it's killed.
+ */
+export async function bridge(app, { listenMs = MINUTE, quitMs = 20_000 } = {}) {
+  await lastGone();
   const port = await freePort();
   const token = randomBytes(24).toString("hex");
   const base = `http://127.0.0.1:${port}`;
@@ -361,6 +647,9 @@ export async function bridge(app, { listenMs = MINUTE } = {}) {
     env: { ...process.env, VODSCRIBE_E2E_PORT: String(port), VODSCRIBE_E2E_TOKEN: token },
     stdio: ["ignore", "inherit", "pipe"],
   });
+  // Ended with this process: left, it would take the next run's starts.
+  const stop = () => child.kill("SIGKILL");
+  process.once("exit", stop);
   let exited = null;
   const proc = { exe, pid: child.pid, closedAt: null, exitedAt: null, exit: null, stderr: "" };
   child.stderr.on("data", (chunk) => {
@@ -368,9 +657,16 @@ export async function bridge(app, { listenMs = MINUTE } = {}) {
     proc.stderr = (proc.stderr + chunk).slice(-STDERR_KEPT);
   });
   child.on("exit", (code, signal) => {
+    process.off("exit", stop);
     exited = signal ?? code;
     proc.exitedAt = Date.now();
     proc.exit = signal ? `signal ${signal}` : `code ${code}`;
+  });
+  // One that can't be started at all (no such file, not a program) has no exit.
+  child.on("error", (e) => {
+    if (child.pid !== undefined) return;
+    process.off("exit", stop);
+    exited = e.message;
   });
   const post = (url, body) =>
     fetch(base + url, {
@@ -381,14 +677,15 @@ export async function bridge(app, { listenMs = MINUTE } = {}) {
   await waitFor(
     "the app's test hook",
     async () => {
-      if (exited !== null) throw new Error(`the app exited (${exited})`);
+      // Gone already: no use waiting on (said below).
+      if (exited !== null) return true;
       // Any answer, even "no window yet", means it's listening.
       await post("/run", { script: "return 1", wait_ms: 1 });
       return true;
     },
     listenMs,
   ).catch(async (e) => {
-    if (exited !== null) throw new Error(`the app exited (${exited}) before it listened`);
+    if (exited !== null) return;
     // Nothing will close an app that never listened: left running, it holds
     // the data folder and, the app being single-instance, takes every later
     // start (each then "exits (0) before it listened").
@@ -396,6 +693,8 @@ export async function bridge(app, { listenMs = MINUTE } = {}) {
     await waitFor("the app killed", async () => exited !== null, 20_000).catch(() => {});
     throw e;
   });
+  if (child.pid === undefined) throw new Error(`the app couldn't be started: ${exited}`);
+  if (exited !== null) throw new Error(`the app exited (${exited}) before it listened`);
   const driver = {
     run: async (body, args = [], waitMs = 30_000) => {
       if (exited !== null) throw new Error(`the app exited (${exited})`);
@@ -424,10 +723,22 @@ export async function bridge(app, { listenMs = MINUTE } = {}) {
         })`,
         [{ width, height }],
       ),
-    close: async () => {
+    close: async ({ hung } = {}) => {
       proc.closedAt = Date.now();
+      // (Gone before it was asked, a crash earlier on or a quit of the scenario's own, has its end told too.)
+      const early = exited !== null;
       await post("/quit").catch(() => {});
-      await waitFor("the app to quit", async () => exited !== null, 20_000).catch(() => child.kill("SIGKILL"));
+      if (!(await goneWithin(proc, quitMs))) {
+        const end = `the app (pid ${child.pid}) still ran ${seconds(proc.closedAt)} s after it was asked to quit: killed`;
+        console.log(end);
+        keepHung(hung, child.pid);
+        child.kill("SIGKILL");
+        // Till it's gone: it holds the data folder, and takes the next one's start.
+        if (!(await goneWithin(proc, GONE_WAIT))) leaving = proc;
+        return end;
+      }
+      if (proc.exit === "code 0") return null;
+      return `the app (pid ${child.pid}) ended with ${proc.exit} ${early ? "before it was asked to quit" : "as it quit"}`;
     },
     proc,
   };

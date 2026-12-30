@@ -13,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { serveFiles } from "../lib/fileHost.mjs";
 import { addSiteVod, offerShown, withSiteVods } from "../lib/siteVod.mjs";
 
@@ -65,7 +65,7 @@ export default {
           MINUTE,
         );
         await app.invoke("delete_vod", { id: vod.id });
-        await until("the VOD deleted", async () => !(await listed(app, vod.id)), 10_000);
+        await until("the VOD deleted", async () => !(await listed(app, vod.id)), SAVED);
         await until("the offer closed with its VOD", async () => !(await offerShown(app)), 10_000).catch(() =>
           wrong.push("the offer stayed open after its VOD was deleted"),
         );
@@ -94,7 +94,7 @@ export default {
           MINUTE,
         );
         await app.invoke("delete_vod", { id: asked.id });
-        await until("the second VOD deleted", async () => !(await listed(app, asked.id)), 10_000);
+        await until("the second VOD deleted", async () => !(await listed(app, asked.id)), SAVED);
         lookup.release();
         await sleep(1500);
         if (await offerShown(app)) {

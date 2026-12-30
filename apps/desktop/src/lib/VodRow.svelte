@@ -6,9 +6,10 @@
   import Popover from "./Popover.svelte";
   import { videoDownloads } from "./videos.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
   // The contents of one library row: thumbnail, title, status and actions. The
   // row element itself (selection, dragging) belongs to Library, since
-  // animate:flip has to sit directly inside its keyed list.
+  // its animate: has to sit directly inside its keyed list.
   import { api, type Stretch, type Vod } from "./api";
   import { demoOff } from "./demo";
   import { ask } from "./ask";
@@ -16,13 +17,22 @@
   import { DEFAULT_HEIGHT, HEIGHTS, formatTime, hasSitePlayer, os, siteName, videoSize } from "./platform";
   import Progress from "./Progress.svelte";
   import Spinner from "./Spinner.svelte";
-  import { covered as coveredBy, requestDetail, statusLabel } from "./stretches";
-  import { inEdits as inEditsOf, removing as removals } from "./removal.svelte";
+  import {
+    KEEPS_TRYING,
+    covered as coveredBy,
+    noteOf,
+    onDisk,
+    partToCome,
+    requestDetail,
+    requestSays,
+    waitsForSite,
+  } from "./stretches";
+  import { deleteKeptVideo, deletingVideo, inEdits as inEditsOf, removing as removals } from "./removal.svelte";
   import { refreshing } from "./refresh.svelte";
   import Thumb from "./Thumb.svelte";
   import { transcribe } from "./bulk";
   import { offers } from "./offers.svelte";
-  import { hasFile, removeEntries, showVodFile } from "./actions";
+  import { cancelAsks, deleteVideoAsks, hasFile, removeEntries, showVodFile, type RemoveAll } from "./actions";
 
   let {
     vod,
@@ -32,18 +42,21 @@
     onremove,
     onerror,
     together,
+    removeAll,
   }: {
     vod: Vod;
     /** Whether the row can be dragged (there's more than one). */
     reorderable: boolean;
     ontoggle: () => void;
     onkey: (e: KeyboardEvent) => void;
-    /** Called before the VOD is removed. */
+    /** Called before the VOD is removed (actions.ts `removeEntries`). */
     onremove: () => void;
     /** An action's error, or null when a new action starts. */
     onerror: (message: string | null) => void;
     /** Picked with others to transcribe (Library.svelte): how many, lighting them up, and transcribing them all. */
     together?: { count: number; lit: (on: boolean) => void; run: () => void };
+    /** Picked with others: Remove takes them all. */
+    removeAll?: RemoveAll;
   } = $props();
 
   // Nothing asked of it, and not all of it transcribed.
@@ -51,7 +64,8 @@
   // Its stretches, read when the row says something of them: how much is
   // transcribed (for "some"), or the range of the request it shows. Read
   // again when what's asked changes, not at each progress event.
-  let stretches = $state.raw<Stretch[]>([]);
+  // Null until they have been.
+  let stretches = $state.raw<Stretch[] | null>(null);
   const wanted = $derived(vod.stretch !== null || (untouched && vod.transcribed === "some"));
   const asked = $derived(`${vod.stretch} ${vod.status === "none"} ${vod.transcribed} ${vod.waiting}`);
   $effect(() => {
@@ -66,21 +80,20 @@
   });
   const covered = $derived.by(() => {
     const end = vod.duration ?? Infinity;
-    return coveredBy(stretches).reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, end) - a), 0);
+    return coveredBy(stretches ?? []).reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, end) - a), 0);
   });
+  const request = $derived(stretches?.find((s) => s.id === vod.stretch) ?? null);
   // After the request's state: its range, unless it's all of it, and how many more wait.
-  const detail = $derived(
-    requestDetail(stretches.find((s) => s.id === vod.stretch) ?? null, vod.duration, vod.waiting, formatTime),
-  );
+  const detail = $derived(requestDetail(request, vod.duration, vod.waiting, formatTime));
+  // Its sound is read with an ffmpeg that's to come first.
+  const getting = $derived(partToCome(request, vod) ? ffmpeg.said : null);
   const active = $derived(vod.status === "downloading" || vod.status === "transcribing");
   const showBar = $derived(active || (vod.status === "paused" && vod.progress > 0));
   const platform = $derived(siteName(vod));
-  // A kept video can be deleted unless it's about to be used: done, paused or
-  // failed (a failed transcription still has its download).
-  const keptVideo = $derived(
-    !!vod.media &&
-      (vod.status === "done" || vod.status === "paused" || vod.status === "error" || vod.status === "none"),
-  );
+  const note = $derived(noteOf(vod));
+  // A kept video can be deleted at any time: a transcription running or
+  // waiting is canceled first (delete_video).
+  const keptVideo = $derived(!!vod.media);
 
   // The whole video of a YouTube, Twitch or Kick VOD, downloaded on request to
   // play and clip here (videos.svelte.ts); other sites keep theirs anyway.
@@ -88,6 +101,11 @@
   // Sites without their own player only play here once it's downloaded.
   const canKeep = $derived(vod.platform !== "local");
   const keeping = $derived(videoDownloads.progress.get(vod.id));
+  // One that plays as it comes in is read with an ffmpeg that may be to come first.
+  const keepingSays = $derived(
+    (keeping === 0 && !hasSitePlayer(vod) && !videoDownloads.playsOnceIn.has(vod.id) && ffmpeg.said) ||
+      `Downloading the video, ${Math.round((keeping ?? 0) * 100)}%`,
+  );
   const keepError = $derived(videoDownloads.errors.get(vod.id));
   const height = $derived(appSettings.value?.video_height ?? DEFAULT_HEIGHT);
   const sizeAt = (h: number) => (vod.duration ? `about ${videoSize(h, vod.duration / 3600)}` : "");
@@ -137,12 +155,14 @@
     action.catch((e) => onerror(String(e)));
   }
 
+  const mayDownload = $derived(onDisk(vod) ? "" : ", and the audio may need to download again");
+
   // Only some of it transcribed, some of that by an older version: those
   // parts again, each a request, their lines replaced as the new ones come.
   async function retranscribeOutdated() {
     if (
       await ask(
-        `Transcribe the parts of “${vod.title}” made with an older version again? Their lines will be replaced, and the audio may need to download again.`,
+        `Transcribe the parts of “${vod.title}” made with an older version again? Their lines will be replaced${mayDownload}.`,
         "Transcribe again",
       )
     ) {
@@ -154,7 +174,7 @@
   async function retranscribe() {
     if (
       await ask(
-        `Transcribe “${vod.title}” again? Its current transcript will be replaced, and the audio may need to download again.`,
+        `Transcribe “${vod.title}” again? Its current transcript will be replaced${mayDownload}.`,
         "Transcribe again",
       )
     ) {
@@ -165,36 +185,21 @@
   // A kept video can be deleted to free up space. A site with its own player
   // plays it from there instead; any other site's plays here only once downloaded again.
   async function deleteVideo() {
-    const after = hasSitePlayer(vod)
-      ? `the video plays on ${platform} instead`
-      : `the video plays here again once it's downloaded again (${platform} has no player VODscribe can show)`;
-    const sure = await ask(
-      `Delete the video of “${vod.title}” to free up space? The transcript stays, and ${after}.${inEdits(
-        " Its clips in ",
-        " stay as they are, but can't be made longer without downloading again.",
-      )}`,
-      "Delete video",
-      "Keep",
-    );
-    if (sure) act(api.deleteVideo(vod.id));
+    const clips = inEdits(" Its clips in ", " stay as they are, but can't be made longer without downloading again.");
+    const sure = await ask(deleteVideoAsks(vod, clips), "Delete video", "Keep");
+    if (sure) act(deleteKeptVideo(vod));
   }
 
   async function cancel() {
-    if (
-      await ask(
-        `Stop transcribing “${vod.title}”? What's transcribed so far is kept; what's downloaded for the rest is deleted.`,
-        "Stop",
-        "Keep going",
-      )
-    ) {
-      act(api.cancelVod(vod.id));
-    }
+    if (await ask(...cancelAsks(vod))) act(api.cancelVod(vod.id));
   }
 
   // Removing a VOD with a long transcript and busy chat takes a few seconds
   // (its text is erased, not just dropped); the row says so meanwhile, and
   // goes when it's done (removal.svelte.ts).
   const removing = $derived(removals.has(vod.id));
+  // What edits use of its video is copied out before it's deleted, which can take minutes.
+  const deletingItsVideo = $derived(deletingVideo.has(vod.id));
   // Refresh details asks its site, which can take seconds (refresh.svelte.ts).
   const refreshingDetails = $derived(refreshing.has(vod.id));
   // Its menu's "Check for a VODscription" asks the file host, which can take seconds too (offers.svelte.ts).
@@ -203,6 +208,7 @@
   // edits use, whether its video goes too, the stretches they use kept first.
   async function remove() {
     onerror(null);
+    if (removeAll) return removeAll.run();
     await removeEntries([vod], [], { onremove });
   }
 </script>
@@ -221,7 +227,7 @@
     {#if vod.duration}<span class="duration">{formatTime(vod.duration)}</span>{/if}
   </span>
   <span class="text">
-    <span class="title">{vod.title}</span>
+    <span class="title" title={vod.title}>{vod.title}</span>
     <span class="meta muted">
       <span class="platform {vod.platform}">{platform}</span>
       {#if vod.channel}<span class="sep">·</span><ChannelDisc {vod} size={14} />{vod.channel}{/if}
@@ -236,25 +242,32 @@
       Removing…
     </span>
   </div>
-{:else if refreshingDetails || checkingOffer || vod.status !== "done" || showBar || vod.error || vod.outdated || vod.note}
+{:else if deletingItsVideo || refreshingDetails || checkingOffer || vod.status !== "done" || showBar || vod.error || vod.outdated || note}
   <div class="status-area">
     {#if untouched}
       <span class="status muted">
-        {vod.transcribed === "some" && vod.duration
+        {vod.transcribed === "some" && vod.duration && stretches
           ? `Transcribed ${formatTime(covered)} of ${formatTime(vod.duration)}`
           : vod.transcribed === "some"
             ? "Partly transcribed"
             : "Not transcribed"}
       </span>
     {:else if vod.status !== "done"}
-      <span class="status" class:active class:error-text={vod.status === "error"}>
+      <span
+        class="status"
+        class:active
+        class:error-text={vod.status === "error"}
+        title={waitsForSite(vod) ? KEEPS_TRYING : undefined}
+      >
         {#if active}<span class="pulse" aria-hidden="true"></span>{/if}
         {#if vod.status === "error"}<Icon name="error" size={13} />{/if}
-        {statusLabel[vod.status]}{#if showBar}<span class="pct">{Math.round(vod.progress * 100)}%</span>{/if}{detail}
+        {#if getting}{getting}{:else}{requestSays(vod, vod)}{#if showBar}<span class="pct"
+              >{Math.round(vod.progress * 100)}%</span
+            >{/if}{/if}{detail}
       </span>
     {/if}
     {#if showBar}
-      <Progress value={vod.progress} paused={vod.status === "paused"} thin />
+      <Progress value={getting ? (ffmpeg.progress ?? 0) : vod.progress} paused={vod.status === "paused"} thin />
     {/if}
     {#if vod.status === "error" && vod.error}
       <span class="note error-text" title={vod.error}>{vod.error}</span>
@@ -266,8 +279,14 @@
         <Icon name="warning" size={13} />
         {vod.status === "done" || untouched ? "Made with an older version" : "Will restart with the newer version"}
       </span>
-    {:else if vod.note}
-      <span class="note muted" title={vod.note}>{vod.note}</span>
+    {:else if note}
+      <span class="note muted" title={note}>{note}</span>
+    {/if}
+    {#if deletingItsVideo}
+      <span class="status">
+        <Spinner label="Deleting the video" />
+        Deleting the video…
+      </span>
     {/if}
     <!-- Asking its site, or the file host, can take seconds, beside whatever else it's doing: said under that, which stays. -->
     {#if refreshingDetails}
@@ -285,7 +304,7 @@
   </div>
 {/if}
 
-<div class="actions" class:removing inert={removing}>
+<div class="actions" class:removing inert={removing} role="group" aria-label={vod.title}>
   <!-- Published annotations for it (offers.svelte.ts): at the left, apart from what's done to the VOD itself. -->
   {#if vod.annotations === "available"}
     {@const label = vod.annotations_newer
@@ -378,7 +397,7 @@
       bind:this={keepButton}
       onclick={keep}
       title={keeping !== undefined
-        ? `Downloading the video, ${Math.round(keeping * 100)}%. Click to stop.`
+        ? `${keepingSays}. Click to stop.`
         : keepError
           ? `Couldn't download the video: ${keepError} Click to try again.`
           : hasSitePlayer(vod)
@@ -407,11 +426,11 @@
       <Icon name="folder" size={15} />
     </button>
   {/if}
-  {#if keptVideo}
+  {#if keptVideo && !deletingItsVideo}
     <button
       class="row-act"
       onclick={deleteVideo}
-      title="Delete the video kept on this computer (the transcript stays)"
+      title={`Delete the video kept on this computer${vod.transcribed === "none" ? "" : " (the transcript stays)"}`}
       aria-label="Delete video"
     >
       <Icon name="video-off" size={15} />
@@ -420,16 +439,17 @@
   <button
     class="row-act"
     onclick={remove}
-    title="Remove"
-    aria-label="Remove"
+    title={removeAll?.label ?? "Remove"}
+    aria-label={removeAll?.label ?? "Remove"}
     {...demoOff("The web demo keeps its VODs. In the app, this removes a VOD and its transcript.")}
   >
     <Icon name="trash" size={15} />
   </button>
 </div>
 
-{#if canKeep}
-  <Popover bind:open={asking} anchor={keepButton} label="Before downloading the video" width={340}>
+<!-- Only while it asks: each one listens to the whole window, and there can be thousands of rows. -->
+{#if canKeep && asking}
+  <Popover bind:open={asking} anchor={keepButton} label="Before downloading the video" width={340} asks>
     <PermissionNote
       action="Download video"
       hideLabel="Don't ask again{pickedHeight !== height ? ` (and download at ${pickedHeight}p from now on)` : ''}"

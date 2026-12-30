@@ -9,6 +9,11 @@ import { api, docKey, events, type Clip, type Doc } from "./api";
 import { hideNote, noteHidden } from "./permission";
 import { toast } from "./toasts.svelte";
 
+/** What a clip canceled from the list of jobs has for its error (src-tauri clips.rs). */
+const CANCELED = "Canceled";
+/** What's said when `clip` couldn't be made. */
+const notMade = (clip: Clip) => `Couldn't make the clip “${clip.title}”: ${clip.error ?? "unknown error"}`;
+
 class Clips {
   /** Whose clip bar this is: a VOD's or an edit's. */
   doc = $state.raw<Doc | null>(null);
@@ -107,11 +112,12 @@ class Clips {
 
   #listOf = (doc: Doc) => (doc.kind === "vod" ? api.listClips(doc.id) : api.editClips(doc.id));
 
-  /** Loads `doc`'s clips again (undo or redo changed its clip bar), if it's the one shown. */
-  reload(doc: Doc) {
+  /** Loads `doc`'s clips again (undo or redo changed its clip bar), if it's
+   *  the one shown; resolves once they're read. */
+  async reload(doc: Doc): Promise<void> {
     if (!this.doc || docKey(doc) !== docKey(this.doc)) return;
     const mine = ++this.#seq;
-    this.#listing(doc).then(
+    await this.#listing(doc).then(
       (list) => mine === this.#seq && (this.list = list),
       (e) => mine === this.#seq && (this.error = String(e)),
     );
@@ -167,8 +173,16 @@ class Clips {
     if ((this.#news.get(clip.id) ?? 0) <= since) this.#put(clip);
   }
 
-  /** Adds or updates `clip`, if it's on the clip bar shown. */
+  /** Those waiting or being made, of any clip bar. */
+  #unmade = new Set<number>();
+
+  /** Adds or updates `clip`, if it's on the clip bar shown. One being made
+   *  that fails is said wherever the user is by then, once: its pill has the
+   *  reason too, for the pointer. */
   #put(clip: Clip) {
+    if (clip.status === "waiting" || clip.status === "cutting") this.#unmade.add(clip.id);
+    else if (this.#unmade.delete(clip.id) && clip.status === "error" && clip.error !== CANCELED)
+      this.error = notMade(clip);
     const bar = clip.bar ?? { kind: "vod", id: clip.vod_id };
     if (!this.doc || docKey(bar) !== docKey(this.doc)) return;
     const at = this.list.findIndex((c) => c.id === clip.id);
@@ -316,6 +330,12 @@ class Clips {
     }
   }
 
+  /** Clip `id` of `doc`'s clip bar as it is now, asked for if that isn't the bar shown; null if it's gone. */
+  async of(doc: Doc, id: number): Promise<Clip | null> {
+    const shown = this.list.find((c) => c.id === id);
+    return shown ?? (await this.#listOf(doc).catch(() => [])).find((c) => c.id === id) ?? null;
+  }
+
   /** Waits, while `still()`, for clip `id`'s file: the clip once made, else null.
    *  A clip of a VOD other than the one shown (`vodId`) is asked for. */
   async ready(id: number, still: () => boolean, vodId?: number): Promise<Clip | null> {
@@ -323,7 +343,7 @@ class Clips {
       let clip = this.list.find((c) => c.id === id);
       if (!clip && vodId !== undefined && vodId !== this.vodId)
         clip = (await api.listClips(vodId).catch(() => [])).find((c) => c.id === id);
-      if (clip?.status === "error") this.error = `Couldn't make the clip: ${clip.error ?? "unknown error"}`;
+      if (clip?.status === "error") this.error = notMade(clip);
       if (!clip || clip.status === "error") return null;
       if (clip.status === "ready") return clip;
       if (!still()) return null;

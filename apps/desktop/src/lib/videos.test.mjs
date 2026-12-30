@@ -33,7 +33,10 @@ let progress = () => {};
 /** @type {(ids: number[]) => void} */
 let listed = () => {};
 globalThis.fake = {
-  api: { videoDownloads: () => new Promise((resolve) => (listed = resolve)) },
+  api: {
+    videoDownloads: () => new Promise((resolve) => (listed = resolve)),
+    keepVideo: () => Promise.resolve(),
+  },
   events: {
     /** @param {typeof progress} cb */
     videoProgress: (cb) => ((progress = cb), Promise.resolve(() => {})),
@@ -41,7 +44,7 @@ globalThis.fake = {
 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const { videoDownloads } = await import("./videos.svelte.ts");
+const { videoDownloads, videosLeft } = await import("./videos.svelte.ts");
 
 test("a download that ended before the list of downloads answers isn't shown waiting", async () => {
   videoDownloads.start();
@@ -50,4 +53,51 @@ test("a download that ended before the list of downloads answers isn't shown wai
   listed([3, 4]);
   await settle();
   assert.deepEqual([...videoDownloads.progress], [[4, 0]]);
+});
+
+// Play while transcribing all of a VOD downloads its video (src-tauri
+// videos.rs `take_turn`): Play waits for that download, said to play once
+// it's in, and ends without an error once the video is kept.
+test("play behind a transcription's download shows it downloading, then plays", async () => {
+  videoDownloads.start();
+  await videoDownloads.keep(7);
+  progress({ id: 7, progress: 0, error: null, streamed: false });
+  assert.equal(videoDownloads.progress.get(7), 0);
+  assert.ok(videoDownloads.playsOnceIn.has(7), "shown as playing only once it's in");
+  progress({ id: 7, progress: null, error: null, streamed: false });
+  assert.ok(!videoDownloads.progress.has(7) && !videoDownloads.playsOnceIn.has(7));
+  assert.ok(!videoDownloads.errors.has(7), "an error shown");
+});
+
+// Settings › Storage, after Delete all downloaded videos (src-tauri videos.rs `Left`).
+test("the videos Delete all left are told, those still to come too", () => {
+  assert.equal(videosLeft({ stopping: 0, coming: 0, unkept: 0 }), null);
+  assert.equal(
+    videosLeft({ stopping: 1, coming: 0, unkept: 0 }),
+    "1 kept: its transcription is still stopping. Try again in a moment.",
+  );
+  assert.equal(
+    videosLeft({ stopping: 0, coming: 1, unkept: 0 }),
+    "1 is still to come: transcribing its VOD downloads it.",
+  );
+  assert.equal(
+    videosLeft({ stopping: 2, coming: 3, unkept: 0 }),
+    "2 kept: their transcriptions are still stopping. Try again in a moment. " +
+      "3 are still to come: transcribing their VODs downloads them.",
+  );
+  assert.equal(
+    videosLeft({ stopping: 0, coming: 0, unkept: 1 }),
+    "1 kept: what your edits use of it couldn't be kept (a full disk, say, or one that isn't connected). Try again later.",
+  );
+});
+
+// VodRow.svelte's download button and Player.svelte: "Couldn't download the video: <why> Click to try again.". It read
+// "Couldn't download the video: Couldn't get this video: Did not get any data blocks Click to try again.".
+test("why a video didn't download is a sentence that doesn't say again that it didn't", () => {
+  const said = (/** @type {string} */ error) => {
+    progress({ id: 9, progress: null, error, streamed: false });
+    return videoDownloads.errors.get(9);
+  };
+  assert.equal(said("Couldn't get this video: Did not get any data blocks"), "Did not get any data blocks.");
+  assert.equal(said("That video is private."), "That video is private.");
 });

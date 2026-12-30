@@ -17,13 +17,15 @@
   import TranscriptHead, { type PaneTabs } from "./TranscriptHead.svelte";
   import { layers } from "./layers.svelte";
   import { eventColor } from "./events";
-  import { followTarget } from "./follow";
+  import { followTarget, thirdDown } from "./follow";
+  import { glides } from "./glide";
   import { Marks } from "./marks.svelte";
-  import { playedLength, playedSpans } from "./media";
+  import { firstPlays, playedLength, playsSame } from "./media";
   import { formatTime } from "./platform";
   import { pressToDrag } from "./pressToDrag";
   import {
     CHAT_BINS,
+    CHAT_OPEN,
     CHAT_SHOWN,
     HEAD_HEIGHT,
     buildRows,
@@ -31,13 +33,29 @@
     linesSpan,
     messagesIn,
     nearestLine,
+    rowAgain,
+    shownTo,
     type Row,
   } from "./rows";
-  import { shownGaps, statusLabel, type Gap } from "./stretches";
+  import {
+    KEEPS_TRYING,
+    editWithoutLines,
+    lineStep,
+    partToCome,
+    requestSays,
+    shownGaps,
+    waitsForSite,
+    type Gap,
+  } from "./stretches";
   import TranscribeFrom from "./TranscribeFrom.svelte";
   import { cuts } from "./cuts.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
+  import { nav } from "./nav.svelte";
   import { load, save } from "./stored";
+  import { tabToView } from "./tabToView";
+  import { toast } from "./toasts.svelte";
+  import { transcriptReads } from "./transcriptReads";
   import Icon from "./Icon.svelte";
   import { annotated } from "./annotated.svelte";
   import { castIndex, isVoice, speakerColor } from "./annotated";
@@ -93,17 +111,8 @@
 
   /** Where VOD `vodId`'s moment `time` shows here: on a VOD, itself; on an
    *  edit, where it first plays, if it does. */
-  function toTimeline(vodId: number, time: number): number | null {
-    if (edit === null) return time;
-    let at = 0;
-    for (const p of edits.pieces) {
-      for (const [a, b] of playedSpans(p.start, p.end, p.struck)) {
-        if (p.vod_id === vodId && time >= a && time < b) return at + time - a;
-        at += b - a;
-      }
-    }
-    return null;
-  }
+  const toTimeline = (vodId: number, time: number) => (edit === null ? time : plays(vodId, time));
+  const plays = $derived(firstPlays(edits.pieces));
 
   let lines = $state.raw<Line[]>([]);
   // Who's who, from an annotations import: the speakers' colours.
@@ -111,7 +120,11 @@
   let cast = $derived(vod ? (annotated.of(vod.id)?.cast ?? []) : []);
   // What of the VOD is transcribed, and asked to be (stretches.ts).
   let stretches = $state.raw<Stretch[]>([]);
+  // The same of an edit's VODs, by VOD, read when there are no lines: why there are none.
+  let editStretches = $state.raw(new Map<number, Stretch[]>());
+  // The lines couldn't be read (over them), and whether that was all of them.
   let error = $state<string | null>(null);
+  let wholeFailed = false;
   // Whether the lines and stretches have been read once: until then nothing
   // is known of what's transcribed, so neither the parts not transcribed nor
   // the empty state show (they did for a frame or two, the whole VOD "not
@@ -125,41 +138,60 @@
   let vodId = $derived(vod?.id ?? -1);
   let asked = $derived(vod ? `${vod.status} ${vod.stretch} ${vod.transcribed} ${vod.waiting}` : null);
   // The request running (App.svelte keeps the VOD's status and progress as
-  // its events come), and how far, in twentieths: each step reads its lines.
+  // its events come), and how far, in steps: each reads its lines.
   let running = $derived(vod?.status === "transcribing" ? vod.stretch : null);
-  let step = $derived(running !== null ? Math.floor(vod!.progress * 20) : null);
-  // An edit's lines are asked for again at each change to it.
-  let revision = $derived(edit !== null && edits.open?.id === edit ? edits.open.revision : null);
+  let step = $derived(running !== null ? lineStep(vod!.progress) : null);
+  // What places an edit's lines and chat: its pieces, as its last change left
+  // them, null until they're read. Its lines are asked for again with them, and
+  // at each change to a VOD it uses; not at its own news, which a chapter or a
+  // highlight put in it brings too.
+  let placed = $derived(edit !== null && (edits.pieces.length || edits.open?.pieces === 0) ? edits.pieces : null);
   let duration = $derived(edit !== null ? edits.length : (vod?.duration ?? 0));
-  // Only the latest request's answer counts, so a slow older reload can't win;
-  // reading everything again makes any stretch's read under way stale too.
-  let seq = 0;
-  let rangeSeq = 0;
+  // One read at a time, the latest asked counting (transcriptReads.ts), so a
+  // slow older read can't land over the lines a newer one brought.
+  const reads = transcriptReads({
+    lines: () => lines,
+    show: (r, whole) => {
+      // Lines come above what's being read too: the first of a stretch being transcribed, a piece put in an edit.
+      keepPlace(() => {
+        lines = r.lines;
+        if (r.stretches) stretches = r.stretches;
+        // A stretch's read that failed is put right by the next one.
+        if (whole || !wholeFailed) error = null;
+        if (whole) {
+          wholeFailed = false;
+          read = true;
+        }
+      });
+    },
+    failed: (e, whole) => {
+      keepPlace(() => (error = String(e)));
+      if (whole) wholeFailed = read = true;
+    },
+  });
   $effect(() => {
     const id = vodId;
     void asked;
-    void revision;
+    if (edit !== null) {
+      if (!placed) return;
+      void edits.vodNews;
+    }
     // Annotations imported bring a transcript of their own.
     void annotated.imports(vod?.id);
-    const mine = ++seq;
-    rangeSeq++;
-    if (edit !== null) {
-      api.editLines(edit).then(
-        (l) => mine === seq && ((lines = l), (error = null), (read = true)),
-        (e) => mine === seq && ((error = String(e)), (read = true)),
-      );
-      return;
-    }
-    Promise.all([api.transcript(id), api.transcriptStretches(id)]).then(
-      ([l, s]) => {
-        if (mine !== seq) return;
-        lines = l;
-        stretches = s;
-        error = null;
-        read = true;
-      },
-      (e) => mine === seq && ((error = String(e)), (read = true)),
-    );
+    const of = edit;
+    reads.whole(async () => {
+      if (of !== null) {
+        const lines = await api.editLines(of);
+        if (!lines.length) {
+          const ids = [...new Set(edits.pieces.map((p) => p.vod_id))];
+          const read = ids.map(async (id) => [id, await api.transcriptStretches(id)] as const);
+          editStretches = new Map(await Promise.all(read));
+        }
+        return { lines };
+      }
+      const [l, s] = await Promise.all([api.transcript(id), api.transcriptStretches(id)]);
+      return { lines: l, stretches: s };
+    });
   });
 
   // A stretch being transcribed replaces the lines in its range as it goes
@@ -174,18 +206,12 @@
       const stretch = stretches.find((s) => s.id === id);
       // Not read yet: everything is being read, it with it.
       if (!stretch) return;
-      const mine = ++rangeSeq;
+      const of = vodId;
       const { start, end } = stretch;
-      Promise.all([api.transcriptRange(vodId, start, end), api.transcriptStretches(vodId)]).then(
-        ([l, s]) => {
-          if (mine !== rangeSeq) return;
-          const before = lines.filter((line) => line.start < start);
-          const after = end === null ? [] : lines.filter((line) => line.start >= end);
-          lines = [...before, ...l, ...after];
-          stretches = s;
-        },
-        (e) => mine === rangeSeq && (error = String(e)),
-      );
+      reads.range(start, end, async () => {
+        const [l, s] = await Promise.all([api.transcriptRange(of, start, end), api.transcriptStretches(of)]);
+        return { lines: l, stretches: s };
+      });
     });
   });
 
@@ -198,7 +224,7 @@
   /** Asks for `start` to `end` (null: the end) to be transcribed. */
   function transcribe(start: number, end: number | null) {
     if (!vod) return;
-    api.transcribeStretch(vod.id, start, end).catch((e) => (error = String(e)));
+    api.transcribeStretch(vod.id, start, end).catch((e) => toast.error(String(e)));
   }
 
   // "Transcribe from here": how much from the playhead, from the player
@@ -213,15 +239,26 @@
 
   /** Stops request `id`, keeping the lines it has written. */
   function stop(id: number) {
-    api.cancelStretch(id).catch((e) => (error = String(e)));
+    api.cancelStretch(id).catch((e) => toast.error(String(e)));
   }
 
   /** Request `request`'s state, as far as it's got: the VOD's own events have the latest of the one it shows. */
   function requestLabel(request: Stretch): string {
     const live = vod?.stretch === request.id ? vod : request;
-    const label = statusLabel[live.status];
+    if (partToCome(request, live) && ffmpeg.said) return ffmpeg.said;
+    const label = requestSays(live, vod);
     const busy = live.status === "downloading" || live.status === "transcribing";
     return busy ? `${label} ${Math.round(live.progress * 100)}%` : label;
+  }
+  /** What request `request`'s row says, pointed at: why it failed, or that its site is out of reach. */
+  function requestWhy(request: Stretch): string | undefined {
+    if (request.status === "error") return request.error ?? undefined;
+    return waitsForSite(vod?.stretch === request.id ? vod : request) ? KEEPS_TRYING : undefined;
+  }
+  /** Goes on with the requests that failed or are paused, as the VOD's row does. */
+  function goOn(status: "error" | "paused") {
+    if (!vod) return;
+    (status === "error" ? api.retryVod(vod.id) : api.resumeVod(vod.id)).catch((e) => toast.error(String(e)));
   }
   // The stretch being transcribed, for the header.
   let runningStretch = $derived(stretches.find((s) => s.id === running) ?? null);
@@ -231,7 +268,6 @@
   // view never holds it all: it asks for the counts and events it draws on the
   // minimap (`overview`), and for each row it shows, that row's first messages
   // (`windows`). Both catch up as a fetch saves more.
-  const CHAT_OPEN = "vodscribe.chatOpen";
   let chatError = $state<string | null>(null);
   let chatProgress = $state<number | null>(null);
   let chatOpen = $state(load(CHAT_OPEN) !== "false");
@@ -239,6 +275,8 @@
   let overview = $state.raw<ChatOverview | null>(null);
   // The length its histogram's bins divide.
   let overviewDuration = 0;
+  /** The timeline they were last asked for over. */
+  let overviewAsked = -1;
   // An edit's chat is its pieces' VODs' where they play: shown once there's some.
   // A file's chat is one an annotations import brought.
   let hasChat = $derived(vod ? vod.platform !== "local" || vod.chat === "done" : (overview?.count ?? 0) > 0);
@@ -253,21 +291,45 @@
 
   let root: HTMLDivElement;
 
-  // Makes `change`, keeping the row at the top of the view where it was:
-  // showing or hiding chat changes every row's height. (Heights that change
-  // as rows are measured or their chat arrives are kept in place by `remeasure`.)
+  // Makes `change`, which may change the rows and any one's height (lines
+  // come, chat shown or hidden, the view made narrower, rows measured),
+  // keeping the row at the top of the view where it was, or the moment there
+  // if the row is gone: what's being read stays put (WebKit has no scroll
+  // anchoring of its own). Just after a seek, the moment sought stays
+  // centered instead.
   function keepPlace(change: () => void) {
+    // (An answer come late: the next VOD's transcript has the view now.)
+    if (closed) return;
     // A pixel's leeway: scroll positions are rounded, so the row at the top
     // can otherwise read as the one ending just above it.
     const y = viewY();
     const index = rowAtY(y + 1);
     const within = y - offsets[index];
-    const key = rows[index] ? rows[index].key : null;
-    flushSync(change);
-    if (!scroller || key === null) return;
-    const now = rows.findIndex((r) => r.key === key);
-    if (now >= 0) scroller.scrollTop = listTop + offsets[now] + within - headHeight;
+    const row = rows[index];
+    const time = timeAtY(y);
+    keeping = true;
+    try {
+      flushSync(change);
+    } finally {
+      keeping = false;
+    }
+    if (aimed()) place();
+    else if (scroller && row && rows.length) {
+      const now = rowAgain(rows, row, index);
+      const top = listTop + (now >= 0 ? offsets[now] + within : yAtTime(time)) - headHeight;
+      // Only if it moves: a glide goes on otherwise. One that can't, ends where it was going.
+      if (hidden() || Math.abs(top - scroller.scrollTop) >= 1) {
+        if (following && nowRow >= 0 && glide.to() !== null) glide.put(restFor(nowRow));
+        else put(top);
+      }
+    }
+    keepUp();
+    caughtUp();
   }
+  /** While `keepPlace` changes the rows, before it has put the view back: what follows the playhead waits for it. */
+  let keeping = false;
+  let closed = false;
+  $effect(() => () => void (closed = true));
 
   function toggleChat() {
     keepPlace(() => (chatOpen = !chatOpen));
@@ -282,6 +344,8 @@
   // Whether the marks open (cuts.svelte.ts) are this VOD's or edit's: then
   // so are the playhead and the moment pointed at on the timeline there.
   const mine = $derived(vod ? cuts.vodId === vod.id : cuts.doc?.kind === "edit" && cuts.doc.id === edit);
+  // Its chapters and highlights, the hidden ones too: the Timeline panel counts them, and shows them again.
+  const titled = $derived(mine ? cuts.all.filter((m) => m.kind !== "cut") : []);
 
   // Each chapter's title (cuts.svelte.ts) as a divider over the row that
   // starts nearest its start: a line's, or a part not transcribed.
@@ -323,7 +387,18 @@
   let measuredGen = $state(0);
   /** Each row's key for its measured height, made once per set of rows. */
   let heightKeys = $derived(rows.map((row) => `${showChat ? "chat" : "text"}|${row.key}`));
+  // How wide the lines are, for the heights guessed.
   let width = $state(0);
+  $effect(() => {
+    width = root.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (hidden()) return;
+      const now = root.clientWidth;
+      if (now !== width) keepPlace(() => (width = now));
+    });
+    ro.observe(root);
+    return () => ro.disconnect();
+  });
   function estimate(row: Row, index: number): number {
     const textWidth = Math.max(160, (showChat ? width * 0.6 : width) - 110);
     const head = (heads.get(row.key)?.length ?? 0) * HEAD_HEIGHT + (speakerHeads[index] ? GROUP_HEAD_HEIGHT : 0);
@@ -371,8 +446,45 @@
   let scrollTop = $state(0);
   let listTop = $state(0);
   let topPad = $state<HTMLElement>();
+  let wasHidden = false;
+  /** Whether the transcript is hidden: the chapters and highlights in its
+   *  place, or the player alone in a short window. It has no size then and
+   *  its scroll goes to the top, which isn't the reader's doing: `scrollTop`
+   *  stays where it was, and found shown again (its size changes, seen just
+   *  before it's painted), it's put back there. */
+  function hidden(): boolean {
+    const now = !root.getClientRects().length;
+    if (wasHidden && !now) {
+      wasHidden = false;
+      glide.put(scrollTop);
+      readView();
+    }
+    return (wasHidden = now);
+  }
+  /** Puts the view at `top` at once, or hidden, as soon as it's shown. */
+  function put(top: number) {
+    if (hidden()) scrollTop = top;
+    else glide.put(top);
+  }
+  // The switch over the transcript: where the view is, read before the pane
+  // takes its place, and put back as soon as it's shown again.
+  $effect.pre(() => {
+    void tabs?.open;
+    if (root) untrack(readView);
+  });
+  $effect(() => {
+    void tabs?.open;
+    untrack(hidden);
+  });
+  /** Reads where the view is now. */
+  function readView() {
+    const s = scroller;
+    if (!s || hidden()) return;
+    scrollTop = s.scrollTop;
+    if (topPad) listTop = topPad.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop;
+  }
   /** The top of the view, in the list: just below the header, which stays at the top. */
-  const viewY = () => (scroller?.scrollTop ?? 0) + headHeight - listTop;
+  const viewY = () => (hidden() ? scrollTop : (scroller?.scrollTop ?? 0)) + headHeight - listTop;
   // Laid out: what's in view and this much either side, so scrolling finds rows ready.
   const AROUND = 1000;
   let range = $derived.by((): [number, number] => {
@@ -436,7 +548,7 @@
   function toRow(i: number) {
     if (!scroller || i < 0 || i >= rows.length) return;
     aim = null;
-    scroller.scrollTop = listTop + offsets[i] - headHeight - reserve(i);
+    glide.put(listTop + offsets[i] - headHeight - reserve(i));
   }
 
   // A line focused from the keyboard is scrolled clear of the header and the
@@ -450,13 +562,10 @@
     return () => void (s.style.scrollPaddingTop = "");
   });
 
-  // Measures rows as they're laid out or change size. A row above the view
-  // that turns out taller or shorter than thought moves the view by as much, so
-  // what's being read stays put (WebKit has no scroll anchoring of its own).
+  // Measures rows as they're laid out or change size: one above the view may
+  // turn out taller or shorter than thought (`keepPlace`).
   let resizes: ResizeObserver | undefined;
   function remeasure(entries: ResizeObserverEntry[]) {
-    const y = viewY();
-    let shift = 0;
     let changed = false;
     for (const entry of entries) {
       const el = entry.target as HTMLElement;
@@ -476,7 +585,6 @@
       if (height === before) continue;
       measured.set(key, height);
       changed = true;
-      if (offsets[index] + before <= y) shift += height - before;
     }
     // Rows laid out at the height they were thought to be change nothing, but
     // just after a seek, the one sought may be among them.
@@ -485,11 +593,7 @@
       caughtUp();
       return;
     }
-    flushSync(() => measuredGen++);
-    // Just after a seek, the moment sought stays centered; otherwise what's read stays put.
-    if (aimed()) place();
-    else if (shift && scroller) scroller.scrollTop += shift;
-    caughtUp();
+    keepPlace(() => measuredGen++);
   }
   /** Where the view is, now: measuring runs after the frame's scroll
    *  events, just before it's painted, so a move it makes would otherwise
@@ -497,7 +601,7 @@
    *  frame late, drawn for the old place over the rows at the new one. */
   function caughtUp() {
     const s = scroller;
-    if (s && s.scrollTop !== scrollTop) flushSync(() => (scrollTop = s.scrollTop));
+    if (s && !hidden() && s.scrollTop !== scrollTop) flushSync(() => (scrollTop = s.scrollTop));
   }
   function measure(node: HTMLElement) {
     resizes ??= new ResizeObserver(remeasure);
@@ -527,25 +631,38 @@
     if (read && !showChat) chatIn = true;
   });
 
-  // A different VOD, or a different chat status, starts afresh.
-  let chatOf: number | string | null = null;
+  // The VOD's chat fetched in full (or failed), or the edit changed, all of
+  // it is read again. What's shown stays until that's in and takes its place:
+  // the column, the counts and the header's buttons went for a moment at each
+  // change to an edit.
+  let placedWas: typeof placed = null;
   $effect(() => {
-    const id = vod ? vodId : `edit ${edit} ${revision}`;
+    void vodId;
+    void placed;
     void chatStatus;
     void canHaveChat;
+    // (An edit's pieces not read yet.)
+    if (edit !== null && !placed) return;
     // Only those: what the loads read and change mustn't start this over.
     untrack(() => {
       chatGen++;
-      if (chatOf !== id) {
-        chatOf = id;
-        windows = new Map();
-        // Row keys repeat from VOD to VOD; their heights don't.
-        measured.clear();
-        limits.clear();
-        overview = null;
-      } else {
-        // Same VOD, now fetched in full (or failed): what's shown is refreshed in place.
-        for (const key of windows.keys()) stale.add(key);
+      // An edit's rows are others after each change to it: what was kept of those gone goes.
+      const kept = new Set(rows.map((row) => row.key));
+      for (const key of windows.keys()) {
+        if (kept.has(key)) {
+          stale.add(key);
+          continue;
+        }
+        windows.delete(key);
+        stale.delete(key);
+      }
+      for (const key of measured.keys()) if (!kept.has(key.slice(key.indexOf("|") + 1))) measured.delete(key);
+      // A row opened stays so while it plays what it did, not another moment come to its time.
+      if (placed) {
+        const open = rows.filter((row) => limits.has(row.key) && playsSame(placedWas ?? [], placed, row.from));
+        const same = new Set(open.map((row) => row.key));
+        for (const key of [...limits.keys()]) if (!same.has(key)) limits.delete(key);
+        placedWas = placed;
       }
       loading.clear();
       chatError = null;
@@ -591,21 +708,24 @@
       (results) => {
         chatIn = true;
         if (gen !== chatGen || id !== vodId) return;
+        // (Without the counts, what's said of them stays.)
+        if (overview) chatError = null;
         const next = new Map(windows);
-        groups.forEach(([, batch], g) =>
+        let more = false;
+        groups.forEach(([cap, batch], g) =>
           batch.forEach((row, i) => {
             const key = row.key;
             next.set(key, results[g][i]);
-            stale.delete(key);
             loading.delete(key);
+            // (More of it asked for meanwhile, `showUpTo`: it's still to come.)
+            if (cap === limitOf(row)) stale.delete(key);
+            else more = true;
           }),
         );
         // Rows fetched above the view grow (their estimates now count their
         // messages), which would push the view down.
-        if (aimed()) {
-          flushSync(() => (windows = next));
-          place();
-        } else keepPlace(() => (windows = next));
+        keepPlace(() => (windows = next));
+        if (more) loadWindows();
       },
       (e) => {
         chatIn = true;
@@ -622,11 +742,27 @@
     untrack(() => loadWindows());
   });
 
-  function expand(row: Row) {
-    const key = row.key;
-    limits.set(key, limitOf(row) + MORE);
-    stale.add(key);
+  function show(row: Row, limit: number) {
+    limits.set(row.key, limit);
+    stale.add(row.key);
     loadWindows();
+  }
+  const expand = (row: Row) => show(row, limitOf(row) + MORE);
+
+  /** Has the row that search match `hit` is in show its chat up to it: a busy
+   *  one shows its first few messages, and the match may be past those. */
+  function showUpTo(hit: SearchHit) {
+    const row = rows[rowAtTime(hit.time)];
+    api.chatWindows(vodId, [[row.from, hit.time + 0.001]], 0).then(
+      ([before]) => {
+        if (closed || before.total <= limitOf(row)) return;
+        // It's gone to as its messages come, however long the count took.
+        if (aim?.hit === hit) aim.until = performance.now() + SETTLE_MS;
+        // And the few after it, as it's read among them.
+        show(row, before.total + SHOWN);
+      },
+      (e) => (chatError = String(e)),
+    );
   }
 
   // The chat as a whole: how many messages, how busy each stretch was, and the events.
@@ -651,26 +787,30 @@
       eventsAt = Date.now();
     }
     const latest = () => id === vodId && mine === (withEvents ? eventsSeq : countsSeq);
-    const over = mapDuration;
+    const over = (overviewAsked = mapDuration);
     (edit !== null
       ? api.editChatOverview(edit, mapDuration, BINS, withEvents)
       : api.chatOverview(id, mapDuration, BINS, withEvents)
     ).then(
       (o) => {
         if (!latest()) return;
-        overviewDuration = over;
-        overview = { ...o, events: o.events ?? (overview?.events || []) };
+        chatError = null;
+        // The rows not laid out yet are guessed taller as the counts grow.
+        keepPlace(() => {
+          overviewDuration = over;
+          overview = { ...o, events: o.events ?? (overview?.events || []) };
+        });
       },
       (e) => latest() && (chatError = String(e)),
     );
   }
   let chatCount = $derived(overview?.count ?? 0);
-  // An edit's length is known once its pieces load, after it opens: its
-  // minimap's counts are asked for again on that timeline.
+  // An edit's length is known once its pieces load, after it opens, and a
+  // VOD's whose site gave none goes by its last line: the minimap's counts
+  // are asked for again on that timeline.
   $effect(() => {
-    if (edit === null) return;
-    void mapDuration;
-    untrack(() => refreshOverview());
+    const length = mapDuration;
+    untrack(() => length !== overviewAsked && refreshOverview());
   });
 
   // While a fetch saves batches: at most this often, the counts and the rows in
@@ -908,18 +1048,15 @@
     const s = scroller;
     // Where the list starts moves with the header, and with a message above the rows.
     void headHeight;
+    void error;
     void lines.length;
     if (!s) return;
     let frame = 0;
-    const read = () => {
-      scrollTop = s.scrollTop;
-      if (topPad) listTop = topPad.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop;
-    };
     const later = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(read);
+      frame = requestAnimationFrame(readView);
     };
-    read();
+    readView();
     s.addEventListener("scroll", later, { passive: true });
     return () => {
       cancelAnimationFrame(frame);
@@ -934,7 +1071,8 @@
   // (`remeasure`, `loadWindows`), until the reader scrolls by themselves.
   const SETTLE_MS = 2000;
   // A search match aimed at is found by itself (`found`), and lit once found.
-  let aim: { time: number; until: number; hit?: SearchHit; lit?: boolean } | null = null;
+  // The view brought back (`left`), its moment goes to the top instead.
+  let aim: { time: number; until: number; hit?: SearchHit; lit?: boolean; top?: boolean } | null = null;
   const aimed = () => aim !== null && performance.now() < aim.until;
 
   /** Scrolls the moment aimed at to the middle of the view: the chat message
@@ -943,6 +1081,8 @@
    *  where the row's time puts it. */
   function place() {
     if (!aim || !scroller) return;
+    if (aim.top) return put(listTop + yAtTime(aim.time) - headHeight);
+    if (hidden()) return;
     // The middle of what's in view below the header and the headings pinned there.
     const pin = reserve(rowAtTime(aim.time));
     const middle = headHeight + pin + (railHeight - headHeight - pin) / 2;
@@ -952,13 +1092,13 @@
       const box = target.getBoundingClientRect();
       // A match's middle goes to the view's; a message's top, as the minimap places it.
       const top = box.top - scroller.getBoundingClientRect().top + (hit ? box.height / 2 : 0);
-      scroller.scrollTop += top - middle;
+      glide.put(scroller.scrollTop + top - middle);
       if (hit && !aim.lit) {
         aim.lit = true;
         light(target);
       }
     } else {
-      scroller.scrollTop = listTop + yAtTime(aim.time) - middle;
+      glide.put(listTop + yAtTime(aim.time) - middle);
     }
   }
 
@@ -981,14 +1121,16 @@
     return root.querySelector<HTMLElement>(`.line[data-index="${best.index}"] .chat [data-time="${best.time}"]`);
   }
 
-  /** Search match `hit`, if it's laid out: its chat message (or, with chat
-   *  hidden or the message not among those shown, the one nearest its time),
-   *  or its line of the transcript. */
+  /** Search match `hit`, if it's laid out: its chat message (or, the chat
+   *  come that far without it, the one nearest its time), or its line of the
+   *  transcript, a chat message's too with chat hidden. */
   function found(hit: SearchHit): HTMLElement | null {
-    if (hit.source === "chat" && showChat) {
-      return root.querySelector<HTMLElement>(`.chat [data-id="${hit.id}"]`) ?? nearestMessage(hit.time);
-    }
     const index = rowAtTime(hit.time);
+    if (hit.source === "chat" && showChat) {
+      const message = root.querySelector<HTMLElement>(`.chat [data-id="${hit.id}"]`);
+      const chat = rows[index] && windows.get(rows[index].key);
+      return message ?? (shownTo(chat, hit.time) ? nearestMessage(hit.time) : null);
+    }
     if (!rows[index]?.line) return null;
     return root.querySelector<HTMLElement>(`.line[data-index="${index}"] > .row:not(.chapter-head)`);
   }
@@ -1005,12 +1147,21 @@
   // once the rows are in, kept there as they're measured, as a seek is.
   $effect(() => {
     const hit = reveal;
-    if (!hit || rows.length === 0 || !scroller) return;
+    if (!hit || !read || !scroller) return;
     untrack(() => {
       onrevealed?.();
+      toBring = null;
       // It plays from there (App.svelte), as a click on its line does.
       followFrom(hit.time);
+      // Nothing to go to: no lines, and chat hidden.
+      if (rows.length === 0) return;
       aim = { time: hit.time, until: performance.now() + SETTLE_MS, hit };
+      if (hit.source === "chat" && showChat) {
+        // It stays to be read, with what was said around it, as the VOD plays on: the
+        // line playing would soon take the view, and is a press of the button away.
+        following = false;
+        showUpTo(hit);
+      }
       place();
     });
   });
@@ -1018,6 +1169,8 @@
   function seek(time: number) {
     aim = { time, until: performance.now() + SETTLE_MS };
     place();
+    // The rows there drawn with it, not a frame behind (the minimap dragged).
+    caughtUp();
   }
 
   // Scrolling by wheel, touch, keys or the scrollbar is the reader's own: no
@@ -1038,18 +1191,38 @@
     return () => kinds.forEach((kind) => s.removeEventListener(kind, stop));
   });
 
+  // Back or forward to this VOD or edit (nav.svelte.ts): the view as it was
+  // left, following the playhead or where the reader had scrolled to, by the
+  // moment at the top (the rows' heights are guessed again, so pixels aren't
+  // the same place).
+  const doc = $derived(vod ? { kind: "vod" as const, id: vod.id } : { kind: "edit" as const, id: edit! });
+  const left = untrack(() => nav.bringBack(doc)?.transcript);
+  let toBring = left && !left.following ? left.time : null;
+  $effect(() => {
+    if (!read || rows.length === 0 || !scroller) return;
+    const top = timeAtY(scrollTop + headHeight - listTop);
+    const on = following;
+    untrack(() => {
+      if (toBring === null) return nav.note(doc, { transcript: { time: top, following: on } });
+      aim = { time: toBring, until: performance.now() + SETTLE_MS, top: true };
+      toBring = null;
+      place();
+    });
+  });
+
   // Following the playhead, from the moment the transcript opens (each VOD
-  // or edit opens it afresh, so it always starts following) and whether it
-  // plays or not: the line at the playhead stays in view (follow.ts). The view
-  // stays still while it moves down the page, and once it nears the bottom
-  // (or is out of view, after a jump of the playhead: the timeline, a mark,
-  // the keys, the site's own player), the view moves so that it's a third of
-  // the way down, with what's coming below it. Moving once a screenful rather
-  // than with every line keeps the text still to read. Scrolling away stops it
-  // (above, or by any other way the line playing leaves the view, as the
-  // minimap does); playing from the transcript, or the button that then
-  // shows, starts it again.
-  let following = $state(true);
+  // or edit opens it afresh, so it starts following, unless it's brought back
+  // as it was left) and whether it plays or not: the line at the playhead
+  // stays in view (follow.ts). The view stays still while it moves down the
+  // page, and once it nears the bottom (or is out of view, after a jump of
+  // the playhead: the timeline, a mark, the keys, the site's own player), the
+  // view moves so that it's a third of the way down, with what's coming below
+  // it. Moving once a screenful rather than with every line keeps the text
+  // still to read. Scrolling away stops it (above, or by any other way the
+  // line playing leaves the view, as the minimap does), and so does a search
+  // match in chat, opened; playing from the transcript, or the button that
+  // then shows, starts it again.
+  let following = $state(left?.following ?? true);
   /** Just after playing from the transcript, the moment played from, until
    *  the player says it's there: the line followed meanwhile, not the one before. */
   const HOLD_MS = 3000;
@@ -1082,41 +1255,54 @@
     return "view";
   });
 
-  /** The view gliding there itself, from `from` to `to`, until `until` at the latest. A
-   *  scroll anywhere else meanwhile (back up, say) isn't its own. */
-  let ownScroll: { from: number; to: number; until: number } | null = null;
-  const ownScrolling = () => {
-    if (!ownScroll || !scroller || performance.now() >= ownScroll.until) return false;
-    const { from, to } = ownScroll;
-    const at = scroller.scrollTop;
-    return at >= Math.min(from, to) - 1 && at <= Math.max(from, to) + 1 && Math.abs(at - to) > 1;
-  };
+  /** The view's own moves (glide.ts). A glide's time up, the line playing is looked for again. */
+  const glide = glides(
+    () => scroller,
+    () => keepUp(),
+  );
+  $effect(() => glide.end);
+
+  /** The scroll position with row `i` a third of the way down the view, below
+   *  the headings pinned with it there: near the list's end, as far as it scrolls. */
+  function restFor(i: number): number {
+    const pin = reserve(i);
+    const most = scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
+    return Math.max(0, Math.min(most, listTop + thirdDown(offsets[i], viewHeight() - pin) - pin - headHeight));
+  }
 
   /** Brings row `i` into view a third of the way down, unless it's well in view already. */
   function bring(i: number) {
     if (!scroller || i < 0 || i >= rows.length) return;
-    // In view means below the headings pinned at the top, not under them.
+    // In view means below the headings pinned at the top, not under them;
+    // and, the view gliding, where it's going rather than where it's got to.
     const pin = reserve(i);
-    const go = followTarget(offsets[i], offsets[i + 1], viewY() + pin, viewHeight() - pin);
-    if (!go) return;
-    const target = Math.max(0, listTop + go.top - pin - headHeight);
-    // Nearby, it glides there, so the eye can keep its place; far (a jump), it's there at once.
-    ownScroll = go.far ? null : { from: scroller.scrollTop, to: target, until: performance.now() + 1000 };
-    scroller.scrollTo({ top: target, behavior: go.far ? "auto" : "smooth" });
+    const top = (glide.to() ?? scroller.scrollTop) + headHeight - listTop + pin;
+    const go = followTarget(offsets[i], offsets[i + 1], top, viewHeight() - pin);
+    // (Nor where it can't come further up: a glide going nowhere would be begun again each time it's over.)
+    if (!go || Math.abs(restFor(i) - (glide.to() ?? scroller.scrollTop)) <= 1) return;
+    // Nearby, it glides there, so the eye can keep its place; far (a jump),
+    // or with less motion asked for, it's there at once.
+    if (go.far || matchMedia("(prefers-reduced-motion: reduce)").matches) glide.put(restFor(i));
+    else glide.start(restFor(i));
+  }
+  /** Keeps the line playing in view, while the view follows it; a seek or a
+   *  search match being centered (`place`) goes first, and a drag across lines
+   *  finishes first: the lines would move under it, and be taken in. */
+  function keepUp() {
+    if (following && mine && nowRow >= 0 && !keeping && !drag && !aimed() && !hidden()) bring(nowRow);
   }
 
   // Playing or paused: a move of the playhead while paused (a click on the
   // timeline, a search match, the arrow keys) is followed as one playing is.
   $effect(() => {
-    const i = nowRow;
-    if (!following || !mine || i < 0) return;
+    void nowRow;
+    if (!following || !mine || drag) return;
     // Again as rows are measured or the view resizes: where the row is changes.
     void offsets;
     void railHeight;
     void headHeight;
     void listTop;
-    // A seek or a search match being centred (`place`) goes first.
-    untrack(() => !aimed() && bring(i));
+    untrack(keepUp);
   });
 
   // The line playing scrolled out of view by anything but following (the
@@ -1136,7 +1322,7 @@
         top !== was.top &&
         was.place === "view" &&
         place !== "view" &&
-        !ownScrolling() &&
+        glide.to() === null &&
         // A search match being centred (`reveal`) is the view's own too.
         !(aimed() && aim?.hit)
       )
@@ -1146,6 +1332,8 @@
 
   /** The follow button: back to the line playing, and following again. */
   function followAgain() {
+    // (Whatever the view is still held at: a place brought back, a moment picked on the minimap.)
+    aim = null;
     following = true;
     bring(nowRow);
   }
@@ -1167,16 +1355,21 @@
   let pointed = $derived(mine && cuts.pointed?.on === "timeline" ? cuts.pointed.time : null);
 </script>
 
-<!-- A part not transcribed: where it is, whether it's asked for, and Transcribe or Stop. -->
+<!-- A part not transcribed: where it is, whether it's asked for, and Transcribe or Stop;
+     Retry or Resume too, for one that failed or is paused. -->
 {#snippet gapRow(gap: Gap)}
   {@const request = gap.request}
   <div class="row gap" data-time={gap.start}>
     <span class="time"></span>
-    <span class="muted" title={request?.status === "error" ? (request.error ?? undefined) : undefined}>
-      {formatTime(gap.start)} – {formatTime(gap.end ?? duration)} · {request
-        ? requestLabel(request)
-        : "not transcribed"} ·
+    <span class="muted" title={request ? requestWhy(request) : undefined}>
+      {gap.end || duration
+        ? `${formatTime(gap.start)} – ${formatTime(gap.end ?? duration)}`
+        : `from ${formatTime(gap.start)}`} · {request ? requestLabel(request) : "not transcribed"} ·
       {#if request}
+        {#if request.status === "error" || request.status === "paused"}
+          {@const status = request.status}
+          <button class="link accent" onclick={() => goOn(status)}>{status === "error" ? "Retry" : "Resume"}</button> ·
+        {/if}
         <button class="link accent" onclick={() => stop(request.id)}>Stop</button>
       {:else}
         <button class="link accent" onclick={() => transcribe(gap.start, gap.end)}>Transcribe</button>
@@ -1224,20 +1417,24 @@
     {#if open}
       <button
         type="button"
-        class="speaker channel"
+        class="speaker cast-name channel"
         class:unknown={!color}
-        style:color
+        style:--author={color}
         tabindex={pinnedCopy ? -1 : undefined}
         onclick={open}>{label}</button
       >
     {:else}
-      <span class="speaker" class:unknown={!color} style:color>{label}</span>
+      <span class="speaker cast-name" class:unknown={!color} style:--author={color}>{label}</span>
     {/if}
     <span class="head-time">{formatTime(group.start)}</span>
   </span>
 {/snippet}
 
-<div class="layout">
+<div
+  class="layout"
+  use:tabToView={() =>
+    scroller && { lines: root, covered: pinned.height, bottom: scroller.getBoundingClientRect().bottom }}
+>
   <TranscriptHead
     {vod}
     {cast}
@@ -1255,6 +1452,7 @@
     emotes={marks.emotes}
     counts={marks.counts}
     eventCounts={marks.eventCounts}
+    named={titled}
     bind:height={headHeight}
     {tabs}
   />
@@ -1273,7 +1471,6 @@
       class:with-chat={showChat}
       class:dragging={drag}
       bind:this={root}
-      bind:clientWidth={width}
       onpointermove={onHover}
       onpointerleave={() => pointAt(null)}
     >
@@ -1313,7 +1510,7 @@
       {#if read && lines.length === 0 && gaps.length === 0}
         <p class="muted">
           {#if !vod}
-            Nothing is said in this edit.
+            {editWithoutLines(edits.pieces, editStretches, (id) => vods.has(id))}
           {:else if vod.transcribed === "none" && vod.status === "none"}
             Not transcribed yet.
             <button class="link accent" onclick={() => transcribe(0, null)}>Transcribe the whole VOD</button> ·
@@ -1324,7 +1521,7 @@
               anchor={fromButton}
               {vod}
               from={fromHere}
-              onerror={(e) => (error = e)}
+              onerror={(e) => toast.error(e)}
             />
           {:else if vod.transcribed === "all"}
             No speech was found in this VOD.
@@ -1382,13 +1579,13 @@
                   {message}
                   platform={message.platform ?? vod?.platform ?? ""}
                   highlight={marks.highlightOf(message.id)}
-                  words={marks.words}
+                  words={marks.wordsIn(message)}
                   onplay={play}
                 />
               {/each}
               {#if win && win.total > win.messages.length}
                 <button class="link accent more" onclick={() => expand(row)} disabled={loading.has(key)}
-                  >{(win.total - win.messages.length).toLocaleString()} more</button
+                  >{(win.total - win.messages.length).toLocaleString("en-US")} more</button
                 >
               {/if}
             </div>
@@ -1641,9 +1838,11 @@
     font-style: italic;
   }
 
-  /* A search match brought into view (`light`): the accent, fading. */
+  /* A search match brought into view (`light`): the accent, fading. (Named
+     `-global-` only where it's defined: Svelte takes that off there, and
+     leaves the name used in a :global rule as it's written.) */
   .transcript :global(.lit) {
-    animation: -global-transcript-lit 1.6s ease-out;
+    animation: transcript-lit 1.6s ease-out;
   }
 
   @keyframes -global-transcript-lit {

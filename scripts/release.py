@@ -22,9 +22,17 @@ actions/download-artifact writes them). Writes into <out dir>:
 Fails if an expected file is missing, so a release never goes out half-built,
 or if CHANGELOG.md has no entry for the version, or one still marked unreleased.
 
-    python3 scripts/release.py --check        the Cargo.toml version has an entry (CI;
-                                              0.4.1+dev's is 0.4.1's)
+    python3 scripts/release.py --check        the Cargo.toml version and the newest
+                                              entry are in step (CI): 0.4.1+dev
+                                              with 0.4.1's, unreleased, and 0.4.1
+                                              with 0.4.1's, dated
     python3 scripts/release.py --notes <ver>  print that version's notes
+    python3 scripts/release.py --version [<commit>]
+                                              print the Cargo.toml version, the
+                                              tree's or at that commit (the
+                                              release tooling reads it so)
+    python3 scripts/release.py --previous     print the version released before the
+                                              Cargo.toml one, by the changelog
 """
 
 import datetime
@@ -32,6 +40,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -80,7 +89,7 @@ def changelog_entry(changelog: str, version: str) -> tuple[str, bool]:
     for section in ("\n" + changelog).split("\n## ")[1:]:
         heading, _, body = section.partition("\n")
         if heading.split()[0] == version:
-            return body.strip(), "(unreleased)" in heading
+            return body.strip(), "unreleased" in heading.lower()
     sys.exit(f"CHANGELOG.md has no entry for {version}: add a '## {version}' section with what changed")
 
 
@@ -94,10 +103,44 @@ def notes(changelog: str, version: str) -> str:
     return body
 
 
+def out_of_step(changelog: str, version: str) -> str | None:
+    """What keeps Cargo.toml's `version` and the changelog from being in step,
+    or None: the newest entry is the version's, unreleased while it has +dev."""
+    number, _, dev = version.partition("+")
+    unreleased = changelog_entry(changelog, number)[1]
+    newest = ("\n" + changelog).split("\n## ")[1].split()[0]
+    if newest != number:
+        return f"Cargo.toml is at {version}, and CHANGELOG.md's newest entry is {newest}'s"
+    if dev and not unreleased:
+        return f"Cargo.toml is at {version}, still in development, and CHANGELOG.md dates {number}"
+    if unreleased and not dev:
+        return f"Cargo.toml is at {version}, and CHANGELOG.md still marks it as unreleased"
+    return None
+
+
 def cargo_version(cargo_toml: str) -> str:
     """The workspace version from the root Cargo.toml."""
     table = cargo_toml.split("[workspace.package]")[1]
     return re.search(r'^version = "([^"]+)"', table, re.M).group(1)
+
+
+def cargo_toml(commit: str | None = None) -> str:
+    """The root Cargo.toml, at `commit` or in the tree."""
+    if commit is None:
+        return (ROOT / "Cargo.toml").read_text()
+    done = subprocess.run(("git", "show", f"{commit}:Cargo.toml"), cwd=ROOT, capture_output=True, text=True)
+    if done.returncode != 0:
+        sys.exit(f"no Cargo.toml at {commit}: {done.stderr.strip()}")
+    return done.stdout
+
+
+def previous(changelog: str, version: str) -> str:
+    """The version released before `version`: the newest dated entry that isn't its own."""
+    for heading in re.findall(r"^## (.+)", changelog, re.M):
+        number = heading.split()[0]
+        if number != version and "unreleased" not in heading.lower():
+            return number
+    sys.exit(f"CHANGELOG.md has no version released before {version}")
 
 
 def main(artifacts: Path, version: str, out: Path) -> None:
@@ -184,9 +227,11 @@ def write_winget(dir: Path, version: str, sha256: str) -> None:
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--check"]:
-        # For CI: the version being worked on has a changelog entry (unreleased or
-        # dated); in development (0.4.1+dev), the one it will be released as.
-        changelog_entry(CHANGELOG.read_text(), cargo_version((ROOT / "Cargo.toml").read_text()).split("+")[0])
+        sys.exit(out_of_step(CHANGELOG.read_text(), cargo_version(cargo_toml())))
+    elif sys.argv[1:2] == ["--version"] and len(sys.argv) <= 3:
+        print(cargo_version(cargo_toml(sys.argv[2] if len(sys.argv) == 3 else None)))
+    elif sys.argv[1:] == ["--previous"]:
+        print(previous(CHANGELOG.read_text(), cargo_version(cargo_toml()).split("+")[0]))
     elif len(sys.argv) == 3 and sys.argv[1] == "--notes":
         print(notes(CHANGELOG.read_text(), sys.argv[2]))
     elif len(sys.argv) == 4:

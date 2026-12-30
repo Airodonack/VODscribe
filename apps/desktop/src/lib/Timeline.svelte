@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Layer, Vod } from "./api";
+  import type { Layer, Mark, Vod } from "./api";
   import Emote from "./Emote.svelte";
   import Icon from "./Icon.svelte";
   import { EVENTS, eventColor, eventName, eventRgb, type EventKind } from "./events";
@@ -13,17 +13,23 @@
   // the layers, saved chat searches, each a list of terms shown as pills.
   let {
     vod,
+    chat = true,
     emotes,
     counts,
     eventCounts,
+    named,
   }: {
     vod: Vod;
+    /** Whether there's chat: without, the panel is only the marks'. */
+    chat?: boolean;
     /** Emote images in this VOD's chat, by lowercase name, to show terms as their emote. */
     emotes: Map<string, string>;
     /** How many of this VOD's messages each shown layer matched, by layer id. */
     counts: Map<string, number>;
     /** How many of each event this VOD's chat has. */
     eventCounts: Map<EventKind, number>;
+    /** The chapters and highlights on the timeline shown (the VOD's, or the open edit's), hidden ones too. */
+    named: Mark[];
   } = $props();
 
   let open = $state(false);
@@ -32,12 +38,6 @@
   let elsewhere = $derived(layers.list.length - mine.length);
   let shown = $derived(layers.shownFor(vod));
 
-  // This VOD's chapters and highlights, the user's and those imported (once its marks are in).
-  const named = $derived(
-    cuts.isOf({ kind: "vod", id: vod.id })
-      ? cuts.all.filter((m) => m.kind === "chapter" || m.kind === "highlight")
-      : [],
-  );
   const MARKS = [
     { key: "user", label: "Your marks", icon: "star" },
     { key: "imported", label: "Imported marks", icon: "gift" },
@@ -57,7 +57,12 @@
     if (e.key === "Enter" || e.key === ",") {
       e.preventDefault();
       addTerm(layer, input);
-    } else if (e.key === "Backspace" && input.value === "" && layer.terms.length > 0) {
+    } else if (e.key === "Escape") {
+      // Closes the panel; what's half typed isn't added as the field lets go
+      // of the focus, nor as it goes with the panel (its onblur).
+      input.value = "";
+    } else if (e.key === "Backspace" && !e.repeat && input.value === "" && layer.terms.length > 0) {
+      // A press of its own: held to clear a word being typed, it stops there.
       layer.terms.pop();
       layers.save();
     }
@@ -83,16 +88,20 @@
       if (open) void layers.load();
     }}
     aria-expanded={open}
-    title="Layers on the timeline: chat words and emotes to look for"
+    title={chat
+      ? "Layers on the timeline: chat words and emotes to look for"
+      : "Show or hide chapters and highlights on the timeline"}
   >
     <Icon name="layers" size={14} /> Timeline
-    <!-- The events: the platform's color when any are on, gray when none are. -->
-    <span
-      class="dot"
-      class:off={layers.events.length === 0}
-      style:background={layers.events.length > 0 ? eventColor(vod.platform) : null}
-    ></span>
-    {#each shown as layer (layer.id)}<span class="dot" style:background={layer.color}></span>{/each}
+    {#if chat}
+      <!-- The events: the platform's color when any are on, gray when none are. -->
+      <span
+        class="dot"
+        class:off={layers.events.length === 0}
+        style:background={layers.events.length > 0 ? eventColor(vod.platform) : null}
+      ></span>
+      {#each shown as layer (layer.id)}<span class="dot" style:background={layer.color}></span>{/each}
+    {/if}
   </button>
   <Popover bind:open {anchor} label="Timeline layers" width={352}>
     <!-- Whose chapters and highlights: on the timeline, in the pane and in the transcript.
@@ -105,6 +114,7 @@
             class="event"
             class:on
             style:--event="var(--accent)"
+            style:--event-rgb="var(--accent-rgb)"
             onclick={() => cuts.setSources({ [m.key]: !on })}
             aria-pressed={on}
             title={on ? "Hide these chapters and highlights" : "Show these chapters and highlights"}
@@ -116,15 +126,17 @@
         {/each}
       </section>
     {/if}
-    <p class="intro muted">
-      Events and words to look for in chat, drawn on the timeline with their messages highlighted. Up to {MAX_VISIBLE}
-      layers show at once, besides the events.
-    </p>
+    {#if chat}
+      <p class="intro muted">
+        Events and words to look for in chat, drawn on the timeline with their messages highlighted. Up to {MAX_VISIBLE}
+        layers show at once, besides the events.
+      </p>
+    {/if}
     {#if layers.error}<p class="error-text">{layers.error}</p>{/if}
     <!-- Editable once the saved layers are in, so an edit can't be lost to them or overwrite them. -->
     {#if !layers.loaded}
       {#if !layers.error}<p class="muted">Loading your layers…</p>{/if}
-    {:else}
+    {:else if chat}
       <section class="events" aria-label="Events">
         {#each EVENTS as event (event.kind)}
           {@const on = layers.events.includes(event.kind)}
@@ -145,7 +157,7 @@
       </section>
       {#each mine as layer (layer.id)}
         {@const isShown = shown.includes(layer)}
-        <section class="layer" class:hidden={!isShown}>
+        <section class="layer" class:hidden={!isShown} role="group" aria-label={layer.name}>
           <div class="top">
             <label class="swatch" style:background={layer.color} title="Change the color">
               <input
@@ -171,15 +183,16 @@
             <button
               class="icon"
               onclick={() => toggleShown(layer)}
-              disabled={!layer.visible && !layers.canShowMore(vod)}
-              aria-pressed={layer.visible}
-              title={layer.visible
+              disabled={!isShown && !layers.canShowMore(vod)}
+              aria-pressed={isShown}
+              aria-label="On the timeline"
+              title={isShown
                 ? "Hide from the timeline"
                 : layers.canShowMore(vod)
                   ? "Show on the timeline"
                   : `${MAX_VISIBLE} layers show at once; hide one first`}
             >
-              <Icon name={layer.visible ? "eye" : "eye-off"} size={15} />
+              <Icon name={isShown ? "eye" : "eye-off"} size={15} />
             </button>
             <button class="icon" onclick={() => layers.remove(layer.id)} title="Delete this layer">
               <Icon name="trash" size={14} />
@@ -204,7 +217,7 @@
               class="add-term"
               placeholder={layer.terms.length ? "Add…" : "Add a word or emote…"}
               onkeydown={(e) => onTermKey(e, layer)}
-              onblur={(e) => addTerm(layer, e.currentTarget)}
+              onblur={(e) => open && addTerm(layer, e.currentTarget)}
               aria-label="Add a term to {layer.name}"
               autocorrect="off"
               autocapitalize="off"
@@ -281,7 +294,6 @@
     gap: 6px;
   }
 
-  /* The layer's color, opening the system color picker. */
   /* The events: one row of toggles in the platform's color, each kind at its own strength. */
   .events,
   .marks {
@@ -319,8 +331,11 @@
     background: color-mix(in srgb, var(--event) 22%, transparent);
   }
 
-  .event :global(svg) {
-    color: var(--event);
+  /* The event's color, its lightness held as a chatter's name's is (app.css `.chat-author`), to be seen on the panel. */
+  @supports (color: oklch(from red l c h)) {
+    .event :global(svg) {
+      color: oklch(from var(--event) clamp(var(--author-floor), l, var(--author-ceiling)) c h);
+    }
   }
 
   .event .count {
@@ -329,6 +344,7 @@
     color: var(--muted);
   }
 
+  /* The layer's color, opening the system color picker. */
   .swatch {
     position: relative;
     flex: none;
@@ -341,6 +357,12 @@
 
   .swatch:hover {
     outline: 2px solid var(--border);
+    outline-offset: 1px;
+  }
+
+  /* The input is seen through, its own ring with it. */
+  .swatch:focus-within {
+    outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
 

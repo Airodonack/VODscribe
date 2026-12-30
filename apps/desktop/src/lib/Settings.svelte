@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { CODEC_NAMES, QUALITY_NAMES } from "./dragout";
-  import { codecChoices } from "./codecs";
   // Settings, a section at a time; which one is shown, and the list of them,
   // are settingsWindow.svelte.ts's, so a section can be opened from elsewhere.
+  import { CODEC_NAMES, QUALITY_NAMES } from "./dragout";
+  import { codecChoices } from "./codecs";
   import Controls from "./Controls.svelte";
   import EmoteProviders from "./EmoteProviders.svelte";
   import { settings as appSettings } from "./appSettings.svelte";
+  import { Attempt } from "./attempt.svelte";
   import { onDestroy, onMount } from "svelte";
   import { ask } from "./ask";
   import {
@@ -19,17 +20,20 @@
     type GpuStatus,
     type UnlistenFn,
   } from "./api";
-  import { openUrl } from "@tauri-apps/plugin-opener";
   import Icon from "./Icon.svelte";
   import { LICENSES, PRIVACY, SUPPORT } from "./links";
+  import { openOutside } from "./openLink";
+  import DeleteAll from "./DeleteAll.svelte";
   import DownloadStep from "./DownloadStep.svelte";
   import { DEFAULT_HEIGHT, HEIGHTS, formatBytes, os, videoSize } from "./platform";
   import { foundVodscription, shows } from "./asks";
   import Tip from "./Tip.svelte";
-  import { updates } from "./updates.svelte";
+  import { CANNOT, updates } from "./updates.svelte";
+  import { videosLeft } from "./videos.svelte";
   import { SECTIONS, settingsWindow } from "./settingsWindow.svelte";
 
-  let { oncleared }: { oncleared: () => void } = $props();
+  /** `oncleared`: Repair is over, having deleted all it does (`whole`) or stopped partway: setup may be needed. */
+  let { oncleared }: { oncleared: (whole: boolean) => void } = $props();
 
   let device = $derived<Device>(appSettings.value?.device ?? "cpu");
   let themeChoice = $derived(appSettings.value?.theme ?? "system");
@@ -55,7 +59,7 @@
       id: "h265",
       format: "mp4",
       label: CODEC_NAMES.h265,
-      hint: "Smaller files, but some editors and Windows players cannot open them.",
+      hint: "Smaller files, but some editors and Windows players can't open them.",
     },
     {
       id: "dnxhr",
@@ -116,27 +120,24 @@
   ] as const;
   // The video clips and edits fetched from sites: how much is kept (mostly what edits use).
   let footageBytes = $state<number | null>(null);
-  let clearingFootage = $state(false);
-  async function clearFootage() {
-    clearingFootage = true;
-    try {
-      await api.clearFootage();
-      footageBytes = await api.footageBytes();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      clearingFootage = false;
-    }
-  }
-  let clearing = $state(false);
+  let footageNote = $state<string | null>(null);
+  const deleteFootage = new Attempt(async () => {
+    footageNote = null;
+    await api.clearFootage();
+    asked++;
+    footageBytes = await api.footageBytes();
+    if (footageBytes) footageNote = "What's left is in use, mostly by your edits.";
+  });
   let gpu = $state<GpuStatus | null>(null);
   let step = $state<DownloadProgress | null>(null);
+  // The GPU add-on's, in Transcription; what else can fail says why beside its own button (`Attempt`).
   let error = $state<string | null>(null);
   const unlisten: UnlistenFn[] = [];
   let timer: ReturnType<typeof setInterval> | undefined;
 
   // Refreshes overlap (every 5 s, and on gpu-done): only the latest asked
-  // applies, so one asked before the add-on finished can't bring its bar back.
+  // applies, so one asked before the add-on finished can't bring its bar back,
+  // nor one asked before videos were deleted their size.
   let asked = 0;
   async function refresh() {
     const n = ++asked;
@@ -157,29 +158,30 @@
     footageBytes = footage;
   }
 
-  let deletingVideos = $state(false);
+  const openVideos = new Attempt(() => api.openVideosDir());
+  const openData = new Attempt(() => api.openDataDir());
+  const openFiles = new Attempt(() => api.openFilesDir());
+  // Said here: a toast is behind this window.
+  const openPrivacy = new Attempt(() => openOutside(PRIVACY));
+  const openLicenses = new Attempt(() => openOutside(LICENSES));
+  const openSupport = new Attempt(() => openOutside(SUPPORT));
+
   let videosNote = $state<string | null>(null);
+  const deleteVideos = new Attempt(async () => {
+    videosNote = null;
+    videosNote = videosLeft(await api.deleteAllVideos());
+    asked++;
+    mediaBytes = await api.mediaSize();
+  });
   async function deleteAllVideos() {
     const ok = await ask(
-      `Delete all downloaded videos${mediaBytes ? ` (${formatBytes(mediaBytes)})` : ""}? Transcripts and clips stay; ` +
-        "the videos play from their sites instead. Downloads under way stop.",
+      `Delete all downloaded videos${mediaBytes ? ` (${formatBytes(mediaBytes)})` : ""}? Transcripts, clips and what your edits use stay; ` +
+        "VODs from Kick, Twitch and YouTube then play from their sites, and others have to be downloaded again to play. " +
+        "Downloads under way stop, and so does transcribing from a video, keeping what's transcribed so far.",
       "Delete videos",
       "Keep",
     );
-    if (!ok) return;
-    deletingVideos = true;
-    error = null;
-    videosNote = null;
-    try {
-      const kept = await api.deleteAllVideos();
-      if (kept)
-        videosNote = `${kept} still being transcribed from ${kept === 1 ? "its video was" : "their videos were"} kept.`;
-      mediaBytes = await api.mediaSize();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      deletingVideos = false;
-    }
+    if (ok) await deleteVideos.run();
   }
 
   // Every setting back as it starts; the library and everything in it stay.
@@ -192,26 +194,26 @@
     if (ok) await appSettings.reset();
   }
 
+  const repair = new Attempt(async () => {
+    let whole = false;
+    try {
+      await api.clearCache();
+      whole = true;
+    } finally {
+      oncleared(whole);
+    }
+  });
   async function clearCache() {
     const amount = cacheBytes ? ` ${formatBytes(cacheBytes)}` : "";
     const ok = await ask(
       `Repair VODscribe? This deletes the parts it downloaded to run${amount ? ` (${amount.trim()})` : ""}, and any ` +
-        "unfinished downloads, then sets it up again. Anything in progress is paused. Your library, transcripts, " +
+        "unfinished downloads, then sets it up again. Transcriptions in progress are paused. Your library, transcripts, " +
         "chats and kept videos stay. The GPU add-on, if you have it, is added again here.",
       "Repair",
     );
     if (!ok) return;
-    clearing = true;
-    error = null;
-    try {
-      await api.clearCache();
-      oncleared();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      clearing = false;
-      await refresh();
-    }
+    await repair.run();
+    await refresh();
   }
 
   // Settings can close before this async setup finishes; anything set up
@@ -245,6 +247,11 @@
     (d) => (dataDir = d),
     () => {},
   );
+  let filesDir = $state<string | null>(null);
+  api.filesDir().then(
+    (d) => (filesDir = d),
+    () => {},
+  );
 
   async function choose(d: Device) {
     await appSettings.update({ device: d });
@@ -256,6 +263,7 @@
   // The step under way, named like the GPU add-on's: signature check, download, install.
   let ytDlpStep = $state<DownloadProgress | null>(null);
   async function updateYtDlp() {
+    if (updating) return;
     updating = true;
     ytDlpStatus = null;
     try {
@@ -274,12 +282,28 @@
     await refresh();
   }
 
+  // Bytes of the add-on already here while it isn't installed: what a failed
+  // install left, or what an update didn't change. An install goes on from them.
+  let partial = $derived(gpu && !gpu.installed ? gpu.downloaded_bytes : 0);
+
   async function remove() {
-    if (!(await ask("Remove the GPU add-on? VODs will be transcribed with the processor.", "Remove", "Keep"))) return;
-    if (device === "gpu") await choose("cpu");
-    await api.removeGpuPack().catch((e) => (error = String(e)));
+    const question = partial
+      ? `Remove the ${formatBytes(partial)} of the GPU add-on downloaded so far? VODs will be transcribed with the processor.`
+      : "Remove the GPU add-on? VODs will be transcribed with the processor.";
+    if (!(await ask(question, "Remove", "Keep"))) return;
+    error = null;
+    try {
+      await api.removeGpuPack();
+      // Only once it's gone: refused, as while a VOD is transcribed with it, the GPU stays chosen.
+      if (device === "gpu") await choose("cpu");
+    } catch (e) {
+      error = String(e);
+    }
     await refresh();
   }
+
+  // The card's whole memory is less than the smallest job needs free.
+  let tooSmall = $derived(!!gpu?.gpu && gpu.gpu.total_mb < gpu.min_free_mb);
 
   // Why GPU can't be chosen right now, if it can't.
   let blocker = $derived.by(() => {
@@ -287,12 +311,24 @@
     if (!gpu.supported) return "Not available on this kind of computer.";
     if (!gpu.worker) return "This version of VODscribe can't use graphics cards.";
     if (!gpu.gpu) return "No NVIDIA graphics card found.";
+    if (tooSmall) return `Needs a graphics card with at least ${Math.ceil(gpu.min_free_mb / 1024)} GB of memory.`;
+    if (partial) return `Needs the rest of the GPU add-on, about ${formatBytes(gpu.download_bytes)}.`;
     if (!gpu.installed) return `Needs the GPU add-on, a one-time download of about ${formatBytes(gpu.download_bytes)}.`;
     return null;
   });
-  let busy = $derived(gpu?.gpu && gpu.installed && gpu.gpu.free_mb < gpu.min_free_mb);
-  let offerPack = $derived(gpu?.supported && gpu.worker && gpu.gpu);
+  // Too little of the card's memory is free for a VOD, by what else uses it:
+  // said to who chose the card, not while a VOD of ours is what's on it.
+  let full = $derived(
+    device === "gpu" && blocker === null && !gpu?.transcribing && gpu?.gpu && gpu.gpu.free_mb < gpu.min_free_mb,
+  );
+  // Not for a card too small for it, but to remove what's here of it.
+  let offerPack = $derived(gpu?.supported && gpu.worker && gpu.gpu && (!tooSmall || gpu.installed || partial));
 </script>
+
+<!-- Why `attempt` didn't work, under its button. -->
+{#snippet failure(attempt: Attempt)}
+  {#if attempt.error}<p class="error-text hint">{attempt.error}</p>{/if}
+{/snippet}
 
 <div class="settings">
   <nav aria-label="Settings sections">
@@ -307,6 +343,8 @@
     {/each}
   </nav>
   <div class="pane">
+    <!-- A change or Reset that wasn't saved, or settings that can't be read: whichever section it was asked in. -->
+    {#if appSettings.error}<p class="error-text unsaved" role="alert">{appSettings.error}</p>{/if}
     {#if settingsWindow.section === "transcription"}
       <section>
         <span class="eyebrow">Transcribe with</span>
@@ -337,16 +375,15 @@
             </span>
           </label>
         </div>
-        {#if busy && gpu}
+        {#if full && gpu}
           <p class="hint warn-text">
-            <Icon name="warning" size={13} /> Your graphics card is busy with something else, so VODs use the processor for
-            now.
+            <Icon name="warning" size={13} /> Your graphics card has too little memory free, so VODs use the processor for
+            now. They need {formatBytes(gpu.min_free_mb * 1e6)} of it.
           </p>
         {/if}
 
         {#if offerPack}
-          <!-- Not while clearing: that holds the add-on's busy flag without downloading. -->
-          {#if (step || gpu?.installing) && !clearing}
+          {#if step || gpu?.installing}
             <div class="progress">
               <!-- The exact component, for the people who chose the GPU add-on. -->
               <DownloadStep
@@ -355,6 +392,14 @@
                 oncancel={() => api.cancelGpuInstall().catch((e) => (error = String(e)))}
               />
             </div>
+          {:else if partial && gpu}
+            <p class="hint muted">
+              {formatBytes(partial)} of {formatBytes(partial + gpu.download_bytes)} downloaded
+            </p>
+            {#if !tooSmall}
+              <button onclick={install}><Icon name="download" size={14} /> Download the rest of the GPU add-on</button>
+            {/if}
+            <button class="link" onclick={remove}>Remove what's downloaded</button>
           {:else if !gpu?.installed}
             <button onclick={install}
               ><Icon name="download" size={14} /> Download GPU add-on (about {formatBytes(
@@ -371,6 +416,9 @@
             </p>
             <button class="link" onclick={remove}>Remove GPU add-on</button>
           {/if}
+        {:else if gpu?.downloaded_bytes && !gpu.installing}
+          <!-- Its card taken out, or not found: the add-on is no use, and can still be removed. -->
+          <button class="link" onclick={remove}>Remove GPU add-on</button>
         {/if}
         {#if error}<p class="error-text hint">{error}</p>{/if}
         <p class="muted hint">Changes apply from the next VOD.</p>
@@ -403,7 +451,7 @@
         <p class="label">Downloaded videos</p>
         <p class="muted hint">
           Videos kept here to play and clip: those of VODs from sites other than Kick, Twitch and YouTube, and of those
-          three when downloaded with the button at the left of their row{mediaBytes
+          three when downloaded with the download button on their row{mediaBytes
             ? `. They use ${formatBytes(mediaBytes)}`
             : ""}. Delete one with the crossed-out camera in its row to free up space; its transcript stays.
         </p>
@@ -424,11 +472,13 @@
           downloaded from now on.
         </p>
         <div class="row-buttons">
-          <button onclick={() => api.openVideosDir().catch((e) => (error = String(e)))}>Open folder</button>
-          <button class="danger-outline" onclick={deleteAllVideos} disabled={deletingVideos || !mediaBytes}>
-            {deletingVideos ? "Deleting…" : "Delete all downloaded videos…"}
+          <button onclick={() => openVideos.run()}>Open folder</button>
+          <button class="danger-outline" onclick={deleteAllVideos} disabled={deleteVideos.running || !mediaBytes}>
+            {deleteVideos.running ? "Deleting…" : "Delete all downloaded videos…"}
           </button>
         </div>
+        {@render failure(openVideos)}
+        {@render failure(deleteVideos)}
         {#if videosNote}<p class="muted hint">{videosNote}</p>{/if}
         <p class="label">Fetched video</p>
         <p class="muted hint">
@@ -436,9 +486,15 @@
           use is kept, as the site may not have it any more; the rest goes about an hour after its last use, and is
           fetched again if needed.{footageBytes ? ` Fetched video takes ${formatBytes(footageBytes)} now.` : ""}
         </p>
-        <button class="danger-outline" onclick={clearFootage} disabled={clearingFootage || !footageBytes}>
-          {clearingFootage ? "Deleting…" : "Delete fetched video"}
+        <button
+          class="danger-outline"
+          onclick={() => deleteFootage.run()}
+          disabled={deleteFootage.running || !footageBytes}
+        >
+          {deleteFootage.running ? "Deleting…" : "Delete fetched video"}
         </button>
+        {@render failure(deleteFootage)}
+        {#if footageNote}<p class="muted hint">{footageNote}</p>{/if}
       </section>
     {:else if settingsWindow.section === "encoding"}
       <section>
@@ -493,15 +549,23 @@
     {:else if settingsWindow.section === "updates"}
       <section>
         <span class="eyebrow">Updates</span>
-        <p class="muted hint">VODscribe checks once a day, and asks before installing anything.</p>
-        {#if updates.available}
-          <button class="primary" onclick={() => updates.install()} disabled={updates.installing}>
-            {updates.installing ? "Updating…" : `Update to ${updates.available.version} and restart`}
-          </button>
+        {#if updates.from}
+          <p class="muted hint">
+            This copy gets its updates from {updates.from}, so VODscribe doesn't check for them.
+          </p>
+        {:else if !updates.asks}
+          <p class="muted hint">{CANNOT}</p>
         {:else}
-          <button onclick={() => updates.check(true)} disabled={updates.checking}>
-            {updates.checking ? "Checking…" : "Check for updates"}
-          </button>
+          <p class="muted hint">VODscribe checks at every start and once a day, and asks before installing anything.</p>
+          {#if updates.available}
+            <button class="primary" onclick={() => updates.install()} aria-disabled={updates.installing}>
+              {updates.installing ? "Updating…" : `Update to ${updates.available.version} and restart`}
+            </button>
+          {:else}
+            <button onclick={() => updates.check(true)} aria-disabled={updates.checking}>
+              {updates.checking ? "Checking…" : "Check for updates"}
+            </button>
+          {/if}
         {/if}
         {#if updates.error}
           <p class="error-text hint">{updates.error}</p>
@@ -512,7 +576,9 @@
       <section>
         <span class="eyebrow">Video downloader</span>
         <p class="muted hint">If VODs from a site stop downloading, updating usually fixes it.</p>
-        <button onclick={updateYtDlp} disabled={updating}>{updating ? "Updating…" : "Update video downloader"}</button>
+        <button onclick={updateYtDlp} aria-disabled={updating}
+          >{updating ? "Updating…" : "Update video downloader"}</button
+        >
         {#if updating && ytDlpStep}
           <DownloadStep progress={ytDlpStep} bar={false} />
         {:else if ytDlpStatus}
@@ -527,10 +593,12 @@
           anything about how you use it.
         </p>
         <p class="muted hint">
-          VODscribe only goes online to get the VODs you add, to play them, to download the parts it needs to run, to
-          check for updates and, unless you turn them off below, to look for VODscriptions and to show the pictures of
-          the streamers they name. Those parts and updates are checked before they're used, to make sure they haven't
-          been tampered with. Video files from your computer never leave it.
+          VODscribe only goes online to get the VODs you add, to play them, to download the parts it needs to run{!updates.asks
+            ? ""
+            : ", to check for updates"}, to show the emotes of the providers you turn on in Appearance and, unless you
+          turn them off below, to look for VODscriptions and streamers' cards and to show streamers' pictures. Those
+          parts{updates.asks ? " and updates" : ""} are checked before they're used, to make sure they haven't been tampered
+          with. Video files from your computer never leave it.
         </p>
         <label class="toggle">
           <input
@@ -540,7 +608,9 @@
           />
           Enable VODscription annotations for VODs
         </label>
-        <p class="muted hint">It sends a VOD's site and its id on that site, nothing else.</p>
+        <p class="muted hint">
+          It sends a VOD's site and its id on that site and, for a streamer's card, whose it is. Nothing else.
+        </p>
         <p class="label apart">When a VODscription is found</p>
         <div class="segmented" role="radiogroup" aria-label="When a VODscription is found">
           {#each FOUND as f (f.id)}
@@ -581,22 +651,34 @@
           <code class="path">{dataDir}</code>
         {/if}
         <div class="row-buttons">
-          <button onclick={() => api.openDataDir().catch((e) => (error = String(e)))}>Open folder</button>
+          <button onclick={() => openData.run()}>Open folder</button>
         </div>
+        {@render failure(openData)}
+        {#if filesDir}
+          <p class="muted hint">Its clips and videos are in:</p>
+          <code class="path">{filesDir}</code>
+          <div class="row-buttons">
+            <button onclick={() => openFiles.run()}>Open folder</button>
+          </div>
+          {@render failure(openFiles)}
+        {/if}
         <div class="row-buttons">
-          <button class="link" onclick={() => openUrl(PRIVACY)}
+          <button class="link" onclick={() => openPrivacy.run()}
             >More about privacy <Icon name="external" size={12} /></button
           >
-          <button class="link" onclick={() => openUrl(LICENSES)}>Licenses <Icon name="external" size={12} /></button>
+          <button class="link" onclick={() => openLicenses.run()}>Licenses <Icon name="external" size={12} /></button>
         </div>
+        {@render failure(openPrivacy)}
+        {@render failure(openLicenses)}
       </section>
     {:else if settingsWindow.section === "help"}
       <section>
         <span class="eyebrow">Help</span>
         <p class="muted hint">Something broken? Got an idea?</p>
-        <button class="link" onclick={() => openUrl(SUPPORT)}
+        <button class="link" onclick={() => openSupport.run()}
           >Get help or report a problem <Icon name="external" size={12} /></button
         >
+        {@render failure(openSupport)}
       </section>
       <!-- What can't be taken back: its own subsection, marked so. -->
       <section>
@@ -605,14 +687,21 @@
         <p class="muted hint">
           Puts every setting back as it was when VODscribe was new. Your library, transcripts, clips and videos stay.
         </p>
-        <button class="danger-outline" onclick={clearCache} disabled={clearing || step !== null || gpu?.installing}>
-          {clearing ? "Repairing VODscribe…" : "Repair VODscribe…"}
+        <button
+          class="danger-outline"
+          onclick={clearCache}
+          disabled={repair.running || step !== null || gpu?.installing}
+        >
+          {repair.running ? "Repairing VODscribe…" : "Repair VODscribe…"}
         </button>
+        {@render failure(repair)}
         <p class="muted hint">
-          Repair deletes the speech model, tools and unfinished downloads{cacheBytes !== null
+          Repair deletes the speech model,{gpu?.downloaded_bytes ? " the GPU add-on," : ""} tools and unfinished downloads{cacheBytes !==
+          null
             ? ` (${formatBytes(cacheBytes)} in all)`
             : ""}, then sets VODscribe up again. Your library, transcripts, chats and videos stay.
         </p>
+        <DeleteAll />
       </section>
     {/if}
   </div>
@@ -660,6 +749,18 @@
 
   .pane {
     overflow-y: auto;
+  }
+
+  /* Stays in sight wherever the section is scrolled to. */
+  .unsaved {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 0;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 12px;
   }
 
   /* A narrow window: the list becomes a row of icons over the section. */
@@ -821,6 +922,11 @@
 
   .segmented button + button {
     border-left: 1px solid var(--border);
+  }
+
+  /* Inside the button: the row cuts what's around it. */
+  .segmented button:focus-visible {
+    outline-offset: -2px;
   }
 
   .segmented button.on {

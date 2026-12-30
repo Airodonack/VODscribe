@@ -17,6 +17,40 @@ export const statusLabel: Record<Status, string> = {
   none: "",
 };
 
+/** `statusLabel` for a request of VOD `vod`: one whose file is on this
+ *  computer, its own or its video kept, has nothing to wait to download. */
+export const statusOf = (status: Status, vod: Pick<Vod, "platform" | "media"> | null) =>
+  statusLabel[status === "queued" && vod && onDisk(vod) ? "ready" : status];
+
+/** Whether transcribing `vod` downloads nothing (crates/core pipeline.rs `audio_for`). */
+export const onDisk = (vod: Pick<Vod, "platform" | "media">) => vod.platform === "local" || !!vod.media;
+
+/** Whether `request` (a VOD's row has the status and error of the one it
+ *  shows) waits for its site, which couldn't be reached: it's tried again by
+ *  itself (apps/desktop worker.rs `Away`). */
+export const waitsForSite = (request: Pick<Vod, "status" | "error">) => request.status === "queued" && !!request.error;
+
+/** What's said of one, pointed at. */
+export const KEEPS_TRYING = "The site can't be reached. VODscribe keeps trying.";
+
+/** The state of `request`, of VOD `vod`, in words: its status, or that it waits for its site. */
+export const requestSays = (request: Pick<Vod, "status" | "error">, vod: Pick<Vod, "platform" | "media"> | null) =>
+  waitsForSite(request) ? "Waiting for a connection" : statusOf(request.status, vod);
+
+/** Whether `request`, as far as it's got (`live`), is a part of a VOD with
+ *  none of its sound in yet: that's read with an ffmpeg, which may have to
+ *  download first (ffmpeg.svelte.ts). All of a VOD needs none. */
+export const partToCome = (
+  request: Pick<Stretch, "start" | "end"> | null,
+  live: Pick<Vod, "status" | "progress">,
+): boolean =>
+  live.status === "downloading" && !live.progress && !!request && !(request.start <= 0 && request.end === null);
+
+/** Which step a request `progress` done (0 to 1) is at: at each its lines are
+ *  read again, and the captions. Close together at first, when nothing's
+ *  there yet and there's little to read; ten hours' first is in seconds. */
+export const lineStep = (progress: number) => Math.floor(Math.sqrt(progress) * 60);
+
 /** Ranges this close count as touching (crates/core stretches.rs `EDGE`):
  *  a VOD's length from its site and the end of its audio differ by a little. */
 const EDGE = 0.5;
@@ -96,6 +130,43 @@ export function shownGaps(
   return lines > 0 || transcribed !== "none" || found.some((g) => g.request) ? found : [];
 }
 
+/** What stands where the transcript of an edit without a line goes: that nothing is said in its `pieces`, or that
+ *  not all they play is transcribed, by the stretches of their VODs (`of`, by VOD), or that it's coming, where requests
+ *  waiting or running have all that's lacking. What it uses of a VOD out of the library (`listed`) can't be
+ *  transcribed any more. */
+export function editWithoutLines(
+  pieces: { vod_id: number; start: number; end: number }[],
+  of: Map<number, Stretch[]>,
+  listed: (vod: number) => boolean,
+): string {
+  const transcribed = ({ vod_id, start, end }: (typeof pieces)[number]) =>
+    covered(of.get(vod_id) ?? []).reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, end) - Math.max(a, start)), 0);
+  const lacking = pieces.filter((p) => p.end - p.start - transcribed(p) > EDGE);
+  if (!lacking.length) return "Nothing is said in this edit.";
+  const asked = ({ request }: Gap) => request !== null && request.status !== "paused" && request.status !== "error";
+  const coming = ({ vod_id, start, end }: (typeof pieces)[number]) =>
+    gaps(of.get(vod_id) ?? [], null).every(
+      (gap) => asked(gap) || Math.min(gap.end ?? Infinity, end) - Math.max(gap.start, start) <= EDGE,
+    );
+  // As the page of a VOD being transcribed says (Transcript.svelte).
+  if (lacking.every(coming)) return "The transcript appears here as it is produced.";
+  const said = pieces.some((p) => transcribed(p) > 0)
+    ? "Nothing is said in what's transcribed of this edit."
+    : "Not transcribed yet.";
+  if (!lacking.some((p) => listed(p.vod_id))) return said;
+  const vods = pieces.every((p) => p.vod_id === pieces[0].vod_id) ? "VOD" : "VODs";
+  return `${said} Transcribe the ${vods} it uses to read what's said here.`;
+}
+
+/** `vod`'s note, as its row says it. What it's transcribed with is noted as that starts (worker.rs `transcribe`): said
+ *  as going on till it's done, and not at all of a VOD with nothing transcribed (canceled before its first line). */
+export function noteOf(vod: Pick<Vod, "note" | "status" | "transcribed">): string | null {
+  if (!vod.note || !/transcribed with/i.test(vod.note)) return vod.note;
+  if (vod.status === "transcribing")
+    return vod.note.replace(/^Transcribed/, "Transcribing").replace("was transcribed", "is transcribed");
+  return vod.transcribed === "none" ? null : vod.note;
+}
+
 /** What a VOD's row says after the state of the request it shows (`shown`,
  *  of a VOD `duration` long): the stretch's range, its times put as `format`
  *  says (platform.ts `formatTime`, passed in so node's tests load this module
@@ -108,7 +179,7 @@ export function requestDetail(
   format: (seconds: number) => string,
 ): string {
   let out = "";
-  const end = shown?.end ?? duration;
+  const end = shown?.end ?? (duration || null);
   if (shown && !(shown.start <= 0 && shown.end === null)) {
     out += end !== null ? ` · ${format(shown.start)}–${format(end)}` : ` · from ${format(shown.start)}`;
   }
@@ -117,15 +188,18 @@ export function requestDetail(
 }
 
 /** Asks for every part of `vod` not transcribed, nor asked for yet, to be
- *  transcribed (Transcribe the rest): one request a gap, in time order. The
- *  page's `api` is passed in, so node's tests can load this module (and give
- *  it one of their own) without the app's. */
+ *  transcribed (Transcribe the rest): the requests that failed or are paused
+ *  go on, as with Retry in its row, then one request a gap, in time order.
+ *  The page's `api` is passed in, so node's tests can load this module (and
+ *  give it one of their own) without the app's. */
 export async function transcribeRest(
   vod: Vod,
-  calls: Pick<typeof api, "transcriptStretches" | "transcribeStretch">,
+  calls: Pick<typeof api, "transcriptStretches" | "transcribeStretch" | "retryVod">,
 ): Promise<void> {
-  const stretches = await calls.transcriptStretches(vod.id);
-  for (const gap of gaps(stretches, vod.duration)) {
+  const left = gaps(await calls.transcriptStretches(vod.id), vod.duration);
+  if (left.some((gap) => gap.request?.status === "error" || gap.request?.status === "paused"))
+    await calls.retryVod(vod.id);
+  for (const gap of left) {
     if (!gap.request) await calls.transcribeStretch(vod.id, gap.start, gap.end);
   }
 }

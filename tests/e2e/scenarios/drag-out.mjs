@@ -12,7 +12,7 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { until } from "../lib/app.mjs";
+import { SAVED, until } from "../lib/app.mjs";
 import * as os from "../lib/os.mjs";
 
 export default {
@@ -29,7 +29,7 @@ export default {
     const ready = await until(
       "the clip's file",
       async () => (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === clip.id)?.file_path,
-      30_000,
+      SAVED,
     );
     // Pressed on the pill, pulled to the window's left edge: the system's drag
     // of its file. Then Escape, before it's dropped anywhere.
@@ -61,7 +61,7 @@ export default {
         if (!existsSync(ready)) return true;
         throw new Error(`${ready} is still there`);
       },
-      10_000,
+      SAVED,
     );
     // Clip pressed and pulled to the window's left edge, no key held, and let
     // go there at once (its stretch, 1 to 3 s, has no clip now): nothing left behind.
@@ -187,15 +187,15 @@ export default {
         ["wait", 500],
         ["letgo", tx + 2, ty],
       ]);
-      const [made] = await until(
+      // (The edit is made first, then the stretch put in it: edits.svelte.ts `createWith`.)
+      const pieces = await until(
         "an edit made with it",
         async () => {
           const all = await app.invoke("list_edits");
-          return all.length === 1 && all;
+          return all.length === 1 && (await app.invoke("get_edit", { id: all[0].id })).pieces.length;
         },
-        15_000,
+        SAVED,
       );
-      const pieces = (await app.invoke("get_edit", { id: made.id })).pieces.length;
       if (pieces !== 1) throw new Error(`the new edit has ${pieces} pieces, not 1`);
       ctx.log('a clip dragged out and brought back onto "Make new edit" makes an edit of it');
       await sleep(1500);
@@ -239,7 +239,7 @@ export default {
       ]);
       const shownAt = async () =>
         (await app.invoke("list_clips", { vodId: vod.id })).filter((c) => c.shown && Math.abs(c.start - 1) < 0.05);
-      await until("the clip in the clip bar", async () => (await shownAt()).length === 1, 15_000);
+      await until("the clip in the clip bar", async () => (await shownAt()).length === 1, SAVED);
       await sleep(3000);
       if ((await shownAt()).length !== 1)
         throw new Error("the clip dropped back on the clip bar went once the drag was over");
@@ -254,8 +254,11 @@ export default {
     const edge = await os.windowRect(app);
     const [bx, by] = [bar.x + Math.round(bar.w * 0.8), bar.y + Math.round(bar.h / 2)];
     // The OS's mouse reaches only what's on the screen.
+    const atOnce = "a drag let go at once";
     if (edge.x < 0 || edge.y < 0 || bx < 0 || by < 0)
-      ctx.skip(`the window isn't all on the screen (at ${edge.x},${edge.y}): a bigger screen is needed`);
+      return ctx.leftOut(
+        `${atOnce}: the window isn't all on the screen (at ${edge.x},${edge.y}): a bigger screen is needed`,
+      );
     await os.gesture([
       ["hold", "alt"],
       ["down", bx, by],
@@ -269,8 +272,8 @@ export default {
     // some desktops do, and openbox here does even without its bindings).
     const moved = await os.windowRect(app);
     if (moved.x !== edge.x || moved.y !== edge.y)
-      ctx.skip(
-        `the window manager took the Alt-drag (it moved the window from ${edge.x},${edge.y} to ${moved.x},${moved.y})`,
+      return ctx.leftOut(
+        `${atOnce}: the window manager took the Alt-drag (it moved the window from ${edge.x},${edge.y} to ${moved.x},${moved.y})`,
       );
     const left = readdirSync(folder).filter((f) => !before.has(f));
     if (left.length) throw new Error(`a drag let go before its file was ready left ${left.join(", ")}`);

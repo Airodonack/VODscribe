@@ -34,7 +34,7 @@
 //                        for a host with the cores and memory (default 1)
 //
 // Portals, real desktops and window managers' own ways aren't here: that's
-// the QA VMs'.
+// the runners' (runners.mjs).
 //
 // Behaviour on a few distributions, every environment, e.g.:
 //   node tests/e2e/distros.mjs pkgs --only debian-13,arch --env gnome --scheme dark -- --only site-embed
@@ -44,7 +44,11 @@
 //   E2E_SEED     a data folder with bin/ and models/ to start each run with
 //                (default: none, so first-run setup downloads them)
 //   E2E_WORK     scratch space: each run's data folder (default tests/e2e/out/distros)
-// Results: tests/e2e/out/distros/<name>/ (results.json, run.log, screenshots).
+// The rest of run.mjs's own (E2E_NETWORK, E2E_TRACE, PROFILE_CG, ...) are
+// passed on to each cell as they're set here.
+// Results: tests/e2e/out/distros/<name>/ (results.json, run.log, screenshots;
+// install.log, what the package manager said). Every distribution runs; the
+// exit code says if one failed: a scenario, or its package didn't install.
 
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -64,12 +68,22 @@ const repo = path.join(here, "..", "..");
  */
 const SCREEN = { width: 1920, height: 1080 };
 
+/**
+ * The same as Xvfb's arguments, for a shell to fill in: from 26.1 on its
+ * monitor, which windows are placed by, stays at 1280 by 1024 unless it's
+ * made anew after the screen (`-crtcs`, which an older one doesn't know).
+ */
+const XVFB_SCREEN = `-screen 0 ${SCREEN.width}x${SCREEN.height}x24$(Xvfb -help 2>&1 | grep -q -e -crtcs && echo " -crtcs 1")`;
+
 /** What each display environment needs installed, by package manager. */
 const ENV_PACKAGES = {
   x11: { apt: [], dnf: [], pacman: [] },
   weston: { apt: ["weston"], dnf: ["weston"], pacman: ["weston"] },
   gnome: { apt: ["gnome-shell", "libglib2.0-bin"], dnf: ["gnome-shell"], pacman: ["gnome-shell"] },
 };
+
+/** Whose GNOME Shell is older than the tests' extension (gnome-shell/) is written for, and its version. */
+const OLD_GNOME = { "ubuntu-22.04": 42, "debian-12": 43 };
 
 /** perf, by package manager (with binutils, whose c++filt names Rust's symbols). */
 const PERF_PACKAGES = { apt: ["linux-perf", "binutils"], dnf: ["perf", "binutils"], pacman: ["perf", "binutils"] };
@@ -102,47 +116,64 @@ const GPU_DEVICES = {
   ],
 };
 
-const APT = (image) => ({
+/** What the document portal needs of podman: FUSE, and the right to mount its folder (in the container's own namespace). */
+const FUSE_PODMAN = existsSync("/dev/fuse") ? ["--device", "/dev/fuse", "--cap-add", "SYS_ADMIN"] : [];
+
+// In each: `install`, our package with what its own dependencies bring and no
+// more, so a library it doesn't ask for is found missing; then `tools`, what
+// the tests need, with `files`, the file manager for the scenarios that drop
+// a clip on one: Nautilus, or Dolphin where Nautilus is 49 or newer, which
+// doesn't run as root, as everything in a cell does.
+const APT = (image, files = "nautilus") => ({
   image,
   kind: "deb",
   pm: "apt",
+  files,
+  install: `export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq /pkg/app.deb`,
   // The WebDriver package was renamed in Ubuntu 26.04 (webkitgtk-webdriver).
-  // Nautilus, for the scenarios that drop a clip on a file manager (about 50
-  // to 60 s more to install); File Roller, for drop-virtual to drag a video
-  // out of a zip (before 43 it can: Ubuntu 22.04's); file, to name the
-  // binary a crash's core is from.
-  install:
-    `export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && ` +
+  // The file manager is about 50 to 60 s more to install. GTK 3 for python,
+  // which the tests' own apps to drag from and drop on run in
+  // (lib/fileManager.mjs, lib/archives.mjs); the document portal, and FUSE
+  // for it, for drop-virtual's file from a sandboxed app; File Roller, for it
+  // to drag a video out of a zip (before 43 it can: Ubuntu 22.04's); file, to
+  // name the binary a crash's core is from; gdb, for the threads of an app
+  // that won't quit (lib/threads.mjs).
+  tools:
     `driver=$(apt-cache policy webkit2gtk-driver | grep -q "Candidate: [0-9]" && echo webkit2gtk-driver || echo webkitgtk-webdriver) && ` +
-    `apt-get install -y -qq /pkg/app.deb $driver xvfb xauth openbox xdotool dbus procps nautilus file-roller file $EXTRA >/dev/null`,
+    `apt-get install -y -qq $driver xvfb xauth openbox xdotool dbus procps $FILES python3-gi gir1.2-gtk-3.0 xdg-desktop-portal fuse3 file-roller file gdb $EXTRA`,
 });
 const DNF = (image) => ({
   image,
   kind: "rpm",
   pm: "dnf",
+  files: "dolphin",
   // Workstation as installed first: GStreamer's openh264 plugin over the
   // noopenh264 stub, both from Fedora's own repository (Cisco's, enabled in
   // the image, would bring the real library at once). The app's rpm then
   // swaps the stub for Cisco's openh264 by its `(openh264 if noopenh264)`,
   // and "h264:" says what came of it.
   install:
-    `dnf install -y -q --disablerepo=fedora-cisco-openh264 noopenh264 gstreamer1-plugin-openh264 >/dev/null && ` +
-    `dnf install -y -q /pkg/app.rpm webkitgtk6.0 xorg-x11-server-Xvfb xorg-x11-xauth openbox xdotool dbus-daemon procps-ng file $EXTRA >/dev/null && ` +
-    `echo "h264: $(rpm -q openh264 noopenh264 gstreamer1-plugin-openh264 | tr '\\n' ' ')"`,
+    `dnf install -y -q --disablerepo=fedora-cisco-openh264 noopenh264 gstreamer1-plugin-openh264 && ` +
+    `dnf install -y -q /pkg/app.rpm`,
+  tools: `dnf install -y -q webkitgtk6.0 xorg-x11-server-Xvfb xorg-x11-xauth openbox xdotool dbus-daemon procps-ng $FILES python3-gobject gtk3 xdg-desktop-portal fuse3 file gdb $EXTRA`,
+  installed: `echo "h264: $(rpm -q openh264 noopenh264 gstreamer1-plugin-openh264 | tr '\\n' ' ')"`,
 });
 // Arch: the libraries the .deb's binaries link, from Arch, and the .deb unpacked over /.
 const PACMAN = (image) => ({
   image,
   kind: "deb",
   pm: "pacman",
+  files: "dolphin",
   install:
     // What an Arch package of ours would have to depend on beyond WebKitGTK: alsa-lib (the app
     // links ALSA for the player's sound), and GStreamer's plugins, optional for WebKitGTK there,
     // without which its web process aborts at the first sound ("autoaudiosink not found").
-    `pacman -Syu --noconfirm --needed webkit2gtk-4.1 webkitgtk-6.0 gtk3 libsoup3 alsa-lib gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav glycin bubblewrap ` +
-    `xorg-server-xvfb xorg-xauth openbox xdotool dbus libarchive procps-ng file $EXTRA >/dev/null && ` +
+    `pacman -Syu --noconfirm --needed webkit2gtk-4.1 gtk3 libsoup3 alsa-lib gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav glycin bubblewrap libarchive && ` +
     `mkdir -p /tmp/deb && cd /tmp/deb && bsdtar -xf /pkg/app.deb && tar -xf data.tar.* -C / && cd / && ` +
     // pacman's hooks can't all run in a container: GTK's settings schemas by hand.
+    `glib-compile-schemas /usr/share/glib-2.0/schemas`,
+  tools:
+    `pacman -S --noconfirm --needed webkitgtk-6.0 xorg-server-xvfb xorg-xauth openbox xdotool dbus procps-ng $FILES python-gobject xdg-desktop-portal fuse3 file gdb $EXTRA && ` +
     `glib-compile-schemas /usr/share/glib-2.0/schemas`,
   // Images decode through glycin's loaders, each in a bubblewrap sandbox, as
   // on a desktop; bubblewrap makes namespaces, which rootless podman allows
@@ -151,10 +182,10 @@ const PACMAN = (image) => ({
 });
 
 /** Name: how to install there. Images as their registries name them. */
-export const DISTROS = {
+const DISTROS = {
   "ubuntu-22.04": APT("docker.io/library/ubuntu:22.04"),
   "ubuntu-24.04": APT("docker.io/library/ubuntu:24.04"),
-  "ubuntu-26.04": APT("docker.io/library/ubuntu:26.04"),
+  "ubuntu-26.04": APT("docker.io/library/ubuntu:26.04", "dolphin"),
   "mint-22.3": APT("docker.io/linuxmintd/mint22.3-amd64"),
   "debian-12": APT("docker.io/library/debian:12"),
   "debian-13": APT("docker.io/library/debian:13"),
@@ -182,19 +213,18 @@ if (!packages) {
   );
   process.exit(2);
 }
-const find = (ext) =>
-  readdirSync(packages, { recursive: true })
-    .map(String)
-    .find((f) => f.endsWith(ext));
-const pkgs = { deb: find(".deb"), rpm: find(".rpm") };
 const podman = (process.env.E2E_PODMAN ?? "podman").split(" ");
 const which = (cmd) => spawnSync("sh", ["-c", `command -v ${cmd}`], { encoding: "utf8" }).stdout.trim();
 // The test tools, from this computer, into each container (read-only).
 const node = path.dirname(path.dirname(process.execPath));
 const tauriDriver = process.env.TAURI_DRIVER ?? which("tauri-driver");
 if (!tauriDriver) throw new Error("no tauri-driver: put it on PATH or set TAURI_DRIVER");
+if (!which(podman[0])) throw new Error(`no ${podman[0]}: install podman or set E2E_PODMAN`);
 const work = process.env.E2E_WORK ?? path.join(here, "out", "distros");
+// What can't run is said before the first cell: each takes minutes.
 const names = opts.only?.split(",") ?? Object.keys(DISTROS);
+const unknown = names.filter((n) => !Object.hasOwn(DISTROS, n));
+if (unknown.length) throw new Error(`no distro ${unknown.join(", ")} (there are: ${Object.keys(DISTROS).join(", ")})`);
 if (!Object.hasOwn(ENV_PACKAGES, opts.env))
   throw new Error(`no environment ${opts.env} (there are: ${Object.keys(ENV_PACKAGES).join(", ")})`);
 if (!["light", "dark"].includes(opts.scheme)) throw new Error(`no scheme ${opts.scheme} (light, dark)`);
@@ -205,9 +235,67 @@ if (opts.profile) {
   if (ubuntu.length)
     throw new Error(`--profile: no perf for ${ubuntu.join(", ")} here (its perf must match the host's kernel)`);
 }
+if (opts.env === "gnome") {
+  const old = names.filter((n) => OLD_GNOME[n]);
+  if (old.length)
+    throw new Error(
+      `--env gnome: the tests' extension needs GNOME 45 or newer (${old.map((n) => `${n} has ${OLD_GNOME[n]}`).join(", ")})`,
+    );
+}
+if (opts.env !== "x11" && opts.parallel !== "1")
+  throw new Error(`--parallel gives each app an X display of its own: not with --env ${opts.env}`);
+/** The package of each kind the chosen distributions take, from the folder given. */
+const pkgs = Object.fromEntries(
+  [...new Set(names.map((n) => DISTROS[n].kind))].map((kind) => {
+    const found = readdirSync(packages, { recursive: true })
+      .map(String)
+      .filter((f) => f.endsWith(`.${kind}`));
+    // Tauri leaves each version's beside the last: which one is meant isn't ours to guess.
+    if (found.length !== 1)
+      throw new Error(
+        found.length ? `more than one .${kind} in ${packages}: ${found.join(", ")}` : `no .${kind} in ${packages}`,
+      );
+    return [kind, found[0]];
+  }),
+);
+/** The variables a cell sets for itself, and this script's own: not passed on. */
+const OURS = new Set([
+  "E2E_PODMAN",
+  "E2E_SEED",
+  "E2E_WORK",
+  "E2E_OUT",
+  "E2E_RESET_DATA",
+  "E2E_SCHEME",
+  "E2E_DISPLAY",
+  "E2E_DRIVER_PORT",
+  "E2E_WORKER",
+]);
+const passedOn = {
+  // What perf.json names the build by, as run.mjs asks: a cell has no git.
+  E2E_COMMIT: spawnSync("git", ["-C", here, "describe", "--tags", "--always", "--dirty"], {
+    encoding: "utf8",
+  }).stdout?.trim(),
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(E2E|PROFILE)_/.test(k) && !OURS.has(k))),
+};
 /** The cell's name: the distribution, then what differs from the default. */
 const cell = (name) =>
   [name, opts.env !== "x11" && opts.env, opts.scheme !== "light" && opts.scheme, opts.gpu].filter(Boolean).join("-");
+
+/**
+ * Shell to follow a compositor just put in the background: waits till
+ * `check` says it's ready, or ends the cell with its `log`'s last lines when
+ * it stops first or isn't in two minutes (a busy computer takes its time).
+ * No single quotes: it may be put between some.
+ */
+const untilReady = (compositor, check, log) =>
+  `pid=$!; for i in $(seq 240); do ${check} && break; kill -0 $pid 2>/dev/null || break; sleep 0.5; done; ` +
+  `${check} || { echo "${compositor} never got ready:"; tail -n 40 ${log}; exit 5; }`;
+/** The compositor's socket is there. */
+const LISTENS = '[ -S "$XDG_RUNTIME_DIR/wl-e2e" ]';
+/** So is GNOME Shell's, it has started, and the tests' extension is on: without it the Shell evaluates nothing. */
+const SHELL_READY =
+  `${LISTENS} && gdbus call --session --timeout 5 --dest org.gnome.Shell --object-path /org/gnome/Shell ` +
+  `--method org.gnome.Shell.Eval "!Main.layoutManager._startingUp" 2>/dev/null | grep -q "true, .true"`;
 
 /** Starts the display environment and runs `run` (a shell command) in it. */
 function inEnvironment(run) {
@@ -232,7 +320,7 @@ function inEnvironment(run) {
       ...gpu,
       runtime,
       `weston --backend=headless --renderer=gl --width=${SCREEN.width} --height=${SCREEN.height} --socket=wl-e2e --debug > /out/weston.log 2>&1 &`,
-      "sleep 3",
+      untilReady("weston", LISTENS, "/out/weston.log"),
       "unset DISPLAY; export WAYLAND_DISPLAY=wl-e2e GDK_BACKEND=wayland E2E_DISPLAY=weston",
       `dbus-run-session -- sh -c '${quoted}'`,
     ].join("\n");
@@ -253,21 +341,20 @@ function inEnvironment(run) {
       "dbus-daemon --session --nofork --address=unix:path=$XDG_RUNTIME_DIR/system_bus > /dev/null 2>&1 &",
       "export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/system_bus",
       "unset DISPLAY",
-      `dbus-run-session -- sh -c 'gnome-shell --headless --wayland --no-x11 --virtual-monitor ${SCREEN.width}x${SCREEN.height} --wayland-display wl-e2e > /out/shell.log 2>&1 & sleep 8; export WAYLAND_DISPLAY=wl-e2e GDK_BACKEND=wayland E2E_DISPLAY=gnome; ${quoted}'`,
+      `dbus-run-session -- sh -c 'gnome-shell --headless --wayland --no-x11 --virtual-monitor ${SCREEN.width}x${SCREEN.height} --wayland-display wl-e2e > /out/shell.log 2>&1 & ${untilReady("GNOME Shell", SHELL_READY, "/out/shell.log")}; export WAYLAND_DISPLAY=wl-e2e GDK_BACKEND=wayland E2E_DISPLAY=gnome; ${quoted}'`,
     ].join("\n");
   return [
     ...scheme,
     ...gpu,
-    `dbus-run-session -- xvfb-run -a -s "-screen 0 ${SCREEN.width}x${SCREEN.height}x24" sh -c 'openbox & sleep 1; ${quoted}'`,
+    `dbus-run-session -- xvfb-run -a -s "${XVFB_SCREEN}" sh -c 'openbox & sleep 1; ${quoted}'`,
   ].join("\n");
 }
 
 const summary = [];
+let bad = false;
 for (const name of names) {
   const distro = DISTROS[name];
-  if (!distro) throw new Error(`no distro ${name} (there are: ${Object.keys(DISTROS).join(", ")})`);
   const pkg = pkgs[distro.kind];
-  if (!pkg) throw new Error(`no .${distro.kind} in ${packages}`);
   const out = path.join(here, "out", "distros", cell(name));
   // The cell's scratch folder, its data folder in it: with --parallel, the
   // workers' data folders go beside that one, where their tools and model
@@ -290,32 +377,36 @@ for (const name of names) {
   ]
     .map(quote)
     .join(" ");
+  const files = process.env.E2E_FILE_MANAGER || distro.files;
   const script = [
     "set -e",
+    `export FILES=${quote(files)} E2E_FILE_MANAGER=${quote(files)}`,
     `EXTRA="${[
       ...ENV_PACKAGES[opts.env][distro.pm],
       ...(opts.gpu ? GPU_PACKAGES[opts.gpu][distro.pm] : []),
       ...(opts.profile ? PERF_PACKAGES[distro.pm] : []),
     ].join(" ")}"`,
-    distro.install,
+    installing(distro.install),
+    ...(distro.installed ? [distro.installed] : []),
     "export XDG_DATA_HOME=/work/data E2E_RESET_DATA=1 VODSCRIBE_NO_UPDATE_CHECK=1 E2E_OUT=/out TAURI_DRIVER=/opt/tools/tauri-driver",
-    // Passed on: scenarios that need the network, screenshots kept.
-    ...["E2E_NETWORK", "E2E_SHOTS", "E2E_SITE"]
-      .filter((k) => process.env[k])
-      .map((k) => `export ${k}=${quote(process.env[k])}`),
+    ...Object.entries(passedOn)
+      .filter(([, value]) => value)
+      .map(([k, value]) => `export ${k}=${quote(value)}`),
     `echo "installed: $(. /etc/os-release; echo $PRETTY_NAME)"`,
     // An app that can't load its libraries never starts: say which, rather than time out each scenario.
     `missing=$(ldd /usr/bin/vodscribe /usr/bin/vodscribe-worker | grep "not found" || true); if [ -n "$missing" ]; then echo "missing libraries: $missing" | tee /out/run.log; exit 3; fi`,
+    installing(distro.tools),
     "cd /repo",
     `(${inEnvironment(`exec /opt/node/bin/node tests/e2e/run.mjs /usr/bin/vodscribe ${args}`)}) > /out/run.log 2>&1`,
   ].join("\n");
-  console.log(`== ${cell(name)} (${distro.image}, .${distro.kind})`);
+  console.log(`== ${cell(name)} (${distro.image}, ${path.basename(pkg)})`);
   const run = spawnSync(
     podman[0],
     [
       ...podman.slice(1),
       "run",
       "--rm",
+      ...FUSE_PODMAN,
       ...(distro.podman ?? []),
       ...(opts.gpu ? GPU_DEVICES[opts.gpu]() : []),
       ...(opts.profile ? PERF_PODMAN : []),
@@ -345,15 +436,37 @@ for (const name of names) {
   const skipped = results.filter((r) => r.ok && r.skipped);
   // Passed on a retry, by the flake ledger (run.mjs): counted apart.
   const flaky = results.filter((r) => r.flaky);
+  // Passed without the steps that can't run here (run.mjs, ctx.leftOut): no pass either.
+  const inPart = results.filter((r) => r.ok && !r.skipped && !r.flaky && r.leftOut?.length);
+  const named = (list) =>
+    list.map((r) => (r.leftOut?.length ? `${r.name} (left out: ${r.leftOut.join("; ")})` : r.name)).join(", ");
   const line =
     results.length === 0
-      ? `no results (exit ${run.status}): see ${path.join(out, "run.log")}`
-      : `${results.length - failed.length - skipped.length - flaky.length} of ${results.length} passed` +
-        (skipped.length ? `; skipped: ${skipped.map((r) => r.name).join(", ")}` : "") +
-        (flaky.length ? `; flaky: ${flaky.map((r) => r.name).join(", ")}` : "") +
-        (failed.length ? `; failed: ${failed.map((r) => r.name).join(", ")}` : "");
+      ? `${unfinished(out)} (exit ${run.status ?? run.signal ?? run.error?.message})`
+      : `${results.length - failed.length - skipped.length - flaky.length - inPart.length} of ${results.length} passed` +
+        (inPart.length ? `; in part: ${named(inPart)}` : "") +
+        (skipped.length ? `; skipped: ${named(skipped)}` : "") +
+        (flaky.length ? `; flaky: ${named(flaky)}` : "") +
+        (failed.length ? `; failed: ${named(failed)}` : "") +
+        // Each scenario passed, and the run failed all the same.
+        (run.status !== 0 && !failed.length ? `; ended with exit ${run.status ?? run.signal}` : "");
+  if (run.status !== 0 || results.length === 0 || failed.length) bad = true;
   console.log(`   ${line}`);
   summary.push(`${cell(name)}: ${line}`);
   rmSync(scratch, { recursive: true, force: true });
 }
 console.log(`\n${summary.join("\n")}`);
+process.exit(bad ? 1 : 0);
+
+/** Shell that runs `install`, and ends the cell if it fails: a list of commands, where `set -e` stops for the last alone. */
+function installing(install) {
+  return `{ ${install}; } >> /out/install.log 2>&1 || { tail -n 20 /out/install.log; exit 4; }`;
+}
+
+/** How far a cell without results got, by the logs in its folder `out`. */
+function unfinished(out) {
+  const [run, install] = ["run.log", "install.log"].map((f) => path.join(out, f));
+  if (existsSync(run)) return `no results: see ${run}`;
+  if (existsSync(install)) return `the install failed: see ${install}`;
+  return "the container didn't start";
+}

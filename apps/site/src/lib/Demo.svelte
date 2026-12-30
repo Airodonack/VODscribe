@@ -20,6 +20,9 @@
   let { openVod = null, fill = false, library = true, review, reviewVod }: Props & { fill?: boolean } = $props();
 
   let App = $state<Component<Props> | null>(null);
+  // Whether a part of it couldn't be fetched: the connection failed, or the
+  // site was published again since this page was opened, its files renamed.
+  let failed = $state(false);
   let root = $state<HTMLElement>();
   // Phones get a screenshot instead (+page.svelte), so the app's code and the
   // demo's data only load once the window is wide enough to show it. A VOD's
@@ -30,8 +33,13 @@
       if ((wide.matches || openVod !== null) && !App) {
         // The choices the app's page remembers are read before its modules
         // load, as the app does in its hooks.client.ts (stored.ts).
-        await (await import("desktop/lib/stored.ts")).start();
-        App = (await import("desktop/lib/App.svelte")).default;
+        try {
+          await (await import("desktop/lib/stored.ts")).start();
+          App = (await import("desktop/lib/App.svelte")).default;
+        } catch (e) {
+          console.error("the demo", e);
+          failed = true;
+        }
       }
     };
     load();
@@ -94,6 +102,7 @@
   class="window"
   class:fill
   data-demo-root
+  data-made-up-names={openVod === null ? "" : undefined}
   data-active={active ? "" : undefined}
   bind:this={root}
   onpointerover={showTip}
@@ -107,8 +116,18 @@
 >
   {#if App}
     <App {openVod} {library} {review} {reviewVod} />
+  {:else if failed}
+    <div class="loading muted">
+      <p>
+        {openVod === null ? "The demo" : "This VOD"} couldn't be loaded.
+        <button class="link" onclick={() => location.reload()}>Reload the page</button>
+      </p>
+    </div>
   {:else}
-    <div class="loading muted">Loading the demo…</div>
+    <div class="loading muted">
+      <span class="wait">Loading the demo…</span>
+      <noscript>The demo needs JavaScript, which is off in this browser.</noscript>
+    </div>
   {/if}
   {#if tip}
     <div class="tip" role="tooltip" style:left="{tip.x}px" style:top="{tip.y}px">{tip.text}</div>
@@ -162,6 +181,12 @@
     display: grid;
     place-items: center;
     height: 100%;
+  }
+
+  @media (scripting: none) {
+    .wait {
+      display: none;
+    }
   }
 
   /* App-only controls. */

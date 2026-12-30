@@ -1,6 +1,7 @@
 // The carry engine (dragout.ts), with the page and the app faked: pointer
 // events come when the test says. node --test apps/desktop/src/lib/dragout.test.mjs
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import { test } from "node:test";
 
@@ -10,6 +11,7 @@ const fakes = {
   "./api": `export const api = globalThis.fake.api;
     export const events = {
       dragEnded: async (cb) => (globalThis.fake.listeners.add(cb), () => globalThis.fake.listeners.delete(cb)),
+      dragLetGo: async (cb) => (globalThis.fake.letGoListeners.add(cb), () => globalThis.fake.letGoListeners.delete(cb)),
       dragMaking: async (cb) => (globalThis.fake.makingListeners.add(cb), () => globalThis.fake.makingListeners.delete(cb)),
     };
     export const thumbUrl = async () => null;`,
@@ -89,6 +91,16 @@ const fake = {
    */
   ended: (e, drag = fake.numbers.at(-1)) => {
     for (const cb of [...fake.listeners]) cb({ drag, ...e });
+  },
+  /** What the page listens with for drags let go on another app ("drag-let-go"). @type {Set<(drag: unknown) => void>} */
+  letGoListeners: new Set(),
+  /**
+   * The system's drag numbered `drag` (the last asked for, unless said) was
+   * let go on another app, its end still to come.
+   * @param {unknown} [drag]
+   */
+  letGo: (drag = fake.numbers.at(-1)) => {
+    for (const cb of [...fake.letGoListeners]) cb(drag);
   },
   /** What the page listens with for drags let go on another app while still being made ("drag-making"). @type {Set<(e: unknown) => void>} */
   makingListeners: new Set(),
@@ -214,6 +226,15 @@ const fake = {
     error: null,
   },
 };
+/** What the page's body is marked with, for app.css. */
+const bodyClasses = {
+  /** @type {Set<string>} */
+  on: new Set(),
+  /** @param {string} c */
+  add: (c) => void bodyClasses.on.add(c),
+  /** @param {string} c */
+  remove: (c) => void bodyClasses.on.delete(c),
+};
 Object.assign(globalThis, {
   fake,
   window: {
@@ -228,7 +249,7 @@ Object.assign(globalThis, {
   getComputedStyle: () => ({ getPropertyValue: () => "" }),
   document: {
     createElement: element,
-    body: { appendChild() {}, classList: { add() {}, remove() {} } },
+    body: { appendChild() {}, classList: bodyClasses },
     documentElement: {},
     elementFromPoint: () => under,
     querySelector: () => null,
@@ -239,8 +260,12 @@ const {
   carrySet,
   backOver,
   backLeft,
+  backDropped,
+  draggingOut,
   dragEditOut,
   madeAsWanted,
+  CODEC_NAMES,
+  QUALITY_NAMES,
   finishedOnly,
   making,
   downloading,
@@ -283,6 +308,7 @@ function reset() {
   fake.toasts.length = 0;
   fake.dropped.length = 0;
   fake.listeners.clear();
+  fake.letGoListeners.clear();
   fake.makingListeners.clear();
   fake.numbers.length = 0;
   fake.beforeMade = true;
@@ -304,6 +330,25 @@ test("let go where the page didn't see it, back with no button held: the carry i
   assert.deepEqual(fake.added, []);
 });
 
+test("a site's player leaves the pointer to a stretch carried off the timeline till it's let go", async () => {
+  reset();
+  const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
+  // The rule for embedded players, by what marks the body.
+  const rules = [...css.matchAll(/([^{}]*)\{\s*pointer-events: none;/g)].map((m) => m[1]).join();
+  const ignored = () => [...bodyClasses.on].some((c) => new RegExp(`body\\.${c} iframe\\b`).test(rules));
+  assert.ok(!ignored());
+  // As Scrubber.svelte does: its own drag, marked, becomes the carry, and its mark goes just after.
+  bodyClasses.add("timeline-drag");
+  assert.ok(ignored());
+  const done = carried(5);
+  bodyClasses.remove("timeline-drag");
+  move(120, 120);
+  assert.ok(ignored(), "the player takes the pointer from the carry");
+  up(120, 120);
+  await done;
+  assert.ok(!ignored(), "the player ignores the pointer after the carry");
+});
+
 test("a pointer cancelled mid-carry ends it, as a press ends", async () => {
   reset();
   const done = carried(5);
@@ -323,6 +368,22 @@ test("a long stretch of a site's VOD is made with no question at the edge", asyn
   assert.equal(fake.dragged.length, 1, "the system's drag didn't begin at once");
   fake.ended?.({ delivered: true, failed: null, finished_only: false, receiver: null });
   await done;
+});
+
+test("a stretch whose waveform is still being read goes out of the window all the same", async () => {
+  reset();
+  const { peaks } = fake.api;
+  fake.api.peaks = () => new Promise(() => {});
+  try {
+    const done = carried(5);
+    move(0, 300);
+    await new Promise((r) => setTimeout(r, 600));
+    assert.deepEqual(fake.dragged, [[9]], "the system's drag waited for the waveform");
+    fake.ended?.({ delivered: true, failed: null, finished_only: false, receiver: null });
+    await done;
+  } finally {
+    fake.api.peaks = peaks;
+  }
 });
 
 test("at the window's edge, the note before a site's first download is asked instead of the system's drag", async () => {
@@ -365,12 +426,13 @@ test("the note at the window's edge said no to: nothing made, nothing said", asy
   assert.deepEqual(fake.toasts, []);
 });
 
-/** Two stretches picked, carried from (100, 100); `files` makes their clips. @param {boolean} early @param {() => Promise<unknown[]>} files */
-const carriedSet = (early, files, ofEdit = false) =>
+/** Two stretches picked, carried from (100, 100); `files` makes their clips; `items` is what an edit takes of them.
+ *  @param {boolean} early @param {() => Promise<unknown[]>} files @param {boolean} [ofEdit] @param {unknown[]} [items] */
+const carriedSet = (early, files, ofEdit = false, items = []) =>
   carrySet(
     /** @type {Parameters<typeof carrySet>[0]} */ (
       /** @type {unknown} */ ({
-        items: [],
+        items,
         label: "2 stretches",
         stretches: [
           { start: 0, end: 5 },
@@ -446,6 +508,57 @@ test("several made ahead, dropped on a VOD's clip bar: kept once they're made, n
     fake.clips.makeAll = makeAll;
   }
 });
+
+/** Runs `drag` with edit 4 open, two stretches of it to carry (`items`) and its clip bar under the pointer once `overBar` says so.
+ *  @param {(items: unknown[], overBar: () => void) => Promise<void>} drag */
+async function inEditFour(drag) {
+  reset();
+  const doc = fake.clips.doc;
+  fake.clips.doc = { kind: "edit", id: 4 };
+  const span = (/** @type {number} */ from, /** @type {number} */ to) => ({ kind: "span", clip: 4, from, to });
+  try {
+    await drag([span(0, 5), span(5, 10)], () => {
+      under = { closest: (/** @type {string} */ s) => (s === ".clip-bar" ? {} : null) };
+    });
+  } finally {
+    fake.clips.doc = doc;
+  }
+}
+
+// (0.7.1: "A drag called off makes nothing.", "dropped on the clip bar, it's
+// kept there": on an edit's clip bar as on a VOD's.)
+test("an edit's stretches dragged out and brought back onto its clip bar: the clips made for the drag stay there", () =>
+  inEditFour(async (items, overBar) => {
+    const done = carriedSet(true, async () => pair(), true, items);
+    move(120, 120);
+    move(0, 300);
+    await done;
+    overBar();
+    backDropped(300, 300);
+    // The app's answer and the bar's list are still to come as the drag ends.
+    fake.ended({ delivered: false, failed: null, finished_only: false, receiver: null });
+    await tick();
+    assert.deepEqual(fake.added, [["put", 4, items, true]]);
+    assert.deepEqual(fake.deleted, [], "the clips on the clip bar went once the drag was over");
+  }));
+
+test("an edit's stretches let go on its clip bar: put there once those made ahead are made, and those are kept", () =>
+  inEditFour(async (items, overBar) => {
+    /** @type {(list: unknown[]) => void} */
+    let finish = () => {};
+    const done = carriedSet(true, () => new Promise((r) => (finish = r)), true, items);
+    move(120, 120);
+    overBar();
+    move(300, 300);
+    up(300, 300);
+    await done;
+    await tick();
+    assert.deepEqual(fake.added, [], "put before those made ahead were there, to be made twice");
+    finish(pair());
+    await tick();
+    assert.deepEqual(fake.added, [["put", 4, items, true]]);
+    assert.deepEqual(fake.deleted, [], "those made ahead went, to be made a second time");
+  }));
 
 test("past the edge before its files are made: the system's drag begins at once, and they're forgotten only once it's over", async () => {
   reset();
@@ -664,6 +777,15 @@ test("a clip of an edit's clip bar made as H.264 is rendered again on its next d
   reset();
   await carriedOutAs(madePair({ codec: "h265", quality: "standard" }), "h265", "standard", true);
   assert.deepEqual(fake.edits.rendered, [], "one made as clips are made now is made again");
+});
+
+test("a clip of a VOD's clip bar changed in the editor is rendered again on its next drag, not cut again", async () => {
+  const h264 = { codec: "h264", quality: "standard" };
+  reset();
+  const changed = madePair(h264).map((c) => ({ ...c, plain: false }));
+  assert.deepEqual(await carriedOutAs(changed, "h265", "standard"), [], "cut again by its first piece's range");
+  assert.deepEqual(fake.edits.rendered, [3, 4]);
+  assert.deepEqual(fake.dragged, [[3, 4]]);
 });
 
 test("an MP4 edit refused to Resolve: the note asks of the edit, and Switch to MOV renders it again", async () => {
@@ -915,7 +1037,7 @@ const wanted = (clip_format, clip_codec, clip_quality) =>
 
 /**
  * A file in another format is not as clips are made now (crates/core
- * clips.rs:116: "The page asks the same"; dragout.ts:308 `madeAsWanted`).
+ * clips.rs `made_as`: "The page asks the same"; dragout.ts `madeAsWanted`).
  */
 test("a file in another format is not as clips are made now", () => {
   assert.equal(
@@ -943,9 +1065,8 @@ test("a file in another format is not as clips are made now", () => {
 
 /**
  * A file in another codec or quality is not as clips are made now
- * (0.7.2.md, "The owner's walkthrough", Fix before the tag (walk-clips): a
- * clip made as H.264 stayed as it was after clips were set to H.265;
- * dragout.ts:308 `madeAsWanted`).
+ * (a fix for 0.7.2: a clip made as H.264 stayed as it was after clips were
+ * set to H.265; dragout.ts `madeAsWanted`).
  */
 test("a file in another codec or quality is not as clips are made now", () => {
   const h264 = madeClip("/c/1.mp4", { codec: "h264", quality: "standard" });
@@ -960,8 +1081,9 @@ test("a file in another codec or quality is not as clips are made now", () => {
 
 /**
  * A file with no encoding recorded reads as its format was made when codecs
- * were no choice: MP4 as H.264 standard, MOV as DNxHR proxy (dragout.ts:302
- * and :308: "else as a file of its format was made before that was").
+ * were no choice: MP4 as H.264 standard, MOV as DNxHR proxy (dragout.ts
+ * `encodingBefore` and `madeAsWanted`: "else as a file of its format was made
+ * before that was").
  */
 test("a file with no encoding recorded reads as its format was made then", () => {
   assert.equal(madeAsWanted(madeClip("/c/1.mp4"), wanted("mp4", "h264", "standard")), true);
@@ -983,8 +1105,8 @@ test("a file with no encoding recorded reads as its format was made then", () =>
 });
 
 /**
- * Sound alone is as wanted in any codec of its format (dragout.ts:308: "Sound
- * alone is the same in every codec of its format"): .m4a is MP4's, .wav MOV's.
+ * Sound alone is as wanted in any codec of its format (dragout.ts
+ * `madeAsWanted`: "Sound alone is the same in every codec of its format"): .m4a is MP4's, .wav MOV's.
  */
 test("sound alone is as wanted in any codec of its format", () => {
   assert.equal(
@@ -1007,10 +1129,37 @@ test("sound alone is as wanted in any codec of its format", () => {
 });
 
 /**
+ * The page and the app give the same answer on whether a file is as clips are
+ * made now, for every codec and quality Settings › Encoding offers
+ * (crates/core clips.rs `made_as`: "The page asks the same (dragout.ts
+ * `madeAsWanted`)"). One table, crates/core/tests/data/made-as.json, is read
+ * here and by the core's tests.
+ */
+test("a file is as wanted for the page exactly when it is for the app", () => {
+  /** @type {{ file: string, made: string | null, as_wanted: string[] }[]} */
+  const table = JSON.parse(
+    readFileSync(new URL("../../../../crates/core/tests/data/made-as.json", import.meta.url), "utf8"),
+  );
+  assert.ok(table.length > 0);
+  for (const { file, made, as_wanted } of table) {
+    const [madeCodec, madeQuality] = made?.split(" ") ?? [];
+    const clip = madeClip(file, made ? { codec: madeCodec, quality: madeQuality } : undefined);
+    for (const codec of Object.keys(CODEC_NAMES)) {
+      const format = codec === "dnxhr" || codec === "prores" ? "mov" : "mp4";
+      for (const quality of Object.keys(QUALITY_NAMES)) {
+        const now = `${codec} ${quality}`;
+        const answer = madeAsWanted(clip, wanted(format, codec, quality));
+        assert.equal(answer, as_wanted.includes(now), `${file} made as ${made}, clips now ${now}`);
+      }
+    }
+  }
+});
+
+/**
  * An app that takes finished files only is named when its name is known
  * (0.7.1: "Some apps take finished files only. If one takes nothing or
  * refuses the drop before the clip is made, VODscribe says which app it
- * was"; dragout.ts:108).
+ * was"; dragout.ts `finishedOnly`).
  */
 test("an app that takes finished files only is named when its name is known", () => {
   assert.equal(
@@ -1024,7 +1173,33 @@ test("an app that takes finished files only is named when its name is known", ()
   assert.equal(finishedOnly("", 1).startsWith("That app takes"), true, "an empty name is none");
 });
 
-/** Several clips refused by such an app are said as they (dragout.ts:108). */
+/** dragout.ts `finishedOnly`: "a piece's of the open edit isn't the one shown": its clip is its VOD's
+ *  (clips.rs `add_piece_clip`), and the edit's own bar doesn't have it. */
+test("a piece's clip refused by such an app is said to be in its VOD's clip bar", async () => {
+  await inEditFour(async () => {
+    const { vodId } = fake.clips;
+    const { addPieceClip } = fake.api;
+    const piece = { id: 9, start: 0, end: 5, shown: false, status: "pending", file_path: null };
+    Object.assign(fake.clips, { vodId: null, list: [piece] });
+    fake.api.addPieceClip = async () => /** @type {any} */ (piece);
+    try {
+      const done = carried(5);
+      move(0, 300);
+      await tick();
+      fake.ended({ delivered: false, failed: null, finished_only: true, receiver: "Kdenlive" });
+      await done;
+      assert.deepEqual(fake.toasts, [
+        "Kdenlive takes finished files only. The clip is being made; drag it from its VOD's clip bar when it's ready.",
+      ]);
+      assert.deepEqual(fake.kept, [9]);
+    } finally {
+      Object.assign(fake.clips, { vodId });
+      fake.api.addPieceClip = addPieceClip;
+    }
+  });
+});
+
+/** Several clips refused by such an app are said as they (dragout.ts `finishedOnly`). */
 test("several clips refused by such an app are said as they", () => {
   assert.equal(
     finishedOnly("Kdenlive", 2),
@@ -1038,7 +1213,8 @@ test("several clips refused by such an app are said as they", () => {
 
 /**
  * Clips let go while being made are said to land once made (0.7.1: "once you
- * let it go on another app, VODscribe says it's being made"; dragout.ts:123).
+ * let it go on another app, VODscribe says it's being made"; dragout.ts
+ * `making`).
  */
 test("clips let go while being made are said to land once made", () => {
   assert.equal(making(1), "Making the clip. It'll be where you dropped it once it's made.");
@@ -1050,7 +1226,7 @@ test("clips let go while being made are said to land once made", () => {
  * A clip downloaded into the clip bar instead says so (0.7.1 Fixes: "The
  * download note survives a drag ... Download clip puts it on the clip bar to
  * drag out once it's made"; drag-note.mjs: "Download clip makes the clip in
- * the clip bar ... and says so"; dragout.ts:115).
+ * the clip bar ... and says so"; dragout.ts `downloading`).
  */
 test("a clip downloaded into the clip bar instead says so", () => {
   assert.equal(downloading(1), "Downloading the clip. Drag it from the clip bar when it's ready.");
@@ -1060,7 +1236,7 @@ test("a clip downloaded into the clip bar instead says so", () => {
 /**
  * A drag's own files coming back are not added to the library (0.4.1 Fixes:
  * "A clip dragged out of the window and back in couldn't be dropped on an
- * edit or the clip bar"; dragout.ts:77: the files, or the names they're
+ * edit or the clip bar"; dragout.ts `isOutgoing`: the files, or the names they're
  * handed out by in the folder beside each, `Paths::clip_names`).
  */
 test("a drag's own files coming back are not added to the library", async () => {
@@ -1101,13 +1277,128 @@ test("a drag's own files coming back are not added to the library", async () => 
   await dotted;
   assert.equal(isOutgoing(["/lib/v1.2/clips/9/Day 3 0-5.mp4"]), true, "a name, under a dotted folder");
   assert.equal(isOutgoing(["/lib/v1.2/other.mp4"]), false, "a file beside, not of it");
-  // Over: the drag is no longer outgoing once its end is heard and a moment passed.
+  // (Its own no longer a moment after it's over: the next spec.)
   fake.ended?.({ delivered: true, failed: null, finished_only: false, receiver: null });
   await tick();
 });
 
-/** A carried stretch is said as its length, then its times (dragout.ts:422: "0:05  1:00–1:05"). */
+/**
+ * However a drag out ends, a moment later the window takes what's dropped on
+ * it again, the drag's own files too (0.6.0: files and links dropped anywhere
+ * are added; dragout.ts `out`, `isOutgoing`). Left as it was, every file and
+ * link dropped would be taken for the drag's till the app is started again.
+ */
+test("however a drag out ends, files dropped on the window are added again a moment later", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const heard = async () => {
+    for (let i = 0; i < 60; i++) await Promise.resolve();
+  };
+  const nothing = { delivered: false, failed: null, finished_only: false, receiver: null };
+  /** Each end the app tells (clips.rs `DragEnded`), and a drag it couldn't begin. @type {[string, () => void][]} */
+  const ends = [
+    ["taken by another app", () => fake.ended({ ...nothing, delivered: true })],
+    ["called off, refused, or let go on nothing", () => fake.ended(nothing)],
+    ["brought back to the window", () => (backOver(300, 300), backDropped(300, 300), fake.ended(nothing))],
+    ["let go on an app that takes finished files only", () => fake.ended({ ...nothing, finished_only: true })],
+    ["never made", () => fake.ended({ ...nothing, failed: "the download was blocked" })],
+    ["refused to DaVinci Resolve", () => fake.ended({ ...nothing, resolve: "refused" })],
+    ["let go before it began", () => {}],
+    ["one that couldn't begin", () => {}],
+  ];
+  for (const [how, end] of ends) {
+    reset();
+    if (how === "let go before it began") fake.begins = () => false;
+    if (how === "one that couldn't begin")
+      fake.begins = () => {
+        throw new Error("The drag couldn't start.");
+      };
+    const file = "/lib/clips/7.mp4";
+    const done = carriedSet(true, async () => [
+      { id: 7, start: 0, end: 5, shown: false, status: "ready", file_path: file },
+    ]);
+    move(120, 120);
+    move(0, 300);
+    await done;
+    assert.equal(draggingOut(), true, how);
+    end();
+    await heard();
+    t.mock.timers.tick(999);
+    assert.equal(draggingOut(), true, `${how}: its own drop, heard a moment late, would be added`);
+    t.mock.timers.tick(1);
+    assert.equal(draggingOut(), false, `${how}: what's dropped next is taken for this drag's`);
+    assert.equal(isOutgoing([file]), false, `${how}: its file still is`);
+    assert.equal(fake.listeners.size, 0, `${how}: still listening for its end`);
+  }
+});
+
+/** A carried stretch is said as its length, then its times (dragout.ts `stretchSaid`: "0:05  1:00–1:05"). */
 test("a carried stretch is said as its length then its times", () => {
   assert.equal(stretchSaid(60, 65), "0:05  1:00–1:05");
   assert.equal(stretchSaid(3725, 3785), "1:00  1:02:05–1:03:05");
+});
+
+/** How a drag ends that another app took. */
+const took = { delivered: true, failed: null, finished_only: false, receiver: null };
+
+// (0.6.0: "drop files and links anywhere" adds them; dragout.ts `letGoElsewhere`.)
+test("clips let go on another app: other files dropped in are heard while they're still on their way, their own aren't", async () => {
+  reset();
+  const files = pair().map((c) => ({ ...c, status: "ready", file_path: `/clips/${c.id}.mp4` }));
+  const done = carriedSet(true, async () => files);
+  move(120, 120);
+  move(0, 300);
+  await done;
+  under = editRow(7);
+  backOver(150, 300);
+  fake.letGo(-1);
+  assert.equal(draggingOut(), true, "let go of by another drag's");
+  fake.letGo();
+  assert.equal(draggingOut(), false, "files dropped in go unheard till the drag is over");
+  assert.equal(fake.edits.dropTarget, null, "still shown over the edit");
+  assert.ok(isOutgoing(["/clips/3/Clip.mp4"]), "a clip of its own would be added");
+  backDropped(150, 300);
+  assert.deepEqual(fake.added, [], "what's with the other app was dropped here too");
+  await tick();
+  assert.deepEqual(fake.deleted, [], "forgotten while the other app takes them");
+  fake.ended(took);
+  await tick();
+  assert.deepEqual(fake.deleted, [3, 4]);
+  assert.equal(fake.letGoListeners.size, 0, "still listening for it");
+});
+
+test("clips let go on another app leave the window to the drag begun since", async () => {
+  reset();
+  const first = carriedSet(true, async () => pair());
+  move(120, 120);
+  move(0, 300);
+  await first;
+  const other = fake.numbers.at(-1);
+  const next = carriedSet(true, async () => pair());
+  move(120, 120);
+  move(0, 300);
+  await next;
+  fake.letGo(other);
+  assert.equal(draggingOut(), true, "the second drag's files coming back would be added");
+  fake.letGo();
+  assert.equal(draggingOut(), false);
+  fake.ended(took, other);
+  fake.ended(took);
+  await tick();
+});
+
+test("a carry begun once a clip was let go on another app keeps its lit place as that drag ends", async () => {
+  reset();
+  const first = carriedSet(true, async () => pair());
+  move(120, 120);
+  move(0, 300);
+  await first;
+  fake.letGo();
+  const next = carried(5);
+  under = editRow(7);
+  move(200, 200);
+  assert.equal(fake.edits.dropTarget, 7);
+  fake.ended(took);
+  assert.equal(fake.edits.dropTarget, 7, "the edit under what's carried no longer shows it");
+  up(200, 200);
+  await next;
 });

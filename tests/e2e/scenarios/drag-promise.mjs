@@ -14,7 +14,8 @@
 // and let go: it lands too. Called off (Escape)
 // while the file is waited for: nothing lands, and the app's file goes too.
 // One whose encode fails: nothing lands, and the app says it couldn't make
-// the clip. Two pills picked and carried together, both being made again
+// the clip; on Nautilus also one that fails before it's let go. Two pills
+// picked and carried together, both being made again
 // (in the other format, picked meanwhile): both land, Dolphin's one by one
 // in their order. A pill still being made, dragged alone: it lands too.
 // Carried in the window, a stretch's clip is made from the press, hidden
@@ -35,13 +36,13 @@
 // one. Linux (X11), macOS and Windows (on File Explorer: `onWindows`);
 // E2E_FILE_MANAGER=dolphin drops on Dolphin outside a KDE session.
 
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, resizeInner, until } from "../lib/app.mjs";
-import { clipsDir, dataDirs } from "../lib/data.mjs";
+import { MINUTE, resizeInner, SAVED, until } from "../lib/app.mjs";
+import { clipsDir, dataDirs, ffmpegAside } from "../lib/data.mjs";
 import {
   FINISHED_ONLY_MAC_NAME,
   clearDropped,
@@ -135,16 +136,8 @@ export default {
     const dest = path.join(work, "drop-here");
     mkdirSync(work, { recursive: true });
 
-    // The stand-in for the app's ffmpeg (its bin is kept between scenarios:
-    // one there is moved aside, and back after).
-    const bin = path.join(dataDirs().at(-1), "bin");
-    mkdirSync(bin, { recursive: true });
-    const ffmpeg = path.join(bin, "ffmpeg");
-    const aside = path.join(bin, "ffmpeg.e2e-real");
-    if (existsSync(ffmpeg)) renameSync(ffmpeg, aside);
-    const real = existsSync(aside)
-      ? aside
-      : execFileSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).trim();
+    // The stand-in for the app's ffmpeg.
+    const { ffmpeg, real, putBack } = ffmpegAside();
     const mode = path.join(work, "ffmpeg-mode");
     /** How the stand-in makes a clip's file: after a wait, or failing after one. */
     const encodes = (how) => writeFileSync(mode, how);
@@ -199,7 +192,7 @@ exec '${real}' "$@"
         await until(`the playhead at ${time} s`, async () => Math.abs((await app.shownTime()) - time) <= 1, 10_000);
         const had = (await app.invoke("list_marks", { vodId: vod.id })).length;
         await app.key("b");
-        await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > had, 10_000);
+        await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > had, SAVED);
         await app.key("Escape");
       }
       const cuts = (await app.invoke("list_marks", { vodId: vod.id })).map((m) => m.start);
@@ -316,12 +309,12 @@ exec '${real}' "$@"
         until("the system's drag, over", () => app.js(`return window.__ended[0] ?? false`), 2 * MINUTE);
       const settle = async () => {
         await until("the carry over", () => app.js(`return !document.querySelector(".carry-ghost")`), MINUTE);
-        await until("no clip left made for a drag", async () => (await hidden()).length === 0, 30_000);
+        await until("no clip left made for a drag", async () => (await hidden()).length === 0, SAVED);
         await sleep(1000);
         clearDropped(dest);
       };
       /** The file dropped, once whole: as long as its stretch, and when. */
-      const landed = async (label) => {
+      const landed = async (label, want = stretchFrom(0)) => {
         const [file, at] = await until(
           `${label}: the file whole in the folder`,
           () => {
@@ -335,7 +328,6 @@ exec '${real}' "$@"
         );
         // Whole: as long as the stretch (the app writes it beside, then renames).
         const length = probeDuration(file);
-        const want = stretchFrom(0);
         if (Math.abs(length - want) > SLACK)
           throw new Error(`${label}: the file dropped is ${length} s long, not ${want} s`);
         return { file, at, length };
@@ -357,7 +349,7 @@ exec '${real}' "$@"
         ["wait", 100],
         ["move", clipAt.x + (mac ? -60 : 60), clipAt.y - 60],
       ]);
-      const early = await until("its clip, made from the press", async () => (await hidden())[0] ?? false, 10_000, {
+      const early = await until("its clip, made from the press", async () => (await hidden())[0] ?? false, SAVED, {
         every: 50,
       });
       const begun = Date.now() - pressed;
@@ -367,7 +359,7 @@ exec '${real}' "$@"
       if (await pill(early.id)) throw new Error("a pill showed for the clip made for a carry in the window");
       if (await listed(early.id)) throw new Error("the clip made for a carry in the window was listed with the jobs");
       await os.gesture([["key", "Escape"], ["wait", 300], ["up"]]);
-      await until("its clip gone", async () => (await hidden()).length === 0, 10_000);
+      await until("its clip gone", async () => (await hidden()).length === 0, SAVED);
       await until("its part file gone", () => !appFiles().some((f) => f.endsWith(".part")), 10_000);
       ctx.log(
         `carried in the window: its clip made ${begun} ms from the press, no pill, not listed with the jobs; Escape: it and its part file gone`,
@@ -388,7 +380,7 @@ exec '${real}' "$@"
       if (!making || making.status === "ready")
         throw new Error(`the clip was ${making?.status ?? "gone"} as it was dropped, not still being made`);
       await saysMaking(app);
-      await until("its making listed with the jobs, let go elsewhere", () => listed(making.id), 5000, { every: 100 });
+      await until("its making listed with the jobs, let go elsewhere", () => listed(making.id), SAVED, { every: 100 });
       await until(
         "the page sent the list of jobs with it",
         () => app.js(`return window.__jobs.some((ids) => ids.includes(arguments[0]))`, making.id),
@@ -485,6 +477,23 @@ exec '${real}' "$@"
       await settle();
       if (droppedIn(dest).length) throw new Error(`a clip that failed left ${droppedIn(dest).join(", ")}`);
       ctx.log(`its encode failed: nothing landed, the toast says "${toast}"`);
+      // The same, failed while it's still held over Nautilus, then let go
+      // where it is: Nautilus, told as it asked, takes no notice of the drop
+      // and never says it's done, and the drag is over all the same.
+      if (!copies) {
+        await toStart();
+        await carryOut();
+        await until("its clip failed", async () => (await hidden())[0]?.status === "error", SAVED, { every: 50 });
+        await sleep(1500);
+        await os.gesture([["letgo", drop.x + 16, drop.y + 8]]);
+        const letGo = Date.now();
+        const late = await ended();
+        if (late.delivered || !late.failed)
+          throw new Error(`the page heard ${JSON.stringify(late)} of a clip failed before it was let go`);
+        await settle();
+        if (droppedIn(dest).length) throw new Error(`a clip failed over it left ${droppedIn(dest).join(", ")}`);
+        ctx.log(`failed before it was let go: over ${late.at - letGo} ms after, nothing landed`);
+      }
 
       // 5. Two pills picked and carried together (three on macOS), all made
       // again as they go (MP4 picked since they were made): all land;
@@ -550,18 +559,20 @@ exec '${real}' "$@"
       );
       await settle();
 
-      // 6. A pill still being made (made again), dragged alone: it lands.
+      // 6. A pill still being made, dragged alone: it lands. (Resized: set to
+      // the stretch it has, its file is still right and isn't made again.)
       await app.key("Escape");
       await until("none picked", () => app.js(`return !document.querySelector(".chip.chosen")`), 10_000);
-      await app.invoke("set_clip_range", { id: pair[0].id, start: 0, end: 60 });
+      await app.invoke("set_clip_range", { id: pair[0].id, start: 0, end: 59 });
       await until(
         "its pill being made",
         () => app.js(`return !!document.querySelector(arguments[0])`, `.chip[data-clip="${pair[0].id}"]:not(.ready)`),
-        10_000,
+        // (The page didn't ask for it, so it hears once it's begun: after the other, if that isn't done.)
+        2 * MINUTE,
         { every: 50 },
       );
       await carryOut([["letgo", drop.x + 16, drop.y + 8]], `.chip[data-clip="${pair[0].id}"] .length`);
-      const alone = await landed("a pill being made");
+      const alone = await landed("a pill being made", 59);
       if (!(await ended()).delivered) throw new Error("the page heard the pill being made went nowhere");
       if (!(await pill(pair[0].id))) throw new Error("the pill dragged out went from the clip bar");
       ctx.log(`a pill still being made, dragged alone: it landed (${alone.length.toFixed(2)} s long)`);
@@ -621,7 +632,7 @@ exec '${real}' "$@"
         // 6c. Cancel in the list of jobs, while Finder waits for the file:
         // nothing lands, and nothing is said.
         const canceled = await waiting();
-        await until("its making listed with the jobs", () => listed(canceled.id), 5000, { every: 100 }).catch(
+        await until("its making listed with the jobs", () => listed(canceled.id), SAVED, { every: 100 }).catch(
           async (e) => {
             const clip = (await app.invoke("list_clips", { vodId: vod.id })).find((c) => c.id === canceled.id);
             throw new Error(
@@ -639,7 +650,7 @@ exec '${real}' "$@"
       // its name, and keeps the clip as a pill, which once made drags there.
       const noTaker = noFinishedOnly();
       if (noTaker) {
-        ctx.log(`no app that takes finished files only to drop on: ${noTaker}`);
+        ctx.leftOut(`the drop on an app that takes finished files only: ${noTaker}`);
         return;
       }
       await nautilus.close();
@@ -705,7 +716,7 @@ exec '${real}' "$@"
       await toTime(app, 160);
       const marks = (await app.invoke("list_marks", { vodId: vod.id })).length;
       await app.key("b");
-      await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, 10_000);
+      await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, SAVED);
       await app.key("Escape");
       await toTime(app, 170);
       await until("the last toast gone", async () => !(await app.toastSays()), 10_000);
@@ -732,8 +743,7 @@ exec '${real}' "$@"
       } catch (e) {
         ctx.log(`the file manager not closed: ${e.message}`);
       }
-      rmSync(ffmpeg, { force: true });
-      if (existsSync(aside)) renameSync(aside, ffmpeg);
+      putBack();
     }
   },
 };
@@ -807,8 +817,8 @@ static class StandIn {
  * while Explorer waits, nothing lands and nobody says anything; three
  * pills picked and carried together, being made again, all land, one by one
  * in their order. On an app that takes real files only (Windows PowerShell's
- * form), before the file's made: nothing lands, the app says Windows
- * PowerShell takes finished files only (never that it's being made) and
+ * form), before the file's made: nothing lands, the app says that program, by
+ * its own name, takes finished files only (never that it's being made) and
  * keeps the clip as a pill, which once made drags there and is taken; let go
  * on one that refuses the drop (the same form, told to), the same. Each step logs the app's own lines
  * about the drag (an e2e build's).
@@ -822,22 +832,8 @@ async function onWindows(app, ctx) {
   const dest = path.join(work, "drop-here");
   mkdirSync(dest, { recursive: true });
 
-  // The stand-in for the app's ffmpeg (its bin is kept between scenarios:
-  // one there is moved aside, and back after).
-  const bin = path.join(dataDirs().at(-1), "bin");
-  mkdirSync(bin, { recursive: true });
-  const ffmpeg = path.join(bin, "ffmpeg.exe");
-  const aside = path.join(bin, "ffmpeg.e2e-real.exe");
-  // (One already aside is the real one: what's in its place is a stand-in a
-  // run that stopped short left there. Stand-ins put out of the way while
-  // still running go now.)
-  for (const f of readdirSync(bin).filter((f) => f.startsWith("ffmpeg.e2e-old-")))
-    rmSync(path.join(bin, f), { force: true });
-  if (existsSync(aside)) rmSync(ffmpeg, { force: true });
-  else if (existsSync(ffmpeg)) renameSync(ffmpeg, aside);
-  const real = existsSync(aside)
-    ? aside
-    : execFileSync("where.exe", ["ffmpeg"], { encoding: "utf8" }).split(/\r?\n/)[0].trim();
+  // The stand-in for the app's ffmpeg.
+  const { ffmpeg, real, putBack } = ffmpegAside();
   const mode = path.join(work, "ffmpeg-mode");
   const encodes = (how) => writeFileSync(mode, how);
   const source = path.join(work, "stand-in.cs");
@@ -870,7 +866,7 @@ async function onWindows(app, ctx) {
       await toTime(app, time);
       const marks = (await app.invoke("list_marks", { vodId: vod.id })).length;
       await app.key("b");
-      await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, 10_000);
+      await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, SAVED);
       await app.key("Escape");
     }
     // The stretches between the cuts, as made (the playhead lands within a second of each).
@@ -910,7 +906,7 @@ async function onWindows(app, ctx) {
     const droppedHere = () => readdirSync(dest);
     const settle = async () => {
       await until("the carry over", () => app.js(`return !document.querySelector(".carry-ghost")`), MINUTE);
-      await until("no clip left made for a drag", async () => (await hidden()).length === 0, 30_000);
+      await until("no clip left made for a drag", async () => (await hidden()).length === 0, SAVED);
       await sleep(1000);
       explorer.closeExplorerDialogs();
       for (const f of droppedHere()) rmSync(path.join(dest, f), { force: true });
@@ -971,7 +967,7 @@ async function onWindows(app, ctx) {
     if (!making || making.status === "ready")
       throw new Error(`the clip was ${making?.status ?? "gone"} as it was dropped, not still being made`);
     await saysMaking(app);
-    await until("its making listed with the jobs, let go elsewhere", () => listed(making.id), 5000, { every: 100 });
+    await until("its making listed with the jobs, let go elsewhere", () => listed(making.id), SAVED, { every: 100 });
     const copying = await until(
       "Explorer's copy dialog, while the file is made",
       () => explorer.explorerDialogs().find((d) => /cop/i.test(`${d.title} ${d.texts.join(" ")}`)) ?? false,
@@ -1052,7 +1048,7 @@ async function onWindows(app, ctx) {
     await toTime(app, 0);
     await carryOut([["letgo", target.drop.x + 16, target.drop.y + 8]]);
     const [waited] = await hidden();
-    await until("its making listed with the jobs", () => listed(waited.id), 5000, { every: 100 });
+    await until("its making listed with the jobs", () => listed(waited.id), SAVED, { every: 100 });
     const job = (await app.invoke("list_jobs")).find((j) => j.id === waited.id);
     // (What the list's Cancel does: Jobs.svelte.)
     await app.invoke("cancel_job", { kind: job.kind, id: job.id });
@@ -1147,7 +1143,7 @@ async function onWindows(app, ctx) {
     const [kept] = (await app.invoke("list_clips", { vodId: vod.id })).sort((a, b) => b.id - a.id);
     if (!kept || kept.status === "ready") throw new Error(`the clip was ${kept?.status ?? "gone"} as it was let go`);
     const refused = await ended();
-    const takerName = "Windows PowerShell";
+    const takerName = taker.name;
     if (!refused.finished_only || refused.receiver !== takerName)
       throw new Error(`the page heard ${JSON.stringify(refused)} of a drop on an app that takes finished files only`);
     const want = `${takerName} takes finished files only. The clip is being made; drag it from the clip bar when it's ready.`;
@@ -1185,7 +1181,7 @@ async function onWindows(app, ctx) {
     await toTime(app, 50);
     const marks = (await app.invoke("list_marks", { vodId: vod.id })).length;
     await app.key("b");
-    await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, 10_000);
+    await until("the cut", async () => (await app.invoke("list_marks", { vodId: vod.id })).length > marks, SAVED);
     await app.key("Escape");
     await toTime(app, 55);
     await until("the last toast gone", async () => !(await app.toastSays()), 10_000);
@@ -1216,8 +1212,7 @@ async function onWindows(app, ctx) {
       // own ffmpeg may be busy a while), it can't be deleted, only moved out
       // of the way: the next run deletes it.
       encodes("fast");
-      if (existsSync(ffmpeg)) renameSync(ffmpeg, path.join(bin, `ffmpeg.e2e-old-${Date.now()}.exe`));
-      if (existsSync(aside)) renameSync(aside, ffmpeg);
+      putBack();
       for (const f of appFiles()) if (!had.has(f)) rmSync(f, { force: true });
     } catch (e) {
       ctx.log(`not all cleaned up: ${e.message}`);

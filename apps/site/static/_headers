@@ -9,3 +9,7 @@
 
 /demo/*
   Cache-Control: public, max-age=3600
+
+# Named by what's in them (SvelteKit's build), so one never changes.
+/_app/immutable/*
+  Cache-Control: public, max-age=31536000, immutable

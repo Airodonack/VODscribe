@@ -18,12 +18,10 @@ const PLATFORM_COLORS: Record<string, string> = { youtube: "#ff0033", twitch: "#
 /** The events' color on `platform`'s VODs. */
 export const eventColor = (platform: string): string => PLATFORM_COLORS[platform] ?? "#888888";
 
-/** The same as an "r g b" triplet, set beside it as `--event-rgb` for the
+/** A "#rrggbb" color as an "r g b" triplet, set beside it (`--event-rgb` by `--event`) for the
  *  fallbacks colorMix.js writes where there's no color-mix. */
-export const eventRgb = (platform: string): string => {
-  const hex = eventColor(platform);
-  return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(" ");
-};
+export const triplet = (hex: string): string => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(" ");
+export const eventRgb = (platform: string): string => triplet(eventColor(platform));
 
 /** A sub's price by tier, in US dollars (Twitch's; Kick subs and YouTube memberships are taken as tier 1). */
 const SUB_USD = [5, 5, 10, 25];
@@ -78,13 +76,13 @@ const USD_PER: Record<string, number> = {
 /**
  * A Super Chat's amount, from the start of its text ("$5.00 …", "¥500 …",
  * "€10,00 …", "₩10,000 …"), in US dollars. The number stops where it ends: at
- * the first space or separator not followed by a group of three digits, so a
- * message starting with a number ("$5.00 100 subs!") isn't read as part of it.
+ * the first separator not followed by a group of three digits, or a plain
+ * space, so a message starting with a number ("¥500 100 subs!") isn't read as
+ * part of it. A space that groups thousands never breaks the line (U+00A0, U+202F).
  */
 export function superChatUsd(text: string): number | null {
-  const m = /^\s*([^\d\s]*)[\s\u00a0]?(\d{1,3}(?:[.,\s\u00a0]\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?!\d)/.exec(
-    text,
-  );
+  const m =
+    /^\s*([^\d\s]*)[\s\u00a0]?(\d{1,3}(?:[.,\u00a0\u202f]\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?!\d)/.exec(text);
   if (!m) return null;
   const rate = USD_PER[m[1].trim()];
   if (rate === undefined) return null;
@@ -123,7 +121,7 @@ export function eventName(kind: EventKind, platform: string): string {
 
 /** The badge on an event message: "Sub", "Gifted 5", "1,000 KICKs", "Super Chat". */
 export function eventBadge(message: ChatLine, platform: string): string | null {
-  const n = message.amount?.toLocaleString();
+  const n = message.amount?.toLocaleString("en-US");
   const youtube = platform === "youtube";
   switch (message.kind) {
     case "sub":
@@ -131,7 +129,11 @@ export function eventBadge(message: ChatLine, platform: string): string | null {
     case "gift":
       return n ? `Gifted ${n}` : "Gift";
     case "tip":
-      return youtube ? "Super Chat" : n ? `${n} ${platform === "kick" ? "KICKs" : "bits"}` : "Tip";
+      return youtube
+        ? "Super Chat"
+        : n
+          ? `${n} ${platform === "kick" ? "KICK" : "bit"}${message.amount === 1 ? "" : "s"}`
+          : "Tip";
     default:
       return null;
   }

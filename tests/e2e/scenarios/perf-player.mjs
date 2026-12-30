@@ -65,7 +65,7 @@ export default {
     // events: CI's Linux job tests the release package, which has none, so
     // there only the time shown is measured.
     const framed = await app.hasE2e();
-    if (!framed) ctx.log("seek to frame shown: not measured (this build has no e2e feature)");
+    if (!framed) measures.without("seek to frame shown", "this build has no e2e feature");
     for (const target of SEEKS) {
       let shown;
       const from = ctx.clock();

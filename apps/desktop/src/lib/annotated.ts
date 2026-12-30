@@ -4,12 +4,13 @@
 // chapters have no colour of their own). The data comes through the app's
 // commands (list_marks, transcript, vod_annotations), never from the file.
 
-import { channelLabel, channelUrl } from "./accounts";
+import { channelLabel, channelUrl, plainLink } from "./accounts";
 import type { Activity, CastMember, Vod } from "./api";
 import { sameName } from "./castNames";
 
-/** The cast's colours, by their place in the cast: each reads on the light
- *  and the dark theme alike, and none is the accent. */
+/** The cast's colours, by their place in the cast: each shows on the light
+ *  and the dark theme alike, and none is the accent. (A name in one has its
+ *  lightness held to be read: app.css `.cast-name`.) */
 export const CAST_COLORS = ["#2f7de1", "#d9534f", "#1f9d6b", "#c27c0e", "#8a5cd6", "#0e9aa7", "#c2408a", "#6b8e23"];
 
 /** What the VOD is doing, by kind; another kind is gray. */
@@ -22,11 +23,12 @@ export const ACTIVITY_COLORS: Record<string, string> = {
 
 const OTHER = "#8c8c86";
 
-/** The place in `cast` of whoever `name` is: by their name or one of their aliases, any case; -1 if none. */
+/** The place in `cast` of whoever `name` is: by their name or one of their aliases, any case, spaces around either aside; -1 if none. */
 export function castIndex(cast: CastMember[], name: string | null | undefined): number {
   const key = name?.trim().toLowerCase();
   if (!key) return -1;
-  return cast.findIndex((m) => m.name.toLowerCase() === key || m.aliases.some((a) => a.toLowerCase() === key));
+  const is = (n: string) => n.trim().toLowerCase() === key;
+  return cast.findIndex((m) => is(m.name) || m.aliases.some(is));
 }
 
 /** The colour of `name`'s lines, by their place in the cast; null for someone not in it. */
@@ -36,15 +38,17 @@ export function speakerColor(cast: CastMember[], name: string | null | undefined
 }
 
 /** An activity's colour, by its kind. */
-export const activityColor = (kind: string): string => ACTIVITY_COLORS[kind.toLowerCase()] ?? OTHER;
+export function activityColor(kind: string): string {
+  const key = kind.trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(ACTIVITY_COLORS, key) ? ACTIVITY_COLORS[key] : OTHER;
+}
 
 /** Words with their first letter a capital: "just chatting" → "Just chatting". */
 const sentence = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
-/** What an activity says on the timeline: "Game: Chess", "Just chatting". */
+/** What an activity says on the timeline: "Game: Chess", "Just chatting"; its name alone for one of no kind. */
 export function activityLabel(a: Activity): string {
-  const name = a.name?.trim();
-  return name ? `${sentence(a.kind)}: ${name}` : sentence(a.kind);
+  return [sentence(a.kind.trim()), a.name?.trim()].filter(Boolean).join(": ");
 }
 
 /** Whether a cast member is a text-to-speech voice (role "tts"): no one's channel, so never a link. */
@@ -138,7 +142,7 @@ export function channelAccount(
     const given = vod.channel_login?.trim();
     if (given && (YOUTUBE_HANDLE.test(given) || YOUTUBE_CHANNEL_ID.test(given)))
       return { platform: "youtube", login: given };
-    const page = vod.channel_url ? httpsUrl(vod.channel_url) : null;
+    const page = vod.channel_url ? plainLink(vod.channel_url) : null;
     if (!page || siteOf(page) !== "youtube.com") return undefined;
     const [, first, second, ...rest] = page.pathname.replace(/\/+$/, "").split("/");
     if (rest.length) return undefined;
@@ -162,18 +166,6 @@ const decoded = (part: string): string | null => {
   }
 };
 
-/** `url` read as an https link to a plain host (no user, password or port); null for anything else. */
-function httpsUrl(url: string): URL | null {
-  let read: URL;
-  try {
-    read = new URL(url);
-  } catch {
-    return null;
-  }
-  const plain = read.protocol === "https:" && !read.username && !read.password && !read.port;
-  return plain && read.hostname.includes(".") ? read : null;
-}
-
 /** The site `url` is on: its host without "www." or "m.". */
 const siteOf = (url: URL) => url.hostname.replace(/^(?:www|m)\./, "");
 
@@ -193,8 +185,8 @@ export function channelPage(
     const account = channelAccount(vod);
     return account && { label: channelLabel(account), href: channelUrl(account) };
   }
-  const page = vod.channel_url ? httpsUrl(vod.channel_url) : null;
-  const own = vod.url ? httpsUrl(vod.url) : null;
+  const page = vod.channel_url ? plainLink(vod.channel_url) : null;
+  const own = vod.url ? plainLink(vod.url) : null;
   if (!page || !own) return undefined;
   const [site, vods] = [siteOf(page), siteOf(own)];
   if (site !== vods && !site.endsWith(`.${vods}`)) return undefined;

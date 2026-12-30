@@ -1,17 +1,16 @@
 // A clip: cuts at 1 and 3 s (B), then Clip with the playhead between them
 // (App.clipOneToThree); resized, it's made again as a new file, the one
-// before gone (every make writes a file of its own: plans/clips-pilot.md
-// "Decided" 4b); then deleting it, and undoing
-// that and the resize. Last, its file deleted outside the app (as in a file
-// manager): back in the window, its pill goes; undone, the clip is made
-// again, and the chapter added before that goes only with the next undo.
+// before gone (every make writes a file of its own); then deleting it, and
+// undoing that and the resize. Last, its file deleted outside the app (as in
+// a file manager): back in the window, its pill goes; undone, the clip is
+// made again, and the chapter added before that goes only with the next undo.
 // Then I and O: O at 2 s selects back to the cut at 1, I at 4 s (past that
 // selection's end) makes it run from 2 to 4, and C clips just that, pressed
 // twice too.
 
 import { existsSync, rmSync, statSync } from "node:fs";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 
 export default {
   name: "clip",
@@ -44,8 +43,13 @@ export default {
       },
       MINUTE,
     );
-    if (moved.file_path === first || existsSync(first))
-      throw new Error(`the resized clip is ${moved.file_path}, and ${first} is ${existsSync(first) ? "still there" : "gone"}`);
+    if (moved.file_path === first) throw new Error(`the resized clip is ${first}, the same file`);
+    // The one before is deleted once the new one's record is on the disk, so
+    // the library may say "ready" seconds before it's gone, on a busy disk
+    // (`clips::let_go_make`).
+    await until("the file before gone", () => !existsSync(first), MINUTE).catch(() => {
+      throw new Error(`the resized clip is ${moved.file_path}, and ${first} is still there`);
+    });
     await until("the chip to show it made", () => app.js(`return !!document.querySelector(".chip.ready")`), 10_000);
     await app.click('.chip.ready button[aria-label="Delete clip"]');
     await until(
@@ -85,7 +89,7 @@ export default {
     await until(
       "the clip gone with its file",
       async () => (await app.invoke("list_clips", { vodId: done.id })).length === 0,
-      10_000,
+      SAVED,
     );
     await until("its pill gone", () => app.js(`return !document.querySelector(".chip")`), 10_000);
     app.log("its file deleted outside the app: the pill went");
@@ -98,7 +102,7 @@ export default {
     await madeAt(1, 3);
     if ((await chapters()) !== 1) throw new Error("undoing the file's deletion took the chapter away too");
     await undo();
-    await until("the chapter undone", async () => (await chapters()) === 0, 10_000);
+    await until("the chapter undone", async () => (await chapters()) === 0, SAVED);
     if ((await app.invoke("list_clips", { vodId: done.id })).length !== 1)
       throw new Error("undoing the chapter changed the clip bar too");
     app.log("undone: the file's deletion (the clip made again), then the chapter, one at a time");

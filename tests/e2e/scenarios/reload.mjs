@@ -30,6 +30,7 @@ export default {
     for (let i = 0; i < 3; i++) await app.key("ArrowRight", { shift: true });
     await until("the player at 3 s", async () => (await app.shownTime()) === 3, 10_000);
     const seeing = os.unavailable() ?? os.cannotSee();
+    if (seeing) ctx.leftOut(`the picture on the screen: ${seeing}`);
     const screen = async () => {
       if (seeing) return null;
       const picture = await app.js(

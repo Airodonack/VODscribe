@@ -2,10 +2,12 @@
   import ChannelDisc from "./ChannelDisc.svelte";
   import { channelCard, showCard } from "./streamers.svelte";
   import { onDestroy, tick, untrack } from "svelte";
-  import { api, events, type Cue, type Vod } from "./api";
+  import { api, type Vod } from "./api";
+  import { captions } from "./captions.svelte";
   import { ask } from "./ask";
   import { clips } from "./clips.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
   import ClipStrip from "./ClipStrip.svelte";
   import { cuts, markKey } from "./cuts.svelte";
   import { carry, exportStretch, stretchAt } from "./dragout";
@@ -32,6 +34,7 @@
     copyLinkTitle,
     formatFraction,
     formatTime,
+    isTwitchClip,
     keepsVideo,
     os,
     playbackHint,
@@ -80,6 +83,10 @@
     const upTo = all ? (edits.usable(vod.id) ?? 0) : 0;
     return [{ start: 0, end: duration, done: Math.max(0, Math.min(duration, upTo)) }];
   });
+  // Its first section is read with an ffmpeg that's to come first; downloaded whole, it needs none.
+  const getting = $derived(
+    download && downloading === 0 && !videoDownloads.playsOnceIn.has(vod.id) ? ffmpeg.said : null,
+  );
   let playButton = $state<HTMLElement>();
   let askingDownload = $state(false);
   function playByDownloading() {
@@ -96,10 +103,16 @@
   /** Downloads its video and plays it as it comes in: the app's own player
    *  takes it from now (embed.ts), waiting where it hasn't come yet. */
   async function startDownload() {
+    cantStream = false;
     void videoDownloads.keep(vod.id);
     await tick();
-    if (canEmbed(vod)) activate(from);
+    activate(from);
   }
+  // Coming in, and none of it plays till it's all in: the app's own player
+  // streams only a video whose length is known (player.rs `so_far`), or it
+  // has said it can't stream this one (`activate`'s `failed`).
+  let cantStream = $state(false);
+  const onceIn = $derived(download && downloading !== undefined && (!vod.duration || cantStream));
 
   // Collapsing hides the video but keeps the player loaded; a jump reopens it.
   // In short mode (shortMode.svelte.ts) the player and the transcript take
@@ -122,6 +135,12 @@
   }
 
   const site = $derived(siteName(vod));
+  // The app asks the site itself for these ones' streams (embed.ts), which a web page can't.
+  const playOff = $derived(
+    vod.platform === "kick" || isTwitchClip(vod)
+      ? demoOff(`The web demo can't play ${isTwitchClip(vod) ? "Twitch clips" : "Kick VODs"}. The app does.`)
+      : {},
+  );
 
   const isLocal = $derived(vod.source_path !== null);
   let error = $state<string | null>(null);
@@ -138,19 +157,52 @@
   let active = $state(false);
   let host = $state<HTMLDivElement>();
   let player = $state.raw<EmbeddedPlayer | null>(null);
-  // A jump requested while the player is still loading, applied once it's ready.
-  let pending: { time: number; play: boolean } | null = null;
+  // What's asked of the player while there's none to take it: it's loading
+  // (`active`), or its video plays only once it's in (`onceIn`). Play, pause
+  // and jumps change it, and the player takes it as it comes.
+  let pending = $state.raw<{ time: number; play: boolean } | null>(null);
   let destroyed = false;
+  // Counts the players asked for: an older one, taken down as it loaded, has no say.
+  let asked = 0;
 
+  /** Starts the player at `time`. With none to start (a site without one, its
+   *  video not asked for), that's where Play starts it. */
   async function activate(time: number, play = true) {
     if (active) return;
+    from = time;
+    pending = canEmbed(vod) ? { time, play } : null;
+    if (!pending || onceIn) return;
     active = true;
+    error = null;
+    const mine = ++asked;
+    const gone = () => destroyed || mine !== asked;
+    // It didn't start, or its file can't go on: Play starts another, from
+    // where this one was (to be). Its video still coming in, it starts once
+    // that's in.
+    const failed = (e: unknown) => {
+      const wanted = pending ?? { time: player?.time() ?? time, play: play || !!player?.playing() };
+      stop(wanted.time);
+      error = e instanceof Error ? e.message : String(e);
+      if (!download || downloading === undefined) return;
+      cantStream = true;
+      pending = wanted;
+    };
+    const file = playsHere(vod);
     await tick();
-    if (!host || destroyed) return;
-    createPlayer(host, vod, time, play, (e) => (error = e))?.then(
+    if (gone()) return;
+    const making =
+      host &&
+      createPlayer(host, vod, time, play, (e) => {
+        if (gone()) return;
+        // A site's player may go on by itself, or at the next Play (embed.ts `videoPlayer`).
+        if (file && e !== null) failed(e);
+        else error = e;
+      });
+    if (!making) return stop(pending?.time ?? time);
+    making.then(
       (p) => {
         // Closed while loading: don't leave an invisible player running.
-        if (destroyed) return p.destroy();
+        if (gone()) return p.destroy();
         player = p;
         // Now, not at the next frame's reading: a strip shown for a frame would move what's under it.
         drawsCaptions = p.drawsCaptions?.() ?? false;
@@ -158,20 +210,58 @@
         // and speed it takes from what was set, playerPrefs.svelte.ts).
         if (firstMuted) p.volume?.setMuted(true);
         firstMuted = false;
-        if (pending) p.seek(pending.time, pending.play);
+        const wanted = pending ?? { time, play };
+        pending = null;
+        if (wanted.time !== time) p.seek(wanted.time, wanted.play);
+        if (wanted.play !== play && wanted.play !== p.playing()) p.togglePlay();
+        // Now, not at the next frame's reading: the bar said Play for that
+        // frame (longer on a busy machine), though it's to play.
+        reading.read(p);
         const video = host?.querySelector("video, audio");
         video?.addEventListener("loadedmetadata", () => {
           if (video instanceof HTMLVideoElement && video.videoWidth === 0) detected = true;
         });
       },
-      (e) => (error = String(e)),
+      (e) => gone() || failed(e),
     );
+  }
+
+  /** Takes the player down, or the one loading: Play starts another at `time`. */
+  function stop(time: number) {
+    asked++;
+    if (player) firstMuted = player.volume?.muted() ?? false;
+    player?.destroy();
+    player = null;
+    active = false;
+    pending = null;
+    from = time;
+  }
+
+  // Its video in now, what waited for that starts; its download failed or
+  // stopped, Play asks for it again.
+  $effect(() => {
+    if (!pending || active || onceIn) return;
+    const { time, play } = pending;
+    untrack(() => activate(time, play));
+  });
+
+  /** Moves the playhead, playing there if `play`, else as it was, starting
+   *  the player if it isn't yet. */
+  function go(time: number, play: boolean) {
+    reading.at(time);
+    if (player) {
+      player.seek(time, play);
+      // Now, as the time is, not at the next frame's reading: the bar said
+      // Play for that frame (longer on a busy machine), though it plays.
+      reading.playing = player.playing();
+    } else if (pending) pending = { time, play: play || pending.play };
+    else activate(time, play);
   }
 
   // Opened by a jump (a search result or transcript line): start straight away.
   // Later jumps arrive as a new `at` object.
   let handled = untrack(() => at);
-  if (handled?.play && untrack(() => canEmbed(vod))) activate(handled.time);
+  untrack(() => handled?.play && activate(handled.time));
   // A file or a kept video opens in the app's own player at once, paused:
   // the stage shows the frame at the playhead, and Play starts from the
   // frames already decoded, with no wait. One VOD is open at a time, so
@@ -186,11 +276,8 @@
     handled = at;
     if (!at) return;
     const { time, play } = at;
-    from = time;
     collapsed = false;
-    if (!active) activate(time, play);
-    else if (player) player.seek(time, play);
-    else pending = { time, play };
+    untrack(() => go(time, play));
   });
 
   cuts.open(untrack(() => vod.id));
@@ -202,14 +289,21 @@
   /** Plays from `time` (a clip's play button), starting the player if it isn't yet. */
   function playFrom(time: number) {
     collapsed = false;
-    reading.at(time);
-    if (!active) activate(time);
-    else if (player) player.seek(time, true);
-    else pending = { time, play: true };
+    go(time, true);
   }
 
+  // Its clips are cut from its file once that's here (or downloaded again,
+  // once it's deleted).
+  const fromSite = $derived(!playsFromFile(vod));
+  $effect(() => {
+    const site = fromSite;
+    untrack(() => clips.open(vod.id, site));
+  });
+
   // A VOD whose video has just been downloaded switches to the app's own
-  // player, where it was and as it was (playing or not).
+  // player, where it was and as it was (playing or not). Its video deleted,
+  // it goes on in its site's only if it was playing: nothing of the site's
+  // loads before Play.
   let here = untrack(() => playsHere(vod));
   $effect(() => {
     const now = playsHere(vod);
@@ -217,17 +311,16 @@
     if (active && !player) return;
     if (now === here) return;
     here = now;
-    // Its clips are cut from the file now (or downloaded again, once it's deleted).
-    clips.open(vod.id, !playsFromFile(vod));
-    if (!active || !player) return;
+    // Till the new player says: not as the one before it did.
+    drawsCaptions = now;
+    // Nothing left to show here: neither the bar nor the keys to leave full screen with.
+    if (!canEmbed(vod)) fullscreen = false;
+    if (!player) return;
     const time = player.time();
     const play = player.playing();
-    firstMuted = player.volume?.muted() ?? false;
-    player.destroy();
-    player = null;
-    active = false;
+    stop(time);
     error = null;
-    activate(time, play);
+    if (now || play) untrack(() => activate(time, play));
   });
 
   // A VOD played in the app's own player shows its sound and speed on the
@@ -258,24 +351,13 @@
   // The transcript's lines as captions, for the captions button (greyed
   // till a part is transcribed) and, where the player doesn't draw them
   // over its picture (a site's own: embed.ts `drawsCaptions`), for the
-  // strip under it. Asked again as the VOD changes: a stretch transcribed
-  // brings its captions.
-  let cues = $state.raw<Cue[]>([]);
+  // strip under it. Read again as the VOD changes (captions.svelte.ts): a
+  // stretch transcribed brings its captions.
+  const watchingCaptions = captions.watch(untrack(() => vod.id));
+  const cues = $derived(captions.of(vod.id));
   // Whether they've been read: until then, whether there are any is told
   // by what of the VOD is transcribed.
-  let cuesRead = $state(false);
-  function fetchCues() {
-    api.captions(vod.id).then(
-      (c) => {
-        if (destroyed) return;
-        cues = c;
-        cuesRead = true;
-      },
-      (e) => console.error("captions", e),
-    );
-  }
-  fetchCues();
-  const changed = events.vod((v) => v.id === vod.id && fetchCues());
+  const cuesRead = $derived(captions.read(vod.id));
 
   // What the controls show, read from the player every frame (playerReading.svelte.ts).
   const reading = new PlayerReading(start);
@@ -334,7 +416,8 @@
   const now = $derived(reading.now);
   // The chapter playing, named in the header where there's room for it.
   const chapterNow = $derived(cuts.isOf({ kind: "vod", id: vod.id }) ? cuts.chapterAt(now) : undefined);
-  const playing = $derived(reading.playing);
+  // (Asked to play and still loading, it plays, as far as the bar is concerned.)
+  const playing = $derived(player ? reading.playing : !!pending?.play);
   const fps = $derived(reading.fps);
   // The VOD's length as the site said, or as the player found when the site didn't say.
   const duration = $derived(vod.duration || playerDuration);
@@ -344,17 +427,14 @@
   });
 
   /** Moves the playhead, starting the player there (paused) if it isn't yet. */
-  function seekTo(time: number) {
-    reading.at(time);
-    if (player) player.seek(time, false);
-    else if (active) pending = { time, play: false };
-    else activate(time, false);
-  }
+  const seekTo = (time: number) => go(time, false);
 
   function togglePlay() {
     if (player) player.togglePlay();
-    else if (!active) activate(now);
+    else if (pending) pending = { ...pending, play: !pending.play };
+    else activate(from);
   }
+  const pause = () => (player ? player.playing() : pending?.play) && togglePlay();
 
   // What a pill hovered in the clip bar (ClipStrip.svelte) is of this VOD: a
   // clip's stretch, or what an edit plays of it; or, with neither, what the
@@ -369,6 +449,8 @@
   // Clip (C): the stretch the playhead is in becomes a clip, a pill in the clip
   // bar. Hovering the button lights the stretch up on the timeline.
   let clipButton = $state<HTMLElement>();
+  /** The header's name of the VOD: always there, where the button isn't. */
+  let heading = $state<HTMLElement>();
   let clipHover = $state(false);
   const stretch = $derived(duration ? stretchAt(now, duration) : undefined);
 
@@ -564,16 +646,11 @@
   onDestroy(() => {
     destroyed = true;
     clearTimeout(copiedTimer);
-    void changed.then((u) => u());
+    watchingCaptions();
     player?.destroy();
     if (refusedToast !== null) toast.drop(refusedToast);
     // The note asks about this VOD's clip.
     clips.answer(false);
-  });
-
-  // The note is shown with the controls.
-  $effect(() => {
-    if (hidden) untrack(() => clips.answer(false));
   });
 
   // Keyboard control for whichever player is open. Keys pressed while the
@@ -611,6 +688,7 @@
     }
     // Shift with a letter is the player's own: captions (C) and mute (M).
     if (is(e, "captions.toggle") || is(e, "mute.toggle")) {
+      if (e.repeat) return e.preventDefault();
       if (is(e, "captions.toggle")) prefs.toggleCaptions();
       else toggleMute(controls);
       e.preventDefault();
@@ -626,7 +704,6 @@
       return;
     }
     // The selected mark (or the selection's edge): renamed, moved, taken away.
-    const pause = () => player?.playing() && player.togglePlay();
     if (markKey(e, { fps, length: duration, pause, seekTo })) {
       e.preventDefault();
       return;
@@ -638,21 +715,17 @@
       e.preventDefault();
       return;
     }
-    if (!active && is(e, "play.toggle")) {
-      activate(from);
-      e.preventDefault();
-      return;
-    }
     const p = player;
-    // No player yet (loading, or failed): only full screen is for us; Space
-    // and the arrows keep their usual meaning (a focused button, scrolling).
-    if (!p && !is(e, "fullscreen.toggle") && !(isEscape(e) && fullscreen)) return;
+    // No player, nor one loading (not played yet, or it failed): only Play,
+    // which starts it, and full screen are for us; the arrows keep their
+    // usual meaning (scrolling).
+    if (!p && !pending && !is(e, "play.toggle") && !is(e, "fullscreen.toggle") && !(isEscape(e) && fullscreen)) return;
     const done = transportKey(
       e,
       {
-        togglePlay: () => p?.togglePlay(),
+        togglePlay,
         // As every other move of the playhead: the time shown goes there at once.
-        seekBy: (s) => p && seekTo(Math.max(0, p.time() + s)),
+        seekBy: (s) => seekTo(Math.max(0, (p?.time() ?? pending?.time ?? 0) + s)),
         step: p?.step && ((n) => p.step!(n)),
         fullscreen,
         setFullscreen,
@@ -675,7 +748,7 @@
   {below}
 >
   {#snippet head()}
-    <div class="info">
+    <div class="info" bind:this={heading}>
       <strong title={vod.title}>{vod.title}</strong>
       <span class="meta muted">
         <span class="platform {vod.platform}">{site}</span>
@@ -739,6 +812,19 @@
   {/snippet}
 </PlayerPanel>
 
+<!-- Up whenever a clip waits for its answer, as no other is made meanwhile
+     (clips.svelte.ts `make`): one can be asked for with no Clip button to show
+     it at, by a highlight pulled out of the window with the player hidden. -->
+<Popover
+  bind:open={() => !!clips.asking, (open) => !open && clips.answer(false)}
+  anchor={clipButton ?? heading}
+  label="Before downloading a clip"
+  width={340}
+  asks
+>
+  <PermissionNote action="Download clip" onanswer={(download, hide) => clips.answer(download, hide)} />
+</Popover>
+
 {#snippet stage()}
   {#if canEmbed(vod)}
     <div class="stage" class:collapsed={hidden} class:audio={audioOnly}>
@@ -746,13 +832,25 @@
         {#if active}
           <div class="host" bind:this={host}></div>
         {:else if audioOnly}
-          <button class="poster bar" onclick={() => activate(from)} aria-label="Play {vod.title}">
-            <Icon name="play" size={16} /> Play from {formatTime(from)}
+          <button
+            class="poster bar"
+            onclick={togglePlay}
+            aria-label="Play {vod.title}"
+            disabled={!!pending?.play}
+            {...playOff}
+          >
+            <Icon name={pending?.play ? "download" : "play"} size={16} /> Play from {formatTime(from)}
           </button>
         {:else}
-          <button class="poster" onclick={() => activate(from)} aria-label="Play {vod.title}">
+          <button
+            class="poster"
+            onclick={togglePlay}
+            aria-label="Play {vod.title}"
+            disabled={!!pending?.play}
+            {...playOff}
+          >
             {#if vod.thumb}<Thumb name={vod.thumb} />{/if}
-            <span class="play"><Icon name="play" size={26} /></span>
+            <span class="play"><Icon name={pending?.play ? "download" : "play"} size={26} /></span>
           </button>
         {/if}
       </div>
@@ -761,16 +859,6 @@
       <!-- A site's player can't be drawn over: its captions show under it,
            a line kept for them (so nothing below moves as they change). -->
       <p class="caption-strip" aria-live="off">{stripCue}</p>
-    {/if}
-    {#if !hidden}
-      <Popover
-        bind:open={() => !!clips.asking, (open) => !open && clips.answer(false)}
-        anchor={clipButton}
-        label="Before downloading a clip"
-        width={340}
-      >
-        <PermissionNote action="Download clip" onanswer={(download, hide) => clips.answer(download, hide)} />
-      </Popover>
     {/if}
   {:else if download}
     <div class="stage">
@@ -787,7 +875,7 @@
         </button>
       </div>
     </div>
-    <Popover bind:open={askingDownload} anchor={playButton} label="Before downloading the video" width={340}>
+    <Popover bind:open={askingDownload} anchor={playButton} label="Before downloading the video" width={340} asks>
       <PermissionNote action="Download video" onanswer={answerDownload}>
         <p class="muted">
           {site} has no player VODscribe can show. The video plays here as it downloads, and stays until you delete it.
@@ -825,7 +913,7 @@
       current={between ? stretch : null}
       ownPlayer={playsFromFile(vod)}
       pending={notIn}
-      onpause={() => player?.playing() && player.togglePlay()}
+      onpause={pause}
       onseek={seekTo}
     />
   {/if}
@@ -839,6 +927,7 @@
     rate={reading.rate}
     {fps}
     captionsAvailable={cues.length > 0}
+    transcribed={vod.transcribed === "all"}
     captionsOn={prefs.captions}
     {fullscreen}
     canFullscreen
@@ -890,7 +979,9 @@
 {#snippet below()}
   {#if canEmbed(vod)}
     <!-- Streamed, the timeline says how far it's in (`notIn`). -->
-    {#if download && downloading !== undefined && videoDownloads.playsOnceIn.has(vod.id)}
+    {#if getting}
+      <p class="muted note">{getting}.</p>
+    {:else if download && downloading !== undefined && videoDownloads.playsOnceIn.has(vod.id)}
       <p class="muted note">Downloading the video, {Math.round(downloading * 100)}%. It plays once it's in.</p>
     {/if}
     {#if !hidden && (clips.shown.length || clips.carryingAny || edits.forVod(vod.id).length || snippets.size)}
@@ -909,17 +1000,16 @@
       </p>
     {/if}
   {:else}
-    <!-- One short line: the note before downloading says why it's a
-         download, and “Open on …” is in the header. -->
+    <!-- Its site has no player the app can show, so its video is downloaded to
+         play (`keepsVideo`). One short line: the note before downloading says
+         why, and “Open on …” is in the header. -->
     <p class="muted note">
       {#if downloading !== undefined || (keepsVideo(vod) && vod.status === "downloading")}
         Downloading the video{downloading ? `, ${Math.round(downloading * 100)}%` : ""}. It plays once it's in.
       {:else if downloadError}
         <span class="error-text">Couldn't download the video: {downloadError}</span> Press Play to try again.
-      {:else if keepsVideo(vod)}
-        Press Play to download the video and watch it here.
       {:else}
-        {site} doesn't offer an embeddable VOD player. Use “Open on {site}” to watch from {formatTime(from)}.
+        Press Play to download the video and watch it here.
       {/if}
     </p>
   {/if}

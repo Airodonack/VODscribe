@@ -15,13 +15,13 @@
   import { parseAnnotations } from "desktop/lib/annotations.ts";
   import Demo from "#lib/Demo.svelte";
   import { chapterRows, highlightRows } from "desktop/lib/annotationRows.ts";
-  import { cuts } from "desktop/lib/cuts.svelte.ts";
   import ReviewControls from "#lib/ReviewControls.svelte";
   import { Review } from "#lib/review.svelte.ts";
   import { siteBar } from "#lib/siteBar.svelte.ts";
   import type { PaneRow } from "desktop/lib/annotationRows.ts";
   import { pickDropped, type Source } from "#lib/tauri/annotated.ts";
   import { chatArrived, closeAnnotations, openAnnotations } from "#lib/tauri/annotations.ts";
+  import { marksInFile } from "#lib/tauri/core.ts";
 
   let {
     source = null,
@@ -65,10 +65,8 @@
         }
       const id = openAnnotations(annotations, chat === undefined ? undefined : chat === null ? null : chatValue, peaks);
       const s = annotations.source;
-      // The rows exported are the pane's: the marks open, once they're this VOD's.
-      review = new Review(s.platform, s.id, () =>
-        cuts.vodId === id ? [...chapterRows(cuts.all), ...highlightRows(cuts.all)] : [],
-      );
+      const marks = marksInFile(id);
+      review = new Review(s.platform, s.id, [...chapterRows(marks), ...highlightRows(marks)]);
       view = { kind: "open", id, title: s.title || s.id, channel: s.channel ?? "", platform: s.platform, from };
       return id;
     } catch (e) {
@@ -77,13 +75,26 @@
     }
   }
 
+  // The load under way. The next one ends it, and so does leaving the page:
+  // coming late, its VOD would be the one open on the page shown by then.
+  let loading = new AbortController();
+  function startLoading(): AbortSignal {
+    loading.abort();
+    loading = new AbortController();
+    return loading.signal;
+  }
+
   async function fromUrls(source: Source) {
+    const signal = startLoading();
     view = { kind: "loading" };
     const where = source.custom ? source.annotations : "VODscribe";
     let res: Response;
+    let text = "";
     try {
-      res = await fetch(source.annotations);
+      res = await fetch(source.annotations, { signal });
+      if (res.ok) text = await res.text();
     } catch {
+      if (signal.aborted) return;
       // A failed request, or one the browser kept from the page: the page's
       // policy reaches only this site and the download host, and a host's
       // answer without CORS headers (a missing file's, say) can't be read.
@@ -101,11 +112,11 @@
         kind: "error",
         message: `Couldn't load the ${source.custom ? "annotations file" : "VODscription"} (${res.status}).`,
       });
-    const id = open(await res.text(), "The annotations file", undefined, source.peaks, where);
+    const id = open(text, "The annotations file", undefined, source.peaks, where);
     if (id === null) return;
     // The chat comes after: the transcript and player are usable meanwhile.
     try {
-      const chat = await fetch(source.chat);
+      const chat = await fetch(source.chat, { signal });
       if (chat.ok && !chat.headers.get("content-type")?.startsWith("text/html")) {
         let value: unknown;
         try {
@@ -124,9 +135,19 @@
   async function fromFiles(list: FileList | File[]) {
     const files = [...list];
     if (!files.length) return;
+    const signal = startLoading();
     const picked = pickDropped(files);
     if ("error" in picked) return void (view = { kind: "error", message: picked.error });
-    const [text, chat] = await Promise.all([picked.annotations.text(), picked.chat?.text() ?? null]);
+    let text: string, chat: string | null;
+    try {
+      [text, chat] = await Promise.all([picked.annotations.text(), picked.chat?.text() ?? null]);
+    } catch {
+      if (signal.aborted) return;
+      // Moved or deleted since it was picked, a folder, or kept from the browser.
+      const files = picked.chat ? `${picked.annotations.name} or ${picked.chat.name}` : picked.annotations.name;
+      return void (view = { kind: "error", message: `Couldn't read ${files}.` });
+    }
+    if (signal.aborted) return;
     open(text, picked.annotations.name, chat, null, picked.annotations.name);
   }
 
@@ -142,6 +163,7 @@
     if (!idle) siteBar.pick = () => picker?.click();
   });
   onDestroy(() => {
+    loading.abort();
     closeAnnotations();
     siteBar.pick = null;
     siteBar.note = "";
@@ -175,7 +197,8 @@
 
 <!-- The review, when it's on, in the chapters and highlights pane: under each row, and for the VOD at its top. -->
 {#snippet reviewRow(row: PaneRow)}
-  {#if review}<ReviewControls {review} {row} />{/if}
+  {@const judged = review?.rowOf(row.id)}
+  {#if review && judged}<ReviewControls {review} row={judged} />{/if}
 {/snippet}
 
 {#snippet reviewVod()}
@@ -212,7 +235,7 @@
   ondrop={onDrop}
 />
 
-<main class:dragging class:page={idle}>
+<main id="main" class:dragging class:page={idle}>
   {#if idle}
     <div class="bar">
       <p class="muted small">

@@ -5,7 +5,9 @@
 //! "The hold"), GTK's main loop runs inside the ask, and Tauri's event loop
 //! waits: closures run on the main thread through Tauri wait for the end of
 //! it. What other threads send the page goes as a GLib source, which the
-//! hold runs (page.rs).
+//! hold runs (page.rs). The window's close and Quit, which the event loop
+//! hears of too, end the hold (`linux::stop_waiting`), or the app would stay
+//! open till the files are made.
 //!
 //! A drag watched for DaVinci Resolve (resolve.rs) refuses it the files as
 //! it asks, where X11 names it; on Wayland, which doesn't, the watch hears
@@ -50,31 +52,50 @@ pub(crate) fn start(
     }
     let handlers: Rc<RefCell<Vec<(gtk::Widget, glib::SignalHandlerId)>>> = Rc::default();
     let widget: gtk::Widget = source.clone().upcast();
+    // The window has the signals of every drag begun from it, and one let go
+    // on another app can end while the next is carried: each hears its own.
     let asked = drag.clone();
-    let data = source.connect_drag_data_get(move |_, context, data, info, _| asked.data_get(context, data, info));
+    let data = source.connect_drag_data_get(move |_, context, data, info, _| {
+        if asked.owns(context) {
+            asked.data_get(context, data, info);
+        }
+    });
     handlers.borrow_mut().push((widget.clone(), data));
     // Over the app's own page: an ask then is its own (as X11 tells by the
     // window asking; Wayland doesn't). GTK leaves the page just before a drop
     // on it, so the drop says so again.
     if let Some(page) = &page {
         let over = drag.clone();
-        let motion = page.connect_drag_motion(move |_, _, _, _, _| {
-            over.over_own(true);
+        let motion = page.connect_drag_motion(move |_, context, _, _, _| {
+            over.over_own(context, true);
             false
         });
         let over = drag.clone();
-        let dropped = page.connect_drag_drop(move |_, _, _, _, _| {
-            over.over_own(true);
+        let dropped = page.connect_drag_drop(move |_, context, _, _, _| {
+            over.over_own(context, true);
             false
         });
         let over = drag.clone();
-        let left = page.connect_drag_leave(move |_, _, _| over.over_own(false));
+        let left = page.connect_drag_leave(move |_, context, _| over.over_own(context, false));
         handlers.borrow_mut().extend([(page.clone(), motion), (page.clone(), dropped), (page.clone(), left)]);
     }
+    // The window asked to close while an answer waits. Heard as any event of
+    // the window: of the close itself tao's handler hears first, and keeps it
+    // from the ones after.
+    let closing = source.connect_event(|_, event| {
+        if event.event_type() == gtk::gdk::EventType::Delete {
+            linux::stop_waiting();
+        }
+        glib::Propagation::Proceed
+    });
+    handlers.borrow_mut().push((widget.clone(), closing));
     // Dropped where nothing takes it: no animation of it flying back, which
     // holds on to the pointer (losing the next press) until it's done.
     let failing = drag.clone();
-    let on_failed = source.connect_drag_failed(move |_, _, result| {
+    let on_failed = source.connect_drag_failed(move |_, context, result| {
+        if !failing.owns(context) {
+            return glib::Propagation::Proceed;
+        }
         failing.failed(result);
         glib::Propagation::Stop
     });
@@ -83,6 +104,9 @@ pub(crate) fn start(
     // it, and the page has its button back.
     let (ending, finished, told) = (drag.clone(), handlers.clone(), window.clone());
     let end = source.connect_drag_end(move |_, context| {
+        if !ending.owns(context) {
+            return;
+        }
         let (handlers, told) = (finished.clone(), told.clone());
         ending.end(context, move || {
             for (widget, handler) in handlers.borrow_mut().drain(..) {
@@ -105,6 +129,9 @@ pub(crate) fn start(
         drag_picture(image).or_else(|| gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 1, 1).ok());
     let begun = drag.clone();
     let begin = source.connect_drag_begin(move |_, context| {
+        if !begun.begun(context) {
+            return;
+        }
         if let Some(surface) = &picture {
             context.drag_set_icon_surface(surface);
         }
@@ -191,3 +218,6 @@ fn release_button(page: &gtk::Widget) {
     event.set_device(Some(&device));
     gtk::main_do_event(&mut event);
 }
+
+#[cfg(test)]
+mod tests;

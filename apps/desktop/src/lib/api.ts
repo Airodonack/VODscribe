@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { fanned } from "./fanout";
 import { forget, kept, keptEach } from "./kept";
 import type { CopiedSaid } from "./clipboardText";
+import { inOrder } from "./writes";
 
 /** A request's status, or a VOD's (the request its row shows; with none,
  *  "done" if all of it is transcribed, else "none"). */
@@ -21,6 +22,8 @@ export interface Stretch {
   reached: number | null;
   error: string | null;
   model: string | null;
+  /** Its audio is here (its own section or the VOD's whole audio), and so its waveform. */
+  audio: boolean;
 }
 
 export interface Vod {
@@ -42,7 +45,7 @@ export interface Vod {
   source_path: string | null;
   /** A video kept to play here, from a site without an embed (crates/core `Vod::media`). */
   media: boolean;
-  /** What plays here is audio alone (by its file type): no picture to show. */
+  /** What plays here is audio alone (by its file type, or with no picture in it): none to show. */
   audio_only: boolean;
   /** Its download, begun and not finished, has a part file here, which Show in folder shows as it is (crates/core `Vod::partial`). */
   partial: boolean;
@@ -52,6 +55,7 @@ export interface Vod {
   status: Status;
   /** 0..1 within the status, within the stretch the row shows. */
   progress: number;
+  /** Why the request shown failed; for one waiting to download, that its site couldn't be reached (crates/core `Stretch::error`). */
   error: string | null;
   /** The stretch the row shows (a request); null when there's none. */
   stretch: number | null;
@@ -115,11 +119,12 @@ export interface PlayerStatus {
   shown: number | null;
   /** The time stands for footage still to come (a VOD from a site, fetched as it plays). */
   waiting?: boolean;
+  /** The last seek's picture is still to come: `shown` is from before it. */
+  settling?: boolean;
   /** The frame rate at the frame shown, if known: frames are counted by it. */
   fps?: number | null;
 }
 
-/** What the app's own player says of what it opened: the frame rate at the start, if known, and the length. */
 /** A stretch of an edit as the app's own player plays it (player.rs `player_plan`). */
 export interface PlayerStretch {
   at: number;
@@ -129,6 +134,7 @@ export interface PlayerStretch {
   footage: boolean;
 }
 
+/** What the app's own player says of what it opened: the frame rate at the start, if known, and the length. */
 export interface PlayerOpened {
   fps: number | null;
   duration: number;
@@ -166,8 +172,10 @@ export interface Settings {
   /** Whether an MP4 clip dropped on DaVinci Resolve on Linux asks to switch to MOV (resolveDrop.svelte.ts). */
   suggest_mov_for_resolve: boolean;
   /** What's done with a VODscription found for a VOD just added or refreshed (offers.svelte.ts);
-   *  the app also writes the switch before it, `ask_to_use_vodscription`, to match. */
+   *  the app writes `ask_to_use_vodscription` to match. */
   use_vodscription: UseVodscription;
+  /** The switch before `use_vodscription`, on only while that's "ask": for older versions, which read only this. */
+  ask_to_use_vodscription: boolean;
 }
 
 /** Offered, used with no offer, or not offered (crates/core `settings::UseVodscription`). */
@@ -208,16 +216,21 @@ export interface GpuStatus {
   progress: DownloadProgress | null;
   worker: boolean;
   gpu: { name: string; total_mb: number; free_mb: number } | null;
+  /** What the smallest job needs free on the card: one with less in all never takes any. */
   min_free_mb: number;
-  /** Bytes the add-on downloads. */
+  /** A VOD is being transcribed with the card now, which takes most of what it had free. */
+  transcribing: boolean;
+  /** Bytes the add-on still downloads. */
   download_bytes: number;
+  /** Bytes of it already here, which an install doesn't download again: all of it once installed. */
+  downloaded_bytes: number;
 }
 
 export interface SearchHit {
   vod_id: number;
   /** What was said, or what chat wrote. */
   source: "speech" | "chat";
-  /** The segment's or chat message's id; unique within its source. */
+  /** The chat message's id, or the match's first line's: two matches can begin in one line (results.ts). */
   id: number;
   /** Where the match starts: its first matched word (chat: when it was sent). */
   time: number;
@@ -332,10 +345,10 @@ export type ClipStatus = "waiting" | "cutting" | "ready" | "error";
  *  being made, one at a time, or a removed VOD being erased, beside them,
  *  or a file dropped on the window being received. */
 export interface Job {
-  kind: "clip" | "edit" | "erase" | "receive";
-  /** The clip's or edit's id; the VOD's, for an erasure; the file's own, for one received. */
+  kind: "clip" | "edit" | "erase" | "receive" | "addon";
+  /** The clip's or edit's id; the VOD's, for an erasure; the file's own, for one received; 0 for the GPU add-on. */
   id: number;
-  /** The clip's or edit's title; the VOD's, for an erasure; the file's name. */
+  /** The clip's or edit's title; the VOD's, for an erasure; the file's name; "GPU add-on". */
   label: string;
   /** Begun: the one each queue is at. */
   running: boolean;
@@ -345,8 +358,10 @@ export interface Job {
 
 /** What the page hears of a file dropped with no path (receive.rs `Received`):
  *  VOD `vod` to open, the first of its drop added; or `name` (unknown when
- *  its app gave nothing) not received, and why, in a sentence. */
-export type Received = { kind: "open"; vod: number } | { kind: "failed"; name: string | null; why: string };
+ *  its app gave nothing) not received, and why, in a sentence; or `name`
+ *  received, though its end may be missing. */
+export type Received =
+  { kind: "open"; vod: number } | { kind: "failed"; name: string | null; why: string } | { kind: "cut"; name: string };
 
 /** How the system's drag of files out of the window ended (clips.rs `DragEnded`):
  *  whether they went to another app; if they never came, why; and whether
@@ -389,8 +404,8 @@ export interface Clip {
   revision: number;
   /** The clip bar it's on: a VOD's, or an edit's. */
   bar?: Doc | null;
-  /** How long it plays (on an edit's clip bar it may hold several pieces;
-   *  `start`..`end` are its first one's). */
+  /** How long it plays: all its pieces, of which `start`..`end` are the
+   *  first one's. */
   length?: number;
   /** What its file was made with; null if it isn't made, or was made
    *  before this was recorded (crates/core `Clip::encoding`). */
@@ -423,12 +438,25 @@ export interface Edit {
   vod_ids: number[];
   /** A clip on a clip bar opened in the editor: whose bar it's on, a VOD's or an edit's; null for an edit. */
   snippet_of: Doc | null;
-  /** What it plays of each VOD, in order: its pieces less what's struck. */
+  /** What it plays of each VOD, in order: its pieces. */
   ranges: { vod_id: number; start: number; end: number }[];
 }
 
-/** A piece of an edit: `start`..`end` of its VOD, less what's `struck`; its
- *  own, copied from a clip or the timeline (crates/core `edits::EditPiece`). */
+/** What removing VODs and deleting edits, together, takes and leaves (crates/core `sources::Removal`). */
+export interface Removal {
+  /** Each VOD going: whether its video is the copy another app gave VODscribe, and what stays that uses it
+   *  (an edit; or else a VOD, by a clip in its clip bar). */
+  vods: { id: number; received: boolean; users: { title: string; edit: boolean }[] }[];
+  /** How many clips are in the clip bars of the edits going. */
+  clips: number;
+  /** Whether a file of those edits or clips was dragged out, or shown in its folder: it stays. */
+  handed_out: boolean;
+  /** The titles of the VODs removed before that only what's going uses: what was kept of them is erased. */
+  kept: string[];
+}
+
+/** A piece of an edit: `start`..`end` of its VOD; its own, copied from a clip
+ *  or the timeline (crates/core `edits::EditPiece`). */
 export interface EditPiece {
   id: number;
   edit_id: number;
@@ -436,7 +464,6 @@ export interface EditPiece {
   start: number;
   end: number;
   title: string;
-  struck: [number, number][];
   vod_title: string;
   /** Its video is gone for good (deleted outside VODscribe): it plays and renders as black and silence. */
   hole: boolean;
@@ -573,8 +600,8 @@ export type ChatPart = { type: "text"; text: string } | { type: "emote"; name: s
 export interface ChatOverview {
   count: number;
   histogram: number[];
-  /** The subs, gifts and tips. */
-  events: ChatLine[];
+  /** The subs, gifts and tips; null when they weren't asked for (`events` false). */
+  events: ChatLine[] | null;
 }
 
 /** A stretch of chat: its first messages and how many it has (crates/core `db::ChatWindow`). */
@@ -628,6 +655,8 @@ export interface ChatLine {
   amount: number | null;
   /** Its VOD's site, in a list mixing VODs' (an edit's chat). */
   platform?: string;
+  /** Its VOD, in such a list. */
+  vod_id?: number;
 }
 
 /** A document with an undo history (crates' history.rs): an edit, or a VOD's marks and clip bar. */
@@ -656,30 +685,123 @@ export interface Fetched {
   error: string | null;
 }
 
+/** Why the app isn't running on its library (recovery.rs `LibraryProblem`). */
+export interface LibraryProblem {
+  error: string;
+  /** Its file can't be read; the disk is full; another program is using it; or something else, the library being well. */
+  wrong: "library" | "full" | "busy" | "other";
+}
+
+/** A library marked for a newer version (crates/core `newer::Refused`), with the copy of it from before that version
+ *  upgraded it, by its name in the same folder, if there's one. */
+export interface NewerLibrary {
+  copy: string | null;
+}
+
 /** A typed search's error when a newer one typed came first (vods.rs `OVERTAKEN`): its answer isn't wanted. */
 export const OVERTAKEN = "overtaken by a newer search";
 
+/** Files that stay when all VODscribe's data is deleted, in one place for one reason (crates/core erase.rs `Staying`). */
+export interface EraseStaying {
+  /** The file or link itself where it's one, else the folder they're in. */
+  path: string;
+  files: number;
+  bytes: number;
+  /**
+   * Other apps may use it; 0.7.1's clips; of a library set aside; a copy of the library VODscribe may not have made;
+   * a link; a video added from this computer; a folder that can't be looked in; not known to be VODscribe's.
+   */
+  why: "given" | "old" | "aside" | "copy" | "link" | "added" | "unreadable" | "other";
+}
+
+/** How deleting all VODscribe's data went (crates/core erase.rs `Outcome`). */
+export interface EraseOutcome {
+  /** Whether it's gone, but for what follows. */
+  deleted: boolean;
+  /** Whether any of it is. */
+  begun: boolean;
+  /** Why it isn't. */
+  note: string | null;
+  /** What couldn't be deleted. */
+  left: { path: string; error: string }[];
+  stays: EraseStaying[];
+  /** Whether what the sites' players keep couldn't be. */
+  web: boolean;
+}
+
+/** How many VODs have their video after Delete all downloaded videos, or will (src-tauri videos.rs `Left`). */
+export interface VideosLeft {
+  /** Kept, as their transcription is still stopping. */
+  stopping: number;
+  /** Being transcribed, or waiting to be, which downloads their video. */
+  coming: number;
+  /** Kept, as what edits use of them couldn't be. */
+  unkept: number;
+}
+
+/** What deleting all VODscribe's data would delete, in bytes and counts (crates/core erase.rs `Listing`). */
+export interface EraseListing {
+  /** What has to be seen to first, a line each: nothing can be deleted while there's any. */
+  blocked: string[];
+  vods: number;
+  clips: number;
+  edits: number;
+  /** Its file, pictures and the rest that goes with it. */
+  library: number;
+  /** Downloaded, or received from other apps' drops. */
+  videos: number;
+  /** The files made of clips and edits. */
+  made: number;
+  tools: number;
+  /** Libraries set aside, as they wouldn't open. */
+  aside: number;
+  aside_bytes: number;
+  total: number;
+  /** Videos added from this computer, which stay. */
+  added: number;
+  /** Clips' and edits' files that stay, as other apps may use them. */
+  given: number;
+  given_bytes: number;
+  /** Whether 0.7.1 or before made clips in the Videos folder, which stay. */
+  old_clips: boolean;
+  /** What else stays in the app's folders. */
+  others: EraseStaying[];
+}
+
+/** The app's commands. Each that's a step of undo, and undo and redo
+ *  themselves, goes `inOrder` (writes.ts): the app does them in the order asked for. */
 export const api = {
-  /** Why the library didn't open when the app started (recovery.rs); null if it did. */
-  libraryProblem: () => invoke<string | null>("library_problem"),
+  /** Why the app isn't running on its library since it started (recovery.rs); null if it is. */
+  libraryProblem: () => invoke<LibraryProblem | null>("library_problem"),
   /** Sets the library that won't open aside, so a new one is made on restart; returns its new name. */
   setLibraryAside: () => invoke<string>("set_library_aside"),
+  /** The library being marked for a newer version, and so not opened (recovery.rs); null if it isn't. */
+  newerLibrary: () => invoke<NewerLibrary | null>("newer_library"),
   /** Shows the library's file in the file manager. */
   showLibrary: () => invoke<void>("show_library"),
   setupStatus: () => invoke<SetupStatus>("setup_status"),
   runSetup: () => invoke<void>("run_setup"),
   /** Stops setup's downloads; tools and model files that finished stay. `setupDone` then fires with null. */
   cancelSetup: () => invoke<void>("cancel_setup"),
-  /** False for a copy that wasn't installed from a package, which has no update to fetch. */
+  /** False for a copy with no update to fetch: not installed from a package, or updated from elsewhere (`updatesFrom`). */
   selfUpdatable: () => invoke<boolean>("self_updatable"),
+  /** Where this copy's updates come from, such as "the AUR", if its package turned the app's own off; else null. */
+  updatesFrom: () => invoke<string | null>("updates_from"),
   dataDir: () => invoke<string>("data_dir"),
   openDataDir: () => invoke<void>("open_data_dir"),
+  /** The folder the clips and videos are in, where it isn't `dataDir`'s (Windows); else null. */
+  filesDir: () => invoke<string | null>("files_dir"),
+  openFilesDir: () => invoke<void>("open_files_dir"),
   /** Quits the app, as closing its window does. */
   quit: () => invoke<void>("quit_app"),
+  /** The work that couldn't start with the app, as the library couldn't be read in full; told once it's up. */
+  notStarted: () => invoke<string[]>("not_started"),
   /** Adds a link; `ticket` lets cancelAdd stop it while it's looked up. */
   addVod: (url: string, ticket?: number) => invoke<{ vod: Vod; created: boolean }>("add_vod", { url, ticket }),
   cancelAdd: (ticket: number) => invoke<void>("cancel_add", { ticket }),
-  addFiles: (paths: string[]) => invoke<{ vods: Vod[]; errors: string[] }>("add_files", { paths }),
+  /** Adds files on this computer; `ticket` lets cancelAdd stop it while one is read. */
+  addFiles: (paths: string[], ticket?: number) =>
+    invoke<{ vods: Vod[]; errors: string[] }>("add_files", { paths, ticket }),
   /** The file extensions VODscribe accepts, for the file picker. */
   mediaExtensions: () => invoke<string[]>("media_extensions"),
   showFile: (id: number) => invoke<void>("show_file", { id }),
@@ -688,21 +810,25 @@ export const api = {
   /** Loudness, ten levels a second (crates/core `peaks`); empty if unknown. */
   peaks: (id: number) => invoke<ArrayBuffer>("peaks", { id }).then((b) => new Uint8Array(b)),
   frameRate: (id: number) => invoke<number | null>("frame_rate", { id }),
-  captions: (vodId: number) => keptRead(vodId, "captions", () => invoke<Cue[]>("captions", { vodId })),
-  /** Edit (any clip) `id`'s captions, on its timeline. */
-  editCaptions: (id: number) => invoke<Cue[]>("edit_captions", { id }),
+  /** VOD `vodId`'s captions; without `all`, the first at most: whether it has any. */
+  captions: (vodId: number, all: boolean) =>
+    keptRead(vodId, all ? "captions" : "first captions", () => invoke<Cue[]>("captions", { vodId, all })),
+  /** Edit (any clip) `id`'s captions, on its timeline; without `all`, the first at most. */
+  editCaptions: (id: number, all: boolean) => invoke<Cue[]>("edit_captions", { id, all }),
   /** Edit (any clip) `id`'s transcript, on its timeline: only what plays. */
   editLines: (id: number) => invoke<Line[]>("edit_lines", { id }),
   /** Takes `from`..`to` (seconds of its timeline) out of edit `id`, as one change. */
-  removeStretch: (id: number, from: number, to: number) => invoke<EditView>("remove_stretch", { id, from, to }),
+  removeStretch: (id: number, from: number, to: number) =>
+    inOrder(() => invoke<EditView>("remove_stretch", { id, from, to })),
   listClips: (vodId: number) => invoke<Clip[]>("list_clips", { vodId }),
   /** The clips on edit `id`'s clip bar. */
   editClips: (id: number) => invoke<Clip[]>("edit_clips", { id }),
   /** Makes `from`..`to` seconds of edit `editId`'s timeline a clip. */
   addEditClip: (editId: number, from: number, to: number, shown = true) =>
-    invoke<Clip>("add_edit_clip", { editId, from, to, shown }),
+    inOrder(() => invoke<Clip>("add_edit_clip", { editId, from, to, shown })),
   /** Makes each of `ranges` of edit `editId`'s timeline a clip, in order, as one change. */
-  addEditClips: (editId: number, ranges: [number, number][]) => invoke<Clip[]>("add_edit_clips", { editId, ranges }),
+  addEditClips: (editId: number, ranges: [number, number][]) =>
+    inOrder(() => invoke<Clip[]>("add_edit_clips", { editId, ranges })),
   listMarks: (vodId: number) => keptRead(vodId, "marks", () => invoke<Mark[]>("list_marks", { vodId })),
   /** Asks the file host again whether a VOD's annotations are published; `asked` is false when nothing was:
    *  the VOD can't have any (`can_have`: only Twitch's, YouTube's and Kick's can), or Settings turned asking off. */
@@ -731,16 +857,16 @@ export const api = {
   editMarks: (id: number) => invoke<Mark[]>("edit_marks", { id }),
   /** A mark (a cut, chapter or highlight) in edit `editId` at `time` seconds of its timeline. */
   addEditMark: (editId: number, time: number, kind: MarkKind = "cut", text: string | null = null) =>
-    invoke<Mark>("add_edit_mark", { editId, time, kind, text }),
+    inOrder(() => invoke<Mark>("add_edit_mark", { editId, time, kind, text })),
   addMark: (vodId: number, time: number, kind: MarkKind = "cut", text: string | null = null) =>
-    marking(invoke<Mark>("add_mark", { vodId, time, kind, text })),
-  setMarkText: (id: number, text: string | null) => marking(invoke<void>("set_mark_text", { id, text })),
+    inOrder(() => marking(invoke<Mark>("add_mark", { vodId, time, kind, text }))),
+  setMarkText: (id: number, text: string | null) => inOrder(() => marking(invoke<void>("set_mark_text", { id, text }))),
   /** The view open (an edit or a VOD's), for the history: what changes are made from. */
   setView: (view: Doc | null) => invoke<void>("set_view", { view }),
   /** Undoes the newest change in `view`'s history (or one made from it); null if there's none. */
-  undo: (view: Doc) => marking(invoke<Undone | null>("undo", { view })),
+  undo: (view: Doc) => inOrder(() => marking(invoke<Undone | null>("undo", { view }))),
   /** Redoes what was undone last in `view`'s history. */
-  redo: (view: Doc) => marking(invoke<Undone | null>("redo", { view })),
+  redo: (view: Doc) => inOrder(() => marking(invoke<Undone | null>("redo", { view }))),
   /** Whether the app's own player can play here (a native screen in the window). */
   playerAvailable: () => invoke<boolean>("player_available"),
   /** Opens VOD `id`'s file in the app's own player at `at` seconds, playing if `play`. */
@@ -749,6 +875,8 @@ export const api = {
   playerOpenEdit: (id: number, at: number, play: boolean) => invoke<PlayerOpened>("player_open_edit", { id, at, play }),
   /** Edit `id`'s stretches as its pieces and footage are now; the player open for it plays them from here on. */
   playerPlan: (id: number) => invoke<PlayerStretch[]>("player_plan", { id }),
+  /** Asks again for what couldn't be downloaded of the footage of edit `id`, open already. */
+  retryFootage: (id: number) => invoke<void>("retry_footage", { id }),
   playerClose: () => invoke<void>("player_close"),
   /** How many bytes the video fetched from sites for clips and edits takes (mostly what edits keep). */
   footageBytes: () => invoke<number>("footage_bytes"),
@@ -761,7 +889,6 @@ export const api = {
   /** Plays `speed` times as fast, the sound at the same pitch. */
   playerSetSpeed: (speed: number) => invoke<PlayerStatus>("player_set_speed", { speed }),
   playerSetVolume: (volume: number) => invoke<void>("player_set_volume", { volume }),
-  /** Where the page's player box is (Screen.svelte); none when no player is open. */
   /** What's drawn over the screen's picture (screenOverlay.ts): RGBA pixels as a canvas gives
    *  them, `size` of them, shown in `rect` (CSS pixels in the player box); none takes it away. */
   setScreenOverlay: (
@@ -776,34 +903,36 @@ export const api = {
           headers: { overlay: JSON.stringify({ rect: overlay.rect, size: overlay.size }) },
         })
       : invoke<void>("set_screen_overlay", new Uint8Array(0)),
-  /** The page's size goes with the box: one measured at a size the
-   *  window's view no longer has is left out (present_linux.rs). */
+  /** Where the page's player box is (Screen.svelte); none when no player is
+   *  open. The page's own size and pixels go with it (`pageView`). Answers
+   *  whether the picture can show there; if not, the page draws it. */
   setScreen: (rect: { x: number; y: number; width: number; height: number } | null, under = false) =>
-    invoke<void>("set_screen", { rect, under, view: [innerWidth, innerHeight] }),
+    invoke<boolean>("set_screen", { rect, under, view: pageView() }),
   /** Whether the picture can go under the page here (not under X11). */
   screenUnder: () => invoke<boolean>("screen_under"),
   listEdits: () => invoke<Edit[]>("list_edits"),
   createEdit: () => invoke<Edit>("create_edit"),
   getEdit: (id: number) => invoke<EditView>("get_edit", { id }),
-  renameEdit: (id: number, title: string) => invoke<EditView>("rename_edit", { id, title }),
+  renameEdit: (id: number, title: string) => inOrder(() => invoke<EditView>("rename_edit", { id, title })),
   deleteEdit: (id: number) => invoke<void>("delete_edit", { id }),
   /** Puts a copy of clip `clipId`'s stretch in edit `editId`. */
   addToEdit: (editId: number, clipId: number, index?: number) =>
-    invoke<EditView>("add_to_edit", { editId, clipId, index }),
-  /** Puts `start`..`end` of VOD `vodId` in edit `editId`, named `title` (else for what's said). */
+    inOrder(() => invoke<EditView>("add_to_edit", { editId, clipId, index })),
   /** Copies `items` (what's selected or picked) as they are now, for Ctrl+V; what to say and write of each. */
   copyItems: (items: Put[]) => invoke<CopiedSaid[]>("copy_items", { items }),
   /** What was written to the system's clipboard for the last copy: a paste goes ahead while it holds it. */
   copiedText: (text: string) => invoke<void>("copied_text", { text }),
-  /** Pastes the last copy into `target`: on its clip bar if `bar`, else in its timeline at `at` seconds (in place of
-   *  `replace`); null if nothing was pasted (nothing copied, or `text`, what the system's clipboard holds, isn't the copy's). */
+  /** Pastes the last copy into `target`: on its clip bar if `bar` (after its clip `after`, else last), else in its
+   *  timeline at `at` seconds; null if nothing was pasted (nothing copied, or `text`, what the system's clipboard
+   *  holds, isn't the copy's). */
   pasteItems: (target: Doc, bar: boolean, at: number | null, after: number | null, text: string) =>
-    invoke<Pasted | null>("paste_items", { target, bar, at, after, text }),
+    inOrder(() => invoke<Pasted | null>("paste_items", { target, bar, at, after, text })),
   /** Puts `items` (several picked) in edit `editId`, in order, as one change: on its clip bar if `bar`, else on its timeline at `index` (or last). */
   putInEdit: (editId: number, items: Put[], bar: boolean, index?: number) =>
-    invoke<EditView>("put_in_edit", { editId, items, bar, index }),
+    inOrder(() => invoke<EditView>("put_in_edit", { editId, items, bar, index })),
+  /** Puts `start`..`end` of VOD `vodId` in edit `editId`, named `title` (else for what's said). */
   addRangeToEdit: (editId: number, vodId: number, start: number, end: number, title?: string, index?: number) =>
-    invoke<EditView>("add_range_to_edit", { editId, vodId, start, end, title, index }),
+    inOrder(() => invoke<EditView>("add_range_to_edit", { editId, vodId, start, end, title, index })),
   /** Edit `id`'s picture (its first frame, or its VOD's thumbnail); empty if none. */
   editThumb: (id: number) => invoke<ArrayBuffer>("edit_thumb", { id }).then((b) => new Uint8Array(b)),
   /** VOD `vodId`'s frame at `at` seconds, a JPEG `width` wide, from its footage here; empty if none of that moment is. */
@@ -817,20 +946,22 @@ export const api = {
       if (b.byteLength < 8) return null;
       return { time: new DataView(b, 0, 8).getFloat64(0, true), jpeg: new Uint8Array(b, 8) };
     }),
-  movePiece: (id: number, index: number) => invoke<EditView>("move_piece", { id, index }),
-  trimPiece: (id: number, start: number, end: number) => invoke<EditView>("trim_piece", { id, start, end }),
-  removePiece: (id: number) => invoke<EditView>("remove_piece", { id }),
+  movePiece: (id: number, index: number) => inOrder(() => invoke<EditView>("move_piece", { id, index })),
+  /** `held`: by a key held down since the trim before, one step of undo with it. */
+  trimPiece: (id: number, start: number, end: number, held = false) =>
+    inOrder(() => invoke<EditView>("trim_piece", { id, start, end, held })),
+  removePiece: (id: number) => inOrder(() => invoke<EditView>("remove_piece", { id })),
   /** Takes `pieces`, `stretches` (of its timeline) and clips `clips` of its clip bar out of edit
    *  `id`, as one change; with `cut` (Ctrl+X, copied just before), the clips are held for its pastes. */
   removeFromEdit: (id: number, pieces: number[], stretches: [number, number][], clips: number[], cut = false) =>
-    invoke<EditView>("remove_from_edit", { id, pieces, stretches, clips, cut }),
+    inOrder(() => invoke<EditView>("remove_from_edit", { id, pieces, stretches, clips, cut })),
   renderEdit: (id: number) => invoke<void>("render_edit_now", { id }),
   stopRender: (id: number) => invoke<void>("stop_render", { id }),
   /** The jobs as they are now (then the `jobs` news). */
   listJobs: () => invoke<Job[]>("list_jobs"),
   /** Puts the clips and edits waiting in the order of `ids`. */
   reorderJobs: (ids: number[]) => invoke<void>("reorder_jobs", { ids }),
-  /** Takes a job out of the list, or stops it: a clip shows it was canceled, an edit as not rendered; an
+  /** Takes a job out of the list, or stops it: a clip shows it was canceled, an edit is as it was before; an
    *  erasure goes on at the next start. */
   cancelJob: (kind: Job["kind"], id: number) => invoke<void>("cancel_job", { kind, id }),
   showEdit: (id: number) => invoke<void>("show_edit", { id }),
@@ -838,31 +969,36 @@ export const api = {
   /** Starts dragging edit `id`'s video out of the window; `drag`, the page's
    *  number for the drag, comes back with its end (`DragEnded`). */
   dragEdit: (id: number, drag: number) => invoke<boolean>("drag_edit", { id, drag }),
-  moveMark: (id: number, time: number) => marking(invoke<void>("move_mark", { id, time })),
-  deleteMark: (id: number) => marking(invoke<void>("delete_mark", { id })),
+  /** `held`: by a key held down since the move before, one step of undo with it. */
+  moveMark: (id: number, time: number, held = false) =>
+    inOrder(() => marking(invoke<void>("move_mark", { id, time, held }))),
+  deleteMark: (id: number) => inOrder(() => marking(invoke<void>("delete_mark", { id }))),
   /** Takes away a mark just added, as if never made (not undoable, nor its adding). */
-  cancelMark: (id: number) => marking(invoke<void>("cancel_mark", { id })),
+  cancelMark: (id: number) => inOrder(() => marking(invoke<void>("cancel_mark", { id }))),
   addClip: (vodId: number, start: number, end: number, shown = true) =>
-    invoke<Clip>("add_clip", { vodId, start, end, shown }),
+    inOrder(() => invoke<Clip>("add_clip", { vodId, start, end, shown })),
   /** A clip of a stretch dragged from a VOD (the one shown, or a piece of an
    *  edit): one made already only if it plays just that stretch (app clips.rs
    *  `add_piece_clip`). */
   addPieceClip: (vodId: number, start: number, end: number, shown = true) =>
-    invoke<Clip>("add_piece_clip", { vodId, start, end, shown }),
+    inOrder(() => invoke<Clip>("add_piece_clip", { vodId, start, end, shown })),
   /** `addClips` of stretches dragged from VOD `vodId` onto its clip bar, each as `addPieceClip` makes one. */
-  addPieceClips: (vodId: number, ranges: [number, number][]) => invoke<Clip[]>("add_piece_clips", { vodId, ranges }),
+  addPieceClips: (vodId: number, ranges: [number, number][]) =>
+    inOrder(() => invoke<Clip[]>("add_piece_clips", { vodId, ranges })),
   /** Makes each of `ranges` of VOD `vodId` a clip in its clip bar, in order, as one change. */
-  addClips: (vodId: number, ranges: [number, number][]) => invoke<Clip[]>("add_clips", { vodId, ranges }),
+  addClips: (vodId: number, ranges: [number, number][]) =>
+    inOrder(() => invoke<Clip[]>("add_clips", { vodId, ranges })),
   /** Puts clip `id` (one only dragged out) in the clip bar. */
-  keepClip: (id: number) => invoke<Clip>("keep_clip", { id }),
-  setClipRange: (id: number, start: number, end: number) => invoke<Clip>("set_clip_range", { id, start, end }),
-  renameClip: (id: number, title: string) => invoke<Clip>("rename_clip", { id, title }),
-  deleteClip: (id: number) => invoke<void>("delete_clip", { id }),
+  keepClip: (id: number) => inOrder(() => invoke<Clip>("keep_clip", { id })),
+  setClipRange: (id: number, start: number, end: number) =>
+    inOrder(() => invoke<Clip>("set_clip_range", { id, start, end })),
+  renameClip: (id: number, title: string) => inOrder(() => invoke<Clip>("rename_clip", { id, title })),
+  deleteClip: (id: number) => inOrder(() => invoke<void>("delete_clip", { id })),
   /** Deletes clips `ids`, as one change in each clip bar's history. */
-  deleteClips: (ids: number[]) => invoke<void>("delete_clips", { ids }),
+  deleteClips: (ids: number[]) => inOrder(() => invoke<void>("delete_clips", { ids })),
   /** Ctrl+X's taking off of clips `ids`, copied just before: as `deleteClips`, but each one made
    *  is held, with its file, for the cut's pastes until the next copy or cut, or quit. */
-  cutClips: (ids: number[]) => invoke<void>("cut_clips", { ids }),
+  cutClips: (ids: number[]) => inOrder(() => invoke<void>("cut_clips", { ids })),
   /** Takes clips whose file was deleted outside the app off `doc`'s clip bar (`clip-removed` for each). */
   forgetGoneClips: (doc: Doc) =>
     invoke<void>("forget_gone_clips", doc.kind === "vod" ? { vodId: doc.id } : { editId: doc.id }),
@@ -902,12 +1038,14 @@ export const api = {
   stopVideo: (id: number) => invoke<void>("stop_video", { id }),
   /** VODs whose video is downloading or waiting to. */
   videoDownloads: () => invoke<number[]>("video_downloads"),
-  /** Deletes every downloaded video; returns how many were kept, still needed to transcribe. */
-  deleteAllVideos: () => invoke<number>("delete_all_videos"),
+  /** Deletes every downloaded video, first keeping what edits use of each, but for those it says are left. */
+  deleteAllVideos: () => invoke<VideosLeft>("delete_all_videos"),
   openVideosDir: () => invoke<void>("open_videos_dir"),
   listVods: () => invoke<Vod[]>("list_vods"),
   libraryOrder: () => invoke<LibraryItem[]>("library_order"),
   reorderLibrary: (items: LibraryItem[]) => invoke<void>("reorder_library", { items }),
+  /** What removing VODs `vods` and deleting edits `edits`, together, takes and leaves. */
+  removal: (vods: number[], edits: number[]) => invoke<Removal>("removal", { vods, edits }),
   /** Takes a VOD out of the library; with `deleteVideo`, erases it now, first keeping the stretches edits
    *  use, or not (`anyway`: those pieces become holes). If they can't be kept, nothing is removed and
    *  the answer is why; otherwise null. */
@@ -944,11 +1082,11 @@ export const api = {
    *  events; `events: false` leaves those out (`events` is then null). */
   chatOverview: (vodId: number, duration: number, bins: number, events = true) =>
     keptRead(vodId, `chat overview ${duration} ${bins} ${events}`, () =>
-      invoke<ChatOverview & { events: ChatLine[] | null }>("chat_overview", { vodId, duration, bins, events }),
+      invoke<ChatOverview>("chat_overview", { vodId, duration, bins, events }),
     ),
   /** Edit `id`'s chat as a whole, on its timeline, as `chatOverview` gives a VOD's. */
   editChatOverview: (id: number, duration: number, bins: number, events = true) =>
-    invoke<ChatOverview & { events: ChatLine[] | null }>("edit_chat_overview", { id, duration, bins, events }),
+    invoke<ChatOverview>("edit_chat_overview", { id, duration, bins, events }),
   /** For each stretch of edit `id`'s timeline, its first `cap` messages and how many. */
   editChatWindows: (id: number, ranges: [number, number][], cap: number) =>
     invoke<ChatWindow[]>("edit_chat_windows", { id, ranges, cap }),
@@ -966,6 +1104,8 @@ export const api = {
   /** `providers`: the ids turned on, in priority order. */
   chatWordEmotes: (vodId: number, providers: string[]) => invoke<WordEmote[]>("chat_word_emotes", { vodId, providers }),
   getTimeline: () => invoke<TimelineSettings>("get_timeline"),
+  /** The name of the layers' file set aside since this was last asked, as it couldn't be read; told once. */
+  layersSetAside: () => invoke<string | null>("layers_set_aside"),
   setTimeline: (timeline: TimelineSettings) => invoke<void>("set_timeline", { timeline }),
   /** For each list of terms, the [id, time] of the VOD's chat messages with any of them as a whole word or phrase. */
   chatMatches: (vodId: number, terms: string[][]) => invoke<[number, number][][]>("chat_matches", { vodId, terms }),
@@ -978,6 +1118,8 @@ export const api = {
   /** The clip codecs the ffmpeg in use can't make (Settings › Encoding greys them out), and whether it's VODscribe's own. */
   missingClipCodecs: () => invoke<FfmpegCodecs>("missing_clip_codecs"),
   resetSettings: () => invoke<Settings>("reset_settings"),
+  /** The name of the settings file set aside since this was last asked, as it couldn't be read; told once. */
+  settingsSetAside: () => invoke<string | null>("settings_set_aside"),
   gpuStatus: () => invoke<GpuStatus>("gpu_status"),
   installGpuPack: () => invoke<void>("install_gpu_pack"),
   /** Stops the GPU add-on's download (its pack starts over next time); `gpuDone` then fires with null. */
@@ -987,10 +1129,27 @@ export const api = {
   /** Bytes of the videos kept from sites without embeds. */
   mediaSize: () => invoke<number>("media_size"),
   setPlayable: (playable: Playable) => invoke<void>("set_playable", { playable }),
-  /** Deletes the video kept for VOD `id`, keeping its transcript. */
-  deleteVideo: (id: number) => invoke<void>("delete_video", { id }),
+  /** Deletes the video kept for VOD `id`, keeping its transcript, and first what edits use of it, or not
+   *  (`anyway`). If that can't be kept, nothing is deleted and the answer is why; otherwise null. */
+  deleteVideo: (id: number, anyway = false) => invoke<string | null>("delete_video", { id, anyway }),
   clearCache: () => invoke<void>("clear_cache"),
+  /** What deleting all VODscribe's data would delete, and what would stay (erase.rs). */
+  eraseListing: () => invoke<EraseListing>("erase_listing"),
+  /** Deletes all VODscribe's data, `word` being what was typed to confirm: the app starts again as new. */
+  eraseEverything: (word: string) => invoke<void>("erase_everything", { word }),
+  /** How the deleting went that was done at a start, till it's been seen; null if there's nothing to say. */
+  eraseOutcome: () => invoke<EraseOutcome | null>("erase_outcome"),
+  /** Tries again what couldn't be deleted; how it went. */
+  eraseAgain: () => invoke<EraseOutcome | null>("erase_again"),
+  /** How it went has been read: it isn't said at the next start. */
+  eraseSeen: () => invoke<void>("erase_seen"),
+  /** Opens the folder of a path that eraseOutcome named. */
+  openErased: (path: string) => invoke<void>("open_erased", { path }),
 };
+
+/** The page as it is now, for the app to know what a box measured in it is on
+ *  the screen: its size, and how many of the screen's pixels each of its own is. */
+export const pageView = () => ({ width: innerWidth, height: innerHeight, ratio: devicePixelRatio });
 
 // Every subscriber through one listener a name, told in subscription order
 // (fanout.ts): the kept cache below subscribes first and lets go first.
@@ -1002,6 +1161,8 @@ const on = fanned<{ payload: any }>(listen as never) as <T>(
 export const events = {
   /** The app's own player's time and state, at every change and now and then while playing. */
   playerTime: (cb: (status: PlayerStatus) => void) => on<PlayerStatus>("player-time", (e) => cb(e.payload)),
+  /** The app can't draw the picture in the player's box any more: the page does (Screen.svelte). */
+  screenRefused: (cb: () => void) => on<null>("screen-refused", () => cb()),
   /** A document put back as it was by undo or redo, at the revision it's at now: what shows it reloads it. */
   restored: (cb: (doc: Doc & { revision: number }) => void) =>
     on<Doc & { revision: number }>("restored", (e) => cb(e.payload)),
@@ -1021,6 +1182,8 @@ export const events = {
   /** Which setup item ("yt-dlp", "ffmpeg", "model", "deno") and where its download is. */
   setupProgress: (cb: (item: string, progress: DownloadProgress) => void) =>
     on<DownloadProgress & { item: string }>("setup-progress", (e) => cb(e.payload.item, e.payload)),
+  /** How far VODscribe's own ffmpeg is (0..1), downloading for what needs it now; null once it's over. */
+  ffmpegProgress: (cb: (progress: number | null) => void) => on<number | null>("ffmpeg-progress", (e) => cb(e.payload)),
   setupDone: (cb: (error: string | null) => void) => on<string | null>("setup-done", (e) => cb(e.payload)),
   /** Where the GPU add-on's download is, counted across the pack and its model. */
   gpuProgress: (cb: (progress: DownloadProgress) => void) => on<DownloadProgress>("gpu-progress", (e) => cb(e.payload)),
@@ -1045,6 +1208,9 @@ export const events = {
   /** The system's drag of a clip's file (out of the window) is over, dropped or not: once
    *  its files went where it was dropped, or couldn't (`DragEnded`). */
   dragEnded: (cb: (ended: DragEnded) => void) => on<DragEnded>("drag-ended", (e) => cb(e.payload)),
+  /** Drag `drag` (the page's number for it) was let go on another app, which may be
+   *  minutes from having its files yet: the window takes other drops again. */
+  dragLetGo: (cb: (drag: number | null) => void) => on<number | null>("drag-let-go", (e) => cb(e.payload)),
   /** A clip's file being dragged out was let go on another app while `making`
    *  of the drag's clips were still being made (clips.rs `drag_clip`). */
   dragMaking: (cb: (made: DragMaking) => void) => on<DragMaking>("drag-making", (e) => cb(e.payload)),

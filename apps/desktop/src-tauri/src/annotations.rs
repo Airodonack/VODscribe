@@ -17,13 +17,12 @@ use vodscribe_core::db::Vod;
 use vodscribe_core::settings::Settings;
 
 use crate::AppHandle;
-use crate::history::Doc;
 use crate::{AppState, CmdResult, emit_vod, err};
 
 #[derive(Serialize)]
 pub(crate) struct Imported {
     vod: Vod,
-    /// Added to the library by the import.
+    /// New to the library by the import (`Db::import_annotations`).
     created: bool,
 }
 
@@ -41,7 +40,8 @@ pub(crate) async fn import_annotations_file(app: AppHandle, path: String) -> Cmd
 
 /// Imports `annotations` (see `import_annotations`); with `onto`, only while
 /// that VOD is still in the library, checked under the same lock as the
-/// import: one taken out while its file was on its way stays out.
+/// import: one taken out while its file was on its way stays out. Without,
+/// one removed is added back as by its link (`vods::add_with`).
 async fn import(
     app: AppHandle,
     annotations: annotations::Annotations,
@@ -52,27 +52,47 @@ async fn import(
     let brings_chat = chat.is_some();
     let (vod, created) = tauri::async_runtime::spawn_blocking(move || {
         let state = task_app.state::<AppState>();
+        let imported = match onto {
+            None => {
+                let source = &annotations.source;
+                crate::vods::add_with(&task_app, &source.platform, &source.id, |db| {
+                    db.import_annotations(&annotations, chat.as_deref())
+                })?
+            }
+            Some(id) => {
+                let db = state.db.lock().unwrap();
+                if !db.vod(id)?.is_some_and(|vod| vod.listed) {
+                    anyhow::bail!("That VOD is gone.");
+                }
+                db.import_annotations(&annotations, chat.as_deref())?
+            }
+        };
+        // A transcription that failed kept its audio for Retry, which the
+        // import took away. It's imported whether that goes or not.
         let db = state.db.lock().unwrap();
-        if let Some(id) = onto
-            && !db.vod(id)?.is_some_and(|vod| vod.listed)
-        {
-            anyhow::bail!("That VOD is gone.");
+        if let Err(e) = crate::worker::let_audio_go(&db, &state.paths, imported.0.id) {
+            eprintln!("VOD {}: the audio of its failed transcription stays: {e:#}", imported.0.id);
         }
-        db.import_annotations(&annotations, chat.as_deref())
+        Ok(imported)
     })
     .await
     .map_err(err)?
     .map_err(err)?;
     let state = app.state::<AppState>();
     // Undo there would put marks back from before the import, beside a
-    // transcript it doesn't bring back.
-    state.history.forget(Doc::Vod(vod.id));
+    // transcript it doesn't bring back; its clips are as they were.
+    state.history.forget_marks(vod.id);
     if brings_chat {
-        // A fetch of the site's chat under way would add to the one imported.
+        // A fetch of the site's chat under way has nothing left to do: it can't
+        // write over the one imported (`LibraryChat`).
         state.chat.stop(vod.id);
     } else if created && vod.chat == vodscribe_core::db::ChatStatus::Pending {
         // No chat came with it: fetched from the site, as for a VOD added by its link.
         state.chat.push(vod.id);
+    }
+    if created {
+        // And its picture, as for a VOD added by its link.
+        crate::thumbnails::ask(&app, vod.id);
     }
     emit_vod(&app, &state.db.lock().unwrap(), vod.id)?;
     // Whatever started the import (the offer, a file, a test), the page
@@ -89,7 +109,7 @@ pub(crate) async fn vod_annotations(app: AppHandle, vod_id: i64) -> CmdResult<Op
 
 /// Whether the user lets the app ask the file host about the VODs they add (Settings).
 fn may_ask(app: &AppHandle) -> bool {
-    Settings::load(&app.state::<AppState>().paths.settings()).ask_for_annotations
+    Settings::may_ask(&app.state::<AppState>().paths.settings())
 }
 
 /// Asks the file host whether `vod`'s annotations are published, keeps the
@@ -137,16 +157,16 @@ pub(crate) fn look_up_added(app: &AppHandle, vod: &Vod) {
         return;
     }
     let Some(asking) = Asking::claim(vod.id) else { return };
-    let (app, id) = (app.clone(), vod.id);
+    let (handle, id) = (app.clone(), vod.id);
     let (platform, platform_id) = (vod.info.platform.clone(), vod.info.platform_id.clone());
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let _asking = asking;
-        if !may_ask(&app) {
+        if !may_ask(&handle) {
             return;
         }
-        match look_up(&app, id, &platform, &platform_id) {
+        match look_up(&handle, id, &platform, &platform_id) {
             Ok(Found::Available { .. }) => {
-                crate::page::emit(&app, "annotations-found", id);
+                crate::page::emit(&handle, "annotations-found", id);
             }
             Ok(Found::None) => {}
             Err(e) => {
@@ -156,6 +176,11 @@ pub(crate) fn look_up_added(app: &AppHandle, vod: &Vod) {
             }
         }
     });
+    // A test's app waits for it before it ends.
+    #[cfg(test)]
+    crate::testkit::started(app, thread);
+    #[cfg(not(test))]
+    drop(thread);
 }
 
 /// For a VOD whose details were refreshed (`vods::refresh_details`): asks
@@ -170,18 +195,18 @@ pub(crate) fn look_up_refreshed(app: &AppHandle, vod: &Vod) {
         return;
     }
     let Some(asking) = Asking::claim(vod.id) else { return };
-    let (app, id) = (app.clone(), vod.id);
+    let (handle, id) = (app.clone(), vod.id);
     let (platform, platform_id) = (vod.info.platform.clone(), vod.info.platform_id.clone());
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let _asking = asking;
-        if !may_ask(&app) {
+        if !may_ask(&handle) {
             return;
         }
-        match look_up(&app, id, &platform, &platform_id) {
+        match look_up(&handle, id, &platform, &platform_id) {
             Ok(Found::Available { .. }) => {
-                let offer = app.state::<AppState>().db.lock().unwrap().annotations_offer(id);
+                let offer = handle.state::<AppState>().db.lock().unwrap().annotations_offer(id);
                 if offer.is_ok_and(|offer| !offer.up_to_date) {
-                    crate::page::emit(&app, "annotations-found", id);
+                    crate::page::emit(&handle, "annotations-found", id);
                 }
             }
             Ok(Found::None) => {}
@@ -192,6 +217,11 @@ pub(crate) fn look_up_refreshed(app: &AppHandle, vod: &Vod) {
             }
         }
     });
+    // A test's app waits for it before it ends.
+    #[cfg(test)]
+    crate::testkit::started(app, thread);
+    #[cfg(not(test))]
+    drop(thread);
 }
 
 #[derive(Serialize)]
@@ -276,7 +306,8 @@ pub(crate) async fn annotations_offer(app: AppHandle, vod_id: i64) -> CmdResult<
 /// Fetches VOD `vod_id`'s published annotations and imports them: its
 /// transcript and the marks the last import brought are replaced, the
 /// user's own marks stay. Taken out of the library while the file came, it
-/// stays out: nothing is imported.
+/// stays out: nothing is imported. Taken down from the file host since they
+/// were found, they're offered no more.
 #[tauri::command]
 pub(crate) async fn fetch_annotations(app: AppHandle, vod_id: i64) -> CmdResult<Imported> {
     let task_app = app.clone();
@@ -286,7 +317,15 @@ pub(crate) async fn fetch_annotations(app: AppHandle, vod_id: i64) -> CmdResult<
             let db = state.db.lock().unwrap();
             db.vod(vod_id)?.ok_or_else(|| anyhow::anyhow!("That VOD is gone."))?
         };
-        annotations::download(&vod.info.platform, &vod.info.platform_id)
+        let downloaded = annotations::download(&vod.info.platform, &vod.info.platform_id);
+        if downloaded.as_ref().is_err_and(|e| e.is::<annotations::Unpublished>()) {
+            // Taken down since it was found: its gift goes.
+            let state = task_app.state::<AppState>();
+            let db = state.db.lock().unwrap();
+            db.set_annotations_found(vod_id, &Found::None)?;
+            let _ = emit_vod(&task_app, &db, vod_id);
+        }
+        downloaded
     })
     .await
     .map_err(err)?
@@ -335,19 +374,4 @@ pub(crate) async fn streamer_index(app: AppHandle) -> CmdResult<Option<serde_jso
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One ask per VOD at a time: a second claim meanwhile gets none and
-    /// leaves the first's alone; once it ends, the next is claimed.
-    #[test]
-    fn one_ask_per_vod_at_a_time() {
-        let first = Asking::claim(-7).expect("the first claim");
-        assert!(Asking::claim(-7).is_none(), "a second claim while the first is held");
-        assert!(ASKING.lock().unwrap().contains(&-7), "the second claim left the first's");
-        let other = Asking::claim(-8).expect("another VOD's");
-        drop(first);
-        assert!(Asking::claim(-7).is_some(), "claimed again once the first ended");
-        drop(other);
-    }
-}
+mod tests;

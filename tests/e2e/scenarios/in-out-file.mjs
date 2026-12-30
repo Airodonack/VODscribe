@@ -7,7 +7,7 @@
 
 import path from "node:path";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
 import { minute } from "../lib/fixtures.mjs";
 import { clickThenIn } from "../lib/inOut.mjs";
 
@@ -22,7 +22,7 @@ export default {
       "the video in the library",
       async () => {
         const [vod] = await app.invoke("list_vods");
-        if (vod?.status === "error") throw new Error(vod.error);
+        if (vod?.status === "error") throw new Failed(vod.error);
         return vod?.duration && vod;
       },
       5 * MINUTE,

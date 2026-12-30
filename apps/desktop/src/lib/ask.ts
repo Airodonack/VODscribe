@@ -13,6 +13,11 @@ export function ask(message: string, ok: string, cancel = "Cancel"): Promise<boo
   });
 }
 
+/** Says `text`, with `ok` as its only button; done once it's closed, or if it fails to show. */
+export async function tell(text: string, ok: string): Promise<void> {
+  await message(text, { kind: "error", buttons: { ok } }).catch((e) => console.error("couldn't say", e));
+}
+
 /** Asks `text` with three buttons, `yes`, `no` and `cancel`: the label of `yes` or `no` if one was
  *  chosen, else null (`cancel`, Escape, or a dialog that fails to show). */
 export async function choose(text: string, yes: string, no: string, cancel: string): Promise<string | null> {

@@ -5,14 +5,19 @@
 //!   VODSCRIBE_SOUND_OFF='<command>' VODSCRIBE_SOUND_ON='<command>' \
 //!     cargo test -p vodscribe-player --test sound_loss -- --ignored --nocapture
 //!
-//! (Windows, as an administrator: Disable-PnpDevice / Enable-PnpDevice on the
-//! speakers' AudioEndpoint, through powershell.)
+//! (Windows, as an administrator, through powershell: Disable-PnpDevice /
+//! Enable-PnpDevice on the sound card, `Get-PnpDevice -Class MEDIA`. The
+//! speakers' AudioEndpoint alone isn't enough: a stream already open on it
+//! plays on.) `sound_device.rs` says the same of a stand-in, on every run.
+
+mod common;
 
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use common::TempDir;
 use vodscribe_player::clock::{Event, Player};
 
 fn shell(command: &str) {
@@ -24,17 +29,19 @@ fn shell(command: &str) {
     assert!(status.is_ok_and(|s| s.success()), "{command} failed");
 }
 
+/// The time goes on when the sound output goes away while playing (sound.rs:
+/// "With no output to be had ... there's no sound and the player keeps
+/// time by the computer's clock").
 #[test]
 #[ignore = "takes the sound output away: run by hand"]
 fn the_time_goes_on_when_the_sound_output_goes() {
     let off = std::env::var("VODSCRIBE_SOUND_OFF").expect("VODSCRIBE_SOUND_OFF: a command taking the output away");
     let on = std::env::var("VODSCRIBE_SOUND_ON").expect("VODSCRIBE_SOUND_ON: a command bringing it back");
-    let dir = std::env::temp_dir().join(format!("vodscribe-sound-loss-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("sound-loss");
     let file = dir.join("tone.mkv");
     let made = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=160x90:r=30:d=20"])
-        .args(["-f", "lavfi", "-i", "sine=f=440:d=20", "-c:v", "png", "-c:a", "pcm_s16le"])
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=160x90:r=30:d=40"])
+        .args(["-f", "lavfi", "-i", "sine=f=440:d=40", "-c:v", "png", "-c:a", "pcm_s16le"])
         .arg(&file)
         .status()
         .unwrap();
@@ -55,10 +62,18 @@ fn the_time_goes_on_when_the_sound_output_goes() {
     let took = Instant::now();
     std::thread::sleep(Duration::from_secs(4));
     let after = player.time();
+    let went = !player.has_sound();
     shell(&on);
     let moved = after - before;
     println!("{:.1} s later the time is {after:.2} s ({moved:.2} s on)", took.elapsed().as_secs_f64());
-    drop(player);
-    let _ = std::fs::remove_dir_all(&dir);
+    println!("{}", if went { "no output was left" } else { "it played on to an output" });
+    // One that's back is found while it plays, within a few seconds.
+    let back = Instant::now();
+    while !player.has_sound() && back.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let sound = player.has_sound();
+    println!("with it back: {}, after {:.1} s", if sound { "sound" } else { "none" }, back.elapsed().as_secs_f64());
     assert!(moved > 3.0, "the time stood when the sound output went: {moved:.2} s in 4 s");
+    assert!(sound, "the output that's back isn't played to");
 }

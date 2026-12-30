@@ -6,21 +6,48 @@
   Windows those are in two folders, the file in the roaming one and its
   videos and clips in the local one, so the page names both. If another app
   has one of its files open, nothing moves and the error says which, under
-  the buttons.
+  the buttons. When the library's file isn't what's wrong (`wrong`: the disk
+  is full, say), there's only trying again.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { relaunch } from "@tauri-apps/plugin-process";
-  import { api } from "./api";
+  import { api, type LibraryProblem } from "./api";
   import Icon from "./Icon.svelte";
   import Logo from "./Logo.svelte";
   import { SUPPORT } from "./links";
   import { os } from "./platform";
   import { theme } from "./theme.svelte";
 
-  let { error }: { error: string } = $props();
+  let { error, wrong }: LibraryProblem = $props();
+
+  /** What's wrong, and what to do before trying again. */
+  const SAYS = {
+    library: {
+      title: "Your library couldn't be opened",
+      lead: "VODscribe can't read the file that holds your VODs, transcripts, clips and edits.",
+      retry: "If something else had the file open, or the drive it's on was away, it may open now.",
+    },
+    full: {
+      title: "Your disk is full",
+      lead: "VODscribe needs some room on it to open your library.",
+      retry: "Free up some space first, then your library opens as it was.",
+    },
+    busy: {
+      title: "Your library is in use",
+      lead: "Another program is using the file that holds your VODs, transcripts, clips and edits.",
+      retry: "Close that program first, or wait until it's done.",
+    },
+    other: {
+      title: "Your library couldn't be opened",
+      lead: "Something VODscribe needs to open it isn't there or can't be used.",
+      retry: "If it's on a drive that was away, connect the drive first.",
+    },
+  };
+  let says = $derived(SAYS[wrong]);
+  let aside = $derived(wrong === "library");
 
   let busy = $state(false);
   let failed = $state<string | null>(null);
@@ -44,6 +71,12 @@
       busy = false;
     }
   }
+
+  /** Does what a button says, or says why it can't. */
+  const tried = (what: Promise<unknown>) => {
+    failed = null;
+    what.catch((e) => (failed = String(e)));
+  };
 </script>
 
 <div class="problem">
@@ -51,32 +84,32 @@
     <Logo size={26} tile />
     <span class="name">VODscribe</span>
   </div>
-  <h1>Your library couldn't be opened</h1>
-  <p class="muted lead">
-    VODscribe can't read the file that holds your VODs, transcripts, clips and edits. Nothing has been deleted.
-  </p>
+  <h1>{says.title}</h1>
+  <p class="muted lead">{says.lead} Nothing has been deleted.</p>
   <pre class="error">{error}</pre>
 
   <div class="choices">
     <div class="choice">
-      <button onclick={() => relaunch()} disabled={busy}>Try again</button>
-      <p class="muted">If something else had the file open, or the drive it's on was away, it may open now.</p>
+      <button class:primary={!aside} onclick={() => tried(relaunch())} disabled={busy}>Try again</button>
+      <p class="muted">{says.retry}</p>
     </div>
-    <div class="choice">
-      <button class="primary" onclick={startNew} disabled={busy}>Start a new library</button>
-      {#if os === "windows"}
-        <p class="muted">
-          Starts empty. The old library moves to folders named <code>library-broken-</code> with today's date, so it can
-          be recovered or sent with a bug report: its file to the one in <code>AppData\Roaming</code>, its videos and
-          clips to the one in <code>AppData\Local</code>.
-        </p>
-      {:else}
-        <p class="muted">
-          Starts empty. The old library moves to a folder beside it, named <code>library-broken-</code> with today's date,
-          its videos and clips with it, so it can be recovered or sent with a bug report.
-        </p>
-      {/if}
-    </div>
+    {#if aside}
+      <div class="choice">
+        <button class="primary" onclick={startNew} disabled={busy}>Start a new library</button>
+        {#if os === "windows"}
+          <p class="muted">
+            Starts empty. The old library moves to folders named <code>library-broken-</code> with the date, so it can
+            be recovered or sent with a bug report: its file to the one in <code>AppData\Roaming</code>, its videos and
+            clips to the one in <code>AppData\Local</code>.
+          </p>
+        {:else}
+          <p class="muted">
+            Starts empty. The old library moves to a folder beside it, named <code>library-broken-</code> with the date, its
+            videos and clips with it, so it can be recovered or sent with a bug report.
+          </p>
+        {/if}
+      </div>
+    {/if}
   </div>
 
   {#if failed}
@@ -84,8 +117,8 @@
   {/if}
 
   <div class="links">
-    <button class="link" onclick={() => api.showLibrary()}>Show the file</button>
-    <button class="link" onclick={() => openUrl(SUPPORT)}>Report the problem</button>
+    <button class="link" onclick={() => tried(api.showLibrary())}>Show the file</button>
+    <button class="link" onclick={() => tried(openUrl(SUPPORT))}>Report the problem</button>
   </div>
 </div>
 

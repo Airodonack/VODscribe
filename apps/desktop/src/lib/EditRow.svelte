@@ -6,7 +6,7 @@
 
   import { untrack } from "svelte";
   import { api, type Edit } from "./api";
-  import { removeEntries, showEditFile } from "./actions";
+  import { hasVideo, removeEntries, showEditFile, type RemoveAll } from "./actions";
   import { clips } from "./clips.svelte";
   import { edits } from "./edits.svelte";
   import Icon from "./Icon.svelte";
@@ -19,11 +19,14 @@
     reorderable,
     onopen,
     onkey,
+    removeAll,
   }: {
     edit: Edit;
     reorderable: boolean;
     onopen: () => void;
     onkey: (e: KeyboardEvent) => void;
+    /** Picked with others: Delete takes them all. */
+    removeAll?: RemoveAll;
   } = $props();
 
   const progress = $derived(edits.progress.get(edit.id));
@@ -63,7 +66,7 @@
   });
 
   /** Delete edit: asked as for several picked (actions.ts). */
-  const remove = () => void removeEntries([], [edit]);
+  const remove = () => (removeAll ? removeAll.run() : void removeEntries([], [edit]));
 </script>
 
 <button
@@ -81,23 +84,31 @@
     {#if edit.length}<span class="duration">{formatTime(edit.length)}</span>{/if}
   </span>
   <span class="text">
-    <span class="title">{edit.title}</span>
+    <!-- A clip carried over the row: the row's own words, on dropping it. -->
+    <span class="title" title={clips.carryingAny ? undefined : edit.title}>{edit.title}</span>
     <span class="meta muted" class:bad={edit.status === "error"}>
       <span class="kind">Edit</span><span class="sep">·</span>{meta}
     </span>
   </span>
   {#if edit.status === "cutting"}<Spinner size={12} />{/if}
 </button>
-<div class="actions">
-  {#if edit.status === "ready" && edit.file_path}
+<div class="actions" role="group" aria-label={edit.title}>
+  {#if hasVideo(edit)}
     <button
       class="row-act"
       onclick={() => showEditFile(edit)}
-      title="Show the rendered video in its folder"
+      title={edit.status === "ready"
+        ? "Show the rendered video in its folder"
+        : "Show the video from before in its folder"}
       aria-label="Show in folder"><Icon name="folder" size={15} /></button
     >
   {/if}
-  <button class="row-act" onclick={remove} title="Delete edit" aria-label="Delete edit">
+  <button
+    class="row-act"
+    onclick={remove}
+    title={removeAll?.label ?? "Delete edit"}
+    aria-label={removeAll?.label ?? "Delete edit"}
+  >
     <Icon name="trash" size={15} />
   </button>
 </div>

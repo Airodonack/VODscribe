@@ -123,7 +123,7 @@ impl Playable {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(self)?)?;
+        crate::fresh::write(&tmp, serde_json::to_vec(self)?)?;
         fs::rename(tmp, path)?;
         Ok(())
     }
@@ -134,14 +134,39 @@ impl Playable {
     /// site doesn't name (Rumble's say "unknown"; almost always H.264), MP4s
     /// first and never Ogg; else the smallest taller pair that plays here (a
     /// small channel's Twitch VOD has only its source, often 1080p); else
-    /// audio alone that plays here (podcasts, music); else whatever the site
-    /// has, which is still transcribed even if it can't be played.
+    /// the same of video whose height the site doesn't give (an HLS playlist
+    /// needn't); else audio alone that plays here (podcasts, music); else
+    /// whatever the site has, which is still transcribed even if it can't be
+    /// played.
     pub fn selector(&self, height: u32) -> String {
+        let mut choices = self.within(&format!("[height<={height}]"));
+        for (v, a) in &self.video {
+            let (v, a) = (v.pattern(), a.pattern());
+            choices.push(format!("wv*[height>{height}][vcodec~='{v}']+ba[acodec~='{a}']"));
+            choices.push(format!("w[height>{height}][vcodec~='{v}'][acodec~='{a}']"));
+        }
+        // "<=?" keeps a format with no height given. Not from the start, as
+        // yt-dlp takes what a site calls its source before any height. Sound
+        // alone has none either: what plays here of that is chosen below.
+        choices.extend(self.within(&format!("[height<=?{height}][vcodec!=?none]")));
+        for a in &self.audio {
+            choices.push(format!("ba[vcodec=none][acodec~='{}']", a.pattern()));
+        }
+        choices.push("ba".into());
+        choices.push("b".into());
+        // Only streams yt-dlp downloads itself over the web (not rtsp:// or
+        // the like, which it would hand to ffmpeg).
+        choices.iter().map(|c| with_web(c)).collect::<Vec<_>>().join("/")
+    }
+
+    /// `selector`'s choices of video within `limit` (filters, by height): the
+    /// pairs that play here, then what the site doesn't name.
+    fn within(&self, limit: &str) -> Vec<String> {
         let mut choices = Vec::new();
         for (v, a) in &self.video {
             let (v, a) = (v.pattern(), a.pattern());
-            choices.push(format!("bv*[height<={height}][vcodec~='{v}']+ba[acodec~='{a}']"));
-            choices.push(format!("b[height<={height}][vcodec~='{v}'][acodec~='{a}']"));
+            choices.push(format!("bv*{limit}[vcodec~='{v}']+ba[acodec~='{a}']"));
+            choices.push(format!("b{limit}[vcodec~='{v}'][acodec~='{a}']"));
         }
         // Video the site doesn't name ("!~=?" keeps a format with no codec
         // given): not of a family known not to play here, nor older ones no
@@ -156,22 +181,10 @@ impl Playable {
             .map(|p| format!("[vcodec!~=?'{p}']"))
             .collect();
         for ext in ["[ext=mp4]", "[ext!=ogv]"] {
-            choices.push(format!("b[height<={height}]{ext}{unplayable}"));
-            choices.push(format!("bv*[height<={height}]{ext}{unplayable}+ba"));
+            choices.push(format!("b{limit}{ext}{unplayable}"));
+            choices.push(format!("bv*{limit}{ext}{unplayable}+ba"));
         }
-        for (v, a) in &self.video {
-            let (v, a) = (v.pattern(), a.pattern());
-            choices.push(format!("wv*[height>{height}][vcodec~='{v}']+ba[acodec~='{a}']"));
-            choices.push(format!("w[height>{height}][vcodec~='{v}'][acodec~='{a}']"));
-        }
-        for a in &self.audio {
-            choices.push(format!("ba[vcodec=none][acodec~='{}']", a.pattern()));
-        }
-        choices.push("ba".into());
-        choices.push("b".into());
-        // Only streams yt-dlp downloads itself over the web (not rtsp:// or
-        // the like, which it would hand to ffmpeg).
-        choices.iter().map(|c| with_web(c)).collect::<Vec<_>>().join("/")
+        choices
     }
 }
 
@@ -185,54 +198,4 @@ pub(crate) fn with_web(choice: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn picks_what_plays_first_then_falls_back() {
-        let p =
-            Playable { video: vec![(Video::Av1, Audio::Opus), (Video::H264, Audio::Aac)], audio: vec![Audio::Opus] };
-        let s = p.selector(720).replace(WEB, "");
-        assert!(p.selector(720).split('/').all(|c| c.split('+').all(|f| f.ends_with(WEB))), "web streams only");
-        let choices: Vec<&str> = s.split('/').collect();
-        assert_eq!(choices[0], "bv*[height<=720][vcodec~='^(av01|av1)']+ba[acodec~='^opus']");
-        assert_eq!(choices[2], "bv*[height<=720][vcodec~='^(avc1|avc3|h264)']+ba[acodec~='^(mp4a|aac)']");
-        // Video whose codecs aren't named comes before audio alone, but not of a
-        // family known not to play here. Every choice is fetched by yt-dlp
-        // itself, over the web.
-        let skip = "[vcodec!~=?'^(vp09|vp9)'][vcodec!~=?'^(hvc1|hev1|hevc|h265)'][vcodec!~=?'^(vp8|theora)']";
-        assert_eq!(choices[4], format!("b[height<=720][ext=mp4]{skip}"));
-        assert_eq!(choices[5], format!("bv*[height<=720][ext=mp4]{skip}+ba"));
-        assert_eq!(choices[6], format!("b[height<=720][ext!=ogv]{skip}"));
-        assert_eq!(choices[7], format!("bv*[height<=720][ext!=ogv]{skip}+ba"));
-        // Taller video only when there's nothing at most that tall: the smallest.
-        assert_eq!(choices[8], "wv*[height>720][vcodec~='^(av01|av1)']+ba[acodec~='^opus']");
-        assert_eq!(choices[11], "w[height>720][vcodec~='^(avc1|avc3|h264)'][acodec~='^(mp4a|aac)']");
-        assert_eq!(choices[12], "ba[vcodec=none][acodec~='^opus']");
-        assert_eq!(&choices[13..], ["ba", "b"]);
-    }
-
-    #[test]
-    fn checks_what_arrived() {
-        let p = Playable { video: vec![(Video::H264, Audio::Aac)], audio: vec![Audio::Mp3] };
-        let streams = |v: Option<&str>, a: Option<&str>| Streams { video: v.map(Into::into), audio: a.map(Into::into) };
-        assert!(p.plays(&streams(Some("h264"), Some("aac"))));
-        assert!(!p.plays(&streams(Some("hevc"), Some("aac"))), "a site's label said otherwise");
-        assert!(!p.plays(&streams(Some("h264"), Some("opus"))));
-        assert!(p.plays(&streams(None, Some("mp3"))));
-        assert!(!p.plays(&streams(None, Some("aac"))), "AAC alone isn't in this list");
-        assert!(!p.plays(&streams(Some("h264"), None)), "no sound to transcribe or hear");
-    }
-
-    #[test]
-    fn reads_and_saves_what_plays() {
-        let dir = crate::TempDir::new("playable");
-        let path = dir.join("playable.json");
-        assert_eq!(Playable::load(&path), Playable::default(), "never asked: H.264 and AAC");
-        let p = Playable { video: vec![(Video::Vp9, Audio::Opus)], audio: vec![Audio::Opus, Audio::Flac] };
-        p.save(&path).unwrap();
-        assert_eq!(Playable::load(&path), p);
-        let json = fs::read_to_string(&path).unwrap();
-        assert_eq!(json, r#"{"video":[["vp9","opus"]],"audio":["opus","flac"]}"#);
-    }
-}
+mod tests;

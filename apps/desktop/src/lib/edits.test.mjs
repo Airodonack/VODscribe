@@ -6,14 +6,14 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 
-// edits.svelte.ts's imports from the app are the fakes below; media.ts is the .ts file it is.
+// edits.svelte.ts's imports from the app are the fakes below; media.ts and writes.ts are the .ts files they are.
 const fakes = {
   "./api": `export const api = globalThis.fake.api; export const events = globalThis.fake.events;`,
-  "./nav.svelte": `export const nav = { forget() {} };`,
+  "./nav.svelte": `export const nav = { forget: (doc) => globalThis.fake.forgot.push(doc) };`,
   "./clips.svelte": `export const clips = { reload() {} };`,
-  "./cuts.svelte": `export const cuts = { doc: null, isOf: () => false, clearSelection() {} };`,
-  "./toasts.svelte": `export const toast = { error: () => 0, drop() {} };`,
-  "./writes": `export const saving = (change) => change;`,
+  "./cuts.svelte": `export const cuts = globalThis.fake.cuts;`,
+  "./selection.svelte": `export const snippets = { keep() {} };`,
+  "./toasts.svelte": `export const toast = { error: (said) => globalThis.fake.said.push(said), drop() {} };`,
 };
 const hooks = `
 import { stripTypeScriptTypes } from "node:module";
@@ -46,8 +46,42 @@ const later = (name) => () => new Promise((resolve) => held.set(name, resolve));
 const answer = (name, value) => held.get(name)?.(value);
 /** @param {string} name */
 const on = (name) => (/** @type {(value: any) => void} */ cb) => ((heard[name] = cb), Promise.resolve(() => {}));
+/** The timeline's selection, as cuts.svelte.ts has it. */
+const cuts = {
+  doc: null,
+  /** @type {{ start: number, end: number } | null} */
+  selection: null,
+  /** @param {{ id: number }} doc */
+  isOf: (doc) => doc.id === edits.openId,
+  clearSelection: () => void (cuts.selection = null),
+  /** The piece whose edge was just handled. @type {number | null} */
+  piece: null,
+  /** Ctrl+X has just taken something out. */
+  justCut: false,
+  acts: 0,
+  acted: () => void (cuts.acts++, (cuts.justCut = false)),
+};
+/** The stretches taken out of edits, in order. @type {[number, number, number][]} */
+const taken = [];
+/** What went wrong, as it was said. @type {string[]} */
+const said = [];
 globalThis.fake = {
-  api: { listEdits: later("listEdits"), renameEdit: later("renameEdit"), getEdit: later("getEdit") },
+  cuts,
+  /** What back and forward were told is gone. @type {{ kind: string, id: number }[]} */
+  forgot: [],
+  said,
+  api: {
+    listEdits: later("listEdits"),
+    renameEdit: later("renameEdit"),
+    getEdit: later("getEdit"),
+    retryFootage: async () => {},
+    removeStretch: async (/** @type {[number, number, number]} */ ...stretch) => (
+      taken.push(stretch),
+      { edit: edit(stretch[0], "none"), pieces: [] }
+    ),
+    /** @param {number} id */
+    removeFromEdit: (id) => inOrder(() => ((removedFrom = id), later("removeFromEdit")())),
+  },
   events: {
     edit: on("edit"),
     editProgress: on("editProgress"),
@@ -55,14 +89,18 @@ globalThis.fake = {
     clipRemoved: on("clipRemoved"),
     footageProgress: on("footageProgress"),
     footage: on("footage"),
+    vod: on("vod"),
     vodRemoved: on("vodRemoved"),
   },
 };
+/** The edit something was last taken out of. @type {number | null} */
+let removedFrom = null;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** @param {number} id @param {string} status */
 const edit = (id, status, title = "Edit") => ({ id, title, status, snippet_of: null, vod_ids: [] });
 
 const { edits } = await import("./edits.svelte.ts");
+const { inOrder, saving } = await import("./writes.ts");
 
 test("news of an edit that came before the list answers isn't undone by the list", async () => {
   edits.start();
@@ -92,6 +130,17 @@ test("a rename's answer that comes after the render's ready doesn't show it rend
   );
 });
 
+test("a render that fails is said once", async () => {
+  heard.edit(edit(30, "cutting", "Best of"));
+  said.length = 0;
+  const failed = { ...edit(30, "error", "Best of"), error: "The disk is full." };
+  heard.edit(failed);
+  assert.deepEqual(said, ["Couldn't render “Best of”: The disk is full."]);
+  heard.edit({ ...failed, title: "Renamed" });
+  assert.equal(said.length, 1);
+  heard.editRemoved(30);
+});
+
 test("an answer that comes after the edit's deletion doesn't bring its row back", async () => {
   heard.edit(edit(4, "none"));
   const renamed = edits.rename(4, "Renamed");
@@ -113,4 +162,163 @@ test("an answer with no news since is shown, pieces and all", async () => {
     edits.pieces.map((p) => p.id),
     [51],
   );
+});
+
+// Source: cuts.svelte.ts `piece` ("The edit's piece the selection is, its edge just handled"): SQLite gives the
+// last piece's id again once it's gone, and `,` and `.` would then trim another.
+test("the piece whose edge , and . move is let go of once it's gone, not while it's there", async () => {
+  heard.edit(edit(5, "none"));
+  edits.openEdit(5);
+  answer("getEdit", { edit: edit(5, "none"), pieces: [{ id: 50 }, { id: 51 }] });
+  await settle();
+  cuts.piece = 51;
+  for (const [ids, held] of /** @type {[number[], number | null][]} */ ([
+    [[51, 50], 51],
+    [[50], null],
+    [[50, 51], null],
+  ])) {
+    edits.reload(5);
+    answer("getEdit", { edit: edit(5, "none"), pieces: ids.map((id) => ({ id })) });
+    await settle();
+    assert.equal(cuts.piece, held, `with pieces ${ids}`);
+  }
+});
+
+// Source: edits.svelte.ts `#show`: "its pieces ... unless a later change's are shown already".
+test("an answer that comes after a later change's leaves that one's pieces", async () => {
+  const at = (/** @type {number} */ revision, /** @type {number} */ piece) => ({
+    edit: { ...edit(5, "none"), revision },
+    pieces: [{ id: piece }],
+  });
+  const shown = () => edits.pieces.map((p) => p.id);
+  edits.openEdit(5);
+  answer("getEdit", at(3, 50));
+  await settle();
+  const cut = edits.removeFrom([], [[1, 2]], []);
+  const renamed = edits.rename(5, "Renamed");
+  answer("renameEdit", at(5, 52));
+  await renamed;
+  answer("removeFromEdit", at(4, 51));
+  assert.equal(await cut, true);
+  assert.deepEqual(shown(), [52], "the timeline as it was before the last change");
+  // Deleted and brought back, it counts from 1 again.
+  edits.openEdit(null);
+  edits.openEdit(5);
+  answer("getEdit", at(1, 53));
+  await settle();
+  assert.deepEqual(shown(), [53]);
+});
+
+// Source: edits.svelte.ts `removeFrom`: "or edit `id`, open when Ctrl+X copied it".
+test("a stretch cut from an edit left meanwhile goes from that edit, the open one's pieces as they were", async () => {
+  heard.edit(edit(6, "none"));
+  edits.openEdit(7);
+  answer("getEdit", { edit: edit(7, "none"), pieces: [{ id: 70 }] });
+  await settle();
+  const removed = edits.removeFrom([], [[1, 2]], [], true, 6);
+  answer("removeFromEdit", { edit: edit(6, "none", "Cut"), pieces: [{ id: 60 }] });
+  assert.equal(await removed, true);
+  assert.equal(removedFrom, 6);
+  assert.equal(edits.list.find((e) => e.id === 6)?.title, "Cut");
+  assert.deepEqual(
+    edits.pieces.map((p) => p.id),
+    [70],
+  );
+});
+
+// Source: edits.svelte.ts `inTurn`: "Acts on the open edit's timeline once the changes sent are answered".
+test("Delete pressed while a cut is taken out takes the selection where it is by then", async () => {
+  edits.openEdit(8);
+  answer("getEdit", { edit: edit(8, "none"), pieces: [] });
+  await settle();
+  const cut = saving(
+    edits.removeFrom([], [[1, 2]], [], true, 8).then(() => {
+      // As copyPaste.ts moves it, the stretch before it gone.
+      cuts.selection = { start: 6, end: 8 };
+    }),
+  );
+  cuts.selection = { start: 7, end: 9 };
+  const deleted = edits.inTurn(() => edits.removeSelection());
+  await settle();
+  assert.deepEqual(taken, []);
+  answer("removeFromEdit", { edit: edit(8, "none"), pieces: [] });
+  await cut;
+  assert.equal(await deleted, true);
+  assert.deepEqual(taken, [[8, 6, 8]]);
+});
+
+// Source: edits.svelte.ts `inTurn`: "not if another is open by then".
+test("Delete that waited does nothing once another edit is open", async () => {
+  taken.length = 0;
+  edits.openEdit(8);
+  void edits.removeFrom([], [[1, 2]], [], true);
+  cuts.selection = { start: 7, end: 9 };
+  const deleted = edits.inTurn(() => edits.removeSelection());
+  edits.openEdit(7);
+  cuts.selection = { start: 3, end: 4 };
+  answer("removeFromEdit", { edit: edit(8, "none"), pieces: [] });
+  await deleted;
+  assert.deepEqual([taken, cuts.selection], [[], { start: 3, end: 4 }]);
+});
+
+// Source: edits.svelte.ts `inTurn`: "at once if none are waited for".
+test("Delete with nothing being saved goes at once", async () => {
+  await settle();
+  taken.length = 0;
+  edits.openEdit(8);
+  cuts.selection = { start: 1, end: 2 };
+  const deleted = edits.inTurn(() => edits.removeSelection());
+  assert.deepEqual(taken, [[8, 1, 2]]);
+  await deleted;
+});
+
+// Source: cuts.svelte.ts `justCut`: "an undo, and any other change to an edit" end it.
+test("another change to an edit, or an undo, ends a cut just made", async () => {
+  cuts.justCut = true;
+  const renamed = edits.rename(8, "Renamed");
+  assert.equal(cuts.justCut, false);
+  answer("renameEdit", { edit: edit(8, "none", "Renamed"), pieces: [] });
+  await renamed;
+  cuts.justCut = true;
+  edits.reload(8);
+  assert.equal(cuts.justCut, false);
+  answer("getEdit", { edit: edit(8, "none"), pieces: [] });
+  await settle();
+});
+
+test("an edit left and opened again, or opened where it's open already, ends a cut just made in it", async () => {
+  for (const leave of [() => edits.openEdit(null), () => {}]) {
+    edits.openEdit(8);
+    leave();
+    cuts.justCut = true;
+    edits.openEdit(8);
+    assert.equal(cuts.justCut, false);
+    answer("getEdit", { edit: edit(8, "none"), pieces: [] });
+    await settle();
+  }
+});
+
+test("a cut's own answer leaves it just made, and isn't something done since the next was pressed", async () => {
+  const { acts } = cuts;
+  const removed = edits.removeFrom([], [[1, 2]], [], true, 8);
+  cuts.justCut = true;
+  answer("removeFromEdit", { edit: edit(8, "none"), pieces: [] });
+  assert.equal(await removed, true);
+  assert.deepEqual([cuts.justCut, cuts.acts], [true, acts]);
+});
+
+// Source: nav.svelte.ts `forget`: "Drops the steps to `doc` (it's deleted)".
+test("a clip deleted leaves no step back or forward to it, open or not", () => {
+  const { forgot = [] } = globalThis.fake;
+  forgot.length = 0;
+  edits.openEdit(40);
+  heard.clipRemoved(31);
+  assert.deepEqual(forgot, [{ kind: "edit", id: 31 }]);
+  assert.equal(edits.openId, 40);
+  heard.clipRemoved(40);
+  assert.deepEqual(forgot.slice(1), [{ kind: "edit", id: 40 }]);
+  assert.equal(edits.openId, null);
+  // An edit of the library's list isn't a clip's to take away.
+  heard.clipRemoved(8);
+  assert.equal(forgot.length, 2);
 });

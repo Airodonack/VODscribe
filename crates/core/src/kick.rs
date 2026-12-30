@@ -1,12 +1,16 @@
-//! Fallback for Kick VODs. In mid-2026 Kick moved VODs to new ids and a new
-//! API, which yt-dlp's Kick extractor doesn't support yet
-//! (https://github.com/yt-dlp/yt-dlp/issues/17284). This resolves the
-//! metadata and an HLS manifest ourselves; yt-dlp then downloads the manifest
-//! as a plain HLS stream.
+//! Kick VODs, asked of Kick's own API. In mid-2026 Kick moved VODs to new ids
+//! and a new API, and only yt-dlp's later releases read them. They know a
+//! VOD's title, channel and length only from the list of its channel's 30
+//! newest, and never its picture: an add asks for what's lacking
+//! (`fetch::look_up`). Where yt-dlp can't read the link, this resolves the
+//! metadata and an HLS manifest instead, which yt-dlp downloads as a plain HLS
+//! stream (`fetch::probe`). VODs are played (`variants`), and their chat is
+//! found (`chat_origin`), through it too.
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
+use crate::chat::Transient;
 use crate::fetch::VodInfo;
 
 /// Returns (channel slug, video id) for a `kick.com/<channel>/videos/<id>` URL.
@@ -23,16 +27,46 @@ pub fn parse_vod_url(url: &str) -> Option<(String, String)> {
 
 /// Resolves a Kick VOD to its metadata and a (short-lived, signed) HLS manifest URL.
 pub fn resolve(url: &str) -> Result<(VodInfo, String)> {
-    let (slug, id) = parse_vod_url(url).context("not a Kick VOD link")?;
-    let (status, json) = playback(&id)?;
-    if status == 404 {
-        bail!("Kick says this VOD doesn't exist. It may have been deleted or made private.");
-    }
-    if status != 200 {
-        let kind = json.pointer("/data/type").and_then(Value::as_str).unwrap_or("unknown error");
-        bail!("Kick isn't responding right now ({status} {kind}). Try again later.");
-    }
+    let (slug, id, json) = answer(url)?;
     parse_playback(&json, &slug, &id)
+}
+
+/// `resolve`, for a VOD to add: not one whose stream is still running, which
+/// has no length yet and only what's been streamed so far. With its picture,
+/// which Kick gives only in its channel's list; without, if that can't be had.
+pub fn finished(url: &str) -> Result<(VodInfo, String)> {
+    let (slug, id, json) = answer(url)?;
+    if json.pointer("/video_session/video_stream_status").and_then(Value::as_str) == Some("live") {
+        bail!(crate::fetch::STILL_LIVE);
+    }
+    let (mut info, manifest) = parse_playback(&json, &slug, &id)?;
+    if let Some(channel) = channel_id(&json) {
+        match picture(channel, &id) {
+            Ok(picture) => info.thumbnail = picture.or(info.thumbnail),
+            Err(e) => eprintln!("Kick VOD {id}'s picture: {e:#}"),
+        }
+    }
+    Ok((info, manifest))
+}
+
+/// VOD `id`'s picture, from the list of its channel's VODs; None if it isn't
+/// among them (the list has the 30 newest).
+fn picture(channel: u64, id: &str) -> Result<Option<String>> {
+    let url = format!("https://web.kick.com/api/v1/channels/{channel}/videos");
+    let list = crate::net::get_bytes(&url, API_MAX_BYTES, &std::sync::atomic::AtomicBool::new(false))?;
+    let list: Value = serde_json::from_slice(&list).context("read Kick's list of the channel's VODs")?;
+    let mut vods = list.get("data").and_then(Value::as_array).into_iter().flatten();
+    let vod = vods.find(|vod| vod.get("id").and_then(Value::as_str) == Some(id));
+    let src = vod.and_then(|vod| vod.pointer("/thumbnail/src")).and_then(Value::as_str);
+    Ok(src.filter(|src| src.starts_with("https://")).map(str::to_string))
+}
+
+/// What Kick answers for the VOD at `url`: the slug and id in the link, and
+/// its playback answer.
+fn answer(url: &str) -> Result<(String, String, Value)> {
+    let (slug, id) = parse_vod_url(url).context("not a Kick VOD link")?;
+    let json = playback(&id)?;
+    Ok((slug, id, json))
 }
 
 /// Kick's API responses and master playlists are a few KB.
@@ -47,27 +81,48 @@ pub struct ChatOrigin {
     pub channel: u64,
     /// When the VOD starts, in Unix seconds.
     pub start: f64,
+    /// How long the VOD is, in seconds, if Kick says.
+    pub duration: Option<f64>,
 }
 
-/// Finds VOD `id`'s channel and start time. The start is the wall-clock time
-/// the media playlist gives its first segment; failing that, the time in the
-/// VOD's id (a UUIDv7, made when the stream started), a few seconds later.
+/// Finds VOD `id`'s channel, start time and length. The start is the
+/// wall-clock time the media playlist gives its first segment; failing that,
+/// the time in the VOD's id (a UUIDv7, made when the stream started), a few
+/// seconds later. A playlist that can't be had for a moment is an error worth
+/// asking again (`Transient`), not a playlist with no time: the id's would put
+/// the whole chat those seconds early, for good.
 pub fn chat_origin(id: &str) -> Result<ChatOrigin> {
-    let (status, json) = playback(id)?;
-    if status != 200 {
-        bail!("Kick isn't responding right now ({status}). Try again later.");
-    }
-    let channel = json
-        .pointer("/video_session/creator_id")
-        .and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or(v.as_u64()))
-        .context("Kick didn't say which channel this VOD is from.")?;
+    let json = playback(id)?;
+    let channel = channel_id(&json).context("Kick didn't say which channel this VOD is from.")?;
     let manifest = json.pointer("/playback_url/vod").and_then(Value::as_str).filter(|s| s.starts_with("https://"));
-    let start = manifest
-        .and_then(|m| playlist_start(m).inspect_err(|e| eprintln!("Kick VOD {id}'s start time: {e:#}")).ok().flatten())
-        .or_else(|| uuid_v7_time(id))
-        .context("Kick didn't say when this VOD started.")?;
-    Ok(ChatOrigin { channel, start })
+    let start = match manifest.map(playlist_start) {
+        None => None,
+        Some(Ok(start)) => start,
+        Some(Err(e)) => {
+            eprintln!("Kick VOD {id}'s start time: {e:#}");
+            if !crate::net::is_client_error(&e) {
+                return Err(Transient(NO_START.into()).into());
+            }
+            None
+        }
+    };
+    let start = start.or_else(|| uuid_v7_time(id)).context(NO_START)?;
+    Ok(ChatOrigin { channel, start, duration: length(&json) })
 }
+
+/// The number of a VOD's channel, in its playback answer.
+fn channel_id(playback: &Value) -> Option<u64> {
+    let id = playback.pointer("/video_session/creator_id")?;
+    id.as_str().and_then(|s| s.parse().ok()).or(id.as_u64())
+}
+
+/// A VOD's length in seconds, in its playback answer: 0 there while its
+/// stream is still running, which is none yet.
+fn length(playback: &Value) -> Option<f64> {
+    playback.pointer("/video_session/video_duration").and_then(Value::as_f64).filter(|d| *d > 0.0)
+}
+
+const NO_START: &str = "Kick didn't say when this VOD started.";
 
 /// The time of the first segment in the first quality's media playlist.
 fn playlist_start(master_url: &str) -> Result<Option<f64>> {
@@ -83,7 +138,7 @@ fn first_program_date(playlist: &str) -> Option<f64> {
 }
 
 /// The Unix time in a UUIDv7's first 48 bits (milliseconds).
-fn uuid_v7_time(id: &str) -> Option<f64> {
+pub(crate) fn uuid_v7_time(id: &str) -> Option<f64> {
     let hex: String = id.chars().filter(|c| *c != '-').collect();
     if hex.len() != 32 || hex.as_bytes()[12] != b'7' {
         return None;
@@ -91,24 +146,27 @@ fn uuid_v7_time(id: &str) -> Option<f64> {
     Some(u64::from_str_radix(&hex[..12], 16).ok()? as f64 / 1000.0)
 }
 
-/// The playback endpoint's status and JSON body.
-fn playback(id: &str) -> Result<(u16, Value)> {
+/// The playback endpoint's answer for VOD `id`. An error is one worth asking
+/// again (`Transient`) when Kick is out of sorts or can't be reached.
+fn playback(id: &str) -> Result<Value> {
     let body = json!({
         "video_player": { "player": {} },
         "video_session": {},
         "user_session": { "non_personalised_ads": true },
     });
-    let mut resp = crate::net::agent()
-        .post(format!("https://web.kick.com/api/v1/stream/{id}/playback"))
-        .header("Content-Type", "application/json")
-        .config()
-        .http_status_as_error(false)
-        .build()
-        .send(body.to_string())
-        .context("contact Kick")?;
-    let status = resp.status().as_u16();
-    let text = resp.body_mut().with_config().limit(API_MAX_BYTES).read_to_string().unwrap_or_default();
-    Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+    let url = format!("https://web.kick.com/api/v1/stream/{id}/playback");
+    let (status, text) =
+        crate::net::ask(&url, Some(body.to_string()), &[], API_MAX_BYTES).map_err(|e| Transient(format!("{e:#}")))?;
+    let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if status == 200 {
+        return Ok(json);
+    }
+    if status == 404 {
+        bail!("Kick says this VOD doesn't exist. It may have been deleted or made private.");
+    }
+    let kind = json.pointer("/data/type").and_then(Value::as_str).map(|kind| format!(" {kind}")).unwrap_or_default();
+    let why = format!("Kick isn't responding right now ({status}{kind}). Try again later.");
+    if status == 429 || status >= 500 { Err(Transient(why).into()) } else { bail!(why) }
 }
 
 fn parse_playback(json: &Value, slug: &str, id: &str) -> Result<(VodInfo, String)> {
@@ -127,9 +185,9 @@ fn parse_playback(json: &Value, slug: &str, id: &str) -> Result<(VodInfo, String
         channel: text("video_series").or_else(|| Some(slug.to_string())),
         channel_login: Some(slug.to_string()),
         channel_url: None,
-        duration: session("video_duration").and_then(Value::as_f64).filter(|d| *d > 0.0),
+        duration: length(json),
         thumbnail: json.pointer("/playback_url/thumbnail").and_then(Value::as_str).and_then(poster_url),
-        published: None,
+        published: uuid_v7_time(id).map(|t| crate::db::utc_time(t)[..10].to_string()),
         started_at: None,
     };
     Ok((info, manifest.to_string()))
@@ -190,66 +248,4 @@ fn parse_master(text: &str) -> Vec<Variant> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_vod_urls() {
-        let id = "01a0b0d6-75c0-75a7-8050-a72ab4dc9e0f";
-        let want = Some(("barky".to_string(), id.to_string()));
-        assert_eq!(parse_vod_url(&format!("https://kick.com/barky/videos/{id}")), want);
-        assert_eq!(parse_vod_url(&format!("https://www.kick.com/barky/videos/{id}?t=120")), want);
-        assert_eq!(parse_vod_url(&format!("kick.com/barky/videos/{id}/")), want);
-        assert_eq!(parse_vod_url("https://kick.com/barky/videos"), None);
-        assert_eq!(parse_vod_url(&format!("https://kick.com/barky/clips/{id}")), None);
-        assert_eq!(parse_vod_url(&format!("https://notkick.com/barky/videos/{id}")), None);
-    }
-
-    #[test]
-    fn finds_when_a_vod_starts() {
-        // 01a0e9a8-a9e0 is 2026-09-28T20:15:40Z; the playlist's first segment is 3 s earlier.
-        assert_eq!(uuid_v7_time("01a0e9a8-a9e0-797e-9646-df39aa9989ee"), Some(1790626540.0));
-        assert_eq!(uuid_v7_time("01a0e9a8-a9e0-497e-9646-df39aa9989ee"), None, "not a UUIDv7");
-        let playlist = "#EXTM3U\n#EXT-X-TWITCH-TOTAL-SECS:40415.302\n#EXT-X-PROGRAM-DATE-TIME:2026-09-28T20:15:37.046Z\n\
-                        #EXTINF:10.000,\n0.ts\n#EXT-X-PROGRAM-DATE-TIME:2026-09-28T20:15:47.046Z\n";
-        assert_eq!(first_program_date(playlist), Some(1790626537.046));
-        assert_eq!(first_program_date("#EXTM3U\n"), None);
-    }
-
-    #[test]
-    fn parses_master_playlist() {
-        let text = "#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"avc1.4D401F,mp4a.40.2\",VIDEO=\"720p60\",RESOLUTION=1280x720,FRAME-RATE=60.0,BANDWIDTH=3487142\nhttps://cdn/1.m3u8\n#EXT-X-STREAM-INF:VIDEO=\"160p30\",RESOLUTION=284x160,BANDWIDTH=230000\nhttps://cdn/4.m3u8\n";
-        let v = parse_master(text);
-        assert_eq!(v.len(), 2);
-        assert_eq!((v[0].name.as_str(), v[0].height, v[0].url.as_str()), ("720p60", 720, "https://cdn/1.m3u8"));
-        assert_eq!(v[1].height, 160);
-    }
-
-    #[test]
-    fn parses_playback_response() {
-        let json = json!({
-            "playback_url": { "vod": "https://web.kick.com/api/v1/stream/manifest.m3u8?init=x" },
-            "video_session": { "video_title": "Day 9", "video_series": "Barky", "video_duration": 36602 }
-        });
-        let (info, manifest) = parse_playback(&json, "barky", "abc").unwrap();
-        assert_eq!(info.title, "Day 9");
-        assert_eq!(info.channel.as_deref(), Some("Barky"));
-        assert_eq!(info.duration, Some(36602.0));
-        assert_eq!(info.url, "https://kick.com/barky/videos/abc");
-        assert!(manifest.contains("manifest.m3u8"));
-
-        let empty = json!({ "playback_url": { "vod": "" }, "video_session": {} });
-        assert!(parse_playback(&empty, "barky", "abc").is_err());
-    }
-
-    #[test]
-    fn derives_the_poster_from_the_sprite_sheet() {
-        let sheet = "https://stream.kick.com/3c81249a5ce0/ivs/v1/196233775518/SvN6unb8Sp4d/2026/9/17/19/27/UiUoaT51vf1v/media/thumbnails/thumbnail-sheet-{index}.webp";
-        assert_eq!(
-            poster_url(sheet).as_deref(),
-            Some("https://images.kick.com/video_thumbnails/SvN6unb8Sp4d/UiUoaT51vf1v/360.webp")
-        );
-        assert_eq!(poster_url("https://stream.kick.com/x/other/path.webp"), None);
-        assert_eq!(poster_url("https://stream.kick.com/x/ivs/v1/1/ch/nomedia.webp"), None);
-    }
-}
+mod tests;

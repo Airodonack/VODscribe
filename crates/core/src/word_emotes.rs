@@ -101,7 +101,8 @@ const MAX_BYTES: u64 = 16 << 20;
 /// the global ones; the first of each name is kept. None for a platform the
 /// providers don't cover (YouTube, files), and nothing is fetched when none
 /// is enabled. A provider that can't be reached is left out, with its older
-/// copy used if there is one.
+/// copy used if there is one; and with no word of whose VOD it is (offline,
+/// or its site no longer has it), the global ones still come.
 pub fn for_vod(info: &VodInfo, dir: &Path, enabled: &[&str]) -> Result<Vec<WordEmote>> {
     let providers: Vec<&Provider> = enabled
         .iter()
@@ -112,36 +113,44 @@ pub fn for_vod(info: &VodInfo, dir: &Path, enabled: &[&str]) -> Result<Vec<WordE
     if providers.is_empty() {
         return Ok(Vec::new());
     }
+    if info.platform == "kick" {
+        kick_slug(&info.url).context("not a Kick VOD link")?;
+    }
     // One at a time: lookups made together (a provider toggled quickly, two
     // views) would fetch the same lists twice and write the same files at once.
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    fs::create_dir_all(dir)?;
+    // Without it nothing is kept, which is only slower (below).
+    let _ = fs::create_dir_all(dir);
     // Whose VOD it is, looked up once per VOD and kept (a VOD's channel never
     // changes, where a channel's name can); the lists go by the channel's id.
     let channel_path = dir.join(format!("{video}.channel.json"));
     let kept = fs::read(&channel_path).ok().and_then(|b| serde_json::from_slice::<Channel>(&b).ok());
-    let channel = match kept.filter(|c| c.is_valid() && c.platform == info.platform) {
-        Some(c) => c,
-        None => {
-            let c = fetch_unless_failed(&channel_path, || channel_of(info))?;
+    let look_up = || match fetch_unless_failed(&channel_path, || channel_of(info)) {
+        Ok(c) => {
             // Not kept is only slower next time, not a reason to go without.
             if let Err(e) = serde_json::to_vec(&c).map_err(Into::into).and_then(|b| write_atomic(&channel_path, &b)) {
                 eprintln!("{}: {e:#}", channel_path.display());
             }
-            c
+            Some(c)
+        }
+        Err(e) => {
+            eprintln!("{}: {e:#}; only the global emotes", channel_path.display());
+            None
         }
     };
+    let channel = kept.filter(|c| c.is_valid() && c.platform == info.platform).or_else(look_up);
     // Each provider's channel list, then each one's global list: fetched at
     // once where they're not fresh, and kept in that order.
     type Fetch<'a> = Box<dyn Fn() -> Result<Vec<WordEmote>> + Sync + 'a>;
     let mut lists: Vec<(PathBuf, Fetch)> = Vec::new();
-    for p in &providers {
-        let channel = &channel;
-        lists.push((
-            dir.join(format!("{}-{}.{}.json", channel.platform, channel.id, p.id)),
-            Box::new(move || (p.channel)(channel)),
-        ));
+    if let Some(channel) = &channel {
+        for p in &providers {
+            lists.push((
+                dir.join(format!("{}-{}.{}.json", channel.platform, channel.id, p.id)),
+                Box::new(move || (p.channel)(channel)),
+            ));
+        }
     }
     for p in &providers {
         let platform = info.platform.as_str();
@@ -199,7 +208,7 @@ fn settle(path: &Path, fetched: Result<Vec<WordEmote>>) -> Vec<WordEmote> {
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let part = path.with_extension("part");
-    fs::write(&part, bytes)?;
+    crate::fresh::write(&part, bytes)?;
     fs::rename(&part, path)?;
     Ok(())
 }
@@ -212,35 +221,15 @@ fn video_key(info: &VodInfo) -> Option<String> {
     (matches!(info.platform.as_str(), "twitch" | "kick") && plain).then(|| format!("{}-video-{id}", info.platform))
 }
 
-/// VOD `info`'s channel id: Twitch's from the video, Kick's user id (which
-/// 7TV goes by, rather than the channel id its chat is under) from its page name.
+/// VOD `info`'s channel id: Twitch's from the video (`twitch_channel`), Kick's
+/// user id (which 7TV goes by, rather than the channel id its chat is under)
+/// from its page name.
 fn channel_of(info: &VodInfo) -> Result<Channel> {
     let id = match info.platform.as_str() {
         "twitch" if crate::twitch::is_clip(&info.platform_id) => {
             crate::twitch::clip(&info.platform_id)?.broadcaster.context("Twitch didn't say whose clip this is.")?
         }
-        "twitch" => {
-            let video = info.platform_id.trim_start_matches('v');
-            let body =
-                json!({ "query": "query($id: ID!) { video(id: $id) { owner { id } } }", "variables": { "id": video } });
-            // A time limit on the whole request: this runs while the other
-            // lookups wait their turn, and a connection gone quiet (the
-            // computer slept, say) mustn't hold them up for long.
-            let resp = net::agent()
-                .post(crate::chat::TWITCH_GQL)
-                .header("Client-ID", crate::chat::TWITCH_CLIENT_ID)
-                .header("Content-Type", "application/json")
-                .config()
-                .timeout_global(Some(std::time::Duration::from_secs(30)))
-                .build()
-                .send(body.to_string())
-                .context("contact Twitch")?;
-            let json = read_json(resp)?;
-            json.pointer("/data/video/owner/id")
-                .and_then(Value::as_str)
-                .context("Twitch didn't say whose VOD this is.")?
-                .to_string()
-        }
+        "twitch" => twitch_channel(info)?,
         "kick" => {
             let slug = kick_slug(&info.url).context("not a Kick VOD link")?;
             let json = get_json(&format!("https://kick.com/api/v2/channels/{slug}"))?
@@ -251,6 +240,38 @@ fn channel_of(info: &VodInfo) -> Result<Channel> {
     };
     let channel = Channel { platform: info.platform.clone(), id };
     channel.is_valid().then_some(channel).context("an unexpected channel id")
+}
+
+/// Twitch VOD `info`'s channel's id, from the VOD, or once Twitch no longer
+/// has it (it keeps them for weeks, the library for good) from the channel's
+/// name. Only then: a name can become someone else's.
+fn twitch_channel(info: &VodInfo) -> Result<String> {
+    let ask = |query: &str, variables: Value| {
+        // A time limit on the whole request: this runs while the other
+        // lookups wait their turn, and a connection gone quiet (the
+        // computer slept, say) mustn't hold them up for long.
+        let resp = net::agent()
+            .post(crate::chat::TWITCH_GQL)
+            .header("Client-ID", crate::chat::TWITCH_CLIENT_ID)
+            .header("Content-Type", "application/json")
+            .config()
+            .timeout_global(Some(std::time::Duration::from_secs(30)))
+            .build()
+            .send(json!({ "query": query, "variables": variables }).to_string())
+            .context("contact Twitch")?;
+        read_json(resp)
+    };
+    let number = info.platform_id.trim_start_matches('v');
+    let video = ask("query($id: ID!) { video(id: $id) { owner { id } } }", json!({ "id": number }))?;
+    // "service error", now and then, says nothing of the VOD.
+    let gone = video.pointer("/data/video").is_some_and(Value::is_null) && video.get("errors").is_none();
+    let id = match &info.channel_login {
+        Some(login) if gone => ask("query($login: String!) { user(login: $login) { id } }", json!({ "login": login }))?
+            .pointer("/data/user/id")
+            .cloned(),
+        _ => video.pointer("/data/video/owner/id").cloned(),
+    };
+    Ok(id.as_ref().and_then(Value::as_str).context("Twitch didn't say whose VOD this is.")?.to_string())
 }
 
 impl Channel {
@@ -273,13 +294,19 @@ fn read_json(mut resp: ureq::http::Response<ureq::Body>) -> Result<Value> {
 }
 
 /// The JSON at `url`; None if it isn't there (a channel with no account).
+/// Any other refusal (to slow down, a block) says nothing of the channel, so
+/// it's an error, as a provider that can't be reached is.
 fn get_json(url: &str) -> Result<Option<Value>> {
     match net::get_bytes(url, MAX_BYTES, &AtomicBool::new(false)) {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).with_context(|| format!("unreadable {url}"))?)),
-        Err(e) if net::is_client_error(&e) => Ok(None),
+        Err(e) if net::refused_with(&e) == Some(404) => Ok(None),
         Err(e) => Err(e),
     }
 }
+
+/// Every provider has global emotes: their list not there is a provider that
+/// can't be reached, not one with none.
+const NO_GLOBAL: &str = "the provider's global emotes weren't there";
 
 /// An image URL as https, whether given with a scheme or as `//host/path`.
 fn https(url: &str) -> Option<String> {
@@ -299,7 +326,7 @@ fn seven_tv_channel(channel: &Channel) -> Result<Vec<WordEmote>> {
 }
 
 fn seven_tv_global(_platform: &str) -> Result<Vec<WordEmote>> {
-    Ok(get_json("https://7tv.io/v3/emote-sets/global")?.map(|j| seven_tv_emotes(j.get("emotes"))).unwrap_or_default())
+    Ok(seven_tv_emotes(get_json("https://7tv.io/v3/emote-sets/global")?.context(NO_GLOBAL)?.get("emotes")))
 }
 
 fn seven_tv_emotes(list: Option<&Value>) -> Vec<WordEmote> {
@@ -325,7 +352,7 @@ fn bttv_channel(channel: &Channel) -> Result<Vec<WordEmote>> {
 }
 
 fn bttv_global(_platform: &str) -> Result<Vec<WordEmote>> {
-    Ok(bttv_emotes(get_json("https://api.betterttv.net/3/cached/emotes/global")?.as_ref()))
+    Ok(bttv_emotes(Some(&get_json("https://api.betterttv.net/3/cached/emotes/global")?.context(NO_GLOBAL)?)))
 }
 
 fn bttv_emotes(list: Option<&Value>) -> Vec<WordEmote> {
@@ -355,7 +382,7 @@ fn ffz_channel(channel: &Channel) -> Result<Vec<WordEmote>> {
 }
 
 fn ffz_global(_platform: &str) -> Result<Vec<WordEmote>> {
-    let Some(j) = get_json("https://api.frankerfacez.com/v1/set/global")? else { return Ok(Vec::new()) };
+    let j = get_json("https://api.frankerfacez.com/v1/set/global")?.context(NO_GLOBAL)?;
     // Only the default sets are everyone's; the others belong to some users.
     let defaults: Vec<String> = j
         .get("default_sets")
@@ -387,166 +414,4 @@ fn now() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failed_fetch_waits_before_trying_again() {
-        let path = PathBuf::from("/nowhere/a-failed-fetch-test.json");
-        let tries = std::cell::Cell::new(0);
-        let fail = || -> Result<()> {
-            tries.set(tries.get() + 1);
-            bail!("offline")
-        };
-        assert!(fetch_unless_failed(&path, fail).is_err());
-        assert!(fetch_unless_failed(&path, fail).is_err());
-        assert_eq!(tries.get(), 1, "not asked again so soon");
-        // Once the wait is over it's asked again, and a success is forgotten.
-        FAILED.lock().unwrap().insert(path.clone(), Instant::now() - RETRY_AFTER);
-        assert!(fetch_unless_failed(&path, || Ok(())).is_ok());
-        assert!(!failed_lately(&path));
-    }
-
-    #[test]
-    fn reads_each_providers_emotes() {
-        let seven = json!({ "emote_set": { "emotes": [
-            { "name": "GAMBA", "flags": 0, "data": { "host": { "url": "//cdn.7tv.app/emote/01G3" } } },
-            { "name": "PETPET", "flags": 1, "data": { "host": { "url": "//cdn.7tv.app/emote/01F6" } } },
-            { "name": "broken" }
-        ] } });
-        assert_eq!(
-            seven_tv_emotes(seven.pointer("/emote_set/emotes")),
-            [
-                WordEmote {
-                    name: "GAMBA".into(),
-                    url: "https://cdn.7tv.app/emote/01G3/1x.webp".into(),
-                    overlay: false
-                },
-                WordEmote {
-                    name: "PETPET".into(),
-                    url: "https://cdn.7tv.app/emote/01F6/1x.webp".into(),
-                    overlay: true
-                },
-            ]
-        );
-        let bttv = json!([
-            { "id": "5f1b0186cf6d2144653d2970", "code": "catJAM" },
-            { "id": "65cbe7dbaed093b2eaf87c65", "code": "p!", "modifier": true },
-            { "id": "../../x", "code": "sneaky" }
-        ]);
-        assert_eq!(
-            bttv_emotes(Some(&bttv)),
-            [WordEmote {
-                name: "catJAM".into(),
-                url: "https://cdn.betterttv.net/emote/5f1b0186cf6d2144653d2970/1x".into(),
-                overlay: false
-            }]
-        );
-        let ffz = json!({ "default_sets": [3], "sets": {
-            "3": { "emoticons": [{ "name": "ZrehplaR", "urls": { "1": "https://cdn.frankerfacez.com/emote/9/1" } }] },
-            "4": { "emoticons": [{ "name": "OnlySome", "urls": { "1": "//cdn.frankerfacez.com/emote/10/1" } }] }
-        } });
-        let names = |v: Vec<WordEmote>| v.into_iter().map(|e| e.name).collect::<Vec<_>>();
-        assert_eq!(names(ffz_sets(&ffz, Some(&["3".to_string()]))), ["ZrehplaR"]);
-        assert_eq!(ffz_sets(&ffz, None).len(), 2);
-        assert!(ffz_sets(&ffz, None).iter().all(|e| e.url.starts_with("https://") && crate::emotes::allowed(&e.url)));
-    }
-
-    fn vod(platform: &str, id: &str, url: &str, channel: &str) -> VodInfo {
-        VodInfo {
-            platform: platform.into(),
-            platform_id: id.into(),
-            url: url.into(),
-            title: String::new(),
-            channel: Some(channel.into()),
-            channel_login: None,
-            channel_url: None,
-            duration: None,
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        }
-    }
-
-    #[test]
-    fn vods_and_channels_are_named_safely() {
-        assert_eq!(video_key(&vod("twitch", "2899842479", "u", "GEEGA")).as_deref(), Some("twitch-video-2899842479"));
-        assert_eq!(video_key(&vod("kick", "01a0b0d6-75c0", "u", "Barky")).as_deref(), Some("kick-video-01a0b0d6-75c0"));
-        assert_eq!(video_key(&vod("twitch", "../..", "u", "x")), None);
-        assert_eq!(video_key(&vod("youtube", "abc", "u", "x")), None);
-        assert_eq!(kick_slug("https://kick.com/../videos/x"), None);
-        assert_eq!(kick_slug("https://kick.com/barky/videos/x"), Some("barky"));
-        let channel = |id: &str| Channel { platform: "twitch".into(), id: id.into() };
-        assert!(channel("36973271").is_valid());
-        assert!(!channel("36973271/../x").is_valid() && !channel("").is_valid());
-    }
-
-    #[test]
-    fn no_provider_for_the_platform_asks_no_one() {
-        let dir = crate::TempDir::new("word-emotes-none");
-        let kick = vod("kick", "01a0", "https://kick.com/barky/videos/01a0", "Barky");
-        // BetterTTV and FrankerFaceZ don't cover Kick: not even Kick is asked whose channel it is.
-        assert!(for_vod(&kick, &dir, &["bttv", "ffz"]).unwrap().is_empty());
-        assert!(!dir.join("kick-video-01a0.channel.json").exists());
-        assert_eq!(PROVIDER_IDS, PROVIDERS.iter().map(|p| p.id).collect::<Vec<_>>(), "settings know every provider");
-    }
-
-    #[test]
-    fn fresh_copies_are_used_in_priority_order_and_off_means_none() {
-        let dir = crate::TempDir::new("word-emotes");
-        let emote = |name: &str, id: &str| WordEmote {
-            name: name.into(),
-            url: format!("https://cdn.7tv.app/emote/{id}/1x.webp"),
-            overlay: false,
-        };
-        let keep = |file: &str, emotes: Vec<WordEmote>| {
-            write_atomic(&dir.join(file), &serde_json::to_vec(&Cached { fetched_at: now(), emotes }).unwrap()).unwrap()
-        };
-        write_atomic(&dir.join("twitch-video-1.channel.json"), br#"{"platform":"twitch","id":"36973271"}"#).unwrap();
-        keep("twitch-36973271.7tv.json", vec![emote("KEKW", "seven")]);
-        keep("twitch-36973271.ffz.json", vec![emote("KEKW", "ffz"), emote("OMEGALUL", "ffz")]);
-        keep("global-twitch.7tv.json", vec![emote("OMEGALUL", "global"), emote("EZ", "global")]);
-        keep("global-twitch.ffz.json", vec![]);
-        let info = VodInfo {
-            platform: "twitch".into(),
-            platform_id: "1".into(),
-            url: String::new(),
-            title: String::new(),
-            channel: Some("GEEGA".into()),
-            channel_login: None,
-            channel_url: None,
-            duration: None,
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let shown = |enabled: &[&str]| {
-            for_vod(&info, &dir, enabled)
-                .unwrap()
-                .into_iter()
-                .map(|e| format!("{} {}", e.name, &e.url["https://cdn.7tv.app/emote/".len()..]))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(shown(&["7tv", "ffz"]), ["KEKW seven/1x.webp", "OMEGALUL ffz/1x.webp", "EZ global/1x.webp"]);
-        assert_eq!(shown(&["ffz", "7tv"]), ["KEKW ffz/1x.webp", "OMEGALUL ffz/1x.webp", "EZ global/1x.webp"]);
-        assert!(shown(&[]).is_empty());
-        assert!(shown(&["unknown"]).is_empty());
-    }
-
-    /// Asks the providers for real: `cargo test -p vodscribe-core -- --ignored word_emotes`.
-    #[test]
-    #[ignore = "network"]
-    fn fetches_real_channels() {
-        let dir = crate::TempDir::new("word-emotes-live");
-        for info in [
-            vod("twitch", "2899842479", "https://www.twitch.tv/videos/2899842479", "GEEGA"),
-            vod("kick", "01a0b0d6-75c0-75a7-8050-a72ab4dc9e0f", "https://kick.com/barky/videos/01a0b0d6", "Barky"),
-        ] {
-            let emotes = for_vod(&info, &dir, PROVIDER_IDS).unwrap();
-            let overlays = emotes.iter().filter(|e| e.overlay).count();
-            eprintln!("{}: {} emotes, {overlays} overlays", info.url, emotes.len());
-            assert!(emotes.len() > 20, "{} has only {} emotes", info.url, emotes.len());
-            assert!(emotes.iter().all(|e| crate::emotes::allowed(&e.url)));
-        }
-    }
-}
+mod tests;

@@ -1,11 +1,14 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::{ChatMessage, ChatPart, Kind};
+use crate::edits::MarkAt;
 use crate::fetch::VodInfo;
 use crate::settings::ClipEncoding;
 use crate::stretches::Transcribed;
@@ -79,20 +82,21 @@ pub struct Vod {
     pub note: Option<String>,
     /// File name of the local thumbnail copy in `Paths::thumbs` (the UI fetches it
     /// with the `thumbnail` command). `None` until fetched; `""` if the VOD has no
-    /// usable image, so it isn't tried again.
+    /// usable image, so it isn't tried again (a file on this computer: no picture).
     pub thumb: Option<String>,
     /// For a file on this computer, its path. It's read in place, never
     /// changed: the user's own file where it is, or the app's copy of one
     /// received from another app's drop (`received`).
     pub source_path: Option<String>,
     /// Its file is the app's own copy, received from another app's drop
-    /// (`Paths::source_received`), deleted with it.
+    /// (`Paths::source_received`), deleted with it. The page has no use for it.
+    #[serde(skip)]
     pub received: bool,
     /// A video (or audio) kept to play here, from a site other than YouTube,
     /// Twitch and Kick (`Paths::media`); the app plays it like a local file.
     pub media: bool,
     /// What plays here (a local file, or the kept video) is audio alone, by its
-    /// file type: the player needs no picture.
+    /// file type, or a file with no picture in it (`thumb`): the player needs none.
     pub audio_only: bool,
     /// Has transcript segments from a model this version no longer uses (or
     /// from before models were recorded): a stretch done, or begun, with one.
@@ -104,7 +108,8 @@ pub struct Vod {
     /// was fetched before it stopped is kept.
     pub chat_error: Option<String>,
     /// In the library's list. One taken out stays a source, unlisted, while
-    /// other clips use it; its work waits until it's listed again.
+    /// other clips use it; its work ended when it was taken out (the app's
+    /// `delete_vod`, or at the next start for what an older build left).
     pub listed: bool,
     /// Whether the file host has annotations for it (`annotations::look_up`),
     /// as last asked: the library offers them when it has.
@@ -241,6 +246,7 @@ impl ChatLineRow {
             kind: Kind::parse(&kind),
             amount,
             platform: None,
+            vod_id: None,
         })
     }
 }
@@ -259,6 +265,9 @@ pub struct ChatLine {
     /// The site its VOD is from, where the list mixes VODs' (an edit's chat).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// Its VOD, where the list mixes VODs'.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vod_id: Option<i64>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -271,7 +280,8 @@ pub struct TextPart {
 pub struct SearchHit {
     pub vod_id: i64,
     pub source: Source,
-    /// The segment's or chat message's id; unique within its source.
+    /// The chat message's id, or the match's first line's: two matches can
+    /// begin in one line, and differ in `lines`.
     pub id: i64,
     /// Where the match starts: its first matched word. For chat, when the
     /// message was sent.
@@ -300,6 +310,12 @@ pub struct Db {
     /// gives is built from these, a row's id and what it records of the
     /// file (its extension); none is stored.
     pub(crate) files: crate::Paths,
+    /// The clips the transaction under way has moved to their next revision
+    /// (`change`): once each, however many of its writes are changes.
+    pub(crate) revised: RefCell<HashSet<i64>>,
+    /// How long its writes wait for another connection's (`TURN`, or as the
+    /// app starts `SHORT_TURN`).
+    turn: Cell<Duration>,
 }
 
 const SCHEMA: &str = r#"
@@ -404,7 +420,8 @@ UPDATE vods SET error = 'Stopped' WHERE status = 'error' AND error = 'Canceled';
 /// v13: the search indexes stop rewriting each deleted row's entries as it's
 /// deleted ("secure-delete", 25 times slower: 6.2 s for a 127k-message chat);
 /// instead, `tidy_index` rewrites an index without them once a VOD's rows are
-/// gone (0.3 s for 2.7M messages), so deleted words still don't stay in the file.
+/// gone (0.7 s for a million messages, a part at a time), so deleted words
+/// still don't stay in the file.
 const MIGRATE_V13: &str = "
 INSERT INTO segments_fts (segments_fts, rank) VALUES ('secure-delete', 0);
 INSERT INTO chat_fts (chat_fts, rank) VALUES ('secure-delete', 0);";
@@ -420,9 +437,10 @@ CREATE TRIGGER vods_ids AFTER INSERT ON vods BEGIN
 END;";
 /// v15: a chat is fetched in slices at once (`chat::in_slices`), so an
 /// unfinished fetch records where each slice got to, as a JSON array.
-/// `chat_resume` (one position) is only cleared now: a fetch an older version
-/// left unfinished starts over, and so does one an older version touched since
-/// (`chat_slices`).
+/// `chat_resume` (one position) is no fetch's any more: a fetch an older
+/// version left unfinished starts over, and so does one an older version
+/// touched since (`chat_slices`). Set, it now says that words of the VOD's old
+/// chat may still be in the search index (`note_old_chat`).
 const MIGRATE_V15: &str = "ALTER TABLE vods ADD COLUMN chat_slices TEXT;";
 /// v16: the video kept to play here, for sites other than YouTube, Twitch and
 /// Kick (`Paths::media`).
@@ -512,7 +530,7 @@ ALTER TABLE clips ADD COLUMN handed_out INTEGER NOT NULL DEFAULT 0;";
 const MIGRATE_V21: &str = "ALTER TABLE edits ADD COLUMN handed_out INTEGER NOT NULL DEFAULT 0;";
 
 /// Flicks in a second (`crate::time::PER_SECOND`), for the migration's SQL.
-const FLICKS: &str = "705600000";
+pub(crate) const FLICKS: &str = "705600000";
 
 /// v22: the clip model (`crate::edits`). `clips` holds every document: a
 /// VOD's own clip over the whole VOD (`whole_of`, with the VOD's place in
@@ -739,7 +757,10 @@ ALTER TABLE vod_annotations ADD COLUMN povs TEXT;";
 /// Version 35: which of an import's chapters or highlights a mark was brought
 /// in as (`imported_as`: its kind and start in the file), kept when the user
 /// changes it, so the next import doesn't add that one again beside theirs.
-/// Null for the user's own marks and for marks imported before.
+/// Null for the user's own marks and for marks imported before. A mark
+/// imported before it and then changed can't be told from the user's own, so
+/// the next import adds the file's copy beside it once; only dev builds
+/// imported before V35, so no released library has such marks.
 const MIGRATE_V35: &str = "
 ALTER TABLE marks ADD COLUMN imported_as TEXT;";
 
@@ -805,6 +826,13 @@ ALTER TABLE vod_annotations ADD COLUMN contexts TEXT;";
 const MIGRATE_V41: &str = "
 ALTER TABLE renders ADD COLUMN encoding TEXT;";
 
+/// The last make of each clip deleted while the library is open
+/// (`Db::delete_clip`): undo, whose history lasts as long, may bring one back
+/// under its id (`Db::bring_back_bar_clip`), and its next make goes past it,
+/// so no make is ever at a path an earlier one had (`Paths::clip_make`). A
+/// temporary table: the connection's own, gone when it closes.
+const GONE_MAKES: &str = "CREATE TEMP TABLE gone_makes (id INTEGER PRIMARY KEY, make INTEGER NOT NULL);";
+
 /// Version 42: a deleted clip's id is never given to a new one, as a VOD's
 /// isn't (v14), so what still holds it (an undo step, the clipboard, the
 /// page, the clip's picture and files, all named by it) can't reach the new
@@ -824,6 +852,57 @@ END;";
 /// its id alone builds, which it keeps; so nothing is moved.
 const MIGRATE_V43: &str = "
 ALTER TABLE renders ADD COLUMN make INTEGER;";
+
+/// Version 44: the stretches' `note` (v27) goes; nothing ever read or wrote
+/// it. A version before this one opened on the library reads and writes the
+/// stretches by their columns' names, none of them `note`.
+const MIGRATE_V44: &str = "
+ALTER TABLE stretches DROP COLUMN note;";
+
+/// Version 45: the height a VOD's whole video was asked to download at
+/// ("Keep video"), while that download is waiting or under way: set when
+/// it's asked for, cleared when it's done, stopped or failed. A quit stops
+/// the library's writes first, so it stays, and the next start carries the
+/// download on at that height (`Db::wanted_videos`). Null for a VOD from
+/// before: nothing was asked that a start could know of.
+const MIGRATE_V45: &str = "
+ALTER TABLE vods ADD COLUMN video_height INTEGER;";
+
+/// Version 46: no piece has stretches struck out of it. Each one (0.4.x
+/// struck lines; splits, pastes and clips of an edit carried them on) is
+/// taken out as Delete takes a stretch out, by `struck_to_splits`, which
+/// `Db::open` runs right after this. Nothing reads `items.struck` from here
+/// on. The column is kept, always `[]`, only so that 0.7.3 (which reads it,
+/// as 0.5.0 on did) can still open a library this version has opened; it is
+/// to be dropped after 0.8.0.
+const MIGRATE_V46: &str = "-- struck_to_splits";
+
+/// Version 47: when each job was asked for (`asked.rs`), so the queues
+/// carry on after a quit in the order they were asked: one counter across
+/// every queue, so jobs of two queues compare too. Filled by nothing: a
+/// start writes a place for each unfinished job that has none, after those
+/// that have one, in the order it always had (`Db::in_asked_order`), which
+/// is also how jobs an older version asked come back. An older version
+/// never reads it.
+const MIGRATE_V47: &str = "
+CREATE TABLE asked (queue TEXT NOT NULL, job INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (queue, job));
+CREATE INDEX asked_order ON asked (queue, at);";
+
+/// Version 48: the transcribed lines of kept stretches (`add_realized`) are
+/// as they'd be kept now, the spaces between their words back and a line not
+/// said in its stretch gone, by `kept_lines`, which `Db::open` runs right
+/// after this.
+const MIGRATE_V48: &str = "-- kept_lines";
+
+/// v49: which whole video among the kept ones is a VOD's while the VOD
+/// doesn't say it has it (`VideoLeft`): the extension of one being deleted,
+/// written as its record is cleared, so a deletion that didn't finish still
+/// knows its file; or `*` while its video downloads, written before the
+/// download begins, when no file had the name, and `*mp4`, its extension
+/// after it, before it's put in its place. Any other file named as the VOD's
+/// would be isn't the app's (`pipeline::own_media`). None for what an older
+/// version left. An older version never reads it.
+const MIGRATE_V49: &str = "ALTER TABLE vods ADD COLUMN video_left TEXT;";
 
 /// Version 39: no path to a file of the library's own is read from the
 /// library; each is built from its kind and its row's id (`Paths`), and the
@@ -878,6 +957,10 @@ pub(crate) fn vod_from_row(r: &Row, files: &crate::Paths) -> rusqlite::Result<Vo
     // What plays here, by its file type.
     let played = source_path.clone().or_else(|| video.as_ref().map(|ext| format!("video.{ext}")));
     let duration: Option<f64> = r.get("duration")?;
+    let thumb = thumb_of(r.get("thumb")?);
+    // Sound alone in a video's file type, as browsers and calls record it. A
+    // file whose length isn't known has no thumbnail either, picture or not.
+    let no_picture = source_path.is_some() && duration.is_some() && thumb.as_deref() == Some("");
     let stretches = crate::stretches::from_json(&r.get::<_, String>("stretches")?)
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into()))?;
     let shown = crate::stretches::summarize(&stretches, duration, r.get("has_segments")?);
@@ -904,13 +987,14 @@ pub(crate) fn vod_from_row(r: &Row, files: &crate::Paths) -> rusqlite::Result<Vo
         waiting: shown.waiting,
         added_at: r.get("added_at")?,
         note: r.get("note")?,
-        thumb: r.get("thumb")?,
+        thumb,
         source_path,
         received: received.is_some(),
         media: video.is_some(),
-        audio_only: played
-            .and_then(|p| crate::local::media_type(Path::new(&p)))
-            .is_some_and(|mime| mime.starts_with("audio/")),
+        audio_only: no_picture
+            || played
+                .and_then(|p| crate::local::media_type(Path::new(&p)))
+                .is_some_and(|mime| mime.starts_with("audio/")),
         outdated: shown.outdated,
         chat: ChatStatus::parse(r.get::<_, Option<String>>("chat")?.as_deref()),
         chat_error: r.get("chat_error")?,
@@ -976,14 +1060,14 @@ pub struct Clip {
     pub revision: i64,
     /// The clip bar it's on: a VOD's, or an edit's.
     pub bar: Option<ClipBar>,
-    /// How long it plays: on an edit's clip bar, where it may hold several
-    /// pieces (`start`..`end` are its first one's); else `end - start`.
+    /// How long it plays: all its pieces, of which `start`..`end` are the
+    /// first one's.
     pub length: f64,
     /// What its file was made with (`set_made_as`); None if it isn't made, or
     /// was made before this was recorded.
     pub encoding: Option<ClipEncoding>,
     /// On a VOD's clip bar, whether it still plays just its stretch of that
-    /// VOD: one piece of it, nothing struck, not in a group (as
+    /// VOD: one piece of it, not in a group (as
     /// `edits::cut_whole`), not changed in the editor. A drag of the stretch
     /// from the VOD gives only such a clip (`Db::vod_clip_playing`).
     pub plain: bool,
@@ -1104,7 +1188,7 @@ pub enum MarkDoc {
 }
 
 /// A mark as `Db::mark_states` takes it and `Db::restore_marks` puts it back:
-/// what it is, not which row it was.
+/// what it is, not which row it was (`edits::ids_put_back` finds that).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkState {
     pub kind: String,
@@ -1117,18 +1201,22 @@ pub struct MarkState {
 pub(crate) const CLIP_COLUMNS: &str =
     "c.id, i.vod_id, i.start, i.end, c.title, r.status, r.file_ext, r.error, c.shown, c.revision,
      c.bar_of, (SELECT whole_of FROM clips b WHERE b.id = c.bar_of), r.file_path, r.encoding, r.make,
-     coalesce((SELECT count(*) = 1 AND max(json_array_length(p.struck)) = 0
-                      AND max(p.vod_id) IS (SELECT whole_of FROM clips b WHERE b.id = c.bar_of)
+     coalesce((SELECT count(*) = 1 AND max(p.vod_id) IS (SELECT whole_of FROM clips b WHERE b.id = c.bar_of)
                FROM items p WHERE p.clip_id = c.id), 0)";
 /// Joins a clip (`c`) to its first piece (`i`) and its render (`r`). The
 /// first piece in timeline order, inside a group if its timeline starts with
 /// one (a clip pasted or dropped at its start): a group has no stretch to read.
+///
+/// A piece's own pieces are looked up in its clip, as `items_by_clip` leads
+/// with that: by their parent alone, SQLite read every piece in the library
+/// for each clip. The CROSS JOIN keeps `walk` first, or it reads all of the
+/// clip's pieces again for each of them.
 pub(crate) const CLIP_JOIN: &str = "JOIN items i ON i.id = (
        WITH RECURSIVE walk(id, vod_id, path) AS (
          SELECT id, vod_id, printf('%010d.%015d', position, id) FROM items WHERE clip_id = c.id AND parent IS NULL
          UNION ALL
          SELECT t.id, t.vod_id, walk.path || '/' || printf('%010d.%015d', t.position, t.id)
-         FROM items t JOIN walk ON t.parent = walk.id
+         FROM walk CROSS JOIN items t ON t.clip_id = c.id AND t.parent = walk.id
        )
        SELECT id FROM walk WHERE vod_id IS NOT NULL ORDER BY path LIMIT 1)
      JOIN renders r ON r.clip_id = c.id";
@@ -1155,6 +1243,65 @@ pub(crate) fn clip_from_row(r: &Row, files: &crate::Paths) -> rusqlite::Result<C
     Ok(clip)
 }
 
+/// The library's migrations, in the order `Db::open` runs them: migration n
+/// brings the schema to version n + 1, and `user_version` is how many have
+/// run. A test builds a library at any version from the first n
+/// (`testkit::library::at_version`); tests/e2e/fixtures/upgrade-matrix.mjs
+/// counts them here. One after which an older version would lose or spoil
+/// something by opening the library says so in its SQL, with its own number:
+/// `PRAGMA application_id = <n>;` (`newer`, "The mark").
+pub(crate) const MIGRATIONS: &[&str] = &[
+    SCHEMA,
+    MIGRATE_V2,
+    MIGRATE_V3,
+    MIGRATE_V4,
+    MIGRATE_V5,
+    MIGRATE_V6,
+    MIGRATE_V7,
+    MIGRATE_V8,
+    MIGRATE_V9,
+    MIGRATE_V10,
+    MIGRATE_V11,
+    MIGRATE_V12,
+    MIGRATE_V13,
+    MIGRATE_V14,
+    MIGRATE_V15,
+    MIGRATE_V16,
+    MIGRATE_V17,
+    MIGRATE_V18,
+    MIGRATE_V19,
+    MIGRATE_V20,
+    MIGRATE_V21,
+    MIGRATE_V22,
+    MIGRATE_V23,
+    MIGRATE_V24,
+    MIGRATE_V25,
+    MIGRATE_V26,
+    MIGRATE_V27,
+    MIGRATE_V28,
+    MIGRATE_V29,
+    MIGRATE_V30,
+    MIGRATE_V31,
+    MIGRATE_V32,
+    MIGRATE_V33,
+    MIGRATE_V34,
+    MIGRATE_V35,
+    MIGRATE_V36,
+    MIGRATE_V37,
+    MIGRATE_V38,
+    MIGRATE_BUILT_PATHS,
+    MIGRATE_V40,
+    MIGRATE_V41,
+    MIGRATE_V42,
+    MIGRATE_V43,
+    MIGRATE_V44,
+    MIGRATE_V45,
+    MIGRATE_V46,
+    MIGRATE_V47,
+    MIGRATE_V48,
+    MIGRATE_V49,
+];
+
 /// How many copies of the library from before upgrades are kept.
 const KEPT_COPIES: usize = 2;
 
@@ -1163,33 +1310,75 @@ const KEPT_COPIES: usize = 2;
 /// (the privacy page says so).
 const COPIES_KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
 
-/// Whether `name` is a copy of the library from before an upgrade
-/// (`keep_before_upgrade`).
-fn is_copy(name: &str) -> bool {
-    name.strip_prefix("library-v").and_then(|n| n.strip_suffix(".sqlite")).is_some_and(|v| v.parse::<i32>().is_ok())
+/// The copy of the library from before an upgrade that a file named `name`
+/// is, if it is one: its format, and whether it's kept till its user deletes
+/// it.
+///
+/// - `library-v<format>.sqlite` goes in time (`keep_before_upgrade`,
+///   `tidy_copies`).
+/// - `library-kept-v<format>.sqlite` stays: a newer version made it as it
+///   marked the library (`newer`, "The mark"), so it's the only way back to
+///   the versions before. Those before 0.7.4 look at no mark: opened on that
+///   library they'd delete the way back as an old copy, if they knew its name.
+pub(crate) fn copy_named(name: &str) -> Option<(i32, bool)> {
+    let name = name.strip_prefix("library-")?.strip_suffix(".sqlite")?;
+    let (format, kept) = name.strip_prefix("kept-").map_or((name, false), |format| (format, true));
+    Some((format.strip_prefix('v')?.parse().ok()?, kept))
+}
+
+/// Whether `name` is a copy of the library from before an upgrade, of either
+/// kind.
+pub(crate) fn is_copy(name: &str) -> bool {
+    copy_named(name).is_some()
+}
+
+/// Whether `name` is one that goes in time.
+fn is_passing_copy(name: &str) -> bool {
+    copy_named(name).is_some_and(|(_, kept)| !kept)
+}
+
+/// Takes away a link where SQLite keeps a file of its own beside the
+/// database at `path`: Windows' would write through it, and elsewhere the
+/// database wouldn't open. SQLite makes none itself.
+fn clear_links_beside(path: &Path) -> std::io::Result<()> {
+    ["-wal", "-shm", "-journal"].iter().try_for_each(|suffix| {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        crate::fresh::clear_link(Path::new(&file))
+    })
 }
 
 /// Copies the library at `path` (format `version`, open on `conn`) to
 /// `library-v<version>.sqlite` beside it before it's upgraded, whole and as
-/// it stands (VACUUM INTO), and removes all but the newest copies.
+/// it stands (VACUUM INTO), and removes all but the newest copies. One that
+/// can't be made whole leaves nothing: on a full disk, the part of it there
+/// was room for would keep it full.
 fn keep_before_upgrade(conn: &Connection, path: &Path, version: i32) -> Result<()> {
     let Some(dir) = path.parent().filter(|_| path.is_file()) else { return Ok(()) };
     let copy = dir.join(format!("library-v{version}.sqlite"));
     let _ = std::fs::remove_file(&copy);
-    let made = conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()]).and_then(|_| {
-        // VACUUM INTO doesn't carry the format's number over.
-        Connection::open(&copy)?.execute_batch(&format!("PRAGMA user_version = {version};"))
-    });
+    clear_links_beside(&copy)?;
+    // The path's bytes, which may not be UTF-8: a name made from a lossy copy
+    // of it isn't the file's. VACUUM INTO takes nothing but text.
+    let made = conn.execute("VACUUM INTO CAST(?1 AS TEXT)", [copy.as_os_str().as_encoded_bytes()]);
+    if made.is_err() {
+        let mut journal = copy.clone().into_os_string();
+        journal.push("-journal");
+        for part in [copy.as_path(), Path::new(&journal)] {
+            let _ = std::fs::remove_file(part);
+        }
+    }
     made.with_context(|| format!("keep a copy of the library at {} before upgrading it", crate::tools::shown(&copy)))?;
-    // The newest kept, by when they were made (the one just made among them).
+    // The one just made kept, and the newest of the others, by when they were
+    // made: a clock that was ahead then, or is behind now, dates them after it.
     let mut copies: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)?
         .flatten()
         .filter_map(|e| {
-            is_copy(&e.file_name().to_string_lossy()).then_some(())?;
+            is_passing_copy(&e.file_name().to_string_lossy()).then_some(())?;
             Some((e.metadata().ok()?.modified().ok()?, e.path()))
         })
         .collect();
-    copies.sort_by_key(|(made, _)| std::cmp::Reverse(*made));
+    copies.sort_by_key(|(made, path)| (*path != copy, std::cmp::Reverse(*made)));
     for (_, old) in copies.into_iter().skip(KEPT_COPIES) {
         let _ = std::fs::remove_file(old);
     }
@@ -1203,10 +1392,58 @@ fn tidy_copies(path: &Path, max_age: std::time::Duration) {
     for entry in entries.flatten() {
         let old =
             entry.metadata().and_then(|m| m.modified()).is_ok_and(|made| made.elapsed().is_ok_and(|age| age > max_age));
-        if is_copy(&entry.file_name().to_string_lossy()) && old {
+        if is_passing_copy(&entry.file_name().to_string_lossy()) && old {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// What kept a library from opening (`whats_wrong`), which says what can be
+/// done about it.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Wrong {
+    /// Its file can't be read, as a damaged one can't: a new library can take
+    /// its place (`set_aside`).
+    Library,
+    /// The disk it's on is full.
+    Full,
+    /// Another program is using it.
+    Busy,
+    /// Something else, the library itself being well: it's on a drive that's
+    /// away, say, this user may not read or write it, or a folder can't be had.
+    Other,
+}
+
+/// What `e`, met opening the library `paths` lays out, says is wrong.
+pub fn whats_wrong(e: &anyhow::Error, paths: &crate::Paths) -> Wrong {
+    use rusqlite::ErrorCode::{
+        CannotOpen, DatabaseBusy, DatabaseLocked, DiskFull, PermissionDenied, ReadOnly, SystemIoFailure,
+    };
+    if let Some(e) = e.chain().find_map(|c| c.downcast_ref()) {
+        return if crate::is_full(e) { Wrong::Full } else { Wrong::Other };
+    }
+    match sqlite_code(e) {
+        Some(DiskFull) => Wrong::Full,
+        // All SQLite says of a file beside the library it had no room for.
+        Some(SystemIoFailure | CannotOpen) if paths.no_room() => Wrong::Full,
+        Some(DatabaseBusy | DatabaseLocked) => Wrong::Busy,
+        // (A damaged one opens, and then can't be read.)
+        Some(ReadOnly | PermissionDenied | CannotOpen) => Wrong::Other,
+        _ => Wrong::Library,
+    }
+}
+
+/// Whether `e` is that another connection, or another program, was writing to
+/// the library all the while a write waited its turn.
+pub fn is_busy(e: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+    matches!(sqlite_code(e), Some(DatabaseBusy | DatabaseLocked))
+}
+
+/// What SQLite said was wrong, if it's behind `e`.
+fn sqlite_code(e: &anyhow::Error) -> Option<rusqlite::ErrorCode> {
+    e.chain().find_map(|c| c.downcast_ref::<rusqlite::Error>()?.sqlite_error_code())
 }
 
 /// Moves the library that `paths` lays out out of the way, so a new one is
@@ -1215,13 +1452,17 @@ fn tidy_copies(path: &Path, max_age: std::time::Duration) {
 /// sending with a bug report. Its file goes, with its WAL and shared memory
 /// files and its copies from before upgrades (`keep_before_upgrade`), and
 /// so do its own folders and files (`Paths::library_files`): its videos,
-/// clips and the rest, as a new library's ids start again at 1. Left in
-/// place, the next start's tidies would delete them as no VOD's (and the
-/// copies as old), and its first VODs and clips would write over them.
+/// clips and the rest, a newer version's too, as a new library's ids start
+/// again at 1. Left in place, the next start's tidies would delete them as
+/// no VOD's (and the copies as old), and its first VODs and clips would
+/// write over them.
 /// All or nothing: if one can't be moved, what was goes back, and the
 /// error names a file another app has open (`in_use`), the one reason
 /// Windows refuses, or, if something couldn't go back, what's left set
-/// aside. Returns the folder its file went to.
+/// aside. Its file goes last, so killed partway, the next start finds the
+/// library still, and it can be set aside again: with that gone first, a new
+/// one was made among the old one's videos and clips. Returns the folder its
+/// file went to.
 pub fn set_aside(paths: &crate::Paths) -> Result<PathBuf> {
     set_aside_with(paths, &|from, to| std::fs::rename(from, to), &in_use)
 }
@@ -1233,14 +1474,10 @@ fn set_aside_with(
     rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
     in_use: &dyn Fn(&Path) -> Option<PathBuf>,
 ) -> Result<PathBuf> {
-    let date = date_of(now());
-    let name = (1..)
-        .map(|n| if n == 1 { format!("library-broken-{date}") } else { format!("library-broken-{date}-{n}") })
-        .find(|name| {
-            let aside = paths.aside(name);
-            !aside.root.exists() && !aside.local.exists()
-        })
-        .context("no free name")?;
+    let name = broken_name("library", "", |name| {
+        let aside = paths.aside(name);
+        !aside.root.exists() && !aside.local.exists()
+    })?;
     let aside = paths.aside(&name);
     // Built from the path as the system has it: a name made from a lossy
     // copy (`display`) of a path that isn't UTF-8 isn't the file's.
@@ -1249,15 +1486,14 @@ fn set_aside_with(
         name.push(suffix);
         PathBuf::from(name)
     };
-    let mut moves = vec![(paths.db(), aside.db())];
-    moves.extend(["-wal", "-shm"].map(|suffix| (side(&paths.db(), suffix), side(&aside.db(), suffix))));
+    let mut moves: Vec<_> = paths.library_files().into_iter().zip(aside.library_files()).collect();
     let copies = paths.db().parent().and_then(|dir| std::fs::read_dir(dir).ok());
     for entry in copies.into_iter().flatten().flatten() {
         if is_copy(&entry.file_name().to_string_lossy()) {
             moves.push((entry.path(), aside.db().with_file_name(entry.file_name())));
         }
     }
-    moves.extend(paths.library_files().into_iter().zip(aside.library_files()));
+    moves.extend(["-wal", "-shm", ""].map(|suffix| (side(&paths.db(), suffix), side(&aside.db(), suffix))));
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     // The file another app has open, if that's what stopped a move.
     let mut open = None;
@@ -1343,6 +1579,17 @@ fn in_use(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The name a file or folder of `what` (library, settings, layers) unreadable
+/// today is set aside under, the first that `free` says is free:
+/// `<what>-broken-<date><ext>`, then `-2`, `-3`… before `ext`.
+pub(crate) fn broken_name(what: &str, ext: &str, free: impl Fn(&str) -> bool) -> Result<String> {
+    let date = date_of(now());
+    (1..)
+        .map(|n| if n == 1 { format!("{what}-broken-{date}{ext}") } else { format!("{what}-broken-{date}-{n}{ext}") })
+        .find(|name| free(name))
+        .context("no free name")
+}
+
 /// `secs` since 1970 as a UTC date, YYYY-MM-DD (Howard Hinnant's civil_from_days).
 fn date_of(secs: i64) -> String {
     let z = secs.div_euclid(86400) + 719468;
@@ -1365,6 +1612,59 @@ pub fn utc_time(secs: f64) -> String {
     format!("{}T{:02}:{:02}:{:02}Z", date_of(secs), of_day / 3600, of_day / 60 % 60, of_day % 60)
 }
 
+/// v48: 0.5.0 to 0.7.3 wrote a kept stretch's lines with their words run
+/// together ("Youknowwhat"). A transcribed line is its words with a space
+/// between (transcript.rs `Segmenter`), so one that is exactly its words run
+/// together was written so, and is made what it was. A stretch any of which
+/// was imported is left as it is, and so is a line that names its speaker,
+/// as only an import's does: an import's text needn't be its words (another
+/// language's spaces, a corrected line), and the VOD that had it is gone.
+///
+/// They also gave a stretch within a pause of a line the whole line, without
+/// its words, as if it were said there. A transcribed line always has words,
+/// and a pause in one is `MAX_GAP` at most, so under the same guards a line
+/// without any, over all of so short a stretch and alone in it, is such a
+/// line, and goes.
+fn kept_lines(conn: &Connection) -> Result<()> {
+    let transcribed = "platform = 'realized'
+        AND NOT EXISTS (SELECT 1 FROM stretches s WHERE s.vod_id = vods.id AND s.model = ?1)";
+    conn.execute(
+        &format!(
+            "DELETE FROM segments WHERE words = '[]' AND speaker IS NULL AND start = 0
+               AND vod_id IN (SELECT id FROM vods WHERE {transcribed} AND duration <= ?2)
+               AND end >= (SELECT duration FROM vods WHERE id = segments.vod_id) - 1e-6
+               AND NOT EXISTS (SELECT 1 FROM segments o WHERE o.vod_id = segments.vod_id AND o.id <> segments.id)"
+        ),
+        params![crate::model::IMPORTED_MODEL, crate::transcript::MAX_GAP + 1e-6],
+    )?;
+    let mut joined: Vec<(i64, String, String)> = Vec::new();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, text, words FROM segments
+         WHERE vod_id IN (SELECT id FROM vods WHERE {transcribed}) AND speaker IS NULL"
+    ))?;
+    let mut rows = stmt.query([crate::model::IMPORTED_MODEL])?;
+    while let Some(row) = rows.next()? {
+        let (id, text, words): (i64, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        let words: Vec<Word> = serde_json::from_str(&words).unwrap_or_default();
+        let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        // A transcribed word has no space of its own (`tokens_to_words`).
+        let bare = words.iter().all(|w| !w.is_empty() && !w.contains(char::is_whitespace));
+        if words.len() > 1 && bare && words.concat() == text {
+            joined.push((id, text, words.join(" ")));
+        }
+    }
+    // The search index is told by hand: no trigger does as a line changes.
+    let mut out = conn.prepare("INSERT INTO segments_fts (segments_fts, rowid, text) VALUES ('delete', ?1, ?2)")?;
+    let mut update = conn.prepare("UPDATE segments SET text = ?2 WHERE id = ?1")?;
+    let mut index = conn.prepare("INSERT INTO segments_fts (rowid, text) VALUES (?1, ?2)")?;
+    for (id, was, text) in joined {
+        out.execute(params![id, was])?;
+        update.execute(params![id, text])?;
+        index.execute(params![id, text])?;
+    }
+    Ok(())
+}
+
 /// v22: the struck stretches, kept as JSON pairs of seconds till then, as
 /// pairs of flicks.
 fn struck_to_flicks(conn: &Connection) -> Result<()> {
@@ -1373,8 +1673,235 @@ fn struck_to_flicks(conn: &Connection) -> Result<()> {
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     for (id, struck) in rows {
         let seconds: Vec<(f64, f64)> = serde_json::from_str(&struck).unwrap_or_default();
-        let flicks = crate::edits::struck_json(&crate::edits::struck_flicks(&seconds))?;
-        conn.execute("UPDATE items SET struck = ?2 WHERE id = ?1", params![id, flicks])?;
+        let flicks: Vec<(i64, i64)> =
+            seconds.iter().map(|&(a, b)| (Flicks::from_seconds(a).0, Flicks::from_seconds(b).0)).collect();
+        conn.execute("UPDATE items SET struck = ?2 WHERE id = ?1", params![id, serde_json::to_string(&flicks)?])?;
+    }
+    Ok(())
+}
+
+/// v46 (`MIGRATE_V46`): each stretch struck out of a piece taken out, as
+/// Delete takes a stretch out (`edits::cutting_out`, `Db::remove_edit_stretch`):
+/// the piece split at its ends, what's between gone, each part a piece of its
+/// own in the piece's place (its group, its order), with its title and where
+/// it came from. The parts are what the piece played, slivers left out, so it
+/// plays as it did; a piece that played nothing goes, and a group it leaves
+/// empty with it. A chapter 0.7.3 showed where its piece played again after
+/// its struck moment moves there (`struck_chapters`), so it shows where it
+/// did. A clip of a clip bar that would be left with no piece (struck all the
+/// way through) is left whole instead, its struck stretches emptied: it stays
+/// on its bar and plays its stretch again (decided for 0.7.4). No revision
+/// moves: what's made of a clip is still of what it plays (`Db::made_of`),
+/// and a clip bar's clip left one piece (`made_straight`) is recorded as made so.
+fn struck_to_splits(conn: &Connection) -> Result<()> {
+    let mut stmt =
+        conn.prepare("SELECT DISTINCT clip_id FROM items WHERE kind = 'piece' AND struck != '[]' ORDER BY clip_id")?;
+    let clips: Vec<i64> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    for &clip in &clips {
+        let pieces = struck_pieces(conn, clip)?;
+        let on_bar: bool =
+            conn.query_row("SELECT bar_of IS NOT NULL FROM clips WHERE id = ?1", [clip], |r| r.get(0))?;
+        if on_bar && pieces.iter().all(|p| p.parts.is_empty()) {
+            conn.execute("UPDATE items SET struck = '[]' WHERE clip_id = ?1", [clip])?;
+            continue;
+        }
+        struck_chapters(conn, clip, &pieces)?;
+        for piece in pieces.iter().filter(|p| p.struck) {
+            split_struck(conn, clip, piece)?;
+        }
+        // Groups left empty, from the innermost out.
+        while conn.execute(
+            "DELETE FROM items WHERE clip_id = ?1 AND kind = 'group'
+             AND NOT EXISTS (SELECT 1 FROM items i WHERE i.parent = items.id)",
+            [clip],
+        )? > 0
+        {}
+        made_straight(conn, clip)?;
+    }
+    Ok(())
+}
+
+/// A piece of a clip as v46 meets it: its row's stretch (flicks, `end` None
+/// to its VOD's end), its stretch in seconds (`to` its VOD's end, however
+/// long that turns out to be), and what it played (`parts`).
+struct StruckPiece {
+    id: i64,
+    parent: Option<i64>,
+    vod_id: i64,
+    start: i64,
+    end: Option<i64>,
+    from: f64,
+    to: f64,
+    struck: bool,
+    parts: Vec<(f64, f64)>,
+}
+
+/// Clip `clip`'s pieces in its order (each group's where the group is, as
+/// `Db::item_rows` walks them), as v46 meets them.
+fn struck_pieces(conn: &Connection, clip: i64) -> Result<Vec<StruckPiece>> {
+    let mut stmt = conn.prepare(
+        "SELECT i.id, i.parent, i.vod_id, i.start, i.end, i.struck, v.duration
+         FROM items i LEFT JOIN vods v ON v.id = i.vod_id WHERE i.clip_id = ?1 ORDER BY i.position, i.id",
+    )?;
+    type Item = (i64, Option<i64>, Option<i64>, Option<i64>, Option<i64>, String, Option<f64>);
+    let items: Vec<Item> = stmt
+        .query_map([clip], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    fn walk(items: &[Item], parent: Option<i64>, out: &mut Vec<StruckPiece>) {
+        for (id, within, vod_id, start, end, struck, duration) in items.iter().filter(|i| i.1 == parent) {
+            let Some(vod_id) = vod_id else {
+                walk(items, Some(*id), out);
+                continue;
+            };
+            let start = start.unwrap_or(0);
+            let stretches: Vec<(f64, f64)> = serde_json::from_str::<Vec<(i64, i64)>>(struck)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(a, b)| (Flicks(a).seconds(), Flicks(b).seconds()))
+                .collect();
+            let from = Flicks(start).seconds();
+            let to = end.map(|e| Flicks(e).seconds()).or(*duration).unwrap_or(f64::INFINITY);
+            out.push(StruckPiece {
+                id: *id,
+                parent: *within,
+                vod_id: *vod_id,
+                start,
+                end: *end,
+                from,
+                to,
+                struck: struck != "[]",
+                parts: played_less(from, to, &stretches),
+            });
+        }
+    }
+    let mut out = Vec::new();
+    walk(&items, None, &mut out);
+    Ok(out)
+}
+
+/// v46: clip `clip`'s chapters as 0.7.3 placed them in its `pieces`
+/// (`edits::place_marks` then, each in the first piece of its VOD that
+/// plays its moment, or plays again after it within the piece). One placed
+/// where a piece played again after a struck stretch moves to where that
+/// part now starts, so it shows there still, and the chapters of a file
+/// made of the clip are as they were. A highlight stays on its moment,
+/// hidden as 0.7.3 hid it; a chapter struck to its piece's very end, with
+/// no part after it there, stays too, and is placed by today's rule.
+fn struck_chapters(conn: &Connection, clip: i64, pieces: &[StruckPiece]) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT id, vod_id, at FROM marks WHERE clip_id = ?1 AND kind = 'chapter'")?;
+    let chapters: Vec<(i64, i64, i64)> =
+        stmt.query_map([clip], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    for (id, vod_id, at) in chapters {
+        let moment = Flicks(at).seconds();
+        let placed = pieces.iter().filter(|p| p.vod_id == vod_id).find_map(|p| {
+            p.parts.iter().find_map(|&(a, b)| {
+                if moment >= a && moment < b {
+                    Some(None)
+                } else if moment < a && moment >= p.from {
+                    Some(Some(a))
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(Some(a)) = placed {
+            conn.execute("UPDATE marks SET at = ?2 WHERE id = ?1", params![id, Flicks::from_seconds(a).0])?;
+        }
+    }
+    Ok(())
+}
+
+/// v46: struck piece `piece` of clip `clip` split into its parts (none: it goes).
+fn split_struck(conn: &Connection, clip: i64, piece: &StruckPiece) -> Result<()> {
+    let id = piece.id;
+    conn.execute("UPDATE items SET struck = '[]' WHERE id = ?1", [id])?;
+    let Some((first, rest)) = piece.parts.split_first() else {
+        conn.execute("DELETE FROM items WHERE id = ?1", [id])?;
+        return Ok(());
+    };
+    // A part's ends as the record keeps them: the piece's own where they're
+    // its, so one to its VOD's end still is.
+    let at = |t: f64| if t == piece.from { piece.start } else { Flicks::from_seconds(t).0 };
+    let until = |t: f64| if t == piece.to { piece.end } else { Some(Flicks::from_seconds(t).0) };
+    conn.execute("UPDATE items SET start = ?2, end = ?3 WHERE id = ?1", params![id, at(first.0), until(first.1)])?;
+    let mut made = Vec::with_capacity(rest.len());
+    for &(a, b) in rest {
+        conn.execute(
+            "INSERT INTO items (clip_id, parent, position, kind, vod_id, start, end, title, origin, fps_num, fps_den)
+             SELECT clip_id, parent, position, kind, vod_id, ?2, ?3, title, origin, fps_num, fps_den
+             FROM items WHERE id = ?1",
+            params![id, at(a), until(b)],
+        )?;
+        made.push(conn.last_insert_rowid());
+    }
+    if made.is_empty() {
+        return Ok(());
+    }
+    // The parts right after the piece, among what's beside it.
+    let mut stmt = conn.prepare("SELECT id FROM items WHERE clip_id = ?1 AND parent IS ?2 ORDER BY position, id")?;
+    let mut order: Vec<i64> =
+        stmt.query_map(params![clip, piece.parent], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    order.retain(|i| !made.contains(i));
+    let after = order.iter().position(|&i| i == id).map_or(order.len(), |i| i + 1);
+    order.splice(after..after, made);
+    for (position, item) in order.iter().enumerate() {
+        conn.execute("UPDATE items SET position = ?2 WHERE id = ?1", params![item, position as i64])?;
+    }
+    Ok(())
+}
+
+/// What 0.7.3 played of `start`..`end` less the `struck` stretches (any
+/// order, overlapping or not), slivers left out: v46's parts.
+fn played_less(start: f64, end: f64, struck: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut cuts: Vec<(f64, f64)> = struck.iter().copied().filter(|(a, b)| b > a).collect();
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::new();
+    let mut at = start;
+    for (a, b) in cuts {
+        if a > at {
+            out.push((at, a.min(end)));
+        }
+        at = at.max(b);
+        if at >= end {
+            break;
+        }
+    }
+    if at < end {
+        out.push((at, end));
+    }
+    out.retain(|(a, b)| b - a >= crate::edits::SLIVER);
+    out
+}
+
+/// v46: clip `clip`, if it's a clip bar's left one piece, not in a group, is
+/// cut straight from its VOD from now on (`edits::cut_whole`), and what its
+/// file is made of counts only what plays (`Db::made_of`). Its file, made as
+/// an edit is, was of `(title, plays, chapters)`: if that title and what
+/// plays are still the clip's, the file is of what it plays now, and is
+/// recorded so rather than made again.
+fn made_straight(conn: &Connection, clip: i64) -> Result<()> {
+    // What its file was made of, its title, and its piece: VOD, start, end, the VOD's length.
+    type Row = (Option<String>, String, i64, i64, Option<i64>, Option<f64>);
+    let row: Option<Row> = conn
+        .query_row(
+            "SELECT r.made_of, c.title, i.vod_id, i.start, i.end, v.duration
+             FROM clips c JOIN renders r ON r.clip_id = c.id JOIN items i ON i.clip_id = c.id
+             LEFT JOIN vods v ON v.id = i.vod_id
+             WHERE c.id = ?1 AND c.bar_of IS NOT NULL AND i.kind = 'piece' AND i.parent IS NULL
+               AND (SELECT count(*) FROM items WHERE clip_id = c.id) = 1",
+            [clip],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .optional()?;
+    let Some((Some(made_of), title, vod, start, end, duration)) = row else { return Ok(()) };
+    type MadeOf = (String, Vec<(i64, i64, i64)>, serde_json::Value);
+    let Ok((made_title, plays, _chapters)) = serde_json::from_str::<MadeOf>(&made_of) else { return Ok(()) };
+    let us = |t: f64| (t * 1e6).round() as i64;
+    let end = end.map(|e| Flicks(e).seconds()).or(duration).unwrap_or(0.0);
+    let now = crate::edits::spans(Flicks(start).seconds(), end).into_iter().map(|(a, b)| (vod, us(a), us(b)));
+    if made_title == title && plays == now.collect::<Vec<_>>() {
+        let straight = serde_json::to_string(&("", plays, ()))?;
+        conn.execute("UPDATE renders SET made_of = ?2 WHERE clip_id = ?1", params![clip, straight])?;
     }
     Ok(())
 }
@@ -1389,6 +1916,33 @@ pub fn give_way() {
     std::thread::sleep(std::time::Duration::from_millis(1));
 }
 
+/// About how many pages of a search index are rewritten at a time
+/// (`Db::tidy_part`): some tens of milliseconds, more where a word is in a
+/// good part of the messages, which goes in one.
+const TIDY_PART: i64 = 100;
+
+/// Runs `part`, which does some of a long job and says whether there's more
+/// (it's told if it has begun), till there's none, giving way between.
+fn in_parts(mut part: impl FnMut(bool) -> Result<bool>) -> Result<()> {
+    let mut begun = false;
+    while part(begun)? {
+        begun = true;
+        give_way();
+    }
+    Ok(())
+}
+
+/// Rewrites both search indexes without the entries of rows deleted since
+/// (`Db::tidy_index`), letting go of the library between the parts: an index
+/// is every VOD's, seconds to rewrite where there's much chat. Once `stopped`
+/// says so, it's left as it is, for the next one to do from the start.
+pub fn tidy(db: &std::sync::Mutex<Db>, stopped: impl Fn() -> bool) -> Result<()> {
+    for index in ["chat_fts", "segments_fts"] {
+        in_parts(|begun| Ok(!stopped() && db.lock().unwrap().tidy_part(index, begun)?))?;
+    }
+    Ok(())
+}
+
 /// An extension column (`video_ext`, `file_ext`…) as the library reads it:
 /// only one the app could have written, 1 to 10 ASCII letters and digits,
 /// in lower case. Anything else (a separator, a `..`, from a library someone
@@ -1397,6 +1951,26 @@ pub fn give_way() {
 pub(crate) fn ext_of(ext: Option<String>) -> Option<String> {
     ext.filter(|e| (1..=10).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric()))
         .map(|e| e.to_ascii_lowercase())
+}
+
+/// The name of a VOD's picture (`thumb`) as the library reads it: only one
+/// the app could have written (`thumbs::mime`), or "" (it has none). Anything
+/// else, a path to another file of the computer's from a library someone else
+/// made, is read as none, so nothing opens it and a picture is fetched.
+fn thumb_of(name: Option<String>) -> Option<String> {
+    name.filter(|name| name.is_empty() || crate::thumbs::mime(name).is_some())
+}
+
+/// The whole video among the kept ones that's a VOD's though its row
+/// doesn't say it has it (`MIGRATE_V49`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoLeft {
+    /// The one it had, with this extension, not known to be deleted yet.
+    Deleting(String),
+    /// The one its download makes, whatever its extension, on its way
+    /// (`pipeline::on_its_way`); and with an extension, the one in its place
+    /// too, about to be put there or just put there.
+    Downloading(Option<String>),
 }
 
 /// Clip `id`'s file as its render row has it: built from its extension
@@ -1455,6 +2029,153 @@ pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Why nothing can be saved for now (`unsaved`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsaved {
+    /// The disk is full.
+    Full,
+    /// It takes no writes: read-only, or failing them.
+    ReadOnly,
+}
+
+/// Why nothing can be saved for now, if that's what `e` came of: what failed
+/// with it can be done once the disk has room again, or takes writes again.
+pub fn unsaved(e: &anyhow::Error) -> Option<Unsaved> {
+    use rusqlite::{ErrorCode, ffi};
+    use std::io::ErrorKind;
+    e.chain().find_map(|cause| {
+        if let Some(e) = cause.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error()) {
+            return match (e.code, e.extended_code) {
+                (ErrorCode::DiskFull, _) => Some(Unsaved::Full),
+                (ErrorCode::ReadOnly, _) | (_, ffi::SQLITE_IOERR_WRITE) => Some(Unsaved::ReadOnly),
+                _ => None,
+            };
+        }
+        match cause.downcast_ref::<std::io::Error>()?.kind() {
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Some(Unsaved::Full),
+            ErrorKind::ReadOnlyFilesystem => Some(Unsaved::ReadOnly),
+            _ => None,
+        }
+    })
+}
+
+/// How long a write waits for another connection's to be over before it
+/// fails, "database is locked". A transaction takes a moment, but one whose
+/// disk stops answering has the library till it does: half a minute has been
+/// seen on a disk others kept busy. What a job had downloaded or made was lost
+/// with a write that gave up sooner: its request failed, or stayed under way
+/// with nothing working on it till the next start.
+const TURN: Duration = Duration::from_secs(60);
+
+/// How long one waits so that has someone waiting for it: as the app starts,
+/// before there's a window to say anything in (`Db::open_at_start`), and as it
+/// quits (`Db::stop_writes`). And all of a tidying that can be skipped, which
+/// holds up the app's other writes (`Db::empty_log`).
+const SHORT_TURN: Duration = Duration::from_secs(5);
+
+/// Has each write of `conn`, a connection to the library at `path`, wait up
+/// to `limit` for another connection's to be over.
+fn waits_its_turn(conn: &Connection, path: &Path, limit: Duration) -> rusqlite::Result<()> {
+    #[cfg(not(any(test, feature = "testkit")))]
+    {
+        let _ = path;
+        conn.busy_timeout(limit)
+    }
+    // A test's waits as long, but not on a library whose app has quit.
+    #[cfg(any(test, feature = "testkit"))]
+    crate::testkit::library::waits_till_stopped(conn, path, limit)
+}
+
+/// Has every commit made so far to the library `paths` lays out on the disk
+/// itself, where a power cut or a crash of the system undoes none of them.
+/// For what's about to delete or move a file because of a commit just made:
+/// the library isn't flushed at each one (`Db::open_inner`), and with the
+/// commit undone and the file gone, a clip or an edit has no file, or a file
+/// no VOD. The app's own end, a crash or a kill, undoes no commit, so nothing
+/// else needs this.
+///
+/// It waits for the disk, seconds if that's busy, so call it with the
+/// library's lock let go of. It takes none of SQLite's either: what's written
+/// meanwhile goes on.
+pub fn flush(paths: &crate::Paths) -> Result<()> {
+    // A test's library is never flushed; what would have been is kept for
+    // its power cut.
+    #[cfg(any(test, feature = "testkit"))]
+    crate::testkit::library::flushed(paths)?;
+    #[cfg(not(any(test, feature = "testkit")))]
+    flush_log(&paths.db())?;
+    Ok(())
+}
+
+/// Flushes the log of the library at `path`, as SQLite does after each commit
+/// with `synchronous` at FULL. The commits no longer in the log are in the
+/// library itself, which SQLite flushed as it moved them there: with no log
+/// there's nothing to flush. SQLite's locks are on the library and its
+/// `-shm`, never on the log, so closing this handle on it lets go of none.
+#[cfg(any(test, not(feature = "testkit")))]
+fn flush_log(path: &Path) -> Result<()> {
+    // If `path` is a link to the library, SQLite has the log beside the library
+    // itself, but on Windows beside the link.
+    let library = if cfg!(unix) { std::fs::canonicalize(path).ok() } else { None };
+    let mut log = library.unwrap_or_else(|| path.to_path_buf()).into_os_string();
+    log.push("-wal");
+    // Opened to write: Windows flushes no file opened only to be read.
+    match std::fs::File::options().write(true).open(&log) {
+        Ok(log) => sync(&log).context("flush the library to the disk"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).context("open the library's log to flush it"),
+    }
+}
+
+/// Has the file at `path`, just made, on the disk itself, whole. For one that
+/// is about to be the only copy left of what's in it: what's written is on the
+/// disk only some time later, so a power cut just after the other was deleted
+/// left this one empty or cut short. It waits for the disk as long as what's
+/// left of the file takes to write, so call it with no lock held.
+pub fn flush_file(path: &Path) -> Result<()> {
+    // As with the library (`flush`), a test only keeps that it was.
+    #[cfg(any(test, feature = "testkit"))]
+    {
+        crate::testkit::tools::held_at(crate::testkit::tools::At::FileFlush, path);
+        crate::testkit::library::file_flushed(path);
+    }
+    #[cfg(not(any(test, feature = "testkit")))]
+    sync_file(path)?;
+    Ok(())
+}
+
+#[cfg(any(test, not(feature = "testkit")))]
+fn sync_file(path: &Path) -> Result<()> {
+    // Opened to write, as Windows needs (`flush_log`).
+    let file = std::fs::File::options().write(true).open(path);
+    file.and_then(|file| sync(&file)).with_context(|| format!("flush {} to the disk", crate::tools::shown(path)))?;
+    // Its name too, which its folder has. Not every disk can: the file is
+    // there all the same.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::File::open(dir).and_then(|dir| sync(&dir));
+    }
+    Ok(())
+}
+
+/// Has `file` (or a folder's own entries) on the disk itself: `File::sync_all`,
+/// and on macOS, where that asks the disk to empty its own cache, a plain
+/// flush on a disk that can't (a network one), as SQLite does. Every flush of
+/// the app's goes through here: `sync_all` alone fails on such a disk.
+pub fn sync(file: &std::fs::File) -> std::io::Result<()> {
+    let synced = file.sync_all();
+    #[cfg(target_os = "macos")]
+    if synced.is_err() {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the file is open for as long as it's borrowed.
+        return match unsafe { libc::fsync(file.as_raw_fd()) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        };
+    }
+    synced
+}
+
 impl Db {
     /// Opens (making or upgrading it) the library at `path`, its files in
     /// the folder it's in.
@@ -1468,12 +2189,46 @@ impl Db {
         Self::open_with(&paths.db(), paths.clone())
     }
 
+    /// `open_in` for the app as it starts, before its window is there: what it
+    /// writes, an upgrade too, waits only `SHORT_TURN` for another program's
+    /// or connection's, so a library that's busy is soon said to be. From
+    /// `started` on it waits as any does.
+    pub fn open_at_start(paths: &crate::Paths) -> Result<Self> {
+        Self::open_waiting(&paths.db(), paths.clone(), SHORT_TURN)
+    }
+
+    /// The app has started (`open_at_start`): from now this connection's
+    /// writes wait their turn as long as any other's (`TURN`).
+    pub fn started(&self) -> Result<()> {
+        self.turn.set(TURN);
+        self.waits(TURN)
+    }
+
+    /// Has this connection's writes wait up to `limit` for another's.
+    fn waits(&self, limit: Duration) -> Result<()> {
+        Ok(waits_its_turn(&self.conn, &self.files.db(), limit)?)
+    }
+
+    /// Does `work`, its writes waiting no longer than `limit` for another
+    /// connection's; those after wait as long as before.
+    pub fn within<T>(&self, limit: Duration, work: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        self.waits(limit)?;
+        let done = work(self);
+        self.waits(self.turn.get())?;
+        done
+    }
+
     fn open_with(path: &Path, files: crate::Paths) -> Result<Self> {
+        Self::open_waiting(path, files, TURN)
+    }
+
+    fn open_waiting(path: &Path, files: crate::Paths, turn: Duration) -> Result<Self> {
         // Files recorded where they were before 0.7.2 are moved by the app
         // once, as it starts (`library::settle`), not at every open: a job's
         // own connection opened mid-session would move a file under another
         // job that has its path.
-        Self::open_inner(path, files).with_context(|| format!("open the library at {}", crate::tools::shown(path)))
+        Self::open_inner(path, files, turn)
+            .with_context(|| format!("open the library at {}", crate::tools::shown(path)))
     }
 
     /// A second connection to the library at `path`, for reading only, opened
@@ -1484,98 +2239,103 @@ impl Db {
         let path = paths.db();
         let conn = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("open the library at {} for reading", crate::tools::shown(&path)))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(Self { conn, files: paths.clone() })
+        conn.busy_timeout(SHORT_TURN)?;
+        Ok(Self { conn, files: paths.clone(), revised: RefCell::default(), turn: Cell::new(SHORT_TURN) })
     }
 
     /// Takes the library's write lock and keeps it: nothing more is written,
     /// on this connection or another, till the process ends. For quitting,
     /// so jobs whose processes are stopped then don't record a failure.
     pub fn stop_writes(&self) -> Result<()> {
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        // Someone waits for the app to end: not as long as a job's write waits.
+        self.within(SHORT_TURN, |db| Ok(db.conn.execute_batch("BEGIN IMMEDIATE")?))?;
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::library::set_stopped(&self.files, true);
         Ok(())
     }
 
-    fn open_inner(path: &Path, files: crate::Paths) -> Result<Self> {
+    /// Whether `stop_writes` has stopped the writes: the app is quitting.
+    /// A job stopped then leaves what it has of its work for the next start
+    /// to carry on from, as it does after a crash.
+    pub fn writes_stopped(&self) -> bool {
+        // Every other transaction ends before the library is let go of.
+        !self.conn.is_autocommit()
+    }
+
+    fn open_inner(path: &Path, files: crate::Paths, turn: Duration) -> Result<Self> {
+        // Through a link to nothing SQLite may make a new library, where the
+        // drive that's away would be.
+        if let Some(said) = crate::leads_nowhere(path) {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, said).into());
+        }
+        clear_links_beside(path)?;
         let mut conn = Connection::open(path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        waits_its_turn(&conn, path, turn)?;
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::library::has_room(&conn, path)?;
         // Transactions take the write lock when they begin, waiting (as above)
         // for another connection's to end. Begun deferred, one that reads and
         // then writes fails "database is locked" at once if another connection
         // (the worker's) has written since its read.
         conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
+        // A test's library is never flushed to the disk: a flush is what
+        // survives a power cut, which no test has, and with one at each
+        // commit every test waited on the disk, so a disk that stalled for
+        // seconds (CI's Windows runners) failed what was waiting then.
+        #[cfg(any(test, feature = "testkit"))]
+        conn.execute_batch("PRAGMA synchronous = OFF;")?;
+        // The app's library isn't flushed at each commit either, only when its
+        // log is moved into it (a checkpoint): with WAL that keeps it whole
+        // through a power cut or a crash of the system, which may undo the
+        // last commits before it but never loses the library. Where a file
+        // deleted or moved because of a commit would then be lost for good,
+        // the commit is flushed first (`flush`). A flush at each commit waited
+        // on the disk with the library's lock held: on a busy disk every
+        // command and the page's news waited behind it for seconds, and the
+        // process, waiting in the kernel, couldn't be ended.
+        // The commit that moves the log, about one in each 4 MB written,
+        // still waits so.
+        #[cfg(not(any(test, feature = "testkit")))]
+        conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
         // secure_delete zeroes freed pages, so a removed transcript doesn't linger in the file.
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        // Migration n brings the schema to version n + 1; user_version is how many have run.
-        let migrations = [
-            SCHEMA,
-            MIGRATE_V2,
-            MIGRATE_V3,
-            MIGRATE_V4,
-            MIGRATE_V5,
-            MIGRATE_V6,
-            MIGRATE_V7,
-            MIGRATE_V8,
-            MIGRATE_V9,
-            MIGRATE_V10,
-            MIGRATE_V11,
-            MIGRATE_V12,
-            MIGRATE_V13,
-            MIGRATE_V14,
-            MIGRATE_V15,
-            MIGRATE_V16,
-            MIGRATE_V17,
-            MIGRATE_V18,
-            MIGRATE_V19,
-            MIGRATE_V20,
-            MIGRATE_V21,
-            MIGRATE_V22,
-            MIGRATE_V23,
-            MIGRATE_V24,
-            MIGRATE_V25,
-            MIGRATE_V26,
-            MIGRATE_V27,
-            MIGRATE_V28,
-            MIGRATE_V29,
-            MIGRATE_V30,
-            MIGRATE_V31,
-            MIGRATE_V32,
-            MIGRATE_V33,
-            MIGRATE_V34,
-            MIGRATE_V35,
-            MIGRATE_V36,
-            MIGRATE_V37,
-            MIGRATE_V38,
-            MIGRATE_BUILT_PATHS,
-            MIGRATE_V40,
-            MIGRATE_V41,
-            MIGRATE_V42,
-            MIGRATE_V43,
-        ];
-        if (version as usize) < migrations.len() {
+        if (version as usize) < MIGRATIONS.len() {
             // A copy as it was first, so an upgrade that turns out wrong can be
             // undone; no copy, no upgrade.
             if version > 0 {
                 keep_before_upgrade(&conn, path, version)?;
             }
-            let pending = migrations[version as usize..].join("\n").replace("FLICKS", FLICKS);
-            let latest = migrations.len();
-            conn.execute_batch(&format!("BEGIN; {pending}"))?;
-            if version < 22 {
-                struck_to_flicks(&conn)?;
+            let latest = MIGRATIONS.len();
+            conn.execute_batch("BEGIN")?;
+            for (done, migration) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+                conn.execute_batch(&migration.replace("FLICKS", FLICKS))?;
+                // What SQL alone can't do, after the migration it belongs to.
+                match done + 1 {
+                    22 => struck_to_flicks(&conn)?,
+                    46 => struck_to_splits(&conn)?,
+                    48 => kept_lines(&conn)?,
+                    _ => {}
+                }
             }
             conn.execute_batch(&format!("PRAGMA user_version = {latest}; COMMIT;"))?;
-        } else if version as usize > migrations.len() {
+        } else if version as usize > MIGRATIONS.len() {
             // A newer VODscribe made this library (the user went back a version).
-            // Migrations so far only add, so carry on rather than refuse to start.
+            // The migrations after 0.5.0's only add, or drop what no version reads (V44, the
+            // stretches' `note`), so carry on rather than refuse to start. Going back to a version
+            // before 0.5.0 isn't supported: V20, V22 and V23 drop tables and columns it reads.
+            // The app doesn't get here with a library marked for a newer version (`newer`).
             eprintln!("{}: library format {version} is newer than this version knows", path.display());
         }
         tidy_copies(path, COPIES_KEPT_FOR);
-        Ok(Self { conn, files })
+        conn.execute_batch(GONE_MAKES)?;
+        Ok(Self { conn, files, revised: RefCell::default(), turn: Cell::new(turn) })
     }
 
-    /// Inserts a VOD, or returns the existing row if it was already added.
+    /// Inserts a VOD, or returns the existing row if it was already added;
+    /// with whether it's new to the library: inserted, or one removed with
+    /// its video added back with nothing of what it had (`clear_gone`). One
+    /// with an empty `thumbnail` is known to have none (`Vod::thumb`).
     pub fn add_vod(&self, info: &VodInfo) -> Result<(Vod, bool)> {
         if let Some(existing) = self.find_vod(&info.platform, &info.platform_id)? {
             if existing.listed {
@@ -1583,27 +2343,43 @@ impl Db {
             }
             // Removed and erased, its row kept for the session as a gone
             // source nothing uses (an undo may yet): what's left goes, and
-            // it's added anew rather than listed again empty.
+            // it's added anew rather than listed again empty. Set aside while
+            // its video isn't known to be deleted, which its row says is its.
             if self.is_gone(existing.id)? && self.uses(existing.id)? <= 0 {
-                self.delete_vod(existing.id)?;
+                match self.video_left(existing.id)? {
+                    Some(_) => self.set_aside(existing.id)?,
+                    None => self.delete_vod(existing.id)?,
+                }
             } else {
-                // Taken out of the list but kept for other clips: listed again.
-                self.atomically(|db| db.add_vod_clip(existing.id, &existing.info.title))?;
-                return Ok((self.vod(existing.id)?.expect("just found"), false));
+                // Taken out of the list but kept for other clips: listed
+                // again, anew if it was removed with its video (`clear_gone`).
+                let anew = self.atomically(|db| {
+                    let gone = db.is_gone(existing.id)?;
+                    if gone {
+                        db.clear_gone(existing.id)?;
+                    }
+                    db.add_vod_clip(existing.id, &existing.info.title)?;
+                    // Its marks went with the clip it had, an import's among them:
+                    // what's published for it is to bring in again, not what it has.
+                    db.conn.execute("UPDATE vods SET annotations_imported = NULL WHERE id = ?1", [existing.id])?;
+                    Ok(gone)
+                })?;
+                return Ok((self.vod(existing.id)?.expect("just found"), anew));
             }
         }
+        // A length of 0 (as a site or ffmpeg may give one it doesn't know) isn't one.
+        let duration = info.duration.filter(|d| *d > 0.0);
         // New VODs go to the top of the library: their own clip does (`add_vod_clip`).
         let id = self.atomically(|db| {
+            let id = db.id_for_vod()?;
             db.conn.execute(
-                "INSERT INTO vods (id, platform, platform_id, url, title, channel, channel_login, channel_url, duration, thumbnail, published, started_at, status, added_at)
-                 VALUES ((SELECT max(next, (SELECT coalesce(max(id), 0) + 1 FROM vods)) FROM vod_ids),
-                         ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12)",
+                "INSERT INTO vods (id, platform, platform_id, url, title, channel, channel_login, channel_url, duration, thumbnail, thumb, published, started_at, status, added_at)
+                 VALUES (?13, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CASE ?9 WHEN '' THEN '' END, ?10, ?11, 'queued', ?12)",
                 params![
                     info.platform, info.platform_id, info.url, info.title, info.channel, info.channel_login, info.channel_url,
-                    info.duration, info.thumbnail, info.published, info.started_at, now()
+                    duration, info.thumbnail, info.published, info.started_at, now(), id
                 ],
             )?;
-            let id = db.conn.last_insert_rowid();
             db.add_vod_clip(id, &info.title)?;
             Ok(id)
         })?;
@@ -1641,6 +2417,19 @@ impl Db {
         Ok(stmt.query_map([], |r| vod_from_row(r, &self.files))?.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether the library's list can be read, which the app has nothing to
+    /// show without: an error if its file is damaged there. Opening a library
+    /// reads only its first pages, so one damaged past them opens. A list
+    /// this version can't read with nothing damaged, as a newer version
+    /// changed it, is no error here: the app starts all the same.
+    pub fn check_list(&self) -> Result<()> {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase, SystemIoFailure};
+        match self.listed_vods() {
+            Err(e) if matches!(sqlite_code(&e), Some(DatabaseCorrupt | NotADatabase | SystemIoFailure)) => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Adds a clip of VOD `vod_id` from `start` to `end` seconds, after its
     /// others on the clip bar (a span of the VOD, `vod_span`: its end cut at
     /// the VOD's); `shown` if it goes in the bar. A snippet: a clip of one
@@ -1652,7 +2441,7 @@ impl Db {
             let id = db.new_clip(title, crate::edits::Place::Bar(bar))?;
             db.conn.execute("UPDATE clips SET shown = ?2 WHERE id = ?1", params![id, shown])?;
             let range = (Flicks::from_seconds(start), Flicks::from_seconds(end));
-            db.insert_piece(id, vod_id, range, "", &[])?;
+            db.insert_piece(id, vod_id, range, "")?;
             db.copy_vod_marks(id, vod_id, range.0, range.1)?;
             Ok(id)
         };
@@ -1670,15 +2459,20 @@ impl Db {
             .transpose()
     }
 
-    /// `clip` with its length: its pieces' played stretches, for one on an
-    /// edit's clip bar.
+    /// The id of every clip there is: the clips on a clip bar, the edits and
+    /// the VODs' own.
+    pub fn clip_ids(&self) -> Result<HashSet<i64>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM clips")?;
+        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// `clip` with its length: what all its pieces play. One as it came
+    /// (`Clip::plain`) has just the piece it was read with, so its pieces
+    /// aren't read again.
     fn measured(&self, mut clip: Clip) -> Result<Clip> {
-        clip.length = match clip.bar {
-            Some(ClipBar::Edit { .. }) => {
-                self.edit_pieces(clip.id)?.iter().flat_map(|p| p.spans()).map(|(a, b)| b - a).sum()
-            }
-            _ => clip.end - clip.start,
-        };
+        if !clip.plain {
+            clip.length = self.edit_pieces(clip.id)?.iter().flat_map(|p| p.spans()).map(|(a, b)| b - a).sum();
+        }
         Ok(clip)
     }
 
@@ -1689,7 +2483,9 @@ impl Db {
              WHERE c.bar_of = (SELECT id FROM clips WHERE whole_of = ?1) ORDER BY c.bar_position, c.id"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        Ok(stmt.query_map([vod_id], |r| clip_from_row(r, &self.files))?.collect::<rusqlite::Result<_>>()?)
+        let clips: Vec<Clip> =
+            stmt.query_map([vod_id], |r| clip_from_row(r, &self.files))?.collect::<rusqlite::Result<_>>()?;
+        clips.into_iter().map(|c| self.measured(c)).collect()
     }
 
     /// The clips on listed clip `id`'s clip bar (an edit's), in their order.
@@ -1789,21 +2585,73 @@ impl Db {
         Ok(out.unwrap_or(false))
     }
 
-    /// Forgets the clips not in the clip bar (made only to be dragged out);
+    /// Whether any clip isn't in the clip bar: what `forget_hidden_clips`
+    /// would forget.
+    pub fn has_hidden_clips(&self) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM clips WHERE bar_of IS NOT NULL AND shown = 0)";
+        Ok(self.conn.query_row(sql, [], |r| r.get(0))?)
+    }
+
+    /// Forgets the clips not in the clip bar (made only to be dragged out, or
+    /// cut), but those a clip pasted from them still needs (`held_for_pastes`);
     /// gives each one's id, its file and whether that was handed out to
     /// another app, for the caller to delete what's the app's: no file for
     /// one whose own file itself went (`hand_out_clip_file`), as it stays.
     pub fn forget_hidden_clips(&self) -> Result<Vec<(i64, Option<String>, bool)>> {
+        let needed: Vec<i64> = self.held_for_pastes()?.into_iter().map(|(_, held)| held).collect();
         let mut stmt = self.conn.prepare("SELECT id FROM clips WHERE bar_of IS NOT NULL AND shown = 0")?;
         let ids: Vec<i64> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         let mut gone = Vec::new();
-        for id in ids {
+        for id in ids.into_iter().filter(|id| !needed.contains(id)) {
             let given = self.clip_file_handed_out(id)?;
             let file = self.clip(id)?.and_then(|c| c.file_path).filter(|_| !given);
             gone.push((id, file, self.clip_handed_out(id)?));
         }
-        self.conn.execute("DELETE FROM clips WHERE bar_of IS NOT NULL AND shown = 0", [])?;
+        self.atomically(|db| {
+            for (id, ..) in &gone {
+                db.conn.execute("DELETE FROM clips WHERE id = ?1", [id])?;
+            }
+            Ok(())
+        })?;
         Ok(gone)
+    }
+
+    /// The clips on a clip bar that have never had a file, but play just what
+    /// a made clip on none does, each with that one: pasted from it, a cut,
+    /// when the app ended before the paste was given a copy of its file, or
+    /// when it couldn't be. (One made of the same stretch some other way is
+    /// among them: that file has its frames too.)
+    pub fn held_for_pastes(&self) -> Result<Vec<(i64, i64)>> {
+        let ids = |which: &str| -> Result<Vec<i64>> {
+            let sql = format!(
+                "SELECT c.id FROM clips c JOIN renders r ON r.clip_id = c.id
+                 WHERE c.bar_of IS NOT NULL AND {which} ORDER BY c.id"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        };
+        let mut held = Vec::new();
+        for id in ids("c.shown = 0 AND r.status = 'ready'")? {
+            let file = self.clip(id)?.and_then(|c| c.file_path);
+            if file.is_some_and(|f| Path::new(&f).is_file())
+                && let Some(state) = self.edit_state(id)?
+            {
+                held.push((id, state.items));
+            }
+        }
+        let mut pastes = Vec::new();
+        if held.is_empty() {
+            return Ok(pastes);
+        }
+        for id in ids("c.shown = 1 AND r.status != 'ready'")? {
+            if self.clip(id)?.is_some_and(|c| c.file_path.is_none())
+                && let Some(state) = self.edit_state(id)?
+                && let Some((of, _)) = held.iter().find(|(_, items)| *items == state.items)
+            {
+                pastes.push((id, *of));
+            }
+        }
+        Ok(pastes)
     }
 
     pub fn rename_clip(&self, id: i64, title: &str) -> Result<()> {
@@ -1870,6 +2718,12 @@ impl Db {
     /// shown there.
     pub fn delete_clip(&self, id: i64) -> Result<()> {
         let delete = |db: &Db| {
+            db.conn.execute(
+                "INSERT INTO temp.gone_makes (id, make) SELECT clip_id, make FROM renders
+                 WHERE clip_id = ?1 AND make IS NOT NULL
+                 ON CONFLICT (id) DO UPDATE SET make = max(make, excluded.make)",
+                [id],
+            )?;
             db.conn.execute("DELETE FROM clips WHERE id = ?1", [id])?;
             Ok(())
         };
@@ -1904,9 +2758,11 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Puts a mark on VOD `vod_id`'s own clip at `start` seconds of the VOD.
+    /// Puts a mark on VOD `vod_id`'s own clip at `start` seconds of the VOD,
+    /// if that's within it (`clips::check_mark`).
     pub fn add_mark(&self, vod_id: i64, kind: &str, start: f64, text: Option<&str>) -> Result<Mark> {
         let clip = self.vod_clip(vod_id)?.context("That VOD is gone.")?;
+        crate::clips::check_mark(start, self.vod_duration(vod_id)?).map_err(anyhow::Error::msg)?;
         let at = Flicks::from_seconds(start);
         let id = self.change(clip, None, |db| db.insert_mark(clip, vod_id, kind, at, text))?;
         Ok(Mark {
@@ -1982,13 +2838,43 @@ impl Db {
         })
     }
 
-    /// Moves mark `id` to `start` seconds; false if it's gone.
+    /// Moves mark `id` to `start` seconds of its VOD, if that's within it
+    /// (`clips::check_mark`), a highlight whole (`put_mark_at`); false if it's
+    /// gone.
     pub fn move_mark(&self, id: i64, start: f64) -> Result<bool> {
-        self.change_mark(id, |db| {
-            let at = Flicks::from_seconds(start).0;
-            db.conn.execute("UPDATE marks SET at = ?2, source = ?3 WHERE id = ?1", params![id, at, USER_MARK])?;
-            Ok(())
-        })
+        let vod = self.conn.query_row("SELECT vod_id FROM marks WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        let Some(vod) = vod else { return Ok(false) };
+        crate::clips::check_mark(start, self.vod_duration(vod)?).map_err(anyhow::Error::msg)?;
+        self.change_mark(id, |db| db.put_mark_at(id, vod, start, 0.0))
+    }
+
+    /// Puts mark `id` on moment `at` (seconds) of VOD `vod_id`, the user's from
+    /// then on, as they moved it there. An imported highlight goes whole, its
+    /// end as far after it as it was: it stops where its end meets the VOD's,
+    /// if the VOD's length is known (0 isn't one: `clips::check_mark`), though
+    /// not before `from`, where what it's put in begins. One past the VOD's end
+    /// already goes no further on. An end that isn't after its start (0.7.3
+    /// left it behind) stays where it is, so moving the mark back before it
+    /// mends it.
+    pub(crate) fn put_mark_at(&self, id: i64, vod_id: i64, at: f64, from: f64) -> Result<()> {
+        let (in_vod, was, mut end): (i64, i64, Option<i64>) =
+            self.conn.query_row("SELECT vod_id, at, end_at FROM marks WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        let mut at = Flicks::from_seconds(at).0;
+        if let Some(length) = end.map(|end| end - was).filter(|&length| length > 0) {
+            if let Some(duration) = self.vod_duration(vod_id)?.filter(|&d| d > 0.0) {
+                let from = Flicks::from_seconds(from).0;
+                let least = if in_vod == vod_id { from.max(was) } else { from };
+                at = at.min(least.max(Flicks::from_seconds(duration).0 - length));
+            }
+            end = Some(at + length);
+        }
+        self.conn.execute(
+            "UPDATE marks SET vod_id = ?2, at = ?3, end_at = ?4, source = ?5 WHERE id = ?1",
+            params![id, vod_id, at, end, USER_MARK],
+        )?;
+        Ok(())
     }
 
     /// The document mark `id` is in, if it's there: its VOD's (the VOD's own
@@ -2017,23 +2903,21 @@ impl Db {
             .collect())
     }
 
-    /// Makes VOD `vod_id`'s marks those of `marks` (made anew, so with new ids).
+    /// Makes VOD `vod_id`'s marks those of `marks`, each under the id it has
+    /// (`put_back_marks`).
     pub fn restore_marks(&self, vod_id: i64, marks: &[MarkState]) -> Result<()> {
         let clip = self.vod_clip(vod_id)?.context("That VOD is gone.")?;
-        self.change(clip, None, |db| {
-            db.conn.execute("DELETE FROM marks WHERE clip_id = ?1", [clip])?;
-            for m in marks {
-                db.insert_mark_with(
-                    clip,
-                    vod_id,
-                    &m.kind,
-                    Flicks::from_seconds(m.start),
-                    m.text.as_deref(),
-                    &m.detail,
-                )?;
-            }
-            Ok(())
-        })
+        let marks: Vec<MarkAt> = marks
+            .iter()
+            .map(|m| MarkAt {
+                vod_id,
+                kind: m.kind.clone(),
+                at: Flicks::from_seconds(m.start),
+                text: m.text.clone(),
+                detail: m.detail.clone(),
+            })
+            .collect();
+        self.change(clip, None, |db| db.put_back_marks(clip, &marks))
     }
 
     pub fn delete_mark(&self, id: i64) -> Result<()> {
@@ -2050,7 +2934,11 @@ impl Db {
         if !self.conn.is_autocommit() {
             return f(self);
         }
+        // A test's disk may be full (`Disk::Full`).
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::library::room_to_write(&self.files)?;
         let tx = self.conn.unchecked_transaction()?;
+        self.revised.borrow_mut().clear();
         let out = f(self)?;
         tx.commit()?;
         Ok(out)
@@ -2076,6 +2964,43 @@ impl Db {
         Ok(())
     }
 
+    /// Records how long VOD `id` is, whose length wasn't known, as its file
+    /// says now; whether it wasn't. If the file has a `picture`, it's not
+    /// known any more to have none (`thumb`): without a length none was taken.
+    pub fn set_length(&self, id: i64, length: f64, picture: bool) -> Result<bool> {
+        let sql = "UPDATE vods SET duration = ?2, thumb = CASE WHEN ?3 THEN nullif(thumb, '') ELSE thumb END
+                   WHERE id = ?1 AND duration IS NULL";
+        Ok(self.conn.execute(sql, params![id, length, picture])? > 0)
+    }
+
+    /// The id the next VOD added is given (`MIGRATE_V14`): no VOD of this
+    /// library, there or removed, has had one as high.
+    pub fn next_vod_id(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT next FROM vod_ids", [], |r| r.get(0))?)
+    }
+
+    /// The id the next clip made is given (`MIGRATE_V42`): no clip of this
+    /// library, there or deleted, has had one as high.
+    pub fn next_clip_id(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT next FROM clip_ids", [], |r| r.get(0))?)
+    }
+
+    /// The id to give a VOD being added: the next one, past any a file among
+    /// the kept videos or the work files has for a name already. Such a file
+    /// is someone's own, put in that folder, or left of a VOD of another copy
+    /// of the library: a download would take it for the VOD's video, finished,
+    /// and a video copied into place would replace it.
+    pub(crate) fn id_for_vod(&self) -> Result<i64> {
+        let sql = "SELECT max(next, (SELECT coalesce(max(id), 0) + 1 FROM vods)) FROM vod_ids";
+        let mut id: i64 = self.conn.query_row(sql, [], |r| r.get(0))?;
+        let mut taken = crate::pipeline::numbered(&self.files.media());
+        taken.extend(crate::pipeline::numbered(&self.files.work()));
+        while taken.contains(&id) {
+            id += 1;
+        }
+        Ok(id)
+    }
+
     /// The file VOD `id` plays from here, if any: its file on this computer,
     /// or else the video kept for it.
     pub fn playable_path(&self, id: i64) -> Result<Option<String>> {
@@ -2099,12 +3024,107 @@ impl Db {
     }
 
     /// Records VOD `id`'s kept video, at `path` (`Paths::source_video`), or
-    /// that it has none.
+    /// that it has none: the one it had is to be deleted (`VideoLeft`), and
+    /// what a download of it under way makes stays known as its.
     pub fn set_media_path(&self, id: i64, path: Option<&str>) -> Result<()> {
         let ext = path.map(|p| built_ext(p, |ext| self.files.source_video(id, ext))).transpose()?;
         // The full path too, for 0.7.1 opening this library (`library`).
-        self.conn.execute("UPDATE vods SET video_ext = ?2, media_path = ?3 WHERE id = ?1", params![id, ext, path])?;
+        // Kept, it's no longer one to download (`set_video_wanted`).
+        self.conn.execute(
+            "UPDATE vods SET video_ext = ?2, media_path = ?3,
+                 video_left = CASE WHEN ?2 IS NULL THEN
+                     iif(video_left LIKE '*%', '*' || coalesce(video_ext, substr(video_left, 2)),
+                         coalesce(video_ext, video_left)) END,
+                 video_height = CASE WHEN ?2 IS NULL THEN video_height END WHERE id = ?1",
+            params![id, ext, path],
+        )?;
+        // Here now: gone later, it was deleted (`gone::is_gone`).
+        if let Some(path) = path {
+            crate::gone::note(Path::new(path));
+        }
         Ok(())
+    }
+
+    /// VOD `id` is `seconds` long, by a file of all of its video, if that's
+    /// longer than was known: a site gives a length in whole seconds, up to a
+    /// second or so short, and what's past it can't be marked or clipped.
+    /// Never shorter. Not for a VOD that's a file on this computer, whose
+    /// length is that file's, nor a kept stretch, which is as long as was
+    /// asked for (`add_realized`). Whether it changed.
+    pub fn lengthen(&self, id: i64, seconds: Option<f64>) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE vods SET duration = ?2
+             WHERE id = ?1 AND ?2 > coalesce(duration, 0) AND platform NOT IN ('local', 'realized')",
+            params![id, seconds],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// VODs an older version gave a length of 0 have none (`add_vod`).
+    pub fn clear_zero_lengths(&self) -> Result<()> {
+        self.conn.execute("UPDATE vods SET duration = NULL WHERE duration <= 0", [])?;
+        Ok(())
+    }
+
+    /// The whole video that's VOD `id`'s though it doesn't say it has it.
+    pub fn video_left(&self, id: i64) -> Result<Option<VideoLeft>> {
+        let sql = "SELECT video_left FROM vods WHERE id = ?1";
+        let left: Option<String> = self.conn.query_row(sql, [id], |r| r.get(0)).optional()?.flatten();
+        let Some(left) = left else { return Ok(None) };
+        Ok(match left.strip_prefix('*') {
+            Some(placed) => Some(VideoLeft::Downloading(ext_of(Some(placed.into())))),
+            None => ext_of(Some(left)).map(VideoLeft::Deleting),
+        })
+    }
+
+    /// VOD `id`'s video is about to download: the whole file that makes is
+    /// its (`pipeline::claim_media`). With `ext`, it's about to be put in its
+    /// place, with that extension: the one there is its too.
+    pub(crate) fn claim_video(&self, id: i64, ext: Option<&str>) -> Result<()> {
+        let left = format!("*{}", ext.unwrap_or_default());
+        self.conn.execute("UPDATE vods SET video_left = ?2 WHERE id = ?1", params![id, left])?;
+        Ok(())
+    }
+
+    /// No whole video is VOD `id`'s but the one it says it has.
+    pub(crate) fn release_video(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE vods SET video_left = NULL WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// The VODs with a `video_left`, but not those gone, whose erasure sees
+    /// to theirs.
+    pub(crate) fn videos_left(&self) -> Result<Vec<i64>> {
+        let mut stmt =
+            self.conn.prepare("SELECT id FROM vods WHERE video_left IS NOT NULL AND gone = 0 ORDER BY id")?;
+        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The files on this computer that VODs were added from.
+    pub(crate) fn source_paths(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT source_path FROM vods WHERE source_path IS NOT NULL")?;
+        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// VOD `id`'s whole video is asked to download at most `height` tall
+    /// ("Keep video"); None: that download is over (done, stopped or
+    /// failed). A quit leaves it asked, for the next start (`wanted_videos`).
+    pub fn set_video_wanted(&self, id: i64, height: Option<u32>) -> Result<()> {
+        self.conn.execute("UPDATE vods SET video_height = ?2 WHERE id = ?1", params![id, height])?;
+        Ok(())
+    }
+
+    /// The VODs whose whole video was asked for and isn't in yet, each with
+    /// the height asked (`set_video_wanted`), in the library's order: only
+    /// those in its list, and not gone (one taken out of it is erased). One
+    /// may still have a video, whose file was missing as it was asked again.
+    pub fn wanted_videos(&self) -> Result<Vec<(i64, u32)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT v.id, v.video_height FROM vods v JOIN vod_order o ON o.vod_id = v.id
+             WHERE v.video_height IS NOT NULL AND v.gone = 0
+             ORDER BY o.position, v.id DESC",
+        )?;
+        Ok(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
     }
 
     /// VOD `id`'s whole audio: downloaded to transcribe it, or else the file
@@ -2157,6 +3177,14 @@ impl Db {
         Ok(())
     }
 
+    /// Forgets VOD `id`'s file on this computer, received from another app's
+    /// drop and deleted (`library::delete_received`): the name it had is
+    /// free for the next file received, which isn't this VOD's.
+    pub fn forget_received(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE vods SET source_path = NULL, received_ext = NULL WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     /// Records VOD `id`'s whole audio at `path`: downloaded
     /// (`Paths::source_audio`), or its own file or kept video, which are
     /// known already and so not recorded (`audio_path` gives them); or that
@@ -2184,9 +3212,10 @@ impl Db {
             .query_row("SELECT coalesce(max(end), 0) FROM segments WHERE vod_id = ?1", [vod_id], |r| r.get(0))?)
     }
 
-    pub fn set_thumb(&self, id: i64, thumb: &str) -> Result<()> {
-        self.conn.execute("UPDATE vods SET thumb = ?2 WHERE id = ?1", params![id, thumb])?;
-        Ok(())
+    /// Names VOD `id`'s picture (`Vod::thumb`); false if there's no such VOD
+    /// (erased meanwhile).
+    pub fn set_thumb(&self, id: i64, thumb: &str) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE vods SET thumb = ?2 WHERE id = ?1", params![id, thumb])? > 0)
     }
 
     pub fn set_note(&self, id: i64, note: Option<&str>) -> Result<()> {
@@ -2224,17 +3253,27 @@ impl Db {
     pub fn tidy_indexes(&self) -> Result<()> {
         self.tidy_index("chat_fts")?;
         self.tidy_index("segments_fts")?;
-        // Copy the change into the main file and empty the WAL, which still
-        // holds the old pages. A read on another connection at the time keeps
-        // it from finishing, so it's tried a few times.
-        for _ in 0..5 {
-            let busy: i64 = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).unwrap_or(1);
-            if busy == 0 {
-                break;
+        self.empty_log()
+    }
+
+    /// Copies what was changed into the main file and empties the WAL, which
+    /// still holds the pages from before: after `tidy`.
+    pub fn empty_log(&self) -> Result<()> {
+        // A read on another connection at the time keeps it from finishing,
+        // so it's tried a few times. No other write gets its turn while it
+        // waits, and a search can read for a minute, so it's given up after
+        // `SHORT_TURN` in all: the log is emptied some other time.
+        const TIMES: u32 = 5;
+        self.within(SHORT_TURN / TIMES, |db| {
+            for _ in 0..TIMES {
+                let busy: i64 = db.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).unwrap_or(1);
+                if busy == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Deletes up to `limit` of VOD `vod_id`'s chat messages; how many, 0 when
@@ -2257,25 +3296,50 @@ impl Db {
 
     /// Rewrites search index `index` ("chat_fts" or "segments_fts") without
     /// the entries of rows deleted since, which otherwise stay in the file
-    /// (secure_delete then zeroes the pages they were on). After a VOD's rows
-    /// are deleted; a no-op when there's nothing to tidy.
+    /// (secure_delete then zeroes the pages they were on). Only after rows are
+    /// deleted: rows added since the last time have it all rewritten too,
+    /// every VOD's. A part at a time, so another connection (a
+    /// transcription's) can write in between; what waits for this one can't
+    /// (`tidy`).
     pub(crate) fn tidy_index(&self, index: &str) -> Result<()> {
-        self.conn.execute(&format!("INSERT INTO {index} ({index}) VALUES ('optimize')"), [])?;
-        Ok(())
+        in_parts(|begun| self.tidy_part(index, begun))
     }
 
-    /// Removes VOD `id`, once its chat and transcript are erased (`delete_some_of`;
-    /// any saved since, by a fetch or a transcription finishing, go with it),
-    /// and the search indexes' entries for them, tidied after it's gone.
+    /// Rewrites about `TIDY_PART` pages of search index `index`, going on from
+    /// the parts before if it has `begun`: false once there's nothing left to.
+    fn tidy_part(&self, index: &str, begun: bool) -> Result<bool> {
+        if !begun {
+            // What's saved between the parts (another VOD's chat) adds pieces
+            // to the index, and FTS5 looks at the most pieces on one level
+            // alone: of itself it merges four, so with two or three new ones
+            // it'd find nothing to do, the old words half taken out. The
+            // index keeps this, and it's harmless: only this merges by it.
+            self.conn.execute(&format!("INSERT INTO {index} ({index}, rank) VALUES ('usermerge', 2)"), [])?;
+        }
+        // FTS5's 'optimize' in parts, as its documentation has it: a negative
+        // count first, for the index as it is now, then positive ones till one
+        // changes nothing, which counts as fewer than two rows changed.
+        let pages = if begun { TIDY_PART } else { -TIDY_PART };
+        let before = self.conn.total_changes();
+        self.conn.execute(&format!("INSERT INTO {index} ({index}, rank) VALUES ('merge', ?1)"), [pages])?;
+        Ok(self.conn.total_changes() - before >= 2)
+    }
+
+    /// Removes VOD `id`, once its chat and transcript are erased
+    /// (`delete_some_of`) and out of the search indexes (`tidy`). Any left, or
+    /// saved since by a fetch or a transcription finishing, go with it, and
+    /// the indexes are tidied here.
     pub fn delete_vod(&self, id: i64) -> Result<()> {
+        let left = self.erase_left(id)? > 0;
         self.conn.execute("DELETE FROM vods WHERE id = ?1", [id])?;
-        self.tidy_indexes()
+        if left { self.tidy_indexes() } else { self.empty_log() }
     }
 
     pub fn clear_segments(&self, vod_id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM segments WHERE vod_id = ?1", [vod_id])?;
-        // The old transcript's words, out of the index too.
-        self.tidy_index("segments_fts")?;
+        if self.conn.execute("DELETE FROM segments WHERE vod_id = ?1", [vod_id])? > 0 {
+            // The old transcript's words, out of the index too.
+            self.tidy_index("segments_fts")?;
+        }
         Ok(())
     }
 
@@ -2329,9 +3393,15 @@ impl Db {
     }
 
     pub fn segments(&self, vod_id: i64) -> Result<Vec<Segment>> {
-        let mut stmt =
-            self.conn.prepare("SELECT start, end, text, words FROM segments WHERE vod_id = ?1 ORDER BY start")?;
-        let rows = stmt.query_map([vod_id], |r| {
+        self.first_segments(vod_id, None)
+    }
+
+    /// The first `most` of VOD `vod_id`'s `segments` (None: all of them).
+    pub fn first_segments(&self, vod_id: i64, most: Option<u32>) -> Result<Vec<Segment>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT start, end, text, words FROM segments WHERE vod_id = ?1 ORDER BY start LIMIT ?2")?;
+        let rows = stmt.query_map(params![vod_id, most.map_or(-1, i64::from)], |r| {
             Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
         })?;
         let mut out = Vec::new();
@@ -2350,8 +3420,9 @@ impl Db {
     }
 
     /// Where an unfinished fetch of VOD `vod_id`'s chat got to, slice by slice (see `chat::ChatStore`).
-    /// None if a version before 0.3.0 has fetched since (it writes `chat_resume`, which this one
-    /// only ever clears): it cleared the chat but not the slices, which no longer describe it.
+    /// None if a version before 0.3.0 has fetched since (it writes `chat_resume`): it cleared the
+    /// chat but not the slices, which no longer describe it. Nor while the chat is being cleared,
+    /// or was when the app ended (`note_old_chat`).
     pub fn chat_slices(&self, vod_id: i64) -> Result<Option<Vec<f64>>> {
         let row: Option<(Option<String>, Option<f64>)> = self
             .conn
@@ -2363,6 +3434,19 @@ impl Db {
             Some((Some(json), None)) => serde_json::from_str(&json).ok(),
             _ => None,
         })
+    }
+
+    /// Whether there's an old chat of VOD `vod_id` to clear before one is fetched from the start:
+    /// messages, or their words alone, maybe still in the search index. It's noted, in
+    /// `chat_resume`, till all of it is cleared (`clear_chat`): the app ending before the words are
+    /// out leaves no message to tell by.
+    fn note_old_chat(&self, vod_id: i64) -> Result<bool> {
+        let noted = self.conn.execute(
+            "UPDATE vods SET chat_resume = 0
+             WHERE id = ?1 AND (chat_resume IS NOT NULL OR EXISTS (SELECT 1 FROM chat WHERE vod_id = ?1))",
+            [vod_id],
+        )?;
+        Ok(noted > 0)
     }
 
     /// Forgets VOD `vod_id`'s chat and where a fetch of it got to.
@@ -2432,6 +3516,18 @@ impl Db {
         Ok(())
     }
 
+    /// The day of the VOD `info` describes, for a name (`2026-10-15`): the one
+    /// its stream began on by this computer's clock, when it says when
+    /// (`VodInfo::started_at`, or a Kick VOD's id); else the one its site
+    /// gives, if any, which is the day in UTC it was put up.
+    pub fn stream_day(&self, info: &VodInfo) -> Result<Option<String>> {
+        let by_id = || (info.platform == "kick").then(|| crate::kick::uuid_v7_time(&info.platform_id)).flatten();
+        let began = info.started_at.as_deref().and_then(crate::chat::parse_time).or_else(by_id);
+        let Some(secs) = began else { return Ok(info.published.clone()) };
+        // SQLite knows the computer's time zone, for which Rust has nothing.
+        Ok(self.conn.query_row("SELECT date(?1, 'unixepoch', 'localtime')", [secs], |r| r.get(0))?)
+    }
+
     /// Records VOD `vod_id`'s chat as fetched in full.
     pub fn finish_chat(&self, vod_id: i64) -> Result<()> {
         self.conn.execute(
@@ -2484,11 +3580,26 @@ impl Db {
         Ok(())
     }
 
-    /// VODs whose chat hasn't been fetched (or failed), in library order.
+    /// Whether VOD `vod_id` is in the library with its chat still to come: not
+    /// fetched yet, or failed.
+    pub fn awaits_chat(&self, vod_id: i64) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM vods WHERE id = ?1 AND (chat IS NULL OR chat = 'failed'))";
+        Ok(self.conn.query_row(sql, [vod_id], |r| r.get(0))?)
+    }
+
+    /// VODs whose chat hasn't been fetched (or failed), in library order,
+    /// then those out of the list that clips still use, whose chat an edit
+    /// shows: not one gone, nor a stretch made a source of its own
+    /// (`add_realized`), which is no VOD of its site. Nor one whose fetch
+    /// failed: with no row to say so or to stop it from, it would be tried
+    /// again at every start (its site may not have it any more).
     pub fn chat_pending(&self) -> Result<Vec<i64>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id FROM vods JOIN vod_order o ON o.vod_id = vods.id WHERE chat IS NULL OR chat = 'failed' ORDER BY o.position, id DESC")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM vods LEFT JOIN vod_order o ON o.vod_id = vods.id
+                 WHERE CASE WHEN o.vod_id IS NOT NULL THEN chat IS NULL OR chat = 'failed'
+                            ELSE chat IS NULL AND pieces > 0 AND gone = 0 AND platform != 'realized' END
+                 ORDER BY o.position IS NULL, o.position, id DESC",
+        )?;
         Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -2624,8 +3735,6 @@ pub(crate) const SEGMENT_COLUMNS: &str = "vod_id, start, end, text, words, speak
 /// `SEGMENT_COLUMNS`; a kept stretch's chat lost its subs, gifts and tips).
 pub(crate) const CHAT_COLUMNS: &str = "vod_id, time, author, color, text, parts, kind, amount, event_time";
 
-/// A VOD's chat in the library, as `chat::fetch` saves it. Holds the library's
-/// lock only while it reads or writes, not while the fetch waits on the network.
 /// Inserts `messages` as VOD `vod_id`'s, on `conn` (in a transaction the caller holds).
 pub(crate) fn insert_chat(conn: &Connection, vod_id: i64, messages: &[ChatMessage]) -> Result<()> {
     let mut stmt =
@@ -2647,9 +3756,20 @@ pub(crate) fn insert_chat(conn: &Connection, vod_id: i64, messages: &[ChatMessag
     Ok(())
 }
 
+/// A VOD's chat in the library, as `chat::fetch` saves it. Holds the library's
+/// lock only while it reads or writes, not while the fetch waits on the network.
+/// Another chat become the VOD's meanwhile (an import's) ends the fetch, which
+/// writes nothing more, whether or not it has been told to stop yet; so does
+/// the VOD deleted. So does its stop (`stopped`), set as the VOD is removed:
+/// added back since, the VOD awaits a chat again, but another fetch's.
 pub struct LibraryChat<'a> {
     pub db: &'a std::sync::Mutex<Db>,
     pub vod_id: i64,
+    /// The fetch's stop (`chat::fetch`'s `cancel`): once it's set, nothing
+    /// more is written, neither messages nor how far the slices got, which
+    /// are only ever saved together. A quit doesn't set it: it stops the
+    /// library's writes, and the next start carries on from the last save.
+    pub stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Told after each batch is saved.
     pub on_save: Box<dyn FnMut() + 'a>,
     /// The VOD's start by each message saved (`ChatMessage::start`), for
@@ -2658,31 +3778,44 @@ pub struct LibraryChat<'a> {
     pub starts: Vec<f64>,
 }
 
+impl LibraryChat<'_> {
+    /// The library, to write to: `Canceled` once the VOD's chat isn't this
+    /// fetch's to write (`stopped`, `Db::awaits_chat`), looked at under the
+    /// lock the write is made under, so nothing comes between.
+    fn writing(&self) -> Result<std::sync::MutexGuard<'_, Db>> {
+        let db = self.db.lock().unwrap();
+        if self.stopped.load(std::sync::atomic::Ordering::Relaxed) || !db.awaits_chat(self.vod_id)? {
+            return Err(crate::Canceled.into());
+        }
+        Ok(db)
+    }
+}
+
 impl crate::chat::ChatStore for LibraryChat<'_> {
     fn resume(&mut self) -> Result<Option<Vec<f64>>> {
         self.db.lock().unwrap().chat_slices(self.vod_id)
     }
 
     fn clear(&mut self) -> Result<()> {
-        // A part at a time, letting go of the library between them, so a busy
-        // chat fetched again doesn't hold everything else up.
-        while self.db.lock().unwrap().clear_some_chat(self.vod_id, 1000)? > 0 {
-            give_way();
+        // The old messages' words go out of the index too (some may be gone
+        // from the platform since, removed by moderators). Not for a VOD with
+        // no old chat, as each one added is: that rewrites every VOD's.
+        if self.writing()?.note_old_chat(self.vod_id)? {
+            // A part at a time, letting go of the library between them, so a
+            // busy chat fetched again doesn't hold everything else up.
+            in_parts(|_| Ok(self.writing()?.clear_some_chat(self.vod_id, 1000)? > 0))?;
+            in_parts(|begun| self.writing()?.tidy_part("chat_fts", begun))?;
         }
         self.starts.clear();
-        let db = self.db.lock().unwrap();
-        db.clear_chat(self.vod_id)?;
-        // The old messages' words out of the index too (some may be gone from
-        // the platform since, removed by moderators).
-        db.tidy_index("chat_fts")
+        self.writing()?.clear_chat(self.vod_id)
     }
 
     fn drop_range(&mut self, from: f64, to: f64) -> Result<()> {
-        self.db.lock().unwrap().drop_chat_range(self.vod_id, from, to)
+        self.writing()?.drop_chat_range(self.vod_id, from, to)
     }
 
     fn save(&mut self, messages: &[ChatMessage], positions: &[f64]) -> Result<()> {
-        self.db.lock().unwrap().add_chat(self.vod_id, messages, positions)?;
+        self.writing()?.add_chat(self.vod_id, messages, positions)?;
         self.starts.extend(messages.iter().filter_map(ChatMessage::start));
         (self.on_save)();
         Ok(())
@@ -2693,1661 +3826,9 @@ impl crate::chat::ChatStore for LibraryChat<'_> {
     }
 
     fn demote(&mut self, ids: &[i64]) -> Result<()> {
-        self.db.lock().unwrap().demote_chat(ids)
+        self.writing()?.demote_chat(ids)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::transcript::{Segment, Segmenter};
-
-    /// A job a part at a time (an erasure) lets a thread waiting for the
-    /// library in after the part it's on, not after the whole job.
-    #[test]
-    fn a_job_in_parts_lets_a_waiting_thread_in() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, Mutex};
-        const MESSAGES: usize = 20_000;
-        let dir = crate::TempDir::new("give-way");
-        let db = Db::open(&dir.join("library.db")).unwrap();
-        let vod = db.add_vod(&crate::edits::tests::info("x")).unwrap().0.id;
-        let db = Arc::new(Mutex::new(db));
-        for round in 0..3 {
-            {
-                let db = db.lock().unwrap();
-                db.conn.execute_batch("BEGIN").unwrap();
-                for i in 0..MESSAGES {
-                    db.conn
-                        .execute(
-                            "INSERT INTO chat (vod_id, time, author, text, parts) VALUES (?1, ?2, 'viewer', ?3, '[]')",
-                            params![vod, i as f64, format!("message {i}")],
-                        )
-                        .unwrap();
-                }
-                db.conn.execute_batch("COMMIT").unwrap();
-            }
-            let begun = Arc::new(AtomicBool::new(false));
-            let job = {
-                let (db, begun) = (db.clone(), begun.clone());
-                std::thread::spawn(move || {
-                    loop {
-                        let held = db.lock().unwrap();
-                        begun.store(true, Ordering::SeqCst);
-                        if held.delete_some_of(vod, 1000).unwrap() == 0 {
-                            break;
-                        }
-                        drop(held);
-                        give_way();
-                    }
-                })
-            };
-            while !begun.load(Ordering::SeqCst) {
-                std::thread::yield_now();
-            }
-            let left = db.lock().unwrap().erase_left(vod).unwrap();
-            job.join().unwrap();
-            assert!(left > MESSAGES / 2, "round {round}: let in with {left} of {MESSAGES} left");
-        }
-    }
-
-    #[test]
-    fn marks_are_put_back_as_they_were() {
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let vod = db.add_vod(&crate::edits::tests::info("x")).unwrap().0.id;
-        let cut = db.add_mark(vod, "cut", 5.0, None).unwrap();
-        db.add_mark(vod, "chapter", 1.0, Some("Intro")).unwrap();
-        let before = db.mark_states(vod).unwrap();
-        assert_eq!(db.mark_doc(cut.id).unwrap(), Some(MarkDoc::Vod(vod)));
-
-        db.move_mark(cut.id, 7.0).unwrap();
-        db.add_mark(vod, "highlight", 3.0, Some("note")).unwrap();
-        db.restore_marks(vod, &before).unwrap();
-        assert_eq!(db.mark_states(vod).unwrap(), before);
-    }
-
-    /// How search results mark their matches, against the cases the website's
-    /// demo is tested against too (crates/core/tests/phrase-search.json):
-    /// matched runs in [brackets].
-    #[test]
-    fn shared_highlight_cases() {
-        #[derive(serde::Deserialize)]
-        struct Case {
-            about: String,
-            words: Vec<String>,
-            ranges: Vec<(usize, usize)>,
-            marked: String,
-        }
-        let cases: Vec<Case> = serde_json::from_str(include_str!("../tests/phrase-search.json")).unwrap();
-        for c in cases {
-            let words: Vec<Word> = c.words.into_iter().map(|text| Word { text, start: 0.0, end: 0.0 }).collect();
-            let marked: String = crate::search::highlight(&words, &c.ranges)
-                .into_iter()
-                .map(|p| if p.hit { format!("[{}]", p.text) } else { p.text })
-                .collect();
-            assert_eq!(marked, c.marked, "{}", c.about);
-        }
-    }
-
-    fn info(id: &str) -> VodInfo {
-        VodInfo {
-            platform: "youtube".into(),
-            platform_id: id.into(),
-            url: format!("https://youtu.be/{id}"),
-            title: "t".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(60.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        }
-    }
-
-    /// Files received from drops arrive under the name their app gave, which
-    /// is free again once the first is renamed for its VOD: a second file of
-    /// that name is a VOD of its own, not the first one found again; nor is
-    /// it a 0.7.1 library's received file, whose row names where it arrived.
-    #[test]
-    fn a_second_file_received_under_the_same_name_is_a_new_vod() {
-        let root = crate::TempDir::new("received-twice");
-        let paths = crate::Paths::new(root.join("lib"));
-        paths.ensure().unwrap();
-        std::fs::create_dir_all(paths.received()).unwrap();
-        let db = Db::open_in(&paths).unwrap();
-        let arrived = shown(&paths.received().join("video.mp4"));
-        let mut file = info("x");
-        file.platform = "local".into();
-        file.platform_id = arrived.clone();
-        file.url = arrived.clone();
-        // As 0.7.1 added one, moved since by `library::settle`.
-        let (old, _) = db.add_vod(&file).unwrap();
-        db.set_received(old.id, &shown(&paths.source_received(old.id, "mp4"))).unwrap();
-
-        let first = db.add_received(&file).unwrap();
-        assert_ne!(first.id, old.id, "found as the 0.7.1 library's VOD");
-        assert_eq!(first.source_path.as_deref(), Some(arrived.as_str()), "played where it arrived till it's moved");
-        let to = shown(&paths.source_received(first.id, "mp4"));
-        assert_eq!(
-            (first.info.platform_id.clone(), first.info.url.clone()),
-            (format!("received:{}", first.id), to.clone())
-        );
-        std::fs::write(&to, b"first").unwrap();
-        db.set_received(first.id, &to).unwrap();
-        assert_eq!(db.vod(first.id).unwrap().unwrap().source_path, Some(to));
-        // Another drop, another file, the same name.
-        let second = db.add_received(&file).unwrap();
-        assert!(second.id != first.id && second.id != old.id, "found as VOD {} (the first file's)", second.id);
-    }
-
-    fn words(text: &str, start: f64) -> Vec<Word> {
-        text.split(' ')
-            .enumerate()
-            .map(|(i, t)| Word { text: t.into(), start: start + i as f64, end: start + i as f64 + 0.5 })
-            .collect()
-    }
-
-    #[test]
-    fn copies_from_before_upgrades_go_after_thirty_days() {
-        let dir = crate::TempDir::new("old-copies");
-        let path = dir.join("library.sqlite");
-        drop(Db::open(&path).unwrap());
-        let (old, new, other) =
-            (dir.join("library-v3.sqlite"), dir.join("library-v9.sqlite"), dir.join("notes.sqlite"));
-        for p in [&old, &new, &other] {
-            std::fs::write(p, b"copy").unwrap();
-        }
-        let long_ago = SystemTime::now() - std::time::Duration::from_secs(31 * 24 * 3600);
-        for p in [&old, &other] {
-            std::fs::File::options().write(true).open(p).unwrap().set_modified(long_ago).unwrap();
-        }
-        drop(Db::open(&path).unwrap());
-        assert!(!old.exists(), "a copy 31 days old goes");
-        assert!(new.exists(), "a new one stays");
-        assert!(other.exists(), "only the library's copies");
-    }
-
-    #[test]
-    fn an_upgrade_keeps_a_copy_from_before_and_only_the_last_two() {
-        let dir = crate::TempDir::new("before-upgrade");
-        let path = dir.join("library.sqlite");
-        let version = |p: &Path| -> i32 {
-            Connection::open(p).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
-        };
-        // Copies left by earlier upgrades, 3 the older.
-        for v in [3, 9] {
-            std::fs::write(dir.join(format!("library-v{v}.sqlite")), b"old").unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(&format!("{SCHEMA} PRAGMA user_version = 1;")).unwrap();
-            conn.execute(
-                "INSERT INTO vods (platform, platform_id, url, title, status, added_at) VALUES ('kick', 'x', 'u', 't', 'done', 0)",
-                [],
-            )
-            .unwrap();
-        }
-        drop(Db::open(&path).unwrap());
-        let copy = dir.join("library-v1.sqlite");
-        assert_eq!(version(&copy), 1, "the copy is as it was before");
-        let vods: i64 =
-            Connection::open(&copy).unwrap().query_row("SELECT count(*) FROM vods", [], |r| r.get(0)).unwrap();
-        assert_eq!(vods, 1);
-        assert!(version(&path) > 1, "and the library upgraded");
-        // The two newest kept: the one just made and 9; 3, the oldest, goes.
-        let mut kept: Vec<String> = std::fs::read_dir(&*dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("library-v"))
-            .collect();
-        kept.sort();
-        assert_eq!(kept, ["library-v1.sqlite", "library-v9.sqlite"]);
-        // Opened again, nothing to upgrade: no copy made.
-        std::fs::remove_file(&copy).unwrap();
-        drop(Db::open(&path).unwrap());
-        assert!(!copy.exists());
-    }
-
-    /// Adding files while the worker writes on its own connection: a
-    /// transaction that reads, then writes after another connection's
-    /// commit, waits its turn instead of failing "database is locked".
-    #[test]
-    fn a_transaction_that_reads_then_writes_waits_for_other_writers() {
-        let dir = crate::TempDir::new("read-then-write");
-        let path = dir.join("library.sqlite");
-        let (adder, worker) = (Db::open(&path).unwrap(), Db::open(&path).unwrap());
-        let (vod, _) = worker.add_vod(&info("a")).unwrap();
-        let stretch = worker.request(vod.id, 0.0, None).unwrap();
-        let mut writing = None;
-        adder
-            .atomically(|db| {
-                db.vod(vod.id)?;
-                // The worker finishes a VOD between the read and the write.
-                writing = Some(std::thread::spawn(move || worker.finish_stretch(stretch.id)));
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                db.add_vod(&info("b"))
-            })
-            .unwrap();
-        writing.unwrap().join().unwrap().unwrap();
-        assert_eq!(adder.vod(vod.id).unwrap().unwrap().status, Status::Done);
-    }
-
-    #[test]
-    fn a_broken_library_is_set_aside_not_deleted() {
-        let dir = crate::TempDir::new("set-aside");
-        let paths = crate::Paths::new(dir.join("data"));
-        paths.ensure().unwrap();
-        let path = paths.db();
-        std::fs::write(&path, b"not a database").unwrap();
-        assert!(Db::open(&path).is_err());
-        std::fs::write(dir.join("data/library.sqlite-wal"), b"wal").unwrap();
-        std::fs::create_dir_all(paths.media()).unwrap();
-        std::fs::write(paths.source_video(1, "mp4"), b"video").unwrap();
-        let aside = set_aside(&paths).unwrap();
-        let name = aside.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with("library-broken-"), "{name}");
-        // Laid out as a library, so moving its contents back restores it.
-        let old = crate::Paths::new(&aside);
-        assert_eq!(std::fs::read(old.db()).unwrap(), b"not a database");
-        assert!(aside.join("library.sqlite-wal").exists(), "its WAL goes with it");
-        assert_eq!(std::fs::read(old.source_video(1, "mp4")).unwrap(), b"video", "its kept video goes with it");
-        assert!(!path.exists() && !paths.media().exists());
-        // A new library opens in its place; a second one set aside the same day gets -2.
-        drop(Db::open(&path).unwrap());
-        let again = set_aside(&paths).unwrap();
-        assert!(again.to_string_lossy().ends_with(&format!("{name}-2")), "{}", again.display());
-        assert_eq!(date_of(0), "1970-01-01");
-        assert_eq!(date_of(1790632794), "2026-09-28");
-    }
-
-    /// A move that fails and then can't all go back says what's left in the
-    /// set-aside folder, instead of asking to try again.
-    #[test]
-    fn a_library_partly_set_aside_says_what_is_left() {
-        let dir = crate::TempDir::new("set-aside-stuck");
-        let paths = crate::Paths::new(dir.join("data"));
-        paths.ensure().unwrap();
-        std::fs::write(paths.db(), b"not a database").unwrap();
-        std::fs::create_dir_all(paths.media()).unwrap();
-        std::fs::write(paths.source_video(1, "mp4"), b"video").unwrap();
-        // The thumbnails move, the downloads under way (the last) don't, and
-        // the thumbnails can't go back.
-        let (work, thumbs) = (paths.work(), paths.thumbs());
-        let rename = |from: &Path, to: &Path| {
-            if from == work || to == thumbs {
-                return Err(std::io::Error::other("refused"));
-            }
-            std::fs::rename(from, to)
-        };
-        let failed = format!("{:#}", set_aside_with(&paths, &rename, &in_use).unwrap_err());
-        assert!(failed.contains("couldn't be moved back") && failed.contains("thumbs"), "{failed}");
-        assert!(!failed.contains("start a new library again"), "{failed}");
-        let aside = dir.join("data").join(format!("library-broken-{}", date_of(now())));
-        assert!(aside.join("thumbs").is_dir(), "the thumbnails are in the set-aside folder, as it says");
-        assert_eq!(std::fs::read(paths.db()).unwrap(), b"not a database", "the rest is back");
-        assert!(paths.source_video(1, "mp4").exists());
-    }
-
-    /// Split (Windows: Roaming and Local), what's stuck is in Local's
-    /// set-aside folder: the message names it by its whole path, not the
-    /// Roaming one, and doesn't send it "beside the library" (the database).
-    #[test]
-    fn a_library_partly_set_aside_in_two_folders_names_each_path() {
-        let dir = crate::TempDir::new("set-aside-split-stuck");
-        let paths = crate::Paths::split(dir.join("roaming"), dir.join("local"));
-        paths.ensure().unwrap();
-        std::fs::write(paths.db(), b"not a database").unwrap();
-        let (work, thumbs) = (paths.work(), paths.thumbs());
-        let rename = |from: &Path, to: &Path| {
-            if from == work || to == thumbs {
-                return Err(std::io::Error::other("refused"));
-            }
-            std::fs::rename(from, to)
-        };
-        let failed = format!("{:#}", set_aside_with(&paths, &rename, &in_use).unwrap_err());
-        let name = format!("library-broken-{}", date_of(now()));
-        let stuck = dir.join("local").join(&name).join("thumbs");
-        assert!(stuck.is_dir());
-        assert!(failed.contains(&crate::tools::shown(&stuck)), "{failed}");
-        let roaming = crate::tools::shown(dir.join("roaming").join(&name));
-        assert!(!failed.contains(&format!("{roaming} ")), "names the Roaming folder: {failed}");
-        assert!(failed.ends_with("Move them back where they were before trying again."), "{failed}");
-    }
-
-    /// A file another app has open stops the move, and something can't go
-    /// back: the message names the file as the cause, without the in-use
-    /// message's own advice to start again.
-    #[test]
-    fn a_library_partly_set_aside_by_an_open_file_says_only_which() {
-        let dir = crate::TempDir::new("set-aside-open-stuck");
-        let paths = crate::Paths::new(dir.join("data"));
-        paths.ensure().unwrap();
-        std::fs::write(paths.db(), b"not a database").unwrap();
-        let (work, thumbs) = (paths.work(), paths.thumbs());
-        let open = work.join("1.mp4");
-        let rename = |from: &Path, to: &Path| {
-            if from == work || to == thumbs {
-                return Err(std::io::Error::other("refused"));
-            }
-            std::fs::rename(from, to)
-        };
-        let in_use = |from: &Path| (from == work).then(|| open.clone());
-        let failed = format!("{:#}", set_aside_with(&paths, &rename, &in_use).unwrap_err());
-        let shown = crate::tools::shown(&open);
-        assert!(
-            failed.contains(&format!(
-                "after this failed: {shown} is open in another app. Move them back where they were before trying again."
-            )),
-            "{failed}"
-        );
-        assert!(!failed.contains("..") && !failed.contains("start a new library again"), "{failed}");
-        // With everything back, the in-use message is the whole answer.
-        std::fs::rename(dir.join("data").join(format!("library-broken-{}", date_of(now()))).join("thumbs"), &thumbs)
-            .unwrap();
-        let rename = |from: &Path, to: &Path| {
-            if from == work {
-                return Err(std::io::Error::other("refused"));
-            }
-            std::fs::rename(from, to)
-        };
-        let failed = format!("{:#}", set_aside_with(&paths, &rename, &in_use).unwrap_err());
-        assert_eq!(failed, format!("{shown} is open in another app. Close that app, then start a new library again."));
-    }
-
-    /// A library whose folders can't all be moved is left as it was.
-    #[cfg(unix)]
-    #[test]
-    fn a_library_that_cannot_be_set_aside_stays_whole() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::TempDir::new("set-aside-fails");
-        let paths = crate::Paths::split(dir.join("roaming"), dir.join("local"));
-        paths.ensure().unwrap();
-        std::fs::write(paths.db(), b"not a database").unwrap();
-        std::fs::create_dir_all(paths.media()).unwrap();
-        std::fs::write(paths.source_video(1, "mp4"), b"video").unwrap();
-        // Moving a folder elsewhere writes its "..": refused without write permission.
-        let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
-        mode(&paths.media(), 0o500);
-        let failed = set_aside(&paths);
-        mode(&paths.media(), 0o700);
-        assert!(failed.is_err(), "{failed:?}");
-        assert_eq!(std::fs::read(paths.db()).unwrap(), b"not a database", "its file is back");
-        assert!(paths.source_video(1, "mp4").exists() && paths.thumbs().is_dir());
-        let left = |d: &Path| {
-            std::fs::read_dir(d)
-                .unwrap()
-                .flatten()
-                .any(|e| e.file_name().to_string_lossy().starts_with("library-broken-"))
-        };
-        assert!(!left(&dir.join("roaming")) && !left(&dir.join("local")), "a folder left");
-    }
-
-    /// On Windows a clip another app has open stops the move: nothing moves,
-    /// and the error names the file, for the recovery screen to show.
-    #[cfg(windows)]
-    #[test]
-    fn a_library_with_a_clip_open_elsewhere_stays_whole_and_says_which() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let dir = crate::TempDir::new("set-aside-open");
-        let paths = crate::Paths::split(dir.join("roaming"), dir.join("local"));
-        paths.ensure().unwrap();
-        std::fs::write(paths.db(), b"not a database").unwrap();
-        std::fs::create_dir_all(paths.media()).unwrap();
-        std::fs::write(paths.source_video(1, "mp4"), b"video").unwrap();
-        let clip = paths.clip_file(1, "mp4");
-        std::fs::create_dir_all(paths.clips()).unwrap();
-        std::fs::write(&clip, b"clip").unwrap();
-        // Shared for reading only, as a player or an editor opens it.
-        let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(&clip).unwrap();
-        let failed = set_aside(&paths).unwrap_err().to_string();
-        drop(open);
-        assert!(failed.contains("1.mp4") && failed.contains("open in another app"), "{failed}");
-        assert_eq!(std::fs::read(paths.db()).unwrap(), b"not a database", "its file is back");
-        assert!(paths.source_video(1, "mp4").exists() && clip.exists());
-    }
-
-    #[test]
-    fn migrates_v1_databases() {
-        let dir = crate::TempDir::new("migrate");
-        let path = dir.join("library.sqlite");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(&format!("{SCHEMA} PRAGMA user_version = 1;")).unwrap();
-            conn.execute(
-                "INSERT INTO vods (platform, platform_id, url, title, status, added_at) VALUES ('kick', 'x', 'u', 't', 'done', 0)",
-                [],
-            )
-            .unwrap();
-        }
-        let mut db = Db::open(&path).unwrap();
-        let vod = db.vods().unwrap().remove(0);
-        db.conn.execute("UPDATE clips SET position = 5", []).unwrap();
-        let later = db.add_vod(&info("later")).unwrap().0;
-        assert_eq!(db.vods().unwrap()[0].id, later.id, "added on top of migrated VODs");
-        db.delete_vod(later.id).unwrap();
-        assert_eq!(vod.note, None);
-        assert!(!vod.outdated, "no transcript yet");
-        assert_eq!((vod.status, vod.transcribed), (Status::Done, Transcribed::All), "done from 0 to the end");
-        db.insert_segments(vod.id, &[Segment { start: 0.0, end: 1.0, text: "hi".into(), words: Vec::new() }]).unwrap();
-        assert!(db.vod(vod.id).unwrap().unwrap().outdated, "transcribed before models were recorded");
-        let done = db.stretches(vod.id).unwrap()[0].id;
-        db.set_stretch_model(done, Some(crate::model::CPU_MODEL.id)).unwrap();
-        assert!(!db.vod(vod.id).unwrap().unwrap().outdated);
-        db.set_stretch_model(done, Some("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")).unwrap();
-        assert!(db.vod(vod.id).unwrap().unwrap().outdated, "older model");
-        db.set_note(vod.id, Some("ran on CPU")).unwrap();
-        assert_eq!(db.vod(vod.id).unwrap().unwrap().note.as_deref(), Some("ran on CPU"));
-    }
-
-    #[test]
-    fn chat_from_before_kinds_is_fetched_again() {
-        let dir = crate::TempDir::new("migrate-v10");
-        let path = dir.join("library.sqlite");
-        {
-            let conn = Connection::open(&path).unwrap();
-            let before = [
-                SCHEMA, MIGRATE_V2, MIGRATE_V3, MIGRATE_V4, MIGRATE_V5, MIGRATE_V6, MIGRATE_V7, MIGRATE_V8, MIGRATE_V9,
-            ];
-            conn.execute_batch(&format!("{} PRAGMA user_version = 9;", before.join("\n"))).unwrap();
-            conn.execute_batch(
-                "INSERT INTO vods (platform, platform_id, url, title, status, added_at, chat) VALUES
-                     ('kick', 'a', 'u', 't', 'done', 0, 'done'), ('local', 'b', 'u', 't', 'done', 0, 'none');
-                 INSERT INTO chat (vod_id, time, author, text, parts) VALUES (1, 1.0, 'v', 'hi', '[]');",
-            )
-            .unwrap();
-        }
-        let db = Db::open(&path).unwrap();
-        let chat: Vec<_> = db.vods().unwrap().iter().map(|v| v.chat).collect();
-        assert!(chat.contains(&ChatStatus::Pending) && chat.contains(&ChatStatus::None));
-        assert_eq!(db.chat(1).unwrap()[0].kind, Kind::Message, "kept until fetched again");
-    }
-
-    #[test]
-    fn pieces_of_clips_become_their_own() {
-        let dir = crate::TempDir::new("migrate-v19");
-        let path = dir.join("library.sqlite");
-        {
-            let conn = Connection::open(&path).unwrap();
-            let before = [
-                SCHEMA,
-                MIGRATE_V2,
-                MIGRATE_V3,
-                MIGRATE_V4,
-                MIGRATE_V5,
-                MIGRATE_V6,
-                MIGRATE_V7,
-                MIGRATE_V8,
-                MIGRATE_V9,
-                MIGRATE_V10,
-                MIGRATE_V11,
-                MIGRATE_V12,
-                MIGRATE_V13,
-                MIGRATE_V14,
-                MIGRATE_V15,
-                MIGRATE_V16,
-                MIGRATE_V17,
-                MIGRATE_V18,
-                MIGRATE_V19,
-            ];
-            conn.execute_batch(&format!("{} PRAGMA user_version = 19;", before.join("\n"))).unwrap();
-            conn.execute_batch(
-                "INSERT INTO vods (platform, platform_id, url, title, status, added_at) VALUES ('kick', 'a', 'u', 't', 'done', 0);
-                 INSERT INTO clips (vod_id, start, end, title, position, created_at) VALUES (1, 10.0, 20.0, 'Lunch', 1, 0);
-                 INSERT INTO edits (title, position, created_at) VALUES ('e', 0, 0);
-                 INSERT INTO edit_pieces (edit_id, clip_id, position, start, end, struck)
-                     VALUES (1, 1, 0, 5.0, 18.0, '[[12.0,13.0]]');",
-            )
-            .unwrap();
-        }
-        let db = Db::open(&path).unwrap();
-        let edit = db.edits(crate::edits::tests::at_first()).unwrap()[0].id;
-        let pieces = db.edit_pieces(edit).unwrap();
-        assert_eq!(pieces.len(), 1);
-        let p = &pieces[0];
-        assert_eq!((p.vod_id, p.start, p.end, p.title.as_str()), (1, 10.0, 18.0, "Lunch"), "within the clip it was of");
-        assert_eq!(p.struck, [(12.0, 13.0)]);
-        // The clip's gone; the piece stays.
-        db.delete_clip(1).unwrap();
-        assert_eq!(db.edit_pieces(edit).unwrap().len(), 1);
-    }
-
-    /// v22: VODs, clips and edits become clips of one table, in their order,
-    /// with their pieces and marks in flicks.
-    #[test]
-    fn vods_clips_and_edits_become_clips() {
-        let dir = crate::TempDir::new("migrate-v22");
-        let path = dir.join("library.sqlite");
-        {
-            let conn = Connection::open(&path).unwrap();
-            let before = [
-                SCHEMA,
-                MIGRATE_V2,
-                MIGRATE_V3,
-                MIGRATE_V4,
-                MIGRATE_V5,
-                MIGRATE_V6,
-                MIGRATE_V7,
-                MIGRATE_V8,
-                MIGRATE_V9,
-                MIGRATE_V10,
-                MIGRATE_V11,
-                MIGRATE_V12,
-                MIGRATE_V13,
-                MIGRATE_V14,
-                MIGRATE_V15,
-                MIGRATE_V16,
-                MIGRATE_V17,
-                MIGRATE_V18,
-                MIGRATE_V19,
-                MIGRATE_V20,
-                MIGRATE_V21,
-            ];
-            conn.execute_batch(&format!("{} PRAGMA user_version = 21;", before.join("\n"))).unwrap();
-            conn.execute_batch(
-                "INSERT INTO vods (id, platform, platform_id, url, title, duration, status, added_at, position) VALUES
-                     (1, 'kick', 'a', 'u', 'First', 600.0, 'done', 0, 2), (2, 'kick', 'b', 'u', 'Second', 300.0, 'done', 0, 0);
-                 INSERT INTO clips (id, vod_id, start, end, title, position, created_at, status, file_path, shown, handed_out) VALUES
-                     (1, 1, 10.0, 20.5, 'Lunch', 2, 0, 'ready', '/v/lunch.mp4', 1, 1),
-                     (2, 1, 30.0, 40.0, 'Dinner', 1, 0, 'waiting', NULL, 1, 0),
-                     (3, 2, 1.0, 2.0, 'Dragged', 1, 0, 'ready', '/v/d.mp4', 0, 0);
-                 INSERT INTO marks (id, vod_id, kind, start, text, created_at) VALUES
-                     (7, 1, 'chapter', 65.25, 'The raid', 0), (8, 2, 'highlight', 3.0, NULL, 0);
-                 INSERT INTO edits (id, title, position, created_at, version, status, file_path, rendered_version) VALUES
-                     (1, 'Best of', 1, 0, 4, 'ready', '/v/best.mp4', 4);
-                 INSERT INTO edit_pieces (id, edit_id, vod_id, position, start, end, title, struck) VALUES
-                     (5, 1, 1, 1, 100.0, 130.0, 'b', '[]'), (4, 1, 2, 0, 5.0, 18.0, 'a', '[[12.0,13.5]]');",
-            )
-            .unwrap();
-        }
-        let db = Db::open(&path).unwrap();
-        use crate::edits::LibraryItem::{Edit, Vod};
-        let edit = db.edits(crate::edits::tests::at_first()).unwrap().remove(0);
-        assert_eq!(db.library_order().unwrap(), [Vod(2), Edit(edit.id), Vod(1)], "the order kept");
-        assert_eq!((edit.title.as_str(), edit.current), ("Best of", true));
-        // Its file isn't there, nor where settle takes files from: read as
-        // gone (where it would be built), as before, so it's made again.
-        let file = edit.file_path.expect("a file, gone");
-        assert_eq!(file, shown(&db.files().clip_file(edit.id, "mp4")));
-        assert!(!Path::new(&file).exists());
-        let pieces = db.edit_pieces(edit.id).unwrap();
-        assert_eq!(
-            pieces.iter().map(|p| (p.id, p.vod_id, p.start, p.end)).collect::<Vec<_>>(),
-            [(4, 2, 5.0, 18.0), (5, 1, 100.0, 130.0)]
-        );
-        assert_eq!(pieces[0].struck, [(12.0, 13.5)], "in flicks now, the same in seconds");
-        assert_eq!(
-            db.piece_row(4).unwrap().unwrap().struck,
-            [(Flicks::from_seconds(12.0), Flicks::from_seconds(13.5))]
-        );
-        // The clip bar's clips keep their ids, order and files; the one only dragged out is hidden still.
-        let bar: Vec<_> = db.clips(1).unwrap().into_iter().map(|c| (c.id, c.start, c.end, c.title, c.shown)).collect();
-        assert_eq!(bar, [(2, 30.0, 40.0, "Dinner".into(), true), (1, 10.0, 20.5, "Lunch".into(), true)]);
-        assert!(db.clip_handed_out(1).unwrap() && !db.clip_handed_out(2).unwrap());
-        let lunch = db.clip(1).unwrap().unwrap().file_path;
-        assert_eq!(lunch, Some(shown(&db.files().clip_file(1, "mp4"))), "its file isn't there either: read as gone");
-        assert_eq!(db.clips(2).unwrap().iter().map(|c| (c.id, c.shown)).collect::<Vec<_>>(), [(3, false)]);
-        // Each VOD has its clip, over all of it.
-        let own = db.vod_clip(1).unwrap().unwrap();
-        assert_eq!(db.edit_pieces(own).unwrap().iter().map(|p| (p.start, p.end)).collect::<Vec<_>>(), [(0.0, 600.0)]);
-        assert!(own != edit.id && db.vod_clip(2).unwrap().unwrap() != edit.id);
-        // Marks are the VODs' clips' own, where they were.
-        let marks: Vec<_> = db.marks(1).unwrap().into_iter().map(|m| (m.id, m.kind, m.start, m.text)).collect();
-        assert_eq!(marks, [(7, "chapter".into(), 65.25, Some("The raid".into()))]);
-        assert_eq!(db.marks(2).unwrap().iter().map(|m| m.id).collect::<Vec<_>>(), [8]);
-        assert_eq!(db.vods().unwrap().iter().map(|v| v.id).collect::<Vec<_>>(), [2, 1], "VODs list in the order too");
-        // Each VOD counts what uses it: its clip, its snippets (shown or not) and the edit's piece.
-        assert_eq!((db.uses(1).unwrap(), db.uses(2).unwrap()), (4, 3));
-        // Nothing of the old tables is left, nor the order on VODs.
-        let tables: Vec<String> = {
-            let mut stmt =
-                db.conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap();
-            stmt.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
-        };
-        assert!(
-            !tables.iter().any(|t| t == "edits" || t == "edit_pieces" || t == "clips_old" || t == "marks_old"),
-            "{tables:?}"
-        );
-        assert!(db.conn.execute("SELECT position FROM vods", []).is_err());
-        // Deleting a VOD takes its clip, the bar and its marks.
-        db.delete_vod(1).unwrap();
-        assert!(
-            db.vod_clip(1).unwrap().is_none() && db.clips(1).unwrap().is_empty() && db.marks(1).unwrap().is_empty()
-        );
-        assert_eq!(db.clip(2).unwrap(), None);
-        assert_eq!(db.edit_pieces(edit.id).unwrap().len(), 1, "the edit keeps its piece of the other VOD");
-    }
-
-    #[test]
-    fn transcriptions_so_far_become_stretches() {
-        let dir = crate::TempDir::new("migrate-v27");
-        let path = dir.join("library.sqlite");
-        {
-            let conn = Connection::open(&path).unwrap();
-            let before = [
-                SCHEMA,
-                MIGRATE_V2,
-                MIGRATE_V3,
-                MIGRATE_V4,
-                MIGRATE_V5,
-                MIGRATE_V6,
-                MIGRATE_V7,
-                MIGRATE_V8,
-                MIGRATE_V9,
-                MIGRATE_V10,
-                MIGRATE_V11,
-                MIGRATE_V12,
-                MIGRATE_V13,
-                MIGRATE_V14,
-                MIGRATE_V15,
-                MIGRATE_V16,
-                MIGRATE_V17,
-                MIGRATE_V18,
-                MIGRATE_V19,
-                MIGRATE_V20,
-                MIGRATE_V21,
-                MIGRATE_V22,
-                MIGRATE_V23,
-                MIGRATE_V24,
-                MIGRATE_V25,
-                MIGRATE_V26,
-            ];
-            conn.execute_batch(&format!("{} PRAGMA user_version = 26;", before.join("\n").replace("FLICKS", FLICKS)))
-                .unwrap();
-            conn.execute_batch(&format!(
-                "INSERT INTO vods (id, platform, platform_id, url, title, duration, status, progress, error, model, added_at) VALUES
-                     (1, 'kick', 'done', 'u', 't', 600, 'done', 1, NULL, '{model}', 0),
-                     (2, 'kick', 'paused', 'u', 't', 600, 'paused', 0.2, NULL, '{model}', 0),
-                     (3, 'kick', 'queued', 'u', 't', 600, 'queued', 0, NULL, NULL, 0),
-                     (4, 'kick', 'stopped', 'u', 't', 600, 'error', 0, 'Stopped', NULL, 0),
-                     (5, 'kick', 'failed', 'u', 't', 600, 'error', 0, 'HTTP 404', NULL, 0),
-                     (6, 'kick', 'running', 'u', 't', 600, 'transcribing', 0.5, NULL, '{model}', 0),
-                     (7, 'kick', 'stopped-lines', 'u', 't', 600, 'error', 0, 'Stopped', '{model}', 0);
-                 INSERT INTO segments (vod_id, start, end, text, words) VALUES
-                     (1, 0, 5, 'a', '[]'), (2, 100, 120, 'b', '[]'), (6, 280, 300, 'c', '[]'), (7, 40, 50, 'd', '[]');",
-                model = crate::model::CPU_MODEL.id
-            ))
-            .unwrap();
-        }
-        let db = Db::open(&path).unwrap();
-        let vod = |id| db.vod(id).unwrap().unwrap();
-        let stretches = |id| -> Vec<_> {
-            db.stretches(id).unwrap().into_iter().map(|s| (s.start, s.end, s.status, s.reached)).collect()
-        };
-        assert_eq!(stretches(1), [(0.0, None, Status::Done, None)]);
-        assert_eq!((vod(1).status, vod(1).transcribed, vod(1).outdated), (Status::Done, Transcribed::All, false));
-        assert_eq!(stretches(2), [(0.0, None, Status::Paused, Some(120.0))]);
-        assert_eq!((vod(2).status, vod(2).progress, vod(2).transcribed), (Status::Paused, 0.2, Transcribed::Some));
-        assert_eq!(stretches(3), [(0.0, None, Status::Queued, None)], "added when adding meant transcribing");
-        assert_eq!((vod(3).status, vod(3).transcribed), (Status::Queued, Transcribed::None));
-        assert_eq!(stretches(4), [], "stopped, with nothing to keep");
-        assert_eq!((vod(4).status, vod(4).error), (Status::None, None));
-        assert_eq!((vod(5).status, vod(5).error.as_deref()), (Status::Error, Some("HTTP 404")));
-        assert_eq!(stretches(6), [(0.0, None, Status::Transcribing, Some(300.0))]);
-        assert_eq!(stretches(7), [(0.0, Some(50.0), Status::Done, None)], "stopped, its lines kept");
-        assert_eq!((vod(7).status, vod(7).transcribed), (Status::None, Transcribed::Some));
-        assert_eq!(db.stretches(1).unwrap()[0].model.as_deref(), Some(crate::model::CPU_MODEL.id));
-    }
-
-    #[test]
-    fn search_reads_word_counts_and_chat_authors_after_upgrading() {
-        let dir = crate::TempDir::new("migrate-v28");
-        let path = dir.join("library.sqlite");
-        {
-            let conn = Connection::open(&path).unwrap();
-            let before = [
-                SCHEMA,
-                MIGRATE_V2,
-                MIGRATE_V3,
-                MIGRATE_V4,
-                MIGRATE_V5,
-                MIGRATE_V6,
-                MIGRATE_V7,
-                MIGRATE_V8,
-                MIGRATE_V9,
-                MIGRATE_V10,
-                MIGRATE_V11,
-                MIGRATE_V12,
-                MIGRATE_V13,
-                MIGRATE_V14,
-                MIGRATE_V15,
-                MIGRATE_V16,
-                MIGRATE_V17,
-                MIGRATE_V18,
-                MIGRATE_V19,
-                MIGRATE_V20,
-                MIGRATE_V21,
-                MIGRATE_V22,
-                MIGRATE_V23,
-                MIGRATE_V24,
-                MIGRATE_V25,
-                MIGRATE_V26,
-                MIGRATE_V27,
-            ];
-            conn.execute_batch(&format!("{} PRAGMA user_version = 27;", before.join("\n").replace("FLICKS", FLICKS)))
-                .unwrap();
-            conn.execute_batch(
-                "INSERT INTO vods (id, platform, platform_id, url, title, channel, duration, status, added_at) VALUES
-                     (1, 'twitch', '1', 'u', 't', 'Streamer', 600, 'done', 0);
-                 INSERT INTO segments (vod_id, start, end, text, words) VALUES
-                     (1, 0, 1, 'Clutch play', '[]'), (1, 5, 6, 'what a play', '[]');
-                 INSERT INTO chat (vod_id, time, author, text, parts) VALUES
-                     (1, 1, 'Bob', 'PLAY', '[]'), (1, 2, 'bobby', 'hi', '[]'), (1, 3, 'alice', 'hi', '[]');",
-            )
-            .unwrap();
-        }
-        let db = Db::open(&path).unwrap();
-        let version: i32 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 43);
-        // The counts are the indexes' own, words already there included: nothing to fill.
-        let lines = |table: &str, term: &str| -> i64 {
-            let sql = format!("SELECT doc FROM {table} WHERE term = ?1");
-            db.conn.query_row(&sql, [term], |r| r.get(0)).optional().unwrap().unwrap_or(0)
-        };
-        assert_eq!((lines("segments_vocab", "play"), lines("segments_vocab", "clutch")), (2, 1));
-        assert_eq!((lines("chat_vocab", "hi"), lines("chat_vocab", "play"), lines("chat_vocab", "nope")), (2, 1, 0));
-        // `from:` and its suggestions go by the author index.
-        let plan = |sql: &str| -> String {
-            let mut stmt = db.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-            let rows = stmt.query_map([], |r| r.get::<_, String>(3)).unwrap();
-            rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("; ")
-        };
-        assert!(plan("SELECT id FROM chat WHERE author COLLATE NOCASE IN ('bob')").contains("chat_by_author"));
-        assert!(
-            plan("SELECT author FROM chat WHERE author COLLATE NOCASE >= 'b' AND author COLLATE NOCASE < 'c'")
-                .contains("chat_by_author")
-        );
-        let names: Vec<String> = db.author_suggestions("BO", None).unwrap().into_iter().map(|s| s.name).collect();
-        assert_eq!(names, ["Bob", "bobby"]);
-    }
-
-    #[test]
-    fn marks_from_before_highlights_had_a_cast_read_with_none() {
-        let dir = crate::TempDir::new("migrate-v29");
-        let path = dir.join("library.sqlite");
-        let vod = {
-            let db = Db::open(&path).unwrap();
-            let (vod, _) = db.add_vod(&crate::edits::tests::info("abc")).unwrap();
-            db.add_mark(vod.id, "highlight", 5.0, Some("Big laugh")).unwrap();
-            vod.id
-        };
-        // Back to version 29: the column 30 adds, gone.
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(concat!(
-                "ALTER TABLE marks DROP COLUMN icon; ALTER TABLE marks DROP COLUMN people; ",
-                "ALTER TABLE vods DROP COLUMN annotations; ALTER TABLE vods DROP COLUMN annotations_version; ",
-                "ALTER TABLE vods DROP COLUMN annotations_imported; ALTER TABLE vods DROP COLUMN started_at; ",
-                "ALTER TABLE vods DROP COLUMN video_ext; ALTER TABLE vods DROP COLUMN audio_ext; ALTER TABLE vods DROP COLUMN received_ext; ALTER TABLE stretches DROP COLUMN audio_ext; ALTER TABLE renders DROP COLUMN file_ext; ALTER TABLE vods DROP COLUMN channel_login; ALTER TABLE vods DROP COLUMN channel_url; ALTER TABLE vod_annotations DROP COLUMN contexts; ALTER TABLE vod_annotations DROP COLUMN povs; ALTER TABLE marks DROP COLUMN imported_as; ALTER TABLE renders DROP COLUMN encoding; ALTER TABLE renders DROP COLUMN make; DROP TRIGGER clips_ids; DROP TABLE clip_ids; PRAGMA user_version = 29;"
-            ))
-            .unwrap();
-        let db = Db::open(&path).unwrap();
-        let version: i32 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 43);
-        let marks = db.marks(vod).unwrap();
-        assert_eq!((marks[0].text.as_deref(), marks[0].detail.cast.len()), (Some("Big laugh"), 0));
-        // And a cast, once there is one, is kept and read back.
-        let clip = db.vod_clip(vod).unwrap().unwrap();
-        let detail = MarkDetail { cast: vec!["Marlowe".into(), "Ada".into()], ..MarkDetail::default() };
-        db.insert_mark_with(clip, vod, "highlight", Flicks::from_seconds(9.0), None, &detail).unwrap();
-        assert_eq!(db.marks(vod).unwrap()[1].detail.cast, ["Marlowe", "Ada"]);
-    }
-
-    #[test]
-    fn marks_from_before_chapters_had_an_icon_read_with_none() {
-        let dir = crate::TempDir::new("migrate-v30");
-        let path = dir.join("library.sqlite");
-        let vod = {
-            let db = Db::open(&path).unwrap();
-            let (vod, _) = db.add_vod(&crate::edits::tests::info("abc")).unwrap();
-            db.add_mark(vod.id, "chapter", 5.0, Some("The game")).unwrap();
-            vod.id
-        };
-        // Back to version 30: the column 31 adds, gone.
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(concat!(
-                "ALTER TABLE marks DROP COLUMN icon; ALTER TABLE vods DROP COLUMN annotations; ",
-                "ALTER TABLE vods DROP COLUMN annotations_version; ALTER TABLE vods DROP COLUMN annotations_imported; ",
-                "ALTER TABLE vods DROP COLUMN started_at; ",
-                "ALTER TABLE vods DROP COLUMN video_ext; ALTER TABLE vods DROP COLUMN audio_ext; ALTER TABLE vods DROP COLUMN received_ext; ALTER TABLE stretches DROP COLUMN audio_ext; ALTER TABLE renders DROP COLUMN file_ext; ALTER TABLE vods DROP COLUMN channel_login; ALTER TABLE vods DROP COLUMN channel_url; ALTER TABLE vod_annotations DROP COLUMN contexts; ALTER TABLE vod_annotations DROP COLUMN povs; ALTER TABLE marks DROP COLUMN imported_as; ALTER TABLE renders DROP COLUMN encoding; ALTER TABLE renders DROP COLUMN make; DROP TRIGGER clips_ids; DROP TABLE clip_ids; PRAGMA user_version = 30;"
-            ))
-            .unwrap();
-        let db = Db::open(&path).unwrap();
-        let version: i32 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 43);
-        let marks = db.marks(vod).unwrap();
-        assert_eq!((marks[0].text.as_deref(), marks[0].detail.icon.as_deref()), (Some("The game"), None));
-        // And an icon, once there is one, is kept and read back.
-        let clip = db.vod_clip(vod).unwrap().unwrap();
-        let detail = MarkDetail { icon: Some("🎮".into()), ..MarkDetail::default() };
-        db.insert_mark_with(clip, vod, "chapter", Flicks::from_seconds(9.0), None, &detail).unwrap();
-        assert_eq!(db.marks(vod).unwrap()[1].detail.icon.as_deref(), Some("🎮"));
-    }
-
-    #[test]
-    fn vods_from_before_annotations_were_looked_up_are_unknown() {
-        let dir = crate::TempDir::new("migrate-v31");
-        let path = dir.join("library.sqlite");
-        let vod = {
-            let db = Db::open(&path).unwrap();
-            db.add_vod(&crate::edits::tests::info("abc")).unwrap().0.id
-        };
-        // Back to version 31: the columns 32 adds, gone.
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(concat!(
-                "ALTER TABLE vods DROP COLUMN annotations; ALTER TABLE vods DROP COLUMN annotations_version; ",
-                "ALTER TABLE vods DROP COLUMN annotations_imported; ALTER TABLE vods DROP COLUMN started_at; ",
-                "ALTER TABLE vods DROP COLUMN video_ext; ALTER TABLE vods DROP COLUMN audio_ext; ALTER TABLE vods DROP COLUMN received_ext; ALTER TABLE stretches DROP COLUMN audio_ext; ALTER TABLE renders DROP COLUMN file_ext; ALTER TABLE vods DROP COLUMN channel_login; ALTER TABLE vods DROP COLUMN channel_url; ALTER TABLE vod_annotations DROP COLUMN contexts; ALTER TABLE vod_annotations DROP COLUMN povs; ALTER TABLE marks DROP COLUMN imported_as; ALTER TABLE renders DROP COLUMN encoding; ALTER TABLE renders DROP COLUMN make; DROP TRIGGER clips_ids; DROP TABLE clip_ids; PRAGMA user_version = 31;"
-            ))
-            .unwrap();
-        let db = Db::open(&path).unwrap();
-        let version: i32 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 43);
-        assert_eq!(db.vod(vod).unwrap().unwrap().annotations, Availability::Unknown);
-        let listed = db.vods().unwrap();
-        assert_eq!(listed[0].annotations, Availability::Unknown);
-    }
-
-    #[test]
-    fn vods_from_before_their_start_was_kept_have_none_till_their_chat_says() {
-        let dir = crate::TempDir::new("migrate-v32");
-        let path = dir.join("library.sqlite");
-        let vod = {
-            let db = Db::open(&path).unwrap();
-            db.add_vod(&crate::edits::tests::info("abc")).unwrap().0.id
-        };
-        // Back to version 32: the columns 33 and 34 add, gone.
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(
-                "ALTER TABLE vods DROP COLUMN video_ext; ALTER TABLE vods DROP COLUMN audio_ext; ALTER TABLE vods DROP COLUMN received_ext; ALTER TABLE stretches DROP COLUMN audio_ext; ALTER TABLE renders DROP COLUMN file_ext; ALTER TABLE vods DROP COLUMN started_at; ALTER TABLE vods DROP COLUMN channel_login; ALTER TABLE vods DROP COLUMN channel_url; ALTER TABLE vod_annotations DROP COLUMN contexts; ALTER TABLE vod_annotations DROP COLUMN povs; ALTER TABLE marks DROP COLUMN imported_as; ALTER TABLE renders DROP COLUMN encoding; ALTER TABLE renders DROP COLUMN make; DROP TRIGGER clips_ids; DROP TABLE clip_ids; PRAGMA user_version = 32;",
-            )
-            .unwrap();
-        let db = Db::open(&path).unwrap();
-        let version: i32 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 43);
-        assert_eq!(db.vod(vod).unwrap().unwrap().info.started_at, None);
-        db.set_chat_start(vod, 1790631005.0).unwrap();
-        assert_eq!(db.vods().unwrap()[0].info.started_at.as_deref(), Some("2026-09-28T21:30:05Z"));
-    }
-
-    #[test]
-    fn annotations_imported_before_povs_were_kept_have_none() {
-        let dir = crate::TempDir::new("migrate-v33");
-        let path = dir.join("library.sqlite");
-        let vod = {
-            let db = Db::open(&path).unwrap();
-            let vod = db.add_vod(&crate::edits::tests::info("abc")).unwrap().0.id;
-            db.conn
-                .execute(
-                    "INSERT INTO vod_annotations (vod_id, cast_members, activity, imported_at) VALUES (?1, '[]', '[]', 0)",
-                    [vod],
-                )
-                .unwrap();
-            vod
-        };
-        // Back to version 33: the column 34 adds, gone.
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch("ALTER TABLE vods DROP COLUMN video_ext; ALTER TABLE vods DROP COLUMN audio_ext; ALTER TABLE vods DROP COLUMN received_ext; ALTER TABLE stretches DROP COLUMN audio_ext; ALTER TABLE renders DROP COLUMN file_ext; ALTER TABLE vods DROP COLUMN channel_login; ALTER TABLE vods DROP COLUMN channel_url; ALTER TABLE vod_annotations DROP COLUMN contexts; ALTER TABLE vod_annotations DROP COLUMN povs; ALTER TABLE marks DROP COLUMN imported_as; ALTER TABLE renders DROP COLUMN encoding; ALTER TABLE renders DROP COLUMN make; DROP TRIGGER clips_ids; DROP TABLE clip_ids; PRAGMA user_version = 33;")
-            .unwrap();
-        let db = Db::open(&path).unwrap();
-        let version: i32 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 43);
-        let kept = db.vod_annotations(vod).unwrap().unwrap();
-        assert!(kept.povs.is_empty() && kept.cast.is_empty());
-    }
-
-    #[test]
-    fn a_channels_login_is_kept_and_vods_from_before_have_none() {
-        let dir = crate::TempDir::new("migrate-v36");
-        let path = dir.join("library.sqlite");
-        let before = {
-            let db = Db::open(&path).unwrap();
-            let info = VodInfo {
-                platform: "twitch".into(),
-                channel: Some("마를로".into()),
-                ..crate::edits::tests::info("old")
-            };
-            db.add_vod(&info).unwrap().0.id
-        };
-        // Back to version 36: the column 37 adds, gone.
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch("ALTER TABLE vods DROP COLUMN video_ext; ALTER TABLE vods DROP COLUMN audio_ext; ALTER TABLE vods DROP COLUMN received_ext; ALTER TABLE stretches DROP COLUMN audio_ext; ALTER TABLE renders DROP COLUMN file_ext; ALTER TABLE vods DROP COLUMN channel_login; ALTER TABLE vods DROP COLUMN channel_url; ALTER TABLE vod_annotations DROP COLUMN contexts; ALTER TABLE renders DROP COLUMN encoding; ALTER TABLE renders DROP COLUMN make; DROP TRIGGER clips_ids; DROP TABLE clip_ids; PRAGMA user_version = 36;")
-            .unwrap();
-        let db = Db::open(&path).unwrap();
-        let version: i32 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 43);
-        assert_eq!(db.vod(before).unwrap().unwrap().info.channel_login, None);
-        let info = VodInfo {
-            platform: "twitch".into(),
-            channel: Some("마를로".into()),
-            channel_login: Some("marlowe".into()),
-            channel_url: None,
-            ..crate::edits::tests::info("new")
-        };
-        let (added, _) = db.add_vod(&info).unwrap();
-        assert_eq!(added.info.channel_login.as_deref(), Some("marlowe"));
-        let listed = db.vods().unwrap();
-        let shown = listed.iter().find(|v| v.id == added.id).unwrap();
-        assert_eq!(
-            (shown.info.channel.as_deref(), shown.info.channel_login.as_deref()),
-            (Some("마를로"), Some("marlowe"))
-        );
-        // The page reads it beside the name.
-        let json = serde_json::to_value(shown).unwrap();
-        assert_eq!(json["channel_login"], "marlowe");
-    }
-
-    #[test]
-    fn a_channels_page_is_kept_and_filled_in_only_where_missing() {
-        let root = crate::TempDir::new("channel-page");
-        let path = root.join("library.sqlite");
-        let before = {
-            let db = Db::open(&path).unwrap();
-            db.add_vod(&VodInfo { platform: "dailymotion".into(), ..crate::edits::tests::info("old") }).unwrap().0.id
-        };
-        // Back to version 39: the column 40 adds, gone.
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch("ALTER TABLE vods DROP COLUMN channel_url; ALTER TABLE renders DROP COLUMN encoding; ALTER TABLE renders DROP COLUMN make; DROP TRIGGER clips_ids; DROP TABLE clip_ids; PRAGMA user_version = 39;")
-            .unwrap();
-        let db = Db::open(&path).unwrap();
-        let version: i32 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 43);
-        assert_eq!(db.vod(before).unwrap().unwrap().info.channel_url, None);
-        let page = "https://www.dailymotion.com/quill";
-        let info = VodInfo {
-            platform: "dailymotion".into(),
-            channel_url: Some(page.into()),
-            ..crate::edits::tests::info("new")
-        };
-        let (added, _) = db.add_vod(&info).unwrap();
-        assert_eq!(added.info.channel_url.as_deref(), Some(page));
-        let json = serde_json::to_value(db.vod(added.id).unwrap().unwrap()).unwrap();
-        assert_eq!(json["channel_url"], page);
-        // Filled in where there's none; what's there stays.
-        db.fill_channel(before, Some("x2"), Some("https://www.dailymotion.com/x2")).unwrap();
-        db.fill_channel(added.id, Some("other"), Some("https://www.dailymotion.com/other")).unwrap();
-        let old = db.vod(before).unwrap().unwrap().info;
-        assert_eq!(
-            (old.channel_login.as_deref(), old.channel_url.as_deref()),
-            (Some("x2"), Some("https://www.dailymotion.com/x2"))
-        );
-        let new = db.vod(added.id).unwrap().unwrap().info;
-        assert_eq!(
-            (new.channel_login, new.channel_url.as_deref()),
-            (Some("other".into()), Some(page)),
-            "only the login was missing"
-        );
-    }
-
-    #[test]
-    fn a_vods_start_by_its_site_is_kept_till_its_chat_says_better() {
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let mut info = crate::edits::tests::info("abc");
-        info.started_at = Some("2026-09-28T21:29:40Z".into());
-        let (vod, _) = db.add_vod(&info).unwrap();
-        assert_eq!(vod.info.started_at.as_deref(), Some("2026-09-28T21:29:40Z"));
-        // A file's time doesn't replace the site's.
-        db.set_start_if_unknown(vod.id, "2026-09-28T21:00:00Z").unwrap();
-        assert_eq!(db.vod(vod.id).unwrap().unwrap().info.started_at.as_deref(), Some("2026-09-28T21:29:40Z"));
-        // The chat's does, to the nearest second; and a later chat's replaces that.
-        db.set_chat_start(vod.id, 1790631004.5).unwrap();
-        assert_eq!(db.vod(vod.id).unwrap().unwrap().info.started_at.as_deref(), Some("2026-09-28T21:30:05Z"));
-        db.set_chat_start(vod.id, 1790631001.2).unwrap();
-        assert_eq!(db.vod(vod.id).unwrap().unwrap().info.started_at.as_deref(), Some("2026-09-28T21:30:01Z"));
-        // And on a VOD with nothing yet, a file's time stands, read in any zone and kept in UTC.
-        let (other, _) = db.add_vod(&crate::edits::tests::info("xyz")).unwrap();
-        db.set_start_if_unknown(other.id, "2026-09-28T23:30:05.6+02:00").unwrap();
-        assert_eq!(db.vod(other.id).unwrap().unwrap().info.started_at.as_deref(), Some("2026-09-28T21:30:06Z"));
-    }
-
-    #[test]
-    fn utc_times_read_back() {
-        assert_eq!(utc_time(0.0), "1970-01-01T00:00:00Z");
-        assert_eq!(utc_time(1790631005.0), "2026-09-28T21:30:05Z");
-        assert_eq!(utc_time(1709251199.6), "2024-03-01T00:00:00Z", "rounded, over a leap day's end");
-        for t in [0.0, 951782400.0, 1790631005.0] {
-            assert_eq!(crate::chat::parse_time(&utc_time(t)), Some(t));
-        }
-    }
-
-    #[test]
-    fn canceled_vods_say_stopped() {
-        let dir = crate::TempDir::new("migrate-v12");
-        let path = dir.join("library.sqlite");
-        {
-            let conn = Connection::open(&path).unwrap();
-            let before = [
-                SCHEMA,
-                MIGRATE_V2,
-                MIGRATE_V3,
-                MIGRATE_V4,
-                MIGRATE_V5,
-                MIGRATE_V6,
-                MIGRATE_V7,
-                MIGRATE_V8,
-                MIGRATE_V9,
-                MIGRATE_V10,
-                MIGRATE_V11,
-            ];
-            conn.execute_batch(&format!("{} PRAGMA user_version = 11;", before.join("\n"))).unwrap();
-            conn.execute_batch(
-                "INSERT INTO vods (platform, platform_id, url, title, status, error, added_at) VALUES
-                     ('kick', 'a', 'u', 't', 'error', 'Canceled', 0), ('kick', 'b', 'u', 't', 'error', 'No audio', 0);",
-            )
-            .unwrap();
-        }
-        let db = Db::open(&path).unwrap();
-        // As v12 left them (since v27 the VOD's own error is unread).
-        let mut stmt = db.conn.prepare("SELECT error FROM vods").unwrap();
-        let errors: Vec<Option<String>> = stmt.query_map([], |r| r.get(0)).unwrap().map(|e| e.unwrap()).collect();
-        assert!(errors.contains(&Some("Stopped".into())) && errors.contains(&Some("No audio".into())));
-    }
-
-    #[test]
-    fn ids_are_never_reused() {
-        let dir = crate::TempDir::new("ids");
-        let path = dir.join("library.sqlite");
-        let before: Vec<_> = {
-            // A library from before v14, whose newest VOD was deleted.
-            let conn = Connection::open(&path).unwrap();
-            let before = [
-                SCHEMA,
-                MIGRATE_V2,
-                MIGRATE_V3,
-                MIGRATE_V4,
-                MIGRATE_V5,
-                MIGRATE_V6,
-                MIGRATE_V7,
-                MIGRATE_V8,
-                MIGRATE_V9,
-                MIGRATE_V10,
-                MIGRATE_V11,
-                MIGRATE_V12,
-                MIGRATE_V13,
-            ];
-            conn.execute_batch(&format!("{} PRAGMA user_version = 13;", before.join("\n"))).unwrap();
-            conn.execute_batch(
-                "INSERT INTO vods (platform, platform_id, url, title, status, added_at) VALUES
-                     ('kick', 'a', 'u', 't', 'done', 0), ('kick', 'b', 'u', 't', 'done', 0);",
-            )
-            .unwrap();
-            conn.query_row("SELECT max(id) FROM vods", [], |r| r.get::<_, i64>(0)).into_iter().collect()
-        };
-        let db = Db::open(&path).unwrap();
-        let a = db.add_vod(&info("a2")).unwrap().0;
-        assert!(a.id > before[0]);
-        db.delete_vod(a.id).unwrap();
-        let b = db.add_vod(&info("b2")).unwrap().0;
-        assert!(b.id > a.id, "the deleted VOD's id isn't given out again");
-        // Even after a VOD added without taking an id (as an older version would).
-        db.conn
-            .execute("INSERT INTO vods (platform, platform_id, url, title, status, added_at) VALUES ('kick', 'c', 'u', 't', 'done', 0)", [])
-            .unwrap();
-        let older = db.conn.last_insert_rowid();
-        db.delete_vod(older).unwrap();
-        assert!(db.add_vod(&info("d2")).unwrap().0.id > older);
-    }
-
-    /// A deleted clip's id is never given to a new one, as a VOD's isn't
-    /// (`ids_are_never_reused`), or what still holds it (an undo step, the
-    /// clipboard, the page, its picture) reaches the new clip. Edits and
-    /// pasted clips are clips too. A library from before upgrades with all
-    /// it had, as it had it.
-    #[test]
-    fn clip_ids_are_never_reused() {
-        use crate::clipboard::Paste;
-        use crate::edits::Put;
-        let dir = crate::TempDir::new("clip-ids");
-        let path = dir.join("library.sqlite");
-        // Every row of the tables that hold clips and what's theirs.
-        let rows = |conn: &Connection| -> Vec<Vec<rusqlite::types::Value>> {
-            let mut all = Vec::new();
-            for table in ["clips", "items", "renders", "marks"] {
-                let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY rowid")).unwrap();
-                let n = stmt.column_count();
-                let found = stmt.query_map([], |r| (0..n).map(|i| r.get(i)).collect()).unwrap();
-                all.extend(found.map(|row| row.unwrap()));
-            }
-            all
-        };
-        let (vod, before) = {
-            let db = Db::open(&path).unwrap();
-            let vod = db.add_vod(&info("a")).unwrap().0.id;
-            let edit = db.add_edit("e").unwrap().id;
-            db.add_piece(edit, vod, (0.0, 10.0), "a", None).unwrap();
-            db.add_clip(vod, 1.0, 2.0, "a", true).unwrap();
-            db.add_mark(vod, "cut", 1.5, None).unwrap();
-            let newest = db.add_clip(vod, 3.0, 4.0, "b", true).unwrap().id;
-            db.delete_clip(newest).unwrap();
-            (vod, rows(&db.conn))
-        };
-        // Back to version 41, before clips kept their ids.
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch("ALTER TABLE renders DROP COLUMN make; DROP TRIGGER clips_ids; DROP TABLE clip_ids; PRAGMA user_version = 41;")
-            .unwrap();
-        let db = Db::open(&path).unwrap();
-        assert_eq!(rows(&db.conn), before, "upgraded, the same clips, pieces, files and marks");
-
-        let a = db.add_clip(vod, 5.0, 6.0, "c", true).unwrap().id;
-        db.delete_clip(a).unwrap();
-        let b = db.add_clip(vod, 5.0, 6.0, "c", true).unwrap().id;
-        assert!(b > a, "the deleted clip's id {a} isn't given out again");
-        let e = db.add_edit("f").unwrap().id;
-        assert!(db.delete_edit(e).unwrap());
-        let f = db.add_edit("f").unwrap().id;
-        assert!(f > e, "nor a deleted edit's");
-        let copied = db.copy_of(&Put::Clip { id: b }).unwrap();
-        assert!(db.delete_edit(f).unwrap());
-        let bar = db.vod_clip(vod).unwrap().unwrap();
-        let pasted = db.paste(Paste::Bar { bar, after: None }, &[copied]).unwrap().clips[0].0;
-        assert!(pasted > f, "nor to a clip pasted");
-        // Even after a clip added without taking an id (as an older version would).
-        db.conn.execute("INSERT INTO clips (title, created_at) VALUES ('older', 0)", []).unwrap();
-        let older = db.conn.last_insert_rowid();
-        db.delete_clip(older).unwrap();
-        assert!(db.add_clip(vod, 7.0, 8.0, "d", true).unwrap().id > older);
-    }
-
-    /// As a VOD removed from the library is pasted again while its erasure is
-    /// under way (desktop vods.rs `add_to_library` finishes the erasure first
-    /// where it can): the gone row goes with all that was left of it, and the
-    /// VOD is added anew, under an id never given before though the old one
-    /// was the newest. One removed but not yet marked gone is listed again,
-    /// the same row as it was.
-    #[test]
-    fn a_vod_added_back_while_being_erased_is_added_anew_under_a_new_id() {
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let older = db.add_vod(&info("older")).unwrap().0.id;
-        let vod = db.add_vod(&info("x")).unwrap().0.id;
-        let chat: Vec<_> = (0..5).map(|i| message(i as f64, "a", "hi")).collect();
-        db.add_chat(vod, &chat, &[]).unwrap();
-        db.insert_segments(vod, &[Segment { start: 0.0, end: 1.0, text: "hi".into(), words: Vec::new() }]).unwrap();
-        assert!(db.remove_entry(vod).unwrap(), "used by nothing now");
-        db.set_gone(vod).unwrap();
-        assert_eq!(db.delete_some_of(vod, 2).unwrap(), 2, "a part of its chat erased");
-        assert_eq!(db.erase_left(vod).unwrap(), 4, "three messages and a segment left");
-        let (again, created) = db.add_vod(&info("x")).unwrap();
-        assert!(created && again.listed && !db.is_gone(again.id).unwrap());
-        assert!(again.id > vod, "the gone VOD's id {vod} given again: {}", again.id);
-        assert!(db.vod(vod).unwrap().is_none(), "the gone row is still there");
-        assert_eq!(db.erase_left(vod).unwrap(), 0, "what was left of it went with its row");
-        assert_eq!(db.erase_left(again.id).unwrap(), 0);
-        assert!(db.vod(older).unwrap().is_some_and(|v| v.listed), "another VOD went too");
-        // Removed, its erasure not begun.
-        assert!(db.remove_entry(again.id).unwrap());
-        let (back, created) = db.add_vod(&info("x")).unwrap();
-        assert_eq!((back.id, created, back.listed), (again.id, false, true));
-    }
-
-    #[test]
-    fn audio_alone_by_file_type() {
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let vod = |name: &str| db.add_vod(&info(name)).unwrap().0.id;
-        let (song, film, kept, nothing) = (vod("a"), vod("b"), vod("c"), vod("d"));
-        db.set_source_path(song, "/music/song.MP3").unwrap();
-        db.set_source_path(film, "/videos/film.mkv").unwrap();
-        let video = |ext| db.files().source_video(kept, ext).to_string_lossy().into_owned();
-        db.set_media_path(kept, Some(&video("m4a"))).unwrap();
-        let audio_only = |id| db.vod(id).unwrap().unwrap().audio_only;
-        assert!(audio_only(song) && audio_only(kept));
-        assert!(!audio_only(film) && !audio_only(nothing));
-        db.set_media_path(kept, Some(&video("mp4"))).unwrap();
-        assert!(!audio_only(kept));
-        assert!(db.set_media_path(kept, Some("/data/media/3.mp4")).is_err(), "only where it goes");
-    }
-
-    #[test]
-    fn slices_written_over_by_an_older_version_are_dropped() {
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let vod = db.add_vod(&info("x")).unwrap().0.id;
-        db.add_chat(vod, &[], &[10.0, f64::MAX]).unwrap();
-        assert_eq!(db.chat_slices(vod).unwrap(), Some(vec![10.0, f64::MAX]));
-        // 0.2.1 cleared the chat and fetched a little, saving its own position.
-        db.conn.execute("UPDATE vods SET chat_resume = 5.0 WHERE id = ?1", [vod]).unwrap();
-        assert_eq!(db.chat_slices(vod).unwrap(), None, "start over");
-        db.clear_chat(vod).unwrap();
-        db.add_chat(vod, &[], &[3.0]).unwrap();
-        assert_eq!(db.chat_slices(vod).unwrap(), Some(vec![3.0]), "and carry on after that");
-    }
-
-    #[test]
-    fn marks_come_in_time_order_and_go_with_their_vod() {
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let vod = db.add_vod(&info("x")).unwrap().0.id;
-        let b = db.add_mark(vod, "cut", 20.0, None).unwrap();
-        let a = db.add_mark(vod, "cut", 10.0, None).unwrap();
-        let starts = |db: &Db| db.marks(vod).unwrap().into_iter().map(|m| m.start).collect::<Vec<_>>();
-        assert_eq!(starts(&db), [10.0, 20.0]);
-        assert!(db.move_mark(a.id, 30.0).unwrap());
-        assert_eq!(starts(&db), [20.0, 30.0]);
-        db.delete_mark(b.id).unwrap();
-        assert_eq!(starts(&db), [30.0]);
-        assert!(!db.move_mark(b.id, 1.0).unwrap(), "gone");
-        let chapter = db.add_mark(vod, "chapter", 5.0, Some("Intro")).unwrap();
-        assert!(db.set_mark_text(chapter.id, Some("Lunch")).unwrap());
-        let marks = db.marks(vod).unwrap();
-        assert_eq!((marks[0].kind.as_str(), marks[0].text.as_deref()), ("chapter", Some("Lunch")));
-        assert!(db.set_mark_text(chapter.id, None).unwrap());
-        assert_eq!(db.marks(vod).unwrap()[0].text, None);
-        assert!(!db.set_mark_text(b.id, None).unwrap(), "gone");
-        db.delete_vod(vod).unwrap();
-        assert!(db.marks(vod).unwrap().is_empty());
-    }
-
-    /// What a clip's file was made with is kept with it (`set_made_as`),
-    /// for the page to make it again when that changes; unknown till then.
-    #[test]
-    fn a_clip_keeps_what_its_file_was_made_with() {
-        use crate::settings::{ClipCodec, ClipQuality};
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let vod = db.add_vod(&info("x")).unwrap().0.id;
-        let clip = db.add_clip(vod, 1.0, 2.0, "c", true).unwrap();
-        assert_eq!(clip.encoding, None);
-        let h265 = ClipEncoding { codec: ClipCodec::H265, quality: ClipQuality::High };
-        db.set_made_as(clip.id, Some(h265)).unwrap();
-        assert_eq!(db.clip(clip.id).unwrap().unwrap().encoding, Some(h265));
-        assert_eq!(db.made_as(clip.id).unwrap(), Some(h265));
-        db.set_made_as(clip.id, None).unwrap();
-        assert_eq!(db.clip(clip.id).unwrap().unwrap().encoding, None);
-        // As the page reads it.
-        let json = serde_json::to_value(Some(h265)).unwrap();
-        assert_eq!(json, serde_json::json!({ "codec": "h265", "quality": "high" }));
-    }
-
-    #[test]
-    fn clips_keep_their_order_and_follow_their_range() {
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let vod = db.add_vod(&info("x")).unwrap().0.id;
-        let a = db.add_clip(vod, 10.0, 20.0, "first", true).unwrap();
-        let b = db.add_clip(vod, 5.0, 8.0, "second", false).unwrap();
-        assert_eq!(a.status, ClipStatus::Waiting);
-        assert!(!b.shown, "dragged out only");
-        db.show_clip(b.id).unwrap();
-        assert!(db.clip(b.id).unwrap().unwrap().shown);
-        let titles = |db: &Db| db.clips(vod).unwrap().into_iter().map(|c| c.title).collect::<Vec<_>>();
-        assert_eq!(titles(&db), ["first", "second"], "in the order they were made");
-        assert_eq!(db.unfinished_clips().unwrap().len(), 2);
-
-        // A cut that finishes after its range moved isn't recorded.
-        db.set_clip_range(a.id, 11.0, 20.0).unwrap();
-        let file = db.files().clip_file(a.id, "mp4").to_string_lossy().into_owned();
-        assert!(!db.set_clip_file(a.id, 10.0, 20.0, ClipStatus::Ready, Some(&file), None).unwrap());
-        assert!(db.set_clip_file(a.id, 11.0, 20.0, ClipStatus::Ready, Some(&file), None).unwrap());
-        let a = db.clip(a.id).unwrap().unwrap();
-        assert_eq!((a.status, a.file_path.as_deref()), (ClipStatus::Ready, Some(&*file)));
-        // Moved again: made again, at the same file.
-        db.set_clip_range(a.id, 12.0, 20.0).unwrap();
-        let a = db.clip(a.id).unwrap().unwrap();
-        assert_eq!((a.status, a.file_path.as_deref()), (ClipStatus::Waiting, Some(&*file)));
-        db.rename_clip(b.id, "renamed").unwrap();
-        db.delete_clip(a.id).unwrap();
-        assert_eq!(titles(&db), ["renamed"]);
-        // One made only to drag out is forgotten later; its file was handed out.
-        let c = db.add_clip(vod, 1.0, 2.0, "dragged", false).unwrap();
-        assert!(!db.clip_handed_out(c.id).unwrap());
-        db.hand_out_clip(c.id).unwrap();
-        assert!(db.clip_handed_out(c.id).unwrap());
-        assert_eq!(db.forget_hidden_clips().unwrap(), [(c.id, None, true)]);
-        assert_eq!(titles(&db), ["renamed"]);
-        // They go with their VOD.
-        db.delete_vod(vod).unwrap();
-        assert!(db.clip(b.id).unwrap().is_none());
-    }
-
-    #[test]
-    fn lines_all_or_between() {
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let vod = db.add_vod(&info("x")).unwrap().0.id;
-        let line = |start: f64, text: &str| Segment { start, end: start + 1.0, text: text.into(), words: Vec::new() };
-        db.insert_segments(vod, &[line(0.0, "one"), line(2.5, "two")]).unwrap();
-        db.insert_segments(vod, &[line(4.0, "three")]).unwrap();
-        let texts = db.lines(vod).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>();
-        assert_eq!(texts, ["one", "two", "three"]);
-        let between =
-            |from, to| db.lines_between(vod, from, to).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>();
-        assert_eq!(between(2.5, Some(4.0)), ["two"], "from its start, to before its end");
-        assert_eq!(between(1.0, None), ["two", "three"], "on to the end");
-    }
-
-    #[test]
-    fn deleted_transcripts_leave_the_file() {
-        let dir = crate::TempDir::new("delete");
-        let path = dir.join("library.sqlite");
-        let mut db = Db::open(&path).unwrap();
-        // Another VOD stays, sharing the search indexes with the one removed.
-        let kept = db.add_vod(&info("kept")).unwrap().0;
-        let vod = db.add_vod(&info("x")).unwrap().0;
-        let secret = "zanzibarquokka";
-        for (i, id) in [kept.id, vod.id, kept.id].into_iter().enumerate() {
-            let text = if id == vod.id { secret.to_string() } else { format!("plain words {i}") };
-            db.insert_segments(
-                id,
-                &[Segment { start: i as f64, end: 1.0, text: text.clone(), words: words(&text, 0.0) }],
-            )
-            .unwrap();
-            db.add_chat(id, &[message(i as f64, "v", &format!("chat{text}"))], &[i as f64]).unwrap();
-        }
-        assert_eq!(db.search(secret, &SearchFilter::default(), 10).unwrap().hits.len(), 1);
-        while db.delete_some_of(vod.id, 1000).unwrap() > 0 {}
-        // A batch saved after the erase, by a fetch that hadn't stopped yet.
-        db.add_chat(vod.id, &[message(9.0, "v", "late quokkazanzibar")], &[9.0]).unwrap();
-        db.delete_vod(vod.id).unwrap();
-        assert_eq!(db.search("words", &SearchFilter::default(), 10).unwrap().hits.len(), 4, "the other VOD's stay");
-        drop(db);
-        let bytes =
-            [std::fs::read(&path).unwrap(), std::fs::read(path.with_extension("sqlite-wal")).unwrap_or_default()]
-                .concat();
-        assert!(!bytes.windows(8).any(|w| w == &secret.as_bytes()[6..]), "deleted text still on disk");
-        assert!(!bytes.windows(8).any(|w| w == b"zanzibar"), "a late batch's text still on disk");
-    }
-
-    #[test]
-    fn status_names_round_trip() {
-        use Status::*;
-        for status in [Queued, Downloading, Ready, Transcribing, Paused, Done, Error, Status::None] {
-            assert_eq!(Status::parse(status.as_str()), status);
-        }
-    }
-
-    #[test]
-    fn keeps_the_library_order() {
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let a = db.add_vod(&info("a")).unwrap().0.id;
-        let b = db.add_vod(&info("b")).unwrap().0.id;
-        let ids = |db: &Db| db.vods().unwrap().iter().map(|v| v.id).collect::<Vec<_>>();
-        assert_eq!(ids(&db), [b, a], "newest first");
-        db.reorder_library(&[crate::edits::LibraryItem::Vod(a), crate::edits::LibraryItem::Vod(b)]).unwrap();
-        assert_eq!(ids(&db), [a, b]);
-        let c = db.add_vod(&info("c")).unwrap().0.id;
-        assert_eq!(ids(&db), [c, a, b], "added on top");
-    }
-
-    #[test]
-    fn interrupted_jobs_return_to_their_queues() {
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let [down, trans, ready, done] = ["d", "t", "r", "x"].map(|id| db.add_vod(&info(id)).unwrap().0.id);
-        let ask = |id, status, progress| {
-            let stretch = db.request(id, 0.0, None).unwrap().id;
-            db.set_stretch_status(stretch, status, progress, None).unwrap();
-        };
-        ask(down, Status::Downloading, 0.4);
-        ask(trans, Status::Transcribing, 0.6);
-        ask(ready, Status::Ready, 0.0);
-        db.finish_stretch(db.request(done, 0.0, None).unwrap().id).unwrap();
-        let status = |id| db.vod(id).unwrap().unwrap().status;
-
-        // A quit mid-stage: each VOD goes back to wait for the stage it was in.
-        db.requeue_interrupted().unwrap();
-        assert_eq!(
-            [status(down), status(trans), status(ready), status(done)],
-            [Status::Queued, Status::Ready, Status::Ready, Status::Done]
-        );
-
-        // "Free up space" deleted the audio: VODs waiting to transcribe must download again.
-        db.set_audio_path(ready, Some(&db.files().source_audio(ready, "m4a").to_string_lossy())).unwrap();
-        db.forget_downloads().unwrap();
-        assert_eq!(db.audio_path(ready).unwrap(), None);
-        assert_eq!([status(trans), status(ready), status(done)], [Status::Queued, Status::Queued, Status::Done]);
-    }
-
-    #[test]
-    fn local_files_queue_separately() {
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let [link, file_a, file_b] = ["l", "a", "b"].map(|id| db.add_vod(&info(id)).unwrap().0.id);
-        db.set_source_path(file_a, "/videos/a.mp4").unwrap();
-        db.set_source_path(file_b, "/videos/b.mp4").unwrap();
-        let [_, a, b] = [link, file_a, file_b].map(|id| db.request(id, 0.0, None).unwrap().id);
-        let next = |local| db.next_stretch(Status::Queued, local).unwrap().map(|(v, _)| v.id);
-        // In the order asked, as for links, but never a link.
-        assert_eq!(next(false), Some(link));
-        assert_eq!(next(true), Some(file_a));
-        db.finish_stretch(a).unwrap();
-        assert_eq!(next(true), Some(file_b));
-        db.finish_stretch(b).unwrap();
-        assert_eq!(next(true), None);
-    }
-
-    #[test]
-    fn index_and_search() {
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let (vod, created) = db.add_vod(&info("a")).unwrap();
-        assert!(created);
-        assert!(!db.add_vod(&info("a")).unwrap().1);
-
-        let mut seg = Segmenter::new();
-        let mut segs = seg.push(words("Welcome back everyone.", 0.0));
-        segs.extend(seg.push(words("That was a clutch play, honestly.", 10.0)));
-        db.insert_segments(vod.id, &segs).unwrap();
-
-        let r = db.search("CLUTCH play", &SearchFilter::default(), 10).unwrap();
-        assert_eq!(r.hits.len(), 1);
-        assert_eq!(r.hits[0].time, 13.0);
-        let parts: Vec<_> = r.hits[0].parts.iter().map(|p| (p.text.as_str(), p.hit)).collect();
-        assert_eq!(parts, [("That was a ", false), ("clutch play,", true), (" honestly.", false)]);
-
-        assert_eq!(db.search("welc", &SearchFilter::default(), 10).unwrap().hits.len(), 1, "prefix match");
-        assert!(db.search("play clutch", &SearchFilter::default(), 10).unwrap().hits.is_empty(), "phrase order");
-        assert!(db.search("\" OR *", &SearchFilter::default(), 10).unwrap().hits.is_empty(), "no FTS syntax injection");
-
-        db.delete_vod(vod.id).unwrap();
-        assert!(db.search("clutch", &SearchFilter::default(), 10).unwrap().hits.is_empty(), "cascade clears index");
-    }
-
-    #[test]
-    fn an_edits_chat_is_its_pieces_vods_where_they_play() {
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let vod = db.add_vod(&info("x")).unwrap().0.id;
-        let at = [5.0, 11.0, 13.0, 15.0, 31.0];
-        let messages: Vec<_> = at.iter().map(|&t| message(t, "a", &format!("at {t}"))).collect();
-        db.add_chat(vod, &messages, &[]).unwrap();
-        let edit = db.add_edit("e").unwrap().id;
-        // 10-20 s with 12-14 struck (plays 0-2, 2-8), then 30-35 s (8-13).
-        db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
-        db.add_piece(edit, vod, (30.0, 35.0), "b", None).unwrap();
-        let first = db.piece_rows(edit).unwrap()[0].id;
-        db.set_piece_struck(first, &[(12.0, 14.0)]).unwrap();
-        let w = db.edit_chat_windows(edit, &[(0.0, 13.0), (2.0, 9.5)], 2).unwrap();
-        let times = |i: usize| w[i].messages.iter().map(|m| m.time).collect::<Vec<_>>();
-        assert_eq!((times(0), w[0].total), (vec![1.0, 3.0], 3), "11 and 15 s; 31 s counted; 13 s struck");
-        assert_eq!((times(1), w[1].total), (vec![3.0, 9.0], 2));
-        assert_eq!(w[0].messages[0].platform.as_deref(), Some("youtube"));
-        let (count, histogram) = db.edit_chat_histogram(edit, 13.0, 13).unwrap();
-        assert_eq!(count, 3);
-        assert_eq!((histogram[1], histogram[3], histogram[9]), (1, 1, 1));
-        // Before the page knows the edit's length, it still learns there's chat.
-        assert_eq!(db.edit_chat_histogram(edit, 0.0, 13).unwrap(), (3, vec![0; 13]));
-        // Its events, where they play: a sub at 16 s (4 s in) and one at 13 s (struck).
-        let sub = |time| ChatMessage { kind: Kind::Sub, amount: Some(1.0), ..message(time, "b", "subbed") };
-        db.add_chat(vod, &[sub(16.0), sub(13.0)], &[]).unwrap();
-        let events = db.edit_chat_events(edit).unwrap();
-        assert_eq!(events.iter().map(|e| e.time).collect::<Vec<_>>(), [4.0]);
-        assert_eq!(events[0].platform.as_deref(), Some("youtube"));
-    }
-
-    fn message(time: f64, author: &str, text: &str) -> ChatMessage {
-        ChatMessage {
-            time,
-            author: author.into(),
-            color: Some("#ff0000".into()),
-            parts: vec![ChatPart::Text { text: text.into() }],
-            kind: Kind::Message,
-            amount: None,
-            event_time: None,
-            at: None,
-        }
-    }
-
-    #[test]
-    fn one_letter_matches_a_word_and_a_vods_search_keeps_to_it() {
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let a = db.add_vod(&info("a")).unwrap().0.id;
-        let b = db.add_vod(&info("b")).unwrap().0.id;
-        // Saved in turns, so b's messages sit between a's ids.
-        db.add_chat(a, &[message(1.0, "v", "an apple a day")], &[1.0]).unwrap();
-        db.add_chat(b, &[message(2.0, "v", "apple pie")], &[2.0]).unwrap();
-        db.add_chat(a, &[message(3.0, "v", "apples again")], &[3.0]).unwrap();
-        let chat = |query: &str, vod_id: Option<i64>| {
-            let filter = SearchFilter { vod_id, speech: false, chat: true, ..Default::default() };
-            db.search(query, &filter, 10).unwrap().hits.iter().map(|h| (h.vod_id, h.time)).collect::<Vec<_>>()
-        };
-        assert_eq!(chat("a", None), [(a, 1.0)], "one letter: the word, not every word starting with it");
-        assert_eq!(chat("ap", Some(a)), [(a, 1.0), (a, 3.0)], "a's own, though b's lie between them");
-        assert_eq!(chat("ap", Some(b)), [(b, 2.0)]);
-        let ids: Vec<f64> = db.chat_matches(a, &["apple".into()]).unwrap().into_iter().map(|(_, t)| t).collect();
-        assert_eq!(ids, [1.0], "matches keep to the VOD too");
-    }
-
-    #[test]
-    fn reads_dont_wait_for_writes() {
-        let dir = crate::TempDir::new("reader");
-        let path = dir.join("library.sqlite");
-        let db = Db::open(&path).unwrap();
-        db.add_vod(&info("a")).unwrap();
-        let reader = Db::open_reader(&crate::Paths::new(&*dir)).unwrap();
-        // A write under way on the other connection, not yet committed.
-        db.conn.execute_batch("BEGIN IMMEDIATE; DELETE FROM vods;").unwrap();
-        let started = std::time::Instant::now();
-        assert_eq!(reader.vods().unwrap().len(), 1, "what was there before the write");
-        assert!(started.elapsed() < std::time::Duration::from_millis(500), "didn't wait for the writer");
-        db.conn.execute_batch("COMMIT;").unwrap();
-        assert!(reader.vods().unwrap().is_empty(), "and the write once it's done");
-        assert!(reader.add_vod(&info("b")).is_err(), "it only reads");
-    }
-
-    #[test]
-    fn a_chat_fetched_again_is_cleared_in_parts_and_resubs_demoted_at_once() {
-        use crate::chat::ChatStore;
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let a = db.add_vod(&info("a")).unwrap().0.id;
-        let b = db.add_vod(&info("b")).unwrap().0.id;
-        let many: Vec<_> = (0..2500).map(|i| message(i as f64, "v", "hi")).collect();
-        db.add_chat(a, &many, &[2500.0]).unwrap();
-        let mut subs = message(1.0, "s", "resub");
-        subs.kind = Kind::Sub;
-        db.add_chat(b, &[subs.clone(), subs.clone(), subs], &[2.0]).unwrap();
-        let lock = std::sync::Mutex::new(db);
-        let mut store = LibraryChat { db: &lock, vod_id: b, on_save: Box::new(|| {}), starts: Vec::new() };
-        let ids: Vec<i64> = store.of_kind(Kind::Sub).unwrap().into_iter().map(|(id, _)| id).collect();
-        assert_eq!(ids.len(), 3);
-        store.demote(&ids[..2]).unwrap();
-        assert_eq!(store.of_kind(Kind::Sub).unwrap().len(), 1);
-        let mut store = LibraryChat { db: &lock, vod_id: a, on_save: Box::new(|| {}), starts: Vec::new() };
-        store.clear().unwrap();
-        let db = lock.lock().unwrap();
-        assert_eq!(db.chat_count(a).unwrap(), 0);
-        assert_eq!(db.chat_slices(a).unwrap(), None);
-        assert_eq!(db.chat_count(b).unwrap(), 3, "another VOD's chat stays");
-    }
-
-    #[test]
-    fn stores_and_searches_chat() {
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let a = db.add_vod(&info("a")).unwrap().0.id;
-        let b = db.add_vod(&info("b")).unwrap().0.id;
-        assert_eq!(db.vod(a).unwrap().unwrap().chat, ChatStatus::Pending);
-        assert_eq!(db.chat_pending().unwrap(), [b, a], "library order");
-
-        let mut seg = Segmenter::new();
-        let mut segs = seg.push(words("what a clutch play", 20.0));
-        segs.extend(seg.finish());
-        db.insert_segments(a, &segs).unwrap();
-        let emote =
-            ChatPart::Emote { name: "barkylove".into(), url: "https://files.kick.com/emotes/1/fullsize".into() };
-        let chat = [
-            message(25.0, "viewer", "CLUTCH PLAY!!"),
-            ChatMessage { parts: vec![emote.clone()], ..message(5.0, "fan", "") },
-        ];
-        db.set_chat(a, &chat).unwrap();
-        db.set_chat(b, &[message(1.0, "other", "clutch play elsewhere")]).unwrap();
-        assert_eq!(db.vod(a).unwrap().unwrap().chat, ChatStatus::Done);
-        assert!(db.chat_pending().unwrap().is_empty());
-
-        let lines = db.chat(a).unwrap();
-        assert_eq!(lines.iter().map(|l| l.time).collect::<Vec<_>>(), [5.0, 25.0], "oldest first");
-
-        // What the transcript view asks for: rows' windows, counts per stretch, events.
-        db.add_chat(a, &[message(15.0, "late", "arrived later"), message(16.0, "later", "and again")], &[0.0]).unwrap();
-        let windows = db.chat_windows(a, &[(-1e12, 10.0), (10.0, 20.0), (20.0, 1e12)], 1).unwrap();
-        let shown: Vec<_> =
-            windows.iter().map(|w| (w.messages.iter().map(|m| m.time).collect::<Vec<_>>(), w.total)).collect();
-        assert_eq!(shown, [(vec![5.0], 1), (vec![15.0], 2), (vec![25.0], 1)], "the first of each, and how many");
-        assert_eq!(db.chat_histogram(a, 30.0, 3).unwrap(), [1, 2, 1]);
-        assert_eq!(db.chat_count(a).unwrap(), 4);
-        assert_eq!(
-            db.chat_emotes(a).unwrap(),
-            [("barkylove".to_string(), "https://files.kick.com/emotes/1/fullsize".to_string())]
-        );
-        db.set_chat(a, &chat).unwrap();
-        let lines = db.chat(a).unwrap();
-        assert_eq!(lines[1].kind, Kind::Message);
-        assert_eq!(lines[0].parts, [emote]);
-
-        let search = |filter: SearchFilter| {
-            let hits = db.search("clutch play", &filter, 10).unwrap().hits;
-            hits.into_iter().map(|h| (h.vod_id, h.source, h.time)).collect::<Vec<_>>()
-        };
-        assert_eq!(
-            search(SearchFilter::default()),
-            [(b, Source::Chat, 1.0), (a, Source::Speech, 22.0), (a, Source::Chat, 25.0)],
-            "library order (newest on top), then time"
-        );
-        assert_eq!(search(SearchFilter { chat: false, ..Default::default() }), [(a, Source::Speech, 22.0)]);
-        assert_eq!(
-            search(SearchFilter { speech: false, vod_id: Some(a), ..Default::default() }),
-            [(a, Source::Chat, 25.0)]
-        );
-        assert!(search(SearchFilter { speech: false, chat: false, ..Default::default() }).is_empty());
-        let hit = db.search("barkylove", &SearchFilter::default(), 10).unwrap().hits.remove(0);
-        assert_eq!((hit.author.as_deref(), hit.color.as_deref()), (Some("fan"), Some("#ff0000")));
-        let parts: Vec<_> = db
-            .search("clutch", &SearchFilter { speech: false, vod_id: Some(a), ..Default::default() }, 10)
-            .unwrap()
-            .hits[0]
-            .parts
-            .iter()
-            .map(|p| (p.text.clone(), p.hit))
-            .collect();
-        assert_eq!(parts, [("CLUTCH".to_string(), true), (" PLAY!!".to_string(), false)]);
-
-        // Layers match whole words and phrases, in any of their terms.
-        let times = |terms: &[&str]| {
-            let terms: Vec<String> = terms.iter().map(|t| t.to_string()).collect();
-            db.chat_matches(a, &terms).unwrap().into_iter().map(|(_, time)| time).collect::<Vec<_>>()
-        };
-        assert_eq!(times(&["clutch play"]), [25.0]);
-        assert_eq!(times(&["BARKYLOVE", "nothing"]), [5.0], "an emote by name, any case");
-        assert_eq!(times(&["clut"]), Vec::<f64>::new(), "whole words, not prefixes");
-        assert_eq!(times(&["play", "barkylove"]), [5.0, 25.0]);
-        assert_eq!(times(&["\" OR *", ""]), Vec::<f64>::new(), "no FTS syntax injection");
-
-        // Fetching again replaces the chat; a failure is retried; deleting the VOD clears it.
-        db.set_chat(a, &[message(30.0, "viewer", "gg")]).unwrap();
-        assert_eq!(db.chat(a).unwrap().len(), 1);
-        db.set_chat_status(b, ChatStatus::Failed, Some("Kick isn't responding")).unwrap();
-        assert_eq!(db.chat_pending().unwrap(), [b]);
-        assert_eq!(db.vod(b).unwrap().unwrap().chat_error.as_deref(), Some("Kick isn't responding"), "said why");
-        while db.delete_some_of(a, 1).unwrap() > 0 {}
-        assert!(db.chat(a).unwrap().is_empty() && db.lines(a).unwrap().is_empty(), "deleted a part at a time");
-        assert!(db.vod(a).unwrap().is_some(), "the VOD itself stays until delete_vod");
-        db.delete_vod(a).unwrap();
-        assert!(db.search("gg", &SearchFilter::default(), 10).unwrap().hits.is_empty());
-    }
-
-    #[test]
-    fn a_chat_search_is_limited_too() {
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let a = db.add_vod(&info("a")).unwrap().0.id;
-        let chat: Vec<_> = (0..5).map(|i| message(i as f64, "v", "hype")).collect();
-        db.set_chat(a, &chat).unwrap();
-        let r = db.search("hype", &SearchFilter::default(), 3).unwrap();
-        assert_eq!((r.hits.len(), r.truncated), (3, true));
-    }
-}
+mod tests;

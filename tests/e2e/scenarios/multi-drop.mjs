@@ -29,7 +29,7 @@ import { copyFileSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 import { colours } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -76,7 +76,7 @@ export default {
       await app.key("Escape");
       await until("the cut let go", () => app.js(`return !document.querySelector(".cut.selected")`), 10_000);
     }
-    await until("three cuts", async () => (await app.invoke("list_marks", { vodId: vod.id })).length === 3, 10_000);
+    await until("three cuts", async () => (await app.invoke("list_marks", { vodId: vod.id })).length === 3, SAVED);
 
     // Ctrl-click on the timeline at a time (its own, or the edit's): the stretch there picked.
     const pickAt = (time) =>
@@ -142,7 +142,7 @@ export default {
       "two clips, made",
       async () => {
         const list = (await app.invoke("list_clips", { vodId: vod.id })).filter((c) => c.shown);
-        if (list.some((c) => c.status === "error")) throw new Error(`a clip failed: ${JSON.stringify(list)}`);
+        if (list.some((c) => c.status === "error")) throw new Failed(`a clip failed: ${JSON.stringify(list)}`);
         return list.length === 2 && list.every((c) => c.status === "ready") && list;
       },
       MINUTE,
@@ -179,7 +179,7 @@ export default {
     await until(
       "both at the end of the edit, in the order picked",
       async () => (await starts()).join() === "0,2,1",
-      15_000,
+      SAVED,
     );
     ctx.log("two clips dropped on an edit's row: at the end of its timeline, 2-3 then 1-2");
     await app.key("Escape");
@@ -239,8 +239,8 @@ export default {
     await until("the clip bar lit", () => app.js(`return !!document.querySelector(".clip-bar.over")`), 10_000);
     await ctx.checkpoint("stretches-over-the-clip-bar");
     await letGo();
-    // The clips the carry made ahead for a drag out (not shown) are deleted
-    // and new ones put on the clip bar, under new ids: the pills are those.
+    // The clips the carry made ahead for a drag out (not shown till now) are
+    // the ones put on the clip bar.
     const barClips = async () => (await app.invoke("edit_clips", { id: edit.id })).filter((c) => c.shown);
     const onBar = await until(
       "a clip of each on the edit's clip bar, in the order picked",
@@ -248,7 +248,7 @@ export default {
         const list = await barClips();
         return list.length === 2 && list.map((c) => Math.round(c.start)).join() === "2,0" && list;
       },
-      15_000,
+      SAVED,
     );
     ctx.log("two of an edit's pieces dropped on its clip bar: a clip of each, in the order picked");
     await app.key("Escape");
@@ -271,13 +271,13 @@ export default {
     );
     await ctx.checkpoint("clips-over-the-timeline");
     await letGo();
-    await until("both at the start, in the order picked", async () => (await starts()).join() === "0,2,0,2,1", 15_000);
+    await until("both at the start, in the order picked", async () => (await starts()).join() === "0,2,0,2,1", SAVED);
     const pieces = (await app.invoke("get_edit", { id: edit.id })).pieces;
     if (!pieces[0].group || !pieces[1].group) throw new Error(`the clips aren't groups: ${JSON.stringify(pieces)}`);
     ctx.log("two clips of the clip bar dropped at the timeline's start: in there first, in the order picked");
     await app.key("Escape");
     await app.key("z", { cmd: true });
-    await until("one undo takes both out", async () => (await starts()).join() === "0,2,1", 10_000);
+    await until("one undo takes both out", async () => (await starts()).join() === "0,2,1", SAVED);
 
     // One pill of the edit's clip bar, not picked, dragged onto another
     // edit's row: it goes in there, as two picked do.
@@ -310,7 +310,7 @@ export default {
     await until(
       "the pill in the other edit",
       async () => (await app.invoke("get_edit", { id: other.id })).pieces.length === 2,
-      15_000,
+      SAVED,
     );
     ctx.log("one pill of an edit's clip bar dropped on another edit's row: in there");
     // The click a drag leaves behind isn't taken as one for half a second
@@ -320,7 +320,7 @@ export default {
     // Two of the edit's pills dragged out of the window with the system's
     // mouse: one drag with both files (seen as they come back over it).
     const why = os.unavailable({ linuxOnly: "drags" });
-    if (why) ctx.log(`no drag out of the window: ${why}`);
+    if (why) ctx.leftOut(`two pills dragged out of the window: ${why}`);
     else await dragOutBoth();
     async function dragOutBoth() {
       const ready = await until(
@@ -443,7 +443,7 @@ export default {
         const list = await barClips();
         return list.length === onBarBefore + 1 && list.at(-1);
       },
-      15_000,
+      SAVED,
     ).catch(async (e) => {
       const ghost = await app.js(`return document.querySelector(".carry-ghost")?.textContent ?? null`);
       throw new Error(
@@ -552,7 +552,7 @@ export default {
           two.every((c) => c.start === 0 && Math.abs(c.end - vod.duration) < 0.1)
         );
       },
-      15_000,
+      SAVED,
     );
     ctx.log("Add to edit… put both VODs picked on the edit's clip bar, whole");
 
@@ -594,7 +594,7 @@ export default {
     const newEdit = await until(
       "the new edit",
       async () => (await app.invoke("list_edits")).find((e) => !editIds.has(e.id)),
-      15_000,
+      SAVED,
     );
     await app.js(`window.fetch = window.__e2eSlowEdit;`);
     // What was picked goes on its clip bar in a second write, sent once the
@@ -607,7 +607,7 @@ export default {
         const list = (await app.invoke("edit_clips", { id: newEdit.id })).map((c) => c.title);
         return list.length ? list : null;
       },
-      15_000,
+      SAVED,
     );
     if (onNew.join() !== [titles[a], titles[b]].join())
       throw new Error(`New edit › Clip bar put what was picked once the edit was made: ${JSON.stringify(onNew)}`);
@@ -636,7 +636,7 @@ export default {
     await app.js(`document.querySelector(arguments[0]).click()`, transcribe);
     const statuses = () =>
       app.invoke("list_vods").then((all) => all.filter((v) => [a, b].includes(v.id)).map((v) => v.status));
-    await until("both asked for", async () => (await statuses()).every((s) => s !== "none"), 10_000);
+    await until("both asked for", async () => (await statuses()).every((s) => s !== "none"), SAVED);
     ctx.log(`Transcribe on one of two picked asked for both: ${(await statuses()).join(", ")}`);
     await until("both transcribed", async () => (await statuses()).every((s) => s === "done"), 10 * MINUTE);
 

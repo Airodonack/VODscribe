@@ -4,7 +4,7 @@
 
 import path from "node:path";
 
-import { until } from "../lib/app.mjs";
+import { SAVED, until } from "../lib/app.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
 const mac = process.platform === "darwin";
@@ -18,7 +18,7 @@ export default {
     const second = await app.transcribe(added.id);
     const press = (key, mods) =>
       app.js(
-        `document.body.dispatchEvent(new KeyboardEvent("keydown", Object.assign({ key: arguments[0], bubbles: true }, arguments[1])))`,
+        `document.body.dispatchEvent(new KeyboardEvent("keydown", Object.assign({ key: arguments[0], bubbles: true, cancelable: true }, arguments[1])))`,
         key,
         mods,
       );
@@ -105,8 +105,8 @@ export default {
       },
       10_000,
     );
-    await app.focus('input[aria-label="Search"]');
-    await until("the results, the box focused", async () => (await search()).rows > 0, 10_000);
+    await app.click('input[aria-label="Search"]');
+    await until("the results, the box clicked", async () => (await search()).rows > 0, 10_000);
     await app.js(`document.getElementById("e2e-room").remove()`);
     await app.type('input[aria-label="Search"]', "");
     await until("the results gone", async () => !(await search()).rows, 10_000);
@@ -119,7 +119,7 @@ export default {
     await until(
       "the second VOD gone",
       async () => !(await app.invoke("list_vods")).some((v) => v.id === second.id),
-      30_000,
+      SAVED,
     );
     await (mac ? press("[", { metaKey: true }) : press("ArrowLeft", { altKey: true }));
     await until("back to the first VOD", async () => (await open()) === first.id, 10_000);

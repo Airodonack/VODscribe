@@ -8,9 +8,7 @@
   {@const shown = toast.shown}
   <div class="toast" class:error={shown.error} role={shown.error ? "alert" : "status"}>
     {#if shown.error}<Icon name="warning" size={14} />{/if}
-    <span class="message" class:error-text={shown.error} title={shown.error ? shown.message : undefined}
-      >{shown.message}</span
-    >
+    <span class="message" class:error-text={shown.error} title={shown.message}>{shown.message}</span>
     {#if shown.action}
       <button
         class="act"
@@ -34,7 +32,9 @@
     left: 50%;
     bottom: 20px;
     transform: translateX(-50%);
-    z-index: 50;
+    /* As the full-screen panel (PlayerPanel.svelte), which it comes after
+       and so shows over; the dialogs and menus come after both (portal.ts). */
+    z-index: 1000;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -47,22 +47,30 @@
     box-shadow: var(--shadow);
   }
 
-  /* Something that went wrong: its sign in the danger colour, the words as
-     any toast's (the page's red is too dark on the toast's dark ground). */
-  .toast.error :global(svg) {
+  /* Something that went wrong has a sign, in the color of its words: the
+     page's red is hard to see on the toast's ground, the other theme's. */
+  .toast :global(svg) {
     flex: none;
-    color: var(--danger);
+  }
+
+  /* The accent is hard to see on the toast's ground, the other theme's. */
+  .toast :focus-visible {
+    outline-color: currentColor;
   }
 
   .message.error-text {
     color: inherit;
   }
 
+  /* Three lines at most: the reason comes last, after a title. */
   .message {
     min-width: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .act {

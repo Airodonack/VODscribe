@@ -1,11 +1,11 @@
 //! Edits (`vodscribe_core::edits`): the commands the Edit view makes and
 //! changes them with, and their rendering, a job of the clips' queue
-//! (`clips::Cutter`, one encode at a time), into the Videos folder beside
-//! the clips (VODscribe/Edits). Rendering again
-//! replaces the same file, so a video editor linked to it gets the new one;
-//! renamed, it's a new file, and the one before goes unless it was dragged
-//! out to another app.
+//! (`clips::Cutter`, one encode at a time), into the library's clips folder.
+//! Each render is a file of its own (`Paths::clip_make`), and the one before
+//! goes, unless that file itself went to another app; the name another app
+//! was given it by (the edit's title: `handed_out`) stays as it was.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -13,13 +13,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use tauri::{Manager, State};
-use vodscribe_core::db::{ClipStatus, Db};
+use vodscribe_core::db::{ClipStatus, Db, Vod};
 use vodscribe_core::edits::{self, Edit, EditPiece};
+use vodscribe_core::footage::Covered;
 use vodscribe_core::settings::{ClipEncoding, Settings};
-use vodscribe_core::{clips, render, tools};
+use vodscribe_core::{clips, gone, render, tools};
 
 use crate::AppHandle;
-use crate::history::{self, Doc};
+use crate::history::{self, Doc, Moved};
 use crate::{AppState, CmdResult, err};
 
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -69,7 +70,7 @@ pub(crate) fn remake_snippet(app: &AppHandle, db: &Db, id: i64) {
     if db.set_edit_render(id, ClipStatus::Waiting, None, None, None).is_ok() {
         emit(app, db, id);
         // Once: changes made one after another remake it once, not once each.
-        state.clips.queue_once(id);
+        state.clips.queue_once(db, id);
     }
 }
 
@@ -79,88 +80,218 @@ pub(crate) fn remake_snippet(app: &AppHandle, db: &Db, id: i64) {
 /// doesn't hold all of the piece (what it holds still plays and renders).
 pub(crate) fn pieces(app: &AppHandle, db: &Db, id: i64) -> Result<Vec<EditPiece>> {
     let mut pieces = db.edit_pieces(id)?;
+    let cover = crate::footage::covering(app, db);
+    let mut asked = HashMap::new();
     for p in &mut pieces {
-        p.hole = crate::footage::lost(db, p.vod_id) && !all_here(app, db, p);
+        let lost = *asked.entry(p.vod_id).or_insert_with_key(|&vod| crate::footage::lost(db, vod));
+        p.hole = lost && !all_here(&cover, p);
     }
     Ok(pieces)
 }
 
-/// Whether all of piece `p`'s footage is here (from however many files).
-fn all_here(app: &AppHandle, db: &Db, p: &EditPiece) -> bool {
-    p.spans().iter().all(|&(a, b)| edits::covers(&crate::footage::cover(app, db, p.vod_id, a, b), a, b))
+/// Whether all of piece `p`'s footage is here (from however many files), as `cover` says (`footage::covering`).
+fn all_here(cover: impl Fn(i64, f64, f64) -> Vec<Covered>, p: &EditPiece) -> bool {
+    p.spans().iter().all(|&(a, b)| edits::covers(&cover(p.vod_id, a, b), a, b))
 }
 
 /// The stretches (VOD, start, end) of `pieces` whose footage isn't here: of
 /// each piece some of whose spans have none, all of it. Not holes': theirs
 /// can't be had.
 pub(crate) fn missing(app: &AppHandle, db: &Db, pieces: &[EditPiece]) -> Vec<(i64, f64, f64)> {
-    pieces.iter().filter(|p| !p.hole && !all_here(app, db, p)).map(|p| (p.vod_id, p.start, p.end)).collect()
+    let cover = crate::footage::covering(app, db);
+    pieces.iter().filter(|p| !p.hole && !all_here(&cover, p)).map(|p| (p.vod_id, p.start, p.end)).collect()
+}
+
+/// Whether edit `id` still wants `ask`, a stretch that didn't come: not if
+/// its VOD was removed with its video meanwhile, which leaves a hole there.
+fn still_missing(app: &AppHandle, id: i64, ask: &(i64, f64, f64)) -> Result<bool> {
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    Ok(missing(app, &db, &pieces(app, &db, id)?).contains(ask))
+}
+
+/// Settles clip `id` of a clip bar where it needn't be made, or can't be;
+/// false if it's to be made (or is a listed edit).
+///
+/// A snippet whose file is of it as it is already (made for a change undone
+/// since, say), and made as clips are made now (`Edit::current` says both),
+/// isn't made again. Nor is one with a piece whose video is gone (`refusal`):
+/// a file of it would be black there, in place of one that may be the last
+/// copy of what was. It fails, saying so, and keeps the file it has; if that
+/// will do (`its_file_will_do`), it's as good as it can be, and the clip is
+/// ready with it. So is one whose video turns out not to be had once it's
+/// asked of its site, as it's made (`clips::cut`, `render_edit`).
+pub(crate) fn settled(app: &AppHandle, id: i64) -> Result<bool> {
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    let Some(edit) = db.edit(id, made_now(app))?.filter(|e| e.snippet_of.is_some()) else { return Ok(false) };
+    let ready = || {
+        db.set_edit_render(id, ClipStatus::Ready, None, None, None)?;
+        emit(app, &db, id);
+        anyhow::Ok(true)
+    };
+    if has_file(&edit) && edit.current {
+        return ready();
+    }
+    let Some(why) = refusal(app, &db, &db.edit_pieces(id)?, has_file(&edit))? else { return Ok(false) };
+    if its_file_will_do(&db, id)? {
+        return ready();
+    }
+    failed(app, &db, id, &anyhow::Error::msg(why))?;
+    emit(app, &db, id);
+    Ok(true)
+}
+
+/// Whether `edit`'s file, one made of it as it is or was, is there.
+fn has_file(edit: &Edit) -> bool {
+    edit.file_path.as_deref().is_some_and(|p| Path::new(p).is_file())
+}
+
+/// Whether clip `id`, which can't be made again, has a file that will do: it's
+/// there, and plays what the clip does now (only its name or its chapters
+/// changed, or how clips are made: `Db::still_plays`).
+pub(crate) fn its_file_will_do(db: &Db, id: i64) -> Result<bool> {
+    let file = db.clip(id)?.and_then(|c| c.file_path);
+    Ok(file.is_some_and(|p| Path::new(&p).is_file()) && db.still_plays(id)?)
+}
+
+/// Why a clip of a clip bar can't be made of `pieces`, its own, if it can't:
+/// a video one of them needs is gone, and nothing can fetch it
+/// (`video_gone`). An edit renders such a piece black; a clip is refused, in
+/// the words of one cut straight from its VOD (`footage::ensure`), and what
+/// there is to do: undo what it was to be made again for, if it still has
+/// the file from before (`had`), have the video here again, or do without.
+/// Clipping the stretch again does nothing for it, and the page, which knows
+/// these by their words (ClipStrip.svelte `whyNot`), doesn't say to.
+fn refusal(app: &AppHandle, db: &Db, pieces: &[EditPiece], had: bool) -> Result<Option<String>> {
+    let Some(gone) = video_gone(app, db, pieces)? else { return Ok(None) };
+    let title = &gone.info.title;
+    let (why, back) = if db.is_gone(gone.id)? {
+        (format!("{}{title}{}", DELETED.0, DELETED.1), "add the VOD again")
+    } else {
+        (format!("“{title}” {}", crate::footage::NOT_THERE), "put the video back")
+    };
+    let others = pieces.iter().any(|p| p.vod_id != gone.id);
+    Ok(Some(match (had, others) {
+        (true, true) => {
+            format!("{why} Undo the change to have the clip from before, {back}, or take it out of the clip.")
+        }
+        (true, false) => format!("{why} Undo the change to have the clip from before, or {back}."),
+        (false, true) => format!("{why} To make this clip, {back} or take it out."),
+        (false, false) => format!("{why} To make this clip, {back}."),
+    }))
+}
+
+/// What's said of a VOD deleted with its video, around its title.
+const DELETED: (&str, &str) = ("The video of “", "” was deleted.");
+
+/// The VOD of `pieces`, all of a clip bar's clip, whose video is gone
+/// (`refusal`), the first if there are several; None if all of it is here or
+/// can be fetched. Gone is a VOD deleted without keeping what clips use, and
+/// one whose video can only be here (`footage::here_only`) and isn't, on a
+/// drive that's away too.
+fn video_gone(app: &AppHandle, db: &Db, pieces: &[EditPiece]) -> Result<Option<Vod>> {
+    // One cut straight from its VOD needs one file with all of it (`clips::cut`).
+    let cut = edits::cut_whole(pieces);
+    let cover = crate::footage::covering(app, db);
+    let here = |p: &EditPiece| {
+        if cut { crate::footage::find(app, db, p.vod_id, p.start, p.end).is_some() } else { all_here(&cover, p) }
+    };
+    for p in pieces.iter().filter(|p| !here(p)) {
+        let Some(vod) = db.vod(p.vod_id)? else { continue };
+        if db.is_gone(p.vod_id)? || crate::footage::here_only(&vod) {
+            return Ok(Some(vod));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `clip`, of a clip bar, failed as a video it needs was gone
+/// (`refusal`), and that's back: put where it was, its drive plugged in, or
+/// its VOD added again.
+pub(crate) fn video_back(app: &AppHandle, db: &Db, clip: &vodscribe_core::db::Clip) -> bool {
+    let said_gone =
+        |why: &str| why.contains(crate::footage::NOT_THERE) || (why.starts_with(DELETED.0) && why.contains(DELETED.1));
+    clip.status == ClipStatus::Error
+        && clip.error.as_deref().is_some_and(said_gone)
+        && db.edit_pieces(clip.id).and_then(|pieces| video_gone(app, db, &pieces)).is_ok_and(|gone| gone.is_none())
 }
 
 /// Renders edit `id` into its file, fetching any footage it needs first
-/// (a job of the clips' queue: `clips::Cutter`).
+/// (a job of the clips' queue: `clips::Cutter`). A clip of a clip bar is
+/// looked at first (`settled`).
 pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result<()> {
     let state = app.state::<AppState>();
-    // A snippet whose file is of it as it is already (made for a change
-    // undone since, say), and made as clips are made now (`Edit::current`
-    // says both), isn't made again.
-    {
-        let db = state.db.lock().unwrap();
-        if db.is_snippet(id)? == Some(true)
-            && let Some(edit) = db.edit(id, made_now(app))?
-            && edit.current
-            && edit.file_path.as_deref().is_some_and(|p| Path::new(p).is_file())
-        {
-            db.set_edit_render(id, ClipStatus::Ready, None, None, None)?;
-            emit(app, &db, id);
-            return Ok(());
-        }
-    }
     let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).context(crate::worker::NO_FFMPEG);
+    let mut unfetched = false;
     let prepared = (|| {
         // Sound alone if every piece's VOD is, named for the format clips are
         // made in; a hole (its video gone) adds no picture.
         let audio_only = |db: &Db, pieces: &[EditPiece]| {
             pieces.iter().all(|p| p.hole || db.vod(p.vod_id).ok().flatten().is_some_and(|v| v.audio_only))
         };
-        let (missing, sound_alone) = {
+        let sound_alone = {
             let db = state.db.lock().unwrap();
             db.set_edit_render(id, ClipStatus::Cutting, None, None, None)?;
             emit(app, &db, id);
-            let pieces = pieces(app, &db, id)?;
-            (missing(app, &db, &pieces), audio_only(&db, &pieces))
+            audio_only(&db, &pieces(app, &db, id)?)
         };
         // Before its footage is fetched, and with the library let go: the
         // first ask of an ffmpeg runs it.
         let ffmpeg = ffmpeg?;
-        let encoding = crate::clips::encoding_to_make(app, &ffmpeg, !sound_alone)?;
-        for (vod_id, start, end) in missing {
-            crate::footage::ensure(app, vod_id, start, end, stop, &|_| {})?;
-        }
-        let db = state.db.lock().unwrap();
+        let encoding = crate::clips::encoding_to_make(app, id, &ffmpeg, !sound_alone)?;
+        // What it lacks is asked again after each download, which can take
+        // minutes: an edit changed meanwhile is rendered as it is by then. A
+        // stretch is fetched once: one still lacking after that fails the
+        // render (`render_pieces`).
+        let mut fetched: Vec<crate::footage::Ask> = Vec::new();
+        let (db, edit_pieces) = loop {
+            let db = state.db.lock().unwrap();
+            let pieces = pieces(app, &db, id)?;
+            let lacks = missing(app, &db, &pieces).into_iter().find(|ask| !fetched.contains(ask));
+            let Some(ask) = lacks else { break (db, pieces) };
+            drop(db);
+            let (vod_id, start, end) = ask;
+            if let Err(e) = crate::footage::ensure(app, vod_id, start, end, stop, &|_| {})
+                && (vodscribe_core::is_canceled(&e) || still_missing(app, id, &ask)?)
+            {
+                unfetched = true;
+                return Err(e);
+            }
+            fetched.push(ask);
+        };
         let edit = db.edit(id, made_now(app))?.context("That edit is gone.")?;
         let version = db.revision(id)?;
-        let edit_pieces = pieces(app, &db, id)?;
+        // A clip's video may have gone since it was looked at (`settled`),
+        // as another piece's was fetched.
+        if edit.snippet_of.is_some()
+            && let Some(why) = refusal(app, &db, &edit_pieces, has_file(&edit))?
+        {
+            anyhow::bail!(why);
+        }
         // What it's made of, to know later whether a change touched it.
         let made_of = db.made_of(id, &edit.title, &edit_pieces)?;
         let chapters = db.file_chapters(id, &edit_pieces)?;
-        let pieces = edits::render_pieces(&edit_pieces, |vod, a, b| crate::footage::cover(app, &db, vod, a, b))?;
+        let pieces = edits::render_pieces(&edit_pieces, crate::footage::covering(app, &db))?;
         let audio_only = audio_only(&db, &edit_pieces);
         // A file of its own for each render (`Db::next_clip_file`), as a
         // clip's (its extension may be the one for sound alone, found only by
         // rendering: render() gives it that).
         let out = db.next_clip_file(id, clips::extension(audio_only, encoding.format()))?;
         crate::files::writing(&out);
-        anyhow::Ok((pieces, ffmpeg, out, version, encoding, edit.file_path, made_of, chapters))
+        anyhow::Ok((pieces, ffmpeg, out, version, encoding, made_of, chapters))
     })();
-    let (pieces, ffmpeg, out, version, encoding, before, made_of, chapters) = match prepared {
+    let (pieces, ffmpeg, out, version, encoding, made_of, chapters) = match prepared {
         Ok(ready) => ready,
         Err(e) => {
             let db = state.db.lock().unwrap();
             if vodscribe_core::is_canceled(&e) {
-                db.set_edit_render(id, ClipStatus::Waiting, None, None, None)?;
+                unasked(app, &db, id)?;
+            } else if unfetched && keeps_file(app, &db, id)? {
+                eprintln!("clip {id} keeps the file it has: {e:#}");
+                db.set_edit_render(id, ClipStatus::Ready, None, None, None)?;
             } else {
-                db.set_edit_render(id, ClipStatus::Error, None, Some(&format!("{e:#}")), None)?;
+                failed(app, &db, id, &e)?;
             }
             emit(app, &db, id);
             return Ok(());
@@ -177,39 +308,86 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
     let result = render::render(&ffmpeg, &pieces, None, &chapters, encoding, &out, stop, report);
     // As made: sound alone is named so (an .m4a or .wav), found only then.
     let out = result.as_ref().map_or(out, |made| made.clone());
-    let db = state.db.lock().unwrap();
-    let path = out.to_string_lossy();
-    match &result {
+    // (A test holds it here, as a cut's end: its render over, not yet recorded.)
+    #[cfg(test)]
+    crate::testkit::cut_ended(&out);
+    let on_disk = result.is_ok() && crate::clips::flush_make(app, id, &out);
+    let mut db = state.db.lock().unwrap();
+    // The file this render replaces: the one it has now, not the one it had
+    // as the render began. Deleted and brought back by undo meanwhile, under
+    // its id, it has none yet; the one it had went with the delete, or stayed
+    // for the app that took it.
+    let before = db.edit(id, ClipEncoding::default())?.and_then(|e| e.file_path);
+    let before = before.filter(|p| result.is_ok() && crate::clips::own_file(&state.paths, p) && Path::new(p) != out);
+    let mut replacing =
+        before.as_deref().map(|old| crate::clips::replacing(app, &db, id, old, &out)).transpose()?.flatten();
+    let recorded = match &result {
+        Ok(_) if db.revision(id)?.is_some() => {
+            // Changed, or asked again, meanwhile: its video is kept, but it's
+            // still to be made.
+            let status = match db.is_snippet(id)? {
+                Some(true) => crate::clips::status_once_made(app, &db, id, &made_of)?,
+                _ if state.clips.is_waiting(id) => ClipStatus::Cutting,
+                _ => ClipStatus::Ready,
+            };
+            crate::clips::record_made(&db, id, &out, &made_of, Some(encoding), |db, path| {
+                db.set_edit_render(id, status, Some(path), None, version).map(|()| true)
+            })?
+        }
+        // Deleted as its render ended: its files are let go of already, the
+        // one another app took kept, and this one is nobody's.
         Ok(_) => {
-            db.set_edit_render(id, ClipStatus::Ready, Some(&path), None, version)?;
-            db.set_made_of(id, &made_of)?;
-            db.set_made_as(id, Some(encoding))?;
+            crate::files::delete_file(&out);
+            false
         }
         // Stopped, or deleted: as it was before, if it's still there.
-        Err(e) if vodscribe_core::is_canceled(e) => db.set_edit_render(id, ClipStatus::Waiting, None, None, None)?,
-        Err(e) => db.set_edit_render(id, ClipStatus::Error, None, Some(&format!("{e:#}")), None)?,
+        Err(e) if vodscribe_core::is_canceled(e) => unasked(app, &db, id).map(|()| false)?,
+        Err(e) => failed(app, &db, id, e).map(|()| false)?,
+    };
+    // The video rendered before goes, now the new one is recorded (the names
+    // it was handed out by stay, and so does that video itself if it was what
+    // went: none is `replacing` then).
+    if let Some(old) = before.filter(|_| recorded && replacing.is_some()) {
+        db = crate::clips::let_go_make(app, db, id, &old, replacing.take(), on_disk)?;
     }
-    if result.is_ok() && db.revision(id)?.is_none() {
-        crate::files::delete_file(&out);
-    }
-    // The video made before in the other format goes (the names it was
-    // handed out by stay, and so does that video itself if it was what went:
-    // the new one is the app's own).
-    // Only if the new one was recorded: an edit deleted as its render ended
-    // has let go of its files already, the one another app took kept.
-    let recorded = result.is_ok() && db.revision(id)?.is_some();
-    let before = before.filter(|p| crate::clips::own_file(&state.paths, p));
-    if let Some(old) = before.filter(|p| recorded && Path::new(p) != out) {
-        if db.clip_file_handed_out(id)? {
-            db.edit_handed_out(id, true)?;
-        } else {
-            crate::clips::let_go_make(app, &db, id, &old)?;
-        }
-    }
+    drop(replacing);
     emit(app, &db, id);
     // The render may have been what held files deleted meanwhile.
     crate::files::delete_leftovers();
     Ok(())
+}
+
+/// Edit `id` as it was before its render was asked for, as that was stopped:
+/// rendered, if it has a video from before, else not. A snippet is waiting
+/// either way: for its remake, if a change to it was what stopped it, or to be
+/// shown as canceled once its job has ended (`clips::settle_canceled`). Asked
+/// again since, it's left as that shows it: still to be rendered.
+pub(crate) fn unasked(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
+    if app.state::<AppState>().clips.is_waiting(id) {
+        return Ok(());
+    }
+    let rendered = db.is_snippet(id)? == Some(false)
+        && db.edit(id, ClipEncoding::default())?.is_some_and(|e| e.file_path.is_some());
+    let status = if rendered { ClipStatus::Ready } else { ClipStatus::Waiting };
+    db.set_edit_render(id, status, None, None, None)
+}
+
+/// Whether `id`, whose footage couldn't be downloaded as it was rendered, is
+/// ready with the file it has, as `clips::cut` leaves a clip: one of a clip
+/// bar, not asked again since, whose file will do. An edit, rendered only when
+/// asked, says why it wasn't.
+fn keeps_file(app: &AppHandle, db: &Db, id: i64) -> Result<bool> {
+    let waits = app.state::<AppState>().clips.is_waiting(id);
+    Ok(!waits && db.is_snippet(id)? == Some(true) && its_file_will_do(db, id)?)
+}
+
+/// Edit `id`'s render failed with `e`: it says so, unless it's been asked
+/// again since (`unasked`).
+fn failed(app: &AppHandle, db: &Db, id: i64, e: &anyhow::Error) -> Result<()> {
+    if app.state::<AppState>().clips.is_waiting(id) {
+        return Ok(());
+    }
+    db.set_edit_render(id, ClipStatus::Error, None, Some(&format!("{e:#}")), None)
 }
 
 /// Edit `id` and its pieces, for the Edit view.
@@ -235,9 +413,20 @@ fn changing(
     label: &'static str,
     change: impl FnOnce(&Db) -> Result<()>,
 ) -> CmdResult<EditView> {
+    changing_moved(app, edit_id, label, None, change)
+}
+
+/// `changing`, for a change that moves something (`history::Moved`).
+fn changing_moved(
+    app: &AppHandle,
+    edit_id: i64,
+    label: &'static str,
+    moved: Option<Moved>,
+    change: impl FnOnce(&Db) -> Result<()>,
+) -> CmdResult<EditView> {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
-    history::change(app, &db, Doc::Edit(edit_id), label, change).map_err(err)?;
+    history::change_moving(app, &db, Doc::Edit(edit_id), label, moved, change).map_err(err)?;
     view(app, &db, edit_id)
 }
 
@@ -259,14 +448,18 @@ pub(crate) async fn list_edits(app: AppHandle) -> CmdResult<Vec<Edit>> {
     crate::with_reads(app, move |db| db.edits(now)).await
 }
 
-/// A new, empty edit, named "Edit 1", "Edit 2" and so on.
+/// A new, empty edit, named "Edit 1", "Edit 2" and so on. The page makes one
+/// for what it then puts in it: undoing that takes the edit away too
+/// (`History::made`).
 #[tauri::command]
 pub(crate) async fn create_edit(state: State<'_, AppState>) -> CmdResult<Edit> {
     let db = state.db.lock().unwrap();
     let now = Settings::load(&state.paths.settings()).clip_encoding();
     let taken: Vec<String> = db.edits(now).map_err(err)?.into_iter().map(|e| e.title).collect();
     let name = (1..).map(|n| format!("Edit {n}")).find(|n| !taken.contains(n)).expect("a free name");
-    db.add_edit(&name).map_err(err)
+    let edit = db.add_edit(&name).map_err(err)?;
+    state.history.made(edit.id);
+    Ok(edit)
 }
 
 #[tauri::command]
@@ -277,12 +470,22 @@ pub(crate) async fn get_edit(app: AppHandle, id: i64) -> CmdResult<EditView> {
 }
 
 /// Edit (any clip) `id`'s captions, on its timeline: its pieces' VODs'
-/// captions where they play (`vodscribe_core::edits::clip_cues`).
+/// captions where they play (`vodscribe_core::edits::clip_cues`). With `all`
+/// false (captions are off), one at most: whether it has any.
 #[tauri::command]
-pub(crate) async fn edit_captions(app: AppHandle, id: i64) -> CmdResult<Vec<vodscribe_core::transcript::Cue>> {
+pub(crate) async fn edit_captions(
+    app: AppHandle,
+    id: i64,
+    all: Option<bool>,
+) -> CmdResult<Vec<vodscribe_core::transcript::Cue>> {
+    let all = all.unwrap_or(true);
     crate::with_reads(app, move |db| {
         let pieces = db.edit_pieces(id)?;
-        vodscribe_core::edits::clip_cues(&pieces, |vod| db.segments(vod))
+        let mut cues = vodscribe_core::edits::clip_cues(&pieces, |vod| db.segments_played(vod, &pieces, all))?;
+        if !all {
+            cues.truncate(1);
+        }
+        Ok(cues)
     })
     .await
 }
@@ -293,7 +496,7 @@ pub(crate) async fn edit_captions(app: AppHandle, id: i64) -> CmdResult<Vec<vods
 pub(crate) async fn edit_lines(app: AppHandle, id: i64) -> CmdResult<Vec<crate::vods::Line>> {
     crate::with_reads(app, move |db| {
         let pieces = db.edit_pieces(id)?;
-        let lines = vodscribe_core::edits::clip_segments(&pieces, |vod| db.segments(vod))?;
+        let lines = vodscribe_core::edits::clip_segments(&pieces, |vod| db.segments_played(vod, &pieces, false))?;
         Ok(lines
             .into_iter()
             .map(|s| crate::vods::Line { start: s.start, end: s.end, text: s.text, speaker: None })
@@ -310,10 +513,13 @@ pub(crate) async fn remove_stretch(app: AppHandle, id: i64, from: f64, to: f64) 
     changing(&app, id, "Stretch removed", |db| db.remove_edit_stretch(id, from, to))
 }
 
+/// Renames edit `id`, or the clip of a clip bar that's open in the editor.
 #[tauri::command]
 pub(crate) async fn rename_edit(app: AppHandle, id: i64, title: String) -> CmdResult<EditView> {
     let title = self::title(&title)?;
-    changing(&app, id, "Edit renamed", |db| db.rename_edit(id, &title))
+    let clip = app.state::<AppState>().db.lock().unwrap().is_snippet(id).map_err(err)?;
+    let label = if clip == Some(true) { "Clip renamed" } else { "Edit renamed" };
+    changing(&app, id, label, |db| db.rename_edit(id, &title))
 }
 
 /// Deletes edit `id`, and its video if it was rendered; the clips on its
@@ -326,16 +532,31 @@ pub(crate) async fn delete_edit(app: AppHandle, state: State<'_, AppState>, id: 
         state.history.forget(Doc::Edit(id));
         gone
     };
+    after_delete(&app, id, gone);
+    Ok(())
+}
+
+/// Deletes edit `id` as `delete_edit` does, but for its history, which has
+/// the way back: undo took out what it was made for (`history::goes`).
+pub(crate) fn remove(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
+    let gone = delete_edit_in(db, id, |clip| app.state::<AppState>().clips.stop(clip))?;
+    after_delete(app, id, gone);
+    Ok(())
+}
+
+/// What's left of edit `id` once it's gone from the library (`gone`): its
+/// files and its clips' deleted, and the page told.
+fn after_delete(app: &AppHandle, id: i64, gone: EditGone) {
+    let state = app.state::<AppState>();
     // Its render stops (one that ends now finds it gone, and deletes its file).
     state.clips.cancel(id);
     crate::clips::let_go_files(&state.paths, id, gone.file.as_deref(), gone.handed_out);
     // Its clips' files once they're out of the library, as `clips::remove`
     // does for one.
     for (clip, handed_out) in gone.clips {
-        crate::clips::after_delete(&app, clip.id, clip.file_path, handed_out);
+        crate::clips::after_delete(app, clip.id, clip.file_path, handed_out);
     }
-    crate::page::emit(&app, "edit-removed", id);
-    Ok(())
+    crate::page::emit(app, "edit-removed", id);
 }
 
 /// What `delete_edit` takes away with an edit: its video's file, whether
@@ -417,8 +638,10 @@ pub(crate) async fn add_range_to_edit(
 
 /// Puts `items` (several things picked) in edit `edit_id`, in their order,
 /// as one change undo takes back whole: on its clip bar if `bar`, else on its
-/// timeline at `index` of its top level (or last). The clips made on the bar
-/// are queued to be made.
+/// timeline at `index` of its top level (or last). The clips put on the bar
+/// are queued to be made; one that was off it (`Db::put`) only if it isn't
+/// made yet, failed, or was made otherwise than clips are made now
+/// (`clips::again`).
 #[tauri::command]
 pub(crate) async fn put_in_edit(
     app: AppHandle,
@@ -434,14 +657,21 @@ pub(crate) async fn put_in_edit(
         (false, 1) => "Piece added",
         (false, _) => "Pieces added",
     };
-    let mut made = Vec::new();
+    let now = made_now(&app);
+    let mut unmade = Vec::new();
     let view = changing(&app, edit_id, label, |db| {
-        made = db.put(edit_id, &items, onto)?;
+        for id in db.put(edit_id, &items, onto)? {
+            let clip = db.clip(id)?.context("That clip is gone.")?;
+            if clip.status == ClipStatus::Waiting || crate::clips::again(db, &clip, now)? {
+                unmade.push(id);
+            }
+        }
         Ok(())
     })?;
     let state = app.state::<AppState>();
-    for id in made {
-        state.clips.queue(id);
+    let db = state.db.lock().unwrap();
+    for id in unmade {
+        state.clips.queue_once(&db, id);
     }
     Ok(view)
 }
@@ -452,11 +682,19 @@ pub(crate) async fn move_piece(app: AppHandle, id: i64, index: usize) -> CmdResu
     changing(&app, edit, "Piece moved", |db| db.move_piece(id, index))
 }
 
-/// Trims piece `id` to `start`..`end` of its VOD.
+/// Trims piece `id` to `start`..`end` of its VOD; `held`, by a key held down
+/// since the trim before (`history::Moved`).
 #[tauri::command]
-pub(crate) async fn trim_piece(app: AppHandle, id: i64, start: f64, end: f64) -> CmdResult<EditView> {
+pub(crate) async fn trim_piece(
+    app: AppHandle,
+    id: i64,
+    start: f64,
+    end: f64,
+    held: Option<bool>,
+) -> CmdResult<EditView> {
     let edit = edit_of(&app, id)?;
-    changing(&app, edit, "Piece resized", |db| db.set_piece_range(id, start, end))
+    let moved = Some(Moved { id, held: held.unwrap_or(false) });
+    changing_moved(&app, edit, "Piece resized", moved, |db| db.set_piece_range(id, start, end))
 }
 
 /// Splits piece `id` in two at `at` seconds of its VOD. No control does
@@ -495,15 +733,21 @@ pub(crate) async fn remove_from_edit(
     cut: Option<bool>,
 ) -> CmdResult<EditView> {
     let cut = cut.unwrap_or(false);
-    let label = match (pieces.is_empty() && stretches.is_empty(), cut) {
-        (true, false) => "Clips deleted",
-        (true, true) => crate::clips::CUT.1,
-        (false, _) => "Pieces removed",
+    let label = match (pieces.len() + stretches.len(), clips.len()) {
+        (0, 1) if cut => crate::clips::CUT.0,
+        (0, _) if cut => crate::clips::CUT.1,
+        (0, 1) => "Clip deleted",
+        (0, _) => "Clips deleted",
+        (1, 0) => "Piece removed",
+        (_, 0) => "Pieces removed",
+        _ => "Pieces and clips removed",
     };
     let files = if cut { crate::clipboard::copied_files(&app) } else { Vec::new() };
-    changing(&app, id, label, |db| {
+    let (mut gone, mut held) = (Vec::new(), Vec::new());
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    let change = |db: &Db| {
         db.remove_from_edit(id, &stretches, &pieces)?;
-        let mut held = Vec::new();
         for clip in clips {
             // Only a clip of this edit's own clip bar.
             match db.clip(clip)? {
@@ -512,19 +756,22 @@ pub(crate) async fn remove_from_edit(
                     db.hide_clip(clip)?;
                     held.push(clip);
                 }
-                Some(_) => crate::clips::remove(&app, db, clip)?,
+                Some(_) => gone.extend(crate::clips::delete_in(db, clip)?),
                 None => {}
             }
         }
-        // Held with the library's lock still taken, as `clips::cut_clips`
-        // holds them: an undo or a copy in between would find them hidden
-        // and not held.
-        crate::clipboard::hold(&app, &held);
-        for &clip in &held {
-            crate::clips::emit(&app, db, clip);
-        }
-        Ok(())
-    })
+        anyhow::Ok(())
+    };
+    history::change(&app, &db, Doc::Edit(id), label, change).map_err(err)?;
+    // Once it's all made, as one part refused takes the others back. Held with
+    // the library's lock still taken, as `clips::cut_clips` holds them: an
+    // undo or a copy in between would find them hidden and not held.
+    crate::clipboard::hold(&app, &held);
+    for &clip in &held {
+        crate::clips::emit(&app, &db, clip);
+    }
+    crate::clips::let_go(&app, gone);
+    view(&app, &db, id)
 }
 
 /// Renders edit `id` (after any being rendered); shown as rendering from
@@ -540,23 +787,20 @@ pub(crate) async fn render_edit_now(app: AppHandle, state: State<'_, AppState>, 
     }
     // Shown as rendering before it's queued: its render could otherwise end
     // first, and be shown as rendering after.
-    {
-        let db = state.db.lock().unwrap();
-        db.set_edit_render(id, ClipStatus::Cutting, None, None, None).map_err(err)?;
-        emit(&app, &db, id);
-    }
-    state.clips.queue_once(id);
+    let db = state.db.lock().unwrap();
+    db.set_edit_render(id, ClipStatus::Cutting, None, None, None).map_err(err)?;
+    emit(&app, &db, id);
+    state.clips.queue_once(&db, id);
     Ok(())
 }
 
+/// Stops edit `id`'s render, and the one asked for since, if it was, as
+/// Cancel in the list of jobs does (`Cutter::cancel_job`): an edit is as it
+/// was before (`unasked`), its video the one it had; a clip open in the
+/// editor says it was canceled.
 #[tauri::command]
 pub(crate) async fn stop_render(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    // Not begun: as it was before it was asked for.
-    if state.clips.cancel(id) {
-        let db = state.db.lock().unwrap();
-        db.set_edit_render(id, ClipStatus::Waiting, None, None, None).map_err(err)?;
-        emit(&app, &db, id);
-    }
+    state.clips.cancel_job(&app, id);
     Ok(())
 }
 
@@ -570,7 +814,13 @@ fn handed_out(app: &AppHandle, id: i64) -> CmdResult<PathBuf> {
     let format = Settings::load(&state.paths.settings()).clip_encoding().format();
     let db = state.db.lock().unwrap();
     let edit = db.edit(id, made_now(app)).map_err(err)?.ok_or("That edit is gone.")?;
-    let path = edit.file_path.map(PathBuf::from).filter(|p| p.is_file()).ok_or("This edit isn't rendered yet.")?;
+    let path = PathBuf::from(edit.file_path.ok_or("This edit isn't rendered yet.")?);
+    if !path.is_file() {
+        return Err(match gone::is_gone(&state.paths, &path) {
+            true => "The edit's video is gone. Render it again.".into(),
+            false => "The edit's video isn't there. Its disk may not be connected.".into(),
+        });
+    }
     let name = crate::clips::drag_name(&db, format, id);
     Ok(crate::clips::handed_out(&state.paths, id, &path, &name))
 }
@@ -580,9 +830,9 @@ fn handed_out(app: &AppHandle, id: i64) -> CmdResult<PathBuf> {
 /// then never deletes (`Db::hand_out_clip_file`).
 fn taken(app: &AppHandle, id: i64, given: &Path) {
     let state = app.state::<AppState>();
-    let db = state.db.lock().unwrap();
-    let _ =
-        if given.starts_with(state.paths.clip_names(id)) { db.hand_out_edit(id) } else { db.hand_out_clip_file(id) };
+    let named = given.starts_with(state.paths.clip_names(id));
+    let note = move |db: &Db| if named { db.hand_out_edit(id) } else { db.hand_out_clip_file(id) };
+    crate::clips::note_given(app, &state.db.lock().unwrap(), note);
 }
 
 /// Shows edit `id`'s video in the system file manager, under its title:
@@ -591,6 +841,7 @@ fn taken(app: &AppHandle, id: i64, given: &Path) {
 pub(crate) async fn show_edit(app: AppHandle, id: i64) -> CmdResult<()> {
     let path = handed_out(&app, id)?;
     taken(&app, id, &path);
+    crate::clips::keep_note(&app);
     crate::system::reveal(&app, &path)
 }
 
@@ -619,8 +870,13 @@ pub(crate) async fn drag_edit(
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let settings = Settings::load(&app.state::<AppState>().paths.settings());
     let resolve = crate::resolve::Watch::new(crate::resolve::applies(&settings, &[name.as_str()]));
-    let given = path.clone();
-    let taken = move || taken(&app, id, &given);
+    // (Its own video is noted already, above. A render since has given the
+    // edit another, which no app has: it's not noted as gone itself.)
+    let taken = move || {
+        let state = app.state::<AppState>();
+        let db = state.db.lock().unwrap();
+        crate::clips::note_given(&app, &db, move |db| db.hand_out_edit(id));
+    };
     let names = vec![crate::clips::Outgoing { name, job: None }];
     let files = move || vec![crate::clips::Made::Ready(path.clone())];
     let dropped = move |out_now: bool| {
@@ -656,3 +912,6 @@ pub(crate) async fn edit_thumb(app: AppHandle, id: i64) -> CmdResult<tauri::ipc:
     .map_err(err)?;
     Ok(tauri::ipc::Response::new(bytes))
 }
+
+#[cfg(test)]
+mod tests;

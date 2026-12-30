@@ -9,8 +9,13 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use tauri::Manager;
+use vodscribe_core::db::Db;
+
+use crate::{AppHandle, AppState};
 
 struct Queue<J> {
     waiting: VecDeque<J>,
@@ -189,28 +194,45 @@ impl<J: Clone + Send + 'static> Jobs<J> {
     }
 
     /// Stops the job running if it's one `which` finds, and waits up to
-    /// `timeout` for it to end; whether none is running now. Not from a job.
+    /// `timeout` for it to end; whether none is running now. None is left
+    /// waiting either: a job may ask for itself again as it ends (a
+    /// storyboard's, to let another go first). Not from a job.
     pub(crate) fn stop_and_wait(&self, which: impl Fn(&J) -> bool, timeout: std::time::Duration) -> bool {
         let (queue, wake) = &*self.shared;
         let deadline = std::time::Instant::now() + timeout;
         let mut queue = queue.lock().unwrap();
-        loop {
+        let mut taken = false;
+        let ended = loop {
+            let waited = queue.waiting.len();
+            queue.waiting.retain(|j| !which(j));
+            taken |= queue.waiting.len() < waited;
             match &queue.running {
                 Some((job, stop)) if which(job) => stop.store(true, Ordering::Relaxed),
-                _ => return true,
+                _ => break true,
             }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
-                return false;
+                break false;
             }
             queue = wake.wait_timeout(queue, left).unwrap().0;
+        };
+        drop(queue);
+        if taken {
+            self.changed();
         }
+        ended
     }
 
     /// The job running, if one is, and those waiting, in order.
     pub(crate) fn snapshot(&self) -> (Option<J>, Vec<J>) {
         let queue = self.shared.0.lock().unwrap();
         (queue.running.as_ref().map(|(j, _)| j.clone()), queue.waiting.iter().cloned().collect())
+    }
+
+    /// Whether a job is waiting or running, one being stopped too.
+    pub(crate) fn busy(&self) -> bool {
+        let queue = self.shared.0.lock().unwrap();
+        queue.running.is_some() || !queue.waiting.is_empty()
     }
 
     /// The job running, then those waiting, in order.
@@ -237,6 +259,43 @@ impl<J: Clone + Send + 'static> Jobs<J> {
         ended: impl Fn(&J) -> T + Send + 'static,
         after_unlock: impl Fn(J, T) + Send + 'static,
     ) -> Result<()> {
+        self.run_with(name, |_| Some(()), || {}, move |job, (), stop| work(job, stop), ended, after_unlock)
+    }
+
+    /// As `run`, but a job begins only with what `take` gives it, under the
+    /// queue's lock (a VOD's turn at its file: videos.rs `try_turn`): one it
+    /// gives nothing is passed over, left waiting in its place, and the next
+    /// taken, so it holds back none of the others. When none waiting can
+    /// begin, `passed` is told, with the queue let go of, once each time the
+    /// queue looks again; `wake` has it look again.
+    pub(crate) fn run_when<G: Send + 'static>(
+        &self,
+        name: &str,
+        take: impl Fn(&J) -> Option<G> + Send + 'static,
+        passed: impl Fn() + Send + 'static,
+        work: impl Fn(J, G, &AtomicBool) + Send + 'static,
+    ) -> Result<()> {
+        self.run_with(name, take, passed, work, |_| (), |_, ()| {})
+    }
+
+    /// Has the queue's thread look again for a job that can begin (`run_when`).
+    pub(crate) fn wake(&self) {
+        let (queue, wake) = &*self.shared;
+        // Under the lock: a look under way finishes first, then hears this.
+        let _queue = queue.lock().unwrap();
+        wake.notify_all();
+    }
+
+    /// `run_ended` and `run_when` together.
+    fn run_with<G: Send + 'static, T>(
+        &self,
+        name: &str,
+        take: impl Fn(&J) -> Option<G> + Send + 'static,
+        passed: impl Fn() + Send + 'static,
+        work: impl Fn(J, G, &AtomicBool) + Send + 'static,
+        ended: impl Fn(&J) -> T + Send + 'static,
+        after_unlock: impl Fn(J, T) + Send + 'static,
+    ) -> Result<()> {
         // A second thread would run two jobs at once, and `running` holds one.
         let again = self.started.swap(true, Ordering::Relaxed);
         debug_assert!(!again, "the {name} queue's thread was started twice");
@@ -246,27 +305,37 @@ impl<J: Clone + Send + 'static> Jobs<J> {
         let shared = self.shared.clone();
         let watcher = self.watcher.clone();
         let thread = std::thread::Builder::new().name(name.into()).spawn(move || {
-            let (queue, wake) = &*shared;
+            let (lock, wake) = &*shared;
             loop {
-                let (job, stop) = {
-                    let mut queue = queue.lock().unwrap();
-                    let job = loop {
+                let (job, given, stop) = {
+                    let mut queue = lock.lock().unwrap();
+                    let mut told = false;
+                    let (job, given) = loop {
                         if queue.closed {
                             return;
                         }
-                        if let Some(job) = queue.waiting.pop_front() {
-                            break job;
+                        let first = queue.waiting.iter().enumerate().find_map(|(at, j)| take(j).map(|g| (at, g)));
+                        if let Some((at, given)) = first {
+                            break (queue.waiting.remove(at).expect("found"), given);
+                        }
+                        if !queue.waiting.is_empty() && !told {
+                            told = true;
+                            drop(queue);
+                            passed();
+                            queue = lock.lock().unwrap();
+                            continue;
                         }
                         queue = wake.wait(queue).unwrap();
+                        told = false;
                     };
                     let stop = Arc::new(AtomicBool::new(false));
                     queue.running = Some((job.clone(), stop.clone()));
-                    (job, stop)
+                    (job, given, stop)
                 };
                 tell(&watcher);
-                work(job.clone(), &stop);
+                work(job.clone(), given, &stop);
                 let said = {
-                    let mut queue = queue.lock().unwrap();
+                    let mut queue = lock.lock().unwrap();
                     queue.running = None;
                     ended(&job)
                 };
@@ -306,6 +375,40 @@ impl<J: Clone + Send + 'static> Jobs<J> {
     }
 }
 
+/// How long until what the library refused is written again, at least.
+const AGAIN: Duration = Duration::from_secs(1);
+
+/// Has `write` write how a job ended to the library, again and again till the
+/// library takes it: with its disk full, or another program writing to it, it
+/// refuses for a while, and what the job was of would say it's under way for
+/// good, with no job left to end it. `write` looks each time whether there's
+/// still something to write. In between, the library is let go of for at least
+/// as long as a try held it. The first refusal goes to the log, as `what`.
+/// Given up once the app quits, for the next start to take up.
+pub(crate) fn till_taken(app: &AppHandle, what: &str, write: impl Fn(&Db) -> Result<()>) {
+    let state = app.state::<AppState>();
+    let mut said = false;
+    loop {
+        let db = state.db.lock().unwrap();
+        let began = Instant::now();
+        let Err(e) = write(&db) else { return };
+        if db.writes_stopped() {
+            return;
+        }
+        drop(db);
+        if !said {
+            eprintln!("{what}, written again till the library takes it: {e:#}");
+            said = true;
+        }
+        // A test's app ends whatever its library still refuses.
+        #[cfg(test)]
+        if crate::testkit::ends(app) {
+            return;
+        }
+        std::thread::sleep(began.elapsed().max(AGAIN));
+    }
+}
+
 fn tell(watcher: &Watcher) {
     if let Some(changed) = watcher.get() {
         changed();
@@ -318,211 +421,4 @@ fn running_on<J>(running: &Option<(J, Arc<AtomicBool>)>, same: impl Fn(&J) -> bo
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn jobs_run_in_order_one_at_a_time_and_can_be_taken_out_or_stopped() {
-        let jobs = Jobs::new();
-        let (done, finished) = mpsc::channel();
-        let (started, began) = mpsc::channel();
-        jobs.run("test", move |n: i32, stop| {
-            started.send(n).unwrap();
-            // The first runs till it's stopped.
-            while n == 1 && !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            done.send((n, stop.load(Ordering::Relaxed))).unwrap();
-        })
-        .unwrap();
-        jobs.push(1);
-        assert_eq!(began.recv_timeout(Duration::from_secs(5)), Ok(1));
-        for n in [2, 3, 4] {
-            jobs.push(n);
-        }
-        assert!(!jobs.push_once(3, |&j| j == 3), "3 is waiting already");
-        assert_eq!(jobs.listed(), [1, 2, 3, 4]);
-        assert_eq!(jobs.take_waiting(|&j| j == 3), [3]);
-        assert!(!jobs.stop_running(|&j| j == 2), "2 isn't running");
-        assert!(jobs.stop_running(|&j| j == 1));
-        let all: Vec<_> = (0..3).map(|_| finished.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
-        assert_eq!(all, [(1, true), (2, false), (4, false)], "3 never ran");
-    }
-
-    /// As renders are asked for: once while waiting, again once running.
-    #[test]
-    fn a_job_asked_for_again_waits_once() {
-        let jobs = Jobs::new();
-        assert!(jobs.push_once(1, |&j| j == 1) && jobs.push_once(2, |&j| j == 2));
-        assert!(!jobs.push_once(1, |&j| j == 1), "asked again while it waits: once is enough");
-        assert!(!jobs.push_new(2, |&j| j == 2));
-        // 1 begins (taken, as the thread does), then is asked for again.
-        jobs.shared.0.lock().unwrap().running = Some((1, Arc::default()));
-        jobs.take_waiting(|&j| j == 1);
-        assert!(!jobs.push_new(1, |&j| j == 1), "running: push_new won't");
-        assert!(jobs.push_once(1, |&j| j == 1), "running: push_once will, to run again after");
-        assert_eq!(jobs.listed(), [1, 2, 1]);
-    }
-
-    /// A clip deleted while its cut winds down, and another made at once that
-    /// SQLite gives the same id: the new one is queued, not taken for the one
-    /// ending (it waited, never made: drag-promise on macOS, 2026-11-01).
-    #[test]
-    fn a_job_asked_for_while_one_of_its_id_is_being_stopped_is_queued() {
-        let jobs = Jobs::new();
-        let stop = Arc::new(AtomicBool::new(false));
-        jobs.shared.0.lock().unwrap().running = Some((7, stop.clone()));
-        assert!(!jobs.push_front(7, |&j| j == 7), "running and going on: the same job");
-        assert!(!jobs.push_new(7, |&j| j == 7), "running and going on: the same job");
-        stop.store(true, Ordering::Relaxed);
-        assert!(jobs.push_front(7, |&j| j == 7), "being stopped: a new one");
-        assert!(!jobs.push_new(7, |&j| j == 7), "waiting now");
-        assert_eq!(jobs.listed(), [7, 7]);
-    }
-
-    /// As a storyboard's job lets go of a file about to be deleted.
-    #[test]
-    fn a_job_stopped_and_waited_for_has_ended() {
-        let jobs = Jobs::new();
-        let (began, has_begun) = mpsc::channel();
-        let ended = Arc::new(AtomicBool::new(false));
-        let mark = ended.clone();
-        jobs.run("jobs-test", move |_: i32, stop| {
-            began.send(()).unwrap();
-            while !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            mark.store(true, Ordering::Relaxed);
-        })
-        .unwrap();
-        jobs.push(1);
-        has_begun.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(jobs.stop_and_wait(|&j| j == 2, Duration::ZERO), "another one: nothing to wait for");
-        assert!(jobs.stop_and_wait(|&j| j == 1, Duration::from_secs(5)));
-        assert!(ended.load(Ordering::Relaxed), "returned before the job ended");
-    }
-
-    /// As a storyboard is for the VOD opened: first, moved there if it's waiting.
-    #[test]
-    fn a_job_pushed_to_the_front_goes_next() {
-        let jobs = Jobs::new();
-        for n in [1, 2, 3] {
-            jobs.push(n);
-        }
-        assert!(!jobs.push_front(3, |&j| j == 3), "moved, not added");
-        assert!(jobs.push_front(4, |&j| j == 4));
-        assert_eq!(jobs.listed(), [4, 3, 1, 2]);
-        jobs.shared.0.lock().unwrap().running = Some((5, Arc::default()));
-        assert!(!jobs.push_front(5, |&j| j == 5), "running already");
-        assert_eq!(jobs.listed(), [5, 4, 3, 1, 2]);
-    }
-
-    /// As the library's list of jobs is dragged into another order.
-    #[test]
-    fn jobs_waiting_are_put_in_the_order_asked_and_others_keep_their_places() {
-        let jobs = Jobs::new();
-        for n in [1, 2, 3, 4, 5] {
-            jobs.push(n);
-        }
-        jobs.shared.0.lock().unwrap().running = Some((9, Arc::default()));
-        // 4 dragged above 2; 3 and 5 came after the order was read.
-        jobs.reorder(&[1, 4, 2, 9], |&j| j);
-        assert_eq!(jobs.listed(), [9, 1, 4, 3, 2, 5], "2 and 4 swap places; 3 and 5 stay; 9 is running");
-        jobs.reorder(&[5, 1], |&j| j);
-        assert_eq!(jobs.listed(), [9, 5, 4, 3, 2, 1]);
-        jobs.reorder(&[7, 8], |&j| j);
-        assert_eq!(jobs.listed(), [9, 5, 4, 3, 2, 1], "none of them waiting: nothing moves");
-    }
-
-    /// For the library's list of jobs: word of each change, none for no change.
-    #[test]
-    fn each_change_to_a_queue_is_told() {
-        let jobs = Jobs::new();
-        let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let count = told.clone();
-        jobs.watch(move || {
-            count.fetch_add(1, Ordering::Relaxed);
-        });
-        let seen = || told.load(Ordering::Relaxed);
-        jobs.push(1);
-        assert_eq!(seen(), 1);
-        assert!(jobs.push_once(2, |&j| j == 2) && !jobs.push_once(2, |&j| j == 2));
-        assert_eq!(seen(), 2, "not added again: no change");
-        assert!(jobs.push_new(3, |&j| j == 3));
-        assert!(!jobs.push_front(3, |&j| j == 3), "moved to the front");
-        assert_eq!(seen(), 4);
-        jobs.reorder(&[3, 1, 2], |&j| j);
-        assert_eq!(seen(), 4, "in that order already");
-        jobs.reorder(&[2, 1], |&j| j);
-        assert_eq!(seen(), 5);
-        assert!(jobs.take_waiting(|&j| j == 7).is_empty());
-        assert_eq!(seen(), 5, "nothing taken");
-        assert_eq!(jobs.take_waiting(|&j| j == 1), [1]);
-        assert_eq!(seen(), 6);
-        // Begun and ended, on the queue's thread.
-        let (done, finished) = mpsc::channel();
-        jobs.run("watch-test", move |n: i32, _| done.send(n).unwrap()).unwrap();
-        let ran: Vec<_> = (0..2).map(|_| finished.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
-        assert_eq!(ran, [3, 2]);
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while seen() < 10 && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(seen(), 10, "each begun and ended");
-    }
-
-    /// As Cancel in the list of jobs lands as a cut ends (`Cutter::cancel_job`):
-    /// the job has done its work but is still the one running. The mark
-    /// "canceled while running" is made and taken under the queue's lock,
-    /// so it never outlives the job, to show a later run of the same id as
-    /// canceled.
-    #[test]
-    fn a_job_canceled_as_it_ends_leaves_no_mark() {
-        let jobs = Jobs::new();
-        let marks: Arc<Mutex<std::collections::HashSet<i32>>> = Arc::default();
-        let (ending, is_ending) = mpsc::channel();
-        let (gate, opened) = mpsc::channel::<()>();
-        let (settled, was_settled) = mpsc::channel();
-        let taken = marks.clone();
-        jobs.run_ended(
-            "cancel-test",
-            move |_: i32, _| {
-                // Its work done, about to return: the cancel comes here.
-                ending.send(()).unwrap();
-                opened.recv_timeout(Duration::from_secs(5)).unwrap();
-            },
-            move |&n| taken.lock().unwrap().remove(&n),
-            move |n, marked| settled.send((n, marked)).unwrap(),
-        )
-        .unwrap();
-        jobs.push(1);
-        is_ending.recv_timeout(Duration::from_secs(5)).unwrap();
-        let mark = marks.clone();
-        let canceled = jobs.stop_running_and_mark(
-            |&j| j == 1,
-            |&j| {
-                mark.lock().unwrap().insert(j);
-            },
-        );
-        assert!(canceled, "still running");
-        gate.send(()).unwrap();
-        assert_eq!(was_settled.recv_timeout(Duration::from_secs(5)), Ok((1, true)), "its end found the mark");
-        assert!(marks.lock().unwrap().is_empty(), "a mark left behind: {:?}", marks.lock().unwrap());
-        assert!(!jobs.stop_running_and_mark(|&j| j == 1, |_| panic!("not running")));
-    }
-
-    #[test]
-    fn a_job_is_wanted_while_waiting_or_running_unstopped() {
-        let jobs = Jobs::new();
-        jobs.push(2);
-        assert!(jobs.is_wanted(|&j| j == 2) && !jobs.is_wanted(|&j| j == 1));
-        jobs.shared.0.lock().unwrap().running = Some((1, Arc::default()));
-        assert!(jobs.is_wanted(|&j| j == 1));
-        jobs.stop_running(|&j| j == 1);
-        assert!(!jobs.is_wanted(|&j| j == 1), "stopped: it deletes what it made");
-    }
-}
+mod tests;

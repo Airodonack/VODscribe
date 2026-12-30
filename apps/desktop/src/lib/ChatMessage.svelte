@@ -1,9 +1,9 @@
 <script lang="ts">
   import type { ChatLine, WordEmote } from "./api";
   import { pieces } from "./chatParts";
-  import { DEMO_NAMES } from "./demo";
+  import { demoNames } from "./demo";
   import Emote from "./Emote.svelte";
-  import { eventBadge, eventColor, eventRgb } from "./events";
+  import { eventBadge, eventColor, eventRgb, triplet } from "./events";
   import { formatTime } from "./platform";
 
   let {
@@ -29,7 +29,8 @@
 <button
   class="message"
   class:highlighted={highlight}
-  style:--highlight={highlight}
+  style:--layer={highlight}
+  style:--layer-rgb={highlight && triplet(highlight)}
   data-time={message.time}
   data-id={message.id}
   onclick={() => onplay(message.time)}
@@ -40,7 +41,7 @@
       style:--event={eventColor(platform)}
       style:--event-rgb={eventRgb(platform)}>{eventBadge(message, platform)}</span
     >{/if}
-  <span class="chat-author" style:--author={message.color} title={DEMO_NAMES}>{message.author}</span>
+  <span class="chat-author" style:--author={message.color} title={demoNames()}>{message.author}</span>
   {#each shown as piece, i (i)}{#if piece.type === "text"}{piece.text}{:else if piece.overlays.length}<span
         class="stack"
         ><Emote name={piece.name} url={piece.url} />{#each piece.overlays as over, j (j)}<span class="over"
@@ -77,8 +78,20 @@
     font-size: 11px;
     font-weight: 600;
     line-height: 1.6;
-    color: color-mix(in srgb, var(--event) 70%, var(--text));
+    color: var(--text);
     background: color-mix(in srgb, var(--event) 18%, transparent);
+  }
+
+  /* Its lightness held as a chatter's name's is (app.css `.chat-author`): Kick's green, on a tint of itself, isn't
+     readable on the light theme. */
+  @supports (color: oklch(from red l c h)) {
+    .badge {
+      color: color-mix(
+        in srgb,
+        oklch(from var(--event) clamp(var(--author-floor), l, var(--author-ceiling)) c h) 70%,
+        var(--text)
+      );
+    }
   }
 
   /* An emote with others drawn over it (a hat, a spin), centered on it. */
@@ -98,7 +111,7 @@
 
   /* Matched by a timeline layer: a bar and a tint in its color. */
   .message.highlighted {
-    box-shadow: inset 2px 0 0 var(--highlight);
-    background: color-mix(in srgb, var(--highlight) 12%, transparent);
+    box-shadow: inset 2px 0 0 var(--layer);
+    background: color-mix(in srgb, var(--layer) 12%, transparent);
   }
 </style>

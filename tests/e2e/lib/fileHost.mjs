@@ -4,7 +4,7 @@
 // VODSCRIBE_AVATAR_URL name it), so no scenario reaches the real ones. The run starts it before
 // the first app, on a port of its own; it answers nobody (the connection
 // dropped, as when offline) until a scenario serves something with it, and
-// again after.
+// again after: the run ends what a scenario that failed left serving.
 
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -16,6 +16,8 @@ export const AVATAR_HOST_ENV = "VODSCRIBE_AVATAR_URL";
 
 /** What answers now, and what it has been asked since it began to. */
 let serving = null;
+/** What went wrong with an answer, of the first that did (endServing). */
+let failed = null;
 
 /**
  * Starts the file host, and points the apps started from here on at it
@@ -26,9 +28,20 @@ export async function startFileHost() {
     if (!serving) return req.socket.destroy();
     const since = req.headers["if-none-match"];
     serving.requests.push({ method: req.method, path: req.url, ...(since && { since }) });
-    const { status, headers = {}, body = "" } = await serving.answer(req.method, req.url, since);
-    res.writeHead(status, { "Content-Length": Buffer.byteLength(body), ...headers });
-    res.end(req.method === "HEAD" ? undefined : body);
+    try {
+      const { status, headers = {}, body = "" } = await serving.answer(req.method, req.url, since);
+      // Not kept open for the next request, which `stop()` would then drop: the
+      // web view sends such a request again, and libsoup 3.6.5 (Debian 13's) can
+      // end it twice, which takes the network process with it (CVE-2025-12105,
+      // fixed in 3.6.6).
+      res.writeHead(status, { "Content-Length": Buffer.byteLength(body), Connection: "close", ...headers });
+      res.end(req.method === "HEAD" ? undefined : body);
+    } catch (e) {
+      // The scenario's mistake: its own failure, not the end of the run.
+      failed ??= `the file host's answer to ${req.method} ${req.url} failed: ${e.message}`;
+      if (!res.headersSent) res.writeHead(500, { Connection: "close" });
+      res.end();
+    }
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -57,6 +70,17 @@ export function serveFiles(answer) {
       if (serving === mine) serving = null;
     },
   };
+}
+
+/**
+ * Has the file host answer nobody again, whatever a scenario left it serving;
+ * called by the run after each. Returns what went wrong with an answer since
+ * the last call, or null.
+ */
+export function endServing() {
+  const wrong = failed;
+  serving = failed = null;
+  return wrong;
 }
 
 /** Where the app asks for the filter of published annotations, at every start

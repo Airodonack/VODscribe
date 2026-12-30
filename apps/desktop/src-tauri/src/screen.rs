@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 
 use tauri::Manager;
-use vodscribe_player::Rect;
+use vodscribe_player::{Rect, View};
 
 use crate::AppHandle;
 
@@ -20,6 +20,9 @@ pub(crate) fn attach(app: &AppHandle, window: &crate::WebviewWindow) -> anyhow::
         // Over the page's view: the box the page reports is in its coordinates.
         let page = crate::webview::page(window)?;
         let screen = vodscribe_player::present::Screen::attach(&page);
+        // The page draws the picture itself from then on.
+        let told = app.clone();
+        screen.on_refused(move || crate::page::emit(&told, "screen-refused", ()));
         *app.state::<Screen>().0.lock().unwrap() = Some(screen);
     }
     #[cfg(windows)]
@@ -39,8 +42,12 @@ pub(crate) fn attach(app: &AppHandle, window: &crate::WebviewWindow) -> anyhow::
     Ok(())
 }
 
-/// Whether the window has a screen.
+/// Whether the window has a screen. In a test, whether the test gave it one
+/// (`TestApp::with_screen`): the mock runtime's window has none.
 pub(crate) fn attached(app: &AppHandle) -> bool {
+    #[cfg(test)]
+    return crate::testkit::screen(app).attached();
+    #[cfg(not(test))]
     app.state::<Screen>().0.lock().unwrap().is_some()
 }
 
@@ -50,6 +57,9 @@ pub(crate) fn attached(app: &AppHandle) -> bool {
 /// driver's teardown as the program exits) crashed NVIDIA's driver on quit
 /// while playing. Waits out a paint under way; none comes after.
 pub(crate) fn close(app: &AppHandle) {
+    #[cfg(test)]
+    return crate::testkit::screen(app).close();
+    #[cfg(not(test))]
     if let Some(screen) = app.try_state::<Screen>()
         && let Some(screen) = screen.0.lock().unwrap().as_ref()
     {
@@ -57,8 +67,12 @@ pub(crate) fn close(app: &AppHandle) {
     }
 }
 
-/// Shows `frame` on the screen (none: black), if there is one.
+/// Shows `frame` on the screen (none: black), if there is one. In a test,
+/// the test's screen keeps it (`TestApp::screen`).
 pub(crate) fn show(app: &AppHandle, frame: Option<std::sync::Arc<vodscribe_player::decode::Frame>>) {
+    #[cfg(test)]
+    return crate::testkit::screen(app).show(frame);
+    #[cfg(not(test))]
     if let Some(screen) = app.state::<Screen>().0.lock().unwrap().as_ref() {
         screen.show(frame);
     }
@@ -68,20 +82,27 @@ pub(crate) fn show(app: &AppHandle, frame: Option<std::sync::Arc<vodscribe_playe
 /// corner (none when no player is open), and whether the picture goes under
 /// the page there (a site's player in the page over it: `screen_under`
 /// says where it can) or over it (as for a file).
-/// `view` is the page's size in CSS pixels when it measured the box.
+/// `view` is the page as it was when it measured the box. Answers whether the
+/// picture can show there: where nothing can draw it, the page does
+/// (player_frame), as it does once "screen-refused" says so later.
 #[tauri::command]
-pub(crate) fn set_screen(app: AppHandle, rect: Option<Rect>, under: Option<bool>, view: Option<(f64, f64)>) {
+pub(crate) fn set_screen(app: AppHandle, rect: Option<Rect>, under: Option<bool>, view: Option<View>) -> bool {
     let rect = rect.filter(Rect::sane);
+    let view = view.filter(View::sane);
     if let Some(screen) = app.state::<Screen>().0.lock().unwrap().as_ref() {
         screen.set_under(under.unwrap_or(false));
-        #[cfg(target_os = "linux")]
-        screen.set_measured(rect, view);
-        #[cfg(not(target_os = "linux"))]
+        // On macOS the page's pixels are its view's, whatever the screen's.
+        #[cfg(target_os = "macos")]
         {
             let _ = view;
             screen.set(rect);
         }
+        #[cfg(not(target_os = "macos"))]
+        screen.set_measured(rect, view);
+        #[cfg(target_os = "linux")]
+        return screen.draws();
     }
+    true
 }
 
 /// Whether the picture can go under the page here: everywhere but X11 (a

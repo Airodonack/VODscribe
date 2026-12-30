@@ -5,11 +5,11 @@
 // moment, in the app when the library has it (`povLibrary`), else on its
 // site. A text-to-speech voice leads nowhere.
 
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { channelLabel, channelUrl } from "./accounts";
 import { annotated } from "./annotated.svelte";
 import { isVoice } from "./annotated";
 import type { CastMember, Vod } from "./api";
+import { openLink } from "./openLink";
 import { isVideo, povLink, povTitle, type PovLink } from "./povs";
 
 /**
@@ -47,7 +47,7 @@ export function castLink(
   const pov = vod ? povLink(povs, account, vod.started_at, moment) : null;
   if (!pov) {
     const url = channelUrl(account);
-    return { href: url, title: channelLabel(account), follow: () => void openUrl(url), pov: null, outside: true };
+    return { href: url, title: channelLabel(account), follow: () => void openLink(url), pov: null, outside: true };
   }
   const open = povLibrary.open;
   const here = open ? povLibrary.vods.find((v) => v.listed && isVideo(v, pov.pov.video)) : undefined;
@@ -59,5 +59,5 @@ export function castLink(
       pov,
       outside: false,
     };
-  return { href: pov.url, title: pov.title, follow: () => void openUrl(pov.url), pov, outside: true };
+  return { href: pov.url, title: pov.title, follow: () => void openLink(pov.url), pov, outside: true };
 }

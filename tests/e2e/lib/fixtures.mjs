@@ -3,11 +3,11 @@
 // no video files.
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MINUTE, until } from "./app.mjs";
+import { Failed, MINUTE, until } from "./app.mjs";
 import { dataDirs, makeSiteVod } from "./data.mjs";
 import { distance } from "./os.mjs";
 
@@ -21,11 +21,29 @@ export function ffmpeg() {
   return existsSync(downloaded) ? downloaded : exe;
 }
 
-/** Runs ffmpeg to make `file` (in `dir`) with `args` between the inputs and it. */
-function make(dir, file, args) {
-  const out = path.join(dir, file);
-  if (!existsSync(out)) execFileSync(ffmpeg(), ["-loglevel", "error", "-y", ...args, out], { stdio: "inherit" });
+/**
+ * The file `out`, written by `write(<path>)` unless it's there as `recipe`
+ * (any text) makes it: the folder is kept between runs. Written under another
+ * name till it's whole: one a stopped run left half made isn't taken for it.
+ * (Not .part: that's a clip's, which some scenarios' ffmpeg holds up.)
+ */
+function once(out, recipe, write) {
+  const made = path.join(path.dirname(out), `.${path.basename(out)}.made`);
+  if (existsSync(out) && existsSync(made) && readFileSync(made, "utf8") === recipe) return out;
+  rmSync(made, { force: true });
+  write(`${out}.making`);
+  renameSync(`${out}.making`, out);
+  writeFileSync(made, recipe);
   return out;
+}
+
+/** Runs ffmpeg to make `file` (in `dir`) with `args` between the inputs and it. */
+export function make(dir, file, args) {
+  // (The format said, as the name it's written under doesn't.)
+  const format = ["-f", path.extname(file).slice(1)];
+  return once(path.join(dir, file), JSON.stringify(args), (part) =>
+    execFileSync(ffmpeg(), ["-loglevel", "error", "-y", ...args, ...format, part], { stdio: "inherit" }),
+  );
 }
 
 /** The videos, made in `dir` once; returns their paths by kind. */
@@ -34,10 +52,11 @@ export function videos(dir) {
   const pattern = (size) => ["-f", "lavfi", "-i", `testsrc2=size=${size}:rate=30:duration=5`];
   const h264 = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"];
   const speech = ["-i", LANDED, "-c:a", "aac", "-shortest"];
-  const video = make(dir, "landed.mp4", [...pattern("640x360"), ...speech, ...h264]);
+  const landed = [...pattern("640x360"), ...speech, ...h264];
+  const video = make(dir, "landed.mp4", landed);
   // A name with letters from other scripts, spaces and a dash, as people's files have.
   const named = path.join(dir, "Ünïcødé name — テスト 1.mp4");
-  if (!existsSync(named)) copyFileSync(video, named);
+  once(named, JSON.stringify(landed), (part) => copyFileSync(video, part));
   return {
     video,
     named,
@@ -369,7 +388,7 @@ export async function fetchChat(app, ctx, id, fixture) {
     "the chat to be fetched",
     async () => {
       const v = (await app.invoke("list_vods")).find((v) => v.id === id);
-      if (v?.chat === "failed") throw new Error(`the chat fetch failed: ${v.chat_error}`);
+      if (v?.chat === "failed") throw new Failed(`the chat fetch failed: ${v.chat_error}`);
       return v?.chat === "done" && v;
     },
     2 * MINUTE,

@@ -11,18 +11,30 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tauri::Manager;
-use vodscribe_core::db::{Db, Status, Vod};
+use vodscribe_core::db::{Db, Status, Unsaved, Vod, unsaved};
 use vodscribe_core::pipeline::{Transcription, WorkerSpec};
 use vodscribe_core::settings::{Device, Settings};
 use vodscribe_core::stretches::Stretch;
-use vodscribe_core::{Paths, gpu, model, pipeline, tools};
+use vodscribe_core::{Paths, fetch, gpu, model, pipeline, tools};
 
 use crate::AppHandle;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+/// How long until the end of a job the library didn't take is written again.
+const FINISH_AGAIN: Duration = Duration::from_secs(1);
+/// How long until a request nothing could be saved for is begun again (`run`):
+/// each time costs the worker's start, and room made on a disk gives no news.
+const SAVE_AGAIN: Duration = Duration::from_secs(60);
+/// How long until the queue is looked at again after the library couldn't be
+/// read for it (`run`): no news tells that it can be.
+const LOOK_AGAIN: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(2) };
 /// How many downloaded requests may wait for the transcriber before the
 /// downloader pauses, so finished audio doesn't pile up on disk.
 const MAX_READY: usize = 2;
+/// How long a site that couldn't be reached is left alone before the next try,
+/// twice as long after each that fails too, to `LONGEST_AWAY`.
+const FIRST_AWAY: Duration = Duration::from_secs(30);
+const LONGEST_AWAY: Duration = Duration::from_secs(5 * 60);
 
 /// Why a running job was stopped, from the least to the most final.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,6 +50,9 @@ struct Job {
     vod_id: i64,
     flag: Arc<AtomicBool>,
     reason: Arc<Mutex<Option<Stop>>>,
+    /// Its work is over, its files let go of, but the library hasn't taken
+    /// how it ended yet (`run`).
+    over: bool,
 }
 
 /// Queue state shared by the stages and the commands. Stages pick and
@@ -49,6 +64,66 @@ struct Queue {
     held: bool,
     /// Ended (`Worker::close`): the stages' threads stop.
     closed: bool,
+    /// The sites that couldn't be reached when last tried.
+    away: Vec<Away>,
+}
+
+/// A site that couldn't be reached (`fetch::is_offline`): no network, most
+/// often. Its requests wait in their places, rather than fail one after
+/// another for a reason that isn't theirs, and one of them is tried now and
+/// then until the site answers.
+struct Away {
+    /// `VodInfo::platform`.
+    site: String,
+    /// When it was last tried, and how long it's left from then.
+    tried: Instant,
+    wait: Duration,
+    /// The requests tried since it last answered, so that each has its turn: one
+    /// whose video alone can't be reached mustn't keep back the rest.
+    requests: Vec<i64>,
+}
+
+impl Away {
+    /// How long from `now` until it's tried again; none left once it's time.
+    fn left(&self, now: Instant) -> Duration {
+        self.wait.saturating_sub(now.saturating_duration_since(self.tried))
+    }
+}
+
+impl Queue {
+    /// How long until one of the sites away is tried again; None with none
+    /// waiting for its time.
+    fn next_try(&self, now: Instant) -> Option<Duration> {
+        self.away.iter().map(|away| away.left(now)).filter(|left| !left.is_zero()).min()
+    }
+
+    /// Request `id`'s download, from `site`, ended with `result`: notes
+    /// whether the site could be reached. Returns the requests that waited
+    /// for it, if it's back.
+    fn heard(&mut self, site: &str, id: i64, result: &Result<()>, now: Instant) -> Vec<i64> {
+        let known = self.away.iter().position(|away| away.site == site);
+        match (result, known) {
+            (Err(e), Some(n)) if fetch::is_offline(e) => {
+                let away = &mut self.away[n];
+                (away.tried, away.wait) = (now, (away.wait * 2).clamp(FIRST_AWAY, LONGEST_AWAY));
+                // Each has had its turn: round again.
+                if away.requests.contains(&id) {
+                    away.requests.clear();
+                }
+                away.requests.push(id);
+            }
+            (Err(e), None) if fetch::is_offline(e) => {
+                self.away.push(Away { site: site.into(), tried: now, wait: FIRST_AWAY, requests: vec![id] });
+            }
+            // Nothing that says the site's back: it was stopped, or the disk
+            // is full, or the site won't give this one. The next is tried now.
+            (Err(_), _) => {}
+            // It came from there.
+            (Ok(()), Some(n)) => return self.away.swap_remove(n).requests,
+            (Ok(()), None) => {}
+        }
+        Vec::new()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,9 +135,15 @@ enum Stage {
 pub struct Worker {
     wakes: Mutex<[Sender<()>; 2]>,
     queue: Arc<Mutex<Queue>>,
+    /// The graphics card is transcribing for us now (`on_card`).
+    on_card: Arc<AtomicBool>,
     /// The stages' threads, for `close` to wait for.
     #[cfg(test)]
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// For the tests: the next `control` or `control_vod` waits here, the
+    /// queue locked (`holds_next_control`).
+    #[cfg(test)]
+    held_control: Mutex<Option<vodscribe_core::testkit::Gate>>,
 }
 
 /// Keeps the queue held until dropped; see `Worker::hold`.
@@ -80,8 +161,8 @@ impl Worker {
     /// once the app's state is managed, since a job reads it (`emit_vod`)
     /// and a job left from last time is there to start at once.
     pub fn start(app: AppHandle, paths: Paths) -> Result<Self> {
-        Db::open_in(&paths)?.requeue_interrupted()?;
-        let queue = Arc::new(Mutex::new(Queue { jobs: Vec::new(), held: true, closed: false }));
+        let queue = Arc::new(Mutex::new(Queue { jobs: Vec::new(), held: true, closed: false, away: Vec::new() }));
+        let on_card = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let mut threads = Vec::new();
         let (dl_tx, dl_rx) = mpsc::channel();
@@ -92,10 +173,12 @@ impl Worker {
                 db: Db::open_in(&paths)?,
                 paths: paths.clone(),
                 queue: queue.clone(),
+                on_card: on_card.clone(),
                 wake_other: match stage {
                     Stage::Download => tr_tx.clone(),
                     Stage::Transcribe => dl_tx.clone(),
                 },
+                turn: None,
             };
             let name = match stage {
                 Stage::Download => "download",
@@ -110,8 +193,11 @@ impl Worker {
         Ok(Self {
             wakes: Mutex::new([dl_tx, tr_tx]),
             queue,
+            on_card,
             #[cfg(test)]
             threads: Mutex::new(threads),
+            #[cfg(test)]
+            held_control: Mutex::default(),
         })
     }
 
@@ -119,6 +205,20 @@ impl Worker {
     pub fn run(&self) {
         self.queue.lock().unwrap().held = false;
         self.wake();
+    }
+
+    /// `run`, once `gate` opens: for a test, the stages starting late, as
+    /// on a busy start (`testkit::Folder::holds_worker_start`).
+    #[cfg(test)]
+    pub(crate) fn run_at(&self, gate: vodscribe_core::testkit::Gate) {
+        let (queue, wakes) = (self.queue.clone(), self.wakes.lock().unwrap().clone());
+        std::thread::spawn(move || {
+            gate.wait();
+            queue.lock().unwrap().held = false;
+            for tx in wakes.iter() {
+                let _ = tx.send(());
+            }
+        });
     }
 
     /// Ends both stages for good: nothing new starts, what's running is
@@ -139,6 +239,12 @@ impl Worker {
         }
     }
 
+    /// Whether a VOD is being transcribed with the graphics card now: what
+    /// it has free is then without what we take of it.
+    pub fn on_card(&self) -> bool {
+        self.on_card.load(Ordering::Relaxed)
+    }
+
     /// Tells both stages to look for work.
     pub fn wake(&self) {
         for tx in self.wakes.lock().unwrap().iter() {
@@ -146,20 +252,31 @@ impl Worker {
         }
     }
 
+    /// `wake`, for something the user asked for: a site that couldn't be
+    /// reached is tried again now, not once its wait is up.
+    pub fn asked(&self) {
+        for away in &mut self.queue.lock().unwrap().away {
+            away.wait = Duration::ZERO;
+        }
+        self.wake();
+    }
+
     /// Stops new jobs from starting, pauses the running ones, and waits up to
-    /// `timeout` for them to exit. The queue stays held until the returned
-    /// guard is dropped, so nothing starts while e.g. files are deleted.
+    /// `timeout` for them to exit; one whose end is still to be written has
+    /// (Repair may be what makes room for it on the disk). The queue stays
+    /// held until the returned guard is dropped, so nothing starts while e.g.
+    /// files are deleted.
     pub fn hold(&self, timeout: Duration) -> Result<Hold<'_>> {
         {
             let mut queue = self.queue.lock().unwrap();
             queue.held = true;
-            for job in &queue.jobs {
+            for job in queue.jobs.iter().filter(|job| !job.over) {
                 job.stop(Stop::Pause);
             }
         }
         let hold = Hold(self);
         let deadline = Instant::now() + timeout;
-        while !self.queue.lock().unwrap().jobs.is_empty() {
+        while self.queue.lock().unwrap().jobs.iter().any(|job| !job.over) {
             if Instant::now() >= deadline {
                 anyhow::bail!("Something was still running. Try again in a moment.");
             }
@@ -178,12 +295,32 @@ impl Worker {
         (Hold(self), running)
     }
 
+    /// For the tests: the next `control` or `control_vod` waits at `gate`
+    /// with the queue locked, once, so a test sees which locks it holds.
+    #[cfg(test)]
+    pub(crate) fn holds_next_control(&self, gate: &vodscribe_core::testkit::Gate) {
+        *self.held_control.lock().unwrap() = Some(gate.clone());
+    }
+
+    /// The queue's lock, for `control` and `control_vod`.
+    fn lock_to_control(&self) -> std::sync::MutexGuard<'_, Queue> {
+        let queue = self.queue.lock().unwrap();
+        #[cfg(test)]
+        if let Some(gate) = self.held_control.lock().unwrap().take() {
+            gate.wait();
+        }
+        queue
+    }
+
     /// Applies `reason` to request `stretch_id`. If a stage is running it,
     /// the stage is told to stop and finishes the stop itself; otherwise
     /// `idle` runs, with the queue locked so no stage can start it meanwhile.
-    /// Returns whether a stage was running it.
+    /// Returns whether a stage was running it. A caller whose `idle` uses
+    /// the library takes the library's lock first, then calls this: the
+    /// library's lock before the queue's, everywhere (an erasure holds the
+    /// library and then controls its VOD, `vods::erase_unused`).
     pub fn control(&self, stretch_id: i64, reason: Stop, idle: impl FnOnce() -> Result<()>) -> Result<bool> {
-        let queue = self.queue.lock().unwrap();
+        let queue = self.lock_to_control();
         if let Some(job) = queue.jobs.iter().find(|j| j.stretch_id == stretch_id) {
             job.stop(reason);
             return Ok(true);
@@ -196,9 +333,10 @@ impl Worker {
     /// stages finish those stops themselves), then runs `idle` with the
     /// running ones' ids, with the queue locked so no stage can start
     /// another of the VOD's meanwhile: it does to the rest what's wanted.
-    /// Returns whether a stage was running one.
+    /// Returns whether a stage was running one. The library's lock is
+    /// taken before this, as for `control`.
     pub fn control_vod(&self, vod_id: i64, reason: Stop, idle: impl FnOnce(&[i64]) -> Result<()>) -> Result<bool> {
-        let queue = self.queue.lock().unwrap();
+        let queue = self.lock_to_control();
         let mut running = Vec::new();
         for job in queue.jobs.iter().filter(|j| j.vod_id == vod_id) {
             job.stop(reason);
@@ -208,17 +346,25 @@ impl Worker {
         Ok(!running.is_empty())
     }
 
-    /// For the tests (readd-stuck.mjs): VOD `vod_id` has work running that
-    /// doesn't stop when told, for `busy`, as a download stuck on the
-    /// network would. A job of no request, which no stage runs.
+    /// For the e2e tests (readd-stuck.mjs): VOD `vod_id` has work running
+    /// that doesn't stop when told, for `busy` (`busy_while`).
     #[cfg(feature = "e2e")]
     pub fn e2e_busy(&self, vod_id: i64, busy: Duration) {
+        self.busy_while(vod_id, move || std::thread::sleep(busy));
+    }
+
+    /// For the tests: VOD `vod_id` has work running that doesn't stop when
+    /// told, till `busy` returns, as a download stuck on the network would
+    /// (`e2e_busy`; a unit test's ends when the test says,
+    /// `TestApp::busy_till`). A job of no request, which no stage runs.
+    #[cfg(any(test, feature = "e2e"))]
+    pub fn busy_while(&self, vod_id: i64, busy: impl FnOnce() + Send + 'static) {
         let flag = Arc::new(AtomicBool::new(false));
-        let job = Job { stretch_id: -1, vod_id, flag: flag.clone(), reason: Arc::default() };
+        let job = Job { stretch_id: -1, vod_id, flag: flag.clone(), reason: Arc::default(), over: false };
         self.queue.lock().unwrap().jobs.push(job);
         let queue = self.queue.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(busy);
+            busy();
             queue.lock().unwrap().jobs.retain(|j| !Arc::ptr_eq(&j.flag, &flag));
         });
     }
@@ -240,148 +386,359 @@ struct Ctx {
     db: Db,
     paths: Paths,
     queue: Arc<Mutex<Queue>>,
+    /// `Worker::on_card`, set by the stage that transcribes.
+    on_card: Arc<AtomicBool>,
     wake_other: Sender<()>,
+    /// The job's turn at its VOD's kept video file, if it downloads that
+    /// (videos.rs `turn_to_transcribe`): held till the job is finished.
+    turn: Option<crate::videos::Turn>,
 }
 
 impl Ctx {
     fn emit_vod(&self, id: i64) {
         let _ = crate::emit_vod(&self.app, &self.db, id);
     }
+
+    /// Tells the page of VOD `id` that its request waits, and why, in the
+    /// place of its note: nothing can be saved, that neither.
+    fn emit_waiting(&self, id: i64, why: Unsaved) {
+        let note = match why {
+            Unsaved::Full => "The disk is full. This goes on once there's room.",
+            Unsaved::ReadOnly => "The disk can't be written to. This goes on once it can.",
+        };
+        let _ = crate::emit_vod_noting(&self.app, &self.db, id, Some(note));
+    }
 }
 
 fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
+    // Whether a request passed over (`Picked::passed`) was told of since the last wake.
+    let mut told = false;
+    // Whether the last look at the queue failed: that's no empty queue.
+    let mut failed = false;
     loop {
         // Pick and register the job in one step; see `Queue`.
-        let picked = {
+        let (picked, passed, next_try) = {
             let mut queue = ctx.queue.lock().unwrap();
             if queue.closed {
                 return;
             }
-            let next = if queue.held { Ok(None) } else { next_job(stage, &ctx) };
-            next.unwrap_or_else(|e| {
+            let next = if queue.held { Ok(Picked::default()) } else { next_job(stage, &ctx, &queue.away) };
+            // Said once, not at every look till it can be read.
+            if let Err(e) = &next
+                && !failed
+            {
                 eprintln!("queue: {e:#}");
-                None
-            })
-            // The download stage marks a request Ready a moment before it lets
-            // go of it; the other stage's wake follows.
-            .filter(|(_, stretch)| queue.jobs.iter().all(|j| j.stretch_id != stretch.id))
-            .map(|(vod, stretch)| {
-                let flag = Arc::new(AtomicBool::new(false));
-                let reason = Arc::new(Mutex::new(None));
-                let job = Job { stretch_id: stretch.id, vod_id: vod.id, flag: flag.clone(), reason: reason.clone() };
-                queue.jobs.push(job);
-                (vod, stretch, flag, reason)
-            })
+            }
+            failed = next.is_err();
+            let next = next.unwrap_or_default();
+            let picked = next
+                .job
+                // The download stage marks a request Ready a moment before it lets
+                // go of it; the other stage's wake follows.
+                .filter(|(_, stretch, _)| queue.jobs.iter().all(|j| j.stretch_id != stretch.id))
+                .map(|(vod, stretch, turn)| {
+                    let flag = Arc::new(AtomicBool::new(false));
+                    let reason = Arc::new(Mutex::new(None));
+                    queue.jobs.push(Job {
+                        stretch_id: stretch.id,
+                        vod_id: vod.id,
+                        flag: flag.clone(),
+                        reason: reason.clone(),
+                        over: false,
+                    });
+                    (vod, stretch, turn, flag, reason)
+                });
+            let waits = stage == Stage::Download && !queue.away.is_empty();
+            let next_try = waits.then(|| queue.next_try(crate::system::now(&ctx.app))).flatten();
+            (picked, next.passed, next_try)
         };
-        let Some((vod, stretch, flag, reason)) = picked else {
-            // Sleep until something is queued, a stage finishes, or setup completes.
-            if rx.recv().is_err() {
+        let Some((vod, stretch, turn, flag, reason)) = picked else {
+            if passed && !told {
+                // A test holds it here once (`TestApp::holds_video_waits`).
+                told = true;
+                #[cfg(test)]
+                crate::testkit::video_waits(&ctx.app);
+                continue;
+            }
+            // A test holds it here (`TestApp::holds_failed_looks`).
+            #[cfg(test)]
+            if failed && stage == Stage::Download {
+                crate::testkit::look_failed(&ctx.app);
+            }
+            // Sleep until something is queued, a stage finishes, setup
+            // completes, a turn one was passed over for is done, or it's time
+            // to try a site that couldn't be reached, or to look again at a
+            // queue that couldn't be read.
+            let next_try = [next_try, failed.then_some(LOOK_AGAIN)].into_iter().flatten().min();
+            let woken = match next_try {
+                Some(wait) => rx.recv_timeout(wait),
+                None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            if woken == Err(mpsc::RecvTimeoutError::Disconnected) {
                 return;
             }
+            told = false;
             continue;
         };
+        ctx.turn = turn;
 
+        // Gone already (a VOD removed with its video and added back is
+        // listed again, not gone: `Db::add_vod`), it isn't erased under it.
+        let was_gone = ctx.db.is_gone(vod.id).unwrap_or(true);
+        // Looked at before it has what it needs.
+        let asks_site = stage == Stage::Download && from_site(&ctx.db, &vod);
         let mut progress = 0.0;
         let result = match stage {
             Stage::Download => download(&mut ctx, &vod, &stretch, &flag, &mut progress),
             Stage::Transcribe => transcribe(&mut ctx, &vod, &stretch, &flag, &mut progress),
         };
+        // The requests that waited for its site, now that it answered.
+        let mut waited = Vec::new();
+        if asks_site {
+            let now = crate::system::now(&ctx.app);
+            waited = ctx.queue.lock().unwrap().heard(&vod.info.platform, stretch.id, &result, now);
+        }
         // Finish and unregister under the queue lock, so a stop can't land
-        // after its reason has been read.
-        let finished = {
-            let mut queue = ctx.queue.lock().unwrap();
-            let stop = *reason.lock().unwrap();
-            let finished = finish(stage, &ctx.db, &ctx.paths, stretch.id, result, stop, progress);
-            queue.jobs.retain(|j| !Arc::ptr_eq(&j.flag, &flag));
-            finished
+        // after its reason has been read. An end the library doesn't take
+        // (the disk full, another program writing to it) is written again
+        // till it does: unregistered before, the request would go on saying
+        // it's transcribing, with nothing running it for a stop to reach. No
+        // other job could be recorded meanwhile either.
+        let mut tried = false;
+        let waits = loop {
+            let refused = {
+                let mut queue = ctx.queue.lock().unwrap();
+                if tried && queue.closed {
+                    return;
+                }
+                let stop = *reason.lock().unwrap();
+                let finished = finish(stage, &ctx.db, &ctx.paths, stretch.id, &result, stop, progress)
+                    .and_then(|()| if was_gone { Ok(()) } else { forget_if_erased(&ctx.db, vod.id) });
+                let Err(e) = finished else {
+                    queue.jobs.retain(|j| !Arc::ptr_eq(&j.flag, &flag));
+                    break result.as_ref().err().filter(|_| stop.is_none()).and_then(unsaved);
+                };
+                for job in queue.jobs.iter_mut().filter(|j| Arc::ptr_eq(&j.flag, &flag)) {
+                    job.over = true;
+                }
+                e
+            };
+            if !tried {
+                eprintln!("queue: {refused:#}");
+                if let Some(why) = unsaved(&refused) {
+                    ctx.emit_waiting(vod.id, why);
+                }
+            }
+            tried = true;
+            // Or as soon as there's news: the next job is looked for after
+            // this one's end in any case.
+            if rx.recv_timeout(FINISH_AGAIN) == Err(mpsc::RecvTimeoutError::Disconnected) {
+                return;
+            }
         };
-        if let Err(e) = finished {
-            eprintln!("queue: {e:#}");
+        // Its files dealt with (`cancel`): Play's download may write them now.
+        ctx.turn = None;
+        // Nothing could be saved, so it's back in its queue (`finish`): begun
+        // again after a while, or as soon as there's news. The other stage
+        // has none from this: woken, it would wake this one.
+        if let Some(why) = waits {
+            ctx.emit_waiting(vod.id, why);
+            if rx.recv_timeout(SAVE_AGAIN) == Err(mpsc::RecvTimeoutError::Disconnected) {
+                return;
+            }
+            continue;
         }
         ctx.emit_vod(vod.id);
+        // They wait for their turn alone now.
+        for id in waited {
+            if let Ok(Some(vod_id)) = ctx.db.site_answered(id) {
+                ctx.emit_vod(vod_id);
+            }
+        }
         let _ = ctx.wake_other.send(());
     }
 }
 
-fn next_job(stage: Stage, ctx: &Ctx) -> Result<Option<(Vod, Stretch)>> {
+/// What a stage's look for its next request found.
+#[derive(Default)]
+struct Picked {
+    /// The request, its VOD, and its turn at the VOD's kept video file if it
+    /// downloads that.
+    job: Option<(Vod, Stretch, Option<crate::videos::Turn>)>,
+    /// One was passed over: Play's download writes the file it would.
+    passed: bool,
+}
+
+/// Whether VOD `vod`'s sound is still to come from its site: there's no
+/// file of it here (`pipeline::audio_for`).
+fn from_site(db: &Db, vod: &Vod) -> bool {
+    let here = |file: Result<Option<String>>| file.ok().flatten().is_some_and(|p| std::path::Path::new(&p).is_file());
+    vod.source_path.is_none() && !here(db.media_path(vod.id)) && !here(db.audio_path(vod.id))
+}
+
+/// The requests that wait for a site in `away`: all of its own, but for one
+/// once it's time to try it again, the first not tried yet since it last
+/// answered.
+fn kept_back(ctx: &Ctx, away: &[Away]) -> Result<Vec<i64>> {
+    if away.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut waiting = vec![Vec::new(); away.len()];
+    ctx.db.next_stretch_where(Status::Queued, false, |vod, stretch| {
+        if let Some(n) = away.iter().position(|away| away.site == vod.info.platform)
+            && from_site(&ctx.db, vod)
+        {
+            waiting[n].push(stretch.id);
+        }
+        false
+    })?;
+    let now = crate::system::now(&ctx.app);
+    for (away, waiting) in away.iter().zip(&mut waiting) {
+        if away.left(now).is_zero() && !waiting.is_empty() {
+            waiting.remove(waiting.iter().position(|id| !away.requests.contains(id)).unwrap_or(0));
+        }
+    }
+    Ok(waiting.concat())
+}
+
+/// The next request for `stage`, the sites `away` left alone till it's time.
+fn next_job(stage: Stage, ctx: &Ctx, away: &[Away]) -> Result<Picked> {
     let bin = ctx.paths.bin();
     if tools::find_ffmpeg(&bin).is_none() {
-        return Ok(None);
+        return Ok(Picked::default());
     }
     // Without the video downloader, only local files can be fetched; online VODs wait.
-    let has_yt_dlp = tools::find_yt_dlp(&bin).is_some();
+    // (Only looked for: `download` finds its JavaScript runtime, which may hang,
+    // and the queue is locked here.)
+    let has_yt_dlp = tools::yt_dlp_path(&bin).is_some();
     match stage {
         Stage::Download => {
             if ctx.db.count_stretches(Status::Ready)? >= MAX_READY {
-                return Ok(None);
+                return Ok(Picked::default());
             }
-            ctx.db.next_stretch(Status::Queued, !has_yt_dlp)
+            // All of a VOD from a site without its own player downloads its
+            // video, into the file Play's download writes: it begins with its
+            // turn at that file, and while Play's download has it, waits in
+            // its place as the next request goes ahead (videos.rs `try_turn`).
+            let (mut turn, mut passed) = (None, false);
+            let kept_back = kept_back(ctx, away)?;
+            let found = ctx.db.next_stretch_where(Status::Queued, !has_yt_dlp, |vod, stretch| {
+                if kept_back.contains(&stretch.id) {
+                    return false;
+                }
+                if !(stretch.is_whole() && vod.source_path.is_none() && pipeline::keeps_video(&vod.info.platform)) {
+                    return true;
+                }
+                turn = crate::videos::turn_to_transcribe(&ctx.app, vod.id);
+                passed |= turn.is_none();
+                turn.is_some()
+            })?;
+            Ok(Picked { job: found.map(|(vod, stretch)| (vod, stretch, turn)), passed })
         }
         Stage::Transcribe => {
             if !model::is_installed(&ctx.paths.model_dir(), &model::CPU_MODEL) {
-                return Ok(None);
+                return Ok(Picked::default());
             }
-            ctx.db.next_stretch(Status::Ready, false)
+            Ok(Picked { job: ctx.db.next_stretch(Status::Ready, false)?.map(|(v, s)| (v, s, None)), passed: false })
         }
     }
 }
 
-/// Records how a job ended: success, a stop the user asked for, or an error.
+/// Records how a job ended: success, a stop the user asked for, or an error,
+/// but for one of nothing being saved for now (`unsaved`): its request is back
+/// in the stage's queue. Failing, it can be called again.
 fn finish(
     stage: Stage,
     db: &Db,
     paths: &Paths,
     stretch_id: i64,
-    result: Result<()>,
+    result: &Result<()>,
     stop: Option<Stop>,
     progress: f64,
 ) -> Result<()> {
     match (result, stop) {
-        // The transcript finished before the stop took effect: keep it.
-        (Ok(()), Some(_)) if stage == Stage::Transcribe => {}
+        // A transcript finished before the stop took effect is kept: once
+        // done it's no request any more (`Db::finish_stretch`), so neither
+        // finds one. A request sent back to download is one still.
         (_, Some(Stop::Pause)) => db.set_stretch_status(stretch_id, Status::Paused, progress, None)?,
         (_, Some(Stop::Cancel)) => cancel(db, paths, stretch_id)?,
         (Ok(()), None) => {}
         // Stopped without a recorded reason: keep the work, as a pause would.
-        (Err(e), None) if vodscribe_core::is_canceled(&e) => {
+        (Err(e), None) if vodscribe_core::is_canceled(e) => {
             db.set_stretch_status(stretch_id, Status::Paused, progress, None)?
         }
-        (Err(e), None) => {
-            // The VOD may have been deleted while running; ignore that case.
-            let _ = db.set_stretch_status(stretch_id, Status::Error, 0.0, Some(&format!("{e:#}")));
+        // Its site couldn't be reached (`Away`): it waits in its place, saying so.
+        (Err(e), None) if stage == Stage::Download && fetch::is_offline(e) => {
+            db.set_stretch_status(stretch_id, Status::Queued, 0.0, Some(fetch::NO_CONNECTION))?
         }
+        (Err(e), None) if unsaved(e).is_some() => {
+            let queued = match stage {
+                Stage::Download => Status::Queued,
+                Stage::Transcribe => Status::Ready,
+            };
+            db.set_stretch_status(stretch_id, queued, 0.0, None)?
+        }
+        // The VOD may have been deleted while running; ignore that case. (No
+        // row to change is no error.)
+        (Err(e), None) => db.set_stretch_status(stretch_id, Status::Error, 0.0, Some(&format!("{e:#}")))?,
     }
     Ok(())
+}
+
+/// After a job of VOD `vod_id` ended (`finish`), the VOD not gone as it
+/// began: if it was erased meanwhile (out of the list and gone, its work
+/// slow to stop as it was removed with its video: `vods::delete_vod`), what
+/// the job wrote as it stopped goes too, its last lines and its stretch done
+/// over lines erased, as the erasure clears them (`vods::erase_source`). In
+/// one transaction, so an add back can't come between the look and the
+/// clearing.
+fn forget_if_erased(db: &Db, vod_id: i64) -> Result<()> {
+    db.atomically(|db| {
+        if db.vod(vod_id)?.is_some_and(|v| !v.listed) && db.is_gone(vod_id)? {
+            db.clear_segments(vod_id)?;
+            db.clear_stretches(vod_id)?;
+        }
+        Ok(())
+    })
 }
 
 pub const NO_FFMPEG: &str = "ffmpeg isn't installed. VODscribe needs it to read and cut audio and video.";
 
 /// Ends request `stretch_id`, keeping the lines it wrote: it's done as far
 /// as it reached (`Db::end_request`). Its section of audio goes. With no
-/// other request of its VOD left, the VOD's work files go too, and, if it
-/// asked for all of the VOD, so does a partly downloaded video where
-/// downloading it is part of transcribing; a video kept whole, or downloaded
-/// on request (videos.rs), stays. A stretch's own section never downloads
-/// the video: a download there is "Keep video"'s, or Play's. A stretch
-/// already done isn't a request: it's left as it is.
+/// other request of its VOD left, the VOD's work files go too. Other
+/// requests left or not, if it asked for all of the VOD, so does a partly
+/// downloaded video where downloading it is part of transcribing
+/// (`videos::let_go_parts`); a video kept whole, or downloaded on request
+/// (videos.rs), stays, as do the files of one downloading on request now
+/// (`videos::played`), or waiting to, which carries them on. A stretch's own
+/// section never downloads the video: a download there is "Keep video"'s, or
+/// Play's. A stretch already done isn't a request: it's left as it is.
 pub fn cancel(db: &Db, paths: &Paths, stretch_id: i64) -> Result<()> {
     let Some(stretch) = db.stretch(stretch_id)?.filter(|s| s.status != Status::Done) else { return Ok(()) };
     let vod_id = stretch.vod_id;
     let whole = stretch.is_whole();
     pipeline::remove_section(paths, stretch.vod_id, stretch.id);
     db.end_request(stretch_id)?;
-    if !db.requests(vod_id)?.is_empty() {
-        return Ok(());
+    if whole {
+        crate::videos::let_go_parts(db, paths, vod_id)?;
     }
-    pipeline::remove_work_files(&paths.work(), vod_id);
-    db.set_audio_path(vod_id, None)?;
-    if whole && db.vod(vod_id)?.is_some_and(|v| pipeline::keeps_video(&v.info.platform) && !v.media) {
-        pipeline::remove_media(paths, vod_id);
+    let_audio_go(db, paths, vod_id)
+}
+
+/// Deletes VOD `vod_id`'s work files, its whole audio among them, unless a
+/// request of it left may use them.
+pub(crate) fn let_audio_go(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
+    if db.requests(vod_id)?.is_empty() {
+        pipeline::remove_work_files(&paths.work(), vod_id);
+        db.set_audio_path(vod_id, None)?;
     }
     Ok(())
 }
 
-/// A progress reporter that throttles events and remembers the last value.
+/// A progress reporter that remembers the last value, and throttles a
+/// download's events. A transcription's come a few at once, then none for a
+/// while: each is sent, or the page would go on showing the first.
 /// The event says which request of which VOD, and its progress within it.
 fn reporter<'a>(
     app: &'a AppHandle,
@@ -393,7 +750,7 @@ fn reporter<'a>(
     move |status, p| {
         *progress = p;
         let now = Instant::now();
-        if status != last.0 || now - last.1 >= PROGRESS_INTERVAL {
+        if status != last.0 || status == Status::Transcribing || now - last.1 >= PROGRESS_INTERVAL {
             last = (status, now);
             crate::page::emit(app, "vod-progress", (vod_id, stretch_id, status, p));
         }
@@ -405,40 +762,58 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
     // Local files don't need the video downloader; pipeline::download asks for it otherwise.
     let yt_dlp = tools::find_yt_dlp(&bin);
     let ffmpeg = tools::find_ffmpeg(&bin).context(NO_FFMPEG)?;
-    let tools = pipeline::Tools { yt_dlp: yt_dlp.as_ref(), ffmpeg: &ffmpeg };
     let app = ctx.app.clone();
+    let coming = crate::setup::ffmpeg_coming(&app);
+    let tools = pipeline::Tools { yt_dlp: yt_dlp.as_ref(), ffmpeg: &ffmpeg, ffmpeg_coming: &coming };
     // A kept video (sites without embeds) in a format this computer plays, as tall as the settings allow.
     let height = Settings::load(&ctx.paths.settings()).video_height();
     let playable = vodscribe_core::playable::Playable::load(&ctx.paths.playable());
-    let found = pipeline::audio_for(
-        &mut ctx.db,
-        vod,
-        stretch,
-        &tools,
-        &ctx.paths,
-        Some((&playable, height)),
-        flag,
-        reporter(&app, vod.id, stretch.id, progress),
-    )?;
+    // Play of it waiting for this download shows how far it is.
+    let relays = ctx.turn.is_some();
+    let mut last_relayed: Option<Instant> = None;
+    let found = {
+        let mut report = reporter(&app, vod.id, stretch.id, progress);
+        let report = |status: Status, p: f64| {
+            report(status, p);
+            let due = last_relayed.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL);
+            if relays && status == Status::Downloading && due && crate::videos::waiting_progress(&app, vod.id, p) {
+                last_relayed = Some(Instant::now());
+            }
+        };
+        pipeline::audio_for(&mut ctx.db, vod, stretch, &tools, &ctx.paths, Some((&playable, height)), flag, report)?
+    };
+    // Its audio is in. Paused from now, it shows none done, as while it waits
+    // for the transcriber: all of a download, it would look transcribed.
+    *progress = 0.0;
     // The waveform, read while the audio is here: a VOD from a site with its
     // own player doesn't keep it once transcribed. A section's levels go at
     // their place; whole audio just downloaded is read anew over them; a
-    // file or kept video only if there's none (the page reads theirs).
-    // Only a stop fails the stage.
+    // file or kept video only if there's none of it as it is (the page reads
+    // theirs). Only a stop fails the stage.
     let peaks = ctx.paths.peaks();
     let (path, at) = match &found {
         pipeline::Source::Section { path, start } => (path, Some(*start)),
         pipeline::Source::Whole { path, downloaded } => {
-            let read = *downloaded || !vodscribe_core::peaks::path(&peaks, vod.id).is_file();
+            let read = *downloaded || !vodscribe_core::peaks::are_of(&peaks, vod.id, path);
             (path, read.then_some(0.0))
         }
     };
     if let Some(at) = at {
+        // The file it plays from, as it is before it's read (audio downloaded
+        // only for this isn't).
+        let own = matches!(found, pipeline::Source::Whole { downloaded: false, .. });
+        let mark = own.then(|| vodscribe_core::peaks::mark_of(path)).flatten();
         match vodscribe_core::peaks::read(&ffmpeg, path, flag) {
             Ok(levels) => {
+                // Its video kept since the section was asked for: the page
+                // reads all of it from that, and these would pass for it.
+                let kept = matches!(ctx.db.media_path(vod.id), Ok(Some(p)) if std::path::Path::new(&p).is_file());
                 let saved = match found {
+                    pipeline::Source::Section { .. } if kept => Ok(()),
                     pipeline::Source::Section { .. } => vodscribe_core::peaks::merge(&peaks, vod.id, at, &levels),
-                    pipeline::Source::Whole { .. } => vodscribe_core::peaks::save(&peaks, vod.id, &levels),
+                    pipeline::Source::Whole { .. } => {
+                        vodscribe_core::peaks::save_of(&peaks, vod.id, &levels, mark.as_deref())
+                    }
                 };
                 if let Err(e) = saved {
                     eprintln!("VOD {}: save its waveform: {e:#}", vod.id);
@@ -452,7 +827,14 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
         pipeline::Source::Section { path, .. } => {
             ctx.db.set_stretch_audio(stretch.id, Some(&path.to_string_lossy()))?
         }
-        pipeline::Source::Whole { path, .. } => ctx.db.set_audio_path(vod.id, Some(&path.to_string_lossy()))?,
+        pipeline::Source::Whole { path, .. } => {
+            ctx.db.set_audio_path(vod.id, Some(&path.to_string_lossy()))?;
+            // Its video isn't kept, if it doesn't play here: a part another
+            // download left has no one to carry it on.
+            if stretch.is_whole() {
+                crate::videos::let_go_parts(&ctx.db, &ctx.paths, vod.id)?;
+            }
+        }
     }
     ctx.db.set_stretch_status(stretch.id, Status::Ready, 0.0, None)?;
     Ok(())
@@ -481,11 +863,35 @@ fn transcribe(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, pr
     let mut report = reporter(&app, vod.id, stretch.id, progress);
     // The pipeline holds the stage's connection, so notices go through a second one.
     let notes = Db::open_in(&ctx.paths)?;
+    let on_card = ctx.on_card.clone();
+    // The card failed, and the processor goes on.
     let mut notice = |notice: String| {
+        on_card.store(false, Ordering::Relaxed);
         let _ = notes.set_note(vod.id, Some(&notice));
         let _ = crate::emit_vod(&app, &notes, vod.id);
     };
-    pipeline::transcribe(&mut ctx.db, vod, stretch, &ffmpeg, &audio, &transcription, flag, &mut report, &mut notice)?;
+    ctx.on_card.store(transcription.worker.provider == "cuda", Ordering::Relaxed);
+    let transcribed = pipeline::transcribe(
+        &mut ctx.db,
+        vod,
+        stretch,
+        &ffmpeg,
+        &audio,
+        &transcription,
+        flag,
+        &mut report,
+        &mut notice,
+    );
+    ctx.on_card.store(false, Ordering::Relaxed);
+    transcribed.inspect_err(|e| {
+        // A download damaged on the disk since it came goes: Retry reads
+        // the one that's there, and would fail the same way each time,
+        // where with none it downloads it again (`vods::requeue`). A file
+        // from anywhere else is the user's, or their kept video.
+        if e.is::<pipeline::Unreadable>() && audio.path.parent() == Some(ctx.paths.work().as_path()) {
+            let _ = std::fs::remove_file(&audio.path);
+        }
+    })?;
     pipeline::remove_section(&ctx.paths, vod.id, stretch.id);
     // The whole audio stays while another request of the VOD may use it.
     if ctx.db.requests(vod.id)?.is_empty() {
@@ -531,14 +937,17 @@ fn plan_transcription(
     if !gpu::is_installed(&pack) || !model::is_installed(&paths.gpu_model_dir(), &model::GPU_MODEL) {
         return skip("the GPU add-on isn't installed");
     }
-    let Ok(program) = tools::sidecar("vodscribe-worker-cuda") else {
-        return skip("this version of VODscribe can't use graphics cards");
-    };
-    let Some(info) = gpu::detect() else {
+    let Some(info) = gpu::detect(&paths.bin()) else {
         return skip("no NVIDIA graphics card was found");
     };
+    if info.total_mb < gpu::MIN_FREE_MB {
+        return skip("the graphics card has too little memory");
+    }
     let Some(batch) = gpu::batch_for_free_vram(info.free_mb) else {
-        return skip("the graphics card was busy with something else");
+        return skip("the graphics card had too little memory free");
+    };
+    let Ok(program) = tools::sidecar("vodscribe-worker-cuda") else {
+        return skip("this version of VODscribe can't use graphics cards");
     };
     let cuda = WorkerSpec {
         program,
@@ -552,258 +961,4 @@ fn plan_transcription(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use vodscribe_core::fetch::VodInfo;
-    use vodscribe_core::stretches::Transcribed;
-
-    /// A library's work dir, which it reads as, and its `paths`; the
-    /// library's folder is deleted when the test ends.
-    struct Work {
-        paths: Paths,
-        dir: std::path::PathBuf,
-    }
-
-    impl std::ops::Deref for Work {
-        type Target = std::path::Path;
-        fn deref(&self) -> &std::path::Path {
-            &self.dir
-        }
-    }
-
-    impl Drop for Work {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.paths.root);
-        }
-    }
-
-    /// A library with one VOD and a request for all of it in `status`, and
-    /// a work dir holding its audio. Returns the request's id.
-    fn setup(status: Status) -> (Db, Work, i64) {
-        // A folder of its own, so its media folder (beside the work folder) is its own too.
-        let root = std::env::temp_dir().join(format!("vodscribe-finish-{}-{}", std::process::id(), next_id()));
-        let paths = Paths::new(&root);
-        let work = paths.work();
-        std::fs::create_dir_all(&work).unwrap();
-        let db = Db::open(&paths.db()).unwrap();
-        let info = VodInfo {
-            platform: "youtube".into(),
-            platform_id: "x".into(),
-            url: "https://youtu.be/x".into(),
-            title: "t".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(60.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let id = db.add_vod(&info).unwrap().0.id;
-        let stretch = db.request(id, 0.0, None).unwrap().id;
-        db.set_stretch_status(stretch, status, 0.5, None).unwrap();
-        std::fs::write(work.join(format!("{id}.m4a")), b"audio").unwrap();
-        db.set_audio_path(id, Some(&work.join(format!("{id}.m4a")).to_string_lossy())).unwrap();
-        (db, Work { paths, dir: work }, stretch)
-    }
-
-    /// The VOD of request `stretch`.
-    fn vod_of(db: &Db, stretch: i64) -> i64 {
-        db.stretch(stretch).unwrap().unwrap().vod_id
-    }
-
-    fn next_id() -> u64 {
-        use std::sync::atomic::AtomicU64;
-        static N: AtomicU64 = AtomicU64::new(0);
-        N.fetch_add(1, Ordering::Relaxed)
-    }
-
-    /// The status and error of request `stretch`'s VOD.
-    fn status(db: &Db, stretch: i64) -> (Status, Option<String>) {
-        let vod = db.vod(vod_of(db, stretch)).unwrap().unwrap();
-        (vod.status, vod.error)
-    }
-
-    /// VOD `vod`'s lines, as (start, text).
-    fn lines(db: &Db, vod: i64) -> Vec<(f64, String)> {
-        db.lines(vod).unwrap().into_iter().map(|l| (l.start, l.text)).collect()
-    }
-
-    /// Writes a line from 0 to 10 s for request `id`, which reached its end.
-    fn write_a_line(db: &mut Db, id: i64) {
-        let vod = vod_of(db, id);
-        let line = vodscribe_core::transcript::Segment { start: 0.0, end: 10.0, text: "hi".into(), words: Vec::new() };
-        db.replace_segments(vod, id, (0.0, Some(10.0)), &[line], 10.0).unwrap();
-    }
-
-    /// A VOD from a site without its own player, its video downloading to
-    /// play (videos.rs), and a stretch of it transcribed from a section of
-    /// its sound: stopping that stretch leaves the video's download be.
-    #[test]
-    fn a_cancelled_stretch_leaves_the_video_downloading_to_play() {
-        let (_, work, _) = setup(Status::Transcribing);
-        let db = Db::open(&work.parent().unwrap().join("other.sqlite")).unwrap();
-        let info = VodInfo {
-            platform: "rumble".into(),
-            platform_id: "r".into(),
-            url: "https://rumble.com/r".into(),
-            title: "t".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(600.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let vod = db.add_vod(&info).unwrap().0.id;
-        let media = work.paths.media();
-        std::fs::create_dir_all(&media).unwrap();
-        let part = db.files().source_video(vod, "mp4.part");
-        std::fs::write(&part, b"half a video").unwrap();
-        let id = db.request(vod, 100.0, Some(130.0)).unwrap().id;
-        db.set_stretch_status(id, Status::Transcribing, 0.5, None).unwrap();
-        finish(Stage::Transcribe, &db, &work.paths, id, Err(vodscribe_core::Canceled.into()), Some(Stop::Cancel), 0.5)
-            .unwrap();
-        assert_eq!(db.requests(vod).unwrap(), []);
-        assert!(part.exists(), "a stretch's section never downloads the video: not its to delete");
-    }
-
-    #[test]
-    fn a_pause_keeps_the_request_and_its_work() {
-        let (mut db, work, id) = setup(Status::Transcribing);
-        write_a_line(&mut db, id);
-        finish(Stage::Transcribe, &db, &work.paths, id, Err(vodscribe_core::Canceled.into()), Some(Stop::Pause), 0.4)
-            .unwrap();
-        assert_eq!(status(&db, id).0, Status::Paused);
-        let stretch = db.stretch(id).unwrap().unwrap();
-        assert_eq!((stretch.status, stretch.progress, stretch.reached), (Status::Paused, 0.4, Some(10.0)));
-        assert!(work.join(format!("{}.m4a", vod_of(&db, id))).exists());
-        assert_eq!(lines(&db, vod_of(&db, id)), [(0.0, "hi".into())]);
-    }
-
-    #[test]
-    fn a_cancel_keeps_the_lines_so_far_and_lets_the_audio_go() {
-        let (mut db, work, id) = setup(Status::Transcribing);
-        let vod = vod_of(&db, id);
-        write_a_line(&mut db, id);
-        finish(Stage::Transcribe, &db, &work.paths, id, Err(vodscribe_core::Canceled.into()), Some(Stop::Cancel), 0.4)
-            .unwrap();
-        let shown = db.vod(vod).unwrap().unwrap();
-        assert_eq!((shown.status, shown.transcribed, shown.error), (Status::None, Transcribed::Some, None));
-        let stretches: Vec<_> = db.stretches(vod).unwrap().into_iter().map(|s| (s.start, s.end, s.status)).collect();
-        assert_eq!(stretches, [(0.0, Some(10.0), Status::Done)], "done as far as it reached");
-        assert_eq!(lines(&db, vod), [(0.0, "hi".into())]);
-        assert_eq!(db.audio_path(vod).unwrap(), None);
-        assert!(!work.join(format!("{vod}.m4a")).exists());
-    }
-
-    #[test]
-    fn a_cancel_lets_its_section_go_and_the_whole_audio_while_another_waits() {
-        let (db, work, id) = setup(Status::Transcribing);
-        let vod = vod_of(&db, id);
-        let section = work.join(format!("{vod}.s{id}.m4a"));
-        std::fs::write(&section, b"section").unwrap();
-        std::fs::write(work.join(format!("{vod}.s{id}.m4a.part")), b"part").unwrap();
-        db.set_stretch_audio(id, Some(&section.to_string_lossy())).unwrap();
-        let other = db.request(vod, 100.0, Some(110.0)).unwrap().id;
-        finish(Stage::Transcribe, &db, &work.paths, id, Err(vodscribe_core::Canceled.into()), Some(Stop::Cancel), 0.4)
-            .unwrap();
-        let mut left: Vec<_> =
-            std::fs::read_dir(&*work).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-        left.sort();
-        assert_eq!(left, [format!("{vod}.m4a")], "the whole audio, for the other request");
-        finish(Stage::Download, &db, &work.paths, other, Err(vodscribe_core::Canceled.into()), Some(Stop::Cancel), 0.0)
-            .unwrap();
-        assert_eq!(std::fs::read_dir(&*work).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn a_cancel_before_any_line_leaves_nothing_asked() {
-        let (db, work, id) = setup(Status::Downloading);
-        let vod = vod_of(&db, id);
-        finish(Stage::Download, &db, &work.paths, id, Err(vodscribe_core::Canceled.into()), Some(Stop::Cancel), 0.4)
-            .unwrap();
-        assert_eq!(db.stretches(vod).unwrap(), []);
-        assert_eq!(db.vod(vod).unwrap().unwrap().status, Status::None);
-    }
-
-    #[test]
-    fn a_cancel_keeps_a_video_downloaded_on_request() {
-        let (db, work, id) = setup(Status::Transcribing);
-        let media = work.paths.media();
-        std::fs::create_dir_all(&media).unwrap();
-        let vod = vod_of(&db, id);
-        let video = db.files().source_video(vod, "mp4");
-        std::fs::write(&video, b"").unwrap();
-        let video = video.to_string_lossy().into_owned();
-        db.set_media_path(vod, Some(&video)).unwrap();
-        finish(Stage::Transcribe, &db, &work.paths, id, Err(vodscribe_core::Canceled.into()), Some(Stop::Cancel), 0.4)
-            .unwrap();
-        assert_eq!(db.vod(vod).unwrap().unwrap().status, Status::None);
-        assert!(std::path::Path::new(&video).exists());
-        assert_eq!(db.media_path(vod).unwrap(), Some(video));
-    }
-
-    #[test]
-    fn a_transcript_that_finished_before_the_stop_is_kept() {
-        let (db, work, id) = setup(Status::Transcribing);
-        let vod = vod_of(&db, id);
-        db.finish_stretch(id).unwrap();
-        // Written anew as it was merged with the others done.
-        let id = db.stretches(vod).unwrap()[0].id;
-        for stop in [Stop::Pause, Stop::Cancel] {
-            finish(Stage::Transcribe, &db, &work.paths, id, Ok(()), Some(stop), 1.0).unwrap();
-            assert_eq!(status(&db, id), (Status::Done, None));
-        }
-    }
-
-    #[test]
-    fn a_cancel_of_a_stretch_already_done_changes_nothing() {
-        // Only requests are ended: a done stretch is the record of what's
-        // transcribed, and the VOD's audio may serve a request made later.
-        let (db, work, id) = setup(Status::Transcribing);
-        let vod = vod_of(&db, id);
-        db.finish_stretch(id).unwrap();
-        let done = db.stretches(vod).unwrap();
-        cancel(&db, &work.paths, done[0].id).unwrap();
-        assert_eq!(db.stretches(vod).unwrap(), done);
-        assert!(db.audio_path(vod).unwrap().is_some());
-        assert!(work.join(format!("{vod}.m4a")).exists());
-    }
-
-    #[test]
-    fn a_stop_with_no_reason_is_a_pause_and_a_failure_is_an_error() {
-        let (db, work, id) = setup(Status::Downloading);
-        finish(Stage::Download, &db, &work.paths, id, Err(vodscribe_core::Canceled.into()), None, 0.3).unwrap();
-        assert_eq!(status(&db, id).0, Status::Paused);
-        finish(Stage::Download, &db, &work.paths, id, Err(anyhow::anyhow!("HTTP 404")), None, 0.3).unwrap();
-        assert_eq!(status(&db, id), (Status::Error, Some("HTTP 404".into())));
-    }
-
-    #[test]
-    fn a_vod_deleted_while_running_is_no_error() {
-        let (db, work, id) = setup(Status::Downloading);
-        let vod = vod_of(&db, id);
-        db.delete_vod(vod).unwrap();
-        finish(Stage::Download, &db, &work.paths, id, Err(anyhow::anyhow!("gone")), None, 0.3).unwrap();
-        assert!(db.vod(vod).unwrap().is_none());
-    }
-
-    #[test]
-    fn stops_never_become_less_final() {
-        let job = Job {
-            stretch_id: 1,
-            vod_id: 1,
-            flag: Arc::new(AtomicBool::new(false)),
-            reason: Arc::new(Mutex::new(None)),
-        };
-        job.stop(Stop::Pause);
-        assert_eq!(*job.reason.lock().unwrap(), Some(Stop::Pause));
-        job.stop(Stop::Cancel);
-        // Clearing the cache pauses every job, after the cancel.
-        job.stop(Stop::Pause);
-        assert_eq!(*job.reason.lock().unwrap(), Some(Stop::Cancel));
-        assert!(job.flag.load(Ordering::Relaxed));
-    }
-}
+mod tests;

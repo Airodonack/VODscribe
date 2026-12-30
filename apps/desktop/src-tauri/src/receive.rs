@@ -3,14 +3,19 @@
 //! zip folder in Explorer), file promises on macOS, and on Linux the files an
 //! archive manager saves for the app (File Roller, Engrampa, Ark), first into
 //! a hidden folder of `received`. Each is written into the kept videos'
-//! folder, under `received/incoming` (`incoming`), as `<name>.part`, renamed
-//! once whole and added as a file (`vods::add_received`), which moves it to
-//! `received/<its VOD's id>`; meanwhile it's listed with the jobs
-//! ("Receiving", how far, and Cancel). Canceled or failed, nothing is left.
+//! folder, under `received/arriving` (`make_incoming`), as `<name>.part`,
+//! renamed once whole and added as a file (`vods::add_received`), which
+//! moves it to `received/<its VOD's id>`; meanwhile it's listed with the jobs
+//! ("Receiving", how far, and Cancel). Canceled or failed, nothing is left,
+//! but one received whole that can't be added now, though it might be another
+//! time (the library's disk is full, say). Without ffmpeg, which reads them,
+//! none is received.
 //! The page hears ("received") the first file of each drop to be added, which
 //! it opens, as it opens the first file of a drop with paths; and each file
-//! that failed, which it says. A crash's leftovers go at the next start
-//! (`tidy`).
+//! that failed, or that an archive manager may have cut short, which it
+//! says. At the next start a crash's leftovers go
+//! (`tidy`), and a file received whole but not yet added is added
+//! (`take_up`); one still being received can't be carried on, its drop gone.
 //!
 //! On Windows the window's drops are all taken here (`Window`, for
 //! `drop_target`): those with paths reach the page as Tauri's own drag-drop
@@ -29,6 +34,9 @@ pub(crate) struct Receives {
     #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
     next: AtomicI64,
     list: Mutex<Vec<Arc<Receiving>>>,
+    /// Held while one that has come whole is added: one at a time, each an
+    /// ffmpeg's run.
+    adding: Mutex<()>,
 }
 
 /// A file being received, as listed with the jobs.
@@ -44,7 +52,7 @@ struct Receiving {
 
 impl Receives {
     pub(crate) fn new() -> Self {
-        Receives { next: AtomicI64::new(1), list: Mutex::default() }
+        Receives { next: AtomicI64::new(1), list: Mutex::default(), adding: Mutex::default() }
     }
 
     /// Each file being received: its id, name and how far it is (0..1; None
@@ -57,7 +65,8 @@ impl Receives {
     /// Cancels receiving file `id` (the jobs' Cancel): it's off the list at
     /// once, and stops at its next bytes; what was written goes, and so does
     /// what its app still gives (a promise on macOS comes when its app has
-    /// written it). Whether it was listed.
+    /// written it). One that has come whole goes too, while it's listed: it's
+    /// taken off to be added (`Sink::end`). Whether it was listed.
     pub(crate) fn cancel(&self, id: i64) -> bool {
         let mut list = self.list.lock().unwrap();
         let Some(at) = list.iter().position(|r| r.id == id) else { return false };
@@ -125,41 +134,144 @@ fn part_of(path: &std::path::Path) -> std::path::PathBuf {
     part.into()
 }
 
-/// Removes from `received` (the kept videos' folder's) and `incoming` (`Paths::received_incoming`)
-/// what a crash or a quit left being received: part files, the folders an
-/// archive manager saved into first (Linux), and, when the library's files
-/// are known (`kept`, every VOD's file), a file received whole that no VOD
-/// has (a crash before it was added). Called at start, after
-/// `library::settle` has moved 0.7.1's received files, and before any drop.
-pub(crate) fn tidy(received: &std::path::Path, incoming: &std::path::Path, kept: Option<&[String]>) {
-    // Compared as found on disk, as the paths rows keep may be spelled otherwise.
-    let kept: Option<std::collections::HashSet<std::path::PathBuf>> =
-        kept.map(|kept| kept.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect());
-    tidy_in(received, kept.as_ref());
-    tidy_in(incoming, kept.as_ref());
+/// Makes the folder files are received into (`Paths::received_incoming`),
+/// if it isn't there, and notes in it that the app made it
+/// (`Paths::received_incoming_note`): the start removes files there, or adds
+/// them, only then, as someone may have put a folder of their own there. One
+/// that's there and empty is as good as made, unless it's a link to someone
+/// else's: nothing in it is anyone's.
+#[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
+pub(crate) fn make_incoming(paths: &vodscribe_core::Paths) -> std::io::Result<()> {
+    let incoming = paths.received_incoming();
+    std::fs::create_dir_all(paths.received())?;
+    let ours = match std::fs::create_dir(&incoming) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            own_folder(&incoming) && std::fs::read_dir(&incoming).is_ok_and(|mut entries| entries.next().is_none())
+        }
+        Err(e) => return Err(e),
+    };
+    if ours && let Err(e) = std::fs::write(paths.received_incoming_note(), b"") {
+        eprintln!("noting that {} is the app's: {e}", vodscribe_core::tools::shown(&incoming));
+    }
+    Ok(())
 }
 
-fn tidy_in(dir: &std::path::Path, kept: Option<&std::collections::HashSet<std::path::PathBuf>>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
-        if name.ends_with(".part") && path.is_file() {
-            let _ = std::fs::remove_file(path);
-        } else if name.starts_with(".dragndrop-") && path.is_dir() {
+/// Whether what's in the folder files are received into is the app's: it
+/// made it (`make_incoming`), and it's no link, nor is the folder it's in
+/// (`own_folder`).
+fn own_incoming(paths: &vodscribe_core::Paths) -> bool {
+    own_folder(&paths.received()) && own_folder(&paths.received_incoming()) && paths.received_incoming_note().is_file()
+}
+
+/// Removes what a crash or a quit left being received, and only what the
+/// app is known to have left: part files where files are received, if the
+/// app made that folder (`own_incoming`), and the folders an archive
+/// manager saved into first (Linux). Any other file where received files
+/// are kept stays, whether a VOD has it or not: someone may have put it
+/// there, and one of a VOD's that couldn't be deleted with it keeps the
+/// VOD's row, and the start erases both (`vods::erase_source`). One received
+/// whole that no VOD has (a quit or a crash before it was added) is left for
+/// `take_up`. Called at start, after `library::settle`, and before any drop.
+/// Either folder a link to another (`own_folder`), nothing in it goes:
+/// they'd be the user's files.
+pub(crate) fn tidy(paths: &vodscribe_core::Paths) {
+    let received = paths.received();
+    if !own_folder(&received) {
+        return;
+    }
+    for (name, kind, path) in entries(&received) {
+        if kind.is_dir() && is_staged(&name) {
+            #[cfg(target_os = "linux")]
+            dragndrop_target::linux::remove_saved(&path);
+            #[cfg(not(target_os = "linux"))]
             let _ = std::fs::remove_dir_all(path);
-        } else if let Some(kept) = kept
-            && !name.starts_with('.')
-            && path.is_file()
-            && std::fs::canonicalize(&path).is_ok_and(|p| !kept.contains(&p))
-        {
+        }
+    }
+    if !own_incoming(paths) {
+        return;
+    }
+    for (name, kind, path) in entries(&paths.received_incoming()) {
+        if kind.is_file() && name.ends_with(".part") {
             let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// What's in `dir`: each entry's name, its own type (a link's isn't its
+/// target's) and its path.
+fn entries(dir: &std::path::Path) -> Vec<(String, std::fs::FileType, std::path::PathBuf)> {
+    let read = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    read.filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), e.file_type().ok()?, e.path()))).collect()
+}
+
+/// Whether `name` is a folder's that an archive manager's files are saved
+/// into first (dragndrop-target linux.rs `fresh_folder`):
+/// `.dragndrop-<process>-<count>`.
+fn is_staged(name: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let ids = name.strip_prefix(".dragndrop-").and_then(|ids| ids.split_once('-'));
+    ids.is_some_and(|(process, count)| number(process) && number(count))
+}
+
+/// Whether `dir` is a folder of the library's own, not a link to a folder
+/// elsewhere (a library restored or shared with one, or a junction on
+/// Windows, which `symlink_metadata` reports as a link too); a link is left
+/// alone, and said.
+pub(crate) fn own_folder(dir: &std::path::Path) -> bool {
+    match std::fs::symlink_metadata(dir) {
+        Ok(found) if found.file_type().is_dir() => true,
+        Ok(_) => {
+            eprintln!("{} isn't a folder of the library's own (a link?): what's in it is left alone.", dir.display());
+            false
+        }
+        Err(_) => false,
+    }
+}
+
+/// At start, once the app's state is in place: adds each file received
+/// whole that a quit (or a crash) stopped before it was added, or that
+/// couldn't be added then (left in `Paths::received_incoming` by `tidy`), as
+/// its drop would have (`vods::add_received`). One that isn't a video
+/// VODscribe can read goes, as then; any other that can't be added waits for
+/// the next start. Not while ffmpeg is missing, which reads it: they wait for
+/// a start with it. Only files: a link there isn't one received, and neither
+/// is what's in that folder if the app didn't make it, or it's reached
+/// through a link (`own_incoming`). The window waits for this, so the VODs'
+/// own files are looked at only for those that arrived (`added_from`).
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) fn take_up(app: &crate::AppHandle) {
+    use tauri::Manager;
+    let state = app.state::<crate::AppState>();
+    if !own_incoming(&state.paths) || vodscribe_core::tools::find_ffmpeg(&state.paths.bin()).is_none() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(state.paths.received_incoming()) else { return };
+    let Ok(vods) = state.db.lock().unwrap().vods() else { return };
+    // In the order they arrived (when each was last written), not the folder's.
+    let mut entries: Vec<std::fs::DirEntry> = entries.flatten().collect();
+    entries.sort_by_key(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.file_name()));
+    for entry in entries {
+        let (name, path) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
+        // (An entry's type is its own: a link's isn't its target's.)
+        let file = entry.file_type().is_ok_and(|t| t.is_file());
+        let whole = !name.starts_with('.') && !name.ends_with(".part") && file;
+        if !whole || vodscribe_core::pipeline::added_from(&path, &vods) {
+            continue;
+        }
+        if let Err(e) = crate::vods::add_received(app, &path) {
+            eprintln!("{name} was received but couldn't be added: {e:#}");
+            if e.is::<vodscribe_core::local::Unreadable>() {
+                let _ = std::fs::remove_file(&path);
+            }
         }
     }
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) use taking::take_drops;
+#[cfg(test)]
+pub(crate) use taking::target;
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod taking {
@@ -174,11 +286,12 @@ mod taking {
     use tauri::{Emitter, Manager};
 
     use super::{Receiving, file_name, free_name, part_of, rename_new};
-    use dragndrop_target::{Destination, Item};
+    use dragndrop_target::{Destination, Error, Item};
 
     use crate::AppHandle;
     use crate::AppState;
     use crate::drop_target::{self, Event};
+    use crate::worker::NO_FFMPEG;
 
     /// How often the jobs' list hears how far a file is.
     const TELL_EVERY: Duration = Duration::from_millis(250);
@@ -241,6 +354,13 @@ mod taking {
         Ok(())
     }
 
+    /// The window `label`'s side of its drops, as `take_drops` gives it to
+    /// the system's drop target: for a test's drop (`testkit::Drops`).
+    #[cfg(test)]
+    pub(crate) fn target(app: &AppHandle, label: &str) -> impl drop_target::Target {
+        Window { app: app.clone(), label: label.into() }
+    }
+
     /// Where a drag over the window is, as Tauri's drag-drop events say it.
     #[derive(Serialize, Clone)]
     struct Position {
@@ -257,18 +377,26 @@ mod taking {
 
     /// What the page hears of a file received ("received"): the first of its
     /// drop to be added, to open; or one that failed, to say, with why in one
-    /// plain sentence (the whole error goes to the log).
+    /// plain sentence (the whole error goes to the log); or one received
+    /// whose end may be missing, to say.
     #[derive(Serialize, Clone)]
     #[serde(tag = "kind", rename_all = "lowercase")]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // Cut
     enum Received {
         Open { vod: i64 },
         Failed { name: Option<String>, why: &'static str },
+        Cut { name: String },
     }
 
+    /// Why, for one of no type VODscribe uses.
+    const NOT_MEDIA: &str = "It isn't a video or audio file VODscribe can use.";
     /// Why, for one its app didn't give.
     const NOT_GIVEN: &str = "The app it came from didn't hand it over.";
-    /// Why, for one received that couldn't be added.
+    /// Why, for one received that's no video (`local::Unreadable`).
     const UNREADABLE: &str = "It isn't a video VODscribe can read.";
+    /// Why, for one received that couldn't be added for another reason: it's
+    /// kept for the next start (`take_up`).
+    const NOT_ADDED: &str = "It couldn't be added. VODscribe tries again when it next starts.";
 
     /// Why, for one that couldn't be written (`e`).
     fn unsaved(e: Option<&std::io::Error>) -> &'static str {
@@ -277,6 +405,20 @@ mod taking {
             Some(ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => "There's no room to save it.",
             _ => "It couldn't be saved.",
         }
+    }
+
+    /// Why, for one that didn't come whole (`e`).
+    fn not_received(e: &Error) -> &'static str {
+        match e {
+            Error::Source(_) => NOT_GIVEN,
+            Error::Write(e) => unsaved(Some(e)),
+            _ => unsaved(None),
+        }
+    }
+
+    /// Whether ffmpeg is here, which reads each file received as it's added.
+    fn has_ffmpeg(state: &AppState) -> bool {
+        vodscribe_core::tools::find_ffmpeg(&state.paths.bin()).is_some()
     }
 
     fn tell_page(app: &AppHandle, received: Received) {
@@ -292,7 +434,10 @@ mod taking {
     impl Window {
         fn tell(&self, event: &str, paths: Option<Vec<PathBuf>>, (x, y): (f64, f64)) {
             let target = tauri::EventTarget::Webview { label: self.label.clone() };
-            let _ = self.app.emit_to(target, event, Payload { paths, position: Position { x, y } });
+            let payload = Payload { paths, position: Position { x, y } };
+            #[cfg(test)]
+            crate::page::sent(&self.app, event, &payload);
+            let _ = self.app.emit_to(target, event, payload);
         }
     }
 
@@ -311,6 +456,8 @@ mod taking {
                 Event::Over { at } => self.tell("tauri://drag-over", None, at),
                 Event::Leave => {
                     let target = tauri::EventTarget::Webview { label: self.label.clone() };
+                    #[cfg(test)]
+                    crate::page::sent(&self.app, "tauri://drag-leave", &());
                     let _ = self.app.emit_to(target, "tauri://drag-leave", ());
                 }
                 Event::Drop { paths, links, at } => {
@@ -327,12 +474,33 @@ mod taking {
         #[cfg(target_os = "linux")]
         fn stage(&self) -> Option<PathBuf> {
             // (Not while the library can't be opened: the recovery screen.)
-            Some(self.app.try_state::<AppState>()?.paths.received())
+            let state = self.app.try_state::<AppState>()?;
+            // Said before anything is saved for it, as `incoming` says it.
+            if !has_ffmpeg(&state) {
+                tell_page(&self.app, Received::Failed { name: None, why: NO_FFMPEG });
+                return None;
+            }
+            Some(state.paths.received())
         }
 
         fn incoming(&self, items: Vec<Item>) -> Vec<(Item, Destination)> {
             // (Not while the library can't be opened: the recovery screen.)
-            if self.app.try_state::<AppState>().is_none() {
+            let Some(state) = self.app.try_state::<AppState>() else { return vec![] };
+            let first = items.first().map(|item| item.name().to_string());
+            let takes = |item: &Item| drop_target::Target::takes(self, item.name());
+            let items: Vec<Item> = items.into_iter().filter(takes).collect();
+            if items.is_empty() {
+                if first.is_some() {
+                    tell_page(&self.app, Received::Failed { name: first, why: NOT_MEDIA });
+                }
+                return vec![];
+            }
+            // None could be added: said now, not once they've come.
+            if !has_ffmpeg(&state) {
+                for item in &items {
+                    let name = Some(item.name().to_string());
+                    tell_page(&self.app, Received::Failed { name, why: NO_FFMPEG });
+                }
                 return vec![];
             }
             // Whether one of this drop's files was opened yet.
@@ -351,10 +519,21 @@ mod taking {
                 .collect()
         }
 
+        /// One its app was stopped on is received as any other, and only
+        /// said: it may be all there is of it, in the archive too. The file
+        /// itself may tell where its app's traces don't.
         #[cfg(target_os = "linux")]
-        fn nothing_given(&self, why: &dragndrop_target::Error) {
+        fn saved(&self, name: &str, file: &std::path::Path, cut: bool) {
+            if cut || vodscribe_core::local::ends_early(file).unwrap_or(false) {
+                eprintln!("{name} may have been cut short as it was saved.");
+                tell_page(&self.app, Received::Cut { name: name.to_string() });
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        fn nothing_given(&self, why: &Error) {
             eprintln!("A dropped file wasn't received: {why}");
-            tell_page(&self.app, Received::Failed { name: None, why: NOT_GIVEN });
+            tell_page(&self.app, Received::Failed { name: None, why: not_received(why) });
         }
     }
 
@@ -364,8 +543,12 @@ mod taking {
         job: Arc<Receiving>,
         /// Its name once whole.
         to: PathBuf,
-        /// Until it's done.
+        /// Its part file (`part_of`), open from its first bytes till it
+        /// ends: a drop's files come one after another, and more may wait
+        /// than the system lets the app have open.
         file: Option<BufWriter<File>>,
+        /// Whole or not, it's no longer being received (`finish`).
+        ended: bool,
         told: Instant,
         /// Whether a file of its drop was opened: the first added is.
         opened: Arc<AtomicBool>,
@@ -376,11 +559,12 @@ mod taking {
             let state = app.state::<AppState>();
             let shown = file_name(name).ok_or_else(|| anyhow::anyhow!("not a video or audio file"))?;
             let dir = state.paths.received_incoming();
-            std::fs::create_dir_all(&dir)?;
+            super::make_incoming(&state.paths)?;
             let receives = &state.receives;
             let mut list = receives.list.lock().unwrap();
             let to = free_name(&dir, &shown);
-            let file = File::create_new(part_of(&to))?;
+            // Made now, so the name is its own; opened at its first bytes.
+            File::create_new(part_of(&to))?;
             let job = Arc::new(Receiving {
                 id: receives.next.fetch_add(1, Ordering::SeqCst),
                 name: shown,
@@ -391,14 +575,7 @@ mod taking {
             list.push(job.clone());
             drop(list);
             crate::job_list::changed(app);
-            Ok(Sink {
-                app: app.clone(),
-                job,
-                to,
-                file: Some(BufWriter::with_capacity(1 << 20, file)),
-                told: Instant::now(),
-                opened,
-            })
+            Ok(Sink { app: app.clone(), job, to, file: None, ended: false, told: Instant::now(), opened })
         }
 
         /// Its file, whole at `part`, under the name it was written for; or,
@@ -416,11 +593,18 @@ mod taking {
             }
         }
 
-        /// Its job off the list.
-        fn end(&self) {
+        /// Its job off the list; whether it was still there, not canceled
+        /// (`Receives::cancel`).
+        fn end(&self) -> bool {
             let state = self.app.state::<AppState>();
-            state.receives.list.lock().unwrap().retain(|r| r.id != self.job.id);
+            let mut list = state.receives.list.lock().unwrap();
+            let at = list.iter().position(|r| r.id == self.job.id);
+            if let Some(at) = at {
+                list.remove(at);
+            }
+            drop(list);
             crate::job_list::changed(&self.app);
+            at.is_some()
         }
     }
 
@@ -429,7 +613,13 @@ mod taking {
             if self.job.canceled.load(Ordering::SeqCst) {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Canceled."));
             }
-            let Some(file) = self.file.as_mut() else { return Err(std::io::ErrorKind::BrokenPipe.into()) };
+            let file = match &mut self.file {
+                Some(file) => file,
+                None => {
+                    let part = File::options().write(true).open(part_of(&self.to))?;
+                    self.file.insert(BufWriter::with_capacity(1 << 20, part))
+                }
+            };
             file.write_all(bytes)?;
             self.job.got.fetch_add(bytes.len() as u64, Ordering::Relaxed);
             if self.told.elapsed() >= TELL_EVERY {
@@ -439,70 +629,85 @@ mod taking {
             Ok(())
         }
 
-        fn finish(mut self: Box<Self>, result: Result<u64, dragndrop_target::Error>) {
+        fn finish(mut self: Box<Self>, result: Result<u64, Error>) {
             trace(&format!(
                 "{}: {}",
                 self.job.name,
                 result.as_ref().map(|n| format!("{n} bytes read")).unwrap_or_else(|e| e.to_string())
             ));
+            self.ended = true;
             let file = self.file.take();
             let part = part_of(&self.to);
             // Canceled from the jobs, or the fetch let go of (the window
             // closing): not a failure to tell.
             let job = self.job.clone();
-            let canceled =
-                || job.canceled.load(Ordering::SeqCst) || matches!(result, Err(dragndrop_target::Error::Canceled));
+            let canceled = || job.canceled.load(Ordering::SeqCst);
             let whole = match canceled() {
-                true => Err("Canceled.".to_string()),
-                false => result.as_ref().map(|_| ()).map_err(|e| e.to_string()),
+                true => Err(Error::Canceled),
+                false => result,
             }
-            .and_then(|()| {
-                let file = file.ok_or("Not written.")?.into_inner().map_err(|e| e.error().to_string())?;
-                file.sync_all().map_err(|e| e.to_string())?;
-                drop(file);
-                Ok(())
-            })
-            .and_then(|()| self.keep(&part).map_err(|e| e.to_string()));
+            .and_then(|_| {
+                // (None: it came whole with no bytes.)
+                let flushed = file
+                    .map_or(Ok(()), |file| vodscribe_core::db::sync(&file.into_inner().map_err(|e| e.into_error())?));
+                flushed.and_then(|()| self.keep(&part)).map_err(Error::Write)
+            });
             if let Err(why) = whole {
                 // (The file is closed before it goes: Windows keeps an open one.)
                 let _ = std::fs::remove_file(&part);
-                if !canceled() {
+                if !canceled() && !matches!(why, Error::Canceled) {
                     eprintln!("{} wasn't received: {why}", self.job.name);
-                    let why = match &result {
-                        Err(dragndrop_target::Error::Source(_)) => NOT_GIVEN,
-                        Err(dragndrop_target::Error::Write(e)) => unsaved(Some(e)),
-                        _ => unsaved(None),
-                    };
-                    tell_page(&self.app, Received::Failed { name: Some(self.job.name.clone()), why });
+                    let name = Some(self.job.name.clone());
+                    tell_page(&self.app, Received::Failed { name, why: not_received(&why) });
                 }
                 self.end();
                 return;
             }
             // Added off the reading thread (it may be the window's).
-            std::thread::spawn(move || {
-                match crate::vods::add_received(&self.app, &self.to) {
-                    // Off the jobs first, so the page opens it with its job gone.
+            let app = self.app.clone();
+            let adding = std::thread::spawn(move || {
+                let state = self.app.state::<AppState>();
+                let turn = state.receives.adding.lock().unwrap_or_else(|e| e.into_inner());
+                // Off the jobs first: nothing cancels it once it's being
+                // added, and the page opens it with its job gone.
+                if !self.end() {
+                    let _ = std::fs::remove_file(&self.to);
+                    return;
+                }
+                let added = crate::vods::add_received(&self.app, &self.to);
+                drop(turn);
+                match added {
                     Ok(vod) => {
-                        self.end();
                         if !self.opened.swap(true, Ordering::SeqCst) {
                             tell_page(&self.app, Received::Open { vod });
                         }
                     }
                     Err(e) => {
                         eprintln!("{} was received but couldn't be added: {e:#}", self.job.name);
-                        let _ = std::fs::remove_file(&self.to);
-                        self.end();
-                        tell_page(&self.app, Received::Failed { name: Some(self.job.name.clone()), why: UNREADABLE });
+                        let why = if e.is::<vodscribe_core::local::Unreadable>() {
+                            let _ = std::fs::remove_file(&self.to);
+                            UNREADABLE
+                        } else {
+                            NOT_ADDED
+                        };
+                        tell_page(&self.app, Received::Failed { name: Some(self.job.name.clone()), why });
                     }
                 }
             });
+            // A test's app waits for it before it ends.
+            #[cfg(test)]
+            crate::testkit::started(&app, adding);
+            #[cfg(not(test))]
+            drop((app, adding));
         }
     }
 
     impl Drop for Sink {
         /// Never finished (dropped unread): what was written goes.
         fn drop(&mut self) {
-            if self.file.take().is_some() {
+            if !self.ended {
+                // (Closed before it goes: Windows keeps an open one.)
+                drop(self.file.take());
                 let _ = std::fs::remove_file(part_of(&self.to));
                 self.end();
             }
@@ -511,125 +716,4 @@ mod taking {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_media_names_are_received_made_safe() {
-        assert_eq!(file_name("Clip [1].MP4").as_deref(), Some("Clip (1).mp4"));
-        assert_eq!(file_name("a:b.mkv").as_deref(), Some("a b.mkv"));
-        assert_eq!(file_name("notes.txt"), None);
-        assert_eq!(file_name("noext"), None);
-        assert_eq!(file_name(".mp4").as_deref(), Some("Clip.mp4"), "no name but its extension");
-    }
-
-    #[test]
-    fn a_name_taken_finished_or_being_written_gets_a_number() {
-        let dir = std::env::temp_dir().join(format!("vodscribe-receive-names-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(free_name(&dir, "a.mp4"), dir.join("a.mp4"));
-        std::fs::write(dir.join("a.mp4"), b"").unwrap();
-        std::fs::write(dir.join("a (2).mp4.part"), b"").unwrap();
-        assert_eq!(free_name(&dir, "a.mp4"), dir.join("a (3).mp4"));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_crash_s_leftovers_go_and_nothing_else() {
-        let dir = std::env::temp_dir().join(format!("vodscribe-receive-tidy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let stage = dir.join(".dragndrop-12-1");
-        std::fs::create_dir_all(&stage).unwrap();
-        std::fs::write(stage.join("zipped.mp4"), b"saved").unwrap();
-        for file in ["a.mp4", "a (2).mp4.part", "b.mkv.part", ".hidden.mp4", "7.mp4", "video.mp4"] {
-            std::fs::write(dir.join(file), b"").unwrap();
-        }
-        // A folder named as a part file isn't one.
-        std::fs::create_dir_all(dir.join("c.part")).unwrap();
-        let left = || {
-            let mut left: Vec<_> = std::fs::read_dir(&dir)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect();
-            left.sort();
-            left
-        };
-        // The library unread: its files are left.
-        tidy(&dir, &dir.join("incoming"), None);
-        assert_eq!(left(), [".hidden.mp4", "7.mp4", "a.mp4", "c.part", "video.mp4"]);
-        // A file a VOD has stays (moved for it, or where it arrived); one
-        // received whole that none has goes, here or in `incoming`.
-        let waiting = dir.join("incoming");
-        std::fs::create_dir_all(&waiting).unwrap();
-        for file in ["kept.mp4", "left.mp4", "d.mp4.part"] {
-            std::fs::write(waiting.join(file), b"").unwrap();
-        }
-        let kept =
-            [dir.join("7.mp4"), dir.join("a.mp4"), waiting.join("kept.mp4")].map(|p| p.to_string_lossy().into_owned());
-        tidy(&dir, &dir.join("incoming"), Some(&kept));
-        assert_eq!(left(), [".hidden.mp4", "7.mp4", "a.mp4", "c.part", "incoming"]);
-        let waits: Vec<_> = std::fs::read_dir(&waiting).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(waits, ["kept.mp4"]);
-        std::fs::remove_dir_all(&dir).unwrap();
-        tidy(&dir, &dir.join("incoming"), Some(&kept));
-    }
-
-    /// Two files received at once, named "1.mp4" and "2.mp4", "2.mp4" added
-    /// first as VOD 1 (moved to `received/1.mp4`, `vods::add_local`), then
-    /// "1.mp4" made whole: each VOD keeps its own file.
-    #[test]
-    fn a_file_received_named_as_a_vod_s_takes_no_other_s_place() {
-        let received = std::env::temp_dir().join(format!("vodscribe-receive-ids-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&received);
-        let dir = received.join("incoming");
-        std::fs::create_dir_all(&dir).unwrap();
-        let (one, two) = (free_name(&dir, "1.mp4"), free_name(&dir, "2.mp4"));
-        for (file, bytes) in [(&one, "one"), (&two, "two")] {
-            std::fs::write(part_of(file), bytes).unwrap();
-        }
-        rename_new(&part_of(&two), &two).unwrap();
-        rename_new(&two, &received.join("1.mp4")).unwrap();
-        rename_new(&part_of(&one), &one).unwrap();
-        rename_new(&one, &received.join("2.mp4")).unwrap();
-        let read = |name: &str| std::fs::read_to_string(received.join(name)).unwrap();
-        assert_eq!((read("1.mp4"), read("2.mp4")), ("two".into(), "one".into()), "a file lost");
-        // Nor is one put over another file, wherever it is.
-        std::fs::write(dir.join("3.mp4"), "three").unwrap();
-        let refused = rename_new(&dir.join("3.mp4"), &received.join("1.mp4")).unwrap_err();
-        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(
-            (read("1.mp4"), std::fs::read_to_string(dir.join("3.mp4")).unwrap()),
-            ("two".into(), "three".into())
-        );
-        std::fs::remove_dir_all(&received).unwrap();
-    }
-
-    #[test]
-    fn how_far_is_known_only_with_a_size() {
-        assert_eq!(along(5, Some(10)), Some(0.5));
-        assert_eq!(along(12, Some(10)), Some(1.0));
-        assert_eq!(along(5, None), None);
-        assert_eq!(along(0, Some(0)), None);
-    }
-
-    #[test]
-    fn a_cancel_takes_only_its_own_off_the_list_at_once() {
-        let receives = Receives::new();
-        for (id, name) in [(1, "a.mp4"), (2, "b.mp4")] {
-            receives.list.lock().unwrap().push(Arc::new(Receiving {
-                id,
-                name: name.into(),
-                size: Some(4),
-                got: AtomicU64::new(2),
-                canceled: AtomicBool::new(false),
-            }));
-        }
-        let second = receives.list.lock().unwrap()[1].clone();
-        assert!(receives.cancel(2));
-        assert!(second.canceled.load(Ordering::SeqCst), "its sink sees it's canceled");
-        assert!(!receives.list.lock().unwrap()[0].canceled.load(Ordering::SeqCst));
-        assert_eq!(receives.listed(), [(1, "a.mp4".to_string(), Some(0.5))], "off the list at once");
-        assert!(!receives.cancel(2));
-    }
-}
+mod tests;

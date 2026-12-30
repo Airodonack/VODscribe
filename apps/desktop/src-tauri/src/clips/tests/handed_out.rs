@@ -2,8 +2,7 @@
 //! second name could be made for it (a disk that takes no hard links, such
 //! as exFAT, on a drag; a names folder that can't be made, on Show in
 //! folder), the clip's own file is what went, and deleting the clip deleted
-//! it from under the app whose project used it (clips pilot plan,
-//! disagreement 4).
+//! it from under the app whose project used it.
 //!
 //! Sources, each test citing the one it states:
 //! - `Db::hand_out_clip`: "it's someone else's now, so it stays when the clip goes";
@@ -11,31 +10,18 @@
 //! - `handed_out`: "The clip's own file if none can be made";
 //! - `show_clip`: "from there it's the user's to take".
 //!
-//! Each make of a clip (or render of an edit) writes a file of its own
-//! (`Paths::clip_make`; owner, 2026-11-07, plans/clips-pilot.md "Decided"
-//! 4b): one made again at the path another app was given wrote over it.
+//! Decided: each make of a clip (or render of an edit) writes a file of its
+//! own (`Paths::clip_make`), as one made again at the path another app was
+//! given wrote over it.
 
 use super::*;
 
 use serde_json::json;
 use vodscribe_core::settings::ClipCodec;
 
-use vodscribe_core::testkit::Media;
+use vodscribe_core::testkit::{Media, PowerCut, Stalled, Theirs};
 
 use crate::testkit::{TestApp, at};
-
-/// Clip `clip` dragged out of the window and let go on an editor that takes
-/// the file itself (`drag_clip`, through the kit's drag): the file it was given.
-fn dragged_out(app: &TestApp, clip: &Clip) -> PathBuf {
-    use crate::testkit::{LetGo, Receiver};
-    app.drag_out(&[clip.id]).unwrap();
-    let drag = app.drags().last();
-    drag.let_go(LetGo::On(Receiver::taking_files("Kdenlive")));
-    app.drag_ended();
-    let given = drag.given();
-    assert_eq!(given.len(), 1, "clip {} not handed out", clip.id);
-    given[0].clone()
-}
 
 fn file_of(clip: &Clip) -> PathBuf {
     PathBuf::from(clip.file_path.clone().expect("a made clip's file"))
@@ -67,15 +53,18 @@ fn as_given(path: &Path) -> (Vec<u8>, Option<u64>) {
     (std::fs::read(path).unwrap_or_default(), inode)
 }
 
-/// Edit `edit`'s video once it's rendered anew (another file than `before`).
+/// Edit `edit`'s video, another file than `before`, once the queue is done
+/// with its render: the edit is ready before `before` is let go of
+/// (`let_go_make`), so a look then would find that still there, whether it's
+/// to go or to stay.
 fn rendered(app: &TestApp, edit: i64, before: Option<&Path>) -> PathBuf {
-    let ready = || {
-        let now = crate::edits::made_now(app.handle());
-        let edit = app.db().edit(edit, now).unwrap().filter(|e| e.status == ClipStatus::Ready)?;
-        edit.file_path.map(PathBuf::from).filter(|f| Some(f.as_path()) != before && f.is_file())
-    };
-    vodscribe_core::testkit::eventually("the edit rendered", || ready().is_some());
-    ready().unwrap()
+    app.made(edit);
+    let now = crate::edits::made_now(app.handle());
+    let edit = app.db().edit(edit, now).unwrap().expect("the edit");
+    assert_eq!((edit.status, edit.error.as_deref()), (ClipStatus::Ready, None));
+    let video = PathBuf::from(edit.file_path.expect("its video"));
+    assert!(video.is_file() && Some(video.as_path()) != before, "not rendered anew: {}", video.display());
+    video
 }
 
 /// An edit of `vod`'s first 30 s, rendered, and its video shown where no
@@ -102,11 +91,31 @@ fn a_clip_dragged_out_where_the_disk_takes_no_links_keeps_that_file_when_deleted
     app.takes_no_hard_links();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
-    let given = dragged_out(&app, &clip);
+    let given = app.dragged_out(&clip);
     assert_eq!(given, file_of(&clip), "a drag here hands out the clip's own file");
     app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
     assert!(app.clip(clip.id).is_none());
     assert!(given.is_file(), "the file another app took was deleted with its clip");
+}
+
+/// As above, then the delete undone: the clip comes back under its own id
+/// and is made again as a file of its own, never written over the one the
+/// other app took (`Paths::clip_make`: "every make writes a file of its
+/// own, so none rewrites the one before, which another app may have been
+/// given").
+#[test]
+fn a_clip_deleted_and_undone_is_made_again_beside_the_file_another_app_took() {
+    let app = TestApp::new();
+    app.takes_no_hard_links();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let given = app.dragged_out(&clip);
+    let was = as_given(&given);
+    app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
+    app.invoke("undo", json!({ "view": { "kind": "vod", "id": vod.id } })).unwrap();
+    let back = app.made(clip.id);
+    assert_ne!(file_of(&back), given, "made again at the path another app took");
+    assert!(as_given(&given) == was, "the file another app took was written over");
 }
 
 /// The same drag where the disk takes links hands out a name of its own,
@@ -116,7 +125,7 @@ fn a_clip_dragged_out_where_the_disk_takes_links_keeps_only_its_name() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
-    let given = dragged_out(&app, &clip);
+    let given = app.dragged_out(&clip);
     assert!(given.starts_with(app.paths().clip_names(clip.id)), "handed out as {given:?}");
     app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
     assert!(given.is_file(), "the name another app took");
@@ -140,6 +149,26 @@ fn a_clip_shown_where_no_name_can_be_made_keeps_that_file_when_deleted() {
     assert!(shown.is_file(), "the file shown was deleted with its clip");
 }
 
+/// Show in folder where the clip's names' folder is a link to a folder of
+/// the user's (a library from elsewhere may hold one) writes nothing there
+/// and shows the clip's own file: names are "beside the clip's own file"
+/// (`handed_out`), and a link "would lead out of the clips folder"
+/// (`delete_names`).
+#[cfg(unix)]
+#[test]
+fn a_clip_handed_out_writes_nothing_through_a_link() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let outside = vodscribe_core::testkit::TempDir::new("names-outside");
+    std::os::unix::fs::symlink(&*outside, app.paths().clip_names(clip.id)).unwrap();
+    app.invoke("show_clip", json!({ "id": clip.id })).unwrap();
+    let written: Vec<_> = std::fs::read_dir(&*outside).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(written.is_empty(), "written outside the library: {written:?}");
+    let shown = app.desktop().shown().pop().expect("shown in the file manager");
+    assert_eq!(shown, file_of(&clip), "no name could be made");
+}
+
 /// Show in folder on a disk that takes no hard links shows a copy under the
 /// clip's name ("a copy where it doesn't"), which stays; the clip's own file
 /// goes with it (`handed_out`).
@@ -158,6 +187,32 @@ fn a_clip_shown_where_the_disk_takes_no_links_is_a_copy_that_stays() {
     assert!(!file_of(&clip).exists(), "the clip's own file stayed");
 }
 
+/// A copy written for Show in folder is a file of its own: a link where it's
+/// written first (a library brought from elsewhere can hold one) is taken
+/// away, never written through (core fresh.rs, `copy`: "never through a
+/// link there").
+#[test]
+fn a_link_where_a_clip_s_copy_is_written_is_not_written_through() {
+    let app = TestApp::new();
+    app.takes_no_hard_links();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let show = || {
+        app.invoke("show_clip", json!({ "id": clip.id })).unwrap();
+        app.desktop().shown().pop().expect("shown in the file manager")
+    };
+    let copy = show();
+    std::fs::remove_file(&copy).unwrap();
+    let theirs = Theirs::new();
+    let part = copy.with_file_name(format!(".{}.part", copy.file_name().unwrap().to_string_lossy()));
+    if !theirs.linked_at(&part) {
+        return;
+    }
+    assert_eq!(show(), copy, "shown by the same name again");
+    theirs.untouched();
+    assert_eq!(Media::read(&copy), Media::read(&file_of(&clip)), "a copy of the clip");
+}
+
 /// A stretch dragged straight out of the window is a clip made only for the
 /// drag, forgotten at the next start (`tidy_at_start`): its own file,
 /// handed out where the disk takes no links, stays.
@@ -168,7 +223,7 @@ fn a_clip_made_only_for_a_drag_keeps_the_file_it_handed_out_at_the_next_start() 
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.run(crate::clips::add_clip(app.handle().clone(), vod.id, at("0:10"), at("0:20"), Some(false)));
     let clip = app.made(clip.unwrap().id);
-    let given = dragged_out(&app, &clip);
+    let given = app.dragged_out(&clip);
     let app = TestApp::on(app.quit());
     assert!(app.clip(clip.id).is_none(), "forgotten at the start");
     assert!(given.is_file(), "the file another app took was deleted at the next start");
@@ -183,7 +238,7 @@ fn clips_deleted_together_keep_the_file_another_app_was_given() {
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let a = app.make_clip(vod.id, "0:10", "0:20");
     let b = app.make_clip(vod.id, "0:30", "0:40");
-    let given = dragged_out(&app, &a);
+    let given = app.dragged_out(&a);
     app.invoke("delete_clips", json!({ "ids": [a.id, b.id] })).unwrap();
     assert!(app.clips(vod.id).is_empty());
     assert!(given.is_file(), "the file another app took was deleted with its clip");
@@ -198,7 +253,7 @@ fn a_vod_removed_keeps_the_clip_file_another_app_was_given() {
     app.takes_no_hard_links();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
-    let given = dragged_out(&app, &clip);
+    let given = app.dragged_out(&clip);
     app.invoke("delete_vod", json!({ "id": vod.id, "anyway": true })).unwrap();
     assert!(app.clip(clip.id).is_none(), "its clip is still there");
     assert!(given.is_file(), "the file another app took was deleted with its VOD");
@@ -215,7 +270,7 @@ fn a_clip_made_again_in_another_format_keeps_the_file_another_app_was_given() {
     app.takes_no_hard_links();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
-    let given = dragged_out(&app, &clip);
+    let given = app.dragged_out(&clip);
     let mut settings = vodscribe_core::settings::Settings::load(&app.paths().settings());
     settings.clip_codec = Some(ClipCodec::Prores);
     settings.normalized().save(&app.paths().settings()).unwrap();
@@ -241,7 +296,7 @@ fn a_file_another_app_was_given_is_never_left_to_delete_later() {
     app.takes_no_hard_links();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
-    let given = dragged_out(&app, &clip);
+    let given = app.dragged_out(&clip);
     // A folder that can't be written to holds its files, as Windows holds one open.
     let clips = app.paths().clips();
     let mode = |m| std::fs::set_permissions(&clips, std::fs::Permissions::from_mode(m)).unwrap();
@@ -275,17 +330,57 @@ fn an_edit_shown_where_no_name_can_be_made_keeps_that_video_when_deleted() {
     assert!(shown.is_file(), "the video shown was deleted with its edit");
 }
 
+/// A clip whose file is still in 0.7.1's clip folder and went itself to
+/// another app (its Videos folder and the library on two disks: no hard link
+/// can be made) is the app's own again once it's made in the library: the new
+/// file goes with the clip, and the old one stays (`record_made`: "and as the
+/// app's own, whatever became of the one before"; `own_file`: "not one read
+/// from 0.7.1's clip folder, which stays there"). At `record_made`, below the
+/// cut: a library as 0.7.1 left it can't be made at the command seam yet.
+#[test]
+fn a_clip_made_again_from_0_7_1_s_folder_is_the_app_s_own_though_the_old_file_was_given() {
+    let root = vodscribe_core::testkit::TempDir::new("old-given");
+    let videos = root.join("Videos/VODscribe");
+    let paths = vodscribe_core::Paths::new(root.join("lib")).with_old_clips(&videos);
+    paths.ensure().unwrap();
+    let old = videos.join("A talk.mp4");
+    std::fs::create_dir_all(&videos).unwrap();
+    std::fs::write(&old, b"0.7.1's").unwrap();
+    let db = Db::open_in(&paths).unwrap();
+    let vod = vodscribe_core::testkit::library::add_site_vod(&db, "youtube", "x", "t", 60.0).id;
+    let id = db.add_clip(vod, 10.0, 20.0, "A talk", true).unwrap().id;
+    let sql = format!("UPDATE renders SET status = 'ready', file_path = ?1 WHERE clip_id = {id}");
+    vodscribe_core::testkit::library::beside(&paths.db()).execute(&sql, [old.to_string_lossy()]).unwrap();
+    let file = || PathBuf::from(db.clip(id).unwrap().unwrap().file_path.expect("its file"));
+    assert_eq!(file(), old, "not read from 0.7.1's folder");
+    // As a drag notes it where no name could be made.
+    hand_out(&db, &paths, id, &old).unwrap();
+    let new = db.next_clip_file(id, "mp4").unwrap();
+    std::fs::create_dir_all(paths.clips()).unwrap();
+    std::fs::write(&new, b"made again").unwrap();
+    let made_of = db.made_of_now(id).unwrap();
+    let recorded = record_made(&db, id, &new, &made_of, None, |db, path| {
+        db.set_clip_file(id, 10.0, 20.0, ClipStatus::Ready, Some(path), None)
+    });
+    assert!(recorded.unwrap());
+    assert_eq!(file(), new);
+    let goes = file_to_let_go(&db, id, Some(new.to_string_lossy().into_owned())).unwrap();
+    let_go_files(&paths, id, goes.as_deref(), db.clip_handed_out(id).unwrap());
+    assert!(!new.exists(), "the new file is taken for the one given away: it stayed");
+    assert!(old.is_file(), "the file another app has went");
+}
+
 /// A clip made again in the format it was (resized) is a new file: the one
 /// another app was given stays as it was, the same file byte for byte, and
-/// the clip plays its new one (`cut`, `Db::next_clip_file`; plans/clips-pilot.md
-/// "Decided" 4b).
+/// the clip plays its new one (`cut`, `Db::next_clip_file`; every make writes
+/// a file of its own, as above).
 #[test]
 fn a_clip_made_again_in_the_same_format_keeps_the_file_another_app_was_given() {
     let app = TestApp::new();
     app.takes_no_hard_links();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
-    let given = dragged_out(&app, &clip);
+    let given = app.dragged_out(&clip);
     let before = as_given(&given);
     let again = resized(&app, &clip, "0:30", "0:35");
     assert_eq!(as_given(&given), before, "the file another app took was written over");
@@ -302,15 +397,15 @@ fn a_clip_made_again_in_the_same_format_keeps_the_file_another_app_was_given() {
 
 /// Made again as a MOV and then as an MP4 again, the clip never comes back
 /// to the path another app was given: that file stays as it was through both,
-/// and after the clip is deleted (the review's R2: the second remake wrote
-/// over it and the delete took it).
+/// and after the clip is deleted (the second remake once wrote over it and
+/// the delete took it).
 #[test]
 fn a_clip_made_again_as_a_mov_and_back_keeps_the_file_another_app_was_given() {
     let app = TestApp::new();
     app.takes_no_hard_links();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
-    let given = dragged_out(&app, &clip);
+    let given = app.dragged_out(&clip);
     let before = as_given(&given);
     codec(&app, ClipCodec::Prores);
     let mov = resized(&app, &clip, "0:10", "0:20");
@@ -325,8 +420,7 @@ fn a_clip_made_again_as_a_mov_and_back_keeps_the_file_another_app_was_given() {
 
 /// An edit rendered again as it was is a new video: the one another app was
 /// given stays as it was, and the edit plays its new one (render_edit,
-/// `Db::next_clip_file`; plans/clips-pilot.md "Decided" 4b: "Edits' renders
-/// the same").
+/// `Db::next_clip_file`; decided: an edit's renders are as a clip's makes).
 #[test]
 fn an_edit_rendered_again_in_the_same_format_keeps_the_video_another_app_was_given() {
     let app = TestApp::new();
@@ -342,7 +436,7 @@ fn an_edit_rendered_again_in_the_same_format_keeps_the_video_another_app_was_giv
 }
 
 /// An edit rendered as a MOV and then as an MP4 again never comes back to
-/// the path another app was given (the review's R2, for an edit).
+/// the path another app was given.
 #[test]
 fn an_edit_rendered_as_a_mov_and_back_keeps_the_video_another_app_was_given() {
     let app = TestApp::new();
@@ -364,8 +458,8 @@ fn an_edit_rendered_as_a_mov_and_back_keeps_the_video_another_app_was_given() {
 
 /// An edit deleted as its render in another format ends: the delete keeps
 /// the video another app was given, and the render, finding the edit gone,
-/// leaves it too (the review's R1). The render is held at a `Gate` and
-/// `delete_edit`'s steps before it stops the render run while it's held.
+/// leaves it too. The render is held at a `Gate` and `delete_edit`'s steps
+/// before it stops the render run while it's held.
 #[test]
 fn an_edit_deleted_as_its_render_ends_keeps_the_video_another_app_was_given() {
     let app = TestApp::new();
@@ -386,9 +480,8 @@ fn an_edit_deleted_as_its_render_ends_keeps_the_video_another_app_was_given() {
 
 /// A clip made again while a drag of its own file is under way: once the
 /// drop is over, only the file the drag gave is another app's; the clip's
-/// new one is the app's, and goes with it (the review's R3: the file the drag
-/// gave is noted as it's given, `hand_out_made`, and the remake takes the
-/// clip back, `cut`).
+/// new one is the app's, and goes with it (the file the drag gave is noted as
+/// it's given, `hand_out_made`, and the remake takes the clip back, `cut`).
 #[test]
 fn a_clip_made_again_during_its_drag_lets_its_new_file_go_with_it() {
     let app = TestApp::new();
@@ -409,14 +502,14 @@ fn a_clip_made_again_during_its_drag_lets_its_new_file_go_with_it() {
 /// A clip whose own file went, shown in its folder later (a copy under its
 /// name, `hand_out_clip`), still keeps that file: the name handed out after
 /// doesn't take back the file before it (`Db::hand_out_clip`'s
-/// `max(handed_out, 1)`; the review's R5a).
+/// `max(handed_out, 1)`).
 #[test]
 fn a_name_handed_out_after_the_clip_s_own_file_keeps_that_file() {
     let app = TestApp::new();
     app.takes_no_hard_links();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
-    let given = dragged_out(&app, &clip);
+    let given = app.dragged_out(&clip);
     app.invoke("show_clip", json!({ "id": clip.id })).unwrap();
     let shown = app.desktop().shown().pop().unwrap();
     assert!(shown.starts_with(app.paths().clip_names(clip.id)), "a copy: {shown:?}");
@@ -455,9 +548,13 @@ fn files_in(dir: &Path) -> Vec<String> {
 
 /// A make the library didn't record (the clip was resized as its ffmpeg
 /// ended, so it's made again) is nobody's: it goes, and doesn't stay in the
-/// clips folder once the clip is deleted (`cut`; the re-review's RR1). The
-/// window, ffmpeg done and the library not yet taken, is held open by
-/// holding the library as ffmpeg ends.
+/// clips folder once the clip is deleted (`cut`). The window, ffmpeg done
+/// and the library not yet taken, is held open by holding the library as
+/// ffmpeg ends. `set_clip_range`'s stop lands on that make, whose cut queues
+/// the clip again; the remake begins before the command's own queue, so the
+/// clip is both being made and waiting, and its delete takes it out of the
+/// queue but leaves the remake to end (CI run 43055187212, where this order
+/// came by chance).
 #[test]
 fn a_make_the_library_did_not_record_goes() {
     use vodscribe_core::testkit::{Gate, eventually};
@@ -469,19 +566,22 @@ fn a_make_the_library_did_not_record_goes() {
     app.invoke("set_clip_range", json!({ "id": clip.id, "start": at("0:30"), "end": at("0:35") })).unwrap();
     held.reached();
     let second = app.paths().clip_make(clip.id, 2, "mp4");
+    let next = Gate::new();
     {
         let db = app.db();
         held.open();
         eventually("the make's file written", || second.is_file());
-        // `set_clip_range` in the library as ffmpeg ended (its stop and
-        // queue come after the lock, below).
+        // `set_clip_range` as ffmpeg ended: the range in the library, and
+        // its stop while the cut waits for the library.
         db.set_clip_range(clip.id, at("0:40"), at("0:45")).unwrap();
+        app.ffmpeg.holds_at(0.5, &next);
+        app.state().clips.stop(clip.id);
     }
-    let next = Gate::new();
-    app.ffmpeg.holds_at(0.5, &next);
-    app.state().clips.stop(clip.id);
-    app.state().clips.queue(clip.id);
+    // The cut, queuing the clip again, has ended, and the remake has begun
+    // (its file, the next unrecorded make, is the same path) ...
     next.reached();
+    // ... before the command's queue.
+    app.state().clips.queue_once(&app.db(), clip.id);
     app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
     next.open();
     eventually("the clips' queue idle", || {
@@ -492,10 +592,82 @@ fn a_make_the_library_did_not_record_goes() {
     assert!(!second.exists(), "a make never recorded, nobody's, stays after its clip is deleted: {left:?}");
 }
 
+/// A clip deleted as its make ends, its encode over and the library not yet
+/// told, leaves no file: that make is nobody's (`cut`: "Deleted while it was
+/// being cut, or moved as ffmpeg ended (it's queued again): this make is
+/// nobody's, and none will record it."). The delete's stop comes too late to
+/// stop ffmpeg, so it's the cut's end that finds the clip gone.
+#[test]
+fn a_clip_deleted_as_its_make_ends_leaves_no_file() {
+    use vodscribe_core::testkit::{Gate, eventually};
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let ended = Gate::new();
+    app.holds_cut_ends(&ended);
+    let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap();
+    ended.reached();
+    let made = app.paths().clip_make(clip.id, 1, "mp4");
+    assert!(made.is_file(), "its encode over");
+    app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
+    ended.open();
+    eventually("the clips' queue idle", || app.state().clips.listed() == (None, Vec::new()));
+    let left = files_in(&app.paths().clips());
+    assert!(!made.exists(), "the make of a clip deleted as it ended stays: {left:?}");
+}
+
+/// Clip `clip`, whose own file `given` another app took, made again by
+/// `remake`, then deleted as that make ends and the delete undone before the
+/// make is recorded: the make is recorded for the clip brought back (it's
+/// of what that clip is), and the file the other app took stays
+/// (`Db::hand_out_clip`: "it's someone else's now, so it stays when the clip
+/// goes"). The make let go of the file the clip had as it began, which the
+/// clip brought back never had.
+fn deleted_as_its_remake_ends_and_undone(app: &TestApp, vod: i64, clip: i64, given: &Path, remake: impl Fn()) {
+    use vodscribe_core::testkit::Gate;
+    let ended = Gate::new();
+    app.holds_cut_ends(&ended);
+    remake();
+    ended.reached();
+    app.invoke("delete_clip", json!({ "id": clip })).unwrap();
+    app.invoke("undo", json!({ "view": { "kind": "vod", "id": vod } })).unwrap();
+    ended.open();
+    app.made(clip);
+    assert!(given.is_file(), "the file another app took was deleted");
+}
+
+/// As above, for a clip cut (one piece as it came: `clips::cut`).
+#[test]
+fn a_clip_deleted_as_its_cut_ends_and_undone_keeps_the_file_another_app_took() {
+    let app = TestApp::new();
+    app.takes_no_hard_links();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let given = app.dragged_out(&clip);
+    deleted_as_its_remake_ends_and_undone(&app, vod.id, clip.id, &given, || {
+        app.invoke("set_clip_range", json!({ "id": clip.id, "start": at("0:10"), "end": at("0:25") })).unwrap();
+    });
+}
+
+/// As above, for a clip rendered (a stretch taken out in the editor:
+/// `edits::render_edit`).
+#[test]
+fn a_clip_deleted_as_its_render_ends_and_undone_keeps_the_file_another_app_took() {
+    let app = TestApp::new();
+    app.takes_no_hard_links();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    app.invoke("remove_stretch", json!({ "id": clip.id, "from": 2.0, "to": 3.0 })).unwrap();
+    let clip = app.made(clip.id);
+    let given = app.dragged_out(&clip);
+    deleted_as_its_remake_ends_and_undone(&app, vod.id, clip.id, &given, || {
+        app.invoke("remove_stretch", json!({ "id": clip.id, "from": 5.0, "to": 6.0 })).unwrap();
+    });
+}
+
 /// On a disk without hard links a drag hands out the clip's own file as the
 /// app it's let go on asks; a remake that ends before the drop is over
 /// keeps that file, as it's noted handed out when it's given, not at the
-/// drop (`hand_out_made`; the re-review's RR2).
+/// drop (`hand_out_made`).
 #[test]
 fn a_clip_made_again_before_the_drop_keeps_the_own_file_the_drag_gave() {
     let app = TestApp::new();
@@ -514,8 +686,28 @@ fn a_clip_made_again_before_the_drop_keeps_the_own_file_the_drag_gave() {
     assert_eq!(as_given(&given), before, "the file the drag handed out was deleted with its clip");
 }
 
+/// Noting that waits for no other connection's write: the drag asks on the
+/// window's thread. The clip counts as still being made till it can be noted
+/// (`hand_out_made`: "it isn't handed out yet either").
+#[test]
+fn a_clips_own_file_isnt_waited_for_by_a_drag_while_the_library_is_written_to() {
+    let app = TestApp::new();
+    app.takes_no_hard_links();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let drag = DragOut::new(app.handle().clone(), vec![(clip.id, "Day 3.mp4".into())]);
+    let stalled = Stalled::at(&app.paths());
+    assert!(matches!(drag.files()[..], [Made::Making]), "handed out unnoted");
+    let waited = stalled.waited_in_all();
+    assert!(waited < Duration::from_secs(1), "the window stood still for {waited:?}");
+    drop(stalled);
+    let Some(Made::Ready(given)) = drag.files().pop() else { panic!("not handed out") };
+    assert_eq!(given, file_of(&clip));
+    assert!(app.db().clip_file_handed_out(clip.id).unwrap(), "not noted");
+}
+
 /// The same where the disk takes links: the drag hands out a name, which a
-/// remake never touches (the re-review's RR2b).
+/// remake never touches.
 #[test]
 fn a_clip_made_again_before_the_drop_keeps_the_name_the_drag_gave() {
     let app = TestApp::new();
@@ -563,8 +755,7 @@ fn left_in_clips(app: &TestApp) -> Vec<PathBuf> {
 /// A clip copied out to an app that takes copies, then made again and
 /// deleted, leaves nothing in the library: the name its copy was written
 /// from was never another app's, so it goes with the make it held (`cut`;
-/// `delete_clip`: "its file unless that was dragged out"; the 0.7.3 races
-/// review, finding 2).
+/// `delete_clip`: "its file unless that was dragged out").
 #[test]
 fn a_clip_copied_out_then_made_again_and_deleted_leaves_nothing() {
     let app = TestApp::new();
@@ -594,14 +785,14 @@ fn a_clip_copied_out_then_changed_in_the_editor_and_deleted_leaves_nothing() {
 }
 
 /// A name another app took stays through a remake and the clip's delete,
-/// though the make it held is gone (plans/clips-pilot.md "Decided" 4b: "the
-/// one before goes as now unless it was handed out, then it stays").
+/// though the make it held is gone (decided: the make before goes, unless it
+/// was handed out; then it stays).
 #[test]
 fn a_name_another_app_took_stays_when_its_clip_is_made_again_and_deleted() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
-    let given = dragged_out(&app, &clip);
+    let given = app.dragged_out(&clip);
     let before = as_given(&given);
     resized(&app, &clip, "0:30", "0:35");
     assert_eq!(as_given(&given), before, "the name another app took went with the remake");
@@ -636,4 +827,97 @@ fn an_edit_rendered_again_during_its_drag_keeps_the_name_the_drag_gave() {
     assert_eq!(drag.given(), std::slice::from_ref(&name));
     app.invoke("delete_edit", json!({ "id": edit })).unwrap();
     assert_eq!(as_given(&name), before, "the name another app took went with its edit");
+}
+
+/// The same where no name could be made for it: the drag gives the edit's own
+/// video, which a render before the drop leaves for the app that takes it. The
+/// new one is nobody else's, and goes with the edit: noted at the drop as gone
+/// itself, it stayed in the clips folder for good (`edits::drag_edit`).
+#[test]
+fn an_edit_rendered_again_during_a_drag_of_its_own_video_lets_the_new_one_go_with_it() {
+    use crate::testkit::{LetGo, Receiver};
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    let video = rendered(&app, edit, None);
+    std::fs::write(app.paths().clip_names(edit), b"not a folder").unwrap();
+    app.invoke("drag_edit", json!({ "id": edit, "drag": 1 })).unwrap();
+    let drag = app.drags().last();
+    let before = as_given(&video);
+    app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+    let new = rendered(&app, edit, Some(&video));
+    assert_eq!(as_given(&video), before, "the video the drag gave went with the render");
+    drag.let_go(LetGo::On(Receiver::taking_files("Kdenlive")));
+    app.drag_ended();
+    assert_eq!(drag.given(), std::slice::from_ref(&video), "its own video");
+    app.invoke("delete_edit", json!({ "id": edit })).unwrap();
+    assert_eq!(as_given(&video), before, "the video another app took went with its edit");
+    assert!(!new.exists(), "the edit's new video, nobody else's, stayed as if another app had it");
+}
+
+/// A file another app was given, by a drag or from Show in folder, stays when
+/// its clip or edit is deleted after a power cut that came just after: that it
+/// went is on the disk by then (clips.rs `keep_note`).
+#[test]
+fn a_file_given_to_another_app_stays_with_its_clip_deleted_after_a_power_cut() {
+    for how in ["a clip dragged", "a clip shown", "an edit shown"] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+        app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+        rendered(&app, edit, None);
+        let clip = app.make_clip(vod.id, "0:10", "0:20");
+        let cut = PowerCut::coming(&app.paths());
+        let shown = |command: &str, id: i64| {
+            app.invoke(command, json!({ "id": id })).unwrap();
+            app.desktop().shown().last().cloned().expect("nothing shown")
+        };
+        let (given, delete, id) = match how {
+            "a clip dragged" => (app.dragged_out(&clip), "delete_clip", clip.id),
+            "a clip shown" => (shown("show_clip", clip.id), "delete_clip", clip.id),
+            _ => (shown("show_edit", edit), "delete_edit", edit),
+        };
+        app.threads_done();
+        let folder = app.kill();
+        cut.strikes();
+        let next = TestApp::on(folder);
+        next.invoke(delete, json!({ "id": id })).unwrap();
+        assert!(given.is_file(), "{how}: the file another app has went");
+    }
+}
+
+/// A file another app was given as the library refused to note so (its disk
+/// full) stays when its clip or edit is deleted later: it's noted once the
+/// library takes that (clips.rs `note_given`: "never noted, the file would be
+/// deleted with its clip, from under the project that uses it").
+#[test]
+fn a_file_given_as_the_library_refused_to_note_it_stays_with_its_clip_deleted_later() {
+    use vodscribe_core::testkit::{eventually, library};
+    for how in ["a clip dragged", "a clip dragged on a disk without hard links", "an edit shown"] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+        app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+        rendered(&app, edit, None);
+        let clip = app.make_clip(vod.id, "0:10", "0:20");
+        if how.ends_with("hard links") {
+            app.takes_no_hard_links();
+        }
+        let refusing = library::refuses(&app.paths().db(), "UPDATE OF handed_out ON renders");
+        let (given, delete, id) = if how == "an edit shown" {
+            app.invoke("show_edit", json!({ "id": edit })).unwrap();
+            (app.desktop().shown().pop().expect("nothing shown"), "delete_edit", edit)
+        } else {
+            (app.dragged_out(&clip), "delete_clip", clip.id)
+        };
+        assert!(refusing.tried(), "{how}: not noted at all");
+        refusing.takes();
+        let noted = || app.db().clip_handed_out(id).unwrap();
+        eventually("it's noted", noted);
+        // (Each note of it: a drag's is noted as given, and as taken.)
+        app.threads_done();
+        app.invoke(delete, json!({ "id": id })).unwrap();
+        assert!(given.is_file(), "{how}: the file another app has went");
+    }
 }

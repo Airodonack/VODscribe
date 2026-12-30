@@ -7,11 +7,11 @@
 </script>
 
 <script lang="ts">
-  import { openUrl } from "@tauri-apps/plugin-opener";
   import { untrack } from "svelte";
   import { api, type AuthorSuggestion, type SearchQuery, type Vod } from "./api";
   import Icon from "./Icon.svelte";
   import { SUPPORT } from "./links";
+  import { openLink } from "./openLink";
   import Popover from "./Popover.svelte";
   import {
     DEFAULT_WITHIN,
@@ -20,6 +20,7 @@
     namesTyped,
     splitLength,
     UNITS,
+    unquoted,
     withName,
     type Unit,
   } from "./queryChips";
@@ -111,7 +112,7 @@
       api.authorSuggestions(prefix, vodId).then(
         (s) => {
           if (mine !== asked) return;
-          const done = namesTyped(from).done.map((n) => n.replaceAll('"', "").toLowerCase());
+          const done = namesTyped(from).done.map((n) => unquoted(n).toLowerCase());
           suggestions = s.filter((n) => !done.includes(n.name.toLowerCase()));
         },
         () => mine === asked && (suggestions = []),
@@ -127,6 +128,21 @@
   function choose(name: string) {
     from = withName(from, name);
     naming = false;
+  }
+  // The keys on them, from the box: ↑ and ↓ go through them, Enter takes the one they're on.
+  let at = $state(-1);
+  $effect(() => {
+    void suggestions;
+    void naming;
+    at = -1;
+  });
+  function onNameKey(e: KeyboardEvent) {
+    if (!naming || !suggestions.length) return;
+    if (e.key === "ArrowDown") at = (at + 1) % suggestions.length;
+    else if (e.key === "ArrowUp") at = (at < 1 ? suggestions.length : at) - 1;
+    else if (e.key === "Enter" && at >= 0) choose(suggestions[at].name);
+    else return;
+    e.preventDefault();
   }
 </script>
 
@@ -199,7 +215,8 @@
           aria-label="Within"
           value={shownLength.n}
           disabled={typed?.within != null}
-          oninput={(e) => setLength(e.currentTarget.valueAsNumber, unit)}
+          oninput={(e) => setLength(e.currentTarget.valueAsNumber, shownLength.unit)}
+          onblur={(e) => (e.currentTarget.value = String(shownLength.n))}
         />
         <div class="segmented" role="radiogroup" aria-label="Unit">
           {#each [["s", "s"], ["m", "min"], ["h", "h"]] as const as [u, name] (u)}
@@ -221,7 +238,11 @@
     <div class="section" role="group" aria-label="From whom">
       <input
         type="text"
+        role="combobox"
         aria-label="From whom"
+        aria-expanded={naming && suggestions.length > 0}
+        aria-controls="from-names"
+        aria-activedescendant={at < 0 ? undefined : `from-name-${at}`}
         placeholder="Anyone (names separated by commas)"
         autocomplete="off"
         spellcheck="false"
@@ -233,13 +254,18 @@
           from = e.currentTarget.value;
           naming = true;
         }}
+        onkeydown={onNameKey}
       />
       {#if naming && suggestions.length}
-        <ul class="names" role="listbox" aria-label="Names">
-          {#each suggestions as s (s.name)}
-            <li role="option" aria-selected={s.name.toLowerCase() === namesTyped(from).typing.toLowerCase()}>
-              <!-- Pressed, not clicked: the field keeps its focus until the name is in. -->
-              <button onmousedown={(e) => (e.preventDefault(), choose(s.name))}>
+        <ul class="names" id="from-names" role="listbox" aria-label="Names">
+          {#each suggestions as s, i (s.name)}
+            <li id="from-name-{i}" role="option" aria-selected={i === at} class:at={i === at}>
+              <!-- Pressed, not clicked: the field keeps its focus until the name is in. (A screen reader only clicks.) -->
+              <button
+                tabindex="-1"
+                onmousedown={(e) => (e.preventDefault(), choose(s.name))}
+                onclick={() => choose(s.name)}
+              >
                 <span class="label">{s.name}</span>
                 <span class="muted detail"
                   >{s.streamer ? "Channel: what they said and wrote" : `${s.messages} in chat`}</span
@@ -257,7 +283,7 @@
     <p class="muted note syntax">
       You can also type these in the search box: <code>"a phrase"</code> for those exact words, <code>-word</code> to
       leave out matches near it, <code>from:name</code> and <code>within:1h</code>.
-      <button class="link" onclick={() => openUrl(`${SUPPORT}#search`)}
+      <button class="link" onclick={() => openLink(`${SUPPORT}#search`)}
         >All the ways to search <Icon name="external" size={11} /></button
       >
     </p>
@@ -391,6 +417,11 @@
     border-left: 1px solid var(--border);
   }
 
+  /* Inside the button: the row cuts what's around it. */
+  .segmented button:focus-visible {
+    outline-offset: -2px;
+  }
+
   .segmented button.on {
     color: var(--text);
     background: var(--accent-soft);
@@ -414,7 +445,8 @@
     background: none;
   }
 
-  .names button:hover {
+  .names button:hover,
+  .names .at button {
     background: var(--surface-2);
   }
 

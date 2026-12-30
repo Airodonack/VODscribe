@@ -244,12 +244,17 @@ export function parseAnnotations(value: unknown): Annotations {
   };
   if (typeof value !== "object" || value === null) bad("not an object");
   const v = value as Record<string, unknown>;
+  // A field missing or null is said as none, as the app says it.
+  if (v.format == null) bad("it has no format");
   if (v.format !== ANNOTATIONS_FORMAT) bad(`its format is ${JSON.stringify(v.format)}`);
+  if (v.version == null) bad("it has no version");
   if (v.version !== ANNOTATIONS_VERSION) bad(`version ${JSON.stringify(v.version)} isn't ${ANNOTATIONS_VERSION}`);
   withinLimits(v);
   const source = (v.source ?? {}) as Record<string, unknown>;
   if (typeof source.platform !== "string" || typeof source.id !== "string") bad("no source platform and id");
   if (typeof source.duration !== "number") bad("no duration");
+  for (const key of ["channel", "title", "recorded_at"])
+    if (source[key] != null && typeof source[key] !== "string") bad(`its ${key} isn't a text`);
   const transcript = v.transcript as Record<string, unknown> | undefined;
   if (!transcript || !Array.isArray(transcript.segments)) bad("no transcript segments");
   for (const key of ["chapters", "highlights", "cast", "activity"]) if (!Array.isArray(v[key])) bad(`no ${key} list`);
@@ -288,6 +293,20 @@ export function parseAnnotations(value: unknown): Annotations {
       ...(card ? { streamer: card } : {}),
     };
   });
+  // What the page can't show one of these without, as the app's import can't read it without.
+  const each = (list: unknown[], what: string, texts: string[], numbers: string[]) => {
+    for (const one of list as (Record<string, unknown> | null)[]) {
+      const missing =
+        texts.find((key) => typeof one?.[key] !== "string") ?? numbers.find((key) => typeof one?.[key] !== "number");
+      if (missing) bad(`${what} has no ${missing}`);
+    }
+  };
+  each(segments, "a line", ["text"], ["start", "end"]);
+  for (const line of segments) each(line!.words as unknown[], "a word", ["text"], ["start", "end"]);
+  each(chapters, "a chapter", ["title"], ["start"]);
+  each(highlights, "a highlight", ["title", "kind"], ["start", "end"]);
+  each(cast, "a cast member", ["name", "role"], []);
+  each(v.activity as unknown[], "an activity", ["kind"], ["start", "end"]);
   // Other points of view may be left out, and one that can't be read is, rather than the file refused.
   const povs = Array.isArray(v.povs) ? v.povs.map(readPov).filter((p): p is Pov => p !== null) : [];
   // So may its contexts, and one that isn't an id is.

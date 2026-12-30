@@ -156,6 +156,11 @@ jobs:
           TARGET_TRIPLE: ${{ matrix.target }}
         run: scripts/prepare-sidecars.sh release
 
+      # What sherpa-onnx's libraries name inside them against the notices' list.
+      - name: Check the workers' notices
+        shell: bash
+        run: python3 scripts/third-party-notices.py --libs "${CARGO_TARGET_DIR:-target}/sherpa-onnx-prebuilt"
+
       - name: Build app and installers
         shell: bash
         env:
@@ -187,7 +192,8 @@ jobs:
           if grep -qa VODSCRIBE_E2E_TOKEN "$bin"; then echo "$bin was built with the e2e feature"; exit 1; fi
 
       # No one has a Mac to try the app on, so check what can be checked here:
-      # the bundle's signature covers everything in it, it asks for macOS 12,
+      # the bundle's signature covers everything in it, it asks for macOS 12.3
+      # (the first whose web view has what the page uses, apps/desktop/tsconfig.json),
       # says why it may ask about the local network, and both programs in it
       # start on this chip.
       - name: Check the macOS app
@@ -197,7 +203,7 @@ jobs:
           set -euo pipefail
           app=$(ls -d target/${{ matrix.target }}/release/bundle/macos/*.app)
           codesign --verify --deep --strict --verbose=2 "$app"
-          test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = 12.0
+          test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = 12.3
           # src-tauri/Info.plist merged in: what the local network prompt says.
           plutil -extract NSLocalNetworkUsageDescription raw "$app/Contents/Info.plist"
           # Ad-hoc signed: Gatekeeper rejects it (users approve it once); shown for the log.
@@ -300,6 +306,11 @@ jobs:
 
       - name: Prepare the release
         run: python3 scripts/release.py artifacts "$VERSION" release
+
+      # What would be too late to find once latest.json offers the updates to
+      # every installed app: the script says what it looks at.
+      - name: Check the release before its upload
+        run: python3 -I scripts/verify-release.py --prepared release "$VERSION"
 
       - name: Upload to R2
         run: |

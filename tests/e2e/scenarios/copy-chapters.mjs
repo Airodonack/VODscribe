@@ -3,7 +3,7 @@
 // line, as a YouTube video's description lists them. What's copied is read
 // from the clipboard command as the page sends it (as copy-moment.mjs does).
 
-import { MINUTE, resizeInner, until } from "../lib/app.mjs";
+import { MINUTE, resizeInner, SAVED, until } from "../lib/app.mjs";
 
 export default {
   name: "copy-chapters",
@@ -29,7 +29,7 @@ export default {
     await until("the start", async () => (await app.shownTime()) === 0, 10_000);
     await chapter("Approach");
     for (let i = 0; i < 2; i++) await app.key("ArrowRight", { shift: true });
-    await until("2 s in", async () => (await app.shownTime()) === 2, 10_000);
+    await app.standsAt(2);
     await chapter("Landing");
     const landing = await until(
       "the two chapters",
@@ -39,7 +39,7 @@ export default {
           marks.filter((m) => m.kind === "chapter" && m.text).length === 2 && marks.find((m) => m.text === "Landing")
         );
       },
-      10_000,
+      SAVED,
     );
     await app.js(`
       window.__copied = [];

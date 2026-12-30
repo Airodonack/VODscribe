@@ -20,7 +20,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tauri::{Manager, State};
@@ -79,9 +81,15 @@ impl MediaServer {
     }
 }
 
-/// The URL the player loads local VOD `id` from.
+/// The URL the player loads local VOD `id` from. Fails if its file isn't where
+/// it was, saying so: the web view would say that its format can't be played.
 #[tauri::command]
-pub(crate) async fn media_url(state: State<'_, AppState>, id: i64) -> CmdResult<String> {
+pub(crate) async fn media_url(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || crate::videos::look_for_kept(&app, id)).await.map_err(err)?;
+    let file = playable_file(&state.db.lock().unwrap(), id);
+    if let Some(file) = file {
+        tauri::async_runtime::spawn_blocking(move || local::source(&file)).await.map_err(err)?.map_err(err)?;
+    }
     let media = &state.media;
     Ok(format!("{}/{}/{id}", media.origin, media.token))
 }
@@ -99,38 +107,136 @@ pub(crate) fn playable_file(db: &Db, id: i64) -> Option<String> {
     db.playable_path(id).ok().flatten()
 }
 
+/// How long the levels read from a file stand though it has changed since:
+/// a recording still being written has at every ask, and is read whole each time.
+const READ_AGAIN: Duration = Duration::from_secs(5 * 60);
+
 /// VOD `id`'s loudness over time (`peaks`), ten levels a second; empty if it
-/// was never read. One that plays from a file here is read now if need be.
+/// was never read. One that plays from a file here is read now if need be
+/// (`read_peaks`), which can take minutes: levels saved before are given at
+/// once, and the page told as new ones take their place (`vod`), to ask again.
 #[tauri::command]
 pub(crate) async fn peaks(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<tauri::ipc::Response> {
-    let dir = state.paths.peaks();
-    if let Some(levels) = peaks::load(&dir, id) {
+    let handle = app.clone();
+    let read = move || read_peaks(&handle, id).inspect_err(|e| eprintln!("VOD {id}: read its waveform: {e:#}"));
+    let Some(levels) = peaks::load(&state.paths.peaks(), id) else {
+        let levels = tauri::async_runtime::spawn_blocking(read).await.map_err(err)?.map_err(err)?;
         return Ok(tauri::ipc::Response::new(levels));
-    }
-    let file = playable_file(&state.db.lock().unwrap(), id);
-    let (Some(file), Some(ffmpeg)) = (file, tools::find_ffmpeg(&state.paths.bin())) else {
-        return Ok(tauri::ipc::Response::new(Vec::new()));
     };
-    // One at a time, so opening a VOD twice reads its file once.
-    static READING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let levels = tauri::async_runtime::spawn_blocking(move || {
-        let _one = READING.lock().unwrap();
-        if let Some(levels) = peaks::load(&dir, id) {
+    let thread = std::thread::spawn(move || drop(read()));
+    // A test's app waits for it before it ends.
+    #[cfg(test)]
+    crate::testkit::started(&app, thread);
+    #[cfg(not(test))]
+    drop(thread);
+    Ok(tauri::ipc::Response::new(levels))
+}
+
+/// Reads VOD `id`'s loudness from the file it plays from here and saves it,
+/// unless what's saved is of that file as it is (`peaks::are_of`), or was read
+/// from it a moment ago (`READ_AGAIN`); the levels saved then. The page is
+/// told if they took the place of others. (Not in the command itself: the
+/// file's drive may be slow to answer, or away.)
+fn read_peaks(app: &AppHandle, id: i64) -> Result<Vec<u8>> {
+    let state = app.state::<AppState>();
+    let dir = state.paths.peaks();
+    let file = playable_file(&state.db.lock().unwrap(), id).map(PathBuf::from);
+    let (Some(file), Some(ffmpeg)) = (file, tools::find_ffmpeg(&state.paths.bin())) else {
+        return Ok(Vec::new());
+    };
+    // Kept only while the VOD's still there (removing it deletes its
+    // peaks): one erased is gone though its row stays, while one only out
+    // of the list is still a source of the edits that use it. Asked with
+    // the library held through the save, as the erasure holds it.
+    let keep = |save: &dyn Fn(&Db) -> Result<()>| {
+        let db = state.db.lock().unwrap();
+        if db.vod(id)?.is_some() && !db.is_gone(id)? { save(&db) } else { Ok(()) }
+    };
+    let known = || {
+        let (levels, noted) = (peaks::load(&dir, id)?, peaks::noted(&dir, id));
+        if !peaks::are_of(&dir, id, &file) {
+            return noted.is_some_and(|ago| ago < READ_AGAIN).then_some(levels);
+        }
+        // Saved with no file noted: another in this one's place is told from now on.
+        if noted.is_none()
+            && let Some(mark) = peaks::mark_of(&file)
+            && let Err(e) = keep(&|_| peaks::note(&dir, id, &mark))
+        {
+            eprintln!("VOD {id}: note its waveform's file: {e:#}");
+        }
+        Some(levels)
+    };
+    if let Some(levels) = known() {
+        return Ok(levels);
+    }
+    let (levels, mark, _turn) = loop {
+        let turn = turn(app, &dir, id);
+        if let Some(levels) = known() {
             return Ok(levels);
         }
-        let levels = peaks::read(&ffmpeg, Path::new(&file), &Default::default())?;
-        // Kept only while the VOD's still there (removing it deletes its peaks).
-        let state = app.state::<AppState>();
-        let db = state.db.lock().unwrap();
-        if db.vod(id)?.is_some() {
-            peaks::save(&dir, id, &levels)?;
+        let mark = peaks::mark_of(&file);
+        match peaks::read(&ffmpeg, &file, &turn.0.stopped) {
+            // Stopped for another's: read in its next turn.
+            Err(e) if vodscribe_core::is_canceled(&e) => {}
+            read => break (read?, mark, turn),
         }
-        anyhow::Ok(levels)
-    })
-    .await
-    .map_err(err)?
-    .map_err(err)?;
-    Ok(tauri::ipc::Response::new(levels))
+    };
+    let kept = keep(&|db| {
+        let before = peaks::load(&dir, id);
+        peaks::save_of(&dir, id, &levels, mark.as_deref())?;
+        if before.is_some_and(|before| before != levels) {
+            let _ = crate::emit_vod(app, db, id);
+        }
+        Ok(())
+    });
+    if let Err(e) = kept {
+        // Shown all the same, and read again when next asked for.
+        eprintln!("VOD {id}: keep its waveform: {e:#}");
+    }
+    Ok(levels)
+}
+
+/// A read of a VOD's loudness under way (`turn`).
+struct Reading {
+    /// Its library's folder of them (a test's app reads beside others').
+    dir: PathBuf,
+    vod_id: i64,
+    stopped: AtomicBool,
+}
+
+static READING: Mutex<Vec<Arc<Reading>>> = Mutex::new(Vec::new());
+
+/// A turn to read a VOD's loudness, over once it's dropped.
+struct Turn(Arc<Reading>);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        READING.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !Arc::ptr_eq(r, &self.0));
+    }
+}
+
+/// Waits for VOD `id`'s turn to have its loudness read, a whole file's sound:
+/// one at a time, so opening a VOD twice reads its file once. What's open
+/// doesn't wait for what isn't: a VOD closed while its file is read, which
+/// can take many minutes, stops, not waited for either (its drive may not
+/// answer), and has another turn later.
+fn turn(app: &AppHandle, dir: &Path, id: i64) -> Turn {
+    loop {
+        let open = crate::history::open_vods(app);
+        {
+            let mut reading = READING.lock().unwrap();
+            let ours = || reading.iter().filter(|r| r.dir == dir);
+            if open.contains(&id) {
+                ours().filter(|r| !open.contains(&r.vod_id)).for_each(|r| r.stopped.store(true, Ordering::Relaxed));
+            }
+            if ours().all(|r| r.stopped.load(Ordering::Relaxed)) {
+                let turn = Arc::new(Reading { dir: dir.into(), vod_id: id, stopped: AtomicBool::new(false) });
+                reading.push(turn.clone());
+                return Turn(turn);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// The frame of VOD `id`'s video at `time` seconds, as a small JPEG (for the
@@ -246,215 +352,4 @@ fn content_type(path: &Path) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Requests `path` from the server with a raw HTTP/1.0 request, returning
-    /// the status line and body.
-    fn get(origin: &str, path: &str, host: Option<&str>, range: Option<&str>) -> (String, Vec<u8>) {
-        use std::io::Write;
-        let addr = origin.strip_prefix("http://").unwrap();
-        let mut conn = std::net::TcpStream::connect(addr).unwrap();
-        let mut req = format!("GET {path} HTTP/1.0\r\nHost: {}\r\n", host.unwrap_or(addr));
-        if let Some(r) = range {
-            req += &format!("Range: {r}\r\n");
-        }
-        conn.write_all(format!("{req}\r\n").as_bytes()).unwrap();
-        let mut out = Vec::new();
-        conn.read_to_end(&mut out).unwrap();
-        let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-        let head = String::from_utf8_lossy(&out[..split]).lines().next().unwrap().to_string();
-        (head, out[split + 4..].to_vec())
-    }
-
-    /// Sends a raw request line and returns the whole response.
-    fn raw(origin: &str, line: &str) -> String {
-        use std::io::Write;
-        let addr = origin.strip_prefix("http://").unwrap();
-        let mut conn = std::net::TcpStream::connect(addr).unwrap();
-        conn.write_all(format!("{line}\r\nHost: {addr}\r\n\r\n").as_bytes()).unwrap();
-        let mut out = Vec::new();
-        conn.read_to_end(&mut out).unwrap();
-        String::from_utf8_lossy(&out).into_owned()
-    }
-
-    /// The response headers for `path`.
-    fn head_of(origin: &str, path: &str) -> String {
-        use std::io::Write;
-        let addr = origin.strip_prefix("http://").unwrap();
-        let mut conn = std::net::TcpStream::connect(addr).unwrap();
-        conn.write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
-        let mut out = Vec::new();
-        conn.read_to_end(&mut out).unwrap();
-        let text = String::from_utf8_lossy(&out);
-        text.split("\r\n\r\n").next().unwrap().to_string()
-    }
-
-    fn footage_of(media: &MediaServer, name: &str) -> PathBuf {
-        PathBuf::from(format!("{}/{}/footage/{name}", media.origin, media.footage_token))
-    }
-
-    /// Footage's token (on ffmpeg's command line, which other accounts can
-    /// read) opens footage alone, and the VODs' token no footage.
-    #[test]
-    fn each_token_opens_only_its_own() {
-        let path = std::env::temp_dir().join(format!("vodscribe-media-tokens-{}.mkv", std::process::id()));
-        std::fs::write(&path, b"x").unwrap();
-        let file = path.to_string_lossy().into_owned();
-        let media = MediaServer::start(move |_| Some(file.clone())).unwrap();
-        let (vod, section) = (format!("/{}/7", media.token), format!("/{}/footage/7-0-9", media.footage_token));
-        assert!(get(&media.origin, &vod, None, None).0.contains("200"));
-        assert!(get(&media.origin, &section, None, None).0.contains("200"));
-        assert!(get(&media.origin, &format!("/{}/7", media.footage_token), None, None).0.contains("404"), "a VOD");
-        assert!(get(&media.origin, &format!("/{}/footage/7-0-9", media.token), None, None).0.contains("404"));
-        assert_eq!(footage_of(&media, "7-0-9").to_string_lossy(), format!("{}{section}", media.origin));
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn serves_only_local_vods_to_its_own_host_with_the_token() {
-        let path = std::env::temp_dir().join(format!("vodscribe-media-{}.mp4", std::process::id()));
-        // Large, as a video is: the length still goes out (players need it to seek).
-        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 10) as u8 + b'0').collect();
-        std::fs::write(&path, &data).unwrap();
-        let file = path.to_string_lossy().into_owned();
-        let media = MediaServer::start(move |asked| (asked == Served::Vod(7)).then(|| file.clone())).unwrap();
-        let ok = format!("/{}/7", media.token);
-
-        let (status, body) = get(&media.origin, &ok, None, None);
-        assert!(status.contains("200"), "{status}");
-        assert!(head_of(&media.origin, &ok).contains("Content-Length: 100000"), "players need the length to seek");
-        assert_eq!(body, data);
-        let (status, body) = get(&media.origin, &ok, None, Some("bytes=2-4"));
-        assert!(status.contains("206"), "{status}");
-        assert_eq!(body, b"234");
-
-        assert!(get(&media.origin, &format!("/{}/8", media.token), None, None).0.contains("404"), "not a local VOD");
-        assert!(get(&media.origin, &format!("/{}/clip/7", media.token), None, None).0.contains("404"), "no clips");
-        assert!(get(&media.origin, &format!("/{}/footage/7-0-9", media.token), None, None).0.contains("404"), "none");
-        assert!(get(&media.origin, &format!("/{}/footage/..%2f7", media.token), None, None).0.contains("404"), "name");
-        assert!(get(&media.origin, "/wrongtoken/7", None, None).0.contains("404"), "wrong token");
-        let (status, _) = get(&media.origin, &ok, None, Some("bytes=200000-"));
-        assert!(status.contains("416"), "{status}");
-        let post = raw(&media.origin, &format!("POST {ok} HTTP/1.0"));
-        assert!(post.lines().next().unwrap().contains("405"), "{post}");
-        assert!(get(&media.origin, &ok, Some("evil.example"), None).0.contains("403"), "other host");
-        // Swapped for a link to another file: refused.
-        #[cfg(unix)]
-        {
-            let secret = path.with_extension("secret");
-            std::fs::write(&secret, b"secret").unwrap();
-            std::fs::remove_file(&path).unwrap();
-            std::os::unix::fs::symlink(&secret, &path).unwrap();
-            assert!(get(&media.origin, &ok, None, None).0.contains("404"), "symlink");
-            let _ = std::fs::remove_file(&secret);
-        }
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// ffmpeg reads a section through the server, allowed HTTP for it alone
-    /// (`tools::ffmpeg_allow_for`), seeking in it, and finds it where it went
-    /// when it's renamed between requests (as a download's file is when done).
-    #[test]
-    fn ffmpeg_reads_footage_through_it() {
-        let ffmpeg = PathBuf::from("ffmpeg");
-        if std::process::Command::new(&ffmpeg).arg("-version").output().is_err() {
-            eprintln!("skipped: no ffmpeg on PATH");
-            return;
-        }
-        let dir = std::env::temp_dir().join(format!("vodscribe-served-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (part, done) = (dir.join("s.mkv.part"), dir.join("s.mkv"));
-        let made = std::process::Command::new(&ffmpeg)
-            .args([
-                "-v",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=s=160x90:r=30:d=4",
-                "-c:v",
-                "mjpeg",
-                "-f",
-                "matroska",
-            ])
-            .arg(&part)
-            .status()
-            .unwrap();
-        assert!(made.success());
-        let (p, d) = (part.clone(), done.clone());
-        let media = MediaServer::start(move |asked| {
-            (asked == Served::Footage("7-0-4000".into()))
-                .then(|| if p.is_file() { &p } else { &d }.display().to_string())
-        })
-        .unwrap();
-        let url = footage_of(&media, "7-0-4000");
-        assert!(vodscribe_core::tools::served(&url));
-        let frame = vodscribe_core::local::frame(&ffmpeg, &url, 2.5, 160).unwrap();
-        assert_eq!(frame[..2], [0xff, 0xd8], "a JPEG");
-        std::fs::rename(&part, &done).unwrap();
-        assert!(vodscribe_core::local::frame(&ffmpeg, &url, 3.5, 160).is_ok(), "read where it went");
-        // Elsewhere, files only: the same URL handed in as a file's isn't read over HTTP.
-        let elsewhere = PathBuf::from(format!("http://localhost:{}/x", media.origin.rsplit(':').next().unwrap()));
-        assert!(!vodscribe_core::tools::served(&elsewhere));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A burst of range requests while other connections stay open (a player
-    /// seeking while another holds its stream): each one answered. Under
-    /// tiny_http's pool one could wait for minutes (loopback::serve).
-    #[test]
-    fn answers_a_burst_of_connections_while_others_stay_open() {
-        use std::io::Write;
-        let path = std::env::temp_dir().join(format!("vodscribe-media-burst-{}.mp4", std::process::id()));
-        std::fs::write(&path, b"0123456789").unwrap();
-        let file = path.to_string_lossy().into_owned();
-        let media = MediaServer::start(move |_| Some(file.clone())).unwrap();
-        let addr = media.origin.strip_prefix("http://").unwrap().to_string();
-        for _ in 0..20 {
-            let open: Vec<_> = (0..8).map(|_| std::net::TcpStream::connect(&addr).unwrap()).collect();
-            let burst: Vec<_> = (0..8)
-                .map(|i| {
-                    let mut conn = std::net::TcpStream::connect(&addr).unwrap();
-                    let range = format!("Range: bytes={i}-{i}\r\n");
-                    let req = format!("GET /{}/7 HTTP/1.1\r\nHost: {addr}\r\n{range}\r\n", media.token);
-                    conn.write_all(req.as_bytes()).unwrap();
-                    conn
-                })
-                .collect();
-            for (i, mut conn) in burst.into_iter().enumerate() {
-                conn.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-                let mut out = String::new();
-                conn.read_to_string(&mut out).unwrap();
-                assert!(out.starts_with("HTTP/1.1 206"), "{out}");
-                assert!(out.ends_with(&format!("\r\n\r\n{i}")), "{out}");
-            }
-            drop(open);
-        }
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// Serves $VODSCRIBE_MEDIA_FILE as VOD 1 for a few minutes and prints its
-    /// URL, for trying the server with a real player: `-- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn serve_a_file_for_manual_testing() {
-        let file = std::env::var("VODSCRIBE_MEDIA_FILE").expect("set VODSCRIBE_MEDIA_FILE");
-        let media = MediaServer::start(move |asked| (asked == Served::Vod(1)).then(|| file.clone())).unwrap();
-        println!("MEDIA_URL {}/{}/1", media.origin, media.token);
-        std::thread::sleep(std::time::Duration::from_secs(300));
-    }
-
-    #[test]
-    fn parses_byte_ranges() {
-        assert_eq!(parse_range("bytes=0-", 100), Some((0, 99)));
-        assert_eq!(parse_range("bytes=10-19", 100), Some((10, 19)));
-        assert_eq!(parse_range("bytes=90-500", 100), Some((90, 99)));
-        assert_eq!(parse_range("bytes=-10", 100), Some((90, 99)));
-        assert_eq!(parse_range("bytes=100-", 100), None);
-        assert_eq!(parse_range("bytes=5-2", 100), None);
-        assert_eq!(parse_range("bytes=0-1,5-6", 100), None);
-        assert_eq!(parse_range("items=0-1", 100), None);
-    }
-}
+mod tests;

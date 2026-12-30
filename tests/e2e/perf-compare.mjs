@@ -11,12 +11,14 @@
 //   node tests/e2e/perf-compare.mjs <perf.json> --budgets tests/e2e/budgets.json [--scale 1]
 //
 // Exits 1 when a step got slower (or memory grew) beyond its spread and the
-// threshold (%), or went over its budget (times --scale, or E2E_BUDGET_SCALE).
+// threshold (%), or went over its budget (times --scale, or E2E_BUDGET_SCALE),
+// and when a scenario to be compared or judged failed in the (after) run for
+// anything but a budget: its numbers aren't in the file.
 
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-import { againstBudgets, loadBudgets } from "./lib/budgets.mjs";
+import { againstBudgets, budgetsFor, loadBudgets, numberAbove } from "./lib/budgets.mjs";
 
 const { values: opts, positionals } = parseArgs({
   allowPositionals: true,
@@ -33,11 +35,26 @@ if (positionals.length > 2 || positionals.length < (opts.budgets ? 1 : 2)) {
   );
   process.exit(2);
 }
-const threshold = Number(opts.threshold) / 100;
+const threshold = numberAbove(0, "--threshold", opts.threshold) / 100;
+const scale = numberAbove(0, "--scale", opts.scale);
 const runs = positionals.map((f) => JSON.parse(readFileSync(f, "utf8")));
 let worse = runs.length === 2 ? compareRuns(...runs) : 0;
-if (opts.budgets) worse += judgeBudgets(runs.at(-1), loadBudgets(opts.budgets), Number(opts.scale));
+if (opts.budgets) worse += judgeBudgets(runs.at(-1), loadBudgets(opts.budgets), scale);
 process.exit(worse ? 1 : 0);
+
+/**
+ * Names the scenarios of `run`, of those `asked` for, that failed for
+ * anything but a budget (their failed runs have no numbers here); returns
+ * how many.
+ */
+function failedRuns(run, asked) {
+  const failed = Object.entries(run.scenarios ?? {})
+    .map(([name, s]) => ({ name, runs: s.runs, failed: (s.failed ?? 0) - (s.overBudget ?? 0) }))
+    .filter((s) => s.failed > 0 && asked(s.name));
+  if (failed.length)
+    console.log(`FAILED, not timed: ${failed.map((s) => `${s.name} (${s.failed} of ${s.runs} runs)`).join("; ")}`);
+  return failed.length;
+}
 
 /** Prints a table of two runs' steps; returns how many got worse beyond their spread. */
 function compareRuns(before, after) {
@@ -87,12 +104,12 @@ function compareRuns(before, after) {
     );
   if (only(before, after).length) console.log(`\nonly before: ${only(before, after).join("; ")}`);
   if (only(after, before).length) console.log(`only after: ${only(after, before).join("; ")}`);
-  return worse;
+  return worse + failedRuns(after, (name) => Object.keys(before.scenarios?.[name]?.timings ?? {}).length > 0);
 }
 
-/** Prints each budgeted step of `run` against its budget; returns how many are over. */
+/** Prints each budgeted step of `run` against its budget; returns how many are over, or failed. */
 function judgeBudgets(run, doc, scale) {
-  const { platform, rows, unbudgeted } = againstBudgets(run, doc, scale);
+  const { platform, rows, unbudgeted, missing } = againstBudgets(run, doc, scale);
   const on = doc[platform];
   console.log(
     `\nbudgets (${platform}${scale !== 1 ? `, times ${scale}` : ""}): set on ${on?.machine ?? "nothing: none for this platform"}`,
@@ -110,7 +127,9 @@ function judgeBudgets(run, doc, scale) {
         .trimEnd(),
     );
   if (unbudgeted.length) console.log(`no budget: ${unbudgeted.join("; ")}`);
+  // (The scenario itself fails for a step it never measured, or says why it didn't.)
+  if (missing.length) console.log(`a budget, and no number: ${missing.join("; ")}`);
   const over = rows.filter((r) => r.over).length;
   console.log(`budgets: ${rows.length - over} of ${rows.length} within${over ? `, ${over} over` : ""}`);
-  return over;
+  return over + failedRuns(run, (name) => !!budgetsFor(doc, platform)?.scenarios[name]);
 }

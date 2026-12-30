@@ -9,7 +9,9 @@
 //! - from an archive manager that saves its files where it's told (XDS:
 //!   File Roller 3, Engrampa; Ark's own way on KDE): saved into the target's
 //!   stage folder once let go, then each one it takes received as a virtual
-//!   file is on Windows. The fetches are kept here until they end.
+//!   file is on Windows. The fetches are kept here until they end. An editor
+//!   saves its document the same way and then holds it for saved, so one the
+//!   target doesn't take is refused before it's asked for.
 //!
 //! GTK sends such a drag's motion, leave and drop to the page's widget
 //! (WebKit's), whose handlers would refuse it: these run first and stop it.
@@ -91,7 +93,7 @@ impl Drops {
                     return false;
                 }
                 let portal = [PORTAL, PORTAL_FILES].iter().any(|t| linux::offers(context, t));
-                if !portal && !linux::saves(context) {
+                if !portal && !linux::may_save(context, |name| self.target.takes(name)) {
                     return false;
                 }
                 // The name the source suggests (an archive manager may give
@@ -152,12 +154,17 @@ impl Drops {
                 return;
             }
             let items = received.offer().items.clone();
+            for item in items.iter().filter(|item| drops.target.takes(item.name())) {
+                if let Some(file) = received.file(item) {
+                    drops.target.saved(item.name(), file, received.may_be_cut(item));
+                }
+            }
             (drops.trace)(&format!(
                 "let go: {} file(s) saved for the app ({})",
                 items.len(),
                 items.iter().map(|i| i.name()).collect::<Vec<_>>().join(", ")
             ));
-            let requests = drops.target.incoming(items.into_iter().filter(|f| drops.target.takes(f.name())).collect());
+            let requests = drops.target.incoming(items);
             let reading = linux::fetch(received, requests);
             let mut fetches = drops.fetches.borrow_mut();
             fetches.retain(|f| !f.is_finished());

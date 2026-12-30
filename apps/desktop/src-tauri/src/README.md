@@ -4,40 +4,69 @@ The commands the page calls, the queues that do the work, and the native parts o
 
 - `main.rs`: starts the app.
 - `lib.rs`: the app's state and startup, and the list of commands.
-- `system.rs`: what the commands ask of the desktop: showing and opening files.
+- `tests.rs`, `tests/`: the specs of `lib.rs`.
+- `system.rs`: what the commands ask of the desktop: showing and opening files, and links.
 - `vods.rs`: the library's commands: adding, ordering and controlling VODs, refreshing a site's VOD's details, and reading transcripts.
+- [`vods`](vods): their tests.
 - `setup.rs`: first-run setup, settings, the GPU add-on and storage.
-- `recovery.rs`: the recovery screen's commands, when the library won't open.
+- [`setup`](setup): their tests.
+- `recovery.rs`: the recovery screen's commands, when the library or a folder it needs won't open, and those of the screen for one that needs a newer version.
+- `last_copy.rs`: a start while the last copy is still ending waits for it (not on macOS).
+- `erase.rs`: Settings' Delete all VODscribe data, done as the app starts again.
 - `worker.rs`: the transcription queue, downloading in one stage and transcribing in another.
+- [`worker`](worker): its tests.
 - `chats.rs`: chat replays, fetched apart from that queue.
+- [`chats`](chats): its tests.
 - `jobs.rs`: clips, renders, video downloads and storyboards, one at a time.
 - `job_list.rs`: the jobs list the library shows.
 - `clips.rs`: clips' commands, and the queue that cuts them.
 - `resolve.rs`: MP4 clips and edits dropped on DaVinci Resolve on Linux, which can't open them, are held back, and the page offers MOV.
+- [`resolve`](resolve): its tests.
 - `edits.rs`: edits' commands, and their rendering.
-- `footage.rs`: where a stretch plays from, and the downloads of sections edits need.
+- [`edits`](edits): their tests.
+- `footage.rs`: where a stretch plays from, the downloads of sections edits need, and what's kept for them of a video deleted.
+- [`footage`](footage): its tests.
 - `videos.rs`: downloading a VOD's whole video on request.
+- [`videos`](videos): its tests.
 - `storyboards.rs`: keyframe pictures of the footage on this computer.
+- [`storyboards`](storyboards): their tests.
 - `thumbnails.rs`: VOD thumbnails for the page.
+- [`thumbnails`](thumbnails): their tests.
 - `annotations.rs`: importing VODscriptions, asking whether a VOD has one, and fetching streamer cards.
+- [`annotations`](annotations): its tests.
 - `history.rs`: undo and redo, per document.
+- [`history`](history): its tests.
 - `clipboard.rs`: Ctrl+C, Ctrl+X and Ctrl+V: what was copied, and the clips a cut holds.
+- [`clipboard`](clipboard): its tests.
 - `choices.rs`: the page's small choices, read at start and written as they change.
+- [`choices`](choices): its tests.
 - `files.rs`: deleting made files, later where Windows still has them open, or at the next start.
+- [`files`](files): its tests.
 - `player.rs`: the app's own player, driven by the page.
 - `screen.rs`: the native surface the player draws on.
 - `embed.rs`, `embed_shim.js`: a site's video drawn in the app's player under the site's; the `embed-takeover` feature only.
+- [`embed`](embed): its tests.
 - `embed_shim.test.mjs`: the shim's tests, in a stand-in of YouTube's embed frame.
 - `app_server.rs`: serves the page from `http://localhost` in release builds, since YouTube's and Twitch's players need an http page.
+- [`app_server`](app_server): its tests.
 - `media.rs`: serves local files to the page's `<video>`.
+- [`media`](media): its tests.
 - `loopback.rs`: what those local servers share; they answer on loopback only.
+- [`loopback`](loopback): its tests.
 - `page.rs`: sends the page its events, from any thread.
-- `webview.rs`: the window's WebKitGTK view on Linux.
+- `leaving.rs`: the window kept on the app's page, a site that would take its place opened in the browser.
+- [`leaving`](leaving): its tests.
+- `webview.rs`: the window's WebKitGTK view on Linux, and what may take its page's place.
 - `receive.rs`: files dropped with no path, written into the library.
+- [`receive`](receive): its tests.
 - `e2e.rs`: the end-to-end tests' way in; the `e2e` feature only.
-- `testkit.rs`: the app in a unit test, on Tauri's mock runtime and the core's fakes, with a fake drag out of the window, started again after a quit.
+- `testkit.rs`: the app in a unit test, on Tauri's mock runtime and the core's fakes, with fake drags out of the window and drops onto it, a PATH and a screen of the test's, started again after a quit.
 - [`testkit`](testkit): the app kit's own tests.
 - [`clips`](clips): clips' tests.
-- [`recovery`](recovery): setting a library aside, and the next start.
+- [`job_list`](job_list): the list of jobs' tests.
+- [`jobs`](jobs): the job queue's tests.
+- [`player`](player): the player commands' tests.
+- [`recovery`](recovery): setting a library aside, and the next start; a full disk; a library in use; a folder away; one that needs a newer version.
+- [`erase`](erase): deleting everything, and the next start.
 - [`drag_source`](drag_source): dragging clips out before they're made.
 - [`drop_target`](drop_target): taking drops on Windows, macOS and Linux, virtual files and file promises included.

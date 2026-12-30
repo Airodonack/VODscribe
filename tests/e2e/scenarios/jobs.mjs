@@ -19,7 +19,7 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { clipsDir, dataDirs, keptVideo, libraryPath, makeSiteVod } from "../lib/data.mjs";
 import { longVideo, TWITCH_VOD, videos } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
@@ -48,8 +48,8 @@ function partFiles() {
 /** How many chat messages the removed VOD has: enough that its erasure,
  *  a part of 1000 at a time, is still under way at the quit. */
 const MESSAGES = 120_000;
-/** Writing them takes no longer than this, ms (a second or two here; CI's runners are slower). */
-const WRITE_WITHIN = 30_000;
+/** Writing them takes no longer than this, ms (a few seconds here, but 40 with the disk busy; CI's runners are slower). */
+const WRITE_WITHIN = 2 * MINUTE;
 
 /**
  * Writes MESSAGES chat messages into the library for VOD `id`, with the app
@@ -94,6 +94,10 @@ export default {
   expects: {
     "jobs-list":
       "A three-minute video, not transcribed, is open; at the bottom of the library a bar reads Making 3 clips over a thin progress line, and above it a list: Clip at 0:00 saying Making the clip with a percentage and a progress bar, then Clip at 0:01 and Clip at 0:02 each saying Waiting, every row with an ×.",
+    "jobs-folded":
+      "At the bottom of the library a bar reads Making 4 clips over a thin progress line; the list above it shows three rows, Clip at 0:00 saying Making the clip with a percentage and a progress bar, then Clip at 0:01 and Clip at 0:02 each saying Waiting, every row with an ×, and under them 1 more with an arrow down.",
+    "jobs-all":
+      "At the bottom of the library a bar reads Making 4 clips; the list above it shows four rows in this order, Clip at 0:00 saying Making the clip with a percentage and a progress bar, then Clip at 0:02, Clip at 0:01 and Clip at 0:03 each saying Waiting, every row whole and with an ×, and no 1 more under them.",
   },
   async run(app, ctx) {
     const { log } = ctx;
@@ -101,8 +105,16 @@ export default {
     await app.toLibrary();
     const [vod] = await app.addFiles([longVideo(dir)]);
 
-    // Three clips of all of it (each half a minute or more to make): one
-    // made, two waiting.
+    // Each cut held near its end till it's canceled (e2e_hold_cuts): the
+    // Cancels below find the one being made still being made, however fast
+    // this computer cuts (a cut can take 9 s, and the drag's wait alone 15
+    // s). A build without the e2e feature can't hold one, and relies on the
+    // cut taking longer.
+    const held = await app.hasE2e();
+    if (held) await app.invoke("e2e_hold_cuts", { hold: true });
+    else log("a build without the e2e feature: the cuts aren't held for the Cancels");
+
+    // Three clips of all of it: one made, two waiting.
     const made = await app.invoke("add_clips", {
       vodId: vod.id,
       ranges: [
@@ -205,7 +217,7 @@ export default {
         `clip-${c}`,
         `clip-${b}`,
       );
-    await until("the queue in the order dragged", async () => (await order()) === `${a}* ${c} ${b} ${d}`, 10_000).catch(
+    await until("the queue in the order dragged", async () => (await order()) === `${a}* ${c} ${b} ${d}`, SAVED).catch(
       async (e) => {
         throw new Error(`${e.message}: it's ${await order()}`);
       },
@@ -229,7 +241,7 @@ export default {
     if ((await moreSays()) !== null) throw new Error(`with all shown, the list still has "${await moreSays()}"`);
     await ctx.checkpoint("jobs-all");
     await app.click(`${LIST} [data-job="clip-${d}"] button.cancel`);
-    await until("the fourth out", async () => (await order()) === `${a}* ${c} ${b}`, 10_000).catch(async (e) => {
+    await until("the fourth out", async () => (await order()) === `${a}* ${c} ${b}`, SAVED).catch(async (e) => {
       throw new Error(`${e.message}: it's ${await order()}`);
     });
     await until("three shown", async () => (await rows()).length === 3, 10_000);
@@ -240,10 +252,10 @@ export default {
     // and the one dragged up is made next.
     const parts = partFiles();
     await app.click(`${LIST} [data-job="clip-${a}"] button.cancel`);
-    await until("the next one made", async () => (await order()).startsWith(`${c}* ${b}`), 30_000).catch(async (e) => {
+    await until("the next one made", async () => (await order()).startsWith(`${c}* ${b}`), SAVED).catch(async (e) => {
       throw new Error(`${e.message}: it's ${await order()}`);
     });
-    await until("its part file gone", () => parts.every((p) => !existsSync(p)) || null, 10_000).catch(() => {
+    await until("its part file gone", () => parts.every((p) => !existsSync(p)) || null, SAVED).catch(() => {
       throw new Error(`still there after its cancel: ${parts.filter(existsSync).join(", ")}`);
     });
     const canceled = (await app.invoke("list_clips", { vodId: vod.id })).find((m) => m.id === a);
@@ -254,11 +266,12 @@ export default {
 
     // The other two canceled (one made, one waiting): the list and its line go.
     for (const id of [b, c]) await app.click(`${LIST} [data-job="clip-${id}"] button.cancel`);
-    await until("no jobs", async () => (await jobs()).length === 0, 30_000);
+    await until("no jobs", async () => (await jobs()).length === 0, SAVED);
     await until("the jobs' line gone", () => app.js(`return !document.querySelector(".jobs-bar")`), 10_000);
     for (const m of await app.invoke("list_clips", { vodId: vod.id }))
       if (m.status !== "error" || m.error !== "Canceled") throw new Error(`a clip canceled is ${JSON.stringify(m)}`);
-    await until("no part files", () => partFiles().length === 0 || null, 10_000);
+    await until("no part files", () => partFiles().length === 0 || null, SAVED);
+    if (held) await app.invoke("e2e_hold_cuts", { hold: false });
 
     // A site's VOD with its video kept here and a long chat, written into
     // the library while the app is stopped.
@@ -311,6 +324,7 @@ export default {
       await ctx.quit();
     } else {
       const asked = Date.now();
+      proc.quits = true;
       // Its answer may never come: the app ends.
       await app.js(`window.__TAURI_INTERNALS__.invoke("quit_app").catch(() => {}); return true`).catch(() => {});
       await until("the app to end", () => proc.exitedAt !== null || null, 30_000, { every: 20 });
@@ -329,12 +343,14 @@ export default {
     // At the next start, what's left of it is erased: its chat, its kept video, its row.
     app = await ctx.start();
     await app.toLibrary();
-    await until("it erased whole at the next start", () => leftOf(site.id).row === null || null, MINUTE).catch(() => {
+    // (A few seconds, but each part of 1000 messages is on the disk before the next: a busy one has taken minutes.)
+    const erased = () => leftOf(site.id).row === null || null;
+    await until("it erased whole at the next start", erased, 5 * MINUTE).catch(() => {
       throw new Error(`still in the library after the next start: ${JSON.stringify(leftOf(site.id))}`);
     });
     if (existsSync(kept)) throw new Error(`its kept video is still there: ${kept}`);
     if (leftOf(site.id).chat) throw new Error("some of its chat is still there");
-    await until("no jobs at the end", async () => (await jobs()).length === 0, 30_000);
+    await until("no jobs at the end", async () => (await jobs()).length === 0, SAVED);
     log("erased at the next start: its chat, its kept video and its row");
   },
 };

@@ -1,15 +1,19 @@
-//! Programs VODscribe downloads for the user during setup: ffmpeg (reads audio
-//! and video) and Deno (a JavaScript runtime yt-dlp needs for some YouTube
-//! VODs). Each download is pinned by size and SHA-256, so a replaced file is
-//! refused, and only the program itself is unpacked from its archive.
+//! Programs VODscribe downloads for the user, during setup or once one's
+//! needed (`install_missing`): ffmpeg (reads audio and video) and Deno (a
+//! JavaScript runtime yt-dlp needs for some YouTube VODs). Each download is
+//! pinned by size and SHA-256, so a replaced file is refused, and only the
+//! program itself is unpacked from its archive. It's put in place once it's
+//! whole and has run here, in one step.
 
 use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use anyhow::{Context, Result, bail};
 
+use crate::fresh::{self, create_fresh};
 use crate::{Progress, net, tools};
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
@@ -134,41 +138,150 @@ pub fn managed_path(bin_dir: &Path, name: &str) -> PathBuf {
     bin_dir.join(format!("{name}{EXE}"))
 }
 
-/// Makes the downloaded program at `new` executable and moves it to `dest`,
-/// replacing any older copy in one step.
-pub fn install_executable(new: &Path, dest: &Path) -> Result<()> {
+/// Makes the downloaded program at `new` executable and runs it for its
+/// version (`version_flag` asks it), which it returns. One that doesn't run
+/// here (this system is too old for it, or something on it stops it) is an
+/// error naming it as `what`, and isn't to take the place of a copy that does.
+pub fn try_out(new: &Path, what: &str, version_flag: &str, cancel: &AtomicBool) -> Result<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(new, fs::Permissions::from_mode(0o755))?;
     }
-    fs::rename(new, dest).with_context(|| format!("install {}", tools::shown(dest)))
+    tools::version(new, version_flag, tools::FIRST_RUN_TIMEOUT, cancel)
+        .with_context(|| format!("{what} doesn't run on this computer, so it wasn't installed"))
 }
 
-/// Downloads and checks `dep`, then unpacks just its program into `bin_dir`.
-pub fn install(
+/// Moves the program at `new`, which runs here (`try_out`), to `dest`,
+/// replacing any older copy in one step. It's flushed to the disk first: from
+/// then on whatever is there is taken for the program. Windows refuses the
+/// move while the older one runs (yt-dlp, downloading something): it's moved
+/// aside then.
+pub fn install_executable(new: &Path, dest: &Path) -> Result<()> {
+    crate::db::flush_file(new)?;
+    let placed = match fs::rename(new, dest) {
+        Err(_) if cfg!(windows) && dest.is_file() => replace_running(new, dest),
+        placed => placed.map_err(Into::into),
+    };
+    placed.with_context(|| format!("install {}", tools::shown(dest)))
+}
+
+/// Moves `new` to `dest`, the older copy there moved aside first, which
+/// Windows allows of a program that runs, and which runs on. It's put back if
+/// the new one can't follow. Where it's still running, it's deleted by the
+/// next one replaced so, or at a start (`tidy`). Till it has ended, a Windows
+/// that can't delete a program that runs has no room for another aside, and
+/// the one at `dest` stays.
+fn replace_running(new: &Path, dest: &Path) -> Result<()> {
+    let aside = dest.with_extension(ASIDE);
+    fresh::remove(&aside).context("an older copy of it is still in use; try again once what uses it has ended")?;
+    fs::rename(dest, &aside)?;
+    if let Err(e) = fs::rename(new, dest) {
+        let _ = fs::rename(&aside, dest);
+        return Err(e.into());
+    }
+    let _ = fs::remove_file(&aside);
+    Ok(())
+}
+
+/// What a program moved aside has for its extension (`replace_running`).
+const ASIDE: &str = "old";
+
+/// Deletes the programs in `bin_dir` that were replaced as they ran
+/// (`replace_running`). One whose new one isn't there, as the app was killed
+/// before it came, is the only copy left, and is put back. For a start, when
+/// none of them runs.
+pub fn tidy(bin_dir: &Path) {
+    for name in ["yt-dlp", "ffmpeg", "deno"] {
+        let program = managed_path(bin_dir, name);
+        let aside = program.with_extension(ASIDE);
+        let _ = if program.is_file() { fresh::remove(&aside) } else { fs::rename(&aside, &program) };
+    }
+}
+
+/// Where `dep` is downloaded to, before it's unpacked.
+fn archive_of(dep: &Dep, bin_dir: &Path) -> PathBuf {
+    bin_dir.join(format!("{}.download", dep.name))
+}
+
+/// Downloads and checks `dep`, then unpacks just its program into `bin_dir`,
+/// if it runs here (`try_out`). One at a time (`its_turn`). What an earlier
+/// one that was stopped, or lost its connection, had downloaded isn't
+/// downloaded again (`net::download_resumable`).
+pub fn install(dep: &Dep, bin_dir: &Path, cancel: &AtomicBool, on_progress: impl FnMut(Progress)) -> Result<PathBuf> {
+    let _turn = its_turn(cancel)?;
+    install_now(dep, bin_dir, cancel, on_progress)
+}
+
+/// `install` for a program that's needed now and may be here already: where
+/// it is, downloaded only if it isn't there once it's this one's turn. Tells
+/// `coming` how far that download is (0 to 1), from before its server answers
+/// and from what's here of it, then None once it's over, however it ended.
+pub fn install_missing(
+    dep: &Dep,
+    bin_dir: &Path,
+    cancel: &AtomicBool,
+    coming: &dyn Fn(Option<f64>),
+) -> Result<PathBuf> {
+    let _turn = its_turn(cancel)?;
+    let own = managed_path(bin_dir, dep.name);
+    if own.is_file() {
+        return Ok(own);
+    }
+    let far = |done: u64| coming(Some(done as f64 / dep.size as f64));
+    far(net::had_of(&archive_of(dep, bin_dir), dep.size));
+    let installed = install_now(dep, bin_dir, cancel, |p| far(p.done));
+    coming(None);
+    installed
+}
+
+/// Waits till no program is being installed, and keeps others waiting while
+/// what it returns is held: setup, a transcription and a clip can need the
+/// same one at once, and would write the same files. An error if `cancel` is
+/// set meanwhile.
+fn its_turn(cancel: &AtomicBool) -> Result<MutexGuard<'static, ()>> {
+    static ONE: Mutex<()> = Mutex::new(());
+    loop {
+        match ONE.try_lock() {
+            Ok(one) => return Ok(one),
+            Err(TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+            Err(TryLockError::WouldBlock) if cancel.load(Ordering::Relaxed) => return Err(crate::Canceled.into()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(tools::STOP_POLL),
+        }
+    }
+}
+
+/// `install`, once it's its turn.
+fn install_now(
     dep: &Dep,
     bin_dir: &Path,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(Progress),
 ) -> Result<PathBuf> {
     fs::create_dir_all(bin_dir)?;
-    let archive = bin_dir.join(format!("{}.download", dep.name));
+    let archive = archive_of(dep, bin_dir);
+    // Where versions before 0.7.4 downloaded it, and left what they had if
+    // they quit meanwhile (`net::download_verified`'s part file).
+    let _ = fs::remove_file(archive.with_extension("part"));
     let size = dep.size;
     let step = format!("Downloading {}", dep.label);
     let mut report = |step: &str, n| on_progress(Progress::file(step, n, Some(size)));
-    net::download_verified(dep.url, &archive, Some(size), dep.sha256, cancel, |n| report(&step, n))?;
+    net::download_resumable(dep.url, &archive, size, dep.sha256, cancel, |n| report(&step, n))?;
     report(&format!("{} matches its SHA‑256 · unpacking", dep.label), size);
     let dest = managed_path(bin_dir, dep.name);
     let new = dest.with_extension("new");
-    let result = unpack(dep, &archive, &new, cancel).and_then(|()| install_executable(&new, &dest));
-    // Nothing is left behind, whether it worked or not.
-    let _ = fs::remove_file(&archive);
+    let version_flag = if dep.name == "ffmpeg" { "-version" } else { "--version" };
+    let result = unpack(dep, &archive, &new, cancel)
+        .and_then(|()| try_out(&new, dep.label, version_flag, cancel))
+        .and_then(|_| install_executable(&new, &dest));
     let _ = fs::remove_file(&new);
-    // A cancel during the unpack surfaces as a short read; report it as the cancel it was.
-    if result.is_err() && cancel.load(std::sync::atomic::Ordering::Relaxed) {
+    // A cancel during the unpack surfaces as a short read; report it as the
+    // cancel it was. Its download stays, for the next.
+    if result.is_err() && cancel.load(Ordering::Relaxed) {
         return Err(crate::Canceled.into());
     }
+    // Else nothing is left behind, whether it worked or not.
+    let _ = fs::remove_file(&archive);
     result?;
     Ok(dest)
 }
@@ -185,7 +298,9 @@ fn unpack(dep: &Dep, archive: &Path, out: &Path, cancel: &AtomicBool) -> Result<
             });
             match index {
                 Some(i) => {
-                    io::copy(&mut zip.by_index(i)?, &mut File::create(out)?)?;
+                    let mut program = zip.by_index(i)?;
+                    let size = program.size();
+                    write_whole(&mut program, size, out)?;
                     true
                 }
                 None => false,
@@ -207,7 +322,8 @@ fn unpack(dep: &Dep, archive: &Path, out: &Path, cancel: &AtomicBool) -> Result<
                 let mut entry = entry?;
                 let path = entry.path()?.to_string_lossy().into_owned();
                 if entry.header().entry_type().is_file() && is_member(&path, dep.member) {
-                    io::copy(&mut entry, &mut File::create(out)?)?;
+                    let size = entry.size();
+                    write_whole(&mut entry, size, out)?;
                     return Ok(true);
                 }
             }
@@ -220,6 +336,16 @@ fn unpack(dep: &Dep, archive: &Path, out: &Path, cancel: &AtomicBool) -> Result<
     Ok(())
 }
 
+/// Writes `program`, an archive's entry of `size` bytes, to `out`: all of it,
+/// or an error. A tar's entry whose archive ends early reads as ended itself.
+fn write_whole(program: &mut impl io::Read, size: u64, out: &Path) -> Result<()> {
+    let written = io::copy(program, &mut create_fresh(out)?)?;
+    if written != size {
+        bail!("A download couldn't be unpacked. Try again.");
+    }
+    Ok(())
+}
+
 /// Whether archive entry `name` is the program: `member` exactly, or a path ending in it.
 fn is_member(name: &str, member: &str) -> bool {
     let name = name.replace('\\', "/");
@@ -227,40 +353,4 @@ fn is_member(name: &str, member: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_the_program_in_its_archive() {
-        assert!(is_member("ffmpeg-n9.0-linux64-gpl-9.0/bin/ffmpeg", "/bin/ffmpeg"));
-        assert!(!is_member("ffmpeg-n9.0-linux64-gpl-9.0/bin/ffprobe", "/bin/ffmpeg"));
-        assert!(!is_member("ffmpeg-n9.0/doc/bin/ffmpeg.html", "/bin/ffmpeg"));
-        assert!(is_member("ffmpeg", "ffmpeg"));
-        assert!(!is_member("sub/ffmpeg", "ffmpeg"));
-        assert!(is_member("x\\bin\\ffmpeg.exe", "/bin/ffmpeg.exe"));
-    }
-
-    #[test]
-    fn every_platform_we_build_for_has_both() {
-        // Whatever this machine is, it's one we ship for.
-        assert!(ffmpeg().is_some() && deno().is_some());
-    }
-
-    /// Downloads and unpacks the real ffmpeg and Deno for this machine into
-    /// $VODSCRIBE_TEST_BIN_DIR: `cargo test -p vodscribe-core -- --ignored`.
-    #[test]
-    #[ignore]
-    fn installs_the_pinned_programs() {
-        let dir = PathBuf::from(std::env::var("VODSCRIBE_TEST_BIN_DIR").expect("set VODSCRIBE_TEST_BIN_DIR"));
-        let never = AtomicBool::new(false);
-        for dep in [ffmpeg().unwrap(), deno().unwrap()] {
-            let path = install(&dep, &dir, &never, |_| {}).unwrap();
-            let out = std::process::Command::new(&path)
-                .arg(if dep.name == "deno" { "--version" } else { "-version" })
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{} doesn't run", dep.name);
-            assert!(fs::read_dir(&dir).unwrap().count() <= 2, "only the programs are left behind");
-        }
-    }
-}
+mod tests;

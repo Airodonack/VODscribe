@@ -6,7 +6,7 @@
   import { tick } from "svelte";
   import { ask } from "./ask";
   import Icon from "./Icon.svelte";
-  import { ACTIONS, SCOPES, bindingOf, label, type Action, type ActionId } from "./keymap";
+  import { ACTIONS, SCOPES, isTab, label, type Action, type ActionId } from "./keymap";
   import { keys } from "./keys.svelte";
   import { listed, os } from "./platform";
 
@@ -23,10 +23,11 @@
   });
   const anyChanged = $derived(ACTIONS.some((a) => keys.changed(a.id)));
 
-  // The action waiting for its new key, and a key pressed for one that
-  // another action live with it already has: asked about before it's taken.
+  // The action waiting for its new key, and keys an action is to have (one
+  // pressed for it, or its own again) that another live with it already has:
+  // asked about before they're taken. `list` is what it has once they are.
   let recording = $state<ActionId | null>(null);
-  let clash = $state<{ id: ActionId; binding: string; others: Action[] } | null>(null);
+  let clash = $state.raw<{ id: ActionId; taken: string[]; others: Action[]; list: () => string[] } | null>(null);
 
   function startRecording(id: ActionId) {
     clash = null;
@@ -37,49 +38,73 @@
   async function stopRecording(id: ActionId) {
     recording = null;
     await tick();
-    document.querySelector<HTMLElement>(`[data-add="${id}"]`)?.focus();
+    focusAdd(id);
+  }
+  const focusAdd = (id: ActionId) => document.querySelector<HTMLElement>(`[data-add="${id}"]`)?.focus();
+
+  // The same where the button pressed goes with what it did (a key's ×,
+  // Reset, Replace, Cancel), which leaves the focus nowhere.
+  async function goesWith(id: ActionId, done?: Promise<void>) {
+    await done;
+    await tick();
+    if (!document.activeElement || document.activeElement === document.body) focusAdd(id);
   }
 
-  // Keys that name no key a binding could be: a dead key of a layout, or one
-  // an input method has.
-  const NO_KEY = new Set(["Dead", "Unidentified", "Process"]);
+  // More keys to hold or lock, as Linux and some keyboards name them: like
+  // Ctrl on its own, they wait for the key they're held with.
+  const HELD = new Set(["Super", "Hyper", "Fn", "FnLock", "CapsLock", "NumLock", "ScrollLock", "Compose"]);
 
   // The press while a row waits: it's the new key, and nothing else of the
   // app's sees it (Space mustn't scroll nor F fill the screen; Escape mustn't
   // close Settings). Escape cancels; Tab moves on, as always; a modifier on
   // its own waits for the key it's held with.
   function record(e: KeyboardEvent, id: ActionId) {
-    if (e.key === "Tab") return;
+    if (isTab(e)) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.repeat) return;
     if (e.key === "Escape") return void stopRecording(id);
-    const binding = bindingOf(e);
-    if (binding === null || NO_KEY.has(e.key)) return;
+    const binding = keys.pressed(e);
+    if (binding === null || HELD.has(e.key)) return;
     void stopRecording(id);
     const mine = keys.bindingsOf(id);
     if (mine.includes(binding)) return;
     const others = keys.conflicts(binding, id);
-    if (others.length) clash = { id, binding, others };
-    else void keys.set({ [id]: [...mine, binding] });
+    const list = () => [...keys.bindingsOf(id), binding];
+    if (others.length) clash = { id, taken: [binding], others, list };
+    else void keys.set({ [id]: list() });
   }
 
-  // Replace: the key goes from each other action that has it to this one.
+  // Reset: its own keys back, but one given to another action since is that one's till Replace.
+  function reset(id: ActionId) {
+    const list = () => keys.defaultsOf(id);
+    const taken = list().filter((b) => keys.conflicts(b, id).length);
+    const others = ACTIONS.filter((a) => taken.some((b) => keys.conflicts(b, id).includes(a)));
+    clash = others.length ? { id, taken, others, list } : null;
+    if (!clash) void goesWith(id, keys.reset(id));
+  }
+
+  // Replace: the keys go from each other action that has them to this one.
   function replace() {
     if (!clash) return;
-    const { id, binding, others } = clash;
+    const { id, taken, others, list } = clash;
     clash = null;
-    const lists: Partial<Record<ActionId, string[]>> = { [id]: [...keys.bindingsOf(id), binding] };
+    const lists: Partial<Record<ActionId, string[]>> = { [id]: list() };
     for (const other of others)
-      lists[other.id as ActionId] = keys.bindingsOf(other.id as ActionId).filter((b) => b !== binding);
-    void keys.set(lists);
+      lists[other.id as ActionId] = keys.bindingsOf(other.id as ActionId).filter((b) => !taken.includes(b));
+    void goesWith(id, keys.set(lists));
+  }
+  function cancel() {
+    const id = clash?.id;
+    clash = null;
+    if (id) void goesWith(id);
   }
 
   /** "Undo", "Undo and Redo", "Undo, Redo and Search". */
   const named = (actions: Action[]) => listed(actions.map((a) => a.label));
 
   const remove = (id: ActionId, binding: string) =>
-    keys.set({ [id]: keys.bindingsOf(id).filter((b) => b !== binding) });
+    goesWith(id, keys.set({ [id]: keys.bindingsOf(id).filter((b) => b !== binding) }));
 
   async function resetAll() {
     const ok = await ask("Put every keyboard control back as it was when VODscribe was new?", "Reset", "Keep");
@@ -133,15 +158,17 @@
           </span>
           <span class="reset">
             {#if keys.changed(a.id)}
-              <button class="link" aria-label="Reset {a.label}" onclick={() => keys.reset(a.id)}>Reset</button>
+              <button class="link" aria-label="Reset {a.label}" onclick={() => reset(a.id)}>Reset</button>
             {/if}
           </span>
         </div>
         {#if clash?.id === a.id}
           <div class="clash" role="alert">
-            <span><kbd>{label(clash.binding, os)}</kbd> Used by {named(clash.others)}.</span>
+            <span
+              >{#each clash.taken as b (b)}<kbd>{label(b, os)}</kbd>{" "}{/each}Used by {named(clash.others)}.</span
+            >
             <button onclick={replace}>Replace</button>
-            <button onclick={() => (clash = null)}>Cancel</button>
+            <button onclick={cancel}>Cancel</button>
           </div>
         {/if}
       {/each}
@@ -152,8 +179,9 @@
   <button class="link" onclick={resetAll} disabled={!anyChanged}>Reset all controls…</button>
   <p class="muted hint note">
     Always the same: Esc cancels, deselects, leaves full screen and closes; Tab moves between buttons; keys typed in a
-    text box are its own; {alt}+↑/↓ moves a row of the library, and Enter or F2 renames a clip; with the mouse, {alt}+drag
-    on the timeline or Clip drags a clip out, and the mouse's back and forward buttons go back and forward.
+    text box are its own; {alt}+↑/↓ moves a row of the library; F2 renames a clip, and Enter opens a picked one in the
+    editor; A adds what's picked to an edit; with the mouse, {alt}+drag on the timeline drags a clip out, as dragging
+    the Clip button does, and the mouse's back and forward buttons go back and forward.
   </p>
 </section>
 

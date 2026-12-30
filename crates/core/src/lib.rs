@@ -4,6 +4,7 @@
 
 pub mod annotations;
 pub mod annotations_filter;
+pub mod asked;
 #[cfg(feature = "asr")]
 pub mod asr;
 pub mod audio;
@@ -15,16 +16,23 @@ pub mod db;
 pub mod deps;
 pub mod edits;
 pub mod emotes;
+pub mod erase;
 pub mod fetch;
 pub mod footage;
+pub mod fresh;
+pub mod gone;
 pub mod gpu;
+pub mod kept;
 pub mod kick;
 pub mod layers;
 pub mod library;
 pub mod local;
+pub mod looks;
 pub mod mkv;
 pub mod model;
+pub mod mp4;
 pub mod net;
+pub mod newer;
 pub mod peaks;
 pub mod pipeline;
 pub mod playable;
@@ -46,6 +54,14 @@ pub mod word_emotes;
 pub mod youtube;
 
 use std::path::{Path, PathBuf};
+
+/// Removes folder `dir` and all in it; one that isn't there is no error.
+pub(crate) fn remove_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
 
 /// Where a download is, as the app shows it.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -151,6 +167,18 @@ impl Paths {
         self.root.join("library.sqlite")
     }
 
+    /// The library's file while everything is being deleted (`erase`): moved
+    /// here in one step, it's no library any more.
+    pub fn db_erasing(&self) -> PathBuf {
+        self.root.join("library-erasing.sqlite")
+    }
+
+    /// That everything was asked to be deleted, and how far that's come
+    /// (`erase`): there only from when it's confirmed till it's done.
+    pub fn erasing(&self) -> PathBuf {
+        self.local.join("erasing.json")
+    }
+
     pub fn bin(&self) -> PathBuf {
         self.local.join("bin")
     }
@@ -228,13 +256,30 @@ impl Paths {
     // `clip_`: a clip's or an edit's; `temp_`: emptied at every start), so
     // a new layout changes only these bodies.
 
-    /// Where VOD `vod_id`'s kept video downloads to, before its extension
-    /// (`pipeline::keeps_video`); its part files start the same. The name a
-    /// user sees is given only where it's handed out. Videos kept from 0.4.0
-    /// to 0.7.1 were named `<title> [<id>]` (`pipeline::owner` still knows
-    /// them, so their leftovers go).
+    /// What VOD `vod_id`'s kept video is named, before its extension
+    /// (`pipeline::keeps_video`); what downloads of it write starts the same
+    /// (`source_video_part_stem`). The name a user sees is given only where
+    /// it's handed out. Videos kept from 0.4.0 to 0.7.1 were named
+    /// `<title> [<id>]`, and are renamed at the start (`library::settle`). A
+    /// name alone doesn't say a file is the VOD's (`pipeline::own_media`).
     pub fn source_video_stem(&self, vod_id: i64) -> PathBuf {
         self.media().join(vod_id.to_string())
+    }
+
+    /// Where VOD `vod_id`'s whole video, at most `height` tall, downloads to,
+    /// before its extension; its part files start the same. Whole, it's
+    /// renamed to `source_video` (`pipeline::place_video`). The height is in
+    /// the name because yt-dlp carries on a part file of that name, whatever
+    /// it holds: a part of another height, or of none in its name (a version
+    /// before 0.7.4's), isn't carried on.
+    pub fn source_video_part_stem(&self, vod_id: i64, height: u32) -> PathBuf {
+        with_ext(self.source_video_stem(vod_id), &format!("{height}p"))
+    }
+
+    /// All of VOD `vod_id`'s video, at most `height` tall, here and not in
+    /// its place yet (`pipeline::place_video`).
+    pub fn source_video_part(&self, vod_id: i64, height: u32, ext: &str) -> PathBuf {
+        with_ext(self.source_video_part_stem(vod_id, height), ext)
     }
 
     /// VOD `vod_id`'s kept video, once it's here (`Db::set_video`).
@@ -264,7 +309,7 @@ impl Paths {
     }
 
     /// Where files dropped from another app are kept (`source_received`);
-    /// they arrive in a folder of its own, "incoming", as `<name>.part`,
+    /// they arrive in a folder of its own, "arriving", as `<name>.part`,
     /// till each is added (desktop receive.rs).
     pub fn received(&self) -> PathBuf {
         self.media().join("received")
@@ -272,9 +317,24 @@ impl Paths {
 
     /// Where files being received are written, and wait to be added: a
     /// folder of their own, so a name one comes with ("1.mp4") is never the
-    /// one a VOD's file is kept under (`source_received`).
+    /// one a VOD's file is kept under (`source_received`). It was "incoming"
+    /// till 0.7.3 (`received_incoming_before`): that folder may be there
+    /// already with anything in it, and nothing says the app made it.
     pub fn received_incoming(&self) -> PathBuf {
+        self.received().join("arriving")
+    }
+
+    /// Where they were written and waited till 0.7.3: a VOD's file may be
+    /// there still, by its row. Nothing else in it is known to be the app's.
+    pub(crate) fn received_incoming_before(&self) -> PathBuf {
         self.received().join("incoming")
+    }
+
+    /// The empty file in `received_incoming` which says the app made that
+    /// folder (desktop receive.rs `make_incoming`): without it, what's there
+    /// is someone else's.
+    pub fn received_incoming_note(&self) -> PathBuf {
+        self.received_incoming().join(".vodscribe")
     }
 
     /// VOD `vod_id`'s file, received from another app's drop: the app's own
@@ -305,9 +365,9 @@ impl Paths {
         self.local.join("clips")
     }
 
-    /// Clip `clip_id`'s file as made before 0.7.3, when each make got a file
-    /// of its own (`clip_make`): a clip made before then keeps it until it's
-    /// made again.
+    /// Clip `clip_id`'s file as made before 0.7.3, when a clip had one file,
+    /// made again in place; since then each make gets a file of its own
+    /// (`clip_make`). A clip made before then keeps it until it's made again.
     /// Edits are clips (the listed ones), so an edit's render is here too.
     pub fn clip_file(&self, clip_id: i64, ext: &str) -> PathBuf {
         with_ext(self.clips().join(clip_id.to_string()), ext)
@@ -325,6 +385,20 @@ impl Paths {
         with_ext(self.clips().join(format!("{clip_id}-{make}")), ext)
     }
 
+    /// Whether `file` is named as a make of clip `clip_id` is (`clip_make`).
+    pub fn is_clip_make(clip_id: i64, file: &Path) -> bool {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let stem = name.split_once('.').map_or(&*name, |(stem, _)| stem);
+        let (clip, make) = stem.split_once('-').map_or((stem, None), |(clip, make)| (clip, Some(make)));
+        clip == clip_id.to_string() && make.is_none_or(|make| make.parse::<u32>().is_ok())
+    }
+
+    /// The file in `clips` named as `file` is, wherever that was: the library
+    /// may have moved, or its folder be spelled another way, since.
+    pub fn clip_moved(&self, file: &Path) -> PathBuf {
+        self.clips().join(file.file_name().unwrap_or_default())
+    }
+
     /// Where clip `clip_id`'s file is handed out under the names it's known
     /// by (dragged to another app, copied, shown in its folder): beside its
     /// own, and gone with it.
@@ -337,6 +411,21 @@ impl Paths {
     /// in, on this computer.
     pub fn leftovers(&self) -> PathBuf {
         self.local.join("leftovers.json")
+    }
+
+    /// The clips' files being replaced by new ones, for the next start to
+    /// settle if the app is killed meanwhile (desktop files.rs). Beside
+    /// `leftovers` rather than in it: a version before 0.7.4 can't read a
+    /// list with one of these, and would lose the whole of it.
+    pub fn replaced(&self) -> PathBuf {
+        self.local.join("replaced.json")
+    }
+
+    /// The copies the app is writing into folders of the user's, for Dolphin
+    /// (dragndrop-source's `linux::keep_copies_in`): what's listed at a start
+    /// was cut short, and goes.
+    pub fn copies_out(&self) -> PathBuf {
+        self.local.join("copies-out")
     }
 
     /// Clips' first frames (`clip_thumb`).
@@ -417,16 +506,20 @@ impl Paths {
 
     /// Everything that can be downloaded again: models, tools, the GPU pack,
     /// emote images and in-flight downloads. The library and settings are not cache.
+    /// The tools come first, for `clear_cache`: a program that runs can't be
+    /// deleted on Windows, and then all the rest is still there.
     pub fn cache_dirs(&self) -> [PathBuf; 6] {
         let gpu = self.gpu_pack();
-        [self.models(), self.bin(), gpu::staging_dir(&gpu), gpu, self.emotes(), self.work()]
+        [self.bin(), self.models(), gpu::staging_dir(&gpu), gpu, self.emotes(), self.work()]
     }
 
     /// The library's own folders and files besides its database, named for
     /// its rows' ids or listing its files: a new library, whose ids start
     /// again at 1, starts without them (`db::set_aside`). Not emote images,
-    /// which no row names.
-    pub fn library_files(&self) -> [PathBuf; 9] {
+    /// which no row names. A newer version's go too: one that can't be read
+    /// can't say it's a newer version's.
+    pub fn library_files(&self) -> [PathBuf; 14] {
+        let [sources, edits, clip_texts, trash, _] = self.newer_folders();
         [
             self.media(),
             self.thumbs(),
@@ -434,10 +527,25 @@ impl Paths {
             self.storyboards(),
             self.source_footage(),
             self.clips(),
+            sources,
+            edits,
+            clip_texts,
+            trash,
             self.leftovers(),
+            self.replaced(),
             self.clip_thumbs(),
             self.work(),
         ]
+    }
+
+    /// The folders a newer version's library has besides these: its VODs'
+    /// files, its edits', its clips' texts, those of VODs being deleted, and
+    /// (the last) what can be fetched again, which no row names. This version
+    /// puts nothing in them and doesn't know the names there, so it never
+    /// deletes what they hold: they go with their library when it's set aside
+    /// (`library_files`), and `erase` says what's in them.
+    pub fn newer_folders(&self) -> [PathBuf; 5] {
+        ["sources", "edits", "clip-texts", "trash", "cache"].map(|name| self.local.join(name))
     }
 
     /// The layout of this library set aside as `name` (`db::set_aside`): a
@@ -451,34 +559,108 @@ impl Paths {
         self.cache_dirs().iter().map(|d| size_on_disk(d)).sum()
     }
 
-    /// Bytes used by the kept videos (`media`).
+    /// Bytes used by the videos downloaded (`media`), which Delete all
+    /// downloaded videos deletes: not the files received from other apps
+    /// (`received`), which it leaves.
     pub fn media_size(&self) -> u64 {
-        size_on_disk(&self.media())
+        size_on_disk(&self.media()).saturating_sub(size_on_disk(&self.received()))
     }
 
-    /// Deletes `cache_dirs`. The ones the app always needs are recreated empty.
+    /// Deletes `cache_dirs`, up to one that can't be, which the error names.
+    /// The ones the app always needs are recreated empty.
     pub fn clear_cache(&self) -> std::io::Result<()> {
         for dir in self.cache_dirs() {
-            match std::fs::remove_dir_all(&dir) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
+            deleted(|| std::fs::remove_dir_all(&dir)).map_err(|e| {
+                std::io::Error::new(e.kind(), format!("The folder {} couldn't be deleted: {e}", tools::shown(&dir)))
+            })?;
         }
         self.ensure()
     }
 
+    /// Whether the disk the library is on is full: tried, by writing a little
+    /// beside it.
+    pub(crate) fn no_room(&self) -> bool {
+        try_writing(&self.root, 1 << 20).is_err_and(|e| is_full(&e))
+    }
+
+    /// Makes the folders the app always needs. An error names the one that
+    /// can't be had.
     pub fn ensure(&self) -> std::io::Result<()> {
-        for dir in [self.root.clone(), self.local.clone(), self.bin(), self.models(), self.work(), self.thumbs()] {
-            std::fs::create_dir_all(dir)?;
-        }
-        // The library is private to this user: other accounts can't list or read it.
+        let made = |dir: PathBuf| std::fs::create_dir_all(&dir).map_err(|e| not_had(&dir, &e));
+        [self.root.clone(), self.local.clone()].into_iter().try_for_each(made)?;
+        // The library is private to this user: other accounts can't list or
+        // read it. Before the folders in it, which couldn't be made or seen in
+        // one that this user had lost the permissions of.
         #[cfg(unix)]
         for dir in [&self.root, &self.local] {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            keep_private(dir, |dir| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))?;
         }
-        Ok(())
+        [self.bin(), self.models(), self.work(), self.thumbs()].into_iter().try_for_each(made)
     }
+}
+
+/// Makes folder `dir` private to this user, by `chmod`. Where that's refused
+/// (the folder is another account's, or its drive keeps no such thing) it's
+/// used as it is, if it can be written in.
+#[cfg(unix)]
+fn keep_private(dir: &std::path::Path, chmod: impl Fn(&std::path::Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    if let Err(e) = chmod(dir) {
+        try_writing(dir, 0).map_err(|_| not_had(dir, &e))?;
+        eprintln!("{} couldn't be made private to this user: {e}", dir.display());
+    }
+    Ok(())
+}
+
+/// Writes a file of `size` bytes in folder `dir`, and deletes it: whether
+/// the folder can be written in, and has that much room.
+fn try_writing(dir: &std::path::Path, size: usize) -> std::io::Result<()> {
+    let file = dir.join("room.tmp");
+    let written = fresh::write(&file, vec![0; size]);
+    let _ = fresh::remove(&file);
+    written
+}
+
+/// Whether `e` is that there's no room: on the disk, or in what the user may
+/// have of it.
+fn is_full(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded)
+}
+
+/// `e`, which kept folder `dir` from being made or made private, naming it.
+/// Making one that's a link to nothing, or is in one, fails as if a file
+/// were there: then it names the link and where it leads, a drive that's
+/// away, say.
+fn not_had(dir: &std::path::Path, e: &std::io::Error) -> std::io::Error {
+    let said =
+        leads_nowhere(dir).unwrap_or_else(|| format!("The folder {} can't be made or used: {e}", tools::shown(dir)));
+    std::io::Error::new(e.kind(), said)
+}
+
+/// Which link leads to nothing, and where, if `path` is one or is in one: to
+/// a drive that's away, say.
+fn leads_nowhere(path: &std::path::Path) -> Option<String> {
+    let link = path.ancestors().find(|at| at.is_symlink() && matches!(at.try_exists(), Ok(false)))?;
+    let to = std::fs::read_link(link).ok()?;
+    Some(format!("{} leads to {}, which isn't there", tools::shown(link), tools::shown(to)))
+}
+
+/// Deletes a folder with all in it by `delete`, asked again if something was
+/// put in it meanwhile: a look-up or a chat, which Repair doesn't stop, may
+/// be writing yt-dlp's cache (`tools::yt_dlp_cache`). Each run writes a file
+/// or two there, so a few times is enough. On Windows a program just stopped
+/// (the player's ffmpeg) is asked again too, a moment later: it can't be
+/// deleted till it has ended. One that isn't there is deleted.
+fn deleted(mut delete: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 0..9 {
+        match delete() {
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if cfg!(windows) => std::thread::sleep(std::time::Duration::from_millis(250)),
+            done => return done,
+        }
+    }
+    delete()
 }
 
 /// `stem` with `.ext` after it (a stem's own dots, as in `12.s3`, kept).
@@ -501,119 +683,4 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 pub(crate) use testkit::TempDir;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clearing_the_cache_keeps_the_library_and_settings() {
-        let dir = TempDir::new("cache");
-        let paths = Paths::new(dir.join("data"));
-        paths.ensure().unwrap();
-        for dir in paths.cache_dirs() {
-            std::fs::create_dir_all(dir.join("nested")).unwrap();
-            std::fs::write(dir.join("nested/file"), b"12345").unwrap();
-        }
-        std::fs::write(paths.db(), b"library").unwrap();
-        std::fs::write(paths.settings(), b"{}").unwrap();
-        assert_eq!(paths.cache_size(), 5 * paths.cache_dirs().len() as u64);
-
-        paths.clear_cache().unwrap();
-        assert_eq!(paths.cache_size(), 0);
-        let empty = |d: &PathBuf| std::fs::read_dir(d).map_or(true, |mut e| e.next().is_none());
-        assert!(paths.cache_dirs().iter().all(empty), "cache dirs are gone or empty");
-        assert_eq!(std::fs::read(paths.db()).unwrap(), b"library");
-        assert_eq!(std::fs::read(paths.settings()).unwrap(), b"{}");
-    }
-
-    /// Every file of the library's is where `Paths` builds it: no code outside
-    /// this module joins a folder of the library's to a name by hand, from
-    /// `Paths` or from a folder handed in by its name (`work_dir`, `media`),
-    /// or finds one beside another (`with_file_name("media")`).
-    #[test]
-    fn only_paths_joins_the_librarys_folders() {
-        let folders = [
-            "root",
-            "local",
-            "work()",
-            "media()",
-            "thumbs()",
-            "peaks()",
-            "storyboards()",
-            "emotes()",
-            "received()",
-            "clips()",
-            "clip_thumbs()",
-            "source_footage()",
-            "bin()",
-            "models()",
-            "gpu_pack()",
-        ];
-        // Folders holding the library's own files, as a variable or
-        // parameter names them when it's handed one.
-        let handed = [
-            "work",
-            "media",
-            "received",
-            "clips",
-            "clip_thumbs",
-            "footage",
-            "thumbs",
-            "peaks",
-            "storyboards",
-            "emotes",
-        ];
-        let by_hand = |line: &str| {
-            folders.iter().any(|f| line.contains(&format!(".{f}.join(")))
-                || handed.iter().any(|f| {
-                    line.contains(&format!("with_file_name(\"{f}\")"))
-                        || ["", "_dir"].iter().any(|end| {
-                            let join = format!("{f}{end}.join(");
-                            line.match_indices(&join).any(|(at, _)| {
-                                !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')
-                            })
-                        })
-                })
-        };
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut found = Vec::new();
-        let mut dirs: Vec<PathBuf> = std::fs::read_dir(repo.join("crates"))
-            .unwrap()
-            .flatten()
-            .map(|e| e.path().join("src"))
-            .chain([repo.join("apps/desktop/src-tauri/src")])
-            .collect();
-        while let Some(dir) = dirs.pop() {
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    dirs.push(path);
-                    continue;
-                }
-                // Tests make folders of their own as they like, in files of
-                // their own (`clips/tests.rs`, or `clips/tests/*.rs` for one
-                // in parts) or a module's `mod tests`.
-                let tests = path.file_name().is_some_and(|n| n == "tests.rs")
-                    || path.parent().is_some_and(|dir| dir.ends_with("tests"));
-                if path.extension().is_none_or(|e| e != "rs") || path.ends_with("crates/core/src/lib.rs") || tests {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).unwrap();
-                let code = text.split("\nmod tests {").next().unwrap_or_default();
-                for (n, line) in code.lines().enumerate() {
-                    if by_hand(line) {
-                        found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
-                    }
-                }
-            }
-        }
-        assert!(found.is_empty(), "joined by hand, not built by Paths:\n{}", found.join("\n"));
-    }
-
-    #[test]
-    fn a_file_placed_within_an_install() {
-        let p = Progress::file("Downloading b", 30, Some(100)).within(250, Some(400), 2, 3);
-        assert_eq!((p.done, p.total, p.file_done, p.file_size, p.part, p.parts), (280, Some(400), 30, Some(100), 2, 3));
-        let alone = Progress::file("Downloading yt-dlp", 7, None);
-        assert_eq!((alone.done, alone.total, alone.part, alone.parts), (7, None, 1, 1));
-    }
-}
+mod tests;

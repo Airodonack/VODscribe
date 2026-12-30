@@ -1,16 +1,20 @@
 <script lang="ts">
-  import { untrack, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
+  import { opened } from "./overPage";
+  import { PanelFocus } from "./panelFocus";
   import { portal } from "./portal";
   import { swallowClick } from "./swallowClick";
 
-  // A panel opened from a button: Settings, the search's From filter, the
+  // A panel opened from a button: the search's From filter, the
   // Timeline layers. It lives at the end of <body> (`portal`) and is placed
   // against the window, so nothing can clip it or draw over it (a scrolling
   // area, a sticky header, a playing video in WebKit). It sits below its
   // button, right edges aligned (shifted to stay inside the window), or above
   // it when there's more room there (or `above` it when asked, as a menu
   // from the player's bar, where it has the room), and scrolls within the
-  // space it has. A click outside it or its button, or Escape, closes it.
+  // space it has. A click outside it or its button, or Escape, closes it. The
+  // Escape does nothing else (it's taken before the players and the rest of
+  // the page see it), and is another's while one is open over it (overPage.ts).
   // A menu (Menu.svelte) closes as a press outside it begins instead
   // (`closeOn="press"`), its button included, and as the window loses the
   // focus. That press does nothing else (swallowClick.ts), but a right press
@@ -20,6 +24,8 @@
   // coming to the front closes a menu opened that way.
   // Opened at a point instead (`at`, a streamer's card at the pointer), it
   // sits below and to the right of it, or above it, by the same rules.
+  // Opened by a key, or asking something (`asks`), it has the focus while
+  // it's open (panelFocus.ts).
   let {
     open = $bindable(),
     anchor,
@@ -30,6 +36,8 @@
     at = null,
     grow = false,
     closeOn = "click",
+    onescape,
+    asks = false,
     children,
   }: {
     open: boolean;
@@ -46,6 +54,10 @@
     grow?: boolean;
     /** What outside it closes it: a click, or a press as it begins (a menu's). */
     closeOn?: "click" | "press";
+    /** Escape is about to close it. */
+    onescape?: () => void;
+    /** It's a question, to be answered before anything goes on (the note before a download). */
+    asks?: boolean;
     children: Snippet;
   } = $props();
 
@@ -77,6 +89,14 @@
     if (open) fit();
   });
 
+  // Before the panel is drawn, and before it goes.
+  $effect.pre(() => {
+    if (!open) return;
+    const focus = untrack(() => new PanelFocus(asks));
+    void tick().then(() => focus.drawn(panel));
+    return () => focus.closing();
+  });
+
   // A click is a press and its release: one whose press was held as the panel
   // opened (a clip pulled out of the window asks the note on permission, and
   // is let go after) isn't a click outside it.
@@ -88,6 +108,19 @@
   function onWindowPointerDown() {
     pressed = true;
     pressedBefore = false;
+  }
+
+  let over: ReturnType<typeof opened> | null = null;
+  $effect(() => {
+    if (!open) return;
+    const mine = (over = opened(false));
+    return mine.closed;
+  });
+  function onEscape(e: KeyboardEvent) {
+    if (e.key !== "Escape" || !open || e.defaultPrevented || !over?.hasEscape()) return;
+    e.preventDefault();
+    onescape?.();
+    open = false;
   }
 
   // Listened for on the document as events start (capture), so nothing
@@ -134,12 +167,13 @@
   onpointerdowncapture={onWindowPointerDown}
   onpointerupcapture={() => (pressed = false)}
   onclick={onWindowClick}
-  onkeydown={(e) => e.key === "Escape" && (open = false)}
+  onkeydowncapture={onEscape}
   onresize={fit}
   onscrollcapture={fit}
 />
 
 {#if open}
+  <!-- svelte-ignore a11y_interactive_supports_focus (it can have the focus once it takes it: panelFocus.ts) -->
   <div
     use:portal
     bind:this={panel}
@@ -169,5 +203,9 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     box-shadow: var(--shadow);
+  }
+
+  .popover:focus {
+    outline: none;
   }
 </style>

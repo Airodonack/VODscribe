@@ -9,7 +9,9 @@
 // written; the subs, gifts and tips are counted and badged; and a Timeline
 // layer for a word counts its messages, highlights them in the column and
 // draws them on the minimap in its colour, in the bursts that have the word
-// and nowhere else. (The VOD has no player here, a Twitch VOD with no
+// and nowhere else. Tab from the header's last control goes to what's in
+// view, the transcript staying where it's scrolled to, and Shift+Tab back.
+// (The VOD has no player here, a Twitch VOD with no
 // network, so "the playhead" is the part of the VOD the minimap scrolled to.
 // Emote images aren't tested: the fixture's chat has the names as plain
 // text, as Twitch's emote fragments and 7TV's lists aren't part of the seam.)
@@ -320,6 +322,34 @@ export default {
       ctx.log(`the layer ${color}: ${word.length} messages counted, drawn at the bursts that have it`);
       await at(first.at, first.seconds);
       await ctx.checkpoint("chat-layer");
+    }
+    // Tab from the header's last control, into the rows: to what's in view,
+    // not the first row laid out above it, and Shift+Tab back. (The page's
+    // events: the app moves the focus itself, or nothing does.)
+    {
+      const tab = await app.js(`
+        const body = document.querySelector("#transcript").closest(".body");
+        const head = document.querySelector(".layout > .head");
+        const last = [...head.querySelectorAll("button")].filter((b) => !b.disabled && b.tabIndex >= 0).at(-1);
+        // A web view brings what's focused into view a moment after.
+        const press = async (shiftKey) => {
+          document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true }));
+          await new Promise((r) => setTimeout(r, 200));
+        };
+        const from = body.scrollTop;
+        last.focus({ preventScroll: true });
+        await press(false);
+        const on = document.activeElement;
+        const box = on.getBoundingClientRect();
+        const seen = on !== last && box.bottom > head.getBoundingClientRect().bottom && box.top < body.getBoundingClientRect().bottom;
+        const moved = body.scrollTop - from;
+        await press(true);
+        return { last: last.textContent.trim(), on: on.textContent.replace(/\\s+/g, " ").trim(), seen, moved, from, back: document.activeElement === last };`);
+      if (!tab.seen || Math.abs(tab.moved) > 2 || !tab.back)
+        wrong.push(
+          `Tab from the header's ${tab.last} went to "${tab.on}" (${tab.seen ? "in view" : "not in view"}), the transcript at ${tab.from} px moved by ${tab.moved}, and Shift+Tab ${tab.back ? "went back" : "didn't go back"}`,
+        );
+      else ctx.log(`Tab from the header's ${tab.last} went to "${tab.on}", in view, and Shift+Tab back`);
     }
     if (wrong.length) throw new Error(wrong.join("; "));
     ctx.log(`the header, histogram, column, events and layer all match the fixture's ${total} messages`);

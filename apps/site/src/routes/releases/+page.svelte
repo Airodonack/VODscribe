@@ -15,7 +15,7 @@
 
   /** Open the release the address names (/releases#0.6.0), and bring it into view. */
   function openTarget() {
-    const id = decodeURIComponent(location.hash.slice(1));
+    const id = location.hash.slice(1);
     const section = document.getElementById(id);
     if (!section?.classList.contains("release")) return;
     current = id;
@@ -116,7 +116,7 @@
   <meta name="description" content="What's new in each version of VODscribe." />
 </svelte:head>
 
-<article class="prose">
+<main class="prose" id="main">
   <h1>Releases</h1>
   <p class="muted">
     What changed in each version, newest first. The app updates itself, but older versions are here if you need one.
@@ -146,7 +146,7 @@
       </details>
     </section>
   {/each}
-</article>
+</main>
 
 <style>
   .prose {

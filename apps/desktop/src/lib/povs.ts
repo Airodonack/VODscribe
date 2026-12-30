@@ -88,6 +88,13 @@ export function povTitle(pov: Pov, offset: number, here = false): string {
   return `${pov.player}'s stream at ${formatTime(offset)} · ${where}`;
 }
 
+/** What a streamer card's link to a stream says: the moment it opens at, or,
+ *  on a site whose addresses have no time (`linksHaveTime`), that it opens at its start. */
+export const povLabel = ({ pov, offset }: Pick<PovLink, "pov" | "offset">, outside: boolean): string =>
+  outside && !linksHaveTime(pov.video.platform)
+    ? "Their stream, from its start"
+    : `Their stream at ${formatTime(offset)}`;
+
 /**
  * Where `account`'s link goes at `moment` seconds into a VOD that started at
  * `started`: their stream running then, at the same moment; null when none

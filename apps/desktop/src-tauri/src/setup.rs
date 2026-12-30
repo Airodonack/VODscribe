@@ -1,13 +1,15 @@
 //! Commands for what the app needs to run: first-run setup, settings, the GPU
 //! pack and downloaded files.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{Manager, State};
-use vodscribe_core::db::Status;
+use vodscribe_core::asked::Queue;
+use vodscribe_core::db::{Db, Status};
 use vodscribe_core::gpu::{self, GpuInfo};
 use vodscribe_core::settings::{ClipCodec, Settings};
 use vodscribe_core::{Progress, deps, model, tools};
@@ -55,15 +57,40 @@ pub(crate) async fn setup_status(state: State<'_, AppState>) -> CmdResult<SetupS
 /// into the binary, and latest.json has no file for anything else. A binary that
 /// was never packaged (a development build, or one built from source) has no
 /// stamp, and no file to fetch. Windows and macOS have a file for any copy.
+/// A copy whose updates come from elsewhere (`updates_from`) leaves them to it,
+/// whatever its stamp: a package made from the .deb has the .deb's.
 ///
 /// VODSCRIBE_NO_UPDATE_CHECK (set by the end-to-end tests) makes it false, so
 /// the app never asks for latest.json: test runs don't count as people using it.
 #[tauri::command]
-pub(crate) async fn self_updatable() -> CmdResult<bool> {
-    if std::env::var_os("VODSCRIBE_NO_UPDATE_CHECK").is_some() {
+pub(crate) async fn self_updatable(app: AppHandle) -> CmdResult<bool> {
+    if crate::system::var(&app, "VODSCRIBE_NO_UPDATE_CHECK").is_some() || updated_from(&app).is_some() {
         return Ok(false);
     }
-    Ok(cfg!(not(target_os = "linux")) || tauri::utils::platform::bundle_type().is_some())
+    Ok(cfg!(not(target_os = "linux")) || crate::system::packaged(&app))
+}
+
+/// Where this copy's updates come from, if not from the app itself.
+#[tauri::command]
+pub(crate) async fn updates_from(app: AppHandle) -> CmdResult<Option<String>> {
+    Ok(updated_from(&app))
+}
+
+/// The first line of `updates-from`, the file a package puts beside the app's
+/// resources to turn the app's own updates off (packaging/README.md). They're
+/// off whatever is there by that name: where it has no line to read (empty, a
+/// folder, not this user's to read), the package manager is said to have them.
+fn updated_from(app: &AppHandle) -> Option<String> {
+    let file = crate::system::resource_dir(app)?.join("updates-from");
+    if file.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return None;
+    }
+    // (Only a file is read: a pipe or a device might never end.)
+    let text = if file.is_file() { std::fs::read(&file).unwrap_or_default() } else { Vec::new() };
+    let text = String::from_utf8_lossy(&text);
+    let from = text.lines().next().unwrap_or_default().trim();
+    let from = if from.is_empty() { "your package manager" } else { from };
+    Some(from.to_string())
 }
 
 /// Where the library and settings live, for the privacy section in Settings.
@@ -77,6 +104,22 @@ pub(crate) async fn data_dir(state: State<'_, AppState>) -> CmdResult<String> {
 #[tauri::command]
 pub(crate) async fn open_data_dir(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
     crate::system::open(&app, &state.paths.root)
+}
+
+/// Where the clips and videos are, when that isn't the library's folder: on
+/// Windows the library is in the roaming one and they're in the local one
+/// (`Paths`).
+#[tauri::command]
+pub(crate) async fn files_dir(state: State<'_, AppState>) -> CmdResult<Option<String>> {
+    let paths = &state.paths;
+    Ok((paths.local != paths.root).then(|| paths.local.display().to_string()))
+}
+
+/// Opens the folder the clips and videos are in, as `open_data_dir` does the
+/// library's.
+#[tauri::command]
+pub(crate) async fn open_files_dir(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    crate::system::open(&app, &state.paths.local)
 }
 
 /// A `setup-progress` event: which item, and its `Progress`.
@@ -119,10 +162,23 @@ pub(crate) async fn run_setup(app: AppHandle, state: State<'_, AppState>) -> Cmd
     })
 }
 
+/// Tells the page how far VODscribe's own ffmpeg is, at each percent, as it
+/// downloads for what needs it now (`tools::ffmpeg_for_links`), and null once
+/// it's over: what waits for it says so meanwhile (ffmpeg.svelte.ts).
+pub(crate) fn ffmpeg_coming(app: &AppHandle) -> impl Fn(Option<f64>) + '_ {
+    let told = Cell::new(None);
+    move |far| {
+        let percent = far.map(|far| (far * 100.0) as u32);
+        if told.replace(percent) != percent {
+            crate::page::emit(app, "ffmpeg-progress", far);
+        }
+    }
+}
+
 /// A long download's flags: `held` while it's under way (one at a time) and
 /// `cancel`, which `cancel()` sets to stop it. Canceling isn't an error: the
 /// done event carries null. Tools and model files that finished stay; the GPU
-/// pack starts over, since its parts are only kept together.
+/// add-on's canceled download goes (`settle_addon`).
 pub(crate) struct Install {
     /// `FREE`, `INSTALLING`, or `CLAIMED`: held by something other than an
     /// install (a yt-dlp update, the add-on being removed), so no done event
@@ -131,6 +187,12 @@ pub(crate) struct Install {
     cancel: Arc<AtomicBool>,
     /// The latest progress event's payload while running (see `Reporter`).
     last: Arc<Mutex<Option<serde_json::Value>>>,
+    /// Listed with the jobs (`job_list`), which are told as it begins, goes
+    /// on and ends: the GPU add-on's.
+    listed: bool,
+    /// Its thread, for a test's quit to stop as the process's end does (`end`).
+    #[cfg(test)]
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 /// Sends a running install's progress events, keeping the latest, so a panel
@@ -144,6 +206,8 @@ pub(crate) struct Reporter {
     app: AppHandle,
     event: &'static str,
     last: Arc<Mutex<Option<serde_json::Value>>>,
+    /// Tells the jobs list too, as it sends (`Install::listed`).
+    listed: bool,
     /// When the last event went out, and its step.
     sent: Mutex<Option<(Instant, Option<String>)>>,
 }
@@ -152,7 +216,7 @@ impl Reporter {
     const INTERVAL: Duration = Duration::from_millis(250);
 
     pub(crate) fn new(app: AppHandle, event: &'static str, last: Arc<Mutex<Option<serde_json::Value>>>) -> Self {
-        Reporter { app, event, last, sent: Mutex::new(None) }
+        Reporter { app, event, last, listed: false, sent: Mutex::new(None) }
     }
 
     pub(crate) fn send(&self, payload: impl Serialize) {
@@ -167,6 +231,9 @@ impl Reporter {
         if due {
             *sent = Some((Instant::now(), step));
             crate::page::emit(&self.app, self.event, value);
+            if self.listed {
+                crate::job_list::changed(&self.app);
+            }
         }
     }
 }
@@ -181,6 +248,30 @@ impl Install {
             held: Arc::new(AtomicU8::new(FREE)),
             cancel: Arc::new(AtomicBool::new(false)),
             last: Arc::new(Mutex::new(None)),
+            listed: false,
+            #[cfg(test)]
+            thread: Mutex::default(),
+        }
+    }
+
+    /// One listed with the jobs (`listed`): the GPU add-on's.
+    pub(crate) fn listed() -> Self {
+        Self { listed: true, ..Self::new() }
+    }
+
+    /// Whether an install (not a claim) is under way.
+    pub(crate) fn installing(&self) -> bool {
+        self.held.load(Ordering::Relaxed) == INSTALLING
+    }
+
+    /// Stops the install under way, if one is, and waits for its thread to
+    /// end: for a test's app, whose quit stops it as the process's end
+    /// stops the real one's (lib.rs `quit`), and whose end waits for it.
+    #[cfg(test)]
+    pub(crate) fn end(&self) {
+        self.cancel();
+        if let Some(thread) = self.thread.lock().unwrap().take() {
+            let _ = thread.join();
         }
     }
 
@@ -223,15 +314,27 @@ impl Install {
             Err(_) => return Ok(()),
         }
         *self.last.lock().unwrap() = None;
-        let (held, cancel, last) = (self.held.clone(), self.cancel.clone(), self.last.clone());
-        std::thread::spawn(move || {
-            let report = Reporter::new(app.clone(), progress_event, last.clone());
+        let (held, cancel, last, listed) = (self.held.clone(), self.cancel.clone(), self.last.clone(), self.listed);
+        if listed {
+            crate::job_list::changed(&app);
+        }
+        let thread = std::thread::spawn(move || {
+            let report = Reporter { listed, ..Reporter::new(app.clone(), progress_event, last.clone()) };
             let result = install(&app, &cancel, &report);
             *last.lock().unwrap() = None;
             held.store(FREE, Ordering::Relaxed);
             let error = result.err().filter(|e| !vodscribe_core::is_canceled(e)).map(err);
             crate::page::emit(&app, done_event, error);
+            if listed {
+                crate::job_list::changed(&app);
+            }
         });
+        #[cfg(test)]
+        {
+            *self.thread.lock().unwrap() = Some(thread);
+        }
+        #[cfg(not(test))]
+        drop(thread);
         Ok(())
     }
 }
@@ -241,7 +344,7 @@ impl Install {
 pub(crate) async fn update_yt_dlp(app: AppHandle, state: State<'_, AppState>) -> CmdResult<String> {
     // Setup installs yt-dlp too; the two mustn't write the same file at once.
     let Some(_setup) = Claim::take(&state.setup) else {
-        return Err("Setup is still downloading. Try again when it's done.".into());
+        return Err("VODscribe is setting up, updating or repairing its tools. Try again when it's done.".into());
     };
     update_yt_dlp_now(app, state).await
 }
@@ -258,9 +361,19 @@ async fn update_yt_dlp_now(app: AppHandle, state: State<'_, AppState>) -> CmdRes
     .map_err(err)
 }
 
+/// The settings, for the page to hold (`Settings::read`). An error if they
+/// can't be read just now: the page saves nothing over them till they can.
 #[tauri::command]
 pub(crate) async fn get_settings(state: State<'_, AppState>) -> CmdResult<Settings> {
-    Ok(Settings::load(&state.paths.settings()))
+    Settings::read(&state.paths.settings()).map_err(err)
+}
+
+/// The name of the settings file set aside since this was last asked, as
+/// it couldn't be read (`Settings::read`), for the page to say so once.
+#[tauri::command]
+pub(crate) async fn settings_set_aside(state: State<'_, AppState>) -> CmdResult<Option<String>> {
+    let aside = Settings::taken_aside(&state.paths.settings());
+    Ok(aside.and_then(|aside| aside.file_name().map(|n| n.to_string_lossy().into_owned())))
 }
 
 /// Puts every setting back as it starts (the settings file goes), keeping
@@ -271,7 +384,7 @@ pub(crate) async fn reset_settings(state: State<'_, AppState>) -> CmdResult<Sett
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(err(e)),
+        Err(e) => return Err(format!("Your settings can't be reset: {e}")),
     }
     Ok(Settings::load(&path))
 }
@@ -319,69 +432,186 @@ pub(crate) struct GpuStatus {
     /// The GPU worker binary is part of this build.
     worker: bool,
     gpu: Option<GpuInfo>,
+    /// What the smallest job needs free on the card: one with less in all never takes any.
     min_free_mb: u64,
-    /// Bytes the add-on downloads: the pack and the GPU speech model.
+    /// A VOD is being transcribed with the card now, which takes most of what it had free.
+    transcribing: bool,
+    /// Bytes the add-on still downloads, of the pack and the GPU speech
+    /// model: only what's missing, such as just the pack after an update
+    /// changes it, or the rest of a failed install.
     download_bytes: u64,
+    /// Bytes of the two it has already, which an install doesn't download
+    /// again (`gpu::downloaded`, `model::downloaded`).
+    downloaded_bytes: u64,
+}
+
+/// Whether the GPU add-on is installed: its pack and its model.
+fn addon_installed(paths: &vodscribe_core::Paths) -> bool {
+    gpu::is_installed(&paths.gpu_pack()) && model::is_installed(&paths.gpu_model_dir(), &model::GPU_MODEL)
 }
 
 #[tauri::command]
 pub(crate) async fn gpu_status(state: State<'_, AppState>) -> CmdResult<GpuStatus> {
     let pack = state.paths.gpu_pack();
-    let gpu = tauri::async_runtime::spawn_blocking(gpu::detect).await.map_err(err)?;
+    let bin = state.paths.bin();
+    // Asked before and after: one that starts or ends as the card is read
+    // may be in what it has free.
+    let transcribing = state.worker.on_card();
+    let gpu = tauri::async_runtime::spawn_blocking(move || gpu::detect(&bin)).await.map_err(err)?;
+    let whole = gpu::download_size(&pack) + model::GPU_MODEL.total_bytes();
+    let downloaded = gpu::downloaded(&pack) + model::downloaded(&state.paths.models(), &model::GPU_MODEL);
     Ok(GpuStatus {
-        supported: gpu::supported(),
-        installed: gpu::is_installed(&pack) && model::is_installed(&state.paths.gpu_model_dir(), &model::GPU_MODEL),
-        installing: state.gpu.running(),
+        supported: gpu::supported(&pack),
+        installed: addon_installed(&state.paths),
+        installing: state.gpu.installing(),
         progress: state.gpu.progress(),
         worker: tools::sidecar("vodscribe-worker-cuda").is_ok(),
         gpu,
         min_free_mb: gpu::MIN_FREE_MB,
-        // Only what's missing, such as just the pack after an update changes it.
-        download_bytes: if gpu::is_installed(&pack) { 0 } else { gpu::download_size() }
-            + if model::is_installed(&state.paths.gpu_model_dir(), &model::GPU_MODEL) {
-                0
-            } else {
-                model::GPU_MODEL.total_bytes()
-            },
+        transcribing: transcribing || state.worker.on_card(),
+        download_bytes: whole - downloaded,
+        downloaded_bytes: downloaded,
     })
 }
 
 /// Downloads the GPU pack and model. Progress arrives as `gpu-progress` events
 /// (`Progress`) and completion as `gpu-done` (an error message or null).
 #[tauri::command]
-pub(crate) async fn install_gpu_pack(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+pub(crate) async fn install_gpu_pack(app: AppHandle) -> CmdResult<()> {
+    start_addon(&app)
+}
+
+/// In the add-on's queue (`Queue::Addon`), beside its install (0): what a
+/// canceled one had downloaded is to be deleted (`discard_addon`). A quit
+/// while the install was still ending leaves that to the next start.
+const ADDON_CANCELED: i64 = 1;
+
+/// Starts the GPU add-on's install, a job of its own beside the clips'
+/// (listed with the jobs: `job_list`), its place kept in the library
+/// (`Db::keep_place`) for a start after a quit to carry it on (`resume_addon`).
+/// It carries on from what an earlier install had (`gpu::install`,
+/// `model::install`). How it ends is `settle_addon`'s.
+fn start_addon(app: &AppHandle) -> CmdResult<()> {
+    let state = app.state::<AppState>();
     let paths = state.paths.clone();
     let busy = "The GPU add-on is being removed or repaired. Try again in a moment.";
-    state.gpu.spawn(app, "gpu-progress", "gpu-done", busy, move |_, cancel, report| {
-        let progress = |p: Progress| report.send(p);
-        // One count of bytes and of files across the pack and the model, so the
-        // bar only moves forward and the files read "(1 of 10)" to "(10 of 10)".
-        let pack_needed = !gpu::is_installed(&paths.gpu_pack());
-        let (pack_total, pack_parts) = if pack_needed { (gpu::download_size(), gpu::download_parts()) } else { (0, 0) };
-        // The model counts only if it's missing too; install returns at once if not.
-        let (model_total, model_parts) = if model::is_installed(&paths.gpu_model_dir(), &model::GPU_MODEL) {
-            (0, 0)
-        } else {
-            (model::GPU_MODEL.total_bytes(), model::GPU_MODEL.files.len())
-        };
-        let total_bytes = pack_total + model_total;
-        let total = Some(total_bytes);
-        let parts = pack_parts + model_parts;
-        if pack_needed {
-            gpu::install(&paths.gpu_pack(), cancel, |p| progress(Progress { total, parts, ..p }))?;
+    state.gpu.spawn(app.clone(), "gpu-progress", "gpu-done", busy, move |app, cancel, report| {
+        {
+            // Not one canceled already: its place is forgotten (`cancel_addon`).
+            let state = app.state::<AppState>();
+            let db = state.db.lock().unwrap();
+            if !cancel.load(Ordering::Relaxed) {
+                db.keep_place(Queue::Addon, 0);
+                let _ = db.forget_asked(Queue::Addon, ADDON_CANCELED);
+            }
         }
-        model::install(&paths.models(), &model::GPU_MODEL, cancel, |p| {
-            progress(Progress { done: pack_total + p.done, total, part: pack_parts + p.part, parts, ..p })
-        })?;
-        progress(Progress {
-            done: total_bytes,
-            total,
-            part: parts,
-            parts,
-            ..Progress::step("Every file matches its SHA‑256")
-        });
-        Ok(())
+        let result = install_addon(&paths, cancel, |p| report.send(p));
+        settle_addon(app, &paths, &result);
+        result
     })
+}
+
+/// The GPU add-on's downloads: the pack, then the model, with one count of
+/// bytes and of files across them, so the bar only moves forward and the
+/// files read "(1 of 10)" to "(10 of 10)". One of the two that's installed
+/// counts as done from the start; files it has are counted as it comes to
+/// them.
+fn install_addon(
+    paths: &vodscribe_core::Paths,
+    cancel: &AtomicBool,
+    progress: impl Fn(Progress),
+) -> anyhow::Result<()> {
+    let pack = paths.gpu_pack();
+    let (pack_total, pack_parts) = (gpu::download_size(&pack), gpu::download_parts(&pack));
+    let (model_total, model_parts) = (model::GPU_MODEL.total_bytes(), model::GPU_MODEL.files.len());
+    // What's counted ahead of the pack: the model, if it's here already.
+    let (before, parts_before) = if model::is_installed(&paths.gpu_model_dir(), &model::GPU_MODEL) {
+        (model_total, model_parts)
+    } else {
+        (0, 0)
+    };
+    let total_bytes = pack_total + model_total;
+    let total = Some(total_bytes);
+    let parts = pack_parts + model_parts;
+    if !gpu::is_installed(&pack) {
+        gpu::install(&pack, cancel, |p| {
+            progress(Progress { done: before + p.done, total, part: parts_before + p.part, parts, ..p })
+        })?;
+    }
+    // Returns at once if it's here.
+    model::install(&paths.models(), &model::GPU_MODEL, cancel, |p| {
+        progress(Progress { done: pack_total + p.done, total, part: pack_parts + p.part, parts, ..p })
+    })?;
+    progress(Progress {
+        done: total_bytes,
+        total,
+        part: parts,
+        parts,
+        ..Progress::step("Every file matches its SHA‑256")
+    });
+    Ok(())
+}
+
+/// What the GPU add-on's install leaves as it ends (`result`). Stopped by a
+/// quit (the library's writes stopped first), all of it stays, its place too,
+/// for the next start to carry on (`resume_addon`). Canceled, what it had
+/// downloaded goes, so asking again starts over (its place went as it was
+/// canceled: `cancel_addon`). Done or failed, its place goes: a failed one
+/// isn't started again at the next start, as a video's download isn't; the
+/// files that matched stay, for asking again to carry on from.
+fn settle_addon(app: &AppHandle, paths: &vodscribe_core::Paths, result: &anyhow::Result<()>) {
+    let state = app.state::<AppState>();
+    if state.db.lock().unwrap().writes_stopped() {
+        return;
+    }
+    #[cfg(test)]
+    crate::testkit::addon_settles(app);
+    if result.as_ref().is_err_and(vodscribe_core::is_canceled) {
+        discard_addon(&state.db, paths);
+    }
+    let _ = state.db.lock().unwrap().forget_asked(Queue::Addon, 0);
+}
+
+/// Deletes what a canceled install of the add-on had downloaded, with the
+/// library let go: the files are big. Then it's no longer to be deleted
+/// (`ADDON_CANCELED`); what couldn't be, or was still being as the app quit,
+/// goes at the next start (`resume_addon`).
+fn discard_addon(db: &Mutex<Db>, paths: &vodscribe_core::Paths) {
+    match gpu::discard(&paths.gpu_pack()).and(model::discard(&paths.models(), &model::GPU_MODEL)) {
+        Ok(()) => {
+            let _ = db.lock().unwrap().forget_asked(Queue::Addon, ADDON_CANCELED);
+        }
+        Err(e) => eprintln!("the GPU add-on's download, canceled: {e:#}"),
+    }
+}
+
+/// At start: the GPU add-on's install a quit stopped carries on, if it was
+/// under way (its place is in the library), there's a pack for this
+/// platform, and the pack or its model is still missing; otherwise its
+/// place goes (`Db::ordered_as_asked`). What one canceled before the app quit
+/// had is deleted (`discard_addon`).
+pub(crate) fn resume_addon(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let pack = state.paths.gpu_pack();
+    let missing = !gpu::is_installed(&pack) || !model::is_installed(&state.paths.gpu_model_dir(), &model::GPU_MODEL);
+    let left = {
+        let db = state.db.lock().unwrap();
+        let asked = |job| db.is_asked(Queue::Addon, job).unwrap_or(false);
+        let wanted = gpu::supported(&pack) && missing && asked(0);
+        let mut left = if wanted { vec![0] } else { Vec::new() };
+        if asked(ADDON_CANCELED) {
+            left.push(ADDON_CANCELED);
+        }
+        db.ordered_as_asked(Queue::Addon, left, |&job| job)
+    };
+    if left.contains(&ADDON_CANCELED) {
+        discard_addon(&state.db, &state.paths);
+    }
+    if left.contains(&0)
+        && let Err(e) = start_addon(app)
+    {
+        eprintln!("the GPU add-on's download couldn't carry on: {e}");
+    }
 }
 
 /// Stops setup's downloads; what already finished stays installed.
@@ -391,13 +621,32 @@ pub(crate) async fn cancel_setup(state: State<'_, AppState>) -> CmdResult<()> {
     Ok(())
 }
 
-/// Stops the GPU add-on's download.
+/// Stops the GPU add-on's download; what it had goes (`settle_addon`).
 #[tauri::command]
 pub(crate) async fn cancel_gpu_install(state: State<'_, AppState>) -> CmdResult<()> {
-    state.gpu.cancel();
+    cancel_addon(&state);
     Ok(())
 }
 
+/// Cancels the GPU add-on's install, from Settings or the list of jobs: its
+/// place in the library goes at once, not as the install ends, which can be
+/// a while (a large file being unpacked, then what it had being deleted). A
+/// quit meanwhile would have the next start carry it on (`resume_addon`);
+/// kept in its place is that what it had is to go (`ADDON_CANCELED`). Not
+/// with none under way: a failed one's stays, for asking again to carry on
+/// from. Under the library's lock, as its place is kept (`start_addon`).
+pub(crate) fn cancel_addon(state: &AppState) {
+    let db = state.db.lock().unwrap();
+    state.gpu.cancel();
+    let _ = db.forget_asked(Queue::Addon, 0);
+    if state.gpu.installing() {
+        db.keep_place(Queue::Addon, ADDON_CANCELED);
+    }
+}
+
+/// Removes the GPU add-on, or what an install that failed left of it. Not
+/// while it downloads: Cancel stops that and deletes what it had
+/// (`settle_addon`).
 #[tauri::command]
 pub(crate) async fn remove_gpu_pack(state: State<'_, AppState>) -> CmdResult<()> {
     // Held till it's gone, so an install can't start on it meanwhile.
@@ -406,24 +655,32 @@ pub(crate) async fn remove_gpu_pack(state: State<'_, AppState>) -> CmdResult<()>
     };
     // A transcription may have the pack's libraries loaded, including one the
     // transcribe stage has picked but not yet marked as transcribing. Nothing
-    // new starts until the pack is gone.
-    let (_held, running) = state.worker.hold_starts();
-    let db = state.db.lock().unwrap();
-    for id in running {
-        if matches!(db.stretch(id).map_err(err)?.map(|s| s.status), Some(Status::Ready | Status::Transcribing)) {
-            return Err("Wait for the current transcription to finish, or pause it, first.".into());
+    // new starts until the pack is gone. An add-on not installed whole is in
+    // no transcription's use (worker.rs `plan_transcription`), and doesn't
+    // become so while it's claimed.
+    let _held = if addon_installed(&state.paths) {
+        let (held, running) = state.worker.hold_starts();
+        let db = state.db.lock().unwrap();
+        for id in running {
+            if matches!(db.stretch(id).map_err(err)?.map(|s| s.status), Some(Status::Ready | Status::Transcribing)) {
+                return Err("Wait for the current transcription to finish, or pause it, first.".into());
+            }
         }
-    }
-    drop(db);
+        Some(held)
+    } else {
+        None
+    };
     gpu::uninstall(&state.paths.gpu_pack()).map_err(err)?;
-    gpu::uninstall(&state.paths.gpu_model_dir()).map_err(err)
+    model::uninstall(&state.paths.models(), &model::GPU_MODEL).map_err(err)
 }
 
-/// Bytes of the videos kept from sites without embeds (`Paths::media`).
+/// Bytes of the downloaded videos (`Paths::media`), but the stretches kept of
+/// removed VODs, which aren't deleted with them (`footage::stretches_bytes`).
 #[tauri::command]
-pub(crate) async fn media_size(state: State<'_, AppState>) -> CmdResult<u64> {
+pub(crate) async fn media_size(app: AppHandle, state: State<'_, AppState>) -> CmdResult<u64> {
     let paths = state.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || paths.media_size()).await.map_err(err)
+    let size = move || paths.media_size().saturating_sub(crate::footage::stretches_bytes(&app));
+    tauri::async_runtime::spawn_blocking(size).await.map_err(err)
 }
 
 /// Saves what this computer's webview plays (playable.ts asks it at each
@@ -444,28 +701,44 @@ pub(crate) async fn cache_size(state: State<'_, AppState>) -> CmdResult<u64> {
 }
 
 /// Deletes everything that can be downloaded again (models, tools, the GPU
-/// pack, unfinished downloads), pausing running jobs first. The library,
-/// transcripts and settings are kept; setup runs again afterwards.
+/// pack, unfinished downloads), pausing transcriptions first and closing the
+/// player; refused while clips, edits or videos are on their way. The
+/// library, transcripts and settings are kept; setup runs again afterwards.
 #[tauri::command]
 pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
     // Claimed for the whole clear, so setup, a yt-dlp update or the GPU add-on
     // can't start downloading into folders that are being deleted.
     let claims = (Claim::take(&state.setup), Claim::take(&state.gpu));
     let (Some(_setup), Some(_gpu)) = claims else {
-        return Err("Wait for the current download to finish first.".into());
+        return Err("VODscribe is still downloading, updating or removing parts. Try again when it's done.".into());
     };
+    // These can't be paused, as a transcription is: with the tools gone each
+    // would fail, one waiting too as its turn came.
+    if state.clips.busy() || state.videos.busy() {
+        return Err("Wait for the clips, edits and video downloads to finish first, or stop them.".into());
+    }
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app2.state::<AppState>();
         // Nothing may start while files are deleted; the hold ends when `_held` drops.
         let _held = state.worker.hold(std::time::Duration::from_secs(15)).map_err(err)?;
+        // Nor may ffmpeg run, for the player (as long as something's open,
+        // paused too) or a storyboard: on Windows it couldn't be deleted.
+        crate::player::close(&app2);
+        state.storyboards.let_go_all();
+        // And no footage may download for an edit, which nothing shows or
+        // stops: it's asked for again.
+        let _none_fetched = state.footage.let_go();
         state.paths.clear_cache().map_err(err)?;
         state.db.lock().unwrap().forget_downloads().map_err(err)
     })
     .await
     .map_err(err)??;
-    for vod in state.db.lock().unwrap().vods().map_err(err)? {
-        crate::page::emit(&app, "vod", vod);
+    // Only a VOD something was asked of can have changed: its download is to
+    // come again, what it had begun of it gone.
+    let vods = state.db.lock().unwrap().vods().map_err(err)?;
+    for vod in vods.iter().filter(|v| v.stretch.is_some()) {
+        crate::emit_vod(&app, &state.db.lock().unwrap(), vod.id)?;
     }
     Ok(())
 }
@@ -489,19 +762,4 @@ impl Drop for Claim {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_claim_holds_the_flag_and_says_it_isnt_an_install() {
-        let install = Install::new();
-        let claim = Claim::take(&install).expect("free");
-        assert!(install.running() && install.held.load(Ordering::Relaxed) == CLAIMED);
-        assert!(Claim::take(&install).is_none(), "one holder at a time");
-        drop(claim);
-        assert!(!install.running());
-        // Held by an install (as spawn sets it), it isn't claimed.
-        install.held.store(INSTALLING, Ordering::Relaxed);
-        assert!(Claim::take(&install).is_none() && install.held.load(Ordering::Relaxed) == INSTALLING);
-    }
-}
+mod tests;

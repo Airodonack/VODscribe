@@ -1,21 +1,25 @@
 //! Decoding, by the ffmpeg the app ships: one process per stream, writing
 //! raw frames or samples down a pipe, read on a thread of its own into a
 //! short queue. A seek is a new process (ffmpeg's `-ss` before the input
-//! decodes from the keyframe before and drops what's before the time asked,
-//! so the first frame out is the one showing there). Frames come at the
+//! decodes from the keyframe before, and of what's before the time asked all
+//! but the last is dropped, so the first frame out is the one showing there,
+//! however long the picture has stood still). Frames come at the
 //! file's own rate, each stamped with its time in the file; nothing here
 //! knows about edits or the clock.
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use vodscribe_core::local::{self, Colour, Matrix, Picture};
-use vodscribe_core::tools;
+use vodscribe_core::{audio, tools};
+
+use crate::say::say;
 
 /// A file's picture, sound and length, as ffmpeg reads it.
 #[derive(Debug, Clone)]
@@ -172,17 +176,31 @@ pub fn video_starts() -> u64 {
 
 /// A stream of frames or samples from one ffmpeg process.
 pub struct Stream<T> {
-    child: Child,
+    /// Started by `tools::spawn`, so a test's fake ffmpeg answers in a test build.
+    child: tools::Child,
     frames: Receiver<T>,
     _reader: JoinHandle<()>,
-    /// Stopped with the app (`tools::stop_tracked`); untracked once `child` is waited for.
-    _tracked: tools::Tracked,
+    /// Stopped with the app (`tools::stop_tracked`); untracked once `child` is
+    /// waited for. None for a test's fake, which quitting needn't stop.
+    _tracked: Option<tools::Tracked>,
 }
 
 impl<T: Send + 'static> Stream<T> {
     /// The next frame out, or None once the file (or ffmpeg) ends.
     pub fn recv(&mut self) -> Option<T> {
         self.frames.recv().ok()
+    }
+
+    /// The same, but waited for only as long as it's `wanted`, looked at every
+    /// few milliseconds: None too once it isn't.
+    pub fn recv_while(&mut self, wanted: impl Fn() -> bool) -> Option<T> {
+        loop {
+            match self.frames.recv_timeout(Duration::from_millis(10)) {
+                Ok(frame) => return Some(frame),
+                Err(RecvTimeoutError::Timeout) if wanted() => {}
+                Err(_) => return None,
+            }
+        }
     }
 
     /// The next frame if one is decoded already.
@@ -193,41 +211,66 @@ impl<T: Send + 'static> Stream<T> {
 
 impl<T> Drop for Stream<T> {
     fn drop(&mut self) {
-        tools::kill_tree(&mut self.child);
+        self.child.kill_tree();
     }
 }
 
-/// ffmpeg reading `path` from `from` seconds, the stream `map`ped, writing
-/// to its stdout as `output` says; `read` turns what comes down the pipe
-/// into frames until it ends.
+/// ffmpeg reading `path` from `from` seconds (None: with no seek), the stream
+/// `map`ped, writing to its stdout as `output` says; `read` turns what comes
+/// down the pipe into frames until it ends. A picture `turned` by a display
+/// matrix (a phone's upright video) comes out turned, before `output`'s
+/// filters. `read` has its stderr too, and is to read it: ffmpeg waits when
+/// that's full.
 fn start<T: Send + 'static>(
     ffmpeg: &Path,
     path: &Path,
-    from: f64,
+    from: impl Into<Option<f64>>,
+    turned: bool,
     map: &str,
     output: &[&str],
-    read: impl FnOnce(std::process::ChildStdout, SyncSender<T>) + Send + 'static,
+    read: impl FnOnce(Box<dyn Read + Send>, Option<Box<dyn Read + Send>>, SyncSender<T>) + Send + 'static,
 ) -> Result<Stream<T>> {
     let mut cmd = tools::command(ffmpeg);
-    let mut child =
-        tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
-            .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
-            // Rotated phone videos are read as stored: the frame size stays the probe's.
-            .args(["-noautorotate", "-ss", &format!("{:.6}", from.max(0.0)), "-i"])
-            .arg(path)
-            .args(["-map", map])
-            .args(output)
-            .arg("pipe:1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .with_context(|| format!("run {}", tools::shown(ffmpeg)))?;
+    let beside = if map.starts_with("0:a") {
+        audio::say_times(&mut cmd);
+        local::picture_beside(ffmpeg, path)
+    } else {
+        cmd.args(["-loglevel", "error"]).args(local::from_keyframe(path));
+        local::sound_beside(ffmpeg, path)
+    };
+    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
+        .args(["-hide_banner", "-nostdin"])
+        // Turned only where the probe said so: the frame size is the probe's.
+        .args((!turned).then_some("-noautorotate"))
+        .args(from.into().map(|from| local::seek(path, from.max(0.0))).into_iter().flatten())
+        .arg("-i")
+        .arg(path)
+        .args(beside)
+        .args(["-map", map])
+        .args(output)
+        .arg("pipe:1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = tools::spawn(&mut cmd).with_context(|| format!("run {}", tools::shown(ffmpeg)))?;
     let stdout = child.stdout.take().context("ffmpeg's output")?;
+    let stderr = child.stderr.take();
     let (tx, frames) = mpsc::sync_channel(AHEAD);
-    let reader = std::thread::Builder::new().name("decode".into()).spawn(move || read(stdout, tx))?;
-    let tracked = tools::track(&child);
+    let reader = std::thread::Builder::new().name("decode".into()).spawn(move || read(stdout, stderr, tx))?;
+    let tracked = child.track();
     Ok(Stream { child, frames, _reader: reader, _tracked: tracked })
+}
+
+/// Has each line an ffmpeg writes on its `stderr` said (`say`), till it ends.
+fn pass_on(stderr: impl Read + Send + 'static) {
+    let read = move || {
+        let (mut lines, mut line) = (BufReader::new(stderr), Vec::new());
+        while lines.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
+            say(std::mem::take(&mut line));
+        }
+    };
+    // Without the thread ffmpeg's stderr is closed, and it decodes on.
+    std::thread::Builder::new().name("ffmpeg says".into()).spawn(read).ok();
 }
 
 /// The largest frame side the player decodes to: a GPU texture can be no
@@ -246,24 +289,6 @@ pub fn within(width: u32, height: u32, max: u32) -> (u32, u32) {
     (side(width), side(height))
 }
 
-/// How far before the time asked an MPEG-TS file's picture is read from.
-/// ffmpeg seeks in one (it has no index) to the packet nearest the time,
-/// keyframe or not, and its decoder then waits for the next keyframe: the
-/// first frame out was the next keyframe's, up to a GOP after the time (a
-/// paused seek showed a frame from later, and steps within the GOP stood
-/// still on it). Read from here, a keyframe before the time is reached
-/// where keyframes are this close or closer: two seconds for Twitch's and
-/// most streams', a little over four for OBS's default at 60 fps. It costs
-/// up to this much more decoding at each seek, in those files only.
-pub(crate) const SEEK_BACK: f64 = 5.0;
-
-/// Whether ffmpeg's seek in `path` can land after a keyframe it should
-/// have started from: MPEG-TS, the one format the app takes without an
-/// index of its keyframes (`SEEK_BACK`).
-pub(crate) fn seeks_late(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ts"))
-}
-
 /// A file's frames, decoded by `ffmpeg`.
 pub struct Video {
     ffmpeg: PathBuf,
@@ -274,10 +299,6 @@ pub struct Video {
 impl Video {
     pub fn new(ffmpeg: &Path, path: &Path, picture: Picture) -> Video {
         Video { ffmpeg: ffmpeg.into(), path: path.into(), picture }
-    }
-
-    pub fn picture(&self) -> Picture {
-        self.picture
     }
 
     /// The frame showing at `from` seconds and every one after, at the
@@ -291,7 +312,7 @@ impl Video {
     /// format (most video is that already; others, ffmpeg converts), half
     /// the bytes of RGB, and the conversion to RGB is the GPU's.
     pub fn from(&self, from: f64) -> Result<Stream<Arc<Frame>>> {
-        let Picture { width, height, fps, colour } = self.picture;
+        let Picture { width, height, turned, fps, colour } = self.picture;
         let (width, height) = within(width, height, MAX_SIDE);
         let rate = format!("{fps}");
         // The range said outright, as the probe read it: ffmpeg keeps a YUV
@@ -300,19 +321,28 @@ impl Video {
         // for RGB ffmpeg's BT.601, which is what `Colour` reads either as.
         let range = if colour.full_range { "pc" } else { "tv" };
         let scale = format!("scale={width}:{height}:out_range={range}");
-        // An MPEG-TS file is read from further back and the frames before
-        // `from` dropped (half a frame's leeway, for a time on a frame's
-        // own): see `SEEK_BACK`.
-        let seek = if seeks_late(&self.path) { (from - SEEK_BACK).max(0.0) } else { from };
-        let filters = if seek < from {
-            format!("trim=start={:.6},setpts=PTS-STARTPTS,{scale}", (from - seek - 0.5 / fps).max(0.0))
-        } else {
-            scale
-        };
+        // The frames before `from` are read too, and the last of them held
+        // where none comes at `from` (`local::showing_from`), but for a leeway:
+        // one that comes just before `from` is the one asked for. A phone's come
+        // a few milliseconds off an even rate, and a time on a frame's own is
+        // off it where a file is read from further back (`local::read_back`; a
+        // Flash video near its start, `local::seek_to`).
+        // The leeway is half a frame, but outside MPEG-TS at most 8 ms: `fps`
+        // is the average, and where frames come faster than that for a while,
+        // half of one has whole frames in it that had ended by `from`.
+        let seek = local::seek_to(&self.path, from - local::read_back(&self.path, from));
+        let at = from - seek;
+        let leeway = if local::seeks_late(&self.path) { 0.5 / fps } else { (0.5 / fps).min(0.008) };
+        let showing = local::showing_from(at - leeway, at);
+        // (Scaled last, so only what's shown is.)
+        let filters = format!("{showing},fps={rate}:start_time=0,{scale}");
         let output = ["-vf", &filters, "-fps_mode", "cfr", "-r", &rate, "-f", "rawvideo", "-pix_fmt", "yuv420p"];
         #[cfg(feature = "counts")]
         VIDEO_STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        start(&self.ffmpeg, &self.path, seek, "0:v:0", &output, move |mut out, tx| {
+        start(&self.ffmpeg, &self.path, seek, turned, "0:v:0", &output, move |mut out, stderr, tx| {
+            if let Some(stderr) = stderr {
+                pass_on(stderr);
+            }
             let (cw, ch) = chroma(width, height);
             let size = width as usize * height as usize + 2 * cw as usize * ch as usize;
             let mut n = 0u64;
@@ -361,58 +391,36 @@ impl Audio {
 
     /// The sound from `from` seconds on, in chunks, at `rate` samples a
     /// second, played `speed` times as fast at the same pitch (ffmpeg's
-    /// atempo): each second of it is `speed` seconds of the file.
+    /// atempo): each second of it is `speed` seconds of the file. Where the
+    /// file has none (it starts late, a part is missing), silence.
     pub fn from(&self, from: f64, rate: u32, speed: f64) -> Result<Stream<Samples>> {
         let rate_ = rate.to_string();
-        let tempo = tempo(speed);
-        let mut output = vec!["-f", "s16le", "-ac", "2", "-ar", &rate_];
+        let trim = audio::from_the_start(&self.ffmpeg, &self.path, from);
+        let seek = trim.is_none().then_some(from);
+        let mut filters = trim.unwrap_or_default() + audio::SAY_TIMES;
         if speed != 1.0 {
-            output.extend(["-af", &tempo]);
+            filters += &format!(",{}", tempo(speed));
         }
-        start(&self.ffmpeg, &self.path, from, "0:a:0", &output, move |mut out, tx| {
+        let output = ["-f", "s16le", "-ac", "2", "-ar", &rate_, "-af", &filters];
+        start(&self.ffmpeg, &self.path, seek, false, local::SOUND, &output, move |out, stderr, tx| {
+            let Some(stderr) = stderr else { return };
+            let mut sound = audio::Sound::new(out, stderr, CHANNELS, rate as f64 / speed, CHUNK);
             let mut done = 0u64;
-            loop {
-                let mut bytes = vec![0u8; CHUNK * CHANNELS * 2];
-                let mut got = 0;
-                while got < bytes.len() {
-                    match out.read(&mut bytes[got..]) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => got += n,
-                    }
-                }
-                let got = got / (CHANNELS * 2) * (CHANNELS * 2);
-                if got == 0 {
+            while let Ok(Some(pcm)) = sound.read() {
+                let pts = from + done as f64 / rate as f64 * speed;
+                done += (pcm.len() / CHANNELS) as u64;
+                if tx.send(Samples { pts, pcm }).is_err() {
                     return;
                 }
-                let pcm: Vec<i16> = bytes[..got].as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
-                let samples = Samples { pts: from + done as f64 / rate as f64 * speed, pcm };
-                done += (got / (CHANNELS * 2)) as u64;
-                if tx.send(samples).is_err() {
-                    return;
-                }
+                say(sound.errors());
             }
+            // The end is told before the last of what ffmpeg says is waited for.
+            drop(tx);
+            sound.finish();
+            say(sound.errors());
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slow_speeds_chain_atempo_within_its_range() {
-        assert_eq!(tempo(2.0), "atempo=2");
-        assert_eq!(tempo(0.5), "atempo=0.5");
-        assert_eq!(tempo(0.25), "atempo=0.5,atempo=0.5");
-        assert_eq!(tempo(0.3), "atempo=0.5,atempo=0.6");
-    }
-
-    #[test]
-    fn frames_too_large_are_scaled_down_keeping_their_shape() {
-        assert_eq!(within(1920, 1080, MAX_SIDE), (1920, 1080));
-        assert_eq!(within(4096, 2160, MAX_SIDE), (4096, 2160));
-        assert_eq!(within(11520, 5760, MAX_SIDE), (4096, 2048));
-        assert_eq!(within(1080, 9000, MAX_SIDE), (492, 4096));
-        assert_eq!(within(100_000, 1, MAX_SIDE), (4096, 2));
-    }
-}
+mod tests;

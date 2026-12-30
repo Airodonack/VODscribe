@@ -1,17 +1,17 @@
 <script lang="ts">
   // The jobs under way, at the bottom of the library (as a file manager
   // shows its copies): the clips and edits being made, one at a time, the
-  // removed VODs being erased beside them, and files dropped on the window
-  // being received (desktop job_list.rs). A line
+  // removed VODs being erased beside them, files dropped on the window
+  // being received, and the GPU add-on downloading (desktop job_list.rs). A line
   // says what's going on, with the progress of what's being made; clicked,
   // it opens the list above it: each job with its name, what it's doing and
   // how far, and Cancel; past three, "N more" shows the rest. The clips and
   // edits waiting can be dragged into another order. Shown only while
   // there's something to show.
   import { onMount } from "svelte";
-  import { flip } from "svelte/animate";
   import { api, events, type Job } from "./api";
   import { DEMO } from "./demo";
+  import { ffmpeg } from "./ffmpeg.svelte";
   import Icon from "./Icon.svelte";
   import { inOrder, jobLine, summary, waitingIds, waitingJobs } from "./jobs";
   import Popover from "./Popover.svelte";
@@ -97,7 +97,7 @@
 {#snippet inner(job: Job)}
   <span class="text">
     <span class="label" title={job.label}>{job.label}</span>
-    <span class="muted line">{jobLine(job)}</span>
+    <span class="muted line">{jobLine(job, ffmpeg.said)}</span>
     {#if job.running}
       <Progress thin value={job.progress ?? 0} indeterminate={job.progress === null} />
     {/if}
@@ -119,11 +119,11 @@
       bind:this={button}
       onclick={() => (open = !open)}
       aria-expanded={open}
-      aria-label="Jobs: {summary(jobs)}"
+      aria-label="Jobs: {summary(jobs, ffmpeg.said)}"
       title={open ? "Hide the jobs" : "Show the jobs"}
     >
       <Spinner size={12} />
-      <span class="summary">{summary(jobs)}</span>
+      <span class="summary">{summary(jobs, ffmpeg.said)}</span>
       <Icon name={open ? "chevron-down" : "chevron-up"} size={14} />
     </button>
     {#if running[0]}
@@ -134,7 +134,7 @@
 
 <Popover bind:open anchor={button} label="Jobs" width={Math.max(220, width - 16)} padding={4} above>
   <div class="jobs" role="list" aria-label="Jobs">
-    <!-- (Keyed by kind too: a file received and a clip may share an id.) -->
+    <!-- (Keyed by kind too: a file received, a clip and the add-on may share an id.) -->
     {#each shownRunning as job (`${job.kind}-${job.id}`)}
       <div class="job" role="listitem" data-job="{job.kind}-{job.id}">{@render inner(job)}</div>
     {/each}
@@ -149,7 +149,7 @@
           title="Drag to make it sooner or later"
           style:transform={reorder.transform(job.id)}
           bind:this={reorder.rows[job.id]}
-          animate:flip={{ duration: reorder.flipDuration(job.id) }}
+          animate:reorder.glide={job.id}
           onclickcapture={reorder.clickCapture}
           onpointerdown={(e) => {
             if (!(e.target as HTMLElement).closest("button")) reorder.start(e, job.id);

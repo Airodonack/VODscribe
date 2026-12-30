@@ -15,13 +15,13 @@
 import { chmodSync, existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { MINUTE, until } from "./app.mjs";
-import { dataDirs, putBackYtDlp } from "./data.mjs";
+import { Failed, MINUTE, until } from "./app.mjs";
+import { dataDirs, putBackYtDlp, YT_DLP_STAND_IN } from "./data.mjs";
 import * as os from "./os.mjs";
 
 /** A yt-dlp answering `-J <link>` as YouTube's (or Dailymotion's) video of the link's last part. */
 const STAND_IN = `#!/bin/sh
-# The e2e tests' stand-in for yt-dlp (tests/e2e/lib/siteVod.mjs).
+# The e2e tests' ${YT_DLP_STAND_IN} (tests/e2e/lib/siteVod.mjs).
 json=0; chat=0; link=""
 for arg in "$@"; do
   [ "$arg" = "-J" ] && json=1
@@ -55,8 +55,9 @@ export const linkTo = (id, site = null) => `https://vods.example.invalid/${site 
 
 /**
  * Runs `fn(app)` with the stand-in in place: the app is started again with
- * it (and again after, without it, when `fn` is done or fails). Skips where
- * a shell script can't stand in (Windows).
+ * it. When `fn` is done or fails, the real yt-dlp is back in its place under
+ * that same app, which runs on. Skips where a shell script can't stand in
+ * (Windows).
  */
 export async function withSiteVods(ctx, fn) {
   if (process.platform === "win32") ctx.skip("the stand-in yt-dlp is a shell script");
@@ -80,13 +81,17 @@ export async function withSiteVods(ctx, fn) {
   }
 }
 
-/** The test channel's VOD on each site (the project's own uploads): the only ones the tests open there. */
+/**
+ * The test channel's VOD on each site (the project's own uploads): the only
+ * ones the tests open there. Twitch's is a highlight, which it keeps; Kick
+ * keeps a VOD about a week: streamed again, its link changes here.
+ */
 export const TEST_VODS = {
-  twitch: { id: "2901646294", link: "https://www.twitch.tv/videos/2901646294" },
+  twitch: { id: "2971289997", link: "https://www.twitch.tv/videos/2971289997" },
   youtube: { id: "noa29qsTc4g", link: "https://www.youtube.com/watch?v=noa29qsTc4g" },
   kick: {
-    id: "01a1b43f-da70-76d4-88f2-d22fbea8ec73",
-    link: "https://kick.com/airodonack/videos/01a1b43f-da70-76d4-88f2-d22fbea8ec73",
+    id: "01a2a87f-ceb0-73c6-9b45-77ab5409cfb3",
+    link: "https://kick.com/airodonack/videos/01a2a87f-ceb0-73c6-9b45-77ab5409cfb3",
   },
 };
 
@@ -104,7 +109,7 @@ export async function addByLink(app, link, platform, id, ms = MINUTE) {
     `${platform}'s VOD ${id} in the library`,
     async () => {
       const error = await app.js(`return document.querySelector(".add-error")?.textContent.trim() ?? ""`);
-      if (error) throw new Error(`adding ${link}: ${error}`);
+      if (error) throw new Failed(`adding ${link}: ${error}`);
       // Twitch's VOD ids come from yt-dlp as "v" and the number (platform.ts twitchNumber).
       const number = (v) => v.platform_id.replace(/^v(?=\d)/, "");
       return (await app.invoke("list_vods")).find((v) => v.platform === platform && number(v) === id);

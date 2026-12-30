@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The timeline under every player: the whole VOD to start, zoomable to a
-  // few seconds, with its waveform where there is one, its marks (cuts.svelte.ts)
+  // The timeline under every player: the whole VOD to start, zoomable to ten
+  // seconds, with its waveform where there is one, its marks (cuts.svelte.ts)
   // and the clips made (an underline). A left click or drag only ever moves the
   // playhead; a mark's flag selects it and drags it (a frame at a time); an
   // Alt-drag (Option on a Mac) makes the stretch under the pointer a clip and
@@ -48,17 +48,16 @@
   // frame, its end the frame before it (the last one in), as the picture
   // does while it's dragged. Not for a finger, which has no hover.
 
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { api, events, type Stretch, type Vod } from "./api";
   import { clips } from "./clips.svelte";
-  import { cuts } from "./cuts.svelte";
+  import { cuts, trimmed } from "./cuts.svelte";
   import {
     columns,
     edgeIndex,
     edgeShows,
     frameStart,
     inFrame as frameAfter,
-    PEAKS_RATE,
     stretches as between,
     tickStep,
     waveformGaps,
@@ -99,6 +98,7 @@
     /** In the group open: its pieces show one by one. */
     inGroup?: boolean;
   }
+  import { pixelRatio } from "./pixelRatio.svelte";
   import { theme } from "./theme.svelte";
   import { nav } from "./nav.svelte";
   import { keyHint } from "./keys.svelte";
@@ -237,9 +237,14 @@
     });
   });
 
-  // Zoomed in, the view keeps the playhead in sight while it plays.
+  // Zoomed in, the view keeps the playhead in sight while it plays. Not under
+  // a drag held, so the pointer stays on the moment it's at: a playhead moved
+  // meanwhile is brought in sight at the release.
+  let followed = -1;
   $effect(() => {
     const now = time;
+    if (drag || now === followed) return;
+    followed = now;
     untrack(() => {
       if (follow && span < duration && (now < viewStart || now > viewStart + span * 0.92)) setView(now - span * 0.08);
     });
@@ -251,8 +256,8 @@
     void memoKey;
     const left = untrack(() => memo && nav.bringBack(memo)?.zoom);
     if (left) {
-      follow = false;
       untrack(() => setView(left.start, left.span));
+      follow = untrack(() => span >= duration);
     }
   });
   $effect(() => {
@@ -283,12 +288,12 @@
   // accent, the rest muted; a thin line where there's no waveform, or a gap
   // in it.
   let canvas = $state<HTMLCanvasElement>();
-  const ratio = typeof devicePixelRatio === "number" ? devicePixelRatio : 1;
   $effect(() => {
     if (!canvas || !bar) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     void theme.dark;
+    const ratio = pixelRatio.now;
     const w = Math.round(width * ratio);
     const h = Math.round(HEIGHT * ratio);
     if (canvas.width !== w) canvas.width = w;
@@ -314,10 +319,8 @@
       ctx.fillRect(split, y, to - split, hair);
     };
     if (!levels.length) return flat(0, w);
-    // Only the stretch shown: the levels from its start, as many as it holds.
-    const first = Math.floor(viewStart * PEAKS_RATE);
-    const shown = levels.subarray(first, Math.ceil((viewStart + span) * PEAKS_RATE) + 1);
-    const bars = columns(shown, span, Math.floor(width / 2));
+    // Only the stretch shown.
+    const bars = columns(levels, span, Math.floor(width / 2), viewStart);
     const seen = gaps.filter((g) => g.end > viewStart && g.start < viewStart + span);
     for (let i = 0; i < bars.length; i++) {
       // A column whose middle is in a gap is the gap's.
@@ -530,6 +533,23 @@
     e.preventDefault();
   }
 
+  // Which pieces there are, and how they lie.
+  const laid = $derived(pieces?.map((p) => `${p.id} ${p.start} ${p.end} ${p.range?.start}`).join());
+  // They changed while one's held, by an undo: let go, and nothing of it changed, as it was measured on them as they were.
+  $effect(() => {
+    void laid;
+    untrack(() => {
+      if (drag?.kind !== "piece" && drag?.kind !== "resize") return;
+      if (drag.kind === "resize") onpiece?.resizing?.(drag.id, drag.side, null);
+      drag = null;
+    });
+  });
+
+  // Gone while a piece's edge is held (its edit left, or emptied by an undo): let go.
+  onDestroy(() => {
+    if (drag?.kind === "resize") onpiece?.resizing?.(drag.id, drag.side, null);
+  });
+
   /** Whether the pointer moving is a finger: a touch has no hover to share. */
   let touch = $state(false);
 
@@ -537,7 +557,7 @@
     touch = e.pointerType === "touch";
     const over = (e.target as HTMLElement | null)?.closest?.<HTMLElement>("[data-mark], [data-chapter]");
     const id = over && root?.contains(over) ? Number(over.dataset.mark ?? over.dataset.chapter) : null;
-    hoverMark = id === null ? null : (cuts.all.find((m) => m.id === id && m.kind !== "cut") ?? null);
+    hoverMarkId = id;
     // Its row in the chapters and highlights pane lights too.
     markHover.point(mine && !touch && hoverMark ? hoverMark.id : null, pointer);
     const doing = (e.target as HTMLElement | null)?.closest?.<HTMLElement>("[data-activity]");
@@ -548,7 +568,11 @@
       const top = (markLane ?? activityLane ?? lane)?.getBoundingClientRect().top;
       const inLane = top !== undefined && e.clientY >= top && e.clientY < box.top;
       const across = e.clientX >= box.left && e.clientX <= box.right;
-      hover = inside || (inLane && across) || drag ? Math.min(box.width, Math.max(0, e.clientX - box.left)) : null;
+      // Under a dialog or a menu, it isn't pointed at.
+      const covered = e.target instanceof Element && !root?.contains(e.target);
+      // Of `width`, a whole number, as the box's own may not be: the moment is then `timeAt`'s.
+      const at = (Math.min(box.width, Math.max(0, e.clientX - box.left)) / box.width) * width;
+      hover = (!covered && (inside || (inLane && across))) || drag ? at : null;
       // Resizing a piece: its own label says the times.
       if (drag?.kind === "resize") hover = null;
     }
@@ -595,10 +619,8 @@
       drag.moved = true;
       // As far as the pointer went, in seconds of the view, on a frame.
       const by = ((e.clientX - drag.x) / bar!.getBoundingClientRect().width) * span;
-      const { start, end, max } = drag.from;
-      const onFrame = (t: number) => edgeIndex(t, fps) / fps;
-      if (drag.side === "start") drag.start = Math.min(end - SHORTEST_PIECE, Math.max(0, onFrame(start + by)));
-      else drag.end = Math.max(start + SHORTEST_PIECE, Math.min(max ?? Infinity, onFrame(end + by)));
+      const to = edgeIndex(drag.from[drag.side] + by, fps) / fps;
+      Object.assign(drag, trimmed(drag.from, drag.side, to));
       onpiece?.resizing?.(drag.id, drag.side, drag.side === "start" ? drag.start : drag.end);
       return;
     }
@@ -641,10 +663,10 @@
       cuts.setEdge(drag.edge, frameStart(t, fps));
       drag.edge = cuts.selectedEdge ?? drag.edge;
       // The picture shows what the edge keeps: for an end, the frame before it.
-      onseek(inFrame(edgeShows(drag.edge, frameStart(t, fps), fps)));
+      onseek(inFrame(edgeShows(drag.edge, cuts.selection?.[drag.edge] ?? frameStart(t, fps), fps)));
     } else if (drag.kind === "mark") {
-      // Pulled well off the timeline, up or down: let go there, it's removed.
-      const box = bar!.getBoundingClientRect();
+      // Pulled well off the timeline (its lanes too), up or down: let go there, it's removed.
+      const box = root!.getBoundingClientRect();
       drag.away = e.clientY < box.top - AWAY || e.clientY > box.bottom + AWAY;
       if (drag.away) {
         drag.moved = true;
@@ -652,7 +674,9 @@
       }
       if (!drag.moved && Math.abs(e.clientX - drag.x) < DRAG_SLOP) return;
       drag.moved = true;
-      drag.at = frameStart(t, fps);
+      const { id } = drag;
+      const mark = cuts.all.find((m) => m.id === id);
+      drag.at = mark ? cuts.moved(mark, frameStart(t, fps)).start : frameStart(t, fps);
       onseek(inFrame(drag.at));
     }
   }
@@ -688,8 +712,6 @@
 
   /** How far above or below an edit's timeline a piece is pulled to carry it out. */
   const CARRY_OFF = 40;
-  /** The shortest a piece is resized to, in seconds. */
-  const SHORTEST_PIECE = 0.5;
 
   // While an edge is dragged, the pieces past it move aside by as much as it
   // moved (later ones for an end, earlier ones for a start), in pixels.
@@ -724,9 +746,13 @@
     drag = null;
     if (done?.kind === "resize") {
       onpiece?.resizing?.(done.id, done.side, null);
-      if (done.moved && (done.start !== done.from.start || done.end !== done.from.end))
-        onpiece?.resize(done.id, done.start, done.end, done.side);
-      else onpiece?.handled?.(done.id, done.side);
+      if (done.moved && (done.start !== done.from.start || done.end !== done.from.end)) {
+        // By as much in its times as they are now: its VOD removed since the
+        // press, it's of the stretch kept of it, which starts at 0.
+        const { start, end } = pieces?.find((p) => p.id === done.id)?.range ?? done.from;
+        const [from, to] = [done.start + (start - done.from.start), done.end + (end - done.from.end)];
+        onpiece?.resize(done.id, Math.max(0, from), to, done.side);
+      } else onpiece?.handled?.(done.id, done.side);
     }
     if (done?.kind === "piece") {
       // A click on a band goes to the piece, letting go of what's picked
@@ -754,7 +780,10 @@
 
   function onWheel(e: WheelEvent) {
     e.preventDefault();
-    const sideways = e.shiftKey ? e.deltaY : e.deltaX;
+    // An edge held goes as far as the pointer did, in the view it was pressed in.
+    if (drag?.kind === "resize") return;
+    // With Shift, a Mac sends a mouse's wheel as sideways already.
+    const sideways = e.shiftKey ? e.deltaY || e.deltaX : e.deltaX;
     if (Math.abs(sideways) > Math.abs(e.shiftKey ? 0 : e.deltaY)) {
       follow = false;
       setView(viewStart + (sideways / width) * span);
@@ -764,7 +793,8 @@
     const at = timeAt(e.clientX);
     const share = (at - viewStart) / span;
     const length = Math.min(duration, Math.max(SHORTEST, span * Math.exp(e.deltaY / 300)));
-    follow = length < span ? follow : true;
+    // A pan stays where it went; with all of it in view, it follows again.
+    if (length >= duration) follow = true;
     setView(at - share * length, length);
   }
 
@@ -784,8 +814,18 @@
     const others = (pieces ?? []).filter((p) => p.id !== id);
     return others[drag.to]?.start ?? others.at(-1)?.end ?? 0;
   });
-  let hoverMark = $state<Mark | null>(null);
-  let hoverActivity = $state<Activity | null>(null);
+  let hoverMarkId = $state<number | null>(null);
+  // As it is now: renamed or deleted under the pointer, the tip says so.
+  const hoverMark = $derived(cuts.all.find((m) => m.id === hoverMarkId && m.kind !== "cut") ?? null);
+  let hoverActivity = $state.raw<Activity | null>(null);
+  /** The pointer left the timeline, or a finger was lifted off it. */
+  function onLeave() {
+    if (drag) return;
+    hover = null;
+    hoverMarkId = null;
+    hoverActivity = null;
+    markHover.point(null, pointer);
+  }
 
   // The moment the tip and the thumbnail show: the pointer's, or a
   // selection's edge being dragged (its end: the frame before it).
@@ -904,7 +944,7 @@
 />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="timeline" bind:this={root}>
+<div class="timeline" bind:this={root} onpointerleave={onLeave}>
   {#if pieces?.length}
     <div
       class="chapters lane"
@@ -946,8 +986,9 @@
               : ''} · drag to move it (pull it off the timeline to carry it out), drag an edge to resize it"
           >
             {#if piece.range}
-              <span class="grip start" data-grip="start"></span>
-              <span class="grip end" data-grip="end"></span>
+              <!-- An edge out of view has none: the band's end there is only the view's. -->
+              {#if from >= viewStart - 1e-6}<span class="grip start" data-grip="start"></span>{/if}
+              {#if to <= viewStart + span + 1e-6}<span class="grip end" data-grip="end"></span>{/if}
             {/if}
             {#if sizing}
               <span class="sizes" class:at-end={sizing.side === "end"}
@@ -964,7 +1005,8 @@
         {/if}
       {/each}
       {#if insertAt !== null}
-        <span class="insert" style:left={pct(insertAt)}></span>
+        <!-- Out of view, at that side. -->
+        <span class="insert" style:left={pct(Math.min(Math.max(insertAt, viewStart), viewStart + span))}></span>
       {/if}
     </div>
   {/if}
@@ -1031,7 +1073,6 @@
     onpointerdown={onDown}
     onmousedown={(e) => e.button === 1 && e.preventDefault()}
     onauxclick={(e) => e.button === 1 && e.preventDefault()}
-    onpointerleave={() => !drag && (hover = null)}
     onwheel={onWheel}
   >
     <canvas bind:this={canvas} style:height="{HEIGHT}px"></canvas>
@@ -1121,13 +1162,13 @@
         ></div>
       {/if}
     {/each}
-    {#each marking ? clips.list : [] as clip (clip.id)}
+    {#each marking ? clips.shown : [] as clip (clip.id)}
       {#if clip.end > viewStart && clip.start < viewStart + span}
-        <!-- A clip made: an underline along its stretch. -->
+        <!-- A clip on the clip bar: an underline along its stretch. -->
         <span
           class="made {clip.status}"
-          style:left={pct(clip.start)}
-          style:width={widthPct(clip.start, clip.end)}
+          style:left={pct(Math.max(clip.start, viewStart))}
+          style:width={widthPct(Math.max(clip.start, viewStart), Math.min(clip.end, viewStart + span))}
           title="Clip: {clip.title}"
         ></span>
       {/if}
@@ -1165,7 +1206,7 @@
     {/each}
     {#if momentMark}
       {@const at = placed(momentMark)}
-      {@const until = endOf(momentMark)}
+      {@const until = endOf(cuts.moved(momentMark, at))}
       <!-- The highlight pointed at: a line at its start, and its stretch to its end. -->
       {#if until !== null && until > viewStart && at < viewStart + span}
         <span

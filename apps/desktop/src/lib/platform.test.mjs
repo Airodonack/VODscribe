@@ -3,16 +3,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULT_HEIGHT,
+  chaptersSaid,
   chaptersText,
+  copyLinkTitle,
   fromSite,
   HEIGHTS,
   hasSitePlayer,
   keepsVideo,
   videoSize,
+  formatBytes,
   formatFraction,
+  formatSpan,
   formatTime,
   isTwitchClip,
+  asDropped,
   labelOf,
+  linksHaveTime,
   listed,
   siteName,
   twitchId,
@@ -67,6 +73,29 @@ test("chapters copy as YouTube reads them", () => {
   assert.equal(text, "0:00 Intro\n1:15 Untitled chapter\n1:02:05 The race");
 });
 
+// Source: platform.ts `chaptersText` ("YouTube shows them only when the first is at 0:00, there are three or more, and
+// each is at least 10 seconds long"): chapters 3 seconds long were said to be for YouTube.
+test("copied chapters YouTube wouldn't show are said so, and why", () => {
+  const said = (/** @type {number[]} */ starts, length = 0) =>
+    chaptersSaid(
+      starts.map((start) => ({ start })),
+      length,
+    );
+  const only = "Copied. YouTube shows chapters only when";
+  assert.equal(said([0.4, 30, 60], 90), "Copied, for the video's description on YouTube.");
+  assert.equal(said([0, 10, 20]), "Copied, for the video's description on YouTube.", "a length not known");
+  assert.equal(said([1, 30, 60], 90), `${only} the first is at 0:00.`);
+  assert.equal(said([0, 30], 90), `${only} there are three or more.`);
+  assert.equal(said([0, 3, 60], 90), `${only} each is 10 seconds or longer.`);
+  assert.equal(said([0, 30.9, 40.1], 90), "Copied, for the video's description on YouTube.", "0:30 to 0:40");
+  assert.equal(said([0, 30, 60], 65), `${only} each is 10 seconds or longer.`, "the last, to the end");
+  // A hair under a second is written as that second (`formatTime`): "0:10", so 10 seconds after 0:00.
+  const shown = "Copied, for the video's description on YouTube.";
+  assert.equal(said([0, 9.999999999, 30], 90), shown, "0:00 to 0:10");
+  assert.equal(said([0, 30, 60], 69.999999999), shown, "1:00 to the end, 1:10");
+  assert.equal(said([0.999999999, 30, 60], 90), `${only} the first is at 0:00.`, "written as 0:01");
+});
+
 test("a chapter's title stays on its own line when copied", () => {
   // A title from an annotations file may hold line breaks the app shows as
   // spaces; copied as they are, they'd add lines YouTube reads as chapters.
@@ -99,6 +128,17 @@ test("a time to a tenth or hundredth shows a frame's own start, not just under i
     }
 });
 
+test("a stretch from frame to frame reads as long as it is", () => {
+  // 1:03:44.97 to 1:12:22.97 at 30 fps: 517.9999999999995 in floating point.
+  assert.equal(formatTime(130289 / 30 - 114749 / 30), "8:38");
+  let short = 0;
+  for (const fps of [24, 25, 30, 50, 60])
+    for (let k = 1; k < 100_000; k += 7) if (formatTime((k + 518 * fps) / fps - k / fps) !== "8:38") short++;
+  assert.equal(short, 0, "stretches of 8:38 that read shorter");
+  // The last frame before a second is still before it.
+  assert.equal(formatTime(59 + 239 / 240), "0:59");
+});
+
 test("sites are named, by their host where they aren't known", () => {
   const vod = (/** @type {string} */ platform, /** @type {string} */ url) => /** @type {any} */ ({ platform, url });
   assert.equal(siteName(vod("twitch", "https://www.twitch.tv/videos/1")), "Twitch");
@@ -121,22 +161,83 @@ test("things being added are called by their link or file name", () => {
   assert.equal(labelOf("talk.mp4"), "talk.mp4");
 });
 
-test("a link to a moment on a VOD's site: Twitch's time always with its hours, none on Kick", () => {
-  const vod = (/** @type {string} */ platform, /** @type {string} */ platform_id, /** @type {string} */ url) =>
-    /** @type {any} */ ({ platform, platform_id, url });
+/** A VOD of `platform` as much as a link needs. @param {string} platform @param {string} platform_id @param {string} url @returns {any} */
+const vodOf = (platform, platform_id, url) => ({ platform, platform_id, url });
+
+test("a Kick VOD's link says no time", () => {
+  // platform.ts `linksHaveTime`: "not Kick's (none is documented; it ignores one)"; 0.7.0 Fixes: "Kick links copy without a time."
+  const kick = vodOf("kick", "01a169a1", "https://kick.com/airodonack/videos/01a169a1");
+  assert.equal(linksHaveTime("kick"), false);
+  assert.equal(watchUrl(kick, 75), "https://kick.com/airodonack/videos/01a169a1");
+});
+
+test("a Twitch moment link always says its hours", () => {
+  // platform.ts `twitchTime`: "the format Twitch uses in URLs and its player, its hours always given".
+  const twitch = vodOf("twitch", "v2901646294", "https://www.twitch.tv/videos/2901646294");
+  assert.equal(linksHaveTime("twitch"), true);
   assert.equal(twitchTime(3723), "1h2m3s");
   assert.equal(twitchTime(63.9), "0h1m3s");
   assert.equal(twitchTime(3), "0h0m3s");
   assert.equal(twitchTime(-2), "0h0m0s");
-  const twitch = vod("twitch", "v2901646294", "https://www.twitch.tv/videos/2901646294");
   assert.equal(watchUrl(twitch, 65.7), "https://www.twitch.tv/videos/2901646294?t=0h1m5s");
-  const youtube = vod("youtube", "noa29qsTc4g", "https://www.youtube.com/watch?v=noa29qsTc4g");
+  assert.equal(watchUrl(twitch, 3723), "https://www.twitch.tv/videos/2901646294?t=1h2m3s");
+});
+
+test("a YouTube moment link says its second", () => {
+  // platform.ts `watchUrl`: YouTube's "&t=<seconds>s".
+  const youtube = vodOf("youtube", "noa29qsTc4g", "https://www.youtube.com/watch?v=noa29qsTc4g");
+  assert.equal(linksHaveTime("youtube"), true);
   assert.equal(watchUrl(youtube, 75.2), "https://www.youtube.com/watch?v=noa29qsTc4g&t=75s");
-  // Kick's links name no time (none is documented): the VOD's own link.
-  const kick = vod("kick", "01a169a1", "https://kick.com/airodonack/videos/01a169a1");
-  assert.equal(watchUrl(kick, 75), "https://kick.com/airodonack/videos/01a169a1");
-  const other = vod("rumble", "x", "https://rumble.com/v1-x.html");
+});
+
+test("a Twitch clip's link is its page with no time", () => {
+  // The comment in platform.ts `watchUrl`: "A clip's page has no time to start from."
+  const clip = vodOf("twitch", "FunnyClipName-AbCd123", "https://clips.twitch.tv/FunnyClipName-AbCd123");
+  assert.equal(watchUrl(clip, 75), "https://clips.twitch.tv/FunnyClipName-AbCd123");
+});
+
+test("another site's link says its time as t", () => {
+  // platform.ts `watchUrl`: "where its links can say one"; the VOD's own link with ?t=<seconds>.
+  const other = vodOf("rumble", "x", "https://rumble.com/v1-x.html");
+  assert.equal(linksHaveTime("rumble"), true);
   assert.equal(watchUrl(other, 75), "https://rumble.com/v1-x.html?t=75");
+  const timed = vodOf("rumble", "x", "https://rumble.com/v1-x.html?t=5&a=b");
+  assert.equal(watchUrl(timed, 75), "https://rumble.com/v1-x.html?t=75&a=b");
+});
+
+test("the link of a VOD added by an http link is https", () => {
+  // The app opens no other links (capabilities/default.json: "https://*"), so Open on its site did nothing.
+  const other = vodOf("vimeo", "76979871", "http://vimeo.com/76979871");
+  assert.equal(watchUrl(other, 65), "https://vimeo.com/76979871?t=65");
+  const clip = vodOf("twitch", "FunnyClipName-AbCd123", "HTTP://clips.twitch.tv/FunnyClipName-AbCd123");
+  assert.equal(watchUrl(clip, 75), "https://clips.twitch.tv/FunnyClipName-AbCd123");
+  const kick = vodOf("kick", "01a169a1", "http://kick.com/airodonack/videos/01a169a1");
+  assert.equal(watchUrl(kick, 75), "https://kick.com/airodonack/videos/01a169a1");
+  // Only the scheme: one inside the address stays.
+  const inside = vodOf("other", "x", "http://example.com/?from=http://example.org/");
+  assert.equal(watchUrl(inside, 0), "https://example.com/?from=http%3A%2F%2Fexample.org%2F&t=0");
+});
+
+test("a moment link floors its time to the second and never goes below 0", () => {
+  // Decided for 0.7.4: a moment link floors its time to the second (platform.ts `watchUrl`).
+  const youtube = vodOf("youtube", "noa29qsTc4g", "https://www.youtube.com/watch?v=noa29qsTc4g");
+  assert.equal(watchUrl(youtube, 75.99), "https://www.youtube.com/watch?v=noa29qsTc4g&t=75s");
+  assert.equal(watchUrl(youtube, -5), "https://www.youtube.com/watch?v=noa29qsTc4g&t=0s");
+  const twitch = vodOf("twitch", "v2901646294", "https://www.twitch.tv/videos/2901646294");
+  assert.equal(watchUrl(twitch, 59.99), "https://www.twitch.tv/videos/2901646294?t=0h0m59s");
+  assert.equal(watchUrl(twitch, -1), "https://www.twitch.tv/videos/2901646294?t=0h0m0s");
+  const other = vodOf("rumble", "x", "https://rumble.com/v1-x.html");
+  assert.equal(watchUrl(other, 0.9), "https://rumble.com/v1-x.html?t=0");
+});
+
+test("the stamp's tooltip says when a site's links can't say a time", () => {
+  // platform.ts `copyLinkTitle`: "a link to the moment, or on a site whose links can't say one, the VOD's"; 0.7.0 Fixes: "Kick links copy without a time." (pointing at it says so).
+  const kick = vodOf("kick", "01a169a1", "https://kick.com/airodonack/videos/01a169a1");
+  assert.equal(copyLinkTitle(kick), "Copy a link to this VOD (Kick's links can't say a time)");
+  const clip = vodOf("twitch", "FunnyClipName-AbCd123", "https://clips.twitch.tv/FunnyClipName-AbCd123");
+  assert.equal(copyLinkTitle(clip), "Copy a link to this VOD (Twitch clips' links can't say a time)");
+  const youtube = vodOf("youtube", "noa29qsTc4g", "https://www.youtube.com/watch?v=noa29qsTc4g");
+  assert.equal(copyLinkTitle(youtube), "Copy a link to this moment");
 });
 
 test("a Twitch id loses its v only before a number, never a clip's slug's", () => {
@@ -147,7 +248,41 @@ test("a Twitch id loses its v only before a number, never a clip's slug's", () =
   // crates/core annotations.rs `a_twitch_id_loses_its_v_only_before_a_number` has the same cases.
 });
 
+test("sizes as the app says them", () => {
+  assert.equal(formatBytes(3.4e9), "3.4 GB");
+  assert.equal(formatBytes(9.5e8), "950 MB");
+  assert.equal(formatBytes(999_600_000), "1.0 GB");
+  assert.equal(formatBytes(1), "1 MB");
+  assert.equal(formatBytes(0), "0 MB");
+});
+
 test("times as the app says them", () => {
   assert.equal(formatTime(5025), "1:23:45");
   assert.equal(formatTime(65), "1:05");
+});
+
+/**
+ * "3725 -> "1:02:05", 65 -> "1:05"" (platform.ts `formatTime`'s doc comment):
+ * the hours only from an hour on, minutes and seconds then two digits each.
+ */
+test("a time shows its hours only from an hour on, with two digits for minutes and seconds then", () => {
+  assert.equal(formatTime(3725), "1:02:05");
+  assert.equal(formatTime(65), "1:05");
+  assert.equal(formatTime(0), "0:00");
+  assert.equal(formatTime(3600), "1:00:00");
+  assert.equal(formatTime(3599), "59:59");
+});
+
+/** "a link's spaces are encoded again, or it would end at the first" (platform.ts `asDropped`'s doc
+ *  comment); a path keeps its own. */
+test("a dropped link the web view decoded gets its spaces back encoded, and a path stays as it is", () => {
+  assert.equal(asDropped("https://site.example/a b/video"), "https://site.example/a%20b/video");
+  assert.equal(asDropped("HTTPS://site.example/a%20b?t=1"), "HTTPS://site.example/a%20b?t=1");
+  assert.equal(asDropped("/home/me/My videos/a talk.mp4"), "/home/me/My videos/a talk.mp4");
+});
+
+/** "From `start` to `end`: 65, 130 -> "1:05–2:10"" (platform.ts `formatSpan`'s doc comment). */
+test("a span is its two times with an en dash between", () => {
+  assert.equal(formatSpan(65, 130), "1:05\u20132:10");
+  assert.equal(formatSpan(0, 3725), "0:00\u20131:02:05");
 });

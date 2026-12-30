@@ -6,6 +6,8 @@ What the scenarios and the runners share.
 - `drivers.mjs`: the two ways into the page, WebDriver and the app's own test hook, behind one interface.
 - `os.mjs`: the OS's side: whole-screen screenshots, colours read from them, and real clicks and keys.
 - `data.mjs`: empties the app's data folders before each scenario, keeping the tools and model.
+- `migrations.mjs`: the library's migrations read out of a release's `db.rs`.
+- `keepLibrary.mjs`: keeps a library a release left as a fixture, nothing of this computer in it.
 - `fixtures.mjs`: test files made at test time with ffmpeg, and a synthetic chat.
 - `siteVod.mjs`: VODs "from a site" added and refreshed without the network, through a stand-in yt-dlp.
 - `fileHost.mjs`: a stand-in for the host of VODscriptions and the cast's pictures.
@@ -16,9 +18,12 @@ What the scenarios and the runners share.
 - `screen.mjs`: a smaller screen than the computer's, for layout checks.
 - `preflight.mjs`: what a run needs of the computer, checked before any scenario.
 - `runnerScreen.mjs`: whether a runner's screen is clear before the suite.
+- `runnerTask.mjs`: the wait for a run on a Windows runner, and telling one that was cut off.
 - `procs.mjs`: processes the app started that are still running.
 - `dump.mjs`: what a failure leaves to look at, as text.
+- `threads.mjs`: every thread of an app that won't quit, with its stack (gdb's on Linux, `sample`'s on macOS), before it's killed.
 - `memory.mjs`: the app's memory at a scenario's end, on Linux.
+- `ledger.mjs`: the flake ledger, and which failures it gives a second try.
 - `durations.mjs`: scenarios' last times, and dealing them out to workers and shards.
 - `budgets.mjs`: the performance budgets, and judging timings against them.
 - `profile.mjs`, `profile.sh`: running the app under perf, and reading the recordings.

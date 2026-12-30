@@ -70,7 +70,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-import { MINUTE, resizeInner, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, resizeInner, until } from "../lib/app.mjs";
 import { serveFiles } from "../lib/fileHost.mjs";
 import { minute } from "../lib/fixtures.mjs";
 
@@ -190,7 +190,7 @@ async function setPictures(app, on) {
   await until(
     `pictures turned ${on ? "on" : "off"}`,
     async () => (await app.invoke("get_settings")).load_cast_pictures === on,
-    10_000,
+    SAVED,
   );
   await app.key("Escape");
 }
@@ -327,8 +327,14 @@ export default {
     const speakers = await until(
       "the speakers' names",
       async () => {
-        const got = await app.js(`return [...document.querySelectorAll("#transcript .line .speaker")].map((s) =>
-          ({ name: s.textContent.trim(), color: getComputedStyle(s).color, unknown: s.classList.contains("unknown") }))`);
+        // Their cast colour, not the name's own, which is that one held to where it can be read.
+        const got = await app.js(`const probe = document.body.appendChild(document.createElement("i"));
+          const got = [...document.querySelectorAll("#transcript .line .speaker")].map((s) => {
+            probe.style.color = s.style.getPropertyValue("--author");
+            return { name: s.textContent.trim(), color: getComputedStyle(probe).color, unknown: s.classList.contains("unknown") };
+          });
+          probe.remove();
+          return got;`);
         return got.length === 5 && got;
       },
       MINUTE,
@@ -710,7 +716,7 @@ export default {
       "the user's highlight",
       async () =>
         (await app.invoke("list_marks", { vodId: vod.id })).find((m) => m.kind === "highlight" && m.source === "user"),
-      10_000,
+      SAVED,
     );
     const starAt = `.scrubber .star[data-mark="${star.id}"]`;
     const starBox = await until("its star", () => app.js(BOX, starAt), 10_000);
@@ -727,7 +733,7 @@ export default {
     await until(
       "the user's highlight gone",
       async () => !(await app.invoke("list_marks", { vodId: vod.id })).some((m) => m.source === "user"),
-      10_000,
+      SAVED,
     ).catch(() => wrong.push("Delete didn't remove the user's highlight"));
 
     // A click on the first highlight's row plays it, from its start.
@@ -836,7 +842,7 @@ export default {
         const all = await app.invoke("list_edits");
         return all.length === 1 && all;
       },
-      10_000,
+      SAVED,
     ).catch(() => []);
     /** Edit `id`'s pieces as "start-end group", for what's checked. */
     const shapeOf = async (id) =>
@@ -849,7 +855,7 @@ export default {
           const got = await shapeOf(made.id);
           return got.length === 1 && got;
         },
-        10_000,
+        SAVED,
       ).catch(() => shapeOf(made.id));
       if (shape.join(" | ") !== "25-30 Close call")
         wrong.push(`the dragged highlight came in as ${shape.join(" | ") || "nothing"}, not a group named for it`);
@@ -886,7 +892,7 @@ export default {
             const got = await shapeOf(made.id);
             return got.length === 2 && got;
           },
-          10_000,
+          SAVED,
         ).catch(() => shapeOf(made.id));
         if (both.join(" | ") !== "25-30 Close call | 35-38 The twist")
           wrong.push(`after A on the second highlight, the edit holds ${both.join(" | ")}`);
@@ -1045,7 +1051,7 @@ export default {
         return { top: body.scrollTop, room: body.scrollHeight - body.clientHeight };`,
         BODY,
       );
-      if (scrolled.top < 40) ctx.log(`the transcript has ${scrolled.room} px to scroll: its place isn't checked`);
+      if (scrolled.top < 40) ctx.leftOut(`the transcript's place kept: it has ${scrolled.room} px to scroll`);
       await app.click(`${SWITCH} #tab-annotations`);
       await settledLook("the pane in the transcript's place, under the heading", {
         ...plain,
@@ -1066,12 +1072,20 @@ export default {
       await new Promise((r) => setTimeout(r, 3000));
       // Where it is in the first frame drawn after the key: the switch shows
       // the transcript again at the top, and puts its scroll back before that
-      // frame is painted (App.svelte, in the frame's animation callbacks). Read
+      // frame is painted (Transcript.svelte, as it has a size again). Read
       // any sooner, it's still at the top: the check read it so, about one
       // run in three (2026-10-31).
+      // The key's focus on the segment is held until that frame, so it comes
+      // after the scroll is put back: a web view brings what's focused into
+      // view a moment after the focus, which can be before that frame or after.
       await app.js(`document.querySelector(arguments[0]).focus()`, `${SWITCH} #tab-annotations`);
       const atOnce = await app.js(
         `const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+        const tab = document.querySelector("#tab-transcript");
+        tab.focus = (how) => {
+          delete tab.focus;
+          requestAnimationFrame(() => tab.focus(how));
+        };
         document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
         await frame();
         await frame();
@@ -1085,7 +1099,11 @@ export default {
         focused: "tab-transcript",
       });
       if (scrolled.top >= 40) {
-        const top = await app.js(`return document.querySelector(arguments[0]).scrollTop`, BODY);
+        const top = await app.js(
+          `await new Promise((r) => setTimeout(r, 200));
+          return document.querySelector(arguments[0]).scrollTop;`,
+          BODY,
+        );
         if (Math.abs(atOnce - scrolled.top) > 2 || Math.abs(top - scrolled.top) > 2)
           wrong.push(
             `back from the pane after 3 s, the transcript is scrolled to ${atOnce} px in the first frame and ${top} px after, not ${scrolled.top}`,
@@ -1557,7 +1575,7 @@ export default {
     const ours = await until(
       "the new chapter's title saved",
       async () => (await app.invoke("list_marks", { vodId: vod.id })).find((m) => m.text === "Ours"),
-      10_000,
+      SAVED,
     ).catch(() => undefined);
     const drawn = await until(
       "the new chapter on the timeline",

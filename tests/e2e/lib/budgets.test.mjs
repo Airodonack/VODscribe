@@ -4,7 +4,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { againstBudgets, budgetsFor, judge, loadBudgets, median, percentile } from "./budgets.mjs";
+import {
+  againstBudgets,
+  budgetsFor,
+  judge,
+  loadBudgets,
+  Measures,
+  median,
+  numberAbove,
+  OverBudget,
+  percentile,
+} from "./budgets.mjs";
 
 const doc = {
   linux: {
@@ -86,6 +96,85 @@ test("againstBudgets: a run's medians on its own platform", () => {
   // Only the perf scenarios' own steps are expected to have budgets (not the app's start).
   assert.deepEqual(unbudgeted, ["perf-player: seek: time shown"]);
   assert.deepEqual(againstBudgets({ ...perf, on: { platform: "win32 10.0" } }, doc).rows, []);
+});
+
+test("againstBudgets: a budgeted step the run has no number of is named, a scenario that didn't run isn't", () => {
+  const perf = {
+    on: { platform: "linux 6.12" },
+    scenarios: { "perf-player": { timings: { "open to first picture": { median: 150 } } } },
+  };
+  const { rows, missing } = againstBudgets(perf, doc);
+  assert.deepEqual(rows, []);
+  assert.deepEqual(missing, ["perf-player: open to first frame", "perf-player: seek to frame shown"]);
+});
+
+test("numberAbove: what isn't a number above the least is refused, not read as one", () => {
+  assert.equal(numberAbove(0, "--scale", "1.5"), 1.5);
+  for (const value of ["1,5", "2x", "10%", "", " ", "0", "-1", "Infinity", "NaN", undefined])
+    assert.throws(() => numberAbove(0, "--scale", value), /^Error: --scale .*: a number above 0$/, String(value));
+});
+
+/** Measures of `samples` ({ step: [ms, …] }) for perf-player's two budgets (200 and 60), with what they logged. */
+function measured(samples) {
+  const said = [];
+  const measures = new Measures(
+    { timing: () => {}, log: (line) => said.push(line) },
+    "perf-player",
+    budgetsFor(doc, "linux"),
+  );
+  for (const [step, taken] of Object.entries(samples)) for (const ms of taken) measures.add(step, ms, 0, 1);
+  return { measures, said };
+}
+
+/** `fn` with the environment variable `name` as `value` (undefined: unset). */
+function withEnv(name, value, fn) {
+  const was = process.env[name];
+  const set = (v) => (v === undefined ? delete process.env[name] : (process.env[name] = v));
+  set(value);
+  try {
+    return fn();
+  } finally {
+    set(was);
+  }
+}
+
+test("Measures: the median is judged, not the last or the worst, and a miss throws with its numbers", () => {
+  withEnv("E2E_BUDGET_SCALE", undefined, () => {
+    const seeks = { "seek to frame shown": [50, 40, 45] };
+    measured({ "open to first frame": [900, 120, 199, 150, 300], ...seeks }).measures.check();
+    assert.throws(
+      () => measured({ "open to first frame": [201, 900, 100], ...seeks }).measures.check(),
+      (e) => e instanceof OverBudget && /201 ms \(median of 201, 900, 100\), budget 200 ms: OVER$/.test(e.message),
+    );
+  });
+});
+
+test("Measures: E2E_BUDGET_SCALE multiplies the budgets, and one that isn't a number is refused", () => {
+  const { measures } = measured({ "open to first frame": [350], "seek to frame shown": [100] });
+  withEnv("E2E_BUDGET_SCALE", "2", () => measures.check());
+  withEnv("E2E_BUDGET_SCALE", "1.5", () => assert.throws(() => measures.check(), OverBudget));
+  withEnv("E2E_BUDGET_SCALE", "2x", () => assert.throws(() => measures.check(), /E2E_BUDGET_SCALE 2x: a number/));
+});
+
+test("Measures: a budgeted step never measured fails, unless the scenario said why", () => {
+  withEnv("E2E_BUDGET_SCALE", undefined, () => {
+    const { measures, said } = measured({ "open to first frame": [100], "seek to picture shown": [900] });
+    assert.throws(
+      () => measures.check(),
+      (e) => !(e instanceof OverBudget) && /never measured: seek to frame shown$/.test(e.message),
+    );
+    measures.without("seek to frame shown", "no frames here");
+    measures.check();
+    assert.ok(said.includes("seek to frame shown: not measured (no frames here)"), said.join("\n"));
+  });
+});
+
+test("Measures: beside other apps (--parallel) the numbers are logged, not judged", () => {
+  withEnv("E2E_WORKER", "1", () => {
+    const { measures, said } = measured({ "open to first frame": [900] });
+    measures.check();
+    assert.match(said[0], /900 ms .*OVER/);
+  });
 });
 
 test("the committed budgets.json: each budget a positive number of ms", () => {

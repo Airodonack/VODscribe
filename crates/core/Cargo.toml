@@ -23,7 +23,7 @@ path = "src/bin/cli.rs"
 anyhow = "1.0.104"
 bzip2 = "0.6.1"
 dunce = "1"
-# Already in the build (through ureq): hostnames as they resolve, for net::public_url.
+# Already in the app's build (through url): hostnames as they resolve, for net::public_url.
 idna = "1.1.0"
 lzma-rs = "0.3"
 pgp = "0.21"
@@ -34,13 +34,20 @@ sha2 = "0.11.0"
 # Exact: scripts/prepare-sidecars.sh verifies this version's prebuilt libraries.
 sherpa-onnx = { version = "=1.13.8", default-features = false, optional = true }
 tar = "0.4.46"
-unicode-normalization = "0.1.25"
 # Already in the build (through tao): a chapter icon is one character as the reader sees it.
 unicode-segmentation = "1.13.3"
-ureq = "3.4.2"
+ureq = { version = "3.5.0", features = ["socks-proxy"] }
 which = "8.0.6"
 zip = { version = "9.0.1", default-features = false, features = ["deflate"] }
 [target.'cfg(unix)'.dependencies]
 # Already in the build: stopping a tool's whole process group (tools::kill_tree).
 libc = "0.2.190"
 
+[target.'cfg(windows)'.dependencies]
+# Already in the build: what the app starts ends with it (tools.rs `job`).
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }

@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -85,8 +88,8 @@ impl ClipCodec {
 }
 
 /// How much picture clips keep, for the size it costs (`clips::output_args`
-/// says what each is in each codec).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// says what each is in each codec), from the least to the most.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum ClipQuality {
     Proxy,
@@ -258,10 +261,11 @@ fn providers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<EmoteProviders, D
 }
 
 /// The key bindings that are lists of keys; any other (the file edited by
-/// hand) is left out, so that action has its defaults, rather than making
-/// the whole file unreadable and every setting its default.
+/// hand, or a later version's shape) is left out, so that action has its
+/// defaults, rather than every binding going with it, and stays in the file
+/// (`read_each`).
 fn bindings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Vec<String>>, D::Error> {
-    let serde_json::Value::Object(all) = serde_json::Value::deserialize(d)? else { return Ok(BTreeMap::new()) };
+    let Value::Object(all) = Value::deserialize(d)? else { return Ok(BTreeMap::new()) };
     Ok(all.into_iter().filter_map(|(id, keys)| Some((id, serde_json::from_value(keys).ok()?))).collect())
 }
 
@@ -310,171 +314,230 @@ impl Settings {
         self
     }
 
-    /// Missing or unreadable settings fall back to defaults.
-    pub fn load(path: &Path) -> Self {
-        let Ok(text) = fs::read_to_string(path) else { return Self::default().normalized() };
-        serde_json::from_str::<Self>(&text)
-            .unwrap_or_else(|e| {
-                eprintln!("{}: unreadable, using the defaults: {e}", path.display());
-                Self::default()
-            })
-            .normalized()
+    /// The settings in the file at `path`, for the page, which holds them
+    /// from then on and can tell the user. Missing settings are the defaults.
+    /// A file that isn't a JSON object (a damaged file, or one edited by hand
+    /// into what isn't settings) is read as the defaults too, and set aside
+    /// (`read_or_set_aside`), so the next change doesn't save the defaults
+    /// over it; `taken_aside` says where it went. One that can't be read just
+    /// now, or set aside, may be whole: that's an error, never the defaults,
+    /// which the page would then save over it. Otherwise each setting is read
+    /// on its own (`read_each`): a value this version doesn't know (a codec or
+    /// theme a later version adds) or of the wrong type loses only itself, and
+    /// is kept in the file (`save`).
+    pub fn read(path: &Path) -> Result<Self> {
+        let read = read_or_set_aside(path, "settings", parse).context(UNREAD)?;
+        Ok(read.unwrap_or_default().normalized())
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
-        // One at a time: two saves at once (quick toggles in Settings) would
-        // write the same temporary file, which could keep the older one or
-        // leave unreadable JSON, and the next launch would fall back to defaults.
-        static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(&self.clone().normalized())?)?;
-        fs::rename(tmp, path)?;
-        Ok(())
+    /// The settings at `path` for the app's own work, as `read` has them. It
+    /// can't tell the user, so a file it can't read stays where it is, for
+    /// `read` to look at, and the defaults stand in for it meanwhile.
+    pub fn load(path: &Path) -> Self {
+        Self::as_is(path).unwrap_or_else(|e| {
+            eprintln!("{}: unreadable, using the defaults: {e:#}", path.display());
+            Self::default().normalized()
+        })
     }
+
+    /// Whether the user lets the app ask the file host about their VODs
+    /// (`ask_for_annotations`). Not while the settings can't be read: they
+    /// may have turned it off.
+    pub fn may_ask(path: &Path) -> bool {
+        Self::as_is(path).is_ok_and(|settings| settings.ask_for_annotations)
+    }
+
+    /// The settings at `path`, the defaults if it's missing; an error if it
+    /// can't be read or isn't settings. The file stays as it is.
+    fn as_is(path: &Path) -> Result<Self> {
+        let read = bytes_of(path)?.map(|bytes| parse(&bytes)).transpose()?;
+        Ok(read.unwrap_or_default().normalized())
+    }
+
+    /// Where the settings file at `path` was set aside as unreadable (`read`)
+    /// since this was last asked, for the user to be told once.
+    pub fn taken_aside(path: &Path) -> Option<PathBuf> {
+        taken_aside(path)
+    }
+
+    /// Writes the settings over the file at `path`, keeping what `read`
+    /// left out of it (`kept_from`) for the version that wrote it. A file
+    /// that can't be read isn't written over.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::tools::held_at(crate::testkit::tools::At::SettingsSave, path);
+        let _turn = lock(&SAVING);
+        let settings = self.clone().normalized();
+        let text = match kept_from(path, &settings)? {
+            None => serde_json::to_string_pretty(&settings)?,
+            Some(written) => serde_json::to_string_pretty(&written)?,
+        };
+        write_over(path, &text).context("Your settings can't be saved")
+    }
+}
+
+/// What the page says of settings it couldn't be given, before the reason.
+const UNREAD: &str = "Your settings can't be read";
+
+/// The settings in a file's `bytes`: a JSON object, each of its settings read
+/// on its own (`read_each`).
+fn parse(bytes: &[u8]) -> serde_json::Result<Settings> {
+    Ok(read_each(serde_json::from_slice(bytes)?).0)
+}
+
+/// The settings in `file`, each read on its own, as a missing one would be
+/// when its value can't be read (a value of the wrong type, or one this
+/// version doesn't know); and those left out, with every key this version
+/// doesn't have, as they were written. A setting that reads only in part (an
+/// emote provider a later version added, a key binding in a shape it writes)
+/// is read as far as it can be, and left out too, as it was written.
+fn read_each(file: Map<String, Value>) -> (Settings, Map<String, Value>) {
+    let known = serde_json::to_value(Settings::default()).expect("settings are written as JSON");
+    let mut read = Map::new();
+    let mut left_out = Map::new();
+    for (key, value) in file {
+        let alone =
+            known.get(&key).and_then(|_| serde_json::from_value::<Settings>(serde_json::json!({ &key: &value })).ok());
+        if let Some(alone) = alone {
+            // Read alone, it's written back as it was only if nothing in it
+            // was lost.
+            let whole = serde_json::to_value(alone).ok().is_some_and(|written| written.get(&key) == Some(&value));
+            if !whole {
+                left_out.insert(key.clone(), value.clone());
+            }
+            read.insert(key, value);
+        } else {
+            left_out.insert(key, value);
+        }
+    }
+    // Each was read alone, and no setting is read from another, so together
+    // they read too.
+    (serde_json::from_value(Value::Object(read)).unwrap_or_default(), left_out)
+}
+
+/// What to write for `settings` over the file at `path`, if that file holds
+/// what `read` left out (`read_each`): a later version's value, or a setting
+/// it added. Each is written back as it was unless the user changed that
+/// setting since, so going back a version and changing another setting
+/// doesn't lose it for the later one. `None` when there's nothing to keep;
+/// an error when the file can't be read, as there may be.
+fn kept_from(path: &Path, settings: &Settings) -> Result<Option<Value>> {
+    let Some(bytes) = bytes_of(path).context(UNREAD)? else { return Ok(None) };
+    let Ok(file) = serde_json::from_slice(&bytes) else { return Ok(None) };
+    let (read_as, left_out) = read_each(file);
+    if left_out.is_empty() {
+        return Ok(None);
+    }
+    let read_as = serde_json::to_value(read_as.normalized())?;
+    let mut written = serde_json::to_value(settings)?;
+    if let Some(out) = written.as_object_mut() {
+        for (key, value) in left_out {
+            if out.get(&key) == read_as.get(&key) {
+                out.insert(key, value);
+            }
+        }
+    }
+    Ok(Some(written))
+}
+
+/// Taken by each save, and by setting a file aside: two saves at once (quick
+/// toggles in Settings) would write the same temporary file, which could keep
+/// the older one or leave unreadable JSON, and the next launch would fall
+/// back to defaults; and a file is set aside only while no save can replace it.
+/// The timeline's layers (`layers::save`) take it too.
+static SAVING: Mutex<()> = Mutex::new(());
+
+/// The files set aside (`set_aside`) and not yet told of (`taken_aside`), by
+/// the path they were read from.
+static ASIDE: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A save's turn (`SAVING`), held till it's dropped.
+pub(crate) fn turn() -> std::sync::MutexGuard<'static, ()> {
+    lock(&SAVING)
+}
+
+/// Waits for the save under way, the settings' or the layers', if one is, till
+/// `until` at the latest: as the app quits, a change just made isn't lost
+/// because the disk is busy.
+pub fn finish_saves(until: Instant) {
+    while matches!(SAVING.try_lock(), Err(TryLockError::WouldBlock)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Writes `text` over the file at `path`, in a save's turn: whole in a file
+/// beside it, on the disk itself (`db::flush_file`), and only then in its
+/// place. Unflushed, the new name can be on the disk before what's in the
+/// file, and a power cut between the two leaves an empty file, damaged at the
+/// next start, with the one before gone.
+pub(crate) fn write_over(path: &Path, text: &str) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    crate::fresh::write(&tmp, text)?;
+    crate::db::flush_file(&tmp)?;
+    Ok(fs::rename(tmp, path)?)
+}
+
+/// Where the file at `path` was set aside as unreadable (`set_aside`)
+/// since this was last asked, for the user to be told once.
+pub(crate) fn taken_aside(path: &Path) -> Option<PathBuf> {
+    lock(&ASIDE).remove(path)
+}
+
+/// What's in the file at `path`, `None` if there's none.
+pub(crate) fn bytes_of(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        read => read.map(Some),
+    }
+}
+
+/// The file of `what` (settings, layers, choices) at `path` as `parse` reads it, for
+/// the page, which can tell the user; `None` if there's none, or if it was
+/// damaged and is set aside now (`set_aside`). An error if it can't be read
+/// just now (locked by another program, too many files open, a disk or
+/// network error), or set aside: it may be whole, so nothing is to be saved
+/// over it.
+pub(crate) fn read_or_set_aside<T>(
+    path: &Path,
+    what: &str,
+    parse: impl Fn(&[u8]) -> serde_json::Result<T>,
+) -> Result<Option<T>> {
+    loop {
+        let Some(bytes) = bytes_of(path)? else { return Ok(None) };
+        let why = match parse(&bytes) {
+            Ok(read) => return Ok(Some(read)),
+            Err(e) => e.to_string(),
+        };
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::tools::held_at(crate::testkit::tools::At::SettingsRead, path);
+        if set_aside(path, what, &bytes, &why)? {
+            return Ok(None);
+        }
+    }
+}
+
+/// Moves the file of `what` (settings, layers, choices) at `path`, unreadable for
+/// `why`, out of the way, as an unreadable library is (`db::set_aside`): to
+/// `<what>-broken-<date>.json` beside it (`-2`… if taken), never deleted, for
+/// recovering or sending with a bug report. The log says where it went, and
+/// `taken_aside` once. Only if it still holds what was `read`: a save made
+/// since, or another read that set it aside first, is left alone. Returns
+/// whether it was moved.
+fn set_aside(path: &Path, what: &str, read: &[u8], why: &str) -> Result<bool> {
+    let _turn = lock(&SAVING);
+    if fs::read(path).ok().as_deref() != Some(read) {
+        return Ok(false);
+    }
+    let aside = path.with_file_name(crate::db::broken_name(what, ".json", |name| !path.with_file_name(name).exists())?);
+    fs::rename(path, &aside)?;
+    eprintln!("{}: unreadable ({why}), set aside as {}", path.display(), aside.display());
+    lock(&ASIDE).insert(path.to_path_buf(), aside);
+    Ok(true)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn emote_providers_start_off_and_stay_known() {
-        let fresh: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(fresh.emote_providers.enabled(), Vec::<&str>::new());
-        assert_eq!(fresh.emote_providers.0.len(), crate::word_emotes::PROVIDER_IDS.len());
-        let saved: Settings = serde_json::from_str(
-            r#"{"emote_providers": [{"id": "ffz", "on": true}, {"id": "nope", "on": true}, {"id": "ffz", "on": false}, {"id": "7tv", "on": true}]}"#,
-        )
-        .unwrap();
-        assert_eq!(saved.emote_providers.enabled(), ["ffz", "7tv"]);
-        let order: Vec<_> = saved.emote_providers.0.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(order, ["ffz", "7tv", "bttv"]);
-    }
-
-    #[test]
-    fn key_bindings_start_empty_and_keep_what_they_are_given() {
-        // A settings.json as 0.5.x wrote it: no key bindings.
-        let old: Settings = serde_json::from_str(
-            r#"{"device": "cpu", "theme": "dark", "emote_providers": [], "video_height": 720, "clip_format": "mov"}"#,
-        )
-        .unwrap();
-        assert!(old.key_bindings.is_empty());
-        assert_eq!(old.video_height, Some(720));
-        let saved: Settings =
-            serde_json::from_str(r#"{"key_bindings": {"play.toggle": ["p"], "mute.toggle": [], "gone.away": ["x"]}}"#)
-                .unwrap();
-        let again: Settings = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
-        assert_eq!(again.key_bindings["play.toggle"], ["p"]);
-        assert!(again.key_bindings["mute.toggle"].is_empty());
-        assert_eq!(again.key_bindings["gone.away"], ["x"]);
-    }
-
-    #[test]
-    fn clip_codecs_follow_old_formats_and_lead_new_ones() {
-        // A settings.json as 0.7.1 wrote it: a format, no codec or quality.
-        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().normalized();
-        let mov = read(r#"{"clip_format": "mov"}"#);
-        assert_eq!(mov.clip_encoding(), ClipEncoding { codec: ClipCodec::Dnxhr, quality: ClipQuality::Proxy });
-        assert_eq!(read(r#"{"clip_format": "mp4"}"#).clip_encoding(), ClipEncoding::default());
-        assert_eq!(read("{}").clip_encoding(), ClipEncoding::default());
-        assert_eq!(read("{}").clip_format, ClipFormat::Mp4);
-        // The codec decides the format, whatever the page sent with it.
-        let prores = read(r#"{"clip_format": "mp4", "clip_codec": "prores", "clip_quality": "high"}"#);
-        assert_eq!((prores.clip_format, prores.clip_quality), (ClipFormat::Mov, Some(ClipQuality::High)));
-        assert_eq!(read(r#"{"clip_format": "mov", "clip_codec": "h265"}"#).clip_format, ClipFormat::Mp4);
-        let again = read(&serde_json::to_string(&prores).unwrap());
-        assert_eq!(again.clip_encoding(), ClipEncoding { codec: ClipCodec::Prores, quality: ClipQuality::High });
-    }
-
-    #[test]
-    fn the_keyboard_legend_starts_closed_and_stays_as_left() {
-        // A settings.json as 0.5.x wrote it: no word of the legend.
-        let old: Settings = serde_json::from_str(r#"{"theme": "dark", "video_height": 720}"#).unwrap();
-        assert!(!old.show_keys);
-        let open = Settings { show_keys: true, ..old };
-        let again: Settings = serde_json::from_str(&serde_json::to_string(&open).unwrap()).unwrap();
-        assert!(again.show_keys);
-        assert_eq!(again.video_height, Some(720));
-    }
-
-    #[test]
-    fn asking_for_annotations_starts_on_and_stays_as_left() {
-        // A settings.json as 0.6.0 wrote it: no word of annotations.
-        let old: Settings = serde_json::from_str(r#"{"theme": "dark", "show_keys": true}"#).unwrap();
-        assert!(old.ask_for_annotations);
-        assert!(Settings::default().ask_for_annotations);
-        let off = Settings { ask_for_annotations: false, ..old };
-        let again: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
-        assert!(!again.ask_for_annotations);
-        assert!(again.show_keys);
-    }
-
-    #[test]
-    fn loading_cast_pictures_starts_on_and_stays_as_left() {
-        // A settings.json as 0.6.0 wrote it: no word of pictures.
-        let old: Settings = serde_json::from_str(r#"{"theme": "dark", "ask_for_annotations": false}"#).unwrap();
-        assert!(old.load_cast_pictures);
-        assert!(Settings::default().load_cast_pictures);
-        let off = Settings { load_cast_pictures: false, ..old };
-        let again: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
-        assert!(!again.load_cast_pictures);
-        assert!(!again.ask_for_annotations);
-    }
-
-    #[test]
-    fn the_notes_start_shown_and_stay_as_left() {
-        // A settings.json as 0.7.0 wrote it: no word of the notes.
-        let old: Settings = serde_json::from_str(r#"{"theme": "dark", "load_cast_pictures": false}"#).unwrap();
-        assert!(old.ask_before_downloading && old.suggest_mov_for_resolve && old.ask_to_use_vodscription);
-        let fresh = Settings::default();
-        assert!(fresh.ask_before_downloading && fresh.suggest_mov_for_resolve && fresh.ask_to_use_vodscription);
-        let off = Settings {
-            ask_before_downloading: false,
-            suggest_mov_for_resolve: false,
-            ask_to_use_vodscription: false,
-            ..old
-        };
-        let again: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
-        assert!(!again.ask_before_downloading && !again.suggest_mov_for_resolve && !again.ask_to_use_vodscription);
-        assert!(again.ask_for_annotations, "the offer's own switch, apart from looking up");
-        assert!(!again.load_cast_pictures);
-    }
-
-    #[test]
-    fn a_vodscription_found_is_used_as_last_answered() {
-        let read =
-            |json: &str| serde_json::to_value(serde_json::from_str::<Settings>(json).unwrap().normalized()).unwrap();
-        // A settings.json from before the three answers: the offer's switch alone.
-        assert_eq!(read(r#"{"ask_to_use_vodscription": false}"#)["use_vodscription"], "never");
-        assert_eq!(read(r#"{"ask_to_use_vodscription": true}"#)["use_vodscription"], "ask");
-        assert_eq!(read("{}")["use_vodscription"], "ask");
-        // The answer decides, and the switch is written to match, for an app
-        // that reads only that: on only while the offer is asked.
-        for (answer, asks) in [("ask", true), ("always", false), ("never", false)] {
-            let saved = read(&format!(r#"{{"use_vodscription": "{answer}", "ask_to_use_vodscription": {}}}"#, !asks));
-            assert_eq!(saved["use_vodscription"], answer);
-            assert_eq!(saved["ask_to_use_vodscription"], asks, "{answer}");
-            assert_eq!(read(&saved.to_string())["use_vodscription"], answer, "{answer}, read again");
-        }
-    }
-
-    /// A key binding written by hand in the wrong shape (a string for a
-    /// list, a number in one) made the whole file unreadable, so every
-    /// setting fell back to its default, and the next change saved those
-    /// over the file. Only the bindings that aren't lists of keys go.
-    #[test]
-    fn a_misshapen_key_binding_loses_only_itself() {
-        let loaded: Settings = serde_json::from_str(
-            r#"{"theme": "dark", "video_height": 720, "key_bindings":
-                {"undo": "Ctrl+q", "redo": ["Ctrl+y", 5], "mute.toggle": [], "play.toggle": ["p", "k"], "x": null}}"#,
-        )
-        .unwrap();
-        assert_eq!((loaded.theme, loaded.video_height), (Theme::Dark, Some(720)));
-        assert_eq!(loaded.key_bindings.keys().collect::<Vec<_>>(), ["mute.toggle", "play.toggle"]);
-        assert_eq!(loaded.key_bindings["play.toggle"], ["p", "k"]);
-        let loaded: Settings = serde_json::from_str(r#"{"theme": "light", "key_bindings": ["undo"]}"#).unwrap();
-        assert_eq!(loaded.theme, Theme::Light);
-        assert!(loaded.key_bindings.is_empty());
-    }
-}
+mod tests;

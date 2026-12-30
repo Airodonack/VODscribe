@@ -1,11 +1,12 @@
 // Text focus and the timeline's keys take turns (App.svelte asks here): a
 // press on the player, the timeline, the transcript, the clip bar or the
 // library's list lets go of a text field being written in (the search box,
-// a title), and so does Escape in it, so the next Ctrl+C, Ctrl+V, Delete or
-// letter key is the selection's, not the field's. The browser does this by
-// itself only where a press has its default: the timeline and the clip bar
-// take theirs (a drag), so the field kept the focus and the keys. A key
-// typed in a field never reaches the timeline (App.svelte `typing`).
+// a title) or of the volume's slider, and so does Escape in a text field, so
+// the next Ctrl+C, Ctrl+V, Delete or letter key is the selection's, not the
+// field's. The browser does this by itself only where a press has its
+// default: the timeline and the clip bar take theirs (a drag), so the field
+// kept the focus and the keys. A key typed in a field never reaches the
+// timeline (App.svelte `typing`). A middle click pastes in a text field only.
 // Pure: node --test apps/desktop/src/lib/textFocus.test.mjs.
 
 /** What a press or a key needs of an element: `closest`, as the DOM's. */
@@ -29,20 +30,43 @@ export function isTextField(el: Focused | null): el is Focused {
 }
 
 /** A press on `target` (a pointerdown, seen first): `focused` (the page's
- *  active element) lets go of the focus if it's a text field and the press
- *  is on the player, the timeline, the transcript, the clip bar or the
- *  library's list. True if it did. */
+ *  active element) lets go of the focus if it's a text field, or a slider
+ *  (its keys are its own too: playerKeys.ts `forPlayer`), and the press is on
+ *  the player, the timeline, the transcript, the clip bar or the library's
+ *  list. True if it did. */
 export function pressLetsGoOfText(target: Place | null, focused: Focused | null): boolean {
-  if (!target || !isTextField(focused) || !target.closest(AREAS) || target.closest(KEEPS)) return false;
+  if (!focused || !(focused.type === "range" || isTextField(focused))) return false;
+  if (!target?.closest(AREAS) || target.closest(KEEPS)) return false;
   focused.blur();
   return true;
 }
 
 /** Escape in a text field (`target`, the key's): the field lets go of the
- *  focus. True if it did. */
-export function escapeLetsGoOfText(e: { key: string; target: unknown; defaultPrevented: boolean }): boolean {
+ *  focus and keeps its words, as the key's default would empty a search box
+ *  without an input event to say so. True if it did. */
+export function escapeLetsGoOfText(
+  e: Pick<KeyboardEvent, "key" | "defaultPrevented" | "preventDefault"> & { target: unknown },
+): boolean {
   const field = e.target as Focused | null;
   if (e.key !== "Escape" || e.defaultPrevented || !isTextField(field)) return false;
+  e.preventDefault();
   field.blur();
   return true;
+}
+
+/** The middle button let go on `e.target`, `focused` the page's active
+ *  element. On Linux the web view makes a paste of it wherever it is, unless
+ *  the pointerdown, the pointerup or the mouseup is prevented (the mousedown or
+ *  the click prevented isn't enough): of the text selected last, in a text
+ *  field, but elsewhere the page is handed what Ctrl+C copied, as if by Ctrl+V
+ *  (copyPaste.ts `clipboardPaste`). So only one in the field being written in
+ *  goes on; the click (a link's) comes all the same. For both the pointerup and
+ *  the mouseup: over a disabled button no mouseup comes, and with another
+ *  button held no pointerup. WebKitGTK 2.53.1 to 2.54.1 also crash at one with
+ *  no text selected in any app. */
+export function middlePastesInFieldOnly(
+  e: Pick<MouseEvent, "button" | "preventDefault"> & { target: unknown },
+  focused: Focused | null,
+) {
+  if (e.button === 1 && !(e.target === focused && isTextField(focused))) e.preventDefault();
 }

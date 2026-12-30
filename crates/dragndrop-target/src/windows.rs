@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{E_ABORT, HGLOBAL, S_OK};
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize, DATADIR_GET, DVASPECT_CONTENT, FORMATETC,
-    IDataObject, IStream, STGMEDIUM, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM,
+    IDataObject, IStream, STATFLAG_NONAME, STATSTG, STGMEDIUM, STREAM_SEEK_SET, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM,
 };
 use windows::Win32::System::DataExchange::{GetClipboardFormatNameW, RegisterClipboardFormatW};
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
@@ -31,7 +31,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{AgileReference, Interface, PCWSTR, w};
 
-use crate::{Destination, Error, Fetch, Item, Job, Offer, Shared, descriptor, links};
+use crate::{Destination, Error, Fetch, Item, Job, Offer, Shared, descriptor, links, whole};
 
 /// How much of an item is read at a time.
 const CHUNK: usize = 1 << 20;
@@ -263,7 +263,14 @@ fn read_one(data: &IDataObject, contents: u16, shared: &Shared, job: &mut Job) -
     }
 }
 
+/// Reads all of `stream` for `job`, from its start: a source may have written
+/// it just before, and left it at its end. One that can't seek is read from
+/// where it is. It may end early with no error, its source's connection lost,
+/// say: it's whole only at its length (`whole`), the stream's own word for it
+/// before the drag's, which may be a guess.
 fn read_stream(stream: &IStream, shared: &Shared, job: &mut Job) -> Result<u64, Error> {
+    // SAFETY: a plain call on the source's stream.
+    let _ = unsafe { stream.Seek(0, STREAM_SEEK_SET, None) };
     let mut buf = vec![0u8; CHUNK];
     let mut total = 0;
     loop {
@@ -274,31 +281,104 @@ fn read_stream(stream: &IStream, shared: &Shared, job: &mut Job) -> Result<u64, 
             return Err(Error::Source(format!("its stream couldn't be read: {}", hr.message())));
         }
         if got == 0 {
-            return Ok(total);
+            return whole(total, length(stream).or(job.item.size));
         }
         shared.write(job, &buf[..got as usize])?;
         total += u64::from(got);
     }
 }
 
+/// `stream`'s length as it says, if it does.
+fn length(stream: &IStream) -> Option<u64> {
+    let mut stat = STATSTG::default();
+    // SAFETY: `stat` is filled in, with no name to free.
+    unsafe { stream.Stat(&mut stat, STATFLAG_NONAME) }.ok()?;
+    Some(stat.cbSize).filter(|&len| len > 0)
+}
+
+/// Reads all of `block` for `job`: as many of its bytes as its source said
+/// the file has, a block being often a little longer.
 fn read_block(block: HGLOBAL, shared: &Shared, job: &mut Job) -> Result<u64, Error> {
     // SAFETY: the block is read within its size while locked.
     unsafe {
-        let size = GlobalSize(block);
+        let said = job.item.size.filter(|&said| said > 0).and_then(|said| usize::try_from(said).ok());
+        let size = GlobalSize(block).min(said.unwrap_or(usize::MAX));
         let at = GlobalLock(block) as *const u8;
         if at.is_null() {
             return Err(Error::Source("its memory couldn't be read".into()));
         }
         let written = std::slice::from_raw_parts(at, size).chunks(CHUNK).try_for_each(|part| shared.write(job, part));
         let _ = GlobalUnlock(block);
-        written.map(|()| size as u64)
+        written.and_then(|()| whole(size as u64, job.item.size))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::Shell::{FD_ATTRIBUTES, FD_FILESIZE, FILEDESCRIPTORW};
+    use crate::testkit::Kept;
+    use windows::Win32::Foundation::GlobalFree;
+    use windows::Win32::System::Com::STREAM_SEEK_END;
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+    use windows::Win32::UI::Shell::{FD_ATTRIBUTES, FD_FILESIZE, FILEDESCRIPTORW, SHCreateMemStream};
+
+    /// What reading an item of `size` bytes, as its source says, tells of it by
+    /// `read`, and the bytes it gave.
+    fn read_as(
+        size: Option<u64>,
+        read: impl FnOnce(&Shared, &mut Job) -> Result<u64, Error>,
+    ) -> (Result<u64, Error>, Vec<u8>) {
+        let kept = Kept::default();
+        let item = Item { name: "a.mp4".into(), size, index: 0 };
+        let (shared, mut jobs) = Shared::new(vec![(item, Destination::sink(kept.clone()))]);
+        let told = read(&shared, &mut jobs[0]);
+        (told, kept.given().0)
+    }
+
+    /// `read_stream`: "from its start: a source may have written it just before, and left it at its
+    /// end".
+    #[test]
+    fn a_stream_left_at_its_end_is_read_from_its_start() {
+        // SAFETY: a stream in memory of the test's own.
+        let stream = unsafe { SHCreateMemStream(Some(b"0123456789")) }.unwrap();
+        unsafe { stream.Seek(0, STREAM_SEEK_END, None) }.unwrap();
+        let (told, bytes) = read_as(None, |shared, job| read_stream(&stream, shared, job));
+        assert_eq!((told.unwrap(), bytes), (10, b"0123456789".to_vec()));
+    }
+
+    /// `read_stream`: "it's whole only at its length (`whole`), the stream's own word for it before
+    /// the drag's, which may be a guess".
+    #[test]
+    fn a_stream_as_long_as_it_says_itself_is_whole() {
+        // SAFETY: a stream in memory of the test's own.
+        let stream = unsafe { SHCreateMemStream(Some(b"0123456789")) }.unwrap();
+        assert_eq!(length(&stream), Some(10));
+        for said in [None, Some(0), Some(10), Some(20)] {
+            let (told, _) = read_as(said, |shared, job| read_stream(&stream, shared, job));
+            assert_eq!(told.unwrap(), 10, "{said:?}");
+        }
+    }
+
+    /// `read_block`: "as many of its bytes as its source said the file has"; one shorter than that
+    /// isn't whole.
+    #[test]
+    fn a_block_gives_the_bytes_its_file_has_and_no_more() {
+        // SAFETY: a block of the test's own, filled within its size, freed at the end.
+        unsafe {
+            let block = GlobalAlloc(GMEM_MOVEABLE, 10).unwrap();
+            let size = GlobalSize(block);
+            std::slice::from_raw_parts_mut(GlobalLock(block) as *mut u8, size).fill(b'x');
+            let _ = GlobalUnlock(block);
+            let read = |said| read_as(said, |shared, job| read_block(block, shared, job));
+            let (told, bytes) = read(Some(7));
+            assert_eq!((told.unwrap(), bytes), (7, b"xxxxxxx".to_vec()));
+            for unknown in [None, Some(0)] {
+                assert_eq!(read(unknown).0.unwrap(), size as u64);
+            }
+            assert!(matches!(read(Some(size as u64 + 1)).0, Err(Error::Source(_))));
+            let _ = GlobalFree(Some(block));
+        }
+    }
 
     /// The hand-read layout is Windows' own.
     #[test]

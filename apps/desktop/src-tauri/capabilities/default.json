@@ -5,9 +5,15 @@
   "windows": ["main"],
   "permissions": [
     "app",
-    "core:default",
+    "core:app:default",
+    "core:event:default",
+    "core:resources:default",
+    "core:webview:default",
+    "core:window:default",
     "core:window:allow-show",
     "core:window:allow-set-theme",
+    "core:window:allow-set-background-color",
+    "core:webview:allow-set-webview-background-color",
     "core:window:allow-set-fullscreen",
     {
       "identifier": "opener:allow-open-url",

@@ -3,11 +3,11 @@
 // in its place. A step is taken when what's open changes, or the results come
 // up or go, not when the playhead moves or a search is retyped; each
 // remembers the search (its words and filter) and how its view was left (the
-// playhead, the timeline's zoom, how far the transcript or the results were
-// scrolled), which the views write here as they go (`note`) and read when
-// brought back (`bringBack`). What they noted last also has a VOD or an edit
-// opened any other way start where its playhead was left this session
-// (`lastSeen`).
+// playhead, the timeline's zoom, where its transcript was, how far the
+// results were scrolled), which the views write here as they go (`note`) and
+// read when brought back (`bringBack`). What they noted last also has a VOD
+// or an edit opened any other way start where its playhead was left this
+// session (`lastSeen`).
 
 import { docKey, type Doc } from "./api";
 
@@ -15,7 +15,9 @@ import { docKey, type Doc } from "./api";
 export interface Left {
   time?: number;
   zoom?: { start: number; span: number };
-  /** How far its transcript was scrolled. */
+  /** The moment at the top of its transcript's view, and whether the view followed the playhead. */
+  transcript?: { time: number; following: boolean };
+  /** With nothing open, how far the page was scrolled. */
   scroll?: number;
   /** How far the search's results over it were scrolled. */
   results?: number;

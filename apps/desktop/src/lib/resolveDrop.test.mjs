@@ -30,7 +30,11 @@ const fake = {
   /** Each toast shown. @type {string[]} */
   toasts: [],
   api: { missingClipCodecs: async () => fake.codecs },
-  settings: { update: async (/** @type {object} */ change) => void fake.saved.push(change) },
+  settings: {
+    /** Why a change isn't saved, while none is. @type {string | null} */
+    error: null,
+    update: async (/** @type {object} */ change) => void (fake.settings.error ?? fake.saved.push(change)),
+  },
   toast: { showUnlessUp: (/** @type {string} */ text) => void fake.toasts.push(text) },
 };
 Object.assign(globalThis, { fake, $state: (/** @type {unknown} */ v) => v });
@@ -55,6 +59,19 @@ test("with DNxHR there, Switch to MOV is offered and makes clips as MOV DNxHR, a
   assert.deepEqual(fake.saved, [{ clip_codec: "dnxhr", clip_format: "mov" }]);
   assert.equal(remade.count, 1);
   assert.deepEqual(fake.toasts, ["Clips are MOV now. Drag it again from the clip bar."]);
+});
+
+test("when MOV can't be saved as the format, no clip is made again and none is said to be MOV", async () => {
+  // appSettings.svelte.ts says why itself, in a toast this one would take the place of.
+  fake.settings.error = "Your settings can't be saved: No space left on device (os error 28)";
+  try {
+    const remade = await shown({ missing: [], own: true });
+    await resolveNote.answer(true, false);
+    assert.equal(remade.count, 0, "clips made again as they were");
+    assert.deepEqual(fake.toasts, []);
+  } finally {
+    fake.settings.error = null;
+  }
 });
 
 test("with DNxHR missing, Switch to MOV isn't offered, and an answer of it switches nothing", async () => {

@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
-import { App, MINUTE, until } from "../lib/app.mjs";
+import { App, Failed, MINUTE, until } from "../lib/app.mjs";
 import { Measures, median } from "../lib/budgets.mjs";
 import { libraryPath, makeSiteVod } from "../lib/data.mjs";
 import { longSpeech, longVideo, minute, serveChat, TWITCH_VOD, videos } from "../lib/fixtures.mjs";
@@ -82,8 +82,12 @@ async function quitBy(way, app, ctx) {
     asked = proc.closedAt;
   }
   await watching;
+  // A crash is quicker than a quit: only one that went to its end is timed.
+  if (proc.exit !== "code 0") throw new Error(`the app ended with ${proc.exit}, not by its quit`);
   // Its last words may come after its end is noted.
-  await until("its last step", () => proc.stderr.includes(LAST_STEP) || null, 1000, { every: 20 }).catch(() => {});
+  await until("its last step", () => proc.stderr.includes(LAST_STEP) || null, 1000, { every: 20 }).catch(() => {
+    throw new Error(`the app ended without its quit's last step, "${LAST_STEP}"`);
+  });
   const steps = traced(proc.stderr).map(({ step, at }) => ({ step, ms: at - asked }));
   const left = leftovers(proc.exe);
   return { gone: proc.exitedAt - asked, window: window && window - asked, steps, left };
@@ -216,7 +220,7 @@ function states(dir) {
           "the transcription under way",
           async () => {
             const v = await listed(app, s.speech.id);
-            if (v.status === "done" || v.status === "error") throw new Error(`it's ${v.status}: make the file longer`);
+            if (v.status === "done" || v.status === "error") throw new Failed(`it's ${v.status}: make the file longer`);
             return v.status === "transcribing";
           },
           5 * MINUTE,
@@ -305,12 +309,14 @@ async function timeQuits(first, ctx) {
   await app.toLibrary();
   os.activate(app.driver.proc);
   execFileSync("xdotool", ["key", "ctrl+q"]);
-  await sleep(2000);
-  if (app.driver.proc.exitedAt !== null) {
-    ctx.log("Ctrl+Q quits the app");
-    await ctx.quit();
-    app = null;
-  } else throw new Error("Ctrl+Q didn't quit: the app still runs 2 s after");
+  const { proc } = app.driver;
+  await until("the app to quit", () => proc.exitedAt !== null, 10_000, { every: 100 }).catch(() => {
+    throw new Error("Ctrl+Q didn't quit: the app still runs 10 s after");
+  });
+  if (proc.exit !== "code 0") throw new Error(`Ctrl+Q ended the app with ${proc.exit}, not by its quit`);
+  ctx.log("Ctrl+Q quits the app");
+  await ctx.quit();
+  app = null;
 
   const summary = [];
   for (const state of states(path.join(ctx.out, "fixtures"))) {

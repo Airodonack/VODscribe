@@ -6,7 +6,7 @@
   <meta name="description" content="The open-source software and models VODscribe is built on, and their licenses." />
 </svelte:head>
 
-<article class="prose">
+<main class="prose" id="main">
   <h1>Licenses</h1>
   <p>VODscribe is built on, and downloads, the work of these projects. Thank you to everyone behind them.</p>
 
@@ -66,4 +66,4 @@
     </li>
     <li>“Standard Output” by TwitchDev, shown through Twitch's own player.</li>
   </ul>
-</article>
+</main>

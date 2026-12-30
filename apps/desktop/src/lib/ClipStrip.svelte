@@ -29,9 +29,11 @@
   import { carry } from "./dragout";
   import { holds, pressToDrag, type Pressed } from "./pressToDrag";
   import Icon from "./Icon.svelte";
-  import { formatTime } from "./platform";
+  import { keyOf } from "./keymap";
+  import { formatTime, os } from "./platform";
   import Spinner from "./Spinner.svelte";
   import { edits } from "./edits.svelte";
+  import { ffmpeg } from "./ffmpeg.svelte";
   import { keyHint } from "./keys.svelte";
   import { carryChosen, carrySnippets, chosenPuts } from "./bulk";
   import AddToEdit from "./AddToEdit.svelte";
@@ -71,12 +73,9 @@
   }
   /** The pills a box drawn over the bar touches, in their order. */
   const boxed = (box: DOMRect) =>
-    clips.shown
-      .filter((c) => {
-        const pill = strip?.querySelector(`.chip[data-clip="${c.id}"]`);
-        return pill && overlaps(box, pill.getBoundingClientRect());
-      })
-      .map(itemOf);
+    [...(strip?.querySelectorAll<HTMLElement>(".chip[data-clip]") ?? [])]
+      .filter((pill) => overlaps(box, pill.getBoundingClientRect()))
+      .map((pill): Snippet => ({ kind: "clip", id: Number(pill.dataset.clip) }));
   let strip = $state<HTMLElement>();
   // A clip picked that's gone another way (its own ×) goes from the set too.
   $effect(() => {
@@ -133,8 +132,9 @@
     if (e.button !== 1 || !strip || (e.target as HTMLElement).closest("input")) return;
     pan = { x: e.clientX, left: strip.scrollLeft };
   }
-  // Not the system's own use of the middle button: scrolling by the
-  // pointer's distance (Windows), or pasting.
+  // Not the system's own use of the middle button, scrolling by the
+  // pointer's distance (Windows). Linux's, pasting, comes as it's let go
+  // (textFocus.ts `middlePastesInFieldOnly`).
   function onBarMouseDown(e: MouseEvent) {
     if (e.button === 1 && !(e.target as HTMLElement).closest("input")) e.preventDefault();
   }
@@ -185,10 +185,17 @@
 
   const span = (start: number, end: number) => `${formatTime(start)}–${formatTime(end)}`;
 
+  /** Why a clip couldn't be made (`error`), and what to do. One whose video is
+   *  gone says what itself, and clipping the stretch again isn't it (src-tauri
+   *  edits.rs `refusal`). */
+  function whyNot(error: string): string {
+    if (/” (isn't where it was on this computer|was deleted)\./.test(error)) return error;
+    return `${error.replace(/\.$/, "")}. Clip the stretch again${keyHint("clip.make")} to retry.`;
+  }
+
   function describe(clip: Clip): string {
-    if (clip.status === "error")
-      return `Couldn't make this clip: ${clip.error ?? "unknown error"}. Clip the stretch again${keyHint("clip.make")} to retry.`;
-    if (clip.status === "cutting") return "Making the clip…";
+    if (clip.status === "error") return `Couldn't make this clip: ${whyNot(clip.error ?? "unknown error")}`;
+    if (clip.status === "cutting") return (!clips.progress.get(clip.id) && ffmpeg.said) || "Making the clip…";
     if (clip.status === "waiting") return "Waiting to be made";
     return clip.title;
   }
@@ -196,7 +203,7 @@
   // A, with something picked: which edit it goes in.
   let adding = $state(false);
   function onKey(e: KeyboardEvent) {
-    if (e.key.toLowerCase() !== "a" || e.ctrlKey || e.metaKey || e.altKey || !snippets.size || !forPlayer(e)) return;
+    if (keyOf(e, os) !== "a" || e.ctrlKey || e.metaKey || e.altKey || !snippets.size || !forPlayer(e)) return;
     e.preventDefault();
     if (!e.repeat) adding = true;
   }
@@ -304,9 +311,12 @@
       {#if clip.status === "cutting"}
         <Spinner size={11} />
       {:else if clip.status === "error"}
-        <span class="bad"><Icon name="error" size={13} /></span>
-      {:else if clip.status === "ready"}
-        <button class="act" onclick={() => clips.show(clip.id)} title="Show in folder" aria-label="Show in folder">
+        <span class="bad" role="img" aria-label={describe(clip)}><Icon name="error" size={13} /></span>
+      {/if}
+      <!-- One that couldn't be made again still has the file it had. -->
+      {#if clip.status === "ready" || (clip.status === "error" && clip.file_path)}
+        {@const show = clip.status === "ready" ? "Show in folder" : "Show the clip from before in its folder"}
+        <button class="act" onclick={() => clips.show(clip.id)} title={show} aria-label={show}>
           <Icon name="folder" size={13} />
         </button>
       {/if}
@@ -394,6 +404,11 @@
     border-radius: 14px;
     background: var(--surface-2);
     overflow: hidden;
+  }
+
+  /* Inside what has the keys: the pill cuts what's around it. */
+  .chip :focus-visible {
+    outline-offset: -2px;
   }
 
   .chip.ready {

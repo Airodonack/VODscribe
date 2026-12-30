@@ -12,7 +12,7 @@
 
 import path from "node:path";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { MINUTE, SAVED, until } from "../lib/app.mjs";
 import { makeSiteVod } from "../lib/data.mjs";
 import * as explorer from "../lib/explorer.mjs";
 import * as os from "../lib/os.mjs";
@@ -124,7 +124,7 @@ export default {
       const [x, y] = page.x >= 60 ? [page.x - 40, page.y + 80] : [page.x + 80, Math.max(2, page.y - 40)];
       await pullOut(page.x >= 60 ? "left of the window" : "above the page", x, y);
       await answer("Download clip");
-      const made = await until("the clip asked for", async () => (await clipsOf()).find((c) => c.shown), 10_000);
+      const made = await until("the clip asked for", async () => (await clipsOf()).find((c) => c.shown), SAVED);
       const told = await until("the toast", () => app.toastSays(), 5_000).catch(() => "");
       if (told !== DOWNLOADING) throw new Error(`after Download clip the toast says "${told}", not "${DOWNLOADING}"`);
       ctx.log(`Download clip: clip ${made.id} (${made.start} to ${made.end}) in the clip bar; the toast "${told}"`);

@@ -1,6 +1,8 @@
+use std::cmp::Ordering;
+
 use serde::{Deserialize, Serialize};
-use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
+
+mod unicode61;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Word {
@@ -17,25 +19,38 @@ pub struct Segment {
     pub words: Vec<Word>,
 }
 
-/// Merges sub-word tokens into words. Parakeet marks the start of a word with a
-/// leading space; punctuation tokens attach to the preceding word.
+/// Punctuation that makes no sound of its own ("%" and "$" are said).
+const SILENT: &str = ".,?!:;…¡¿'-";
+
+/// Merges sub-word tokens into words. Parakeet marks the start of a word with
+/// a leading space, given as a token of its own before what it has no such
+/// token for: digits, currency signs, some capitals ("in 20" is " in", " ",
+/// "2", "0", and "M1" is " M", "1"). Punctuation tokens attach to the
+/// preceding word, which ends where its last sound does: the model often
+/// gives a sentence's full stop only once someone speaks again.
 pub fn tokens_to_words(tokens: &[String], starts: &[f32], durations: Option<&[f32]>, offset: f64) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
+    // When a space given alone came, till the token it's the space of.
+    let mut space: Option<f64> = None;
     for (i, (token, &start)) in tokens.iter().zip(starts).enumerate() {
         let start = offset + start as f64;
         let end = match durations.and_then(|d| d.get(i)) {
             Some(&d) => start + d as f64,
             None => starts.get(i + 1).map_or(start + 0.1, |&s| offset + s as f64),
         };
-        let starts_word = token.starts_with(' ') || words.is_empty();
         let text = token.trim_start();
         if text.is_empty() {
+            space = space.or(Some(start));
             continue;
         }
+        let starts_word = token.starts_with(' ') || space.is_some() || words.is_empty();
+        let start = space.take().unwrap_or(start);
         match words.last_mut() {
             Some(w) if !starts_word => {
                 w.text.push_str(text);
-                w.end = end;
+                if !text.chars().all(|c| SILENT.contains(c)) {
+                    w.end = end;
+                }
             }
             _ => words.push(Word { text: text.to_string(), start, end }),
         }
@@ -49,7 +64,8 @@ pub struct Segmenter {
 }
 
 const MAX_WORDS: usize = 40;
-const MAX_GAP: f64 = 1.5;
+/// A pause longer than this ends a line.
+pub(crate) const MAX_GAP: f64 = 1.5;
 
 impl Segmenter {
     pub fn new() -> Self {
@@ -99,12 +115,152 @@ impl Default for Segmenter {
     }
 }
 
-/// Splits text into lowercase, diacritic-free alphanumeric terms, mirroring
-/// SQLite's `unicode61 remove_diacritics 2` tokenizer closely enough to locate
-/// FTS matches inside a segment.
+/// What's left of a line, `text`, with only those of its `words` that are
+/// `kept`: `text` itself with all of them, or its own parts (`parts_of`), so
+/// it's spaced and punctuated as it was in any language. A line whose words
+/// aren't what it says (an import may correct the text and not the words)
+/// has the words, apart if its own are and they bring no space themselves.
+pub(crate) fn text_of(text: &str, words: &[Word], kept: impl Fn(&Word) -> bool) -> String {
+    if words.iter().all(&kept) {
+        return text.trim().to_string();
+    }
+    let left = match parts_of(text, words) {
+        Some(parts) => words.iter().zip(parts).filter(|&(w, _)| kept(w)).map(|(_, part)| part).collect::<String>(),
+        None => {
+            let bare = words.iter().all(|w| w.text.trim() == w.text);
+            let between = if bare && text.trim().contains(char::is_whitespace) { " " } else { "" };
+            words.iter().filter(|&w| kept(w)).map(|w| w.text.as_str()).collect::<Vec<_>>().join(between)
+        }
+    };
+    left.trim().to_string()
+}
+
+/// `text` in as many parts as `words`, each a word of it with the
+/// punctuation that touches it (an opening bracket goes with the word
+/// after) and the space before. None if it isn't those
+/// words in order, with only space and punctuation around them.
+fn parts_of<'a>(text: &'a str, words: &[Word]) -> Option<Vec<&'a str>> {
+    let mut parts = Vec::with_capacity(words.len());
+    // Where the part being read starts, and where its word ends.
+    let (mut start, mut end) = (0, 0);
+    for (i, word) in words.iter().enumerate() {
+        let word = word.text.trim();
+        let at = end + text[end..].find(word)?;
+        let gap = &text[end..at];
+        if gap.contains(char::is_alphanumeric) {
+            return None;
+        }
+        if i > 0 {
+            let next = end + gap.find(|c: char| c.is_whitespace() || "「『（《【([{".contains(c)).unwrap_or(gap.len());
+            parts.push(&text[start..next]);
+            start = next;
+        }
+        end = at + word.len();
+    }
+    parts.push(&text[start..]);
+    (!text[end..].contains(char::is_alphanumeric)).then_some(parts)
+}
+
+/// Whether `words` are what `text` says, as the search index reads both:
+/// the same terms (`terms`) in the same order.
+pub(crate) fn says(text: &str, words: &[Word]) -> bool {
+    // As a transcription saves its lines, the words with a space between:
+    // seen without making terms of every line a search reads.
+    let mut rest = text;
+    let joined = words.iter().enumerate().all(|(i, w)| {
+        let space = if i == 0 { "" } else { " " };
+        let after = rest.strip_prefix(space).and_then(|r| r.strip_prefix(w.text.as_str()));
+        rest = after.unwrap_or(rest);
+        after.is_some()
+    });
+    (joined && rest.is_empty()) || words.iter().flat_map(|w| terms(&w.text)).eq(terms(text))
+}
+
+/// A line's words as its `text` has them, for a line to be saved: `words`
+/// themselves, or where they aren't its parts (`parts_of`), as in one whose
+/// text was corrected after they were timed, its own at their times. What
+/// goes by the words then says what the transcript does: captions, a clip's
+/// name, what's left of a line cut in an edit.
+pub(crate) fn words_of(text: &str, words: &[Word]) -> Vec<Word> {
+    if words.is_empty() || parts_of(text, words).is_some() { words.to_vec() } else { retimed(text, words) }
+}
+
+/// The words of `text`, as its spaces part them, at the times of `words`,
+/// which there are some of: for a line they aren't what it says (`says`).
+/// One for one where they're as many, else each at its share of theirs, in
+/// order.
+pub(crate) fn retimed(text: &str, words: &[Word]) -> Vec<Word> {
+    let own: Vec<&str> = text.split_whitespace().collect();
+    let (n, of) = (own.len(), words.len());
+    let word = |(i, text): (usize, &&str)| Word {
+        text: text.to_string(),
+        start: words[i * of / n].start,
+        end: words[((i + 1) * of).div_ceil(n) - 1].end,
+    };
+    own.iter().enumerate().map(word).collect()
+}
+
+/// Splits text into the terms the search index makes of it: SQLite's
+/// `unicode61 remove_diacritics 2` tokenizer, character by character, so
+/// lowercase, accents off Latin letters, and every other script as written.
+/// A search's words reach the index as these terms, and FTS matches are
+/// found again inside a segment by them.
 pub fn terms(text: &str) -> Vec<String> {
-    let folded: String = text.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect();
-    folded.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).map(str::to_string).collect()
+    let mut out = Vec::new();
+    let mut term = String::new();
+    for c in text.chars() {
+        match fold(c) {
+            Fold::Into(f) => term.push(f),
+            Fold::Dropped => {}
+            Fold::Parts => {
+                if !term.is_empty() {
+                    out.push(std::mem::take(&mut term));
+                }
+            }
+        }
+    }
+    if !term.is_empty() {
+        out.push(term);
+    }
+    out
+}
+
+/// Whether `text` has any `terms`.
+pub(crate) fn has_terms(text: &str) -> bool {
+    text.chars().any(|c| matches!(fold(c), Fold::Into(_)))
+}
+
+/// What a character is to the index's tokenizer.
+enum Fold {
+    /// It parts words.
+    Parts,
+    /// It's left out of the word it's in (a combining accent).
+    Dropped,
+    /// It's this in its word.
+    Into(char),
+}
+
+fn fold(c: char) -> Fold {
+    if c.is_ascii() {
+        return if c.is_ascii_alphanumeric() { Fold::Into(c.to_ascii_lowercase()) } else { Fold::Parts };
+    }
+    let n = c as u32;
+    let parts = unicode61::SEPARATORS.binary_search_by(|&(a, b)| {
+        if b < n {
+            Ordering::Less
+        } else if a > n {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }
+    });
+    if parts.is_ok() {
+        return Fold::Parts;
+    }
+    match unicode61::FOLDS.binary_search_by_key(&n, |&(from, _)| from) {
+        Ok(i) => char::from_u32(unicode61::FOLDS[i].1).filter(|&f| f != '\0').map_or(Fold::Dropped, Fold::Into),
+        Err(_) => Fold::Into(c),
+    }
 }
 
 /// Whether a search's last term matches as a prefix (so results update while
@@ -205,92 +361,4 @@ fn cue(words: &[&Word]) -> Cue {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The cases the website's demo search is tested against too
-    /// (apps/site/src/lib/tauri/search.test.mjs), so the two stay the same.
-    #[test]
-    fn shared_phrase_search_cases() {
-        #[derive(serde::Deserialize)]
-        struct Case {
-            about: String,
-            words: Vec<String>,
-            query: String,
-            ranges: Vec<(usize, usize)>,
-        }
-        let cases: Vec<Case> = serde_json::from_str(include_str!("../tests/phrase-search.json")).unwrap();
-        for c in cases {
-            let words: Vec<Word> = c.words.into_iter().map(|text| Word { text, start: 0.0, end: 0.0 }).collect();
-            let q = terms(&c.query);
-            assert_eq!(find_phrase(&words, &q, last_is_prefix(&q)), c.ranges, "{}", c.about);
-        }
-    }
-
-    fn s(v: &[&str]) -> Vec<String> {
-        v.iter().map(|x| x.to_string()).collect()
-    }
-
-    #[test]
-    fn merges_subword_tokens() {
-        let tokens = s(&[" A", "sk", " not", ",", " what"]);
-        let words = tokens_to_words(&tokens, &[0.0, 0.24, 0.4, 0.6, 0.64], Some(&[0.24, 0.16, 0.2, 0.04, 0.16]), 10.0);
-        let texts: Vec<_> = words.iter().map(|w| w.text.as_str()).collect();
-        assert_eq!(texts, ["Ask", "not,", "what"]);
-        assert_eq!(words[0].start, 10.0);
-        assert!((words[0].end - 10.4).abs() < 1e-6);
-        assert!((words[1].end - 10.64).abs() < 1e-6);
-    }
-
-    #[test]
-    fn segments_on_sentences_and_gaps() {
-        let w = |t: &str, start: f64| Word { text: t.into(), start, end: start + 0.2 };
-        let mut seg = Segmenter::new();
-        let mut out = seg.push(vec![w("Hi", 0.0), w("there", 0.3), w("friend.", 0.6), w("Next", 0.9)]);
-        out.extend(seg.push(vec![w("after", 5.0), w("gap", 5.3)]));
-        out.extend(seg.finish());
-        let texts: Vec<_> = out.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(texts, ["Hi there friend.", "Next", "after gap"]);
-    }
-
-    #[test]
-    fn finds_phrases_like_fts() {
-        let words: Vec<Word> = ["That's", "a", "Café", "moment,", "don't", "you", "think?"]
-            .iter()
-            .enumerate()
-            .map(|(i, t)| Word { text: t.to_string(), start: i as f64, end: i as f64 + 0.5 })
-            .collect();
-        assert_eq!(terms("Don't CAFÉ!"), s(&["don", "t", "cafe"]));
-        assert_eq!(find_phrase(&words, &terms("cafe moment"), false), [(2, 3)]);
-        assert_eq!(find_phrase(&words, &terms("don't you th"), true), [(4, 6)]);
-        assert_eq!(find_phrase(&words, &terms("don't you th"), false), []);
-        assert_eq!(find_phrase(&words, &terms("s a"), false), [(0, 1)]);
-    }
-    #[test]
-    fn cues_break_at_sentences_pauses_and_length() {
-        let w = |text: &str, start: f64| Word { text: text.into(), start, end: start + 0.3 };
-        let seg = |words: Vec<Word>| Segment {
-            start: words[0].start,
-            end: words.last().unwrap().end,
-            text: words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
-            words,
-        };
-        let long: Vec<Word> = (0..30).map(|i| w("wordy", 20.0 + i as f64 * 0.15)).collect();
-        let segments = [
-            seg(vec![w("Hello", 0.0), w("there.", 0.4), w("How", 0.8), w("are", 1.2), w("you", 3.0)]),
-            seg(vec![w("Next", 3.5)]),
-            seg(long),
-            Segment { start: 40.0, end: 41.0, text: "no words".into(), words: Vec::new() },
-        ];
-        let cues = cues(&segments);
-        let texts: Vec<&str> = cues.iter().map(|c| c.text.as_str()).collect();
-        let wordy = |n: usize| vec!["wordy"; n].join(" ");
-        assert_eq!(
-            texts,
-            ["Hello there.", "How are", "you", "Next", &wordy(14), &wordy(14), "wordy wordy", "no words"]
-        );
-        assert_eq!((cues[0].start, cues[0].end), (0.0, 0.8), "held until the next cue");
-        assert!((cues[1].end - 2.1).abs() < 1e-9, "held after its last word: {}", cues[1].end);
-        assert_eq!(cues[2].end, 3.5);
-    }
-}
+mod tests;

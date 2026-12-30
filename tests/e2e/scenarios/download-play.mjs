@@ -17,7 +17,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MINUTE, until } from "../lib/app.mjs";
-import { dataDirs, makeSiteVod, putBackYtDlp } from "../lib/data.mjs";
+import { dataDirs, makeSiteVod, putBackYtDlp, YT_DLP_STAND_IN } from "../lib/data.mjs";
 import { minute } from "../lib/fixtures.mjs";
 
 /** How many times its speed the stand-in reads the file: a minute in about 15 s. */
@@ -27,7 +27,7 @@ const RATE = 4;
 function standIn(file, info) {
   const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
   return `#!/bin/sh
-# The e2e tests' stand-in for yt-dlp (tests/e2e/scenarios/download-play.mjs).
+# The e2e tests' ${YT_DLP_STAND_IN} (tests/e2e/scenarios/download-play.mjs).
 json=0; out=""; ffmpeg=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -112,6 +112,11 @@ async function stillPlays(app, label, id) {
 
 export default {
   name: "download-play",
+  // What a person should see at each checkpoint (verify.mjs).
+  expects: {
+    downloading:
+      "A one-minute VOD from dailymotion.com, colour bars with a running clock, plays a few seconds in with the pause icon under it: its timeline is lighter from the start to some way past the playhead and darker from there to its end, with no percentage anywhere under the player. In the library its row has a part-drawn ring where the other VOD's row has a download icon.",
+  },
   async run(app, ctx) {
     if (process.platform === "win32") ctx.skip("the stand-in yt-dlp is a shell script");
     const dir = path.join(ctx.out, "fixtures");
@@ -160,6 +165,13 @@ export default {
         await app.click(`.vod[data-key="${id}"]`);
         await until("its poster", () => app.js(`return !!document.querySelector(".stage button.poster")`), MINUTE);
         await app.click(".stage button.poster");
+        // An ffmpeg here that doesn't check who it reads from isn't used for a
+        // site's video: the app downloads its own first, over 100 MB.
+        await until(
+          `${label}: the picture, or the app's own ffmpeg downloaded`,
+          async () => existsSync(path.join(bin, "ffmpeg")) || (await look(app)).time >= 2,
+          10 * MINUTE,
+        );
         await until(
           `${label}: the app's player open and playing`,
           async () => {

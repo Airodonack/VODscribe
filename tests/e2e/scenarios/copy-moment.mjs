@@ -1,5 +1,5 @@
 // The timestamp in the player's header copies a link to where the playhead
-// is (Player.svelte `copyLink`), on a site's VOD: the owner's test VOD on
+// is (Player.svelte `copyLink`), on a site's VOD: our test VOD on
 // Twitch (or YouTube or Kick, with E2E_SITE=youtube or kick). Opened at its
 // start and played, the stamp comes up with the time playing; after a click
 // further on the timeline, it follows. Open on <site> beside it opens the
@@ -9,13 +9,9 @@
 // the app may only write; what's opened from the opener's command, which
 // goes no further (no browser opens).
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, until } from "../lib/app.mjs";
+import { TEST_VODS } from "../lib/siteVod.mjs";
 
-const SITES = {
-  youtube: "https://www.youtube.com/watch?v=noa29qsTc4g",
-  twitch: "https://www.twitch.tv/videos/2901646294",
-  kick: "https://kick.com/airodonack/videos/01a1b43f-da70-76d4-88f2-d22fbea8ec73",
-};
 const SITE = process.env.E2E_SITE || "twitch";
 
 /** The seconds in a link's time: YouTube's `t=75s`, Twitch's `t=0h1m15s`; null in a Kick link, which has none. */
@@ -35,13 +31,13 @@ export default {
   needs: ["network"],
   async run(app, ctx) {
     await app.toLibrary();
-    await app.type('input[aria-label="VOD link"]', SITES[SITE]);
+    await app.type('input[aria-label="VOD link"]', TEST_VODS[SITE].link);
     await app.submit('input[aria-label="VOD link"]');
     const vod = await until(
       `the ${SITE} VOD in the library`,
       async () => {
         const error = await app.js(`return document.querySelector(".add-error")?.textContent.trim() ?? ""`);
-        if (error) throw new Error(`adding it: ${error}`);
+        if (error) throw new Failed(`adding it: ${error}`);
         return (await app.invoke("list_vods")).find((v) => v.platform === SITE);
       },
       5 * MINUTE,
@@ -58,7 +54,8 @@ export default {
         if (command === "plugin:clipboard-manager|write_text") window.__copied.push(JSON.parse(init.body).text);
         if (command === "plugin:opener|open_url") {
           window.__opened.push(JSON.parse(init.body).url);
-          return Promise.resolve(new Response("null", { headers: { "Content-Type": "application/json" } }));
+          const headers = { "Content-Type": "application/json", "Tauri-Response": "ok" };
+          return Promise.resolve(new Response("null", { headers }));
         }
         return fetch(url, init);
       };`);

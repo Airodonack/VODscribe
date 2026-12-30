@@ -7,17 +7,21 @@
 // goes one way (`removeEntries`).
 
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { untrack } from "svelte";
 import { api, type Edit, type Vod } from "./api";
 import { ask, choose } from "./ask";
+import { cuts } from "./cuts.svelte";
 import { edits } from "./edits.svelte";
 import type { MenuItem } from "./Menu.svelte";
-import { chaptersText, linksHaveTime, listed, siteName, watchUrl } from "./platform";
+import { openLink } from "./openLink";
+import { chaptersSaid, chaptersText, hasSitePlayer, siteName, watchUrl } from "./platform";
 import { DELETE, REMOVE, removeVod } from "./removal.svelte";
-import { count } from "./selection.svelte";
+import { removeQuestion } from "./removeWords";
+import { onDisk } from "./stretches";
 import { toast } from "./toasts.svelte";
 
-/** What the actions are of. A VOD's link is to `at` seconds in (its start if not given). */
+/** What the actions are of. A VOD's link is to `at` seconds in: if not given,
+ *  the playhead of the one open, any other's start. */
 export type Target = { kind: "vod"; vod: Vod; at?: number } | { kind: "edit"; edit: Edit };
 
 /** One action: a menu's item, with the name a surface finds it by. */
@@ -31,9 +35,17 @@ export type Action = MenuItem & {
 export type Hooks = {
   /** Asks which edit to put it in (AddToEdit.svelte, anchored where the surface is). */
   addToEdit?: () => void;
-  /** Told before a VOD goes: it may be the one open. */
+  /** Told before a VOD goes: it may be the one open (`removeEntries`). */
   onremove?: (vodId: number) => void;
+  /** Picked in the library with others (bulk.ts `removeAllSaid`): Remove says how many it takes, and takes them all. */
+  removeAll?: RemoveAll;
 };
+/** Remove on one of several rows picked: what it says, and removing them all, once asked. */
+export type RemoveAll = { label: string; run: () => void };
+
+/** Where VOD `vod` is played to, if it's the one open. As it is now: a menu
+ *  that's open doesn't change as the VOD plays on. */
+const playedTo = (vod: Vod) => untrack(() => (cuts.vodId === vod.id ? cuts.now : 0));
 
 /** Whether `vod` has a file here, so its folder can be shown: a file's
  *  own, the video downloaded for a site's VOD (`media`), or its download
@@ -42,6 +54,10 @@ export const hasFile = (vod: Vod) => vod.source_path !== null || vod.media || vo
 
 /** Shows VOD `vod`'s file in its folder; what goes wrong, as a toast. */
 export const showVodFile = (vod: Vod) => api.showFile(vod.id).catch((e) => toast.error(String(e)));
+
+/** Whether `edit` has a rendered video to show or drag out: one that couldn't
+ *  be rendered again still has the one from before. */
+export const hasVideo = (edit: Edit) => !!edit.file_path && (edit.status === "ready" || edit.status === "error");
 
 /** Shows edit `edit`'s rendered video in its folder. */
 export const showEditFile = (edit: Edit) => api.showEdit(edit.id).catch((e) => (edits.error = String(e)));
@@ -54,36 +70,60 @@ export async function copyVodLink(vod: Vod, at = 0): Promise<boolean> {
   );
 }
 
-/** Copies `chapters` as a YouTube video's description lists them
+/** Copies `chapters`, of the open timeline, as a YouTube video's description lists them
  *  (platform.ts `chaptersText`): from a chapter's title box (MarkEditor.svelte)
  *  or the chapters pane's header (AnnotationsPane.svelte). What to say of it. */
 export async function copyChapters(chapters: { start: number; text: string | null }[]): Promise<string> {
   try {
     await writeText(chaptersText(chapters));
-    return chapters[0].start >= 1
-      ? "Copied. YouTube shows chapters only when the first is at 0:00."
-      : chapters.length < 3
-        ? "Copied. YouTube shows chapters only when there are three or more."
-        : "Copied, for the video's description on YouTube.";
+    return chaptersSaid(chapters, cuts.length);
   } catch (e) {
     return `Couldn't copy them: ${e}`;
   }
 }
 
+/** What Cancel asks of `vod`'s transcription: the question, the button that cancels it and the one that
+ *  doesn't. A paused one isn't going, so it's neither stopped nor kept going. */
+export function cancelAsks(vod: Vod): [string, string, string] {
+  const rest = `What's transcribed so far is kept${onDisk(vod) ? "" : "; what's downloaded for the rest is deleted"}.`;
+  return vod.status === "paused"
+    ? [`Cancel transcribing “${vod.title}”? ${rest}`, "Cancel it", "Keep it paused"]
+    : [`Stop transcribing “${vod.title}”? ${rest}`, "Stop", "Keep going"];
+}
+
+/** What deleting `vod`'s kept video asks, `clips` being what it says of the edits with its clips. Its
+ *  transcript is spoken of only if it has one. */
+export function deleteVideoAsks(vod: Vod, clips: string): string {
+  const site = siteName(vod);
+  // Being transcribed, or waiting to be.
+  const transcribing = ["queued", "downloading", "ready", "transcribing"].includes(vod.status);
+  const video = transcribing
+    ? "Transcribing it stops, what's transcribed so far stays, and the video"
+    : vod.transcribed === "none"
+      ? "The video"
+      : "The transcript stays, and the video";
+  const plays = hasSitePlayer(vod)
+    ? `plays on ${site} instead`
+    : `plays here again once it's downloaded again (${site} has no player VODscribe can show)`;
+  return `Delete the video of “${vod.title}” to free up space? ${video} ${plays}.${clips}`;
+}
+
 /** The actions of `target`, in the order a menu lists them. */
 export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
   const out: Action[] = [];
+  const all = hooks.removeAll;
   if (target.kind === "vod") {
-    const { vod, at = 0 } = target;
+    const { vod, at = playedTo(vod) } = target;
     if (hasFile(vod)) out.push({ id: "folder", label: "Show in folder", icon: "folder", run: () => showVodFile(vod) });
     // A site's VOD, its video downloaded or not, links to its site.
     if (vod.source_path === null) {
       const site = siteName(vod);
       const href = watchUrl(vod, at);
-      out.push({ id: "open", label: `Open on ${site}`, icon: "external", href, run: () => openUrl(href) });
+      out.push({ id: "open", label: `Open on ${site}`, icon: "external", href, run: () => openLink(href) });
       out.push({
         id: "copy",
-        label: linksHaveTime(vod.platform) && at > 0 ? "Copy link to this moment" : "Copy link",
+        // Some links can't say a time (Kick's, a Twitch clip's).
+        label: href !== watchUrl(vod, 0) ? "Copy link to this moment" : "Copy link",
         icon: "copy",
         run: () => copyVodLink(vod, at).then((done) => toast.show(done ? "Link copied" : "Couldn't copy the link")),
       });
@@ -91,72 +131,45 @@ export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
     if (hooks.addToEdit) out.push({ id: "add", label: "Add to edit…", icon: "plus", run: hooks.addToEdit });
     out.push({
       id: "remove",
-      label: "Remove…",
+      label: `${all?.label ?? "Remove"}…`,
       icon: "trash",
       danger: true,
-      run: () => void removeEntries([vod], [], { onremove: hooks.onremove }),
+      run: all?.run ?? (() => void removeEntries([vod], [], { onremove: hooks.onremove })),
     });
   } else {
     const { edit } = target;
-    if (edit.status === "ready" && edit.file_path)
+    if (hasVideo(edit))
       out.push({ id: "folder", label: "Show in folder", icon: "folder", run: () => showEditFile(edit) });
     if (hooks.addToEdit) out.push({ id: "add", label: "Add to edit…", icon: "plus", run: hooks.addToEdit });
     out.push({
       id: "remove",
-      label: "Delete edit…",
+      label: `${all?.label ?? "Delete edit"}…`,
       icon: "trash",
       danger: true,
-      run: () => void removeEntries([], [edit]),
+      run: all?.run ?? (() => void removeEntries([], [edit])),
     });
   }
   return out;
 }
 
 /**
- * Asks whether to remove `vods` and delete `gone` (edits), naming one by its
- * title and several by how many: a VOD's transcript is erased and its clips
- * leave; an edit is deleted with its video. A VOD that edits staying use can
- * keep its video for them or have it deleted, all but the stretches they
- * use. What was answered, or null if nothing's to go.
+ * Asks whether to remove `vods` and delete `gone` (edits), saying what goes
+ * and what stays (removeWords.ts). VODs that something staying uses can
+ * keep their videos for it or have them deleted, all but the stretches it
+ * uses. What was answered, or null if nothing's to go.
  */
 export async function confirmRemove(vods: Vod[], gone: Edit[]): Promise<{ deleteVideo: boolean } | null> {
   if (!vods.length && !gone.length) return null;
-  const one = vods.length + gone.length === 1;
-  const videos = gone.some((e) => e.file_path);
-  if (!vods.length) {
-    const sure = await ask(
-      one
-        ? `Delete the edit “${gone[0].title}”${videos ? " and its video" : ""}?`
-        : `Delete ${count([[gone.length, "edit", "edits"]])}${videos ? " and their videos" : ""}?`,
-      "Delete",
-      "Keep",
-    );
-    return sure ? { deleteVideo: false } : null;
-  }
-  const what = one
-    ? `“${vods[0].title}”`
-    : count([
-        [vods.length, "VOD", "VODs"],
-        [gone.length, "edit", "edits"],
-      ]);
-  const single = vods.length === 1;
-  const their = single ? "its" : "their";
-  const vodText = ` ${one ? "Its transcript" : single ? "The VOD's transcript" : "The VODs' transcripts"} and any downloaded audio or video are erased from this computer, and ${their} clips leave VODscribe (their files stay in your Videos folder).`;
-  const editText = gone.length
-    ? ` ${gone.length === 1 ? "The edit is" : "The edits are"} deleted${videos ? `, with ${gone.length === 1 ? "its video" : "their videos"}` : ""}.`
-    : "";
-  // Edits staying that use a VOD going: its video can stay for them, or go.
-  const using = [
-    ...new Set(vods.flatMap((v) => edits.forVod(v.id).filter((e) => !gone.some((g) => g.id === e.id)))),
-  ].map((e) => `“${e.title}”`);
-  if (!using.length)
-    return (await ask(`Remove ${what}?${vodText}${editText}`, "Remove", "Keep")) ? { deleteVideo: false } : null;
-  const answer = await choose(
-    `Remove ${what}?${vodText}${editText} ${single ? "Its" : "Their"} pieces in ${using.length === 1 ? "the edit" : "the edits"} ${listed(using)} stay: removed from the library, ${single ? "its video stays" : "their videos stay"} on this computer for them; deleted, only the stretches they use are kept.`,
-    REMOVE,
-    DELETE,
-    "Keep",
-  );
+  const removal = await api
+    .removal(
+      vods.map((v) => v.id),
+      gone.map((e) => e.id),
+    )
+    .catch((e) => (toast.error(`Couldn't tell what removing would take: ${e}`), null));
+  if (!removal) return null;
+  const { text, keeps } = removeQuestion(vods, gone, removal);
+  if (!keeps) return (await ask(text, vods.length ? "Remove" : "Delete", "Keep")) ? { deleteVideo: false } : null;
+  const answer = await choose(text, REMOVE, DELETE, "Keep");
   return answer ? { deleteVideo: answer === DELETE } : null;
 }
 
@@ -164,7 +177,9 @@ export async function confirmRemove(vods: Vod[], gone: Edit[]): Promise<{ delete
  * Removes `vods` and deletes `gone` (edits) once `confirmRemove` says so:
  * one row's Remove, or several picked (bulk.ts). `onremove` is told of each
  * VOD before it goes (it may be the one open), `confirmed` once it's
- * answered. True if they went.
+ * answered. With their videos deleted, a VOD may yet stay (`removeVod`):
+ * `onremove` isn't told, and one that's open closes with the news that it's
+ * gone (App.svelte). True if it was answered to remove them.
  */
 export async function removeEntries(
   vods: Vod[],
@@ -176,7 +191,7 @@ export async function removeEntries(
   confirmed?.();
   for (const edit of gone) await edits.remove(edit.id);
   for (const vod of vods) {
-    onremove?.(vod.id);
+    if (!answer.deleteVideo) onremove?.(vod.id);
     await removeVod(vod, answer.deleteVideo, (message) => toast.error(`Couldn't remove “${vod.title}”: ${message}`));
   }
   return true;

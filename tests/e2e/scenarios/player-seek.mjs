@@ -166,8 +166,8 @@ export default {
     if (failures.length) throw new Error(`after a seek:\n${failures.join("\n")}`);
 
     // Paused, a seek's time shows until its frame is drawn, then the frame:
-    // once the reply has come and the frame with it, the time is the
-    // picture's, to the frame.
+    // once the reply has come and the frame after it (on a busy computer,
+    // well after), the time is the picture's, to the frame.
     await app.pause();
     const sent = await app.js(
       `const box = document.querySelector(".scrubber canvas").getBoundingClientRect();
@@ -187,6 +187,7 @@ export default {
         ),
       10_000,
     );
+    await until("the paused seek's picture", async () => !(await app.settling()), 30_000);
     await sleep(600);
     ctx.log(await app.timeIsPicture("after a paused seek"));
   },

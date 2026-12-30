@@ -30,7 +30,12 @@
     {
       id: "search",
       q: "How do I search?",
-      a: '<p>Type what was said. The search box also takes:</p><div class="table"><table><tbody><tr><td><code>big win</code></td><td>those words in order, close together</td></tr><tr><td><code>&quot;big win&quot;</code></td><td>exactly that phrase, whole words only</td></tr><tr><td><code>-word</code> or <code>-&quot;a phrase&quot;</code></td><td>leaves out matches with it nearby</td></tr><tr><td><code>a OR b</code></td><td>either one</td></tr><tr><td><code>a AND b</code></td><td>both; AND binds tighter than OR</td></tr><tr><td><code>(a OR b) c</code></td><td>brackets group</td></tr><tr><td><code>from:name</code></td><td>said or written by them; from:a,b for either</td></tr><tr><td><code>in:chat</code> or <code>in:audio</code></td><td>only chat, or only what&#39;s said</td></tr><tr><td><code>within:20s</code></td><td>how close a match&#39;s words must be: 2m, 1h; at most an hour</td></tr><tr><td><code>after:1:20:00</code> or <code>before:2h</code></td><td>only that part of the VOD</td></tr></tbody></table></div><p>Filters apply to the whole search: <code>from:x "a" OR "b"</code> is a or b, both from x. Who, where and how close can also be picked beside the search box.</p>',
+      a: '<p>Type what was said. The search box also takes:</p><div class="table"><table><tbody><tr><td><code>big win</code></td><td>those words in order, close together</td></tr><tr><td><code>&quot;big win&quot;</code></td><td>exactly that phrase, whole words only</td></tr><tr><td><code>-word</code> or <code>-&quot;a phrase&quot;</code></td><td>leaves out matches with it nearby</td></tr><tr><td><code>a OR b</code></td><td>either one</td></tr><tr><td><code>a AND b</code></td><td>both; AND binds tighter than OR</td></tr><tr><td><code>(a OR b) c</code></td><td>brackets group</td></tr><tr><td><code>from:name</code></td><td>said in their channel&#39;s VODs, or written by them in chat; from:a,b for either</td></tr><tr><td><code>in:chat</code> or <code>in:audio</code></td><td>only chat, or only what&#39;s said</td></tr><tr><td><code>within:20s</code></td><td>how close a match&#39;s words must be: 2m, 1h; at most an hour</td></tr><tr><td><code>after:1:20:00</code> or <code>before:2h</code></td><td>only that part of the VOD</td></tr></tbody></table></div><p>Filters apply to the whole search: <code>from:x "a" OR "b"</code> is a or b, both from x. Who, where and how close can also be picked beside the search box.</p>',
+    },
+    {
+      id: "older-version",
+      q: "My library needs a newer VODscribe, but I want the older one",
+      a: "<p>You can go on in the older one with the copy from before the upgrade. It lacks what you added since.</p><ol><li>Quit VODscribe.</li><li>Copy VODscribe's whole folder somewhere else. That's your newer library, with its videos and clips, which the older version can write over. On Windows it's two folders, <code>%APPDATA%\\app.vodscribe</code> and <code>%LOCALAPPDATA%\\app.vodscribe</code>; on macOS <code>~/Library/Application Support/app.vodscribe</code>; on Linux <code>~/.local/share/app.vodscribe</code>.</li><li>In the folder you copied from (on Windows, the first), move <code>library.sqlite</code>, <code>library.sqlite-wal</code> and <code>library.sqlite-shm</code> out together. The last two may not be there. Don't copy over them instead: one left behind spoils the library.</li><li>Rename the copy VODscribe named, such as <code>library-v48.sqlite</code>, to <code>library.sqlite</code>, and start VODscribe.</li></ol><p>To return to your newer library, quit VODscribe, move its folder away, put the one you copied in its place, and install the newest version.</p>",
     },
     {
       q: "I need accessibility features",
@@ -47,7 +52,7 @@
   <meta name="description" content="How to get help with VODscribe, report a problem or suggest an idea." />
 </svelte:head>
 
-<article class="prose">
+<main class="prose" id="main">
   <h1>Support</h1>
 
   <h2>Questions</h2>
@@ -77,7 +82,7 @@
     Report them privately through <a href={SECURITY_REPORT} target="_blank" rel="noopener">GitHub</a>, not by email or
     in a public issue.
   </p>
-</article>
+</main>
 
 <style>
   details {
@@ -90,7 +95,8 @@
     font-weight: 600;
   }
 
-  .answer :global(p) {
+  .answer :global(p),
+  .answer :global(ol) {
     margin: 8px 0 0;
   }
 

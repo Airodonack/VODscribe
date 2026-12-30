@@ -13,7 +13,7 @@
 //!
 //! The website's demo has a TypeScript port of this parser
 //! (apps/site/src/lib/tauri/query.ts), and its query.test.mjs runs these
-//! tests against it, case for case: a change here is made there too.
+//! tests (query/tests.rs) against it, case for case: a change here is made there too.
 
 use std::fmt;
 
@@ -38,6 +38,12 @@ pub const TOO_WIDE: &str = "within: is at most 1h.";
 /// More alternatives than this (as `(a OR b) (c OR d) …` multiplies them) is
 /// refused rather than run one by one.
 const MOST_ALTERNATIVES: usize = 64;
+
+/// More words and phrases than this to find together are refused: matching
+/// goes down one level of recursion for each (`Stream::assign`), and some
+/// thousands found in one window would run out of stack, which aborts the
+/// app.
+pub(crate) const MOST_PIECES: usize = 1000;
 
 /// Brackets inside each other deeper than this are refused: the parser goes
 /// down one level of recursion per bracket, and thousands of them would run
@@ -176,6 +182,9 @@ pub struct Query {
     pub tree: Option<Node>,
     /// The window, if typed: the last `within:` anywhere in the query.
     pub within: Option<f64>,
+    /// Something typed is no word to the index (`terms`), as punctuation and
+    /// most emoji aren't: it's left out of the tree.
+    pub wordless: bool,
 }
 
 impl Query {
@@ -289,6 +298,9 @@ fn alternatives(node: &Node) -> Result<Vec<Conjunction>, String> {
                     return Err(too_many());
                 }
                 out = out.iter().flat_map(|a| next.iter().map(|b| a.clone().and(b))).collect();
+                if out.iter().any(|c| c.pieces.len() > MOST_PIECES) {
+                    return Err("This search has more than 1,000 words and phrases to find together; use fewer.".into());
+                }
             }
             Ok(out)
         }
@@ -322,25 +334,35 @@ fn filter(key: Key, value: &str) -> Result<Conjunction, String> {
 
 /// The names in a `from:` value (`tokens`), or in the filter's From whom:
 /// one, or several separated by commas, any of them in quotes; a comma
-/// inside quotes is the name's.
+/// inside quotes is the name's. Quotes that aren't round a whole name are
+/// the name's own: `5'10" Joe`, `"Weird Al" Yankovic`.
 pub fn names(value: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut name = String::new();
-    let mut quoted = false;
-    for c in value.chars().chain([',']) {
+    let (mut from, mut quoted) = (0, false);
+    for (i, c) in value.char_indices().chain([(value.len(), ',')]) {
         match c {
-            '"' => quoted = !quoted,
-            ',' if !quoted => {
-                let n = name.trim();
-                if !n.is_empty() {
-                    out.push(n.to_string());
+            '"' if quoted || value[from..i].trim().is_empty() => quoted = !quoted,
+            ',' if !quoted || i == value.len() => {
+                let name = unquoted(value[from..i].trim()).trim();
+                if !name.is_empty() {
+                    out.push(name.to_string());
                 }
-                name.clear();
+                from = i + 1;
             }
-            c => name.push(c),
+            _ => {}
         }
     }
     out
+}
+
+/// `name` without the quotes round it, or the one before it if the other
+/// isn't typed yet.
+fn unquoted(name: &str) -> &str {
+    match name.strip_prefix('"').map(|rest| (rest, rest.find('"'))) {
+        Some((rest, None)) => rest,
+        Some((rest, Some(end))) if end + 1 == rest.len() => &rest[..end],
+        _ => name,
+    }
 }
 
 fn sources(value: &str) -> Result<Sources, String> {
@@ -542,11 +564,20 @@ struct Parser {
     at: usize,
     /// How many brackets are open where it's reading.
     depth: usize,
+    /// `Query::wordless`, of what's read so far.
+    wordless: bool,
 }
 
 impl Parser {
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.at)
+    }
+
+    /// Whether `text` has a word to find; noted if it's something else.
+    fn has_words(&mut self, text: &str) -> bool {
+        let has = !terms(text).is_empty();
+        self.wordless |= !has && !text.trim().is_empty();
+        has
     }
 
     /// An OR or AND with nothing on one side (while typing `a OR`) is left out.
@@ -592,7 +623,12 @@ impl Parser {
     }
 
     fn atom(&mut self) -> Result<Option<Node>, String> {
-        let Some(token) = self.peek().cloned() else { return Ok(None) };
+        let token = match self.peek() {
+            // Nothing to read: an OR or AND is the last thing typed, or the
+            // last inside brackets, whose end is `sequence`'s.
+            None | Some(Token::Close) => return Ok(None),
+            Some(token) => token.clone(),
+        };
         self.at += 1;
         Ok(match token {
             Token::Word(first) => {
@@ -603,17 +639,16 @@ impl Parser {
                     self.at += 1;
                 }
                 let text = words.join(" ");
-                let t = terms(&text);
                 // The phrase the query ends with is the one being typed.
-                let prefix = self.at == self.tokens.len() && last_is_prefix(&t);
-                (!t.is_empty()).then_some(Node::Phrase { text, strict: false, prefix })
+                let prefix = self.at == self.tokens.len() && last_is_prefix(&terms(&text));
+                self.has_words(&text).then_some(Node::Phrase { text, strict: false, prefix })
             }
-            Token::Quoted(text) => (!terms(&text).is_empty()).then(|| Node::Phrase {
+            Token::Quoted(text) => self.has_words(&text).then(|| Node::Phrase {
                 text: text.trim().to_string(),
                 strict: true,
                 prefix: false,
             }),
-            Token::NotWord(text) | Token::NotQuoted(text) if terms(&text).is_empty() => None,
+            Token::NotWord(text) | Token::NotQuoted(text) if !self.has_words(&text) => None,
             Token::NotWord(text) => {
                 Some(Node::Not { item: Box::new(Node::Phrase { text, strict: false, prefix: false }) })
             }
@@ -634,8 +669,7 @@ impl Parser {
                 self.at += 1;
                 inside
             }
-            Token::Close => unreachable!("sequence stops at a closing bracket"),
-            Token::Or | Token::And => None,
+            Token::Close | Token::Or | Token::And => None,
         })
     }
 }
@@ -672,12 +706,12 @@ fn group(items: Vec<Node>, same: impl Fn(Node) -> Result<Vec<Node>, Node>) -> Op
 /// The query typed into the search box, parsed; an unbalanced quote or
 /// bracket, or a filter's value that isn't one, is the message to show.
 pub fn parse(text: &str) -> Result<Query, String> {
-    let mut parser = Parser { tokens: tokens(text)?, at: 0, depth: 0 };
+    let mut parser = Parser { tokens: tokens(text)?, at: 0, depth: 0, wordless: false };
     let tree = parser.sequence()?;
     if parser.peek() == Some(&Token::Close) {
         return Err("A bracket is closed that wasn't opened: take out a ).".into());
     }
-    let mut query = Query { tree, within: None };
+    let mut query = Query { tree, within: None, wordless: parser.wordless };
     // Each filter's value checked, and the window read: the last `within:` typed.
     let mut error = None;
     if let Some(tree) = &query.tree {
@@ -686,7 +720,8 @@ pub fn parse(text: &str) -> Result<Query, String> {
                 && !value.is_empty()
             {
                 if *key == Key::Within {
-                    match seconds(value).filter(|&s| s > 0.0) {
+                    // No time, within:0, is a window too: the search finds nothing in it.
+                    match seconds(value) {
                         Some(s) if s > MOST_WITHIN => error = Some(TOO_WIDE.into()),
                         Some(s) => query.within = Some(s),
                         None => error = Some("within: takes a length of time, such as within:20s, 2m or 1h.".into()),
@@ -737,7 +772,7 @@ impl fmt::Display for Node {
             Node::Phrase { text, .. } => f.write_str(text),
             Node::Not { item } => write!(f, "-{item}"),
             // A list of names (`from_value`) has its own quotes.
-            Node::Filter { key, value } if value.contains(char::is_whitespace) && !value.contains('"') => {
+            Node::Filter { key, value } if value.contains(ends_word) && !value.contains('"') => {
                 write!(f, "{}:\"{value}\"", key.name())
             }
             Node::Filter { key, value } => write!(f, "{}:{value}", key.name()),
@@ -746,294 +781,4 @@ impl fmt::Display for Node {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn loose(text: &str) -> Node {
-        Node::Phrase { text: text.into(), strict: false, prefix: false }
-    }
-    fn typing(text: &str) -> Node {
-        Node::Phrase { text: text.into(), strict: false, prefix: true }
-    }
-    fn strict(text: &str) -> Node {
-        Node::Phrase { text: text.into(), strict: true, prefix: false }
-    }
-    fn not(item: Node) -> Node {
-        Node::Not { item: Box::new(item) }
-    }
-    fn and(items: Vec<Node>) -> Node {
-        Node::And { items }
-    }
-    fn or(items: Vec<Node>) -> Node {
-        Node::Or { items }
-    }
-    fn filter(key: Key, value: &str) -> Node {
-        Node::Filter { key, value: value.into() }
-    }
-    fn tree(text: &str) -> Node {
-        parse(text).unwrap().tree.unwrap()
-    }
-    fn error(text: &str) -> String {
-        parse(text).unwrap_err()
-    }
-
-    #[test]
-    fn words_are_one_phrase_the_last_word_being_typed() {
-        assert_eq!(tree("clutch play"), typing("clutch play"));
-        assert_eq!(tree("clutch play "), typing("clutch play"), "a space after doesn't end the typing");
-        assert_eq!(tree("a"), loose("a"), "one letter is a word, not a prefix");
-        assert_eq!(tree("don't stop"), typing("don't stop"));
-        assert_eq!(parse("").unwrap().tree, None);
-        assert_eq!(parse("  !! - ").unwrap().tree, None, "nothing to search for");
-        // As before the query language: `"` OR *` has a quote left open.
-        assert!(parse("\" OR *").is_err());
-    }
-
-    #[test]
-    fn quotes_make_strict_pieces() {
-        assert_eq!(tree("nice \"clutch\""), and(vec![loose("nice"), strict("clutch")]));
-        assert_eq!(
-            tree("\"all\" \"words\" \"any\" \"order\""),
-            and(vec![strict("all"), strict("words"), strict("any"), strict("order")])
-        );
-        assert_eq!(tree("\"a good shot\""), strict("a good shot"));
-        assert_eq!(tree("\"\" hello"), typing("hello"), "an empty quote is nothing");
-    }
-
-    #[test]
-    fn the_owners_examples() {
-        // damn / well that was / a good shot: found by
-        assert_eq!(
-            tree("well that was a good shot \"damn\""),
-            and(vec![loose("well that was a good shot"), strict("damn")])
-        );
-        assert_eq!(tree("(well that was a good shot \"damn\")"), tree("well that was a good shot \"damn\""));
-        assert_eq!(tree("i did it -frick"), and(vec![loose("i did it"), not(loose("frick"))]));
-        assert_eq!(tree("well that was OR damn"), or(vec![loose("well that was"), typing("damn")]));
-    }
-
-    #[test]
-    fn and_binds_tighter_than_or_and_side_by_side_looser() {
-        assert_eq!(
-            tree("\"a\" AND \"b\" OR \"c\""),
-            or(vec![and(vec![strict("a"), strict("b")]), strict("c")]),
-            "AND before OR"
-        );
-        assert_eq!(tree("\"a\" OR \"b\" AND \"c\""), or(vec![strict("a"), and(vec![strict("b"), strict("c")])]));
-        assert_eq!(
-            tree("from:x \"a\" OR \"b\""),
-            and(vec![filter(Key::From, "x"), or(vec![strict("a"), strict("b")])]),
-            "typed filters apply to the whole query"
-        );
-        assert_eq!(
-            tree("nice \"clutch\" OR \"play\" \"good\""),
-            and(vec![loose("nice"), or(vec![strict("clutch"), strict("play")]), strict("good")])
-        );
-        assert_eq!(tree("(\"a\" OR \"b\") \"c\""), and(vec![or(vec![strict("a"), strict("b")]), strict("c")]));
-        assert_eq!(
-            tree("(from:a \"x\") OR (from:b \"y\")"),
-            or(vec![and(vec![filter(Key::From, "a"), strict("x")]), and(vec![filter(Key::From, "b"), strict("y")])])
-        );
-        assert_eq!(tree("a b AND c"), and(vec![loose("a b"), loose("c")]), "AND splits a phrase");
-        assert_eq!(tree("cats or dogs"), typing("cats or dogs"), "lowercase or is a word");
-    }
-
-    #[test]
-    fn half_typed_operators_are_left_out() {
-        assert_eq!(tree("well that was OR"), loose("well that was"));
-        assert_eq!(tree("OR damn"), typing("damn"));
-        assert_eq!(tree("a OR OR bb"), or(vec![loose("a"), typing("bb")]));
-        assert_eq!(tree("a AND"), loose("a"));
-        assert_eq!(tree("\"a\" AND OR \"b\""), or(vec![strict("a"), strict("b")]));
-        assert_eq!(tree("hello -"), typing("hello"), "a dash on its own is punctuation, as before");
-        assert_eq!(tree("from:"), filter(Key::From, ""), "a filter being typed");
-        assert_eq!(parse("()").unwrap().tree, None);
-    }
-
-    #[test]
-    fn negation_and_filters() {
-        assert_eq!(tree("-\"a phrase\" bb"), and(vec![not(strict("a phrase")), typing("bb")]));
-        assert_eq!(tree("well-known"), typing("well-known"), "a dash inside a word is the word's");
-        assert_eq!(
-            tree("from:\"Some One\" in:chat hi"),
-            and(vec![filter(Key::From, "Some One"), filter(Key::In, "chat"), typing("hi")])
-        );
-        assert_eq!(tree("re:zero"), typing("re:zero"), "an unknown key is words");
-        assert_eq!(tree("FROM:Bob"), filter(Key::From, "Bob"), "keys in any case");
-        let q = parse("within:5 a within:2m after:1:20:00 before:2h in:audio from:bob").unwrap();
-        assert_eq!(q.within, Some(120.0), "the last within: wins");
-        let c = q.conjunctions().unwrap();
-        assert_eq!(c.len(), 1);
-        assert_eq!((c[0].after, c[0].before), (Some(4800.0), Some(7200.0)));
-        assert_eq!(c[0].sources, Some(Sources { audio: true, chat: false }));
-        assert_eq!(c[0].from, ["bob"]);
-        assert_eq!(q.top_filters().len(), 6);
-    }
-
-    /// `from:a,b` is either name, as `from:a from:b` is; a name with a space
-    /// or a comma (a YouTube display name can have one) goes in quotes.
-    #[test]
-    fn several_names_separated_by_commas() {
-        let from = |text: &str| parse(text).unwrap().conjunctions().unwrap().remove(0).from;
-        assert_eq!(tree("from:a,b"), filter(Key::From, "a,b"));
-        assert_eq!(from("from:a,b"), ["a", "b"]);
-        assert_eq!(from("from:a,\"Some One\",c"), ["a", "Some One", "c"]);
-        assert_eq!(tree("from:a,\"Some One\" hi"), and(vec![filter(Key::From, "a,\"Some One\""), typing("hi")]));
-        assert_eq!(from("from:\"Some One\",a"), ["Some One", "a"]);
-        assert_eq!(from("from:\"Last, First\""), ["Last, First"], "quoted, a comma is the name's");
-        assert_eq!(from("from:\"Last, First\",bob"), ["Last, First", "bob"]);
-        assert_eq!(from("from:a, hi"), ["a"], "a comma left at the end, while typing");
-        assert_eq!(from("from:a from:b,c"), ["a", "b", "c"]);
-        assert!(parse("from:,").unwrap().conjunctions().unwrap()[0].from.is_empty());
-        assert!(error("from:a,\"Some").contains("quote"));
-        // The filter shows them all, each once.
-        let shown = |text: &str| QueryInfo::of(&parse(text).unwrap()).from;
-        assert_eq!(shown("from:a,\"Some One\" hi"), Some("a, Some One".into()));
-        assert_eq!(shown("from:Ada from:bob,ada"), Some("Ada, bob".into()));
-        assert_eq!(shown("from:\"Some One\""), Some("Some One".into()));
-        assert_eq!(shown("from:\"Last, First\",b"), Some("\"Last, First\", b".into()));
-        // The control's text, read back, is the same names.
-        assert_eq!(names("\"Last, First\", b"), ["Last, First", "b"]);
-        assert_eq!(names(" Ada ,  Some One,"), ["Ada", "Some One"]);
-        assert_eq!(shown("hi"), None);
-    }
-
-    #[test]
-    fn errors_say_what_to_fix() {
-        assert!(error("\"unclosed").contains("quote"));
-        assert!(error("-\"unclosed").contains("quote"));
-        assert!(error("(a OR b").contains("bracket isn't closed"));
-        assert!(error("a OR b)").contains("wasn't opened"));
-        assert!(error("((a) b").contains("bracket"));
-        assert!(error("in:video").contains("in:audio"));
-        assert!(error("within:soon").contains("within:"));
-        assert!(error("within:0").contains("within:"));
-        assert!(error("after:yesterday").contains("after:"));
-        assert!(error("-(a b)").contains("minus"));
-        assert!(error("-from:bob").contains("minus"));
-        let many = (0..7).map(|i| format!("(\"a{i}\" OR \"b{i}\")")).collect::<Vec<_>>().join(" ");
-        assert!(parse(&many).unwrap().conjunctions().unwrap_err().contains("alternatives"));
-    }
-
-    /// Brackets pasted thousands deep were parsed by recursion until the
-    /// stack ran out, which aborts the whole app (3,000 did in a release build).
-    #[test]
-    fn brackets_deep_inside_each_other_are_refused() {
-        let nested = |n: usize| format!("{}a{}", "(".repeat(n), ")".repeat(n));
-        assert_eq!(parse(&nested(MOST_BRACKETS)).unwrap().conjunctions().unwrap().len(), 1);
-        assert!(error(&nested(MOST_BRACKETS + 1)).contains("brackets"));
-        assert!(error(&nested(100_000)).contains("brackets"));
-        assert!(error(&"(".repeat(100_000)).contains("brackets"));
-    }
-
-    #[test]
-    fn alternatives_carry_their_own_filters() {
-        let c = parse("(from:a \"x\") OR (from:b \"y\")").unwrap().conjunctions().unwrap();
-        assert_eq!(
-            c.iter().map(|c| (c.from.clone(), c.pieces[0].terms.clone())).collect::<Vec<_>>(),
-            [(vec!["a".to_string()], vec!["x".to_string()]), (vec!["b".to_string()], vec!["y".to_string()])]
-        );
-        let c = parse("from:x (\"a\" OR \"b\") \"c\" -d").unwrap().conjunctions().unwrap();
-        assert_eq!(c.len(), 2);
-        assert!(c.iter().all(|c| c.from == ["x"] && c.pieces.len() == 2 && c.not.len() == 1));
-        let c = parse("in:chat in:audio after:10 after:20 before:50 before:40").unwrap().conjunctions().unwrap();
-        assert_eq!(c[0].sources, Some(Sources { audio: true, chat: true }), "either in:");
-        assert_eq!((c[0].after, c[0].before), (Some(20.0), Some(40.0)), "all times hold");
-        let c = parse("Café don't").unwrap().conjunctions().unwrap();
-        assert_eq!(c[0].pieces, [Piece { terms: vec!["cafe".into(), "don".into(), "t".into()], prefix: false }]);
-        assert!(c[0].pieces[0].terms.iter().all(|t| t.chars().all(char::is_alphanumeric)), "nothing FTS reads");
-        let c = parse("-frick").unwrap().conjunctions().unwrap();
-        assert!(c[0].pieces.is_empty() && !c[0].filtered(), "nothing to look for");
-    }
-
-    #[test]
-    fn times() {
-        assert_eq!(seconds("20"), Some(20.0));
-        assert_eq!(seconds("20s"), Some(20.0));
-        assert_eq!(seconds("2m"), Some(120.0));
-        assert_eq!(seconds("1h"), Some(3600.0));
-        assert_eq!(seconds("1h30m"), Some(5400.0));
-        assert_eq!(seconds("1.5m"), Some(90.0));
-        assert_eq!(seconds("1:20:00"), Some(4800.0));
-        assert_eq!(seconds("20:00"), Some(1200.0));
-        assert_eq!(seconds("30m1h"), None);
-        assert_eq!(seconds("2x"), None);
-        assert_eq!(seconds("h"), None);
-        assert_eq!(seconds("1:2:3:4"), None);
-        // Each part finite, the total too large to be a time.
-        let huge = format!("1{}", "0".repeat(305));
-        assert_eq!(seconds(&format!("{huge}h")), None);
-        assert_eq!(seconds(&format!("{huge}:00:00")), None);
-        assert!(error(&format!("within:{huge}h")).contains("within:"));
-    }
-
-    /// A window of hours took minutes to search over long VODs.
-    #[test]
-    fn the_window_is_at_most_an_hour() {
-        assert_eq!(parse("chat within:1h").unwrap().within, Some(MOST_WITHIN));
-        assert_eq!(parse("chat within:60m").unwrap().within, Some(MOST_WITHIN));
-        assert_eq!(error("chat within:1h0m1s"), TOO_WIDE);
-        assert_eq!(error("chat within:3h"), TOO_WIDE);
-        assert_eq!(error("(a within:2h) OR b"), TOO_WIDE);
-    }
-
-    #[test]
-    fn shown_as_text_it_parses_the_same() {
-        for text in [
-            "well that was a good shot \"damn\"",
-            "i did it -frick",
-            "\"all\" \"words\" \"any\" \"order\"",
-            "from:x \"a\" OR \"b\"",
-            "\"a\" AND \"b\" OR \"c\"",
-            "(from:a \"x\") OR (from:b \"y\")",
-            "a b AND c",
-            "nice \"clutch\" OR \"play\" good",
-            "from:\"Some One\" -\"a phrase\" within:2m",
-            "from:a,\"Some One\" hi",
-            "from:\"Last, First\" hi",
-            "from:\"Last, First\",b hi",
-        ] {
-            let parsed = tree(text);
-            let shown = parsed.to_string();
-            // Shown, the last phrase isn't being typed any more; else the same.
-            assert_eq!(strip_prefix(tree(&format!("{shown} ()"))), strip_prefix(parsed), "{text} → {shown}");
-        }
-        assert_eq!(tree("from:x \"a\" OR \"b\"").to_string(), "from:x (\"a\" OR \"b\")");
-    }
-
-    fn strip_prefix(node: Node) -> Node {
-        match node {
-            Node::Phrase { text, strict, .. } => Node::Phrase { text, strict, prefix: false },
-            Node::Or { items } => Node::Or { items: items.into_iter().map(strip_prefix).collect() },
-            Node::And { items } => Node::And { items: items.into_iter().map(strip_prefix).collect() },
-            n => n,
-        }
-    }
-
-    /// The filter's controls show what the search applies: two `after:`s
-    /// both hold, so the later one is what a match starts after.
-    #[test]
-    fn the_filters_shown_are_the_ones_applied() {
-        let query = parse("gg after:20 after:10 before:40 before:50").unwrap();
-        let info = QueryInfo::of(&query);
-        let c = &query.conjunctions().unwrap()[0];
-        assert_eq!((info.after, info.before), (c.after, c.before));
-        assert_eq!((info.after, info.before), (Some(20.0), Some(40.0)));
-    }
-
-    #[test]
-    fn the_tree_as_the_page_reads_it() {
-        let json = serde_json::to_value(tree("from:x (\"a\" OR -b) c")).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({"kind": "and", "items": [
-                {"kind": "filter", "key": "from", "value": "x"},
-                {"kind": "or", "items": [
-                    {"kind": "phrase", "text": "a", "strict": true, "prefix": false},
-                    {"kind": "not", "item": {"kind": "phrase", "text": "b", "strict": false, "prefix": false}}
-                ]},
-                {"kind": "phrase", "text": "c", "strict": false, "prefix": false}
-            ]})
-        );
-    }
-}
+mod tests;

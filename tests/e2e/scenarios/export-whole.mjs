@@ -4,7 +4,7 @@
 
 import { existsSync } from "node:fs";
 
-import { MINUTE, TIMED_POLL, until } from "../lib/app.mjs";
+import { Failed, MINUTE, TIMED_POLL, until } from "../lib/app.mjs";
 
 export default {
   name: "export-whole",
@@ -51,7 +51,7 @@ export default {
         "the whole video's clip",
         async () => {
           const [c] = await app.invoke("list_clips", { vodId: vod.id });
-          if (c?.status === "error") throw new Error(`the clip failed: ${c.error}`);
+          if (c?.status === "error") throw new Failed(`the clip failed: ${c.error}`);
           return c?.status === "ready" && c;
         },
         MINUTE,

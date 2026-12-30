@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::OptionalExtension;
 
 use crate::db::Db;
-use crate::edits::{EditState, ItemState, MarkAt, Place, Put, SLIVER, spans, struck_flicks};
+use crate::edits::{EditState, ItemState, MarkAt, Place, Put, SLIVER, spans};
 use crate::time::Flicks;
 
 /// What a copy goes in a timeline as.
@@ -70,7 +70,7 @@ impl Db {
             let state = self.edit_state(*id)?.context("That clip is gone.")?;
             return Ok(Copied { kind: CopiedKind::Clip, state });
         }
-        let (title, parts) = self.put_parts(item)?;
+        let (title, parts, marks) = self.put_parts(item)?;
         let mut items = Vec::with_capacity(parts.len());
         for p in &parts {
             let (start, end) = self.within_vod(p.vod_id, p.start, p.end)?;
@@ -80,13 +80,12 @@ impl Db {
                 start: Some(start),
                 end: Some(end),
                 title: p.title.clone(),
-                struck: struck_flicks(&p.struck),
                 origin: None,
             });
         }
-        let marks = match item {
-            Put::Span { clip, from, to } => self.marks_inside(*clip, &self.edit_pieces(*clip)?, *from, *to)?,
-            _ => {
+        let marks = match marks {
+            Some(marks) => marks,
+            None => {
                 let mut marks = Vec::new();
                 for i in &items {
                     let (Some(vod), Some(start), Some(end)) = (i.vod_id, i.start, i.end) else { continue };
@@ -114,9 +113,11 @@ impl Db {
 
     /// Whether VOD `vod_id` is gone for a paste: no row, or taken out of the
     /// library with nothing using it (its file erased, its row kept only
-    /// till the next start): a piece of it pasted would be a hole.
+    /// till the next start): a piece of it pasted would be a hole. A stretch
+    /// kept isn't, used or not: its file stays till the next start.
     fn gone_for_paste(&self, vod_id: i64) -> Result<bool> {
-        Ok(self.vod(vod_id)?.is_none() || (self.vod_clip(vod_id)?.is_none() && self.uses(vod_id)? <= 0))
+        let unused = |db: &Db| anyhow::Ok(db.vod_clip(vod_id)?.is_none() && db.uses(vod_id)? <= 0);
+        Ok(self.vod(vod_id)?.is_none() || (unused(self)? && !self.is_kept(vod_id)?))
     }
 
     /// `state` less its pieces whose VOD is gone (`gone_for_paste`), and
@@ -175,7 +176,8 @@ impl Db {
         let mut out = Pasted::default();
         let mut kept = Vec::with_capacity(items.len());
         for (of, c) in items.iter().enumerate() {
-            let (state, dropped) = self.present(&c.state)?;
+            // A copy made before its VOD was removed with its video is of what was kept.
+            let (state, dropped) = self.present(&self.with_kept(&c.state, true)?)?;
             out.dropped += dropped;
             if state.items.iter().any(|i| i.vod_id.is_some()) {
                 kept.push((of, Copied { kind: c.kind, state }));
@@ -262,8 +264,7 @@ impl Db {
         let mut want = Vec::with_capacity(state.items.len());
         for i in &state.items {
             let (Some(vod), Some(start), Some(end)) = (i.vod_id, i.start, i.end) else { return Ok(None) };
-            let struck: Vec<(f64, f64)> = i.struck.iter().map(|(a, b)| (a.seconds(), b.seconds())).collect();
-            want.push((vod, spans(start.seconds(), end.seconds(), &struck)));
+            want.push((vod, spans(start.seconds(), end.seconds())));
         }
         for clip in self.bar_clips(bar)? {
             let pieces = self.edit_pieces(clip.id)?;
@@ -299,9 +300,7 @@ impl Db {
                         self.place(clip, id, Some(index))?;
                         index += 1;
                     }
-                    for m in &c.state.marks {
-                        self.insert_mark_with(clip, m.vod_id, &m.kind, m.at, m.text.as_deref(), &m.detail)?;
-                    }
+                    self.bring_marks(clip, &c.state.marks)?;
                 }
             }
         }
@@ -356,8 +355,8 @@ impl Db {
         Ok((top.len(), t))
     }
 
-    /// How long `state`'s pieces play, end to end, less what's struck: a
-    /// piece with no end to its VOD's end (nothing if that isn't known).
+    /// How long `state`'s pieces play, end to end: a piece with no end to
+    /// its VOD's end (nothing if that isn't known).
     pub fn played_of(&self, state: &EditState) -> Result<f64> {
         let mut total = 0.0;
         for i in &state.items {
@@ -366,8 +365,7 @@ impl Db {
                 Some(end) => end.seconds(),
                 None => self.vod_duration(vod)?.unwrap_or(0.0),
             };
-            let struck: Vec<(f64, f64)> = i.struck.iter().map(|(a, b)| (a.seconds(), b.seconds())).collect();
-            total += spans(start.seconds(), end, &struck).iter().map(|(a, b)| b - a).sum::<f64>();
+            total += spans(start.seconds(), end).iter().map(|(a, b)| b - a).sum::<f64>();
         }
         Ok(total)
     }
@@ -381,9 +379,8 @@ fn group_marks(state: &EditState) -> Vec<MarkAt> {
         state.items.iter().any(|i| match (i.vod_id, i.start) {
             (Some(vod), Some(start)) if vod == m.vod_id => {
                 let end = i.end.map_or(f64::INFINITY, |e| e.seconds());
-                let struck: Vec<(f64, f64)> = i.struck.iter().map(|(a, b)| (a.seconds(), b.seconds())).collect();
                 let t = m.at.seconds();
-                spans(start.seconds(), end, &struck).iter().any(|&(a, b)| t >= a && t < b)
+                spans(start.seconds(), end).iter().any(|&(a, b)| t >= a && t < b)
             }
             _ => false,
         })
@@ -392,235 +389,4 @@ fn group_marks(state: &EditState) -> Vec<MarkAt> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::edits::tests::info;
-    use std::path::Path;
-
-    fn library() -> (Db, i64) {
-        let db = Db::open(Path::new(":memory:")).unwrap();
-        let vod = db.add_vod(&info("x")).unwrap().0.id;
-        (db, vod)
-    }
-
-    /// An edit's pieces as (VOD, start, end, group title).
-    fn shape(db: &Db, edit: i64) -> Vec<(i64, f64, f64, Option<String>)> {
-        db.edit_pieces(edit)
-            .unwrap()
-            .into_iter()
-            .map(|p| (p.vod_id, p.start, p.end, p.group.map(|g| g.title)))
-            .collect()
-    }
-
-    #[test]
-    fn a_copy_of_an_edits_stretch_is_what_it_was_when_copied() {
-        let (db, vod) = library();
-        let edit = db.add_edit("e").unwrap().id;
-        db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
-        db.add_piece(edit, vod, (30.0, 40.0), "b", None).unwrap();
-        let copy = db.copy_of(&Put::Span { clip: edit, from: 5.0, to: 15.0 }).unwrap();
-        assert_eq!(copy.kind, CopiedKind::Stretch);
-        // The edit changes after the copy: its second piece goes.
-        let second = db.edit_pieces(edit).unwrap()[1].id;
-        db.remove_piece(second).unwrap();
-        let other = db.add_edit("f").unwrap().id;
-        let bar = db.paste(Paste::Bar { bar: other, after: None }, &[copy]).unwrap().clips;
-        assert_eq!(bar.len(), 1);
-        let pasted: Vec<(f64, f64)> = db.edit_pieces(bar[0].0).unwrap().iter().map(|p| (p.start, p.end)).collect();
-        assert_eq!(pasted, [(15.0, 20.0), (30.0, 35.0)], "the pieces as they were copied");
-    }
-
-    #[test]
-    fn a_pill_pasted_on_its_own_bar_is_a_second_clip_and_its_own() {
-        let (db, vod) = library();
-        db.add_mark(vod, "highlight", 12.0, Some("wow")).unwrap();
-        let pill = db.add_clip(vod, 10.0, 20.0, "Hello", true).unwrap().id;
-        let copy = db.copy_of(&Put::Clip { id: pill }).unwrap();
-        assert_eq!(copy.kind, CopiedKind::Clip);
-        let bar = db.vod_clip(vod).unwrap().unwrap();
-        let made: Vec<i64> =
-            db.paste(Paste::Bar { bar, after: None }, &[copy]).unwrap().clips.iter().map(|c| c.0).collect();
-        assert_eq!(made.len(), 1);
-        assert_ne!(made[0], pill);
-        let clip = db.clip(made[0]).unwrap().unwrap();
-        assert_eq!((clip.start, clip.end, clip.title.as_str(), clip.shown), (10.0, 20.0, "Hello", true));
-        assert_eq!(db.clips(vod).unwrap().len(), 2);
-        // Its marks are its own: the pill's highlight came with it, and
-        // deleting the pill leaves the copy as it is.
-        let marks = |id| db.clip_marks(id).unwrap().into_iter().map(|(_, m)| m.text).collect::<Vec<_>>();
-        assert_eq!(marks(made[0]), [Some("wow".to_string())]);
-        db.delete_clip(pill).unwrap();
-        assert_eq!(marks(made[0]), [Some("wow".to_string())]);
-        assert_eq!(db.clip(made[0]).unwrap().unwrap().end, 20.0);
-    }
-
-    #[test]
-    fn a_vods_bar_takes_only_its_own_footage() {
-        let (db, vod) = library();
-        let other = db.add_vod(&info("y")).unwrap().0.id;
-        let theirs = db.copy_of(&Put::Range { vod_id: other, start: 1.0, end: 2.0, title: None }).unwrap();
-        let ours = db.copy_of(&Put::Range { vod_id: vod, start: 1.0, end: 2.0, title: None }).unwrap();
-        let bar = db.vod_clip(vod).unwrap().unwrap();
-        let refused = db.paste(Paste::Bar { bar, after: None }, std::slice::from_ref(&theirs)).unwrap_err();
-        assert_eq!(refused.to_string(), "Clips of another VOD go in an edit.");
-        assert!(db.clips(vod).unwrap().is_empty());
-        let pasted = db.paste(Paste::Bar { bar, after: None }, &[theirs.clone(), ours]).unwrap();
-        assert_eq!((pasted.clips.len(), pasted.refused), (1, 1));
-        // A clip of the VOD's bar open in the editor: the same.
-        assert_eq!(pasted.clips[0].1, 1, "the second copy's");
-        let pill = pasted.clips[0].0;
-        assert!(db.paste(Paste::Timeline { clip: pill, at: 0.5 }, std::slice::from_ref(&theirs)).is_err());
-        // An edit takes any VOD's.
-        let edit = db.add_edit("e").unwrap().id;
-        db.paste(Paste::Bar { bar: edit, after: None }, &[theirs]).unwrap();
-    }
-
-    #[test]
-    fn pieces_of_a_vod_gone_since_the_copy_are_left_out() {
-        let (db, vod) = library();
-        let other = db.add_vod(&info("y")).unwrap().0.id;
-        let edit = db.add_edit("e").unwrap().id;
-        db.add_piece(edit, vod, (0.0, 10.0), "a", None).unwrap();
-        db.add_piece(edit, other, (0.0, 10.0), "b", None).unwrap();
-        let both = db.copy_of(&Put::Clip { id: edit }).unwrap();
-        let theirs = db.copy_of(&Put::Range { vod_id: other, start: 1.0, end: 2.0, title: None }).unwrap();
-        // The other VOD taken out of the library and used no more: erased.
-        let other_edit_piece = db.edit_pieces(edit).unwrap()[1].id;
-        db.remove_piece(other_edit_piece).unwrap();
-        assert!(db.remove_entry(other).unwrap(), "nothing uses it");
-        let target = db.add_edit("f").unwrap().id;
-        let pasted = db.paste(Paste::Bar { bar: target, after: None }, &[both]).unwrap();
-        assert_eq!(pasted.dropped, 1);
-        assert_eq!(shape(&db, pasted.clips[0].0), [(vod, 0.0, 10.0, None)]);
-        let before = db.edit_state(target).unwrap();
-        let gone = db.paste(Paste::Timeline { clip: target, at: 0.0 }, &[theirs]).unwrap_err();
-        assert_eq!(gone.to_string(), "The VOD it was copied from is gone.");
-        assert_eq!(db.edit_state(target).unwrap(), before, "nothing changed");
-    }
-
-    #[test]
-    fn pasted_in_a_timeline_at_the_playhead_splits_the_piece_there() {
-        let (db, vod) = library();
-        let pill = db.add_clip(vod, 1.0, 2.0, "Hello", true).unwrap().id;
-        let edit = db.add_edit("e").unwrap().id;
-        db.add_piece(edit, vod, (1.0, 2.0), "a", None).unwrap();
-        let copy = db.copy_of(&Put::Clip { id: pill }).unwrap();
-        let before = db.edit_state(edit).unwrap().unwrap();
-        let pasted = db.paste(Paste::Timeline { clip: edit, at: 0.5 }, std::slice::from_ref(&copy)).unwrap();
-        assert_eq!(pasted.span, Some((0.5, 1.5)));
-        assert_eq!(
-            shape(&db, edit),
-            [(vod, 1.0, 1.5, None), (vod, 1.0, 2.0, Some("Hello".into())), (vod, 1.5, 2.0, None)]
-        );
-        // Undone (the state before put back), one piece again.
-        db.restore_edit(edit, &before).unwrap();
-        assert_eq!(shape(&db, edit), [(vod, 1.0, 2.0, None)]);
-
-        // Inside a group: at its nearer edge, the group left whole.
-        db.paste(Paste::Timeline { clip: edit, at: 1.0 }, std::slice::from_ref(&copy)).unwrap();
-        let stretch = db.copy_of(&Put::Range { vod_id: vod, start: 5.0, end: 6.0, title: None }).unwrap();
-        let pasted = db.paste(Paste::Timeline { clip: edit, at: 1.8 }, std::slice::from_ref(&stretch)).unwrap();
-        assert_eq!(pasted.span, Some((2.0, 3.0)));
-        assert_eq!(
-            shape(&db, edit),
-            [(vod, 1.0, 2.0, None), (vod, 1.0, 2.0, Some("Hello".into())), (vod, 5.0, 6.0, None)]
-        );
-        // A VOD's own timeline takes nothing.
-        let own = db.vod_clip(vod).unwrap().unwrap();
-        assert!(db.paste(Paste::Timeline { clip: own, at: 0.0 }, &[copy]).is_err());
-    }
-
-    /// With a stretch selected, a paste goes in after it, at its end (the
-    /// piece there split as at the playhead), never in its place; pasted
-    /// again at the end of what was pasted, the copies line up in order.
-    #[test]
-    fn pasted_after_a_selection_splits_the_piece_at_its_end_and_replaces_nothing() {
-        let (db, vod) = library();
-        let edit = db.add_edit("e").unwrap().id;
-        db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
-        let one = db.copy_of(&Put::Range { vod_id: vod, start: 1.0, end: 2.0, title: None }).unwrap();
-        let two = db.copy_of(&Put::Range { vod_id: vod, start: 5.0, end: 7.0, title: None }).unwrap();
-        let before = db.edit_state(edit).unwrap().unwrap();
-        // 2..4 selected: the paste at its end, 4 s in.
-        let pasted = db.paste(Paste::Timeline { clip: edit, at: 4.0 }, std::slice::from_ref(&one)).unwrap();
-        assert_eq!(pasted.span, Some((4.0, 5.0)));
-        assert_eq!(shape(&db, edit), [(vod, 10.0, 14.0, None), (vod, 1.0, 2.0, None), (vod, 14.0, 20.0, None)]);
-        // Pasted again after what was pasted (now selected): next in line.
-        let pasted = db.paste(Paste::Timeline { clip: edit, at: 5.0 }, std::slice::from_ref(&two)).unwrap();
-        assert_eq!(pasted.span, Some((5.0, 7.0)));
-        assert_eq!(
-            shape(&db, edit),
-            [(vod, 10.0, 14.0, None), (vod, 1.0, 2.0, None), (vod, 5.0, 7.0, None), (vod, 14.0, 20.0, None)]
-        );
-        // The first paste's split and copy are one change: the state before it put back, one piece again.
-        db.restore_edit(edit, &before).unwrap();
-        assert_eq!(shape(&db, edit), [(vod, 10.0, 20.0, None)]);
-    }
-
-    #[test]
-    fn a_pasted_pills_marks_are_its_own() {
-        let (db, vod) = library();
-        db.add_mark(vod, "chapter", 12.0, Some("in")).unwrap();
-        let pill = db.add_clip(vod, 10.0, 20.0, "Hello", true).unwrap().id;
-        db.add_clip_mark(pill, vod, "cut", 15.0, None).unwrap();
-        let copy = db.copy_of(&Put::Clip { id: pill }).unwrap();
-        // The VOD's marks change after the copy: the pasted one keeps the copy's.
-        db.add_mark(vod, "highlight", 14.0, Some("later")).unwrap();
-        let edit = db.add_edit("e").unwrap().id;
-        db.paste(Paste::Timeline { clip: edit, at: 0.0 }, std::slice::from_ref(&copy)).unwrap();
-        let kinds = |clip| -> Vec<(String, Option<String>)> {
-            db.clip_marks(clip).unwrap().into_iter().map(|(_, m)| (m.kind, m.text)).collect()
-        };
-        assert_eq!(
-            kinds(edit),
-            [("chapter".to_string(), Some("in".to_string()))],
-            "not its cut, not the new highlight"
-        );
-        // On a bar, the clip whole: its cut too.
-        let bar = db.paste(Paste::Bar { bar: edit, after: None }, &[copy]).unwrap().clips[0].0;
-        assert_eq!(kinds(bar), [("chapter".to_string(), Some("in".to_string())), ("cut".to_string(), None)]);
-    }
-
-    #[test]
-    fn a_stretch_pasted_on_a_bar_twice_is_one_clip() {
-        let (db, vod) = library();
-        let bar = db.vod_clip(vod).unwrap().unwrap();
-        let stretch = db.copy_of(&Put::Range { vod_id: vod, start: 1.0, end: 2.0, title: None }).unwrap();
-        let onto = Paste::Bar { bar, after: None };
-        let first = db.paste(onto, std::slice::from_ref(&stretch)).unwrap();
-        assert_eq!((first.clips.len(), first.found.len()), (1, 0));
-        let pill = first.clips[0].0;
-        let revision = db.revision(bar).unwrap();
-        // Again: no second clip, and the answer says which clip it is.
-        let again = db.paste(onto, std::slice::from_ref(&stretch)).unwrap();
-        assert_eq!((again.clips, again.found), (vec![], vec![(pill, 0)]));
-        assert_eq!(db.clips(vod).unwrap().len(), 1);
-        assert_eq!(db.revision(bar).unwrap(), revision, "nothing changed");
-        // One made by C (the same stretch) is that clip too; one only
-        // dragged out is shown.
-        db.delete_clip(pill).unwrap();
-        let dragged = db.add_clip(vod, 1.0, 2.0, "", false).unwrap().id;
-        let shown = db.paste(onto, std::slice::from_ref(&stretch)).unwrap();
-        assert_eq!(shown.found, [(dragged, 0)]);
-        assert!(db.clip(dragged).unwrap().unwrap().shown);
-        // A clip copied is still pasted beside itself.
-        let pill = db.copy_of(&Put::Clip { id: dragged }).unwrap();
-        assert_eq!(db.paste(onto, &[pill]).unwrap().clips.len(), 1);
-    }
-
-    #[test]
-    fn pasted_on_a_bar_after_a_clip_it_goes_next_to_it() {
-        let (db, vod) = library();
-        let bar = db.vod_clip(vod).unwrap().unwrap();
-        let a = db.add_clip(vod, 1.0, 2.0, "a", true).unwrap().id;
-        let b = db.add_clip(vod, 3.0, 4.0, "b", true).unwrap().id;
-        let copies = [
-            db.copy_of(&Put::Range { vod_id: vod, start: 5.0, end: 6.0, title: None }).unwrap(),
-            db.copy_of(&Put::Range { vod_id: vod, start: 7.0, end: 8.0, title: None }).unwrap(),
-        ];
-        let made: Vec<i64> =
-            db.paste(Paste::Bar { bar, after: Some(a) }, &copies).unwrap().clips.iter().map(|c| c.0).collect();
-        let order: Vec<i64> = db.clips(vod).unwrap().iter().map(|c| c.id).collect();
-        assert_eq!(order, [a, made[0], made[1], b]);
-    }
-}
+mod tests;

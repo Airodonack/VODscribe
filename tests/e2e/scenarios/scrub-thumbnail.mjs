@@ -26,7 +26,7 @@
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MINUTE, until } from "../lib/app.mjs";
+import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
 import { COLOURS, colourNamed, colours, GOP, LANDED, longGop } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -153,7 +153,7 @@ export default {
       "the video, with its picture",
       async () => {
         const [vod] = await app.invoke("list_vods");
-        if (vod?.status === "error") throw new Error(vod.error);
+        if (vod?.status === "error") throw new Failed(vod.error);
         return vod?.thumb && vod;
       },
       5 * MINUTE,
@@ -330,12 +330,14 @@ export default {
     ctx.log(`played from 4.5 s to ${status.shown?.toFixed(3)} s: decoders started ${before}, then ${after}`);
     if (after !== before) throw new Error(`play where the pointer rested started ${after - before} new decoder(s)`);
     if (!(status.shown >= 4.5 - 1e-6)) throw new Error(`the picture is at ${status.shown}, not from 4.5 s on`);
-    if (!os.unavailable()) {
+    const unseen = os.unavailable();
+    if (unseen) ctx.leftOut(`the picture on the screen: ${unseen}`);
+    else {
       let png;
       try {
         png = os.screenshot();
       } catch (e) {
-        ctx.log(`no screenshot here: ${e.message.split("\n")[0]}`);
+        ctx.leftOut(`the picture on the screen: no screenshot here (${e.message.split("\n")[0]})`);
       }
       if (png) {
         // Paused where it got to: magenta from 4.5 s, cyan if it ran past 5 s first.
@@ -360,7 +362,7 @@ export default {
       "the long-GOP video, with its picture",
       async () => {
         const v = (await app.invoke("list_vods")).find((v) => v.source_path === gop);
-        if (v?.status === "error") throw new Error(v.error);
+        if (v?.status === "error") throw new Failed(v.error);
         return v?.thumb && v;
       },
       5 * MINUTE,
@@ -403,7 +405,7 @@ export default {
       await until(
         `the ${theme.toLowerCase()} theme`,
         async () => (await app.invoke("get_settings")).theme === theme.toLowerCase(),
-        10_000,
+        SAVED,
       );
       for (const [where, t] of [
         ["start", 0.3],

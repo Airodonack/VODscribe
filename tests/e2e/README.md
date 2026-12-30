@@ -13,7 +13,10 @@ These tests drive a built VODscribe through its page, as a person would: a file 
 - `perf-compare.mjs`: compares two runs' timings, or judges one against the budgets.
 - `contact-sheet.mjs`: a page of a run's checkpoints, one column per run.
 - `verify.mjs`: has a model judge the checkpoints' pictures.
+- `openrouter-stand-in.mjs`: for `verify.test.mjs`, puts a server of the test in OpenRouter's place.
 - `profile-setup.sh`: readies a Debian system for profiled runs.
+- `update-package.sh`: updates a release to a new .deb or .rpm as the app does, in a container.
+- `update-installer.sh`: the same on Windows, with the installers.
 - `*.test.mjs`: unit tests of the harness, run with `node --test`.
 - `.gitignore`: results, `runners.json`, and SQLite's side files.
 - [`scenarios`](scenarios): the scenarios.
@@ -41,7 +44,7 @@ scripts/prepare-sidecars.sh release
 pnpm --filter desktop tauri build --bundles deb,rpm
 ```
 
-The packages land in `deb/` and `rpm/` under `target/release/bundle/`, or under `CARGO_TARGET_DIR`; `distros.mjs` takes that folder. For runners, build with the `e2e` feature as `build.yml` does: on Windows `--features e2e --no-bundle`, whose `vodscribe.exe` goes to `runners.mjs` with `--test-app` beside the installer; on macOS `--features e2e --bundles app`.
+The packages land in `deb/` and `rpm/` under `target/release/bundle/`, or under `CARGO_TARGET_DIR`; `distros.mjs` takes that folder. Tauri leaves earlier versions' packages there: delete them first, as `distros.mjs` refuses two of a kind. For runners, build with the `e2e` feature as `build.yml` does: on Windows `--features e2e --no-bundle`, whose `vodscribe.exe` goes to `runners.mjs` with `--test-app` beside the installer; on macOS `--features e2e --bundles app`.
 
 ## Running
 
@@ -55,7 +58,7 @@ node tests/e2e/distros.mjs target/release/bundle --only fedora-44 --scheme dark 
 
 `DISTROS` in `distros.mjs` lists the distributions. `--env weston` or `--env gnome` runs under a headless Wayland compositor instead of Xvfb with openbox. `--gpu nvidia` passes the host's NVIDIA GPU, and `--gpu dri` its render nodes with the distribution's Mesa.
 
-Directly against an installed app, headless, on a library of its own:
+Directly against an installed app, headless, on a library of its own. `XDG_DATA_HOME` must be an absolute path, and never the home's own data folder: the run refuses both, so no one's library is emptied.
 
 ```sh
 export XDG_DATA_HOME=$HOME/.cache/vodscribe-e2e-data E2E_RESET_DATA=1 VODSCRIBE_NO_UPDATE_CHECK=1
@@ -68,15 +71,15 @@ Keep the private `XDG_RUNTIME_DIR`: with the shared one, the test session's gnom
 
 On a runner: `node tests/e2e/runners.mjs <runner> <app> [--test-app <exe>] --only edits`. Copy `runners.example.json` to `runners.json` and give each runner its name, SSH host, `windows` or `macos`, a folder to work in, and on Windows the folders to put first on `PATH`. Someone must be signed in on the runner, and its app data is emptied before each scenario, so use a computer kept for testing. The Windows machine takes one run at a time.
 
-The `setup` scenario always runs first when chosen, and downloads the tools and speech model the others keep. Without it, the first scenario goes through setup. Quit any VODscribe you have open: the run refuses to start beside one.
+The `setup` scenario always runs first when chosen, and downloads the tools and speech model the others keep. Without it, the first scenario goes through setup. In a cell choose it too, also to run one scenario again: a cell starts without the ffmpeg setup downloads, which the scenarios that make their videos need, and few distributions come with one. Quit any VODscribe you have open: the run refuses to start beside one.
 
-The screen is 1920 by 1080, as in the cells, so the drag scenarios have room for a file manager beside the app's window; on a smaller screen, or with a Nautilus older than 43, they skip. On Linux, drop-virtual drags a video out of a zip in an archive manager (File Roller before 43, Engrampa or Ark), or out of a stand-in where there's none. On the Windows machine, drag-promise drops on File Explorer and on PowerShell forms beside the app, and drop-virtual drags a video out of a zip folder onto the window. On the Mac, drag-promise drops on Finder in icon view and on an app built with swiftc that takes finished files only, and drop-virtual drags a file promise from another such app onto the window.
+The screen is 1920 by 1080, as in the cells, so the drag scenarios have room for a file manager beside the app's window; on a smaller screen, or with a Nautilus older than 43, or as root with one from 49 on, they skip. A cell runs as root, so those with such a Nautilus have Dolphin instead. On Linux, drop-virtual drags a video out of a zip in an archive manager (File Roller before 43, Engrampa or Ark), or out of a stand-in where there's none. On the Windows machine, drag-promise drops on File Explorer and on PowerShell forms beside the app, and drop-virtual drags a video out of a zip folder onto the window. On the Mac, drag-promise drops on Finder in icon view and on an app built with swiftc that takes finished files only, and drop-virtual drags a file promise from another such app onto the window.
 
 The app's short mode, the player alone in a short window, is off in every scenario but those that ask for it with `app.shortMode(true)`.
 
 ### Crash cores
 
-On Linux the harness lifts tauri-driver's core limit with `prlimit` and starts it in `E2E_OUT`, so a crash leaves `E2E_OUT/core.<pid>`. The scenario's result line names the file and its binary. To read one, with the binary that crashed:
+On Linux the harness lifts tauri-driver's core limit with `prlimit` and starts it in `E2E_OUT`, so a crash leaves `E2E_OUT/core.<pid>`. The scenario fails, and its result line names the file and its binary. To read one, with the binary that crashed:
 
 ```sh
 gdb -batch -ex bt /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess tests/e2e/out/core.<pid>
@@ -86,7 +89,7 @@ A system that pipes cores to systemd-coredump or apport keeps them there; `cored
 
 ### Several at once, and shards
 
-`--parallel N` runs N apps at once on Linux, each in a worker with its own D-Bus session, X display, driver port after `E2E_DRIVER_PORT`, and data folders: the `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` given, with `-1`, `-2`, … added. Each worker starts with the configured data folder's tools and model, hard-linked, so run setup there first. Output is marked `[w1]`, `[w2]`, …, and results merge into `E2E_OUT` in scenario order. It needs `XDG_DATA_HOME` set, and doesn't combine with `--profile`.
+`--parallel N` runs N apps at once on Linux, each in a worker with its own D-Bus session, X display, driver port after `E2E_DRIVER_PORT`, and data folders: the `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` given, with `-1`, `-2`, … added. Each worker starts with the configured data folder's tools and model, hard-linked, so run setup there first. Output is marked `[w1]`, `[w2]`, …, and results merge into `E2E_OUT` in scenario order. It doesn't combine with `--profile`.
 
 ```sh
 node tests/e2e/run.mjs /usr/bin/vodscribe --parallel 3
@@ -102,34 +105,34 @@ Scenarios are dealt longest first, each to the worker with the least so far, by 
 node tests/e2e/merge-results.mjs --expect <shards> <folder of the artifacts' folders>
 ```
 
-It prints one summary in `run.mjs`'s words, with a line per shard and per failure or flaky pass, and exits 1 on a failed scenario or when fewer shards reported than `--expect`. The fast lane runs the Ubuntu shards only; the full lane every system's. `gh workflow run e2e.yml -f build_run=<run id>` tests an earlier build's installers, with `-f lane=fast` for the Ubuntu shards only.
+It prints one summary in `run.mjs`'s words, with a line per shard and per failure, flaky pass, pass in part or skip, and exits 1 on a failed scenario or when fewer shards reported than `--expect`. The fast lane runs the Ubuntu shards only; the full lane every system's. `gh workflow run e2e.yml -f build_run=<run id>` tests an earlier build's installers, with `-f lane=fast` for the Ubuntu shards only.
 
 ### The flake ledger
 
-`flaky.json` names scenarios known to fail now and then for reasons outside what they check: `{ "<scenario>": "<what happened, where, when>" }`. A listed scenario that fails runs once more. If it passes then, it's reported `flaky`, counted apart from the passes, with `attempts: 2`, `flaky: true` and `firstError` in `results.json`, and its first page and screenshot kept as `<scenario>.first.txt` and `.png`. A scenario goes in once its failure is found to be the computer's or the runner's, and comes out when the cause is fixed or a few rounds pass without it.
+`flaky.json` names failures known to come now and then from outside what a scenario checks: `{ "<scenario>": { "on": "linux", "says": "<words of its failure>", "why": "<what happened, where, when>" } }`, with the system as node names it (`linux`, `darwin`, `win32`). A listed scenario that fails with those words on that system runs once more; any other failure of it stands, and so does one where the app crashed or hung. If it passes then, it's reported `flaky`, counted apart from the passes, with `attempts: 2`, `flaky: true` and `firstError` in `results.json`, and its first page and screenshot kept as `<scenario>.first.txt` and `.png`. If it can't run the second time, the first failure is its result. A scenario goes in once its failure is found to be the computer's or the runner's, and comes out when the cause is fixed or a few rounds pass without it.
 
 ## Environment
 
 - `E2E_OUT`: where `run.mjs` writes its results; default `tests/e2e/out`.
-- `E2E_RESET_DATA`: `1` lets a scenario empty a data folder that already holds a library; without it the run refuses.
+- `E2E_RESET_DATA`: `1` lets a scenario empty a data folder that already holds a library; without it the run refuses. On Linux it never allows the home's own.
 - `E2E_NETWORK`: `1` runs the scenarios that reach Twitch, YouTube or Kick.
 - `E2E_SITE`: the site the site scenarios play, `twitch` by default, or `youtube` or `kick`.
 - `E2E_SHOTS`: set, `site-embed` keeps a whole-screen screenshot at each step.
 - `E2E_TRACE`: `1` logs each call into the page and its time.
-- `E2E_DRIVER_PORT`: tauri-driver's port, default 4444; give two runs side by side different ones.
+- `E2E_DRIVER_PORT`: tauri-driver's port, default 4444; give two runs side by side different ones. A run whose port is taken fails, naming what has it.
 - `E2E_WORKER`: set by `--parallel` in each worker.
 - `E2E_SCREEN`: `hosted-mac` sizes the page as CI's hosted Mac's 1024 by 768 screen does, at most 613 px tall at open and 581 px after a resize.
 - `E2E_SCHEME`: the run's colour scheme, `light` or `dark`; `distros.mjs` sets it from `--scheme`.
-- `E2E_FILE_MANAGER`: `dolphin` or `nautilus` for the drag scenarios on Linux; unset, Dolphin in a KDE session, else Nautilus, and always Finder on the Mac.
+- `E2E_FILE_MANAGER`: `dolphin` or `nautilus` for the drag scenarios on Linux; unset, Dolphin in a KDE session, else Nautilus, and always Finder on the Mac. A cell installs the one set, else its own.
 - `E2E_DISPLAY`: the Wayland compositor, `weston` or `gnome`; `distros.mjs` sets it from `--env`.
 - `E2E_SEED`: for `distros.mjs`, a data folder whose `bin/` and `models/` each cell starts with.
 - `E2E_WORK`: for `distros.mjs`, where each cell's data folder goes; default `tests/e2e/out/distros`.
-- `E2E_PODMAN`: the podman command for `distros.mjs`.
+- `E2E_PODMAN`: the podman command for `distros.mjs`, which passes `run.mjs`'s own variables on to each cell.
 - `E2E_BUDGET_SCALE`: multiplies every budget, for a slower computer.
-- `E2E_COMMIT`: what `perf.json` names the build by; default `git describe`.
+- `E2E_COMMIT`: what `perf.json` names the build by; default this checkout's `git describe`.
 - `TAURI_DRIVER`: the tauri-driver binary, if not on `PATH`.
 - `NATIVE_DRIVER`: the platform's WebDriver, if not where tauri-driver looks.
-- `XDG_DATA_HOME`: on Linux, where the app keeps its library, and so what the tests empty.
+- `XDG_DATA_HOME`: on Linux, where the app keeps its library, and so what the tests empty. An absolute path to a folder of their own; without it the run refuses.
 - `VODSCRIBE_NO_UPDATE_CHECK`: read by the app; set, it doesn't look for updates.
 - `PROFILE_CG`: with `--profile`, `fp` for frame pointers, the default, or `dwarf`, deeper and about 60 times the disk.
 - `PROFILE_HZ`: with `--profile`, samples a second; default 999.
@@ -137,9 +140,9 @@ It prints one summary in `run.mjs`'s words, with a line per shard and per failur
 
 ## Results
 
-`run.mjs` writes `results.json` to `E2E_OUT`, each scenario passed, failed, skipped or flaky and why, with its `timings` and, on Linux, `memory`. It ends with a summary: how many passed, a line per scenario, the ledger's size, and the wall time. A failure leaves `<scenario>.txt`, the page dump from `lib/dump.mjs`, and `<scenario>.png`; checkpoints go in `checkpoints/`. Every run also writes `perf.json`: each scenario's timed steps, the app's memory at its end, and what the run was on.
+`run.mjs` writes `results.json` to `E2E_OUT`, each scenario passed, failed, skipped or flaky and why, with its `timings` and, on Linux, `memory`. One that passed without the steps that can't run there, as a drop on a program that isn't installed, has why for each in `leftOut`, and is counted as passed in part. It ends with a summary: how many passed, a line per scenario, the ledger's size, and the wall time. A failure leaves `<scenario>.txt`, the page dump from `lib/dump.mjs`, and `<scenario>.png`; checkpoints go in `checkpoints/`. A scenario whose app crashed or had to be killed fails, whatever it checked itself, with what happened in its result's `badEnds`: a core left, on Linux; through the app's own hook, an exit by a signal or with a code other than 0, or no exit within 20 s of being asked. An app still running 5 s after its session closed (20 s after it was asked to quit, through the app's own hook; the time the disk holds it isn't counted, up to two minutes) leaves `<scenario>.threads.txt` (`-<n>` for the n-th run of a `--repeat`) before it's killed: on Linux each thread's state, where the kernel has it waiting, and gdb's backtraces; on macOS each thread's stack, from `sample`; nothing on Windows (`lib/threads.mjs`). The next app isn't started until the last is gone, and on Linux its name off the session's bus; a start that can't be made says so. Every run also writes `perf.json`: each scenario's timed steps, the app's memory at its end, and what the run was on.
 
-`distros.mjs` keeps each cell's results in `tests/e2e/out/distros/<cell>/`, named like `debian-13-weston-dark`, with the whole log in `run.log`. Two runs of the same cell from one checkout wipe each other. `runners.mjs` brings a runner's back to `tests/e2e/out/<runner>/`, also with the whole log in `run.log`.
+`distros.mjs` keeps each cell's results in `tests/e2e/out/distros/<cell>/`, named like `debian-13-weston-dark`, with the whole log in `run.log` and the package manager's in `install.log`. It runs every cell chosen and exits 1 if one had a failed scenario or no results. Two runs of the same cell from one checkout wipe each other. `runners.mjs` brings a runner's back to `tests/e2e/out/<runner>/`, also with the whole log in `run.log`.
 
 ## Judging the pictures
 
@@ -151,24 +154,26 @@ expects: {
 },
 ```
 
-Write what a person should see, in one or two sentences, and nothing a check already asserts. Name what's there and where, so a wrong picture fails.
+Write what a person should see, in one or two sentences, and nothing a check already asserts. Name what's there and where, so a wrong picture fails. Every checkpoint needs one: `verify.test.mjs` fails without it.
 
 ```sh
 OPENROUTER_API_KEY=... E2E_VERIFY_MODEL='vendor/family*' node tests/e2e/verify.mjs tests/e2e/out
 ```
 
-`--model` or `E2E_VERIFY_MODEL` is a model id, or a prefix ending in `*` for the cheapest model with that prefix that takes pictures. `--only a,b` keeps those scenarios, `--concurrency N` caps the requests at once, default 4, and `--out` names the verdict sheet, default `verify.html` with `verify.json` beside it. Requests are retried on 429 and 5xx for up to 60 s, and `--dry-run` prints the prompts and calls nothing. The last line is `verify: P pass, F fail, U unsure, N without expectation; ~T tokens`, and it exits 1 on any fail.
+`--model` or `E2E_VERIFY_MODEL` is a model id, or a prefix ending in `*` for the cheapest model with that prefix that takes pictures. `--only a,b` keeps those scenarios, `--concurrency N` caps the requests at once, default 4, and `--out` names the verdict sheet, default `verify.html` with `verify.json` beside it. A request gets up to four tries of 60 s each, on a timeout, 408, 429 or 5xx, and `--dry-run` prints the prompts and calls nothing. The last line is `verify: P pass, F fail, U unsure, N without expectation; ~T tokens`.
+
+It exits 1 on any fail, and 2 when it couldn't judge what it was asked to: a folder that isn't there or has no checkpoints, an `--only` that names none of them, an index that names pictures or scenarios not its own, a picture that can't be read, a request with no answer. An unsure doesn't fail.
 
 Without a key, a person or a model that reads image files judges them instead:
 
 ```sh
 node tests/e2e/verify.mjs tests/e2e/out --manifest verify-manifest.json   # [--only a,b]
 # read each picture the manifest lists, and write verdicts.jsonl, one line each:
-# {"file": "05-legend-legend-vod.png", "verdict": "pass", "reason": "...", "concerns": []}
+# {"file": "/.../out/checkpoints/05-legend-legend-vod.png", "verdict": "pass", "reason": "...", "concerns": []}
 node tests/e2e/verify.mjs tests/e2e/out --verdicts verdicts.jsonl         # [--only a,b]
 ```
 
-`file` is a picture's name or absolute path. A picture with no line counts as unsure; a line that isn't a verdict stops the run with exit 2. Verifying costs money per run, so it belongs in the full lane only; `e2e.yml`'s step is commented out until `OPENROUTER_API_KEY` is a repository secret.
+`file` is a picture's absolute path, or its name when only one run has it. A picture with no line counts as unsure. A line that isn't a verdict, fits no picture or is a picture's second stops the run with exit 2. Verifying costs money per run, so it belongs in the full lane only; `e2e.yml`'s step is commented out until `OPENROUTER_API_KEY` is a repository secret.
 
 ## A chat without Twitch
 
@@ -195,11 +200,11 @@ A performance pass starts from measurements: the scenarios time what a person wa
 | transcribed (the file's name)                                   | every scenario that adds and transcribes a file: the worker's time on it                           |
 | memory at the end                                               | every scenario, on Linux: the app's processes' proportional set size                               |
 
-A scenario times a step with `ctx.time` and `ctx.timing`. `--repeat N` runs the chosen scenarios N times, and `perf.json` keeps each step's median, least and most. `node tests/e2e/perf-compare.mjs <before perf.json> <after perf.json>` marks a step that moved clear of the other run's spread by more than 10% (`--threshold`), and exits 1 when one got worse. Time the release build, unprofiled.
+A scenario times a step with `ctx.time` and `ctx.timing`. `--repeat N` runs the chosen scenarios N times, and `perf.json` keeps each step's median, least and most. `node tests/e2e/perf-compare.mjs <before perf.json> <after perf.json>` marks a step that moved clear of the other run's spread by more than 10% (`--threshold`), and exits 1 when one got worse, or when a scenario it compares failed: a failed run's times aren't kept, but for one that failed by its budgets alone. Time the release build, unprofiled.
 
 ### Budgets
 
-The `perf-*` scenarios take each measure several times and fail when a median is over its budget in `budgets.json`, saying the numbers.
+The `perf-*` scenarios take each measure several times and fail when a median is over its budget in `budgets.json`, saying the numbers. A step with a budget that was never measured fails too, unless the scenario says why (`measures.without`).
 
 | Scenario       | Steps, each taken five times; the scroll three                                                                                   |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -211,7 +216,7 @@ The `perf-*` scenarios take each measure several times and fail when a median is
 
 ### Profiling
 
-On Linux, `run.mjs --profile <dir>` samples each scenario's app with perf, and every process it starts, through `lib/profile.sh`. Into `<dir>/<scenario>/` go perf's recordings, `<scenario>-<n>.data`, one per start of the app; `folded.txt`, every stack for a flame graph; `top.txt`; and `page.json`, the page's own measures.
+On Linux, `run.mjs --profile <dir>` samples each scenario's app with perf, and every process it starts, through `lib/profile.sh`. It empties `<dir>` first, so that must be a new folder or an earlier profile's; any other with something in it is refused. Into `<dir>/<scenario>/` go perf's recordings, `<scenario>-<n>.data`, one per start of the app; `folded.txt`, every stack for a flame graph; `top.txt`; and `page.json`, the page's own measures.
 
 - **The profiling build** has our code's names: `scripts/build-profiling.sh`, after `prepare-sidecars.sh release`, makes `target/profiling/vodscribe` with the worker beside it, run directly: `node tests/e2e/run.mjs <target>/profiling/vodscribe --only player-picture --profile out/profile`.
 - **perf and symbols**: `tests/e2e/profile-setup.sh`, on Debian with sudo, installs perf, binutils, libc's debug symbols, and the debug symbols of the installed WebKitGTK from snapshot.debian.org; perf needs `kernel.perf_event_paranoid` at 1 or less, and a profile is read where it was recorded.
@@ -243,6 +248,7 @@ A scenario profiled at 999 samples a second with frame pointers has run no slowe
 
 - `distros.mjs` is Linux only.
 - ubuntu-22.04 needs a .deb built on Ubuntu 22.04, such as CI's; a newer one stops at "missing libraries".
+- `--env gnome` needs GNOME 45 or newer, so not ubuntu-22.04 or debian-12.
 - `--gpu nvidia` needs nvidia-container-toolkit and a CDI spec, `nvidia-ctk cdi generate`.
 - `--gpu dri` needs podman with crun; on a GPU without a Mesa driver it draws in software.
 - Under `--env weston` the window never has the keyboard and the OS's clicks aren't available, so the scenarios that need them skip.

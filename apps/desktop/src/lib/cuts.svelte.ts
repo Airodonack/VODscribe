@@ -16,10 +16,9 @@ import { DEFAULT_FPS, frameStart, inFrame, nudge } from "./media";
 import { is } from "./keys.svelte";
 import { inOut, isEscape, markFramesOf } from "./playerKeys";
 import { clearsMark, clearsStretch, snippets, stretchMade } from "./selection.svelte";
-import { changed, shownMarks, sourceOf, type MarkSources } from "./markSources";
+import { changed, movedTo, shownMarks, sourceOf, type MarkSources } from "./markSources";
 import { layers } from "./layers.svelte";
 import { toast } from "./toasts.svelte";
-import { saving } from "./writes";
 
 class Cuts {
   /** Whose marks these are: a VOD's or an edit's. */
@@ -47,10 +46,28 @@ class Cuts {
   }
   set selected(id: number | null) {
     this.#selected = id;
-    if (id !== null) stretchMade();
+    if (id === null) return;
+    this.acted();
+    stretchMade();
   }
-  /** A chapter or highlight whose title or note is being written. */
-  editing = $state<number | null>(null);
+  /** A chapter or highlight whose title or note is being written, what's
+   *  written so far in `draft`. Whatever ends that keeps it: a click away,
+   *  another mark's opened, the VOD left for another. Only Escape doesn't
+   *  (`dropText`). */
+  #editing = $state<number | null>(null);
+  get editing() {
+    return this.#editing;
+  }
+  set editing(id: number | null) {
+    const was = this.#editing;
+    if (id === was) return;
+    const written = this.draft;
+    this.#editing = id;
+    this.fresh = null;
+    this.draft = this.#textOf(id);
+    if (was !== null) this.setText(was, written);
+  }
+  draft = $state("");
   /** The mark just added whose title or note is being written: Escape takes it away. */
   fresh: number | null = null;
   /** A stretch picked (in the transcript, or with I and O) but not cut yet,
@@ -67,10 +84,28 @@ class Cuts {
     this.#selection = picked;
     this.piece = null;
     if (picked) {
+      this.acted();
       stretchMade();
       // Delete is then the selection's, not a mark's left selected.
       this.selected = null;
     }
+  }
+  /** Ctrl+X has just taken something out of the edit open, and nothing's been
+   *  done since: Delete then does nothing, where with nothing selected it takes
+   *  the piece at the playhead (EditView.svelte), so one pressed for what's
+   *  gone already takes no more. Something selected or picked ends it, as do
+   *  the playhead moved, Play or Pause, an undo, and any other change to an
+   *  edit or its marks. Not the playhead going on by itself: a cut made while
+   *  the edit plays, or one that leaves it shorter than the playhead was. */
+  justCut = false;
+  /** How many times something that ends `justCut` was done (`acted`), for
+   *  Ctrl+X to tell whether anything was since it was pressed: it's a while
+   *  before it has copied and takes anything out (copyPaste.ts). */
+  acts = 0;
+  /** Something that ends `justCut` was done. */
+  acted() {
+    this.acts++;
+    this.justCut = false;
   }
   /** The selection's edge selected, to drag or move a frame at a time. */
   selectedEdge = $state<"start" | "end" | null>(null);
@@ -110,6 +145,7 @@ class Cuts {
     // A set picked lets go of the stretch, and of a mark selected: Delete
     // is then the set's.
     clearsStretch(() => {
+      this.acted();
       this.clearSelection();
       this.selected = null;
     });
@@ -133,6 +169,8 @@ class Cuts {
   /** Shows `doc`'s marks (a VOD's or an edit's). */
   openDoc(doc: Doc) {
     if (this.doc && docKey(this.doc) === docKey(doc)) return;
+    // While its mark is still here: what's written is saved.
+    this.editing = null;
     this.doc = doc;
     this.all = [];
     this.read = false;
@@ -141,10 +179,9 @@ class Cuts {
     this.playing = false;
     this.pointed = null;
     this.selected = null;
-    this.editing = null;
-    this.fresh = null;
     this.selection = null;
     this.selectedEdge = null;
+    this.acted();
     // Its player says its own once it shows a frame (drivePlayer.svelte.ts);
     // until then, lines picked aren't cut on the last one's grid.
     this.fps = DEFAULT_FPS;
@@ -159,18 +196,28 @@ class Cuts {
   }
 
   /** Loads `doc`'s marks again (undo or redo changed them, or an edit's
-   *  pieces moved), if it's the one open. */
-  reload(doc: Doc) {
-    if (this.doc && docKey(this.doc) === docKey(doc)) this.#reload();
+   *  pieces moved), if it's the one open; resolves once they're shown. */
+  async reload(doc: Doc): Promise<void> {
+    if (this.doc && docKey(this.doc) === docKey(doc)) await this.#reload();
   }
 
-  #reload() {
+  /** The marks' reading asked for last (`#reload`). */
+  #reading: Promise<void> = Promise.resolve();
+
+  /** Reads the marks; resolves once they're shown, or those asked for since in their place. */
+  #reload(): Promise<void> {
     const doc = this.doc;
-    if (doc === null) return;
+    if (doc === null) return Promise.resolve();
     const mine = ++this.#seq;
-    (doc.kind === "vod" ? api.listMarks(doc.id) : api.editMarks(doc.id)).then(
+    const changes = this.#changes;
+    const read = () => (doc.kind === "vod" ? api.listMarks(doc.id) : api.editMarks(doc.id));
+    // Read without a change made on screen (a mark moved on, its key held),
+    // they'd put it back: read once those made are saved, and again if one
+    // was made meanwhile.
+    return (this.#reading = this.#saved.then(read).then(
       (list) => {
-        if (mine !== this.#seq) return;
+        if (mine !== this.#seq) return this.#reading;
+        if (changes !== this.#changes) return this.#reload();
         this.all = list;
         this.read = true;
         // A mark gone (undone, or a save that failed) is selected or open no more.
@@ -180,41 +227,56 @@ class Cuts {
         if (!there(this.fresh)) this.fresh = null;
       },
       (e) => {
-        if (mine !== this.#seq) return;
+        if (mine !== this.#seq) return this.#reading;
         this.error = String(e);
         this.read = true;
       },
-    );
+    ));
   }
+
+  /** How many changes were made on screen (`#save`, `#put`), and those sent all saved, or failed. */
+  #changes = 0;
+  #saved: Promise<unknown> = Promise.resolve();
 
   /** Saves a change made on screen already; on failure, shows what's saved. */
   #save(change: Promise<unknown>) {
+    this.acted();
     this.error = null;
-    saving(change).catch((e) => {
+    this.#changes++;
+    const done = change.catch((e) => {
       this.error = String(e);
       this.#reload();
     });
+    this.#saved = Promise.all([this.#saved, done]);
   }
 
   #sorted(list: Mark[]) {
     return [...list].sort((a, b) => a.start - b.start || a.id - b.id);
   }
 
+  /** Where a mark made at `time` goes: on the frame showing there, or at the
+   *  end of the timeline if that's past it. A site gives a VOD's length in
+   *  whole seconds, and its player plays on, up to a second. */
+  #placed(time: number, fps: number): number {
+    return Math.min(frameStart(time, fps), this.length || Infinity);
+  }
+
   /** The mark on the frame showing at `time`, if any. */
   at(time: number, fps: number): Mark | undefined {
-    const start = frameStart(time, fps);
+    const start = this.#placed(time, fps);
     return this.list.find((m) => Math.abs(m.start - start) < 0.5 / fps);
   }
 
   /** Adds a mark of `kind` to `doc` (a VOD's or an edit's) at `start`. */
   #addTo = (doc: Doc, start: number, kind: MarkKind) =>
-    saving(doc.kind === "vod" ? api.addMark(doc.id, start, kind) : api.addEditMark(doc.id, start, kind));
+    doc.kind === "vod" ? api.addMark(doc.id, start, kind) : api.addEditMark(doc.id, start, kind);
 
   /** Whether `doc`'s marks are the ones shown (it may have been left and opened again since). */
   #showing = (doc: Doc) => this.doc !== null && docKey(this.doc) === docKey(doc);
 
   /** Lists `mark`, unless it's listed already (a reload since may have it). */
   #put(mark: Mark) {
+    this.#changes++;
     if (!this.all.some((m) => m.id === mark.id)) this.all = this.#sorted([...this.all, mark]);
   }
 
@@ -225,9 +287,10 @@ class Cuts {
   async toggle(time: number, fps: number, select = true) {
     const doc = this.doc;
     if (doc === null) return;
+    this.acted();
     const there = this.at(time, fps);
     if (there) return this.remove(there.id);
-    const start = frameStart(time, fps);
+    const start = this.#placed(time, fps);
     // B pressed again before the cut it asked for is made: that one cut, not
     // a second on the same frame (nothing in the app's store keeps them apart).
     const key = `${docKey(doc)}@${start}`;
@@ -251,7 +314,7 @@ class Cuts {
   async add(kind: Exclude<MarkKind, "cut">, time: number, fps: number) {
     const doc = this.doc;
     if (doc === null) return;
-    const start = frameStart(time, fps);
+    const start = this.#placed(time, fps);
     // One of its kind on that frame already: that one's title instead.
     const there = this.all.find((m) => m.kind === kind && Math.abs(m.start - start) < 0.5 / fps);
     try {
@@ -277,6 +340,16 @@ class Cuts {
     if (!mark || mark.text === clean) return;
     this.all = this.all.map((m) => (m.id === id ? changed(m, { text: clean }) : m));
     this.#save(api.setMarkText(id, clean));
+  }
+
+  /** Mark `id`'s title or note, as a box to write it in has it. */
+  #textOf = (id: number | null) => this.all.find((m) => m.id === id)?.text ?? "";
+
+  /** Ends writing the title or note without keeping it; a mark just added goes too (Escape). */
+  dropText() {
+    if (this.editing !== null && this.editing === this.fresh) return this.cancel(this.editing);
+    this.draft = this.#textOf(this.editing);
+    this.editing = null;
   }
 
   /** The chapter `time` is in, if any. */
@@ -330,19 +403,26 @@ class Cuts {
   /** Piece `id`'s `edge` handled (dragged, or pressed) on the edit's
    *  timeline, the piece playing `span` of it: the piece is the selection,
    *  that edge selected, and nothing else, so , and . move what was just
-   *  touched. */
+   *  touched. The same piece's edge handled again (its trim saved) is the
+   *  same selection, moved: a key waiting to act on it still does (bulk.ts
+   *  `selectedNow`). */
   edgeHandled(id: number, span: { start: number; end: number }, edge: "start" | "end") {
-    this.selection = { start: span.start, end: span.end };
+    const { start, end } = span;
+    if (this.piece === id && this.selection) Object.assign(this.selection, { start, end });
+    else this.selection = { start, end };
     this.selected = null;
     this.selectedEdge = edge;
     this.piece = id;
   }
 
-  /** Moves the selection's `edge` to `time`; dragged past the other edge, it becomes that one. */
+  /** Moves the selection's `edge` to `time`, a frame short of the other edge
+   *  if that's on its frame; dragged past the other edge, it becomes that one. */
   setEdge(edge: "start" | "end", time: number) {
     const s = this.selection;
     if (!s) return;
     const other = edge === "start" ? s.end : s.start;
+    // A selection of nothing could be neither cut, clipped nor deleted.
+    if (Math.abs(time - other) < 0.5 / this.fps) time = other + (edge === "start" ? -1 : 1) / this.fps;
     if ((edge === "start" && time > other) || (edge === "end" && time < other)) {
       edge = edge === "start" ? "end" : "start";
     }
@@ -355,13 +435,27 @@ class Cuts {
     if (!this.at(time, this.fps)) await this.toggle(time, this.fps, false);
   }
 
-  move(id: number, time: number) {
-    this.all = this.#sorted(this.all.map((m) => (m.id === id ? changed(m, { start: time }) : m)));
-    this.#save(api.moveMark(id, time));
+  /** `mark` as it would be, moved to `time`: a highlight stops where its end meets the VOD's (`movedTo`). In an
+   *  edit, whose VODs may go on past what it plays, the app says where: news of it follows each change. */
+  moved(mark: Mark, time: number): Mark {
+    return movedTo(mark, time, this.doc?.kind === "vod" ? this.length : 0);
   }
 
-  /** Moves the selected mark, or the selection's selected edge, `frames` frames; returns where it is now. */
-  nudgeSelected(frames: number, fps: number, duration: number): number | null {
+  /** Moves mark `id` to `time`, or as near as it goes (`moved`); returns where it is now. One stopped where it
+   *  was already is no change. `held`, by a key held down since the move before, undone as one with it. */
+  move(id: number, time: number, held = false): number {
+    const mark = this.all.find((m) => m.id === id);
+    const moved = mark && this.moved(mark, time);
+    if (moved && moved.start === mark.start && moved.start !== time) return moved.start;
+    if (moved) this.all = this.#sorted(this.all.map((m) => (m.id === id ? moved : m)));
+    const to = moved?.start ?? time;
+    this.#save(api.moveMark(id, to, held));
+    return to;
+  }
+
+  /** Moves the selected mark, or the selection's selected edge, `frames`
+   *  frames (`held`: `move`); returns where it is now. */
+  nudgeSelected(frames: number, fps: number, duration: number, held = false): number | null {
     const s = this.selection;
     if (s && this.selectedEdge) {
       const edge = this.selectedEdge;
@@ -374,9 +468,7 @@ class Cuts {
     }
     const mark = this.all.find((m) => m.id === this.selected);
     if (!mark) return null;
-    const time = nudge(mark.start, frames, fps, duration);
-    this.move(mark.id, time);
-    return time;
+    return this.move(mark.id, nudge(mark.start, frames, fps, duration), held);
   }
 
   remove(id: number) {
@@ -397,6 +489,33 @@ class Cuts {
 
 export const cuts = new Cuts();
 
+/** The shortest a piece is trimmed to by its edge, in seconds. */
+const SHORTEST_PIECE = 0.5;
+
+/** A piece's stretch of its VOD, and the VOD's length, if known. */
+type PieceRange = { start: number; end: number; max: number | null };
+
+/** A piece's `range` with its `edge` at `to`, dragged (Scrubber.svelte) or
+ *  moved by a key: inside the VOD and half a second long at least, or as long
+ *  as it is if that's shorter (one left between two cuts). */
+export function trimmed(range: PieceRange, edge: "start" | "end", to: number): { start: number; end: number } {
+  const { start, end, max } = range;
+  if (edge === "start") return { start: Math.min(Math.max(start, end - SHORTEST_PIECE), Math.max(0, to)), end };
+  return { start, end: Math.max(Math.min(end, start + SHORTEST_PIECE), Math.min(max ?? Infinity, to)) };
+}
+
+/** A piece's `range` with its `edge` moved `frames` frames at `fps`, on the
+ *  frame grid, as far as it goes (`trimmed`): what , and . do to a piece's
+ *  edge just handled (`Cuts.edgeHandled`). */
+export function edgeNudged(
+  range: PieceRange,
+  edge: "start" | "end",
+  frames: number,
+  fps: number,
+): { start: number; end: number } {
+  return trimmed(range, edge, Math.round((range[edge] + frames / fps) * fps) / fps);
+}
+
 /**
  * The selected mark's keys (cuts.svelte.ts), the same in a VOD's player and
  * an edit's: Enter renames a chapter or highlight, as a double-click does;
@@ -406,32 +525,6 @@ export const cuts = new Cuts();
  * its repeats); Escape lets go of it, or of the selection. True if `e` was
  * one of them, done. The keys are the map's (keys.svelte.ts), Escape aside.
  */
-/** The shortest a piece is trimmed to by its edge, in seconds (as Scrubber.svelte drags it). */
-const SHORTEST_PIECE = 0.5;
-
-/** A piece's `range` of its VOD (`max`: the VOD's length, if known) with its
- *  `edge` moved `frames` frames at `fps`, on the frame grid, inside the VOD
- *  and half a second long at least: what , and . do to a piece's edge
- *  just handled (`Cuts.edgeHandled`). */
-export function edgeNudged(
-  range: { start: number; end: number; max: number | null },
-  edge: "start" | "end",
-  frames: number,
-  fps: number,
-): { start: number; end: number } {
-  const onFrame = (t: number) => Math.round(t * fps) / fps;
-  if (edge === "start")
-    return {
-      start: Math.min(range.end - SHORTEST_PIECE, Math.max(0, onFrame(range.start + frames / fps))),
-      end: range.end,
-    };
-  const end = Math.max(
-    range.start + SHORTEST_PIECE,
-    Math.min(range.max ?? Infinity, onFrame(range.end + frames / fps)),
-  );
-  return { start: range.start, end };
-}
-
 export function markKey(
   e: KeyboardEvent,
   at: { fps: number; length: number; pause: () => void; seekTo: (time: number) => void },
@@ -449,7 +542,7 @@ export function markKey(
   const frames = markFramesOf(e, is, at.fps);
   if (moving && frames !== undefined) {
     at.pause();
-    const time = cuts.nudgeSelected(frames, at.fps, at.length);
+    const time = cuts.nudgeSelected(frames, at.fps, at.length, e.repeat);
     if (time !== null) at.seekTo(inFrame(time, at.fps, at.length));
     return true;
   }

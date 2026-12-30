@@ -3,9 +3,11 @@
 // models, gpu), which setup would only fetch again.
 //
 // This deletes a library. It refuses unless E2E_RESET_DATA=1, or the folder
-// has no library yet: on a computer that's used, point XDG_DATA_HOME (Linux)
-// somewhere else, or run on a test machine.
+// has no library yet. On Linux it never touches the home's own data folder,
+// whatever is set (refuseOwnLibrary): XDG_DATA_HOME says where else. On
+// Windows and macOS the app's folder can't be moved: run on a test machine.
 
+import { execFileSync } from "node:child_process";
 import {
   closeSync,
   copyFileSync,
@@ -13,27 +15,91 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const ID = "app.vodscribe";
 const KEPT = new Set(["bin", "models", "gpu"]);
 
-/** The app's data folders: [roaming, local], the same folder but on Windows. */
+/** The app's data folder in home folder `home` on Linux, where no XDG_DATA_HOME says otherwise. */
+const inHome = (home) => path.join(home, ".local", "share", ID);
+
+/**
+ * The app's data folders: [roaming, local], the same folder but on Windows.
+ * Throws where one isn't absolute: the app takes a relative XDG_DATA_HOME
+ * for none at all and opens the library in the home folder, while the
+ * folder emptied here would be another.
+ */
 export function dataDirs() {
+  const dirs = foldersNamed();
+  const relative = dirs.find((dir) => !path.isAbsolute(dir));
+  if (relative)
+    throw new Error(
+      `the data folder ${relative} isn't an absolute path: the app would leave it and open the library in the home folder` +
+        (process.platform === "linux" ? ` (XDG_DATA_HOME is "${process.env.XDG_DATA_HOME}")` : ""),
+    );
+  return dirs;
+}
+
+function foldersNamed() {
   switch (process.platform) {
     case "win32":
       return [path.join(process.env.APPDATA, ID), path.join(process.env.LOCALAPPDATA, ID)];
     case "darwin":
       return [path.join(homedir(), "Library", "Application Support", ID)];
     default:
-      return [path.join(process.env.XDG_DATA_HOME || path.join(homedir(), ".local", "share"), ID)];
+      return [process.env.XDG_DATA_HOME ? path.join(process.env.XDG_DATA_HOME, ID) : inHome(homedir())];
   }
+}
+
+/** Where `at` really is, its links followed as far as it exists. */
+function real(at) {
+  try {
+    return realpathSync(at);
+  } catch {
+    const up = path.dirname(at);
+    return up === at ? at : path.join(real(up), path.basename(at));
+  }
+}
+
+/**
+ * Throws, on Linux, when the tests would work in the home's own data folder
+ * (`homes`: HOME's and the user's), where a person's library is, whatever
+ * E2E_RESET_DATA says: XDG_DATA_HOME not set or naming it, or a link to it
+ * in its place, or in that of the tools the tests swap for stand-ins (bin,
+ * models, gpu).
+ */
+export function refuseOwnLibrary(homes = homeFolders()) {
+  const dirs = dataDirs();
+  if (process.platform !== "linux") return;
+  const own = homes.map((home) => real(inHome(home)));
+  for (const at of dirs.flatMap((dir) => [dir, ...[...KEPT].map((kept) => path.join(dir, kept))])) {
+    const there = real(at);
+    if (own.some((mine) => there === mine || there.startsWith(mine + path.sep)))
+      throw new Error(
+        `the tests would run in this home's own data folder (${at}${there === at ? "" : ` is ${there}`}): ` +
+          "set XDG_DATA_HOME to a folder of their own, an absolute path",
+      );
+  }
+}
+
+/** The home folders of whoever runs this: HOME's, and the one the system has for the user. */
+function homeFolders() {
+  const homes = [homedir()];
+  try {
+    homes.push(userInfo().homedir);
+  } catch {
+    // A user the system has no entry for (a container's).
+  }
+  return homes;
 }
 
 /** Where the app puts clips' and edits' files (`Paths::clips`): in its local data. */
@@ -118,6 +184,27 @@ export function makeSiteVod(id, platform, platformId, fields = {}) {
   }
 }
 
+/**
+ * Records `keptVideo(id, ext)` as the video kept for VOD `id`, as a download
+ * does (`Db::set_media_path`): what says that file is the app's, to delete
+ * with the VOD. With the app stopped.
+ *
+ * @param {number} id
+ * @param {string} ext
+ */
+export function recordVideo(id, ext) {
+  const db = new DatabaseSync(libraryPath());
+  try {
+    const set = db.prepare("UPDATE vods SET video_ext = ?, media_path = ? WHERE id = ?");
+    if (set.run(ext, keptVideo(id, ext), id).changes !== 1) throw new Error(`no VOD ${id} in the library`);
+  } finally {
+    db.close();
+  }
+}
+
+/** The app's folder of tools (yt-dlp, ffmpeg), where a stand-in for one goes: the app looks nowhere else first. */
+const tools = () => path.join(dataDirs().at(-1), "bin");
+
 /** The line every yt-dlp stand-in of the tests carries (siteVod.mjs, scenarios/download-play.mjs). */
 export const YT_DLP_STAND_IN = "stand-in for yt-dlp";
 
@@ -127,11 +214,14 @@ export const YT_DLP_STAND_IN = "stand-in for yt-dlp";
  * that a killed run never reaches, and one left in place answers every
  * site's lookup in every run after (one sat on a runner for days). The real
  * one moved aside (yt-dlp.e2e-real) comes back; with none, the stand-in is
- * removed, and setup downloads yt-dlp again. Says what it did, or null.
+ * removed, and setup downloads yt-dlp again. And what a stand-in is told to
+ * say goes with it (yt-dlp.gone, siteVod.mjs `siteSaysGone`). Says what it
+ * did, or null.
  */
-export function putBackYtDlp(bin = path.join(dataDirs().at(-1), "bin")) {
+export function putBackYtDlp(bin = tools()) {
   const ytDlp = path.join(bin, "yt-dlp");
   const real = path.join(bin, "yt-dlp.e2e-real");
+  rmSync(`${ytDlp}.gone`, { force: true });
   if (existsSync(ytDlp) && !isStandIn(ytDlp)) return null;
   if (existsSync(real)) {
     renameSync(real, ytDlp);
@@ -156,7 +246,13 @@ function isStandIn(file) {
   }
 }
 
+/**
+ * Empties the data folders but for the tools and models (KEPT). Refuses a
+ * folder that holds a library unless E2E_RESET_DATA=1, and the home's own
+ * always (refuseOwnLibrary).
+ */
 export function resetData() {
+  refuseOwnLibrary();
   const dirs = [...new Set(dataDirs())];
   const library = dirs.map((d) => path.join(d, "library.sqlite")).find(existsSync);
   if (library && process.env.E2E_RESET_DATA !== "1") {
@@ -203,16 +299,94 @@ export function oldLibrary(fixtures, version, places) {
   copyFileSync(path.join(fixtures, `library-${version}.sqlite`), library);
   copyFileSync(path.join(fixtures, `settings-${version}.json`), path.join(dir, "settings.json"));
   const db = new DatabaseSync(library);
-  // The paths a library holds: a file's, and (in the matrix's richer ones)
-  // the files of clips and rendered edits, in whichever table a version keeps them.
-  const paths = [
-    ["vods", "source_path"],
-    ["clips", "file_path"],
-    ["edits", "file_path"],
-    ["renders", "file_path"],
-  ].filter(([table, column]) => db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(column));
-  for (const [from, to] of Object.entries(places))
-    for (const [table, column] of paths)
-      db.prepare(`UPDATE ${table} SET ${column} = replace(${column}, ?, ?)`).run(from, to);
+  swapFolders(db, places);
   db.close();
+}
+
+/** In `bin`, the app's ffmpeg, and where it's moved while a stand-in has its place. */
+function ffmpegIn(bin) {
+  const exe = process.platform === "win32" ? ".exe" : "";
+  return { ffmpeg: path.join(bin, `ffmpeg${exe}`), aside: path.join(bin, `ffmpeg.e2e-real${exe}`) };
+}
+
+/**
+ * Whether `file`, in the app's ffmpeg's place, is one of the tests'
+ * stand-ins: a shell script, or on Windows a small program (drag-promise.mjs
+ * builds it). The app's own is a program of tens of MB.
+ */
+function isFfmpegStandIn(file) {
+  if (statSync(file).size > 1 << 20) return false;
+  return process.platform === "win32" || readFileSync(file).subarray(0, 9).toString("latin1") === "#!/bin/sh";
+}
+
+/**
+ * As putBackYtDlp, for a stand-in for ffmpeg (`ffmpegAside`): left in place,
+ * every clip of every run after is made by it. With no real one aside it's
+ * removed, and the app uses the one on PATH, as it did.
+ */
+export function putBackFfmpeg(bin = tools()) {
+  const { ffmpeg, aside } = ffmpegIn(bin);
+  // Windows: stand-ins put out of the way while they still ran (one that does yet is the next run's).
+  for (const f of existsSync(bin) ? readdirSync(bin) : []) {
+    if (!f.startsWith("ffmpeg.e2e-old-")) continue;
+    try {
+      rmSync(path.join(bin, f), { force: true });
+    } catch {}
+  }
+  if (existsSync(ffmpeg) && !isFfmpegStandIn(ffmpeg)) return null;
+  if (existsSync(aside)) {
+    renameSync(aside, ffmpeg);
+    return `put the real ffmpeg back over a test's stand-in in ${bin}`;
+  }
+  if (!existsSync(ffmpeg)) return null;
+  rmSync(ffmpeg, { force: true });
+  return `removed a test's ffmpeg stand-in from ${bin}`;
+}
+
+/**
+ * Moves the app's ffmpeg aside in its tools, for a scenario to write a
+ * stand-in at `ffmpeg` that passes what it doesn't change on to `real`: the
+ * one aside, or PATH's if the app has none of its own. `putBack` ends it. A
+ * stand-in a killed run left goes first: it's no real one to move aside.
+ */
+export function ffmpegAside(bin = tools()) {
+  mkdirSync(bin, { recursive: true });
+  putBackFfmpeg(bin);
+  const { ffmpeg, aside } = ffmpegIn(bin);
+  if (existsSync(ffmpeg)) renameSync(ffmpeg, aside);
+  const windows = process.platform === "win32";
+  const onPath = () =>
+    execFileSync(windows ? "where.exe" : "sh", windows ? ["ffmpeg"] : ["-c", "command -v ffmpeg"], { encoding: "utf8" })
+      .split(/\r?\n/)[0]
+      .trim();
+  let away = true;
+  return {
+    ffmpeg,
+    real: existsSync(aside) ? aside : onPath(),
+    putBack() {
+      if (!away) return;
+      away = false;
+      // Windows can't delete one that still runs, only move it (deleted by the next putBackFfmpeg).
+      if (windows && existsSync(ffmpeg)) renameSync(ffmpeg, path.join(bin, `ffmpeg.e2e-old-${Date.now()}.exe`));
+      rmSync(ffmpeg, { force: true });
+      if (existsSync(aside)) renameSync(aside, ffmpeg);
+    },
+  };
+}
+
+/**
+ * Each of `places`' folders replaced by the other it names ({ from: to })
+ * wherever the library `db` has it in a text: a file's path, and the id and
+ * link of a VOD that is a file.
+ */
+export function swapFolders(db, places) {
+  for (const { name: table } of db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()) {
+    const columns = db.prepare("SELECT name FROM pragma_table_info(?) WHERE type LIKE '%TEXT%'").all(table);
+    for (const { name: column } of columns)
+      for (const [from, to] of Object.entries(places))
+        db.prepare(`UPDATE "${table}" SET "${column}" = replace("${column}", ?1, ?2) WHERE instr("${column}", ?1)`).run(
+          from,
+          to,
+        );
+  }
 }

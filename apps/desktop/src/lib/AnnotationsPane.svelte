@@ -51,6 +51,7 @@
     groupKey,
     hasDetail,
     highlightRows,
+    isShut,
     lengthLabel,
     nestRows,
     shownRows,
@@ -61,7 +62,8 @@
   } from "./annotationRows";
   import { cuts } from "./cuts.svelte";
   import { markHover } from "./markHover.svelte";
-  import { formatTime, playsFromFile } from "./platform";
+  import { keyOf } from "./keymap";
+  import { formatTime, os, playsFromFile } from "./platform";
 
   let {
     vod,
@@ -248,7 +250,7 @@
   // The rows shown are one list to the keyboard, chapters and highlights alike.
   function onRowKey(e: KeyboardEvent, row: PaneRow) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (row.kind === "highlight" && (e.key === "a" || e.key === "A") && stretchOf(row)) {
+    if (row.kind === "highlight" && keyOf(e, os) === "a" && stretchOf(row)) {
       e.preventDefault();
       addToEdit(row, e.currentTarget as HTMLElement);
       return;
@@ -263,6 +265,7 @@
     const side = sideStep(rows, i, e.key, isOpen, opens);
     if (!side) return;
     e.preventDefault();
+    if (side === "stay") return;
     if ("toggle" in side) toggle(side.toggle);
     else void focusRow(rows[side.focus]);
   }
@@ -293,7 +296,7 @@
         </h2>
         {#each groups as group (groupKey(group))}
           {@const key = groupKey(group)}
-          {@const shut = collapsed.has(key)}
+          {@const shut = isShut(groups, group, collapsed)}
           {@const count = group.highlights.length}
           {#if group.chapter}
             {@const row = group.chapter}
@@ -453,8 +456,9 @@
                                   moment: row.start,
                                 })}
                               ><CastDisc name={p.label} color={p.color} {member} size={16} link={false} /><strong
+                                class="cast-name"
                                 class:unknown={!p.color}
-                                style:color={p.color}>{p.short}</strong
+                                style:--author={p.color}>{p.short}</strong
                               ></button
                             >
                           {:else}
@@ -465,7 +469,9 @@
                                 member={p.member}
                                 size={16}
                                 link={false}
-                              /><strong class:unknown={!p.color} style:color={p.color}>{p.short}</strong></span
+                              /><strong class="cast-name" class:unknown={!p.color} style:--author={p.color}
+                                >{p.short}</strong
+                              ></span
                             >
                           {/if}
                         {/each}
@@ -479,17 +485,6 @@
           {/if}
         {/each}
       </section>
-    {/if}
-
-    {#if mine && !chapters.length && !highlights.length}
-      <!-- Some there, but the Timeline panel's Marks toggles hide them all. -->
-      {#if cuts.all.some((m) => m.kind === "chapter" || m.kind === "highlight")}
-        <p class="muted empty">
-          Its chapters and highlights are hidden: show them from Timeline, above the transcript.
-        </p>
-      {:else}
-        <p class="muted empty">This VOD has no chapters or highlights.</p>
-      {/if}
     {/if}
   </div>
 </aside>
@@ -867,10 +862,5 @@
   .vod-review {
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
-  }
-
-  .empty {
-    padding: 16px 14px;
-    font-size: 13px;
   }
 </style>
