@@ -2,6 +2,8 @@
 
 What changed in each release, for people who use VODscribe. The entry for the version being released is also the release notes in `latest.json` (`scripts/release.py` reads it), so write it for them, not for developers. The newest release is first; a version still being worked on is marked "(unreleased)". An entry opens with two or three plain sentences on what's new, as you'd tell a friend, then its changes. Each change opens with a headline of six words or fewer (eight when a feature's name takes two), a plain statement ending in a full stop with no colon, dash or parenthesis, then one sentence of detail (a second only for a key, a menu name or a limit). A change goes beside the others about the same part of the app (the player and its timeline, clips and the editor, the transcript and search, chat, chapters, highlights and VODscriptions, the library, settings and privacy, the website), the bigger first, and the fixes under the closing "Fixes:" are grouped the same way.
 
+## 0.7.5 (unreleased)
+
 ## 0.7.4 — 2026-12-29
 
 VODscribe now picks up where it left off: after a restart downloads go on and renders start again by themselves, and transcriptions wait out a lost connection instead of failing. The rest is several hundred fixes, many of them to keep your clips, edits and transcripts safe when a disk is full, a drive is away or you undo in a hurry.
