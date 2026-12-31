@@ -268,6 +268,7 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
         {
           seek: (seconds, play) => {
             bridged?.asked();
+            starting.sought();
             command("seekTo", [seconds, true]);
             // Not played yet, or at its end, a seek starts it.
             if (!play && !plays) command("pauseVideo");
@@ -331,7 +332,7 @@ function remembered(tell: (volume: number) => void) {
 
 /** What a site's player reported, told to its clock: where it is (if it
  *  said), whether it's moving, and whether it's playing (buffering counts).
- *  One paused as it loaded that starts all the same is told to `pause` again. */
+ *  One paused as it loaded that plays all the same is told to `pause` again. */
 function heard(
   clock: Clock,
   starting: Starting,

@@ -364,6 +364,54 @@ test("YouTube, paused while it starts, stays paused however slow it is to", asyn
   }
 });
 
+/** starting.ts `sought`: "as before it started". What their player said after each command, as recorded in the app (Linux, the project's test video): a pause sent 18 ms after the last of three jumps, while it buffered, was lost. */
+test("YouTube, paused right after a jump, stays paused though it plays there first", async () => {
+  const { made, frame, says } = await youtube(4, true);
+  says("initialDelivery", { playerState: 1, currentTime: 4 });
+  const player = await made;
+  player.seek(14, false);
+  says("infoDelivery", { playerState: 3, currentTime: 14 });
+  player.seek(24, false);
+  player.seek(34, false);
+  frame.said.length = 0;
+  player.togglePlay();
+  assert.deepEqual([player.playing(), frame.said], [false, ["pauseVideo"]]);
+  says("infoDelivery", { playerState: 1, currentTime: 34.3 });
+  assert.deepEqual([player.playing(), frame.said], [false, ["pauseVideo", "pauseVideo"]], "it played on");
+  says("infoDelivery", { playerState: 2, currentTime: 34.3 });
+  assert.equal(player.playing(), false);
+  // Paused, it's at its word again: a click on its picture plays it.
+  frame.said.length = 0;
+  says("infoDelivery", { playerState: 1, currentTime: 34.3 });
+  assert.deepEqual([player.playing(), frame.said], [true, []]);
+  // The same with no jump since: a pause, then their own Play.
+  player.togglePlay();
+  frame.said.length = 0;
+  says("infoDelivery", { playerState: 1, currentTime: 36 });
+  assert.deepEqual([player.playing(), frame.said], [true, []]);
+  player.destroy();
+});
+
+/** The same: Play, or a line clicked, after that pause plays. */
+test("YouTube, paused right after a jump, then played, plays", async () => {
+  for (const play of [
+    (/** @type {any} */ player) => player.togglePlay(),
+    (/** @type {any} */ player) => player.seek(20, true),
+  ]) {
+    const { made, frame, says } = await youtube(4, true);
+    says("initialDelivery", { playerState: 1, currentTime: 4 });
+    const player = await made;
+    player.seek(14, false);
+    says("infoDelivery", { playerState: 3, currentTime: 14 });
+    player.togglePlay();
+    play(player);
+    frame.said.length = 0;
+    says("infoDelivery", { playerState: 1, currentTime: 20 });
+    assert.deepEqual([player.playing(), frame.said], [true, []]);
+    player.destroy();
+  }
+});
+
 /** embed.ts `EmbeddedPlayer.seek`: "`play`: to play there" (a line clicked). */
 test("YouTube, paused while it starts, plays from a line clicked meanwhile", async () => {
   const { made, frame, says } = await youtube(58, true);

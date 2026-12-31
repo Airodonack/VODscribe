@@ -18,7 +18,8 @@ export class Starting {
   #until: number | null = null;
   /** Whether it was seen to play, paused though it was. */
   #ran = false;
-  /** Whether it has started, or stopped as asked: at its word from then on. */
+  /** Whether it has started, or stopped as asked: at its word from then on,
+   *  till it's sent elsewhere. */
   #done = false;
   /** Whether it last said it plays (buffering counts). */
   #said = false;
@@ -50,6 +51,14 @@ export class Starting {
       this.#asked = null;
     }
     return this.#asked ?? playing;
+  }
+
+  /** Sent elsewhere: until it plays there, a pause asked is held to as
+   *  before it started. (A pause YouTube's was told 18 ms after a jump was
+   *  lost: it buffered for 0.7 s, then played.) */
+  sought() {
+    this.#done = false;
+    this.#ran = false;
   }
 
   /** It says it's paused, or at its end, which it never does for loading. */
