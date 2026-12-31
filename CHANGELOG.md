@@ -13,6 +13,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Twitch starts once it fits. On a Mac, its player had to be told again after it had been too small to start.
   - Renamed clips keep their names. Dragged out or shown in its folder, one still went by its VOD's date, title and range.
   - Long silences no longer shift the sound. In a .ts file whose sound stops for over ten seconds, playback, clips and transcripts were off after it. Transcribe again puts old lines right.
+  - Clips of sound alone keep their silence. One that started where a file has none yet began with its first sound instead.
   - Quitting leaves no empty files. On a Mac, a clip dropped in a folder and still being made left one if you quit.
   - Setup finishes on Windows. The GPU add-on or the speech model could fail at the very end with "Access is denied".
 

@@ -408,10 +408,16 @@ pub fn cut(
     let part = dir.join(format!(".{name}.part"));
     let mut cmd = tools::command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]).args(steady);
+    // Of sound alone, an MPEG-TS file's picture is read beside it, as far.
+    let beside = if audio_only { local::picture_beside(ffmpeg, source) } else { &[] };
+    if !beside.is_empty() {
+        cmd.args(["-t", &format!("{:.6}", seek - from + length)]);
+    }
     cmd.args(local::seek(source, from));
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
         .arg("-i")
-        .arg(source);
+        .arg(source)
+        .args(beside);
     if from < seek {
         cmd.args(["-ss", &format!("{:.6}", seek - from)]);
     }
@@ -420,12 +426,15 @@ pub fn cut(
     // first of it.
     let end = seek - from + length;
     let mut sound = format!("atrim=end={end:.6}");
-    if encoding.format() == ClipFormat::Mov {
+    let late_sound = comes.and_then(|c| c.sound).is_some_and(|at| at > LATE_SOUND);
+    if encoding.format() == ClipFormat::Mov || (audio_only && late_sound) {
         // PCM has no times of its own, so where sound is missing, silence is
-        // put in, or all after it would come early. (Silence before the first
-        // is asked for only where there's some: a file whose sound changes
-        // format partway would have it again there.)
-        let starts = if comes.and_then(|c| c.sound).is_some_and(|at| at > LATE_SOUND) { ":first_pts=0" } else { "" };
+        // put in, or all after it would come early. An M4A's first sound has
+        // its time, but one that's late is taken for the file's start where
+        // there's no picture. (Silence before the first is asked for only
+        // where there's some: a file whose sound changes format partway would
+        // have it again there.)
+        let starts = if late_sound { ":first_pts=0" } else { "" };
         sound.push_str(&format!(",aresample=async=1{starts}"));
     }
     cmd.args(["-af", &sound]);
@@ -484,10 +493,16 @@ fn first_comes(
     let mut cmd = tools::command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin"]).args(steady);
     crate::audio::say_times(&mut cmd);
+    // (As `cut` reads them.)
+    let beside = if audio_only { local::picture_beside(ffmpeg, source) } else { &[] };
+    if !beside.is_empty() {
+        cmd.args(["-t", &format!("{end:.6}")]);
+    }
     cmd.args(local::seek(source, from));
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
         .arg("-i")
-        .arg(source);
+        .arg(source)
+        .args(beside);
     // Each says its time as it comes, the picture as an error and the sound
     // as a fatal one, to tell them apart (as with `audio::SAY_TIMES`), and
     // ends an output of its own.

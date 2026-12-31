@@ -251,6 +251,42 @@ fn a_clip_is_in_step_whatever_its_file_lacks() {
     }
 }
 
+/// A clip of sound alone has it at its moments too, and is as long as asked,
+/// where it starts before the file's sound does, or while there's none (core
+/// clips.rs, `cut`).
+#[test]
+fn a_clip_of_sound_alone_keeps_the_silence_it_starts_with() {
+    let Some(files) = Files::new("gaps-sound") else { return };
+    let mut wrong = Vec::new();
+    for (ext, encoding, name) in
+        [("mp4", MP4, "a.m4a"), ("mkv", MP4, "b.m4a"), ("ts", MP4, "c.m4a"), ("ts", MOV, "d.wav")]
+    {
+        for kind in [&LATE_SOUND, &GAP] {
+            let source = files.source(kind, &format!("source.{ext}"), &[]).unwrap();
+            for (start, end) in SPANS {
+                let seconds = (0..LONG).filter(|&n| (kind.beeps)(n)).map(f64::from);
+                let beeps: Vec<f64> = seconds.filter(|n| (start..end - 0.15).contains(n)).map(|n| n - start).collect();
+                if beeps.is_empty() {
+                    continue;
+                }
+                let (out, never) = (files.0.join(name), AtomicBool::new(false));
+                let what = format!("{}, .{ext}, {start} to {end}, {name}", kind.name);
+                if let Err(e) = cut(ffmpeg(), &source, &out, (start, end), true, encoding, &never, |_| {}) {
+                    wrong.push(format!("{what}: {e:#}"));
+                    continue;
+                }
+                let made = Made::read(&out);
+                let (heard, long) = (made.beeps(), made.samples.len() as f64 / RATE as f64);
+                let same = heard.len() == beeps.len() && heard.iter().zip(&beeps).all(|(a, b)| (a - b).abs() < NEAR);
+                if !same || (long - (end - start)).abs() > 0.1 {
+                    wrong.push(format!("{what}: beeps {heard:.2?} in {long:.2} s, not {beeps:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// "An MPEG-TS file's is from further back, `local::read_from`, and an MP4's can
 /// be: `local::lead`" (core render.rs, `READ_BEFORE`): in one with B-frames, a
 /// keyframe that comes after a still is gone to for any time in it, and it was
