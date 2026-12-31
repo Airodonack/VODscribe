@@ -13,6 +13,8 @@
 //!   wait blocks nothing). Meanwhile an empty file stands there with a
 //!   progress published on it: Finder shows it being copied, with a cancel
 //!   button. Only that empty file is ever replaced (see `placeholder`).
+//!   Your program's end would leave it there: [`keep_placeholders_in`] as
+//!   you start, [`stop_placeholders`] as you quit.
 //! - the file's address (public.file-url on a pasteboard item), for
 //!   receivers that take real files only. It's answered at once, when
 //!   asked: the path if the file is made, else nothing. Finder asks for it
@@ -50,9 +52,23 @@ use objc2_foundation::{
     NSProgressFileOperationKindCopying, NSProgressKindFile, NSRect, NSString, NSURL,
 };
 
-use crate::placeholder::Placeholder;
+use crate::placeholder::{Placeholder, STANDING};
 use crate::promises::{Counts, Promises};
 use crate::{Ending, Event, Failure, Item, Outcome, State, trace};
+
+/// Lists the empty files standing where promised files will go in the file
+/// `list`, one of your own, from now; and takes away the ones it lists from
+/// before, left as your program was killed. Call it as you start, on a
+/// thread of its own: a disk they're on may be slow to answer.
+pub fn keep_placeholders_in(list: PathBuf) {
+    STANDING.keep_in(list);
+}
+
+/// As your program quits: the empty files standing where promised files
+/// would have gone are taken away, and no other is made.
+pub fn stop_placeholders() {
+    STANDING.stop();
+}
 
 /// How often a promise waiting for its file looks at it.
 const TICK: Duration = Duration::from_millis(100);

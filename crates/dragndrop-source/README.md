@@ -46,6 +46,10 @@ widget.drag_begin_with_coordinates(&drag.targets(), gdk::DragAction::COPY, 1, No
 std::thread::spawn(|| dragndrop_source::linux::keep_copies_in(your_folder.join("copies-out")));
 // ...and as it quits:
 dragndrop_source::linux::stop_copies();
+
+// macOS: an empty file stands where Finder waits for one; the same two calls keep none for good.
+std::thread::spawn(|| dragndrop_source::macos::keep_placeholders_in(your_folder.join("copies-out")));
+dragndrop_source::macos::stop_placeholders();
 ```
 
 - [`src`](src): the code.

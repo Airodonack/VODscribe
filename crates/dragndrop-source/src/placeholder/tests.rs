@@ -192,3 +192,93 @@ fn a_place_that_cannot_be_looked_at_is_not_a_placeholder_that_went() {
     assert!(folder.join("clip.mp4").is_file(), "taken away");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// As the program quits, the empty file goes, a copy half written too, and
+/// no other is made (`Standing::stop`); a file saved at its name stays.
+#[test]
+fn quitting_takes_away_the_placeholders() {
+    let dir = dir("quit");
+    let [waiting, copying, saved, late] = ["waiting", "copying", "saved", "late"].map(|name| dir.join(name));
+    let standing = Standing::new();
+    let _held = [&waiting, &copying, &saved].map(|to| standing.create(to).unwrap());
+    std::fs::write(&copying, "half").unwrap();
+    std::fs::remove_file(&saved).unwrap();
+    std::fs::write(&saved, "theirs").unwrap();
+    standing.stop();
+    assert!(!waiting.exists() && !copying.exists());
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "theirs");
+    assert!(standing.create(&late).is_err() && !late.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// After a kill, the next start takes away the empty files left, and nothing
+/// that's there instead of one (`Standing::keep_in`: "only a file still
+/// empty, and the same one").
+#[test]
+fn the_next_start_takes_away_the_placeholders_a_kill_left() {
+    let dir = dir("kill");
+    let list = dir.join("list");
+    let places = ["left", "filled", "replaced", "linked", "gone", "settled"].map(|name| dir.join(name));
+    let killed = Standing::new();
+    killed.keep_in(list.clone());
+    let mut held: Vec<_> = places.iter().map(|to| killed.create(to).unwrap()).collect();
+    let [left, filled, replaced, linked, gone, settled] = &places;
+    // Settled: another file may have its name, empty or not.
+    drop(held.pop());
+    std::fs::write(filled, "theirs").unwrap();
+    for to in [replaced, linked, gone] {
+        std::fs::remove_file(to).unwrap();
+    }
+    // (Made a moment later, as the disk tells one moment from the next.)
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    std::fs::write(replaced, "").unwrap();
+    std::fs::write(dir.join("elsewhere"), "").unwrap();
+    std::os::unix::fs::symlink(dir.join("elsewhere"), linked).unwrap();
+    // Killed: nothing of it is dropped.
+    std::mem::forget(held);
+
+    Standing::new().keep_in(list.clone());
+    assert!(!left.exists(), "left for good");
+    assert_eq!(std::fs::read_to_string(filled).unwrap(), "theirs");
+    assert!(replaced.exists() && settled.exists() && dir.join("elsewhere").exists());
+    assert!(std::fs::symlink_metadata(linked).is_ok(), "a link was taken away");
+    assert!(!list.exists(), "still listed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One on a disk that's away stays listed, for when it's back, beside those
+/// made since (`Standing::keep_in`).
+#[test]
+fn a_placeholder_on_a_disk_thats_away_goes_once_its_back() {
+    let dir = dir("away");
+    let (list, disk, unplugged) = (dir.join("list"), dir.join("disk"), dir.join("unplugged"));
+    std::fs::create_dir(&disk).unwrap();
+    let killed = Standing::new();
+    killed.keep_in(list.clone());
+    std::mem::forget(killed.create(&disk.join("clip.mp4")).unwrap());
+    std::fs::rename(&disk, &unplugged).unwrap();
+
+    let next = Standing::new();
+    next.keep_in(list.clone());
+    let other = next.create(&dir.join("other.mp4")).unwrap();
+    other.remove().unwrap();
+    drop(other);
+    std::fs::rename(&unplugged, &disk).unwrap();
+    Standing::new().keep_in(list.clone());
+    assert!(!disk.join("clip.mp4").exists(), "forgotten");
+    assert!(!list.exists(), "still listed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A list that isn't one (another program's file, one cut short) is no
+/// matter, and takes nothing away.
+#[test]
+fn a_list_that_makes_no_sense_takes_nothing_away() {
+    let dir = dir("nonsense");
+    let (list, theirs) = (dir.join("list"), dir.join("theirs"));
+    std::fs::write(&theirs, "").unwrap();
+    std::fs::write(&list, format!("{0}\0x1{0}\0no path\0\0{1}{0}", theirs.display(), u128::MAX)).unwrap();
+    Standing::new().keep_in(list.clone());
+    assert!(theirs.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

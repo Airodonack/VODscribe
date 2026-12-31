@@ -7,14 +7,14 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::trace;
+use crate::{kept, trace};
 
 /// Those of every drag.
 pub(super) static PARTS: Parts = Parts::new();
@@ -72,8 +72,7 @@ impl Parts {
     /// lists: it may have come from elsewhere. One in a folder that's away
     /// (a disk not plugged in) stays listed.
     pub(super) fn keep_in(&self, store: PathBuf) {
-        let bytes = fs::read(&store).unwrap_or_default();
-        let listed = bytes.split(|b| *b == 0).map(|path| PathBuf::from(OsStr::from_bytes(path)));
+        let listed = kept::read(&store).into_iter().map(|path| PathBuf::from(OsStr::from_bytes(&path)));
         let left: Vec<PathBuf> = listed.filter(|path| is_part(path)).collect();
         {
             let mut list = self.list();
@@ -111,32 +110,10 @@ impl Parts {
 }
 
 impl List {
-    /// Writes the list, whole or not at all: each path, then a nul. (Not
-    /// flushed to the disk: a copy long enough to matter outlasts that.)
     fn save(&self) {
         let Some(store) = &self.store else { return };
-        let mut new = store.clone().into_os_string();
-        new.push(".new");
-        // One a kill left, or a link (your folder may have come from
-        // elsewhere): a new file each time, never written through one.
-        let saved = remove(Path::new(&new)).and_then(|()| {
-            if self.parts.is_empty() {
-                return remove(store);
-            }
-            let paths: Vec<u8> =
-                self.parts.iter().flat_map(|path| [path.as_os_str().as_bytes(), b"\0"].concat()).collect();
-            File::create_new(&new)?.write_all(&paths)?;
-            fs::rename(&new, store)
-        });
-        if let Err(e) = saved {
-            trace(&format!("Ark: the list of parts couldn't be written: {e}"));
-        }
+        kept::write(store, self.parts.iter().map(|path| path.as_os_str().as_bytes().to_vec()));
     }
-}
-
-/// Deletes the file at `path`; nothing there is no error.
-fn remove(path: &Path) -> io::Result<()> {
-    fs::remove_file(path).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
 }
 
 /// Whether `path` is named as a part is (`Parts::begin`).

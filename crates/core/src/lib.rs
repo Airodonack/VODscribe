@@ -454,8 +454,9 @@ impl Paths {
     }
 
     /// The copies the app is writing into folders of the user's, for Dolphin
-    /// (dragndrop-source's `linux::keep_copies_in`): what's listed at a start
-    /// was cut short, and goes.
+    /// (dragndrop-source's `linux::keep_copies_in`), and on a Mac the empty
+    /// files where dropped clips will go (`macos::keep_placeholders_in`):
+    /// what's listed at a start was cut short, and goes.
     pub fn copies_out(&self) -> PathBuf {
         self.local.join("copies-out")
     }

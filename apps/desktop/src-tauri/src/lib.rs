@@ -315,6 +315,12 @@ fn start_library(app: &mut tauri::App<Rt>, paths: Paths, db: Db) {
         let copies = paths.copies_out();
         std::thread::spawn(move || dragndrop_source::linux::keep_copies_in(copies));
     }
+    // On a Mac, the empty files a crash left where clips were dropped.
+    #[cfg(target_os = "macos")]
+    {
+        let copies = paths.copies_out();
+        std::thread::spawn(move || dragndrop_source::macos::keep_placeholders_in(copies));
+    }
     let Some(chat_rx) = open_library(app.handle(), paths, db) else { return };
     let handle = app.handle().clone();
     std::thread::spawn(move || thumbnails::cache_missing_thumbnails(handle));
@@ -962,6 +968,12 @@ fn quit(app: &AppHandle) {
     {
         dragndrop_source::linux::stop_copies();
         trace_exit("copies for Dolphin stopped");
+    }
+    // The empty files where clips still being made were dropped.
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        dragndrop_source::macos::stop_placeholders();
+        trace_exit("clips dropped and not made yet called off");
     }
     // Last: they're being written meanwhile.
     if let Some(kept) = app.try_state::<choices::Kept>() {

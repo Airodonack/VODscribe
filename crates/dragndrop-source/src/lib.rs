@@ -42,6 +42,8 @@ use std::sync::OnceLock;
 
 #[cfg(target_os = "linux")]
 mod ark;
+#[cfg(unix)]
+mod kept;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
