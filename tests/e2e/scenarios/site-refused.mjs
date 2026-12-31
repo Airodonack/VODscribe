@@ -3,12 +3,10 @@
 // (the page's own limit on its height, as the website's demo sets it; at
 // the window's least size, 375 by 211, WebKitGTK's Twitch still played): a
 // toast at the window's bottom, clear of their player, asks for a press on
-// Play in Twitch's player, and goes once Twitch plays: here by itself, as
-// it does once its player is its size again, and on a Mac by the bar's Play
-// (the app hears the same Playing whoever started it, and no place of
-// Twitch's controls is aimed at). The bar says Play as long as it refuses.
-
-import { setTimeout as sleep } from "node:timers/promises";
+// Play in Twitch's player, and goes once Twitch plays: here with no press,
+// once its player is its size again (the app hears the same Playing whoever
+// started it, and no place of Twitch's controls is aimed at). The bar says
+// Play as long as it refuses.
 
 import { MINUTE, until } from "../lib/app.mjs";
 import { addTestVod, pressPlay } from "../lib/siteVod.mjs";
@@ -68,14 +66,9 @@ export default {
     if (overlap(toast, theirs))
       throw new Error(`the toast ${JSON.stringify(toast)} is over Twitch's player ${JSON.stringify(theirs)}`);
 
-    // The player its size again: Twitch plays, and the toast goes. On a Mac
-    // it was opened paused (heldPlay.ts) and waits for a Play: the bar's,
-    // once Twitch has seen its size.
+    // The player its size again: Twitch plays, and the toast goes. (On a Mac,
+    // where it was opened paused, the app plays it again: embed.ts.)
     await playerAtMost(app, null);
-    if (process.platform === "darwin") {
-      await sleep(1000);
-      await pressPlay(app);
-    }
     await until("Twitch playing", async () => (await label(app)) === "Pause", MINUTE);
     await until("the toast gone", async () => (await app.toastSays()) !== ASKS, 10_000);
     const from = await app.shownTime();

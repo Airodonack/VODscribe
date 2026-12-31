@@ -404,6 +404,10 @@ const TWITCH_PLAY = 3;
 const TWITCH_SEEK = 4;
 const TWITCH_SET_MUTED = 10;
 const TWITCH_SET_VOLUME = 11;
+/** How long after its last change of size Twitch's player, refusing to start
+ *  on a Mac, is played again: by then it has seen it, and an edge being
+ *  dragged is let go. */
+const RESIZED_MS = 1000;
 
 async function twitch(
   el: HTMLElement,
@@ -475,6 +479,18 @@ async function twitch(
   if (play && held.waits) held.play();
   const command = (eventName: number, params: unknown = null) =>
     frame.contentWindow?.postMessage({ eventName, params, namespace: TWITCH_PROXY }, TWITCH);
+  // One that refuses, too small mostly, starts by itself once it's big
+  // enough, but not one opened paused, as on a Mac: its size changed while
+  // it refuses, it's told Play again. (It has loaded by then: heldPlay.ts.)
+  let resized: ReturnType<typeof setTimeout> | undefined;
+  const sizes =
+    os === "mac"
+      ? new ResizeObserver(() => {
+          clearTimeout(resized);
+          resized = setTimeout(() => start.refused() && held.play(), RESIZED_MS);
+        })
+      : null;
+  sizes?.observe(frame);
   const pause = () => {
     start.pause();
     held.pause();
@@ -564,6 +580,8 @@ async function twitch(
       },
       drawsCaptions: () => bridged?.drawing() ?? false,
       destroy: () => {
+        sizes?.disconnect();
+        clearTimeout(resized);
         held.stop();
         bridged?.stop();
         cleanup();

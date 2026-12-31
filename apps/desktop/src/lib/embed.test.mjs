@@ -166,7 +166,27 @@ class Hls {
 /** Kick: a new address for a VOD's stream each time it's asked, or what it says instead. */
 const kick = { asked: 0, refuses: "" };
 const page = new EventTarget();
+/** The page's ResizeObservers, as far as embed.ts uses one: `resize` says each element watched has another size. */
+const resizes = {
+  /** @type {Set<() => void>} */
+  watching: new Set(),
+  resize: () => resizes.watching.forEach((heard) => heard()),
+};
 Object.assign(globalThis, {
+  ResizeObserver: class {
+    /** @param {() => void} heard */
+    constructor(heard) {
+      this.heard = heard;
+    }
+    observe() {
+      resizes.watching.add(this.heard);
+      // As the page's do, once as it begins.
+      this.heard();
+    }
+    disconnect() {
+      resizes.watching.delete(this.heard);
+    }
+  },
   window: page,
   document: { createElement: (/** @type {string} */ tag) => (tag === "video" ? new Video() : new El()) },
   location: { origin: "tauri://localhost", hostname: "localhost", href: "tauri://localhost/" },
@@ -565,12 +585,90 @@ for (const [where, create, at] of /** @type {[string, typeof createPlayer, numbe
     player.destroy();
   });
 
+/** embed.ts `RESIZED_MS`: "its size changed while it refuses, it's told Play again". */
+test("Twitch refusing to start on a Mac is played again once its size has changed, and only then", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const pass = (/** @type {number} */ ms) => {
+    for (let i = 0; i < ms; i += 100) ((now += 100), t.mock.timers.tick(100));
+  };
+  const { made, told, says } = await twitch(0, true, createOnMac);
+  says("ready");
+  const player = await made;
+  // Resized as it loads: Play still waits till it has (heldPlay.ts), or the window would freeze.
+  resizes.resize();
+  pass(900);
+  assert.deepEqual(told, []);
+  says("Ready", 0.01);
+  assert.deepEqual(told, [3]);
+  pass(5100);
+  assert.equal(player.refused?.(), true);
+  pass(60_000);
+  assert.deepEqual(told, [3], "its size the same: left alone");
+  // The window's edge dragged: played once it stands.
+  for (let i = 0; i < 5; i++) {
+    resizes.resize();
+    pass(200);
+  }
+  assert.deepEqual(told, [3]);
+  pass(1000);
+  assert.deepEqual(told, [3, 3]);
+  // Still too small: still refused, and the next size is tried too.
+  assert.equal(player.refused?.(), true);
+  resizes.resize();
+  pass(1000);
+  assert.deepEqual(told, [3, 3, 3]);
+  says("Playing", 0.8);
+  assert.deepEqual([player.refused?.(), player.playing()], [false, true]);
+  resizes.resize();
+  pass(1000);
+  assert.deepEqual(told, [3, 3, 3], "playing: left alone");
+  player.togglePlay();
+  resizes.resize();
+  pass(1000);
+  assert.deepEqual(told, [3, 3, 3, 2], "paused: left alone");
+  player.destroy();
+  assert.equal(resizes.watching.size, 0);
+});
+
+test("Twitch refusing to start on a Mac, paused or closed as its size changes, isn't played", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const pass = (/** @type {number} */ ms) => {
+    for (let i = 0; i < ms; i += 100) ((now += 100), t.mock.timers.tick(100));
+  };
+  for (const closed of [false, true]) {
+    const { made, told, says } = await twitch(0, true, createOnMac);
+    says("ready");
+    says("Ready", 0.01);
+    const player = await made;
+    pass(5100);
+    assert.equal(player.refused?.(), true);
+    resizes.resize();
+    if (closed) player.destroy();
+    else {
+      // Play on the bar, then Pause as it begins to.
+      player.togglePlay();
+      says("Buffering", 0.01);
+      player.togglePlay();
+    }
+    const before = [...told];
+    pass(1000);
+    assert.deepEqual(told, before);
+    if (!closed) player.destroy();
+  }
+});
+
 test("Twitch elsewhere starts by itself", async () => {
   const { made, told, says, autoplay } = await twitch(0, true, createPlayer);
   assert.equal(autoplay, "true");
   says("ready");
   says("Playing", 0.8);
   assert.deepEqual(told, []);
+  // Its size changed, it starts by itself too: not told.
+  assert.equal(resizes.watching.size, 0);
   (await made).destroy();
 });
 
