@@ -532,8 +532,8 @@ pub(crate) fn thumb_path(app: &AppHandle, id: i64) -> PathBuf {
 }
 
 /// Clip `id`'s file `file` as it's handed out (dragged to another app,
-/// shown in its folder): under `name`, the name a user knows it by (its
-/// VOD's title and range, or its edit's title), beside the clip's own file
+/// shown in its folder): under `name`, the name a user knows it by
+/// (`drag_name`), beside the clip's own file
 /// (`Paths::clip_names`). A hard link, the same file under a second name,
 /// where the disk allows (no space taken); a copy where it doesn't; never a
 /// symbolic link, which would break when the clip's file is made again. One
@@ -2294,9 +2294,10 @@ pub(crate) struct Outgoing {
 }
 
 /// The name clip `id`'s file goes by where it's handed out: an edit's (or a
-/// snippet changed in the editor) its title, a clip its VOD's date, title
-/// and range (`clips::file_name`). With its file's extension if it's made,
-/// else the one it will have, made in `format`.
+/// snippet changed in the editor) its title, a clip the name its user gave
+/// it, else its VOD's date, title and range (`clips::file_name`). With its
+/// file's extension if it's made, else the one it will have, made in
+/// `format`.
 pub(crate) fn drag_name(db: &Db, format: vodscribe_core::settings::ClipFormat, id: i64) -> String {
     let named = || -> Result<Option<String>> {
         let Some(clip) = db.clip(id)? else { return Ok(None) };
@@ -2311,13 +2312,13 @@ pub(crate) fn drag_name(db: &Db, format: vodscribe_core::settings::ClipFormat, i
             return Ok(Some(format!("{}.{ext}", clips::safe_name(&title))));
         }
         let Some(vod) = db.vod(clip.vod_id)? else { return Ok(None) };
-        let name = clips::file_name(
-            db.stream_day(&vod.info)?.as_deref(),
-            &vod.info.title,
-            (clip.start, clip.end),
-            vod.audio_only,
-            format,
-        );
+        let words = db.words_between(clip.vod_id, clip.start, clip.end)?;
+        let name = if clips::is_made_up(&clip.title, &words, clip.start) {
+            let day = db.stream_day(&vod.info)?;
+            clips::file_name(day.as_deref(), &vod.info.title, (clip.start, clip.end), vod.audio_only, format)
+        } else {
+            format!("{}.{}", clips::safe_name(&clip.title), clips::extension(vod.audio_only, format))
+        };
         Ok(Some(match made {
             Some(ext) => format!("{}.{ext}", name.rsplit_once('.').map_or(&*name, |(stem, _)| stem)),
             None => name,

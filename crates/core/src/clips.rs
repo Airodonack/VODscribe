@@ -32,6 +32,19 @@ pub fn title(words: &[Word], start: f64) -> String {
     title
 }
 
+/// Whether `named`, the title of a clip from `start` with `words` said in it,
+/// is one the app gave it (`title`), not its user: none, or what it would be
+/// called now; or, as nothing notes which it is and the clip may have been
+/// resized or its VOD transcribed since, one in either form only the app
+/// writes, by where it starts or cut short after `TITLE_WORDS`.
+pub fn is_made_up(named: &str, words: &[Word], start: f64) -> bool {
+    let is_stamp = |at: &str| at.contains(':') && at.bytes().all(|b| b.is_ascii_digit() || b == b':');
+    named.is_empty()
+        || named == title(words, start)
+        || named.strip_prefix("Clip at ").is_some_and(is_stamp)
+        || named.strip_suffix('…').is_some_and(|said| said.split(' ').count() >= TITLE_WORDS)
+}
+
 /// Said of a span whose numbers aren't a start and a later end.
 pub const ENDS_BEFORE_START: &str = "A clip has to end after it starts.";
 /// Said of a span that starts where the video has ended.
@@ -90,10 +103,10 @@ fn file_stamp(seconds: f64) -> String {
     format!("{h:02}h{m:02}m{s:02}.{ms:03}s")
 }
 
-/// The name a clip goes by where it's handed out (dragged to another app,
-/// copied, shown in its folder): the stream's date (ISO 8601, when the site
-/// says: `Db::stream_day`), the VOD's title made safe, and the clip's start
-/// and end to the millisecond:
+/// The name a clip its user hasn't named goes by where it's handed out
+/// (dragged to another app, copied, shown in its folder): the stream's date
+/// (ISO 8601, when the site says: `Db::stream_day`), the VOD's title made
+/// safe, and the clip's start and end to the millisecond:
 /// `2026-10-15 Title 01h02m03.125s-01h02m30.500s.mp4`. The clip's own file is
 /// named by its id (`Paths::clip_file`).
 pub fn file_name(

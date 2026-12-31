@@ -10,6 +10,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Stepping goes on from the playhead. With a chapter or highlight clicked and played on from, , and . jumped back to it and moved it.
   - The piece you click is picked. On an edit's timeline, Ctrl+X (⌘X) still asked you to select something, and Delete could take the piece before it.
   - Pause right after a jump holds. YouTube could lose it and play on.
+  - Renamed clips keep their names. Dragged out or shown in its folder, one still went by its VOD's date, title and range.
   - Setup finishes on Windows. The GPU add-on or the speech model could fail at the very end with "Access is denied".
 
 ## 0.7.4 — 2026-12-29

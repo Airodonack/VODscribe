@@ -34,6 +34,37 @@ fn a_clip_is_titled_with_its_first_eight_words_and_an_ellipsis_past_them() {
     assert_eq!(title(&numbered(10), 0.0), "1 2 3 4 5 6 7 8…");
 }
 
+/// A title the app gave is told from one its user did (core clips.rs,
+/// `is_made_up`), whatever is said in the clip now.
+#[test]
+fn a_title_the_app_gave_is_told_from_a_users() {
+    let words = said(&["The", "Eagle", "has", "landed."]);
+    for ours in ["", "The Eagle has landed.", "Clip at 0:10", "Clip at 1:02:03", "1 2 3 4 5 6 7 8…"] {
+        assert!(is_made_up(ours, &words, 10.0), "{ours}");
+    }
+    for theirs in ["Forty", "The Eagle", "Clip at the end", "Clip at 9", "And then…"] {
+        assert!(!is_made_up(theirs, &words, 10.0), "{theirs}");
+    }
+}
+
+/// The clips a 0.7.3 library holds are told apart too, though it noted no
+/// more of which was renamed (tests/e2e/fixtures/make-0.7.3-library.mjs).
+#[test]
+fn a_clip_renamed_in_0_7_3_goes_by_its_name() {
+    let old = crate::testkit::library::Released::new("0.7.3");
+    let db = crate::db::Db::open(&old.library).unwrap();
+    let made_up = |id: i64| {
+        let clip = db.clip(id).unwrap().unwrap();
+        let words = db.words_between(clip.vod_id, clip.start, clip.end).unwrap();
+        (clip.title.clone(), is_made_up(&clip.title, &words, clip.start))
+    };
+    assert_eq!(made_up(19), ("The landing".to_string(), false));
+    for id in [20, 23] {
+        let (title, ours) = made_up(id);
+        assert!(ours, "{title}");
+    }
+}
+
 /// "or failing that where it starts" (core clips.rs, `title`), as 1:02:03.
 #[test]
 fn a_clip_with_nothing_said_is_titled_clip_at_where_it_starts() {

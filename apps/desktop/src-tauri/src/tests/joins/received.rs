@@ -75,7 +75,7 @@ fn a_received_file_plays_from_the_librarys_copy() {
 
 /// A clip of a received file is its stretch of the library's copy, dragged
 /// out under the name the file came with (vods.rs `add_received`: added "as a
-/// file dropped on the window is"; clips.rs `drag_name`: "a clip its VOD's
+/// file dropped on the window is"; clips.rs `drag_name`: "else its VOD's
 /// date, title and range").
 #[test]
 fn a_clip_of_a_received_file_is_its_stretch_under_the_name_it_came_with() {

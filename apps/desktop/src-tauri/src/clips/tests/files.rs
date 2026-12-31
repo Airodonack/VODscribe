@@ -494,8 +494,8 @@ fn several_waiting_clips_cut_at_once_leave_the_queue() {
 
 // Show in folder, and the names a clip is handed out by.
 
-/// A clip shown in its folder goes by its VOD's date, title and range (clips.rs
-/// `drag_name`: "a clip its VOD's date, title and range"; `show_clip`: "under
+/// A clip nobody named goes by its VOD's date, title and range in its folder
+/// (clips.rs `drag_name`: "else its VOD's date, title and range"; `show_clip`: "under
 /// the name it's handed out by"; CHANGELOG.md, 0.7.2: "Clips now live in the
 /// library." "A clip or edit dragged out or shown in its folder still goes by
 /// its title").
@@ -586,6 +586,50 @@ fn a_clip_changed_in_the_editor_is_shown_by_its_own_title() {
     app.invoke("remove_stretch", json!({ "id": clip.id, "from": 4.0, "to": 6.0 })).unwrap();
     app.made(clip.id);
     assert_eq!(show(&app, clip.id).file_name().unwrap(), "The Eagle has landed.mp4");
+}
+
+/// A clip the user named goes by that name where it's handed out, dragged or
+/// shown in its folder (clips.rs `drag_name`: "a clip the name its user gave
+/// it"), resized since or not; the name undone, by its VOD's again.
+#[test]
+fn a_renamed_clip_is_handed_out_by_its_name() {
+    use crate::testkit::{LetGo, Receiver};
+    let app = TestApp::new();
+    let vod = app.add_video_file("test.mp4", 60.0);
+    app.says(vod.id, 41.0, "The Eagle has landed");
+    let clip = app.make_clip(vod.id, "0:31", "0:41.5");
+    app.invoke("rename_clip", json!({ "id": clip.id, "title": "Forty" })).unwrap();
+    assert_eq!(show(&app, clip.id).file_name().unwrap(), "Forty.mp4");
+    app.drag_out(&[clip.id]).unwrap();
+    let drag = app.drags().last();
+    drag.let_go(LetGo::On(Receiver::taking_copies("Finder")));
+    app.drag_ended();
+    assert_eq!(drag.given()[0].file_name().unwrap(), "Forty.mp4");
+    undo(&app, vod.id);
+    assert_eq!(show(&app, clip.id).file_name().unwrap(), "test 00h00m31.000s-00h00m41.500s.mp4");
+
+    let resized = app.make_clip(vod.id, "0:10", "0:15");
+    app.invoke("rename_clip", json!({ "id": resized.id, "title": "Forty" })).unwrap();
+    resize(&app, resized.id, "0:20", "0:25");
+    assert_eq!(show(&app, resized.id).file_name().unwrap(), "Forty.mp4");
+}
+
+/// A name the app gave a clip isn't one its user did (core clips.rs
+/// `is_made_up`), though what's said in it has changed since: it was made
+/// before its VOD was transcribed, or resized.
+#[test]
+fn a_clip_named_by_the_app_goes_by_its_vods_name_and_range_whatever_is_said_in_it_now() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("test.mp4", 60.0);
+    let early = app.make_clip(vod.id, "0:10", "0:20");
+    app.says(vod.id, 11.0, "one two three four five six seven eight nine ten");
+    assert_eq!(app.clip(early.id).unwrap().title, "Clip at 0:10");
+    assert_eq!(show(&app, early.id).file_name().unwrap(), "test 00h00m10.000s-00h00m20.000s.mp4");
+    let clip = app.make_clip(vod.id, "0:09", "0:21");
+    assert_eq!(clip.title, "one two three four five six seven eight…");
+    assert_eq!(show(&app, clip.id).file_name().unwrap(), "test 00h00m09.000s-00h00m21.000s.mp4");
+    resize(&app, clip.id, "0:30", "0:35");
+    assert_eq!(show(&app, clip.id).file_name().unwrap(), "test 00h00m30.000s-00h00m35.000s.mp4");
 }
 
 /// A clip shown twice is shown under the same name while it's the same file
