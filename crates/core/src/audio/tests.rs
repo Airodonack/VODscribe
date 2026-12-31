@@ -532,15 +532,18 @@ fn a_wrong_time_in_a_damaged_file_moves_none_of_its_sound() {
     let Some(ffmpeg) = real::ffmpeg() else { return };
     let dir = crate::TempDir::new("audio-wrong");
     type Damage = fn(&[u8], f64, f64) -> Vec<u8>;
-    for (name, damaged) in
-        [("a.flv", damage::flv_with_a_wrong_time as Damage), ("a.ts", damage::ts_with_a_wrong_time as Damage)]
-    {
+    let kinds: [(&str, Damage); 3] = [
+        ("a.flv", damage::flv_with_a_wrong_time),
+        ("a.ts", damage::ts_with_a_wrong_time),
+        ("b.ts", damage::ts_with_a_wrong_picture_time),
+    ];
+    for (name, damaged) in kinds {
         let path = dir.join(name);
         if beeping(&ffmpeg, &path, 8, "anull").is_none() {
             continue;
         }
         let whole = std::fs::read(&path).unwrap();
-        for by in [1.5, 3.0] {
+        for by in [1.5, 3.0, 3600.0] {
             std::fs::write(&path, damaged(&whole, 3.5, by)).unwrap();
             beeps_at(&ffmpeg, &path, (0.0, None), 0..8);
         }
@@ -637,6 +640,35 @@ Consider increasing the value for the 'analyzeduration' (0) and 'probesize' (500
     let early =
         format!("{}{moved}\n{}", half(&[0.0, 0.5]), half(&[1.0, 1.5, 2.0, 4.0, 4.5, 5.0, 5.5, 10.0, 10.5, 11.0]));
     assert_eq!(placed(&early, 6, 64).0, [(true, 450), (false, 400), (true, 150)]);
+}
+
+/// Of a stretch without sound longer than a pause, and of a second or more
+/// before the first sound, it's asked how much is a jump in the file's times,
+/// by those times: what ffmpeg moved them by is taken off (`audio.rs`
+/// `Sound::reading`, `Sound::jumped`). The rest is silence.
+#[test]
+fn only_what_is_no_jump_is_silence() {
+    let asked = std::sync::Mutex::new(Vec::new());
+    let of = |said: &str, seconds: usize, jump: f64| {
+        let pcm = std::io::Cursor::new(1i16.to_le_bytes().repeat(100 * seconds));
+        let mut sound = Sound::new(pcm, std::io::Cursor::new(said.to_string()), 1, 100.0, 64);
+        sound.jumped = Some(Box::new(|from, to| {
+            asked.lock().unwrap().push((from, to));
+            jump
+        }));
+        let all: Vec<i16> = std::iter::from_fn(|| sound.read().unwrap()).flatten().collect();
+        (all.iter().filter(|s| **s == 0).count(), std::mem::take(&mut *asked.lock().unwrap()))
+    };
+    let long = said(&[0.0, 1.0, 14.0, 15.0], "");
+    assert_eq!(of(&long, 4, 0.0), (1200, vec![(2.0, 14.0)]));
+    assert_eq!(of(&long, 4, 12.0), (0, vec![(2.0, 14.0)]));
+    assert_eq!(of(&long, 4, 5.0), (700, vec![(2.0, 14.0)]));
+    assert_eq!(of(&said(&[0.0, 1.0, 11.0, 12.0], ""), 4, 9.0), (900, vec![]), "a pause");
+    assert_eq!(of(&said(&[3.0, 4.0], ""), 2, 3.0), (0, vec![(0.0, 3.0)]));
+    assert_eq!(of(&said(&[0.5, 1.5], ""), 2, 0.5), (50, vec![]));
+    let moved = "[aist#0:1/aac @ 0x1] [warning] timestamp discontinuity (stream id=257): -5000000, new offset= 5000000";
+    let after = format!("{}{moved}\n{}", said(&[0.0, 1.0], ""), said(&[2.0, 3.0, 4.0, 17.0, 18.0], ""));
+    assert_eq!(of(&after, 7, 0.0), (1200, vec![(0.0, 12.0)]));
 }
 
 /// An ffmpeg that has ended without a word on its sound's times leaves the

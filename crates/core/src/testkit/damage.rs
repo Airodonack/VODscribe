@@ -33,9 +33,18 @@ pub fn ts_without(whole: &[u8], gone: impl Fn(u16, f64) -> bool) -> Vec<u8> {
 /// An MPEG-TS file's `whole` with one time in its sound wrong: the first at
 /// or after `at` seconds, `by` seconds further on.
 pub fn ts_with_a_wrong_time(whole: &[u8], at: f64, by: f64) -> Vec<u8> {
+    ts_wrong(whole, SOUND, at, by)
+}
+
+/// The same in its picture.
+pub fn ts_with_a_wrong_picture_time(whole: &[u8], at: f64, by: f64) -> Vec<u8> {
+    ts_wrong(whole, PICTURE, at, by)
+}
+
+fn ts_wrong(whole: &[u8], of: u16, at: f64, by: f64) -> Vec<u8> {
     let mut damaged = whole.to_vec();
     for packet in damaged.as_chunks_mut::<188>().0 {
-        if stream(packet) != SOUND {
+        if stream(packet) != of {
             continue;
         }
         let Some(place) = time_at(packet) else { continue };
@@ -45,10 +54,10 @@ pub fn ts_with_a_wrong_time(whole: &[u8], at: f64, by: f64) -> Vec<u8> {
             return damaged;
         }
     }
-    panic!("no sound at {at} s");
+    panic!("nothing at {at} s");
 }
 
-/// The same of an FLV file's.
+/// An FLV file's `whole` with one time in its sound wrong, the same way.
 pub fn flv_with_a_wrong_time(whole: &[u8], at: f64, by: f64) -> Vec<u8> {
     let mut damaged = whole.to_vec();
     // After the file's header, tags: a byte for what it is (8, sound), three

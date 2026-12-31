@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -183,6 +184,8 @@ pub struct Stream<T> {
     /// Stopped with the app (`tools::stop_tracked`); untracked once `child` is
     /// waited for. None for a test's fake, which quitting needn't stop.
     _tracked: Option<tools::Tracked>,
+    /// Set once this is let go of, for what else `_reader` may be waiting for.
+    gone: Arc<AtomicBool>,
 }
 
 impl<T: Send + 'static> Stream<T> {
@@ -211,6 +214,7 @@ impl<T: Send + 'static> Stream<T> {
 
 impl<T> Drop for Stream<T> {
     fn drop(&mut self) {
+        self.gone.store(true, Ordering::Relaxed);
         self.child.kill_tree();
     }
 }
@@ -232,7 +236,7 @@ fn start<T: Send + 'static>(
 ) -> Result<Stream<T>> {
     let mut cmd = tools::command(ffmpeg);
     let beside = if map.starts_with("0:a") {
-        audio::say_times(&mut cmd);
+        audio::say_times(cmd.args(local::steady(path)));
         local::picture_beside(ffmpeg, path)
     } else {
         cmd.args(["-loglevel", "error"]).args(local::from_keyframe(path));
@@ -258,7 +262,7 @@ fn start<T: Send + 'static>(
     let (tx, frames) = mpsc::sync_channel(AHEAD);
     let reader = std::thread::Builder::new().name("decode".into()).spawn(move || read(stdout, stderr, tx))?;
     let tracked = child.track();
-    Ok(Stream { child, frames, _reader: reader, _tracked: tracked })
+    Ok(Stream { child, frames, _reader: reader, _tracked: tracked, gone: Arc::default() })
 }
 
 /// Has each line an ffmpeg writes on its `stderr` said (`say`), till it ends.
@@ -402,23 +406,29 @@ impl Audio {
             filters += &format!(",{}", tempo(speed));
         }
         let output = ["-f", "s16le", "-ac", "2", "-ar", &rate_, "-af", &filters];
-        start(&self.ffmpeg, &self.path, seek, false, local::SOUND, &output, move |out, stderr, tx| {
-            let Some(stderr) = stderr else { return };
-            let mut sound = audio::Sound::new(out, stderr, CHANNELS, rate as f64 / speed, CHUNK);
-            let mut done = 0u64;
-            while let Ok(Some(pcm)) = sound.read() {
-                let pts = from + done as f64 / rate as f64 * speed;
-                done += (pcm.len() / CHANNELS) as u64;
-                if tx.send(Samples { pts, pcm }).is_err() {
-                    return;
+        let gone = Arc::<AtomicBool>::default();
+        let (ffmpeg, path, given_up) = (self.ffmpeg.clone(), self.path.clone(), gone.clone());
+        let mut stream =
+            start(&self.ffmpeg, &self.path, seek, false, local::SOUND, &output, move |out, stderr, tx| {
+                let Some(stderr) = stderr else { return };
+                let sound = audio::Sound::new(out, stderr, CHANNELS, rate as f64 / speed, CHUNK);
+                let mut sound = sound.reading(&ffmpeg, &path, from, &given_up);
+                let mut done = 0u64;
+                while let Ok(Some(pcm)) = sound.read() {
+                    let pts = from + done as f64 / rate as f64 * speed;
+                    done += (pcm.len() / CHANNELS) as u64;
+                    if tx.send(Samples { pts, pcm }).is_err() {
+                        return;
+                    }
+                    say(sound.errors());
                 }
+                // The end is told before the last of what ffmpeg says is waited for.
+                drop(tx);
+                sound.finish();
                 say(sound.errors());
-            }
-            // The end is told before the last of what ffmpeg says is waited for.
-            drop(tx);
-            sound.finish();
-            say(sound.errors());
-        })
+            })?;
+        stream.gone = gone;
+        Ok(stream)
     }
 }
 

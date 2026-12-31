@@ -66,6 +66,15 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// to give, which last 0.75 s at 48 kHz and twice that at 16.
 const NEAR: f64 = 2.0;
 
+/// A silence before the first sound that's shorter than this is taken as it
+/// comes. Of a longer one it's asked whether the reading began inside a jump
+/// in the file's times.
+const LATE: f64 = 1.0;
+
+/// How much of a stretch without sound (its start and end, in seconds from
+/// where the file is read from) is a jump in the file's times.
+type Jumped<'a> = Box<dyn Fn(f64, f64) -> f64 + Send + 'a>;
+
 /// A frame of sound ffmpeg has told of, in seconds of sound since it began.
 #[derive(Clone, Copy)]
 struct Frame {
@@ -78,7 +87,7 @@ struct Frame {
 /// The sound an ffmpeg given `SAY_TIMES` and `say_times` writes, as s16le,
 /// with silence where its file has none, so each sample is in its place.
 /// Where it says nothing that can be read, the samples as they come.
-pub struct Sound {
+pub struct Sound<'a> {
     stdout: Box<dyn Read + Send>,
     lines: Receiver<String>,
     channels: usize,
@@ -106,13 +115,17 @@ pub struct Sound {
     /// By how much ffmpeg moved the times that follow, and what it had told
     /// of by then.
     moved: Vec<(f64, f64)>,
+    /// By how much it has moved them in all, the last it said.
+    offset: f64,
+    /// Asked of a stretch without sound as long as a jump is (`reading`).
+    jumped: Option<Jumped<'a>>,
     /// Whether its last line with a level was a warning, as the lines after
     /// it are then too.
     warning: bool,
     errors: String,
 }
 
-impl Sound {
+impl<'a> Sound<'a> {
     /// Of the ffmpeg these are the ends of, which gives `rate` samples of each
     /// of `channels` for a second of its file; `most` of them at a time.
     pub fn new(
@@ -121,7 +134,7 @@ impl Sound {
         channels: usize,
         rate: f64,
         most: usize,
-    ) -> Sound {
+    ) -> Sound<'a> {
         let (tx, lines) = mpsc::channel();
         tools::send_lines(stderr, tx);
         Sound {
@@ -141,9 +154,23 @@ impl Sound {
             over: false,
             ahead: 0.0,
             moved: Vec::new(),
+            offset: 0.0,
+            jumped: None,
             warning: false,
             errors: String::new(),
         }
+    }
+
+    /// The same, of an ffmpeg given `local::steady`, that reads `path` from
+    /// `from` seconds: where an MPEG-TS file's sound stops for long, it's
+    /// looked for whether the picture went on, or the file's times jumped
+    /// (`local::jumped`). `cancel` ends the looking.
+    pub fn reading(mut self, ffmpeg: &'a Path, path: &'a Path, from: f64, cancel: &'a AtomicBool) -> Sound<'a> {
+        if local::seeks_late(path) {
+            self.jumped =
+                Some(Box::new(move |start, end| local::jumped(ffmpeg, path, from + start, from + end, cancel)));
+        }
+        self
     }
 
     /// The next samples, silence among them; None at the end.
@@ -228,7 +255,8 @@ impl Sound {
                 self.told = to;
             }
             _ if self.warning => {
-                if let Some(by) = moved(said) {
+                if let Some((by, offset)) = moved(said) {
+                    self.offset = offset;
                     let next = self.frames.front().map_or(self.told, |frame| frame.from);
                     self.moved.retain(|(_, at)| next - at < NEAR);
                     self.moved.push((by, self.told));
@@ -263,10 +291,11 @@ impl Sound {
             }
             if by > LEAST_SILENCE {
                 if believed {
-                    self.ahead += by * off.signum();
                     if off > 0.0 && !self.has_moved(frame.from, by) {
-                        self.silence = (by * self.rate).round() as usize;
+                        let silence = by - self.jumped(frame.from, by);
+                        self.silence = (silence * self.rate).round() as usize;
                     }
+                    self.ahead += by * off.signum();
                 }
                 return believed;
             }
@@ -281,6 +310,15 @@ impl Sound {
         true
     }
 
+    /// How much of the `by` seconds without sound before the frame `from` is a
+    /// jump in the file's times, to be taken out.
+    fn jumped(&self, from: f64, by: f64) -> f64 {
+        let long = by > local::JUMP || (from == 0.0 && by > LATE);
+        let Some(jumped) = self.jumped.as_ref().filter(|_| long) else { return 0.0 };
+        let start = from + self.ahead - self.offset;
+        jumped(start, start + by)
+    }
+
     /// Whether it was ffmpeg that moved the times on by `by` at the frame
     /// `from`, so that nothing is missing there. In an MPEG-TS file it takes a
     /// time that goes back for a clock that starts again, and goes on from the
@@ -292,12 +330,14 @@ impl Sound {
     }
 }
 
-/// By how many seconds ffmpeg says it moves on the times of all that follows:
+/// By how many seconds ffmpeg says it moves on the times of all that follows,
+/// and by how many it now has in all:
 /// "timestamp discontinuity (stream id=257): -1500000, new offset= 1500000".
-fn moved(said: &str) -> Option<f64> {
+fn moved(said: &str) -> Option<(f64, f64)> {
     let (_, rest) = said.strip_prefix("timestamp discontinuity")?.split_once("): ")?;
-    let back: f64 = rest.split_once(',')?.0.parse().ok()?;
-    (back < 0.0).then_some(-back / 1e6)
+    let (back, offset) = rest.split_once(", new offset=")?;
+    let (back, offset): (f64, f64) = (back.parse().ok()?, offset.trim().parse().ok()?);
+    (back < 0.0).then_some((-back / 1e6, offset / 1e6))
 }
 
 /// Decodes any media file to 16 kHz mono with ffmpeg, from `start` seconds
@@ -322,6 +362,7 @@ pub fn decode(
         return Ok(());
     }
     let mut cmd = tools::command(ffmpeg);
+    cmd.args(local::steady(input));
     // The picture's decoders too: without them ffmpeg doesn't learn when some
     // files' picture starts, and takes the sound's start for the file's.
     let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
@@ -331,8 +372,11 @@ pub fn decode(
     if trim.is_none() && start > 0.0 {
         cmd.args(["-ss", &format!("{start:.3}")]);
     }
-    // As long as the stretch asked for, read from the input.
-    if let Some(ms) = length {
+    // As long as the stretch asked for, read from the input. Of an MPEG-TS file
+    // that's counted here: past a jump in its times ffmpeg would end it there.
+    let most =
+        length.filter(|_| local::seeks_late(input)).map(|ms| (ms / 1000.0 * SAMPLE_RATE as f64).round() as usize);
+    if let Some(ms) = length.filter(|_| most.is_none()) {
         let before = if trim.is_some() { start } else { 0.0 };
         cmd.args(["-t", &format!("{:.3}", before + ms / 1000.0)]);
     }
@@ -352,28 +396,33 @@ pub fn decode(
     let _tracked = child.track();
 
     let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-    let mut sound = Sound::new(stdout, stderr, 1, SAMPLE_RATE as f64, 1 << 15);
+    let sound = Sound::new(stdout, stderr, 1, SAMPLE_RATE as f64, 1 << 15);
+    let mut sound = sound.reading(ffmpeg, input, start, cancel);
     let mut samples = Vec::new();
+    let mut left = most.unwrap_or(usize::MAX);
     let result = (|| -> Result<()> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(crate::Canceled.into());
             }
-            let Some(pcm) = sound.read()? else { return Ok(()) };
+            let Some(mut pcm) = (if left > 0 { sound.read()? } else { None }) else { return Ok(()) };
+            pcm.truncate(left);
+            left -= pcm.len();
             samples.clear();
             samples.extend(pcm.iter().map(|s| *s as f32 / 32768.0));
             on_samples(&samples)?;
         }
     })();
 
-    if result.is_err() {
+    let enough = left == 0;
+    if result.is_err() || enough {
         child.kill_tree();
     }
     let status = child.wait()?;
     result?;
     sound.finish();
     let said = sound.errors();
-    if !status.success() {
+    if !status.success() && !enough {
         bail!("ffmpeg failed: {}", said.trim());
     }
     if tools::cut_off(&said) {

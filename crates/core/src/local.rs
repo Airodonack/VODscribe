@@ -556,8 +556,9 @@ pub const SOUND: &str = "0:a:0?";
 ///
 /// The picture goes by all along, not just its start ("-t 0"). Sound that
 /// starts more than `JUMP` after the last picture seen is taken for a jump in
-/// the file's times, and heard at once. (A picture that starts so late in
-/// sound that goes on isn't found by `media`, and none is played.)
+/// the file's times, and heard at once, but with `NO_JUMP`. (A picture that
+/// starts so late in sound that goes on isn't found by `media`, and none is
+/// played.)
 pub(crate) const PICTURE_BESIDE: [&str; 7] = ["-map", "0:v:0", "-c", "copy", "-f", "null", "-"];
 pub(crate) const SOUND_BESIDE: [&str; 9] = ["-map", "0:a:0", "-c", "copy", "-t", "0", "-f", "null", "-"];
 
@@ -650,17 +651,53 @@ fn can_copy(details: &str) -> Copies {
 /// The longest step on, in seconds, that ffmpeg takes as a pause in an
 /// MPEG-TS file's times (its `-dts_delta_threshold`). A longer one is a jump,
 /// which ffmpeg takes out of the times as it reads across it.
-const JUMP: f64 = 10.0;
+pub(crate) const JUMP: f64 = 10.0;
 
 /// The same for a step back, which is never a pause: a shorter one is only
 /// one segment's sound running a little over the next's.
 const JUMP_BACK: f64 = 0.1;
 
 /// ffmpeg's option for a file whose sound stops for longer than `JUMP`, with
-/// no jump in it (`ReadFrom::hushed`): no step on is one. ffmpeg would take
-/// the hush for a jump, and lose the sound after it or put it seconds early.
-/// It's one for all that an ffmpeg reads.
+/// no jump in it (`ReadFrom::hushed`), or whose jumps are looked for here
+/// (`steady`): no step on is one. ffmpeg would take the hush for a jump, and
+/// lose the sound after it or put it seconds early. It's one for all that an
+/// ffmpeg reads.
 pub const NO_JUMP: [&str; 2] = ["-dts_delta_threshold", "1000000"];
+
+/// ffmpeg's options, to go before all others, for reading the sound of `path`
+/// with its times as they are (`NO_JUMP`), in an MPEG-TS file: `audio::Sound`
+/// tells a jump from a hush where it comes to one (`jumped`), so that no file
+/// has to be looked through before it's read.
+pub fn steady(path: &Path) -> &'static [&'static str] {
+    if seeks_late(path) { &NO_JUMP } else { &[] }
+}
+
+/// How much of the time from `from` to `to`, where the sound of the MPEG-TS
+/// file `path` has none, is a jump in the file's times, in seconds: what its
+/// picture leaves out there too. While that goes on, it's a hush. With no
+/// picture to go by, or none that can be listed, ffmpeg's word is taken: a
+/// step on of over `JUMP` is a jump. `cancel` ends the looking, which reads
+/// the file from `from` to `to`: what ffmpeg has just read to get there.
+pub fn jumped(ffmpeg: &Path, path: &Path, from: f64, to: f64, cancel: &AtomicBool) -> f64 {
+    let back = (from - SEEK_BACK).max(0.0);
+    let read = packets(ffmpeg, path, &BOTH[..2], back, to + 1.0, true, cancel).ok().flatten().unwrap_or_default();
+    left_out(&read, from, to).unwrap_or(if to - from > JUMP { to - from } else { 0.0 })
+}
+
+/// How much of the time from `from` to `to` a picture of these packets leaves
+/// out in steps on of over `JUMP`; None without any.
+fn left_out(packets: &[Packet], from: f64, to: f64) -> Option<f64> {
+    let mut picture = packets.iter().map(|p| (p.at, p.at + p.lasts));
+    let (_, mut last) = picture.next()?;
+    let mut out = 0.0;
+    for (at, end) in picture.chain([(to, to)]) {
+        if at - last > JUMP {
+            out += (at.min(to) - last.max(from)).max(0.0);
+        }
+        last = end;
+    }
+    Some(out)
+}
 
 /// Where to read an MPEG-TS file from for a clip or a piece (`read_from`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -686,7 +723,7 @@ pub struct ReadFrom {
 pub fn read_from(ffmpeg: &Path, path: &Path, start: f64, end: f64, cancel: &AtomicBool) -> Result<ReadFrom> {
     let back = (start - CUT_BACK).max(0.0);
     // (Where it can't be listed, ffmpeg says why when it makes the clip.)
-    let Some(read) = packets(ffmpeg, path, back, end, true, cancel)? else {
+    let Some(read) = packets(ffmpeg, path, &BOTH, back, end, true, cancel)? else {
         return Ok(ReadFrom { at: back, hushed: false, jumps: false });
     };
     let inside = well_inside_a_jump(&read, start);
@@ -702,7 +739,7 @@ pub fn read_from(ffmpeg: &Path, path: &Path, start: f64, end: f64, cancel: &Atom
         // comes within the longest pause, if there's anything. (The jump's
         // end just after `start` doesn't say: ffmpeg takes the jump out, and
         // what's after it can come before the clip.)
-        let read = packets(ffmpeg, path, from, end.min(start + JUMP + 0.5), false, cancel)?;
+        let read = packets(ffmpeg, path, &BOTH, from, end.min(start + JUMP + 0.5), false, cancel)?;
         if read.is_some_and(|read| !read.iter().any(|p| p.shown + p.lasts > start - from)) {
             // (`clips::cut` asks from half a millisecond early.)
             let at = crate::clips::stamp(start + 0.001);
@@ -749,7 +786,8 @@ fn before_or_from(
     cancel: &AtomicBool,
 ) -> Result<f64> {
     let picture = |own| -> Result<Vec<Packet>> {
-        let mut read = packets(ffmpeg, path, back, end.min(start + JUMP + 0.5), own, cancel)?.unwrap_or_default();
+        let mut read =
+            packets(ffmpeg, path, &BOTH, back, end.min(start + JUMP + 0.5), own, cancel)?.unwrap_or_default();
         read.retain(|p| p.stream == 0);
         Ok(read)
     };
@@ -814,13 +852,18 @@ struct Packet {
     key: bool,
 }
 
-/// The packets of `path`'s first picture and sound from `from` to `to`
+/// ffmpeg's names for a file's first picture and sound, if it has them, for
+/// `packets`: the picture's first.
+const BOTH: [&str; 4] = ["-map", "0:v:0?", "-map", "0:a:0?"];
+
+/// The packets of `path`'s streams `of` (`BOTH`) from `from` to `to`
 /// seconds, read but not decoded: at the file's `own` times, or at those
 /// ffmpeg gives them when it makes something of the file from `from` on,
 /// counted from there. None where ffmpeg fails.
 fn packets(
     ffmpeg: &Path,
     path: &Path,
+    of: &[&str],
     from: f64,
     to: f64,
     own: bool,
@@ -841,7 +884,8 @@ fn packets(
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
         .arg("-i")
         .arg(path)
-        .args(["-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-copyinkf", "-copypriorss", "1"]);
+        .args(of)
+        .args(["-c", "copy", "-copyinkf", "-copypriorss", "1"]);
     if !own {
         cmd.args(&length);
     }

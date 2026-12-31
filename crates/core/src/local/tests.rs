@@ -1228,6 +1228,21 @@ fn a_hush_is_the_sound_s_alone() {
     assert!(!hush(&[picture(0.0, 20.0)]), "no sound at all");
 }
 
+/// "What its picture leaves out there too. While that goes on, it's a hush"
+/// (`jumped`), whatever's left out before the stretch or after it.
+#[test]
+fn a_jump_is_what_the_picture_leaves_out_too() {
+    let out = |packets: &[Vec<Listed>], from, to| left_out(&listed(packets, 0.5), from, to);
+    let both = [picture(0.0, 15.0), picture(45.0, 50.0)];
+    assert_eq!(out(&both, 14.0, 45.5), Some(29.5));
+    assert_eq!(out(&both, 20.0, 45.0), Some(25.0), "read from inside the jump");
+    assert_eq!(out(&both, 45.0, 60.0), Some(0.0), "the jump is before it");
+    assert_eq!(out(&[picture(0.0, 20.0)], 2.0, 13.0), Some(0.0));
+    assert_eq!(out(&[picture(0.0, 8.0), picture(17.0, 20.0)], 2.0, 17.0), Some(0.0), "a pause");
+    assert_eq!(out(&[picture(0.0, 8.0)], 2.0, 30.0), Some(21.5), "the picture has ended");
+    assert_eq!(out(&[], 2.0, 13.0), None);
+}
+
 /// "Given up once `cancel` is set" (`read_from`).
 #[test]
 fn a_file_read_for_a_clip_can_be_given_up() {

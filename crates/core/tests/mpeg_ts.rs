@@ -1,14 +1,16 @@
-//! Clips and edits made from an MPEG-TS file, which has no index: ffmpeg's
-//! seek in one lands past the keyframe it should have started from
-//! (`local::SEEK_BACK`). Made with the real ffmpeg from files that say their
+//! Clips, edits and the sound a transcription reads, made from an MPEG-TS
+//! file, which has no index: ffmpeg's seek in one lands past the keyframe it
+//! should have started from (`local::SEEK_BACK`). Made with the real ffmpeg from files that say their
 //! own time, the picture in bars and the sound in its pitch, and read back.
 //! Skipped where there's no ffmpeg on PATH, except where
 //! VODSCRIBE_TESTS_NEED_ALL is set (CI).
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
+use vodscribe_core::audio::{SAMPLE_RATE, decode};
 use vodscribe_core::clips::cut;
 use vodscribe_core::render::{Piece, render};
 use vodscribe_core::settings::ClipEncoding;
@@ -70,12 +72,18 @@ impl Files {
     /// (behind, if less than 0), as where a recorder left out an ad break or
     /// lost the stream.
     fn jumping(&self, name: &str, gop: &str, jumps: &[(i32, f64)], end: i32) -> PathBuf {
+        self.jumping_hushed(name, gop, jumps, end, 0..0)
+    }
+
+    /// The same, with no sound in the source's seconds `hush`.
+    fn jumping_hushed(&self, name: &str, gop: &str, jumps: &[(i32, f64)], end: i32, hush: Range<i32>) -> PathBuf {
         let mut whole = Vec::new();
         let ends = jumps.iter().map(|&(at, _)| at).chain([end]);
         for ((from, ahead), to) in [(0, 0.0)].iter().chain(jumps).zip(ends) {
             let picture =
                 format!("color=black:s={WIDTH}x{HEIGHT}:r=60:d=45,format=yuv420p,{BARCODE},trim=start={from}:end={to}");
-            let sound = format!("{},atrim=start={from}:end={to}", SWEEP.replace("d=20", "d=45"));
+            let heard = format!("aselect='not(gte(t,{})*lt(t,{}))'", hush.start, hush.end);
+            let sound = format!("{},atrim=start={from}:end={to},{heard}", SWEEP.replace("d=20", "d=45"));
             let part = self.0.join("part.ts");
             let made = Command::new("ffmpeg")
                 .args(["-hide_banner", "-nostdin", "-v", "error", "-y"])
@@ -135,6 +143,17 @@ impl Made {
         let sound = out(&["-map", "0:a:0", "-af", "aresample=48000:first_pts=0", "-ac", "1", "-f", "s16le"]);
         let samples = sound.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
         Made { rate, frames, samples }
+    }
+
+    /// The sound a transcription of `path` from `from` seconds to `to` reads.
+    fn transcribed(path: &Path, from: f64, to: Option<f64>) -> Made {
+        let (mut samples, never) = (Vec::new(), AtomicBool::new(false));
+        decode(ffmpeg(), path, from, to, &never, |pcm| {
+            samples.extend(pcm.iter().flat_map(|s| [(s * 32768.0) as i16; RATE / SAMPLE_RATE]));
+            Ok(())
+        })
+        .unwrap();
+        Made { rate: 60.0, frames: Vec::new(), samples }
     }
 
     /// The time in its source of the picture showing `at` seconds in.
@@ -396,4 +415,60 @@ fn a_long_hush_moves_nothing_after_it() {
     cut(ffmpeg(), &hush, &out, (15.0, 17.0), true, ClipEncoding::default(), &never, |_| {}).unwrap();
     let heard = Made::read(&out, 60.0).heard(1.0);
     assert!(heard.is_some_and(|heard| (heard - 16.0).abs() < 0.05), "sound alone: {heard:?}");
+}
+
+/// The sound a transcription reads is in its place after a hush too, from the
+/// file's start, from before the hush, from inside it and over its end, and
+/// the waveform is as long as the file (core audio.rs, `Sound`: "with silence
+/// where its file has none, so each sample is in its place").
+#[test]
+fn a_transcription_has_what_comes_after_a_long_hush_in_its_place() {
+    let Some(files) = Files::new("ts-hush-transcribed") else { return };
+    let quiet = ["-b:a", "32k", "-af", "aselect='not(between(t,2.1,13))'"];
+    let hush = files.source("hush.ts", "60", "120", "0", &quiet).unwrap();
+    for (from, to) in [(0.0, None), (1.0, None), (5.0, None), (12.5, None), (1.0, Some(17.0)), (5.0, Some(8.0))] {
+        let read = Made::transcribed(&hush, from, to);
+        let long = read.samples.len() as f64 / RATE as f64;
+        assert!((long - to.unwrap_or(20.0) + from).abs() < 0.05, "from {from} to {to:?}: {long} s");
+        for t in [0.5, 1.5, 6.5, 13.5, 16.5, 19.5].into_iter().filter(|&t| t >= from && t < to.unwrap_or(20.0)) {
+            let heard = read.heard(t - from);
+            let silent = (2.1..13.0).contains(&t);
+            let right = if silent { heard.is_none() } else { heard.is_some_and(|heard| (heard - t).abs() < 0.05) };
+            assert!(right, "from {from} to {to:?}: at {t} s, {heard:?}");
+        }
+    }
+    let levels = vodscribe_core::peaks::read(ffmpeg(), &hush, &AtomicBool::new(false)).unwrap();
+    assert!((200..=202).contains(&levels.len()), "{} levels", levels.len());
+}
+
+/// A jump in the file's times is taken out of what a transcription reads, as
+/// it is of what's played, and only the jump where the sound stops before it
+/// or after it too (core local.rs, `jumped`).
+#[test]
+fn a_transcription_reads_on_over_a_jump() {
+    let Some(files) = Files::new("ts-jump-transcribed") else { return };
+    let jump = files.jumping("jump.ts", "120", &[(15, 30.0)], 40);
+    let after = files.jumping_hushed("after.ts", "120", &[(15, 30.0)], 40, 20..33);
+    let before = files.jumping_hushed("before.ts", "120", &[(15, 30.0)], 40, 2..15);
+    for (file, from, to, hush) in [
+        (&jump, 0.0, None, 0.0..0.0),
+        (&jump, 12.0, Some(20.0), 0.0..0.0),
+        (&after, 0.0, None, 20.0..33.0),
+        (&after, 12.0, Some(36.0), 20.0..33.0),
+        (&before, 0.0, None, 2.0..15.0),
+        (&before, 5.0, None, 2.0..15.0),
+    ] {
+        let what = format!("{} from {from} to {to:?}", file.file_name().unwrap().display());
+        let read = Made::transcribed(file, from, to);
+        let long = read.samples.len() as f64 / RATE as f64;
+        assert!((long - to.unwrap_or(40.0) + from).abs() < 0.2, "{what}: {long} s");
+        for t in (0..40).map(|t| t as f64 + 0.5).filter(|&t| t >= from && t < to.unwrap_or(40.0)) {
+            let heard = read.heard(t - from);
+            let right = |heard: f64| (heard - t).abs() < 0.1;
+            assert!(
+                if hush.contains(&t) { heard.is_none() } else { heard.is_some_and(right) },
+                "{what}: at {t} s, {heard:?}"
+            );
+        }
+    }
 }

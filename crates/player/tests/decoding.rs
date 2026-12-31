@@ -176,6 +176,23 @@ fn sound_that_starts_late_or_has_a_part_missing_is_heard_in_its_place() {
     }
 }
 
+/// After a stretch without sound longer than ffmpeg takes for a pause in an
+/// MPEG-TS file's times, the sound is heard when it belongs, from the start,
+/// from a seek before it, into it and near its end (core local.rs `jumped`:
+/// "While that goes on, it's a hush").
+#[test]
+fn an_mpeg_ts_file_s_sound_after_a_long_hush_is_heard_in_its_place() {
+    let dir = TempDir::new("long-hush");
+    let gone = "aselect='lt(t,2.5)+gte(t,13.5)'";
+    let Some(file) = or_skip(beeping(&dir, "hush.ts", 20, gone), "hush.ts") else { return };
+    for (from, speed) in [(0.0, 1.0), (1.5, 1.0), (5.0, 1.0), (12.7, 1.0), (0.0, 2.0)] {
+        let wanted: Vec<f64> = [0, 1, 2].into_iter().chain(14..20).map(f64::from).filter(|&t| t >= from).collect();
+        let heard = beeps(&file, from, speed);
+        let right = heard.len() == wanted.len() && heard.iter().zip(&wanted).all(|(h, w)| (h - w).abs() < 0.09);
+        assert!(right, "from {from} at {speed}: beeps at {heard:.2?}, not {wanted:?}");
+    }
+}
+
 /// Where a file's picture starts seconds after its sound, as in a copy cut
 /// out of a video, the sound before it is heard, from the file's start and
 /// from a seek (core audio.rs `from_the_start`: "from before its first keyframe
