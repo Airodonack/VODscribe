@@ -177,6 +177,8 @@ const fake = {
     /** The library's edits, with what each plays. @type {{ id: number, ranges: unknown[] }[]} */
     list: [],
     news: 0,
+    /** The stretch at the playhead, as the edit's view tells it. @type {(() => { start: number, end: number } | undefined) | null} */
+    stretchHere: null,
     /** Where the player was asked to go. @type {{ time: number, play?: boolean } | null} */
     wanted: null,
     /** The edits shown as a paste left them. @type {unknown[]} */
@@ -260,7 +262,7 @@ function reset(picked) {
     now: 0,
     length: 10,
   });
-  Object.assign(fake.edits, { open: null, list: [], wanted: null, shown: [] });
+  Object.assign(fake.edits, { open: null, list: [], wanted: null, shown: [], stretchHere: null });
   Object.assign(fake.library, { picking: false, items: [] });
   fake.clips.took = [];
   fake.where = "timeline";
@@ -478,6 +480,52 @@ test("Ctrl+X on an edit's timeline copies the stretch selected, then takes it ou
   assert.equal(fake.toasts.at(-1)?.message, "Cut 1 stretch");
   fake.toasts.at(-1)?.action?.run();
   assert.deepEqual(fake.undone, [EDIT]);
+});
+
+// Source: copyPaste.ts, module comment: "in an edit with nothing selected or picked, the piece at the playhead, the one
+// outlined, as Delete takes it" (a click on a piece's bar goes to it).
+test("Ctrl+C and Ctrl+X in an edit with nothing selected take the stretch at the playhead, as Delete does", async () => {
+  openEdit();
+  fake.edits.stretchHere = () => ({ start: 4, end: 7 });
+  press("edit.copy");
+  await copied();
+  assert.deepEqual([fake.copies, fake.removed], [[[{ kind: "span", clip: 5, from: 4, to: 7 }]], []]);
+  press("edit.cut");
+  await copied();
+  assert.deepEqual(fake.removed, [[[], [[4, 7]], [], true, 5]]);
+  assert.equal(fake.toasts.at(-1)?.message, "Cut 1 stretch");
+  // Pressed again at once: not the piece the cut left at the playhead too.
+  assert.equal(fake.cuts.justCut, true);
+  press("edit.cut");
+  await pasted();
+  assert.equal(fake.removed.length, 1);
+  assert.match(fake.toasts.at(-1)?.message ?? "", /^Select a stretch/);
+});
+
+test("what's selected, picked or in the library's set goes before the stretch at the playhead", async () => {
+  for (const [what, of] of /** @type {const} */ ([
+    ["selected", [{ kind: "span", clip: 5, from: 1, to: 2 }]],
+    ["picked", [{ kind: "clip", id: 2 }]],
+    ["the library's", [{ kind: "vod", id: 9 }]],
+  ])) {
+    openEdit();
+    fake.edits.stretchHere = () => ({ start: 4, end: 7 });
+    if (what === "selected") fake.cuts.selection = { start: 1, end: 2 };
+    else if (what === "picked") fake.snippets.items = [{ kind: "clip", id: 2 }];
+    else Object.assign(fake.library, { picking: true, items: [{ kind: "vod", id: 9 }] });
+    press("edit.cut");
+    await copied();
+    assert.deepEqual(fake.copies, [of], what);
+    assert.ok(!JSON.stringify(fake.removed).includes("[4,7]"), what);
+  }
+});
+
+test("an edit behind a search's results has nothing of it copied or cut", async () => {
+  openEdit();
+  fake.edits.stretchHere = () => ({ start: 4, end: 7 });
+  clipboardKey(/** @type {any} */ ({ id: "edit.cut", repeat: false, target: null }), () => undefined, false);
+  await pasted();
+  assert.deepEqual([fake.copies, fake.removed], [[], []]);
 });
 
 /** Clip 5 of VOD 1's clip bar open in the editor, two of its stretches picked: the bar is still the VOD's. */

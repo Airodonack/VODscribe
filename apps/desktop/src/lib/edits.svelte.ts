@@ -50,6 +50,10 @@ class Edits {
    *  plays from one, EditView.svelte): a clip of it dragged is made as the
    *  carry begins, needing no download (dragout.ts). */
   footageHere = $state(false);
+  /** The stretch at the playhead of the edit on screen, which Delete takes
+   *  with nothing selected and Ctrl+C and Ctrl+X copy then (copyPaste.ts);
+   *  null with none on screen. EditView.svelte's to say. */
+  stretchHere: (() => { start: number; end: number } | undefined) | null = null;
   /** Counts each VOD's footage downloaded for edits, for what shows it. */
   footage = new SvelteMap<number, number>();
   /** Each VOD's section downloading (for edits, or all of it for a VOD played

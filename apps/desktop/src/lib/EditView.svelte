@@ -599,6 +599,10 @@
     const s = stretchIn(inside, unit.end - unit.start, now - unit.start);
     return s && { start: unit.start + s.start, end: unit.start + s.end, whole: inside.length === 0 };
   });
+  $effect(() => {
+    edits.stretchHere = () => stretchNow;
+    return () => (edits.stretchHere = null);
+  });
 
   // Where the edit waits for footage still to download (a VOD from a site):
   // each such stretch of it, and how far into it the download has come (a

@@ -145,6 +145,7 @@ const tell = (name, payload) => listeners.get(name)?.forEach((handler) => handle
 
 const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
 const { edits } = await import("./edits.svelte.ts");
+const { cuts } = await import("./cuts.svelte.ts");
 const { ffmpeg } = await import("./ffmpeg.svelte.ts");
 const { nav } = await import("./nav.svelte.ts");
 const { toast } = await import("./toasts.svelte.ts");
@@ -412,6 +413,55 @@ test("a group that's open stays open over an undo, till it's gone", async () => 
   edits.reload(6);
   await settle();
   assert.deepEqual([bands(), edits.openGroup], [[false], null]);
+});
+
+// Source: Scrubber.svelte `onUp`: "A click on a band goes to the piece, letting go of ... a stretch selected"; EditView.svelte
+// `stretchHere`: "what Delete takes with nothing selected".
+test("a piece's bar clicked after another's edge was handled is what the keys act on", async () => {
+  await open(4);
+  const endView = end;
+  const [first, second] = edits.pieces;
+  /** @type {any} */
+  let shown;
+  /** @type {number[]} */
+  const sought = [];
+  const props = {
+    get pieces() {
+      return [
+        { id: first.id, start: 0, end: 60, label: "" },
+        { id: second.id, start: 60, end: 120, label: "" },
+      ];
+    },
+    onpiece: { handled: (/** @type {number} */ id) => cuts.edgeHandled(id, { start: 0, end: 60 }, "end") },
+    onseek: (/** @type {number} */ time) => sought.push(time),
+    duration: 180,
+    time: 0,
+  };
+  page.document = { body: { classList: { add() {}, remove() {} } } };
+  const endBar = effect_root(() => void (shown = /** @type {any} */ (Scrubber)(null, props)));
+  end = () => (endBar(), endView(), void delete page.document);
+  await settle();
+  // The first's edge clicked (a short piece's bar beside a long one is all edge).
+  const range = { start: 0, end: 60, max: null };
+  shown.look.press({ kind: "resize", side: "end", x: 0, from: range, start: 0, end: 60, moved: false, id: first.id });
+  await settle();
+  shown.look.onUp();
+  assert.deepEqual([cuts.selection?.start, cuts.selection?.end], [0, 60]);
+  shown.look.press({ kind: "piece", x: 0, dx: 0, to: 1, moved: false, id: second.id });
+  await settle();
+  shown.look.onUp();
+  assert.deepEqual([sought, cuts.selection], [[60], null], "Delete would take the first");
+});
+
+test("an edit says what stretch is at the playhead while it's open", async () => {
+  const look = await open(4);
+  look.seekTo(70);
+  await settle();
+  const here = edits.stretchHere?.();
+  assert.deepEqual([here?.start, here?.end], [60, 120]);
+  end();
+  end = () => {};
+  assert.equal(edits.stretchHere, null);
 });
 
 // Source: Scrubber.svelte: "They changed while one's held, by an undo: let go, and nothing of it changed".

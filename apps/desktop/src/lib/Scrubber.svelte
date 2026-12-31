@@ -756,11 +756,14 @@
     }
     if (done?.kind === "piece") {
       // A click on a band goes to the piece, letting go of what's picked
-      // as a click elsewhere on the timeline does; a drag moves it.
+      // as a click elsewhere on the timeline does, and of a stretch selected,
+      // as a chapter's does: the keys then act on the piece, the one
+      // outlined. A drag moves it.
       const piece = pieces?.find((p) => p.id === done.id);
       if (done.moved && pieces?.findIndex((p) => p.id === done.id) !== done.to) onpiece?.move(done.id, done.to);
       else if (!done.moved && piece) {
         background();
+        cuts.clearSelection();
         onseek(piece.start);
       }
     }

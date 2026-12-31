@@ -11,8 +11,9 @@
 // space in the clip bar or the list), lets the set go, and a mark selected:
 // what stays picked is the library's open row, as the item clicked in a
 // file manager. A stretch selected (I and O) stays: editors keep in and out
-// when the ruler is clicked. A box dragged over empty space (`dragBox`
-// below) picks what it touches.
+// when the ruler is clicked; a click on a piece's bar or a chapter's lets it
+// go, as that's what the keys then act on. A box dragged over empty space
+// (`dragBox` below) picks what it touches.
 //
 // Two sets, never both at once: the snippet set (stretches of the open VOD's
 // or edit's timeline between its cuts, and clips of its clip bar, together)

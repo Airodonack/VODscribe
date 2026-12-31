@@ -3,9 +3,12 @@
 // `onWindowKey`, before either player), Ctrl+V from the paste the web view
 // makes of it (`clipboardPaste`, the page's `paste` event). What's copied
 // is the selection (I and O, lines picked, Ctrl+A), or else what's picked
-// on the timeline and the clip bar, or else the library's rows picked, as
-// it is at that moment; a paste makes a copy of that, however the original
-// has changed since, or if it's gone. It goes where Ctrl+A would select
+// on the timeline and the clip bar, or else the library's rows picked, or,
+// in an edit with nothing selected or picked, the piece at the playhead (or
+// the stretch of it between cuts), the one outlined, as Delete takes it: a
+// click on a piece's bar goes to it. It's copied as it is at that moment; a
+// paste makes a copy of that, however the original has changed since, or if
+// it's gone. It goes where Ctrl+A would select
 // (where.ts): over the clip bar, a clip of each thing copied on it;
 // elsewhere on the main side, an edit's timeline, or a VOD's clip bar (a
 // VOD's timeline takes no pieces). In either, after what's selected, never
@@ -88,7 +91,7 @@ export function clipboardKey(e: KeyboardEvent, vodOf: (id: number) => Vod | unde
   const still = selectedNow();
   const { acts } = cuts;
   void ifStillOpen("copied", async () => {
-    if (still()) await copyPicked(cut, vodOf, acts);
+    if (still()) await copyPicked(cut, vodOf, acts, shown);
     else toast.show("Nothing copied: the selection changed meanwhile");
   });
   return true;
@@ -110,11 +113,19 @@ const ifStillOpen = (word: string, act: () => Promise<void>) => {
 const playedBy = (id: number) =>
   JSON.stringify((edits.list.find((e) => e.id === id) ?? (edits.open?.id === id ? edits.open : undefined))?.ranges);
 
-/** What Ctrl+C takes, as an edit would: the selection, else what's picked
- *  on the timeline and the clip bar (in the order picked), else the
- *  library's rows picked; [] if nothing is. */
-function copied(): Put[] {
-  if (cuts.selection && cuts.doc) return stretchPut(cuts.selection);
+/** In an edit with nothing selected or picked, the stretch at its playhead,
+ *  as Delete takes it: not right after a cut, for what's gone already
+ *  (`cuts.justCut`). */
+function atPlayhead(): { start: number; end: number } | null {
+  if (cuts.selection || snippets.size || library.picking || cuts.justCut) return null;
+  return edits.stretchHere?.() ?? null;
+}
+
+/** What Ctrl+C takes, as an edit would: `stretch` (the selection, or the one
+ *  at the playhead), else what's picked on the timeline and the clip bar (in
+ *  the order picked), else the library's rows picked; [] if nothing is. */
+function copied(stretch: { start: number; end: number } | null): Put[] {
+  if (stretch && cuts.doc) return stretchPut(stretch);
   if (snippets.size && cuts.doc)
     return snippets.items.flatMap((i): Put[] => {
       if (i.kind === "segment") return stretchPut(i);
@@ -137,16 +148,18 @@ async function write(text: string) {
 /** Copies what's selected or picked (`copied`), writes its text to the
  *  system's clipboard and says so; with `cut`, then takes it out as Delete
  *  would, the clips held for its pastes: clips picked off their bar, and in
- *  an edit its stretches too. `acts` is `cuts.acts` when the key was pressed. */
-async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined, acts: number) {
-  const items = copied();
+ *  an edit its stretches too. `acts` is `cuts.acts` when the key was pressed;
+ *  `shown` is `clipboardKey`'s. */
+async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined, acts: number, shown: boolean) {
+  const selection = cuts.selection ?? (shown ? atPlayhead() : null);
+  const items = copied(selection);
   if (!items.length) return void toast.show(NOTHING);
   // What's picked now, to take out once it's copied (the set may change meanwhile).
   // Of the open timeline: a clip open in the editor is an edit there, its bar still its owner's.
   const doc = cuts.doc;
   const inEdit = doc?.kind === "edit" && edits.openId === doc.id;
   const played = inEdit ? playedBy(doc.id) : undefined;
-  const picked = { segments: chosenSegments(), clips: chosenClips(), selection: cuts.selection, acts };
+  const picked = { segments: chosenSegments(), clips: chosenClips(), selection, acts };
   try {
     const said = await api.copyItems(items);
     const text = copiedText(said, vodOf);

@@ -4,6 +4,9 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 
 ## 0.7.5 (unreleased)
 
+- Fixes:
+  - The piece you click is picked. On an edit's timeline, Ctrl+X (⌘X) still asked you to select something, and Delete could take the piece before it.
+
 ## 0.7.4 — 2026-12-29
 
 VODscribe now picks up where it left off: after a restart downloads go on and renders start again by themselves, and transcriptions wait out a lost connection instead of failing. The rest is several hundred fixes, many of them to keep your clips, edits and transcripts safe when a disk is full, a drive is away or you undo in a hurry.
