@@ -183,13 +183,39 @@ test("Ctrl+Z after a key held on a chapter puts it back where the key found it",
   cuts.selected = 5;
   /** @param {boolean} repeat @returns {any} */
   const press = (repeat) => ({ key: ".", repeat, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
-  const at = { fps: 30, length: 60, pause() {}, seekTo() {} };
+  const at = { fps: 30, length: 60, now: 3, pause() {}, seekTo() {} };
   for (const repeat of [false, true, true, true]) markKey(press(repeat), at);
   await settle();
   assert.equal(library.marks[0].start, 3 + 4 / 30);
   undoRedo(false, VOD);
   await settle();
   assert.equal(library.marks[0].start, 3);
+});
+
+// cuts.svelte.ts `markKey`: "The playhead gone on from it ... the keys are the playhead's again, from where it is".
+test("a chapter clicked, and the playhead gone on from it: the frame and seek keys leave it, and the playhead's place", async () => {
+  /** @type {number[]} */
+  const sought = [];
+  const at = { fps: 30, length: 60, now: 5, pause() {}, seekTo: (/** @type {number} */ t) => void sought.push(t) };
+  for (const key of [".", "ArrowRight"]) {
+    cuts.selected = 5;
+    /** @type {any} */
+    const press = { key, repeat: false, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+    assert.equal(markKey(press, at), false, `${key}: the player's`);
+    assert.equal(cuts.selected, null, key);
+  }
+  await settle();
+  assert.deepEqual([library.marks[0].start, sought], [3, []]);
+  // On its frame, or as its picture settles a frame off: the chapter's.
+  for (const now of [3, 3 - 1 / 30, 3 + 0.25 / 30]) {
+    cuts.selected = 5;
+    const was = cuts.all[0].start;
+    /** @type {any} */
+    const press = { key: ".", repeat: false, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+    assert.equal(markKey(press, { ...at, now: now - 3 + was }), true);
+    assert.ok(cuts.all[0].start > was);
+  }
+  await settle();
 });
 
 // writes.ts: "an undo right after a change ... could undo the change before it"; 0.7.1 Fixes: "Undo undoes the latest

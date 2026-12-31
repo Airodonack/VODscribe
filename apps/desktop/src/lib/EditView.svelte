@@ -491,7 +491,7 @@
       return;
     }
     // The selected mark: renamed, moved, taken away (as on a VOD).
-    if (markKey(e, { fps, length: total, pause: () => p?.playing() && p.togglePlay(), seekTo })) {
+    if (markKey(e, { fps, length: total, now, pause: () => p?.playing() && p.togglePlay(), seekTo })) {
       e.preventDefault();
       return;
     }

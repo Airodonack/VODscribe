@@ -704,7 +704,7 @@
       return;
     }
     // The selected mark (or the selection's edge): renamed, moved, taken away.
-    if (markKey(e, { fps, length: duration, pause, seekTo })) {
+    if (markKey(e, { fps, length: duration, now, pause, seekTo })) {
       e.preventDefault();
       return;
     }

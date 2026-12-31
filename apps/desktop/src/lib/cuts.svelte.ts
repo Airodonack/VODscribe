@@ -520,14 +520,17 @@ export function edgeNudged(
  * The selected mark's keys (cuts.svelte.ts), the same in a VOD's player and
  * an edit's: Enter renames a chapter or highlight, as a double-click does;
  * , and . move it a frame (ten with Shift), the arrows, J and L as far as
- * they'd move the playhead, in whole frames, the playback stopping on its
- * frame, which the picture then shows; Delete takes it away (a press, not
- * its repeats); Escape lets go of it, or of the selection. True if `e` was
- * one of them, done. The keys are the map's (keys.svelte.ts), Escape aside.
+ * they'd move the playhead, in whole frames, which the picture then shows.
+ * The playhead gone on from it (played on, or put elsewhere from the
+ * transcript), the mark is let go of and the keys are the playhead's again,
+ * from where it is: moving the mark would take it back there. Delete takes
+ * the mark away (a press, not its repeats); Escape lets go of it, or of the
+ * selection. True if `e` was one of them, done. The keys are the map's
+ * (keys.svelte.ts), Escape aside.
  */
 export function markKey(
   e: KeyboardEvent,
-  at: { fps: number; length: number; pause: () => void; seekTo: (time: number) => void },
+  at: { fps: number; length: number; now: number; pause: () => void; seekTo: (time: number) => void },
 ): boolean {
   if (is(e, "mark.rename") && cuts.all.some((m) => m.id === cuts.selected && m.kind !== "cut")) {
     cuts.editing = cuts.selected;
@@ -538,8 +541,14 @@ export function markKey(
     cuts.clearSelection();
     return true;
   }
-  const moving = cuts.selected !== null || (cuts.selection && cuts.selectedEdge);
   const frames = markFramesOf(e, is, at.fps);
+  const mark = cuts.all.find((m) => m.id === cuts.selected);
+  // (A seek to its frame settles within a frame of it. A key held stays with what it began on.)
+  if (mark && frames !== undefined && !e.repeat && Math.abs(at.now - mark.start) > 1.5 / at.fps) {
+    cuts.selected = null;
+    return false;
+  }
+  const moving = cuts.selected !== null || (cuts.selection && cuts.selectedEdge);
   if (moving && frames !== undefined) {
     at.pause();
     const time = cuts.nudgeSelected(frames, at.fps, at.length, e.repeat);
