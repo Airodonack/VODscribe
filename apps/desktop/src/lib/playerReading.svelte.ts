@@ -54,7 +54,10 @@ export class PlayerReading {
    *  until another frame than the one left is drawn, and not for long: a
    *  seek may draw no new frame at all (past the last one, or refused). */
   private holds(p: Readable): boolean {
-    if (this.left === null || this.shown === null) return false;
+    if (this.shown === null) return false;
+    // Not moved by the page, but stepping (`,` or `.` held): each step's
+    // picture is dropped for the next's, so the time shown goes on without them.
+    if (this.left === null) return !p.playing() && p.settled?.() === null;
     const off = Math.abs(this.shown - this.now);
     if (off < 0.5 / this.fps) return false;
     // How long since the seek settled: 0 while it hasn't, or where the

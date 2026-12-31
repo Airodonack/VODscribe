@@ -179,6 +179,17 @@ test("a seek while playing, paused before its picture comes: the time stays", ()
   assert.equal(read(), 40);
 });
 
+// `,` or `.` held steps the player itself (no `at`): its pictures come once the key is let go, the time shown with each step.
+test("the time shown goes on with each step of a held key, its picture still to come", () => {
+  const { at, read } = fakePlayer(10, false);
+  for (let n = 1; n <= 3; n++) {
+    Object.assign(at, { time: 10 + n / 30, settled: null });
+    assert.equal(read(), 10 + n / 30);
+  }
+  Object.assign(at, { shown: 10 + 3 / 30, settled: performance.now() });
+  assert.equal(read(), 10 + 3 / 30);
+});
+
 // A player whose `settled` says undefined doesn't say when its seeks settle
 // (a site's, while the app's player doesn't draw its picture: embed.ts
 // `clocked`): paused, the time shown is the frame shown, with no hold after

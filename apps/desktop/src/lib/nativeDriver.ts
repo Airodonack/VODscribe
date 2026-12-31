@@ -45,7 +45,7 @@ export class NativeDriver {
   length = 0;
   /** Its frame rate at the start, once known. */
   private startFps: number | null = null;
-  /** Seeks sent; whether the last one was answered, and when it settled (`settled`). */
+  /** Seeks and steps sent; whether the last one was answered, and when it settled (`settled`). */
   private seeks = 0;
   private answered = false;
   private seekSettled: number | null = -Infinity;
@@ -236,10 +236,15 @@ export class NativeDriver {
       return;
     }
     this.guess(seconds, play || this.isPlaying);
+    this.goes(api.playerSeek(seconds, play));
+  }
+
+  /** Sends a command that moves the playhead: its picture is to come (`settled`). */
+  private goes(sent: Promise<PlayerStatus>) {
     const mine = ++this.seeks;
     this.seekSettled = null;
     this.answered = false;
-    this.command(api.playerSeek(seconds, play)).then((took) => {
+    this.command(sent).then((took) => {
       if (mine !== this.seeks) return;
       this.answered = true;
       if (took) this.settle();
@@ -247,7 +252,7 @@ export class NativeDriver {
     });
   }
 
-  /** When the last seek's picture was in hand, or none was to come
+  /** When the last seek's (or step's) picture was in hand, or none was to come
    *  (performance.now()): null till then, however long its decoding takes,
    *  -Infinity if it was refused or none was sent. */
   settled() {
@@ -257,7 +262,7 @@ export class NativeDriver {
   /** Steps `frames` frames on (back, if negative), paused. */
   step(frames: number) {
     if (!this.open) return;
-    this.command(api.playerStep(frames));
+    this.goes(api.playerStep(frames));
   }
 
   speed = {

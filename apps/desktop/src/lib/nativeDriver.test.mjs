@@ -369,6 +369,23 @@ test("open, play and pause are sent as the player is toggled", () => {
   assert.deepEqual(fakeApp.log, ["playerPause()", "playerPlay()"]);
 });
 
+// nativeDriver.ts `settled`: "null till then, however long its decoding takes": a held key's steps, whose pictures don't
+// come till it's let go, have the time shown go on (playerReading.svelte.ts `holds`).
+test("a step's picture is still to come until the player has it, as a seek's is", async () => {
+  const driver = playing();
+  fakeApp.event(status(10, false));
+  driver.step(1);
+  assert.equal(driver.settled(), null);
+  driver.step(1);
+  const [first, second] = fakeApp.asked;
+  first.answer({ ...status(10 + 1 / 30, false), shown: 10, settling: true });
+  second.answer({ ...status(10 + 2 / 30, false), shown: 10, settling: true });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual([driver.settled(), driver.time(), driver.shown()], [null, 10 + 2 / 30, 10]);
+  fakeApp.event({ ...status(10 + 2 / 30, false), settling: false });
+  assert.notEqual(driver.settled(), null);
+});
+
 test("a step is sent only once it's open", () => {
   const driver = closed();
   driver.step(1);
