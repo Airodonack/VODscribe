@@ -225,8 +225,21 @@ jobs:
             *) touch "binaries/vodscribe-worker-$triple" ;;
           esac
 
+      # The core's tests make clips and edits with the ffmpeg the app ships for
+      # this system; those that need it are skipped without it, and count as
+      # passed.
       - if: runner.os != 'Linux'
-        run: cargo test --locked -p vodscribe-core
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('crates/core/src/deps.rs', 'scripts/fetch-ffmpeg.py') }}
+      - if: runner.os != 'Linux'
+        shell: bash
+        env:
+          VODSCRIBE_TESTS_NEED_ALL: "1"
+        run: |
+          python3 -I scripts/fetch-ffmpeg.py ~/ffmpeg
+          PATH="$HOME/ffmpeg:$PATH" cargo test --locked -p vodscribe-core
       - run: cargo test --locked -p vodscribe
       # The tests' build also takes a site's player over (embed.rs's specs).
       - run: cargo test --locked -p vodscribe --features e2e,embed-takeover
