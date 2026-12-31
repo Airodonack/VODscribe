@@ -360,6 +360,31 @@ fn removing_the_others_keeps_the_models_asked_for() {
     }
 }
 
+/// A file of the model's another program has open as the install ends (a
+/// virus scanner looking at it) doesn't fail it: Windows, where the folder
+/// can't be moved meanwhile, moves it once it's let go (`crate::place_folder`).
+#[test]
+fn a_model_file_held_open_as_the_install_ends_doesnt_fail_it() {
+    let root = TempDir::new("model-held");
+    let spec = model("held-open", FILES);
+    let net = Net::new();
+    serving(&net, spec, FILES);
+    let mut held = None;
+    let dir = install(&root, spec, &never(), |p| {
+        // The last file is checked; the folder is moved next.
+        if p.part == p.parts && p.step.contains("matches") {
+            let file = fs::File::open(staging_dir(&root, spec).join(FILES[0].0)).unwrap();
+            held = Some(std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                drop(file);
+            }));
+        }
+    })
+    .unwrap();
+    held.expect("nothing was held").join().unwrap();
+    assert!(is_installed(&dir, spec) && !staging_dir(&root, spec).exists());
+}
+
 /// A models folder that's a link to one other apps share keeps their
 /// models: only ours are removed, from a folder of our own (`model.rs`
 /// `remove_others`: "None when `models_root` is a link to another folder").

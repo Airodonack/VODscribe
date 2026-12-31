@@ -483,8 +483,7 @@ pub fn install(pack_dir: &Path, cancel: &AtomicBool, mut on_progress: impl FnMut
         }
         return Err(e);
     }
-    let _ = fs::remove_dir_all(pack_dir);
-    fs::rename(&staging, pack_dir)?;
+    crate::place_folder(&staging, pack_dir, cancel)?;
     // Once in place: staging is never without its list.
     let _ = fs::remove_file(done_list(pack_dir));
     Ok(())

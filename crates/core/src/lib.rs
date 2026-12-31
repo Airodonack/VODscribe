@@ -63,6 +63,38 @@ pub(crate) fn remove_folder(dir: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
+/// How long `place_folder` goes on trying: a virus scanner looks at files
+/// just written for a second or so each.
+const HELD: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Puts folder `from`, whole, in the place of `to`, deleting what's there.
+/// Windows doesn't move a folder ("Access is denied") while any program has a
+/// file in it open, as a virus scanner does with files just written: it's
+/// tried again for as long as `HELD`, or till `cancel`, which leaves `from`
+/// as it is.
+pub(crate) fn place_folder(from: &Path, to: &Path, cancel: &std::sync::atomic::AtomicBool) -> anyhow::Result<()> {
+    let until = std::time::Instant::now() + HELD;
+    loop {
+        // (Each time: a file held in the one there keeps that from going.)
+        let _ = std::fs::remove_dir_all(to);
+        let Err(e) = std::fs::rename(from, to) else { return Ok(()) };
+        if !is_held(&e) || std::time::Instant::now() >= until {
+            return Err(e.into());
+        }
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Canceled.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Whether `e`, of a folder that couldn't be moved, may be for a file in it
+/// (or in the one in its place) that a program has open: Windows' access
+/// denied, sharing violation, folder not empty and already there.
+fn is_held(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 145 | 183))
+}
+
 /// Where a download is, as the app shows it.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Progress<'a> {

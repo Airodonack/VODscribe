@@ -304,3 +304,30 @@ fn a_part_being_unpacked_again_is_not_listed() {
     let listed: Vec<usize> = unpacked_parts(&staging_dir(&pack)).unwrap().iter().map(|p| p.part).collect();
     assert_eq!(listed, [1, 3, 4]);
 }
+
+/// A library another program has open as the install ends (a virus scanner
+/// looking at it) doesn't fail it: Windows, where the folder can't be moved
+/// meanwhile, moves it once it's let go (`crate::place_folder`).
+#[test]
+fn a_library_held_open_as_the_install_ends_doesnt_fail_it() {
+    let (_dir, pack, _addon, _net, _recorded) = served("gpu-held");
+    let staging = staging_dir(&pack);
+    let library = lib_dir(&staging).join("libcudart.so.12");
+    let mut held = None;
+    let at = pack.clone();
+    install(&pack, &never(), |p| {
+        // The last part is down, those before it unpacked.
+        if held.is_none() && p.part == p.parts && p.step.contains("unpacking") {
+            let (file, staging, pack) = (std::fs::File::open(&library).unwrap(), staging.clone(), at.clone());
+            held = Some(std::thread::spawn(move || {
+                // Its marker is the last thing written before the move.
+                crate::testkit::eventually("the pack whole", || marker(&staging).exists() || marker(&pack).exists());
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                drop(file);
+            }));
+        }
+    })
+    .unwrap();
+    held.expect("nothing was held").join().unwrap();
+    assert!(is_installed(&pack) && !staging.exists());
+}

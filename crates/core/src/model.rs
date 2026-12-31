@@ -189,8 +189,7 @@ fn install_from(
         done += size;
     }
 
-    let _ = fs::remove_dir_all(&dest);
-    fs::rename(&staging, &dest)?;
+    crate::place_folder(&staging, &dest, cancel)?;
     Ok(dest)
 }
 
