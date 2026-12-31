@@ -35,7 +35,21 @@ export default {
     // Deleted outside the app. On Windows a file another process reads can't
     // be deleted, and the app may still be reading this one for a moment
     // (its waveform, its pictures): tried for a while, as a person would.
-    rmSync(file, { maxRetries: 50, retryDelay: 200 });
+    // (rmSync's own maxRetries is for folders only.)
+    await until(
+      "the file deleted",
+      () => {
+        try {
+          rmSync(file);
+          return true;
+        } catch (e) {
+          if (e.code === "EPERM" || e.code === "EBUSY") return false;
+          throw e;
+        }
+      },
+      10_000,
+      { every: 200 },
+    );
     if (!(await piece()).hole) throw new Error("the piece of the deleted file isn't a hole");
     log("the file deleted: its piece is a hole");
 
