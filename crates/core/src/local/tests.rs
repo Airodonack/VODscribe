@@ -1215,18 +1215,42 @@ fn a_time_well_inside_a_jump_is_one_a_pause_can_t_reach() {
     assert!(well_inside_a_jump(&[], 60.0));
 }
 
+/// "Whether the sound stops for about `JUMP` or longer while the picture goes
+/// on" (`hushed`).
+#[test]
+fn a_hush_is_the_sound_s_alone() {
+    let hush = |packets: &[Vec<Listed>]| hushed(&listed(packets, 0.5));
+    assert!(hush(&[picture(0.0, 20.0), sound(0.0, 2.0), sound(13.0, 20.0)]));
+    // It needn't come back.
+    assert!(hush(&[picture(0.0, 20.0), sound(0.0, 2.0)]));
+    assert!(!hush(&[picture(0.0, 20.0), sound(0.0, 8.0), sound(12.0, 20.0)]));
+    assert!(!hush(&[picture(0.0, 20.0), sound(0.0, 20.0)]));
+    assert!(!hush(&[picture(0.0, 20.0)]), "no sound at all");
+}
+
+/// "Given up once `cancel` is set" (`read_from`).
+#[test]
+fn a_file_read_for_a_clip_can_be_given_up() {
+    let here = Computer::new("local-given-up");
+    let ts = here.file("vod.ts", &Media::video(60.0));
+    let err = read_from(here.ffmpeg(), &ts, 20.0, 40.0, &AtomicBool::new(true)).unwrap_err();
+    assert!(crate::is_canceled(&err), "{err:#}");
+}
+
 /// "Refused where the file has nothing to show there" (`read_from`).
 #[test]
 fn a_clip_of_nothing_is_refused_in_words() {
     let here = Computer::new("local-nothing");
     let ts = here.file("vod.ts", &Media::video(60.0));
+    let never = AtomicBool::new(false);
+    let from = |start, end| read_from(here.ffmpeg(), &ts, start, end, &never).unwrap().at;
     // (A clip is asked for from a moment before its start: `clips::cut`.)
     for (start, said) in [(60.5, "1:00"), (75.0, "1:15"), (74.9995, "1:15")] {
-        let err = read_from(here.ffmpeg(), &ts, start, start + 2.0).unwrap_err().to_string();
+        let err = read_from(here.ffmpeg(), &ts, start, start + 2.0, &never).unwrap_err().to_string();
         assert!(err.starts_with(&format!("There's nothing to see or hear at {said} in ")), "{err}");
     }
-    assert_eq!(read_from(here.ffmpeg(), &ts, 59.0, 75.0).unwrap(), 47.0);
-    assert_eq!(read_from(here.ffmpeg(), &ts, 4.0, 5.0).unwrap(), 0.0);
+    assert_eq!(from(59.0, 75.0), 47.0);
+    assert_eq!(from(4.0, 5.0), 0.0);
 }
 
 // ------------------------------------------------------- inside a folder

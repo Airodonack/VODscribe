@@ -656,6 +656,24 @@ const JUMP: f64 = 10.0;
 /// one segment's sound running a little over the next's.
 const JUMP_BACK: f64 = 0.1;
 
+/// ffmpeg's option for a file whose sound stops for longer than `JUMP`, with
+/// no jump in it (`ReadFrom::hushed`): no step on is one. ffmpeg would take
+/// the hush for a jump, and lose the sound after it or put it seconds early.
+/// It's one for all that an ffmpeg reads.
+pub const NO_JUMP: [&str; 2] = ["-dts_delta_threshold", "1000000"];
+
+/// Where to read an MPEG-TS file from for a clip or a piece (`read_from`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReadFrom {
+    /// In seconds.
+    pub at: f64,
+    /// Whether the sound stops for so long, from there to the clip's end, that
+    /// ffmpeg may take it for a jump (`NO_JUMP`).
+    pub hushed: bool,
+    /// Whether there's a jump on the way.
+    pub jumps: bool,
+}
+
 /// Where to read an MPEG-TS file from, in seconds, for a clip or a piece
 /// from `start` to `end`: `CUT_BACK` before it, or only from the last jump
 /// in the file's times where that's nearer (a recorder that left out an ad
@@ -663,31 +681,51 @@ const JUMP_BACK: f64 = 0.1;
 /// at other times than the file says, and than the player's seek finds it
 /// at. A `start` well inside a jump, at a time the file doesn't have, is
 /// read from where the player reads it (`SEEK_BACK`), to show the same.
-/// Refused where the file has nothing to show there.
-pub fn read_from(ffmpeg: &Path, path: &Path, start: f64, end: f64) -> Result<f64> {
+/// Refused where the file has nothing to show there. Given up once `cancel`
+/// is set (`Canceled`): it's read to `end`, which can be hours on.
+pub fn read_from(ffmpeg: &Path, path: &Path, start: f64, end: f64, cancel: &AtomicBool) -> Result<ReadFrom> {
     let back = (start - CUT_BACK).max(0.0);
     // (Where it can't be listed, ffmpeg says why when it makes the clip.)
-    let Some(read) = packets(ffmpeg, path, back, end.min(start + 0.5), true)? else { return Ok(back) };
+    let Some(read) = packets(ffmpeg, path, back, end, true, cancel)? else {
+        return Ok(ReadFrom { at: back, hushed: false, jumps: false });
+    };
     let inside = well_inside_a_jump(&read, start);
     let from = match last_jump(&read, start) {
         _ if inside => (start - SEEK_BACK).max(0.0),
         Some((jump, true)) => jump,
-        Some((jump, false)) => before_or_from(ffmpeg, path, back, jump, start, end)?,
+        Some((jump, false)) => before_or_from(ffmpeg, path, back, jump, start, end, cancel)?,
         None => back,
     };
-    if inside || !read.iter().any(|p| p.shown + p.lasts > start) {
+    let soon = end.min(start + 0.5);
+    if inside || !read.iter().any(|p| p.at <= soon && p.shown + p.lasts > start) {
         // A pause, a jump or the file's end: what would the clip have? It
         // comes within the longest pause, if there's anything. (The jump's
         // end just after `start` doesn't say: ffmpeg takes the jump out, and
         // what's after it can come before the clip.)
-        let read = packets(ffmpeg, path, from, end.min(start + JUMP + 0.5), false)?;
+        let read = packets(ffmpeg, path, from, end.min(start + JUMP + 0.5), false, cancel)?;
         if read.is_some_and(|read| !read.iter().any(|p| p.shown + p.lasts > start - from)) {
             // (`clips::cut` asks from half a millisecond early.)
             let at = crate::clips::stamp(start + 0.001);
             bail!("There's nothing to see or hear at {at} in {}.", tools::shown(path));
         }
     }
-    Ok(from)
+    let on: Vec<Packet> = read.iter().copied().filter(|p| p.at >= from).collect();
+    Ok(ReadFrom { at: from, hushed: hushed(&read), jumps: inside || last_jump(&on, end).is_some() })
+}
+
+/// Whether the sound stops for about `JUMP` or longer while the picture goes
+/// on. For half as long, as ffmpeg can find it longer than it is: a recorder
+/// may write the last of the sound only once there's more, long after the
+/// picture of that time.
+fn hushed(packets: &[Packet]) -> bool {
+    let picture = packets.iter().filter(|p| p.stream == 0).map(|p| p.at).reduce(f64::max);
+    let sound = packets.iter().filter(|p| p.stream == 1).map(|p| p.at);
+    // (To where the picture ends, if there's sound at all: it may not come back.)
+    let mut times: Vec<f64> = sound.collect();
+    if !times.is_empty() {
+        times.extend(picture);
+    }
+    times.windows(2).any(|two| two[1] - two[0] > JUMP / 2.0)
 }
 
 /// Whether the file has nothing for longer than a pause before `start`.
@@ -701,9 +739,17 @@ fn well_inside_a_jump(packets: &[Packet], start: f64) -> bool {
 /// can be there at once, if at another moment; but where the times step back
 /// ffmpeg makes a pause, and the clip can be all in that. So, from the jump
 /// unless the picture comes sooner from before it.
-fn before_or_from(ffmpeg: &Path, path: &Path, back: f64, jump: f64, start: f64, end: f64) -> Result<f64> {
+fn before_or_from(
+    ffmpeg: &Path,
+    path: &Path,
+    back: f64,
+    jump: f64,
+    start: f64,
+    end: f64,
+    cancel: &AtomicBool,
+) -> Result<f64> {
     let picture = |own| -> Result<Vec<Packet>> {
-        let mut read = packets(ffmpeg, path, back, end.min(start + JUMP + 0.5), own)?.unwrap_or_default();
+        let mut read = packets(ffmpeg, path, back, end.min(start + JUMP + 0.5), own, cancel)?.unwrap_or_default();
         read.retain(|p| p.stream == 0);
         Ok(read)
     };
@@ -772,7 +818,14 @@ struct Packet {
 /// seconds, read but not decoded: at the file's `own` times, or at those
 /// ffmpeg gives them when it makes something of the file from `from` on,
 /// counted from there. None where ffmpeg fails.
-fn packets(ffmpeg: &Path, path: &Path, from: f64, to: f64, own: bool) -> Result<Option<Vec<Packet>>> {
+fn packets(
+    ffmpeg: &Path,
+    path: &Path,
+    from: f64,
+    to: f64,
+    own: bool,
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<Packet>>> {
     let mut cmd = tools::command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
     // (How long to list goes where a clip's length does, on the output, for
@@ -792,8 +845,8 @@ fn packets(ffmpeg: &Path, path: &Path, from: f64, to: f64, own: bool) -> Result<
     if !own {
         cmd.args(&length);
     }
-    cmd.args(["-f", "framecrc", "pipe:1"]).stdin(Stdio::null());
-    let out = tools::output(&mut cmd).context("run ffmpeg")?;
+    cmd.args(["-f", "framecrc", "pipe:1"]);
+    let out = tools::output_within(&mut cmd, Duration::MAX, cancel).context("run ffmpeg")?.ok_or(crate::Canceled)?;
     Ok(out.status.success().then(|| parse_packets(&String::from_utf8_lossy(&out.stdout))))
 }
 

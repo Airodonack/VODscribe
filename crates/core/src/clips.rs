@@ -362,12 +362,17 @@ pub fn cut(
     // and what's before the cut dropped on the way out.
     let late = local::seeks_late(source);
     let mut seek = (start - EARLY).max(0.0);
+    let mut steady: &[&str] = &[];
     let mut from = if late {
-        local::read_from(ffmpeg, source, seek, end)?
+        let read = local::read_from(ffmpeg, source, seek, end, cancel)?;
+        if read.hushed && !read.jumps {
+            steady = &local::NO_JUMP;
+        }
+        read.at
     } else {
         local::seek_to(source, seek - local::lead(source, seek))
     };
-    let look = |from: f64| first_comes(ffmpeg, source, from, (seek - from, seek - from + length), audio_only);
+    let look = |from: f64| first_comes(ffmpeg, source, steady, from, (seek - from, seek - from + length), audio_only);
     let mut comes = look(from)?;
     // With nothing there at once, the file's picture may not have begun, and
     // then the sound before it wasn't read (`local::or_start`).
@@ -402,7 +407,7 @@ pub fn cut(
     let name = out.file_name().context("no file name for the clip")?.to_string_lossy();
     let part = dir.join(format!(".{name}.part"));
     let mut cmd = tools::command(ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]).args(steady);
     cmd.args(local::seek(source, from));
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
         .arg("-i")
@@ -464,18 +469,20 @@ struct Comes {
 }
 
 /// Looks for the first picture and the first sound (that alone, for
-/// `audio_only`) of `source`, read `from`, between `start` and `end` seconds
-/// on from there. None where ffmpeg fails, or can't read the file: it says
+/// `audio_only`) of `source`, read `from` (`steady`: with that option of
+/// ffmpeg's, `local::NO_JUMP`), between `start` and `end` seconds on from
+/// there. None where ffmpeg fails, or can't read the file: it says
 /// why as it makes the clip.
 fn first_comes(
     ffmpeg: &Path,
     source: &Path,
+    steady: &[&str],
     from: f64,
     (start, end): (f64, f64),
     audio_only: bool,
 ) -> Result<Option<Comes>> {
     let mut cmd = tools::command(ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin"]);
+    cmd.args(["-hide_banner", "-nostdin"]).args(steady);
     crate::audio::say_times(&mut cmd);
     cmd.args(local::seek(source, from));
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)

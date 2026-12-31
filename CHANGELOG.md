@@ -12,6 +12,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Pause right after a jump holds. YouTube could lose it and play on.
   - Twitch starts once it fits. On a Mac, its player had to be told again after it had been too small to start.
   - Renamed clips keep their names. Dragged out or shown in its folder, one still went by its VOD's date, title and range.
+  - Clips keep their sound after long silences. In a .ts file whose sound stops for over ten seconds, one could lose it, start early or not be made.
   - Quitting leaves no empty files. On a Mac, a clip dropped in a folder and still being made left one if you quit.
   - Setup finishes on Windows. The GPU add-on or the speech model could fail at the very end with "Access is denied".
 

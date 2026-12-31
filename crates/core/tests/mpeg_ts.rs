@@ -369,3 +369,31 @@ fn a_jump_with_no_keyframe_after_it_takes_no_picture() {
         assert!(right(heard[0], 0.1) && right(heard[1], 1.0) && right(heard[2], 1.7), "{what}: {heard:?}");
     }
 }
+
+/// Where a .ts file's sound stops for longer than ffmpeg takes for a pause
+/// while its picture goes on, a clip, an edit and a clip of sound alone have
+/// both at the time asked, after the hush and over its end (core local.rs,
+/// `NO_JUMP`).
+#[test]
+fn a_long_hush_moves_nothing_after_it() {
+    let Some(files) = Files::new("ts-hush") else { return };
+    // The last sound before the hush is written after eleven seconds more of
+    // picture. At this few bits a second, how much of it there is goes by its
+    // time, not by its size, which differs between processors.
+    let quiet = ["-b:a", "32k", "-af", "aselect='not(between(t,2.1,13))'"];
+    let hush = files.source("hush.ts", "60", "120", "0", &quiet).unwrap();
+    let mp4 = files.source("beside.mp4", "60", "120", "0", &[]).unwrap();
+    files.cut(&hush, 60.0, (15.0, 17.0)).holds("clip", 0.0, 15.0, 2.0, 0.0, 0.05);
+    let edit = files.render(60.0, &[(mp4.as_path(), 3.0, 4.0), (hush.as_path(), 15.0, 17.0)]);
+    edit.holds("edit", 1.0, 15.0, 2.0, 0.0, 0.05);
+    // From inside the hush to after it.
+    let over = [files.cut(&hush, 60.0, (12.0, 19.0)), files.render(60.0, &[(hush.as_path(), 12.0, 19.0)])];
+    for (made, what) in over.iter().zip(["clip", "edit"]) {
+        assert!(made.heard(0.5).is_none(), "{what}: {:?} in the hush", made.heard(0.5));
+        made.holds(&format!("{what} over its end"), 2.0, 14.0, 5.0, 0.0, 0.05);
+    }
+    let (out, never) = (files.0.join("sound.m4a"), AtomicBool::new(false));
+    cut(ffmpeg(), &hush, &out, (15.0, 17.0), true, ClipEncoding::default(), &never, |_| {}).unwrap();
+    let heard = Made::read(&out, 60.0).heard(1.0);
+    assert!(heard.is_some_and(|heard| (heard - 16.0).abs() < 0.05), "sound alone: {heard:?}");
+}

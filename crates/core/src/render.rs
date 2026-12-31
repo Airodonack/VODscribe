@@ -238,18 +238,21 @@ fn encode_pieces(
             }
         };
         let seeks_late = local::seeks_late(source);
+        let (mut hushed, mut jumps) = (false, false);
         let seek = if seeks_late {
             // (Listing its packets takes a while, over many pieces.)
             if cancel.load(Ordering::Relaxed) {
                 return Err(crate::Canceled.into());
             }
-            local::read_from(ffmpeg, source, p.start, p.end)?
+            let read = local::read_from(ffmpeg, source, p.start, p.end, cancel)?;
+            (hushed, jumps) = (read.hushed, read.jumps);
+            read.at
         } else {
             local::seek_to(source, p.start - READ_BEFORE.max(local::lead(source, p.start)))
         };
         let both = media.picture.is_some() && media.audio;
         let seek = if both { local::or_start(ffmpeg, source, seek) } else { seek };
-        inputs.push((p, Some(Input { source, media, seek })));
+        inputs.push((p, Some(Input { source, media, seek, hushed, jumps })));
     }
     let media: Vec<Media> = inputs.iter().filter_map(|(_, input)| Some(input.as_ref()?.media)).collect();
     let picture = picture_of(&media, given);
@@ -326,6 +329,10 @@ struct Input<'a> {
     source: &'a Path,
     media: Media,
     seek: f64,
+    /// Whether its sound stops for long, and whether its times jump
+    /// (`local::ReadFrom`).
+    hushed: bool,
+    jumps: bool,
 }
 
 /// An ffmpeg that reads `pieces`, how many inputs that makes, and the options
@@ -339,6 +346,12 @@ fn reading(
 ) -> (Command, usize, Vec<String>) {
     let mut cmd = tools::command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
+    // (For all of them or none: where one jumps, a hush in another stays
+    // taken for a jump.)
+    let read = || pieces.iter().filter_map(|(_, input)| input.as_ref());
+    if read().any(|input| input.hushed) && !read().any(|input| input.jumps) {
+        cmd.args(local::NO_JUMP);
+    }
     // Each input limited on its own: what's allowed is set for the next
     // input only, and a second piece's file would otherwise be read with
     // any format and decoder ffmpeg has.
