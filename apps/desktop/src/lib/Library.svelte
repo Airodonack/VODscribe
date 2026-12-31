@@ -354,9 +354,15 @@
   // A row picked that's gone another way (an edit deleted from its view)
   // goes from the set too: else it would still count in the
   // numbers shown, and go along in a drag or Add to edit… as a VOD that's gone.
+  let openListed = false;
   $effect(() => {
     const here = new Set(rows.map(rowKey));
     library.keep((e) => here.has(entryKey(e)));
+    // The open row come in after it was opened (the app's answer to an add
+    // can be here before its news of the VOD): picked now, as if clicked.
+    const listed = openEntry !== null && here.has(entryKey(openEntry));
+    if (listed && !openListed) untrack(() => library.size || library.clear());
+    openListed = listed;
   });
   const vodsPicked = $derived(rows.filter((r) => r.kind === "vod" && places.has(rowKey(r))).length);
   const editsPicked = $derived(rows.filter((r) => r.kind === "edit" && places.has(rowKey(r))).length);

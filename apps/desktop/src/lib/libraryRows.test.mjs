@@ -80,12 +80,17 @@ const { default: Library } = await import("./Library.svelte");
 
 /** The library's props, as the app has them. */
 const open = proxy({ id: /** @type {number | null} */ (null) });
-const rows = [1, 2, 3, 4].map((id) => ({ kind: "vod", vod: { id, transcribed: "none", status: "none" } }));
+const rowOf = (/** @type {number} */ id) => ({ kind: "vod", vod: { id, transcribed: "none", status: "none" } });
+const rows = [1, 2, 3, 4].map(rowOf);
+/** What the library lists now. */
+const listed = proxy({ rows });
 /** @type {any} */
 let its;
 effect_root(() => {
   const props = {
-    rows,
+    get rows() {
+      return listed.rows;
+    },
     get selectedId() {
       return open.id;
     },
@@ -127,6 +132,28 @@ test("a row's space beside its buttons picks as the rest of it does", () => {
   click(1);
   click(4, { shiftKey: true }, "beside its buttons");
   assert.deepEqual({ open: open.id, picked: picked() }, { open: 1, picked: [1, 2, 3, 4] });
+});
+
+// Library.svelte: "The open row come in after it was opened": the app's answer to an add can be here before its news of it.
+test("a VOD added is picked as if clicked, though its row comes in after it's opened", () => {
+  click(1);
+  open.id = 5;
+  flush();
+  listed.rows = [rowOf(5), ...rows];
+  flush();
+  assert.deepEqual(picked(), [5]);
+  click(2, { ctrlKey: true });
+  click(3, { ctrlKey: true });
+  assert.deepEqual({ open: open.id, picked: picked() }, { open: 5, picked: [5, 2, 3] });
+  // Taken out of the set by hand, it stays out as the list changes.
+  click(2, { ctrlKey: true });
+  click(3, { ctrlKey: true });
+  library.click({ kind: "vod", id: 5 }, "toggle", []);
+  flush();
+  listed.rows = [...listed.rows];
+  flush();
+  assert.deepEqual(picked(), []);
+  listed.rows = rows;
 });
 
 test("a click on a row's button is the button's alone", () => {
