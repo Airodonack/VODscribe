@@ -388,6 +388,18 @@ impl Inner {
         snap(time, fps, self.duration(), start)
     }
 
+    /// Goes to the frame showing at `time` (`Player::seek`).
+    fn seek(&self, time: f64) {
+        let known = self.picture_at(time).is_some();
+        let asked = time.clamp(0.0, self.duration());
+        let time = self.snap(time);
+        let mut s = self.state.lock().unwrap();
+        s.ended = false;
+        s.restart(time);
+        s.asked = (!known).then_some(asked);
+        self.wake.notify_all();
+    }
+
     /// The preview decoder, if it holds the frame at `file_time` of
     /// `stretch` (at `picture`): taken to play from that frame on.
     fn adopt(&self, stretch: &Stretch, picture: Picture, file_time: f64) -> Option<Decoder> {
@@ -428,21 +440,31 @@ const DEFAULT_FPS: f64 = 30.0;
 impl Player {
     /// Opens `path` alone, paused at its start.
     pub fn open_file(ffmpeg: &Path, path: &Path) -> Result<Player> {
+        Player::open_file_at(ffmpeg, path, 0.0)
+    }
+
+    /// The same at the frame showing at `at`, none before it shown.
+    pub fn open_file_at(ffmpeg: &Path, path: &Path, at: f64) -> Result<Player> {
         let info = decode::probe(ffmpeg, path)?;
         info.picture.context("no picture in the file")?;
         let duration = info.duration.context("the file's length isn't known")?;
         let known = HashMap::from([(path.to_path_buf(), Probed::new(Some(info)))]);
-        Player::start(ffmpeg, Timeline::file(path, duration), known)
+        Player::start(ffmpeg, Timeline::file(path, duration), known, at)
     }
 
     /// Opens `timeline`, paused at its start: the file there is read first,
     /// so its frame rate is known.
     pub fn open(ffmpeg: &Path, timeline: Timeline) -> Result<Player> {
-        Player::start(ffmpeg, timeline, HashMap::new())
+        Player::open_at(ffmpeg, timeline, 0.0)
+    }
+
+    /// The same at the frame showing at `at`, none before it shown.
+    pub fn open_at(ffmpeg: &Path, timeline: Timeline, at: f64) -> Result<Player> {
+        Player::start(ffmpeg, timeline, HashMap::new(), at)
     }
 
     /// The same, what some files hold `known` already.
-    fn start(ffmpeg: &Path, timeline: Timeline, known: HashMap<PathBuf, Probed>) -> Result<Player> {
+    fn start(ffmpeg: &Path, timeline: Timeline, known: HashMap<PathBuf, Probed>, at: f64) -> Result<Player> {
         let inner = Arc::new(Inner {
             ffmpeg: ffmpeg.to_path_buf(),
             preview: Mutex::new(None),
@@ -475,9 +497,10 @@ impl Player {
             decoding: AtomicBool::new(false),
             last_shown: Mutex::new(None),
         });
-        if let Some(path) = inner.file_at(0.0) {
+        if let Some(path) = inner.file_at(at) {
             inner.info(&path);
         }
+        inner.seek(at);
         let shared = inner.clone();
         let thread = std::thread::Builder::new().name("player".into()).spawn(move || run(&shared))?;
         let shared = inner.clone();
@@ -631,14 +654,7 @@ impl Player {
     /// waited for, or not here, it goes where that would be at the usual
     /// frame rate, and lands on the frame once the file is read.
     pub fn seek(&self, time: f64) {
-        let known = self.inner.picture_at(time).is_some();
-        let asked = time.clamp(0.0, self.duration());
-        let time = self.snap(time);
-        let mut s = self.inner.state.lock().unwrap();
-        s.ended = false;
-        s.restart(time);
-        s.asked = (!known).then_some(asked);
-        self.inner.wake.notify_all();
+        self.inner.seek(time);
     }
 
     /// The frame a seek to `time` would show, without seeking (`Previewer::preview`).

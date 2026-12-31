@@ -138,7 +138,7 @@ pub(crate) struct Status {
 /// What a player opened says of what it plays.
 #[derive(Serialize, Clone, Copy)]
 pub(crate) struct Opened {
-    /// The frame rate at the start, if known.
+    /// The frame rate where it opened, if known.
     fps: Option<f64>,
     duration: f64,
     /// Where it is, once moved where it was asked. Till this reply the page
@@ -148,7 +148,7 @@ pub(crate) struct Opened {
 }
 
 fn opened(player: &Player) -> Opened {
-    Opened { fps: player.fps_at(0.0), duration: player.duration(), status: None }
+    Opened { fps: player.fps(), duration: player.duration(), status: None }
 }
 
 fn status(player: &Player) -> Status {
@@ -190,7 +190,7 @@ pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) ->
         let file = if coming { None } else { crate::media::playable_file(&state.db.lock().unwrap(), id) };
         match file {
             Some(file) => {
-                let player = Player::open_file(&ffmpeg, &local::source(&file)?)?;
+                let player = Player::open_file_at(&ffmpeg, &local::source(&file)?, at)?;
                 // A VOD whose video 0.7.3 kept is still as long as its site said.
                 let db = state.db.lock().unwrap();
                 if db.lengthen(id, Some(player.duration())).unwrap_or(false) {
@@ -198,7 +198,7 @@ pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) ->
                 }
                 Ok(player)
             }
-            None => streamed(app, &ffmpeg, id),
+            None => streamed(app, &ffmpeg, id, at),
         }
     };
     let opened = open_with(app.clone(), Doc::Vod(id), at, play, None, make).await?;
@@ -242,14 +242,14 @@ fn catch_up(native: &Native, db: &Mutex<Db>, id: i64) {
 /// wait, and one longer is cut short till it's kept. What's in is read
 /// through a growing Matroska file, up to its last whole cluster less a
 /// second (`footage::Growing`).
-fn streamed(app: &AppHandle, ffmpeg: &std::path::Path, id: i64) -> anyhow::Result<Player> {
+fn streamed(app: &AppHandle, ffmpeg: &std::path::Path, id: i64, at: f64) -> anyhow::Result<Player> {
     let state = app.state::<AppState>();
     let timeline = {
         let db = state.db.lock().unwrap();
         let vod = db.vod(id)?.ok_or_else(|| anyhow::anyhow!("That VOD is gone."))?;
         so_far(app, &db, &vod).ok_or_else(|| anyhow::anyhow!("This VOD has no file here to play."))?
     };
-    let player = Player::open(ffmpeg, timeline)?;
+    let player = Player::open_at(ffmpeg, timeline, at)?;
     player.set_waits_for_footage(true);
     Ok(player)
 }
@@ -323,7 +323,7 @@ pub(crate) async fn player_open_edit(app: AppHandle, id: i64, at: f64, play: boo
         let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
         state.footage.opened(id);
         let (timeline, _) = edit_timeline(app, id)?;
-        Player::open(&ffmpeg, timeline)
+        Player::open_at(&ffmpeg, timeline, at)
     };
     open_with(app, Doc::Edit(id), at, play, None, make).await
 }
@@ -489,7 +489,7 @@ pub(crate) async fn open_embed(
     let make = move |app: &AppHandle| {
         let state = app.state::<AppState>();
         let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
-        let player = Player::open(&ffmpeg, timeline)?;
+        let player = Player::open_at(&ffmpeg, timeline, at)?;
         player.set_waits_for_footage(true);
         Ok(player)
     };

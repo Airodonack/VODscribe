@@ -119,6 +119,28 @@ fn a_closed_player_waits_for_no_frame() {
     assert!(!preview.join().unwrap(), "and no frame previewed");
 }
 
+/// A player opened at a time shows the frame there first, and none before
+/// it: a file, or a timeline (clock.rs `open_file_at`, `open_at`).
+#[test]
+fn a_player_opened_at_a_time_shows_nothing_before_it() {
+    let dir = TempDir::new("opened-at");
+    let fake = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let mut media = Media::video(10.0);
+    let video = media.video.as_mut().unwrap();
+    (video.width, video.height) = (64, 36);
+    let file = dir.join("a.mp4");
+    media.write(&file);
+    let players = [
+        Player::open_file_at(fake.path(), &file, 5.0).unwrap(),
+        Player::open_at(fake.path(), Timeline::file(&file, 10.0), 5.0).unwrap(),
+    ];
+    for player in players {
+        assert_eq!(player.time(), 5.0);
+        eventually("a frame", || player.shown().is_some());
+        assert_eq!((player.shown(), player.counts().0), (Some(5.0), 1));
+    }
+}
+
 /// A timeline made longer just as the old one's end is reached plays on from
 /// there, not ended at the new end with what was added unplayed (clock.rs
 /// `end`: "Made longer just then, it plays on from there").
