@@ -187,6 +187,54 @@ fn exclusions_found_once_leave_out_what_each_window_did() {
     assert!(found > 1000, "the queries find things: {found}");
 }
 
+/// Numbers from 0 to below the one asked for, the same on every run.
+fn numbers(mut seed: u64) -> impl FnMut(usize) -> usize {
+    move |n| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    }
+}
+
+/// Names alone with a minus list each line without the word in the window
+/// around it, as the lines are listed without the minus: checked word by
+/// word against what was said (search.rs, the doc comment of
+/// `Stream::excluded`: "the match widened equally on both sides to the
+/// window's full size").
+#[test]
+fn a_minus_leaves_the_other_lines_listed_as_they_were() {
+    const WORDS: [&str; 5] = ["ah", "be", "cee", "dee", "eh"];
+    let mut next = numbers(31);
+    let mut db = library();
+    let v = vod(&db, "a", "streamer");
+    let mut said: Vec<Word> = Vec::new();
+    let mut t = 0.0;
+    for _ in 0..300 {
+        let text = (0..1 + next(5)).map(|_| WORDS[next(WORDS.len())]).collect::<Vec<_>>().join(" ");
+        let words = crate::testkit::library::spoken(t, &text, 0.3, 0.25);
+        say(&mut db, v, t, &text);
+        // To the millionth, so that no word is just at a window's edge.
+        t = words[words.len() - 1].end + 0.5 + next(20_000_000) as f64 / 1e6;
+        said.extend(words);
+    }
+    let all = find_all(&db, "from:streamer");
+    assert_eq!(all.hits.len(), 300);
+    for (minus, within) in [("ah", 1), ("ah", 10), ("be", 25), ("eh", 60), ("dee", 3600)] {
+        let left = find_all(&db, &format!("from:streamer -{minus} within:{within}"));
+        let half = within as f64 / 2.0;
+        let clear = |h: &&SearchHit| {
+            let centre = (h.time + h.end) / 2.0;
+            !said.iter().any(|w| w.text == minus && w.end >= centre - half && w.start <= centre + half)
+        };
+        let expected: Vec<String> = all.hits.iter().filter(clear).map(|h| format!("{h:?}")).collect();
+        let listed: Vec<String> = left.hits.iter().map(|h| format!("{h:?}")).collect();
+        assert_eq!(listed, expected, "-{minus} within:{within}");
+    }
+}
+
+fn find_all(db: &Db, query: &str) -> SearchResults {
+    db.search(query, &SearchFilter::default(), 10_000).unwrap()
+}
+
 fn marked_parts(h: &SearchHit) -> String {
     h.parts.iter().map(|p| if p.hit { format!("[{}]", p.text) } else { p.text.clone() }).collect()
 }
@@ -252,6 +300,97 @@ fn search_benchmark() {
         times.sort_by(f64::total_cmp);
         let hits = format!("{}{}", r.hits.len(), if r.truncated { "+" } else { "" });
         println!("| {what} | `{query}` | {hits} | {:.1} | {:.1} |", times[3], times[6]);
+    }
+}
+
+/// Times the searches a minus with a wide window and a phrase of common words
+/// make slow, on a library made here: 60 VODs of 1800 lines, 108,000 in
+/// all, in memory. Each row ends with a sum of all it found, so that runs of
+/// two versions show whether they found the same.
+///   cargo test --release -p vodscribe-core common_words_benchmark -- --ignored --nocapture
+#[test]
+#[ignore = "a benchmark"]
+fn common_words_benchmark() {
+    use std::hash::{Hash, Hasher};
+    const WORDS: [&str; 40] = [
+        "you", "know", "what", "the", "game", "a", "and", "to", "it", "that", "is", "of", "in", "this", "for", "on",
+        "we", "so", "not", "just", "like", "have", "can", "there", "they", "do", "all", "if", "up", "out", "get", "go",
+        "yeah", "right", "now", "one", "here", "think", "okay", "chat",
+    ];
+    let mut seed: u64 = 1969;
+    let mut next = move |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let mut db = library();
+    for v in 0..60 {
+        let id = vod(&db, &format!("v{v}"), if v % 2 == 0 { "streamer_a" } else { "streamer_b" });
+        let lines: Vec<Segment> = (0..1800)
+            .map(|i| {
+                let start = i as f64 * 4.0;
+                let mut said: Vec<&str> = (0..6 + next(8)).map(|_| WORDS[next(WORDS.len())]).collect();
+                // Said about once in three hours, and once a VOD.
+                if next(2700) == 0 {
+                    said.push("frick");
+                }
+                if i == 900 {
+                    said.extend(["tranquility", "base"]);
+                }
+                let step = 3.6 / said.len() as f64;
+                let words: Vec<Word> = said
+                    .iter()
+                    .enumerate()
+                    .map(|(w, text)| {
+                        let start = start + w as f64 * step;
+                        Word { text: text.to_string(), start, end: start + step }
+                    })
+                    .collect();
+                Segment { start, end: start + 3.6, text: said.join(" "), words }
+            })
+            .collect();
+        db.insert_segments(id, &lines).unwrap();
+    }
+    println!("| query | hits | ms (median of 7) | slowest | found |");
+    println!("|---|---|---|---|---|");
+    for query in [
+        // A minus with a wide window: first what this is for, then the usual one.
+        "from:streamer_a in:audio -the within:1h",
+        "chat -the within:1h",
+        "from:streamer_a in:audio -frick within:1h",
+        "chat -the",
+        // Phrases of common words alone.
+        "you know what",
+        "\"you know what\"",
+        "you know what the game",
+        "the game",
+        "the game -chat",
+        "you know what the game is",
+        // Several pieces with a minus.
+        "\"you know\" \"what\" -frick",
+        "\"chat\" \"game\" -the",
+        "\"tranquility\" \"game\" \"chat\" -the within:1h",
+        "\"chat\" \"game\" -frick within:1h",
+        // As they were.
+        "chat",
+        "tranquility base",
+        "\"chat\" \"game\"",
+    ] {
+        let mut times = Vec::new();
+        let mut sum = std::hash::DefaultHasher::new();
+        let (mut hits, mut truncated) = (0, false);
+        for run in 0..7 {
+            let started = std::time::Instant::now();
+            let r = db.search(query, &SearchFilter::default(), 500).unwrap();
+            times.push(started.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(r.query.error, None, "{query}");
+            if run == 0 {
+                (hits, truncated) = (r.hits.len(), r.truncated);
+                format!("{:?}", r.hits).hash(&mut sum);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        let more = if truncated { "+" } else { "" };
+        println!("| `{query}` | {hits}{more} | {:.1} | {:.1} | {:016x} |", times[3], times[6], sum.finish());
     }
 }
 

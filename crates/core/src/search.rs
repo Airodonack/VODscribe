@@ -298,13 +298,14 @@ impl Db {
             let stream = stream.as_mut().expect("set above");
             let (lo, hi) = (start - within, end + within);
             stream.cover(self, lo, hi)?;
-            let Some(scope) = stream.may_match(line_id, lo, hi, c, &anchor, &lines_with) else { continue };
+            let Some(at) = stream.line_at(start, line_id) else { continue };
+            let Some(scope) = stream.may_match(at, lo, hi, c, &anchor, &lines_with) else { continue };
             stream.read_lines(self, scope.clone())?;
             // A match's exclusions are looked for around it, in the window's lines.
             if !c.not.is_empty() {
                 stream.read(self, lo, hi)?;
             }
-            for candidate in stream.matches(line_id, &anchor, c, within, scope) {
+            for candidate in stream.matches(at, &anchor, c, within, scope) {
                 if candidate.start >= after && candidate.start < before {
                     pending.push(candidate);
                 }
@@ -333,24 +334,31 @@ impl Db {
             })?;
             for row in rows {
                 let (id, start, end, text, words): (i64, f64, f64, String, String) = row?;
-                let mut line = Line::new(id, start, end, text, Some(words));
-                line.read(self)?;
-                if !c.not.is_empty() {
+                let ((time, end), words) = if c.not.is_empty() {
+                    let mut line = Line::new(id, start, end, text, Some(words));
+                    line.read(self)?;
+                    (line.span(), line.words)
+                } else {
+                    // The stream has the line among its window's: read there,
+                    // rather than here as well.
                     stream.cover(self, start - within, end + within)?;
                     stream.read(self, start - within, end + within)?;
+                    let Some(at) = stream.line_at(start, id) else { continue };
+                    stream.read_lines(self, at..at + 1)?;
+                    let line = &stream.lines[at];
                     let (first, last) = line.span();
                     if stream.excluded(&c.not, first, last, within) {
                         continue;
                     }
-                }
-                let (time, end) = line.span();
+                    ((first, last), line.words.clone())
+                };
                 out.push(Found {
                     position,
                     vod_id,
                     source: Source::Speech,
                     time,
                     end,
-                    lines: vec![(id, line.words)],
+                    lines: vec![(id, words)],
                     marked: HashSet::new(),
                     author: None,
                     color: None,
@@ -798,6 +806,12 @@ impl Stream {
         first..last
     }
 
+    /// The line with this start and id, by index: the lines are in that order.
+    fn line_at(&self, start: f64, id: i64) -> Option<usize> {
+        let at = self.lines.partition_point(|l| (l.start, l.id) < (start, id));
+        self.lines.get(at).filter(|l| l.id == id).map(|_| at)
+    }
+
     /// Reads the words of the lines overlapping `lo..hi`.
     fn read(&mut self, db: &Db, lo: f64, hi: f64) -> Result<()> {
         let range = self.overlapping(lo, hi);
@@ -816,7 +830,7 @@ impl Stream {
         Ok(())
     }
 
-    /// Whether the window `lo..hi` around anchor line `line_id` could hold
+    /// Whether the window `lo..hi` around anchor line `a` (by index) could hold
     /// a match, by which lines the pieces' other words are in (`lines_with`;
     /// a word not in it may be anywhere): a piece through the anchor word
     /// has all its words within as many lines of it as it has words, and
@@ -825,7 +839,7 @@ impl Stream {
     /// looked for apart, `excluded`), only those next to the anchor line.
     fn may_match(
         &self,
-        line_id: i64,
+        a: usize,
         lo: f64,
         hi: f64,
         c: &Conjunction,
@@ -833,18 +847,33 @@ impl Stream {
         lines_with: &LinesWith,
     ) -> Option<Range<usize>> {
         let lines = self.overlapping(lo, hi);
-        let a = self.lines[lines.clone()].iter().rposition(|l| l.id == line_id)? + lines.start;
-        let has = |l: usize, key: &str| lines_with.get(key).is_none_or(|ids| ids.contains(&self.lines[l].id));
-        let all_in = |p: &Piece, lines: &[usize]| (0..p.terms.len()).all(|i| lines.iter().any(|&l| has(l, &key(p, i))));
-        let window: Vec<usize> = lines.clone().filter(|&l| self.lines[l].has_terms).collect();
-        if !c.pieces.iter().all(|p| all_in(p, &window)) {
+        if !lines.contains(&a) || !self.lines[a].has_terms {
             return None;
         }
-        let at = window.iter().position(|&l| l == a)?;
+        let has = |l: usize, key: &str| lines_with.get(key).is_none_or(|ids| ids.contains(&self.lines[l].id));
+        let all_in = |p: &Piece, lines: &[usize]| {
+            (0..p.terms.len()).all(|i| {
+                let key = key(p, i);
+                lines.iter().any(|&l| has(l, &key))
+            })
+        };
+        let wordy = |l: &usize| self.lines[*l].has_terms;
+        // A piece alone is in the lines near the anchor's, checked below: going
+        // through all of a window of an hour for each anchor line is what took long.
+        if c.pieces.len() > 1 {
+            let window: Vec<usize> = lines.clone().filter(wordy).collect();
+            if !c.pieces.iter().all(|p| all_in(p, &window)) {
+                return None;
+            }
+        }
         let own = anchor.key();
         let near = |p: &Piece| {
             let n = p.terms.len() - 1;
-            &window[at.saturating_sub(n)..(at + n + 1).min(window.len())]
+            let mut near: Vec<usize> = (lines.start..a).rev().filter(wordy).take(n).collect();
+            near.reverse();
+            near.push(a);
+            near.extend((a + 1..lines.end).filter(wordy).take(n));
+            near
         };
         // A piece can hold the anchor word as one of its words, or as the start of the word being typed.
         let through = |p: &&Piece| {
@@ -853,7 +882,7 @@ impl Stream {
                 k == own || (!anchor.prefix && k.ends_with('*') && anchor.term.starts_with(&p.terms[i]))
             })
         };
-        if !c.pieces.iter().filter(through).any(|p| all_in(p, near(p))) {
+        if !c.pieces.iter().filter(through).any(|p| all_in(p, &near(p))) {
             return None;
         }
         match &c.pieces[..] {
@@ -979,17 +1008,10 @@ impl Stream {
         minus.lines.end = lines.end;
     }
 
-    /// The tightest match through each of `line_id`'s anchor words: every
-    /// piece once, the span within the window, nothing excluded near it.
-    fn matches(
-        &self,
-        line_id: i64,
-        anchor: &Anchor,
-        c: &Conjunction,
-        within: f64,
-        scope: Range<usize>,
-    ) -> Vec<Candidate> {
-        let Some(l) = self.lines.iter().rposition(|line| line.id == line_id) else { return Vec::new() };
+    /// The tightest match through each of the anchor words of line `l` (by
+    /// index): every piece once, the span within the window, nothing excluded
+    /// near it.
+    fn matches(&self, l: usize, anchor: &Anchor, c: &Conjunction, within: f64, scope: Range<usize>) -> Vec<Candidate> {
         let mut out = Vec::new();
         for (t, (term, _)) in self.lines[l].terms.iter().enumerate() {
             let is_anchor = if anchor.prefix { term.starts_with(&anchor.term) } else { *term == anchor.term };
