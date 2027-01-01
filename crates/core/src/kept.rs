@@ -234,6 +234,7 @@ impl Db {
                 end: to.seconds(),
                 title: title.into(),
                 vod_title: String::new(),
+                kept_from: None,
                 hole: false,
                 group: None,
             });

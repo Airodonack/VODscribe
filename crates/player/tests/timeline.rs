@@ -18,6 +18,7 @@ fn piece(id: i64, vod_id: i64, start: f64, end: f64) -> EditPiece {
         end,
         title: String::new(),
         vod_title: String::new(),
+        kept_from: None,
         hole: false,
         group: None,
     }

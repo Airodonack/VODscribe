@@ -57,6 +57,26 @@ fn made_current(db: &Db, id: i64, made_of: &str) -> bool {
     db.edit(id, at_first()).unwrap().unwrap().current
 }
 
+/// Each piece of a stretch kept says which VOD it was kept from, and where in
+/// it, so all those of one VOD are told as that VOD's, whatever others are
+/// called (edits.rs `EditPiece::kept_from`).
+#[test]
+fn a_piece_of_a_stretch_kept_says_which_vod_it_was_kept_from() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0), (30.0, 45.0)]);
+    // Another of the same title.
+    let other = db.add_vod(&info("y")).unwrap().0.id;
+    db.add_piece(edit, other, (5.0, 6.0), "p", None).unwrap();
+    let from = || -> Vec<Option<(i64, f64)>> {
+        let pieces = db.edit_pieces(edit).unwrap();
+        pieces.iter().map(|p| p.kept_from.as_ref().map(|k| (k.vod_id, k.start))).collect()
+    };
+    assert_eq!(from(), [None, None, None]);
+    remove(&db, vod);
+    assert_eq!(from(), [Some((vod, 10.0)), Some((vod, 30.0)), None]);
+    remove(&db, other);
+    assert_eq!(from(), [Some((vod, 10.0)), Some((vod, 30.0)), Some((other, 5.0))]);
+}
+
 /// An edit put back as it was before its VOD was removed with its video is
 /// of the stretches kept, whatever else the change was, and its pieces keep
 /// where they came from (edits.rs `restore_edit`: "those of a VOD removed

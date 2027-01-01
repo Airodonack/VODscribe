@@ -11,6 +11,7 @@ import { afterEach, test } from "node:test";
 const looks = {
   EditView: `{ lane: () => lane, getting: () => getting, pending: () => pending,
   seen: () => ({ at: reading.now, plays: reading.playing }), togglePlay, seekTo, moveCurrent, onKey, onpiece,
+  sources: () => sources, hover: (vodId) => void (hoveredSource = vodId),
   sized: () => (hostSize = { width: 640, height: 360 }),
   // The picture's frame, there once the edit is (its markup's \`{#if edit}\`).
   drawn: () => void (host = edit ? {} : undefined) }`,
@@ -85,6 +86,12 @@ const app = {
   4: [41, 42, 43].map((id, i) => ({ id, vod_id: 7, start: i * 60, end: i * 60 + 60 })),
   5: [{ id: 51, vod_id: 7, start: 0, end: 60 }],
   6: [],
+  // Two pieces kept of VOD 8, removed with its video, and one of a VOD there is, all of one title.
+  8: [
+    { id: 81, vod_id: 91, start: 0, end: 60, vod_title: "Day 1", kept_from: { vod_id: 8, start: 600 } },
+    { id: 82, vod_id: 7, start: 0, end: 60, vod_title: "Day 1", kept_from: null },
+    { id: 83, vod_id: 92, start: 2, end: 60, vod_title: "Day 1", kept_from: { vod_id: 8, start: 300 } },
+  ],
 };
 /** 5 is a clip of VOD 7's clip bar. @param {number} id */
 const edit = (id) => ({
@@ -157,17 +164,42 @@ await settle();
 /** The view shown, ended after the spec. @type {() => void} */
 let end = () => {};
 afterEach(() => end());
-/** Edit `id` open in the view: what's looked at in it, once all it asks for has come. @param {number} id */
-async function open(id) {
+/** Edit `id` open in the view, with `vods` in the library: what's looked at in it, once all it asks for has come.
+ *  @param {number} id @param {{ id: number, title: string }[]} [vods] */
+async function open(id, vods = []) {
   edits.openEdit(id);
   /** @type {any} */
   let shown;
-  const props = { vods: new Map(), onopenvod() {} };
+  const props = { vods: new Map(vods.map((v) => [v.id, v])), onopenvod() {} };
   end = effect_root(() => void (shown = /** @type {any} */ (EditView)(null, props)));
   shown.look.drawn();
   await settle();
   return shown.look;
 }
+
+// Source: crates/core edits.rs `EditPiece::kept_from`: a VOD removed with its video leaves a source for each piece.
+test("the pieces kept of a VOD removed have one link, by the VOD and not its title, and light up together", async () => {
+  const look = await open(8, [{ id: 7, title: "Day 1" }]);
+  assert.deepEqual(look.sources(), [
+    { vodId: 8, title: "Day 1", count: 2, first: 600, gone: true },
+    { vodId: 7, title: "Day 1", count: 1, first: 0, gone: false },
+  ]);
+  const lit = () => look.lane().map((/** @type {{ lit: boolean }} */ band) => band.lit);
+  look.hover(8);
+  assert.deepEqual(lit(), [true, false, true]);
+  look.hover(7);
+  assert.deepEqual(lit(), [false, true, false]);
+  look.hover(null);
+});
+
+// crates/core db.rs `add_vod`: one taken out of the list and kept for other clips is "listed again", its id the same.
+test("a VOD back in the library under the id it had has its link back, to the moment its first piece is of", async () => {
+  const look = await open(8, [
+    { id: 7, title: "Day 1" },
+    { id: 8, title: "Day 1, again" },
+  ]);
+  assert.deepEqual(look.sources()[0], { vodId: 8, title: "Day 1, again", count: 2, first: 600, gone: false });
+});
 
 // Source: edits.svelte.ts `unfetched` ("till then none of it is on its way"); EditView.svelte's lane.
 test("a piece whose footage couldn't be downloaded stops saying it's downloading, till an edit is opened", async () => {

@@ -33,6 +33,7 @@ fn plan(path: &Path) -> Timeline {
         end: 10.0,
         title: String::new(),
         vod_title: String::new(),
+        kept_from: None,
         hole: false,
         group: None,
     };

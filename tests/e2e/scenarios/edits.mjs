@@ -6,7 +6,8 @@
 // its transcript staying as it was scrolled and opened; all of it still there after a restart;
 // removing the VOD says its pieces stay in the edit (Keep: nothing goes;
 // Remove and delete the transcript: it leaves the library, and the stretches
-// the edit uses are kept as videos of their own, which it renders); then the edit
+// the edit uses are kept as videos of their own, which it renders, its
+// link gray and closing nothing); then the edit
 // deleted, after asking, and with nothing using the VOD it's erased by the
 // next start (added again, it's a new one). An edit of it then, not
 // transcribed: the CC button in its bar all the same, off, as on a VOD; its
@@ -1190,6 +1191,18 @@ export default {
       () => app.js(`return !!document.querySelector(arguments[0])`, `section.edit-view .chip[data-clip="${onBar.id}"]`),
       MINUTE,
     );
+    // The VOD removed: one link for both its pieces, which a click does nothing on.
+    const links = await app.js(
+      `return [...document.querySelectorAll("section.edit-view .source")]
+         .map((el) => [el.tagName, el.title, el.textContent.replace(/\\s+/g, " ").trim()].join(", "))`,
+    );
+    if (links.join("; ") !== `SPAN, VOD removed, ${vod.title} · 2 pieces`)
+      throw new Error(`the edit's links, its VOD removed: ${JSON.stringify(links)}`);
+    await app.click("section.edit-view .source.gone");
+    await new Promise((r) => setTimeout(r, 500));
+    if (!(await app.js(`return !!document.querySelector("section.edit-view")`)))
+      throw new Error("a click on the link of a VOD removed closed the edit");
+    ctx.log(`the VOD removed, the edit's link: ${links[0]}`);
     await openPill(app, onBar.id);
     const asked = await app.asked();
     await app.answer("Delete");

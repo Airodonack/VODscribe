@@ -465,6 +465,9 @@ export interface EditPiece {
   end: number;
   title: string;
   vod_title: string;
+  /** Of a VOD removed with its video: the VOD it was, and the moment of it (seconds) that what was kept starts at;
+   *  `vod_id`, and the piece's times, are of what was kept. */
+  kept_from: { vod_id: number; start: number } | null;
   /** Its video is gone for good (deleted outside VODscribe): it plays and renders as black and silence. */
   hole: boolean;
   /** The group it's in at the edit's top level (a clip dropped into the edit, shown as one), if any. */

@@ -535,6 +535,7 @@ fn a_file_the_user_added_stays_as_its_transcript_is_deleted() {
     assert!(std::fs::read(&file).unwrap() == before, "the user's file isn't as it was");
     assert!(app.db().vod(vod.id).unwrap().is_none(), "its transcript is still there");
     let pieces = pieces(&app, edit);
+    assert_eq!(pieces[0]["kept_from"], json!({ "vod_id": vod.id, "start": 40.0 }));
     assert_eq!(transcript(&app, pieces[0]["vod_id"].as_i64().unwrap()), ["That's one small step"]);
 }
 

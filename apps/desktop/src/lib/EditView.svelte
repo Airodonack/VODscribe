@@ -527,14 +527,21 @@
   }
 
   // The VODs the edit's pieces come from, in the order they're first used,
-  // each a link back to it; the one hovered lights up its pieces.
+  // each a link back to it, but for one no longer in the library (`gone`);
+  // the one hovered lights up its pieces. One removed with its video is one
+  // still, though each piece kept of it is a source of its own.
   let hoveredSource = $state<number | null>(null);
+  const sourceOf = (piece: EditPiece) => piece.kept_from?.vod_id ?? piece.vod_id;
   const sources = $derived.by(() => {
-    const out: { vodId: number; title: string; count: number; first: number }[] = [];
+    const out: { vodId: number; title: string; count: number; first: number; gone: boolean }[] = [];
     for (const p of pieces) {
-      const known = out.find((s) => s.vodId === p.vod_id);
+      const vodId = sourceOf(p);
+      const known = out.find((s) => s.vodId === vodId);
+      const vod = vods.get(vodId);
+      // Where its first piece starts, in the VOD's own time.
+      const first = (p.kept_from?.start ?? 0) + p.start;
       if (known) known.count++;
-      else out.push({ vodId: p.vod_id, title: vods.get(p.vod_id)?.title ?? p.vod_title, count: 1, first: p.start });
+      else out.push({ vodId, title: vod?.title ?? p.vod_title, count: 1, first, gone: !vod });
     }
     return out;
   });
@@ -556,7 +563,7 @@
       // None once it couldn't be downloaded: the band stays dark there.
       const coming = sum && sum.wanted > 0 && !edits.unfetched.has(piece.vod_id);
       const loading = coming ? sum.done / sum.wanted : undefined;
-      const lit = hoveredSource === piece.vod_id;
+      const lit = hoveredSource === sourceOf(piece);
       const last = out[out.length - 1];
       if (piece.group && last?.id === unit) {
         // A group is one band: its pieces one after another.
@@ -1047,25 +1054,43 @@
 {#snippet sourceLinks()}
   <!-- A clip of a VOD's clip bar has its way back to that VOD (editBelow) in place of a link to it. -->
   {#each sources.filter((s) => !(bar?.kind === "vod" && s.vodId === bar.id)) as source (source.vodId)}
-    <button
-      class="source"
-      onclick={() => {
-        hoveredSource = null;
-        if (edit) edits.lit = { editId: edit.id, vodId: source.vodId };
-        onopenvod(source.vodId, source.first);
-      }}
-      onmouseenter={() => (hoveredSource = source.vodId)}
-      onmouseleave={() => hoveredSource === source.vodId && (hoveredSource = null)}
-      title="{source.count === 1
-        ? 'A piece comes'
-        : `${source.count} pieces come`} from “{source.title}”, lit up in the timeline · open it there"
-    >
-      <Icon name="play" size={12} />
-      <span class="name">{source.title}</span>
-      <span class="count muted">· {source.count} {source.count === 1 ? "piece" : "pieces"}</span>
-      <Icon name="external" size={11} />
-    </button>
+    {#if source.gone}
+      <!-- Not a button, as there's nothing to open: its pieces light up all the same. -->
+      <span
+        class="source gone"
+        role="note"
+        onmouseenter={() => (hoveredSource = source.vodId)}
+        onmouseleave={() => hoveredSource === source.vodId && (hoveredSource = null)}
+        title="VOD removed"
+      >
+        <Icon name="play" size={12} />
+        {@render sourceName(source)}
+      </span>
+    {:else}
+      <button
+        class="source"
+        onclick={() => {
+          hoveredSource = null;
+          if (edit) edits.lit = { editId: edit.id, vodId: source.vodId };
+          onopenvod(source.vodId, source.first);
+        }}
+        onmouseenter={() => (hoveredSource = source.vodId)}
+        onmouseleave={() => hoveredSource === source.vodId && (hoveredSource = null)}
+        title="{source.count === 1
+          ? 'A piece comes'
+          : `${source.count} pieces come`} from “{source.title}”, lit up in the timeline · open it there"
+      >
+        <Icon name="play" size={12} />
+        {@render sourceName(source)}
+        <Icon name="external" size={11} />
+      </button>
+    {/if}
   {/each}
+{/snippet}
+
+{#snippet sourceName(source: { title: string; count: number })}
+  <span class="name">{source.title}</span>
+  <span class="count muted">· {source.count} {source.count === 1 ? "piece" : "pieces"}</span>
 {/snippet}
 
 {#snippet editBelow()}
@@ -1302,8 +1327,20 @@
     flex: none;
   }
 
-  .source:hover {
+  .source:not(.gone):hover {
     border-style: solid;
+  }
+
+  /* One whose VOD isn't in the library: gray, with nothing to click. */
+  .source.gone {
+    border-color: var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    cursor: default;
+  }
+
+  .source.gone :global(svg) {
+    color: var(--muted);
   }
 
   /* Back to the clip bar a clip open here is on: a link back as the others

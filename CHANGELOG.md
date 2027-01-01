@@ -10,6 +10,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - The frame counter runs while stepping. It stood still until you let go of , or . held down.
   - Stepping goes on from the playhead. With a chapter or highlight clicked and played on from, , and . jumped back to it and moved it.
   - The piece you click is picked. On an edit's timeline, Ctrl+X (⌘X) still asked you to select something, and Delete could take the piece before it.
+  - Links to removed VODs turn gray. In an edit, clicking one closed the edit, and one VOD could have several.
   - No wrong picture as VODs open. On a slow computer, the very first frame could flash before the one where you left off.
   - Pause right after a jump holds. YouTube could lose it and play on.
   - Twitch starts once it fits. On a Mac, its player had to be told again after it had been too small to start.

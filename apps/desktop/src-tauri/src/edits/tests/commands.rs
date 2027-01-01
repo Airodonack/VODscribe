@@ -1000,7 +1000,8 @@ fn deleting_an_edit_is_not_undone() {
 }
 
 /// An edit open in the editor is of the type the page reads it as
-/// (src/lib/api.ts `EditView`), its pieces (`EditPiece`) in a group and not.
+/// (src/lib/api.ts `EditView`), its pieces (`EditPiece`) in a group and not,
+/// of a stretch kept and not.
 #[test]
 fn an_edit_and_its_pieces_are_answered_as_the_page_declares_them() {
     let grouped = EditPiece {
@@ -1011,10 +1012,11 @@ fn an_edit_and_its_pieces_are_answered_as_the_page_declares_them() {
         end: 20.0,
         title: "Clip at 0:10".into(),
         vod_title: "Stream".into(),
+        kept_from: Some(edits::KeptFrom { vod_id: 4, start: 30.0 }),
         hole: true,
         group: Some(edits::GroupOf { id: 3, title: "Intro".into() }),
     };
-    let alone = EditPiece { group: None, ..grouped.clone() };
+    let alone = EditPiece { group: None, kept_from: None, ..grouped.clone() };
     for edit in crate::tests::answers::edits() {
         let view = EditView { edit, pieces: vec![grouped.clone(), alone.clone()] };
         crate::testkit::api_ts::answers("get_edit", &view);

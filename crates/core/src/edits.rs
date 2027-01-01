@@ -216,6 +216,15 @@ pub struct PieceRow {
     pub origin: Option<Flicks>,
 }
 
+/// Where a stretch kept of a VOD removed with its video is from
+/// (`EditPiece::kept_from`): that VOD, which may be in the library again or
+/// not, and the second of it that the stretch starts at.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct KeptFrom {
+    pub vod_id: i64,
+    pub start: f64,
+}
+
 /// A piece of an edit, in seconds for the interface: `start`..`end` of VOD
 /// `vod_id`.
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -227,6 +236,8 @@ pub struct EditPiece {
     pub end: f64,
     pub title: String,
     pub vod_title: String,
+    /// If `vod_id` is a stretch kept (`Db::add_realized`), what it's of.
+    pub kept_from: Option<KeptFrom>,
     /// Its footage is gone for good (its file was deleted outside the app,
     /// say): it plays and renders as black and silence. Said by the app,
     /// which looks for the files (`footage::lost`).
@@ -1200,6 +1211,7 @@ impl Db {
             let Some(row) = self.piece_row(item.id)? else { continue };
             let vod_title =
                 self.conn.query_row("SELECT title FROM vods WHERE id = ?1", [row.vod_id], |r| r.get(0)).optional()?;
+            let kept_from = self.kept_from(row.vod_id)?;
             let end = self.piece_end(&row)?;
             out.push(EditPiece {
                 id: row.id,
@@ -1209,6 +1221,7 @@ impl Db {
                 end,
                 title: row.title,
                 vod_title: vod_title.unwrap_or_default(),
+                kept_from: kept_from.map(|(vod_id, start)| KeptFrom { vod_id, start: start.seconds() }),
                 hole: false,
                 group: top.get(&item.id).cloned(),
             });
