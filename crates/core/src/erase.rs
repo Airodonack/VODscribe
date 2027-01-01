@@ -1416,7 +1416,7 @@ fn set_aside_files(paths: &Paths) -> Vec<PathBuf> {
 // would give next: a name with that one, or one after it, isn't the app's.
 
 /// Whether `s` is an id as the app writes one ("7", not "07").
-fn is_id(s: &str, next: i64) -> bool {
+pub(crate) fn is_id(s: &str, next: i64) -> bool {
     s.parse::<i64>().is_ok_and(|id| (1..next).contains(&id) && id.to_string() == s)
 }
 

@@ -37,3 +37,4 @@ mod lost;
 mod making;
 mod marks;
 mod queue;
+mod shown;

@@ -455,18 +455,39 @@ pub fn cut(
 
 /// Deletes what clips being made when the app ended had written in `dir`, the
 /// clips folder: plain files named as theirs until they're whole (`cut`,
-/// `render::render`), for a clip below `next` (`Db::next_clip_id`). Only
-/// before any clip is made: one made again writes its own anew, and one made
-/// just for a drag, forgotten by then, never is.
+/// `render::render`), for a clip below `next` (`Db::next_clip_id`), and a copy
+/// of one's for a name in the folder of its names (`Paths::clip_names`), with
+/// that folder if it held no more. Only before any clip is made: one made
+/// again writes its own anew, and one made just for a drag, forgotten by then,
+/// never is.
 pub fn delete_left(dir: &Path, next: i64) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let named = entry.file_name().to_str().is_some_and(|name| crate::erase::being_made(name, next));
-        // (Not a link: `file_type` doesn't follow one.)
-        if named && entry.file_type().is_ok_and(|t| t.is_file()) {
-            let _ = fs::remove_file(entry.path());
+    // (Not a link: `file_type` doesn't follow one.)
+    let delete = |dir: &Path, left: &dyn Fn(&str) -> bool| {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let named = entry.file_name().to_str().is_some_and(left);
+            if named && entry.file_type().is_ok_and(|t| t.is_file()) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    };
+    delete(dir, &|name| crate::erase::being_made(name, next));
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let names = entry.file_name().to_str().is_some_and(|name| crate::erase::is_id(name, next));
+        if names && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            delete(&entry.path(), &being_copied);
+            // (Only an empty one goes.)
+            let _ = fs::remove_dir(entry.path());
         }
     }
+}
+
+/// Whether `name`, in the folder of a clip's names, is a copy of its file
+/// being written for one: `.<name>.part`, the name ending as a clip's file
+/// does (`extension`).
+fn being_copied(name: &str) -> bool {
+    let of = name.strip_prefix('.').and_then(|n| n.strip_suffix(".part"));
+    let ext = of.and_then(|n| n.rsplit_once('.')).map(|(_, ext)| ext.to_ascii_lowercase());
+    ext.is_some_and(|ext| ["mp4", "mov", "m4a", "wav"].contains(&ext.as_str()))
 }
 
 /// When the first picture and the first sound of a stretch come, in seconds
