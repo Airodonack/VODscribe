@@ -466,9 +466,15 @@ pub(crate) fn api(
         if status != 200 {
             bail!("{} answered {status} when asked for the chat.", host(url));
         }
-        return serde_json::from_str(&text).with_context(|| format!("unreadable chat from {}", host(url)));
+        return serde_json::from_str(&text).map_err(|_| unreadable(host(url)));
     }
     unreachable!()
+}
+
+/// What `site` answered isn't a page of chat (a web page in its place, or one without its list of messages): worth
+/// asking again, and never the chat's end, which is a page whose list is empty.
+fn unreadable(site: &str) -> anyhow::Error {
+    Transient(format!("{site} answered with something else when asked for the chat.")).into()
 }
 
 /// Who answers at `url`, as the user knows them: the site, not its server's name ("Twitch", for gql.twitch.tv).
@@ -617,9 +623,14 @@ fn in_their_seconds(mut sent: Vec<(f64, ChatMessage)>, start: f64, end: f64) -> 
 
 /// A history page (see `KickPage`).
 fn parse_kick_page(page: &Value) -> Result<KickPage> {
-    let data = page.get("data").context("unreadable chat from Kick")?;
+    // No messages may be written as null, as many servers write an empty list.
+    let messages = match page.pointer("/data/messages") {
+        Some(Value::Array(messages)) => messages.as_slice(),
+        Some(Value::Null) => &[],
+        _ => return Err(unreadable("Kick")),
+    };
     let mut out = Vec::new();
-    for m in data.get("messages").and_then(Value::as_array).into_iter().flatten() {
+    for m in messages {
         let s = |p: &str| m.pointer(p).and_then(Value::as_str);
         let (Some(id), Some(at), Some(content)) = (s("/id"), s("/created_at").and_then(parse_time), s("/content"))
         else {
@@ -642,7 +653,15 @@ fn parse_kick_page(page: &Value) -> Result<KickPage> {
         };
         out.push((at, id.to_string(), msg, subbed_at.filter(|_| kind == Kind::Sub)));
     }
-    let next = data.get("cursor").and_then(|c| c.as_str()?.parse().ok().or(c.as_i64()));
+    // Text today; a number would do. One that's neither isn't the history's end.
+    let next = match page.pointer("/data/cursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(none)) if none.is_empty() => None,
+        Some(c) => {
+            let cursor = c.as_str().and_then(|s| s.parse().ok()).or_else(|| c.as_i64());
+            Some(cursor.ok_or_else(|| unreadable("Kick"))?)
+        }
+    };
     Ok((out, next))
 }
 
@@ -898,12 +917,15 @@ fn parse_twitch_page(page: &Value, cheermotes: &Cheermotes) -> Result<(Vec<(Stri
     if let Some(err) = page.pointer("/errors/0/message").and_then(Value::as_str) {
         return Err(Transient(format!("Twitch wouldn't give the chat: {err}")).into());
     }
-    let video = page.pointer("/data/video").context("unreadable chat from Twitch")?;
+    let video = page.pointer("/data/video").ok_or_else(|| unreadable("Twitch"))?;
     if video.is_null() {
         bail!("Twitch says this VOD doesn't exist. It may have been deleted.");
     }
+    let edges = video.pointer("/comments/edges").and_then(Value::as_array).ok_or_else(|| unreadable("Twitch"))?;
+    let more = video.pointer("/comments/pageInfo/hasNextPage").and_then(Value::as_bool);
+    let more = more.ok_or_else(|| unreadable("Twitch"))?;
     let mut out = Vec::new();
-    for edge in video.pointer("/comments/edges").and_then(Value::as_array).into_iter().flatten() {
+    for edge in edges {
         let n = &edge["node"];
         let (Some(id), Some(time)) = (n["id"].as_str(), n["contentOffsetSeconds"].as_f64()) else { continue };
         let mut parts = Vec::new();
@@ -930,7 +952,6 @@ fn parse_twitch_page(page: &Value, cheermotes: &Cheermotes) -> Result<(Vec<(Stri
         (msg.kind, msg.amount) = twitch_event(&msg, cheermotes);
         out.push((id.to_string(), msg));
     }
-    let more = video.pointer("/comments/pageInfo/hasNextPage").and_then(Value::as_bool).unwrap_or(false);
     Ok((out, more))
 }
 

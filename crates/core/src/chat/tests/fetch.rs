@@ -1263,6 +1263,138 @@ fn a_slice_that_fails_stops_the_others_and_says_why() {
     assert_eq!(format!("{e:#}"), "Kick answered 500 when asked for the chat.");
 }
 
+/// An answer that isn't a page of the chat (a web page in its place, or one without its list of messages, a cursor or a
+/// word on whether there's more) is never the chat's end: it's asked again, five times in all, then the fetch says why
+/// and carries on from there once the site answers (chat.rs `unreadable`: "worth asking again, and never the chat's
+/// end, which is a page whose list is empty").
+#[test]
+fn an_answer_without_the_messages_is_asked_again_and_never_the_chats_end() {
+    let all: Vec<_> = (0..1000).map(|n| fake(n, 7)).collect();
+    let page = |comments: Value| Reply::json(&json!({ "data": { "video": { "comments": comments } } }));
+    let edge = json!({ "node": comments(&all[..1])[0] });
+    let odd = [
+        ("a web page", Reply::body("<html>Sign in to this network</html>")),
+        ("no comments", page(Value::Null)),
+        ("no list", page(json!({ "pageInfo": { "hasNextPage": true } }))),
+        ("no word of more", page(json!({ "edges": [edge] }))),
+    ];
+    for (what, odd) in odd {
+        let number = own_twitch_number();
+        let info = twitch_vod(&number, Some(143.0));
+        let (db, id) = library_of(&info);
+        let chat = TwitchChat::of(comments(&all)).ending_at(143.0);
+        let net = Net::new();
+        // From the page from 42 s on.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (counter, video) = (asked.clone(), number.clone());
+        net.replies(TWITCH_GQL, move |request| {
+            let asked_for = request.json()?["variables"].clone();
+            let ours = asked_for["id"] == video.as_str() && asked_for["offset"].as_f64()? >= 42.0;
+            ours.then(|| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                odd.clone()
+            })
+        });
+        net.twitch_comments(&number, &chat);
+        let e = fetched(&info, &db, id).expect_err(what);
+        drop(net);
+        assert_eq!(format!("{e:#}"), "Twitch answered with something else when asked for the chat.", "{what}");
+        assert_eq!(asked.load(Ordering::Relaxed), 5, "Twitch: {what}");
+        let net = Net::new();
+        net.twitch_comments(&number, &chat);
+        assert!(fetched(&info, &db, id).unwrap(), "{what}");
+        assert_eq!(kept(&db, id), every(&all), "Twitch, {what}: every message, once");
+    }
+
+    let all = spread(1000, 500.0);
+    let message = history(&all[..1])[0].clone();
+    for (what, odd) in [
+        ("a web page", Reply::body("<html>Sign in to this network</html>")),
+        ("no data", Reply::json(&json!({ "data": null }))),
+        ("no list", Reply::json(&json!({ "data": { "cursor": "1" } }))),
+        ("a list under another name", Reply::json(&json!({ "data": { "items": [message], "cursor": "1" } }))),
+        ("a cursor that's no number", Reply::json(&json!({ "data": { "messages": [message], "cursor": "next" } }))),
+    ] {
+        let (vod, history) = kick_of_own(500.0, &all);
+        let info = kick_vod(&vod, 500.0);
+        let (db, id) = library_of(&info);
+        let net = Net::new();
+        // From the fifth page on.
+        let asked = AtomicUsize::new(0);
+        let odd_ones = Arc::new(AtomicUsize::new(0));
+        let counter = odd_ones.clone();
+        net.replies(&history, move |_| {
+            (asked.fetch_add(1, Ordering::Relaxed) >= 4).then(|| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                odd.clone()
+            })
+        });
+        net.kick_vod(&vod);
+        let e = fetched(&info, &db, id).expect_err(what);
+        drop(net);
+        assert_eq!(format!("{e:#}"), "Kick answered with something else when asked for the chat.", "{what}");
+        assert_eq!(odd_ones.load(Ordering::Relaxed), 5, "Kick: {what}");
+        let net = Net::new();
+        net.kick_vod(&vod);
+        assert!(fetched(&info, &db, id).unwrap(), "{what}");
+        assert_eq!(kept(&db, id), every(&all), "Kick, {what}: every message, once");
+    }
+}
+
+/// A page with an empty list is the chat's end, its list written as null too, and its cursor as no text (chat.rs
+/// `parse_kick_page`: "No messages may be written as null").
+#[test]
+fn a_page_with_an_empty_list_is_the_chats_end() {
+    let all = spread(50, 500.0);
+    for (what, end) in [
+        ("an empty list", json!({ "messages": [], "cursor": null })),
+        ("null", json!({ "messages": null, "cursor": "" })),
+        ("no cursor", json!({ "messages": [] })),
+    ] {
+        let (vod, history) = kick_of_own(500.0, &all);
+        let info = kick_vod(&vod, 500.0);
+        let (db, id) = library_of(&info);
+        let net = Net::new();
+        let before_all = cursor_at(&all[0].1);
+        net.replies(&history, move |request| {
+            let cursor: i64 = request.url.split_once("cursor=")?.1.parse().ok()?;
+            (cursor <= before_all).then(|| Reply::json(&json!({ "data": end })))
+        });
+        net.kick_vod(&vod);
+        assert!(fetched(&info, &db, id).unwrap(), "{what}");
+        assert_eq!(kept(&db, id), every(&all), "{what}");
+    }
+}
+
+/// A cursor Kick writes as a number is followed as one in text is (chat.rs `parse_kick_page`: "Text today; a number
+/// would do").
+#[test]
+fn a_kick_cursor_written_as_a_number_is_followed() {
+    let all = spread(100, 500.0);
+    let (vod, history) = kick_of_own(500.0, &all);
+    let info = kick_vod(&vod, 500.0);
+    let (db, id) = library_of(&info);
+    let net = Net::new();
+    let mut newest_first: Vec<_> = all.iter().map(|(_, m)| cursor_at(m)).zip(self::history(&all)).collect();
+    newest_first.reverse();
+    net.replies(&history, move |request| {
+        let cursor: i64 = request.url.split_once("cursor=")?.1.parse().ok()?;
+        let page: Vec<_> = newest_first.iter().filter(|(at, _)| *at < cursor).take(25).collect();
+        let messages: Vec<Value> = page
+            .iter()
+            .map(|(_, m)| {
+                let mut m = m.clone();
+                m.as_object_mut().unwrap().remove("sent");
+                m
+            })
+            .collect();
+        Some(Reply::json(&json!({ "data": { "messages": messages, "cursor": page.last().map(|(at, _)| *at) } })))
+    });
+    net.kick_vod(&vod);
+    assert!(fetched(&info, &db, id).unwrap());
+    assert_eq!(kept(&db, id), every(&all));
+}
+
 /// A page the site refuses for good is asked for once, and the fetch says why (chat.rs `Transient`: "An error worth
 /// asking again for: the site out of sorts for a moment"; `api`).
 #[test]
