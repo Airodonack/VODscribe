@@ -6,7 +6,7 @@
 //! what its API can't tell: what's left of a player once it's closed, and how
 //! far the preview decoder has read.
 
-use vodscribe_core::testkit::{Ffmpeg, Gate, Media, TempDir, eventually};
+use vodscribe_core::testkit::{Ffmpeg, Gate, Media, TempDir, eventually, media};
 
 use super::*;
 
@@ -175,4 +175,143 @@ fn a_preview_decoder_is_done_at_the_files_end() {
     decoder.until = 4.4;
     eventually("it's done", || !decoder.fill());
     assert_eq!(decoder.frames.len(), 3, "the last three frames, all held");
+}
+
+/// A player on a fake file of four seconds, for its previews: frame N shows
+/// at N / 30 s.
+struct Previewed {
+    player: Player,
+    ffmpeg: Ffmpeg,
+    /// How many times ffmpeg had run by the first preview.
+    before: usize,
+    _dir: TempDir,
+}
+
+impl Previewed {
+    /// The file `size` large, played as `length` seconds, previewed at frame `n`.
+    fn at(n: u32, size: (u32, u32), length: f64) -> Previewed {
+        let dir = TempDir::new("previewed");
+        let ffmpeg = Ffmpeg::at(dir.join("bin/ffmpeg"));
+        let mut source = Media::video(4.0);
+        let video = source.video.as_mut().unwrap();
+        (video.width, video.height) = size;
+        let file = dir.join("a.mp4");
+        source.write(&file);
+        let player = Player::open(ffmpeg.path(), Timeline::file(&file, length)).unwrap();
+        eventually("the first frame shows", || player.shown().is_some());
+        let mut previewed = Previewed { player, ffmpeg, before: 0, _dir: dir };
+        previewed.shows(n);
+        previewed.before = previewed.ffmpeg.runs().len();
+        previewed
+    }
+
+    /// Previews frame `n`: it's that one, exactly.
+    fn shows(&self, n: u32) {
+        let preview = self.player.preview(n as f64 / 30.0).unwrap_or_else(|| panic!("no frame {n}"));
+        let f = &preview.frame;
+        assert_eq!(media::frame_number(&f.yuv, f.width, f.height, 0), Some(n as u64));
+        assert!(preview.exact, "frame {n}");
+    }
+
+    /// The preview decoder has read as far as frame `n`.
+    fn read_to(&self, n: u32) -> bool {
+        let slot = self.player.inner.preview.lock().unwrap();
+        slot.as_ref().and_then(|d| d.frames.back()).is_some_and(|f| f.pts > n as f64 / 30.0 - 1e-6)
+    }
+
+    /// How many decoders were started since the first preview's.
+    fn started(&self) -> usize {
+        self.ffmpeg.runs().len() - self.before
+    }
+}
+
+const HD: (u32, u32) = (1920, 1080);
+const UHD: (u32, u32) = (3840, 2160);
+
+/// The preview decoder follows the pointer: with all the frames it may
+/// hold, it lets the oldest go to read on past the one last looked at, and
+/// keeps some before that one (clock.rs `Decoder::fill`: "the pointer
+/// moving on finds its next frames read, and moving back a little, those
+/// before"). In 4K, where eight frames are all it may hold.
+#[test]
+fn a_full_preview_decoder_reads_on_as_the_pointer_moves_on() {
+    let previewed = Previewed::at(30, UHD, 4.0);
+    eventually("it holds all it may", || previewed.read_to(37));
+    previewed.shows(36);
+    eventually("it reads on past the frame looked at", || previewed.read_to(39));
+    previewed.shows(39);
+    previewed.shows(37);
+    assert_eq!(previewed.started(), 0, "all from the one decoder");
+    let held = previewed.player.inner.preview.lock().unwrap().as_ref().map_or(0, |d| d.bytes);
+    assert!(held <= HOLD_BYTES, "{held} bytes held");
+}
+
+/// A frame a little past those read is waited for on the decoder there
+/// (clock.rs `PREVIEW_NEAR`: "past them, it's read on to"); one far past
+/// them is started at.
+#[test]
+fn a_frame_just_past_those_read_comes_from_the_same_decoder() {
+    let previewed = Previewed::at(30, UHD, 4.0);
+    eventually("it holds all it may", || previewed.read_to(37));
+    previewed.shows(45);
+    assert_eq!(previewed.started(), 0, "read on to");
+    previewed.shows(100);
+    assert_eq!(previewed.started(), 1, "started there");
+}
+
+/// The pointer moving back a frame at a time starts a decoder only every so
+/// many frames (clock.rs `Decoder::start_before`: "Those frames are held for
+/// the next previews, each of which would else start a decoder of its own"):
+/// every fifth in 4K, every sixteenth in 1080p.
+#[test]
+fn moving_back_a_frame_at_a_time_starts_few_decoders() {
+    for (size, most) in [(UHD, 6), (HD, 2)] {
+        let previewed = Previewed::at(60, size, 4.0);
+        for n in (30..60).rev() {
+            previewed.shows(n);
+        }
+        let started = previewed.started();
+        assert!(started <= most, "{started} decoders for thirty frames back at {size:?}");
+    }
+}
+
+/// Before a stretch's first frame there's nothing to hold: moving back to
+/// the start ends on it (clock.rs `Decoder::start_before`: "not from before
+/// the stretch").
+#[test]
+fn moving_back_reaches_the_files_first_frame() {
+    let previewed = Previewed::at(3, HD, 4.0);
+    for n in (0..3).rev() {
+        previewed.shows(n);
+    }
+    assert_eq!(previewed.started(), 1);
+}
+
+/// Swinging back and forth over more than it keeps behind the pointer, the
+/// preview decoder is started over at most once a swing.
+#[test]
+fn swinging_back_and_forth_starts_at_most_a_decoder_a_swing() {
+    for (size, wide) in [(HD, 20), (HD, 30), (UHD, 8)] {
+        let previewed = Previewed::at(60, size, 4.0);
+        for _ in 0..5 {
+            for n in (61..=60 + wide).chain((60..60 + wide).rev()) {
+                previewed.shows(n);
+            }
+        }
+        let started = previewed.started();
+        assert!(started <= 5, "{started} decoders for five swings of {wide} frames at {size:?}");
+    }
+}
+
+/// Where the picture ends before the timeline does (a longer sound), there's
+/// no frame, and asking for one starts nothing: the decoder there has read
+/// to the end, and still gives the last frame (clock.rs `Decoder::read_to`:
+/// "None if the file ends before it").
+#[test]
+fn past_the_pictures_end_no_decoder_is_started() {
+    let previewed = Previewed::at(118, HD, 5.0);
+    assert!(previewed.player.preview(122.0 / 30.0).is_none());
+    assert!(previewed.player.preview(124.0 / 30.0).is_none());
+    previewed.shows(119);
+    assert_eq!(previewed.started(), 0);
 }

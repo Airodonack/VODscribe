@@ -11,11 +11,11 @@
 //! the file's rate there, so a step is exactly one frame.
 //!
 //! Besides the decoder playing, a second one previews: the exact frame at a
-//! time the timeline's pointer rests on (`Player::preview`), and half a
-//! second on from it. A seek to a moment it holds (play where the pointer
-//! was) takes that decoder over rather than starting another (`adopt`):
-//! the picture is there at once. The one that was playing becomes the
-//! preview decoder, with the frames it holds.
+//! time the timeline's pointer rests on or moves slowly over
+//! (`Player::preview`), and half a second on from it. A seek to a moment it
+//! holds (play where the pointer was) takes that decoder over rather than
+//! starting another (`adopt`): the picture is there at once. The one that
+//! was playing becomes the preview decoder, with the frames it holds.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -126,8 +126,12 @@ impl State {
 
 /// How far past the frame previewed the preview decoder reads on, in seconds.
 const PREVIEW_AHEAD: f64 = 0.5;
-/// The most a decoder holds of frames read, in bytes: half a second of
-/// 1080p and more, fewer frames of larger video.
+/// How far from the frames the preview decoder holds, in seconds, a frame
+/// asked for counts as the pointer moving on from them: past them, it's read
+/// on to; before them, the new decoder starts further back.
+const PREVIEW_NEAR: f64 = 1.0;
+/// The most a decoder holds of frames read, in bytes: a second of 1080p at
+/// 30 fps, fewer frames of larger video.
 const HOLD_BYTES: usize = 96 << 20;
 /// How much of what it's shown the playing decoder keeps, in seconds: what
 /// it held when it's taken over plays, so it needn't keep more, and the
@@ -141,7 +145,8 @@ struct Decoder {
     picture: Picture,
     stream: Stream<Arc<Frame>>,
     /// Frames read, in order: those before `next` given out already (kept
-    /// to preview from), the rest still to come.
+    /// to preview from), the rest still to come. Previewing, `next` is the
+    /// one last looked at.
     frames: VecDeque<Arc<Frame>>,
     next: usize,
     /// Bytes of `frames`.
@@ -209,12 +214,63 @@ impl Decoder {
         }
     }
 
+    /// Decoding `stretch`'s file from before `file_time`, for the pointer
+    /// moving back: half of what it may hold, at most half a second, and not
+    /// from before the stretch. Those frames are held for the next previews,
+    /// each of which would else start a decoder of its own.
+    fn start_before(ffmpeg: &Path, stretch: &Stretch, picture: Picture, file_time: f64) -> Option<Decoder> {
+        let (width, height) = decode::within(picture.width, picture.height, decode::MAX_SIDE);
+        let (cw, ch) = decode::chroma(width, height);
+        let size = width as usize * height as usize + 2 * cw as usize * ch as usize;
+        let room = (HOLD_BYTES / size.max(1) / 2) as f64;
+        let before = ((file_time - stretch.from) * picture.fps + 1e-6).floor();
+        let frames = room.min((PREVIEW_AHEAD * picture.fps).floor()).min(before).max(0.0);
+        Decoder::start(ffmpeg, stretch, picture, file_time - frames / picture.fps)
+    }
+
+    /// How far `file_time` is from the frames held, in seconds: past the
+    /// last, or (negative) before the first. None if this doesn't decode
+    /// `stretch` at `picture`'s rate and size, or holds none.
+    fn away(&self, stretch: &Stretch, picture: Picture, file_time: f64) -> Option<f64> {
+        if self.stretch != *stretch || self.picture != picture {
+            return None;
+        }
+        let (first, last) = (self.frames.front()?.pts, self.frames.back()?.pts);
+        Some((file_time - last).max(0.0) + (file_time - first).min(0.0))
+    }
+
+    /// Reads on to the frame at `file_time`, waiting for ffmpeg as long as
+    /// it's `wanted`, and which of those held it is; None if the file ends
+    /// before it. Those before it make way for it where there's no room.
+    fn read_to(&mut self, file_time: f64, wanted: impl Fn() -> bool) -> Option<usize> {
+        let half = 0.5 / self.picture.fps;
+        while self.frames.back().is_none_or(|f| f.pts < file_time - half) {
+            let frame = self.stream.recv_while(&wanted)?;
+            self.next = self.frames.len();
+            self.hold(frame);
+        }
+        Some(self.frames.len() - 1)
+    }
+
+    /// Gives the frame held at `at` for a preview, and is to read on from
+    /// there.
+    fn look(&mut self, at: usize) -> Arc<Frame> {
+        let frame = self.frames[at].clone();
+        self.next = at;
+        self.until = self.until.max(frame.pts + PREVIEW_AHEAD);
+        frame
+    }
+
     /// Reads on what ffmpeg has decoded, up to `until` (within
-    /// `HOLD_BYTES`); whether it's to read more when there's more.
+    /// `HOLD_BYTES`); whether it's to read more when there's more. With no
+    /// room for another, the frames furthest behind `next` make way (`hold`)
+    /// while more are held before it than from it on: the pointer moving on
+    /// finds its next frames read, and moving back a little, those before.
     fn fill(&mut self) -> bool {
         loop {
             let reached = self.frames.back().is_some_and(|f| f.pts >= self.until - 1e-6);
-            if reached || self.bytes >= HOLD_BYTES {
+            let full = self.bytes + self.frames.back().map_or(0, |f| f.yuv.len()) > HOLD_BYTES;
+            if reached || (full && self.next <= self.frames.len() / 2) {
                 return false;
             }
             match self.stream.try_recv() {
@@ -852,8 +908,9 @@ pub struct Previewer {
 
 impl Previewer {
     /// The frame a seek to `time` would show, without seeking: from the
-    /// preview decoder if it holds it, else from a new one started there
-    /// (which then reads on half a second, for the next times asked, and for
+    /// preview decoder if it holds it or is about to read it, else from a new
+    /// one started there, or a little before where the pointer is moving back
+    /// (it then reads on half a second, for the next times asked, and for
     /// play from one of them to take over). None where nothing plays at
     /// `time`, ffmpeg gives nothing, or the player is closed.
     pub fn preview(&self, time: f64) -> Option<Preview> {
@@ -872,24 +929,38 @@ impl Previewer {
         if let Some(decoder) = slot.as_mut()
             && let Some(at) = decoder.holds(&stretch, picture, file_time)
         {
-            let frame = decoder.frames[at].clone();
-            decoder.until = decoder.until.max(frame.pts + PREVIEW_AHEAD);
+            let frame = decoder.look(at);
             self.inner.preview_wake.notify_all();
             return Some(Preview { time: stretch.time(frame.pts), frame, exact: true });
         }
-        // The one there stops before another starts. The new one's start
-        // and first frame take as long as ffmpeg takes (a long GOP's worth
-        // of decoding), so they're done without the slot held: closing the
-        // player takes it, and closes on the app's main thread.
-        let old = slot.take();
+        // Reading on, or a new one's start and first frames, takes as long as
+        // ffmpeg takes (a long GOP's worth of decoding), so it's done without
+        // the slot held: closing the player takes it, and closes on the app's
+        // main thread.
+        let there = slot.take();
         drop(slot);
-        drop(old);
-        let mut decoder = Decoder::start(&self.inner.ffmpeg, &stretch, picture, file_time)?;
-        decoder.kept = f64::INFINITY;
-        let frame = decoder.stream.recv_while(|| !self.inner.quit.load(Ordering::Acquire))?;
-        decoder.hold(frame.clone());
-        decoder.until = frame.pts + PREVIEW_AHEAD;
-        let exact = (frame.pts - file_time).abs() < 0.5 / picture.fps;
+        let away = there.as_ref().and_then(|d| d.away(&stretch, picture, file_time));
+        let mut decoder = match (there, away) {
+            (Some(there), Some(away)) if away > 0.0 && away <= PREVIEW_NEAR => there,
+            (there, away) => {
+                // The one there stops before another starts.
+                drop(there);
+                let back = away.is_some_and(|away| (-PREVIEW_NEAR..0.0).contains(&away));
+                let start = if back { Decoder::start_before } else { Decoder::start };
+                let mut decoder = start(&self.inner.ffmpeg, &stretch, picture, file_time)?;
+                decoder.kept = f64::INFINITY;
+                decoder
+            }
+        };
+        let wanted = || !self.inner.quit.load(Ordering::Acquire);
+        let preview = decoder.read_to(file_time, wanted).map(|at| {
+            let frame = decoder.look(at);
+            let exact = (frame.pts - file_time).abs() < 0.5 / picture.fps;
+            Preview { time: stretch.time(frame.pts), frame, exact }
+        });
+        if decoder.frames.is_empty() {
+            return None;
+        }
         let mut slot = self.inner.preview.lock().unwrap();
         // Closed meanwhile: its thread no longer clears the slot, so this
         // one stops here. Else it takes the place of one the player's thread
@@ -899,7 +970,7 @@ impl Previewer {
         self.inner.preview_wake.notify_all();
         drop(slot);
         drop(gone);
-        Some(Preview { time: stretch.time(frame.pts), frame, exact })
+        preview
     }
 }
 
