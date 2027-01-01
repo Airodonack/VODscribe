@@ -289,6 +289,32 @@ test("a key that moves a library row is named when given to anything else", () =
   }
 });
 
+/** ClipStrip.svelte: "its rename key (F2 unless changed) on its name renames it". */
+test("the key that renames a clip is F2, named when given to anything live beside the clip bar", () => {
+  for (const os of OSES) {
+    assert.ok(isOn(os)(press("F2"), "clip.rename"), os);
+    assert.ok(!isOn(os, { "clip.rename": ["r"] })(press("F2"), "clip.rename"), os);
+    for (const id of /** @type {ActionId[]} */ (["undo", "play.toggle", "edit.render", "mark.remove"]))
+      assert.deepEqual(
+        conflicts(buildMap(os, {}), "F2", id, os).map((a) => a.id),
+        ["clip.rename"],
+        `${os}: ${id}`,
+      );
+  }
+});
+
+/** keymap.ts `apart`: "Renaming a clip needs the focus on its name ... and a library row's moves need the focus on the row: one key can do each in its place." */
+test("a clip's rename shares a key with a mark's rename or a row's moves unasked", () => {
+  const map = buildMap("linux", {});
+  /** @param {string} binding @param {ActionId} id */
+  const ids = (binding, id) => conflicts(map, binding, id, "linux").map((a) => a.id);
+  for (const id of /** @type {ActionId[]} */ (["mark.rename", "library.rowUp", "library.rowDown"]))
+    assert.deepEqual(ids("F2", id), [], id);
+  for (const key of ["Enter", "Alt+ArrowUp", "Alt+ArrowDown"]) assert.deepEqual(ids(key, "clip.rename"), [], key);
+  // The mark's rename and a row's moves can meet: the row keeps the focus while a mark is selected.
+  assert.deepEqual(ids("Enter", "library.rowUp"), ["mark.rename"]);
+});
+
 // What the handlers did before the action table, transcribed from them
 // (Player.svelte, EditView.svelte and App.svelte `onKey`/`onWindowKey`,
 // cuts.svelte.ts `markKey`, playerKeys.ts `transportKey` and `stepOf`), as

@@ -20,7 +20,9 @@
 //
 // Not in the table, the same everywhere: Escape (cancels, deselects, leaves
 // full screen, closes), Enter and the other keys in a text field, Tab,
-// the plain arrows on a row of a list, and the mouse (Alt+drag a clip out, the mouse's back and forward buttons).
+// the plain arrows on a row of a list, Enter on a clip's name (opens it
+// picked, else renames it), and the mouse (Alt+drag a clip out, the
+// mouse's back and forward buttons).
 // They're how a user gets out of any state, or the system's own.
 //
 // The defaults are the keys the app has always meant, one binding for each,
@@ -31,9 +33,9 @@
 // keymap.test.mjs walks every old press and lists each such one. So does
 // "<" or ">" pressed without Shift (a key of its own on European keyboards),
 // which used to move a selected mark a frame. Nor does Alt+Shift+↑ (or Alt+↑
-// with any other modifier) move a library row any more. (WebKitGTK doesn't say
-// Super is held, so on Linux a press with it, where the desktop lets it
-// through, is still the bare key.)
+// with any other modifier) move a library row any more, nor F2 with a
+// modifier rename a clip. (WebKitGTK doesn't say Super is held, so on Linux a
+// press with it, where the desktop lets it through, is still the bare key.)
 //
 // Shift with , and . is written as US keyboards give it, "Shift+<" and
 // "Shift+>", which is what a press there records. Other layouts give
@@ -275,6 +277,9 @@ export const ACTIONS = [
     legend: "cutting",
     defaults: all("c"),
   },
+  // On the clip bar's pill clicked last: its name has the focus. Enter opens
+  // it instead, as a double-click does.
+  { id: "clip.rename", label: "Rename the clip you clicked", scope: "player", defaults: all("F2") },
   { id: "clips.remove", label: "Remove the selected clips", scope: "player", defaults: all("Delete", "Backspace") },
   // Ctrl+C and Ctrl+V as everywhere (C alone clips): a copy of the selection
   // or what's picked, pasted where the pointer is (copyPaste.ts).
@@ -465,6 +470,17 @@ function together(a: Scope, b: Scope): boolean {
 }
 
 /**
+ * Whether actions `a` and `b` can never both answer a key, though their scopes
+ * are live together. Renaming a clip needs the focus on its name, which takes
+ * the press from the selected mark's rename, and a library row's moves need
+ * the focus on the row: one key can do each in its place.
+ */
+function apart(a: Action, b: Action): boolean {
+  const beside = (x: Action) => x.id === "mark.rename" || x.scope === "library";
+  return (a.id === "clip.rename" && beside(b)) || (b.id === "clip.rename" && beside(a));
+}
+
+/**
  * The actions other than `id` that `binding` would be taken from: those live
  * at the same time with the binding in `map`. Keys two actions have by
  * default are shared on purpose (Delete removes the selected mark, or else
@@ -482,6 +498,7 @@ export function conflicts(map: Map<ActionId, readonly string[]>, binding: string
     (other) =>
       other.id !== id &&
       together(mine.scope, other.scope) &&
+      !apart(mine, other) &&
       !!map.get(other.id)?.includes(b) &&
       !(byDefault(mine) && byDefault(other)),
   );

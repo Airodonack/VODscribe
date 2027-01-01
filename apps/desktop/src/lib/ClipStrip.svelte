@@ -2,9 +2,9 @@
   // The clip bar: the open VOD's clips as pills under the player. Clicking one
   // picks it, as in a file manager; its play button plays the VOD from the
   // clip's start; double-clicking it (or Enter on its name, picked) opens it
-  // in the editor; F2 on its name renames it. Once its file is made, it drags
-  // out of the window (into a video editor or a folder: that saves a copy),
-  // or onto an edit in the library's list (or on "Make new edit" there). Each
+  // in the editor; its rename key (F2 unless changed) on its name renames it.
+  // Once its file is made, it drags out of the window (into a video editor or
+  // a folder: that saves a copy), or onto an edit in the library's list (or on "Make new edit" there). Each
   // edit using this VOD is a link here too; on an edit's bar, the links are
   // the VODs its pieces come from (`links`).
   // The wheel scrolls the bar sideways, and so does a drag with the middle
@@ -41,7 +41,7 @@
   import Spinner from "./Spinner.svelte";
   import { edits } from "./edits.svelte";
   import { ffmpeg } from "./ffmpeg.svelte";
-  import { keyHint } from "./keys.svelte";
+  import { is, keyHint, labelOf } from "./keys.svelte";
   import { carryChosen, carrySnippets, chosenPuts } from "./bulk";
   import AddToEdit from "./AddToEdit.svelte";
   import { forPlayer } from "./playerKeys";
@@ -389,15 +389,18 @@
         />
       {:else}
         <!-- Clicked, it has the keys: Enter opens the clip in the editor once
-             it's picked (as a click picks it), else renames it, as F2 does.
-             While an edge is dragged it says where that is, and keeps them. -->
+             it's picked (as a click picks it), else renames it, as the
+             rename key does. While an edge is dragged it says where that is,
+             and keeps them. -->
         <span
           class="name"
           role="button"
           tabindex="0"
-          title="Double-click to open it in the editor · F2 renames it"
+          title="Double-click to open it in the editor{labelOf('clip.rename')
+            ? ` · ${labelOf('clip.rename')} renames it`
+            : ''}"
           onkeydown={(e) => {
-            if (e.key !== "Enter" && e.key !== "F2") return;
+            if (e.key !== "Enter" && !is(e, "clip.rename")) return;
             // Held down, it's one press: the one that ended a rename, too.
             if (!e.repeat) {
               if (e.key === "Enter" && picked) edits.openEdit(clip.id);

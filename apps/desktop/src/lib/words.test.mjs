@@ -39,11 +39,11 @@ test("an edit without captions isn't said to need transcribing", async () => {
   assert.ok(titles.includes("This edit has no captions"), titles.join(", "));
 });
 
-// Settings › Controls: on a clip bar F2 renames and Enter opens the clip in the editor (clipKeys, keys.svelte.ts); the
+// Settings › Controls: on a clip bar Enter opens a picked clip in the editor, or renames one that isn't; the
 // legend had Enter rename it, and an Alt-drag on the Clip button, which any drag of it does.
 test("the legend of what's always the same says what Enter does to a clip", async () => {
   const { text } = await textOf(at("Controls"), {});
-  assert.match(text, /F2 renames a clip, and Enter opens a picked one in the editor/);
+  assert.match(text, /Enter opens a picked clip in the editor, or renames one that isn't/);
   assert.doesNotMatch(text, /Enter or F2 renames/);
 });
 
