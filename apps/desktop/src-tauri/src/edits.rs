@@ -436,6 +436,50 @@ fn changing_moved(
     view(app, &db, edit_id)
 }
 
+/// `changing`, for what takes things out of edit `edit_id`. Where that's a
+/// clip of a clip bar and nothing of it is left to play, the clip itself is
+/// deleted, as Delete on its bar does (`clips::delete_clip`): one change, in
+/// that bar's history. There's no edit to give then (None).
+fn taking_out(
+    app: &AppHandle,
+    db: &Db,
+    edit_id: i64,
+    label: &'static str,
+    take: impl FnOnce(&Db) -> Result<()>,
+) -> CmdResult<Option<EditView>> {
+    let Some(clip) = db.clip(edit_id).map_err(err)?.filter(|c| c.bar.is_some()) else {
+        history::change(app, db, Doc::Edit(edit_id), label, take).map_err(err)?;
+        return view(app, db, edit_id).map(Some);
+    };
+    // What's needed of it to delete it, read while it's whole: with no piece
+    // left the library doesn't list it (`Db::clip`).
+    let (own, bar) = (Doc::Edit(edit_id), crate::clips::bar_doc(&clip));
+    let own_before = history::snapshot(db, own).ok().flatten();
+    let bar_before = history::snapshot(db, bar).ok().flatten();
+    let handed_out = db.clip_handed_out(edit_id).map_err(err)?;
+    let file = crate::clips::file_to_let_go(db, edit_id, clip.file_path).map_err(err)?;
+    let deleted = db
+        .atomically(|db| {
+            take(db)?;
+            let emptied = edits::played(&db.edit_pieces(edit_id)?).next().is_none();
+            if emptied {
+                db.delete_clip(edit_id)?;
+            }
+            Ok(emptied)
+        })
+        .map_err(err)?;
+    if !deleted {
+        history::record(app, db, own, label, own_before);
+        return view(app, db, edit_id).map(Some);
+    }
+    // Out of the queue, or its making stopped, and its files gone, once it's
+    // out of the library (as `clips::delete_clips`).
+    app.state::<AppState>().clips.cancel(edit_id);
+    history::record(app, db, bar, "Clip deleted", bar_before);
+    crate::clips::after_delete(app, edit_id, file, handed_out);
+    Ok(None)
+}
+
 /// The edit piece `id` is in.
 fn edit_of(app: &AppHandle, id: i64) -> CmdResult<i64> {
     let state = app.state::<AppState>();
@@ -513,10 +557,13 @@ pub(crate) async fn edit_lines(app: AppHandle, id: i64) -> CmdResult<Vec<crate::
 
 /// Takes `from`..`to` (seconds of its timeline) out of edit `id`: the
 /// pieces it reaches split at its ends and what's between goes, its cuts
-/// there made a real split, as one change.
+/// there made a real split, as one change. All of a clip of a clip bar taken
+/// out deletes it (`taking_out`).
 #[tauri::command]
-pub(crate) async fn remove_stretch(app: AppHandle, id: i64, from: f64, to: f64) -> CmdResult<EditView> {
-    changing(&app, id, "Stretch removed", |db| db.remove_edit_stretch(id, from, to))
+pub(crate) async fn remove_stretch(app: AppHandle, id: i64, from: f64, to: f64) -> CmdResult<Option<EditView>> {
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    taking_out(&app, &db, id, "Stretch removed", |db| db.remove_edit_stretch(id, from, to))
 }
 
 /// Renames edit `id`, or the clip of a clip bar that's open in the editor.
@@ -717,10 +764,14 @@ pub(crate) async fn split_piece(app: AppHandle, id: i64, at: f64) -> CmdResult<E
     })
 }
 
+/// Takes piece (or group) `id` out of its edit; the last one of a clip of a
+/// clip bar deletes the clip (`taking_out`).
 #[tauri::command]
-pub(crate) async fn remove_piece(app: AppHandle, id: i64) -> CmdResult<EditView> {
+pub(crate) async fn remove_piece(app: AppHandle, id: i64) -> CmdResult<Option<EditView>> {
     let edit = edit_of(&app, id)?;
-    changing(&app, edit, "Piece removed", |db| db.remove_piece(id))
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    taking_out(&app, &db, edit, "Piece removed", |db| db.remove_piece(id))
 }
 
 /// Takes several things out of edit `id` at once (selected on its timeline
@@ -729,6 +780,7 @@ pub(crate) async fn remove_piece(app: AppHandle, id: i64) -> CmdResult<EditView>
 /// `remove_piece`), `Db::remove_from_edit`, then the clips `clips` of its
 /// clip bar (as `delete_clip`). With `cut` (Ctrl+X, copied just before),
 /// those clips are held for the cut's pastes as `clips::cut_clips` holds them.
+/// All of a clip of a clip bar taken out deletes it (`taking_out`).
 #[tauri::command]
 pub(crate) async fn remove_from_edit(
     app: AppHandle,
@@ -737,7 +789,7 @@ pub(crate) async fn remove_from_edit(
     stretches: Vec<(f64, f64)>,
     clips: Vec<i64>,
     cut: Option<bool>,
-) -> CmdResult<EditView> {
+) -> CmdResult<Option<EditView>> {
     let cut = cut.unwrap_or(false);
     let label = match (pieces.len() + stretches.len(), clips.len()) {
         (0, 1) if cut => crate::clips::CUT.0,
@@ -752,7 +804,7 @@ pub(crate) async fn remove_from_edit(
     let (mut gone, mut held) = (Vec::new(), Vec::new());
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
-    let change = |db: &Db| {
+    let given = taking_out(&app, &db, id, label, |db| {
         db.remove_from_edit(id, &stretches, &pieces)?;
         for clip in clips {
             // Only a clip of this edit's own clip bar.
@@ -767,8 +819,7 @@ pub(crate) async fn remove_from_edit(
             }
         }
         anyhow::Ok(())
-    };
-    history::change(&app, &db, Doc::Edit(id), label, change).map_err(err)?;
+    })?;
     // Once it's all made, as one part refused takes the others back. Held with
     // the library's lock still taken, as `clips::cut_clips` holds them: an
     // undo or a copy in between would find them hidden and not held.
@@ -777,7 +828,7 @@ pub(crate) async fn remove_from_edit(
         crate::clips::emit(&app, &db, clip);
     }
     crate::clips::let_go(&app, gone);
-    view(&app, &db, id)
+    Ok(given)
 }
 
 /// Renders edit `id` (after any being rendered); shown as rendering from

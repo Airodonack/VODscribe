@@ -916,6 +916,8 @@
     if (playing?.vodId === vodId) playing.at = { time, play: false };
     else playing = { vodId, at: { time, play: false } };
   }
+  // A clip deleted by taking all of it out in the editor: its VOD, with the clip bar it was on.
+  edits.openVod = (vodId, time) => openVodAt(vodId, time);
   // The website has no library of the visitor's own: its links to other streams go to their sites.
   $effect(() => {
     povLibrary.vods = DEMO ? [] : vods;

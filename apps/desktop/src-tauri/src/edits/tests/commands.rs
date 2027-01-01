@@ -879,6 +879,81 @@ fn stretches_picked_together_are_each_taken_out_where_they_were_picked() {
     assert_eq!(plays_now(&app, edit), [(vod, 0.0, 5.0), (vod, 10.0, 20.0), (vod, 25.0, 30.0)]);
 }
 
+/// All of a clip-bar clip taken out in the editor deletes the clip, as
+/// Delete does: off its bar with its file, the page told, one step of its
+/// bar's that a single undo takes back, made again under its own id
+/// (edits.rs `taking_out`: "the clip itself is deleted, as Delete on its bar
+/// does"). By each way to take things out: Remove on its piece, a stretch
+/// over all of it, and its stretches picked together.
+#[test]
+fn taking_out_all_of_a_clip_bar_clip_deletes_it_and_one_undo_brings_it_back() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    let bar_view = json!({ "view": { "kind": "vod", "id": vod } });
+    for way in ["remove_piece", "remove_stretch", "remove_from_edit"] {
+        let file = app.clip(clip.id).unwrap().file_path.unwrap();
+        let removals = app.heard("clip-removed").len();
+        let args = match way {
+            "remove_piece" => json!({ "id": piece_ids(&app, clip.id)[0] }),
+            "remove_stretch" => json!({ "id": clip.id, "from": 0.0, "to": 10.0 }),
+            _ => json!({ "id": clip.id, "pieces": [], "stretches": [[0.0, 4.0], [4.0, 10.0]], "clips": [] }),
+        };
+        assert_eq!(app.invoke(way, args), Ok(Value::Null), "{way}: an edit given, not none");
+        assert!(app.db().revision(clip.id).unwrap().is_none(), "{way}: the clip is still in the library");
+        assert!(!Path::new(&file).exists(), "{way}: its file stayed");
+        assert_eq!(app.heard("clip-removed").len(), removals + 1, "{way}: the page wasn't told");
+
+        let undone = app.invoke("undo", bar_view.clone()).unwrap();
+        assert_eq!(undone["label"], "Clip deleted", "{way}");
+        let back = app.made(clip.id);
+        assert_eq!((back.start, back.end, back.shown), (10.0, 20.0, true), "{way}: not back as it was");
+        assert_eq!(app.clips(vod).len(), 1, "{way}: one clip on the bar");
+    }
+}
+
+/// Undone from the editor's own view, where it was taken out, the clip comes
+/// back too, though it's on another document's bar: here a clip of an edit's
+/// clip bar (edits.rs `taking_out`: "one change, in that bar's history";
+/// history.rs, its module doc: "or one made from it to another document").
+#[test]
+fn a_clip_deleted_by_taking_all_of_it_out_is_undone_from_the_editor_too() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 30.0)]);
+    app.invoke("put_in_edit", json!({ "editId": edit, "items": [range(vod, 1.0, 5.0, "one")], "bar": true })).unwrap();
+    let clip = app.made(bar(&app, edit)[0].id);
+    app.invoke("set_view", json!({ "view": { "kind": "edit", "id": clip.id } })).unwrap();
+    app.invoke("remove_piece", json!({ "id": piece_ids(&app, clip.id)[0] })).unwrap();
+    assert!(app.db().revision(clip.id).unwrap().is_none(), "the clip is still in the library");
+    assert_eq!(plays_now(&app, edit), [(vod, 0.0, 30.0)], "the edit whose bar it was on changed");
+    assert_eq!(undo(&app, clip.id).as_deref(), Some("Clip deleted"));
+    assert_eq!(plays(&view(&app, clip.id)), [(vod, 1.0, 5.0)]);
+    assert_eq!(bar(&app, edit).iter().map(|c| c.id).collect::<Vec<_>>(), [clip.id]);
+    app.made(clip.id);
+}
+
+/// Part of a clip-bar clip taken out leaves the clip, a step in its own
+/// history; and an edit with nothing left in it stays, empty (edits.rs
+/// `taking_out`: "Where that's a clip of a clip bar and nothing of it is left
+/// to play").
+#[test]
+fn only_a_clip_bar_clip_with_nothing_left_is_deleted() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    app.invoke("remove_stretch", json!({ "id": clip.id, "from": 0.0, "to": 6.0 })).unwrap();
+    assert_eq!(plays_now(&app, clip.id), [(vod, 16.0, 20.0)]);
+    app.made(clip.id);
+    assert_eq!(undo(&app, clip.id).as_deref(), Some("Stretch removed"));
+    assert_eq!(plays_now(&app, clip.id), [(vod, 10.0, 20.0)]);
+    app.made(clip.id);
+    let edit = app.edit_of(&[(vod, 0.0, 10.0)]);
+    let left = app.invoke("remove_stretch", json!({ "id": edit, "from": 0.0, "to": 10.0 })).unwrap();
+    assert!(pieces(&left).is_empty());
+    assert_eq!(undo(&app, edit).as_deref(), Some("Stretch removed"));
+}
+
 /// A clip picked that isn't on the edit's own clip bar is left where it is
 /// (edits.rs `remove_from_edit`: "Only a clip of this edit's own clip bar").
 #[test]

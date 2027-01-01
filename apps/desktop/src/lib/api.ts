@@ -840,7 +840,7 @@ export const api = {
   editLines: (id: number) => invoke<Line[]>("edit_lines", { id }),
   /** Takes `from`..`to` (seconds of its timeline) out of edit `id`, as one change. */
   removeStretch: (id: number, from: number, to: number) =>
-    inOrder(() => invoke<EditView>("remove_stretch", { id, from, to })),
+    inOrder(() => invoke<EditView | null>("remove_stretch", { id, from, to })),
   listClips: (vodId: number) => invoke<Clip[]>("list_clips", { vodId }),
   /** The clips on edit `id`'s clip bar. */
   editClips: (id: number) => invoke<Clip[]>("edit_clips", { id }),
@@ -973,11 +973,11 @@ export const api = {
   /** `held`: by a key held down since the trim before, one step of undo with it. */
   trimPiece: (id: number, start: number, end: number, held = false) =>
     inOrder(() => invoke<EditView>("trim_piece", { id, start, end, held })),
-  removePiece: (id: number) => inOrder(() => invoke<EditView>("remove_piece", { id })),
+  removePiece: (id: number) => inOrder(() => invoke<EditView | null>("remove_piece", { id })),
   /** Takes `pieces`, `stretches` (of its timeline) and clips `clips` of its clip bar out of edit
    *  `id`, as one change; with `cut` (Ctrl+X, copied just before), the clips are held for its pastes. */
   removeFromEdit: (id: number, pieces: number[], stretches: [number, number][], clips: number[], cut = false) =>
-    inOrder(() => invoke<EditView>("remove_from_edit", { id, pieces, stretches, clips, cut })),
+    inOrder(() => invoke<EditView | null>("remove_from_edit", { id, pieces, stretches, clips, cut })),
   renderEdit: (id: number) => invoke<void>("render_edit_now", { id }),
   stopRender: (id: number) => invoke<void>("stop_render", { id }),
   /** The jobs as they are now (then the `jobs` news). */

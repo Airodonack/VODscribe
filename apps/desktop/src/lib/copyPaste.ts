@@ -160,13 +160,15 @@ async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined, 
   const inEdit = doc?.kind === "edit" && edits.openId === doc.id;
   const played = inEdit ? playedBy(doc.id) : undefined;
   const picked = { segments: chosenSegments(), clips: chosenClips(), selection, acts };
+  // All of a clip open in the editor cut deletes it: undone on its bar.
+  const bar = (inEdit && edits.open?.snippet_of) || doc;
   try {
     const said = await api.copyItems(items);
     const text = copiedText(said, vodOf);
     await write(text);
     await api.copiedText(text);
     if (!cut) return void toast.show(copiedSaid(said));
-    await cutOut(doc, inEdit, played, picked, copiedSaid(said), items.length);
+    await cutOut(doc, bar, inEdit, played, picked, copiedSaid(said), items.length);
   } catch (e) {
     toast.error(`Couldn't copy: ${e}`);
   }
@@ -174,7 +176,8 @@ async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined, 
 
 /** Ctrl+X's taking out, once copied (`said`): the clips picked go off
  *  their bar, held for the cut's pastes (`api.cutClips`); `inEdit` (`doc`
- *  was the edit open when they were copied), the stretches picked or the
+ *  was the edit open when they were copied; `bar`, for a clip open in the
+ *  editor, the clip bar it's on), the stretches picked or the
  *  selection too, out of the edit they were copied from, whatever is open
  *  by now. A VOD's stretches stay, as they're splits, and so do the
  *  library's rows (`rows` of them): that's said. What's selected or
@@ -185,6 +188,7 @@ async function copyPicked(cut: boolean, vodOf: (id: number) => Vod | undefined, 
  *  which can't be told to play the same. */
 async function cutOut(
   doc: Doc | null,
+  bar: Doc | null,
   inEdit: boolean,
   played: string | undefined,
   picked: {
@@ -213,13 +217,14 @@ async function cutOut(
       [stretches.length, "stretch", "stretches"],
       [picked.clips.length, "clip", "clips"],
     ]);
-    const taken = edits.removeFrom([], stretches, picked.clips, true, doc.id);
+    const taking = edits.removeFrom([], stretches, picked.clips, true, doc.id);
     // Until it's done too: a Delete pressed meanwhile takes nothing more
     // either. Not if the playhead was moved, say, while the copy was made.
     cuts.justCut = cuts.acts === picked.acts && cuts.isOf(doc) && !cuts.selection && !snippets.size;
-    if (!(await taken)) return void (cuts.justCut = false);
-    if (stretches.length && cuts.isOf(doc)) moveSelected(stretches);
-    toast.show(`Cut ${what}`, undoOf(doc));
+    const taken = await taking;
+    if (!taken) return void (cuts.justCut = false);
+    if (taken === "taken" && stretches.length && cuts.isOf(doc)) moveSelected(stretches);
+    toast.show(`Cut ${what}`, undoOf(taken === "deleted" && bar ? bar : doc));
     return;
   }
   const stretch = !!picked.selection || picked.segments.length > 0;

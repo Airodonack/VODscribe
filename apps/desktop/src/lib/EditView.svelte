@@ -27,7 +27,7 @@
   import ClipStrip from "./ClipStrip.svelte";
   import { cuts, edgeNudged, markKey } from "./cuts.svelte";
   import { EditCaptions } from "./editCaptions.svelte";
-  import { edits } from "./edits.svelte";
+  import { edits, type Taken } from "./edits.svelte";
   import { ffmpeg } from "./ffmpeg.svelte";
   import { EditWaveform } from "./editWaveform.svelte";
   import Icon from "./Icon.svelte";
@@ -271,11 +271,22 @@
   /** Remove is hovered: the piece it would take out lights up on the timeline. */
   let removeHover = $state(false);
 
+  /** Says `what` was taken out of the edit once it is (`taken`), with Undo;
+   *  or that the clip open here was deleted, all of it taken out: its Undo is
+   *  its clip bar's. */
+  async function sayTaken(taken: Promise<Taken>, what: string) {
+    if (!edit) return;
+    const own: Doc = { kind: "edit", id: edit.id };
+    const bar = edit.snippet_of ?? own;
+    const how = await taken;
+    if (!how) return;
+    const [said, doc] = how === "deleted" ? ["Clip deleted", bar] : [`${what} removed`, own];
+    toast.show(said, undoOf(doc));
+  }
+
   /** Remove: the piece at the playhead out of the edit (the one on screen). */
   async function removeCurrent() {
-    const id = edit?.id;
-    if (!atNow || id === undefined) return;
-    if (await edits.removePiece(unitOf(atNow.piece))) toast.show("Piece removed", undoOf({ kind: "edit", id }));
+    if (atNow) await sayTaken(edits.removePiece(unitOf(atNow.piece)), "Piece");
   }
 
   /** The selection, or else the stretch at the playhead (between split
@@ -319,11 +330,10 @@
    *  marks (which become a real split), or else the piece. */
   const removeHere = () =>
     void edits.inTurn(async () => {
-      const id = edit?.id;
       const s = stretchNow;
-      if (id === undefined || !s) return;
+      if (!s) return;
       if (s.whole) return removeCurrent();
-      if (await edits.removeStretch(s.start, s.end)) toast.show("Stretch removed", undoOf({ kind: "edit", id }));
+      await sayTaken(edits.removeStretch(s.start, s.end), "Stretch");
     });
 
   /** What's picked on the timeline and in the clip bar (selection.svelte.ts)
@@ -331,10 +341,9 @@
    *  that piece (or group), as Remove takes one; the others as stretches. */
   const removeChosen = () =>
     void onSelected(async () => {
-      const id = edit?.id;
       const picked = chosenSegments();
       const clipIds = chosenClips();
-      if (id === undefined || (!picked.length && !clipIds.length)) return;
+      if (!picked.length && !clipIds.length) return;
       const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
       const units: number[] = [];
       const stretches: [number, number][] = [];
@@ -348,18 +357,12 @@
         [units.length + stretches.length, "piece", "pieces"],
         [clipIds.length, "clip", "clips"],
       ]);
-      if (await edits.removeFrom(units, stretches, clipIds))
-        toast.show(`${what} removed`, undoOf({ kind: "edit", id }));
+      await sayTaken(edits.removeFrom(units, stretches, clipIds), what);
     });
 
   /** The lines selected in the transcript: their slice of the timeline out
    *  of the edit (the pieces split at its ends); the transcript then has them no more. */
-  const removeSelection = () =>
-    void onSelected(async () => {
-      const id = edit?.id;
-      if (id !== undefined && (await edits.removeSelection()))
-        toast.show("Lines removed", undoOf({ kind: "edit", id }));
-    });
+  const removeSelection = () => void onSelected(() => sayTaken(edits.removeSelection(), "Lines"));
 
   // The edit's chapters and highlights (cuts.svelte.ts), on its timeline:
   // placed again whenever it changes, since its pieces place them.

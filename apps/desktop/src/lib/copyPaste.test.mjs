@@ -190,8 +190,10 @@ const fake = {
       fake.removed.push(args);
       fake.cuts.justCut = false;
       await held;
-      return !fake.refused;
+      return !fake.refused && fake.edits.takes;
     },
+    /** What taking things out does: "taken", or "deleted" (all of a clip). */
+    takes: "taken",
   },
   snippets: {
     /** @type {({ kind: string, id: number } | { kind: string, start: number, end: number })[]} */
@@ -262,7 +264,7 @@ function reset(picked) {
     now: 0,
     length: 10,
   });
-  Object.assign(fake.edits, { open: null, list: [], wanted: null, shown: [], stretchHere: null });
+  Object.assign(fake.edits, { open: null, list: [], wanted: null, shown: [], stretchHere: null, takes: "taken" });
   Object.assign(fake.library, { picking: false, items: [] });
   fake.clips.took = [];
   fake.where = "timeline";
@@ -594,6 +596,22 @@ test("Ctrl+X takes nothing out of a clip changed or closed while the copy was ma
     assert.deepEqual(fake.removed, []);
     assert.ok(fake.toasts.at(-1)?.message.endsWith(`, but not cut: ${why} meanwhile`), why);
   }
+});
+
+// Source: copyPaste.ts `copyPicked`: "All of a clip open in the editor cut deletes it: undone on its bar."
+test("Ctrl+X of all of a clip open in the editor offers Undo for its clip bar, which has the page by then", async () => {
+  openClip();
+  fake.snippets.items = [];
+  fake.cuts.selection = { start: 0, end: 10 };
+  fake.edits.takes = "deleted";
+  press("edit.cut");
+  const go = hold();
+  await copied();
+  openOther({ kind: "vod", id: 1 });
+  await go();
+  assert.deepEqual(fake.snippets.items, [{ kind: "clip", id: 7 }]);
+  fake.toasts.at(-1)?.action?.run();
+  assert.deepEqual(fake.undone, [{ kind: "vod", id: 1 }]);
 });
 
 // Source: copyPaste.ts `copyPicked`: "clips picked off their bar, and in an edit its stretches too".

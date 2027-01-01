@@ -9,7 +9,7 @@
 import { SvelteMap } from "svelte/reactivity";
 import { playedLength } from "./media";
 import { nav } from "./nav.svelte";
-import { api, events, type Edit, type EditPiece, type EditView, type Fetching, type Put } from "./api";
+import { api, events, type Doc, type Edit, type EditPiece, type EditView, type Fetching, type Put } from "./api";
 import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
 import { snippets } from "./selection.svelte";
@@ -37,6 +37,11 @@ export const putOf = (s: Stretch): Put =>
 
 /** What `pieces` play, to tell whether the timeline has changed. */
 const playedBy = (pieces: EditPiece[]) => JSON.stringify(pieces.map((p) => [p.vod_id, p.start, p.end]));
+
+/** What taking things out of an edit did: that, or, all of a clip of a clip
+ *  bar taken out, deleted the clip (edits.rs `taking_out`), undone in its
+ *  bar's history; false if it failed. */
+export type Taken = "taken" | "deleted" | false;
 
 class Edits {
   list = $state.raw<Edit[]>([]);
@@ -100,6 +105,8 @@ class Edits {
    *  told as a stretch of it is transcribed, not at each line): what's read
    *  of its transcript is then read again. */
   vodNews = $state(0);
+  /** Opens VOD `vodId`, paused at `time` (App.svelte `openVodAt`). */
+  openVod: ((vodId: number, time: number) => void) | null = null;
   /** A clip of a clip bar open in the editor (not in the library's list). */
   #snippet = $state.raw<Edit | null>(null);
   #started = false;
@@ -128,11 +135,7 @@ class Edits {
       this.#readMoved(edit);
     });
     events.editProgress((id, p) => this.progress.set(id, p));
-    events.editRemoved((id) => {
-      this.#heard(id);
-      nav.forget({ kind: "edit", id });
-      this.#gone(id);
-    });
+    events.editRemoved((id) => this.#deleted(id));
     // A clip of a clip bar open in the editor closes when the clip is
     // deleted (from its bar, or with the edit or VOD whose bar it's on), as
     // an edit does.
@@ -140,9 +143,7 @@ class Edits {
       if (this.list.some((e) => e.id === id)) return;
       // (Not open now, there may still be steps to it.)
       if (this.openId !== id) return nav.forget({ kind: "edit", id });
-      this.#heard(id);
-      nav.forget({ kind: "edit", id });
-      this.#gone(id);
+      this.#deleted(id);
     });
     events.vod((vod) => {
       if (this.open?.vod_ids.includes(vod.id)) this.vodNews++;
@@ -259,6 +260,17 @@ class Edits {
     }
   }
 
+  /** Edit (or clip) `id` was deleted: closed if it's open, with no step back
+   *  to it. One deleted by taking all of it out (`#take`) leaves its bar open. */
+  #deleted(id: number) {
+    const back = this.openId === id && this.#taking?.id === id ? this.#taking : null;
+    this.#heard(id);
+    nav.forget({ kind: "edit", id });
+    this.#gone(id);
+    if (back?.bar.kind === "vod") this.openVod?.(back.bar.id, back.at);
+    else if (back) this.openEdit(back.bar.id);
+  }
+
   /** Loads every edit again, and the one open: Settings › Encoding changed,
    *  which decides whether each one's video is current (crates/core
    *  `Edit::current`). */
@@ -336,14 +348,16 @@ class Edits {
     this.#show(view, since);
   }
 
-  /** Runs a change to an edit; what comes back is the edit as it is now. */
-  async #change(action: Promise<EditView>): Promise<boolean> {
+  /** Runs a change to an edit; what comes back is the edit as it is now (none
+   *  if the change deleted it: `#take`). */
+  async #change(action: Promise<EditView | null>): Promise<boolean> {
     // Ctrl+X's own says so again once it's sent (copyPaste.ts). Not `acted`:
     // that one isn't something done since the next Ctrl+X was pressed.
     cuts.justCut = false;
     const since = this.#serial;
     try {
-      this.#show(await action, since);
+      const view = await action;
+      if (view) this.#show(view, since);
       this.error = null;
       return true;
     } catch (e) {
@@ -358,6 +372,32 @@ class Edits {
     this.unfetched.clear();
     this.error = null;
     api.retryFootage(this.openId).catch((e) => (this.error = String(e)));
+  }
+
+  /** The clip open in the editor that something is being taken out of, the
+   *  clip bar it's on, and where in that VOD it starts. */
+  #taking: { id: number; bar: Doc; at: number } | null = null;
+
+  /** Runs a change that takes things out of edit `id`. All of a clip taken
+   *  out deletes it: still open, its clip bar opens in its place, so Ctrl+Z
+   *  there brings it back. The clip's news may come before the answer. */
+  async #take(id: number, action: Promise<EditView | null>): Promise<Taken> {
+    const bar = this.open?.id === id ? this.open.snippet_of : null;
+    const taking = bar && { id, bar, at: this.pieces.find((p) => p.vod_id === bar.id)?.start ?? 0 };
+    this.#taking = taking;
+    let deleted = false;
+    const took = action.then((view) => {
+      deleted = view === null;
+      return view;
+    });
+    try {
+      if (!(await this.#change(took))) return false;
+      if (!deleted) return "taken";
+      this.#deleted(id);
+      return "deleted";
+    } finally {
+      if (this.#taking === taking) this.#taking = null;
+    }
   }
 
   openEdit(id: number | null) {
@@ -399,19 +439,19 @@ class Edits {
 
   /** Takes the stretch selected (cuts.svelte.ts, the open edit's) out of
    *  it, as one change (undo brings it back). */
-  async removeSelection(): Promise<boolean> {
+  async removeSelection(): Promise<Taken> {
     const pick = cuts.selection;
     if (this.openId === null || !pick || !cuts.isOf({ kind: "edit", id: this.openId })) return false;
     cuts.clearSelection();
-    return this.#change(api.removeStretch(this.openId, pick.start, pick.end));
+    return this.#take(this.openId, api.removeStretch(this.openId, pick.start, pick.end));
   }
 
   /** Takes `from`..`to` of the open edit out (between cuts, which
    *  become a real split), as one change. */
-  async removeStretch(from: number, to: number): Promise<boolean> {
+  async removeStretch(from: number, to: number): Promise<Taken> {
     if (this.openId === null) return false;
     if (cuts.isOf({ kind: "edit", id: this.openId })) cuts.clearSelection();
-    return this.#change(api.removeStretch(this.openId, from, to));
+    return this.#take(this.openId, api.removeStretch(this.openId, from, to));
   }
 
   /** Takes what's picked out of the open edit (or edit `id`, open when Ctrl+X
@@ -424,9 +464,9 @@ class Edits {
     clipIds: number[],
     cut = false,
     id = this.openId,
-  ): Promise<boolean> {
+  ): Promise<Taken> {
     if (id === null) return false;
-    return this.#change(api.removeFromEdit(id, pieces, stretches, clipIds, cut));
+    return this.#take(id, api.removeFromEdit(id, pieces, stretches, clipIds, cut));
   }
 
   async create(): Promise<Edit | null> {
@@ -468,7 +508,11 @@ class Edits {
   /** `held`: by a key held down since the trim before, undone as one with it. */
   trim = (pieceId: number, start: number, end: number, held = false) =>
     this.#change(api.trimPiece(pieceId, start, end, held));
-  removePiece = (pieceId: number) => this.#change(api.removePiece(pieceId));
+  /** Takes piece (or group) `pieceId` out of the open edit. */
+  async removePiece(pieceId: number): Promise<Taken> {
+    if (this.openId === null) return false;
+    return this.#take(this.openId, api.removePiece(pieceId));
+  }
 
   async render(id: number) {
     this.error = null;

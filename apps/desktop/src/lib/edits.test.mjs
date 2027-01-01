@@ -75,6 +75,7 @@ globalThis.fake = {
     renameEdit: later("renameEdit"),
     getEdit: later("getEdit"),
     retryFootage: async () => {},
+    removePiece: later("removePiece"),
     removeStretch: async (/** @type {[number, number, number]} */ ...stretch) => (
       taken.push(stretch),
       { edit: edit(stretch[0], "none"), pieces: [] }
@@ -199,7 +200,7 @@ test("an answer that comes after a later change's leaves that one's pieces", asy
   answer("renameEdit", at(5, 52));
   await renamed;
   answer("removeFromEdit", at(4, 51));
-  assert.equal(await cut, true);
+  assert.equal(await cut, "taken");
   assert.deepEqual(shown(), [52], "the timeline as it was before the last change");
   // Deleted and brought back, it counts from 1 again.
   edits.openEdit(null);
@@ -217,7 +218,7 @@ test("a stretch cut from an edit left meanwhile goes from that edit, the open on
   await settle();
   const removed = edits.removeFrom([], [[1, 2]], [], true, 6);
   answer("removeFromEdit", { edit: edit(6, "none", "Cut"), pieces: [{ id: 60 }] });
-  assert.equal(await removed, true);
+  assert.equal(await removed, "taken");
   assert.equal(removedFrom, 6);
   assert.equal(edits.list.find((e) => e.id === 6)?.title, "Cut");
   assert.deepEqual(
@@ -243,7 +244,7 @@ test("Delete pressed while a cut is taken out takes the selection where it is by
   assert.deepEqual(taken, []);
   answer("removeFromEdit", { edit: edit(8, "none"), pieces: [] });
   await cut;
-  assert.equal(await deleted, true);
+  assert.equal(await deleted, "taken");
   assert.deepEqual(taken, [[8, 6, 8]]);
 });
 
@@ -303,7 +304,7 @@ test("a cut's own answer leaves it just made, and isn't something done since the
   const removed = edits.removeFrom([], [[1, 2]], [], true, 8);
   cuts.justCut = true;
   answer("removeFromEdit", { edit: edit(8, "none"), pieces: [] });
-  assert.equal(await removed, true);
+  assert.equal(await removed, "taken");
   assert.deepEqual([cuts.justCut, cuts.acts], [true, acts]);
 });
 
@@ -321,4 +322,58 @@ test("a clip deleted leaves no step back or forward to it, open or not", () => {
   // An edit of the library's list isn't a clip's to take away.
   heard.clipRemoved(8);
   assert.equal(forgot.length, 2);
+});
+
+/** VODs the store opened: [id, at]. @type {[number, number][]} */
+const vods = [];
+edits.openVod = (/** @type {number} */ id, /** @type {number} */ at) => void vods.push([id, at]);
+/** Clip 16 of `bar` open in the editor, 20 s into VOD 1. @param {{ kind: "vod" | "edit", id: number }} bar */
+async function openClip(bar) {
+  vods.length = 0;
+  edits.openEdit(16);
+  answer("getEdit", { edit: { ...edit(16, "ready"), snippet_of: bar }, pieces: [{ id: 60, vod_id: 1, start: 20 }] });
+  await settle();
+}
+
+// Source: edits.svelte.ts `#take`: "All of a clip taken out deletes it: still open, its clip bar opens in its place".
+test("a clip open in the editor gives way to its clip bar once all of it is taken out, its removal heard first or not", async () => {
+  for (const heardFirst of [true, false]) {
+    await openClip({ kind: "vod", id: 1 });
+    const removed = edits.removePiece(60);
+    if (heardFirst) heard.clipRemoved(16);
+    answer("removePiece", null);
+    assert.equal(await removed, "deleted");
+    assert.deepEqual([edits.openId, edits.open, edits.pieces, vods], [null, undefined, [], [[1, 20]]]);
+    await openClip({ kind: "edit", id: 7 });
+    const again = edits.removePiece(60);
+    if (heardFirst) heard.clipRemoved(16);
+    answer("removePiece", null);
+    assert.equal(await again, "deleted");
+    assert.deepEqual([edits.openId, vods], [7, []]);
+  }
+});
+
+test("a clip deleted by taking all of it out leaves alone what was opened meanwhile", async () => {
+  await openClip({ kind: "vod", id: 1 });
+  const removed = edits.removePiece(60);
+  edits.openEdit(8);
+  answer("removePiece", null);
+  assert.equal(await removed, "deleted");
+  assert.deepEqual([edits.openId, vods], [8, []]);
+});
+
+test("a clip deleted otherwise, as with its VOD, only closes", async () => {
+  await openClip({ kind: "vod", id: 1 });
+  heard.clipRemoved(16);
+  assert.deepEqual([edits.openId, vods], [null, []]);
+});
+
+test("a piece taken out of an edit leaves it open, as the answer has it", async () => {
+  edits.openEdit(7);
+  answer("getEdit", { edit: edit(7, "ready"), pieces: [{ id: 70 }] });
+  await settle();
+  const removed = edits.removePiece(70);
+  answer("removePiece", { edit: edit(7, "ready"), pieces: [] });
+  assert.equal(await removed, "taken");
+  assert.deepEqual([edits.openId, edits.pieces], [7, []]);
 });
