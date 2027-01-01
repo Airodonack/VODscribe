@@ -18,6 +18,10 @@ export const statusLabel: Record<Status, string> = {
   none: "",
 };
 
+/** How the speech model's download is, for the transcriptions that wait for
+ *  it: on its way, failed, or null, it's here (speechModel.svelte.ts). */
+export type ModelWait = "coming" | "failed" | null;
+
 /** `statusLabel` for a request of VOD `vod`: one whose file is on this
  *  computer, its own or its video kept, has nothing to wait to download. */
 export const statusOf = (status: Status, vod: Pick<Vod, "platform" | "media"> | null) =>
@@ -34,9 +38,17 @@ export const waitsForSite = (request: Pick<Vod, "status" | "error">) => request.
 /** What's said of one, pointed at. */
 export const KEEPS_TRYING = "The site can't be reached. VODscribe keeps trying.";
 
-/** The state of `request`, of VOD `vod`, in words: its status, or that it waits for its site. */
-export const requestSays = (request: Pick<Vod, "status" | "error">, vod: Pick<Vod, "platform" | "media"> | null) =>
-  waitsForSite(request) ? "Waiting for a connection" : statusOf(request.status, vod);
+/** The state of `request`, of VOD `vod`, in words: its status, or that it waits
+ *  for its site, or, its audio here, for the speech model (`model`). */
+export function requestSays(
+  request: Pick<Vod, "status" | "error">,
+  vod: Pick<Vod, "platform" | "media"> | null,
+  model: ModelWait = null,
+): string {
+  if (waitsForSite(request)) return "Waiting for a connection";
+  if (request.status !== "ready" || model === null) return statusOf(request.status, vod);
+  return model === "coming" ? "Waiting for the speech model" : "The speech model didn't download";
+}
 
 /** Whether `request`, as far as it's got (`live`), is a part of a VOD with
  *  none of its sound in yet: that's read with an ffmpeg, which may have to

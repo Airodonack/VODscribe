@@ -1,11 +1,13 @@
 //! The list of jobs the library shows (Jobs.svelte): the clips' queue (clips
 //! cut and edits rendered, one at a time: `clips::Cutter`), then the
 //! erasures of removed VODs (`vods::Sweeper`), which run beside it, then the
-//! files dropped on the window being received (`receive`), then the GPU
-//! add-on's download (`setup::start_addon`), each with how far it is. Sent whole as `jobs` whenever it changes, by a thread of
-//! its own: the queues (`Jobs::watch`) and the progress of what's running
-//! only send it word, so nothing that changes a queue while holding the
-//! library's lock waits on the list's reads.
+//! files dropped on the window being received (`receive`), then the speech
+//! model's download (`speech_model`), Deno's (`setup::begin_deno`) and the
+//! GPU add-on's (`setup::start_addon`), each with how far it is. Sent whole
+//! as `jobs` whenever it changes, by a thread of its own: the queues
+//! (`Jobs::watch`) and the progress of what's running only send it word, so
+//! nothing that changes a queue while holding the library's lock waits on
+//! the list's reads.
 
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -15,6 +17,7 @@ use tauri::Manager;
 use vodscribe_core::db::Db;
 
 use crate::AppHandle;
+use crate::speech_model::Shown;
 use crate::{AppState, CmdResult};
 
 /// What a job makes.
@@ -29,6 +32,10 @@ pub(crate) enum Kind {
     Erase,
     /// A file dropped on the window, received from the app it came from.
     Receive,
+    /// The speech model, downloading, or its download failed.
+    Model,
+    /// Deno, which some YouTube VODs need, downloading.
+    Deno,
     /// The GPU add-on, downloading.
     Addon,
 }
@@ -55,6 +62,9 @@ pub(crate) struct Job {
     running: bool,
     /// How far it is, 0..1; None while that isn't known (waiting, or just begun).
     progress: Option<f64>,
+    /// Why it failed: the speech model's download, which stays in the list
+    /// till it's begun again or canceled.
+    error: Option<String>,
 }
 
 pub(crate) struct JobList {
@@ -176,8 +186,31 @@ fn listed(app: &AppHandle) -> Vec<Job> {
     let out = |id| state.clips.is_out(id);
     let mut jobs = arrange(render, erase, (rendering, erasing), |queue, id| describe(&db, queue, id, out));
     jobs.extend(receiving(&state));
+    jobs.extend(speech_model(&state));
+    jobs.extend(deno(&state));
     jobs.extend(addon(&state));
     jobs
+}
+
+/// The speech model's download, as a job, while it's under way, and once it
+/// has failed.
+fn speech_model(state: &AppState) -> Option<Job> {
+    let (running, progress, error) = match state.speech_model.listed()? {
+        Shown::Downloading(progress) => (true, progress, None),
+        Shown::Failed(why) => (false, None, Some(why)),
+    };
+    Some(Job { kind: Kind::Model, id: 0, label: "Speech model".into(), running, progress, error })
+}
+
+/// Deno's download, as a job, while setup is at it behind the library
+/// (`setup::downloading_deno`): named as setup's screen names it.
+fn deno(state: &AppState) -> Option<Job> {
+    if !crate::setup::downloading_deno(state) {
+        return None;
+    }
+    // Not what setup last said of ffmpeg, before Deno's first bytes.
+    let progress = state.setup.progress().filter(|p| p["item"] == "deno").and_then(|p| along(&p));
+    Some(Job { kind: Kind::Deno, id: 0, label: "YouTube helper".into(), running: true, progress, error: None })
 }
 
 /// The GPU add-on's download, as a job, while it's under way: how far it
@@ -186,17 +219,22 @@ fn addon(state: &AppState) -> Option<Job> {
     if !state.gpu.installing() {
         return None;
     }
-    let progress = state.gpu.progress().and_then(|p| {
-        let total = p["total"].as_f64().filter(|t| *t > 0.0)?;
-        Some((p["done"].as_f64()? / total).clamp(0.0, 1.0))
-    });
-    Some(Job { kind: Kind::Addon, id: 0, label: "GPU add-on".into(), running: true, progress })
+    let progress = state.gpu.progress().and_then(|p| along(&p));
+    Some(Job { kind: Kind::Addon, id: 0, label: "GPU add-on".into(), running: true, progress, error: None })
+}
+
+/// How far an install is, 0..1, by the bytes its progress `p` gives
+/// (`Install::progress`).
+fn along(p: &serde_json::Value) -> Option<f64> {
+    let total = p["total"].as_f64().filter(|t| *t > 0.0)?;
+    Some((p["done"].as_f64()? / total).clamp(0.0, 1.0))
 }
 
 /// The files being received, as jobs: each running.
 fn receiving(state: &AppState) -> Vec<Job> {
     let listed = state.receives.listed().into_iter();
-    listed.map(|(id, label, progress)| Job { kind: Kind::Receive, id, label, running: true, progress }).collect()
+    let job = |(id, label, progress)| Job { kind: Kind::Receive, id, label, running: true, progress, error: None };
+    listed.map(job).collect()
 }
 
 /// What job `id` on `queue` makes and what it's called; None if it's gone,
@@ -243,7 +281,7 @@ fn arrange(
             let Some((kind, label)) = describe(queue, id) else { continue };
             let progress =
                 progress.filter(|&(of, p)| running && of == id && p.is_finite()).map(|(_, p)| p.clamp(0.0, 1.0));
-            jobs.push(Job { kind, id, label, running, progress });
+            jobs.push(Job { kind, id, label, running, progress, error: None });
         }
     }
     jobs
@@ -276,8 +314,10 @@ pub(crate) async fn reorder_jobs(app: AppHandle, ids: Vec<i64>) -> CmdResult<()>
 /// Cancels a job from the list: a clip or edit is taken out of the queue or
 /// stopped (`Cutter::cancel_job`); an erasure is stopped, what's left of the
 /// VOD erased at the next start (`Sweeper::cancel`); a file being received
-/// stops, and what came of it goes (`Receives::cancel`); the GPU add-on's
-/// download stops, and what it had goes (`setup::cancel_addon`).
+/// stops, and what came of it goes (`Receives::cancel`); the speech model's
+/// download stops, or is given up once it has failed, and what it had goes
+/// (`speech_model::cancel`), as the GPU add-on's does (`setup::cancel_addon`);
+/// Deno's stops, and begins again at the next start (`setup::begin_deno`).
 #[tauri::command]
 pub(crate) async fn cancel_job(app: AppHandle, kind: Kind, id: i64) -> CmdResult<()> {
     let state = app.state::<AppState>();
@@ -289,6 +329,12 @@ pub(crate) async fn cancel_job(app: AppHandle, kind: Kind, id: i64) -> CmdResult
                 changed(&app);
             }
         }
+        Kind::Model => {
+            let app = app.clone();
+            let cancel = move || crate::speech_model::cancel(&app);
+            tauri::async_runtime::spawn_blocking(cancel).await.map_err(crate::err)?;
+        }
+        Kind::Deno => state.setup.cancel(),
         Kind::Addon => crate::setup::cancel_addon(&state),
     }
     Ok(())

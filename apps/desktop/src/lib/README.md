@@ -19,7 +19,8 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `pane.ts`: whether the chapters and highlights pane is there, and open.
 - `LibraryProblem.svelte`: the recovery screen when the library won't open.
 - `NewerLibrary.svelte`: the screen for a library that needs a newer version, which this one doesn't open.
-- `Setup.svelte`: first-run setup.
+- `setup.ts`: whether the library shows or setup, and what's still to come behind it.
+- `Setup.svelte`: first-run setup, which downloads the tools.
 - `UpdateBanner.svelte`: the note that a newer version is out.
 - `updates.svelte.ts`: checks for updates and installs one when asked.
 - `theme.svelte.ts`: light, dark or the system's colours.
@@ -48,6 +49,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `kept.ts`: what's been read of recent VODs, kept for the session.
 - `Jobs.svelte`: the jobs under way at the bottom of the library.
 - `jobs.ts`: what the jobs list says.
+- `speechModel.svelte.ts`: the speech model's download, for the transcriptions that wait for it.
 - `videos.svelte.ts`: whole videos downloaded on request.
 - `playable.ts`: what this computer's web view plays, asked at each start.
 - `ResolveNote.svelte`, `resolveDrop.svelte.ts`: the note at a drop on DaVinci Resolve on Linux, which can't read MP4.

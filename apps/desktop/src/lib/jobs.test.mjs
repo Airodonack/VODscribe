@@ -8,10 +8,20 @@
 // are desktop job_list/tests.rs's.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { inOrder, jobLine, summary, waitingIds, waitingJobs } from "./jobs.ts";
+import { cancelHint, inOrder, jobLine, summary, waitingIds, waitingJobs } from "./jobs.ts";
 
 /** @type {(kind: import("./api").Job["kind"], id: number, running?: boolean, progress?: number | null) => import("./api").Job} */
-const job = (kind, id, running = false, progress = null) => ({ kind, id, label: `${kind} ${id}`, running, progress });
+const job = (kind, id, running = false, progress = null) => ({
+  kind,
+  id,
+  label: `${kind} ${id}`,
+  running,
+  progress,
+  error: null,
+});
+
+/** The speech model's download, failed for want of room. @type {import("./api").Job} */
+const failedModel = { ...job("model", 0), error: "There's no room for it on your disk. It takes 950 MB." };
 
 /** The ids of `jobs`, in their order. @type {(jobs: { id: number }[]) => number[]} */
 const ids = (jobs) => jobs.map((j) => j.id);
@@ -72,7 +82,26 @@ test("the line names the GPU add-on being downloaded, last", () => {
   );
 });
 
-/** jobs.ts `jobLine`: "A job's line under its name: what it's doing and how far, or that it waits". */
+/** jobs.ts `summary`: "then the speech model, then the GPU add-on"; "A speech model that failed to download says so". */
+test("the line names the speech model being downloaded, or that it couldn't be", () => {
+  assert.equal(summary([job("model", 0, true)]), "Downloading the speech model");
+  assert.equal(
+    summary([job("addon", 0, true), job("model", 0, true), job("receive", 1, true)]),
+    "Receiving 1 file · Downloading the speech model · Downloading the GPU add-on",
+  );
+  assert.equal(summary([failedModel]), "Couldn't download the speech model");
+});
+
+/** jobs.ts `summary`: "then the speech model, then Deno, then the GPU add-on". */
+test("the line names the YouTube helper being downloaded, after the speech model", () => {
+  assert.equal(summary([job("deno", 0, true)]), "Downloading the YouTube helper");
+  assert.equal(
+    summary([job("addon", 0, true), job("deno", 0, true), job("model", 0, true)]),
+    "Downloading the speech model · Downloading the YouTube helper · Downloading the GPU add-on",
+  );
+});
+
+/** jobs.ts `jobLine`: "A job's line under its name: what it's doing and how far, that it waits, or why it failed". */
 test("a job waiting says it waits, whatever it is", () => {
   for (const kind of /** @type {const} */ (["clip", "edit", "erase"])) assert.equal(jobLine(job(kind, 1)), "Waiting");
   assert.equal(jobLine(job("clip", 1, false, 0.5)), "Waiting", "progress left over from a job before it");
@@ -97,9 +126,27 @@ test("a job being made says how far it is in whole percent", () => {
 });
 
 /** jobs.ts `jobLine`: "what it's doing and how far"; 0.7.4: "It shows in the jobs list". */
-test("the GPU add-on says it's downloading and how far", () => {
+test("the GPU add-on and the YouTube helper say they're downloading and how far", () => {
   assert.equal(jobLine(job("addon", 0, true)), "Downloading…");
   assert.equal(jobLine(job("addon", 0, true, 0.424)), "Downloading · 42%");
+  assert.equal(jobLine(job("deno", 0, true)), "Downloading…");
+  assert.equal(jobLine(job("deno", 0, true, 0.424)), "Downloading · 42%");
+});
+
+/** jobs.ts `jobLine`: "what it's doing and how far, that it waits, or why it failed". */
+test("the speech model says it's downloading and how far, or why it failed", () => {
+  assert.equal(jobLine(job("model", 0, true)), "Downloading…");
+  assert.equal(jobLine(job("model", 0, true, 0.424)), "Downloading · 42%");
+  assert.equal(jobLine(failedModel), "Failed · There's no room for it on your disk. It takes 950 MB.");
+});
+
+/** jobs.ts `cancelHint`: "what comes of it, where that isn't plain". */
+test("Cancel says what comes of an erasure and of the speech model's and the YouTube helper's downloads", () => {
+  assert.equal(cancelHint("clip"), "Cancel");
+  assert.equal(cancelHint("addon"), "Cancel");
+  assert.equal(cancelHint("erase"), "Cancel: the rest is erased when VODscribe next starts");
+  assert.equal(cancelHint("model"), "Cancel: it downloads when you next transcribe");
+  assert.equal(cancelHint("deno"), "Cancel: it downloads when VODscribe next starts");
 });
 
 /** jobs.ts `jobLine`: "or that it waits, its turn or for ffmpeg"; `summary`: "`ffmpeg` ... comes first of all if one waits for it". */
@@ -128,6 +175,7 @@ test("the clips and edits waiting are the ones that can be dragged, in their ord
   ];
   assert.deepEqual(waitingJobs(jobs), [jobs[1], jobs[2], jobs[3]], "not the one being made, not the erasures");
   assert.deepEqual(waitingJobs([]), []);
+  assert.deepEqual(waitingJobs([failedModel, jobs[1]]), [jobs[1]], "not a download that failed");
 });
 
 /** jobs.ts `waitingIds`: "The ids of the clips and edits waiting, in their order". */

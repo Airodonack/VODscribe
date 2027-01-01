@@ -134,6 +134,45 @@ pub(crate) fn ask(url: &str, json: Option<String>, headers: &[(&str, &str)], max
     read.map_err(|e| failed(&format!("ask {}", redact(url)), e))
 }
 
+/// Whether `e` is the connection lost, or never made (offline, a dead
+/// connection), as opposed to a server's answer, a file that didn't match
+/// or the disk.
+pub fn is_connection_lost(e: &anyhow::Error) -> bool {
+    use io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, HostUnreachable, InvalidData, NetworkDown,
+        NetworkUnreachable, NotConnected, TimedOut, UnexpectedEof,
+    };
+    let asking = |e: &ureq::Error| match e {
+        ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+        // Any but a refused certificate: a name that can't be looked up has no kind of its own.
+        ureq::Error::Io(e) => e.kind() != InvalidData,
+        _ => false,
+    };
+    let reading = |e: &io::Error| {
+        matches!(
+            e.kind(),
+            BrokenPipe
+                | ConnectionAborted
+                | ConnectionRefused
+                | ConnectionReset
+                | HostUnreachable
+                | NetworkDown
+                | NetworkUnreachable
+                | NotConnected
+                | TimedOut
+                | UnexpectedEof
+        ) || e.get_ref().and_then(|e| e.downcast_ref::<ureq::Error>()).is_some_and(asking)
+    };
+    e.chain().any(|c| {
+        c.downcast_ref::<ureq::Error>().is_some_and(asking) || c.downcast_ref::<io::Error>().is_some_and(reading)
+    })
+}
+
+/// Whether `e` is a file that arrived and didn't match what it's pinned to.
+pub fn is_damaged(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Damaged>())
+}
+
 /// `url` without its query string, which can hold signed tokens, for error messages.
 fn redact(url: &str) -> &str {
     url.split_once('?').map_or(url, |(base, _)| base)
@@ -463,20 +502,27 @@ pub fn get_from<'a>(url: &str, from: u64, cancel: &'a AtomicBool) -> Result<Body
         if let Some(answer) = unless_canceled(cancel, move || Ok(crate::testkit::net::answer(&asked, &headers)))? {
             let answer = answer.map_err(|e| failed(&format!("GET {}", redact(url)), e))?;
             let (len, ranged, start) = (Some(answer.body.len() as u64), answer.status == 206, answer.start);
+            // Broken partway (`Net::breaks_partway`), it ends there with its error.
+            let (at, end) = answer.breaks.map_or((usize::MAX, Ok(Vec::new())), |(at, kind)| (at, Err(kind.into())));
             let (tx, rx) = mpsc::sync_channel::<io::Result<Vec<u8>>>(2);
             // Held partway (`Net::holds_partway`), the rest comes once its
             // gate opens; from a thread of its own, as a slow site's would.
             std::thread::spawn(move || {
                 let mut body = answer.body;
+                body.truncate(at);
                 if let Some((at, gate)) = answer.hold {
                     let rest = body.split_off(at.min(body.len()));
-                    if tx.send(Ok(body)).is_err() {
+                    // None before it: asked for from there, as one carried on is.
+                    if !body.is_empty() && tx.send(Ok(body)).is_err() {
                         return;
                     }
                     gate.wait();
                     body = rest;
                 }
-                let _ = tx.send(Ok(body)).and_then(|()| tx.send(Ok(Vec::new())));
+                // An empty chunk is the body's end.
+                if body.is_empty() || tx.send(Ok(body)).is_ok() {
+                    let _ = tx.send(end);
+                }
             });
             let reader = GuardedReader { rx, pending: Vec::new(), offset: 0, eof: false, cancel };
             return Ok(Body { reader, len, ranged, start });

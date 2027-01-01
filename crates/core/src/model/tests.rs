@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::testkit::net::{Net, Reply};
-use crate::testkit::{Gate, Library, PowerCut};
+use crate::testkit::{Gate, Library, PowerCut, SpeechModel, Theirs};
 use crate::{TempDir, is_canceled};
 
 /// A model of these files, as the real ones are specced: each pinned by its
@@ -329,6 +329,60 @@ fn discarding_or_removing_a_model_deletes_its_files() {
     fs::create_dir_all(staging_dir(&root, spec)).unwrap();
     uninstall(&root, spec).unwrap();
     assert!(!staging_dir(&root, spec).exists() && !model_dir(&root, spec).exists());
+}
+
+/// The speech model is here once every one of its files is, not while it's
+/// on its way (`model.rs` `is_here`). The kit's small one stands in for the
+/// real one in the library it's given to alone (testkit/speech.rs
+/// `SpeechModel`), and comes from the test's own host.
+#[test]
+fn the_speech_model_is_here_once_every_file_of_it_is() {
+    let (root, other, net) = (TempDir::new("model-here"), TempDir::new("model-not-here"), Net::new());
+    let small = SpeechModel::at(&root);
+    small.served_by(&net);
+    let spec = speech_model(&root);
+    assert_eq!((spec.id, spec.total_bytes()), (CPU_MODEL.id, small.total_bytes()));
+    assert_eq!(speech_model(&other).total_bytes(), CPU_MODEL.total_bytes(), "another library's");
+    fs::create_dir_all(staging_dir(&root, spec)).unwrap();
+    let (url, bytes) = &small.files()[0];
+    fs::write(staging_dir(&root, spec).join(url.rsplit('/').next().unwrap()), bytes).unwrap();
+    assert!(!is_here(&root), "one of its files is on its way");
+    install(&root, spec, &never(), |_| {}).unwrap();
+    assert!(is_here(&root) && !is_here(&other));
+    fs::remove_file(model_dir(&root, spec).join("tokens.txt")).unwrap();
+    assert!(!is_here(&root), "one of its files is gone");
+}
+
+/// A speech model turned down stays so, with why, a later start's look
+/// included, till it's asked for again; forgetting it twice is no error
+/// (`model.rs` `turned_down`: "empty, it was canceled; else how its download
+/// failed"). Deleting the older models leaves it as it is.
+#[test]
+fn a_speech_model_turned_down_stays_so_till_it_is_asked_for_again() {
+    let root = TempDir::new("model-turned-down");
+    assert_eq!(turned_down(&root), None);
+    turn_down(&root, "There's no room for it.").unwrap();
+    remove_others(&root, &[&CPU_MODEL, &GPU_MODEL]);
+    assert_eq!(turned_down(&root).as_deref(), Some("There's no room for it."));
+    turn_down(&root, "").unwrap();
+    assert_eq!(turned_down(&root).as_deref(), Some(""), "canceled since");
+    forget_turned_down(&root).unwrap();
+    forget_turned_down(&root).unwrap();
+    assert_eq!(turned_down(&root), None);
+}
+
+/// A link where that's kept, in a library brought from elsewhere, is never
+/// written through (fresh.rs): it goes, and the mark is a file of its own.
+#[test]
+fn a_link_where_a_turned_down_model_is_kept_is_not_written_through() {
+    let (root, theirs) = (TempDir::new("model-turned-down-link"), Theirs::new());
+    if !theirs.linked_at(&turned_down_mark(&root)) {
+        return;
+    }
+    turn_down(&root, "There's no room for it.").unwrap();
+    theirs.untouched();
+    assert!(!turned_down_mark(&root).is_symlink());
+    assert_eq!(turned_down(&root).as_deref(), Some("There's no room for it."));
 }
 
 /// Removing the others deletes the sherpa-onnx release earlier versions

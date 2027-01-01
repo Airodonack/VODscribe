@@ -1,7 +1,7 @@
 //! The Tauri shell: app state and startup. The commands the UI calls live in
 //! `vods` (the library), `setup` (setup, settings, GPU pack, storage),
-//! `thumbnails`, `chats` and `clips`; `worker` runs the download and transcription
-//! queue, and `chats` the chat replay one.
+//! `speech_model` (its download), `thumbnails`, `chats` and `clips`; `worker`
+//! runs the download and transcription queue, and `chats` the chat replay one.
 
 mod annotations;
 // `tauri dev` serves the app from its dev server instead; tests still cover it.
@@ -39,6 +39,7 @@ mod resolve;
 mod sched;
 mod screen;
 mod setup;
+mod speech_model;
 mod storyboards;
 mod system;
 #[cfg(test)]
@@ -81,8 +82,10 @@ struct AppState {
     /// a search of seconds; the newest search typed wins (`Searcher`).
     searches: vodscribe_core::searcher::Searcher,
     worker: Worker,
-    /// First-run setup's downloads.
+    /// First-run setup's downloads; Deno's, behind the library, listed with the jobs.
     setup: setup::Install,
+    /// The speech model's download, listed with the jobs.
+    speech_model: speech_model::SpeechModel,
     /// The GPU add-on's download, listed with the jobs.
     gpu: setup::Install,
     media: media::MediaServer,
@@ -261,7 +264,7 @@ fn open_at_start(app: &AppHandle, paths: &Paths) -> Option<Db> {
         return no_folders(app, paths, e);
     }
     // Upgrades: drop models this version no longer uses.
-    if model::is_installed(&paths.model_dir(), &model::CPU_MODEL) {
+    if model::is_here(&paths.models()) {
         model::remove_others(&paths.models(), &[&model::CPU_MODEL, &model::GPU_MODEL]);
     }
     match open_to_run(paths) {
@@ -432,7 +435,8 @@ fn manage_library(app: &AppHandle, paths: Paths, db: Db) -> anyhow::Result<std::
         searches,
         worker,
         setup: setup::Install::new(),
-        gpu: setup::Install::listed(),
+        speech_model: speech_model::SpeechModel::default(),
+        gpu: setup::Install::new(),
         media,
         chat,
         clips: clips::Cutter::new(),
@@ -718,6 +722,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         setup::open_files_dir,
         setup::run_setup,
         setup::cancel_setup,
+        speech_model::download_speech_model,
         vods::add_vod,
         annotations::import_annotations_file,
         annotations::check_annotations,

@@ -737,6 +737,7 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
         paths.media().join("1.f399.mp4.part"),
         received,
         paths.received_incoming_note(),
+        crate::model::turned_down_mark(&paths.models()),
         paths.received_incoming().join("Day 5.mp4.part"),
         paths.source_footage().join("1-0-60000.mkv"),
         paths.clip_thumb(clip),
@@ -763,7 +764,7 @@ fn everything_the_app_made_goes() {
         crate::testkit::library::add_site_vod(&db, "twitch", "2901646294", "Day 3", 600.0);
         let files = everything(&paths, &db);
         let listed = list(&paths, &db).unwrap();
-        assert_eq!((listed.videos, listed.tools), (30, 40), "split: {split}");
+        assert_eq!((listed.videos, listed.tools), (30, 45), "split: {split}");
         assert_eq!((listed.added, listed.others), (0, vec![]), "split: {split}");
         ask(&paths, &db).unwrap();
         drop(db);

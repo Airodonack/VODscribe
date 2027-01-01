@@ -466,9 +466,9 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
                 crate::testkit::look_failed(&ctx.app);
             }
             // Sleep until something is queued, a stage finishes, setup
-            // completes, a turn one was passed over for is done, or it's time
-            // to try a site that couldn't be reached, or to look again at a
-            // queue that couldn't be read.
+            // completes, the speech model is in, a turn one was passed over
+            // for is done, or it's time to try a site that couldn't be
+            // reached, or to look again at a queue that couldn't be read.
             let next_try = [next_try, failed.then_some(LOOK_AGAIN)].into_iter().flatten().min();
             let woken = match next_try {
                 Some(wait) => rx.recv_timeout(wait),
@@ -636,7 +636,8 @@ fn next_job(stage: Stage, ctx: &Ctx, away: &[Away]) -> Result<Picked> {
             Ok(Picked { job: found.map(|(vod, stretch)| (vod, stretch, turn)), passed })
         }
         Stage::Transcribe => {
-            if !model::is_installed(&ctx.paths.model_dir(), &model::CPU_MODEL) {
+            // On its way (speech_model.rs), or canceled: those downloaded wait for it.
+            if !model::is_here(&ctx.paths.models()) {
                 return Ok(Picked::default());
             }
             Ok(Picked { job: ctx.db.next_stretch(Status::Ready, false)?.map(|(v, s)| (v, s, None)), passed: false })

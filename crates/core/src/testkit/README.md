@@ -13,6 +13,7 @@ Fakes for what's outside the app, and helpers to set up a library, so a unit or 
 - `damage.rs`: MPEG-TS and FLV files with packets gone or a time wrong, made of whole ones a real ffmpeg wrote.
 - `net.rs`: the network: where a name resolves, and each request's answer, a range of a file and a body held partway among them.
 - `addon.rs`: the GPU add-on's pack, small, for a test to serve.
+- `speech.rs`: the speech model, small, for a test to serve.
 - `sites.rs`: the sites' own APIs, answered as each site answers.
 - `library.rs`: a library in a folder of its own, VODs and words put in it, a connection of its own beside the app's, a full disk (`fills_up`), a change it refuses (`refuses`), and a power cut that undoes its last commits; older libraries: one at any format, one taken back to a format, and those releases left; one a newer version changed; and one whose file is damaged.
 - `testkit.rs`, beside this folder: `TempDir`, `eventually`, how long it and the gates wait (`WAIT`), and `Theirs`, a file of the user's that a library's links lead to and nothing may write to.
@@ -70,6 +71,7 @@ assert_eq!(media.cut_from.unwrap().0, vod.source_path.unwrap());
 - `nvidia_smi().shows("NVIDIA GeForce RTX 4070", 12282, 11000)`: the computer has that graphics card, with that much memory free (MB); without it, none.
 - `addon()` is the GPU add-on's pack for the app's library, small and faked, its GPU model installed: `addon.served_by(&app.net)` serves it, `app.net.holds_partway(url, 1_000, &gate)` holds a file after its first thousand bytes, and `app.net.records(prefix)` keeps the requests, their `Range` among them. Hold on to it across a quit, and serve it to the next start in `on_with` (`fakes.net`).
 - `holds_addon_ends(&gate)` holds an install of the add-on once it's over, before what's left of it is settled. A quit opens the gate, the library's writes stopped by then.
+- `speech_model()` is the speech model for the app's library, small and faked, not here yet: `model.served_by(&app.net)` serves it. Ask for it before `worker()`, which installs the model. As with `addon()`, hold a file with `holds_partway`, or break it off there with `breaks_partway(url, 1_000, ErrorKind::ConnectionReset, 1)`, keep it across a quit, and serve it to the next start in `on_with`.
 - `takes_no_hard_links()` puts the library on a disk without hard links, as exFAT is.
 - `holds_copies(&gate)` holds a pasted clip's copy of its file at the gate once it's written, as a slow disk would.
 - `holds_copies_to_show(&gate)` holds the copy Show in folder makes where the disk takes no hard links once it's written, before it has its name; `holds_named(&gate)` a file it has just named, before that's noted.

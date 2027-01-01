@@ -35,6 +35,9 @@
   });
   onDestroy(() => unlisten.forEach((u) => u()));
 
+  // Not one of setup's: it downloads once the library shows, as a job (App.svelte `refreshSetup`).
+  const MODEL_PAGE = "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3";
+
   const CHECKED =
     "VODscribe checked that this is exactly the file that was published, so it wasn't damaged or tampered with.";
   let items = $derived([
@@ -58,17 +61,6 @@
       done: status.ffmpeg,
       managed: status.ffmpeg_managed,
       downloads: status.can_install_tools,
-      optional: false,
-    },
-    {
-      key: "model",
-      name: "Speech recognition",
-      what: `turns speech into text, about ${formatBytes(status.model_bytes)}`,
-      page: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
-      checked: CHECKED,
-      done: status.model,
-      managed: true,
-      downloads: true,
       optional: false,
     },
     {
@@ -152,6 +144,17 @@
     {/each}
   </ul>
 
+  {#if !status.model}
+    <p class="muted after">
+      <a
+        class="name-link"
+        href={MODEL_PAGE}
+        title={MODEL_PAGE}
+        onclick={(e) => (e.preventDefault(), openLink(MODEL_PAGE))}>Speech recognition</a
+      >, about {formatBytes(status.model_bytes)}, downloads next, while you add and watch VODs.
+    </p>
+  {/if}
+
   {#if error}
     <p class="error-text" role="alert"><Icon name="error" size={14} /> {error}</p>
   {/if}
@@ -203,6 +206,11 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     background: var(--surface);
+  }
+
+  .after {
+    margin: 0 0 20px;
+    font-size: 13px;
   }
 
   li {

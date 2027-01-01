@@ -644,7 +644,8 @@ export class App {
 
   /**
    * Gets to the library: through first-run setup if the app asks for it
-   * (the tools and the speech model, about 1 GB unless they're there).
+   * (the tools), and with the speech model in, which downloads as a job once
+   * the library shows (about 1 GB in all, unless they're there).
    */
   async toLibrary() {
     let lastShown = "";
@@ -674,6 +675,17 @@ export class App {
       const end = await until("setup to finish", async () => ((await library()) ? {} : failed()), 30 * MINUTE);
       if (typeof end === "string") throw new Error(`setup failed: ${end}`);
     }
+    // (And Deno, which may still be on its way behind the library: `running`.)
+    const model = await until(
+      "the speech model to be in",
+      async () => {
+        const status = await this.invoke("setup_status");
+        if (status.model) return !status.running && "in";
+        return (await this.invoke("list_jobs")).find((job) => job.kind === "model" && job.error);
+      },
+      30 * MINUTE,
+    );
+    if (model !== "in") throw new Error(`the speech model didn't download: ${model.error}`);
     return screen;
   }
 

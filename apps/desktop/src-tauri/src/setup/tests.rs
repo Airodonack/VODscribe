@@ -1,6 +1,7 @@
 //! The specs of `setup.rs`: the files in `tests/` that hold them, and what
-//! they share: turns at the downloads' links, what the page hears of an
-//! install, and the speech models as an install leaves them. The hosts they
+//! they share: turns at the downloads' links, a computer's own programs,
+//! what the page hears of an install, and the speech models as an install
+//! leaves them. The hosts they
 //! download from are the fake's, as every site's is (core testkit/net.rs
 //! `Net::sites`): a download nothing answers is refused (404).
 
@@ -12,8 +13,9 @@ use vodscribe_core::model::ModelSpec;
 use vodscribe_core::testkit::eventually;
 
 use super::*;
-use crate::testkit::{TestApp, empty_file, install_model};
+use crate::testkit::{TestApp, empty_file, install_model, on_the_path};
 
+mod deno;
 mod first_run;
 mod gpu_add_on;
 mod settings;
@@ -27,6 +29,10 @@ fn turn() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
     TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// What Repair says while something else is at those parts, whichever it is
+/// (setup.rs `clear_cache`).
+const PARTS_BUSY: &str = "VODscribe is still downloading, updating or removing parts. Try again when it's done.";
 
 /// The payloads of an event the page hears, from when this is made: the
 /// kit's (`TestApp::heard`), kept as each is sent. Not a listener of

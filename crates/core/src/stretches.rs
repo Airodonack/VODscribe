@@ -362,6 +362,16 @@ impl Db {
         Ok(n as usize)
     }
 
+    /// The VODs with a request waiting or under way (not paused or failed),
+    /// by id.
+    pub fn vods_asked_for(&self) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT vod_id FROM stretches
+             WHERE status IN ('queued', 'downloading', 'ready', 'transcribing') ORDER BY vod_id",
+        )?;
+        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Returns requests left mid-stage by a crash or quit to that stage's
     /// queue. Transcription resumes from where it reached, in the order the
     /// requests were asked (`Db::ordered_as_asked`: those an older version

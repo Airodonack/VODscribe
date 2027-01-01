@@ -200,6 +200,33 @@ fn a_body_that_ends_early_keeps_what_came() {
     assert_eq!(ranges, [Some("bytes=3000-".into()), Some("bytes=6000-".into())]);
 }
 
+/// How a download failed is told apart: the connection lost partway, or
+/// never made (`is_connection_lost`); a file that didn't match
+/// (`is_damaged`); a server's answer, or the disk, neither.
+#[test]
+fn a_lost_connection_is_told_from_a_file_that_doesnt_match() {
+    let dir = crate::TempDir::new("resume-kinds");
+    let (net, whole) = (Net::new(), file());
+    let failed = |url: &str| {
+        let e = download_resumable(url, &dir.join("file"), 10_000, &sha(&whole), &never(), |_| {}).unwrap_err();
+        let e = e.context("download file");
+        (is_connection_lost(&e), is_damaged(&e))
+    };
+    let [lost, full, other, gone] =
+        ["lost", "full", "other", "gone"].map(|name| format!("https://resume-kinds.example/{name}"));
+    net.serves(&lost, whole.clone()).breaks_partway(&lost, 4_000, io::ErrorKind::ConnectionReset, 1);
+    net.serves(&full, whole.clone()).breaks_partway(&full, 6_000, io::ErrorKind::StorageFull, 1);
+    net.serves(&other, vec![0; 10_000]).answers(&gone, 404);
+    assert_eq!(failed(&lost), (true, false));
+    assert_eq!(failed(&full), (false, false));
+    assert_eq!(failed(&other), (false, true));
+    assert_eq!(failed(&gone), (false, false));
+    let looked_up = std::io::Error::other("failed to lookup address information");
+    for never_made in [ureq::Error::HostNotFound, ureq::Error::Io(looked_up)] {
+        assert!(is_connection_lost(&anyhow::Error::from(never_made).context("GET https://resume-kinds.example")));
+    }
+}
+
 /// A link where the part goes (to a file of the user's) is never written
 /// through: it's taken away, and the download writes a file of its own
 /// (`open_part`).

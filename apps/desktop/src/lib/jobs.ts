@@ -6,9 +6,11 @@ import type { Job } from "./api";
 const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** The button's line: the clips being made, the edits being rendered, then
- *  what's being erased, then what's being received, then the GPU add-on
- *  ("Making 2 clips · Rendering 1 edit · Erasing 1 removed VOD · Receiving
- *  1 file · Downloading the GPU add-on"); empty with no jobs. `ffmpeg` (what's
+ *  what's being erased, then what's being received, then the speech model,
+ *  then Deno, then the GPU add-on ("Making 2 clips · Rendering 1 edit ·
+ *  Erasing 1 removed VOD · Receiving 1 file · Downloading the speech model ·
+ *  Downloading the YouTube helper · Downloading the GPU add-on"); empty with
+ *  no jobs. A speech model that failed to download says so. `ffmpeg` (what's
  *  said while that downloads: ffmpeg.svelte.ts) comes first of all if one waits
  *  for it: a long line is cut at its end, and its percent would be. */
 export function summary(jobs: Job[], ffmpeg: string | null = null): string {
@@ -20,6 +22,9 @@ export function summary(jobs: Job[], ffmpeg: string | null = null): string {
   if (edits) parts.push(`Rendering ${counted(edits, "edit", "edits")}`);
   if (erasing) parts.push(`Erasing ${counted(erasing, "removed VOD", "removed VODs")}`);
   if (receiving) parts.push(`Receiving ${counted(receiving, "file", "files")}`);
+  const model = jobs.find((j) => j.kind === "model");
+  if (model) parts.push(`${model.error === null ? "Downloading" : "Couldn't download"} the speech model`);
+  if (of("deno")) parts.push("Downloading the YouTube helper");
   if (of("addon")) parts.push("Downloading the GPU add-on");
   return parts.join(" · ");
 }
@@ -28,9 +33,10 @@ export function summary(jobs: Job[], ffmpeg: string | null = null): string {
  *  footage may be to come, and that waits for an ffmpeg downloading. */
 const footageToCome = (job: Job) => job.running && (job.kind === "clip" || job.kind === "edit") && !job.progress;
 
-/** A job's line under its name: what it's doing and how far, or that it waits,
- *  its turn or for ffmpeg (`ffmpeg`, as in `summary`). */
+/** A job's line under its name: what it's doing and how far, that it waits, its
+ *  turn or for ffmpeg (`ffmpeg`, as in `summary`), or why it failed. */
 export function jobLine(job: Job, ffmpeg: string | null = null): string {
+  if (job.error !== null) return `Failed · ${job.error}`;
   if (!job.running) return "Waiting";
   if (ffmpeg && footageToCome(job)) return ffmpeg;
   const doing = {
@@ -38,14 +44,24 @@ export function jobLine(job: Job, ffmpeg: string | null = null): string {
     edit: "Rendering",
     receive: "Receiving",
     clip: "Making the clip",
+    model: "Downloading",
+    deno: "Downloading",
     addon: "Downloading",
   }[job.kind];
   return job.progress === null ? `${doing}…` : `${doing} · ${Math.round(job.progress * 100)}%`;
 }
 
+/** What pointing at a job's Cancel says: what comes of it, where that isn't plain. */
+export function cancelHint(kind: Job["kind"]): string {
+  if (kind === "erase") return "Cancel: the rest is erased when VODscribe next starts";
+  if (kind === "model") return "Cancel: it downloads when you next transcribe";
+  if (kind === "deno") return "Cancel: it downloads when VODscribe next starts";
+  return "Cancel";
+}
+
 /** The clips and edits waiting, in their order: the ones that can be dragged
- *  (files being received and the GPU add-on never wait). */
-export const waitingJobs = (jobs: Job[]) => jobs.filter((j) => j.kind !== "erase" && !j.running);
+ *  (files being received and downloads never wait). */
+export const waitingJobs = (jobs: Job[]) => jobs.filter((j) => (j.kind === "clip" || j.kind === "edit") && !j.running);
 
 /** The ids of the clips and edits waiting, in their order. */
 export const waitingIds = (jobs: Job[]) => waitingJobs(jobs).map((j) => j.id);

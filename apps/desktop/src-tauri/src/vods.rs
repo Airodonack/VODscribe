@@ -1397,12 +1397,20 @@ pub(crate) fn requeue(db: &Db, id: i64, which: &[Status]) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// A transcription was asked for, new or again: the queue looks for it, and
+/// the speech model it needs downloads if it isn't here, though it was
+/// canceled or failed before (`speech_model::ask`). The library may be held.
+fn transcription_asked(app: &AppHandle) {
+    crate::speech_model::ask(app);
+    app.state::<AppState>().worker.asked();
+}
+
 #[tauri::command]
 pub(crate) async fn retry_vod(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let db = state.db.lock().unwrap();
     requeue(&db, id, &[Status::Paused, Status::Error]).map_err(err)?;
     emit_vod(&app, &db, id)?;
-    state.worker.asked();
+    transcription_asked(&app);
     Ok(())
 }
 
@@ -1438,17 +1446,21 @@ pub(crate) async fn retranscribe_vod(
     })
     .map_err(err)?;
     emit_vod(&app, &db, id)?;
-    state.worker.asked();
+    transcription_asked(&app);
     Ok(())
 }
 
 /// Stops a VOD's requests, keeping their partial downloads and transcripts.
 #[tauri::command]
 pub(crate) async fn pause_vod(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    // A running job is paused by its stage once its process has stopped.
     // The library's lock before the queue's (`Worker::control`).
-    let db = state.db.lock().unwrap();
-    state
+    pause_requests(&app, &state.db.lock().unwrap(), id)
+}
+
+/// `pause_vod`'s work, the library's lock taken already (`db`). A running
+/// job is paused by its stage once its process has stopped.
+pub(crate) fn pause_requests(app: &AppHandle, db: &Db, id: i64) -> CmdResult<()> {
+    app.state::<AppState>()
         .worker
         .control_vod(id, Stop::Pause, |running| {
             for stretch in db.requests(id)? {
@@ -1459,7 +1471,7 @@ pub(crate) async fn pause_vod(app: AppHandle, state: State<'_, AppState>, id: i6
             Ok(())
         })
         .map_err(err)?;
-    emit_vod(&app, &db, id)
+    emit_vod(app, db, id)
 }
 
 #[tauri::command]
@@ -1468,7 +1480,7 @@ pub(crate) async fn resume_vod(app: AppHandle, state: State<'_, AppState>, id: i
     if db.requests(id).map_err(err)?.iter().any(|s| s.status == Status::Paused) {
         requeue(&db, id, &[Status::Paused]).map_err(err)?;
         emit_vod(&app, &db, id)?;
-        state.worker.asked();
+        transcription_asked(&app);
     }
     Ok(())
 }
@@ -1558,7 +1570,7 @@ pub(crate) async fn transcribe_stretch(
     check_stretch(vod.info.duration, start, end)?;
     let stretch = db.request(vod_id, start, end).map_err(err)?;
     emit_vod(&app, &db, vod_id)?;
-    state.worker.asked();
+    transcription_asked(&app);
     Ok(stretch)
 }
 

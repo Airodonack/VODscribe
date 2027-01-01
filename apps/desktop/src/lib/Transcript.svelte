@@ -37,6 +37,7 @@
     shownTo,
     type Row,
   } from "./rows";
+  import { speechModel } from "./speechModel.svelte";
   import {
     KEEPS_TRYING,
     editWithoutLines,
@@ -242,11 +243,14 @@
     api.cancelStretch(id).catch((e) => toast.error(String(e)));
   }
 
-  /** Request `request`'s state, as far as it's got: the VOD's own events have the latest of the one it shows. */
+  speechModel.start();
+  /** Request `request` as it is now: the VOD's own events have the latest of the one it shows. */
+  const latest = (request: Stretch) => (vod?.stretch === request.id ? vod : request);
+  /** Request `request`'s state, as far as it's got. */
   function requestLabel(request: Stretch): string {
-    const live = vod?.stretch === request.id ? vod : request;
+    const live = latest(request);
     if (partToCome(request, live) && ffmpeg.said) return ffmpeg.said;
-    const label = requestSays(live, vod);
+    const label = requestSays(live, vod, speechModel.wait);
     const busy = live.status === "downloading" || live.status === "transcribing";
     return busy ? `${label} ${Math.round(live.progress * 100)}%` : label;
   }
@@ -1360,14 +1364,20 @@
      Try again or Resume too, for one that failed or is paused. -->
 {#snippet gapRow(gap: Gap)}
   {@const request = gap.request}
+  <!-- Its audio is here, and the speech model it needs didn't download. -->
+  {@const noModel = request !== null && latest(request).status === "ready" && speechModel.wait === "failed"}
   <div class="row gap" data-time={gap.start}>
     <span class="time"></span>
     <span class="muted" title={request ? requestWhy(request) : undefined}>
       {gap.end || duration
         ? `${formatTime(gap.start)} – ${formatTime(gap.end ?? duration)}`
-        : `from ${formatTime(gap.start)}`} · {request ? requestLabel(request) : "not transcribed"} ·
+        : `from ${formatTime(gap.start)}`} · {request ? requestLabel(request) : "not transcribed"}{noModel
+        ? `: ${speechModel.error}`
+        : ""} ·
       {#if request}
-        {#if request.status === "error" || request.status === "paused"}
+        {#if noModel}
+          <button class="link accent" onclick={() => speechModel.retry()}>Try again</button> ·
+        {:else if request.status === "error" || request.status === "paused"}
           {@const status = request.status}
           <button class="link accent" onclick={() => goOn(status)}>{status === "error" ? "Try again" : "Resume"}</button
           > ·

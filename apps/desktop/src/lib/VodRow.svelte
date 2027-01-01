@@ -17,6 +17,7 @@
   import { DEFAULT_HEIGHT, HEIGHTS, formatTime, hasSitePlayer, os, siteName, videoSize } from "./platform";
   import Progress from "./Progress.svelte";
   import Spinner from "./Spinner.svelte";
+  import { speechModel } from "./speechModel.svelte";
   import {
     KEEPS_TRYING,
     covered as coveredBy,
@@ -88,6 +89,9 @@
   // Its sound is read with an ffmpeg that's to come first.
   const getting = $derived(partToCome(request, vod) ? ffmpeg.said : null);
   const active = $derived(vod.status === "downloading" || vod.status === "transcribing");
+  speechModel.start();
+  // Its audio is here, and the speech model it needs didn't download.
+  const noModel = $derived(vod.status === "ready" && speechModel.wait === "failed");
   const showBar = $derived(active || (vod.status === "paused" && vod.progress > 0));
   const platform = $derived(siteName(vod));
   const note = $derived(noteOf(vod));
@@ -256,12 +260,12 @@
       <span
         class="status"
         class:active
-        class:error-text={vod.status === "error"}
+        class:error-text={vod.status === "error" || noModel}
         title={waitsForSite(vod) ? KEEPS_TRYING : undefined}
       >
         {#if active}<span class="pulse" aria-hidden="true"></span>{/if}
-        {#if vod.status === "error"}<Icon name="error" size={13} />{/if}
-        {#if getting}{getting}{:else}{requestSays(vod, vod)}{#if showBar}<span class="pct"
+        {#if vod.status === "error" || noModel}<Icon name="error" size={13} />{/if}
+        {#if getting}{getting}{:else}{requestSays(vod, vod, speechModel.wait)}{#if showBar}<span class="pct"
               >{Math.round(vod.progress * 100)}%</span
             >{/if}{/if}{detail}
       </span>
@@ -269,7 +273,9 @@
     {#if showBar}
       <Progress value={getting ? (ffmpeg.progress ?? 0) : vod.progress} paused={vod.status === "paused"} thin />
     {/if}
-    {#if vod.status === "error" && vod.error}
+    {#if noModel}
+      <span class="note error-text why">{speechModel.error}</span>
+    {:else if vod.status === "error" && vod.error}
       <span class="note error-text" title={vod.error}>{vod.error}</span>
     {:else if vod.outdated}
       <span
@@ -372,6 +378,16 @@
       <Icon name="x" size={15} />
     </button>
   {:else if vod.status !== "done"}
+    {#if noModel}
+      <button
+        class="row-act"
+        onclick={() => speechModel.retry()}
+        title="Download the speech model again"
+        aria-label="Download the speech model again"
+      >
+        <Icon name="redo" size={15} />
+      </button>
+    {/if}
     <button class="row-act" onclick={() => act(api.pauseVod(vod.id))} title="Pause" aria-label="Pause">
       <Icon name="pause" size={15} />
     </button>
@@ -568,6 +584,11 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+
+  /* Why the speech model it waits for didn't download; it may hold a link. */
+  .why {
+    overflow-wrap: anywhere;
   }
 
   .pct {

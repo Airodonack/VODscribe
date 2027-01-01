@@ -15,8 +15,9 @@
 //! (`Env`). The window has no screen for the player to draw on till the
 //! test gives it one (`Screen`), and the player's sound goes to no device.
 //! The transcription worker, a sidecar, is faked once a test asks for it
-//! (`TestApp::worker`), with its model installed, and so is the graphics
-//! card's, with its add-on (`TestApp::card_worker`). A test holds the app's own
+//! (`TestApp::worker`), with its model installed, or for the app to download
+//! (`TestApp::speech_model`), and so is the graphics card's, with its add-on
+//! (`TestApp::card_worker`). A test holds the app's own
 //! code at a gate where a fake can't (`Held`): an erasure between its
 //! parts, a plan worked out, a settings file read or saved, a search asked.
 //! An app that quit or was killed leaves its folder (`Folder`) to the test,
@@ -41,7 +42,7 @@ use tauri::Manager;
 use vodscribe_core::db::{Clip, ClipStatus, Db, Vod};
 use vodscribe_core::testkit::tools::{self as fakes, At, Fake, Run};
 use vodscribe_core::testkit::{
-    Addon, Ffmpeg, Gate, Media, Net, NvidiaSmi, TempDir, WAIT, Worker, YtDlp, eventually, library, yt_dlp,
+    Addon, Ffmpeg, Gate, Media, Net, NvidiaSmi, SpeechModel, TempDir, WAIT, Worker, YtDlp, eventually, library, yt_dlp,
 };
 
 use crate::{AppHandle, AppState, CmdResult, Rt, WebviewWindow};
@@ -245,9 +246,10 @@ impl Drop for TestApp {
         // First, so a job whose fake is held at a gate the test never
         // opened (it failed first) ends, and can be joined; and a drag's
         // receiver waiting for a file stops. The network's holds too: the
-        // GPU add-on's download, joined below, may be waiting at one, and a
-        // cancel doesn't reach a request held there (core testkit/net.rs
-        // `respond`), so a test that fails with it held fails rather than hangs.
+        // GPU add-on's download and the speech model's, joined below, may be
+        // waiting at one, and a cancel doesn't reach a request held there
+        // (core testkit/net.rs `respond`), so a test that fails with it held
+        // fails rather than hangs.
         self.drags().end();
         self.net.let_go();
         self.app.state::<Heard>().let_go();
@@ -259,9 +261,12 @@ impl Drop for TestApp {
         // end once it's closed, while the queues below are joined.
         if started {
             crate::player::close(self.handle());
-            // The GPU add-on's download ends too, its thread joined.
+            // The GPU add-on's download, setup's (Deno's, behind the
+            // library) and the speech model's end too, their threads joined.
             lets_addon_end(&self.paths().clips());
             self.state().gpu.end();
+            self.state().setup.end();
+            self.state().speech_model.end();
         }
         self.ffmpeg.end();
         self.yt_dlp.end();
@@ -359,6 +364,7 @@ impl TestApp {
         let yt_dlp = YtDlp::in_bin(&paths.bin());
         let net = Net::new();
         net.sites();
+        SpeechModel::hosted_by(&net, &paths.models());
         // No program of this computer's is found on the PATH (`tools::on_path`):
         // the test's computer has only what it says (`nvidia_smi`).
         fakes::path_for(&paths.bin(), &[]);
@@ -375,10 +381,11 @@ impl TestApp {
         app.manage(crate::screen::Screen::default());
         app.manage(Screen::default());
         app.manage(Started::default());
-        // A library whose model a test installed (`worker`) has its worker
-        // from the start, for a transcription its queue takes up again.
+        // A library whose model a test installed (`worker`), or gives to
+        // download (`speech_model`), has its worker from the start, for a
+        // transcription its queue takes up again.
         let worker = OnceLock::new();
-        if vodscribe_core::model::is_installed(&paths.model_dir(), &vodscribe_core::model::CPU_MODEL) {
+        if vodscribe_core::model::is_here(&paths.models()) || SpeechModel::is_given(&paths.models()) {
             let _ = worker.set(fake_worker(&paths));
         }
         // The player's sound plays out in time on a stand-in, not the
@@ -715,6 +722,20 @@ impl TestApp {
     /// hearing nothing till told.
     pub(crate) fn worker(&self) -> &Worker {
         self.worker.get_or_init(|| fake_worker(&self.paths()))
+    }
+
+    /// The speech model of this library, faked (`SpeechModel`), which it
+    /// doesn't have yet, for the test to serve
+    /// (`SpeechModel::served_by(&app.net)`): the app downloads it, and its
+    /// worker, faked too (`worker`), transcribes once it's in. Held by the
+    /// test across the app's starts on the same folder, as `addon` is.
+    /// Asked for before `worker`, which installs the model.
+    pub(crate) fn speech_model(&self) -> SpeechModel {
+        assert!(self.worker.get().is_none(), "the speech model is installed already (`worker`)");
+        let model = SpeechModel::at(&self.paths.models());
+        SpeechModel::hosted_by(&self.net, &self.paths.models());
+        self.worker();
+        model
     }
 
     /// The GPU add-on's pack for this library, faked (`Addon`), for the
@@ -1203,12 +1224,15 @@ pub(crate) fn ends(app: &AppHandle) -> bool {
 /// run beside it (`tools::stop_tracked_in`).
 pub(crate) fn stop_tracked(app: &AppHandle) {
     fakes::stop_tracked_in(&app.state::<Ending>().folder);
-    // The GPU add-on's download runs on a thread of the app's own, which
-    // the process's end would end: stopped here, the library's writes
-    // stopped already, as they are when the process ends.
+    // The GPU add-on's download, setup's and the speech model's run on
+    // threads of the app's own, which the process's end would end: stopped
+    // here, the library's writes stopped already, as they are when the
+    // process ends.
     if let Some(state) = app.try_state::<AppState>() {
         lets_addon_end(&state.paths.clips());
         state.gpu.end();
+        state.setup.end();
+        state.speech_model.end();
     }
 }
 
@@ -1306,12 +1330,15 @@ fn routes() -> MutexGuard<'static, Vec<(PathBuf, PathBuf)>> {
     ROUTES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A fake worker for the library at `paths`, its model installed and each
-/// run of the sidecar for it passed on to it (`relay`).
+/// A fake worker for the library at `paths`, its model installed, unless
+/// the test gives one to download (`TestApp::speech_model`), and each run
+/// of the sidecar for it passed on to it (`relay`).
 fn fake_worker(paths: &vodscribe_core::Paths) -> Worker {
     static SIDECAR: OnceLock<Fake> = OnceLock::new();
     SIDECAR.get_or_init(|| fake_sidecar("vodscribe-worker"));
-    install_model(&paths.model_dir(), &vodscribe_core::model::CPU_MODEL);
+    if !SpeechModel::is_given(&paths.models()) {
+        install_model(&paths.model_dir(), &vodscribe_core::model::CPU_MODEL);
+    }
     routed_worker(paths, "vodscribe-worker", paths.model_dir())
 }
 

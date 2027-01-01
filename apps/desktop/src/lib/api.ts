@@ -323,8 +323,9 @@ export interface SetupStatus {
   js_runtime_managed: boolean;
   /** Setup can download ffmpeg and Deno on this platform. */
   can_install_tools: boolean;
-  /** Bytes of the speech model setup downloads. */
+  /** Bytes of the speech model. */
   model_bytes: number;
+  /** The speech model is here. Setup doesn't wait for it: it downloads after, as a job (`downloadSpeechModel`). */
   model: boolean;
   js_runtime: boolean;
   running: boolean;
@@ -358,17 +359,22 @@ export type ClipStatus = "waiting" | "cutting" | "ready" | "error";
 
 /** A job in the library's list (desktop job_list.rs): a clip or an edit
  *  being made, one at a time, or a removed VOD being erased, beside them,
- *  or a file dropped on the window being received. */
+ *  or a file dropped on the window being received, or the speech model or
+ *  the GPU add-on downloading. */
 export interface Job {
-  kind: "clip" | "edit" | "erase" | "receive" | "addon";
-  /** The clip's or edit's id; the VOD's, for an erasure; the file's own, for one received; 0 for the GPU add-on. */
+  kind: "clip" | "edit" | "erase" | "receive" | "model" | "deno" | "addon";
+  /** The clip's or edit's id; the VOD's, for an erasure; the file's own, for one received; 0 for the speech model,
+   *  Deno and the GPU add-on. */
   id: number;
-  /** The clip's or edit's title; the VOD's, for an erasure; the file's name; "GPU add-on". */
+  /** The clip's or edit's title; the VOD's, for an erasure; the file's name; "Speech model"; "YouTube helper"
+   *  (Deno); "GPU add-on". */
   label: string;
   /** Begun: the one each queue is at. */
   running: boolean;
   /** 0..1; null while it isn't known (waiting, or just begun). */
   progress: number | null;
+  /** Why it failed: the speech model's download, which stays in the list till it's tried again or canceled. */
+  error: string | null;
 }
 
 /** What the page hears of a file dropped with no path (receive.rs `Received`):
@@ -823,8 +829,12 @@ export const api = {
   showLibrary: () => invoke<void>("show_library"),
   setupStatus: () => invoke<SetupStatus>("setup_status"),
   runSetup: () => invoke<void>("run_setup"),
-  /** Stops setup's downloads; tools and model files that finished stay. `setupDone` then fires with null. */
+  /** Stops setup's downloads; tools that finished stay. `setupDone` then fires with null. */
   cancelSetup: () => invoke<void>("cancel_setup"),
+  /** Downloads the speech model in the background, if it isn't here: a job in the list. Not `asked` by the user (once
+   *  the rest is set up), it's left alone if they canceled it, and Deno is downloaded too, if there's no JavaScript
+   *  runtime. Transcribing asks for the model too. */
+  downloadSpeechModel: (asked: boolean) => invoke<void>("download_speech_model", { asked }),
   /** False for a copy with no update to fetch: not installed from a package, or updated from elsewhere (`updatesFrom`). */
   selfUpdatable: () => invoke<boolean>("self_updatable"),
   /** Where this copy's updates come from, such as "the AUR", if its package turned the app's own off; else null. */
@@ -1015,7 +1025,7 @@ export const api = {
   /** Puts the clips and edits waiting in the order of `ids`. */
   reorderJobs: (ids: number[]) => invoke<void>("reorder_jobs", { ids }),
   /** Takes a job out of the list, or stops it: a clip shows it was canceled, an edit is as it was before; an
-   *  erasure goes on at the next start. */
+   *  erasure goes on at the next start, as Deno's download does; what waited for the speech model is paused. */
   cancelJob: (kind: Job["kind"], id: number) => invoke<void>("cancel_job", { kind, id }),
   showEdit: (id: number) => invoke<void>("show_edit", { id }),
   /** Starts dragging edit `id`'s video out of the window; false if the button came up before it could. */
@@ -1237,7 +1247,7 @@ export const events = {
   vodProgress: (cb: (id: number, stretch: number, status: Status, progress: number) => void) =>
     on<[number, number, Status, number]>("vod-progress", (e) => cb(...e.payload)),
   vodRemoved: (cb: (id: number) => void) => on<number>("vod-removed", (e) => cb(e.payload)),
-  /** The list of jobs (clips and edits being made, removed VODs being erased), whenever it changes. */
+  /** The list of jobs (clips and edits being made, removed VODs being erased, downloads), whenever it changes. */
   jobs: (cb: (jobs: Job[]) => void) => on<Job[]>("jobs", (e) => cb(e.payload)),
   /** A file dropped with no path, received (receive.rs): the first of its drop added, or one that failed. */
   received: (cb: (received: Received) => void) => on<Received>("received", (e) => cb(e.payload)),
@@ -1245,7 +1255,7 @@ export const events = {
   annotationsFound: (cb: (id: number) => void) => on<number>("annotations-found", (e) => cb(e.payload)),
   /** VOD `id` has had annotations imported, from wherever: what's shown of it is read again. */
   annotationsImported: (cb: (id: number) => void) => on<number>("annotations-imported", (e) => cb(e.payload)),
-  /** Which setup item ("yt-dlp", "ffmpeg", "model", "deno") and where its download is. */
+  /** Which setup item ("yt-dlp", "ffmpeg", "deno") and where its download is. */
   setupProgress: (cb: (item: string, progress: DownloadProgress) => void) =>
     on<DownloadProgress & { item: string }>("setup-progress", (e) => cb(e.payload.item, e.payload)),
   /** How far VODscribe's own ffmpeg is (0..1), downloading for what needs it now; null once it's over. */

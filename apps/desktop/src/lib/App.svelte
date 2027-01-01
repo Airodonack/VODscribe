@@ -67,6 +67,7 @@
   import { isShort, shortMode } from "./shortMode.svelte";
   import { canEmbed } from "./embed";
   import { povLibrary } from "./castLink.svelte";
+  import { isSetUp, moreToCome } from "./setup";
   import StreamerCard from "./StreamerCard.svelte";
   import type { PaneRow } from "./annotationRows";
   import { NO_PANE, paneNow, paneSet } from "./pane";
@@ -89,7 +90,7 @@
   let setup = $state<SetupStatus | null>(null);
   /** How deleting everything went, where not all of it is gone. */
   let erased = $state<EraseOutcome | null>(null);
-  let ready = $derived(setup !== null && setup.model && setup.yt_dlp && setup.ffmpeg && !setup.running);
+  let ready = $derived(setup !== null && isSetUp(setup));
 
   let vods = $state<Vod[]>([]);
   /** Whether the library has been read: until then, no VODs doesn't mean there are none. */
@@ -407,6 +408,11 @@
 
   async function refreshSetup() {
     setup = await api.setupStatus();
+    // At each start too: the speech model carries on from what it has, unless it was canceled, which the app
+    // knows; Deno is tried again.
+    if (moreToCome(setup)) {
+      void api.downloadSpeechModel(false).catch((e) => console.error("speech model", e));
+    }
   }
 
   // News of a VOD taken out of the list (kept for edits) doesn't put it back.

@@ -727,6 +727,8 @@ impl Finder {
                 self.found.folders.push(dir);
             }
         }
+        // Left, the new library would never download its model unasked.
+        self.file(&crate::model::turned_down_mark(&models), Part::Tools);
         let bin = paths.bin();
         for program in ["yt-dlp", "ffmpeg", "deno"] {
             self.file(&crate::deps::managed_path(&bin, program), Part::Tools);

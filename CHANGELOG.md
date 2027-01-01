@@ -14,6 +14,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 - The library scrolls while you drag. Hold clips, stretches or VODs near its top or bottom to reach another edit.
 - Search finds words said apart. Typing `eagle landed` finds "the eagle has landed" too, below the exact matches, and quotes still find only the phrase.
 - Everyday phrases are found faster. This is for a big library, and words as common as "you know what".
+- Speech recognition downloads in the background. Add, play and clip VODs meanwhile; transcriptions start once it's in.
 - Transcribing uses footage already downloaded. A stretch whose video is here for an edit or a clip downloads nothing.
 - Removed chapters stay out of edits. A chapter or highlight taken out of an edit doesn't return with more of its video, and Put back, under the list, returns it.
 - Remove says what stays and goes. Of a file you added, its second button now says it deletes the transcript, as the file always stays.

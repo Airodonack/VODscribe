@@ -10,6 +10,8 @@ The commands the page calls, the queues that do the work, and the native parts o
 - [`vods`](vods): their tests.
 - `setup.rs`: first-run setup, settings, the GPU add-on and storage.
 - [`setup`](setup): their tests.
+- `speech_model.rs`: the speech model's download, a job in the list once setup is done.
+- [`speech_model`](speech_model): its tests.
 - `recovery.rs`: the recovery screen's commands, when the library or a folder it needs won't open, and those of the screen for one that needs a newer version.
 - `last_copy.rs`: a start while the last copy is still ending waits for it (not on macOS).
 - `erase.rs`: Settings' Delete all VODscribe data, done as the app starts again.

@@ -594,6 +594,31 @@ fn a_vod_transcribed_all_through_is_done_at_all_of_it_and_one_not_asked_has_none
     let some = summarize(&[stretch(1, 0.0, Some(60.0), Status::Done, None)], Some(600.0), true);
     assert_eq!((some.status, some.progress), (Status::None, 0.0));
 }
+/// stretches.rs `Db::vods_asked_for`: "The VODs with a request waiting or
+/// under way (not paused or failed), by id.", each once.
+#[test]
+fn the_vods_asked_for_are_those_with_a_request_waiting_or_under_way() {
+    let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+    let every = [
+        Status::Queued,
+        Status::Downloading,
+        Status::Ready,
+        Status::Transcribing,
+        Status::Paused,
+        Status::Done,
+        Status::Error,
+    ];
+    let vods = every.map(|status| {
+        let vod = db.add_vod(&info(status.as_str(), Some(600.0))).unwrap().0.id;
+        let request = db.request(vod, 0.0, Some(60.0)).unwrap();
+        db.set_stretch_status(request.id, status, 0.0, None).unwrap();
+        vod
+    });
+    db.request(vods[0], 120.0, None).unwrap();
+    db.add_vod(&info("never", Some(600.0))).unwrap();
+    assert_eq!(db.vods_asked_for().unwrap(), vods[..4]);
+}
+
 /// stretches.rs `Db::count_stretches`: how many requests wait with a status,
 /// across the library's VODs, which the downloads' limit on those waiting for
 /// the worker reads (app worker.rs `next_job`, `MAX_READY`).

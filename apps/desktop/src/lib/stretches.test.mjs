@@ -384,6 +384,25 @@ test("the first lines of a long VOD are read soon after they're written", () => 
 });
 
 /**
+ * stretches.ts `requestSays`: "or, its audio here, for the speech model": it
+ * says so, or that the model didn't download; a request at any other stage
+ * says its own.
+ */
+test("a request with its audio here says it waits for the speech model while that isn't", () => {
+  const site = { platform: /** @type {const} */ ("twitch"), media: false };
+  const says = (/** @type {import("./api").Status} */ status, /** @type {import("./stretches").ModelWait} */ model) =>
+    requestSays({ status, error: null }, site, model);
+  assert.equal(says("ready", "coming"), "Waiting for the speech model");
+  assert.equal(says("ready", "failed"), "The speech model didn't download");
+  assert.equal(says("ready", null), "Waiting to transcribe", "the model is here");
+  for (const status of /** @type {const} */ (["queued", "downloading", "transcribing", "paused", "error", "none"])) {
+    for (const model of /** @type {const} */ (["coming", "failed", null])) {
+      assert.equal(says(status, model), statusLabel[status], `${status}, ${model}`);
+    }
+  }
+});
+
+/**
  * stretches.ts `requestDetail`: "the stretch's range, its times put as
  * `format` says, unless it's all of it"; 0.6.0: "a part waiting or being
  * transcribed says how far it is".

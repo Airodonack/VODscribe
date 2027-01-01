@@ -2,18 +2,19 @@
   // The jobs under way, at the bottom of the library (as a file manager
   // shows its copies): the clips and edits being made, one at a time, the
   // removed VODs being erased beside them, files dropped on the window
-  // being received, and the GPU add-on downloading (desktop job_list.rs). A line
-  // says what's going on, with the progress of what's being made; clicked,
-  // it opens the list above it: each job with its name, what it's doing and
-  // how far, and Cancel; past three, "N more" shows the rest. The clips and
-  // edits waiting can be dragged into another order. Shown only while
-  // there's something to show.
+  // being received, and the speech model, the YouTube helper (Deno) and the
+  // GPU add-on downloading (desktop job_list.rs). A line says what's going on, with the progress of
+  // what's being made; clicked, it opens the list above it: each job with its
+  // name, what it's doing and how far, and Cancel; past three, "N more" shows
+  // the rest. The clips and edits waiting can be dragged into another order.
+  // A speech model that didn't download stays, with why and Try again. Shown
+  // only while there's something to show.
   import { onMount } from "svelte";
   import { api, events, type Job } from "./api";
   import { DEMO } from "./demo";
   import { ffmpeg } from "./ffmpeg.svelte";
   import Icon from "./Icon.svelte";
-  import { inOrder, jobLine, summary, waitingIds, waitingJobs } from "./jobs";
+  import { cancelHint, inOrder, jobLine, summary, waitingIds, waitingJobs } from "./jobs";
   import Popover from "./Popover.svelte";
   import Progress from "./Progress.svelte";
   import { Reorder } from "./reorder.svelte";
@@ -63,7 +64,10 @@
     if (!open) expanded = false;
   });
 
-  const running = $derived(jobs.filter((j) => j.kind !== "erase" && j.running));
+  // Those begun, one that failed among them.
+  const running = $derived(jobs.filter((j) => j.kind !== "erase" && (j.running || j.error !== null)));
+  /** The one whose progress the button shows. */
+  const first = $derived(running.find((j) => j.running));
   const erasing = $derived(jobs.filter((j) => j.kind === "erase"));
   const byId = $derived(new Map(waitingJobs(jobs).map((j) => [j.id, j])));
 
@@ -92,20 +96,31 @@
   // It leaves the list with the news that it's out of the queue (one being
   // made, once its ffmpeg has ended).
   const cancel = (job: Job) => void api.cancelJob(job.kind, job.id).catch((e) => console.error("cancel job", e));
+  // Only the speech model's download fails and stays; the news says how it goes.
+  const retry = () => void api.downloadSpeechModel(true).catch((e) => console.error("retry job", e));
 </script>
 
 {#snippet inner(job: Job)}
   <span class="text">
     <span class="label" title={job.label}>{job.label}</span>
-    <span class="muted line">{jobLine(job, ffmpeg.said)}</span>
+    {#if job.error === null}
+      <span class="muted line">{jobLine(job, ffmpeg.said)}</span>
+    {:else}
+      <span class="error-text line" role="alert">{jobLine(job, ffmpeg.said)}</span>
+    {/if}
     {#if job.running}
       <Progress thin value={job.progress ?? 0} indeterminate={job.progress === null} />
     {/if}
   </span>
+  {#if job.error !== null}
+    <button class="row-act retry" onclick={retry} title="Try again" aria-label="Try again: {job.label}">
+      <Icon name="redo" size={15} />
+    </button>
+  {/if}
   <button
     class="row-act cancel"
     onclick={() => cancel(job)}
-    title={job.kind === "erase" ? "Cancel: the rest is erased when VODscribe next starts" : "Cancel"}
+    title={cancelHint(job.kind)}
     aria-label="Cancel {job.label}"
   >
     <Icon name="x" size={15} />
@@ -122,19 +137,19 @@
       aria-label="Jobs: {summary(jobs, ffmpeg.said)}"
       title={open ? "Hide the jobs" : "Show the jobs"}
     >
-      <Spinner size={12} />
+      {#if jobs.some((j) => j.error === null)}<Spinner size={12} />{:else}<Icon name="warning" size={13} />{/if}
       <span class="summary">{summary(jobs, ffmpeg.said)}</span>
       <Icon name={open ? "chevron-down" : "chevron-up"} size={14} />
     </button>
-    {#if running[0]}
-      <Progress thin value={running[0].progress ?? 0} indeterminate={running[0].progress === null} />
+    {#if first}
+      <Progress thin value={first.progress ?? 0} indeterminate={first.progress === null} />
     {/if}
   </div>
 {/if}
 
 <Popover bind:open anchor={button} label="Jobs" width={Math.max(220, width - 16)} padding={4} above>
   <div class="jobs" role="list" aria-label="Jobs">
-    <!-- (Keyed by kind too: a file received, a clip and the add-on may share an id.) -->
+    <!-- (Keyed by kind too: a file received, a clip and the downloads may share an id.) -->
     {#each shownRunning as job (`${job.kind}-${job.id}`)}
       <div class="job" role="listitem" data-job="{job.kind}-{job.id}">{@render inner(job)}</div>
     {/each}
@@ -294,7 +309,8 @@
     font-size: 12px;
   }
 
-  .cancel {
+  .cancel,
+  .retry {
     flex: none;
   }
 </style>

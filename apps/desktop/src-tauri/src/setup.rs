@@ -2,6 +2,7 @@
 //! pack and downloaded files.
 
 use std::cell::Cell;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,12 +26,13 @@ pub(crate) struct SetupStatus {
     ffmpeg: bool,
     /// ffmpeg is the app's own checked copy (in its bin dir).
     ffmpeg_managed: bool,
+    /// The speech model, which setup leaves to a job of its own (`speech_model`).
     model: bool,
     js_runtime: bool,
     js_runtime_managed: bool,
     /// Setup can download ffmpeg and Deno on this platform.
     can_install_tools: bool,
-    /// Bytes of the speech model setup downloads.
+    /// Bytes of the speech model, downloaded once setup is done.
     model_bytes: u64,
     running: bool,
 }
@@ -43,11 +45,11 @@ pub(crate) async fn setup_status(state: State<'_, AppState>) -> CmdResult<SetupS
         yt_dlp_managed: tools::managed_yt_dlp(&bin).is_file(),
         ffmpeg: tools::find_ffmpeg(&bin).is_some(),
         ffmpeg_managed: deps::managed_path(&bin, "ffmpeg").is_file(),
-        model: model::is_installed(&state.paths.model_dir(), &model::CPU_MODEL),
+        model: model::is_here(&state.paths.models()),
         js_runtime: tools::find_js_runtime(&bin).is_some(),
         js_runtime_managed: deps::managed_path(&bin, "deno").is_file(),
         can_install_tools: deps::ffmpeg().is_some() && deps::deno().is_some(),
-        model_bytes: model::CPU_MODEL.total_bytes(),
+        model_bytes: model::speech_model(&state.paths.models()).total_bytes(),
         running: state.setup.installing(),
     })
 }
@@ -130,13 +132,48 @@ struct ItemProgress<'a> {
     progress: Progress<'a>,
 }
 
-/// Downloads what's missing. Progress arrives as `setup-progress` events
-/// (`ItemProgress`), and completion as `setup-done` (an error message or null).
+/// Downloads what's missing of the tools. Progress arrives as `setup-progress`
+/// events (`ItemProgress`), and completion as `setup-done` (an error message
+/// or null). The speech model comes after, as a job, once the library shows
+/// (`speech_model`).
 #[tauri::command]
-pub(crate) async fn run_setup(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+pub(crate) async fn run_setup(app: AppHandle) -> CmdResult<()> {
+    begin(&app)
+}
+
+/// Downloads Deno behind the library, if there's no JavaScript runtime:
+/// where the computer has yt-dlp and ffmpeg of its own, setup never shows,
+/// and all it would download is this. It's a job in the list then
+/// (`downloading_deno`), and quiet if it fails, as setup is about Deno.
+pub(crate) fn begin_deno(app: &AppHandle) {
+    let bin = app.state::<AppState>().paths.bin();
+    if tools_here(&bin)
+        && tools::find_js_runtime(&bin).is_none()
+        && deps::deno().is_some()
+        && let Err(e) = begin(app)
+    {
+        eprintln!("Deno isn't downloaded now: {e}");
+    }
+}
+
+/// Whether yt-dlp and ffmpeg are in `bin` or on the computer: the page shows
+/// the library then, not setup.
+pub(crate) fn tools_here(bin: &Path) -> bool {
+    tools::find_yt_dlp(bin).is_some() && tools::find_ffmpeg(bin).is_some()
+}
+
+/// Whether what setup is downloading is Deno, its last, behind the library:
+/// the jobs list shows it (`job_list`), and Repair stops it (`stop_deno`).
+pub(crate) fn downloading_deno(state: &AppState) -> bool {
+    state.setup.installing() && tools_here(&state.paths.bin())
+}
+
+/// `run_setup`'s work, begun; under way already, it goes on.
+fn begin(app: &AppHandle) -> CmdResult<()> {
+    let state = app.state::<AppState>();
     let paths = state.paths.clone();
     let busy = "VODscribe is updating or repairing its tools. Try again in a moment.";
-    state.setup.spawn(app, "setup-progress", "setup-done", busy, move |app, cancel, report| {
+    state.setup.spawn(app.clone(), "setup-progress", "setup-done", busy, move |app, cancel, report| {
         let progress = |item: &str, progress: Progress| report.send(ItemProgress { item, progress });
         let bin = paths.bin();
         if tools::find_yt_dlp(&bin).is_none() {
@@ -147,8 +184,7 @@ pub(crate) async fn run_setup(app: AppHandle, state: State<'_, AppState>) -> Cmd
         {
             deps::install(&dep, &bin, cancel, |p| progress("ffmpeg", p))?;
         }
-        model::install(&paths.models(), &model::CPU_MODEL, cancel, |p| progress("model", p))?;
-        model::remove_others(&paths.models(), &[&model::CPU_MODEL, &model::GPU_MODEL]);
+        // What was asked for while they were missing.
         app.state::<AppState>().worker.wake();
         // Last, since it's optional: only some YouTube VODs need it.
         // If it fails, setup still succeeded; YouTube links that need it will say so.
@@ -177,8 +213,9 @@ pub(crate) fn ffmpeg_coming(app: &AppHandle) -> impl Fn(Option<f64>) + '_ {
 
 /// A long download's flags: `held` while it's under way (one at a time) and
 /// `cancel`, which `cancel()` sets to stop it. Canceling isn't an error: the
-/// done event carries null. Tools and model files that finished stay; the GPU
-/// add-on's canceled download goes (`settle_addon`).
+/// done event carries null. Tools that finished stay; the GPU add-on's
+/// canceled download goes (`settle_addon`). The jobs list is told as it
+/// begins, goes on and ends (`job_list`).
 pub(crate) struct Install {
     /// `FREE`, `INSTALLING`, or `CLAIMED`: held by something other than an
     /// install (a yt-dlp update, the add-on being removed), so no done event
@@ -187,17 +224,15 @@ pub(crate) struct Install {
     cancel: Arc<AtomicBool>,
     /// The latest progress event's payload while running (see `Reporter`).
     last: Arc<Mutex<Option<serde_json::Value>>>,
-    /// Listed with the jobs (`job_list`), which are told as it begins, goes
-    /// on and ends: the GPU add-on's.
-    listed: bool,
     /// Its thread, for a test's quit to stop as the process's end does (`end`).
     #[cfg(test)]
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
-/// Sends a running install's progress events, keeping the latest, so a panel
-/// opened partway through (Settings closes and reopens) shows where it is
-/// rather than waiting for the next event, which can be a while between files.
+/// Sends a running install's progress events, telling the jobs list too, and
+/// keeps the latest, so a panel opened partway through (Settings closes and
+/// reopens) shows where it is rather than waiting for the next event, which
+/// can be a while between files.
 ///
 /// Downloads report every chunk read, thousands a second on a fast link, so
 /// events go out at most every `INTERVAL`, and at once when the step changes
@@ -206,8 +241,6 @@ pub(crate) struct Reporter {
     app: AppHandle,
     event: &'static str,
     last: Arc<Mutex<Option<serde_json::Value>>>,
-    /// Tells the jobs list too, as it sends (`Install::listed`).
-    listed: bool,
     /// When the last event went out, and its step.
     sent: Mutex<Option<(Instant, Option<String>)>>,
 }
@@ -216,7 +249,7 @@ impl Reporter {
     const INTERVAL: Duration = Duration::from_millis(250);
 
     pub(crate) fn new(app: AppHandle, event: &'static str, last: Arc<Mutex<Option<serde_json::Value>>>) -> Self {
-        Reporter { app, event, last, listed: false, sent: Mutex::new(None) }
+        Reporter { app, event, last, sent: Mutex::new(None) }
     }
 
     pub(crate) fn send(&self, payload: impl Serialize) {
@@ -231,9 +264,7 @@ impl Reporter {
         if due {
             *sent = Some((Instant::now(), step));
             crate::page::emit(&self.app, self.event, value);
-            if self.listed {
-                crate::job_list::changed(&self.app);
-            }
+            crate::job_list::changed(&self.app);
         }
     }
 }
@@ -248,15 +279,9 @@ impl Install {
             held: Arc::new(AtomicU8::new(FREE)),
             cancel: Arc::new(AtomicBool::new(false)),
             last: Arc::new(Mutex::new(None)),
-            listed: false,
             #[cfg(test)]
             thread: Mutex::default(),
         }
-    }
-
-    /// One listed with the jobs (`listed`): the GPU add-on's.
-    pub(crate) fn listed() -> Self {
-        Self { listed: true, ..Self::new() }
     }
 
     /// Whether an install (not a claim) is under way.
@@ -314,20 +339,16 @@ impl Install {
             Err(_) => return Ok(()),
         }
         *self.last.lock().unwrap() = None;
-        let (held, cancel, last, listed) = (self.held.clone(), self.cancel.clone(), self.last.clone(), self.listed);
-        if listed {
-            crate::job_list::changed(&app);
-        }
+        let (held, cancel, last) = (self.held.clone(), self.cancel.clone(), self.last.clone());
+        crate::job_list::changed(&app);
         let thread = std::thread::spawn(move || {
-            let report = Reporter { listed, ..Reporter::new(app.clone(), progress_event, last.clone()) };
+            let report = Reporter::new(app.clone(), progress_event, last.clone());
             let result = install(&app, &cancel, &report);
             *last.lock().unwrap() = None;
             held.store(FREE, Ordering::Relaxed);
             let error = result.err().filter(|e| !vodscribe_core::is_canceled(e)).map(err);
             crate::page::emit(&app, done_event, error);
-            if listed {
-                crate::job_list::changed(&app);
-            }
+            crate::job_list::changed(&app);
         });
         #[cfg(test)]
         {
@@ -344,7 +365,12 @@ impl Install {
 pub(crate) async fn update_yt_dlp(app: AppHandle, state: State<'_, AppState>) -> CmdResult<String> {
     // Setup installs yt-dlp too; the two mustn't write the same file at once.
     let Some(_setup) = Claim::take(&state.setup) else {
-        return Err("VODscribe is setting up, updating or repairing its tools. Try again when it's done.".into());
+        // Behind the library, setup looks over: named as the jobs list has it.
+        return Err(if downloading_deno(&state) {
+            "The YouTube helper is still downloading. Try again when it's done.".into()
+        } else {
+            "VODscribe is setting up, updating or repairing its tools. Try again when it's done.".into()
+        });
     };
     update_yt_dlp_now(app, state).await
 }
@@ -701,40 +727,22 @@ pub(crate) async fn cache_size(state: State<'_, AppState>) -> CmdResult<u64> {
 }
 
 /// Deletes everything that can be downloaded again (models, tools, the GPU
-/// pack, unfinished downloads), pausing transcriptions first and closing the
-/// player; refused while clips, edits or videos are on their way. The
-/// library, transcripts and settings are kept; setup runs again afterwards.
+/// pack, unfinished downloads), pausing transcriptions, stopping the speech
+/// model's download, and Deno's behind the library, and closing the player
+/// first; refused while clips, edits or videos are on their way. The library,
+/// transcripts and settings are kept; setup runs again afterwards, and the
+/// model downloads after it.
 #[tauri::command]
 pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
-    // Claimed for the whole clear, so setup, a yt-dlp update or the GPU add-on
-    // can't start downloading into folders that are being deleted.
-    let claims = (Claim::take(&state.setup), Claim::take(&state.gpu));
-    let (Some(_setup), Some(_gpu)) = claims else {
-        return Err("VODscribe is still downloading, updating or removing parts. Try again when it's done.".into());
-    };
-    // These can't be paused, as a transcription is: with the tools gone each
-    // would fail, one waiting too as its turn came.
-    if state.clips.busy() || state.videos.busy() {
-        return Err("Wait for the clips, edits and video downloads to finish first, or stop them.".into());
-    }
     let app2 = app.clone();
     let cleared = tauri::async_runtime::spawn_blocking(move || {
-        let state = app2.state::<AppState>();
-        // Nothing may start while files are deleted; the hold ends when `_held` drops.
-        let _held = state.worker.hold(std::time::Duration::from_secs(15)).map_err(err)?;
-        // Nor may ffmpeg run, for the player (as long as something's open,
-        // paused too) or a storyboard: on Windows it couldn't be deleted.
-        crate::player::close(&app2);
-        state.storyboards.let_go_all();
-        // And no footage may download for an edit, which nothing shows or
-        // stops: it's asked for again.
-        let _none_fetched = state.footage.let_go();
-        // With a tool in use all the rest is still there.
-        state.paths.clear_tools().map_err(err)?;
-        // Past them some are gone, also when one can't be.
-        let cleared = state.paths.clear_cache().map_err(err);
-        state.db.lock().unwrap().forget_downloads().map_err(err)?;
-        CmdResult::Ok(cleared)
+        let deno = downloading_deno(&app2.state::<AppState>());
+        let cleared = clear(&app2);
+        // Stopped for a repair that couldn't, Deno is still to come.
+        if !matches!(cleared, Ok(Ok(()))) && deno {
+            begin_deno(&app2);
+        }
+        cleared
     })
     .await
     .map_err(err)??;
@@ -745,6 +753,63 @@ pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> C
         crate::emit_vod(&app, &state.db.lock().unwrap(), vod.id)?;
     }
     cleared
+}
+
+/// `clear_cache`'s work: an error while all of it is still there; once the
+/// tools are gone, whether the rest went too.
+fn clear(app: &AppHandle) -> CmdResult<CmdResult<()>> {
+    let state = app.state::<AppState>();
+    let busy = "VODscribe is still downloading, updating or removing parts. Try again when it's done.";
+    let stopping = Duration::from_secs(15);
+    // Claimed for the whole clear, so setup, a yt-dlp update or the GPU add-on
+    // can't start downloading into folders that are being deleted.
+    let _gpu = Claim::take(&state.gpu).ok_or(busy)?;
+    // These can't be paused, as a transcription is: with the tools gone each
+    // would fail, one waiting too as its turn came.
+    let on_their_way = || state.clips.busy() || state.videos.busy();
+    let wait = "Wait for the clips, edits and video downloads to finish first, or stop them.";
+    if on_their_way() {
+        return Err(wait.into());
+    }
+    stop_deno(&state, stopping)?;
+    let _setup = Claim::take(&state.setup).ok_or(busy)?;
+    // (One may have been asked for while Deno's stopped.)
+    if on_their_way() {
+        return Err(wait.into());
+    }
+    // Nothing may start while files are deleted; the holds end as they drop.
+    let _model = crate::speech_model::hold(app, stopping).map_err(err)?;
+    let _held = state.worker.hold(stopping).map_err(err)?;
+    // Nor may ffmpeg run, for the player (as long as something's open,
+    // paused too) or a storyboard: on Windows it couldn't be deleted.
+    crate::player::close(app);
+    state.storyboards.let_go_all();
+    // And no footage may download for an edit, which nothing shows or
+    // stops: it's asked for again.
+    let _none_fetched = state.footage.let_go();
+    // With a tool in use all the rest is still there.
+    state.paths.clear_tools().map_err(err)?;
+    // Past them some are gone, also when one can't be.
+    let cleared = state.paths.clear_cache().map_err(err);
+    state.db.lock().unwrap().forget_downloads().map_err(err)?;
+    Ok(cleared)
+}
+
+/// Stops Deno's download, if that's what setup is at behind the library
+/// (`downloading_deno`), and waits up to `timeout` for it.
+fn stop_deno(state: &AppState, timeout: Duration) -> CmdResult<()> {
+    if !downloading_deno(state) {
+        return Ok(());
+    }
+    state.setup.cancel();
+    let deadline = Instant::now() + timeout;
+    while state.setup.installing() {
+        if Instant::now() >= deadline {
+            return Err("Something was still running. Try again in a moment.".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
 }
 
 /// An `Install`'s busy flag, held by something other than an install until

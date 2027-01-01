@@ -1,4 +1,5 @@
-// First run: setup (if the tools and model aren't there yet), then the library.
+// First run: setup (if the tools aren't there yet), then the library, and the
+// speech model downloaded there (if it isn't in yet).
 
 export default {
   name: "setup",

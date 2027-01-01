@@ -1474,6 +1474,26 @@ fn a_file_held_partway_waits_there_for_its_gate() {
     assert_eq!(past, file[200..]);
 }
 
+/// A file broken partway (`Net::breaks_partway`) sends its bytes up to
+/// there, then fails as it's told, as many times as it's told; asked from
+/// that byte, it fails at once. After that it comes whole.
+#[test]
+fn a_file_broken_partway_sends_its_bytes_and_fails_as_told() {
+    let net = Net::new();
+    let file: Vec<u8> = (0..=255).collect();
+    let url = "https://kit-broken.example/file";
+    net.serves(url, file.clone()).breaks_partway(url, 100, std::io::ErrorKind::ConnectionReset, 2);
+    let never = never();
+    let read = |from: u64| {
+        let mut got = Vec::new();
+        let mut body = net::get_from(url, from, &never).unwrap();
+        (std::io::Read::read_to_end(&mut body, &mut got).map_err(|e| e.kind()), got)
+    };
+    assert_eq!(read(0), (Err(std::io::ErrorKind::ConnectionReset), file[..100].to_vec()));
+    assert_eq!(read(100), (Err(std::io::ErrorKind::ConnectionReset), Vec::new()));
+    assert_eq!(read(100), (Ok(156), file[100..].to_vec()));
+}
+
 /// The fake add-on (`Addon`) is the pack for the folder it's at, and only
 /// that one (`gpu::platform`'s seam): small files, each pinned by its size
 /// and SHA-256 as the real ones are, which `gpu::install` downloads from

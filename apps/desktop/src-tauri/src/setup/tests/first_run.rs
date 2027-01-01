@@ -2,7 +2,7 @@
 //! cancel, and yt-dlp's update (`setup_status`, `run_setup`,
 //! `cancel_setup`, `update_yt_dlp`, `self_updatable`, `updates_from`).
 
-use vodscribe_core::model::{CPU_MODEL, GPU_MODEL};
+use vodscribe_core::model::CPU_MODEL;
 use vodscribe_core::testkit::Gate;
 use vodscribe_core::testkit::tools::{Fake, fake, path_for};
 
@@ -32,17 +32,17 @@ fn node_on_the_path(dir: &Path, version: &'static str) -> Fake {
     })
 }
 
-/// Setup run with the speech model's last file held as it's asked for,
-/// the others finished by an earlier try (`finished_before`): the gate
-/// it's held at, once it's there, and what the page hears of it.
-fn held_setup(app: &TestApp) -> (Gate, Heard<'_>, Heard<'_>) {
-    finished_before(&app.paths().models(), &CPU_MODEL, 4);
+/// Setup run on a computer without ffmpeg, held as that's asked for: the
+/// gate it's held at, once it's there, and its end as the page hears it. Let
+/// go, nothing answers (404).
+fn held_setup(app: &TestApp) -> (Gate, Heard<'_>) {
+    std::fs::remove_file(app.ffmpeg.path()).unwrap();
     let asked = Gate::new();
-    app.net.holds(&model_link(&CPU_MODEL, "tokens.txt"), &asked);
-    let (progress, done) = (Heard::of(app, "setup-progress"), Heard::of(app, "setup-done"));
+    app.net.holds(deps::ffmpeg().unwrap().url, &asked);
+    let done = Heard::of(app, "setup-done");
     ask(app, "run_setup").unwrap();
     asked.reached();
-    (asked, progress, done)
+    (asked, done)
 }
 
 /// Setup says what the computer has and what it would download: VODscribe's
@@ -94,7 +94,7 @@ fn the_computers_own_programs_count_but_not_as_vodscribes() {
     assert_eq!(ask(&app, "setup_status").unwrap()["js_runtime_managed"], json!(true));
 }
 
-/// Setup with the tools and model there ends well even when Deno can't be
+/// Setup with the tools there ends well even when Deno can't be
 /// downloaded: it's optional, needed by some YouTube VODs only (setup.rs
 /// `run_setup`: "If it fails, setup still succeeded; YouTube links that
 /// need it will say so."; "completion as `setup-done` (an error message
@@ -102,7 +102,6 @@ fn the_computers_own_programs_count_but_not_as_vodscribes() {
 #[test]
 fn setup_ends_well_without_deno() {
     let app = TestApp::new();
-    app.worker();
     let done = Heard::of(&app, "setup-done");
     ask(&app, "run_setup").unwrap();
     assert_eq!(done.first(), Value::Null);
@@ -129,38 +128,37 @@ fn setup_downloads_deno_where_the_computers_node_is_too_old() {
     assert!(!asked.requests().is_empty(), "Deno wasn't asked for");
 }
 
-/// Setup deletes the speech models earlier versions used, keeping this
-/// version's and the GPU add-on's (model.rs `remove_others`: "Deletes model
-/// dirs that aren't in `keep`, such as the sherpa-onnx int8 release
-/// earlier versions used"; setup.rs `run_setup`).
+/// Setup is done once the tools are here: it leaves the speech model to a
+/// job of its own, and downloads nothing of it (setup.rs `run_setup`: "The
+/// speech model comes after, as a job, once the library shows"). It says the
+/// model isn't here, and its size, for the page to say so.
 #[test]
-fn setup_deletes_the_speech_models_earlier_versions_used() {
+fn setup_ends_without_the_speech_model() {
     let app = TestApp::new();
-    app.worker();
-    let models = app.paths().models();
-    let earlier = models.join("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8");
-    std::fs::create_dir_all(&earlier).unwrap();
-    std::fs::write(earlier.join("encoder.int8.onnx"), b"an earlier model").unwrap();
-    installed(&models, &GPU_MODEL);
+    let model = app.speech_model();
+    let recorded = app.net.records(model.host());
+    model.served_by(&app.net);
     let done = Heard::of(&app, "setup-done");
     ask(&app, "run_setup").unwrap();
     assert_eq!(done.first(), Value::Null);
-    assert!(!earlier.exists(), "the earlier model is kept");
-    assert!(vodscribe_core::model::is_installed(&app.paths().gpu_model_dir(), &GPU_MODEL));
-    assert!(vodscribe_core::model::is_installed(&app.paths().model_dir(), &CPU_MODEL));
+    let status = ask(&app, "setup_status").unwrap();
+    assert_eq!((&status["model"], &status["model_bytes"]), (&json!(false), &json!(model.total_bytes())));
+    assert!(recorded.requests().is_empty(), "setup asked for the speech model");
+    assert_eq!(app.invoke("list_jobs", json!({})), Ok(json!([])));
 }
 
 /// A setup that can't finish says why (setup.rs `run_setup`: "completion as
-/// `setup-done` (an error message or null)"): the model's file it couldn't
-/// download.
+/// `setup-done` (an error message or null)"): the site had no ffmpeg.
 #[test]
 fn a_setup_that_cant_finish_says_why() {
+    let _turn = turn();
     let app = TestApp::new();
+    std::fs::remove_file(app.ffmpeg.path()).unwrap();
     let done = Heard::of(&app, "setup-done");
     ask(&app, "run_setup").unwrap();
     let error = done.first();
-    assert!(error.as_str().is_some_and(|e| e.contains("download decoder.int8.onnx")), "{error}");
-    assert_eq!(ask(&app, "setup_status").unwrap()["model"], json!(false));
+    assert!(error.as_str().is_some_and(|e| e.contains("404")), "{error}");
+    assert_eq!(ask(&app, "setup_status").unwrap()["ffmpeg"], json!(false));
 }
 
 /// A test that names no host has setup and the GPU add-on reach nothing
@@ -185,46 +183,19 @@ fn setup_in_a_test_that_names_no_host_reaches_nothing_real() {
     std::fs::remove_file(app.ffmpeg.path()).unwrap();
     asks(&app, "run_setup", "setup-done", deps::ffmpeg().unwrap().url, Value::is_string);
     let app = TestApp::new();
-    asks(&app, "run_setup", "setup-done", "https://dl.vodscribe.com/models/", Value::is_string);
     // Deno is optional: without it, setup ends well.
-    app.worker();
     asks(&app, "run_setup", "setup-done", deps::deno().unwrap().url, Value::is_null);
+    // The speech model, which comes after setup, as a job that failed says.
+    let models = "https://dl.vodscribe.com/models/";
+    assert!(app.net.fakes(models), "{models} would be asked for real");
+    app.invoke("download_speech_model", json!({ "asked": false })).unwrap();
+    let failed = |jobs: Value| jobs[0]["error"].as_str().is_some_and(|e| e.contains("404"));
+    eventually("the model refused", || failed(app.invoke("list_jobs", json!({})).unwrap()));
     // Not on a Mac, which has no GPU add-on.
     if cfg!(not(target_os = "macos")) {
         assert!(app.net.fakes("https://files.pythonhosted.org/packages/"));
         asks(&app, "install_gpu_pack", "gpu-done", "https://github.com/k2-fsa/sherpa-onnx/", Value::is_string);
     }
-}
-
-/// Setup's progress says which of the model's files is under way, counted
-/// across them all, and the files an earlier try finished aren't
-/// downloaded again (CHANGELOG.md, 0.1.2: "Downloads with several files
-/// show which one is under way, like \"(3 of 5)\"."; model.rs `install`:
-/// "Files finished by an earlier, interrupted attempt are kept.").
-#[test]
-fn setup_says_which_file_is_under_way_out_of_how_many() {
-    let _turn = turn();
-    let app = TestApp::new();
-    let (asked, progress, done) = held_setup(&app);
-    let heard = progress.all();
-    assert!(heard.iter().all(|p| p["item"] == "model"), "{heard:?}");
-    let finished: u64 = CPU_MODEL.files[..4].iter().map(|f| f.size).sum();
-    let last = progress.last().unwrap();
-    let wanted = ("joiner.int8.onnx matches its SHA‑256", finished, CPU_MODEL.total_bytes(), 4, 5);
-    let got = (
-        last["step"].as_str().unwrap(),
-        last["done"].as_u64().unwrap(),
-        last["total"].as_u64().unwrap(),
-        last["part"].as_u64().unwrap(),
-        last["parts"].as_u64().unwrap(),
-    );
-    assert_eq!(got, wanted);
-    assert!(
-        heard.iter().all(|p| !p["step"].as_str().unwrap().starts_with("Downloading")),
-        "a finished file again: {heard:?}"
-    );
-    asked.open();
-    done.first();
 }
 
 /// While setup runs it says so, and setup asked again meanwhile ends with
@@ -234,13 +205,25 @@ fn setup_says_which_file_is_under_way_out_of_how_many() {
 fn setup_asked_again_while_it_runs_ends_with_it() {
     let _turn = turn();
     let app = TestApp::new();
-    let (asked, _, done) = held_setup(&app);
+    let (asked, done) = held_setup(&app);
     assert_eq!(ask(&app, "setup_status").unwrap()["running"], json!(true));
     ask(&app, "run_setup").unwrap();
     asked.open();
     done.first();
     eventually("setup ended", || ask(&app, "setup_status").unwrap()["running"] == json!(false));
     assert_eq!(done.all().len(), 1, "{:?}", done.all());
+}
+
+/// What setup downloads while it shows isn't in the jobs list, which is the
+/// library's (setup.rs `downloading_deno`: "behind the library").
+#[test]
+fn what_setup_downloads_while_it_shows_is_no_job() {
+    let _turn = turn();
+    let app = TestApp::new();
+    let (asked, done) = held_setup(&app);
+    assert_eq!(app.invoke("list_jobs", json!({})), Ok(json!([])));
+    asked.open();
+    done.first();
 }
 
 /// yt-dlp isn't updated while setup is downloading, since setup installs
@@ -250,29 +233,27 @@ fn setup_asked_again_while_it_runs_ends_with_it() {
 fn yt_dlp_isnt_updated_while_setup_downloads() {
     let _turn = turn();
     let app = TestApp::new();
-    let (asked, _, done) = held_setup(&app);
+    let (asked, done) = held_setup(&app);
     let refused = ask(&app, "update_yt_dlp").unwrap_err();
     assert_eq!(refused, json!("VODscribe is setting up, updating or repairing its tools. Try again when it's done."));
     asked.open();
     done.first();
 }
 
-/// A canceled setup ends without an error, and the model's files it had
-/// finished stay (CHANGELOG.md, 0.1.3: "Setup and the GPU add-on downloads
-/// have a Cancel button. Tools and model files that finished stay"; api.ts
-/// `cancelSetup`: "`setupDone` then fires with null").
+/// A canceled setup ends without an error, and the tools it had stay
+/// (CHANGELOG.md, 0.1.3: "Setup and the GPU add-on downloads have a Cancel
+/// button. Tools and model files that finished stay"; api.ts `cancelSetup`:
+/// "`setupDone` then fires with null").
 #[test]
-fn a_canceled_setup_ends_without_an_error_keeping_the_files_it_finished() {
+fn a_canceled_setup_ends_without_an_error_keeping_the_tools_it_has() {
     let _turn = turn();
     let app = TestApp::new();
-    let (asked, _, done) = held_setup(&app);
+    let (asked, done) = held_setup(&app);
     ask(&app, "cancel_setup").unwrap();
     asked.open();
     assert_eq!(done.first(), Value::Null);
-    let staging = app.paths().models().join(format!(".{}.partial", CPU_MODEL.id));
-    for file in &CPU_MODEL.files[..4] {
-        assert_eq!(std::fs::metadata(staging.join(file.name)).unwrap().len(), file.size, "{}", file.name);
-    }
+    let status = ask(&app, "setup_status").unwrap();
+    assert_eq!((&status["yt_dlp"], &status["ffmpeg"]), (&json!(true), &json!(false)));
     eventually("setup ended", || ask(&app, "setup_status").unwrap()["running"] == json!(false));
 }
 
@@ -284,10 +265,10 @@ fn a_cancel_with_no_setup_running_doesnt_stop_the_next() {
     let _turn = turn();
     let app = TestApp::new();
     ask(&app, "cancel_setup").unwrap();
-    let (asked, _, done) = held_setup(&app);
+    let (asked, done) = held_setup(&app);
     asked.open();
     let ended = done.first();
-    assert!(ended.as_str().is_some_and(|e| e.contains("download tokens.txt")), "it was canceled: {ended}");
+    assert!(ended.as_str().is_some_and(|e| e.contains("404")), "it was canceled: {ended}");
 }
 
 /// Setup on a computer without yt-dlp installs only one its release signed:

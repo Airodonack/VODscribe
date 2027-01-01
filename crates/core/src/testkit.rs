@@ -18,7 +18,9 @@
 //! - media files (`Media`): what the fake programs write and read, in place
 //!   of video;
 //! - the GPU add-on's pack (`Addon`): small files a test serves, in place
-//!   of the real pack's downloads (`gpu::platform`).
+//!   of the real pack's downloads (`gpu::platform`);
+//! - the speech model (`SpeechModel`): small files a test serves, in place
+//!   of the real one's (`model::speech_model`).
 //!
 //! A few specs ask the real ffmpeg, where there is one (`real`).
 //!
@@ -34,6 +36,7 @@ pub mod nvidia_smi;
 pub mod pipe;
 pub mod real;
 pub mod sites;
+pub mod speech;
 pub mod tools;
 pub mod worker;
 pub mod yt_dlp;
@@ -50,6 +53,7 @@ pub use library::{
 pub use media::Media;
 pub use net::{Net, Recorded, Reply, Request};
 pub use nvidia_smi::NvidiaSmi;
+pub use speech::SpeechModel;
 pub use tools::Gate;
 pub use worker::Worker;
 pub use yt_dlp::YtDlp;

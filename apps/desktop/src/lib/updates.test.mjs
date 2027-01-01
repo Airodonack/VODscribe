@@ -222,11 +222,18 @@ const job = (kind, running = true) => ({ kind, id: 1, label: "One", running, pro
 
 /**
  * What Update and restart asks with `jobs` in the library's list, `videos`
- * downloading, and a VOD transcribing or not (`busy`): null if it goes ahead.
- * @param {{ jobs?: object[], videos?: number[], busy?: boolean }} [underWay]
+ * downloading, a VOD transcribing or not (`busy`), and setup as it is
+ * (`setup`): null if it goes ahead.
+ * @param {{ jobs?: object[], videos?: number[], busy?: boolean, setup?: object }} [underWay]
  */
-async function asks({ jobs = [], videos = [], busy = false } = {}) {
-  const updates = await on({ self_updatable: true, updates_from: null, list_jobs: jobs, video_downloads: videos });
+async function asks({ jobs = [], videos = [], busy = false, setup } = {}) {
+  const updates = await on({
+    self_updatable: true,
+    updates_from: null,
+    list_jobs: jobs,
+    video_downloads: videos,
+    setup_status: setup,
+  });
   await updates.check(false);
   updates.busy = busy;
   install = async () => void done.push("installed");
@@ -269,6 +276,17 @@ test("Update and restart asks before it stops setup's downloads", async () => {
     assert.deepEqual(questions, running ? [says] : []);
     assert.deepEqual(done, ["installed", "restarted"]);
   }
+});
+
+// Source: desktop speech_model.rs: "a job listed with the others ..., while the library is used", and setup.rs
+// `downloading_deno`: both behind the library, and carried on from what came by the next start.
+test("Update and restart says the speech model's download carries on, and Deno's", async () => {
+  const carriesOn =
+    "VODscribe restarts to update. The download in progress carries on from where it was after the restart.";
+  assert.equal(await asks({ jobs: [job("model")] }), carriesOn);
+  assert.equal(await asks({ jobs: [job("deno")], setup: { running: true } }), carriesOn);
+  // It failed: nothing of it is under way.
+  assert.equal(await asks({ jobs: [job("model", false)] }), null);
 });
 
 test("Update and restart goes ahead when nothing it interrupts is under way", async () => {

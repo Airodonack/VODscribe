@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result};
 
-use crate::{Progress, net};
+use crate::{Progress, fresh, net};
 
 /// Where model files are served from, as `<base>/<model id>/<file>`: the
 /// `vodscribe` R2 bucket, on its custom domain.
@@ -120,6 +120,60 @@ pub fn model_dir(models_root: &Path, spec: &ModelSpec) -> PathBuf {
     models_root.join(spec.id)
 }
 
+/// The speech model the library whose models are in `models_root`
+/// transcribes with: `CPU_MODEL`. In a test build, the test's own where it
+/// gives one for that folder (`testkit::speech`), of the same id.
+pub fn speech_model(models_root: &Path) -> &'static ModelSpec {
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(spec) = crate::testkit::speech::given(models_root) {
+        return spec;
+    }
+    // The real one is the same for every folder.
+    let _ = models_root;
+    &CPU_MODEL
+}
+
+/// Whether the speech model is installed (`speech_model`), which every
+/// transcription needs: one on the GPU falls back to it.
+pub fn is_here(models_root: &Path) -> bool {
+    let spec = speech_model(models_root);
+    is_installed(&model_dir(models_root, spec), spec)
+}
+
+/// The file that says the speech model isn't to be downloaded unasked
+/// (`turn_down`), and why. It names no model, so one a later version uses
+/// isn't either; Repair deletes it with the folder.
+pub(crate) fn turned_down_mark(models_root: &Path) -> PathBuf {
+    models_root.join("speech-model-canceled")
+}
+
+/// Why the speech model isn't downloaded unasked, if it isn't: empty, it was
+/// canceled; else how its download failed, as `turn_down` was told.
+pub fn turned_down(models_root: &Path) -> Option<String> {
+    match fs::read(turned_down_mark(models_root)) {
+        Ok(why) => Some(String::from_utf8_lossy(&why).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        // There, and not to be read: canceled, say.
+        Err(_) => Some(String::new()),
+    }
+}
+
+/// Keeps, for later starts, that the speech model isn't to be downloaded
+/// till it's asked for: it was canceled (`why` empty), or failed in a way
+/// that trying again wouldn't mend (`why`, for the page to say).
+pub fn turn_down(models_root: &Path, why: &str) -> std::io::Result<()> {
+    fresh::write(&turned_down_mark(models_root), why)
+}
+
+/// Forgets that the speech model isn't to be downloaded unasked: it's asked
+/// for, or here.
+pub fn forget_turned_down(models_root: &Path) -> std::io::Result<()> {
+    match fs::remove_file(turned_down_mark(models_root)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
 /// Present with the expected sizes. Hashes are checked when downloading.
 pub fn is_installed(dir: &Path, spec: &ModelSpec) -> bool {
     spec.files.iter().all(|f| fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.size))
@@ -143,6 +197,11 @@ pub fn install(
     cancel: &AtomicBool,
     on_progress: impl FnMut(Progress),
 ) -> Result<PathBuf> {
+    // A test's own model comes from a host of the test's.
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(base) = crate::testkit::speech::base_of(models_root, spec) {
+        return install_from(&base, models_root, spec, cancel, on_progress);
+    }
     install_from(&base_url(), models_root, spec, cancel, on_progress)
 }
 

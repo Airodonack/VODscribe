@@ -17,6 +17,7 @@ permissions = [
   "allow-open-files-dir",
   "allow-run-setup",
   "allow-cancel-setup",
+  "allow-download-speech-model",
   "allow-add-vod",
   "allow-import-annotations-file",
   "allow-check-annotations",

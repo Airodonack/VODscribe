@@ -6,7 +6,8 @@
 //! - `net::get`, `net::get_from` and `net::get_bytes` (thumbnails, emotes,
 //!   Kick's playlists, yt-dlp's checksums, the GPU add-on's downloads),
 //!   answered in place of a request (`answer`), its `Range` honoured and its
-//!   body held partway where a test says (`Net::holds_partway`);
+//!   body held partway where a test says (`Net::holds_partway`), or broken
+//!   off there (`Net::breaks_partway`);
 //! - the HTTP clients (`net::agent`, and the file host's in `annotations`),
 //!   built on `Connector` and `Resolver`: a request to a link that's the
 //!   fake's goes over a connection to the fake, which reads it as a site
@@ -20,6 +21,7 @@
 //! refused, but on this computer (`refused`), so nothing reaches the network
 //! unless a test asks a site for real (`for_real`).
 
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -132,6 +134,9 @@ enum What {
     /// GETs of links starting with the prefix (`net::get_from`) send the
     /// file up to this byte, then wait at the gate for the rest.
     Partway(String, u64, Gate),
+    /// GETs of links starting with the prefix fail with this error once
+    /// they have sent the file up to this byte, this many times more.
+    Broken(String, u64, io::ErrorKind, usize),
     /// Requests to links starting with the prefix are kept, as asked.
     Record(String, Arc<Mutex<Vec<Request>>>),
     /// The HTTP clients' requests to links starting with the prefix that
@@ -292,6 +297,15 @@ impl Net {
         self.add(What::Partway(prefix.into(), at, gate.clone()))
     }
 
+    /// GETs of links starting with `prefix` send their file up to byte `at`
+    /// (of the file, wherever the answer starts), then fail with `kind`, the
+    /// first `times` that come to it: a connection lost there
+    /// (`ConnectionReset`), or, as a download ends the same way whichever
+    /// side of it fails, a disk that has no room for the rest (`StorageFull`).
+    pub fn breaks_partway(&self, prefix: &str, at: u64, kind: io::ErrorKind, times: usize) -> &Self {
+        self.add(What::Broken(prefix.into(), at, kind, times))
+    }
+
     /// The requests to links starting with `prefix` from now, kept as each
     /// came (`Recorded::requests`). A host alone (`https://a-1.test`) is
     /// that host's links, not those of one whose name goes on (`a-1.test.b`,
@@ -373,6 +387,7 @@ impl Rule {
             | What::Answer(prefix, _)
             | What::Away(prefix)
             | What::Partway(prefix, ..)
+            | What::Broken(prefix, ..)
             | What::Record(prefix, _)
             | What::Quiet(prefix, ..) => Some(prefix),
         }
@@ -418,7 +433,7 @@ fn faked(url: &str) -> bool {
     rules().iter().any(|r| match &r.what {
         What::Host(h, _) => *h == host,
         What::Answer(prefix, _) | What::Away(prefix) => starts(url, prefix),
-        What::Hold(..) | What::Partway(..) | What::Record(..) | What::Quiet(..) => false,
+        What::Hold(..) | What::Partway(..) | What::Broken(..) | What::Record(..) | What::Quiet(..) => false,
     })
 }
 
@@ -520,6 +535,8 @@ pub(crate) struct Answered {
     pub(crate) start: Option<u64>,
     /// Where in `body` it waits, and the gate it waits at (`Net::holds_partway`).
     pub(crate) hold: Option<(usize, Gate)>,
+    /// Where in `body` it breaks off, and its error (`Net::breaks_partway`).
+    pub(crate) breaks: Option<(usize, io::ErrorKind)>,
 }
 
 /// The answer to a GET of `url` with `headers`, if it's the fake's
@@ -551,7 +568,15 @@ pub(crate) fn answer(url: &str, headers: &[(String, String)]) -> Option<Result<A
     });
     let len = reply.body.len() as u64;
     let hold = hold.filter(|&(at, _)| at >= from && at < from + len).map(|(at, gate)| ((at - from) as usize, gate));
-    Some(Ok(Answered { status: reply.status, body: reply.body, start, hold }))
+    let breaks = rules().iter_mut().find_map(|r| {
+        let What::Broken(prefix, at, kind, times) = &mut r.what else { return None };
+        if *times == 0 || !starts(url, prefix.as_str()) || *at < from || *at >= from + len {
+            return None;
+        }
+        *times -= 1;
+        Some(((*at - from) as usize, *kind))
+    });
+    Some(Ok(Answered { status: reply.status, body: reply.body, start, hold, breaks }))
 }
 
 /// The HTTP clients' connections (`net::agent`): to the fake for a link

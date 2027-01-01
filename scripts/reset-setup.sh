@@ -1,8 +1,8 @@
 #!/bin/sh
-# Removes the files the first-run setup downloads (yt-dlp, ffmpeg, Deno, the speech
-# model) so the setup screen appears again. The GPU add-on's speech model goes with
-# them (1.3 GB), so Settings offers the add-on again; its other files stay, as do
-# the library, transcripts and settings.
+# Removes what a first run downloads (yt-dlp, ffmpeg, Deno, the speech model) so
+# the setup screen appears again, and the model downloads after it. The GPU add-on's
+# speech model goes with them (1.3 GB), so Settings offers the add-on again; its
+# other files stay, as do the library, transcripts and settings.
 set -eu
 case "$(uname -s)" in
   Linux) data="${XDG_DATA_HOME:-$HOME/.local/share}/app.vodscribe" ;;

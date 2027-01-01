@@ -93,11 +93,12 @@ fn repair_keeps_the_library_transcripts_settings_and_kept_videos() {
     assert_eq!(app.invoke("get_settings", json!({})).unwrap(), settings);
 }
 
-/// After a repair, setup has the tools and the speech model to download
-/// again (setup.rs `clear_cache`: "setup runs again afterwards";
-/// Settings.svelte: "then sets VODscribe up again").
+/// After a repair, setup has the tools to download again, and the speech
+/// model comes after them (setup.rs `clear_cache`: "setup runs again
+/// afterwards, and the model downloads after it"; Settings.svelte: "then
+/// sets VODscribe up again").
 #[test]
-fn after_a_repair_setup_downloads_the_tools_and_model_again() {
+fn after_a_repair_the_tools_and_model_are_to_be_downloaded_again() {
     let app = TestApp::new();
     app.worker();
     let has = |app: &TestApp| {
@@ -219,27 +220,24 @@ fn repair_closes_the_player_whose_ffmpeg_it_deletes() {
     assert_eq!(open(), json!(false), "its ffmpeg was deleted under it");
 }
 
-/// Where setup downloads the speech model from.
-const MODELS: &str = "https://dl.vodscribe.com/models";
-
-/// What Repair says while something else is at those parts, whichever it is
-/// (setup.rs `clear_cache`).
-const PARTS_BUSY: &str = "VODscribe is still downloading, updating or removing parts. Try again when it's done.";
-
 /// Repair waits for setup's download to finish, deleting nothing meanwhile
 /// (setup.rs `clear_cache`: "so setup, a yt-dlp update or the GPU add-on
 /// can't start downloading into folders that are being deleted"). The
-/// download is held at the speech model, which nothing answers.
+/// download is held at ffmpeg, which nothing answers. (Those behind the library it stops: the
+/// speech model's, speech_model/tests.rs
+/// `repair_stops_the_download_and_leaves_nothing_of_it`, and Deno's, deno.rs
+/// `repair_stops_denos_download_and_leaves_nothing_of_it`.)
 #[test]
 fn repair_waits_for_setups_download_to_finish() {
     let _turn = super::turn();
     let app = TestApp::new();
     let held = Gate::new();
-    app.net.holds(MODELS, &held);
+    std::fs::remove_file(app.ffmpeg.path()).unwrap();
+    app.net.holds(vodscribe_core::deps::ffmpeg().unwrap().url, &held);
     app.invoke("run_setup", json!({})).unwrap();
     held.reached();
-    assert_eq!(repair(&app), Err(json!(PARTS_BUSY)));
-    assert!(app.ffmpeg.path().is_file() && app.yt_dlp.path().is_file(), "the tools deleted");
+    assert_eq!(repair(&app), Err(json!(super::PARTS_BUSY)));
+    assert!(app.yt_dlp.path().is_file(), "the tools deleted");
     assert!(app.state().setup.running(), "setup's download let go");
     held.open();
     eventually("setup ended", || !app.state().setup.running());
@@ -258,7 +256,7 @@ fn repair_waits_for_the_gpu_add_ons_download_to_finish() {
     app.net.answers(first, 404).holds(first, &held);
     app.invoke("install_gpu_pack", json!({})).unwrap();
     held.reached();
-    assert_eq!(repair(&app), Err(json!(PARTS_BUSY)));
+    assert_eq!(repair(&app), Err(json!(super::PARTS_BUSY)));
     assert!(app.ffmpeg.path().is_file(), "the tools deleted");
     assert!(app.state().gpu.running() && !app.state().setup.running(), "the add-on's download let go");
     held.open();

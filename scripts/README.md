@@ -6,7 +6,7 @@ Builds, release packaging and checks, run by hand and by CI.
 - `stand-in-sidecars.sh`: puts empty files in their place, enough for `cargo check` and the desktop app's tests.
 - `sherpa-onnx-prebuilt.sha256`: the pinned hashes of those libraries.
 - `build-profiling.sh`: builds the app with symbols and frame pointers, for profiling.
-- `reset-setup.sh`: removes yt-dlp, ffmpeg, Deno and the speech models, the GPU add-on's too, so first-run setup shows again.
+- `reset-setup.sh`: removes yt-dlp, ffmpeg, Deno and the speech models, the GPU add-on's too, so first-run setup shows again and the speech model downloads after it.
 - `fetch-ffmpeg.py`: puts the ffmpeg the app ships and its ffprobe in a folder, for CI's tests.
 - `third-party-notices.py`: writes `THIRD-PARTY-NOTICES.txt`; `--check` fails when it's out of date, `--page` and `--libs` when the built interface or the worker's libraries hold something it doesn't list.
 - `fetch-cargo-about.sh`: downloads the pinned cargo-about for the notices.

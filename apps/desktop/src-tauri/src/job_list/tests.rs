@@ -296,8 +296,9 @@ fn a_clip_asked_for_again_while_it_is_made_is_listed_once() {
 }
 
 /// A job is sent as the page reads it: its kind in lower case, its id, its
-/// name, whether it's begun and how far it is (src/lib/api.ts `Job`); the
-/// page's Cancel names a kind in the same words (app `job_list.rs` `Kind`).
+/// name, whether it's begun, how far it is and why it failed (src/lib/api.ts
+/// `Job`); the page's Cancel names a kind in the same words (app
+/// `job_list.rs` `Kind`).
 #[test]
 fn a_job_is_sent_as_the_page_reads_it() {
     let app = TestApp::new();
@@ -310,11 +311,16 @@ fn a_job_is_sent_as_the_page_reads_it() {
     assert_eq!(
         listed(&app),
         [
-            json!({ "kind": "clip", "id": making, "label": "Clip at 0:10", "running": true, "progress": null }),
-            json!({ "kind": "clip", "id": waiting, "label": "Clip at 0:30", "running": false, "progress": null }),
+            json!({
+                "kind": "clip", "id": making, "label": "Clip at 0:10", "running": true, "progress": null, "error": null,
+            }),
+            json!({
+                "kind": "clip", "id": waiting, "label": "Clip at 0:30", "running": false, "progress": null,
+                "error": null,
+            }),
         ]
     );
-    for kind in ["clip", "edit", "erase", "receive"] {
+    for kind in ["clip", "edit", "erase", "receive", "model", "deno", "addon"] {
         assert_eq!(app.invoke("cancel_job", json!({ "kind": kind, "id": 4040 })), Ok(Value::Null), "{kind}");
     }
     assert!(app.invoke("cancel_job", json!({ "kind": "Clip", "id": making })).is_err(), "kinds are in lower case");
@@ -491,17 +497,21 @@ fn a_canceled_file_being_received_leaves_the_list_at_once_and_what_came_of_it_go
 }
 
 /// A job of every kind is of the type the page reads it as (src/lib/api.ts
-/// `Job`), its progress null while it isn't known.
+/// `Job`), its progress null while it isn't known, and why it failed null
+/// unless it did.
 #[test]
 fn every_kind_of_job_is_answered_as_the_page_declares_it() {
-    let jobs = [Kind::Clip, Kind::Edit, Kind::Erase, Kind::Receive, Kind::Addon].map(|kind| Job {
+    let kinds = [Kind::Clip, Kind::Edit, Kind::Erase, Kind::Receive, Kind::Model, Kind::Deno, Kind::Addon];
+    let jobs = kinds.map(|kind| Job {
         kind,
         id: 1,
         label: "Clip at 0:10".into(),
         running: true,
         progress: Some(0.5),
+        error: None,
     });
     let waiting = Job { running: false, progress: None, ..jobs[0].clone() };
+    let failed = Job { error: Some("http status: 503".into()), ..waiting.clone() };
     answers("list_jobs", &jobs);
-    answers("list_jobs", &[waiting]);
+    answers("list_jobs", &[waiting, failed]);
 }

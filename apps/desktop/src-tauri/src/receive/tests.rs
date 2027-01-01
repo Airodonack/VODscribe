@@ -268,7 +268,14 @@ fn a_file_being_received_is_listed_with_the_jobs_till_it_is_opened() {
     let id = listed[0]["id"].clone();
     assert_eq!(
         listed,
-        json!([{ "kind": "receive", "id": id, "label": "Day 3.mp4", "running": true, "progress": null }])
+        json!([{
+            "kind": "receive",
+            "id": id,
+            "label": "Day 3.mp4",
+            "running": true,
+            "progress": null,
+            "error": null,
+        }])
     );
     // The page hears the list's news too, as it changes.
     eventually("the page told it's listed", || app.heard("jobs").last() == Some(&listed));
