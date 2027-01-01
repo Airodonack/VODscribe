@@ -169,6 +169,23 @@ class Cuts {
   /** Shows `doc`'s marks (a VOD's or an edit's). */
   openDoc(doc: Doc) {
     if (this.doc && docKey(this.doc) === docKey(doc)) return;
+    this.#show(doc);
+    this.#reload();
+  }
+
+  /** `doc` is gone (its VOD removed), and its marks with it: added back under
+   *  the same id, they're read again. */
+  gone(doc: Doc) {
+    if (!this.isOf(doc)) return;
+    // A title being written has no mark to be saved on, and marks being read are of none shown.
+    this.all = [];
+    this.#seq++;
+    this.#reading = Promise.resolve();
+    this.#show(null);
+  }
+
+  /** Shows `doc` with no marks yet (`#reload` reads them), and nothing of the one before. */
+  #show(doc: Doc | null) {
     // While its mark is still here: what's written is saved.
     this.editing = null;
     this.doc = doc;
@@ -187,7 +204,6 @@ class Cuts {
     this.fps = DEFAULT_FPS;
     // What was picked is of the last one's timeline and clip bar.
     snippets.clear();
-    this.#reload();
   }
 
   /** Whether these are `doc`'s marks (it's the VOD or edit open). */

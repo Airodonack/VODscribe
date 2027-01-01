@@ -573,6 +573,7 @@
           removing.delete(id);
           // Its annotations offered or on their way: nothing to have them for now.
           offers.forget(id);
+          cuts.gone({ kind: "vod", id });
           vods = vods.filter((v) => v.id !== id);
           if (selectedId === id) selectedId = null;
           if (playing?.vodId === id) playing = null;

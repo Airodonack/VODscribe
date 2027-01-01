@@ -672,3 +672,28 @@ test("a mark deleted while its title is written saves none", async () => {
   cuts.remove(first);
   assert.deepEqual([written, cuts.editing], [[], null]);
 });
+
+/** cuts.svelte.ts `gone`: "added back under the same id, they're read again". */
+test("the marks of a VOD removed and added back are read again, and a title being written is dropped", async (t) => {
+  await writing();
+  const { id } = /** @type {{ id: number }} */ (cuts.doc);
+  let answer = (/** @type {never[]} */ _) => {};
+  const reading = t.mock.method(fake.api, "listMarks", () => new Promise((resolve) => (answer = resolve)));
+  const stale = cuts.reload({ kind: "vod", id });
+  await settle();
+  cuts.gone({ kind: "edit", id });
+  cuts.gone({ kind: "vod", id: id + 1 });
+  assert.equal(cuts.all.length, 2, "another's news");
+  cuts.gone({ kind: "vod", id });
+  assert.deepEqual([cuts.all, cuts.editing, cuts.selected, cuts.vodId], [[], null, null, null]);
+  // What was being read before it went isn't shown.
+  answer(/** @type {any} */ ([{ id: 99, start: 1, kind: "chapter", text: null }]));
+  await stale;
+  assert.deepEqual([cuts.all, written], [[], []]);
+  cuts.open(id);
+  await settle();
+  assert.equal(reading.mock.callCount(), 2);
+  answer([]);
+  await settle();
+  assert.deepEqual([cuts.all, cuts.read], [[], true]);
+});
