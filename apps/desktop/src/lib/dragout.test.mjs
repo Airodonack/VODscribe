@@ -521,6 +521,44 @@ test("several made ahead, dropped on a VOD's clip bar: kept once they're made, n
   }
 });
 
+/** dragout.ts `carrySet`: "Another VOD can be open by then: they're still this one's." */
+test("several made ahead, dropped on a VOD's clip bar, another VOD opened before they're made: kept in the first's", async () => {
+  reset();
+  const { makeAll, vodId } = fake.clips;
+  const api = /** @type {Record<string, unknown>} */ (fake.api);
+  /** @type {unknown[]} */
+  const kept = [];
+  fake.clips.makeAll = /** @type {typeof makeAll} */ (
+    /** @type {unknown} */ (async () => void kept.push(["the one open", fake.clips.vodId]))
+  );
+  api.addPieceClips = async (/** @type {unknown[]} */ ...asked) => void kept.push(asked);
+  /** @type {(list: unknown[]) => void} */
+  let finish = () => {};
+  try {
+    const done = carriedSet(true, () => new Promise((r) => (finish = r)));
+    move(120, 120);
+    under = { closest: (/** @type {string} */ s) => (s === ".clip-bar" ? {} : null) };
+    move(300, 300);
+    up(300, 300);
+    await done;
+    fake.clips.vodId = 2;
+    finish(pair());
+    await tick();
+    assert.deepEqual(kept, [
+      [
+        1,
+        [
+          [0, 5],
+          [5, 10],
+        ],
+      ],
+    ]);
+  } finally {
+    Object.assign(fake.clips, { makeAll, vodId });
+    delete api.addPieceClips;
+  }
+});
+
 /** Runs `drag` with edit 4 open, two stretches of it to carry (`items`) and its clip bar under the pointer once `overBar` says so.
  *  @param {(items: unknown[], overBar: () => void) => Promise<void>} drag */
 async function inEditFour(drag) {

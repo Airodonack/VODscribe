@@ -1150,7 +1150,19 @@ export function carrySet(set: CarrySet): Promise<void> {
       } else if (target.bar) {
         // On a VOD's clip bar, the clips made for a drag out are the ones
         // kept: those made ahead waited for first, so they're not made twice.
-        return (made ?? Promise.resolve([])).then(() => pullStretches(set.stretches));
+        // Another VOD can be open by then: they're still this one's.
+        const vodId = set.vodId ?? clips.vodId;
+        return (made ?? Promise.resolve([])).then(() => {
+          if (vodId === null || clips.vodId === vodId) return pullStretches(set.stretches);
+          const ranges = set.stretches.map((s): [number, number] => [s.start, s.end]);
+          return api.addPieceClips(vodId, ranges).then(
+            () => true,
+            (e) => {
+              clips.error = String(e);
+              return false;
+            },
+          );
+        });
       }
       return null;
     },
