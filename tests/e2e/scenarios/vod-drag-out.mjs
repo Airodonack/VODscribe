@@ -4,11 +4,11 @@
 // network) and a file of the user's own. The open VOD, by the player's Show
 // in folder: the file lands whole under the VOD's title, not the number the
 // library keeps it by, the library's own stays, and the app notes that
-// another app was given it (not for Explorer, which says it made its own
-// copy). Both rows picked and one of them dragged: both
-// land, the user's own under its own name. Then Delete video on the
-// downloaded one: what was dropped is still whole, the user's own file
-// untouched; on Windows no name of the video stays either.
+// another app was given it (not for Explorer or Dolphin, which have a copy
+// of their own). Both rows picked and one of them dragged: both land, the
+// user's own under its own name. Then Delete video on the downloaded one:
+// what was dropped is still whole, the user's own file untouched; where
+// they were copies, no name of the video stays either.
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -18,12 +18,21 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { MINUTE, SAVED, resizeInner, until } from "../lib/app.mjs";
 import { keptVideo, libraryPath, makeSiteVod } from "../lib/data.mjs";
-import { clearDropped, droppedIn, frontmost, noFileManager, openFileManager } from "../lib/fileManager.mjs";
+import {
+  clearDropped,
+  droppedIn,
+  fileManager,
+  frontmost,
+  noFileManager,
+  openFileManager,
+} from "../lib/fileManager.mjs";
 import { minute } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
 const TITLE = "Night of the long stream";
 const windows = process.platform === "win32";
+/** Whether what's dropped on is known to have a copy of its own: Explorer says so, and the app writes Dolphin's. */
+const copies = windows || fileManager() === "dolphin";
 
 const hash = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
@@ -136,13 +145,13 @@ export default {
       if (given() !== null) throw new Error(`the library says another app has the video already: ${given()}`);
       await dragOut("by Show in folder", "button.link.open.out", [`${TITLE}.mp4`]);
       if (!existsSync(kept) || hash(kept) !== whole) throw new Error("the library's own video didn't stay whole");
-      // Explorer says it made a copy of its own: no other app has the library's. Others don't say.
-      if (windows) {
+      // A copy of its own: no other app has the library's. The others don't say.
+      if (copies) {
         await sleep(1000);
-        if (given() !== null) throw new Error(`Explorer has its own copy, yet the library notes ${given()}`);
+        if (given() !== null) throw new Error(`it has its own copy, yet the library notes ${given()}`);
       } else await until("the library's note that it was given", given, SAVED);
       ctx.log(
-        `by Show in folder: "${TITLE}.mp4" landed whole, the library's own still there, ${windows ? "not " : ""}noted as another app's`,
+        `by Show in folder: "${TITLE}.mp4" landed whole, the library's own still there, ${copies ? "not " : ""}noted as another app's`,
       );
       clearDropped(dest);
 
@@ -170,7 +179,7 @@ export default {
       if (hash(own) !== whole) throw new Error("the user's own file changed");
       const left = existsSync(path.dirname(kept)) ? readdirSync(path.dirname(kept), { recursive: true }) : [];
       const names = left.map(String).filter((f) => f.endsWith(".mp4"));
-      if (windows && names.length) throw new Error(`no other app has the video, yet ${names.join(", ")} stayed`);
+      if (copies && names.length) throw new Error(`no other app has the video, yet ${names.join(", ")} stayed`);
       ctx.log("Delete video: the library's own gone, what was dropped and the user's own file whole");
     } finally {
       os.letGoOfAll();
