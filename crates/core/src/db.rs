@@ -908,7 +908,7 @@ ALTER TABLE vods ADD COLUMN video_height INTEGER;";
 /// `Db::open` runs right after this. Nothing reads `items.struck` from here
 /// on. The column is kept, always `[]`, only so that 0.7.3 (which reads it,
 /// as 0.5.0 on did) can still open a library this version has opened; it is
-/// to be dropped after 0.8.0.
+/// to be dropped after 0.7.5.
 const MIGRATE_V46: &str = "-- struck_to_splits";
 
 /// Version 47: when each job was asked for (`asked.rs`), so the queues

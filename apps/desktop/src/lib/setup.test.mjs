@@ -1,5 +1,5 @@
 // What there is still to download (setup.ts): node --test apps/desktop/src/lib/setup.test.mjs
-// CHANGELOG.md, 0.8.0: "Speech recognition downloads in the background. Add,
+// CHANGELOG.md, 0.7.5: "Speech recognition downloads in the background. Add,
 // play and clip VODs meanwhile". That each comes once the page asks is
 // desktop speech_model/tests.rs's and setup/tests/deno.rs's.
 import assert from "node:assert/strict";

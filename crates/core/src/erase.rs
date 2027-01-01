@@ -69,7 +69,7 @@ use crate::library::{inside, may_take, named_inside};
 
 /// Which folders and names `Erasure::find` knows, written with what's asked:
 /// one asked of a version with others isn't this one's to go on with.
-const LAYOUT: u32 = 1;
+const LAYOUT: u32 = 2;
 
 /// How long after it was asked the library may still change: the app it was
 /// asked of quitting.
@@ -508,8 +508,16 @@ impl Erasure {
         for file in [filter.with_extension("etag"), filter.with_extension("part"), filter] {
             finder.file(&file, Part::Library);
         }
-        finder.named(&paths.emotes(), Part::Library, &emote);
-        finder.named(&paths.cache_word_emotes(), Part::Library, &word_emotes);
+        // (Where versions before 0.7.5 kept them too: one opened on this
+        // library since has made them there again.)
+        let ([lists, images], files) = paths.before_cache();
+        for file in &files {
+            finder.file(file, Part::Library);
+        }
+        for (images, lists) in [(paths.emotes(), paths.cache_word_emotes()), (images, lists)] {
+            finder.named(&images, Part::Library, &crate::emotes::is_ours);
+            finder.named(&lists, Part::Library, &crate::word_emotes::is_ours);
+        }
         finder.tools(paths);
         for left in self.left.iter().filter(|l| l.is_there()) {
             finder.file(&left.path, Part::Library);
@@ -783,6 +791,7 @@ impl Finder {
     /// aside): all that's in its folders and doesn't go. A newer version's
     /// folders have one for each VOD, so each of them is said as a whole.
     fn rest(&mut self, paths: &Paths, aside: Option<&Paths>) {
+        let ([_, old_emotes], _) = paths.before_cache();
         let folders = [
             paths.media(),
             paths.clips(),
@@ -792,7 +801,8 @@ impl Finder {
             paths.peaks(),
             paths.storyboards(),
             paths.clip_thumbs(),
-            paths.emotes(),
+            paths.cache(),
+            old_emotes,
             paths.models(),
             paths.bin(),
         ];
@@ -869,7 +879,8 @@ impl Finder {
 
 /// The app's own folders at `paths`, each before the one it's in. (Not the
 /// GPU add-on's, `addon_folders`.)
-fn own_folders(paths: &Paths) -> [PathBuf; 15] {
+fn own_folders(paths: &Paths) -> [PathBuf; 18] {
+    let ([old_lists, old_emotes], _) = paths.before_cache();
     [
         paths.received_incoming(),
         paths.received_incoming_before(),
@@ -884,6 +895,9 @@ fn own_folders(paths: &Paths) -> [PathBuf; 15] {
         paths.clip_thumbs(),
         paths.cache_word_emotes(),
         paths.emotes(),
+        paths.cache(),
+        old_lists,
+        old_emotes,
         paths.models(),
         paths.bin(),
     ]
@@ -1507,18 +1521,6 @@ fn work(name: &str, next: i64) -> bool {
     let footage = stem.strip_prefix("footage-").is_some_and(|of| is_id(of, next) || section(of, next));
     let probe = stem.strip_prefix("probe-").is_some_and(number) && rest == "json";
     named || footage || probe
-}
-
-/// An emote's image (emotes.rs `get`).
-fn emote(name: &str) -> bool {
-    name.split_once('.').is_some_and(|(stem, ext)| hex(stem, 32) && image(ext))
-}
-
-/// A list of the emotes a chat writes as words, or whose channel's VOD it is
-/// (word_emotes.rs `for_vod`).
-fn word_emotes(name: &str) -> bool {
-    let of = ["twitch-", "kick-", "youtube-", "global-"].iter().any(|of| name.starts_with(of));
-    of && (name.ends_with(".json") || name.ends_with(".part"))
 }
 
 /// A clip's file still being written (`being_made`), or a link being put in

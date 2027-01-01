@@ -329,7 +329,10 @@ fn start_library(app: &mut tauri::App<Rt>, paths: Paths, db: Db) {
         let copies = paths.copies_out();
         std::thread::spawn(move || dragndrop_source::macos::keep_placeholders_in(copies));
     }
+    let old = paths.clone();
     let Some(chat_rx) = open_library(app.handle(), paths, db) else { return };
+    // Emotes and the like from before 0.7.5, kept elsewhere: there may be thousands.
+    std::thread::spawn(move || vodscribe_core::cache::remove_old(&old));
     let handle = app.handle().clone();
     std::thread::spawn(move || thumbnails::cache_missing_thumbnails(handle));
     let handle = app.handle().clone();

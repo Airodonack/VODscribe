@@ -223,6 +223,27 @@ fn video_key(info: &VodInfo) -> Option<String> {
     (matches!(info.platform.as_str(), "twitch" | "kick") && plain).then(|| format!("{}-video-{id}", info.platform))
 }
 
+/// Whether `name` is one `for_vod` gives a file: a VOD's channel, a
+/// channel's list, a global one, or the part of any.
+pub(crate) fn is_ours(name: &str) -> bool {
+    let Some(name) = name.strip_suffix(".json").or_else(|| name.strip_suffix(".part")) else { return false };
+    // Each `<what>.<kind>`: the kind "channel", or the provider the list is of.
+    let Some((what, kind)) = name.rsplit_once('.') else { return false };
+    let platforms = ["twitch", "kick"];
+    if kind == "channel" {
+        return platforms.iter().any(|p| {
+            what.strip_prefix(p).and_then(|rest| rest.strip_prefix("-video-")).is_some_and(|id| {
+                !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
+        });
+    }
+    let list = what.strip_prefix("global-").is_some_and(|platform| platforms.contains(&platform))
+        || what.split_once('-').is_some_and(|(platform, id)| {
+            platforms.contains(&platform) && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+        });
+    PROVIDER_IDS.contains(&kind) && list
+}
+
 /// VOD `info`'s channel id: Twitch's from the video (`twitch_channel`), Kick's
 /// user id (which 7TV goes by, rather than the channel id its chat is under)
 /// from its page name.

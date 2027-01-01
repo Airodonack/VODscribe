@@ -30,6 +30,8 @@ One module per subject.
 - [`pipeline`](pipeline): pipeline's tests.
 - `audio.rs`: decodes any media to 16 kHz mono with ffmpeg; reads the raw sound ffmpeg writes, with silence where the file has none.
 - [`audio`](audio): its tests.
+- `cache.rs`: deletes the copies versions before 0.7.5 kept of what's in the cache folder now.
+- [`cache`](cache): its tests.
 - `asr.rs`: runs the speech model through sherpa-onnx.
 - `model.rs`: the speech model's files, pinned by size and SHA-256; `VODSCRIBE_MODELS_URL` overrides their server in debug builds.
 - [`model`](model): its tests.

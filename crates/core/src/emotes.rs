@@ -67,5 +67,12 @@ pub fn get(url: &str, dir: &Path) -> Result<(Vec<u8>, &'static str)> {
     Ok((bytes, crate::thumbs::ext_mime(ext)))
 }
 
+/// Whether `name` is one `get` gives a file: an image's, or its part's.
+pub(crate) fn is_ours(name: &str) -> bool {
+    let Some((stem, ext)) = name.split_once('.') else { return false };
+    let hash = stem.len() == 32 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    hash && (ext == "part" || crate::thumbs::IMAGE_EXTS.contains(&ext))
+}
+
 #[cfg(test)]
 mod tests;

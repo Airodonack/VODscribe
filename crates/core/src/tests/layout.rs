@@ -88,6 +88,7 @@ fn only_paths_joins_the_librarys_folders() {
         "peaks()",
         "storyboards()",
         "emotes()",
+        "cache()",
         "received()",
         "clips()",
         "clip_thumbs()",
@@ -164,7 +165,6 @@ fn the_library_and_settings_are_in_root_and_what_downloads_again_in_local() {
         ("the library", apart.db()),
         ("the settings", apart.settings()),
         ("the choices", apart.choices()),
-        ("what plays", apart.playable()),
         ("the layers", apart.layers()),
     ] {
         assert!(at.starts_with(&apart.root), "{what} is in root: {at:?}");
@@ -179,6 +179,7 @@ fn the_library_and_settings_are_in_root_and_what_downloads_again_in_local() {
         ("loudness", apart.peaks()),
         ("storyboards", apart.storyboards()),
         ("emote images", apart.emotes()),
+        ("what plays", apart.playable()),
         ("clips", apart.clips()),
         ("footage", apart.source_footage()),
     ] {
@@ -262,11 +263,13 @@ fn each_kind_of_file_has_its_place_built_from_its_rows_id() {
         ("the list of files being replaced", local(p.replaced()), "replaced.json"),
         ("the copies being written for Dolphin", local(p.copies_out()), "copies-out"),
         ("a footage section's download", local(p.source_footage_download("12-1000")), "work/footage-12-1000"),
-        ("emote images matched to words", local(p.cache_word_emotes()), "emotes/words"),
+        ("emote images", local(p.emotes()), "cache/emotes"),
+        ("emotes matched to words", local(p.cache_word_emotes()), "cache/emotes/words"),
+        ("what this computer plays", local(p.playable()), "cache/playable.json"),
         ("a link's look-up", local(p.temp_probe(5)), "work/probe-5.json"),
         ("what a site's player is fed from", local(p.temp_embed()), "embed"),
         ("edits' old preview segments", local(p.temp_preview()), "preview"),
-        ("the published filter", local(p.annotations_filter()), "annotations-filter.bin"),
+        ("the published filter", local(p.annotations_filter()), "cache/annotations-filter.bin"),
         ("the model", local(p.model_dir()), "models/parakeet-tdt-0.6b-v3-int8wo"),
         ("the GPU model", local(p.gpu_model_dir()), "models/parakeet-tdt-0.6b-v3-fp16"),
     ];

@@ -8,6 +8,7 @@ pub mod asked;
 #[cfg(feature = "asr")]
 pub mod asr;
 pub mod audio;
+pub mod cache;
 pub mod chat;
 pub mod choices;
 pub mod clipboard;
@@ -228,9 +229,29 @@ impl Paths {
         self.root.join("choices.json")
     }
 
-    /// What this computer's webview plays (`playable::Playable`).
+    /// What can be fetched, or found out, again: safe to delete while the
+    /// app is closed, and nothing for a backup to keep. Until 0.7.5 each was
+    /// somewhere of its own (`cache::remove_old`).
+    pub fn cache(&self) -> PathBuf {
+        self.local.join("cache")
+    }
+
+    /// Where versions before 0.7.5 kept what's in `cache` now: the folder of
+    /// the emotes' lists, that of their images, which it's in, and the
+    /// files (`cache::remove_old`).
+    pub(crate) fn before_cache(&self) -> ([PathBuf; 2], [PathBuf; 5]) {
+        let images = self.local.join("emotes");
+        let filter = self.local.join("annotations-filter.bin");
+        let plays = self.root.join("playable.json");
+        let files =
+            [filter.with_extension("etag"), filter.with_extension("part"), filter, plays.with_extension("tmp"), plays];
+        ([images.join("words"), images], files)
+    }
+
+    /// What this computer's webview plays (`playable::Playable`): asked
+    /// again at each start, and wrong on any other computer.
     pub fn playable(&self) -> PathBuf {
-        self.root.join("playable.json")
+        self.cache().join("playable.json")
     }
 
     /// Timeline layers (see `layers`).
@@ -263,7 +284,7 @@ impl Paths {
 
     /// Chat emote images (see `emotes`).
     pub fn emotes(&self) -> PathBuf {
-        self.local.join("emotes")
+        self.cache().join("emotes")
     }
 
     /// Scratch space for in-flight downloads.
@@ -536,7 +557,7 @@ impl Paths {
     /// with its ETag beside it in a file of the same name ending `.etag`, so the
     /// next check asks only whether it changed.
     pub fn annotations_filter(&self) -> PathBuf {
-        self.local.join("annotations-filter.bin")
+        self.cache().join("annotations-filter.bin")
     }
 
     pub fn model_dir(&self) -> PathBuf {
@@ -562,7 +583,7 @@ impl Paths {
     /// which no row names. A newer version's go too: one that can't be read
     /// can't say it's a newer version's.
     pub fn library_files(&self) -> [PathBuf; 14] {
-        let [sources, edits, clip_texts, trash, _] = self.newer_folders();
+        let [sources, edits, clip_texts, trash] = self.newer_folders();
         [
             self.media(),
             self.thumbs(),
@@ -582,13 +603,12 @@ impl Paths {
     }
 
     /// The folders a newer version's library has besides these: its VODs'
-    /// files, its edits', its clips' texts, those of VODs being deleted, and
-    /// (the last) what can be fetched again, which no row names. This version
-    /// puts nothing in them and doesn't know the names there, so it never
-    /// deletes what they hold: they go with their library when it's set aside
-    /// (`library_files`), and `erase` says what's in them.
-    pub fn newer_folders(&self) -> [PathBuf; 5] {
-        ["sources", "edits", "clip-texts", "trash", "cache"].map(|name| self.local.join(name))
+    /// files, its edits', its clips' texts and those of VODs being deleted.
+    /// This version puts nothing in them and doesn't know the names there, so
+    /// it never deletes what they hold: they go with their library when it's
+    /// set aside (`library_files`), and `erase` says what's in them.
+    pub fn newer_folders(&self) -> [PathBuf; 4] {
+        ["sources", "edits", "clip-texts", "trash"].map(|name| self.local.join(name))
     }
 
     /// The layout of this library set aside as `name` (`db::set_aside`): a
@@ -644,7 +664,7 @@ impl Paths {
             use std::os::unix::fs::PermissionsExt;
             keep_private(dir, |dir| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))?;
         }
-        [self.bin(), self.models(), self.work(), self.thumbs()].into_iter().try_for_each(made)
+        [self.bin(), self.models(), self.work(), self.thumbs(), self.cache()].into_iter().try_for_each(made)
     }
 }
 
