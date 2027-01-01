@@ -79,6 +79,7 @@ page.shell = {
   listen: async () => () => {},
   invoke: async (/** @type {string} */ command) => {
     if (command === refuses) throw "Refused.";
+    return command === "delete_all_videos" ? { kept: 0, given: 0 } : undefined;
   },
 };
 

@@ -27,6 +27,7 @@ use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Clip, ClipBar, ClipStatus, Db, Mark, MarkDoc, Vod};
 use vodscribe_core::edits::{Before, Ends, MarkAt, Side, place_marks, source_at};
 use vodscribe_core::footage::Source;
+use vodscribe_core::given::{names_in, same_file};
 use vodscribe_core::homes::{Folders, Home};
 use vodscribe_core::settings::{ClipEncoding, ClipFormat, ClipQuality, Settings};
 use vodscribe_core::time::Flicks;
@@ -137,11 +138,7 @@ impl Cutter {
     /// Clips (or an edit) `ids` are being handed out by a drag out of the
     /// window, until the guard is dropped, as its drag ends.
     pub(crate) fn giving(&self, ids: &[i64]) -> Giving {
-        let mut giving = self.giving.lock().unwrap();
-        for &id in ids {
-            *giving.entry(id).or_default() += 1;
-        }
-        Giving { giving: self.giving.clone(), ids: ids.to_vec() }
+        Giving::of(&self.giving, ids)
     }
 
     /// As `giving`, for clips that may not be made yet, named as `now` has
@@ -475,10 +472,22 @@ impl Cutter {
 }
 
 /// A drag out of the window handing out clips' (or an edit's) files, as
-/// `Cutter::giving` counts them, till it's dropped.
+/// `Cutter::giving` counts them, or VODs' videos, as `Videos::giving` does,
+/// till it's dropped.
 pub(crate) struct Giving {
     giving: Arc<Mutex<HashMap<i64, usize>>>,
     ids: Vec<i64>,
+}
+
+impl Giving {
+    /// `ids`, counted in `giving`.
+    pub(crate) fn of(giving: &Arc<Mutex<HashMap<i64, usize>>>, ids: &[i64]) -> Self {
+        let mut counts = giving.lock().unwrap();
+        for &id in ids {
+            *counts.entry(id).or_default() += 1;
+        }
+        Giving { giving: giving.clone(), ids: ids.to_vec() }
+    }
 }
 
 impl Drop for Giving {
@@ -588,10 +597,32 @@ pub(crate) fn handed_out(
     name: &str,
     put: impl Fn(&Path) -> std::io::Result<()>,
 ) -> std::io::Result<PathBuf> {
-    let dir = names_folder(paths, id)?;
+    named_in(&names_folder(paths, id)?, file, name, put)
+}
+
+/// `name`, then "name (2)", "name (3)"…
+fn numbered(name: &str) -> impl Iterator<Item = String> {
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
-    let names = std::iter::once(name.to_string()).chain((2..).map(|n| format!("{stem} ({n}).{ext}")));
-    for candidate in names {
+    std::iter::once(name.to_string()).chain((2..).map(move |n| format!("{stem} ({n}).{ext}")))
+}
+
+/// `name`, or the next free after it that none of `used` is: two files of one
+/// name in one drag would be one file where they land. (Whatever the case:
+/// `a.mp4` is `A.mp4` on Windows and macOS.)
+pub(crate) fn unused(name: &str, used: &[String]) -> String {
+    let is_used = |name: &String| used.iter().any(|other| other.to_lowercase() == name.to_lowercase());
+    numbered(name).find(|name| !is_used(name)).expect("a free name")
+}
+
+/// `file` under `name` in `dir`, or under the next name ("name (2)") that
+/// isn't another file's, where `put` puts it.
+pub(crate) fn named_in(
+    dir: &Path,
+    file: &Path,
+    name: &str,
+    put: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    for candidate in numbered(name) {
         let at = dir.join(candidate);
         if std::fs::symlink_metadata(&at).is_ok() {
             if same_file(&at, file) {
@@ -599,10 +630,10 @@ pub(crate) fn handed_out(
             }
             continue;
         }
-        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(dir)?;
         if let Err(e) = put(&at) {
             // (The folder only if it's empty: made for this name alone.)
-            let _ = std::fs::remove_dir(&dir);
+            let _ = std::fs::remove_dir(dir);
             return Err(e);
         }
         return Ok(at);
@@ -718,7 +749,7 @@ pub(crate) fn shown(
 
 /// A hard link from `from` at `to`; in a test, none where its library's disk
 /// takes none (`TestApp::takes_no_hard_links`), as on exFAT.
-fn hard_link(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn hard_link(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if crate::testkit::refuses_links(to) {
         return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "this disk takes no hard links"));
@@ -788,16 +819,6 @@ fn on_its_own(app: &AppHandle, work: impl FnOnce() + Send + 'static) {
 /// (`files::delete_file`), as the other app's project uses it.
 pub(crate) fn file_to_let_go(db: &Db, id: i64, file: Option<String>) -> Result<Option<String>> {
     Ok(if db.clip_file_handed_out(id)? { None } else { file })
-}
-
-/// Whether `a` and `b` are the same file, or copies of it as it is: the
-/// same length and time changed (a hard link shares both). Both must be
-/// files themselves, not symbolic links, which are never followed: a
-/// library from elsewhere may hold one to a file outside it.
-fn same_file(a: &Path, b: &Path) -> bool {
-    let stat =
-        |p: &Path| std::fs::symlink_metadata(p).ok().filter(|m| m.is_file()).map(|m| (m.len(), m.modified().ok()));
-    stat(a).is_some_and(|a| Some(a) == stat(b))
 }
 
 /// Whether `file`, clip (or edit) `id`'s, is the library's own, which goes
@@ -1046,10 +1067,7 @@ fn delete_names(paths: &vodscribe_core::Paths, id: i64, file: &Path) {
 /// None in a folder that's a link (a library from elsewhere may hold one),
 /// which would lead out of the clips folder.
 fn names_of(paths: &vodscribe_core::Paths, id: i64, file: &Path) -> Vec<PathBuf> {
-    let dirs = paths.clip_names_left(id).into_iter();
-    let dirs = dirs.filter(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()));
-    let names = dirs.flat_map(std::fs::read_dir).flatten().flatten().map(|entry| entry.path());
-    names.filter(|name| same_file(name, file)).collect()
+    paths.clip_names_left(id).iter().flat_map(|dir| names_in(dir, file)).collect()
 }
 
 /// `file` is being recorded as clip (or edit) `id`'s (`record_made`). A name
@@ -2799,8 +2817,9 @@ pub(crate) struct DragMaking {
 pub(crate) struct Outgoing {
     pub(crate) name: String,
     pub(crate) job: Option<i64>,
-    /// The user's own file, where they keep it: offered as a copy only
-    /// (`dragndrop_source::Item::only_copied`).
+    /// The user's own file, where they keep it, or the library's itself of a
+    /// VOD's video, where no second name of it could be made: offered as a
+    /// copy only (`dragndrop_source::Item::only_copied`).
     pub(crate) own: bool,
 }
 

@@ -81,7 +81,7 @@ test("what stays is said with where it is and why, and nothing that isn't there"
     stays({ ...EMPTY, added: 1, given: 2, given_bytes: GB, old_clips: true, others: [TRIP, copy, link, closed] }),
     [
       { text: "1 video file you added from your computer" },
-      { text: "2 clip or edit files that other apps may be using, in VODscribe's clips folder", size: formatBytes(GB) },
+      { text: "2 files you dragged into other apps, which they may be using", size: formatBytes(GB) },
       { text: "Clips older versions put in your Videos folder" },
       { text: "2 files in ~/data/media/Trip", note: whyStays(TRIP), size: formatBytes(GB) },
       { text: "~/data/library copy.sqlite", note: whyStays(copy), size: formatBytes(GB) },

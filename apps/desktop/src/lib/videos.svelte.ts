@@ -62,7 +62,7 @@ class VideoDownloads {
 export const videoDownloads = new VideoDownloads();
 
 /** What Settings says of the videos Delete all downloaded videos left, if any. */
-export function videosLeft({ stopping, coming, unkept }: VideosLeft): string | null {
+export function videosLeft({ stopping, coming, unkept, given }: VideosLeft): string | null {
   const notes: string[] = [];
   if (stopping)
     notes.push(
@@ -77,6 +77,12 @@ export function videosLeft({ stopping, coming, unkept }: VideosLeft): string | n
       coming === 1
         ? "1 is still to come: transcribing its VOD downloads it."
         : `${coming} are still to come: transcribing their VODs downloads them.`,
+    );
+  if (given)
+    notes.push(
+      given === 1
+        ? "1 video you dragged into another app stays in the videos folder. Delete it there once that app is done with it."
+        : `${given} videos you dragged into other apps stay in the videos folder. Delete them there once those apps are done with them.`,
     );
   return notes.join(" ") || null;
 }

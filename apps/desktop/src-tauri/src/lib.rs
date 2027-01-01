@@ -871,6 +871,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         videos::video_downloads,
         videos::delete_all_videos,
         videos::open_videos_dir,
+        videos::show_given_video,
         thumbnails::thumbnail,
         vods::library_order,
         vods::reorder_library,

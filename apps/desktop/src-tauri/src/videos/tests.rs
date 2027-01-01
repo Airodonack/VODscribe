@@ -780,7 +780,7 @@ fn a_missing_video_asked_for_again_is_the_vods_till_another_is_in() {
 /// transcripts, and the page hears each VOD no longer has its video
 /// (videos.rs `delete_all_videos`: "Deletes every downloaded video, keeping
 /// the transcripts: they then play on their sites"; "Returns how many are
-/// left").
+/// left, those another app was given too").
 #[test]
 fn delete_all_videos_deletes_every_kept_video_keeping_the_transcripts() {
     let app = TestApp::new();
@@ -794,7 +794,7 @@ fn delete_all_videos_deletes_every_kept_video_keeping_the_transcripts() {
     }
     assert_eq!(
         app.invoke("delete_all_videos", json!({})),
-        Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })),
+        Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0, "given": 0 })),
         "a video kept"
     );
     for (vod, file) in vods.iter().zip(&files) {
@@ -873,10 +873,16 @@ fn delete_all_videos_keeps_what_edits_use_and_a_video_it_cant_be_kept_from() {
     }
     let has_video = |app: &TestApp| vods.each_ref().map(|vod| app.db().vod(vod.id).unwrap().unwrap().media);
     app.ffmpeg.fails_at(0.5, "No space left on device");
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 1 })));
+    assert_eq!(
+        app.invoke("delete_all_videos", json!({})),
+        Ok(json!({ "stopping": 0, "coming": 0, "unkept": 1, "given": 0 }))
+    );
     assert_eq!(has_video(&app), [true, false]);
     app.ffmpeg.works();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })));
+    assert_eq!(
+        app.invoke("delete_all_videos", json!({})),
+        Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0, "given": 0 }))
+    );
     assert_eq!(has_video(&app), [false, false]);
     let footage = crate::footage::find(app.handle(), &app.db(), vods[0].id, 40.0, 50.0);
     assert!(footage.is_some(), "what the edit uses is gone");
@@ -902,9 +908,9 @@ fn a_video_on_a_disk_thats_away_isnt_forgotten_with_what_edits_use_of_it() {
         if mounted {
             std::fs::create_dir(&folder).unwrap();
         }
-        let why = json!("Its video isn't there. Its disk may not be connected.");
+        let why = json!({ "unkept": "Its video isn't there. Its disk may not be connected.", "stays": false });
         assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(why), "mounted: {mounted}");
-        let left = json!({ "stopping": 0, "coming": 0, "unkept": 1 });
+        let left = json!({ "stopping": 0, "coming": 0, "unkept": 1, "given": 0 });
         assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(left), "mounted: {mounted}");
         if mounted {
             std::fs::remove_dir(&folder).unwrap();
@@ -912,7 +918,7 @@ fn a_video_on_a_disk_thats_away_isnt_forgotten_with_what_edits_use_of_it() {
         std::fs::rename(&away, &folder).unwrap();
         let file = app.db().media_path(vod.id).unwrap();
         assert!(file.is_some_and(|file| Path::new(&file).is_file()), "its video is lost, mounted: {mounted}");
-        assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(Value::Null));
+        assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(json!({ "unkept": null, "stays": false })));
         assert_eq!(app.db().media_path(vod.id).unwrap(), None);
         let footage = crate::footage::find(app.handle(), &app.db(), vod.id, 40.0, 50.0);
         assert!(footage.is_some(), "what the edit uses is gone, mounted: {mounted}");
@@ -931,7 +937,7 @@ fn a_video_deleted_by_hand_is_forgotten_without_asking() {
     let file = std::path::PathBuf::from(app.db().media_path(vod.id).unwrap().unwrap());
     std::fs::write(file.with_file_name("99.mp4"), b"another").unwrap();
     std::fs::remove_file(&file).unwrap();
-    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(Value::Null));
+    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(json!({ "unkept": null, "stays": false })));
     assert_eq!(app.db().media_path(vod.id).unwrap(), None);
 }
 
@@ -950,7 +956,10 @@ fn delete_all_videos_stops_the_downloads_under_way_and_those_waiting() {
     keep(&app, first.id).unwrap();
     halfway.reached();
     keep(&app, next.id).unwrap();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })));
+    assert_eq!(
+        app.invoke("delete_all_videos", json!({})),
+        Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0, "given": 0 }))
+    );
     for vod in [&first, &next] {
         assert_eq!(over(&app, vod.id)["error"], Value::Null);
     }
@@ -973,7 +982,10 @@ fn delete_all_videos_deletes_the_parts_a_download_left() {
     let part = std::path::PathBuf::from(format!("{}.part", app.paths().source_video(vod.id, "mp4").display()));
     std::fs::create_dir_all(part.parent().unwrap()).unwrap();
     std::fs::write(&part, b"half").unwrap();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })));
+    assert_eq!(
+        app.invoke("delete_all_videos", json!({})),
+        Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0, "given": 0 }))
+    );
     assert!(!part.exists(), "its parts stay");
 }
 
@@ -991,7 +1003,10 @@ fn delete_all_videos_leaves_a_transcription_not_reading_a_video_to_go_on() {
     app.worker().holds(&gate);
     app.invoke("transcribe_stretch", json!({ "vodId": vod.id, "start": 0.0, "end": null })).unwrap();
     gate.reached();
-    assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })));
+    assert_eq!(
+        app.invoke("delete_all_videos", json!({})),
+        Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0, "given": 0 }))
+    );
     assert!(!app.db().requests(vod.id).unwrap().is_empty(), "its transcription was canceled");
     gate.open();
     eventually("its transcription over", || app.db().requests(vod.id).unwrap().is_empty());
@@ -1368,7 +1383,7 @@ fn a_video_deleted_as_its_download_ends_is_deleted() {
     keep(&app, id).unwrap();
     gate.reached();
     assert!(app.db().media_path(id).unwrap().is_some() && has_files(&app, id), "not recorded yet");
-    assert_eq!(app.invoke("delete_video", json!({ "id": id })), Ok(Value::Null));
+    assert_eq!(app.invoke("delete_video", json!({ "id": id })), Ok(json!({ "unkept": null, "stays": false })));
     gate.open();
     eventually("the queue done with it", || downloads(&app).is_empty());
     assert_eq!(app.db().media_path(id).unwrap(), None);

@@ -21,7 +21,9 @@
 //!   library, which says whose each is, is opened.
 //! - A clip's file another app was given stays, as when its clip is deleted
 //!   (`Db::clip_handed_out`): a project may use it. So does any file in the
-//!   clips folder the library doesn't say is its own to delete.
+//!   clips folder the library doesn't say is its own to delete. And so does a
+//!   VOD's video another app was given (`given`), and any video in the folders
+//!   they're given from.
 //! - A library set aside as it wouldn't open can't be asked: its videos,
 //!   clips and work files stay.
 //! - What's in a newer version's folder (`Paths::newer_folders`), left when
@@ -68,6 +70,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Paths;
 use crate::db::{Db, VideoLeft, handed_out};
+use crate::given;
 use crate::homes::{Folders, Home};
 use crate::library::{inside, may_take, named_inside};
 
@@ -126,8 +129,12 @@ struct Erasure {
     at: u64,
     process: u32,
     /// The videos the library has as downloaded, or received from another
-    /// app's drop.
+    /// app's drop, and their names no other app has.
     videos: HashSet<PathBuf>,
+    /// The videos themselves another app was given: they stay. (None in what
+    /// a version before this asked, which `read` may still go on with.)
+    #[serde(default)]
+    given: HashSet<PathBuf>,
     /// The files in the clips folders that go: those the library has as its
     /// clips' and edits', and those new ones replaced (`replaced`), none that
     /// another app was given.
@@ -182,7 +189,7 @@ struct Left {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Why {
-    /// A clip's or an edit's file, that another app may use.
+    /// A clip's or an edit's file, or a VOD's video, that another app may use.
     Given,
     /// 0.7.1's clips, in the Videos folder.
     Old,
@@ -277,7 +284,8 @@ pub struct Listing {
     pub total: u64,
     /// The videos added from this computer, which stay.
     pub added: usize,
-    /// The clips' and edits' files that stay, as other apps may use them.
+    /// The clips' and edits' files, and the VODs' videos, that stay, as other
+    /// apps may use them.
     pub given: usize,
     pub given_bytes: u64,
     /// Whether there are clips in 0.7.1's folder, which stay.
@@ -352,6 +360,7 @@ impl Erasure {
             at: millis(SystemTime::now()),
             process: std::process::id(),
             videos: received.into_iter().collect(),
+            given: HashSet::new(),
             clips: HashSet::new(),
             makes: HashSet::new(),
             downloading: HashSet::new(),
@@ -367,6 +376,7 @@ impl Erasure {
         let mut stmt = db.conn.prepare("SELECT id, video_ext, media_path FROM vods")?;
         let videos: Vec<Video> =
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        let ids: Vec<i64> = videos.iter().map(|(id, ..)| *id).collect();
         for (id, ext, kept) in videos {
             erasure.videos.extend(ext.map(|ext| paths.source_video(id, &ext)));
             // Where versions before 0.7.5 kept it, if it couldn't be moved since.
@@ -385,6 +395,23 @@ impl Erasure {
                     erasure.downloading.insert(id);
                 }
                 None => {}
+            }
+        }
+        // As deleting the video does (`given`): the names no other app took go
+        // with it, and what one was given stays, the app's file itself too.
+        for id in ids {
+            let deleting = match db.video_left(id)? {
+                Some(VideoLeft::Deleting(ext)) => Some(paths.source_video(id, &ext)),
+                Some(VideoLeft::Moved(name)) => Some(paths.source_video_moved(&name)),
+                Some(VideoLeft::Downloading(_)) | None => None,
+            };
+            for file in given::own_video(db, id)?.into_iter().chain(deleting) {
+                let names = given::untaken(db, paths, id, &file)?;
+                erasure.videos.extend(names.into_iter().filter(|name| name.to_str().is_some()));
+            }
+            for file in given::given_away(db, paths, id)? {
+                erasure.videos.remove(&file);
+                erasure.given.insert(file);
             }
         }
 
@@ -477,7 +504,7 @@ impl Erasure {
     /// What's in the app's folders at `paths`: what goes, and what stays.
     fn find(&self, paths: &Paths) -> Found {
         let guard = Guard::new(paths, &self.spared);
-        let mut finder = Finder { guard, seen: HashSet::new(), found: Found::default() };
+        let mut finder = Finder { guard, given: &self.given, seen: HashSet::new(), found: Found::default() };
         let folders = paths.folders();
         finder.library(paths, &folders, None, self.next_vod, self.next_clip);
         for video in &self.videos {
@@ -497,6 +524,11 @@ impl Erasure {
         let names: HashSet<&Path> =
             self.clips.iter().filter_map(|c| c.parent()).filter(|dir| !clips.contains(*dir)).collect();
         finder.found.folders.extend(names.into_iter().map(Path::to_path_buf));
+        // The same for the videos' names.
+        let given: HashSet<PathBuf> = folders.of(Home::given).into_iter().collect();
+        let names: HashSet<&Path> = self.videos.iter().filter_map(|v| v.parent()).collect();
+        let names = names.into_iter().filter(|dir| dir.parent().is_some_and(|dir| given.contains(dir)));
+        finder.found.folders.extend(names.map(Path::to_path_buf));
 
         finder.file(&paths.db_erasing(), Part::Library);
         for file in [paths.settings(), paths.choices(), paths.playable(), paths.layers()] {
@@ -690,14 +722,16 @@ fn may_be_inside(paths: &Paths, video: &Path) -> bool {
 }
 
 /// Goes through the app's folders for what goes and what stays (`Erasure::find`).
-struct Finder {
+struct Finder<'a> {
     guard: Guard,
+    /// `Erasure::given`.
+    given: &'a HashSet<PathBuf>,
     /// Each file (or link) that goes.
     seen: HashSet<PathBuf>,
     found: Found,
 }
 
-impl Finder {
+impl Finder<'_> {
     /// The library that `paths` lays out, its homes' folders on the disk
     /// being `folders`, its files counted as `part`, or each as what it is:
     /// its own file, and what's named for its VODs and clips, whose ids are
@@ -881,17 +915,20 @@ impl Finder {
         if self.seen.contains(path) || name(path).is_some_and(|n| FILE_MANAGERS.contains(&n)) {
             return;
         }
-        // Clips' files are told of in one line for all that have a folder of
-        // their VOD's, and one for the edits', not one for each.
+        // Files other apps may have are told of in one line for all that have a
+        // folder of their VOD's, and one for the edits', not one for each.
         let around = [paths.sources(), paths.edits()].into_iter().find(|dir| path.starts_with(dir));
-        let clips = paths.clips_with(path).filter(|_| is_clips(path)).map(|clips| around.unwrap_or(clips));
+        // (Not in a library set aside, which can't be asked which are.)
+        let named = || aside.is_none() && paths.given_with(path).is_some() && crate::local::is_media(path);
+        let video = (self.given.contains(path) || named()).then(|| paths.shared().media());
+        let given = paths.clips_with(path).filter(|_| is_clips(path)).or(video).map(|dir| around.unwrap_or(dir));
         let newer = paths.newer_folders().into_iter().find(|dir| path.starts_with(dir));
         let (why, of) = if meta.file_type().is_symlink() {
             (Why::Link, path)
         } else if self.guard.spared.has(path, &meta) {
             (Why::Added, path)
-        } else if let Some(clips) = &clips {
-            (Why::Given, clips.as_path())
+        } else if let Some(given) = &given {
+            (Why::Given, given.as_path())
         } else if let Some(aside) = aside {
             (Why::Aside, aside.local.as_path())
         } else {
@@ -918,6 +955,7 @@ fn own_folders(paths: &Paths) -> Vec<PathBuf> {
         paths.received_incoming(),
         paths.received_incoming_before(),
         shared.received(),
+        shared.given(),
         shared.media(),
         shared.clips(),
         shared.footage(),
@@ -1081,8 +1119,9 @@ pub fn list(paths: &Paths, db: &Db) -> Result<Listing> {
         old_clips: paths.old_clips.as_deref().is_some_and(|dir| !entries(dir).is_empty()),
         ..Listing::default()
     };
-    // A clip's file has another name where it was handed out, a hard link:
-    // it's counted once, and as staying if any of its names stays.
+    // A clip's file, or a VOD's video, has another name where it was handed
+    // out, a hard link: it's counted once, and as staying if any of its names
+    // stays.
     let mut counted: HashSet<FileId> = HashSet::new();
     for file in found.stays.iter().filter(|f| f.why == Why::Given) {
         listing.given += 1;
@@ -1091,7 +1130,8 @@ pub fn list(paths: &Paths, db: &Db) -> Result<Listing> {
     let others = gathered(&found.stays);
     listing.others = others.iter().filter(|s| s.why != Why::Given).map(Stays::shown).collect();
     for file in &found.goes {
-        let bytes = if file.part != Part::Clips || counted.insert(file.id) { file.bytes } else { 0 };
+        let named = matches!(file.part, Part::Clips | Part::Videos);
+        let bytes = if !named || counted.insert(file.id) { file.bytes } else { 0 };
         listing.total += bytes;
         match file.part {
             Part::Library => listing.library += bytes,
@@ -1279,6 +1319,7 @@ pub fn resume(paths: &Paths) -> Option<Resumed> {
     }
     // Of the user's files, only what's to be said is kept from here.
     erasure.videos.clear();
+    erasure.given.clear();
     erasure.clips.clear();
     erasure.makes.clear();
     erasure.downloading.clear();

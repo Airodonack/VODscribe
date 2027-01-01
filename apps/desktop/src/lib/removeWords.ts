@@ -99,7 +99,8 @@ export function removeQuestion(vods: Vod[], gone: Edit[], removal: Removal): { t
   const filesAdded = vods.filter(added).length;
   const stays = [
     ...(filesAdded ? [filesAdded === 1 ? "the file you added" : "the files you added"] : []),
-    ...(files.length ? files : [`clips ${GIVEN}`]),
+    // (A VOD's video goes out as a file too, and stays if it's the app's.)
+    `${files.length || !vods.every(added) ? "files" : "clips"} ${GIVEN}`,
   ];
   const fromSite = (of: Vod[]) => of.some((v) => v.source_path === null);
   const edits = gone.length ? [oneEdit ? "the edit" : "the edits", ...withEdits] : [];
@@ -150,7 +151,7 @@ export function removeQuestion(vods: Vod[], gone: Edit[], removal: Removal): { t
       [...goes, ...kept, ...edits],
       [
         `${rest.length ? `For ${usedNames}, ` : ""}${REMOVE} keeps ${theirs} ${both}.`,
-        `${deletes} keeps only what ${use}.`,
+        `${deletes} keeps only what ${use}${deletes === DELETE ? " and what you dragged into other apps" : ""}.`,
       ],
     ),
     deletes,

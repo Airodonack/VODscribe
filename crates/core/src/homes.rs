@@ -6,7 +6,8 @@
 //! ```text
 //! sources/<site>/<id>/       a VOD (sources/local/<row id>/ for a file)
 //! edits/<edit>/              an edit and its clip bar's clips
-//!     media/                 a VOD's kept video; received/ a file dropped from another app
+//!     media/                 a VOD's kept video; received/ a file dropped from another app;
+//!                            given/ the names it's dragged into others under
 //!     thumbs/ peaks/ storyboards/ footage/
 //!     clips/ clip-thumbs/    clips' and edits' files, and their pictures
 //! ```
@@ -56,6 +57,13 @@ impl Home {
         self.0.join("media").join("received")
     }
 
+    /// VODs' videos under the names they're handed out by, each VOD's in a
+    /// folder of its own (`Paths::given_names`): among the kept videos, so on
+    /// their disk, as a hard link is (`given`).
+    pub fn given(&self) -> PathBuf {
+        self.0.join("media").join("given")
+    }
+
     /// Local copies of VOD thumbnails. They could be fetched again, but they belong
     /// with the library, so Clear downloads (`Paths::cache_dirs`) leaves them.
     pub fn thumbs(&self) -> PathBuf {
@@ -91,9 +99,10 @@ impl Home {
     }
 
     /// Every folder a home may have, one inside another first.
-    fn folders(&self) -> [PathBuf; 8] {
+    fn folders(&self) -> [PathBuf; 9] {
         [
             self.received(),
+            self.given(),
             self.media(),
             self.thumbs(),
             self.peaks(),
@@ -204,7 +213,8 @@ impl Paths {
                 let home = Home(home);
                 // (A link by another name is nothing the app goes through.)
                 linked.retain(|link| home.folders().contains(link));
-                linked.extend(Some(home.received()).filter(|dir| folders.contains(&home.media()) && is_link(dir)));
+                let among_videos = [home.received(), home.given()].into_iter().filter(|dir| is_link(dir));
+                linked.extend(among_videos.filter(|_| folders.contains(&home.media())));
                 if linked.is_empty() {
                     homes.push((home, Some(names)));
                 }
@@ -302,10 +312,22 @@ impl Paths {
     }
 
     /// The folder of clips' files that `file`, wherever it is, is named to be
-    /// in, if that's one of this library's homes' (`library::named_inside`: in
-    /// any case on Windows and macOS).
+    /// in, if that's one of this library's homes'.
     pub fn clips_with(&self, file: &Path) -> Option<PathBuf> {
-        let shared = self.shared().clips();
+        self.folder_with(file, Home::clips)
+    }
+
+    /// The folder of VODs' videos' names (`Home::given`) that `file` is named
+    /// to be in, as `clips_with`.
+    pub(crate) fn given_with(&self, file: &Path) -> Option<PathBuf> {
+        self.folder_with(file, Home::given)
+    }
+
+    /// The folder of its `kind` in this library's homes that `file` is named
+    /// to be in, if any (`library::named_inside`: in any case on Windows and
+    /// macOS).
+    fn folder_with(&self, file: &Path, kind: fn(&Home) -> PathBuf) -> Option<PathBuf> {
+        let shared = kind(&self.shared());
         if named_inside(file, &shared) {
             return Some(shared);
         }
@@ -318,8 +340,8 @@ impl Paths {
             "edits" => format!("edits/{}", names.next()?),
             _ => return None,
         };
-        let clips = self.home(Some(&is_home(folder)?)).clips();
-        named_inside(file, &clips).then_some(clips)
+        let dir = kind(&self.home(Some(&is_home(folder)?)));
+        named_inside(file, &dir).then_some(dir)
     }
 
     /// Removes the folders of VOD `vod_id`'s home that hold nothing, and the

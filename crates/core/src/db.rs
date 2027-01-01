@@ -1033,6 +1033,24 @@ CREATE TRIGGER vods_removed AFTER DELETE ON vods WHEN OLD.folder IS NOT NULL BEG
 END;"
 );
 
+/// Version 54: what another app has of a VOD's whole video (`given::Given`):
+/// `*` for a name of the one it has, `-` for names of one it had before only,
+/// or the extension of the app's file itself, where none could be named. None
+/// where no app ever took any, and for all an older version left, which gave
+/// none out. An older version never reads it: deleting the video there leaves
+/// its names. One that removes the VOD has the file itself left all the same:
+/// it isn't noted for this one to delete (`vods_removed`, as `MIGRATE_FOLDERS`
+/// made it, with that).
+const MIGRATE_V54: &str = "
+ALTER TABLE vods ADD COLUMN video_given TEXT;
+DROP TRIGGER vods_removed;
+CREATE TRIGGER vods_removed AFTER DELETE ON vods WHEN OLD.folder IS NOT NULL BEGIN
+    INSERT OR REPLACE INTO removed_vods (id, folder, video_ext, received_ext)
+        VALUES (OLD.id, OLD.folder,
+            nullif(coalesce(OLD.video_ext, ltrim(OLD.video_left, '*')), OLD.video_given),
+            nullif(OLD.received_ext, OLD.video_given));
+END;";
+
 /// Version 39: no path to a file of the library's own is read from the
 /// library; each is built from its kind and its row's id (`Paths`), and the
 /// row keeps what can't be derived: the extension, which says too that the
@@ -1460,6 +1478,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATE_V51,
     MIGRATE_V52,
     MIGRATE_FOLDERS,
+    MIGRATE_V54,
 ];
 
 /// How many copies of the library from before upgrades are kept, besides
@@ -3467,10 +3486,15 @@ impl Db {
 
     /// Records VOD `id`'s kept video, at `path` (`Paths::source_video`), or
     /// that it has none: the one it had is to be deleted (`VideoLeft`), and
-    /// what a download of it under way makes stays known as its.
+    /// what a download of it under way makes stays known as its. What another
+    /// app has of the one it had (`given::Given`) is still so. No app has a
+    /// new one; but where one has a name of the one before, and a name there
+    /// looks the same as the new one, they couldn't be told apart, and it's as
+    /// if it had this one's.
     pub fn set_media_path(&self, id: i64, path: Option<&str>) -> Result<()> {
         let ext = path.map(|p| built_ext(p, |ext| self.files.source_video(id, ext))).transpose()?;
         let moved = if path.is_none() { self.moved_left(id)? } else { None };
+        let alike = path.is_some_and(|p| !crate::given::names_of(&self.files, id, Path::new(p)).is_empty());
         // The full path too, for 0.7.1 opening this library (`library`).
         // Kept, it's no longer one to download (`set_video_wanted`).
         self.conn.execute(
@@ -3478,8 +3502,10 @@ impl Db {
                  video_left = CASE WHEN ?2 IS NULL THEN coalesce(?4,
                      iif(video_left LIKE '*%', '*' || coalesce(video_ext, substr(video_left, 2)),
                          coalesce(video_ext, video_left))) END,
+                 video_given = CASE WHEN ?2 IS NULL OR video_given NOT IN ('*', '-') THEN video_given
+                                    WHEN video_given IS NOT NULL THEN CASE WHEN ?5 THEN '*' ELSE '-' END END,
                  video_height = CASE WHEN ?2 IS NULL THEN video_height END WHERE id = ?1",
-            params![id, ext, path, moved],
+            params![id, ext, path, moved, alike],
         )?;
         // Here now: gone later, it was deleted (`gone::is_gone`).
         if let Some(path) = path {
@@ -3525,10 +3551,17 @@ impl Db {
 
     /// VOD `id`'s video is about to download: the whole file that makes is
     /// its (`pipeline::claim_media`). With `ext`, it's about to be put in its
-    /// place, with that extension: the one there is its too.
+    /// place, with that extension: the one there is its too. One of its that
+    /// itself went to another app (`given::Given::File`) isn't there any more,
+    /// or it would be refused.
     pub(crate) fn claim_video(&self, id: i64, ext: Option<&str>) -> Result<()> {
         let left = format!("*{}", ext.unwrap_or_default());
-        self.conn.execute("UPDATE vods SET video_left = ?2 WHERE id = ?1", params![id, left])?;
+        self.conn.execute(
+            "UPDATE vods SET video_left = ?2,
+                 video_given = CASE WHEN video_given = '*' THEN '*' WHEN video_given IS NOT NULL THEN '-' END
+             WHERE id = ?1",
+            params![id, left],
+        )?;
         Ok(())
     }
 

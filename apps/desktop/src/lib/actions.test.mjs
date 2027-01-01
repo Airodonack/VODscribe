@@ -213,11 +213,11 @@ test("Remove on a VOD an edit uses says what stays, what goes and what each way 
     said(
       "Remove “VOD 1”?",
       "",
-      `✓ Stays: its pieces in “Best of”, and ${GIVEN}.`,
+      `✓ Stays: its pieces in “Best of”, and ${FILES}.`,
       "✕ Goes: its other clips, and any downloading or transcribing under way.",
       "",
       "Remove from the library keeps its video and transcript.",
-      "Remove and delete the video keeps only what the edit uses.",
+      "Remove and delete the video keeps only what the edit uses and what you dragged into other apps.",
     ),
     REMOVE,
     DELETE,
@@ -265,11 +265,14 @@ test("a video of the app's among those an edit uses is what the second way delet
   const users = { 1: [BEST], 2: [BEST] };
   const [received, , second] = await asked([added(1)], [], { users, received: [1] });
   assert.equal(second, DELETE, "a file received from another app");
-  assert.match(received, /^✓ Stays: its pieces in “Best of”, and clips you dragged/m);
-  assert.match(received, /^Remove and delete the video keeps only what the edit uses\.$/m);
+  assert.match(received, /^✓ Stays: its pieces in “Best of”, and files you dragged/m);
+  assert.match(
+    received,
+    /^Remove and delete the video keeps only what the edit uses and what you dragged into other apps\.$/m,
+  );
   const [both, , its] = await asked([vod(1), added(2)], [], { users });
   assert.equal(its, DELETE, "a site's VOD beside a file the user added");
-  assert.match(both, /^✓ Stays: their pieces in “Best of”, the file you added, and clips /m);
+  assert.match(both, /^✓ Stays: their pieces in “Best of”, the file you added, and files /m);
 });
 
 test("Removing several VODs, some in an edit, says which are erased whichever way it's answered", async () => {
@@ -279,12 +282,12 @@ test("Removing several VODs, some in an edit, says which are erased whichever wa
     said(
       "Remove 2 VODs?",
       "",
-      `✓ Stays: the pieces of “VOD 1” in “Best of”, and ${GIVEN}.`,
+      `✓ Stays: the pieces of “VOD 1” in “Best of”, and ${FILES}.`,
       "✕ Goes: their other clips, any downloading or transcribing under way, and the transcript and any downloaded " +
         "audio or video of “VOD 2”, which nothing uses.",
       "",
       "For “VOD 1”, Remove from the library keeps its video and transcript.",
-      "Remove and delete the video keeps only what the edit uses.",
+      "Remove and delete the video keeps only what the edit uses and what you dragged into other apps.",
     ),
     REMOVE,
     DELETE,
@@ -324,12 +327,12 @@ test("a mixed pick's received videos are erased, and files added from this compu
     said(
       "Remove 5 VODs?",
       "",
-      `✓ Stays: the pieces of “VOD 1” and “VOD 5” in “Best of” and “Highlights”, the file you added, and ${GIVEN}.`,
+      `✓ Stays: the pieces of “VOD 1” and “VOD 5” in “Best of” and “Highlights”, the file you added, and ${FILES}.`,
       "✕ Goes: their other clips, any downloading or transcribing under way, and the transcripts, any downloaded audio " +
         "or video and the received video of “VOD 2”, “VOD 3” and “VOD 4”, which nothing uses.",
       "",
       "For “VOD 1” and “VOD 5”, Remove from the library keeps their videos and transcripts.",
-      "Remove and delete the video keeps only what the edits use.",
+      "Remove and delete the video keeps only what the edits use and what you dragged into other apps.",
     ),
   );
 });
@@ -342,10 +345,16 @@ test("a VOD removed says what was kept of another for its clips alone", async ()
 test("a VOD another VOD's clips use can be kept for them", async () => {
   const day2 = { title: "Day 2", edit: false };
   const [text] = await asked([vod(1)], [], { users: { 1: [BEST, day2] } });
-  assert.match(text, /^✓ Stays: its pieces in “Best of” and the clips of “Day 2”, and clips you dragged /m);
-  assert.match(text, /^Remove and delete the video keeps only what the edit and the clips use\.$/m);
+  assert.match(text, /^✓ Stays: its pieces in “Best of” and the clips of “Day 2”, and files you dragged /m);
+  assert.match(
+    text,
+    /^Remove and delete the video keeps only what the edit and the clips use and what you dragged into other apps\.$/m,
+  );
   const [alone] = await asked([vod(1)], [], { users: { 1: [day2] } });
-  assert.match(alone, /^Remove and delete the video keeps only what the clips use\.$/m);
+  assert.match(
+    alone,
+    /^Remove and delete the video keeps only what the clips use and what you dragged into other apps\.$/m,
+  );
 });
 
 test("VODs nothing uses are erased, by what each is", async () => {
@@ -353,7 +362,7 @@ test("VODs nothing uses are erased, by what each is", async () => {
     said(
       "Remove “VOD 1”?",
       "",
-      `✓ Stays: ${GIVEN}.`,
+      `✓ Stays: ${FILES}.`,
       "✕ Goes: its transcript, its other clips, and any downloaded audio or video.",
     ),
     "Remove",
@@ -365,7 +374,7 @@ test("VODs nothing uses are erased, by what each is", async () => {
     said(
       "Remove “VOD 1”?",
       "",
-      `✓ Stays: ${GIVEN}.`,
+      `✓ Stays: ${FILES}.`,
       "✕ Goes: its transcript, its other clips, and the video received from another app.",
     ),
   );
@@ -385,7 +394,7 @@ test("VODs nothing uses are erased, by what each is", async () => {
     said(
       "Remove 3 VODs?",
       "",
-      `✓ Stays: the files you added, and ${GIVEN}.`,
+      `✓ Stays: the files you added, and ${FILES}.`,
       "✕ Goes: their transcripts, their other clips, and any downloaded audio or video.",
     ),
   );
@@ -422,7 +431,7 @@ test("VODs removed with edits say what goes of each", async () => {
     said(
       "Remove 1 VOD and 1 edit?",
       "",
-      `✓ Stays: ${GIVEN}.`,
+      `✓ Stays: ${FILES}.`,
       "✕ Goes: the VOD's transcript, its other clips, any downloaded audio or video, the edit, its video, and the clip " +
         "in its clip bar.",
     ),

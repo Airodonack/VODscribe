@@ -18,7 +18,7 @@ use vodscribe_core::query::QueryInfo;
 use vodscribe_core::search::AuthorSuggestion;
 use vodscribe_core::sources::Removal;
 use vodscribe_core::stretches::{self, Stretch};
-use vodscribe_core::{Paths, clips, fetch, local, pipeline, thumbs, tools, trash};
+use vodscribe_core::{Paths, clips, fetch, given, local, pipeline, thumbs, tools, trash};
 
 use crate::AppHandle;
 use crate::clips::{Made, Outgoing};
@@ -432,27 +432,37 @@ fn item_named(named: &str) -> Option<LibraryItem> {
     }
 }
 
-/// What row `item` of the library is called, and the file `drag_entries` can
-/// give for it, if it has one: a VOD's that's the user's own media file, or
-/// the video of an edit that's rendered now (not the one before, with a
-/// render under way or failed). None for a video the app keeps itself
-/// (downloaded, or its copy of a file received): it's named by a number, and
-/// Delete video or Remove deletes it, under an editor using it.
-fn file_to_give(db: &Db, item: LibraryItem) -> anyhow::Result<(String, Option<PathBuf>)> {
-    let (title, file) = match item {
+/// What a drag can give for a row of the library (`to_give`).
+struct ToGive {
+    /// What the row is called.
+    title: String,
+    /// Its file, if it has one to give.
+    file: Option<PathBuf>,
+    /// The file is the user's own, where they keep it.
+    theirs: bool,
+}
+
+/// What `drag_entries` can give for row `item` of the library: a VOD's whole
+/// video on this computer, the user's own media file or one the app keeps
+/// (downloaded, or its copy of a file received), or the video of an edit
+/// that's rendered now (not the one before, with a render under way or
+/// failed). Not a download so far: none is waited for, and none starts for a
+/// drag.
+fn to_give(db: &Db, item: LibraryItem) -> anyhow::Result<ToGive> {
+    let (title, file, theirs) = match item {
         LibraryItem::Vod(id) => match db.vod(id)? {
             Some(vod) => {
-                let own = |file: &String| !vod.received && local::is_media(Path::new(file));
-                (vod.info.title, vod.source_path.filter(own))
+                let file = db.playable_path(id)?.filter(|file| local::is_media(Path::new(file)));
+                (vod.info.title, file, vod.source_path.is_some() && !vod.received)
             }
-            None => (String::new(), None),
+            None => (String::new(), None, false),
         },
         LibraryItem::Edit(id) => {
             let rendered = db.clip(id)?.filter(|edit| edit.status == ClipStatus::Ready);
-            (db.clip_title(id)?.unwrap_or_default(), rendered.and_then(|edit| edit.file_path))
+            (db.clip_title(id)?.unwrap_or_default(), rendered.and_then(|edit| edit.file_path), false)
         }
     };
-    Ok((title, file.map(PathBuf::from)))
+    Ok(ToGive { title, file: file.map(PathBuf::from), theirs })
 }
 
 /// Why no drag began: the rows called `without` have no file to give.
@@ -461,15 +471,19 @@ fn none_to_give(without: &[String]) -> String {
         [title] if !title.is_empty() => format!("“{title}”"),
         rows => format!("{} of these", rows.len()),
     };
-    format!("{which} can't be dragged out. Only your own files and rendered edits can.")
+    format!("{which} can't be dragged out. Only downloaded videos, your own files and rendered edits can.")
 }
 
-/// Starts dragging the files of rows of the library out of the window, in one
-/// drag, into another app: a VOD's own file where the user keeps it, which the
-/// app only reads and offers as a copy only (`Outgoing::own`; a few apps move
-/// or trash what's dropped on them whatever is offered, which no drag can
-/// stop), an edit's rendered video under its title (`edits::linked_out`). All
-/// of them or, if one has no file to give (`file_to_give`), none, saying so.
+/// Starts dragging the files of rows of the library out of the window (or one
+/// VOD's, from the player), in one drag, into another app: a VOD's own file
+/// where the user keeps it, which the app only reads and offers as a copy only
+/// (`Outgoing::own`; a few apps move or trash what's dropped on them whatever
+/// is offered, which no drag can stop), a video the app keeps for one under the
+/// VOD's title (`videos::linked_out`), an edit's rendered video under its own
+/// (`edits::linked_out`). All of them or, if one has no file to give
+/// (`to_give`), none, saying so. One file that's only copied makes the whole
+/// drag so on macOS, where an app that asks to do more (VLC) then refuses all
+/// of it.
 /// The header "items" names them in their order (`item_named`), by id, not
 /// path, so the page can't offer any other file; "drag" and the picture are as
 /// `clips::drag_clip`'s. False if it didn't begin, the button up first.
@@ -498,54 +512,73 @@ pub(crate) async fn drag_entries(
         })
         .collect();
     // Noted as being handed out from before they're looked at till the drag
-    // is over, as `edits::drag_edit` does: a render ending meanwhile leaves them.
-    let giving = Mutex::new(Some(app.state::<AppState>().clips.giving(&edits)));
+    // is over, as `edits::drag_edit` does: a render ending meanwhile leaves
+    // them. (VODs' videos are as they're named: `videos::linked_out`.)
+    let mut giving = vec![app.state::<AppState>().clips.giving(&edits)];
     let rows = {
         let state = app.state::<AppState>();
         let db = state.db.lock().unwrap();
-        items.iter().map(|&item| file_to_give(&db, item)).collect::<anyhow::Result<Vec<_>>>().map_err(err)?
+        items.iter().map(|&item| to_give(&db, item)).collect::<anyhow::Result<Vec<_>>>().map_err(err)?
     };
     // (Looked for with the library let go: the user's disk may be slow.)
     let mut files = Vec::with_capacity(rows.len());
     let mut without = Vec::new();
-    for (title, file) in rows {
-        match file.filter(|file| file.is_file()) {
-            Some(file) => files.push((title, file)),
-            None => without.push(title),
+    for row in rows {
+        match row.file.filter(|file| file.is_file()) {
+            Some(file) => files.push((row.title, file, row.theirs)),
+            None => without.push(row.title),
         }
     }
     if !without.is_empty() {
         return Err(none_to_give(&without));
     }
-    let mut names = Vec::with_capacity(files.len());
+    let mut names: Vec<Outgoing> = Vec::with_capacity(files.len());
     let mut paths = Vec::with_capacity(files.len());
-    let mut rendered = Vec::new();
-    for (&item, (title, file)) in items.iter().zip(files) {
-        let (name, path) = match item {
-            LibraryItem::Vod(_) => {
-                (file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), file)
+    // The app's own files among them, noted once another app has them.
+    let (mut kept, mut rendered) = (Vec::new(), Vec::new());
+    for (&item, (title, file, theirs)) in items.iter().zip(files) {
+        // By no name another file of the drag goes by.
+        let used: Vec<String> = names.iter().map(|out| out.name.clone()).collect();
+        let (name, path, own) = match item {
+            // Itself, never a link to it: an app writing over that as its own copy would
+            // write over the user's file.
+            LibraryItem::Vod(_) if theirs => {
+                (file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), file, true)
+            }
+            LibraryItem::Vod(id) => {
+                let given = crate::videos::linked_out(&app, id, &used).ok_or_else(|| none_to_give(&[title]))?;
+                giving.push(given.giving);
+                kept.push((id, given.file.clone()));
+                // The app's file itself, where no name could be made: a copy only too.
+                let itself = !given.file.starts_with(app.state::<AppState>().paths.given_names(id));
+                (given.name, given.file, itself)
             }
             LibraryItem::Edit(id) => {
-                let given = crate::edits::linked_out(&app, id).ok_or_else(|| none_to_give(&[title]))?;
+                let given = crate::edits::linked_out(&app, id, &used).ok_or_else(|| none_to_give(&[title]))?;
                 rendered.push(id);
-                given
+                (given.0, given.1, false)
             }
         };
-        names.push(Outgoing { name, job: None, own: matches!(item, LibraryItem::Vod(_)) });
+        // (A user's own file, by its name where the app it lands in asks for it.)
+        names.push(Outgoing { name: crate::clips::unused(&name, &used), job: None, own });
         paths.push(path);
     }
-    let taken = move || crate::edits::dropped_on_another(&app, &rendered);
+    let taken = move || {
+        crate::edits::dropped_on_another(&app, &rendered);
+        crate::videos::taken(&app, &kept);
+    };
     // (Asked on the UI thread, once per file: only the one asked about is looked for.)
     let file = move |index: usize| {
         let path: &PathBuf = paths.get(index)?;
         Some(if path.is_file() { Made::Ready(path.clone()) } else { Made::Failed("Its file is gone.".into()) })
     };
+    let giving = Mutex::new(giving);
     let dropped = move |out_now: bool| {
         if !out_now {
-            giving.lock().unwrap().take();
+            giving.lock().unwrap().clear();
         }
     };
-    // (Not watched for DaVinci Resolve: no setting changes the format of the user's own files.)
+    // (Not watched for DaVinci Resolve: no setting changes the format of a VOD's video.)
     let resolve = crate::resolve::Watch::new(false);
     crate::clips::drag_file(window, number, names, file, image, resolve, taken, dropped, || {}).await
 }
@@ -711,6 +744,7 @@ pub(crate) async fn delete_vod(
             // ends goes (`worker::forget_if_erased`), and added back meanwhile
             // it's a VOD like any other (`add_to_library`).
             if delete_video {
+                state.videos.going(db, id)?;
                 db.set_gone(id)?;
             }
             Ok(gone)
@@ -888,9 +922,10 @@ fn end_if_left(state: &AppState, db: &Db, request: &Stretch) -> anyhow::Result<(
 /// Erases VOD `id`'s files, footage and pictures (its transcript and chat
 /// erased already, their words out of the search indexes: `tidy_indexes`);
 /// then the VOD itself if nothing uses it and it isn't to be `kept`, or else
-/// it's gone (`Db::set_gone`), its pieces holes. So it is while a video, work
-/// or received file of it is still here (on Windows one that's open can't be
-/// moved or deleted), or a download of its video, stopped as it was removed,
+/// it's gone (`Db::set_gone`), its pieces holes. What
+/// another app was given of its video stays (`given`). So it is while a video,
+/// work or received file of it is still here (on Windows one that's open can't
+/// be moved or deleted), or a download of its video, stopped as it was removed,
 /// is still ending: its row is what says the file is the app's
 /// (`pipeline::own_media`), and the next start erases it again
 /// (`Sweeper::run`). A received file left where it arrived with no row would
@@ -911,13 +946,25 @@ fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result
     // Last what the next start looks for, to know an erasure that stopped
     // here (`unfinished_erasures`).
     files.extend(pipeline::work_files(paths, id));
-    files.extend(pipeline::own_media(db, paths, id)?);
+    // (Each video after its names, which nothing else tells from another's.)
+    let mut names_left = false;
+    for file in pipeline::own_media(db, paths, id)? {
+        if given::let_go(db, paths, id, &file)? {
+            files.push(file);
+        } else {
+            names_left = true;
+        }
+    }
+    names_left |= !given::let_go_lost(db, paths, id)?;
     let files_left = !trash::take(paths, id, &files).is_empty();
-    pipeline::release_media(db, paths, id)?;
+    if !names_left {
+        pipeline::release_media(db, paths, id)?;
+    }
     let received_left = !vodscribe_core::library::delete_received(db, id)?;
     paths.remove_emptied(id);
     // (Looked for again: work of its may have written more meanwhile.)
     let left = files_left
+        || names_left
         || received_left
         || crate::videos::played(paths, id)
         || pipeline::file_owners(&paths.work()).contains(&id)
@@ -1200,6 +1247,7 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
         if !unused(&db)? {
             return Ok(());
         }
+        state.videos.going(&db, id)?;
         db.set_gone(id)?;
         // Its chat may be on its way still, for the edit that used it last.
         state.chat.stop(id);
@@ -1284,21 +1332,31 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
     }
 }
 
+/// What Delete video came to.
+#[derive(Serialize, Debug, PartialEq)]
+pub(crate) struct VideoDeleted {
+    /// Why what edits use of it couldn't be kept: nothing was deleted then.
+    pub(crate) unkept: Option<String>,
+    /// Its file stays all the same: another app was given it.
+    pub(crate) stays: bool,
+}
+
 /// Deletes the video kept for VOD `id`, keeping its transcript. It then
 /// plays in its site's player where the app shows one, and elsewhere is
 /// downloaded again when played (`pipeline::keeps_video`). Its transcription,
 /// running or waiting, is canceled first, as Stop does (`cancel_vod`): its
 /// audio may be the video. What edits use of it is kept first
 /// (`footage::keep_used`); if it can't be (a full disk), nothing is deleted
-/// and the answer is why, for the page to ask what then (otherwise none).
-/// With `anyway`, it's deleted without that.
+/// and the answer is why, for the page to ask what then. With `anyway`, it's
+/// deleted without that. Deleted, the answer is whether its file stays all the
+/// same, as another app was given it (`given::stays`).
 #[tauri::command]
 pub(crate) async fn delete_video(
     app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
     anyway: Option<bool>,
-) -> CmdResult<Option<String>> {
+) -> CmdResult<VideoDeleted> {
     let anyway = anyway.unwrap_or(false);
     let handle = app.clone();
     let kept = tauri::async_runtime::spawn_blocking(move || -> CmdResult<anyhow::Result<()>> {
@@ -1313,19 +1371,19 @@ pub(crate) async fn delete_video(
     .await
     .map_err(err)??;
     if let Err(e) = kept {
-        return Ok(Some(format!("{e:#}")));
+        return Ok(VideoDeleted { unkept: Some(format!("{e:#}")), stays: false });
     }
-    {
+    let stays = {
         // Transcribing all of it, asked from here, waits till its files are gone.
         let _turn = crate::videos::turn_to_delete(&app, id);
         let remove = |paths: &Paths, id| remove_kept(&state.storyboards, &state.db, paths, id);
-        delete_kept_video(&state.db, &state.videos, &state.paths, id, remove)?;
-    }
+        delete_kept_video(&state.db, &state.videos, &state.paths, id, remove)?
+    };
     crate::storyboards::forget_gone(&app, id);
     crate::footage::moved(&app, id);
     emit_vod(&app, &state.db.lock().unwrap(), id)?;
     delete_left(&app, id);
-    Ok(None)
+    Ok(VideoDeleted { unkept: None, stays })
 }
 
 /// Deletes VOD `id`'s kept video and what's left of downloading it
@@ -1345,16 +1403,24 @@ pub(crate) fn remove_media(db: &Mutex<Db>, paths: &Paths, id: i64) {
     #[cfg(test)]
     crate::testkit::deletes_video(paths);
     let removed = (|| -> anyhow::Result<()> {
-        let (own, left) = {
+        let (own, left, names_gone) = {
             let db = db.lock().unwrap();
-            (pipeline::left_media(&db, paths, id)?, db.video_left(id)?)
+            let mut own = Vec::new();
+            for file in pipeline::left_media(&db, paths, id)? {
+                // Its names first (`given`), which takes no time however big it is.
+                if given::let_go(&db, paths, id, &file)? {
+                    own.push(file);
+                }
+            }
+            (own, db.video_left(id)?, given::let_go_left(&db, paths, id)?)
         };
         for file in own {
             let _ = std::fs::remove_file(file);
         }
         let db = db.lock().unwrap();
-        // Unless a download began meanwhile, which has recorded its own.
-        if db.video_left(id)? == left {
+        // Unless a download began meanwhile, which has recorded its own; or a
+        // name of a video deleted by hand can't go yet (`given::let_go_lost`).
+        if names_gone && db.video_left(id)? == left {
             pipeline::release_media(&db, paths, id)?;
         }
         Ok(())
@@ -1404,25 +1470,24 @@ pub(crate) fn delete_left(app: &AppHandle, id: i64) {
     drop(thread);
 }
 
-/// `delete_video`'s work: `remove` deletes the files (`remove_kept`).
+/// `delete_video`'s work, and whether the video stays: `remove` deletes the files (`remove_kept`).
 pub(crate) fn delete_kept_video(
     db: &Mutex<Db>,
     videos: &crate::videos::Videos,
     paths: &Paths,
     id: i64,
     remove: impl FnOnce(&Paths, i64),
-) -> CmdResult<()> {
+) -> CmdResult<bool> {
     // Through to the files' deletion: a download recorded meanwhile, or one
     // a "Keep video" begins meanwhile, waits for it (`Videos::files`).
     let _files = videos.files();
-    let had = {
+    let (had, stays) = {
         let db = db.lock().unwrap();
         let vod = db.vod(id).map_err(err)?.ok_or("That VOD is gone.")?;
         if busy(vod.status) {
             return Err("Its video is still in use: wait until it's transcribed.".into());
         }
-        forget_video(&db, id).map_err(err)?;
-        vod.media
+        (vod.media, forget_video(&db, videos, id).map_err(err)?)
     };
     // Forgotten first, so nothing starts on it; deleted with the library let
     // go (a big video can take a moment). Only with a video kept (`had`):
@@ -1432,7 +1497,7 @@ pub(crate) fn delete_kept_video(
     if had {
         remove(paths, id);
     }
-    Ok(())
+    Ok(stays)
 }
 
 /// Whether a VOD is being transcribed, or waiting to be: its kept video may be in use.
@@ -1442,9 +1507,14 @@ pub(crate) fn busy(status: Status) -> bool {
 
 /// Forgets VOD `id`'s kept video (its audio, when that's the video, is
 /// known from it and so goes with it); the caller deletes the files
-/// (`pipeline::remove_media`), once it has let the library go.
-pub(crate) fn forget_video(db: &Db, id: i64) -> anyhow::Result<()> {
-    db.set_media_path(id, None)
+/// (`pipeline::remove_media`), once it has let the library go. Whether its
+/// file stays then, as another app was given it (`given::stays`); one a drag
+/// is handing out now is that app's from here (`Videos::going`).
+pub(crate) fn forget_video(db: &Db, videos: &crate::videos::Videos, id: i64) -> anyhow::Result<bool> {
+    videos.going(db, id)?;
+    let stays = given::stays(db, id)?;
+    db.set_media_path(id, None)?;
+    Ok(stays)
 }
 
 /// Puts VOD `id`'s requests in one of `which` (paused, failed) back in their

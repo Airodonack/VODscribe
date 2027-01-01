@@ -13,6 +13,7 @@ use crate::Paths;
 use crate::db::{Db, Status, VideoLeft, Vod};
 use crate::fetch;
 use crate::footage;
+use crate::given;
 use crate::homes::{Folders, Home};
 use crate::stretches::Stretch;
 use crate::tools::{self, YtDlp};
@@ -752,6 +753,8 @@ fn own_files(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<(Own, PathBuf)>>
             own.push((what, path));
         }
     }
+    let given = given::given_away(db, paths, vod_id)?;
+    own.retain(|(_, path)| !given.contains(path));
     let theirs = sources_among(db, own.iter().map(|(_, path)| path.as_path()))?;
     own.retain(|(_, path)| !theirs.contains(path));
     Ok(own)
@@ -783,7 +786,7 @@ pub(crate) fn sources_among<'a>(db: &Db, files: impl Iterator<Item = &'a Path> +
 /// (`claim_media`), on its way (`on_its_way`) or in its place
 /// (`place_video`). Only what a download leaves unfinished is known by its
 /// name (`unfinished`). Never a link or a folder, nor a file a VOD was added
-/// from.
+/// from, nor one that itself went to another app (`given::given_away`).
 pub fn own_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<PathBuf>> {
     Ok(own_files(db, paths, vod_id)?.into_iter().map(|(_, path)| path).collect())
 }
@@ -796,12 +799,16 @@ pub fn left_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<PathBuf>> {
     Ok(own_media(db, paths, vod_id)?.into_iter().filter(|file| Some(file) != kept.as_ref()).collect())
 }
 
-/// Deletes what `left_media` finds of VOD `vod_id`'s.
+/// Deletes what `left_media` finds of VOD `vod_id`'s, each after its names no
+/// other app has (`given::let_go`); with a name left, it's known still, for
+/// later.
 pub fn remove_left(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
     for file in left_media(db, paths, vod_id)? {
-        let _ = fs::remove_file(file);
+        if given::let_go(db, paths, vod_id, &file)? {
+            let _ = fs::remove_file(file);
+        }
     }
-    release_media(db, paths, vod_id)
+    if given::let_go_left(db, paths, vod_id)? { release_media(db, paths, vod_id) } else { Ok(()) }
 }
 
 /// The VODs that a download's files, unfinished (`unfinished`) or on their
@@ -814,12 +821,19 @@ pub fn media_owners(folders: &Folders) -> std::collections::HashSet<i64> {
     names.filter_map(|name| unfinished(&name).or_else(|| on_its_way(&name))).collect()
 }
 
-/// Deletes VOD `vod_id`'s kept video, and any part of one (`own_media`); and
+/// Deletes VOD `vod_id`'s kept video, and any part of one (`own_media`),
+/// each after its names no other app has (`given::let_go`); and
 /// whether some of it is still here (on Windows a file that's open can't be
 /// deleted). Its row then goes on knowing it's the VOD's, to delete later.
 pub fn remove_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<bool> {
     for file in own_media(db, paths, vod_id)? {
-        let _ = fs::remove_file(file);
+        if given::let_go(db, paths, vod_id, &file)? {
+            let _ = fs::remove_file(file);
+        }
+    }
+    // The names of one deleted by hand go too, or the next start tries again.
+    if !given::let_go_lost(db, paths, vod_id)? {
+        return Ok(true);
     }
     release_media(db, paths, vod_id)?;
     Ok(!own_media(db, paths, vod_id)?.is_empty())
@@ -836,17 +850,24 @@ pub fn remove_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<bool> {
 /// (`downloaded`): a download would take it for its video, finished, or
 /// delete it as another's. What an earlier download of the VOD's left on its
 /// way stays, to carry on from; one it had put in its place, or one being
-/// deleted, goes, as this one goes there.
+/// deleted, goes, as this one goes there. One that itself went to another app
+/// (`given::given_away`) isn't the VOD's any more, but that app's.
 pub fn claim_media(db: &Db, paths: &Paths, vod_id: i64, ext: Option<&str>) -> Result<()> {
     let own = own_files(db, paths, vod_id)?;
+    let given = given::given_away(db, paths, vod_id)?;
+    // Its names first: nothing else tells them from another's.
+    let goes = |file: &Path| anyhow::Ok(given::let_go(db, paths, vod_id, file)? && fs::remove_file(file).is_ok());
     for entry in fs::read_dir(paths.vod_home(vod_id).media()).into_iter().flatten().flatten() {
         let (name, path) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
         // `71.MP4` too, the same file as `71.mp4` on Windows and macOS.
         if downloaded(&name.to_ascii_lowercase()) != Some(vod_id) {
             continue;
         }
+        if given.contains(&path) {
+            return Err(given_to_another(&name));
+        }
         let left = own.iter().any(|(what, file)| *what == Own::Left && *file == path);
-        if !left || (on_its_way(&name).is_none() && fs::remove_file(&path).is_err()) {
+        if !left || (on_its_way(&name).is_none() && !goes(&path)?) {
             return Err(taken(&name));
         }
     }
@@ -854,7 +875,7 @@ pub fn claim_media(db: &Db, paths: &Paths, vod_id: i64, ext: Option<&str>) -> Re
     // but nothing would know of it any more.
     if let Some(VideoLeft::Moved(name)) = db.video_left(vod_id)? {
         let file = paths.source_video_moved(&name);
-        if own.iter().any(|(_, its)| *its == file) && fs::remove_file(&file).is_err() {
+        if own.iter().any(|(_, its)| *its == file) && !goes(&file)? {
             return Err(taken(&name));
         }
     }
@@ -867,6 +888,15 @@ fn taken(name: &str) -> anyhow::Error {
     anyhow::anyhow!(
         "There's already a file named {name} in the videos folder. \
          Open the folder from Settings and move the file somewhere else."
+    )
+}
+
+/// What a download says when the VOD's video itself, `name`, went to another
+/// app, which may use it where it is.
+fn given_to_another(name: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "Another app has the file: you dragged {name}, in the videos folder, into it. \
+         Once that app is done with it, delete it there, then try again."
     )
 }
 

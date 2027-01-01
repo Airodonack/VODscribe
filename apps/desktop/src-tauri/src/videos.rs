@@ -11,7 +11,7 @@
 //! the same file: whichever of the two would start second waits in its
 //! queue till the other is done (`try_turn`), as others go ahead of it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -26,7 +26,7 @@ use vodscribe_core::looks::{self, Seen};
 use vodscribe_core::playable::{Playable, Streams};
 use vodscribe_core::settings::Settings;
 use vodscribe_core::stretches::Stretch;
-use vodscribe_core::{Paths, fetch, local, pipeline, tools};
+use vodscribe_core::{Paths, fetch, given, local, pipeline, tools};
 
 use crate::AppHandle;
 use crate::jobs::Jobs;
@@ -39,9 +39,10 @@ pub(crate) const HEIGHTS: [u32; 3] = [480, 720, 1080];
 
 /// VODs' whole videos downloaded one at a time: each VOD's id, and the
 /// height its video is capped at. Then the lock on the kept videos' files
-/// (`files`), and the VODs whose kept video wasn't there as they were opened
-/// (`look_for_kept`) or asked to download (`lacks_video`).
-pub(crate) struct Videos(Jobs<(i64, u32)>, Mutex<()>, Mutex<HashSet<i64>>);
+/// (`files`), the VODs whose kept video wasn't there as they were opened
+/// (`look_for_kept`) or asked to download (`lacks_video`), and those whose
+/// video a drag is handing out (`giving`).
+pub(crate) struct Videos(Jobs<(i64, u32)>, Mutex<()>, Mutex<HashSet<i64>>, Arc<Mutex<HashMap<i64, usize>>>);
 
 /// Where a VOD's video download is, for the interface: `progress` is None
 /// once it's over (done, stopped or failed), and `error` is set if it failed.
@@ -65,7 +66,7 @@ impl VideoProgress {
 
 impl Videos {
     pub(crate) fn new() -> Self {
-        Videos(Jobs::new(), Mutex::default(), Mutex::default())
+        Videos(Jobs::new(), Mutex::default(), Mutex::default(), Arc::default())
     }
 
     /// Ends the queue for good (`Jobs::close`).
@@ -94,6 +95,21 @@ impl Videos {
         if vod.media && self.2.lock().unwrap().contains(&vod.id) {
             vod.media = is_here(db, vod.id);
         }
+    }
+
+    /// VOD `id`'s video is being handed out by a drag out of the window,
+    /// until the guard is dropped, as its drag ends.
+    fn giving(&self, id: i64) -> crate::clips::Giving {
+        crate::clips::Giving::of(&self.3, &[id])
+    }
+
+    /// VOD `id`'s video is about to be let go of (`Db::set_media_path`,
+    /// `Db::set_gone`), to be deleted: one a drag is handing out now is the
+    /// other app's from here, which may yet take it. Under the library's hold
+    /// it's let go of under, which a drag names it under too (`linked_out`).
+    pub(crate) fn going(&self, db: &Db, id: i64) -> Result<()> {
+        let out = self.3.lock().unwrap().contains_key(&id);
+        if out { given::taken_as_it_goes(db, id) } else { Ok(()) }
     }
 
     /// Starts the queue's thread, once the app's state is in place, with
@@ -882,6 +898,7 @@ async fn keep_used(app: &AppHandle, videos: Vec<i64>) -> CmdResult<Vec<i64>> {
 /// How many VODs have their video after Delete all videos, or will, for
 /// Settings to say.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct Left {
     /// Kept, as their transcription is still stopping.
     stopping: usize,
@@ -889,6 +906,9 @@ pub(crate) struct Left {
     coming: usize,
     /// Kept, as what edits use of them couldn't be (`footage::keep_used`).
     unkept: usize,
+    /// Those another app was given, of VODs that no longer have them, now or
+    /// from before (`given::left_for_others`).
+    given: usize,
 }
 
 /// Deletes every downloaded video, keeping the transcripts: those of Kick,
@@ -899,7 +919,7 @@ pub(crate) struct Left {
 /// on, with that video. What edits use of each is kept first
 /// (`footage::keep_used`); a video it can't be kept from stays. What's kept of
 /// a removed VOD for the edits that use it stays too (`footage::is_kept`): no
-/// site has it. Returns how many are left.
+/// site has it. Returns how many are left, those another app was given too.
 #[tauri::command]
 pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Left> {
     state.videos.stop_all(&app);
@@ -919,7 +939,7 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
     }
     // Again, for what was put in an edit meanwhile.
     let deletable = keep_used(&app, deletable).await?;
-    let mut left = Left { stopping: 0, coming: 0, unkept: 0 };
+    let mut left = Left { stopping: 0, coming: 0, unkept: 0, given: 0 };
     let mut gone = Vec::new();
     // What ended it partway (the library refused a change). The files of those
     // forgotten by then are deleted all the same: nothing says they're there.
@@ -940,7 +960,7 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
                 continue;
             }
             if vod.media
-                && let Err(e) = crate::vods::forget_video(&db, vod.id)
+                && let Err(e) = crate::vods::forget_video(&db, &state.videos, vod.id)
             {
                 failed = Err(err(e));
                 break;
@@ -974,7 +994,77 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
             crate::footage::moved(&app, id);
         }
     }
-    failed.map(|()| left)
+    failed?;
+    left.given = given::left_for_others(&state.db.lock().unwrap(), &state.paths).map_err(err)?;
+    Ok(left)
+}
+
+/// A VOD's whole video as a drag out of the window hands it out (`linked_out`).
+pub(crate) struct LinkedOut {
+    /// The name it goes by.
+    pub(crate) name: String,
+    pub(crate) file: PathBuf,
+    /// Noted as being handed out (`Videos::giving`) till the drag is over.
+    pub(crate) giving: crate::clips::Giving,
+}
+
+/// VOD `id`'s whole video as a drag out of the window hands it out
+/// (`vods::drag_entries`), by its title, with its file's own extension. None
+/// unless the app keeps it (`given::own_video`) and its file is there. Under
+/// that name in a folder of the VOD's own, by a hard link
+/// (`clips::named_in`), so a video of any length goes at once and takes no
+/// more space, and an app that moves what it's given takes the name alone.
+/// Where the disk takes none, that folder is a link, or the file is one (moved
+/// to another disk by the user, a link left for it), the app's file itself:
+/// never a copy, which for hours of video would fill the disk and hold the
+/// library meanwhile. Under no name in `used` (`clips::unused`). Named, and
+/// noted as being handed out, under one hold of the library, as a clip's is
+/// (`clips::hand_out_made`): a delete before it leaves nothing to hand out,
+/// one after it knows (`Videos::going`).
+pub(crate) fn linked_out(app: &AppHandle, id: i64, used: &[String]) -> Option<LinkedOut> {
+    let state = app.state::<AppState>();
+    let (db, paths) = (state.db.lock().unwrap(), &state.paths);
+    // (Removed meanwhile, it's about to be erased.)
+    let vod = db.vod(id).ok()?.filter(|_| !db.is_gone(id).unwrap_or(true))?;
+    let file = given::own_video(&db, id).ok()?.filter(|file| file.is_file())?;
+    let name = crate::clips::unused(&given::name_for(&vod.info.title, &file), used);
+    let (all, own) = (paths.vod_home(id).given(), paths.given_names(id));
+    let is_link = |path: &Path| path.is_symlink();
+    let linked = std::fs::create_dir_all(&all).and_then(|()| {
+        // A link, in a library from elsewhere, would lead out of it; and one
+        // to a link is no name of the file, nor known as one later.
+        if is_link(&all) || is_link(&own) || is_link(&file) {
+            return Err(std::io::Error::other("it, or its folder of names, is a link"));
+        }
+        crate::clips::named_in(&own, &file, &name, |at| crate::clips::hard_link(&file, at))
+    });
+    let giving = state.videos.giving(id);
+    match linked {
+        Ok(at) => Some(LinkedOut { name: at.file_name()?.to_string_lossy().into_owned(), file: at, giving }),
+        Err(e) => {
+            eprintln!("VOD {id}: handing out its video as {name}: {e}");
+            Some(LinkedOut { name, file, giving })
+        }
+    }
+}
+
+/// VODs' videos went to another app, each as the file `linked_out` gave, so
+/// that stays when the video is deleted (`given::let_go`). Not noted before: a
+/// drag called off leaves the names the app's to delete.
+pub(crate) fn taken(app: &AppHandle, given: &[(i64, PathBuf)]) {
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    for (id, file) in given.iter().cloned() {
+        crate::clips::note_given(app, &db, move |db| db.give_video(id, &file));
+    }
+}
+
+/// Shows in the file manager what stays of VOD `id`'s deleted video, as
+/// another app was given it (`given::left_of`).
+#[tauri::command]
+pub(crate) async fn show_given_video(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    let left = given::left_of(&state.db.lock().unwrap(), &state.paths, id).map_err(err)?;
+    crate::system::reveal(&app, &left.ok_or("Its file is gone.")?)
 }
 
 /// Opens the folder the downloaded videos are in, in the system file manager:
@@ -986,7 +1076,10 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
 pub(crate) async fn open_videos_dir(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
     let (own, shared) = (state.paths.sources(), state.paths.shared().media());
     let is_file = |entry: std::fs::DirEntry| entry.file_type().is_ok_and(|t| t.is_file());
-    let from_before = std::fs::read_dir(&shared).into_iter().flatten().flatten().any(is_file);
+    let there = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    // (Or what stays there of one deleted, for another app: `given`.)
+    let from_before = there(&shared).any(is_file)
+        || there(&state.paths.shared().given()).any(|names| there(&names.path()).count() > 0);
     let dir = match (own.is_dir(), from_before) {
         (true, true) => state.paths.local.clone(),
         (true, false) => own,

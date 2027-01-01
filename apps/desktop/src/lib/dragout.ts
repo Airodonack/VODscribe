@@ -47,6 +47,7 @@ import {
   type Doc,
   type DragEnded,
   type Edit,
+  type LibraryItem,
   type Put,
   type Vod,
 } from "./api";
@@ -59,7 +60,7 @@ import { PEAKS_RATE, columns, stretchIn } from "./media";
 import { lessMotion } from "./motion";
 import { formatTime, playsFromFile } from "./platform";
 import { toast } from "./toasts.svelte";
-import { DRAG_SLOP, holds } from "./pressToDrag";
+import { DRAG_SLOP, holds, type PressToDrag } from "./pressToDrag";
 import { scrollAtEdges } from "./edgeScroll";
 import { resting } from "./resting";
 
@@ -400,6 +401,33 @@ async function handOut(start: HandOut, image: Uint8Array | undefined, held: () =
     return false;
   });
   if (!began) over();
+}
+
+/** Whether the button a VOD is dragged out by (`vodOut`) is still down. */
+let vodHeld = false;
+
+/**
+ * Dragging VOD `vod`'s video out of the window by a control of its own
+ * (`pressToDrag`: the player's "Show in folder"), into a video editor or a
+ * folder, as its row picked in the library goes. None for a null one: its
+ * whole video isn't on this computer, and none is downloaded for a drag.
+ */
+export function vodOut(vod: Vod | null): PressToDrag {
+  return {
+    press: () => (vodHeld = vod !== null),
+    start: () => {
+      if (!vod) return;
+      const rows: LibraryItem[] = [{ kind: "vod", id: vod.id }];
+      void handOut(
+        (image, drag) => api.dragEntries(rows, image, drag),
+        undefined,
+        () => vodHeld,
+      );
+    },
+    end: () => {
+      vodHeld = false;
+    },
+  };
 }
 
 /** How Settings › Encoding names each codec and quality (Settings.svelte shows these). */

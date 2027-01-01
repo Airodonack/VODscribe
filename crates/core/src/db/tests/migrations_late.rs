@@ -2078,6 +2078,30 @@ fn v52_adds_who_asked_to_the_stretches_and_changes_nothing_else() {
     assert_eq!(after, before);
 }
 
+/// V54 only adds a column to the VODs (db.rs `MIGRATE_V54`: "An older
+/// version never reads it"), and it's empty for what an older version left
+/// ("None where no app ever took any, and for all an older version left").
+#[test]
+fn v54_adds_what_another_app_has_of_a_video_and_changes_no_other() {
+    let format = MIGRATIONS.iter().position(|migration| *migration == MIGRATE_V54).unwrap();
+    let mut before = schema_at(format);
+    let after = schema_at(format + 1);
+    before.iter_mut().find(|(t, _)| t == "vods").unwrap().1.push("video_given".into());
+    assert_eq!(after, before);
+    let (_dir, path) = library("v54");
+    let vod = {
+        let db = Db::open(&path).unwrap();
+        let vod = db.add_vod(&info("a")).unwrap().0.id;
+        let video = db.files().source_video(vod, "mp4");
+        db.set_media_path(vod, Some(&video.to_string_lossy())).unwrap();
+        vod
+    };
+    back_to(&path, format);
+    let db = upgraded(&path);
+    assert!(db.media_path(vod).unwrap().is_some(), "its kept video forgotten");
+    assert_eq!(db.video_given(vod).unwrap(), None);
+}
+
 /// 0.7.3 on a library this version has opened, then this version again
 /// (db.rs `MIGRATE_V52`: "what it asks is the VOD's"; "its request is then
 /// ended, its lines kept, at the next start"): what 0.7.3 asked is its

@@ -122,7 +122,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `editPlayer.ts`: an edit's player.
 - `edits.svelte.ts`: edits.
 - `AddToEdit.svelte`: Add to edit, without dragging.
-- `dragout.ts`: carrying a stretch or a clip into an edit or out of the window.
+- `dragout.ts`: carrying a stretch or a clip into an edit or out of the window, and dragging out an edit's or a VOD's video.
 - `pressToDrag.ts`: a press that becomes a drag.
 - `selection.svelte.ts`: several things picked at once.
 - `pick.ts`: the picking rule, as in a file manager.

@@ -969,14 +969,17 @@ fn handed_out(app: &AppHandle, db: &Db, id: i64) -> CmdResult<(PathBuf, String)>
 /// (`vods::drag_entries`), and the name it goes by; None unless it's rendered
 /// now: with a render under way or failed, its file is the one before. As a
 /// clip's (`clips::hand_out_held`), so never a copy: on a disk that takes no hard
-/// links, copying each whole held the library meanwhile.
-pub(crate) fn linked_out(app: &AppHandle, id: i64) -> Option<(String, PathBuf)> {
+/// links, copying each whole held the library meanwhile. Under no name in
+/// `used` (`clips::unused`).
+pub(crate) fn linked_out(app: &AppHandle, id: i64, used: &[String]) -> Option<(String, PathBuf)> {
     let state = app.state::<AppState>();
     let format = Settings::load(&state.paths.settings()).clip_encoding().format();
     let db = state.db.lock().unwrap();
-    let name = crate::clips::drag_name(&db, format, id);
+    let file = PathBuf::from(db.clip(id).ok()??.file_path?);
+    let name = crate::clips::as_file(&crate::clips::drag_name(&db, format, id), &file);
+    let name = crate::clips::unused(&name, used);
     match crate::clips::hand_out_held(app, &db, id, &name, Duration::from_secs(5))? {
-        crate::clips::Made::Ready(given) => Some((crate::clips::as_file(&name, &given), given)),
+        crate::clips::Made::Ready(given) => Some((name, given)),
         _ => None,
     }
 }

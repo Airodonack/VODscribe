@@ -49,7 +49,7 @@ export function stays(l: EraseListing): Line[] {
   if (l.added) lines.push({ text: `${count(l.added, "video file")} you added from your computer` });
   if (l.given)
     lines.push({
-      text: `${count(l.given, "clip or edit file")} that other apps may be using, in VODscribe's clips folder`,
+      text: `${count(l.given, "file")} you dragged into other apps, which they may be using`,
       size: formatBytes(l.given_bytes),
     });
   if (l.old_clips) lines.push({ text: "Clips older versions put in your Videos folder" });

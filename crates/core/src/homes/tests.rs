@@ -244,13 +244,15 @@ fn every_home_on_disk_is_tidied_but_no_link_is_followed() {
         std::os::unix::fs::symlink(theirs.join("x/media"), paths.edits().join("6/media")).unwrap();
         std::fs::create_dir_all(paths.edits().join("7/media")).unwrap();
         std::os::unix::fs::symlink(theirs.join("x"), paths.edits().join("7/media/received")).unwrap();
+        std::fs::create_dir_all(paths.edits().join("8/media")).unwrap();
+        std::os::unix::fs::symlink(theirs.join("x"), paths.edits().join("8/media/given")).unwrap();
         // One by a name the app has no folder of is nothing it goes through.
         std::os::unix::fs::symlink(&theirs, paths.edits().join("4/mine")).unwrap();
         let mut links = paths.folders().links().to_vec();
         links.sort();
-        let names = ["edits/5", "edits/6/media", "edits/7/media/received", "sources/rumble"];
+        let names = ["edits/5", "edits/6/media", "edits/7/media/received", "edits/8/media/given", "sources/rumble"];
         assert_eq!(links, names.map(|name| paths.local.join(name)));
-        for home in ["edits/5", "edits/6", "edits/7", "sources/rumble/x"] {
+        for home in ["edits/5", "edits/6", "edits/7", "edits/8", "sources/rumble/x"] {
             assert_eq!(paths.own_home(home), None, "{home}");
         }
     }

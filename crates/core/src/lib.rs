@@ -21,6 +21,7 @@ pub mod erase;
 pub mod fetch;
 pub mod footage;
 pub mod fresh;
+pub mod given;
 pub mod gone;
 pub mod gpu;
 pub mod homes;
@@ -407,6 +408,12 @@ impl Paths {
         self.source_footage(vod_id, name).with_extension("part.mkv")
     }
 
+    /// VOD `vod_id`'s folder of the names its video is handed out under
+    /// (`given`): its own, as two VODs may have one title.
+    pub fn given_names(&self, vod_id: i64) -> PathBuf {
+        self.vod_home(vod_id).given().join(vod_id.to_string())
+    }
+
     /// A VOD's picture, `name` as `Vod::thumb` has it, which begins with the
     /// VOD's id (`thumbs::vod_of`).
     pub fn source_thumb(&self, name: &str) -> PathBuf {
@@ -622,13 +629,16 @@ impl Paths {
         self.cache_dirs().iter().map(|d| size_on_disk(d)).sum()
     }
 
-    /// Bytes used by the videos downloaded (`homes::Home::media`), which
-    /// Delete all downloaded videos deletes: not the files received from
-    /// other apps (`homes::Home::received`), which it leaves.
+    /// Bytes used by the videos downloaded (`homes::Home::media`), those
+    /// deleted that another app was given among them: what Delete all
+    /// downloaded videos deletes or says it leaves. Not the files received
+    /// from other apps (`homes::Home::received`). Each counts once, whatever
+    /// names it has (`given`).
     pub fn media_size(&self) -> u64 {
         let folders = self.folders();
         let size = |kind| -> u64 { folders.of(kind).iter().map(|dir| size_on_disk(dir)).sum() };
-        size(homes::Home::media).saturating_sub(size(homes::Home::received))
+        let received = size(homes::Home::received) + given::counted_twice(self, &folders);
+        size(homes::Home::media).saturating_sub(received)
     }
 
     /// Deletes `cache_dirs`, and makes those the app always needs again, empty.

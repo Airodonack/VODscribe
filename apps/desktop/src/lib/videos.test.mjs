@@ -71,23 +71,32 @@ test("play behind a transcription's download shows it downloading, then plays", 
 
 // Settings › Storage, after Delete all downloaded videos (src-tauri videos.rs `Left`).
 test("the videos Delete all left are told, those still to come too", () => {
-  assert.equal(videosLeft({ stopping: 0, coming: 0, unkept: 0 }), null);
+  assert.equal(videosLeft({ stopping: 0, coming: 0, unkept: 0, given: 0 }), null);
   assert.equal(
-    videosLeft({ stopping: 1, coming: 0, unkept: 0 }),
+    videosLeft({ stopping: 1, coming: 0, unkept: 0, given: 0 }),
     "1 kept: its transcription is still stopping. Try again in a moment.",
   );
   assert.equal(
-    videosLeft({ stopping: 0, coming: 1, unkept: 0 }),
+    videosLeft({ stopping: 0, coming: 1, unkept: 0, given: 0 }),
     "1 is still to come: transcribing its VOD downloads it.",
   );
   assert.equal(
-    videosLeft({ stopping: 2, coming: 3, unkept: 0 }),
+    videosLeft({ stopping: 2, coming: 3, unkept: 0, given: 0 }),
     "2 kept: their transcriptions are still stopping. Try again in a moment. " +
       "3 are still to come: transcribing their VODs downloads them.",
   );
   assert.equal(
-    videosLeft({ stopping: 0, coming: 0, unkept: 1 }),
+    videosLeft({ stopping: 0, coming: 0, unkept: 1, given: 0 }),
     "1 kept: what your edits use of it couldn't be kept (a full disk, say, or one that isn't connected). Try again later.",
+  );
+  assert.equal(
+    videosLeft({ stopping: 0, coming: 0, unkept: 0, given: 1 }),
+    "1 video you dragged into another app stays in the videos folder. Delete it there once that app is done with it.",
+  );
+  assert.equal(
+    videosLeft({ stopping: 1, coming: 0, unkept: 0, given: 3 }),
+    "1 kept: its transcription is still stopping. Try again in a moment. " +
+      "3 videos you dragged into other apps stay in the videos folder. Delete them there once those apps are done with them.",
   );
 });
 

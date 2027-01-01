@@ -10,7 +10,7 @@
   import { ffmpeg } from "./ffmpeg.svelte";
   import ClipStrip from "./ClipStrip.svelte";
   import { cuts, markKey } from "./cuts.svelte";
-  import { carry, exportStretch, stretchAt } from "./dragout";
+  import { carry, exportStretch, stretchAt, vodOut } from "./dragout";
   import { pressToDrag } from "./pressToDrag";
   import { actionsFor, copyVodLink } from "./actions";
   import { cueAt, frameStart, isUnplayable } from "./media";
@@ -71,6 +71,8 @@
   // video does, then downloads it; it plays once it's in (`vod.media`).
   videoDownloads.start();
   const download = $derived(keepsVideo(vod) && !vod.media);
+  /** The VOD, if its video can be dragged out: whole on this computer, and not in the web demo. */
+  const outgoing = $derived(!DEMO && playsFromFile(vod) ? vod : null);
   const downloading = $derived(videoDownloads.progress.get(vod.id));
   const downloadError = $derived(videoDownloads.errors.get(vod.id));
   // It comes in as a section of all of it (videos.rs), from the start on:
@@ -809,7 +811,8 @@
   {/snippet}
   {#snippet headEnd()}
     <!-- Its file's folder, or its page on its site, at the playhead (actions.ts, as its row's menu has them):
-         the page as a link, so it can be dragged to a browser or a chat. -->
+         the page as a link, so it can be dragged to a browser or a chat; the folder's button drags out the
+         file, once the whole video is here. -->
     {#each actionsFor( { kind: "vod", vod, at: now } ).filter((a) => a.id === "folder" || a.id === "open") as action (action.id)}
       {#if action.href}
         <a class="open" href={action.href} onclick={(e) => (e.preventDefault(), action.run())}>
@@ -817,7 +820,13 @@
           <Icon name="external" size={12} />
         </a>
       {:else}
-        <button class="link open" onclick={action.run}>{action.label}</button>
+        <button
+          class="link open"
+          class:out={outgoing}
+          use:pressToDrag={vodOut(outgoing)}
+          onclick={action.run}
+          title={outgoing ? "Or drag the video from here into an editor or a folder" : undefined}>{action.label}</button
+        >
       {/if}
     {/each}
     <!-- Hidden, the bar goes with the picture, so what brings them back is here
@@ -1172,6 +1181,10 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+  }
+
+  .open.out {
+    cursor: grab;
   }
 
   /* As button.link (app.css), for the site's page. */

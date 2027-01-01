@@ -411,6 +411,14 @@ export interface DragEnded {
   resolve?: "refused" | "maybe" | null;
 }
 
+/** What Delete video came to (src-tauri vods.rs `VideoDeleted`). */
+export interface VideoDeleted {
+  /** Why what edits use of it couldn't be kept: nothing was deleted then. */
+  unkept: string | null;
+  /** Its file stays all the same: another app was given it in a drag. */
+  stays: boolean;
+}
+
 /** A drag of clips' files out of the window let go on another app before
  *  they were all made, which it waits for (clips.rs `DragMaking`): `drag`, as in `DragEnded`;
  *  `making`, how many are still being made. */
@@ -795,6 +803,8 @@ export interface VideosLeft {
   coming: number;
   /** Kept, as what edits use of them couldn't be. */
   unkept: number;
+  /** Dragged into other apps, and no longer their VODs'. */
+  given: number;
 }
 
 /** What deleting all VODscribe's data would delete, in bytes and counts (crates/core erase.rs `Listing`). */
@@ -1043,8 +1053,9 @@ export const api = {
    *  number for the drag, comes back with its end (`DragEnded`). */
   dragEdit: (id: number, drag: number) => invoke<boolean>("drag_edit", { id, drag }),
   /** Starts dragging the files of rows of the library out of the window, in
-   *  one drag: VODs that are the user's own files, and rendered edits; refused
-   *  if one of them is neither. `image` and `drag` as `dragClips`'. */
+   *  one drag: VODs whose whole video is on this computer, and
+   *  rendered edits; refused if one of them is neither. `image` and `drag` as
+   *  `dragClips`'. */
   dragEntries: (items: LibraryItem[], image: Uint8Array | undefined, drag: number) =>
     invoke<boolean>("drag_entries", image ?? new Uint8Array(), {
       headers: { items: items.map(docKey).join(","), drag: String(drag) },
@@ -1126,6 +1137,8 @@ export const api = {
   /** Deletes every downloaded video, first keeping what edits use of each, but for those it says are left. */
   deleteAllVideos: () => invoke<VideosLeft>("delete_all_videos"),
   openVideosDir: () => invoke<void>("open_videos_dir"),
+  /** Shows VOD `id`'s deleted video in its folder, where it stays for the app it was dragged into. */
+  showGivenVideo: (id: number) => invoke<void>("show_given_video", { id }),
   listVods: () => invoke<Vod[]>("list_vods"),
   libraryOrder: () => invoke<LibraryItem[]>("library_order"),
   reorderLibrary: (items: LibraryItem[]) => invoke<void>("reorder_library", { items }),
@@ -1225,8 +1238,8 @@ export const api = {
   deleteOldLibrary: () => invoke<void>("delete_old_library"),
   setPlayable: (playable: Playable) => invoke<void>("set_playable", { playable }),
   /** Deletes the video kept for VOD `id`, keeping its transcript, and first what edits use of it, or not
-   *  (`anyway`). If that can't be kept, nothing is deleted and the answer is why; otherwise null. */
-  deleteVideo: (id: number, anyway = false) => invoke<string | null>("delete_video", { id, anyway }),
+   *  (`anyway`). If that can't be kept, nothing is deleted. */
+  deleteVideo: (id: number, anyway = false) => invoke<VideoDeleted>("delete_video", { id, anyway }),
   clearCache: () => invoke<void>("clear_cache"),
   /** What deleting all VODscribe's data would delete, and what would stay (erase.rs). */
   eraseListing: () => invoke<EraseListing>("erase_listing"),

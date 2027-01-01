@@ -79,6 +79,24 @@ fn shown(path: &Path) -> String {
     crate::tools::shown(path)
 }
 
+/// Writes each of `files`, five bytes long, changed at a time of its own: on
+/// Windows two alike may look like one, `file_id`.
+fn write_each(files: &[PathBuf]) {
+    for (n, file) in files.iter().enumerate() {
+        write(file, "12345");
+        let at = SystemTime::now() - Duration::from_secs(n as u64);
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+    }
+}
+
+/// `video`, VOD `vod`'s, under the name a drag out gives it: that name.
+fn named(lib: &Library, vod: i64, video: &Path) -> PathBuf {
+    let name = lib.paths.given_names(vod).join("Day 3.mp4");
+    std::fs::create_dir_all(name.parent().unwrap()).unwrap();
+    std::fs::hard_link(video, &name).unwrap();
+    name
+}
+
 /// The file at `path` added to the library as it is (`local::probe`).
 fn added(db: &Db, path: &Path) {
     let path = real(path).to_string_lossy().into_owned();
@@ -540,6 +558,54 @@ fn a_file_a_deleted_clip_left_another_app_stays() {
     assert!(name.is_file() && own.is_file());
 }
 
+/// "A VOD's video another app was given" stays (erase.rs), kept or received:
+/// the name it was given under, the app's own going, or the file itself. All
+/// it's then known by is what's said to stay.
+#[test]
+fn a_video_another_app_was_given_stays() {
+    let lib = library();
+    let own = downloaded(&lib);
+    let name = named(&lib, 1, &own);
+    lib.db.give_video(1, &name).unwrap();
+    let itself = lib.add_site_vod("vimeo", "2", "A talk", 60.0).id;
+    let kept = lib.paths.source_video(itself, "mp4");
+    write(&kept, "123456");
+    lib.db.set_media_path(itself, Some(&kept.to_string_lossy())).unwrap();
+    lib.db.give_video(itself, &kept).unwrap();
+    let mut info = lib.db.vod(1).unwrap().unwrap().info;
+    info.platform = crate::local::PLATFORM.into();
+    info.url = lib.paths.received_incoming().join("Day 4.mp4").to_string_lossy().into_owned();
+    let dropped = lib.db.add_received(&info).unwrap().id;
+    let received = lib.paths.source_received(dropped, "mp4");
+    write(&received, "1234567");
+    lib.db.set_received(dropped, &received.to_string_lossy()).unwrap();
+    lib.db.give_video(dropped, &received).unwrap();
+    let listed = list(&lib.paths, &lib.db).unwrap();
+    // The first one's own file goes, but its bytes stay, under that name.
+    assert_eq!((listed.given, listed.given_bytes, listed.videos), (3, 5 + 6 + 7, 0));
+    assert_eq!(listed.others, vec![]);
+    let outcome = erase(&lib.paths, lib.db);
+    assert_eq!(said(&outcome), [(Why::Given, shown(&lib.paths.sources()), 3)]);
+    assert!(name.is_file(), "the name another app was given went");
+    assert!(kept.is_file() && received.is_file(), "the file another app was given went");
+    assert!(!own.exists(), "the app's own file stayed");
+    assert!(Erasure::read(&lib.paths).unwrap().given.is_empty(), "the videos are still named one by one");
+}
+
+/// Dragged out and called off, a video's name goes with it, and the folders
+/// it was in: it counts once.
+#[test]
+fn a_videos_name_no_other_app_took_goes() {
+    let lib = library();
+    let video = downloaded(&lib);
+    let name = named(&lib, 1, &video);
+    let listed = list(&lib.paths, &lib.db).unwrap();
+    assert_eq!((listed.videos, listed.given, listed.others), (size(&video), 0, vec![]));
+    assert_eq!(erase(&lib.paths, lib.db), GONE);
+    assert!(!name.exists() && !video.exists());
+    assert!(!lib.paths.sources().exists(), "its folders stayed, empty");
+}
+
 /// "0.7.1's clip folder isn't the app's own" (erase.rs): the clips there
 /// stay, one the library reads from there too, and the page is told.
 #[test]
@@ -793,8 +859,12 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
         paths.local.join("annotations-filter.bin"),
         paths.root.join("playable.json"),
     ];
-    files.iter().for_each(|f| write(f, "12345"));
-    files
+    write_each(&files);
+    // The video under a name of its own too, which no other app took.
+    let name = paths.given_names(1).join("Day 3.mp4");
+    std::fs::create_dir_all(name.parent().unwrap()).unwrap();
+    std::fs::hard_link(paths.source_video(1, "mp4"), &name).unwrap();
+    files.into_iter().chain([name]).collect()
 }
 
 /// All that the app made goes, and the folders it's in: the library starts
@@ -848,7 +918,7 @@ fn a_video_being_deleted_or_downloading_goes() {
         goes.extend(["1080p.mp4", "720p.temp.mp4", "1080p.f399.mp4"].map(|ext| file(vod, ext)));
     }
     let mine = [file(on_its_way, "mp4"), file(on_its_way, "temp.mp4"), file(put_there, "webm")];
-    goes.iter().chain(&mine).for_each(|f| write(f, "12345"));
+    write_each(&[&goes[..], &mine].concat());
     let listed = list(&lib.paths, &lib.db).unwrap();
     assert_eq!((listed.videos, listed.others.iter().map(|s| s.files).sum::<usize>()), (40, mine.len()));
     ask(&lib.paths, &lib.db).unwrap();
@@ -1238,6 +1308,8 @@ fn whats_left_is_said_by_a_later_version() {
     let mut asked: serde_json::Value = serde_json::from_slice(&std::fs::read(lib.paths.erasing()).unwrap()).unwrap();
     assert!(!asked.to_string().contains("Holiday.mp4"), "{asked}");
     asked["layout"] = (LAYOUT - 1).into();
+    // (Nor did it know of videos given to other apps.)
+    asked.as_object_mut().unwrap().remove("given").expect("given");
     write(&lib.paths.erasing(), &asked.to_string());
     assert_eq!(start(&lib.paths).unwrap().0, outcome);
     assert_eq!(said(&outcome), [(Why::Other, shown(&mine), 1)]);

@@ -171,6 +171,8 @@ const fake = {
     dragBeforeMade: async () => fake.beforeMade,
     /** @param {number} id @param {unknown} drag */
     dragEdit: async (id, drag) => (fake.dragged.push(["edit", id]), fake.numbers.push(drag), fake.begins()),
+    /** @param {unknown} rows @param {unknown} _image @param {unknown} drag */
+    dragEntries: async (rows, _image, drag) => (fake.dragged.push(rows), fake.numbers.push(drag), fake.begins()),
     /** @param {number} id */
     deleteClip: async (id) => void fake.deleted.push(id),
     /** @param {number} id */
@@ -306,6 +308,7 @@ const {
   HOLD_MS,
   opensEdits,
   dropsInEdit,
+  vodOut,
 } = await import("./dragout.ts");
 
 /** @param {number} x @param {number} y @param {number} [buttons] */
@@ -2252,4 +2255,48 @@ test("held near the end of the library's list as it scrolls, no row passing unde
   up(150, 490);
   await done;
   assert.equal(nextFrame, null);
+});
+
+// dragout.ts `vodOut`: "as its row picked in the library goes. None for a null one".
+test("a VOD whose video is here goes out from its button, and one that isn't doesn't", async () => {
+  reset();
+  /** The button pressed and moved, as `pressToDrag` tells it; `late`: let go before the drag is asked for. */
+  const pressed = async (/** @type {any} */ vod, late = false) => {
+    const button = vodOut(vod);
+    const event = /** @type {any} */ ({});
+    if (button.press?.(event) === false) return;
+    button.start(event, { x: 0, y: 0 });
+    // Its VOD changed under the press: the button's options are new ones.
+    if (late) vodOut({ ...vod }).end?.(true);
+    await tick();
+    if (!late) button.end?.(true);
+  };
+  await pressed(null);
+  assert.deepEqual(fake.dragged, [], "a VOD not downloaded went out");
+  await pressed({ id: 7 }, true);
+  assert.deepEqual(fake.dragged, [], "a drag begun with the button up never ends");
+  await pressed({ id: 7 });
+  assert.deepEqual(fake.dragged, [[{ kind: "vod", id: 7 }]]);
+  assert.ok(draggingOut(), "brought back over the window, it would be added again");
+  fake.ended({ delivered: false, failed: "Its file is gone.", finished_only: false, receiver: null });
+  assert.equal(fake.toasts.at(-1), "Couldn't hand over the files: Its file is gone.");
+});
+
+test("the end of a VOD's drag, minutes after it was let go, leaves a carry begun since alone", async () => {
+  reset();
+  const button = vodOut(/** @type {any} */ ({ id: 7 }));
+  const event = /** @type {any} */ ({});
+  button.press?.(event);
+  button.start(event, { x: 0, y: 0 });
+  await tick();
+  button.end?.(true);
+  fake.letGo();
+  assert.equal(draggingOut(), false);
+  // Dolphin is still copying it as a stretch is carried inside the window.
+  const carried = { start: 1, end: 2 };
+  fake.clips.carrying = /** @type {any} */ (carried);
+  fake.clips.carried = 1;
+  fake.ended(took);
+  assert.deepEqual(fake.clips.carrying, carried, "the carry was ended by the drag before it");
+  assert.equal(fake.clips.carried, 1);
 });

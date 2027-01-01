@@ -857,18 +857,34 @@ fn an_edit_rendered_again_during_a_drag_of_its_own_video_lets_the_new_one_go_wit
     assert!(!new.exists(), "the edit's new video, nobody else's, stayed as if another app had it");
 }
 
+/// VOD `vod`'s kept video, dragged out of the library onto an app that takes
+/// the files themselves: the file that app was given.
+fn kept_dragged_out(app: &TestApp, vod: i64) -> PathBuf {
+    use crate::testkit::{LetGo, Receiver};
+    app.drag_out_rows(&[format!("vod:{vod}")]).unwrap();
+    let drag = app.drags().last();
+    drag.let_go(LetGo::On(Receiver::taking_files("Kdenlive")));
+    app.drag_ended();
+    drag.given().remove(0)
+}
+
 /// A file another app was given, by a drag or from Show in folder, stays when
-/// its clip or edit is deleted after a power cut that came just after: that it
-/// went is on the disk by then (clips.rs `keep_note`).
+/// its clip, edit or VOD's video is deleted after a power cut that came just
+/// after: that it went is on the disk by then (clips.rs `keep_note`).
 #[test]
 fn a_file_given_to_another_app_stays_with_its_clip_deleted_after_a_power_cut() {
-    for how in ["a clip dragged", "a clip shown", "an edit shown"] {
+    for how in ["a clip dragged", "a clip shown", "an edit shown", "a VOD dragged"] {
         let app = TestApp::new();
         let vod = app.add_video_file("Day 3.mp4", 60.0);
         let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
         app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
         rendered(&app, edit, None);
         let clip = app.make_clip(vod.id, "0:10", "0:20");
+        let kept = app.add_site_vod("peertube", "day-4", "Day 4", 60.0).id;
+        let video = app.paths().source_video(kept, "mp4");
+        std::fs::create_dir_all(video.parent().unwrap()).unwrap();
+        Media::video(60.0).write(&video);
+        app.db().set_media_path(kept, Some(&video.to_string_lossy())).unwrap();
         let cut = PowerCut::coming(&app.paths());
         let shown = |command: &str, id: i64| {
             app.invoke(command, json!({ "id": id })).unwrap();
@@ -877,6 +893,7 @@ fn a_file_given_to_another_app_stays_with_its_clip_deleted_after_a_power_cut() {
         let (given, delete, id) = match how {
             "a clip dragged" => (app.dragged_out(&clip), "delete_clip", clip.id),
             "a clip shown" => (shown("show_clip", clip.id), "delete_clip", clip.id),
+            "a VOD dragged" => (kept_dragged_out(&app, kept), "delete_video", kept),
             _ => (shown("show_edit", edit), "delete_edit", edit),
         };
         app.threads_done();

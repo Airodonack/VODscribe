@@ -141,6 +141,7 @@ permissions = [
   "allow-video-downloads",
   "allow-delete-all-videos",
   "allow-open-videos-dir",
+  "allow-show-given-video",
   "allow-thumbnail",
   "allow-library-order",
   "allow-reorder-library",

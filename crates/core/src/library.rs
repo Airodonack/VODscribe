@@ -76,6 +76,7 @@ use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 
 use crate::db::{Db, Vod};
+use crate::given;
 
 /// What became of a file `settle` moved.
 #[derive(Debug, PartialEq, Eq)]
@@ -534,9 +535,20 @@ fn arrived(file: &Path, files: &crate::Paths) -> bool {
 /// having gone after its second was made (receive.rs `rename_new`). The
 /// other goes first, so the one the row names is there as long as either
 /// is; another file in its place, not this one, stays.
+///
+/// What another app was given of it stays (`given`): the names it was given
+/// under, which else go before the file, as a kept video's do; or, if it was
+/// given the file itself, that, no longer the VOD's.
 pub fn delete_received(db: &Db, id: i64) -> Result<bool> {
     let Some(vod) = db.vod(id)? else { return Ok(true) };
     let Some(file) = received_file(db.files(), &vod) else { return Ok(true) };
+    if given::given_away(db, db.files(), id)?.contains(&file) {
+        db.forget_received(id)?;
+        return Ok(true);
+    }
+    if !given::let_go(db, db.files(), id, &file)? {
+        return Ok(false);
+    }
     let ext = crate::db::ext_of(file.extension().and_then(|e| e.to_str()).map(str::to_owned));
     let place = ext.map(|ext| db.files().source_received(id, &ext));
     let deleted = |file: &PathBuf| crate::trash::take(db.files(), id, std::slice::from_ref(file)).is_empty();
@@ -585,9 +597,12 @@ fn waiting_here(db: &Db, id: i64, old: &Path) -> Result<Option<PathBuf>> {
 /// a whole video or received file no row names is otherwise taken for
 /// someone's own, and stays.
 ///
-/// Never a file a VOD was added from, nor through a link. A VOD some of
-/// whose files can't be deleted yet (on Windows, something has one open), or
-/// whose folder is reached through a link, is left to the next start.
+/// Never a file a VOD was added from, nor through a link; nor one that itself
+/// went to another app, which the row's removal didn't note (`MIGRATE_V54`),
+/// nor a name one was handed out by, as nothing says any more whether another
+/// app has it (`given`). A VOD some of whose files can't be deleted yet (on
+/// Windows, something has one open), or whose folder is reached through a
+/// link, is left to the next start.
 pub fn finish_removed(db: &Db) -> Result<()> {
     let files = db.files();
     for removed in db.removed_vods()? {
