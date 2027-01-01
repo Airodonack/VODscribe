@@ -394,6 +394,8 @@ mod taking {
     const NOT_GIVEN: &str = "The app it came from didn't hand it over.";
     /// Why, for one received that's no video (`local::Unreadable`).
     const UNREADABLE: &str = "It isn't a video VODscribe can read.";
+    /// Why, for one whose path the page can't be given (`readable`).
+    const NOT_TEXT: &str = "Its name has letters VODscribe can't read. Rename the file, then drop it again.";
     /// Why, for one received that couldn't be added for another reason: it's
     /// kept for the next start (`take_up`).
     const NOT_ADDED: &str = "It couldn't be added. VODscribe tries again when it next starts.";
@@ -425,6 +427,15 @@ mod taking {
         crate::page::emit(app, "received", received);
     }
 
+    /// Those of `paths` the page can be given, as text, and the names of the
+    /// rest: letters no text has, as in files from an old disk or zip. (One
+    /// of them, and the page heard nothing of the whole drop.)
+    fn readable(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
+        let (read, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.to_str().is_some());
+        let name = |path: &PathBuf| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        (read, rest.iter().map(name).collect())
+    }
+
     /// The window's side of its drops.
     struct Window {
         app: AppHandle,
@@ -451,7 +462,7 @@ mod taking {
             match event {
                 Event::Enter { paths, names, links, at } => {
                     let named = names.into_iter().chain(links).map(PathBuf::from);
-                    self.tell("tauri://drag-enter", Some(paths.into_iter().chain(named).collect()), at)
+                    self.tell("tauri://drag-enter", Some(readable(paths).0.into_iter().chain(named).collect()), at)
                 }
                 Event::Over { at } => self.tell("tauri://drag-over", None, at),
                 Event::Leave => {
@@ -461,8 +472,12 @@ mod taking {
                     let _ = self.app.emit_to(target, "tauri://drag-leave", ());
                 }
                 Event::Drop { paths, links, at } => {
+                    let (paths, unread) = readable(paths);
                     let paths = paths.into_iter().chain(links.into_iter().map(PathBuf::from)).collect();
-                    self.tell("tauri://drag-drop", Some(paths), at)
+                    self.tell("tauri://drag-drop", Some(paths), at);
+                    for name in unread {
+                        tell_page(&self.app, Received::Failed { name: Some(name), why: NOT_TEXT });
+                    }
                 }
             }
         }

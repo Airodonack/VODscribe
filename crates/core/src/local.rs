@@ -51,6 +51,12 @@ pub fn is_media(path: &Path) -> bool {
     media_type(path).is_some()
 }
 
+/// Whether `path` came with letters no text has (a Linux disk may hold them,
+/// as an old zip's names), made U+FFFD on the way: no file is there by it.
+fn misnamed(path: &Path) -> bool {
+    path.to_string_lossy().contains('\u{fffd}') && !path.exists()
+}
+
 /// The error of a file that can't be read whenever it's tried (`probe`): of no
 /// type VODscribe uses, or with nothing in it that ffmpeg finds. Any other of
 /// its errors (ffmpeg can't be run, the file can't be opened) may be gone the
@@ -135,6 +141,9 @@ pub fn probe(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<VodInfo>
             return Err(crate::Canceled.into());
         }
         bail!("{} can't be opened: its drive isn't answering.", tools::shown(path));
+    }
+    if misnamed(path) {
+        bail!("{} has letters in its name VODscribe can't read. Rename it, then add it again.", tools::shown(path));
     }
     // dunce gives plain C:\ paths on Windows, not \\?\C:\.
     let path = dunce::canonicalize(path).with_context(|| format!("{} can't be opened.", tools::shown(path)))?;

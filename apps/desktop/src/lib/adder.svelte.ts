@@ -41,6 +41,13 @@ export function linksIn(text: string): string[] {
   return (apart.match(/https?:\/\/\S+/gi) ?? []).map((link) => link.replace(/[,;]+$/, ""));
 }
 
+/** What the library says of a file picker that failed with `e`. One file whose
+ *  name isn't text, as a Linux disk may hold, and none of those picked come. */
+export const pickerFailed = (e: unknown) =>
+  /invalid UTF-8/.test(String(e))
+    ? "One of those files has letters in its name VODscribe can't read. Rename it, then choose them again."
+    : `The file picker didn't open: ${e}. Drop the files here instead.`;
+
 /** `text` as an error names it. */
 const short = (text: string) => (text.length > 80 ? text.slice(0, 80) + "…" : text);
 

@@ -24,7 +24,7 @@
   import { AUTHOR, SITE, releaseNotes } from "./links";
   import Logo from "./Logo.svelte";
   import { openLink } from "./openLink";
-  import { Adder } from "./adder.svelte";
+  import { Adder, pickerFailed } from "./adder.svelte";
   import { annotated } from "./annotated.svelte";
   import Spinner from "./Spinner.svelte";
   import { Reorder } from "./reorder.svelte";
@@ -138,7 +138,7 @@
       // No list (it failed to load) means no filter: an empty one would hide every file.
       filters: extensions.length ? [{ name: "Video and audio", extensions }] : [],
     }).catch((e) => {
-      failed = `The file picker didn't open: ${e}. Drop the files here instead.`;
+      failed = pickerFailed(e);
       return null;
     });
     if (picked) adder.items(Array.isArray(picked) ? picked : [picked], true);

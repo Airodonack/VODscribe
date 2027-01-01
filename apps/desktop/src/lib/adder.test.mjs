@@ -525,3 +525,13 @@ test("a file the app fails to read is shown as an error", async () => {
   assert.deepEqual(opened, []);
   assert.deepEqual(a.pending, []);
 });
+
+// serde, which gives the page the files picked: "path contains invalid UTF-8 characters".
+test("a file picked whose name isn't text is said to need another, not that the picker didn't open", async () => {
+  const { pickerFailed } = await import("./adder.svelte.ts");
+  assert.equal(
+    pickerFailed("path contains invalid UTF-8 characters"),
+    "One of those files has letters in its name VODscribe can't read. Rename it, then choose them again.",
+  );
+  assert.equal(pickerFailed("no portal"), "The file picker didn't open: no portal. Drop the files here instead.");
+});

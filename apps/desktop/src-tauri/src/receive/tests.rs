@@ -117,6 +117,36 @@ fn only_video_and_audio_files_are_received_their_names_made_safe() {
     assert_eq!(labels(&app), [json!("Clip (1).mp4"), json!("a b.mkv"), json!("Talk.mp3"), json!("Clip.mp4")]);
 }
 
+/// A path no text holds: on Linux any bytes, as an old zip's names are; on
+/// Windows half of a letter that takes two. (A Mac's disks keep none.)
+#[cfg(any(windows, target_os = "linux"))]
+fn not_text(stem: &str) -> std::path::PathBuf {
+    #[cfg(unix)]
+    let name = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"caf\xe9.mp4").to_owned();
+    #[cfg(windows)]
+    let name = {
+        let wide: Vec<u16> = "caf".encode_utf16().chain([0xd800]).chain(".mp4".encode_utf16()).collect();
+        <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&wide)
+    };
+    Path::new(stem).join(name)
+}
+
+/// A file dropped whose name is no text is said, and those dropped with it
+/// are added (receive.rs `readable`: "One of them, and the page heard
+/// nothing of the whole drop").
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_dropped_file_whose_name_is_no_text_is_said_and_the_others_come_in() {
+    let app = TestApp::new();
+    let dir = app.paths().root.clone();
+    app.drop_paths(&[dir.join("Day 3.mp4"), not_text(dir.to_str().unwrap())]);
+    for event in ["tauri://drag-enter", "tauri://drag-drop"] {
+        assert_eq!(heard(&app, event, 1)[0]["paths"], json!([dir.join("Day 3.mp4")]), "{event}");
+    }
+    let why = "Its name has letters VODscribe can't read. Rename the file, then drop it again.";
+    assert_eq!(told(&app, 1), [failed("caf\u{fffd}.mp4", why)]);
+}
+
 /// A file being received is written into the folder files are received
 /// into, as `<name>.part`, till it's whole: "Each is written into the kept
 /// videos' folder, under `received/arriving` (`make_incoming`), as

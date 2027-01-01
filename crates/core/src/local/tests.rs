@@ -331,6 +331,20 @@ fn a_file_that_cant_be_opened_just_now_says_why() {
     }
 }
 
+/// A file whose name came with letters no text has, so that it isn't there by
+/// that name, is said to be misnamed (core local.rs, `misnamed`); one that
+/// really has U+FFFD in its name is added.
+#[test]
+fn a_file_whose_name_is_no_text_is_to_be_renamed() {
+    let pc = Computer::new("local-misnamed");
+    let message = refusal(pc.probe(&pc.dir.join("caf\u{fffd}.mp4")));
+    let says = "has letters in its name VODscribe can't read. Rename it, then add it again.";
+    assert!(message.ends_with(says), "{message}");
+    let message = refusal(pc.probe(&pc.dir.join("gone.mp4")));
+    assert!(message.contains("gone.mp4 can't be opened."), "{message}");
+    assert!(pc.probe(&pc.file("caf\u{fffd}.mp4", &Media::video(2.0))).is_ok());
+}
+
 /// "refusing anything with neither a picture nor sound" (core local.rs,
 /// `probe`), a file ffmpeg reads and finds nothing in too.
 #[test]
