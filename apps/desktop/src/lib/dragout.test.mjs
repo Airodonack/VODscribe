@@ -208,7 +208,7 @@ const fake = {
     ),
     /** @param {number} id @param {number} start @param {number} end */
     move: async (id, start, end) => void fake.moved.push([id, start, end]),
-    makeAll: async () => {},
+    makeAll: async () => true,
   },
   edits: {
     openId: null,
@@ -216,8 +216,10 @@ const fake = {
     inserting: null,
     /** @param {unknown[]} a */
     add: (...a) => fake.added.push(["add", ...a]),
+    /** Whether what's put in an edit can be (not with the disk full). */
+    puts: true,
     /** @param {unknown[]} a */
-    put: (...a) => fake.added.push(["put", ...a]),
+    put: async (...a) => (fake.added.push(["put", ...a]), fake.edits.puts),
     /** @param {unknown[]} a */
     addRange: (...a) => fake.added.push(["addRange", ...a]),
     /** @param {unknown[]} a */
@@ -493,7 +495,7 @@ test("several made ahead, dropped on a VOD's clip bar: kept once they're made, n
   /** @type {unknown[]} */
   const kept = [];
   fake.clips.makeAll = /** @type {typeof makeAll} */ (
-    /** @type {unknown} */ (async (/** @type {unknown} */ ranges) => void kept.push(ranges))
+    /** @type {unknown} */ (async (/** @type {unknown} */ ranges) => kept.push(ranges) > 0)
   );
   try {
     const done = carriedSet(true, () => new Promise((r) => (finish = r)));
@@ -561,6 +563,41 @@ test("an edit's stretches let go on its clip bar: put there once those made ahea
     await tick();
     assert.deepEqual(fake.added, [["put", 4, items, true]]);
     assert.deepEqual(fake.deleted, [], "those made ahead went, to be made a second time");
+  }));
+
+test("several that can't be put on a clip bar, the disk full, leave none of the clips made ahead behind", () =>
+  inEditFour(async (items, overBar) => {
+    const { makeAll } = fake.clips;
+    fake.edits.puts = false;
+    fake.clips.makeAll = async () => false;
+    try {
+      // An edit's, let go there; a VOD's, let go there; an edit's, taken out of the window and back.
+      for (const [doc, out] of /** @type {const} */ ([
+        ["edit", false],
+        ["vod", false],
+        ["edit", true],
+      ])) {
+        fake.deleted.length = 0;
+        fake.clips.doc = { kind: doc, id: 4 };
+        under = null;
+        const done = carriedSet(true, async () => pair(), doc === "edit", items);
+        if (out) move(0, 300);
+        else overBar();
+        if (!out) up(300, 300);
+        await done;
+        await tick();
+        if (out) {
+          overBar();
+          backDropped(300, 300);
+          fake.ended({ delivered: false, failed: null, finished_only: false, receiver: null });
+          await tick();
+        }
+        assert.deepEqual(fake.deleted, [3, 4], `${doc}'s${out ? ", brought back" : ""}`);
+      }
+    } finally {
+      fake.edits.puts = true;
+      fake.clips.makeAll = makeAll;
+    }
   }));
 
 test("past the edge before its files are made: the system's drag begins at once, and they're forgotten only once it's over", async () => {

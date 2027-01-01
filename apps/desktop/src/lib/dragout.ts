@@ -227,7 +227,8 @@ async function dragOut(
     }
     // Made only for this: forgotten (the file stays, if it was handed out);
     // unless it was brought back and dropped on the clip bar, which keeps it.
-    else if (!own?.kept) list.forEach(forgetHidden);
+    else if (own?.kept) void own.kept.then((kept) => kept || list.forEach(forgetHidden));
+    else list.forEach(forgetHidden);
     noWayBack(own);
     setTimeout(() => {
       if (mine !== drags) return;
@@ -442,7 +443,7 @@ export function exportStretch(start: number, end: number, shown = true): Promise
 
 /** Makes each of `ranges` a clip in the clip bar (several stretches
  *  selected), in their order, as `exportStretch` makes one. */
-export function exportStretches(ranges: { start: number; end: number }[]): Promise<void> {
+export function exportStretches(ranges: { start: number; end: number }[]): Promise<boolean> {
   return clips.makeAll(ranges);
 }
 
@@ -454,7 +455,7 @@ export function pullStretch(start: number, end: number, shown = true): Promise<C
 }
 
 /** `exportStretches` of stretches dragged from the VOD shown, each as `pullStretch` makes one. */
-export function pullStretches(ranges: { start: number; end: number }[]): Promise<void> {
+export function pullStretches(ranges: { start: number; end: number }[]): Promise<boolean> {
   return clips.makeAll(ranges, true);
 }
 
@@ -668,10 +669,13 @@ function showTarget(target: Target) {
 
 /** What's being dragged out as files, while it is: brought back over the
  *  window, it can still go where a carry inside could (`over` lights up
- *  what's under the pointer, `dropped` puts it there). `kept` once a clip
- *  made for the drag is kept, dropped on the clip bar. */
-let back: { over: (x: number, y: number) => void; dropped: (x: number, y: number) => void; kept?: boolean } | null =
-  null;
+ *  what's under the pointer, `dropped` puts it there). `kept` once it's
+ *  dropped on the clip bar: whether the clips made for the drag are kept there. */
+let back: {
+  over: (x: number, y: number) => void;
+  dropped: (x: number, y: number) => void;
+  kept?: Promise<boolean> | null;
+} | null = null;
 
 /** The system's drag of a clip out came back over the window, at (`x`, `y`)
  *  in its CSS pixels: what's under it lights up. */
@@ -742,10 +746,11 @@ interface Payload {
   image: () => Promise<Uint8Array | undefined>;
   /** Says what's carried (`clips.carrying`, the stretch; `clips.carried`, how many). */
   lift: () => void;
-  /** Puts it on `target`, a place that takes something of it (`takerAt`); true
-   *  if it keeps the clips `made` for a drag out (the clip bar of the VOD or
-   *  the edit they're of shows them), else they're forgotten. */
-  put: (target: Target, made: Promise<Clip[]> | null) => boolean;
+  /** Puts it on `target`, a place that takes something of it (`takerAt`); on
+   *  the clip bar of the VOD or the edit the clips `made` for a drag out are
+   *  of, which is to show them, whether it does in the end (not with the disk
+   *  full, say). Else, or if it doesn't, they're forgotten. */
+  put: (target: Target, made: Promise<Clip[]> | null) => Promise<boolean> | null;
   /** Makes the clips whose files go out past the window's edge (not in the
    *  clip bar: only for the drag); with none, the carry ends there. */
   files?: () => Promise<Clip[]>;
@@ -787,7 +792,7 @@ function bringsBack(p: Payload) {
       showTarget(takerAt(p, x, y));
     },
     dropped(x, y) {
-      if (p.put(takerAt(p, x, y), null)) b.kept = true;
+      b.kept = p.put(takerAt(p, x, y), null);
     },
   };
   return b;
@@ -863,12 +868,12 @@ function carryWith(p: Payload): Promise<void> {
       down = false;
       if (leaving) return;
       // A drop on their clip bar keeps the clips made ahead (the same
-      // stretches): waited for, then shown. Anywhere else they go, as in finish.
+      // stretches): waited for, then shown. Anywhere else, or if it can't, they go, as in finish.
       const ahead = early;
       early = null;
       finish();
       const kept = p.put(takerAt(p, e.clientX, e.clientY), ahead);
-      void ahead?.then(kept ? release : forgetAll);
+      void ahead?.then(async (list) => ((await kept) ? release(list) : forgetAll(list)));
     };
     const onCancel = () => letGo();
     const onKey = (e: KeyboardEvent) => {
@@ -1000,11 +1005,8 @@ export function carry({
       else if (timeline && edits.openId !== null) into(edits.openId, timeline.index);
       else if (bar && clips.doc?.kind === "edit")
         edits.put(clips.doc.id, [{ kind: "range", vodId: vod.id, start, end, title }], true);
-      else if (bar) {
-        void (made ?? Promise.resolve([])).then(() => make(true));
-        return true;
-      }
-      return false;
+      else if (bar) return (made ?? Promise.resolve([])).then(() => make(true)).then((kept) => !!kept);
+      return null;
     },
     // Its file is cut as the carry begins where its footage is here (no download).
     files: () => make(false).then((c) => (c ? [c] : [])),
@@ -1142,15 +1144,13 @@ export function carrySet(set: CarrySet): Promise<void> {
         // edit, so they're the ones put on its clip bar (core edits.rs
         // `Db::put`): those made ahead waited for first, so they're not made twice.
         const id = clips.doc.id;
-        void (made ?? Promise.resolve([])).then(() => edits.put(id, items, true));
-        return true;
+        return (made ?? Promise.resolve([])).then(() => edits.put(id, items, true));
       } else if (target.bar) {
         // On a VOD's clip bar, the clips made for a drag out are the ones
         // kept: those made ahead waited for first, so they're not made twice.
-        void (made ?? Promise.resolve([])).then(() => pullStretches(set.stretches));
-        return true;
+        return (made ?? Promise.resolve([])).then(() => pullStretches(set.stretches));
       }
-      return false;
+      return null;
     },
     files: set.files,
     early: set.early,

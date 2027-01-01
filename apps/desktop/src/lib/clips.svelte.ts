@@ -319,24 +319,26 @@ class Clips {
    * makes one (the note on permission first, once): those not made yet as
    * one change, so undo takes them all back; any made already as `make`
    * gives them (of the VOD's `footage`, as it does). On an edit's clip bar,
-   * of its timeline.
+   * of its timeline. Whether all of them are there then.
    */
-  makeAll(ranges: { start: number; end: number }[], footage = false): Promise<void> {
+  makeAll(ranges: { start: number; end: number }[], footage = false): Promise<boolean> {
     this.error = null;
     return this.#until(this.#makeAll(ranges, footage));
   }
 
-  async #makeAll(ranges: { start: number; end: number }[], footage: boolean): Promise<void> {
+  async #makeAll(ranges: { start: number; end: number }[], footage: boolean): Promise<boolean> {
     if (this.doc?.kind === "edit") return this.#makeAllOfEdit(this.doc.id, ranges);
     const vodId = this.vodId;
-    if (vodId === null || this.asking) return;
+    if (vodId === null || this.asking) return false;
+    let all = true;
     const fresh = ranges.filter((r) => !this.find(r.start, r.end, footage));
-    for (const r of ranges) if (this.find(r.start, r.end, footage)) await this.#one(r.start, r.end, true, footage);
-    if (!fresh.length) return;
+    for (const r of ranges)
+      if (this.find(r.start, r.end, footage) && !(await this.#one(r.start, r.end, true, footage))) all = false;
+    if (!fresh.length) return all;
     if (this.#fromSite && !noteHidden()) {
       const download = await new Promise<boolean>((answer) => (this.asking = answer));
       this.asking = null;
-      if (!download) return;
+      if (!download) return false;
     }
     try {
       const since = this.#serial;
@@ -345,14 +347,16 @@ class Clips {
         fresh.map((r) => [r.start, r.end]),
       );
       for (const clip of made) this.#answer(clip, since);
+      return all;
     } catch (e) {
       this.error = String(e);
+      return false;
     }
   }
 
   /** `makeAll` on an edit's clip bar, as one change: a stretch with a clip
    *  already gives that one (crates/core edits.rs `add_edit_clip`). */
-  async #makeAllOfEdit(editId: number, ranges: { start: number; end: number }[]): Promise<void> {
+  async #makeAllOfEdit(editId: number, ranges: { start: number; end: number }[]): Promise<boolean> {
     try {
       const since = this.#serial;
       const made = await api.addEditClips(
@@ -360,8 +364,10 @@ class Clips {
         ranges.map((r) => [r.start, r.end]),
       );
       for (const clip of made) this.#answer(clip, since);
+      return true;
     } catch (e) {
       this.error = String(e);
+      return false;
     }
   }
 
