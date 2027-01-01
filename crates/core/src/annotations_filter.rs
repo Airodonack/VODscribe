@@ -253,12 +253,14 @@ fn etag_path(cache: &Path) -> PathBuf {
 }
 
 /// The set kept from the last check, and its ETag; None if there's none
-/// that reads (then the next fetch asks for it whole).
+/// that reads (then the next fetch asks for it whole). A power cut can leave
+/// either damaged, and an ETag of bytes no request can carry would fail every
+/// check from then on.
 fn load_kept(cache: &Path) -> Option<(Filter, String)> {
     let filter = Filter::parse(&std::fs::read(cache).ok()?).ok()?;
     let etag = std::fs::read_to_string(etag_path(cache)).ok()?;
     let etag = etag.trim();
-    (!etag.is_empty()).then(|| (filter, etag.to_string()))
+    md5_shaped(&version_of_etag(etag)).then(|| (filter, etag.to_string()))
 }
 
 fn keep(cache: &Path, bytes: &[u8], etag: Option<&str>) -> Result<()> {

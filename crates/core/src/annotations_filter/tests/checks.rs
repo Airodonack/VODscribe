@@ -618,6 +618,25 @@ fn a_kept_set_that_no_longer_reads_is_asked_for_whole() {
     assert_eq!(std::fs::read(lib.cache()).unwrap(), published(), "the set sent is kept in its place");
 }
 
+/// `annotations_filter.rs` `load_kept` ("an ETag of bytes no request can carry would fail every check from then on"):
+/// a kept ETag a power cut left as zeros, or as anything but an MD5, isn't named to the file host, the set is asked for
+/// whole, and the ETag sent is kept in its place.
+#[test]
+fn a_kept_etag_that_is_damaged_is_not_sent() {
+    let damaged = ["\0".repeat(34), format!("\"{}\"", &MD5_A[..20]), format!("\"{MD5_A}\n\"")];
+    for etag in damaged {
+        let lib = Library::new();
+        lib.ask(true);
+        let there = lib.add("there", None);
+        keep(&lib.cache(), &published(), Some(&etag)).unwrap();
+        let (base, asked) = file_host();
+        let (checked, _) = lib.check(&base);
+        assert_eq!(checked.unwrap().found, [there], "{etag:?}");
+        assert_eq!(asked.lock().unwrap()[0], "GET /annotations/filter.bin HTTP/1.1", "{etag:?}");
+        assert!(load_kept(&lib.cache()).is_some(), "{etag:?}");
+    }
+}
+
 /// `annotations_filter.rs` `annotations_candidates` and `check_at` ("Taken out of the library meanwhile: not asked
 /// about"): a VOD taken out of the library before a check is no VOD of the library's, and isn't asked about.
 #[test]
