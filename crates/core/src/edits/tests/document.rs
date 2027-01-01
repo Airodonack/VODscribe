@@ -245,7 +245,7 @@ fn a_renamed_edit_has_its_new_title() {
 /// a VOD's own clip, and a clip of a clip bar, aren't edits to delete
 /// (CHANGELOG.md, 0.7.1 Fixes: "Deleting an edit deletes its clips' files. The
 /// clips on its clip bar go with their files"; edits.rs `Db::delete_edit`:
-/// "with its items, marks and snippets", "false if it isn't").
+/// "Deletes edit `id`, if it's one", "false if it isn't").
 #[test]
 fn deleting_an_edit_takes_its_clip_bar_s_clips_with_it() {
     let (db, vod, edit) = with_edit();
@@ -1018,8 +1018,7 @@ fn a_piece_with_a_chapter_at_its_start_takes_no_other() {
 
 /// With pieces in another order than their VOD's, a chapter taken out starts
 /// at the one it's running in, not at an earlier one past its end (edits.rs
-/// `place_marks`: "the first, in the edit's order, that plays after its
-/// moment and begins before the VOD's next chapter").
+/// `place_marks`: "that piece begins before the VOD's next chapter").
 #[test]
 fn a_chapter_taken_out_starts_in_the_piece_it_is_running_in() {
     let (db, vod, edit) = with_edit();
@@ -1107,8 +1106,8 @@ fn clips_stretches_and_groups_bring_their_marks() {
 
 /// The same part of a VOD put in an edit again brings no second of its
 /// chapters, and leaves the edit's as it was renamed there (edits.rs
-/// `Db::copy_vod_marks`: "Not one `into` has already, by whatever name: its
-/// own stays as it is there").
+/// `Db::bring_marks`: "the clip's own stays, as it was renamed or moved
+/// there").
 #[test]
 fn a_part_put_in_again_leaves_the_edit_s_chapters_as_they_are() {
     let (db, vod, edit) = with_edit();

@@ -479,7 +479,7 @@ test("a group that's open stays open over an undo, till it's gone", async () => 
 });
 
 // Source: Scrubber.svelte `onUp`: "A click on a band goes to the piece, letting go of ... a stretch selected"; EditView.svelte
-// `stretchHere`: "what Delete takes with nothing selected".
+// `stretchHere`: "Delete with nothing selected".
 test("a piece's bar clicked after another's edge was handled is what the keys act on", async () => {
   await open(4);
   const endView = end;
@@ -527,7 +527,7 @@ test("an edit says what stretch is at the playhead while it's open", async () =>
   assert.equal(edits.stretchHere, null);
 });
 
-// Source: Scrubber.svelte: "They changed while one's held, by an undo: let go, and nothing of it changed".
+// Source: Scrubber.svelte: "That changed while it's held, by an undo: let go, and nothing of it changed".
 test("a piece or its edge held as an undo changes the pieces is let go of, and nothing's changed", async () => {
   putBack([]);
   await open(6);

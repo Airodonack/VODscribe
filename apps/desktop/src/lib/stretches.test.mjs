@@ -263,7 +263,7 @@ test("a request that hasn't reached anything covers nothing, one that has covers
   assert.deepEqual(covered([stretch(100, 200, "error", 150)]), [[100, 150]]);
 });
 
-/** stretches.ts `covered`: "ranges this close (EDGE) count as touching", and ranges that overlap are one. */
+/** stretches.ts `covered`: "ranges this close count as touching" (`EDGE`), and ranges that overlap are one. */
 test("stretches that overlap are covered as one range", () => {
   assert.deepEqual(covered([stretch(0, 100), stretch(50, 80), stretch(90, 150)]), [[0, 150]]);
   assert.deepEqual(covered([stretch(0, null), stretch(500, 700)]), [[0, Infinity]]);
@@ -282,7 +282,7 @@ test("near the end, the menu offers only what reaches the end once, as to the en
 });
 
 /**
- * stretches.ts `gaps`: "The parts of a VOD that `stretches` don't cover, split
+ * stretches.ts `gaps`: "The parts of a VOD … that `stretches` don't cover, split
  * where requests will transcribe them, in time order."
  */
 test("gaps come in time order, whatever order the requests are in", () => {
@@ -406,7 +406,7 @@ test("a request with its audio here says it waits for the speech model while tha
 
 /**
  * stretches.ts `requestDetail`: "the stretch's range, its times put as
- * `format` says, unless it's all of it"; 0.6.0: "a part waiting or being
+ * `format` says …, unless it's all of it"; 0.6.0: "a part waiting or being
  * transcribed says how far it is".
  */
 test("a row's range is said for any stretch but all of the VOD, and for one from the start that ends", () => {
@@ -441,7 +441,7 @@ test("a length asks for that long from the playhead, to the end for the rest, th
 
 /**
  * stretches.ts `gaps`, `shownGaps`: "once some is [transcribed or asked for],
- * even with no lines, so the rest can be asked for"; 0.6.0: "a part waiting or
+ * even with no lines …, so the rest can be asked for"; 0.6.0: "a part waiting or
  * being transcribed says how far it is, with Stop".
  */
 test("a request over part of a VOD shows all its gaps, the parts not asked for too", () => {

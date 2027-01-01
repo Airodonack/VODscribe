@@ -416,7 +416,7 @@ fn an_edit_keeps_its_chapters_and_highlights_when_its_vod_is_removed_with_its_vi
 
 /// Undo of one chapter, after its VOD was removed with its video, takes that
 /// chapter alone and leaves the one before it (core kept.rs `with_kept`: "Its
-/// marks go with the pieces they show in").
+/// marks, and those removed from it, go with the pieces they show in").
 #[test]
 fn undo_of_a_chapter_after_the_removal_leaves_the_chapter_before_it() {
     let app = TestApp::new();

@@ -238,7 +238,7 @@ fn the_list_of_jobs_holds_the_clips_first_then_the_erasures_then_the_files_being
 
 /// A file being received is in the list by its name, with how far it is
 /// once its size is known (app `job_list.rs`, module doc: "the files dropped
-/// on the window being received, each with how far it is"; app `receive.rs`
+/// on the window being received … each with how far it is"; app `receive.rs`
 /// `Receives::listed`: "how far it is (0..1; None while that isn't known)").
 #[test]
 fn a_file_being_received_is_listed_by_its_name_with_how_far_it_is_once_its_size_is_known() {

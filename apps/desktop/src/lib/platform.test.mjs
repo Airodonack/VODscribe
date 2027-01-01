@@ -233,7 +233,8 @@ test("a moment link floors its time to the second and never goes below 0", () =>
 });
 
 test("the stamp's tooltip says when a site's links can't say a time", () => {
-  // platform.ts `copyLinkTitle`: "a link to the moment, or on a site whose links can't say one, the VOD's"; 0.7.0 Fixes: "Kick links copy without a time." (pointing at it says so).
+  // platform.ts `copyLinkTitle`: "a link to the moment, or where links can't say one, the VOD's"; 0.7.0 Fixes: "Kick
+  // links copy without a time." (pointing at it says so).
   const kick = vodOf("kick", "01a169a1", "https://kick.com/airodonack/videos/01a169a1");
   assert.equal(copyLinkTitle(kick), "Copy a link to this VOD (Kick's links can't say a time)");
   const clip = vodOf("twitch", "FunnyClipName-AbCd123", "https://clips.twitch.tv/FunnyClipName-AbCd123");

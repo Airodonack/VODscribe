@@ -67,7 +67,7 @@ const sent = () => asked.filter(([cmd]) => cmd === "keep_choice").map(([, args])
 // Every promise the page chains has run when the next turn of the event loop begins.
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-/** stored.ts: "They're read once, before the page starts (`start`), so `load`
+/** stored.ts: "They're read once, before the page starts (`start` …), so `load`
  *  can answer at once" (0.7.0 Fixes, "Remembered choices last after a restart"). */
 test("the choices the app kept are read once at the start, and answered at once", async () => {
   const s = await stored();

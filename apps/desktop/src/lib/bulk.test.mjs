@@ -263,7 +263,7 @@ function withVodOpen() {
   page.boxes = { ".library-pane": pane, ".clip-bar": bar, ".scrubber": pane };
 }
 
-// bulk.ts `whereKeys`: "'Over' is where the pointer is; before the pointer has moved, where the focus is" (where.ts).
+// where.ts, which bulk.ts `whereKeys` asks: "'Over' is where the pointer is; before the pointer has moved, where the focus is".
 // First in this file: the pointer, once moved, stays where it was last.
 test("before the pointer has moved, Ctrl+A goes by the focus", () => {
   fresh();
@@ -845,7 +845,7 @@ test("with another document opened under the carry, the files are still of what 
   }
 });
 
-// bulk.ts `chosenFiles`: "None if one of them can't be made (those made go again)."
+// bulk.ts `chosenFiles`: "None if one of them can't be made (those made go again …)."
 test("if one file can't be made none are carried, and the ones made for the drag go again", async () => {
   fresh();
   opened({ kind: "edit", id: 4 });

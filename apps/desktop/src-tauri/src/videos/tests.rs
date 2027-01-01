@@ -280,10 +280,10 @@ fn a_vod_from_a_site_without_its_own_player_comes_as_a_section_that_plays_as_it_
     assert_eq!(progress_of(&app, unsaid.id)[0]["streamed"], false);
 }
 
-/// A VOD's video that came as a section is kept as an MP4 of all of it,
-/// and the section it came as goes (videos.rs `stream_then_keep`: "copies
-/// it, as it is, into an MP4 kept as its video (`clips::remux`)"; "It's the
-/// kept video now").
+/// A VOD's video that came as a section is kept as an MP4 of all of it, and
+/// the section it came as goes (videos.rs `stream_then_keep`: "copies it, as
+/// it is, into an MP4 kept as its video (`clips::remux` …)"; "It's the kept
+/// video now").
 #[test]
 fn a_video_that_came_as_a_section_is_kept_as_an_mp4_and_the_section_goes() {
     let app = TestApp::new();
@@ -779,8 +779,8 @@ fn a_missing_video_asked_for_again_is_the_vods_till_another_is_in() {
 /// Settings › Delete all videos deletes every kept video, keeping the
 /// transcripts, and the page hears each VOD no longer has its video
 /// (videos.rs `delete_all_videos`: "Deletes every downloaded video, keeping
-/// the transcripts: they then play on their sites"; "Returns how many are
-/// left, those another app was given too").
+/// the transcripts: those of Kick, Twitch and YouTube then play from their
+/// sites"; "Returns how many are left, those another app was given too").
 #[test]
 fn delete_all_videos_deletes_every_kept_video_keeping_the_transcripts() {
     let app = TestApp::new();

@@ -198,7 +198,7 @@ test("a slow pointer rests wherever it is on the screen", () => {
   assert.equal(rests, 1);
 });
 
-// resting.ts `resting`: "moving slower than SPEED across its last SAMPLES moves".
+// resting.ts: "moving slower than SPEED … across its last SAMPLES moves".
 test("a pointer moving just under the speed rests, and just over it doesn't", () => {
   const c = clock();
   let rests = 0;
@@ -220,7 +220,7 @@ test("a pointer moving just under the speed rests, and just over it doesn't", ()
   assert.equal(rests, 1);
 });
 
-// resting.ts `SAMPLES`: "moving slower than SPEED across its last SAMPLES moves": the moves are counted between points, so it takes one more point than that.
+// resting.ts, `SAMPLES`: "moving slower than SPEED … across its last SAMPLES moves": the moves are counted between points, so it takes one more point than that.
 test("a slow pointer rests on its fourth move, not its third", () => {
   const c = clock();
   let rests = 0;

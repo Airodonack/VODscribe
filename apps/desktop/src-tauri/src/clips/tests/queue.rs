@@ -508,9 +508,9 @@ fn a_canceled_clip_moved_to_its_own_range_is_made_again() {
 
 /// An edit canceled from the list of jobs is left not rendered: one being
 /// rendered once its render has stopped, one waiting at once (app `clips.rs`
-/// `settle_canceled`: "a listed edit as before it was asked for, not rendered
-/// (as Stop render leaves it)"; 0.7.1: "A canceled clip or edit says so.": "a
-/// canceled edit is left not rendered").
+/// `settle_canceled`: "a listed edit as before it was asked for (…, as Stop
+/// render leaves it)", neither of these rendered before; 0.7.1: "A canceled
+/// clip or edit says so.": "a canceled edit is left not rendered").
 #[test]
 fn a_canceled_edit_is_left_not_rendered() {
     let app = TestApp::new();

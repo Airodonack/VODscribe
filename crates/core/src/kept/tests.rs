@@ -169,7 +169,7 @@ fn a_mark_on_a_pieces_first_frame_stays_there_when_the_vod_is_removed() {
 
 /// A chapter no piece plays stays where it shows, whichever piece that is and
 /// whichever is kept first (sources.rs `realize_piece`: "Placed over the
-/// pieces as they all were: one moved already still counts").
+/// pieces as they all were, …: one moved already still counts").
 #[test]
 fn a_chapter_no_piece_plays_stays_where_it_shows_when_the_vod_is_removed() {
     let (db, vod, edit) = an_edit(&[(0.0, 10.0), (20.0, 30.0), (15.0, 18.0)]);

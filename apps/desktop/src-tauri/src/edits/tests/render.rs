@@ -189,7 +189,7 @@ fn an_edit_changed_while_it_renders_and_asked_again_is_rendered_again_as_changed
 /// A change made while an edit renders leaves it changed since it was
 /// rendered: the video is of the edit as it was when its render began (core
 /// edits.rs `made_of_now`: "taken as its make begins, and recorded with the
-/// file, so a change made meanwhile leaves it not current, to be made
+/// file (…), so a change made meanwhile leaves it not current, to be made
 /// again").
 #[test]
 fn an_edit_changed_while_it_renders_shows_as_changed_since_once_rendered() {
@@ -583,7 +583,7 @@ fn an_edit_rendered_again_has_its_video_whole_after_a_power_cut() {
 /// on a disk that takes no hard links, itself; as does a file of the user's
 /// put in that folder (CHANGELOG.md, 0.4.0, the same bullet: "unless you
 /// dragged that file into another app"; clips.rs `tidy_at_start`: "Nothing
-/// else in the clips folder is touched").
+/// else among the clips' files is touched").
 #[test]
 fn a_file_given_away_or_the_user_s_own_stays_after_the_app_was_killed_replacing_it() {
     for links in [true, false] {
@@ -917,7 +917,7 @@ fn an_edit_rendered_black_is_out_of_date_once_the_video_is_back() {
 /// An edit with a video on a drive that's away, which leaves the folder it's
 /// mounted on empty, isn't rendered black in its place: it says the video
 /// isn't there, and the edit's last video stays (footage.rs `lost`: "a drive
-/// that's away (unmounted, unplugged) loses nothing"). A file of the user's
+/// that's away (unmounted, unplugged, …) loses nothing"). A file of the user's
 /// and a stretch kept in the library alike.
 #[test]
 fn an_edit_of_a_video_on_a_drive_that_is_away_keeps_the_video_it_has() {
@@ -1129,9 +1129,9 @@ fn dragging_a_rendered_edit_out_gives_its_video_under_its_title() {
 
 /// An edit of one piece is handed out under its title too, shown in its
 /// folder or dragged out, as any edit is (edits.rs `handed_out`: "Edit `id`'s
-/// rendered video under the name it's handed out by: its title"; app clips.rs
-/// `drag_name`: "an edit's … its title, a clip its VOD's date, title and
-/// range").
+/// rendered video, and the name it's handed out by: its title"; app clips.rs
+/// `drag_name`: "an edit's … its title, a clip …, else its VOD's date, title
+/// and range").
 #[test]
 fn an_edit_of_one_piece_is_handed_out_under_its_title_too() {
     let app = TestApp::new();
@@ -1146,8 +1146,9 @@ fn an_edit_of_one_piece_is_handed_out_under_its_title_too() {
 }
 
 /// A drag of an edit called off gives its video to no app: the name it was
-/// handed out by goes with the edit (edits.rs `handed_out`: "Noted as handed
-/// out once another app has it (`taken`)").
+/// handed out by goes with the edit (edits.rs `handed_out`: "The caller's to
+/// note as handed out: as it's shown, or once another app has it
+/// (`dropped_on_another`)").
 #[test]
 fn an_edit_dragged_out_and_called_off_keeps_nothing_for_another_app() {
     let app = TestApp::new();

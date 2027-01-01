@@ -91,7 +91,7 @@ test("with a pointer, the focus is not asked", () => {
   assert.equal(where(page({ pointer: { x: 800, y: 10 }, focus: "library" })), "timeline");
 });
 
-// where.ts: "(a clip open in the editor has none): its timeline" and "(the main side with nothing open: the library's page)".
+// where.ts `timeline`: "Whether a VOD or an edit is open with its timeline" and "(the main side with nothing open: the library's page)".
 test("the focus in the clip bar, with no bar and nothing open, is nowhere", () => {
   assert.equal(where(page({ bar: null, timeline: false, focus: "clips" })), null);
   assert.equal(where(page({ bar: null, timeline: false, pointer: { x: 800, y: 630 } })), null);

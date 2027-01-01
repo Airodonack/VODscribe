@@ -1067,8 +1067,8 @@ fn a_video_kept_while_a_stretchs_audio_downloads_has_its_whole_waveform() {
     assert_eq!(waveform(&app, vod).len(), 6000, "levels to the VOD's end");
 }
 
-/// worker.rs `download`: "a file or kept video only if there's none of it as
-/// it is (the page reads theirs)". A file with no waveform has its own once it's
+/// worker.rs `download`: "a file or kept video only if all of it is asked
+/// for and there's none of it as it is (the page reads theirs". A file with no waveform has its own once it's
 /// transcribed; one whose waveform the page already has keeps it.
 #[test]
 fn a_files_waveform_is_read_as_it_is_transcribed_unless_it_has_one() {
@@ -1258,10 +1258,10 @@ fn the_card_is_said_to_be_transcribing_only_while_it_is() {
 
 /// worker.rs `Worker::hold`: "Stops new jobs from starting, pauses the
 /// running ones, and waits … for them to exit"; setup.rs `clear_cache`:
-/// "Deletes everything that can be downloaded again …, pausing transcriptions
-/// first …. The library, transcripts and settings are kept". Repair VODscribe
-/// (Settings → Help) while a VOD is transcribed pauses it before it deletes
-/// anything, its lines kept.
+/// "Deletes everything that can be downloaded again …, pausing transcriptions,
+/// … first …. The library, transcripts and settings are kept". Repair
+/// VODscribe (Settings → Help) while a VOD is transcribed pauses it before it
+/// deletes anything, its lines kept.
 #[test]
 fn repairing_vodscribe_pauses_whats_transcribed_keeping_its_lines() {
     let app = transcribing();

@@ -231,9 +231,9 @@ fn a_piece_that_cant_be_read_keeps_its_vods_footage_only() {
 }
 
 /// A library that can't say what edits use (as one a later version changed)
-/// has none of its footage deleted, as what an edit uses may be the only
-/// copy left, and Delete fetched video says so (footage.rs `clear_footage`:
-/// "an error if the library can't say what that is, and nothing's deleted").
+/// has none of its footage deleted, as what an edit uses may be the only copy
+/// left, and Delete fetched video says so (footage.rs `clear_footage`: "an
+/// error if the library can't say what that is, and nothing's deleted").
 #[test]
 fn a_library_that_cant_say_what_edits_use_loses_no_footage_and_says_so() {
     let app = TestApp::new();
@@ -265,8 +265,8 @@ fn the_footage_of_a_vod_whose_video_is_wanted_stays() {
 
 /// What a tidying cut short by a quit had still to delete goes at the start,
 /// and nothing else in the folder does, however like it it's named
-/// (core footage.rs `delete_left_aside`: "plain files named exactly as it
-/// names a section's, and nothing else").
+/// (core footage.rs `delete_left_aside`: "plain files named exactly as they
+/// name a section's, and nothing else").
 #[test]
 fn at_the_start_what_a_tidying_left_goes_and_nothing_else() {
     let app = TestApp::new();
@@ -744,7 +744,7 @@ fn footage_is_not_read_from_its_site_with_an_ffmpeg_that_checks_no_certificates(
 /// connection broke: the edit and the clip say so, the other two take their
 /// way without it, and each that's asked after goes on from what the one
 /// before had (setup.rs `ffmpeg_coming`; core deps.rs `install_missing`: "from
-/// before its server answers, then None once it's over, however it ended").
+/// before its server answers …, then None once it's over, however it ended").
 #[test]
 fn what_waits_for_vodscribes_own_ffmpeg_hears_how_far_it_is_and_goes_on_once_it_failed() {
     let app = TestApp::new();
@@ -1069,8 +1069,8 @@ fn repair_stops_an_edits_footage_downloading_and_waiting() {
 /// Removing a VOD leaves the footage an edit still uses downloading, what of
 /// it is under way and what waits; what only a deleted edit asked for stops
 /// (footage.rs `Footage::stop_vod`: "A stretch with some of `used` in it ...
-/// carries on"; vods.rs `delete_vod`: "its footage they play carries on
-/// downloading").
+/// carries on"; vods.rs `delete_vod`: "what they show of it carries on
+/// downloading: its footage").
 #[test]
 fn removing_a_vod_leaves_the_footage_an_edit_still_uses_downloading() {
     let app = TestApp::new();
@@ -1120,9 +1120,9 @@ fn removing_a_vod_with_its_video_anyway_stops_an_edits_footage_too() {
     assert_eq!(sections_of(&app, vod.id), [], "its footage is here");
 }
 
-/// A clip whose footage another download is fetching waits behind it and
-/// is made once it's in (footage.rs `ensure_as`: "Behind another download
-/// (the queue's, for an edit playing), stoppable").
+/// A clip whose footage another download is fetching waits behind it and is
+/// made once it's in (footage.rs `ensure_as`: "behind another download (the
+/// queue's, for an edit playing). Stoppable.").
 #[test]
 fn a_clip_behind_the_queues_download_is_made_once_it_is_in() {
     let app = TestApp::new();

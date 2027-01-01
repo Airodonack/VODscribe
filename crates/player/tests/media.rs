@@ -841,8 +841,8 @@ fn said_within(luma: &[u8], (width, height): (u32, u32), bars: Bars, whole: bool
     said(&inner, w, h, bars)
 }
 
-/// A video whose frames are stored upright shows upright (decode.rs
-/// `start`: "the frame size stays the probe's").
+/// A video whose frames are stored upright shows upright (decode.rs `start`:
+/// "the frame size is the probe's").
 #[test]
 fn a_video_turned_for_real_shows_upright() {
     let Some(path) = file_or_skip(Kind::Transposed) else { return };

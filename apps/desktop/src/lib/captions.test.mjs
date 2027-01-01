@@ -178,8 +178,7 @@ test("a VOD no player shows is read no more", async () => {
 
 /**
  * With captions off, a VOD opened, and each change to it, reads only whether
- * it has any (captions.svelte.ts: "While captions are off only the first is
- * read, which says there are some; all of them, as they're turned on"): a
+ * it has any (captions.svelte.ts: "While captions are off only the first line is read, which says there are some; all of them, as they're turned on"): a
  * long stream's transcript was read and sent whole each time.
  */
 test("captions that are off are read whole only as they're turned on", async () => {

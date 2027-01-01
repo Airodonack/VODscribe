@@ -231,7 +231,8 @@ mod on_resolve {
     /// (CHANGELOG.md, 0.7.2: "Dropping on DaVinci Resolve offers MOV.";
     /// tests/e2e/scenarios/drag-resolve.mjs: "Switch to MOV makes clips as MOV
     /// DNxHR and the pill again as MOV, which then lands in Resolve with
-    /// nothing asked"; clips.rs `cut`: "Its file in the format before goes").
+    /// nothing asked"; clips.rs: "a clip whose range or encoding changes is
+    /// made again as a new file, and the one before goes").
     #[test]
     fn a_clip_held_back_from_resolve_lands_there_once_switched_to_mov() {
         let app = TestApp::new();

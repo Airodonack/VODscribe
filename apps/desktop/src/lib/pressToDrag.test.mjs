@@ -151,7 +151,7 @@ test("a press goes on to its release when its node goes", () => {
   assert.deepEqual(seen.end, [true]);
 });
 
-// pressToDrag.ts: "start: It moved DRAG_SLOP with the button held: the drag begins"; `Pressed`: "Where a press began."
+// pressToDrag.ts: `start`: "It moved DRAG_SLOP with the button held: the drag begins"; `Pressed`: "Where a press began."
 test("the drag starts with the pointer's event and where the press began", () => {
   const { node } = page();
   /** @type {{ x: number, y: number }[]} */
@@ -171,7 +171,7 @@ test("the drag starts with the pointer's event and where the press began", () =>
   assert.deepEqual(at, [30]);
 });
 
-// pressToDrag.ts: "past the slop" is a distance, not a distance along one axis.
+// pressToDrag.ts `DRAG_SLOP` ("How far, in pixels, a press moves before it's a drag") is a distance, not a distance along one axis.
 test("a diagonal move counts by its length", () => {
   const { node } = page();
   const seen = counting(node);
@@ -261,7 +261,7 @@ test("a click elsewhere after a drag isn't the drag's, and leaves the node's nex
   assert.equal(seen.click, 2);
 });
 
-// pressToDrag.ts: "a press ... the Svelte action": `update` hands over the new options.
+// pressToDrag.ts: "Makes `node` a press-to-drag (a Svelte action)": `update` hands over the new options.
 test("update hands the press the new options", () => {
   const { node } = page();
   const first = { start: 0 };

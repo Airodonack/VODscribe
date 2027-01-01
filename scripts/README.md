@@ -23,7 +23,7 @@ Builds, release packaging and checks, run by hand and by CI.
 - `changelog-check.py`: checks the shape of `CHANGELOG.md`'s headings and unreleased entries.
 - `test_changelog_check.py`: its tests.
 - `test_sidecars.py`: tests of `prepare-sidecars.sh` and `stand-in-sidecars.sh`, with a stand-in for cargo.
-- `citations-check.py`: refuses comments and test names that cite a private plan, the owner or code by line number, and counts its allow markers.
+- `citations-check.py`: refuses comments and test names that cite a private plan, the owner or code by line number, or that quote words a source file doesn't have, and counts its allow markers.
 - `citations-allow.txt`: the files that check leaves out for now; to be emptied.
 - `test_citations_check.py`: its tests.
 

@@ -725,7 +725,7 @@ test("Windows has Linux's keys unless an action gives its own", () => {
   assert.deepEqual(defaultsOf(/** @type {any} */ (own), "windows"), ["c"]);
 });
 
-/** keymap.ts `ACTIONS`: "(⌘ for Ctrl where ... metaKey)": a Mac's own keys use ⌘ where the others use Ctrl. */
+/** keymap.ts `ACTIONS`: a Mac's own keys use ⌘ where the others use Ctrl. */
 test("a Mac's defaults use Meta where the other systems use Ctrl", () => {
   for (const action of ACTIONS) {
     for (const b of action.defaults.mac) assert.ok(!parse(b)?.mods.has("Ctrl"), `${action.id} ${b} on a Mac`);

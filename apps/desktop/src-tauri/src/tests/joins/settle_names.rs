@@ -130,13 +130,13 @@ fn a_clip_071_made_made_again_leaves_the_name_it_was_shown_by_and_071s_file() {
     holds(&old.made, &old.media);
 }
 
-/// A clip shown in its folder, then made again by 0.7.1 (gone back to),
-/// which notes its new file as handed out to no one: forward again, the
-/// clip is that file, and the name shown before is still the file it was,
-/// after the clip is deleted too (core library.rs `place`: "A different file
-/// is one 0.7.1 wrote after: what the row records now, so it replaces the
-/// one there"; clips.rs `delete_names`: "Only those that are this file", as
-/// "a make before this one" may have left names another app took).
+/// A clip shown in its folder, then made again by 0.7.1 (gone back to), which
+/// notes its new file as handed out to no one: forward again, the clip is that
+/// file, and the name shown before is still the file it was, after the clip is
+/// deleted too (core library.rs `place`: "A different file is one 0.7.1 wrote
+/// after: what the row records now, so it replaces the one there"; clips.rs
+/// `names_of`: "Only those", as "a make before this one may have" left names
+/// another app took).
 #[test]
 fn a_name_handed_out_before_071_made_the_clip_again_stays_the_file_it_was() {
     let app = TestApp::new();
@@ -168,7 +168,7 @@ fn a_name_handed_out_before_071_made_the_clip_again_stays_the_file_it_was() {
 /// any clip is, by a name in the library (a copy, as no link reaches
 /// another disk); deleted, it leaves that name and 0.7.1's file (core db.rs
 /// `clip_file_of`: "the file in 0.7.1's clip folder … where it couldn't be
-/// linked in"; clips.rs `handed_out`: "a copy where it doesn't"; clips.rs
+/// linked in"; clips.rs `handed_out`: "or a copy, moved there"; clips.rs
 /// `own_file`: "not one read from 0.7.1's clip folder …, which stays there").
 #[test]
 fn a_clip_read_from_another_disk_is_shown_by_a_name_and_deleted_leaves_its_file() {

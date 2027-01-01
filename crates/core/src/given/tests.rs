@@ -62,8 +62,8 @@ fn a_name_goes_with_its_video_unless_an_app_has_it() {
 /// deleted (given.rs `Given::File`: "which the app then never deletes"): not
 /// with its video, not at a start after, nor by a download, which is refused
 /// its name, saying whose it is (pipeline.rs `claim_media`: "isn't the VOD's
-/// any more either, but that app's"). Moved away by the user, the next video
-/// is the app's own again.
+/// any more, but that app's"). Moved away by the user, the next video is the
+/// app's own again.
 #[test]
 fn a_file_itself_given_is_never_deleted() {
     let lib = Library::new();

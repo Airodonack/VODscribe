@@ -46,7 +46,7 @@ function pressed() {
   return { said, body, stop };
 }
 
-/** pillEdge.ts: "how far the pointer has gone, once it's a drag, and whether what it did is kept". */
+/** pillEdge.ts: "how far the pointer has gone, once it's a drag (pressToDrag.ts), and whether what it did is kept". */
 test("an edge dragged says how far, and is kept where it's let go", () => {
   const { said } = pressed();
   move(102);

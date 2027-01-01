@@ -236,8 +236,8 @@ test("a tick step is the first that leaves 64 pixels for its label", () => {
 
 /**
  * media.ts `inEdit`: "Where the stretch `from`..`to` of an edit's timeline
- * starts in its VOD, for pieces played end to end: the VOD and the stretch of
- * it from there, no further than the span it starts in. Undefined past the
+ * starts in its VOD, for pieces … played end to end …: the VOD and the stretch of
+ * it from there, no further than the piece it starts in; …. Undefined past the
  * edit's end."
  */
 test("a stretch of an edit's timeline starts where the piece it falls in plays it", () => {

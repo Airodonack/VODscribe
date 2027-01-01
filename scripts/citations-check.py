@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Refuses comments and test names that cite what a reader of this repository
-can't see, or code by its line number.
+can't see, code by its line number, or words a file no longer has.
 
     python3 -I scripts/citations-check.py            every tracked source file
     python3 -I scripts/citations-check.py --staged   the staged ones, as staged
@@ -24,7 +24,14 @@ them:
   owner is no problem;
 - a code citation by line number, of a file of any kind (`clips.rs:744`,
   `clips.rs line 744`, `clips.rs#L744`, `Cargo.toml:12`): lines move, so
-  name the file and the symbol instead, `clips.rs` `delete_clip`.
+  name the file and the symbol instead, `clips.rs` `delete_clip`;
+- a quote of a source file that isn't in it: `clips.rs `delete_clip`:
+  "One only"` where no `clips.rs` here says "One only". Spacing, case,
+  quote marks and comment marks don't count, and "…" or "..." stands for
+  words left out, as what's in [ ] or < > does; what's reworded is quoted anew. A quote of a file this
+  repository doesn't have isn't checked, nor one of CHANGELOG.md, whose
+  unreleased bullets are reworded till the release. --staged checks the
+  quotes in the staged files and those of them in every other.
 
 Other strings and code are not read, so a data field named `owner` is no
 problem; but a JavaScript template or a Rust raw string may hold a page's
@@ -92,6 +99,14 @@ RULES = [
     ),
 ]
 
+
+# A quote of a source file in a comment, its lines joined: the file's name,
+# the symbols it's under if any, and the words.
+QUOTE = re.compile(
+    r'(?<![\w./-])([\w./-]*\w\.(?:rs|tsx?|mjs|js|svelte|css|py|sh|yml))`?((?:,? (?:and )?`[^`]+`)*):? "((?:\\.|[^"\\])+)"'
+)
+LEFT_OUT = re.compile(r"…|\.\.\.|\[[^\]]*\]|<[^<>]*>")
+COMMENT_MARK = re.compile(r"^\s*(?://[/!]?|/\*+|\*/|\*|#!?|<!--)?\s*")
 
 # A document named in a comment: its path, or its name.
 DOC = re.compile(r"[\w./-]*\b[\w-]+\.md\b")
@@ -346,6 +361,68 @@ def problems(path: str, text: str, docs: set[str], markers: list[str] | None = N
     return found
 
 
+def fold(text: str) -> str:
+    """`text` as quotes are compared: one line, without its comment marks,
+    quote marks and backslashes, in one case."""
+    words = " ".join(COMMENT_MARK.sub("", line) for line in text.split("\n"))
+    return re.sub(r"\s+", " ", re.sub(r"[`\"'\\]", "", words)).lower()
+
+
+class Sources:
+    """The repository's source files, `texts` by path, to look quotes up in."""
+
+    def __init__(self, texts: dict[str, str]):
+        self.texts = texts
+        self.folded: dict[str, str] = {}
+        self.named: dict[str, list[str]] = {}
+        for path in texts:
+            self.named.setdefault(path.rsplit("/", 1)[-1], []).append(path)
+
+    def files(self, name: str) -> list[str]:
+        """The files `name` may be: its path here, or the end of one."""
+        named = self.named.get(name.rsplit("/", 1)[-1], [])
+        return [p for p in named if p == name or p.endswith("/" + name)]
+
+    def has(self, path: str, quote: str) -> bool:
+        """Whether file `path` says `quote`, each part of it between the
+        words left out."""
+        if path not in self.folded:
+            self.folded[path] = fold(self.texts[path])
+        parts = (fold(part).strip(" .,;:(") for part in LEFT_OUT.split(quote))
+        return all(part in self.folded[path] for part in parts)
+
+
+def blocks(found: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
+    """Comment lines (`comments`) that follow each other, together."""
+    together: list[list[tuple[int, str]]] = []
+    for line, part in found:
+        if together and line == together[-1][-1][0] + 1:
+            together[-1].append((line, part))
+        else:
+            together.append([(line, part)])
+    return together
+
+
+def stale_quotes(path: str, text: str, sources: Sources, of: set[str] | None = None) -> list[str]:
+    """The quotes in the comments of `path`, whose content is `text`, that
+    the file they name doesn't have; only those of the files `of`, when
+    given. One on a line with an allow marker is left alone."""
+    found = []
+    for block in blocks(comments(text, kind(path))):
+        joined, starts = "", []
+        for line, part in block:
+            starts.append((len(joined), line, part))
+            joined += re.sub(r"\s+", " ", COMMENT_MARK.sub("", part)).strip() + " "
+        for m in QUOTE.finditer(joined):
+            _, line, part = next(s for s in reversed(starts) if s[0] <= m.start())
+            files = sources.files(m[1])
+            if ALLOW_MARK.search(part) or not files or of is not None and not of.intersection(files):
+                continue
+            if not any(sources.has(f, m[3]) for f in files):
+                found.append(f"{path}:{line}: quotes what {m[1]} doesn't say (quote it anew): {m[3]!r}")
+    return found
+
+
 def in_scope(path: str) -> bool:
     return (
         path.startswith(DIRS)
@@ -369,6 +446,21 @@ def git(*args: str) -> str:
     return subprocess.run(command, cwd=ROOT, check=True, capture_output=True, encoding="utf-8").stdout
 
 
+def staged_texts() -> dict[str, str]:
+    """Every source file as staged, by path, read by one git."""
+    entries = [e.split("\t", 1) for e in git("ls-files", "-s", "-z").split("\0") if e]
+    files = [(path, info.split()[1]) for info, path in entries if in_scope(path) and info.startswith("100")]
+    asked = "".join(f"{blob}\n" for _, blob in files).encode()
+    out = subprocess.run(["git", "cat-file", "--batch"], cwd=ROOT, check=True, capture_output=True, input=asked).stdout
+    texts, at = {}, 0
+    for path, _ in files:
+        end = out.index(b"\n", at)
+        size = int(out[at:end].split()[2])
+        texts[path] = out[end + 1 : end + 1 + size].decode()
+        at = end + size + 2
+    return texts
+
+
 def main() -> None:
     args = sys.argv[1:]
     if args[:1] in (["-h"], ["--help"]):
@@ -383,16 +475,27 @@ def main() -> None:
     paths = [p for p in paths if p and in_scope(p)]
     skip = allowed()
     docs = {Path(p).name for p in git("ls-files", "*.md").split("\n") if p}
+    if staged:
+        texts = staged_texts() if paths else {}
+    else:
+        here = [p for p in git("ls-files").split("\n") if p and in_scope(p) and (ROOT / p).is_file()]
+        texts = {p: (ROOT / p).read_text(encoding="utf-8") for p in {*here, *paths}}
+    sources = Sources(texts)
     found: list[str] = []
     markers: list[str] = []
     for path in paths:
-        text = git("show", f":{path}") if staged else (ROOT / path).read_text(encoding="utf-8")
-        mine = problems(path, text, docs, markers)
+        text = texts[path]
+        mine = problems(path, text, docs, markers) + stale_quotes(path, text, sources)
         if path in skip:
             if not mine and not staged and not args:
                 found.append(f"{path}: nothing left to refuse: take it off scripts/citations-allow.txt")
             continue
         found += mine
+    if staged:
+        changed, names = set(paths), {Path(p).name for p in paths}
+        for path in texts.keys() - changed - skip:
+            if any(name in texts[path] for name in names):
+                found += stale_quotes(path, texts[path], sources, changed)
     if not staged and not args:
         found += [f"scripts/citations-allow.txt: {p} isn't a source file here" for p in sorted(skip - set(paths))]
     for p in found:

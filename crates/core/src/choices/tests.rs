@@ -90,8 +90,9 @@ fn choices_just_kept_outlast_a_power_cut() {
     assert_eq!(load(&path)["vodscribe.volume"], "0.4");
 }
 
-/// "a key the page no longer has stays as it is" and "of a file edited by
-/// hand, only the strings under keys within the sizes" (choices.rs, `load`):
+/// choices.rs `load`: "of a file edited by hand, only the strings under keys
+/// within the sizes (whatever the key; one the page no longer has stays as it
+/// is)":
 /// a key the page no longer has (or doesn't have yet: a newer version's)
 /// stays, and is written back with the rest; values that aren't strings, and
 /// anything too long, go.

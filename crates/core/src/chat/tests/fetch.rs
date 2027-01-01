@@ -571,7 +571,8 @@ fn a_kick_chat_loses_nothing_where_its_slices_meet() {
 }
 
 /// A fetch 0.7.3 left unfinished ends with every message once: it kept what was sent up to where a slice ended, partway
-/// through a second (chat.rs `kick_into`: "the one before it kept what was sent up to there, which comes again").
+/// through a second (chat.rs `kick_into`: "what that one kept of a second the slice began partway through, before
+/// 0.7.4" comes again).
 #[test]
 fn a_kick_fetch_an_older_version_began_has_each_message_once() {
     // Slices of 600.45 s; the first done, the others not begun.
@@ -1052,8 +1053,7 @@ fn a_chat_imported_during_a_youtube_fetch_is_left_as_it_is() {
 
 /// A fetch an older version left unfinished starts over, since that version cleared the chat but not where this
 /// one's slices got to (db.rs `chat_slices`: "None if a version before 0.3.0 has fetched since (it writes
-/// `chat_resume`, which this one only ever clears): it cleared the chat but not the slices, which no longer describe
-/// it").
+/// `chat_resume`): it cleared the chat but not the slices, which no longer describe it").
 #[test]
 fn a_fetch_an_older_version_left_unfinished_starts_over() {
     let all: Vec<_> = (0..2400).map(|n| fake(n, 1)).collect();

@@ -424,7 +424,7 @@ test("a pill carried from a clip bar no longer shown is still its clip", { timeo
   await done;
 });
 
-// clips.svelte.ts `make`: "One being made only for a drag is put in the clip bar once it's in".
+// clips.svelte.ts `make`: "One being made only for a drag (C pressed as its stretch is carried) is put in the clip bar once it's in".
 test("a stretch made a clip while a drag is making it unseen has its pill, and the drag's end leaves it", async () => {
   for (const edit of [false, true]) {
     const id = edit ? 31 : 30;

@@ -226,7 +226,7 @@ fn a_piece_whose_file_was_deleted_outside_vodscribe_is_a_hole() {
 
 /// A piece of a file on a drive that's away (its folder gone with it) isn't a
 /// hole: nothing of it is lost (footage.rs `lost`: "Only when that's sure
-/// (`gone::is_gone`): a drive that's away (unmounted, unplugged) loses
+/// (`gone::is_gone`): a drive that's away (unmounted, unplugged, …) loses
 /// nothing"; edits.rs `pieces`).
 #[test]
 fn a_piece_of_a_file_on_a_drive_that_is_away_is_not_a_hole() {
@@ -456,7 +456,7 @@ fn several_things_put_in_an_edit_go_in_their_order_as_one_step() {
 
 /// Several things put on an edit's clip bar are a clip each, and each is made
 /// (CHANGELOG.md, 0.6.0: "or on its clip bar for a clip each"; edits.rs
-/// `put_in_edit`: "The clips made on the bar are queued to be made").
+/// `put_in_edit`: "The clips put on the bar are queued to be made").
 #[test]
 fn several_things_put_on_an_edit_s_clip_bar_are_a_clip_each_and_made() {
     let app = TestApp::new();
@@ -588,8 +588,8 @@ fn a_stretch_dragged_out_and_back_onto_the_edit_s_clip_bar_stays_there() {
 
 /// A stretch dropped on the edit's clip bar whose clip couldn't be made for
 /// the drag is made again, as C on it makes it (clips.rs `make_edit_clips`:
-/// "gives that one, made again only if it failed or was made otherwise than
-/// clips are made now").
+/// "gives that one, made again only if it failed, …, or it was made otherwise
+/// than clips are made now").
 #[test]
 fn a_stretch_dropped_on_the_edit_s_clip_bar_is_made_again_if_its_clip_failed() {
     let app = TestApp::new();

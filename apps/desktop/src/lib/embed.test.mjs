@@ -691,7 +691,7 @@ test("Twitch elsewhere starts by itself", async () => {
   (await made).destroy();
 });
 
-/** embed.ts `connect`: "after a timeout so commands still go through if the ready message never comes". */
+/** embed.ts `connect`: "after a timeout so commands still go through if that never comes". */
 test("YouTube's frame loaded after more than ten seconds is heard all the same", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const { made, frame, says } = await youtube(600, true);
@@ -722,7 +722,7 @@ test("YouTube's frame closed before it ever loaded is told no more", async (t) =
   assert.deepEqual(frame.said, []);
 });
 
-/** embed.ts `EmbeddedPlayer.shown`: "Where the frame on screen is (null: none shows)". */
+/** embed.ts `EmbeddedPlayer.shown`: "Where the frame on screen is, where the player knows (the app's own; null: none shows)". */
 test("a Kick VOD opened part way in shows the time it opens at while its stream loads", async () => {
   const { player, el } = await video(3600, true);
   const reading = new PlayerReading(3600);

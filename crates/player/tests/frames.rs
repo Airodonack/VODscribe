@@ -80,9 +80,9 @@ fn seeks_and_steps_show_exactly_the_frame_asked_for() {
 /// A re-plan that keeps the stretch under the playhead but changes the one
 /// after: playing on into it shows the new one's footage, not what was
 /// readied for the old.
-/// (clock.rs `Player::set_timeline`: "the threads take the new one up at
-/// the next stretch"; `Walk::readied`: "a timeline planned again since may
-/// have changed what comes after").
+/// (clock.rs `Player::set_timeline`: "the picture's thread takes the new one
+/// up at the next stretch"; `Walk::readied`: "a timeline planned again since
+/// may have changed what comes after").
 #[test]
 fn a_replanned_next_stretch_plays_its_own_footage() {
     let dir = TempDir::new("replan");

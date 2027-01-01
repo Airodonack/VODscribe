@@ -414,8 +414,8 @@ fn an_undo_that_cant_be_put_back_is_refused_and_kept_to_try_again() {
 
 /// An undo that fails part-way (the library's disk fills) has put some of it
 /// back: the page hears what document that's in, at its revision now, and so
-/// shows it (history.rs `step`: "What was put back by then is shown"). The
-/// rest comes with the next try. One that put nothing back says nothing.
+/// shows it (history.rs `step`: "What was put back by the time one fails is
+/// shown too"). The rest comes with the next try. One that put nothing back says nothing.
 #[test]
 fn an_undo_that_fails_part_way_shows_what_it_put_back() {
     use vodscribe_core::testkit::library::refuses;

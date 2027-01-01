@@ -676,7 +676,7 @@ fn a_stretch_kept_from_a_removed_vod_is_made_in_the_chosen_format() {
 
 /// A stretch that can't be kept (the site refuses it) removes nothing, and
 /// the answer says why (vods.rs `delete_vod`: "if one can't be
-/// (offline, a full disk), nothing is removed and the answer is why";
+/// (offline, a full disk), nothing is removed, …, and the answer is why";
 /// CHANGELOG.md, 0.5.0: "if those stretches can't be kept (offline, say), it
 /// asks whether to try again").
 #[test]
@@ -2082,9 +2082,9 @@ fn a_vod_added_back_while_remove_waits_for_its_work_stays_in_the_pages_list() {
 }
 
 /// Removing a VOD ends the transcription started from it and not one started
-/// from an edit that uses it, running as it's removed or waiting (decided
-/// for 0.8: a transcription belongs to the entry it was started from; vods.rs
-/// `delete_vod`: "One started from an edit that uses it goes on").
+/// from an edit that uses it, running as it's removed or waiting (decided for
+/// 0.8: a transcription belongs to the entry it was started from; vods.rs
+/// `delete_vod`: "A transcription started from an edit that uses it goes on").
 #[test]
 fn removing_a_vod_leaves_the_transcription_started_from_an_edit() {
     let app = transcribing();
@@ -2155,8 +2155,8 @@ fn a_kept_stretchs_transcription_starts_though_another_couldnt_be_kept() {
 
 /// A removed VOD's video, downloaded partway to transcribe all of it, goes
 /// though a transcription started from an edit still waits (worker.rs
-/// `cancel`: "The partly downloaded video goes with the last request for all
-/// of the VOD, though one for a stretch (an edit's) is left").
+/// `cancel`: "Other requests left or not, if it asked for all of the VOD, so
+/// does a partly downloaded video").
 #[test]
 fn a_removed_vods_partial_video_goes_though_an_edits_transcription_waits() {
     let app = TestApp::new();

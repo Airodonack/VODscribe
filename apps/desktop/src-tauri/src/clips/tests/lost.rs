@@ -213,7 +213,7 @@ fn the_file_kept_with_a_lost_piece_goes_at_the_next_start() {
 
 /// The app killed once that was undone, the clip's turn in the queue not come
 /// yet: it has the file back at the next start (clips.rs `let_go_replaced`:
-/// "it stays (true) for the clips' queue to give it").
+/// "it stays (`Stays`) for the clips' queue to give it").
 #[test]
 fn a_clip_undone_as_the_app_was_killed_has_its_file_back_at_the_next_start() {
     let app = TestApp::new();

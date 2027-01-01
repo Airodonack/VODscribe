@@ -179,7 +179,8 @@ fn an_edits_stretch_copied_brings_its_chapters_and_highlights_inside_it() {
 /// A stretch cut out of an edit and pasted back brings each of its chapters
 /// and highlights once, in the file too, and so does one pasted beside
 /// itself: they stay in the edit as its footage goes, and showed twice at one
-/// moment (edits.rs `Db::bring_marks`: "but for one it has already").
+/// moment (edits.rs `Db::bring_marks`: "One of the VOD's that `into` has
+/// already … isn't copied beside it").
 #[test]
 fn a_stretch_cut_out_of_an_edit_and_pasted_back_brings_its_marks_once() {
     let (db, vod) = library();

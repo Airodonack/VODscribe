@@ -526,7 +526,7 @@ test("the last position said again, with no word of moving, leaves the line runn
   assert.equal(clock.shown(), 10.5);
 });
 
-/** playerClock.ts `heardAt`: "Stopped, said with the place it last said while moving: it stopped where it had run on to". */
+/** playerClock.ts `heardAt`: "Stopped, said with the place it last said while moving …: it stopped where it had run on to". */
 test("the last position said again as it stops leaves it standing where it ran to", (t) => {
   const time = madeUpTime(t);
   const clock = new Clock(0, true);

@@ -124,8 +124,8 @@ fn an_edit_goes_out_as_its_own_file_where_the_disk_takes_no_links() {
     assert!(drag.given()[0].is_file(), "the video another app took went with its edit");
 }
 
-/// Called off, an edit's name goes with the edit, as no app took it
-/// (edits.rs `handed_out`: "Noted as handed out once another app has it").
+/// Called off, an edit's name goes with the edit, as no app took it (edits.rs
+/// `handed_out`: "or once another app has it").
 #[test]
 fn rows_dragged_out_and_called_off_leave_nothing_of_a_deleted_edit() {
     let app = TestApp::new();

@@ -336,10 +336,9 @@ fn a_batch_of_pictures_stopped_makes_no_more() {
 /// A clip made only for a drag, let go on an app that takes copies
 /// (Finder, Explorer), is forgotten once its copy is written (dragout.ts
 /// `forgetHidden`), and its picture goes with it (`after_delete`: "its files
-/// and its thumbnail deleted"), even when the forget comes while the picture
-/// is being made, ffmpeg having the file open already (the 0.7.4 quality
-/// pass, item 5: macOS logged the picture job running after the file was
-/// gone).
+/// … and its thumbnail deleted"), even when the forget comes while the picture
+/// is being made, ffmpeg having the file open already (seen on
+/// macOS: the picture job ran on after the file was gone).
 #[test]
 fn a_drag_only_clip_forgotten_while_its_picture_is_made_leaves_no_picture() {
     use crate::testkit::Receiver;

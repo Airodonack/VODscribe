@@ -568,7 +568,7 @@ fn a_video_without_sound_can_be_added() {
 /// A sound file is added as sound alone, which plays in a slim bar
 /// (CHANGELOG.md, 0.3.0: "Audio alone (a podcast, a song, an audio file)
 /// plays in a slim bar instead of an empty video frame."; db.rs
-/// `Vod::audio_only`: "the player needs no picture"). A video beside it isn't.
+/// `Vod::audio_only`: "the player needs none"). A video beside it isn't.
 #[test]
 fn a_sound_file_is_added_as_sound_alone() {
     let app = TestApp::new();

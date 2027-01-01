@@ -53,8 +53,9 @@ fn a_download_stopped_partway_carries_on_from_the_bytes_it_had() {
 
 /// A part file that's been damaged (junk where its bytes were) doesn't
 /// match once whole: it's deleted and downloaded once more from nothing,
-/// and only that one reaches its place (`download_resumable`: "On a
-/// mismatch … the file is deleted and downloaded once more from nothing").
+/// and only that one reaches its place (net.rs `download_resumable`: "the
+/// file whole and not matching … is deleted and downloaded once more from
+/// nothing").
 #[test]
 fn a_damaged_part_is_downloaded_again_from_nothing() {
     let dir = crate::TempDir::new("resume-damaged");

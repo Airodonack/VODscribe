@@ -102,8 +102,9 @@ test("one made before the reply, arriving after it, is older than the reply: not
   assert.ok(driver.time() >= 51, `at ${driver.time()}`);
 });
 
-// clock.rs: "a paused seek shows the frame there"; nativeDriver.ts: "Those
-// after the reply are newer by `seq`". Paused, the new frame's event is the
+// clock.rs: "a paused seek shows the frame there"; nativeDriver.ts
+// `pending`: "the newest held is taken once the replies are, if it's newer by
+// `seq` than they are". Paused, the new frame's event is the
 // last the player sends: seen in CI (captions-fullscreen), the frame at 2 s
 // came before the seek's reply and the time shown stayed at 0:00.
 test("a paused seek's frame, made after its reply but come before it, is taken after it", async () => {
@@ -471,7 +472,7 @@ test("a volume of 0 is a mute, muting keeps the volume to come back to", () => {
   ]);
 });
 
-/** nativeDriver.ts `settled`: "When the last seek's picture was in hand, or none was to come (performance.now()): null till then, however long its decoding takes, -Infinity if it was refused or none was sent." */
+/** nativeDriver.ts `settled`: "When the last seek's (or step's) picture was in hand, or none was to come (performance.now()): null till then, however long its decoding takes, -Infinity if it was refused or none was sent." */
 test("a seek answered with its picture there has settled; out, not; refused or none sent, never", async () => {
   const driver = playing();
   assert.equal(driver.settled(), -Infinity, "none sent");
@@ -563,7 +564,7 @@ test("while something else opens, the time shown is the one opened at, paused, a
   assert.equal(driver.shown(), 6, "the frame on screen stays what it was");
 });
 
-/** nativeDriver.ts `tell`: "For the tests (player-seek.mjs): each status taken, in order". */
+/** nativeDriver.ts `tell`: "For the tests …: each status taken, in order". */
 test("each status taken is recorded for the e2e harness, newest 500", () => {
   const w = /** @type {any} */ (globalThis);
   w.__e2e = {};
@@ -608,7 +609,7 @@ test("a seek asked before one that opens playing is open leaves it to play", () 
   assert.equal(driver.playing(), true);
 });
 
-/** nativeDriver.ts `held`: "The newest of the player's events while this opens", taken once it opens. */
+/** nativeDriver.ts `held`: "The newest of the player's events not taken yet: while this opens", taken once it opens. */
 test("of the events said while it opens, the newest is taken at the open, whatever order they came", () => {
   const driver = closed();
   const newest = status(9, false);
@@ -638,7 +639,7 @@ test("destroyed, the listener is let go of, once it's known too", async () => {
   assert.equal(fakeApp.unlistened, 2, "destroyed before the listener was set up: let go as it is");
 });
 
-/** nativeDriver.ts `tell`: "For the tests: each status taken, in order". */
+/** nativeDriver.ts `tell`: "For the tests …: each status taken, in order". */
 test("the e2e harness's record starts empty", () => {
   const w = /** @type {any} */ (globalThis);
   w.__e2e = {};

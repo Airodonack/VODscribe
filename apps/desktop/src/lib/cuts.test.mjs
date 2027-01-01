@@ -252,7 +252,7 @@ test("Split where a cut is takes it away, and where none is puts one", async () 
   assert.deepEqual(sent, [["add", 4]], "taking it away asks for no cut");
 });
 
-/** cuts.svelte.ts `setEdge`: "Moves the selection's `edge` to `time`; dragged past the other edge, it becomes that one." */
+/** cuts.svelte.ts `setEdge`: "Moves the selection's `edge` to `time`, ...; dragged past the other edge, it becomes that one." */
 test("an edge of the selection dragged past the other becomes that other edge", async () => {
   await fresh();
   cuts.selection = { start: 2, end: 5 };
@@ -544,7 +544,7 @@ test("an edge dragged back to where it began is where it was, on a frame or not"
     }
 });
 
-/** cuts.svelte.ts `edgeNudged`: "half a second long at least, or as long as it was if that's shorter". */
+/** cuts.svelte.ts `edgeNudged`: "half a second long at least, or as long as it is if that's shorter". */
 test("a piece shorter than half a second gets longer by its edges, never shorter", () => {
   const short = { start: 0.1, end: 0.4, max: 60 };
   assert.deepEqual(edgeNudged(short, "end", -3, 30), { start: 0.1, end: 0.4 });

@@ -100,8 +100,8 @@ test("the videos Delete all left are told, those still to come too", () => {
   );
 });
 
-// VodRow.svelte's download button and Player.svelte: "Couldn't download the video: <why> Click to try again.". It read
-// "Couldn't download the video: Couldn't get this video: Did not get any data blocks Click to try again.".
+// VodRow.svelte's download button says: "Couldn't download the video: <why> Click to try again.". It read "Couldn't
+// download the video: Couldn't get this video: Did not get any data blocks Click to try again.".
 test("why a video didn't download is a sentence that doesn't say again that it didn't", () => {
   const said = (/** @type {string} */ error) => {
     progress({ id: 9, progress: null, error, streamed: false });

@@ -70,7 +70,7 @@ fn a_corrected_line_comes_in_with_its_texts_words() {
 /// highlights, who's speaking, what the stream is doing, and its chat"); `annotations.rs`'s module doc
 /// ("its transcript, all of it transcribed; its chapters and highlights as marks from the import …; its
 /// cast and activity; and its chat, if given") and `import_annotations` ("adding the VOD if the library
-/// doesn't have it (from a site …). Returns the VOD, and whether it was added"). The VOD added has the
+/// doesn't have it (from a site …). Returns the VOD, and whether it's new to the library"). The VOD added has the
 /// file's title and channel, and the day it was published from `recorded_at` ("YYYY-MM-DD, from an ISO
 /// 8601 time").
 #[test]
@@ -522,8 +522,8 @@ fn a_vodscription_adds_only_a_youtube_twitch_or_kick_vod_it_can_link_to() {
     assert_eq!(vod.info.url, "https://www.youtube.com/watch?v=noa29qsTc4g");
 }
 
-/// `import_annotations` ("adding the VOD if the library doesn't have it"; "Returns the VOD, and whether it
-/// was added") and the module doc's list of what an import makes the VOD's: one the library has is that VOD,
+/// `import_annotations` ("adding the VOD if the library doesn't have it"; "Returns the VOD, and whether it's
+/// new to the library") and the module doc's list of what an import makes the VOD's: one the library has is that VOD,
 /// not added again, and keeps the details it has (its title among them), now transcribed whole.
 #[test]
 fn an_import_onto_a_vod_the_library_has_keeps_that_vod_and_its_details() {

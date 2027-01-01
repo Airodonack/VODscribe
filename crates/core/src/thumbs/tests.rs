@@ -130,7 +130,7 @@ fn an_image_refused_is_an_error_to_try_again() {
 }
 
 /// A server error is a failure worth trying again (thumbs.rs `fetch`: "an
-/// error only for failures worth retrying (network, server errors)").
+/// error only for failures worth retrying (network, server errors, …)").
 #[test]
 fn a_server_error_is_an_error_to_try_again() {
     let net = Net::new();
@@ -155,7 +155,7 @@ fn being_told_to_slow_down_is_an_error_to_try_again() {
 
 /// A name that can't be looked up now (offline) is an error to try again,
 /// not an image that's gone (thumbs.rs `fetch`: "an error only for failures
-/// worth retrying (network, server errors)").
+/// worth retrying (network, server errors, …)").
 #[test]
 fn a_name_that_does_not_resolve_is_an_error_to_try_again() {
     let dir = crate::TempDir::new("thumbs-offline");
@@ -168,7 +168,7 @@ fn a_name_that_does_not_resolve_is_an_error_to_try_again() {
 /// A thumbnail link that is no link at all (no scheme) can never be fetched,
 /// so it's no image, not a failure to try again at each launch for a week
 /// (thumbs.rs `fetch`: "`None` when there's no usable image there …; an error
-/// only for failures worth retrying (network, server errors)").
+/// only for failures worth retrying (network, server errors, …)").
 #[test]
 fn a_thumbnail_link_that_is_no_link_gives_none() {
     let dir = crate::TempDir::new("thumbs-nolink");

@@ -428,10 +428,10 @@ fn an_id_once_given(app: &TestApp) -> i64 {
     id
 }
 
-/// A video of the user's in the kept videos' folder, added to the library
-/// from there, stays at the start and still plays, though it's named as a
-/// removed VOD's kept video or download was (lib.rs `tidy_at_start`; core
-/// pipeline.rs `tidy_media`: "Nor does a file a VOD was added from").
+/// A video of the user's in the kept videos' folder, added to the library from
+/// there, stays at the start and still plays, though it's named as a removed
+/// VOD's kept video or download was (lib.rs `tidy_at_start`; core pipeline.rs
+/// `tidy_media`: "nor a file a VOD was added from").
 #[test]
 fn at_start_a_video_added_from_the_kept_videos_folder_stays() {
     let app = TestApp::new();
@@ -475,9 +475,9 @@ fn at_start_a_file_only_lying_in_the_kept_videos_folder_stays() {
     assert!(deleted.is_empty(), "deleted: {deleted:?}");
 }
 
-/// A link of the user's in the kept videos' folder stays at the start, and
-/// so does the file it leads to (lib.rs `tidy_at_start`; core pipeline.rs
-/// `tidy_media`: "nor a link, which no download leaves").
+/// A link of the user's in the kept videos' folder stays at the start, and so
+/// does the file it leads to (lib.rs `tidy_at_start`; core pipeline.rs
+/// `tidy_media`: "Nor does a link go, which no download leaves").
 #[cfg(unix)]
 #[test]
 fn at_start_a_link_in_the_kept_videos_folder_stays() {
@@ -550,7 +550,7 @@ fn stay_through_a_start(folder: Folder, theirs: &[PathBuf]) {
 
 /// At the start the picture of a clip no longer in the library goes, and
 /// those of the clips it has stay (clips.rs `tidy_pictures`: "the pictures of
-/// clips no longer in `db`").
+/// clips no longer in the library `db`").
 #[test]
 fn at_start_a_deleted_clips_picture_goes_and_the_others_stay() {
     let app = TestApp::new();
@@ -617,10 +617,10 @@ fn at_start_a_received_file_of_a_vod_an_older_version_removed_goes() {
     assert!(!received.exists(), "the removed VOD's file was kept");
 }
 
-/// A folder of the user's that the waveforms' or the clips' pictures'
-/// folder is a link to keeps its files at the start, those named as the
-/// app's are too (core peaks.rs `tidy`, clips.rs `tidy_pictures`: "where the
-/// folder itself is a link, to one of the user's").
+/// A folder of the user's that the waveforms' or the clips' pictures' folder
+/// is a link to keeps its files at the start, those named as the app's are too
+/// (core peaks.rs `tidy`: "where the folder itself is a link, to one of the
+/// user's"; clips.rs `tidy_pictures`).
 #[cfg(unix)]
 #[test]
 fn at_start_files_in_a_folder_linked_to_stay() {
@@ -685,10 +685,9 @@ fn at_start_vods_added_before_channels_were_kept_get_them_from_their_info() {
     assert_eq!(channel(no_page.id), (Some("quill".into()), Some("https://www.twitch.tv/quill".into())));
 }
 
-/// The loudness over time of VODs no longer in the library goes at the
-/// start; a VOD's still there stays (lib.rs `tidy_at_start`, `peaks::tidy`;
-/// core peaks.rs `tidy`: "Removes the files in `dir` of VODs not in
-/// `library`").
+/// The loudness over time of VODs no longer in the library goes at the start;
+/// a VOD's still there stays (lib.rs `tidy_at_start`, `peaks::tidy`; core
+/// peaks.rs `tidy`: "Removes the levels in `dir` of VODs not in `library`").
 #[test]
 fn at_start_loudness_of_vods_no_longer_in_the_library_goes() {
     let app = TestApp::new();

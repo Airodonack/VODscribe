@@ -189,8 +189,8 @@ fn a_stretch_whose_footage_is_here_takes_its_sound_from_it() {
 }
 
 /// A clip's file is footage of its range, so a stretch within one takes its
-/// sound from there (footage.rs `here`: "each clip's file of it, then each
-/// section").
+/// sound from there (footage.rs `Here`: "then each clip's file that begins
+/// with it").
 #[test]
 fn a_stretch_within_a_clip_takes_its_sound_from_the_clips_file() {
     let mut site = Site::new();
@@ -581,8 +581,7 @@ fn details_cut_short_are_looked_up_again() {
 
 /// A link where a download's details are kept isn't taken for ones looked
 /// up just now: they're looked up, in place of the link, and the download
-/// comes in at the first try (pipeline.rs `fresh_info`: "probed again first
-/// if it's older than its URLs last, or a link").
+/// comes in at the first try (pipeline.rs `fresh_info`: "probed again first if it's older than its URLs last, … or a link").
 #[test]
 fn a_link_where_details_are_kept_is_looked_up_again() {
     let mut site = Site::new();
@@ -860,11 +859,11 @@ fn all_of_a_vod_from_a_site_with_its_own_player_downloads_its_audio_alone() {
 }
 
 /// A VOD's work files all go once it's done with, its details, its whole
-/// audio, its sections and what was left of a download stopped partway,
-/// and no other VOD's (pipeline.rs `remove_work_files`: "Deletes everything
-/// in `work_dir` belonging to a VOD: its info JSON, the audio, and any
-/// partial download fragments"; CHANGELOG.md, 0.3.0 Fixes: "Stopping or
-/// removing a download could leave partial files behind.").
+/// audio, its sections and what was left of a download stopped partway, and no
+/// other VOD's (pipeline.rs `work_files`: "Everything in `Paths::work`
+/// belonging to VOD `vod_id`: its info JSON, the audio, and any partial
+/// download fragments"; CHANGELOG.md, 0.3.0 Fixes: "Stopping or removing a
+/// download could leave partial files behind.").
 #[test]
 fn a_vods_work_files_all_go_and_no_other_vods() {
     let mut site = Site::new();

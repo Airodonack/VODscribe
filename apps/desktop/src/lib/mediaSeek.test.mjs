@@ -175,7 +175,7 @@ test("a seek is the wanted time at once, and the element is asked", () => {
   assert.deepEqual(v.asked, [0]);
 });
 
-/** mediaSeek.ts `there`: "within 0.05 s": exactly that far is not there. */
+/** mediaSeek.ts `there`, within 0.05 s: exactly that far is not there. */
 test("a seek ending a twentieth of a second off has not landed", () => {
   const v = new Media();
   v.readyState = 4;
@@ -186,7 +186,7 @@ test("a seek ending a twentieth of a second off has not landed", () => {
   assert.deepEqual(v.asked, [0, 0]);
 });
 
-/** mediaSeek.ts: "a seek that ends before then (the first data) isn't taken as landed": with the current frame's data in (HAVE_CURRENT_DATA), it is. */
+/** mediaSeek.ts: "a seek that ends before then isn't taken as landed" (then: the first data): with the current frame's data in (HAVE_CURRENT_DATA), it is. */
 test("a seek ending once the current frame's data is in has landed", () => {
   const v = new Media();
   v.readyState = 2;

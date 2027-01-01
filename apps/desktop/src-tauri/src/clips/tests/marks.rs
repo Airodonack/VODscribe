@@ -469,8 +469,8 @@ fn a_mark_put_where_a_moment_plays_again_is_the_one_at_its_first_play() {
 }
 
 /// A mark put where its moment first plays is added, whatever is there: the
-/// page has looked, and a cut it took away may not be gone yet (app clips.rs
-/// `add_edit_mark`: "one still there may be on its way out").
+/// page has looked (app clips.rs `add_edit_mark`: "At `time` itself the page
+/// has looked").
 #[test]
 fn a_mark_put_where_a_moment_first_plays_is_a_new_one() {
     let app = TestApp::new();

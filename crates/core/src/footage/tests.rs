@@ -280,9 +280,9 @@ fn sections_reach_past_what_is_asked() {
 }
 
 /// Tidying removes what's unused for longer than asked, then the least
-/// recently used over the cap (footage.rs `tidy`: "Removes sections in `dir`
-/// not used for `max_age` (`touch`), then the least recently used until
-/// they take at most `max_bytes`").
+/// recently used over the cap (footage.rs `tidy`: "Takes out of use the
+/// sections in `dir` not used for `max_age` (`touch`), then the least recently
+/// used until they take at most `max_bytes`").
 #[test]
 fn tidying_keeps_the_newest_within_the_cap() {
     let dir = crate::TempDir::new("footage-tidy");
@@ -404,8 +404,8 @@ fn finding_a_section_marks_it_used_and_leaves_it_unchanged() {
 }
 
 /// What goes with a removed VOD is its sections, downloaded or not, and no
-/// other VOD's or file (footage.rs `files`: "The files of VOD `vod_id`'s
-/// sections in `dir`, downloaded or not (it's removed)"; `section_of`).
+/// other VOD's or file (footage.rs `files`: "VOD `vod_id`'s sections in `dir`,
+/// to go with it (it's removed): downloaded or not"; `section_of`).
 #[test]
 fn a_vods_sections_are_only_its_own() {
     let dir = crate::TempDir::new("footage-files");
@@ -419,10 +419,9 @@ fn a_vods_sections_are_only_its_own() {
     assert_eq!(section_of(Path::new("notes.txt")), None);
 }
 
-/// A VOD with a file of its own plays all of any stretch from it, at its
-/// own times (footage.rs `Here::Own`: "Its own file: a file's, or its kept
-/// video. It has all of it"; `cover`: "the VOD's own file, a clip's, a
-/// section").
+/// A VOD with a file of its own plays all of any stretch from it, at its own
+/// times (footage.rs `own_file`: "a file's, or its kept video. It has all of
+/// it"; `cover`: "the VOD's own file, a clip's, a section").
 #[test]
 fn a_vods_own_file_covers_all_of_any_stretch() {
     let dir = crate::TempDir::new("footage-cover-own");
@@ -500,9 +499,9 @@ fn a_section_just_begun_downloading_covers_nothing_yet() {
     assert_eq!(cover(&db, &dir, vod, 0.0, 100.0, Some(&growing)).unwrap(), []);
 }
 
-/// Tidying removes what's unused for longer than asked however little
-/// room it takes, and keeps the rest (footage.rs `tidy`: "Removes sections in
-/// `dir` not used for `max_age`").
+/// Tidying removes what's unused for longer than asked however little room it
+/// takes, and keeps the rest (footage.rs `tidy`: "Takes out of use the
+/// sections in `dir` not used for `max_age`").
 #[test]
 fn tidying_removes_what_is_unused_too_long_however_little_it_takes() {
     let dir = crate::TempDir::new("footage-tidy-age");

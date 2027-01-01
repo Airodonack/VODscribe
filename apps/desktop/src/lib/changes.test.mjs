@@ -171,7 +171,7 @@ const VOD = { kind: "vod", id: 1 };
 /** @type {import("./api").Doc} */
 const EDIT = { kind: "edit", id: 1 };
 
-// api.ts `api`: "Each that's a step of undo ... goes `inOrder`: the app does them in the order asked for."
+// api.ts `api`: "Each that's a step of undo ... goes `inOrder` ...: the app does them in the order asked for."
 test("a chapter moved again and again by a held key stays where it was moved last", async () => {
   for (const time of [4, 5, 6, 7]) cuts.move(5, time);
   await settle();

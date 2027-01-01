@@ -50,8 +50,7 @@ fn size(file: &Path) -> u64 {
 /// speech model among it, and not the kept videos: after a repair it's
 /// none, the kept video still there (setup.rs `cache_size`: "Bytes of
 /// downloaded files that `clear_cache` would delete"; Settings.svelte:
-/// "Repair deletes the speech model, tools and unfinished downloads (… in
-/// all)").
+/// "Repair deletes the speech model, … tools and unfinished downloads").
 #[test]
 fn the_size_repair_gives_is_what_it_deletes() {
     let app = TestApp::new();
@@ -164,9 +163,9 @@ fn a_repair_that_cant_delete_a_folder_forgets_what_it_did_delete() {
 }
 
 /// A transcription under way is paused by a repair, its lines so far kept
-/// (setup.rs `clear_cache`: "pausing transcriptions first"; Settings.svelte,
-/// Repair's question: "Transcriptions in progress are paused"). The worker is
-/// held after its first minute.
+/// (setup.rs `clear_cache`: "pausing transcriptions, … first";
+/// Settings.svelte, Repair's question: "Transcriptions in progress are
+/// paused"). The worker is held after its first minute.
 #[test]
 fn repair_pauses_a_transcription_under_way_keeping_its_lines() {
     let app = TestApp::new();

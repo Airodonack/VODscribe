@@ -178,7 +178,7 @@ fn a_paint_is_done_while_stderr_takes_nothing() {
 
 /// The picture a clip is dragged with is made though ffmpeg finds errors
 /// before it and the app's stderr takes nothing (core clips.rs `thumbnail`:
-/// "What ffmpeg says is read, not left to the app's stderr").
+/// "What it says is read, not left to the app's stderr").
 #[test]
 fn a_dragged_clips_picture_is_made_while_stderr_takes_nothing() {
     if !is_again() {

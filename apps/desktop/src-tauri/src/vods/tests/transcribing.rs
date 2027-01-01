@@ -513,7 +513,7 @@ fn transcribe_again_replaces_the_lines_as_they_come() {
     assert_eq!(app.stretches(vod), [(0.0, None, Status::Done)]);
 }
 
-/// vods.rs `retranscribe_vod`: "(a failed request it replaces goes)".
+/// vods.rs `retranscribe_vod`: "(a failed request it replaces goes …)".
 #[test]
 fn transcribe_again_takes_the_place_of_a_failed_request() {
     let app = transcribing();
@@ -651,11 +651,11 @@ fn transcribed_vods_one_after_another_in_the_order_picked() {
     }
 }
 
-/// worker.rs `cancel`: "if it asked for all of the VOD, so does a
-/// partly downloaded video where downloading it is part of transcribing; a
-/// video kept whole, or downloaded on request (videos.rs), stays."; Keep
-/// video (videos.rs `keep_video`) on a site without its own player.
-/// Moves up worker.rs's `a_cancel_keeps_a_video_downloaded_on_request`.
+/// worker.rs `cancel`: "if it asked for all of the VOD, so does a partly
+/// downloaded video where downloading it is part of transcribing …; a video
+/// kept whole, or downloaded on request (videos.rs), stays"; Keep video
+/// (videos.rs `keep_video`) on a site without its own player. Moves up
+/// worker.rs's `a_cancel_keeps_a_video_downloaded_on_request`.
 #[test]
 fn a_cancel_keeps_a_video_downloaded_on_request() {
     let app = transcribing();

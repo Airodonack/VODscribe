@@ -81,9 +81,9 @@ fn made_board(app: &TestApp, vod: &vodscribe_core::db::Vod) -> PathBuf {
 }
 
 /// A VOD added while the startup sweep runs keeps its storyboard
-/// (`sweep`: "deletes the storyboards of VODs and files no longer
-/// here"; this VOD is here). The sweep is held once it has read the
-/// library, before it goes through the storyboards.
+/// (storyboards.rs `sweep`: "deletes from `dirs` the storyboards of VODs and
+/// files no longer here"; this VOD is here). The sweep is held once it has
+/// read the library, before it goes through the storyboards.
 #[test]
 fn a_vod_added_during_the_startup_sweep_keeps_its_storyboard() {
     let app = TestApp::new();
@@ -345,8 +345,8 @@ fn a_clips_file_has_its_own_storyboard() {
 }
 
 /// Removing a VOD deletes its storyboards, once it's erased (storyboards.rs
-/// `remove`: "Deletes VOD `id`'s storyboards (it's erased)"; the VOD's id
-/// first in each name, "so all of a VOD's go with it").
+/// `to_erase`: "VOD `id`'s storyboards, to go with it (it's erased)"; the
+/// VOD's id first in each name, "so all of a VOD's go with it").
 #[test]
 fn a_removed_vods_storyboards_are_deleted_and_the_others_stay() {
     let app = TestApp::new();
@@ -432,9 +432,9 @@ fn a_deleted_kept_video_takes_its_storyboard_and_the_others_stay() {
 
 /// At the start, a storyboard of a file that's gone is deleted, but not one
 /// of a file on a drive that's away, whether its folder went with it or is
-/// left empty (storyboards.rs `sweep`: "deletes the storyboards of VODs and
-/// files no longer here (a section tidied away, a clip's file deleted; not
-/// those on a drive that's away: `gone::is_gone`)").
+/// left empty (storyboards.rs `sweep`: "deletes from `dirs` the storyboards of
+/// VODs and files no longer here (a section tidied away, a clip's file
+/// deleted; not those on a drive that's away: `gone::is_gone`)").
 #[test]
 fn at_the_start_a_storyboard_of_a_file_gone_goes_but_not_one_on_a_drive_that_is_away() {
     let app = TestApp::new();
@@ -613,9 +613,9 @@ fn slots_made(app: &TestApp, vod: i64, source: &Path) -> usize {
     Storyboard::open(&app.paths().source_storyboard(vod, source)).map_or(0, |b| b.made())
 }
 
-/// A VOD removed has the storyboard waiting for it taken out of the queue,
-/// and the others go on (storyboards.rs `remove`: "Deletes VOD `id`'s
-/// storyboards (it's erased), stopping what's making them").
+/// A VOD removed has the storyboard waiting for it taken out of the queue, and
+/// the others go on (storyboards.rs `to_erase`: "once what's making them is
+/// told to stop").
 #[test]
 fn removing_a_vod_takes_its_waiting_storyboard_out_and_the_others_go_on() {
     let app = TestApp::new();
@@ -859,7 +859,8 @@ fn forgetting_a_vods_gone_files_asks_for_its_storyboards_again() {
 
 /// At the start, a storyboard of a VOD that's no longer in the library goes,
 /// whether or not its file is still there (storyboards.rs `sweep`: "deletes
-/// the storyboards of VODs and files no longer here"), and another's stays.
+/// from `dirs` the storyboards of VODs and files no longer here"), and
+/// another's stays.
 #[test]
 fn at_the_start_the_storyboard_of_a_vod_not_in_the_library_goes() {
     let app = TestApp::new();

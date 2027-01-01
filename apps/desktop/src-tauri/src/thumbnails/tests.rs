@@ -81,8 +81,8 @@ fn a_vod_with_no_usable_picture_gets_an_empty_one_so_it_is_not_tried_again() {
 }
 
 /// A picture that can't be fetched (offline, a server error) is tried again
-/// at the next launch (thumbnails.rs `cache_thumbnail`: "network failures
-/// are retried next launch, for a week after it was added").
+/// at the next launch (thumbnails.rs `cache_thumbnail`: "failures are
+/// retried next launch").
 #[test]
 fn a_picture_that_fails_to_come_is_fetched_at_the_next_launch() {
     let app = TestApp::new();
@@ -102,9 +102,8 @@ fn a_picture_that_fails_to_come_is_fetched_at_the_next_launch() {
 
 /// A picture still failing a week after the VOD was added is given up on:
 /// an empty one, so it's not tried at each launch for good (thumbnails.rs
-/// `RETRY_FOR_SECONDS`: "How long a site's image that can't be fetched
-/// (offline, a server error) is tried again, at each launch, before it's
-/// given up on").
+/// `RETRY_FOR_SECONDS`: "How long a site's image that it refuses (a server
+/// error, a limit) is tried again, at each launch, before it's given up on").
 #[test]
 fn a_picture_still_failing_a_week_after_its_vod_was_added_is_given_up_on() {
     let app = TestApp::new();

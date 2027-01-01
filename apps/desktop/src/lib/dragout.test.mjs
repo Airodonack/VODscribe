@@ -1117,7 +1117,8 @@ test("rows brought back over the window go in the edit they're dropped on", asyn
   assert.equal(fake.added.length, 1, "dropped again after its end");
 });
 
-// dragout.ts `letGoElsewhere`: "files dropped there are others', to add: that app may be minutes copying these yet".
+// dragout.ts `letGoElsewhere`: "files dropped there are others', to add: its files may be minutes being made or
+// copied yet".
 test("rows let go on another app: files dropped in are heard while it copies them", async () => {
   reset();
   const done = carriedRows(rowsOut);

@@ -467,10 +467,9 @@ fn several_waiting_clips_deleted_at_once_leave_the_queue() {
     all_made(&app, vod.id);
 }
 
-/// Several waiting clips cut at once (Ctrl+X) are deleted, there being no
-/// file to keep, and leave the queue as deleted ones do (clips.rs
-/// `cut_clips`: "one not made yet is deleted, as there's nothing to keep";
-/// the spec above).
+/// Several waiting clips cut at once (Ctrl+X) are deleted, there being no file
+/// to keep, and leave the queue as deleted ones do (clips.rs `cut_clips`: "any
+/// other is taken off as Delete does"; the spec above).
 #[test]
 fn several_waiting_clips_cut_at_once_leave_the_queue() {
     let app = TestApp::new();
@@ -668,9 +667,8 @@ fn a_clip_made_again_keeps_its_old_name_and_picture_for_the_app_that_took_it_and
 }
 
 /// A clip handed out takes no more space where the disk allows: a hard link,
-/// not a copy or a symbolic link (clips.rs `handed_out`: "A hard link, the same
-/// file under a second name, where the disk allows (no space taken); a copy
-/// where it doesn't; never a symbolic link").
+/// not a copy or a symbolic link (clips.rs `handed_out`: "a hard link; or a
+/// copy, moved there", "Never a symbolic link").
 #[cfg(unix)]
 #[test]
 fn a_clip_handed_out_takes_no_more_space_where_the_disk_allows() {
@@ -1686,8 +1684,8 @@ fn a_clip_cut_again_is_not_let_go_of_by_a_flush_begun_before_its_paste() {
 }
 
 /// What a cut held is kept while the disk fails, and goes at the copy after
-/// (clipboard.rs `let_go_once_kept`: "If the disk fails they're held on, till
-/// the next copy or the next start").
+/// (clipboard.rs `let_go_once_kept`: "and all of them if the disk fails, are
+/// held on, till the next copy or the next start").
 #[test]
 fn what_a_cut_held_is_kept_while_the_disk_fails() {
     let app = TestApp::new();
@@ -2032,7 +2030,7 @@ fn a_clip_cut_and_pasted_has_a_file_after_a_power_cut() {
 
 /// A clip made again while the disk fails keeps the file it had before as
 /// well, which the next start deletes (clips.rs `let_go_make`: "If the disk
-/// fails, `old` stays listed as `replacing` has it, for the next start to
+/// fails, it stays listed as `replacing` has it, for the next start to
 /// delete").
 #[test]
 fn the_file_a_clip_had_goes_at_the_next_start_if_the_disk_failed() {

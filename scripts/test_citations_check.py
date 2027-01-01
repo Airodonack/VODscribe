@@ -180,6 +180,50 @@ class Allowed(unittest.TestCase):
         self.assertEqual(len(found("a.sh", "x=1 # main.rs:4\n")), 1)
 
 
+def stale(comment: str, **files: str) -> list[str]:
+    texts = {f"crates/{name}.rs": text for name, text in files.items()}
+    return check.stale_quotes("crates/a.rs", comment, check.Sources({"crates/a.rs": comment, **texts}))
+
+
+class Quotes(unittest.TestCase):
+    CLIPS = "/// Deletes one clip. Its file goes\n/// with `it`, unless it's \"open\".\nfn delete_clip() {}\n"
+
+    def test_words_the_file_doesnt_say(self):
+        found = stale('fn a() {}\n/// A clip goes (clips.rs `delete_clip`:\n/// "Deletes two clips").\n', clips=self.CLIPS)
+        self.assertEqual(len(found), 1)
+        self.assertIn("crates/a.rs:2:", found[0])
+        self.assertEqual(len(stale('// clips.rs, `a` and `b`: "Its file … stays"\n', clips=self.CLIPS)), 1)
+        self.assertEqual(len(stale('// clips.rs: "gone"\n', clips=self.CLIPS)), 1)
+
+    def test_words_the_file_says(self):
+        for comment in (
+            '/// (clips.rs `delete_clip`: "Its file goes with it, unless it\'s\n/// \\"open\\"").\n',
+            '// app `x`; crates/clips.rs: "deletes one clip."\n',
+            '// clips.rs `delete_clip`: "Deletes ... goes with [the clip], unless"\n',
+            '// `clips.rs` `delete_clip`: "Its file goes <somewhere>"\n',
+        ):
+            self.assertEqual(stale(comment, clips=self.CLIPS), [], comment)
+
+    def test_a_file_that_isnt_here_isnt_checked(self):
+        self.assertEqual(stale('// youtube.py: "a player response"; CHANGELOG.md, 0.7.4: "Gone."\n', clips=self.CLIPS), [])
+
+    def test_any_file_of_the_name_may_say_it(self):
+        texts = {"a/x.rs": "// one\n", "b/x.rs": "// two\n"}
+        quoting = lambda name: check.stale_quotes("c.rs", f'// {name}: "two"\n', check.Sources(texts))
+        self.assertEqual(quoting("x.rs"), [])
+        self.assertEqual(quoting("b/x.rs"), [])
+        self.assertEqual(len(quoting("a/x.rs")), 1)
+
+    def test_a_marker_leaves_its_quote(self):
+        self.assertEqual(stale('// clips.rs: "gone" (citations: allow as 0.6 said)\n', clips=self.CLIPS), [])
+
+    def test_only_the_quotes_of_some_files(self):
+        sources = check.Sources({"x.rs": "", "y.rs": ""})
+        text = '// x.rs: "one"\n\n// y.rs: "two"\n'
+        self.assertEqual(len(check.stale_quotes("a.rs", text, sources)), 2)
+        self.assertEqual(len(check.stale_quotes("a.rs", text, sources, {"y.rs"})), 1)
+
+
 class Scope(unittest.TestCase):
     def test_source_files_in_the_checked_folders(self):
         self.assertTrue(check.in_scope("crates/core/src/db.rs"))

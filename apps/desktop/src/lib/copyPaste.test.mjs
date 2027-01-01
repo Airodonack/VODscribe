@@ -732,7 +732,7 @@ test("a second Ctrl+X pressed before the first is done: a cut was just made", as
   assert.deepEqual([fake.removed.length, fake.cuts.justCut], [2, true]);
 });
 
-// Source: copyPaste.ts `cutOut`: "A VOD's stretches stay: they're splits."
+// Source: copyPaste.ts `cutOut`: "A VOD's stretches stay, as they're splits"
 test("Ctrl+X on a VOD's timeline copies its stretch, which stays", async () => {
   reset([]);
   fake.cuts.selection = { start: 1, end: 2 };
@@ -743,7 +743,8 @@ test("Ctrl+X on a VOD's timeline copies its stretch, which stays", async () => {
   assert.equal(fake.toasts.at(-1)?.message, "Copied 0:01 of “My file” (a VOD's stretch stays)");
 });
 
-// Source: copyPaste.ts `cutOut`: "A VOD's stretches stay, as they're splits, and so do the library's rows: that's said."
+// Source: copyPaste.ts `cutOut`: "A VOD's stretches stay, as they're splits, and so do the library's rows ...: that's
+// said."
 test("Ctrl+X says what it left: a VOD's stretch, or the library's rows", async () => {
   reset([2]);
   fake.snippets.items.push({ kind: "segment", start: 1, end: 2 });
@@ -796,7 +797,7 @@ test("Ctrl+C and Ctrl+X aren't the app's with the page's text or a mark selected
 });
 
 // Source: copyPaste.ts `clipboardKey`: "Ctrl+V is left to the web view, which
-// makes a paste of it; a held one's repeats are taken, so they paste nothing more."
+// makes a paste of it …; a held one's repeats are taken, so they paste nothing more."
 test("Ctrl+V's key is left to the web view, and its repeats taken", () => {
   openEdit();
   assert.equal(press("edit.paste"), false);
@@ -1177,7 +1178,7 @@ test("a stretch between cuts picked while Ctrl+X takes out a later one stays pic
   assert.deepEqual(fake.snippets.items, [{ kind: "segment", start: 0, end: 4 }]);
 });
 
-// Source: copyPaste.ts `cutOut`: "An edit that plays something else by now has nothing taken out".
+// Source: copyPaste.ts `cutOut`: "An edit that plays something else by now (…) has nothing taken out".
 test("Ctrl+X takes nothing out of an edit changed while the copy was made, still open or not, and says so", async () => {
   for (const other of [null, ...OTHERS]) {
     openEdit();

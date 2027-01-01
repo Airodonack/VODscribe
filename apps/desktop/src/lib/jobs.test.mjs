@@ -55,8 +55,8 @@ test("the line counts the files being received", () => {
   assert.equal(summary([job("receive", 1, true), job("receive", 2, true)]), "Receiving 2 files");
 });
 
-/** jobs.ts `summary`: "the clips being made, the edits being rendered, then what's being erased, then what's being
- *  received ("Making 2 clips · Rendering 1 edit · Erasing 1 removed VOD · Receiving 1 file")". */
+/** jobs.ts `summary`: "the clips being made, the edits being rendered, then what's being erased, …, then what's being
+ *  received". */
 test("the line names clips, then edits, then erasures, then files received, apart by a dot", () => {
   const jobs = [
     job("receive", 1, true),
@@ -82,7 +82,7 @@ test("the line names the GPU add-on being downloaded, last", () => {
   );
 });
 
-/** jobs.ts `summary`: "then the speech model, then the GPU add-on"; "A speech model that failed to download says so". */
+/** jobs.ts `summary`: "then the speech model, then Deno, then the GPU add-on"; "A speech model that failed to download says so". */
 test("the line names the speech model being downloaded, or that it couldn't be", () => {
   assert.equal(summary([job("model", 0, true)]), "Downloading the speech model");
   assert.equal(
@@ -101,7 +101,7 @@ test("the line names the YouTube helper being downloaded, after the speech model
   );
 });
 
-/** jobs.ts `jobLine`: "A job's line under its name: what it's doing and how far, that it waits, or why it failed". */
+/** jobs.ts `jobLine`: "A job's line under its name: what it's doing and how far, that it waits, ..., or why it failed". */
 test("a job waiting says it waits, whatever it is", () => {
   for (const kind of /** @type {const} */ (["clip", "edit", "erase"])) assert.equal(jobLine(job(kind, 1)), "Waiting");
   assert.equal(jobLine(job("clip", 1, false, 0.5)), "Waiting", "progress left over from a job before it");
@@ -133,7 +133,7 @@ test("the GPU add-on and the YouTube helper say they're downloading and how far"
   assert.equal(jobLine(job("deno", 0, true, 0.424)), "Downloading · 42%");
 });
 
-/** jobs.ts `jobLine`: "what it's doing and how far, that it waits, or why it failed". */
+/** jobs.ts `jobLine`: "what it's doing and how far, that it waits, ..., or why it failed". */
 test("the speech model says it's downloading and how far, or why it failed", () => {
   assert.equal(jobLine(job("model", 0, true)), "Downloading…");
   assert.equal(jobLine(job("model", 0, true, 0.424)), "Downloading · 42%");
@@ -149,7 +149,7 @@ test("Cancel says what comes of an erasure and of the speech model's and the You
   assert.equal(cancelHint("deno"), "Cancel: it downloads when VODscribe next starts");
 });
 
-/** jobs.ts `jobLine`: "or that it waits, its turn or for ffmpeg"; `summary`: "`ffmpeg` ... comes first of all if one waits for it". */
+/** jobs.ts `jobLine`: "that it waits, its turn or for ffmpeg"; `summary`: "`ffmpeg` ... comes first of all if one waits for it". */
 test("a clip or an edit with none of it made says ffmpeg is downloading while it is", () => {
   const said = "Downloading ffmpeg, 34%";
   for (const kind of /** @type {const} */ (["clip", "edit"])) {

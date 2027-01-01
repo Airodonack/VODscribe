@@ -62,7 +62,7 @@ fn what_removing_a_vod_leaves_to_keep_is_the_pieces_other_clips_have_of_it() {
 
 /// A stretch kept is a source of its own: the stretch's length, the VOD's
 /// title, link and channel, and not in the list (sources.rs `add_realized`:
-/// "A new source for `start`..`end` seconds of VOD `vod_id`: the VOD's
+/// "A new source for `start`..`end` seconds of VOD `vod_id` … the VOD's
 /// title, link and channel ... Not listed").
 #[test]
 fn a_kept_stretch_is_a_source_of_its_own_with_the_vods_title_and_link_not_in_the_list() {
@@ -340,7 +340,7 @@ fn a_kept_stretch_keeps_who_speaks_and_chat_events() {
 /// A piece moves to the stretch kept for it: it keeps its id, plays the
 /// stretch from 0, and has as its origin the time its file starts at in the
 /// VOD it was of (sources.rs `realize_piece`: "Moves piece `piece` to source
-/// `to`, which holds its stretch from 0: its times in `to`'s, its origin
+/// `to`, which holds its stretch from 0 …: its times in `to`'s, its origin
 /// where `to` starts in what it was of"; module doc: "the piece moves to it,
 /// keeping its id and its origin").
 #[test]
