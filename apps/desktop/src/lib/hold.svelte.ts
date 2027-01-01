@@ -18,6 +18,8 @@ export class Hold {
   /** The menu's item under the pointer while it's held open, else null. */
   pointed = $state<HTMLElement | null>(null);
   #press: { x: number; y: number; timer: ReturnType<typeof setTimeout> } | null = null;
+  // The pointer that holds it: another finger's moves and let-go aren't its. Null once that one is cancelled.
+  #pointer: number | null = null;
   // The menu was opened by this press: its let-go isn't a click on the button.
   #held = false;
   #item: string;
@@ -51,6 +53,8 @@ export class Hold {
   /** The button's pointerdown. */
   down = (e: PointerEvent) => {
     if (e.button !== 0) return;
+    this.#letGo();
+    this.#pointer = e.pointerId;
     this.#held = false;
     this.pointed = null;
     const timer = setTimeout(() => {
@@ -64,7 +68,7 @@ export class Hold {
     this.#press = { x: e.clientX, y: e.clientY, timer };
     window.addEventListener("pointermove", this.#move);
     window.addEventListener("pointerup", this.#up);
-    window.addEventListener("pointercancel", this.#letGo);
+    window.addEventListener("pointercancel", this.#cancel);
   };
 
   #letGo = () => {
@@ -72,13 +76,22 @@ export class Hold {
     this.#press = null;
   };
 
+  #others = (e: PointerEvent) => this.#pointer !== null && e.pointerId !== this.#pointer;
+
+  #cancel = (e: PointerEvent) => {
+    if (this.#others(e)) return;
+    this.#pointer = null;
+    this.#letGo();
+  };
+
   #stop() {
     window.removeEventListener("pointermove", this.#move);
     window.removeEventListener("pointerup", this.#up);
-    window.removeEventListener("pointercancel", this.#letGo);
+    window.removeEventListener("pointercancel", this.#cancel);
   }
 
   #move = (e: PointerEvent) => {
+    if (this.#others(e)) return;
     const press = this.#press;
     if (press && (!holds(e) || Math.hypot(e.clientX - press.x, e.clientY - press.y) >= DRAG_SLOP)) this.#letGo();
     // Its let-go missed (it happened outside the window): closed, and no click comes.
@@ -96,6 +109,7 @@ export class Hold {
   }
 
   #up = (e: PointerEvent) => {
+    if (this.#others(e)) return;
     this.#letGo();
     this.#stop();
     this.pointed = null;
