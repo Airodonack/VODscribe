@@ -52,11 +52,18 @@ async fn import(
     let brings_chat = chat.is_some();
     let (vod, created) = tauri::async_runtime::spawn_blocking(move || {
         let state = task_app.state::<AppState>();
+        // Undo there would put marks back from before the import, beside a
+        // transcript it doesn't bring back; its clips are as they were. With
+        // the library still held: an undo waiting for it comes after.
+        let forget_marks = |imported: (Vod, bool)| {
+            state.history.forget_marks(imported.0.id);
+            imported
+        };
         let imported = match onto {
             None => {
                 let source = &annotations.source;
                 crate::vods::add_with(&task_app, &source.platform, &source.id, |db| {
-                    db.import_annotations(&annotations, chat.as_deref())
+                    Ok(forget_marks(db.import_annotations(&annotations, chat.as_deref())?))
                 })?
             }
             Some(id) => {
@@ -64,7 +71,7 @@ async fn import(
                 if !db.vod(id)?.is_some_and(|vod| vod.listed) {
                     anyhow::bail!("That VOD is gone.");
                 }
-                db.import_annotations(&annotations, chat.as_deref())?
+                forget_marks(db.import_annotations(&annotations, chat.as_deref())?)
             }
         };
         // A transcription that failed kept its audio for Retry, which the
@@ -79,9 +86,6 @@ async fn import(
     .map_err(err)?
     .map_err(err)?;
     let state = app.state::<AppState>();
-    // Undo there would put marks back from before the import, beside a
-    // transcript it doesn't bring back; its clips are as they were.
-    state.history.forget_marks(vod.id);
     if brings_chat {
         // A fetch of the site's chat under way has nothing left to do: it can't
         // write over the one imported (`LibraryChat`).

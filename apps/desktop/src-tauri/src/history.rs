@@ -299,6 +299,12 @@ impl History {
         }
     }
 
+    /// Holds the history till what it gives is dropped: what changes it waits.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> std::sync::MutexGuard<'_, impl Sized> {
+        self.stacks.lock().unwrap()
+    }
+
     /// How many changes to `doc` undo can take back.
     #[cfg(test)]
     pub(crate) fn steps(&self, doc: Doc) -> usize {

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use serde_json::{Value, json};
 use vodscribe_core::annotations::Found;
 use vodscribe_core::chat::{ChatMessage, ChatPart, Kind};
-use vodscribe_core::db::{ChatStatus, Status};
+use vodscribe_core::db::{ChatStatus, Db, Status};
 use vodscribe_core::testkit::sites::TwitchChat;
 use vodscribe_core::testkit::{Gate, Reply, TempDir, eventually, yt_dlp};
 
@@ -84,6 +84,15 @@ fn published(app: &TestApp, annotations: &Value, version: &str) {
     let (body, version) = (annotations.clone(), version.to_string());
     app.net
         .replies(&url, move |asked| (asked.method == "GET").then(|| Reply::json(&body).with_header("ETag", &version)));
+}
+
+/// Use pressed for VOD `id`, on a thread of its own, as the page goes on meanwhile.
+fn use_of(app: &TestApp, id: i64) -> std::thread::JoinHandle<()> {
+    let handle = app.handle().clone();
+    std::thread::spawn(move || {
+        let fetching = crate::annotations::fetch_annotations(handle, id);
+        tauri::async_runtime::block_on(fetching).map_err(|e| e.to_string()).unwrap();
+    })
 }
 
 /// VOD `id`'s marks as (start, text, source), in time order.
@@ -244,6 +253,31 @@ fn after_an_import_undo_puts_back_nothing_from_before_it() {
     assert_eq!(undone, Value::Null, "nothing to undo");
     let texts: Vec<_> = marks(&app, vod.id).into_iter().map(|(_, text, _)| text).collect();
     assert_eq!(texts, ["Start", "Middle", "Mine"]);
+}
+
+/// app annotations.rs `import` ("With the library still held: an undo waiting for it comes after"): once the
+/// imported marks are in, the library isn't let go till the history has forgotten the ones before them, so no undo
+/// gets in between and puts those back.
+#[test]
+fn no_undo_gets_in_between_an_import_and_what_it_forgets() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "a1undo00003", "A stream", 60.0);
+    app.invoke("add_mark", json!({ "vodId": vod.id, "time": 30.0, "kind": "chapter", "text": "Mine" })).unwrap();
+    published(&app, &vodscription("a1undo00003", "Middle"), "\"v1\"");
+    let other = Db::open(&app.paths().db()).unwrap();
+    let state = app.state();
+    let history = state.history.held();
+    let using = use_of(&app, vod.id);
+    eventually("the imported marks are in", || other.marks(vod.id).unwrap().len() == 3);
+    let free = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        state.db.try_lock().is_ok()
+    });
+    drop(history);
+    using.join().unwrap();
+    assert!(!free, "the library was let go with the marks from before still to undo to");
+    let undone = app.invoke("undo", json!({ "view": { "kind": "vod", "id": vod.id } })).unwrap();
+    assert_eq!(undone, Value::Null, "nothing to undo");
 }
 
 /// app history.rs `forget_marks` ("what the steps did to its clip bar can still be undone and redone"):
