@@ -2133,6 +2133,62 @@ fn an_edits_request_outlives_the_edit_deleted_by_0_7_3_and_what_0_7_3_asks_is_th
     assert_eq!(db.orphaned_requests().unwrap().iter().map(|s| s.id).collect::<Vec<_>>(), [edits]);
 }
 
+/// A Kick chat an older version fetched reads in the order it was written: it was saved newest first, page after page,
+/// and all of one second had that second's time (db.rs `MIGRATE_V55`: "each second's are put at even steps through it
+/// …, the last saved first"). Left as they are: a chat 0.7.4 fetched ("as its messages have a time each"), one an import
+/// may have brought ("a VOD's with annotations"), and another site's.
+#[test]
+fn v55_a_kick_chat_saved_newest_first_reads_in_order() {
+    use crate::chat::{ChatMessage, ChatPart, Kind};
+    let (_dir, path) = library("migrate-v55");
+    let said = |time: f64, text: &str| ChatMessage {
+        time,
+        author: "ada".into(),
+        color: None,
+        parts: vec![ChatPart::Text { text: text.into() }],
+        kind: Kind::Message,
+        amount: None,
+        event_time: None,
+        at: None,
+    };
+    let [kick, annotated, twitch] = {
+        let mut db = Db::open(&path).unwrap();
+        ["kick", "annotated", "twitch"].map(|name| {
+            let platform = if name == "twitch" { "twitch" } else { "kick" };
+            let vod = db.add_vod(&VodInfo { platform: platform.into(), ..info(name) }).unwrap().0.id;
+            db.add_chat(vod, &[said(9.5, "five"), said(7.5, "four"), said(7.5, "three")], &[0.0]).unwrap();
+            db.add_chat(vod, &[said(7.5, "two"), said(7.5, "one"), said(3.5, "zero")], &[0.0]).unwrap();
+            if name == "annotated" {
+                let sql = "INSERT INTO vod_annotations (vod_id, cast_members, activity, imported_at) VALUES (?1, '[]', '[]', 0)";
+                db.conn.execute(sql, [vod]).unwrap();
+            }
+            vod
+        })
+    };
+    // 0.7.4's: saved newest first too, each second's at steps through it.
+    let spread = {
+        let mut db = Db::open(&path).unwrap();
+        let vod = db.add_vod(&VodInfo { platform: "kick".into(), ..info("spread") }).unwrap().0.id;
+        db.add_chat(vod, &[said(8.0, "three"), said(7.75, "two"), said(7.5, "one"), said(3.5, "zero")], &[0.0])
+            .unwrap();
+        vod
+    };
+    back_to(&path, 54);
+    let db = upgraded(&path);
+    let read = |vod: i64| -> Vec<(f64, String)> {
+        let mut stmt = db.conn.prepare("SELECT time, text FROM chat WHERE vod_id = ?1 ORDER BY time, id").unwrap();
+        stmt.query_map([vod], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect()
+    };
+    let as_said = |chat: [(f64, &str); 6]| chat.map(|(time, text)| (time, text.to_string())).to_vec();
+    let in_order = [(3.5, "zero"), (7.5, "one"), (7.75, "two"), (8.0, "three"), (8.25, "four"), (9.5, "five")];
+    assert_eq!(read(kick), as_said(in_order));
+    let as_it_was = [(3.5, "zero"), (7.5, "one"), (7.75, "two"), (8.0, "three")];
+    assert_eq!(read(spread), as_it_was.map(|(time, text)| (time, text.to_string())), "0.7.4's");
+    let saved = [(3.5, "zero"), (7.5, "four"), (7.5, "three"), (7.5, "two"), (7.5, "one"), (9.5, "five")];
+    assert_eq!(read(annotated), as_said(saved), "a chat an import may have brought");
+    assert_eq!(read(twitch), as_said(saved), "Twitch's");
+}
+
 /// A library from before `MIGRATE_FOLDERS` (0.7.5's) keeps every file where
 /// it is: no row it had gets a folder ("Null, as every row there is stays"),
 /// nor a clip made since on such a VOD's bar, which is where the bar's

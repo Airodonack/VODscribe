@@ -1051,6 +1051,22 @@ CREATE TRIGGER vods_removed AFTER DELETE ON vods WHEN OLD.folder IS NOT NULL BEG
             nullif(OLD.received_ext, OLD.video_given));
 END;";
 
+/// Version 55: a Kick chat reads in the order it was written. Kick says only the
+/// second a message was sent in, and a chat was saved newest first, so those
+/// of one second, which had its time, read backwards: each second's are put
+/// at even steps through it, as they're fetched now (`chat::in_their_seconds`),
+/// the last saved first. Left as they are: a chat fetched so already (0.7.4's),
+/// as its messages have a time each; a VOD's with annotations, whose chat may
+/// be the import's; and kept stretches' (`add_realized`), which don't say what
+/// site they're of.
+const MIGRATE_V55: &str = "
+UPDATE chat SET time = time + spread.step FROM (
+    SELECT chat.id, (row_number() OVER (PARTITION BY vod_id, time ORDER BY chat.id DESC) - 1.0)
+        / count(*) OVER (PARTITION BY vod_id, time) AS step
+    FROM chat JOIN vods ON vods.id = chat.vod_id
+    WHERE vods.platform = 'kick' AND vod_id NOT IN (SELECT vod_id FROM vod_annotations)
+) AS spread WHERE chat.id = spread.id AND spread.step > 0;";
+
 /// Version 39: no path to a file of the library's own is read from the
 /// library; each is built from its kind and its row's id (`Paths`), and the
 /// row keeps what can't be derived: the extension, which says too that the
@@ -1479,6 +1495,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATE_V52,
     MIGRATE_FOLDERS,
     MIGRATE_V54,
+    MIGRATE_V55,
 ];
 
 /// How many copies of the library from before upgrades are kept, besides
