@@ -69,6 +69,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Updates are offered without a library. If yours won't open, needs a newer version or isn't set up yet, that screen has them too.
   - Repair goes on past a locked folder. Downloads it had already deleted were still taken to be there.
   - Screen readers speak more errors. Those of transcribing, setup and updates were only shown.
+  - Message boxes say VODscribe on Linux. Their title was "vodscribe".
 
 ## 0.7.4 — 2026-12-29
 
