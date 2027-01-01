@@ -106,13 +106,16 @@ test("a control's first key is written as this OS writes it", async () => {
   assert.equal(mac.labelOf("search.focus"), "⇧⌘K");
 });
 
-/** keys.svelte.ts `keyHint`: "`id`'s key for a control's title: \" (⌘F)\", or
- *  nothing if it has none." */
+/** keys.svelte.ts `keyHint`: "The keys of `ids`, the first of each, for a
+ *  control's title: \" (⌘F)\", \" (Alt+↑ or Alt+↓)\", or nothing if they have
+ *  none." */
 test("a control's title names its key in brackets, or nothing if it has none", async () => {
   fresh();
   assert.equal(keyHint("search.focus"), " (⌘F)");
-  await mac.set({ "search.focus": [] });
+  assert.equal(keyHint("library.rowUp", "library.rowDown"), " (⌥↑ or ⌥↓)");
+  await mac.set({ "search.focus": [], "library.rowUp": [] });
   assert.equal(keyHint("search.focus"), "");
+  assert.equal(keyHint("library.rowUp", "library.rowDown"), " (⌥↓)");
 });
 
 /** keys.svelte.ts `changed`: "Whether `id`'s bindings are other than its

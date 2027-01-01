@@ -1,5 +1,6 @@
-// Drag-to-reorder for a vertical list of rows keyed by id, with Alt+↑/↓ as the
-// keyboard equivalent.
+// Drag-to-reorder for a vertical list of rows keyed by id, with the library's
+// move keys (keymap.ts `library.rowUp`, `library.rowDown`: Alt+↑/↓ unless
+// changed) as the keyboard equivalent.
 //
 // The list reorders live as the dragged row passes its neighbours' midpoints,
 // and the dragged row follows the pointer. Layout positions come from
@@ -12,6 +13,7 @@
 import { flip } from "svelte/animate";
 import { tick } from "svelte";
 import { edgeStep } from "./edgeScroll";
+import { is } from "./keys.svelte";
 import { lessMotion } from "./motion";
 
 interface Drag {
@@ -178,14 +180,16 @@ export class Reorder {
     window.addEventListener("pointercancel", end);
   }
 
-  /** Alt+↑/↓ moves row `id` one place. Returns whether it moved. */
+  /** A move key moves row `id` one place, unless it's at that end of the
+   *  list. Returns whether `e` was one: nothing else is to answer it. */
   key(e: KeyboardEvent, id: number): boolean {
-    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return false;
+    const by = is(e, "library.rowUp") ? -1 : is(e, "library.rowDown") ? 1 : 0;
+    if (!by) return false;
     e.preventDefault();
     const order = this.ids();
     const i = order.indexOf(id);
-    const j = e.key === "ArrowUp" ? i - 1 : i + 1;
-    if (j < 0 || j >= order.length) return false;
+    const j = i + by;
+    if (i < 0 || j < 0 || j >= order.length) return true;
     [order[i], order[j]] = [order[j], order[i]];
     this.#moves(order[i], order[j]);
     this.commit(order);

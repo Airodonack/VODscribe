@@ -6,7 +6,8 @@
 // Cancel; Delete, four actions' key, names them all, and Replace takes it
 // from each. Search on "/" goes to the box from the page, and in the box "/"
 // is typed; with no key at all, the home page names none. Reset all
-// controls… gives Space back.
+// controls… gives Space back. Last, a key given to Move up moves a row of the
+// library, and the one taken from it no longer does.
 
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -86,7 +87,7 @@ export default {
     "controls-clash":
       "Settings, Controls, scrolled to the Playing rows: under Cut here (keys B and Ctrl+B, its + ringed) an extra row reads K Used by Play or pause. in orange, then Replace and Cancel buttons; the rows below are unchanged.",
     "controls-end":
-      "Settings, Controls, scrolled to the end: the In an edit and With a cut or mark selected groups with their keys, a Reset link beside the two Remove rows left with Backspace only, then a Reset all controls… link and a grey paragraph starting Always the same: that names Esc and Tab; nothing cut off at the bottom.",
+      "Settings, Controls, scrolled to the end: the With a cut or mark selected group (some of In an edit may show above it), a Reset link beside its Remove row left with Backspace only, then In the library with Alt+↑ and Alt+↓ (⌥↑ and ⌥↓ on a Mac), then a Reset all controls… link and a grey paragraph starting Always the same: that names Esc and Tab; nothing cut off at the bottom.",
   },
   async run(app, ctx) {
     await app.toLibrary();
@@ -217,5 +218,38 @@ export default {
     await until("Space to play", () => playing(app), MINUTE);
     await app.pause();
     ctx.log("Reset all controls gave Space back");
+
+    // Two rows: the VOD and an edit. U in place of Alt+↑ takes the lower one up.
+    // (An edit made by the command alone isn't told to the page; one changed is.)
+    const edit = await app.invoke("create_edit");
+    await app.invoke("put_in_edit", {
+      editId: edit.id,
+      items: [{ kind: "range", vodId: added.id, start: 1, end: 2 }],
+      bar: false,
+    });
+    const order = () => app.js(`return [...document.querySelectorAll(".list .vod")].map((r) => r.dataset.key)`);
+    const [upper, lower] = await until("two rows", async () => (await order()).length === 2 && order(), 10_000);
+    await app.openSettings("Controls");
+    await record(app, "library.rowUp");
+    await press(app, "u");
+    await until("U on Move up", async () => (await chips(app, "library.rowUp")).includes("U"), 10_000);
+    await app.click('[data-action="library.rowUp"] .chip:first-child button.remove');
+    await until("only U on Move up", async () => (await chips(app, "library.rowUp")).join() === "U", 10_000);
+    await closeSettings(app);
+    const pressOnLower = (key, altKey) =>
+      app.js(
+        `const el = document.querySelector('.list .vod[data-key="' + arguments[0] + '"] .main');
+         el.focus();
+         el.dispatchEvent(new KeyboardEvent("keydown", { key: arguments[1], altKey: arguments[2], bubbles: true, cancelable: true }));`,
+        lower,
+        key,
+        altKey,
+      );
+    await pressOnLower("ArrowUp", true);
+    await sleep(1000);
+    if ((await order()).join() !== [upper, lower].join()) throw new Error("Alt+↑, taken from Move up, moved the row");
+    await pressOnLower("u", false);
+    await until("U to move the row up", async () => (await order()).join() === [lower, upper].join(), 10_000);
+    ctx.log("U moved the library's lower row up; Alt+↑ no longer did");
   },
 };

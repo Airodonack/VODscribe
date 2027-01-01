@@ -104,5 +104,9 @@ export const keys = new Keys();
 export const is = (e: KeyLike, id: ActionId) => keys.is(e, id);
 export const labelOf = (id: ActionId) => keys.labelOf(id);
 export const bindingsOf = (id: ActionId) => keys.bindingsOf(id);
-/** `id`'s key for a control's title: " (⌘F)", or nothing if it has none. */
-export const keyHint = (id: ActionId) => (keys.labelOf(id) ? ` (${keys.labelOf(id)})` : "");
+/** The keys of `ids`, the first of each, for a control's title: " (⌘F)",
+ *  " (Alt+↑ or Alt+↓)", or nothing if they have none. */
+export const keyHint = (...ids: ActionId[]) => {
+  const named = ids.map((id) => keys.labelOf(id)).filter(Boolean);
+  return named.length ? ` (${named.join(" or ")})` : "";
+};

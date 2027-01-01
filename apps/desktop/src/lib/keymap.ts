@@ -19,8 +19,8 @@
 // layout), since Dvorak has signs there of its own.
 //
 // Not in the table, the same everywhere: Escape (cancels, deselects, leaves
-// full screen, closes), Enter and the other keys in a text field, Tab, and
-// the mouse (Alt+drag a clip out, the mouse's back and forward buttons).
+// full screen, closes), Enter and the other keys in a text field, Tab,
+// the plain arrows on a row of a list, and the mouse (Alt+drag a clip out, the mouse's back and forward buttons).
 // They're how a user gets out of any state, or the system's own.
 //
 // The defaults are the keys the app has always meant, one binding for each,
@@ -30,9 +30,10 @@
 // with Enter or Delete, Ctrl+Super+Z and the like. Those now do nothing;
 // keymap.test.mjs walks every old press and lists each such one. So does
 // "<" or ">" pressed without Shift (a key of its own on European keyboards),
-// which used to move a selected mark a frame. (WebKitGTK doesn't say Super is
-// held, so on Linux a press with it, where the desktop lets it through, is
-// still the bare key.)
+// which used to move a selected mark a frame. Nor does Alt+Shift+↑ (or Alt+↑
+// with any other modifier) move a library row any more. (WebKitGTK doesn't say
+// Super is held, so on Linux a press with it, where the desktop lets it
+// through, is still the bare key.)
 //
 // Shift with , and . is written as US keyboards give it, "Shift+<" and
 // "Shift+>", which is what a press there records. Other layouts give
@@ -45,9 +46,11 @@ export type Os = "linux" | "mac" | "windows";
  * Where an action can fire, in the order the handlers ask: `app` anywhere,
  * `player` in either player (a VOD's or an edit's), `edit` in an edit's
  * only, `mark` while a mark or an end of the selection is selected (the
- * seek keys then move it rather than the playhead).
+ * seek keys then move it rather than the playhead). `library` is a row of
+ * the library's list with the focus, which it keeps once clicked: the row is
+ * asked before any of them.
  */
-export type Scope = "app" | "player" | "edit" | "mark";
+export type Scope = "app" | "player" | "edit" | "mark" | "library";
 
 /** The scopes as the user knows them, in the order Settings › Controls
  *  groups the keys by. */
@@ -56,6 +59,7 @@ export const SCOPES: readonly { scope: Scope; heading: string }[] = [
   { scope: "player", heading: "Playing" },
   { scope: "edit", heading: "In an edit" },
   { scope: "mark", heading: "With a cut or mark selected" },
+  { scope: "library", heading: "In the library" },
 ];
 
 /**
@@ -354,6 +358,9 @@ export const ACTIONS = [
   },
   { id: "frame.back10", label: "Ten frames back", scope: "mark", legend: "marks", defaults: all("Shift+<") },
   { id: "frame.forward10", label: "Ten frames on", scope: "mark", legend: "marks", defaults: all("Shift+>") },
+  // A row of the library with the focus (reorder.svelte.ts).
+  { id: "library.rowUp", label: "Move the VOD or edit up", scope: "library", defaults: all("Alt+ArrowUp") },
+  { id: "library.rowDown", label: "Move the VOD or edit down", scope: "library", defaults: all("Alt+ArrowDown") },
 ] as const satisfies readonly Action[];
 
 export type ActionId = (typeof ACTIONS)[number]["id"];
@@ -450,7 +457,9 @@ export function plainest(bindings: readonly string[]): string[] {
 
 /** Whether actions in scopes `a` and `b` can both be live for one key press. */
 function together(a: Scope, b: Scope): boolean {
-  if (a === b || a === "app" || b === "app") return true;
+  // A library row keeps the focus while the player beside it has its keys.
+  const anywhere = (s: Scope) => s === "app" || s === "library";
+  if (a === b || anywhere(a) || anywhere(b)) return true;
   const pair = [a, b].sort().join(" ");
   return pair === "edit player" || pair === "mark player" || pair === "edit mark";
 }

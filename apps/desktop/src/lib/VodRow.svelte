@@ -14,7 +14,8 @@
   import { demoOff } from "./demo";
   import { ask } from "./ask";
   import Icon from "./Icon.svelte";
-  import { DEFAULT_HEIGHT, HEIGHTS, formatTime, hasSitePlayer, os, siteName, videoSize } from "./platform";
+  import { keyHint } from "./keys.svelte";
+  import { DEFAULT_HEIGHT, HEIGHTS, formatTime, hasSitePlayer, siteName, videoSize } from "./platform";
   import Progress from "./Progress.svelte";
   import Spinner from "./Spinner.svelte";
   import { speechModel } from "./speechModel.svelte";
@@ -223,7 +224,7 @@
   class:removing
   onclick={ontoggle}
   onkeydown={onkey}
-  title={reorderable ? `Drag to reorder (${os === "mac" ? "Option" : "Alt"}+↑/↓)` : undefined}
+  title={reorderable ? `Drag to reorder${keyHint("library.rowUp", "library.rowDown")}` : undefined}
 >
   <span class="thumb {vod.platform}">
     <!-- The platform tile shows until (and unless) the thumbnail covers it. -->

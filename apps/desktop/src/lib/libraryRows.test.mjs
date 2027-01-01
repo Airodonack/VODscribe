@@ -28,7 +28,7 @@ const fakes = {
   "./demo": `export const DEMO = false; ${nothing("demoOff")}`,
   "./dragout": nothing("backDropped", "backLeft", "backOver", "draggingOut", "isOutgoing"),
   "./edits.svelte": `export const edits = { openId: null };`,
-  "./keys.svelte": nothing("keyHint"),
+  "./keys.svelte": nothing("is", "keyHint"),
   "./links": `export const AUTHOR = "", SITE = ""; ${nothing("releaseNotes")}`,
   "./offers.svelte": `export const offers = {};`,
   "./platform": nothing("asDropped", "dragPoint", "fromSite"),
@@ -47,7 +47,7 @@ const fakes = ${JSON.stringify(fakes)}, look = ${JSON.stringify(look)}, componen
 const module = (source) => ({ format: "module", source, shortCircuit: true });
 export async function resolve(specifier, context, next) {
   const fake =
-    context.parentURL?.endsWith("/Library.svelte") &&
+    (context.parentURL?.endsWith("/Library.svelte") || specifier === "./keys.svelte") &&
     (fakes[specifier] ?? (/^\\.\\/[A-Z]\\w*\\.svelte$/.test(specifier) ? component : undefined));
   if (fake) return { url: "data:text/javascript," + encodeURIComponent(fake), shortCircuit: true };
   // Svelte's own as in a window: its effects don't run in the one for a server.

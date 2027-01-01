@@ -277,7 +277,7 @@
 
   const toggle = (vod: Vod) => onselect(vod.id === selectedId ? null : vod.id);
 
-  // Dragging a row (anywhere but its action buttons) or Alt+↑/↓ reorders the
+  // Dragging a row (anywhere but its action buttons) or its move keys reorder the
   // library, VODs and edits together.
   const reorder = new Reorder(
     () => rows.map(rowKey),
@@ -443,7 +443,7 @@
 
   function onRowKey(e: KeyboardEvent, key: number) {
     if (reorder.key(e, key)) return void tick().then(() => focusRow(key));
-    // ↑ and ↓ (no Alt: that reorders): the row before or after opened and
+    // ↑ and ↓ (with Alt they reorder): the row before or after opened and
     // picked alone; with Shift, the run from the last clicked picked, the
     // open row staying open.
     const by = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;

@@ -11,7 +11,8 @@
   import { edits } from "./edits.svelte";
   import Icon from "./Icon.svelte";
   import { latest } from "./latest";
-  import { formatTime, os } from "./platform";
+  import { keyHint } from "./keys.svelte";
+  import { formatTime } from "./platform";
   import Spinner from "./Spinner.svelte";
 
   let {
@@ -76,7 +77,7 @@
   title={clips.carryingAny
     ? `Drop to add ${clips.carried > 1 ? "them" : "it"} to the end of “${edit.title}”`
     : reorderable
-      ? `Drag to reorder (${os === "mac" ? "Option" : "Alt"}+↑/↓)`
+      ? `Drag to reorder${keyHint("library.rowUp", "library.rowDown")}`
       : undefined}
 >
   <span class="thumb">

@@ -275,6 +275,20 @@ test("a key several actions have is named for each, so Replace takes it from the
   assert.deepEqual(conflicts(after, "Delete", "play.toggle", "linux"), []);
 });
 
+/** keymap.ts `Scope`: "`library` is a row of the library's list with the focus, which it keeps once clicked: the row is asked before any of them". */
+test("a key that moves a library row is named when given to anything else", () => {
+  for (const os of OSES) {
+    const map = buildMap(os, {});
+    /** @param {string} binding @param {ActionId} id */
+    const ids = (binding, id) => conflicts(map, binding, id, os).map((a) => a.id);
+    for (const id of /** @type {ActionId[]} */ (["undo", "play.toggle", "edit.render", "mark.rename"])) {
+      assert.deepEqual(ids("Alt+ArrowUp", id), ["library.rowUp"], `${os}: ${id}`);
+      assert.deepEqual(ids("Alt+ArrowDown", id), ["library.rowDown"], `${os}: ${id}`);
+    }
+    assert.deepEqual(ids("k", "library.rowUp"), ["play.toggle"], os);
+  }
+});
+
 // What the handlers did before the action table, transcribed from them
 // (Player.svelte, EditView.svelte and App.svelte `onKey`/`onWindowKey`,
 // cuts.svelte.ts `markKey`, playerKeys.ts `transportKey` and `stepOf`), as
@@ -688,7 +702,7 @@ test("a key given twice, written differently, is one binding", () => {
 test("every action is in a scope Settings groups by and a legend column the players show", () => {
   assert.deepEqual(
     SCOPES.map((s) => s.scope),
-    ["app", "player", "edit", "mark"],
+    ["app", "player", "edit", "mark", "library"],
   );
   assert.deepEqual(
     LEGEND_GROUPS.map((g) => g.group),
@@ -735,10 +749,10 @@ test("a binding that is none is shown as it was written", () => {
 });
 
 /** keymap.ts `SCOPES`: "The scopes as the user knows them, in the order Settings › Controls groups the keys by". */
-test("Settings groups the keys under the headings Everywhere, Playing, In an edit, With a cut or mark selected", () => {
+test("Settings groups the keys under the headings Everywhere, Playing, In an edit, With a cut or mark selected, In the library", () => {
   assert.deepEqual(
     SCOPES.map((s) => s.heading),
-    ["Everywhere", "Playing", "In an edit", "With a cut or mark selected"],
+    ["Everywhere", "Playing", "In an edit", "With a cut or mark selected", "In the library"],
   );
 });
 

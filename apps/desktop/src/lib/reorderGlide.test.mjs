@@ -1,6 +1,6 @@
 // Which rows of a list glide to their places (reorder.svelte.ts `glide`): those
 // a drag or key press moves. Compiled as the app's build does (types
-// stripped, then Svelte's runes), Svelte's own `flip` faked:
+// stripped, then Svelte's runes), Svelte's own `flip` faked, and the move keys:
 // node --test apps/desktop/src/lib/reorderGlide.test.mjs
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -12,11 +12,14 @@ import { readFile } from "node:fs/promises";
 import { compileModule } from ${JSON.stringify(import.meta.resolve("svelte/compiler"))};
 export async function resolve(specifier, context, next) {
   if (specifier === "svelte/animate") return { url: "test-fake:animate", shortCircuit: true };
+  if (specifier === "./keys.svelte") return { url: "test-fake:keys", shortCircuit: true };
   return next(["./motion", "./edgeScroll"].includes(specifier) ? specifier + ".ts" : specifier, context);
 }
 export async function load(url, context, next) {
   if (url === "test-fake:animate")
     return { format: "module", shortCircuit: true, source: "export const flip = (row, places, options) => options;" };
+  if (url === "test-fake:keys")
+    return { format: "module", shortCircuit: true, source: "export const is = (e, id) => id === (e.key === 'ArrowUp' ? 'library.rowUp' : 'library.rowDown');" };
   if (!url.endsWith(".svelte.ts")) return next(url, context);
   const source = stripTypeScriptTypes(await readFile(new URL(url), "utf8"), { mode: "transform" });
   const { js } = compileModule(source, { filename: url, generate: "client" });
