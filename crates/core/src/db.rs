@@ -1606,6 +1606,8 @@ pub enum Wrong {
     /// Its file can't be read, as a damaged one can't: a new library can take
     /// its place (`set_aside`).
     Library,
+    /// A folder of it is a link (`Paths::linked_folders`), so it isn't opened.
+    Linked,
     /// The disk it's on is full.
     Full,
     /// Another program is using it.
@@ -1715,8 +1717,10 @@ fn set_aside_with(
         std::fs::create_dir_all(&aside.root)?;
         std::fs::create_dir_all(&aside.local)?;
         for (from, to) in moves {
-            // Only the library's file must be there.
-            if from != paths.db() && std::fs::symlink_metadata(&from).is_err() {
+            // Not there, there's nothing to move; the library's file too, as
+            // one with a linked folder isn't opened, which makes it.
+            let gone = |e: std::io::Error| from != paths.db() || e.kind() == std::io::ErrorKind::NotFound;
+            if std::fs::symlink_metadata(&from).is_err_and(gone) {
                 continue;
             }
             if let Err(e) = rename(&from, &to) {

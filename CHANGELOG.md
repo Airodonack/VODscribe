@@ -21,6 +21,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 - Remove says what stays and goes. Of a file you added, its second button now says it deletes the transcript, as the file always stays.
 - New VODs keep their files together. Each VOD and edit added from now on has a folder of its own in VODscribe's.
 - Your library from before is kept. Older versions can't use yours properly after this one, so a copy to go back with stays until you delete it in Settings › Storage.
+- Linked library folders aren't opened. When a folder of the library's videos or clips is a link to another folder, VODscribe says so at start, and how to put it right.
 - More keys can be changed. Settings › Controls now has those that move a VOD or edit up and down the library, rename a clip, and add what's picked to an edit.
 - Fixes:
   - A VOD you add is selected. It opened, but Ctrl+click (⌘-click) on others could leave it out of what Remove takes.

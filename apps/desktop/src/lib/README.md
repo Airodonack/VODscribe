@@ -17,7 +17,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `shortMode.svelte.ts`: a short window shows the player alone.
 - `EdgeStrip.svelte`: a side column's edge, which hides and shows it.
 - `pane.ts`: whether the chapters and highlights pane is there, and open.
-- `LibraryProblem.svelte`: the recovery screen when the library won't open.
+- `LibraryProblem.svelte`: the recovery screen when the library won't open, or has a linked folder.
 - `NewerLibrary.svelte`: the screen for a library that needs a newer version, which this one doesn't open.
 - `setup.ts`: whether the library shows or setup, and what's still to come behind it.
 - `Setup.svelte`: first-run setup, which downloads the tools.

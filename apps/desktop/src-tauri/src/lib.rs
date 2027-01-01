@@ -234,8 +234,9 @@ fn emit_vod_noting(app: &AppHandle, db: &Db, id: i64, note: Option<&str>) -> Cmd
 /// deleted, if that was asked before the app restarted (erase.rs), the
 /// choices kept read, its folders made, the models an upgrade left dropped,
 /// then the library opened and its files settled. None if it won't open, or
-/// is marked for a newer version, or the folders can't be had (one is a link
-/// to a drive that's away): the window opens on a screen that says why
+/// is marked for a newer version, or a folder of its videos or clips is a
+/// link (`Paths::linked_folders`), or the app's folders can't be had (one is a
+/// link to a drive that's away): the window opens on a screen that says why
 /// (recovery.rs) instead of the app failing to start. The tests' app starts
 /// with it too (testkit.rs), on any library.
 fn open_at_start(app: &AppHandle, paths: &Paths) -> Option<Db> {
@@ -268,6 +269,15 @@ fn open_at_start(app: &AppHandle, paths: &Paths) -> Option<Db> {
     // Upgrades: drop models this version no longer uses.
     if model::is_here(&paths.models()) {
         model::remove_others(&paths.models(), &[&model::CPU_MODEL, &model::GPU_MODEL]);
+    }
+    // Before the library is opened, which may upgrade it, and before
+    // anything is moved or tidied in its folders.
+    let linked = paths.linked_folders();
+    if !linked.is_empty() {
+        let problem = recovery::Problem::linked(&linked, paths);
+        eprintln!("The library wasn't opened: {}", problem.error().unwrap_or_default());
+        app.manage(problem);
+        return None;
     }
     match open_to_run(paths) {
         Ok(db) => {

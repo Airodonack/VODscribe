@@ -754,8 +754,9 @@ export interface Fetched {
 /** Why the app isn't running on its library (recovery.rs `LibraryProblem`). */
 export interface LibraryProblem {
   error: string;
-  /** Its file can't be read; the disk is full; another program is using it; or something else, the library being well. */
-  wrong: "library" | "full" | "busy" | "other";
+  /** Its file can't be read; a folder of it is a link, so it isn't opened; the disk is full; another program is using
+   *  it; or something else, the library being well. */
+  wrong: "library" | "linked" | "full" | "busy" | "other";
 }
 
 /** A library marked for a newer version (crates/core `newer::Refused`), with the copy of it from before that version

@@ -618,6 +618,29 @@ impl Paths {
         ["clip-texts"].map(|name| self.local.join(name))
     }
 
+    /// Which of the folders the app writes and deletes the library's videos
+    /// and clips in are links to a folder elsewhere, those all VODs and edits
+    /// share (`shared`) and any of a home of their own (`homes::Folders::links`):
+    /// a junction on Windows too, which `symlink_metadata` reports as a link,
+    /// and one that leads nowhere (its disk away). Through one, what's
+    /// written or deleted by a name the library builds would be in that
+    /// folder. Only these folders themselves: the library's own folder may be
+    /// reached through a link (a home folder moved and linked back). None in a
+    /// folder that is itself listed.
+    pub fn linked_folders(&self) -> Vec<PathBuf> {
+        let shared = self.shared();
+        let mut linked: Vec<PathBuf> = Vec::new();
+        for dir in [shared.media(), shared.received(), shared.clips()] {
+            if !linked.iter().any(|l| dir.starts_with(l)) && homes::is_link(&dir) {
+                linked.push(dir);
+            }
+        }
+        let mut in_homes = self.folders().links().to_vec();
+        in_homes.sort();
+        linked.extend(in_homes);
+        linked
+    }
+
     /// The layout of this library set aside as `name` (`db::set_aside`): a
     /// folder of that name in each of its folders, laid out as a library.
     pub fn aside(&self, name: &str) -> Paths {

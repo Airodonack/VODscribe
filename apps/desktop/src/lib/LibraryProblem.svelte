@@ -6,8 +6,15 @@
   Windows those are in two folders, the file in the roaming one and its
   videos and clips in the local one, so the page names both. If another app
   has one of its files open, nothing moves and the error says which, under
-  the buttons. When the library's file isn't what's wrong (`wrong`: the disk
-  is full, say), there's only trying again.
+  the buttons. A library isn't opened either when a folder of its videos or
+  clips is a link to another folder (`linked`): then the page says how to put
+  a real one in its place, and a new library isn't the first thing offered.
+  The link is to be deleted in the file manager: typed as a command, with a
+  slash after its name, that can empty the folder it leads to instead.
+  To keep a folder on another disk it says to ask: what works there differs by
+  system, and a library on a disk that's away can stop VODscribe starting.
+  When neither the library's file nor its folders are what's wrong (`wrong`:
+  the disk is full, say), there's only trying again.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -32,6 +39,11 @@
       lead: "VODscribe can't read the file that holds your VODs, transcripts, clips and edits.",
       retry: "If something else had the file open, or the drive it's on was away, it may open now.",
     },
+    linked: {
+      title: "Your library couldn't be opened",
+      lead: "A folder in it is a link. VODscribe adds and deletes files in its library's folders, so it doesn't follow links to other folders.",
+      retry: "",
+    },
     full: {
       title: "Your disk is full",
       lead: "VODscribe needs some room on it to open your library.",
@@ -49,7 +61,8 @@
     },
   };
   let says = $derived(SAYS[wrong]);
-  let aside = $derived(wrong === "library");
+  let linked = $derived(wrong === "linked");
+  let aside = $derived(wrong === "library" || linked);
 
   let busy = $state(false);
   let failed = $state<string | null>(null);
@@ -95,13 +108,39 @@
 
   <div class="choices">
     <div class="choice">
-      <button class:primary={!aside} onclick={() => tried(relaunch())} disabled={busy}>Try again</button>
-      <p class="muted">{says.retry}</p>
+      <button class:primary={wrong !== "library"} onclick={() => tried(relaunch())} disabled={busy}>Try again</button>
+      {#if linked}
+        <div class="muted">
+          <p>
+            <b>If you made the link:</b> take any files of your own out of the folder it leads to. VODscribe names its
+            own by number, such as <code>12.mp4</code>, and its folders too, but for <code>received</code>,
+            <code>given</code>, <code>arriving</code> and <code>incoming</code>, and all those in <code>sources</code>
+            and <code>edits</code>. Then delete the link, in your file manager, and move that folder into its place,
+            under the same name.
+          </p>
+          <p>
+            <b>If you didn't:</b> delete only the link, in your file manager. The files in the folder it leads to stay where
+            they are, and VODscribe opens without them.
+          </p>
+          <p>
+            <b>If you want the folder on another disk, or you aren't sure:</b> change nothing, close VODscribe and ask for
+            help.
+          </p>
+        </div>
+      {:else}
+        <p class="muted">{says.retry}</p>
+      {/if}
     </div>
     {#if aside}
       <div class="choice">
-        <button class="primary" onclick={startNew} disabled={busy}>Start a new library</button>
-        {#if os === "windows"}
+        <button class:primary={!linked} onclick={startNew} disabled={busy}>Start a new library</button>
+        {#if linked}
+          <p class="muted">
+            Starts empty. The old library moves to
+            {#if os === "windows"}folders{:else}a folder{/if} named <code>library-broken-</code> with the date, the link with
+            it. The files in the folder the link leads to stay where they are.
+          </p>
+        {:else if os === "windows"}
           <p class="muted">
             Starts empty. The old library moves to folders named <code>library-broken-</code> with the date, so it can
             be recovered or sent with a bug report: its file to the one in <code>AppData\Roaming</code>, its videos and
@@ -122,8 +161,9 @@
   {/if}
 
   <div class="links">
-    <button class="link" onclick={() => tried(api.showLibrary())}>Show the file</button>
-    <button class="link" onclick={() => tried(openUrl(SUPPORT))}>Report the problem</button>
+    <button class="link" onclick={() => tried(api.showLibrary())}>{linked ? "Show the folder" : "Show the file"}</button
+    >
+    <button class="link" onclick={() => tried(openUrl(SUPPORT))}>{linked ? "Get help" : "Report the problem"}</button>
   </div>
 </div>
 

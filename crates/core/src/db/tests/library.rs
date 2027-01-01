@@ -110,6 +110,19 @@ fn a_librarys_file_is_the_last_of_it_set_aside() {
     assert!(aside.db().is_file() && aside.clip_make(1, 1, "mp4").is_file() && !paths.db().exists());
 }
 
+/// A library whose file was never made (one of its folders a link, so it
+/// wasn't opened) is set aside with the folders it has.
+#[test]
+fn a_library_without_its_file_is_set_aside_with_its_folders() {
+    let dir = crate::TempDir::new("set-aside-no-file");
+    let paths = crate::Paths::new(dir.join("data"));
+    std::fs::create_dir_all(paths.shared().clips()).unwrap();
+    std::fs::write(paths.clip_file(1, "mp4"), b"clip").unwrap();
+    let aside = crate::Paths::new(set_aside(&paths).unwrap());
+    assert_eq!(std::fs::read(aside.clip_file(1, "mp4")).unwrap(), b"clip");
+    assert!(!paths.shared().clips().exists());
+}
+
 /// A move that fails and then can't all go back says what's left in the
 /// set-aside folder, instead of asking to try again.
 #[test]

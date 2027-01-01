@@ -93,3 +93,33 @@ for (const [wrong, error, says] of /** @type {const} */ ([
     assert.doesNotMatch(text, /Start a new library|can't read the file/);
   });
 }
+
+for (const os of ["windows", "mac", "linux"]) {
+  test(`on ${os} a library with a linked folder says how to put it right`, async () => {
+    const text = await said(os, "/data/clips is a link to /big/clips", "linked");
+    assert.match(text, /\/data\/clips is a link to \/big\/clips/);
+    // Someone's own files out first, whoever made the link, and help where neither fits.
+    assert.match(
+      text,
+      /If you made the link: take any files of your own out .* by number, such as 12\.mp4, .* Then delete the link, in your file manager, and move/,
+    );
+    assert.match(text, /If you didn't: delete only the link, in your file manager\./);
+    // Its own folders that aren't numbers, "incoming" from 0.7.2 and 0.7.3 too: a VOD may play from there.
+    assert.match(
+      text,
+      /its folders too, but for received, given, arriving and incoming, and all those in sources and edits\./,
+    );
+    // Never just "delete the link": a command can empty the folder it leads to.
+    assert.doesNotMatch(text, /delete (only )?the link(?!, in your file manager)/i);
+    assert.match(text, /on another disk, or you aren't sure: change nothing, close VODscribe and ask for help\./);
+    assert.match(text, /Get help/);
+    assert.match(text, /Show the folder/);
+    const aside = os === "windows" ? "folders named" : "a folder named";
+    assert.ok(
+      text.includes(`The old library moves to ${aside} library-broken- with the date, the link with it.`),
+      text,
+    );
+    // It can be read, so nothing says otherwise, nor that its videos move.
+    assert.doesNotMatch(text, /can't read the file|its videos and clips/);
+  });
+}

@@ -1176,35 +1176,165 @@ fn a_link_where_files_are_received_leaves_the_users_file_alone() {
     assert!(theirs.is_file(), "the add moved the user's file");
 }
 
-/// The folder files are received into, or the one they're kept in, a link
-/// to a folder of the user's: the start takes none of that folder's videos
-/// and deletes none of its files (receive.rs `tidy`, which removes "what a
-/// crash or a quit left being received", and `take_up`; `own_folder`: "a
-/// link is left alone").
+/// The folder files are received into a link to a folder of the user's: the
+/// start takes none of that folder's videos and deletes none of its files
+/// (receive.rs `tidy`, which removes "what a crash or a quit left being
+/// received", and `take_up`; `own_folder`: "a link is left alone").
 #[cfg(unix)]
 #[test]
-fn a_linked_folder_where_files_are_received_or_kept_leaves_the_users_files_alone() {
-    for linked in ["incoming", "received"] {
-        let outside = vodscribe_core::testkit::TempDir::new("outside");
-        let videos = outside.join("Videos");
-        let theirs = [videos.join("a.mp4"), videos.join("b.mp4"), videos.join("notes.txt"), videos.join("c.mp4.part")];
-        video(&theirs[0]);
-        video(&theirs[1]);
-        write(&[&theirs[2], &theirs[3]]);
-        std::fs::create_dir_all(videos.join(".dragndrop-1a2b")).unwrap();
-        let app = TestApp::new();
-        let folder = app.quit();
-        let paths = folder.paths();
-        let at = if linked == "incoming" { paths.received_incoming() } else { paths.shared().received() };
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        let _ = std::fs::remove_dir_all(&at);
-        std::os::unix::fs::symlink(&videos, &at).unwrap();
-        let app = TestApp::on(folder);
-        let gone: Vec<_> = theirs.iter().filter(|f| !f.is_file()).collect();
-        assert!(gone.is_empty(), "{linked} a link: the user's {gone:?} went; VODs play {:?}", vods_files(&app));
-        assert!(videos.join(".dragndrop-1a2b").is_dir(), "{linked} a link: the user's folder went");
-        assert_eq!(vods_files(&app), Vec::<String>::new(), "{linked} a link: a VOD took the user's file");
+fn a_linked_folder_where_files_are_received_leaves_the_users_files_alone() {
+    let outside = vodscribe_core::testkit::TempDir::new("outside");
+    let videos = outside.join("Videos");
+    let theirs = users_files(&videos);
+    let app = TestApp::new();
+    let folder = app.quit();
+    let at = folder.paths().received_incoming();
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&at);
+    std::os::unix::fs::symlink(&videos, &at).unwrap();
+    let app = TestApp::on(folder);
+    let gone = gone_from(&videos, &theirs);
+    assert!(gone.is_empty(), "the user's {gone:?} went; VODs play {:?}", vods_files(&app));
+    assert_eq!(vods_files(&app), Vec::<String>::new(), "a VOD took the user's file");
+}
+
+/// Files of the user's in their folder `videos`, each one a tidy might take
+/// for the app's own: returns them, as named in it.
+#[cfg(unix)]
+fn users_files(videos: &Path) -> Vec<PathBuf> {
+    let films = ["a.mp4", "Talk [2901646294].mp4", "arriving/b.mp4"].map(PathBuf::from);
+    let others = ["notes.txt", "c.mp4.part", ".dragndrop-1a2b/d.mp4", "arriving/e.mp4.part", "arriving/notes.txt"]
+        .map(PathBuf::from);
+    for film in &films {
+        video(&videos.join(film));
     }
+    for other in &others {
+        write(&[&videos.join(other)]);
+    }
+    films.into_iter().chain(others).collect()
+}
+
+/// Those of `files` (`users_files`) that aren't in `folder`.
+#[cfg(unix)]
+fn gone_from(folder: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
+    files.iter().filter(|f| !folder.join(f).is_file()).cloned().collect()
+}
+
+/// A library whose folder for videos, received files or clips, all VODs'
+/// folder, a VOD's or one of its own is a link to another folder isn't
+/// opened: the app starts on the recovery screen, which names the link and
+/// where it leads, and neither the library nor that folder is changed
+/// (recovery.rs's module doc: "isn't opened: the app would write and delete
+/// files in the folder it leads to"). Then each thing the screen says to do
+/// (LibraryProblem.svelte) opens it and loses no file, the link deleted as a
+/// file manager does, itself and not what it leads to:
+/// - the link deleted and that folder moved into its place: the clips and
+///   videos in it are the library's again, and even the user's own files,
+///   left in it against what the screen says, stay;
+/// - only the link deleted: that folder isn't touched.
+#[cfg(unix)]
+#[test]
+fn a_library_with_a_linked_folder_opens_once_the_link_is_dealt_with_and_loses_no_file() {
+    use tauri::Manager;
+    type Of = fn(&vodscribe_core::Paths, i64) -> PathBuf;
+    let folders: [(&str, Of); 6] = [
+        ("media", |p, _| p.shared().media()),
+        ("received", |p, _| p.shared().received()),
+        ("clips", |p, _| p.shared().clips()),
+        ("sources", |p, _| p.sources()),
+        ("a VOD's folder", |p, vod| p.vod_home(vod).clips().parent().unwrap().into()),
+        ("a VOD's clips", |p, vod| p.vod_home(vod).clips()),
+    ];
+    for (name, of) in folders {
+        for moved in [true, false] {
+            let case = format!("{name}, the folder {}", if moved { "moved back" } else { "left" });
+            let outside = vodscribe_core::testkit::TempDir::new("outside");
+            let videos = outside.join("Videos");
+            let app = TestApp::new();
+            let vod = app.add_video_file("Day 3.mp4", 60.0);
+            let clip = app.make_clip(vod.id, "0:10", "0:20");
+            let folder = app.quit();
+            // The library's own folder, as it is, moved out and linked back.
+            let at = of(&folder.paths(), vod.id);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::rename(&at, &videos).unwrap();
+            std::os::unix::fs::symlink(&videos, &at).unwrap();
+            let theirs = users_files(&videos);
+            let before = std::fs::read(folder.paths().db()).unwrap();
+
+            let app = TestApp::on(folder);
+            let problem = app.invoke("library_problem", json!({})).unwrap();
+            assert_eq!(problem["wrong"], "linked", "{case}: {problem}");
+            let error = problem["error"].as_str().unwrap();
+            for path in [&at, &videos] {
+                assert!(error.contains(&vodscribe_core::tools::shown(path)), "{case}: {error}");
+            }
+            assert!(app.handle().try_state::<crate::AppState>().is_none(), "{case}: the rest started");
+            app.invoke("show_library", json!({})).unwrap();
+            assert_eq!(app.desktop().opened(), [app.paths().local], "{case}: the library's folder shown");
+            let folder = app.quit();
+            assert_eq!(std::fs::read(folder.paths().db()).unwrap(), before, "{case}: the library changed");
+            assert_eq!(gone_from(&videos, &theirs), Vec::<PathBuf>::new(), "{case}: went while refused");
+
+            std::fs::remove_file(&at).unwrap();
+            if moved {
+                std::fs::rename(&videos, &at).unwrap();
+            }
+            let app = TestApp::on(folder);
+            let kept = if moved { &at } else { &videos };
+            assert_eq!(gone_from(kept, &theirs), Vec::<PathBuf>::new(), "{case}: went once it opened");
+            let vods: Vec<i64> = app.db().vods().unwrap().iter().map(|v| v.id).collect();
+            assert_eq!(vods, [vod.id], "{case}: a VOD took the user's file");
+            if moved {
+                let clip = app.clip(clip.id).expect("the clip");
+                assert_eq!(clip.status, ClipStatus::Ready, "{case}");
+                assert!(Path::new(&clip.file_path.unwrap()).is_file(), "{case}: the clip's file");
+            }
+        }
+    }
+}
+
+/// A library whose whole folder is a link, moved to another disk, opens
+/// (core lib.rs `Paths::linked_folders`: "the library's own folder may be
+/// reached through a link").
+#[cfg(unix)]
+#[test]
+fn a_library_moved_and_linked_whole_opens() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let folder = app.quit();
+    let disk = vodscribe_core::testkit::TempDir::new("disk");
+    let root = folder.paths().root;
+    std::fs::rename(&root, disk.join("data")).unwrap();
+    std::os::unix::fs::symlink(disk.join("data"), &root).unwrap();
+    let app = TestApp::on(folder);
+    let clip = app.clip(clip.id).expect("the clip");
+    assert_eq!(clip.status, ClipStatus::Ready);
+    assert!(Path::new(&clip.file_path.unwrap()).is_file(), "its file");
+}
+
+/// Starting a new library over one with a linked folder moves the link
+/// aside with it, not the folder it leads to, whose files stay
+/// (recovery.rs `set_library_aside`); the new library opens.
+#[cfg(unix)]
+#[test]
+fn a_new_library_over_one_with_a_linked_folder_leaves_the_users_files() {
+    let outside = vodscribe_core::testkit::TempDir::new("outside");
+    let videos = outside.join("Videos");
+    let theirs = users_files(&videos);
+    let app = TestApp::new();
+    let folder = app.quit();
+    let clips = folder.paths().shared().clips();
+    let _ = std::fs::remove_dir_all(&clips);
+    std::os::unix::fs::symlink(&videos, &clips).unwrap();
+    let app = TestApp::on(folder);
+    let aside = app.invoke("set_library_aside", json!({})).unwrap();
+    let aside = app.paths().aside(aside.as_str().unwrap());
+    assert_eq!(std::fs::read_link(aside.shared().clips()).unwrap(), videos, "the link went with its library");
+    let app = TestApp::on(app.quit());
+    assert_eq!(app.db().vods().unwrap().len(), 0);
+    assert_eq!(gone_from(&videos, &theirs), Vec::<PathBuf>::new(), "a file of the user's went");
 }
 
 /// A storyboard a quit stopped partway is made on at the next start, from

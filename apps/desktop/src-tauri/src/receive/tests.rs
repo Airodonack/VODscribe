@@ -14,7 +14,7 @@
 //! `at_start_files_a_quit_left_being_received_go`), a file received whole
 //! added at the next start (`a_file_received_whole_and_not_yet_added_is_added_at_the_next_start`),
 //! links where files are received (`a_link_where_files_are_received_leaves_the_users_file_alone`,
-//! `a_linked_folder_where_files_are_received_or_kept_leaves_the_users_files_alone`);
+//! `a_linked_folder_where_files_are_received_leaves_the_users_files_alone`);
 //! the add itself (vods/tests/adding.rs `a_file_of_the_apps_own_data_is_added_only_if_it_was_received`,
 //! `a_second_file_received_under_the_same_name_is_a_new_vod`); and a drop
 //! given nothing on Linux (testkit/tests.rs `a_drop_given_nothing_is_told_to_the_page`).

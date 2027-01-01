@@ -727,3 +727,83 @@ fn a_youtube_chat_downloads_under_a_name_a_transcriptions_end_does_not_clear() {
     }
     assert!(chat.exists(), "the chat is still downloading");
 }
+
+/// A link at `at` to folder `to`: a junction on Windows, which needs no
+/// rights a symbolic link does.
+fn link_folder(to: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    {
+        // (mklink takes a `/` in a path for a switch: each part put together again with `\`.)
+        let at: PathBuf = at.components().collect();
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// The library's folders for videos and clips that are links are known,
+/// a junction on Windows and one that leads nowhere among them; a real
+/// folder, one not made yet and one inside a linked folder aren't
+/// (`Paths::linked_folders`).
+#[test]
+fn the_librarys_folders_that_are_links_are_known() {
+    let dir = TempDir::new("linked-folders");
+    let paths = Paths::new(dir.join("data"));
+    let shared = paths.shared();
+    paths.ensure().unwrap();
+    assert_eq!(paths.linked_folders(), Vec::<PathBuf>::new(), "none made yet");
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("received")).unwrap();
+    std::fs::create_dir_all(shared.received()).unwrap();
+    std::fs::create_dir_all(shared.clips()).unwrap();
+    assert_eq!(paths.linked_folders(), Vec::<PathBuf>::new(), "real folders");
+
+    std::fs::remove_dir(shared.received()).unwrap();
+    link_folder(&elsewhere, &shared.received());
+    std::fs::remove_dir(shared.clips()).unwrap();
+    link_folder(&elsewhere, &shared.clips());
+    assert_eq!(paths.linked_folders(), [shared.received(), shared.clips()]);
+
+    std::fs::rename(shared.media(), dir.join("before")).unwrap();
+    link_folder(&elsewhere, &shared.media());
+    assert_eq!(paths.linked_folders(), [shared.media(), shared.clips()], "received is in the linked folder");
+
+    std::fs::rename(&elsewhere, dir.join("away")).unwrap();
+    assert_eq!(paths.linked_folders(), [shared.media(), shared.clips()], "leading nowhere");
+}
+
+/// So are those of the folder a VOD or an edit has of its own, that folder,
+/// a site's and the one all of them are in (`Paths::linked_folders`,
+/// `Folders::links`), wherever each leads.
+#[test]
+fn links_among_the_folders_of_vods_and_edits_are_known() {
+    let dir = TempDir::new("linked-homes");
+    let paths = Paths::new(dir.join("data"));
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("5/clips")).unwrap();
+    std::fs::create_dir_all(paths.edits().join("4/clips")).unwrap();
+    std::fs::create_dir_all(paths.sources().join("twitch.tv/v1")).unwrap();
+    assert_eq!(paths.linked_folders(), Vec::<PathBuf>::new(), "real folders");
+
+    let links = [paths.edits().join("5"), paths.sources().join("rumble"), paths.sources().join("twitch.tv/v1/media")];
+    links.iter().for_each(|link| link_folder(&elsewhere, link));
+    assert_eq!(paths.linked_folders(), links);
+
+    std::fs::rename(paths.sources(), dir.join("before")).unwrap();
+    link_folder(&dir.join("before"), &paths.sources());
+    assert_eq!(paths.linked_folders(), [links[0].clone(), paths.sources()], "the others are in the linked folder");
+}
+
+/// A library whose own folder is reached through a link has none that are
+/// links themselves (`Paths::linked_folders`: "may be reached through a
+/// link").
+#[test]
+fn a_library_reached_through_a_link_has_no_linked_folders() {
+    let dir = TempDir::new("linked-library");
+    let real = Paths::new(dir.join("real"));
+    std::fs::create_dir_all(real.shared().received()).unwrap();
+    std::fs::create_dir_all(real.edits().join("4/clips")).unwrap();
+    link_folder(&real.root, &dir.join("data"));
+    assert_eq!(Paths::new(dir.join("data")).linked_folders(), Vec::<PathBuf>::new());
+}

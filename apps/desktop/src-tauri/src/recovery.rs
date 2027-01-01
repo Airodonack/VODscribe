@@ -3,7 +3,9 @@
 //! of the app's state or background work is set up, so these commands need
 //! none of it. Trying again restarts the app (from the page); starting a new
 //! library sets the old one aside, its videos and clips with it, never
-//! deleting it.
+//! deleting it. The same for a library with a link where the app writes and
+//! deletes its videos and clips (`Paths::linked_folders`), which isn't
+//! opened: the app would write and delete files in the folder it leads to.
 //!
 //! So too for all else that keeps the app from running on its library: the
 //! disk is full, another program is using the file, a folder of the app's is
@@ -34,7 +36,7 @@ pub(crate) struct Problem {
     /// It's marked for a newer version, and wasn't opened.
     refused: Option<Refused>,
     db: PathBuf,
-    /// The library's layout, when its file is what's wrong: what's set aside.
+    /// The library's layout, when a new one can take its place: what's set aside.
     aside: Option<Paths>,
     /// The app's folders couldn't be had (`Paths::ensure`).
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -59,6 +61,22 @@ impl Problem {
         let wrong = whats_wrong(e, paths);
         let aside = (wrong == Wrong::Library).then(|| paths.clone());
         Problem { why: Some(LibraryProblem { error: format!("{e:#}"), wrong }), aside, ..Problem::none(paths.db()) }
+    }
+
+    /// The library's folders `folders` are links (`Paths::linked_folders`).
+    pub(crate) fn linked(folders: &[PathBuf], paths: &Paths) -> Problem {
+        use vodscribe_core::tools::shown;
+        let said = |at: &PathBuf| match std::fs::read_link(at) {
+            Ok(to) => format!("{} is a link to {}", shown(at), shown(to)),
+            Err(_) => format!("{} is a link", shown(at)),
+        };
+        let error = folders.iter().map(said).collect::<Vec<_>>().join("\n");
+        let why = Some(LibraryProblem { error, wrong: Wrong::Linked });
+        Problem { why, aside: Some(paths.clone()), ..Problem::none(paths.db()) }
+    }
+
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.why.as_ref().map(|why| why.error.as_str())
     }
 
     pub(crate) fn refused(refused: Refused, db: PathBuf) -> Problem {
@@ -119,9 +137,14 @@ pub(crate) fn newer_library(problem: State<'_, Problem>) -> Option<Refused> {
     problem.refused.clone()
 }
 
-/// Shows the library's file in the file manager.
+/// Shows the library's file in the file manager; for one with a linked
+/// folder, opens the library's folder, which its media and clips folders
+/// are in (a link shown selected may show its target instead).
 #[tauri::command]
 pub(crate) async fn show_library(app: AppHandle, problem: State<'_, Problem>) -> crate::CmdResult<()> {
+    if let (Some(LibraryProblem { wrong: Wrong::Linked, .. }), Some(paths)) = (&problem.why, &problem.aside) {
+        return crate::system::open(&app, &paths.local);
+    }
     let shown =
         if problem.db.is_file() { problem.db.clone() } else { problem.db.parent().unwrap_or(&problem.db).into() };
     crate::system::reveal(&app, &shown)
