@@ -927,9 +927,8 @@ mod tests {
     fn a_request_that_fails_says_why_in_plain_words() {
         let get = |url: &str| get_bytes(url, 100, &AtomicBool::new(false)).unwrap_err();
         let as_yt_dlp = |error: &str| crate::fetch::clean_error(&format!("ERROR: [site] id: {error}"));
-        // Nothing listens there any more.
-        let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        let offline = format!("{:#}", get(&format!("http://{gone}/x")));
+        // Nothing listens there, nor can another spec's host.
+        let offline = format!("{:#}", get("http://127.0.0.1:9/x"));
         assert_eq!(offline, "Couldn't connect. Check your internet connection and try again.");
         assert_eq!(offline, as_yt_dlp("[Errno 111] Connection refused"));
         let net = crate::testkit::Net::new();

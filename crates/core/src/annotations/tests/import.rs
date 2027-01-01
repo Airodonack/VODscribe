@@ -865,9 +865,8 @@ fn looking_up_says_there_not_there_or_fails() {
     let asked = asked.lock().unwrap().clone();
     assert!(asked.iter().all(|l| l.starts_with("HEAD ")), "only asked, never fetched: {asked:?}");
     assert_eq!(asked[2], "HEAD /annotations/twitch/v1.json HTTP/1.1");
-    // Nothing listening: a failure, which tells nothing.
-    let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    assert!(look_up_at(&format!("http://{gone}"), "youtube", "there").is_err());
+    // Nothing listening, nor can another spec's host: a failure, which tells nothing.
+    assert!(look_up_at("http://127.0.0.1:9", "youtube", "there").is_err());
 }
 
 #[test]

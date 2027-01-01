@@ -373,9 +373,9 @@ fn offline_is_an_error_that_changes_nothing() {
     let lib = Library::new();
     lib.ask(true);
     let there = lib.add("there", None);
-    let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let (checked, changed) = lib.check(&format!("http://{gone}"));
-    assert!(checked.is_err());
+    // Nothing listens there, nor can another spec's host: one let go could be given to it before it's asked.
+    let (checked, changed) = lib.check("http://127.0.0.1:9");
+    assert!(checked.is_err(), "{checked:?}");
     assert!(changed.is_empty());
     assert_eq!(lib.db.lock().unwrap().vod(there).unwrap().unwrap().annotations, Availability::Unknown);
 }
