@@ -57,7 +57,7 @@ pub(crate) struct MediaServer {
 
 impl MediaServer {
     /// `find` gives the file asked for, if there is one.
-    pub(crate) fn start(find: impl Fn(Served) -> Option<String> + Send + Sync + 'static) -> Result<Self> {
+    pub(crate) fn start(find: impl Fn(Served) -> Option<PathBuf> + Send + Sync + 'static) -> Result<Self> {
         let find = Arc::new(find);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("start the media server")?;
         let port = listener.local_addr().context("media server address")?.port();
@@ -105,6 +105,21 @@ pub(crate) fn footage_url(state: &AppState, name: &str) -> PathBuf {
 /// from a site without an embed.
 pub(crate) fn playable_file(db: &Db, id: i64) -> Option<String> {
     db.playable_path(id).ok().flatten()
+}
+
+/// The file served for VOD `id` (`playable_file`). One of the user's own may
+/// be a link by now, left where the file was as it moved to another disk: it's
+/// served from where that leads, as ffmpeg reads it, if that's a video or
+/// audio file too. A link in the app's own folders isn't followed
+/// (`open_regular`).
+pub(crate) fn served_file(app: &AppHandle, id: i64) -> Option<PathBuf> {
+    let state = app.state::<AppState>();
+    let file = PathBuf::from(playable_file(&state.db.lock().unwrap(), id)?);
+    let own = [&state.paths.root, &state.paths.local].into_iter().any(|dir| file.starts_with(dir));
+    if own || !file.is_symlink() {
+        return Some(file);
+    }
+    std::fs::canonicalize(&file).ok().filter(|to| local::is_media(to))
 }
 
 /// How long the levels read from a file stand though it has changed since:
@@ -273,7 +288,7 @@ pub(crate) async fn frame_rate(state: State<'_, AppState>, id: i64) -> CmdResult
     Ok(fps)
 }
 
-type Find = dyn Fn(Served) -> Option<String> + Send + Sync;
+type Find = dyn Fn(Served) -> Option<PathBuf> + Send + Sync;
 
 /// The start of a VOD's URL path, and of a footage section's.
 type Prefixes = (String, String);
@@ -290,7 +305,7 @@ fn respond(find: &Find, request: &Request, host: &str, (vods, footage): &Prefixe
         _ => return Err(404),
     };
     let source = find(asked).ok_or(404u16)?;
-    let mut file = open_regular(Path::new(&source)).ok_or(404u16)?;
+    let mut file = open_regular(&source).ok_or(404u16)?;
     let size = file.metadata().map_err(|_| 500u16)?.len();
 
     let range = request.header("Range");
@@ -303,7 +318,7 @@ fn respond(find: &Find, request: &Request, host: &str, (vods, footage): &Prefixe
     file.seek(SeekFrom::Start(start)).map_err(|_| 500u16)?;
     let status = if range.is_some() { 206 } else { 200 };
     let mut response = Response::reader(status, Box::new(file.take(len)), len)
-        .header("Content-Type", content_type(Path::new(&source)))
+        .header("Content-Type", content_type(&source))
         .header("Accept-Ranges", "bytes")
         .header("Cache-Control", "no-store");
     if range.is_some() {

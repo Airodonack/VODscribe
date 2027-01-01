@@ -417,8 +417,8 @@ fn manage_library(app: &AppHandle, paths: Paths, db: Db) -> anyhow::Result<std::
     let worker = Worker::start(app.clone(), paths.clone())?;
     let handle = app.clone();
     let media = media::MediaServer::start(move |asked| match asked {
-        media::Served::Vod(id) => media::playable_file(&handle.state::<AppState>().db.lock().unwrap(), id),
-        media::Served::Footage(name) => crate::footage::section_file(&handle, &name).map(|p| p.display().to_string()),
+        media::Served::Vod(id) => media::served_file(&handle, id),
+        media::Served::Footage(name) => crate::footage::section_file(&handle, &name),
     })?;
     let (chat, chat_rx) = chats::ChatQueue::new();
     app.manage(AppState {

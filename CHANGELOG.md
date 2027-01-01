@@ -35,6 +35,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Dropped stretches stay with their VOD. Several dropped on the clip bar could go to another VOD you opened right after.
   - Edits open when you switch fast. Back at one still opening, its player could stay shut and say it was closed.
   - An edit opens during a search. The window stood still until a long one was done.
+  - Videos moved behind a link play. With a file moved to another disk and a link left in its place, a VOD was there and never played.
   - Renamed clips keep their names. Dragged out or shown in its folder, one still went by its VOD's date, title and range.
   - Renaming a clip keeps your place. After Enter or Escape, the keyboard's focus was on nothing.
   - Pasting a dragged-out clip can be undone. It went on the clip bar, but was said to be there already.

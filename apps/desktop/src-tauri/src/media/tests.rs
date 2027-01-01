@@ -69,7 +69,7 @@ struct Hosted {
 fn hosted(name: &str, data: &[u8]) -> Hosted {
     let path = std::env::temp_dir().join(format!("vodscribe-media-{name}-{}.mp4", std::process::id()));
     std::fs::write(&path, data).unwrap();
-    let file = path.to_string_lossy().into_owned();
+    let file = path.clone();
     let media = MediaServer::start(move |asked| (asked == super::Served::Vod(7)).then(|| file.clone())).unwrap();
     let ok = format!("/{}/7", media.token);
     Hosted { media, path, ok }
@@ -279,8 +279,7 @@ fn a_file_goes_out_with_the_type_its_extension_says() {
     let served = |name: &str| {
         let path = dir.join(name);
         std::fs::write(&path, b"x").unwrap();
-        let file = path.to_string_lossy().into_owned();
-        let media = MediaServer::start(move |_| Some(file.clone())).unwrap();
+        let media = MediaServer::start(move |_| Some(path.clone())).unwrap();
         head_of(&media.origin, &format!("/{}/7", media.token))
     };
     assert!(served("a.mp4").contains("Content-Type: video/mp4"));
@@ -334,8 +333,7 @@ fn a_file_renamed_between_two_requests_is_found_where_it_went() {
     std::fs::write(&part, b"0123456789").unwrap();
     let (p, d) = (part.clone(), done.clone());
     let media = MediaServer::start(move |asked| {
-        (asked == super::Served::Footage("7-0-4000".into()))
-            .then(|| if p.is_file() { &p } else { &d }.display().to_string())
+        (asked == super::Served::Footage("7-0-4000".into())).then(|| if p.is_file() { &p } else { &d }.clone())
     })
     .unwrap();
     let url = format!("/{}/footage/7-0-4000", media.footage_token);
@@ -354,7 +352,7 @@ fn a_file_renamed_between_two_requests_is_found_where_it_went() {
 fn each_token_opens_only_its_own() {
     let path = std::env::temp_dir().join(format!("vodscribe-media-tokens-{}.mkv", std::process::id()));
     std::fs::write(&path, b"x").unwrap();
-    let file = path.to_string_lossy().into_owned();
+    let file = path.clone();
     let media = MediaServer::start(move |_| Some(file.clone())).unwrap();
     let (vod, section) = (format!("/{}/7", media.token), format!("/{}/footage/7-0-9", media.footage_token));
     assert!(get(&media.origin, &vod, None, None).0.contains("200"));
@@ -372,7 +370,7 @@ fn each_token_opens_only_its_own() {
 fn a_footage_section_is_named_by_digits_and_dashes_alone() {
     let path = std::env::temp_dir().join(format!("vodscribe-media-names-{}.mkv", std::process::id()));
     std::fs::write(&path, b"x").unwrap();
-    let file = path.to_string_lossy().into_owned();
+    let file = path.clone();
     let media = MediaServer::start(move |_| Some(file.clone())).unwrap();
     let at = |name: &str| get(&media.origin, &format!("/{}/footage/{name}", media.footage_token), None, None).0;
     assert!(at("7-0-9").contains("200"));
@@ -414,8 +412,7 @@ fn ffmpeg_reads_footage_through_it() {
     assert!(made.success());
     let (p, d) = (part.clone(), done.clone());
     let media = MediaServer::start(move |asked| {
-        (asked == super::Served::Footage("7-0-4000".into()))
-            .then(|| if p.is_file() { &p } else { &d }.display().to_string())
+        (asked == super::Served::Footage("7-0-4000".into())).then(|| if p.is_file() { &p } else { &d }.clone())
     })
     .unwrap();
     let url = footage_of(&media, "7-0-4000");
@@ -467,7 +464,7 @@ fn answers_a_burst_of_connections_while_others_stay_open() {
 #[test]
 #[ignore = "manual: serves a file for trying a real player"]
 fn serve_a_file_for_manual_testing() {
-    let file = std::env::var("VODSCRIBE_MEDIA_FILE").expect("set VODSCRIBE_MEDIA_FILE");
+    let file = PathBuf::from(std::env::var_os("VODSCRIBE_MEDIA_FILE").expect("set VODSCRIBE_MEDIA_FILE"));
     let media = MediaServer::start(move |asked| (asked == super::Served::Vod(1)).then(|| file.clone())).unwrap();
     println!("MEDIA_URL {}/{}/1", media.origin, media.token);
     std::thread::sleep(std::time::Duration::from_secs(300));
@@ -842,6 +839,48 @@ fn a_file_that_cannot_be_read_has_no_frame_rate() {
     let vod = app.add_video_file("Day 1.mp4", 60.0);
     std::fs::write(vod.source_path.clone().unwrap(), b"not a video at all").unwrap();
     assert_eq!(app.invoke("frame_rate", json!({ "id": vod.id })).unwrap(), serde_json::Value::Null);
+}
+
+/// A VOD's file moved to another disk with a link left where it was plays on,
+/// as ffmpeg and the system's file manager follow the link (media.rs
+/// `served_file`: "One of the user's own may be a link by now ... it's served
+/// from where that leads"); a link to what's no video isn't served.
+#[cfg(unix)]
+#[test]
+fn a_vods_file_replaced_by_a_link_to_it_still_plays() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("day3.mkv", 20.0);
+    let file = PathBuf::from(vod.source_path.as_deref().unwrap());
+    let bytes = std::fs::read(&file).unwrap();
+    let elsewhere = file.with_file_name("moved").join("day3.mkv");
+    std::fs::create_dir(elsewhere.parent().unwrap()).unwrap();
+    std::fs::rename(&file, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+    let (origin, path) = split(&url_of(&app, vod.id));
+    let (status, body) = get(&origin, &path, None, None);
+    assert!(status.contains("200"), "{status}");
+    assert_eq!(body, bytes);
+    let secret = elsewhere.with_file_name("secret");
+    std::fs::rename(&elsewhere, &secret).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&secret, &file).unwrap();
+    assert!(get(&origin, &path, None, None).0.contains("404"), "a link to what's no video");
+}
+
+/// A file whose path isn't UTF-8, as a folder's on Linux may not be, is
+/// served as any other is.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_in_a_folder_whose_name_is_no_text_is_served() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = vodscribe_core::testkit::TempDir::new("media-not-text");
+    let folder = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("7-0-4000.mkv");
+    std::fs::write(&file, b"0123456789").unwrap();
+    let media = MediaServer::start(move |_| Some(file.clone())).unwrap();
+    let url = format!("/{}/footage/7-0-4000", media.footage_token);
+    assert_eq!(get(&media.origin, &url, None, None).1, b"0123456789");
 }
 
 /// A section of footage is read through the server by the link the app
