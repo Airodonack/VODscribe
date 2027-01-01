@@ -20,7 +20,7 @@ fn server(
 ) -> std::net::SocketAddr {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let addr = listener.local_addr().unwrap();
-    std::thread::spawn(move || serve(listener, name, max_active, max_body, Arc::new(answer)));
+    std::thread::spawn(move || serve(listener, name, max_active, max_body, None, Arc::new(answer)));
     addr
 }
 
@@ -178,4 +178,91 @@ fn a_request_head_up_to_its_most_is_read_whole() {
     let padding = "a".repeat(60 * 1024);
     let text = answer_to(&ask(addr, &format!("GET / HTTP/1.1\r\nX-Padding: {padding}\r\nHost: localhost\r\n\r\n")));
     assert!(text.ends_with("\r\n\r\nlocalhost"), "{}", &text[..text.len().min(200)]);
+}
+
+/// A server of one connection at a time, its limits those of `limits`, that
+/// answers with `size` bytes; its address.
+fn limited(name: &'static str, limits: Limits, size: usize) -> std::net::SocketAddr {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let answer = move |_: &Request| Response::bytes(200, vec![b'x'; size]);
+    std::thread::spawn(move || serve_each(listener.incoming(), name, 1, limits, Arc::new(answer)));
+    addr
+}
+
+/// Whether the server at `addr`, busy with the one connection it takes,
+/// takes another within ten seconds.
+fn freed(addr: std::net::SocketAddr) -> bool {
+    let over = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < over {
+        let text = answer_to(&ask(addr, &format!("GET / HTTP/1.1\r\nHost: {addr}\r\n\r\n")));
+        if text.starts_with("HTTP/1.1 200") {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// A program that sends its request a byte at a time holds a connection no
+/// longer than one that sends nothing (loopback.rs `serve`: "its head is
+/// waited for only so long ... Another program could otherwise hold every
+/// connection there is, by a byte now and then or by never reading").
+#[test]
+fn a_request_sent_a_byte_at_a_time_is_given_up_on() {
+    let limits = Limits { max_body: 0, head_within: Duration::from_millis(500), taken_within: None };
+    let addr = limited("lb-drip", limits, 0);
+    let mut dripping = TcpStream::connect(addr).unwrap();
+    // (Till the server lets go of it: a write to it fails then.)
+    let drip = std::thread::spawn(move || {
+        while dripping.write_all(b"G").is_ok() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(freed(addr), "the connection was held by a byte now and then");
+    drip.join().unwrap();
+}
+
+/// A program that asks for an answer and never reads it is given up on, where
+/// the server has a limit for that (loopback.rs `serve`: "an answer not taken
+/// within `taken_within`, if there is such a limit, is given up on").
+#[test]
+fn an_answer_never_read_is_given_up_on() {
+    let limits =
+        Limits { max_body: 0, head_within: Duration::from_secs(10), taken_within: Some(Duration::from_millis(500)) };
+    // More than the system keeps for a connection nobody reads.
+    let addr = limited("lb-unread", limits, 64 << 20);
+    let unread = ask(addr, &format!("GET / HTTP/1.1\r\nHost: {addr}\r\n\r\n"));
+    std::thread::sleep(Duration::from_millis(100));
+    let over = Instant::now() + Duration::from_secs(10);
+    let busy = || {
+        let text = answer_to(&ask(addr, &format!("HEAD / HTTP/1.1\r\nHost: {addr}\r\n\r\n")));
+        !text.starts_with("HTTP/1.1 200")
+    };
+    assert!(busy(), "it was all taken unread");
+    while busy() {
+        assert!(Instant::now() < over, "the connection was held by an answer nobody reads");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(unread);
+}
+
+/// With no connection to be had (no file handle left) the server waits
+/// between its tries (loopback.rs `serve_each`: "a whole processor's work
+/// otherwise"), and takes the next that comes.
+#[test]
+fn a_connection_that_cant_be_taken_is_waited_on() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let failing = (0..5).map(|_| Err(std::io::Error::other("no file handle left")));
+    let limits = Limits { max_body: 0, head_within: HEAD_WITHIN, taken_within: None };
+    let from = Instant::now();
+    std::thread::spawn(move || {
+        let incoming = failing.chain(std::iter::once_with(move || listener.accept().map(|(stream, _)| stream)));
+        serve_each(incoming, "lb-failing", 1, limits, Arc::new(|_: &Request| Response::empty(200)));
+    });
+    let text = answer_to(&ask(addr, &format!("GET / HTTP/1.1\r\nHost: {addr}\r\n\r\n")));
+    assert!(text.starts_with("HTTP/1.1 200"), "{text:?}");
+    assert!(from.elapsed() >= 5 * FAILED_WAIT, "tried again at once, {:?}", from.elapsed());
 }

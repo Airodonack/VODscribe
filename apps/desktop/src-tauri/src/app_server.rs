@@ -20,6 +20,7 @@
 
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use tauri::{AppHandle, Manager, Runtime};
@@ -58,9 +59,13 @@ type Find = dyn Fn(&str) -> Option<Page> + Send + Sync;
 /// app start by connecting.
 const MAX_ACTIVE: usize = 64;
 
+/// How long the web view may take to read an answer, a file of a few MB at
+/// most: far longer than it ever does, also on a computer busy starting.
+const TAKEN_WITHIN: Duration = Duration::from_secs(60);
+
 fn serve(listener: TcpListener, host: String, find: Arc<Find>) {
     let answer = Arc::new(move |request: &Request| answer(request, &host, &*find));
-    loopback::serve(listener, "app-server", MAX_ACTIVE, 0, answer);
+    loopback::serve(listener, "app-server", MAX_ACTIVE, 0, Some(TAKEN_WITHIN), answer);
 }
 
 fn answer(request: &Request, host: &str, find: &Find) -> Response {

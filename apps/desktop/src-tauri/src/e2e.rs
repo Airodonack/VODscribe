@@ -82,7 +82,9 @@ pub(crate) fn start(app: &AppHandle) {
         };
         Response::bytes(status, body.into_bytes()).header("Content-Type", "application/json")
     };
-    std::thread::spawn(move || loopback::serve(listener, "e2e", usize::MAX, loopback::MAX_BODY, Arc::new(answer)));
+    std::thread::spawn(move || {
+        loopback::serve(listener, "e2e", usize::MAX, loopback::MAX_BODY, None, Arc::new(answer))
+    });
 }
 
 /// How many video decoders the player has started since the app did: that

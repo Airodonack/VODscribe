@@ -76,7 +76,8 @@ impl MediaServer {
             move |request: &Request| respond(&*find, request, &host, &prefixes).unwrap_or_else(Response::empty);
         std::thread::Builder::new()
             .name("media".into())
-            .spawn(move || loopback::serve(listener, "media", MAX_ACTIVE, 0, Arc::new(answer)))?;
+            // (A paused player may leave its answer unread for as long as it likes.)
+            .spawn(move || loopback::serve(listener, "media", MAX_ACTIVE, 0, None, Arc::new(answer)))?;
         Ok(Self { origin, token, footage_token })
     }
 }

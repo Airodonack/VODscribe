@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
@@ -118,7 +118,10 @@ pub(crate) type Answer = dyn Fn(&Request) -> Response + Send + Sync;
 /// per connection, with `answer`; past `max_active` connections at once, with
 /// 503. Always sends the body's length (players need it to seek and to show a
 /// timeline) and closes the connection after. A request's body may be at most
-/// `max_body` bytes (else 413).
+/// `max_body` bytes (else 413), and its head is waited for only so long
+/// (`HEAD_WITHIN`); an answer not taken within `taken_within`, if there is
+/// such a limit, is given up on. Another program could otherwise hold every
+/// connection there is, by a byte now and then or by never reading.
 ///
 /// This was tiny_http, and the page then sometimes stayed empty for two
 /// minutes at start (WebKitGTK and macOS's WebKit, mostly in the tests): its
@@ -128,10 +131,42 @@ pub(crate) type Answer = dyn Fn(&Request) -> Response + Send + Sync;
 /// view drops it, about two minutes later. The start's burst of script
 /// preloads hit that, one preload never got its answer, and the page waited
 /// on it. (tiny_http also drops a `Connection: close` set on a response.)
-pub(crate) fn serve(listener: TcpListener, name: &str, max_active: usize, max_body: u64, answer: Arc<Answer>) {
+pub(crate) fn serve(
+    listener: TcpListener,
+    name: &str,
+    max_active: usize,
+    max_body: u64,
+    taken_within: Option<Duration>,
+    answer: Arc<Answer>,
+) {
+    let limits = Limits { max_body, head_within: HEAD_WITHIN, taken_within };
+    serve_each(listener.incoming(), name, max_active, limits, answer);
+}
+
+/// What one connection may take.
+#[derive(Clone, Copy)]
+struct Limits {
+    max_body: u64,
+    head_within: Duration,
+    taken_within: Option<Duration>,
+}
+
+/// `serve`, for each of the connections `incoming`.
+fn serve_each(
+    incoming: impl Iterator<Item = std::io::Result<TcpStream>>,
+    name: &str,
+    max_active: usize,
+    limits: Limits,
+    answer: Arc<Answer>,
+) {
     let active = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
+    for stream in incoming {
+        let Ok(stream) = stream else {
+            // With no file handle left it fails at once, again and again,
+            // till one is closed: a whole processor's work otherwise.
+            std::thread::sleep(FAILED_WAIT);
+            continue;
+        };
         // Refused here, without a thread or a wait for its request: another
         // program on the computer opening connections by the thousand would
         // otherwise get a thread in the app for each.
@@ -143,7 +178,7 @@ pub(crate) fn serve(listener: TcpListener, name: &str, max_active: usize, max_bo
         active.fetch_add(1, Ordering::SeqCst);
         let (answer, done) = (answer.clone(), active.clone());
         let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
-            let _ = handle(stream, max_body, &*answer);
+            let _ = handle(stream, limits, &*answer);
             done.fetch_sub(1, Ordering::SeqCst);
         });
         if spawned.is_err() {
@@ -165,11 +200,56 @@ const MAX_HEAD: u64 = 64 * 1024;
 #[cfg_attr(not(feature = "e2e"), allow(dead_code))]
 pub(crate) const MAX_BODY: u64 = 16 * 1024 * 1024;
 
+/// How long a request's head is waited for, all of it. (It was so long for
+/// each read: one byte every few seconds held a thread for days.)
+const HEAD_WITHIN: Duration = Duration::from_secs(10);
+/// The wait after a connection that couldn't be taken.
+const FAILED_WAIT: Duration = Duration::from_millis(50);
+
+/// `stream`, read and written till `by` at most, if it's set: each read and
+/// write waits only for the time left.
+struct Timed<'a> {
+    stream: &'a TcpStream,
+    by: Option<Instant>,
+}
+
+impl Timed<'_> {
+    /// The time left, None if there's no limit; an error once it's up.
+    fn left(&self) -> std::io::Result<Option<Duration>> {
+        let Some(by) = self.by else { return Ok(None) };
+        match by.saturating_duration_since(Instant::now()) {
+            Duration::ZERO => Err(ErrorKind::TimedOut.into()),
+            left => Ok(Some(left)),
+        }
+    }
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(left) = self.left()? {
+            self.stream.set_read_timeout(Some(left))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Timed<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(left) = self.left()? {
+            self.stream.set_write_timeout(Some(left))?;
+        }
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 /// Reads one request from `stream`, answers it and closes the connection.
-fn handle(mut stream: TcpStream, max_body: u64, answer: &Answer) -> std::io::Result<()> {
-    // A connection that never sends its request doesn't hold a thread for long.
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut reader = BufReader::new(&stream);
+fn handle(stream: TcpStream, limits: Limits, answer: &Answer) -> std::io::Result<()> {
+    let within = |time: Duration| Some(Instant::now() + time);
+    let mut reader = BufReader::new(Timed { stream: &stream, by: within(limits.head_within) });
     let mut head = (&mut reader).take(MAX_HEAD);
     let mut first = String::new();
     head.read_line(&mut first)?;
@@ -187,16 +267,18 @@ fn handle(mut stream: TcpStream, max_body: u64, answer: &Answer) -> std::io::Res
     }
     let mut request = Request { method, url, headers, body: Vec::new() };
     let len = request.header("Content-Length").and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
-    if len > max_body {
-        return write(&mut stream, &request, Response::empty(413));
-    }
-    (&mut reader).take(len).read_to_end(&mut request.body)?;
-    drop(reader);
-    let response = answer(&request);
-    write(&mut stream, &request, response)
+    let response = if len > limits.max_body {
+        Response::empty(413)
+    } else {
+        // (The body, only ever the tests' hook's, has as long again.)
+        reader.get_mut().by = within(limits.head_within);
+        (&mut reader).take(len).read_to_end(&mut request.body)?;
+        answer(&request)
+    };
+    write(&mut Timed { stream: &stream, by: limits.taken_within.and_then(within) }, &request, response)
 }
 
-fn write(stream: &mut TcpStream, request: &Request, mut response: Response) -> std::io::Result<()> {
+fn write(stream: &mut impl Write, request: &Request, mut response: Response) -> std::io::Result<()> {
     let mut head = format!("HTTP/1.1 {} {}\r\n", response.status, reason(response.status));
     for (name, value) in &response.headers {
         head += &format!("{name}: {value}\r\n");
