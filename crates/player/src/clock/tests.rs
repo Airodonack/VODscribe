@@ -3,7 +3,8 @@
 //! and the sound get going, and at a speed. A player can't be made to hold
 //! its sound's count still, so these are said of the clock's state itself;
 //! the player's own tests (crates/player/tests) say the rest at its API. And
-//! what's left of a player once it's closed, which its API can't tell.
+//! what its API can't tell: what's left of a player once it's closed, and how
+//! far the preview decoder has read.
 
 use vodscribe_core::testkit::{Ffmpeg, Gate, Media, TempDir, eventually};
 
@@ -153,4 +154,25 @@ fn a_timeline_made_longer_as_it_ends_plays_on() {
     end(&player.inner, epoch, 1.0);
     let s = player.inner.state.lock().unwrap();
     assert_eq!((s.at, s.ended, s.epoch), (1.0, false, epoch + 1));
+}
+
+/// Near a file's end, the preview decoder has read all it will once the
+/// file is read out, short of the half second it reads on elsewhere
+/// (clock.rs `Decoder::fill`: "whether it's to read more when there's
+/// more"): its thread then waits, rather than looking again and again.
+#[test]
+fn a_preview_decoder_is_done_at_the_files_end() {
+    let dir = TempDir::new("preview-end");
+    let ffmpeg = Ffmpeg::at(dir.join("bin/ffmpeg"));
+    let mut source = Media::video(4.0);
+    let video = source.video.as_mut().unwrap();
+    (video.width, video.height) = (64, 36);
+    let file = dir.join("a.mp4");
+    source.write(&file);
+    let picture = decode::probe(ffmpeg.path(), &file).unwrap().picture.unwrap();
+    let stretch = Timeline::file(&file, 4.0).stretches()[0].clone();
+    let mut decoder = Decoder::start(ffmpeg.path(), &stretch, picture, 3.9).unwrap();
+    decoder.until = 4.4;
+    eventually("it's done", || !decoder.fill());
+    assert_eq!(decoder.frames.len(), 3, "the last three frames, all held");
 }

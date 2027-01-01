@@ -20,6 +20,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -217,8 +218,10 @@ impl Decoder {
                 return false;
             }
             match self.stream.try_recv() {
-                Some(frame) => self.hold(frame),
-                None => return true,
+                Ok(frame) => self.hold(frame),
+                Err(TryRecvError::Empty) => return true,
+                // The file ended.
+                Err(TryRecvError::Disconnected) => return false,
             }
         }
     }

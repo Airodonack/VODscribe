@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -206,9 +206,10 @@ impl<T: Send + 'static> Stream<T> {
         }
     }
 
-    /// The next frame if one is decoded already.
-    pub fn try_recv(&mut self) -> Option<T> {
-        self.frames.try_recv().ok()
+    /// The next frame if one is decoded already: `Empty` if not yet,
+    /// `Disconnected` once the file (or ffmpeg) ended.
+    pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
+        self.frames.try_recv()
     }
 }
 
