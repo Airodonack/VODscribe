@@ -29,8 +29,10 @@ pub(crate) fn open(app: &AppHandle, path: &Path) -> CmdResult<()> {
     return crate::testkit::desktop(app).open(path);
     #[cfg(not(test))]
     {
-        use tauri_plugin_opener::OpenerExt;
-        app.opener().open_path(path.display().to_string(), None::<String>).map_err(crate::err)
+        // (Not the plugin's `open_path` on the app, which takes text: a path
+        // that isn't UTF-8, as one on Linux may be, would lead nowhere.)
+        let _ = app;
+        tauri_plugin_opener::open_path(path, None::<&str>).map_err(crate::err)
     }
 }
 
