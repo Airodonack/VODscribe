@@ -5,6 +5,7 @@
 //! them, built-in toggles for chat events (subs, gifts, tips; see `chat::Kind`),
 //! and for whose chapters and highlights are shown (`MarkSources`).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -113,12 +114,34 @@ const UNREAD: &str = "Your timeline layers can't be read";
 /// told from a damaged one: its layers read, and only a kind or a key is new.
 fn parse(bytes: &[u8]) -> serde_json::Result<(Timeline, Value)> {
     let file: Value = serde_json::from_slice(bytes)?;
-    let file = if file.is_array() { json!({ "layers": file }) } else { file };
+    let mut file = if file.is_array() { json!({ "layers": file }) } else { file };
+    tell_apart(&mut file);
     let mut known = file.clone();
     if let Some(Value::Array(events)) = known.get_mut("events") {
         events.retain(is_known);
     }
     Ok((serde_json::from_value(known)?, file))
+}
+
+/// Gives a layer in `file` with the id of one before it (copied there by hand)
+/// an id of its own, and leaves out a term its layer has already: the page
+/// tells them apart by these, and can't draw two alike.
+fn tell_apart(file: &mut Value) {
+    let Some(Value::Array(layers)) = file.get_mut("layers") else { return };
+    let id_of = |layer: &Value| layer.get("id").and_then(Value::as_str).map(str::to_string);
+    let mut taken: HashSet<String> = layers.iter().filter_map(id_of).collect();
+    let mut seen = HashSet::new();
+    for layer in layers {
+        if let Some(id) = id_of(layer).filter(|id| !seen.insert(id.clone())) {
+            let own = (2..).map(|n| format!("{id}-{n}")).find(|own| !taken.contains(own)).expect("one is free");
+            taken.insert(own.clone());
+            layer["id"] = own.into();
+        }
+        if let Some(Value::Array(terms)) = layer.get_mut("terms") {
+            let mut texts = HashSet::new();
+            terms.retain(|term| term.get("text").and_then(Value::as_str).is_none_or(|t| texts.insert(t.to_string())));
+        }
+    }
 }
 
 /// Whether an event kind in the file is one this version has.

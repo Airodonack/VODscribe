@@ -219,6 +219,35 @@ fn an_event_kind_a_later_version_added_loses_only_itself() {
     assert_eq!(load(&path).unwrap(), read);
 }
 
+/// A layer copied in the file by hand, its id left as it was, gets an id of
+/// its own, the same at each read, and a term written twice in a layer is
+/// there once; the rest is as it's written, and nothing is set aside
+/// (`tell_apart`: "the page tells them apart by these, and can't draw two
+/// alike").
+#[test]
+fn layers_and_terms_written_twice_by_hand_are_told_apart() {
+    let dir = TempDir::new("layers");
+    let path = dir.join("layers.json");
+    let mut mine = defaults();
+    mine[2].id = "laughter-2".into();
+    mine.extend([mine[0].clone(), mine[0].clone()]);
+    mine[3].name = "Mine".into();
+    let twice = mine[0].terms[0].clone();
+    mine[0].terms.push(twice);
+    for file in [serde_json::to_value(of(mine.clone())).unwrap(), serde_json::to_value(&mine).unwrap()] {
+        fs::write(&path, file.to_string()).unwrap();
+        let read = load(&path).unwrap();
+        let mut want = mine.clone();
+        want[0].terms.pop();
+        (want[3].id, want[4].id) = ("laughter-3".into(), "laughter-4".into());
+        assert_eq!(read.layers, want);
+        assert_eq!(load(&path).unwrap(), read, "another id at each read");
+        assert_eq!(taken_aside(&path), None);
+        save(&path, &read).unwrap();
+        assert_eq!(load(&path).unwrap(), read);
+    }
+}
+
 /// What a later version added to the file, to whose marks are shown, to a layer
 /// or to one of its terms is still there after a change here, and goes with a
 /// layer or a term that's deleted (`keep_unknown`).
