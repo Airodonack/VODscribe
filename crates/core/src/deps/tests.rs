@@ -503,6 +503,42 @@ fn a_program_moved_aside_is_put_back_if_the_new_one_cant_follow() {
     assert_eq!(files_in(&bin), [format!("yt-dlp{EXE}")]);
 }
 
+/// Looked for or run in the moment it's replaced, a program isn't missing:
+/// "ffmpeg wasn't found" came of it, or the system's own (deps.rs `is_there`:
+/// "looked for again once that's done").
+#[test]
+fn a_program_looked_for_while_its_replaced_is_found() {
+    let dir = crate::TempDir::new("deps-looked-for");
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    crate::testkit::tools::path_for(&bin, &[]);
+    let dest = managed_path(&bin, "ffmpeg");
+    fs::write(&dest, b"the one before").unwrap();
+    let new = dest.with_extension("new");
+    fs::write(&new, b"the new one").unwrap();
+    let away = Gate::new();
+    crate::testkit::tools::hold_at(crate::testkit::tools::At::Replacing, &dest, &away);
+    std::thread::scope(|scope| {
+        let replacing = scope.spawn(|| replace_running(&new, &dest));
+        away.reached();
+        let (said, found) = std::sync::mpsc::channel();
+        scope.spawn({
+            let bin = &bin;
+            move || said.send(tools::find_ffmpeg(bin)).unwrap()
+        });
+        // (Run as the copy it is, no program: refused for that, not as missing.)
+        let run = scope.spawn(|| tools::output(&mut tools::command(&dest)).unwrap_err().kind());
+        let early = found.recv_timeout(std::time::Duration::from_millis(100));
+        away.open();
+        assert!(early.is_err(), "looked for while it was away: {early:?}");
+        assert_eq!(found.recv().unwrap(), Some(dest.clone()));
+        assert_ne!(run.join().unwrap(), io::ErrorKind::NotFound);
+        replacing.join().unwrap().unwrap();
+    });
+    fs::remove_file(&dest).unwrap();
+    assert_eq!(tools::find_ffmpeg(&bin), None, "gone for good");
+}
+
 /// Killed once the program was moved aside and before the new one took its
 /// place, the app has it again at the next start: it was deleted there, and
 /// setup asked for it anew (deps.rs `tidy`: "the only copy left, and is put

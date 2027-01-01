@@ -296,6 +296,8 @@ pub enum At {
     /// A look at a file of the user's (`looks::at`, `looks::answers`), as at
     /// one on a drive that doesn't answer; it's given up on `HURRY` times as soon.
     Look,
+    /// `deps::replace_running`: a program moved aside, its new one not there yet.
+    Replacing,
 }
 
 /// How many times sooner a look held (`At::Look`) is given up on: an edit's

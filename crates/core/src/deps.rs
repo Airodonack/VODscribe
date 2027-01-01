@@ -14,6 +14,8 @@ use std::sync::{Mutex, MutexGuard, TryLockError};
 use anyhow::{Context, Result, bail};
 
 use crate::fresh::{self, create_fresh};
+#[cfg(any(test, feature = "testkit"))]
+use crate::testkit::tools as tools_kit;
 use crate::{Progress, net, tools};
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
@@ -175,13 +177,29 @@ pub fn install_executable(new: &Path, dest: &Path) -> Result<()> {
 fn replace_running(new: &Path, dest: &Path) -> Result<()> {
     let aside = dest.with_extension(ASIDE);
     fresh::remove(&aside).context("an older copy of it is still in use; try again once what uses it has ended")?;
+    let _away = REPLACING.lock().unwrap_or_else(|e| e.into_inner());
     fs::rename(dest, &aside)?;
+    #[cfg(any(test, feature = "testkit"))]
+    tools_kit::held_at(tools_kit::At::Replacing, dest);
     if let Err(e) = fs::rename(new, dest) {
         let _ = fs::rename(&aside, dest);
         return Err(e.into());
     }
     let _ = fs::remove_file(&aside);
     Ok(())
+}
+
+/// Held while a program is moved aside and its new one not there yet
+/// (`replace_running`).
+static REPLACING: Mutex<()> = Mutex::new(());
+
+/// Whether `program` is there. One that isn't may be just being replaced
+/// (`replace_running`): it's looked for again once that's done.
+pub(crate) fn is_there(program: &Path) -> bool {
+    program.is_file() || {
+        drop(REPLACING.lock().unwrap_or_else(|e| e.into_inner()));
+        program.is_file()
+    }
 }
 
 /// What a program moved aside has for its extension (`replace_running`).

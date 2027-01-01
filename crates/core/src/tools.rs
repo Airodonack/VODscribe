@@ -102,7 +102,7 @@ pub fn find_yt_dlp(bin_dir: &Path) -> Option<YtDlp> {
 /// Never a snap (`is_snap`). It runs nothing, so it can be asked with a lock held.
 pub fn yt_dlp_path(bin_dir: &Path) -> Option<PathBuf> {
     let managed = managed_yt_dlp(bin_dir);
-    if managed.is_file() {
+    if crate::deps::is_there(&managed) {
         return Some(managed);
     }
     all_on_path(bin_dir, "yt-dlp").into_iter().find(|path| !is_snap(path))
@@ -119,7 +119,7 @@ const JS_RUNTIMES: [(&str, [u32; 3]); 3] = [("deno", [2, 3, 0]), ("node", [22, 0
 pub fn find_js_runtime(bin_dir: &Path) -> Option<(&'static str, PathBuf)> {
     JS_RUNTIMES.into_iter().find_map(|(name, oldest)| {
         let local = crate::deps::managed_path(bin_dir, name);
-        if local.is_file() {
+        if crate::deps::is_there(&local) {
             return Some((name, local));
         }
         let new_enough = |path: &PathBuf| known_version(path).is_some_and(|version| version[..] >= oldest[..]);
@@ -156,7 +156,7 @@ fn known_version(program: &Path) -> Option<Vec<u32>> {
 /// snap (`is_snap`).
 pub fn find_ffmpeg(bin_dir: &Path) -> Option<PathBuf> {
     let local = crate::deps::managed_path(bin_dir, "ffmpeg");
-    if local.is_file() {
+    if crate::deps::is_there(&local) {
         return Some(local);
     }
     all_on_path(bin_dir, "ffmpeg").into_iter().find(|path| !is_snap(path))
@@ -1000,7 +1000,7 @@ pub fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
     if let Some(child) = crate::testkit::tools::spawn(cmd) {
         return child;
     }
-    let mut child = cmd.spawn()?;
+    let mut child = once_there(cmd, Command::spawn)?;
     let stdin = child.stdin.take().map(|p| Box::new(p) as Box<dyn std::io::Write + Send>);
     let stdout = child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>);
     let stderr = child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>);
@@ -1013,7 +1013,18 @@ pub fn output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
     if let Some(output) = crate::testkit::tools::output(cmd) {
         return output;
     }
-    cmd.output()
+    once_there(cmd, Command::output)
+}
+
+/// `cmd` run by `run`; once more if its program wasn't there and now is, as
+/// it was being replaced since it was found (`deps::is_there`).
+fn once_there<T>(cmd: &mut Command, run: fn(&mut Command) -> std::io::Result<T>) -> std::io::Result<T> {
+    match run(cmd) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && crate::deps::is_there(Path::new(cmd.get_program())) => {
+            run(cmd)
+        }
+        ran => ran,
+    }
 }
 
 /// Programs `output_within` stopped that haven't ended, by path, each with
