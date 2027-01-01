@@ -1,11 +1,12 @@
 //! The storage commands, as Settings calls them: the size of the downloads
 //! and Repair VODscribe, which deletes them (`cache_size`, `clear_cache`,
 //! Settings › Help); the size of the kept videos (`media_size`, Settings ›
-//! Storage); the data folder, named and opened (`data_dir`,
-//! `open_data_dir`, Settings › Privacy); and what this computer plays
-//! (`set_playable`, playable.ts at each start). Which folders are the
-//! downloads, and what each size counts, is core lib.rs's `Paths`,
-//! specified in core tests/layout.rs.
+//! Storage), and of the copy of the library from before 0.7.5, which is
+//! deleted there (`old_library_size`, `delete_old_library`); the data
+//! folder, named and opened (`data_dir`, `open_data_dir`, Settings ›
+//! Privacy); and what this computer plays (`set_playable`, playable.ts at
+//! each start). Which folders are the downloads, and what each size counts,
+//! is core lib.rs's `Paths`, specified in core tests/layout.rs.
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,8 @@ use vodscribe_core::testkit::{Addon, Gate, eventually, said};
 
 use crate::testkit::{Folder, TestApp};
 
-/// Bytes the command `cmd` answers (`cache_size`, `media_size`).
+/// Bytes the command `cmd` answers (`cache_size`, `media_size`,
+/// `old_library_size`).
 fn bytes(app: &TestApp, cmd: &str) -> u64 {
     app.invoke(cmd, json!({})).unwrap().as_u64().unwrap()
 }
@@ -342,4 +344,31 @@ fn what_this_computer_plays_is_kept_for_the_downloads() {
     assert_eq!(kept(&app), first, "after a restart");
     let next = said(&app, json!({ "video": [["vp9", "opus"]], "audio": ["vorbis"] }));
     assert_eq!(kept(&app), next);
+}
+
+/// Settings says what the copy of the library from before 0.7.5 takes, and
+/// deletes it: the only way back to an older version, nothing else does
+/// (setup.rs `old_library_size`, `delete_old_library`). A copy from an
+/// upgrade since stays, as the library does.
+#[test]
+fn the_library_from_before_0_8_0_is_sized_and_deleted_from_settings() {
+    let app = TestApp::new();
+    assert_eq!(bytes(&app, "old_library_size"), 0, "a library that had no version before");
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let folder = app.quit();
+    let db = folder.paths().db();
+    // As an older version left it: upgraded as the app starts.
+    drop(vodscribe_core::testkit::back_to(&db, 47));
+    let app = TestApp::on(folder);
+    let before = db.with_file_name("library-kept-v47.sqlite");
+    let since = db.with_file_name("library-v999.sqlite");
+    std::fs::write(&since, b"copy").unwrap();
+    assert_eq!(bytes(&app, "old_library_size"), size(&before));
+    app.invoke("delete_old_library", json!({})).unwrap();
+    assert!(!before.exists(), "the copy stayed");
+    assert!(since.is_file(), "a copy from an upgrade since went");
+    assert_eq!(bytes(&app, "old_library_size"), 0);
+    assert!(app.db().vod(vod.id).unwrap().is_some(), "the library went");
+    // Nothing left to delete: not an error.
+    app.invoke("delete_old_library", json!({})).unwrap();
 }

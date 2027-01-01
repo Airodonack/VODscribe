@@ -5,4 +5,4 @@
 - `tests/deno.rs`: Deno's download behind the library: as a job, canceled, stopped by Repair, and where setup never shows.
 - `tests/gpu_add_on.rs`: the GPU add-on: what it says, its install, its cancel and its removal.
 - `tests/settings.rs`: the settings commands: reading, saving and resetting them, a file that can't be read, and the formats the ffmpeg in use can't make.
-- `tests/storage.rs`: the downloads' size and Repair, the kept videos' size, the data folder, and what this computer plays.
+- `tests/storage.rs`: the downloads' size and Repair, the kept videos' size, the library's copy from before 0.7.5, the data folder, and what this computer plays.

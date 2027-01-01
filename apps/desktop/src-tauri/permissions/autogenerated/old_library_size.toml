@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-old-library-size"
+description = "Enables the old_library_size command without any pre-configured scope."
+commands.allow = ["old_library_size"]
+
+[[permission]]
+identifier = "deny-old-library-size"
+description = "Denies the old_library_size command without any pre-configured scope."
+commands.deny = ["old_library_size"]

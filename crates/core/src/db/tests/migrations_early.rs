@@ -141,8 +141,9 @@ fn a_copy_from_before_an_upgrade_goes_after_thirty_days() {
 
 /// The copy from before the library was marked is the only way back to older
 /// versions: it stays after 30 days and through upgrades that keep copies of
-/// their own, whichever format the library was upgraded from (db.rs
-/// `copy_named`). The later copies go as they always did.
+/// their own, whichever format the library was upgraded from, till it's
+/// deleted (db.rs `copy_named`; the privacy page: "it stays until you delete
+/// it"). The later copies go as they always did.
 #[test]
 fn the_copy_from_before_the_library_was_marked_stays_until_its_deleted() {
     let made = |copy: &Path, days: u64| {
@@ -173,7 +174,22 @@ fn the_copy_from_before_the_library_was_marked_stays_until_its_deleted() {
 
         let (_back, back) = put_back(&dir.join(&kept));
         assert_eq!(back.vods().unwrap().remove(0).info.title, "Day 3");
+        assert_eq!(kept_copies(&crate::Paths::new(dir.to_path_buf())), [dir.join(&kept)], "from {from}");
     }
+}
+
+/// Settings sizes and deletes the files so named, and nothing else that is
+/// (db.rs `kept_copies`).
+#[test]
+fn a_folder_or_a_link_named_as_the_copy_that_stays_is_not_it() {
+    let dir = crate::TempDir::new("only-named");
+    let copy = dir.join("library-kept-v47.sqlite");
+    std::fs::write(&copy, b"copy").unwrap();
+    std::fs::write(dir.join("library-v48.sqlite"), b"copy").unwrap();
+    std::fs::create_dir(dir.join("library-kept-v3.sqlite")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&copy, dir.join("library-kept-v5.sqlite")).unwrap();
+    assert_eq!(kept_copies(&crate::Paths::new(dir.to_path_buf())), [copy]);
 }
 
 /// A copy reads as the version it was, so put back in the library's place

@@ -22,7 +22,7 @@
   } from "./api";
   import Icon from "./Icon.svelte";
   import { LICENSES, PRIVACY, SUPPORT } from "./links";
-  import { openOutside } from "./openLink";
+  import { openLink, openOutside } from "./openLink";
   import DeleteAll from "./DeleteAll.svelte";
   import DownloadStep from "./DownloadStep.svelte";
   import { DEFAULT_HEIGHT, HEIGHTS, formatBytes, os, videoSize } from "./platform";
@@ -128,6 +128,22 @@
     footageBytes = await api.footageBytes();
     if (footageBytes) footageNote = "What's left is in use, mostly by your edits.";
   });
+  // The copy of the library from before 0.7.5 changed it: what it takes. It's
+  // the only way back to an older version, so nothing else deletes it.
+  let oldLibraryBytes = $state<number | null>(null);
+  const deleteCopy = new Attempt(async () => {
+    await api.deleteOldLibrary();
+    oldLibraryBytes = await api.oldLibrarySize();
+  });
+  async function deleteOldLibrary() {
+    const ok = await ask(
+      `Delete the copy of your library from before 0.7.5${oldLibraryBytes ? ` (${formatBytes(oldLibraryBytes)})` : ""}? ` +
+        "Without it there's no going back to an older version of VODscribe with your library. The library you use now stays.",
+      "Delete the copy",
+      "Keep",
+    );
+    if (ok) await deleteCopy.run();
+  }
   let gpu = $state<GpuStatus | null>(null);
   let step = $state<DownloadProgress | null>(null);
   // The GPU add-on's, in Transcription; what else can fail says why beside its own button (`Attempt`).
@@ -141,11 +157,12 @@
   let asked = 0;
   async function refresh() {
     const n = ++asked;
-    const [status, cache, media, footage] = await Promise.all([
+    const [status, cache, media, footage, oldLibrary] = await Promise.all([
       api.gpuStatus(),
       api.cacheSize(),
       api.mediaSize(),
       api.footageBytes().catch(() => null),
+      api.oldLibrarySize().catch(() => null),
     ]);
     if (n !== asked) return;
     gpu = status;
@@ -156,6 +173,7 @@
     cacheBytes = cache;
     mediaBytes = media;
     footageBytes = footage;
+    oldLibraryBytes = oldLibrary;
   }
 
   const openVideos = new Attempt(() => api.openVideosDir());
@@ -495,6 +513,22 @@
         </button>
         {@render failure(deleteFootage)}
         {#if footageNote}<p class="muted hint">{footageNote}</p>{/if}
+        {#if oldLibraryBytes}
+          <p class="label">Library from before 0.7.5</p>
+          <p class="muted hint">
+            0.7.5 changed your library: 0.7.4 won't open it now, and earlier versions open it but miss the files of
+            newer VODs. This copy from before is the way back to them, and goes in the library's place before you start
+            one. It takes {formatBytes(oldLibraryBytes)}, holds what you've deleted since too, and stays until you
+            delete it here.
+          </p>
+          <button class="link" onclick={() => openLink(`${SUPPORT}#older-version`)}
+            >How to go back <Icon name="external" size={12} /></button
+          >
+          <button class="danger-outline" onclick={deleteOldLibrary} disabled={deleteCopy.running}>
+            {deleteCopy.running ? "Deleting…" : "Delete the copy…"}
+          </button>
+          {@render failure(deleteCopy)}
+        {/if}
       </section>
     {:else if settingsWindow.section === "encoding"}
       <section>

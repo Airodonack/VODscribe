@@ -709,6 +709,21 @@ pub(crate) async fn media_size(app: AppHandle, state: State<'_, AppState>) -> Cm
     tauri::async_runtime::spawn_blocking(size).await.map_err(err)
 }
 
+/// Bytes the copy of the library from before 0.7.5 changed it takes
+/// (`db::kept_copies`), 0 if there's none.
+#[tauri::command]
+pub(crate) async fn old_library_size(state: State<'_, AppState>) -> CmdResult<u64> {
+    let copies = vodscribe_core::db::kept_copies(&state.paths);
+    Ok(copies.iter().filter_map(|copy| copy.metadata().ok()).map(|m| m.len()).sum())
+}
+
+/// Deletes that copy, the way back to an older version, which otherwise goes
+/// only with everything else.
+#[tauri::command]
+pub(crate) async fn delete_old_library(state: State<'_, AppState>) -> CmdResult<()> {
+    vodscribe_core::db::kept_copies(&state.paths).iter().try_for_each(std::fs::remove_file).map_err(err)
+}
+
 /// Saves what this computer's webview plays (playable.ts asks it at each
 /// start), for the formats of videos kept from other sites.
 #[tauri::command]

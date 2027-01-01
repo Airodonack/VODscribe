@@ -1610,6 +1610,20 @@ fn sqlite_code(e: &anyhow::Error) -> Option<rusqlite::ErrorCode> {
     e.chain().find_map(|c| c.downcast_ref::<rusqlite::Error>()?.sqlite_error_code())
 }
 
+/// The copies of the library `paths` lays out that stay till they're deleted
+/// (`copy_named`), for Settings to say what they take and to delete them:
+/// nothing tells when the way back is no longer wanted.
+///
+/// Settings calls them the library from before 0.7.5. Once a later migration
+/// marks the library too, the copy from before that one is among them, and
+/// those words are to change with it.
+pub fn kept_copies(paths: &crate::Paths) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(&paths.root).into_iter().flatten().flatten();
+    let files = entries.filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
+    let kept = |name: &str| copy_named(name).is_some_and(|(_, kept)| kept);
+    files.filter(|e| kept(&e.file_name().to_string_lossy())).map(|e| e.path()).collect()
+}
+
 /// Moves the library that `paths` lays out out of the way, so a new one is
 /// made in its place: into a folder `library-broken-<date>` (`-2`… if
 /// taken) beside it, in the same layout, never deleted, for recovering or

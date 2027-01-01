@@ -186,6 +186,8 @@ permissions = [
   "allow-remove-gpu-pack",
   "allow-cache-size",
   "allow-media-size",
+  "allow-old-library-size",
+  "allow-delete-old-library",
   "allow-set-playable",
   "allow-delete-video",
   "allow-clear-cache",

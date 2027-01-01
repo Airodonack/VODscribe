@@ -33,7 +33,8 @@
     <li>
       Before an update changes how the library is stored, VODscribe keeps a copy of it in the same folder, in case the
       update goes wrong. The copy holds what the library held then, including transcripts deleted since, and is removed
-      after 30 days.
+      after 30 days. The one kept before 0.7.5 changes the library isn't: it's the only way back to an older version, so
+      it stays until you delete it in Settings → Storage.
     </li>
     <li>
       Settings › Help has a "Delete all VODscribe data" button. It deletes your library and what else VODscribe made or

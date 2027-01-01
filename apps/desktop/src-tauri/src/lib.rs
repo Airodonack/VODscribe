@@ -916,6 +916,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         setup::remove_gpu_pack,
         setup::cache_size,
         setup::media_size,
+        setup::old_library_size,
+        setup::delete_old_library,
         setup::set_playable,
         vods::delete_video,
         setup::clear_cache,

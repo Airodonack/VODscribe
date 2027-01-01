@@ -1220,6 +1220,9 @@ export const api = {
   cacheSize: () => invoke<number>("cache_size"),
   /** Bytes of the videos kept from sites without embeds. */
   mediaSize: () => invoke<number>("media_size"),
+  /** Bytes of the copy of the library from before 0.7.5, kept until it's deleted here; 0 without one. */
+  oldLibrarySize: () => invoke<number>("old_library_size"),
+  deleteOldLibrary: () => invoke<void>("delete_old_library"),
   setPlayable: (playable: Playable) => invoke<void>("set_playable", { playable }),
   /** Deletes the video kept for VOD `id`, keeping its transcript, and first what edits use of it, or not
    *  (`anyway`). If that can't be kept, nothing is deleted and the answer is why; otherwise null. */
