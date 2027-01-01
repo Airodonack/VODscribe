@@ -61,6 +61,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Quitting leaves no empty files. On a Mac, a clip dropped in a folder and still being made left one if you quit.
   - VODs keep trying for their pictures. One its site refused once, or an older one when you were offline, never got its picture.
   - Setup finishes on Windows. The GPU add-on or the speech model could fail at the very end with "Access is denied".
+  - Updates ask again once downloaded. A render begun while one downloaded was interrupted without a word.
 
 ## 0.7.4 — 2026-12-29
 

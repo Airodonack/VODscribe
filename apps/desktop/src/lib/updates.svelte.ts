@@ -88,9 +88,9 @@ class Updates {
   }
 
   /** What becomes of the work a restart would interrupt now, a sentence for
-   *  each kind; "" with none known of. What waits its turn loses nothing, nor does a
+   *  each kind; empty with none known of. What waits its turn loses nothing, nor does a
    *  removed VOD being erased. */
-  async #interrupts(): Promise<string> {
+  async #interrupts(): Promise<string[]> {
     const [jobs, videos] = await Promise.all([soon(api.listJobs()), soon(api.videoDownloads())]);
     const running = (kind: Job["kind"]) => jobs.filter((j) => j.kind === kind && j.running).length;
     const said = [];
@@ -103,13 +103,16 @@ class Updates {
     const files = running("receive");
     if (files === 1) said.push("The file being received has to be dropped again.");
     else if (files) said.push("The files being received have to be dropped again.");
-    return said.join(" ");
+    return said;
   }
 
-  /** Whether to restart now: asked, if that interrupts something. */
-  async #mayRestart(): Promise<boolean> {
+  /** What a restart now interrupts, as the user agreed to it: asked, if
+   *  there's more than `agreed` to already. Null if they'd rather not. */
+  async #mayRestart(agreed: string[] = []): Promise<string[] | null> {
     const said = await this.#interrupts();
-    return !said || ask(`VODscribe restarts to update. ${said}`, "Restart and update", "Not now");
+    if (said.every((one) => agreed.includes(one))) return agreed;
+    const may = await ask(`VODscribe restarts to update. ${said.join(" ")}`, "Restart and update", "Not now");
+    return may ? said : null;
   }
 
   /** Downloads, checks and installs the update, then restarts into it. */
@@ -117,21 +120,27 @@ class Updates {
     const update = this.available;
     if (!update || this.installing || this.#asking) return;
     this.#asking = true;
-    const may = await this.#mayRestart().finally(() => (this.#asking = false));
-    if (!may) return;
+    const agreed = await this.#mayRestart().finally(() => (this.#asking = false));
+    if (!agreed) return;
     this.installing = true;
     this.error = null;
     this.progress = null;
     let total = 0;
     let done = 0;
     try {
-      await update.downloadAndInstall((e) => {
+      await update.download((e) => {
         if (e.event === "Started") total = e.data.contentLength ?? 0;
         else if (e.event === "Progress") {
           done += e.data.chunkLength;
           this.progress = total ? done / total : null;
         }
       });
+      // It may have taken minutes, and work begun meanwhile is interrupted too.
+      if (!(await this.#mayRestart(agreed))) {
+        this.installing = false;
+        return;
+      }
+      await update.install();
       // Windows has already closed the app to run the installer by now.
       await relaunch();
     } catch (e) {

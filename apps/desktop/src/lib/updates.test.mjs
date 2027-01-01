@@ -48,6 +48,8 @@ let answers = {};
 let asked = 0;
 /** What the server says is newer. @type {() => object | null} */
 let newer = () => null;
+/** What downloading the version found does. @type {() => Promise<void>} */
+let download = async () => {};
 /** What installing the version found does. @type {() => Promise<void>} */
 let install = async () => {};
 /** Whether the window is on the screen. */
@@ -88,7 +90,12 @@ async function on(app, os = "windows") {
   questions = [];
   yes = true;
   asked = 0;
-  newer = () => ({ version: "9.9.9", downloadAndInstall: () => install() });
+  download = async () => {};
+  newer = () => ({
+    version: "9.9.9",
+    download: () => download(),
+    install: () => install(),
+  });
   visible = true;
   done = [];
   return (await import(`./updates.svelte.ts?os=${os}&${copies++}`)).updates;
@@ -164,7 +171,7 @@ test("a daily check that finds a version takes back what the button said before"
 test("an update that doesn't download says so and leaves the app as it was", async () => {
   const updates = await on({ self_updatable: true, updates_from: null });
   await updates.check(false);
-  install = async () => {
+  download = async () => {
     throw "offline";
   };
   await updates.install();
@@ -181,7 +188,7 @@ test("a window that's out of sight on a Mac or Linux stays so when an update fai
     const updates = await on({ self_updatable: true, updates_from: null }, os);
     await updates.check(false);
     visible = false;
-    install = async () => {
+    download = async () => {
       throw "offline";
     };
     await updates.install();
@@ -257,6 +264,37 @@ test("Update and restart goes ahead when nothing it interrupts is under way", as
   assert.equal(await asks({ jobs: [job("clip", false), job("edit", false), job("erase")] }), null);
 });
 
+// Source: 0.7.4: "Updating asks before interrupting a render": the update can
+// take minutes to download, and work begun meanwhile is interrupted too.
+test("an update asks once it's downloaded about work begun meanwhile", async () => {
+  const restarts = "VODscribe restarts to update. ";
+  const render = `${restarts}The edit being rendered starts over.`;
+  /** What's asked with `before` under way at the click and `after` once it's downloaded.
+   *  @param {object[]} before @param {object[]} after @param {boolean} [agreed] */
+  const during = async (before, after, agreed = true) => {
+    const updates = await on({ self_updatable: true, updates_from: null, list_jobs: before });
+    await updates.check(false);
+    install = async () => void done.push("installed");
+    download = async () => {
+      answers.list_jobs = after;
+      yes = agreed;
+    };
+    await updates.install();
+    return { questions, done, installing: updates.installing };
+  };
+  const gone = ["installed", "restarted"];
+  assert.deepEqual(await during([], [job("edit")]), { questions: [render], done: gone, installing: true });
+  assert.deepEqual(await during([], [job("edit")], false), { questions: [render], done: [], installing: false });
+  // Already agreed to, or over by now: not asked about again.
+  assert.deepEqual(await during([job("edit")], [job("edit")]), { questions: [render], done: gone, installing: true });
+  assert.deepEqual(await during([job("edit")], []), { questions: [render], done: gone, installing: true });
+  assert.deepEqual(await during([job("edit")], [job("edit"), job("receive")]), {
+    questions: [render, `${render} The file being received has to be dropped again.`],
+    done: gone,
+    installing: true,
+  });
+});
+
 // Source: updates.svelte.ts `soon`: "an update may be the way out of what holds the app up".
 test("Update and restart waits three seconds for the app, then asks about what's known", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -271,6 +309,9 @@ test("Update and restart waits three seconds for the app, then asks about what's
     await settle();
     assert.deepEqual([questions, done], [[], []], "not waited for");
     t.mock.timers.tick(1);
+    await settle();
+    // And as long again once it's downloaded.
+    t.mock.timers.tick(3000);
     await over;
     const vod = "VODscribe restarts to update. The VOD in progress carries on from where it was after the restart.";
     assert.deepEqual(questions, busy ? [vod] : []);
