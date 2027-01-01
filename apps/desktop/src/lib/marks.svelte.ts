@@ -6,6 +6,7 @@
 // the Timeline panel's pills. Made while the view is set up, since it runs
 // effects.
 
+import { untrack } from "svelte";
 import { api, type ChatLine, type ChatOverview, type Vod, type WordEmote } from "./api";
 import { EVENTS, eventColor, eventUsd, type EventKind } from "./events";
 import { layers } from "./layers.svelte";
@@ -51,15 +52,39 @@ export class Marks {
   constructor(of: MarksOf) {
     this.#of = of;
 
+    // What's read of the VODs, compared by what it says: news of any VOD
+    // makes new objects of them, and asking again for each searched their
+    // whole chats.
+    const ids = $derived(
+      this.#of.vods
+        .map((v) => v.id)
+        .sort()
+        .join(),
+    );
+    const chats = $derived(
+      this.#of.vods
+        .map((v) => `${v.id} ${v.platform} ${v.chat}`)
+        .sort()
+        .join(),
+    );
+
+    let emotesOf: string | null = null;
     $effect(() => {
-      const { vods, canHaveChat } = this.#of;
-      const key = vods.map((v) => `${v.id} ${v.chat}`).join();
-      this.#chatEmotes = new Map();
-      if (!canHaveChat || vods.length === 0) return;
+      void chats;
+      // Other VODs' emotes go at once; the same VODs' stay until the new list
+      // is in, rather than flickering to words.
+      if (emotesOf !== ids) {
+        emotesOf = ids;
+        this.#chatEmotes = new Map();
+      }
+      const vods = untrack(() => this.#of.vods);
+      if (!this.#of.canHaveChat || vods.length === 0) {
+        this.#chatEmotes = new Map();
+        return;
+      }
       let stale = false;
       Promise.all(vods.map((v) => api.chatEmotes(v.id).catch(() => []))).then((lists) => {
-        if (stale || key !== this.#of.vods.map((v) => `${v.id} ${v.chat}`).join()) return;
-        this.#chatEmotes = new Map(lists.flat().map(([n, url]) => [n.toLowerCase(), url]));
+        if (!stale) this.#chatEmotes = new Map(lists.flat().map(([n, url]) => [n.toLowerCase(), url]));
       });
       return () => (stale = true);
     });
@@ -68,29 +93,34 @@ export class Marks {
     // they change. Fetched once a day per channel (the app keeps the list),
     // so this is usually quick; until it's in, those words show as words.
     void settings.load();
+    const on = $derived(
+      (settings.value?.emote_providers ?? [])
+        .filter((p) => p.on)
+        .map((p) => p.id)
+        .join(),
+    );
     // Only the latest lookup's answer counts: toggling quickly sends several,
     // and an older one can finish last.
     let wordsSeq = 0;
     let wordsOf: string | null = null;
     $effect(() => {
-      const { vods, canHaveChat } = this.#of;
-      const withWords = vods.filter((v) => v.platform === "twitch" || v.platform === "kick");
+      void chats;
+      const from = on === "" ? [] : on.split(",");
+      const withWords = untrack(() => this.#of.vods).filter((v) => v.platform === "twitch" || v.platform === "kick");
       const key = withWords.map((v) => v.id).join();
-      // Other VODs' (other channels') emotes go at once; the same VODs'
-      // stay until the new list is in, rather than flickering to words.
+      // Other VODs' (other channels') emotes go at once, as above.
       if (wordsOf !== key) {
         wordsOf = key;
         this.#words = new Map();
       }
-      const on = (settings.value?.emote_providers ?? []).filter((p) => p.on).map((p) => p.id);
       const mine = ++wordsSeq;
-      if (!canHaveChat || withWords.length === 0 || on.length === 0) {
+      if (!this.#of.canHaveChat || withWords.length === 0 || from.length === 0) {
         this.#words = new Map();
         return;
       }
       Promise.all(
         withWords.map((v) =>
-          api.chatWordEmotes(v.id, on).catch((e) => {
+          api.chatWordEmotes(v.id, from).catch((e) => {
             console.warn("word emotes:", e);
             return [];
           }),
@@ -101,22 +131,28 @@ export class Marks {
       });
     });
 
-    let seq = 0;
-    let matchedAt = 0;
-    $effect(() => {
-      const { vods, chatCount, toTimeline } = this.#of;
-      // Asked again with the counts, which an edit's change asks for again:
-      // where its matches play moves with its pieces.
-      void this.#of.overview;
-      // Each VOD's shown layers (a layer may be one channel's), searched in its chat.
-      const asked = vods
+    // Each VOD's shown layers (a layer may be one channel's), searched in its chat.
+    const shown = $derived(
+      this.#of.vods
         .filter((v) => this.#activeFor(v))
         .map((v) => ({
           vod: v.id,
           layers: layers.shownFor(v).map((l) => ({ id: l.id, color: l.color, terms: l.terms.map((t) => t.text) })),
         }))
-        .filter((a) => a.layers.length > 0);
-      const arriving = vods.some((v) => v.chat === "pending");
+        .filter((a) => a.layers.length > 0),
+    );
+    const search = $derived(JSON.stringify(shown));
+    const arriving = $derived(this.#of.vods.some((v) => v.chat === "pending"));
+    let seq = 0;
+    let matchedAt = 0;
+    $effect(() => {
+      void chats;
+      void search;
+      const { chatCount, toTimeline } = this.#of;
+      // Asked again with the counts, which an edit's change asks for again:
+      // where its matches play moves with its pieces.
+      void this.#of.overview;
+      const asked = untrack(() => shown);
       const mine = ++seq;
       if (asked.length === 0 || chatCount === 0) {
         this.layerMatches = [];

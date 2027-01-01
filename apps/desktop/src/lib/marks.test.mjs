@@ -1,5 +1,6 @@
 // What the transcript view marks in a chat (marks.svelte.ts), an edit's of
-// several VODs here: whose emotes each message is shown with. Through the
+// several VODs here: whose emotes each message is shown with, and when the
+// app is asked to read the chats for it. Through the
 // page's own api.ts, compiled as the app's build does, with the app faked
 // behind Tauri's invoke.
 // node --test apps/desktop/src/lib/marks.test.mjs
@@ -9,7 +10,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 // @ts-expect-error what compiled modules run on, which has no types: the marks run effects, made in a root of their own.
-import { effect_root } from "svelte/internal/client";
+import { effect_root, get, set, state } from "svelte/internal/client";
 
 const fakes = {
   "@tauri-apps/api/core": `export const invoke = async (cmd, args) => globalThis.fake.invoke(cmd, args);`,
@@ -25,7 +26,8 @@ export async function resolve(specifier, context, next) {
   if (fakes[specifier]) return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
   if (specifier.startsWith("./") && !/\\.(ts|js|mjs|json)$/.test(specifier) && context.parentURL?.startsWith("file:"))
     return next(specifier + ".ts", context);
-  return next(specifier, context);
+  // Svelte's own as in a window: the one for a server untracks nothing.
+  return next(specifier, { ...context, conditions: ["browser", ...context.conditions] });
 }
 export async function load(url, context, next) {
   if (!url.endsWith(".svelte.ts")) return next(url, context);
@@ -43,9 +45,16 @@ const WORDS = {
     { name: "Lamp", url: "https://emotes.example/two/lamp", overlay: false },
   ],
 };
+/** What the app was asked, as "command VOD". @type {string[]} */
+const asked = [];
+/** The saved layers. @type {object[]} */
+let saved = [];
 globalThis.fake = {
   /** @param {string} cmd @param {any} args */
   invoke(cmd, args) {
+    if (args?.vodId !== undefined) asked.push(`${cmd} ${args.vodId}`);
+    if (cmd === "get_timeline") return { layers: saved, events: ["sub"], marks: {} };
+    if (cmd === "chat_matches") return matches(args.vodId, args.layers);
     if (cmd === "get_settings") return { emote_providers: [{ id: "7tv", on: true }] };
     if (cmd === "chat_word_emotes") return WORDS[args.vodId];
     if (cmd === "chat_emotes") return [];
@@ -53,7 +62,48 @@ globalThis.fake = {
   },
 };
 
+/** What each layer's words match in a VOD's chat, once searched. @type {(vod: number, layers: string[][]) => any} */
+let matches = () => [];
+
 const { Marks } = await import("./marks.svelte.ts");
+const { layers } = await import("./layers.svelte.ts");
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+/** The marks of a chat whose VODs, count and events change as the library's do: `put` changes them.
+ *  @param {any} first */
+async function changing(first) {
+  // Each on its own, as the view has them: what reads one isn't told of another.
+  const now = Object.entries({ canHaveChat: true, chatCount: 10, overview: null, ...first }).map(
+    ([k, v]) => /** @type {const} */ ([k, state(v)]),
+  );
+  const of = { toTimeline: (/** @type {number} */ _, /** @type {number} */ time) => time };
+  for (const [k, v] of now) Object.defineProperty(of, k, { get: () => get(v) });
+  /** @type {any} */
+  let marks;
+  const end = effect_root(() => {
+    marks = new Marks(/** @type {any} */ (of));
+  });
+  await settle();
+  return {
+    marks,
+    end,
+    put: async (/** @type {any} */ more) => {
+      for (const [k, v] of now) if (k in more) set(v, more[k]);
+      await settle();
+    },
+  };
+}
+/** A new object of VOD `id`, as its news makes. @param {number} id @param {object} [more] */
+const vodOf = (id, more) => ({ id, platform: "twitch", chat: "done", channel: "a", ...more });
+/** Layer `id`, for `word`. @param {string} id @param {string} word */
+const layer = (id, word, visible = true) => ({
+  id,
+  name: id,
+  color: "#123456",
+  terms: [{ text: word, emote: null }],
+  visible,
+  channel: null,
+});
 
 /** The marks of a chat of `vods`, with their emotes in. @param {number[]} vods */
 async function marksOf(vods) {
@@ -101,4 +151,43 @@ test("an edit's chat of a VOD the library no longer lists still has its emotes",
 test("a VOD's own chat is shown with its channel's emotes", async () => {
   const marks = await marksOf([2]);
   assert.equal(marks.wordsIn({})?.get("Lamp")?.url, "https://emotes.example/two/lamp");
+});
+
+/** marks.svelte.ts: "news of any VOD makes new objects of them, and asking again for each searched their whole chats". */
+test("news of a VOD that leaves its chat as it was asks nothing of the chats again", async () => {
+  saved = [layer("a", "gg")];
+  layers.list = /** @type {any} */ (saved);
+  matches = () => [[[1, 2]]];
+  const { marks, put, end } = await changing({ vods: [vodOf(1), vodOf(2)] });
+  assert.deepEqual(marks.layerMatches[0].times, [2, 2]);
+  asked.length = 0;
+  await put({ vods: [vodOf(1, { status: "transcribing" }), vodOf(2)] });
+  await put({ vods: [vodOf(1, { status: "done" }), vodOf(2)] });
+  assert.equal(asked.join(), "");
+  // Its chat come to something else is read again.
+  await put({ vods: [vodOf(1, { chat: "failed" }), vodOf(2)] });
+  assert.ok(asked.includes("chat_emotes 1") && asked.includes("chat_matches 1"), asked.join());
+  end();
+});
+
+/** marks.svelte.ts: "the same VODs' stay until the new list is in, rather than flickering to words". */
+test("a VOD's own emotes stay while its chat comes in, and another's go at once", async () => {
+  const emotes = /** @type {any} */ (globalThis.fake).invoke;
+  globalThis.fake.invoke = (/** @type {string} */ cmd, /** @type {any} */ args) =>
+    cmd === "chat_emotes" ? [["Hey", "https://emotes.example/hey"]] : emotes(cmd, args);
+  const { marks, put, end } = await changing({ vods: [vodOf(3, { chat: "pending", platform: "youtube" })] });
+  assert.ok(marks.emotes.has("hey"));
+  /** Whether the emote is there as soon as the change is, before the app has answered. */
+  const atOnce = async (/** @type {any} */ vods) => {
+    const answer = globalThis.fake.invoke;
+    globalThis.fake.invoke = () => new Promise(() => {});
+    await put({ vods });
+    globalThis.fake.invoke = answer;
+    return marks.emotes.has("hey");
+  };
+  assert.ok(await atOnce([vodOf(3, { chat: "pending", platform: "youtube", status: "transcribing" })]), "its news");
+  assert.ok(await atOnce([vodOf(3, { platform: "youtube" })]), "its chat all in");
+  assert.ok(!(await atOnce([vodOf(4, { platform: "youtube" })])), "another VOD's");
+  globalThis.fake.invoke = emotes;
+  end();
 });

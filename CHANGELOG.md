@@ -29,6 +29,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Dragging a stretch again keeps it. Picked up while another app was still getting its clip, or made a clip with C meanwhile, it could be lost.
   - Renamed clips keep their names. Dragged out or shown in its folder, one still went by its VOD's date, title and range.
   - Long silences no longer shift the sound. In a .ts file whose sound stops for over ten seconds, playback, clips and transcripts were off after it. Transcribe again puts old lines right.
+  - Emotes stay as VODs change. Those in the Timeline panel turned to words for a moment, and an edit read its VODs' whole chats again at any VOD's news.
   - Clips of sound alone keep their silence. One that started where a file has none yet began with its first sound instead.
   - A selection is transcribed only once. T pressed again on one that cut through lines did it a second time.
   - Short stretches of files start sooner. All of a file's sound was read first, minutes for a long one.
