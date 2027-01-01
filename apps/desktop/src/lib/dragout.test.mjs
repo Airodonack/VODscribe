@@ -744,6 +744,26 @@ test("let go on another app before they're made: it's said once, and unsaid when
   assert.equal(fake.makingListeners.size, 0, "still listened for after the drag");
 });
 
+// dragout.ts `letGoElsewhere`, for clips: the window is free, their files are still not ones to add, and they're forgotten only at the end.
+test("clips let go on another app: other files dropped in are heard meanwhile, their own aren't", async () => {
+  reset();
+  const files = pair().map((c) => ({ ...c, status: "ready", file_path: `/clips/${c.id}.mp4` }));
+  const done = carriedSet(true, async () => files);
+  move(120, 120);
+  move(0, 300);
+  await done;
+  assert.equal(draggingOut(), true);
+  fake.letGo();
+  assert.equal(draggingOut(), false, "files dropped in go unheard till the copy is over");
+  assert.ok(isOutgoing(["/clips/3/Clip.mp4"]), "a clip of its own would be added");
+  await tick();
+  assert.deepEqual(fake.deleted, [], "forgotten while the other app copies them");
+  fake.ended(took);
+  await tick();
+  assert.deepEqual(fake.deleted, [3, 4]);
+  assert.equal(fake.letGoListeners.size, 0, "still listening for it");
+});
+
 test("one clip still being made is said as the clip", async () => {
   reset();
   const done = carried(5);
@@ -1092,6 +1112,45 @@ test("rows brought back over the window go in the edit they're dropped on", asyn
   fake.ended({ ...took, delivered: false });
   backDropped(150, 300);
   assert.equal(fake.added.length, 1, "dropped again after its end");
+});
+
+// dragout.ts `letGoElsewhere`: "files dropped there are others', to add: that app may be minutes copying these yet".
+test("rows let go on another app: files dropped in are heard while it copies them", async () => {
+  reset();
+  const done = carriedRows(rowsOut);
+  move(0, 400);
+  await done;
+  under = editRow(7);
+  backOver(150, 300);
+  fake.letGo(-1);
+  assert.equal(draggingOut(), true, "let go of by the end of another drag");
+  fake.letGo();
+  assert.equal(draggingOut(), false, "files dropped in go unheard till the copy is over");
+  assert.equal(fake.edits.dropTarget, null, "still shown over the edit");
+  backDropped(150, 300);
+  assert.deepEqual(fake.added, [], "what's with the other app was dropped here too");
+  fake.ended({ ...took, delivered: false, failed: "Its file is gone." });
+  assert.equal(fake.toasts.at(-1), "Couldn't hand over the files: Its file is gone.", "its end goes unheard");
+  assert.equal(fake.letGoListeners.size, 0, "still listening for it");
+});
+
+// dragout.ts `letGoElsewhere`: "Unless another drag has begun since, whose window it is."
+test("rows let go on another app leave the window to the drag begun since", async () => {
+  reset();
+  const first = carriedRows(rowsOut);
+  move(0, 400);
+  await first;
+  const other = fake.numbers.at(-1);
+  const next = carriedRows(rowsOut);
+  move(0, 400);
+  await next;
+  fake.letGo(other);
+  assert.equal(draggingOut(), true, "the second drag's files coming back would be added");
+  fake.letGo();
+  assert.equal(draggingOut(), false);
+  fake.ended(took, other);
+  fake.ended(took);
+  assert.equal(fake.letGoListeners.size, 0);
 });
 
 // dragout.ts `handOut`: "Refused, or its files not handed over, it says why."

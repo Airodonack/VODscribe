@@ -362,8 +362,8 @@ type HandOut = (image: Uint8Array | undefined, drag: number) => Promise<boolean>
  * Starts the system's drag of files that are there already (`start`, given
  * the picture and the page's number for the drag), while `held()`, the button
  * is still down. Brought back over the window, it goes where a carry inside
- * could, as clips dragged out do (`dragOut`). Refused, or its files not
- * handed over, it says why.
+ * could, as clips dragged out do (`dragOut`), till it's let go elsewhere
+ * (`letGoElsewhere`). Refused, or its files not handed over, it says why.
  */
 async function handOut(start: HandOut, image: Uint8Array | undefined, held: () => boolean): Promise<void> {
   out = true;
