@@ -1086,6 +1086,22 @@ fn a_files_waveform_is_read_as_it_is_transcribed_unless_it_has_one() {
     assert_eq!(vodscribe_core::peaks::load(&peaks, read), Some(before), "read again over the page's");
 }
 
+/// A minute of a long file is transcribed without all of its sound read first,
+/// which takes minutes, its row saying only that it's queued: its waveform is read
+/// when the page asks (worker.rs `download`: "a file or kept video only if all
+/// of it is asked for").
+#[test]
+fn a_minute_of_a_file_waits_for_no_waveform_of_all_of_it() {
+    let app = transcribing();
+    hears(&app, &[(70.0, "The Eagle has landed.")]);
+    let vod = file(&app, "Two hours.mp4", 120.0);
+    ask(&app, vod, 60.0, Some(120.0));
+    settled(&app, vod);
+    assert_eq!(lines(&app, vod), said_lines(&[(70.0, "The Eagle has landed.")]));
+    assert!(!vodscribe_core::peaks::path(&app.paths().peaks(), vod).exists(), "all of its sound was read");
+    assert_eq!(waveform(&app, vod).len(), 72_000, "its waveform, as the page asks");
+}
+
 // What the queue needs.
 
 /// worker.rs `next_job`: "Without the video downloader, only local files

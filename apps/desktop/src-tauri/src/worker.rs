@@ -788,13 +788,14 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
     // The waveform, read while the audio is here: a VOD from a site with its
     // own player doesn't keep it once transcribed. A section's levels go at
     // their place; whole audio just downloaded is read anew over them; a
-    // file or kept video only if there's none of it as it is (the page reads
-    // theirs). Only a stop fails the stage.
+    // file or kept video only if all of it is asked for and there's none of it
+    // as it is (the page reads theirs, and a minute of hours mustn't wait for
+    // it). Only a stop fails the stage.
     let peaks = ctx.paths.peaks();
     let (path, at) = match &found {
         pipeline::Source::Section { path, start } => (path, Some(*start)),
         pipeline::Source::Whole { path, downloaded } => {
-            let read = *downloaded || !vodscribe_core::peaks::are_of(&peaks, vod.id, path);
+            let read = *downloaded || stretch.is_whole() && !vodscribe_core::peaks::are_of(&peaks, vod.id, path);
             (path, read.then_some(0.0))
         }
     };
