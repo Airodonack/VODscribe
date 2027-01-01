@@ -1186,7 +1186,7 @@
     {/each}
     {#each marking ? clips.shown : [] as clip (clip.id)}
       {#if clip.end > viewStart && clip.start < viewStart + span}
-        <!-- A clip on the clip bar: an underline along its stretch. -->
+        <!-- A clip made, on the clip bar (one deleted may be kept off it, for an undo): an underline along its stretch. -->
         <span
           class="made {clip.status}"
           style:left={pct(Math.max(clip.start, viewStart))}

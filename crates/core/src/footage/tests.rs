@@ -117,6 +117,26 @@ fn a_clip_beginning_with_another_vod_is_no_footage_of_its_bars_vod() {
     assert_eq!(cover(&db, &dir, vod, 0.0, 600.0, None).unwrap(), [(200.0, 210.0, source)]);
 }
 
+/// A clip deleted and held for an undo is no footage: its stretch clipped
+/// again is downloaded again, as one whose file is damaged has to be; back on
+/// its bar, it is (footage.rs `clips_beginning_with`; db.rs `hold_clip`). The
+/// library read beside it doesn't know which are held, and still answers.
+#[test]
+fn a_clip_held_for_an_undo_is_no_footage() {
+    let dir = crate::TempDir::new("footage-held");
+    let db = Db::open(&dir.join("library.sqlite")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let clip = db.add_clip(vod, 10.0, 20.0, "c", true).unwrap().id;
+    let source = Source { path: made(&db, clip), offset: 10.0, section: None };
+    assert_eq!(find(&db, &dir, vod, 10.0, 20.0).unwrap().as_ref(), Some(&source));
+    db.hold_clip(clip).unwrap();
+    assert_eq!(find(&db, &dir, vod, 10.0, 20.0).unwrap(), None);
+    let reader = Db::open_reader(&crate::Paths::new(&*dir)).unwrap();
+    assert!(find(&reader, &dir, vod, 10.0, 20.0).is_ok(), "the reader fails");
+    db.show_clip(clip).unwrap();
+    assert_eq!(find(&db, &dir, vod, 10.0, 20.0).unwrap(), Some(source));
+}
+
 /// A kept stretch plays from its own file alone: a section named for it is
 /// of the first seconds of the VOD its link leads to (footage.rs `is_kept`).
 #[test]

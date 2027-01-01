@@ -125,7 +125,15 @@ fn still_missing(app: &AppHandle, id: i64, ask: &(i64, f64, f64)) -> Result<bool
 /// will do (`its_file_will_do`), it's as good as it can be, and the clip is
 /// ready with it. So is one whose video turns out not to be had once it's
 /// asked of its site, as it's made (`clips::cut`, `render_edit`).
-pub(crate) fn settled(app: &AppHandle, id: i64) -> Result<bool> {
+/// One an undo put back as it was with a file that was replaced since, and
+/// kept for that, has that file again first (`clips::have_back`), unless its
+/// job's `stop` says to end meanwhile.
+pub(crate) fn settled(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result<bool> {
+    match crate::clips::have_back(app, id, stop) {
+        Ok(true) => {}
+        Ok(false) => return Ok(true),
+        Err(e) => eprintln!("clip {id}: the file it had: {e:#}"),
+    }
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
     let Some(edit) = db.edit(id, made_now(app))?.filter(|e| e.snippet_of.is_some()) else { return Ok(false) };
@@ -438,7 +446,9 @@ fn changing_moved(
 /// `changing`, for what takes things out of edit `edit_id`. Where that's a
 /// clip of a clip bar and nothing of it is left to play, the clip itself is
 /// deleted, as Delete on its bar does (`clips::delete_clip`): one change, in
-/// that bar's history. There's no edit to give then (None).
+/// that bar's history. There's no edit to give then (None). One whose file may
+/// be the last copy (`clips::only_copy`) is held for an undo as Delete holds
+/// it: whole, as it was before this.
 fn taking_out(
     app: &AppHandle,
     db: &Db,
@@ -456,18 +466,25 @@ fn taking_out(
     let own_before = history::snapshot(db, own).ok().flatten();
     let bar_before = history::snapshot(db, bar).ok().flatten();
     let handed_out = db.clip_handed_out(edit_id).map_err(err)?;
+    let only_copy = crate::clips::only_copy(db, &clip).unwrap_or(true);
     let file = crate::clips::file_to_let_go(db, edit_id, clip.file_path).map_err(err)?;
-    let deleted = db
-        .atomically(|db| {
-            take(db)?;
-            let emptied = edits::played(&db.edit_pieces(edit_id)?).next().is_none();
-            if emptied {
-                db.delete_clip(edit_id)?;
-            }
-            Ok(emptied)
-        })
-        .map_err(err)?;
-    if !deleted {
+    let mut emptied = false;
+    let taken = db.atomically(|db| {
+        take(db)?;
+        emptied = edits::played(&db.edit_pieces(edit_id)?).next().is_none();
+        // Held, it's to have its pieces: an error takes them back.
+        anyhow::ensure!(!(emptied && only_copy), "the clip is held whole");
+        if emptied {
+            db.delete_clip(edit_id)?;
+        }
+        Ok(())
+    });
+    if emptied && only_copy {
+        crate::clips::delete_all(app, db, &[edit_id], crate::clips::DELETED).map_err(err)?;
+        return Ok(None);
+    }
+    taken.map_err(err)?;
+    if !emptied {
         history::record(app, db, own, label, own_before);
         return view(app, db, edit_id).map(Some);
     }
@@ -580,14 +597,9 @@ pub(crate) async fn rename_edit(app: AppHandle, id: i64, title: String) -> CmdRe
 pub(crate) async fn delete_edit(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let gone = {
         let db = state.db.lock().unwrap();
-        let mut gone = delete_edit_in(&db, id, |clip| state.clips.stop(clip)).map_err(err)?;
-        // Being dragged out now, the names given stay, as a clip's do
-        // (`clips::after_delete`): asked here, as that drag may be over, and
-        // its names taken, once the library is let go of.
-        gone.handed_out |= state.clips.is_giving(id);
-        for (clip, handed_out) in &mut gone.clips {
-            *handed_out |= state.clips.is_giving(clip.id);
-        }
+        let files = |gone: &EditGone| let_go_files(&state.paths, id, gone);
+        let giving = |clip| state.clips.is_giving(clip);
+        let gone = delete_edit_in(&db, id, &[], giving, files, |clip| state.clips.stop(clip)).map_err(err)?;
         state.history.forget(Doc::Edit(id));
         gone
     };
@@ -596,22 +608,31 @@ pub(crate) async fn delete_edit(app: AppHandle, state: State<'_, AppState>, id: 
 }
 
 /// Deletes edit `id` as `delete_edit` does, but for its history, which has
-/// the way back: undo took out what it was made for (`history::goes`).
+/// the way back: undo took out what it was made for (`history::goes`), and
+/// holds the history as it calls this. The files of the clips held for that
+/// way back stay (`clips::keep_for_redo`); if that can't be listed, so does the
+/// edit, empty, with the clips still held. Those clips' pictures stay as well,
+/// till the next start (`clips::tidy_pictures`), and the page has heard that
+/// they're gone (`clips::take_off`).
 pub(crate) fn remove(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
-    let gone = delete_edit_in(db, id, |clip| app.state::<AppState>().clips.stop(clip))?;
+    let state = app.state::<AppState>();
+    let kept = crate::clips::keep_for_redo(app, db, &db.bar_clips(id)?)?;
+    let files = |gone: &EditGone| let_go_files(&state.paths, id, gone);
+    let giving = |clip| state.clips.is_giving(clip);
+    let mut gone = delete_edit_in(db, id, &kept, giving, files, |clip| state.clips.stop(clip))?;
+    gone.clips.retain(|(clip, _)| !kept.contains(&clip.id));
     after_delete(app, id, gone);
     Ok(())
 }
 
-/// What's left of edit `id` once it's gone from the library (`gone`): its
-/// files and its clips' deleted, and the page told.
+/// What's left of edit `id` once it's gone from the library (`gone`), its
+/// files with it: its render stopped, the rest of each of its clips deleted,
+/// and the page told.
 fn after_delete(app: &AppHandle, id: i64, gone: EditGone) {
     let state = app.state::<AppState>();
     // Its render stops (one that ends now finds it gone, and deletes its file).
     state.clips.cancel(id);
-    crate::clips::let_go_files(&state.paths, id, gone.file.as_deref(), gone.handed_out);
-    // Its clips' files once they're out of the library, as `clips::remove`
-    // does for one.
+    // The rest of each clip, as `clips::remove` does for one.
     for (clip, handed_out) in gone.clips {
         crate::clips::after_delete(app, clip.id, clip.file_path, handed_out);
     }
@@ -619,34 +640,67 @@ fn after_delete(app: &AppHandle, id: i64, gone: EditGone) {
 }
 
 /// What `delete_edit` takes away with an edit: its video's file, whether
-/// that was dragged out (handed out to another app), and the clips that were
-/// on its clip bar, each with whether its file was; no file where that itself
-/// went to another app (`clips::file_to_let_go`).
+/// that was dragged out (handed out to another app, or being so now), and the
+/// clips that were on its clip bar, each with whether its file was; no file where that itself
+/// went to another app (`clips::file_to_let_go`), or stays for a redo.
 pub(crate) struct EditGone {
     pub file: Option<String>,
     pub handed_out: bool,
     pub clips: Vec<(vodscribe_core::db::Clip, bool)>,
 }
 
+/// Deletes the files of edit `id`, being deleted, and of the clips on its bar
+/// (`clips::let_go_files`).
+pub(crate) fn let_go_files(paths: &vodscribe_core::Paths, id: i64, gone: &EditGone) {
+    crate::clips::let_go_files(paths, id, gone.file.as_deref(), gone.handed_out);
+    for (clip, handed_out) in &gone.clips {
+        crate::clips::let_go_files(paths, clip.id, clip.file_path.as_deref(), *handed_out);
+    }
+}
+
 /// What `delete_edit` does in the library: edit `id` deleted with the clips
 /// on its clip bar, in one transaction (all of it goes, or none of it does),
 /// then `stop` given each clip's id (its file being made is stopped). An
 /// error if it isn't an edit.
-pub(crate) fn delete_edit_in(db: &Db, id: i64, stop: impl Fn(i64)) -> Result<EditGone> {
+///
+/// The names of one being dragged out now (`giving`, of its id) stay, as a
+/// clip's do (`clips::after_delete`): asked here, under the library's lock, as
+/// that drag may be over, and its names taken, once the library is let go of.
+///
+/// `files` deletes their files before that (`let_go_files`), but those of the
+/// clips `kept`, listed to stay (`clips::keep_for_redo`), the clips off
+/// their bar by then: killed in between, the edit is still there, to delete
+/// again, and the next start deletes the clips with what's left of their
+/// files (`clips::tidy_at_start`). Files left once the library had none of
+/// this would stay for good, as nothing would say whose they are.
+pub(crate) fn delete_edit_in(
+    db: &Db,
+    id: i64,
+    kept: &[i64],
+    giving: impl Fn(i64) -> bool,
+    files: impl Fn(&EditGone),
+    stop: impl Fn(i64),
+) -> Result<EditGone> {
     let gone = db.atomically(|db| {
+        anyhow::ensure!(db.is_edit(id)?, "That isn't an edit.");
         // (Only its file: how clips are made now doesn't come into it.)
         let file = db.edit(id, ClipEncoding::default())?.and_then(|e| e.file_path);
         let file = crate::clips::file_to_let_go(db, id, file)?;
-        let handed_out = db.edit_handed_out(id)?;
+        let handed_out = db.edit_handed_out(id)? || giving(id);
         let mut clips = Vec::new();
         for mut clip in db.bar_clips(id)? {
-            let out = db.clip_handed_out(clip.id)?;
-            clip.file_path = crate::clips::file_to_let_go(db, clip.id, clip.file_path)?;
-            db.delete_clip(clip.id)?;
+            let out = db.clip_handed_out(clip.id)? || giving(clip.id);
+            let file = clip.file_path.filter(|_| !kept.contains(&clip.id));
+            clip.file_path = crate::clips::file_to_let_go(db, clip.id, file)?;
+            db.hide_clip(clip.id)?;
             clips.push((clip, out));
         }
-        anyhow::ensure!(db.delete_edit(id)?, "That isn't an edit.");
         Ok(EditGone { file, handed_out, clips })
+    })?;
+    files(&gone);
+    db.atomically(|db| {
+        gone.clips.iter().try_for_each(|(clip, _)| db.delete_clip(clip.id))?;
+        db.delete_edit(id)
     })?;
     for (clip, _) in &gone.clips {
         stop(clip.id);
@@ -824,7 +878,7 @@ pub(crate) async fn remove_from_edit(
         _ => "Pieces and clips removed",
     };
     let files = if cut { crate::clipboard::copied_files(&app) } else { Vec::new() };
-    let (mut gone, mut held) = (Vec::new(), Vec::new());
+    let (mut gone, mut held, mut kept) = (Vec::new(), Vec::new(), Vec::new());
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
     let given = taking_out(&app, &db, id, label, |db| {
@@ -836,6 +890,10 @@ pub(crate) async fn remove_from_edit(
                 Some(c) if crate::clips::held_by(&c, &files) => {
                     db.hide_clip(clip)?;
                     held.push(clip);
+                }
+                Some(c) if crate::clips::only_copy(db, &c)? => {
+                    db.hide_clip(clip)?;
+                    kept.push(clip);
                 }
                 Some(_) => gone.extend(crate::clips::delete_in(db, clip)?),
                 None => {}
@@ -850,7 +908,7 @@ pub(crate) async fn remove_from_edit(
     for &clip in &held {
         crate::clips::emit(&app, &db, clip);
     }
-    crate::clips::let_go(&app, gone);
+    crate::clips::taken_off(&app, &db, gone, &kept);
     Ok(given)
 }
 

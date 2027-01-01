@@ -4,11 +4,13 @@
 //! apart, a file of the user's staying comes before one of the app's going:
 //!
 //! - A file goes only if the library's rows say it's the app's (its videos
-//!   and clips), or if it's directly in one of the app's folders under a
-//!   name only the app gives there (`picture`, `levels`...). Only the GPU
-//!   add-on's folder and yt-dlp's cache (`tools::yt_dlp_cache`), whose names
-//!   are their makers', are taken whole. Any other file stays: so does a copy
-//!   of the library this version doesn't make (`Why::Copy`).
+//!   and clips), or the list of the clips' files that new ones replaced does
+//!   (`Paths::replaced`: one kept for an undo is in no clip), or if it's
+//!   directly in one of the app's folders under a name only the app gives
+//!   there (`picture`, `levels`...). Only the GPU add-on's folder and yt-dlp's
+//!   cache (`tools::yt_dlp_cache`), whose names are their makers', are taken
+//!   whole. Any other file stays: so does a copy of the library this version
+//!   doesn't make (`Why::Copy`).
 //! - A video added from this computer stays. One inside the app's own
 //!   folders has to be moved out first (`blocked`): the next starts' tidying
 //!   couldn't tell it from the app's, its library gone.
@@ -123,7 +125,8 @@ struct Erasure {
     /// app's drop.
     videos: HashSet<PathBuf>,
     /// The files in the clips folder that go: those the library has as its
-    /// clips' and edits', none that another app was given.
+    /// clips' and edits', and those new ones replaced (`replaced`), none that
+    /// another app was given.
     clips: HashSet<PathBuf>,
     /// The makes under way (`<clip>-<make>`): whole perhaps by the time the
     /// app has quit, but in no clip, and so given to no one.
@@ -385,12 +388,19 @@ impl Erasure {
         let renders: Vec<Render> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        erasure.clips.extend(replaced(paths));
         for (id, ext, make, old, mark) in renders {
             erasure.makes.insert(format!("{id}-{}", make.unwrap_or(0) + 1));
-            let file = crate::db::clip_file_of(paths, id, ext, make, old).map(PathBuf::from);
-            let Some(file) = file.filter(|f| mark != handed_out::OWN_FILE && may_take(f, &paths.clips())) else {
+            let Some(file) = crate::db::clip_file_of(paths, id, ext, make, old).map(PathBuf::from) else { continue };
+            // (Its own file, given to another app, perhaps as a new one was
+            // about to replace it.)
+            if mark == handed_out::OWN_FILE {
+                erasure.clips.remove(&file);
                 continue;
-            };
+            }
+            if !may_take(&file, &paths.clips()) {
+                continue;
+            }
             if mark == handed_out::NOBODY {
                 // The names no other app took, as deleting the clip deletes
                 // them: only those that are this file. An earlier make may
@@ -1527,6 +1537,40 @@ pub(crate) fn being_made(name: &str, next: i64) -> bool {
 /// (`Paths::clip_make`).
 pub(crate) fn is_make(stem: &str, next: i64) -> bool {
     stem.split_once('-').map_or_else(|| is_id(stem, next), |(clip, make)| is_id(clip, next) && number(make))
+}
+
+/// An entry of the list of the clips' files that new ones replaced, or that
+/// stay though their clip is gone, for a redo (desktop files.rs `Replaced`), as
+/// much of it as is asked here.
+#[derive(Deserialize)]
+struct Replaced {
+    clip: i64,
+    replaced: Listed,
+}
+
+/// A file as it was when it was listed.
+#[derive(Deserialize)]
+struct Listed {
+    path: PathBuf,
+    size: u64,
+    modified: Option<SystemTime>,
+}
+
+/// The files in that list (`Paths::replaced`): each still as it was listed, in
+/// the clips folder, and named as a file of its clip is. Each is read
+/// on its own: one this version can't read (a newer one's) is left out alone.
+/// None if the list can't be read.
+fn replaced(paths: &Paths) -> Vec<PathBuf> {
+    let list = paths.replaced();
+    let bytes = if is_file(&list) { std::fs::read(&list).unwrap_or_default() } else { Vec::new() };
+    let listed: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+    let its = |Replaced { clip, replaced }: Replaced| {
+        let file = paths.clip_moved(&replaced.path);
+        let now = std::fs::symlink_metadata(&file).ok().filter(Metadata::is_file)?;
+        let same = (now.len(), now.modified().ok()) == (replaced.size, replaced.modified);
+        (same && Paths::is_clip_make(clip, &file) && may_take(&file, &paths.clips())).then_some(file)
+    };
+    listed.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).filter_map(its).collect()
 }
 
 /// Whether `path`, in a clips folder, is named as a clip's file or is in the

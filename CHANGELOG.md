@@ -52,6 +52,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Copies cut short don't pile up. After a crash, one being made for Show in folder stayed on an exFAT drive for good.
   - Marking a clip doesn't restart it. A highlight or a cut added while it was being made began it again.
   - Cancel stops a paste being copied. It did nothing until the clip's whole file was there, a while on a slow drive.
+  - Undo restores a deleted clip's file. If the clip's video isn't on your computer, the file is kept until undo can't bring it back or VODscribe next starts.
+  - Undo brings back a lost piece. A piece whose video was deleted or moved, taken out of a clip, took the clip's old file with it, and undo had nothing to show it from.
   - Undo keeps later changes made elsewhere. Undoing a clip's rename on the clip bar could also take back what was changed in the editor since, and Redo didn't return it.
   - Deleting mid-drag keeps the dragged file. A clip or edit deleted while it was being dragged into another app took the file that app was given with it.
   - Clips copied out leave nothing behind. On macOS and Windows, a clip or edit once dragged into an editor kept a full-size file in the library's folder each time it was then copied out and made again.

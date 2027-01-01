@@ -273,7 +273,7 @@ impl Db {
             let (Some(vod), Some(start), Some(end)) = (i.vod_id, i.start, i.end) else { return Ok(None) };
             want.push((vod, spans(start.seconds(), end.seconds())));
         }
-        for clip in self.bar_clips(bar)? {
+        for clip in self.clips_to_give(bar)? {
             let pieces = self.edit_pieces(clip.id)?;
             let same = pieces.len() == want.len()
                 && pieces.iter().zip(&want).all(|(p, (vod, spans))| {

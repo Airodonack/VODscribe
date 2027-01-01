@@ -144,6 +144,36 @@ fn a_clip_cut_from_its_vod_is_out_of_date_only_when_what_plays_changes() {
     assert!(!current(), "a chapter is in a rendered file");
 }
 
+/// What a file is made of says what it plays: that of a clip as it was, its
+/// name and its chapters aside, not of one with less in it; and a VOD gone,
+/// black in a file made since, isn't footage it has (edits.rs `Db::plays`,
+/// `footage_in`).
+#[test]
+fn what_a_file_is_made_of_says_what_it_plays() {
+    let (db, vod, edit) = with_edit();
+    let other = db.add_vod(&info("other")).unwrap().0.id;
+    db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
+    db.add_piece(edit, other, (30.0, 35.0), "b", None).unwrap();
+    let both = db.edit_state(edit).unwrap().unwrap();
+    let made = db.made_of_now(edit).unwrap();
+    assert_eq!(db.file_made_of(edit).unwrap(), None);
+    db.set_made_of(edit, &made).unwrap();
+    assert_eq!(db.file_made_of(edit).unwrap().as_deref(), Some(&*made));
+    assert_eq!(footage_in(&made), [vod, other]);
+    db.rename_edit(edit, "Another name").unwrap();
+    db.add_clip_mark(edit, vod, "chapter", 14.0, Some("Start")).unwrap();
+    assert!(db.plays(&both, &made).unwrap());
+    assert!(db.plays(&db.edit_state(edit).unwrap().unwrap(), &made).unwrap(), "its name and a chapter count");
+    db.remove_piece(db.piece_rows(edit).unwrap()[1].id).unwrap();
+    assert!(!db.plays(&db.edit_state(edit).unwrap().unwrap(), &made).unwrap(), "a piece taken out doesn't");
+    db.restore_edit(edit, &both).unwrap();
+    db.set_gone(other).unwrap();
+    assert!(db.plays(&both, &made).unwrap(), "made while it was there");
+    let black = db.made_of_now(edit).unwrap();
+    assert_eq!(footage_in(&black), [vod]);
+    assert!(!db.plays(&both, &black).unwrap(), "black where it was");
+}
+
 /// A clip cut before what its file is made of was recorded is known at the
 /// start to be of what it plays, so changed and put back it's still of it;
 /// one waiting to be made again isn't (edits.rs `Db::know_old_cuts`: "one

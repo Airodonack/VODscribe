@@ -856,6 +856,14 @@ ALTER TABLE renders ADD COLUMN encoding TEXT;";
 /// temporary table: the connection's own, gone when it closes.
 const GONE_MAKES: &str = "CREATE TEMP TABLE gone_makes (id INTEGER PRIMARY KEY, make INTEGER NOT NULL);";
 
+/// The clips deleted while the library is open that are kept, off their bar
+/// and with their files, for an undo or a redo that brings them back
+/// (`Db::hold_clip`). A temporary table, as `GONE_MAKES`: at the next start
+/// there's no undo, and they go (`Db::forget_hidden_clips`). The reader's own
+/// (`Db::open_reader`) is empty: whether one is held is asked of the library
+/// itself.
+const HELD_CLIPS: &str = "CREATE TEMP TABLE held_clips (id INTEGER PRIMARY KEY);";
+
 /// Version 42: a deleted clip's id is never given to a new one, as a VOD's
 /// isn't (v14), so what still holds it (an undo step, the clipboard, the
 /// page, the clip's picture and files, all named by it) can't reach the new
@@ -2348,6 +2356,7 @@ impl Db {
         let conn = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("open the library at {} for reading", crate::tools::shown(&path)))?;
         conn.busy_timeout(SHORT_TURN)?;
+        conn.execute_batch(HELD_CLIPS)?;
         Ok(Self { conn, files: paths.clone(), revised: RefCell::default(), turn: Cell::new(SHORT_TURN) })
     }
 
@@ -2437,6 +2446,7 @@ impl Db {
         }
         tidy_copies(path, COPIES_KEPT_FOR);
         conn.execute_batch(GONE_MAKES)?;
+        conn.execute_batch(HELD_CLIPS)?;
         Ok(Self { conn, files, revised: RefCell::default(), turn: Cell::new(turn) })
     }
 
@@ -2606,6 +2616,16 @@ impl Db {
         clips.into_iter().map(|c| self.measured(c)).collect()
     }
 
+    /// The clips of clip bar `id` that a stretch asked for again may be given
+    /// as: all (`bar_clips`) but those deleted and held for an undo
+    /// (`hold_clip`).
+    pub(crate) fn clips_to_give(&self, id: i64) -> Result<Vec<Clip>> {
+        let held = self.held_clips()?;
+        let mut clips = self.bar_clips(id)?;
+        clips.retain(|c| !held.contains(&c.id));
+        Ok(clips)
+    }
+
     /// Clips whose file is still to be made (or was being made when the app stopped).
     pub fn unfinished_clips(&self) -> Result<Vec<Clip>> {
         let sql = format!(
@@ -2638,13 +2658,15 @@ impl Db {
         let Some(bar) = bar else { return Ok(()) };
         self.change(bar, None, |db| {
             db.conn.execute("UPDATE clips SET shown = 1 WHERE id = ?1", [id])?;
+            db.conn.execute("DELETE FROM temp.held_clips WHERE id = ?1", [id])?;
             Ok(())
         })
     }
 
-    /// Takes clip `id` off the clip bar, kept with its file (a cut held for a
-    /// paste): like one only dragged out, it's forgotten at the next start
-    /// (`forget_hidden_clips`) unless something puts it back first.
+    /// Takes clip `id` off the clip bar, kept with its file (held for a paste
+    /// of a cut, or for an undo): like one only dragged out, it's forgotten at
+    /// the next start (`forget_hidden_clips`) unless something puts it back
+    /// first.
     pub fn hide_clip(&self, id: i64) -> Result<()> {
         let bar: Option<i64> =
             self.conn.query_row("SELECT bar_of FROM clips WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
@@ -2653,6 +2675,28 @@ impl Db {
             db.conn.execute("UPDATE clips SET shown = 0 WHERE id = ?1", [id])?;
             Ok(())
         })
+    }
+
+    /// Holds clip `id` for an undo or a redo: deleted, to whoever uses the
+    /// app, but still in the library, off its bar (`hide_clip`) with its file,
+    /// till it's shown again (`show_clip`) or deleted. So it isn't given for
+    /// its stretch (`vod_clip_of`, `edit_clip_of`, a paste's), its file isn't
+    /// footage (`footage::find`), and nothing is kept for it of a VOD removed
+    /// (`pieces_using`).
+    pub fn hold_clip(&self, id: i64) -> Result<()> {
+        self.atomically(|db| {
+            if db.clip(id)?.is_some_and(|clip| clip.shown) {
+                db.hide_clip(id)?;
+            }
+            db.conn.execute("INSERT OR IGNORE INTO temp.held_clips (id) VALUES (?1)", [id])?;
+            Ok(())
+        })
+    }
+
+    /// The clips held for an undo or a redo (`hold_clip`).
+    pub fn held_clips(&self) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM temp.held_clips ORDER BY id")?;
+        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Notes that clip (or edit) `id`'s file was dragged out of the app: it's
@@ -2714,45 +2758,48 @@ impl Db {
     }
 
     /// Forgets the clips not in the clip bar (made only to be dragged out, or
-    /// cut), but those a clip pasted from them still needs (`held_for_pastes`);
-    /// gives each one's id, its file and whether that was handed out to
-    /// another app, for the caller to delete what's the app's: no file for
-    /// one whose own file itself went (`hand_out_clip_file`), as it stays.
-    pub fn forget_hidden_clips(&self) -> Result<Vec<(i64, Option<String>, bool)>> {
+    /// taken off it and held, for a paste or an undo), but those a clip pasted
+    /// from them still needs (`held_for_pastes`). First `let_go` is given
+    /// each one's id, its file and whether that was handed out to another app,
+    /// to delete what's the app's: no file for one whose own file itself went
+    /// (`hand_out_clip_file`), as it stays. Killed in between, they're all
+    /// still here for the next start, while a file whose clip is forgotten
+    /// would stay for good.
+    pub fn forget_hidden_clips(&self, let_go: impl Fn(i64, Option<&str>, bool)) -> Result<()> {
         let needed: Vec<i64> = self.held_for_pastes()?.into_iter().map(|(_, held)| held).collect();
         let mut stmt = self.conn.prepare("SELECT id FROM clips WHERE bar_of IS NOT NULL AND shown = 0")?;
         let ids: Vec<i64> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        let mut gone = Vec::new();
-        for id in ids.into_iter().filter(|id| !needed.contains(id)) {
+        let gone: Vec<i64> = ids.into_iter().filter(|id| !needed.contains(id)).collect();
+        for &id in &gone {
             let given = self.clip_file_handed_out(id)?;
             let file = self.clip(id)?.and_then(|c| c.file_path).filter(|_| !given);
-            gone.push((id, file, self.clip_handed_out(id)?));
+            let_go(id, file.as_deref(), self.clip_handed_out(id)?);
         }
         self.atomically(|db| {
-            for (id, ..) in &gone {
+            for id in &gone {
                 db.conn.execute("DELETE FROM clips WHERE id = ?1", [id])?;
             }
             Ok(())
-        })?;
-        Ok(gone)
+        })
     }
 
     /// The clips on a clip bar that have never had a file, but play just what
-    /// a made clip on none does, each with that one: pasted from it, a cut,
-    /// when the app ended before the paste was given a copy of its file, or
-    /// when it couldn't be. (One made of the same stretch some other way is
-    /// among them: that file has its frames too.)
+    /// one on none, whose file is there, does, each with that one (one made as
+    /// it is now if there's any): pasted from it, cut or deleted since, when
+    /// the app ended before the paste was given a copy of its file, or when it
+    /// couldn't be. (One made of the same stretch some other way is among
+    /// them: that file has its frames too.)
     pub fn held_for_pastes(&self) -> Result<Vec<(i64, i64)>> {
         let ids = |which: &str| -> Result<Vec<i64>> {
             let sql = format!(
                 "SELECT c.id FROM clips c JOIN renders r ON r.clip_id = c.id
-                 WHERE c.bar_of IS NOT NULL AND {which} ORDER BY c.id"
+                 WHERE c.bar_of IS NOT NULL AND {which} ORDER BY r.status != 'ready', c.id"
             );
             let mut stmt = self.conn.prepare(&sql)?;
             Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
         };
         let mut held = Vec::new();
-        for id in ids("c.shown = 0 AND r.status = 'ready'")? {
+        for id in ids("c.shown = 0")? {
             let file = self.clip(id)?.and_then(|c| c.file_path);
             if file.is_some_and(|f| Path::new(&f).is_file())
                 && let Some(state) = self.edit_state(id)?
@@ -2852,6 +2899,7 @@ impl Db {
                 [id],
             )?;
             db.conn.execute("DELETE FROM clips WHERE id = ?1", [id])?;
+            db.conn.execute("DELETE FROM temp.held_clips WHERE id = ?1", [id])?;
             Ok(())
         };
         let bar: Option<i64> = self

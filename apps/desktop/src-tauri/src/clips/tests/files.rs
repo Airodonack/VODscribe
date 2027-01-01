@@ -1064,6 +1064,32 @@ fn deleting_an_edit_lets_go_of_its_bar_clips_and_their_files() {
     assert_eq!(pills(&app, vod.id), [of_vod.id], "the VOD's own clip went");
 }
 
+/// Killed as an edit is deleted, before the files of its clips go or once they
+/// have, VODscribe leaves none: the next start has the clips gone with theirs,
+/// and the edit still there to delete again (edits.rs `delete_edit_in`).
+#[test]
+fn an_edit_deleted_as_the_app_is_killed_leaves_no_file_of_its_clips() {
+    for after in [false, true] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+        let clip = app.made(add_edit_clip(&app, edit, 1.0, 2.0));
+        assert_eq!(clips_folder(&app).len(), 1, "the clip's file");
+        let folder = Folder::new();
+        let files = |gone: &crate::edits::EditGone| {
+            if after {
+                crate::edits::let_go_files(&app.paths(), edit, gone);
+            }
+            crate::files::copy_as_killed(&app.paths(), &folder.paths());
+        };
+        crate::edits::delete_edit_in(&app.db(), edit, &[], |_| false, files, |_| {}).unwrap();
+        let next = TestApp::on(folder);
+        assert!(next.clip(clip.id).is_none(), "still in the library, its files gone first: {after}");
+        assert_eq!(clips_folder(&next), Vec::<String>::new(), "left for good, its files gone first: {after}");
+        assert!(next.db().is_edit(edit).unwrap(), "the edit went without its clips");
+    }
+}
+
 /// Removing a VOD deletes its clips' files, unless another app took them
 /// (vods.rs `delete_vod`: "its own clip goes, with its marks and its clip bar
 /// (the clips' files too, unless dragged out of the app)").

@@ -241,14 +241,16 @@ impl Db {
 
     /// Moves the pieces and marks clips have of VOD `vod_id`, which is being
     /// removed with its video, to the stretches kept of it: an undo put some
-    /// back as they were before they were moved (`Db::realize_piece`).
+    /// back as they were before they were moved (`Db::realize_piece`). Not
+    /// those of a clip held for an undo (`hold_clip`), which has its file.
     pub fn use_kept(&self, vod_id: i64) -> Result<()> {
         let removed = HashMap::from([(vod_id, Removed { kept: self.kept_stretches(vod_id)?, row: true })]);
         // Not its own clip nor its clip bar's, as `pieces_using`.
         let mut stmt = self.conn.prepare(
             "SELECT clip_id FROM items WHERE vod_id = ?1 UNION SELECT clip_id FROM marks WHERE vod_id = ?1
              UNION SELECT clip_id FROM removed_marks WHERE vod_id = ?1
-             EXCEPT SELECT id FROM clips WHERE whole_of = ?1 OR bar_of IN (SELECT id FROM clips WHERE whole_of = ?1)",
+             EXCEPT SELECT id FROM clips WHERE whole_of = ?1 OR bar_of IN (SELECT id FROM clips WHERE whole_of = ?1)
+             EXCEPT SELECT id FROM temp.held_clips",
         )?;
         let clips: Vec<i64> = stmt.query_map([vod_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         for clip in clips {

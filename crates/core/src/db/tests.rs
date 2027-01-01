@@ -114,6 +114,19 @@ fn a_mark_put_back_never_has_the_id_of_one_taken_away() {
     assert_ne!(back[0].id, chapter.id);
 }
 
+/// Has the hidden clips forgotten: what each left to be let go of, while it
+/// was still in the library (db.rs `forget_hidden_clips`: "Killed in between,
+/// they're all still here for the next start").
+fn forgotten(db: &Db) -> Vec<(i64, Option<String>, bool)> {
+    let gone = std::cell::RefCell::new(Vec::new());
+    db.forget_hidden_clips(|id, file, out| {
+        assert!(db.clip(id).unwrap().is_some(), "forgotten before its file is let go of");
+        gone.borrow_mut().push((id, file.map(str::to_string), out));
+    })
+    .unwrap();
+    gone.into_inner()
+}
+
 fn message(time: f64, author: &str, text: &str) -> ChatMessage {
     ChatMessage {
         time,
@@ -602,7 +615,7 @@ fn clips_keep_their_order_and_follow_their_range() {
     db.hand_out_clip(c.id).unwrap();
     assert!(db.clip_handed_out(c.id).unwrap());
     assert!(db.has_hidden_clips().unwrap());
-    assert_eq!(db.forget_hidden_clips().unwrap(), [(c.id, None, true)]);
+    assert_eq!(forgotten(&db), [(c.id, None, true)]);
     assert!(!db.has_hidden_clips().unwrap());
     assert_eq!(titles(&db), ["renamed"]);
     // They go with their VOD.
@@ -638,11 +651,14 @@ fn a_clip_cut_is_not_forgotten_while_its_paste_has_no_file() {
     // On a bar, waiting too, and of other footage.
     db.add_clip(vod, 50.0, 60.0, "waiting", true).unwrap();
     assert_eq!(db.held_for_pastes().unwrap(), [(pasted, cut)]);
-    assert_eq!(db.forget_hidden_clips().unwrap(), [(dragged, None, false)]);
+    // Nor one that couldn't be made again as it is: its file may be the last.
+    db.set_edit_render(cut, ClipStatus::Error, None, Some("Its video is gone."), None).unwrap();
+    assert_eq!(db.held_for_pastes().unwrap(), [(pasted, cut)]);
+    assert_eq!(forgotten(db), [(dragged, None, false)]);
     assert!(db.clip(cut).unwrap().is_some_and(|c| !c.shown), "forgotten, or back on its bar");
     make(pasted);
     assert!(db.held_for_pastes().unwrap().is_empty(), "still needed");
-    assert_eq!(db.forget_hidden_clips().unwrap(), [(cut, Some(file), false)]);
+    assert_eq!(forgotten(db), [(cut, Some(file), false)]);
 }
 
 #[test]

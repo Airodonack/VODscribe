@@ -96,7 +96,7 @@ fn picture_from(from: f64) -> f64 {
 
 /// The footage of VOD `vod_id` here (`find` and `cover` look in it).
 enum Here {
-    /// Its own file: a file's, or its kept video. It has all of it.
+    /// Its own file (`own_file`).
     Own(PathBuf),
     /// Else each section, then each clip's file that begins with it, those of
     /// the higher quality first: from where it can play to where it ends (the
@@ -137,11 +137,16 @@ pub fn lost(db: &Db, vod_id: i64) -> bool {
     })
 }
 
+/// `vod`'s own file, if it's there (`looks::at`): a file's, or its kept video. It has all of it.
+pub fn own_file(db: &Db, vod: &Vod) -> Result<Option<PathBuf>> {
+    let own = vod.source_path.clone().or(db.media_path(vod.id)?);
+    Ok(own.map(PathBuf::from).filter(|p| looks::at(p) == Seen::File))
+}
+
 /// Where VOD `vod_id`'s footage is here; none if the VOD is gone.
 fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
     let Some(vod) = db.vod(vod_id)? else { return Ok(None) };
-    let own = vod.source_path.clone().or(db.media_path(vod_id)?);
-    if let Some(path) = own.map(PathBuf::from).filter(|p| looks::at(p) == Seen::File) {
+    if let Some(path) = own_file(db, &vod)? {
         return Ok(Some(Here::Own(path)));
     }
     let mut files: Vec<(f64, f64, Source)> = Vec::new();
@@ -171,12 +176,15 @@ fn here(db: &Db, dir: &Path, vod_id: i64) -> Result<Option<Here>> {
 }
 
 /// The clips on VOD `vod_id`'s clip bar that are made and begin with a piece
-/// of it: a clip can begin with another VOD's piece. `Db::clips` without
-/// their lengths, which take reading a changed clip's pieces.
+/// of it: a clip can begin with another VOD's piece. Not one deleted and held
+/// for an undo (`Db::hold_clip`), whose file goes with that: its stretch
+/// clipped again is downloaded again. `Db::clips` without their lengths, which
+/// take reading a changed clip's pieces.
 fn clips_beginning_with(db: &Db, vod_id: i64) -> Result<Vec<Clip>> {
     let sql = format!(
         "SELECT {CLIP_COLUMNS} FROM clips c {CLIP_JOIN}
          WHERE c.bar_of = (SELECT id FROM clips WHERE whole_of = ?1) AND i.vod_id = ?1 AND r.status = 'ready'
+           AND c.id NOT IN (SELECT id FROM temp.held_clips)
          ORDER BY c.bar_position, c.id"
     );
     let mut stmt = db.conn.prepare(&sql)?;

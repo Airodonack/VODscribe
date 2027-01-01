@@ -138,6 +138,26 @@ fn while_a_clip_is_dragged_out_its_refused() {
     assert!(app.db().vod(vod.id).unwrap().is_some());
 }
 
+/// The file a clip had before a piece whose video is gone was taken out of it,
+/// kept for an undo (files.rs `ForUndo`), is in no clip, and goes too: core
+/// erase.rs reads the list of those as this app writes it (`Replaced`).
+#[test]
+fn a_clips_file_kept_for_an_undo_goes() {
+    let app = TestApp::new();
+    let (here, gone) = (app.add_video_file("Holiday.mp4", 60.0), app.add_video_file("Birthday.mp4", 60.0));
+    let clip = app.make_clip(here.id, "0:10", "0:20").id;
+    app.invoke("add_range_to_edit", json!({ "editId": clip, "vodId": gone.id, "start": 5.0, "end": 8.0 })).unwrap();
+    let file = std::path::PathBuf::from(app.made(clip).file_path.unwrap());
+    std::fs::remove_file(gone.source_path.unwrap()).unwrap();
+    let lost = app.db().edit_pieces(clip).unwrap()[1].id;
+    app.invoke("remove_piece", json!({ "id": lost })).unwrap();
+    app.made(clip);
+    assert!(file.is_file(), "not kept");
+    let app = TestApp::on(erase(app));
+    assert!(!file.exists(), "left for good, in no clip");
+    drop(app);
+}
+
 /// Listing what would go changes nothing: a restart deletes nothing.
 #[test]
 fn listing_what_would_go_deletes_nothing() {

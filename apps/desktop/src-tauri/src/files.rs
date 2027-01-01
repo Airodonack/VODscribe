@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+use vodscribe_core::settings::ClipEncoding;
 
 /// A file the app couldn't delete when it was to go, as it was then: one
 /// changed or replaced since is another file, not this one, and stays.
@@ -43,8 +44,25 @@ pub(crate) struct Replaced {
     pub(crate) names: bool,
     #[serde(rename = "replaced")]
     file: Leftover,
-    /// The new file, whole as it's listed. An entry without it lets nothing go.
+    /// The new file, whole as it's listed. An entry without it lets nothing go,
+    /// but for one that stays for an undo (`undo`), which may have none.
     by: Option<Leftover>,
+    /// Set once the library has the new one, for a file that stays after it;
+    /// or as its clip goes (`keep_for_undo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) undo: Option<ForUndo>,
+}
+
+/// What a file is of (`Db::made_of`), and what it was made with, that a clip
+/// had and an undo or a redo may ask for, as it couldn't be made again
+/// (`history::asks_for`). Listed as `Replaced` though its new one is recorded:
+/// the clip is given it back (`clips::have_back`), or it goes at the next
+/// start. So is the file of a clip that goes with its edit, when an undo takes
+/// that away (`clips::keep_for_redo`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct ForUndo {
+    pub(crate) made_of: String,
+    pub(crate) encoding: Option<ClipEncoding>,
 }
 
 impl Replaced {
@@ -161,9 +179,29 @@ impl Leftovers {
     fn replacing(&mut self, clip: i64, path: &Path, by: &Path, names: bool) {
         if let (Some(file), by @ Some(_)) = (Leftover::of(path), Leftover::of(by)) {
             self.replaced.retain(|r| r.path() != path);
-            self.replaced.push(Replaced { clip, names, file, by });
+            self.replaced.push(Replaced { clip, names, file, by, undo: None });
             self.save();
         }
+    }
+
+    /// `path`, replaced, stays for an undo (`ForUndo`), the names it was
+    /// handed out by deleted but for those another app may have
+    /// (`clips::let_go_make`), which stay when it goes.
+    fn keep_for(&mut self, path: &Path, undo: &ForUndo) {
+        if let Some(replaced) = self.replaced.iter_mut().find(|r| r.path() == path) {
+            replaced.undo = Some(undo.clone());
+            replaced.names = false;
+            self.save();
+        }
+    }
+
+    /// `path`, the file of clip `clip`, which is about to go from the library,
+    /// stays for a redo (`ForUndo`): whether that's listed, on the disk too.
+    fn keep_gone(&mut self, clip: i64, path: &Path, undo: &ForUndo) -> bool {
+        let Some(file) = Leftover::of(path) else { return false };
+        self.replaced.retain(|r| r.path() != path);
+        self.replaced.push(Replaced { clip, names: false, file, by: None, undo: Some(undo.clone()) });
+        self.save()
     }
 
     /// `path` is no longer being replaced: it was, or it stays. Its entry stays
@@ -195,13 +233,13 @@ impl Leftovers {
 
     /// Writes each list to its store: those being replaced first, so one
     /// the leftovers' store had is in its own before it leaves that one.
-    fn save(&self) {
-        if let Some(store) = &self.replaced_store {
-            write_list(store, &self.replaced);
-        }
+    /// Whether those being replaced were written.
+    fn save(&self) -> bool {
+        let written = self.replaced_store.as_ref().is_some_and(|store| write_list(store, &self.replaced));
         if let Some(store) = &self.store {
             write_list(store, &self.list);
         }
+        written
     }
 
     /// Its callers, specs with a read-only folder, are unix only.
@@ -222,20 +260,21 @@ fn read_list(store: &Path) -> Vec<Kept> {
 }
 
 /// Writes `list` to `store` (removed once it's empty), under a name of its
-/// own first so a write cut short leaves the last one whole.
-fn write_list<T: Serialize>(store: &Path, list: &[T]) {
+/// own first so a write cut short leaves the last one whole. Whether it was.
+fn write_list<T: Serialize>(store: &Path, list: &[T]) -> bool {
     if list.is_empty() {
         let _ = std::fs::remove_file(store);
-        return;
+        return true;
     }
     let part = store.with_extension("json.part");
     let written = serde_json::to_vec(list)
         .map_err(std::io::Error::other)
         .and_then(|bytes| vodscribe_core::fresh::write(&part, bytes))
         .and_then(|()| std::fs::rename(&part, store));
-    if let Err(e) = written {
+    if let Err(e) = &written {
         eprintln!("keeping the files left to delete in {}: {e}", store.display());
     }
+    written.is_ok()
 }
 
 /// The files the app has left to delete later (`delete_file`), in every
@@ -295,7 +334,8 @@ pub(crate) fn delete_file(path: impl AsRef<Path>) {
 }
 
 /// `path` is about to be written: if an earlier file there was left to delete
-/// later (and has gone since), the new one isn't.
+/// later (and has gone since), the new one isn't. Or it's a clip's own again,
+/// not one that stays only for a redo (`clipboard::unhold`).
 pub(crate) fn writing(path: &Path) {
     with_leftovers(Some(path), |l| l.writing(path));
 }
@@ -310,6 +350,8 @@ pub(crate) fn delete_leftovers() {
 pub(crate) struct Replacing {
     path: PathBuf,
     names: bool,
+    /// What it is, if it's to stay for an undo.
+    undo: Option<ForUndo>,
 }
 
 impl Replacing {
@@ -322,9 +364,25 @@ impl Replacing {
         self.names
     }
 
-    /// The file stays for now, its new one not on the disk yet: still listed,
-    /// so the next start lets go of it (`clips::let_go_replaced`).
+    /// The file is to stay once it's replaced if `undo` says what it is, for
+    /// an undo that asks for it.
+    pub(crate) fn for_undo(mut self, undo: Option<ForUndo>) -> Self {
+        self.undo = undo;
+        self
+    }
+
+    /// Whether the file stays for an undo (`for_undo`).
+    pub(crate) fn is_for_undo(&self) -> bool {
+        self.undo.is_some()
+    }
+
+    /// The file stays for now, its new one not on the disk yet, or for an undo
+    /// (`for_undo`): still listed, so the next start lets go of it
+    /// (`clips::let_go_replaced`).
     pub(crate) fn keep_listed(self) {
+        if let Some(undo) = &self.undo {
+            with_leftovers(Some(&self.path), |l| l.keep_for(&self.path, undo));
+        }
         std::mem::forget(self);
     }
 }
@@ -341,7 +399,26 @@ impl Drop for Replacing {
 /// meanwhile, the next start sees to it.
 pub(crate) fn replacing(clip: i64, path: &Path, by: &Path, names: bool) -> Replacing {
     with_leftovers(Some(path), |l| l.replacing(clip, path, by, names));
-    Replacing { path: path.to_path_buf(), names }
+    Replacing { path: path.to_path_buf(), names, undo: None }
+}
+
+/// Lists `path`, the file of clip `clip`, which is about to go from the library
+/// with its edit, as staying for the redo that brings the two back (`ForUndo`;
+/// `clips::keep_for_redo`): false if it couldn't be, as nothing would then say
+/// whose it is once the clip is gone.
+pub(crate) fn keep_for_undo(clip: i64, path: &Path, undo: &ForUndo) -> bool {
+    with_leftovers(Some(path), |l| l.keep_gone(clip, path, undo))
+}
+
+/// The files clip `clip` had that stay for an undo (`ForUndo`), those still as
+/// they were listed, the last one it had first.
+pub(crate) fn for_undo(paths: &vodscribe_core::Paths, clip: i64) -> Vec<(PathBuf, ForUndo)> {
+    with_leftovers(Some(&paths.clips()), |l| {
+        let its = l.replaced.iter().rev().filter(|r| r.clip == clip);
+        let kept = its.filter_map(|r| Some((r, r.undo.clone()?)));
+        let there = kept.filter(|(r, _)| Leftover::of(r.path()).as_ref() == Some(&r.file));
+        there.map(|(r, undo)| (r.path().to_path_buf(), undo)).collect()
+    })
 }
 
 /// At start, after `keep_leftovers_in`: whether any file was being replaced
@@ -350,23 +427,39 @@ pub(crate) fn any_replaced(paths: &vodscribe_core::Paths) -> bool {
     with_leftovers(Some(&paths.clips()), |l| !l.replaced.is_empty())
 }
 
+/// What became of a file listed as replaced at a start (`settle_replaced`).
+pub(crate) enum Settled {
+    /// It's gone, or isn't for the app to delete: listed no more.
+    Done,
+    /// It stays, still listed.
+    Stays,
+    /// Not to be said yet, the disk failing.
+    NotYet,
+}
+
 /// At start, after `keep_leftovers_in`: `settle` is given each file that was
-/// being replaced when the app was killed, if it's still the file listed, with
-/// the entries listed after it (`Replaced::is_by`), and says whether it's done
-/// with it. If it isn't with one, all stay listed for the next start: those
-/// listed after it say what came after it.
-pub(crate) fn settle_replaced(paths: &vodscribe_core::Paths, settle: impl Fn(&Replaced, &[Replaced]) -> bool) {
+/// being replaced when the app was killed, or stayed for an undo, if it's
+/// still the file listed, with the entries listed after it
+/// (`Replaced::is_by`), and says what became of it. If one isn't settled yet,
+/// all stay listed for the next start: those listed after it say what came
+/// after it.
+pub(crate) fn settle_replaced(paths: &vodscribe_core::Paths, settle: impl Fn(&Replaced, &[Replaced]) -> Settled) {
     let replaced = with_leftovers(Some(&paths.clips()), |l| l.replaced.clone());
-    let mut done = true;
+    let (mut done, mut stay) = (true, Vec::new());
     for (i, file) in replaced.iter().enumerate() {
-        if Leftover::of(file.path()).as_ref() == Some(&file.file) {
-            done &= settle(file, &replaced[i + 1..]);
+        if Leftover::of(file.path()).as_ref() != Some(&file.file) {
+            continue;
+        }
+        match settle(file, &replaced[i + 1..]) {
+            Settled::Done => {}
+            Settled::Stays => stay.push(file.clone()),
+            Settled::NotYet => done = false,
         }
     }
     // Only now, so a start killed meanwhile leaves them for the next.
     if done && !replaced.is_empty() {
         with_leftovers(Some(&paths.clips()), |l| {
-            l.replaced.clear();
+            l.replaced.clone_from(&stay);
             l.save();
         });
     }

@@ -8,7 +8,11 @@
 //! A clip copied whose file was made keeps where that file is: pasted, as
 //! it was, its copy gets a copy of the file rather than being made again
 //! (`Cutter::copy_file`), the same frames at once. Not an edit changed since
-//! it was rendered: its video is of what it was (`has_its_file`).
+//! it was rendered: its video is of what it was (`has_its_file`). But a clip
+//! that's to be made again, or couldn't be, takes along the file it has while
+//! that may be the last copy of what it was (`clips::only_copy`): pasted, it's
+//! made again too, or refused with that file, as the clip copied is
+//! (`CopiedFile::of`).
 //!
 //! Ctrl+X is a cut, meant to be pasted: the clips it takes off their bar
 //! are held (`cut_clips`), still in the library with their files but in no
@@ -21,8 +25,10 @@
 //! clip itself back on its bar (`unhold`); an undo or redo that takes a clip
 //! off while the last copy has its file, or a clip pasted from it still needs
 //! that, holds it rather than deleting it (`hold_again`), so a redone cut is
-//! held again. A copy whose text the system's clipboard didn't take is none:
-//! the one before it is still the last (`Clipboard::next`).
+//! held again. A clip whose video isn't on this computer is held the same way
+//! for undo and redo, once no cut holds it (`clips::take_off`).
+//! A copy whose text the system's clipboard didn't take is none: the one
+//! before it is still the last (`Clipboard::next`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,11 +78,15 @@ struct Held {
 pub(crate) struct CopiedFile {
     pub(crate) path: PathBuf,
     pub(crate) thumb: Option<PathBuf>,
-    /// The clip's items when it was copied: the file is of these.
+    /// The clip's items when it was copied: the file is of these, unless
+    /// `of` says otherwise.
     pub(crate) items: Vec<ItemState>,
     /// What the file is made of, the clip's name aside (`Db::made_of`): its
     /// chapters too.
     made_of: String,
+    /// What the file is recorded as made of, where that wasn't what the clip
+    /// was when it was copied; empty if that isn't known.
+    of: Option<String>,
     /// What the file was made with, if that's known.
     pub(crate) encoding: Option<ClipEncoding>,
     /// The file as it was then: one changed or replaced since isn't copied.
@@ -138,8 +148,12 @@ pub(crate) fn copied_files(app: &AppHandle) -> Vec<PathBuf> {
 }
 
 /// Clips `ids`, taken off their bar by a cut of what was copied last, held
-/// for its pastes.
+/// for its pastes; one still to be made again isn't, off its bar (`unhold`
+/// asks for it again).
 pub(crate) fn hold(app: &AppHandle, ids: &[i64]) {
+    for &id in ids {
+        app.state::<AppState>().clips.cancel(id);
+    }
     if let Some(clipboard) = app.state::<AppState>().clipboard.lock().unwrap().as_mut() {
         for &id in ids {
             clipboard.before.retain(|&b| b != id);
@@ -158,11 +172,14 @@ pub(crate) fn held_by_cut(app: &AppHandle, id: i64) -> bool {
     clipboard.as_ref().is_some_and(|c| c.cut.contains(&id) || c.before.contains(&id))
 }
 
-/// Whether `file` is that of a clip a cut holds.
-fn file_of_cut(app: &AppHandle, db: &Db, file: &Path) -> bool {
-    let state = app.state::<AppState>();
-    let clipboard = state.clipboard.lock().unwrap();
-    clipboard.iter().flat_map(|c| c.cut.iter().chain(&c.before)).any(|&id| {
+/// Whether `file` is that of a clip off its bar, held by a cut or for an undo
+/// (`Db::hold_clip`), so to be deleted.
+fn file_of_held(app: &AppHandle, db: &Db, file: &Path) -> bool {
+    let mut held = db.held_clips().unwrap_or_default();
+    if let Some(clipboard) = app.state::<AppState>().clipboard.lock().unwrap().as_ref() {
+        held.extend(clipboard.cut.iter().chain(&clipboard.before));
+    }
+    held.into_iter().any(|id| {
         let clip = db.clip(id).ok().flatten();
         clip.and_then(|c| c.file_path).is_some_and(|its| Path::new(&its) == file)
     })
@@ -183,18 +200,37 @@ pub(crate) fn forget(app: &AppHandle, id: i64) {
 /// anew. The check is only a guard: a cut holds its clips off their bar,
 /// unchanged, and an id is one clip's for good (a deleted clip's id is
 /// never given to another, `MIGRATE_V42` in core db.rs; an undo that brings
-/// a deleted clip back brings back that clip, under its own id).
+/// a deleted clip back brings back that clip, under its own id). One held for
+/// undo and redo (`Db::hold_clip`) may have been changed in the editor after
+/// the step that brings it back: it's made what it was (`history::as_it_was`).
+/// Named anew there, it has the name it had; and taken off its bar before it
+/// was made again, it's queued for that once more.
 pub(crate) fn unhold(app: &AppHandle, db: &Db, doc: Doc, id: i64, made: &EditState) -> Result<bool> {
     let Some(clip) = db.clip(id)?.filter(|c| !c.shown) else { return Ok(false) };
     let now = db.edit_state(id)?.context("That clip is gone.")?;
     // Its VOD removed with its video since, it was moved to what was kept.
-    let (now, made) = (db.before_kept(&now)?, db.before_kept(made)?);
-    let wanted = crate::clips::bar_doc(&clip) == doc && now.same(&made);
-    if !held_by_cut(app, id) || !wanted {
+    let (now, was) = (db.before_kept(&now)?, db.before_kept(made)?);
+    let same = now.same(&was);
+    let held = db.held_clips()?.contains(&id) || same && held_by_cut(app, id);
+    if !held || crate::clips::bar_doc(&clip) != doc {
         return Ok(false);
     }
     db.show_clip(id)?;
     forget(app, id);
+    // Its file is its own again, not one listed to stay for this redo, as it
+    // is if the clip was to go with its edit and couldn't (`edits::remove`):
+    // the next start would delete that one, though it's another app's by then.
+    if let Some(file) = &clip.file_path {
+        crate::files::writing(Path::new(file));
+    }
+    if !same {
+        history::as_it_was(app, db, id, made)?;
+    } else {
+        if clip.title != made.title {
+            db.rename_clip(id, &made.title)?;
+        }
+        app.state::<AppState>().clips.queue_left(db, &[clip]);
+    }
     crate::clips::emit(app, db, id);
     Ok(true)
 }
@@ -222,7 +258,8 @@ pub(crate) fn hold_again(app: &AppHandle, db: &Db, id: i64) -> Result<bool> {
 /// and its paste would put a clip back on its bar with its file gone. From a
 /// thread of its own, so the copy after doesn't wait for the disk. Each is
 /// deleted as Delete takes a clip, unless it was undone, or undone and cut
-/// again, by then. Those a paste still needs (`still_awaited`), and all of
+/// again, by then, or couldn't be made again and the cut can be undone
+/// (`clips::take_off`). Those a paste still needs (`still_awaited`), and all of
 /// them if the disk fails, are held on, till the next copy or the next start
 /// (`clips::tidy_at_start`).
 fn let_go_once_kept(app: &AppHandle, nth: u64) {
@@ -252,11 +289,12 @@ fn let_go_once_kept(app: &AppHandle, nth: u64) {
         };
         for id in ids {
             if db.clip(id).ok().flatten().is_some_and(|c| !c.shown)
-                && let Err(e) = crate::clips::remove(&app, &db, id)
+                && let Err(e) = crate::clips::take_off(&app, &db, id)
             {
                 eprintln!("clip {id}, cut and not pasted: {e:#}");
             }
         }
+        history::let_go(&app, &db);
     });
     // A test's app waits for it before it ends.
     #[cfg(test)]
@@ -325,29 +363,37 @@ pub(crate) fn copied_text(app: AppHandle, text: String) {
 }
 
 /// `item` copied, with its file if it's a clip whose file is made, and of
-/// what the clip is now (`has_its_file`).
+/// what the clip is now (`has_its_file`); or else has one that may be the last
+/// copy of what it was (`clips::only_copy`).
 fn held(app: &AppHandle, db: &Db, item: &Put) -> Result<Held> {
     let copied = db.copy_of(item)?;
-    let file = match item {
-        Put::Clip { id } if has_its_file(db, *id)? => {
-            let made_of = db.made_of(*id, "", &db.edit_pieces(*id)?)?;
-            db.clip(*id)?.and_then(|c| {
-                let path = PathBuf::from(c.file_path?);
-                let meta = std::fs::metadata(&path).ok()?;
-                let thumb = Some(crate::clips::thumb_path(app, c.id)).filter(|t| t.is_file());
-                Some(CopiedFile {
-                    path,
-                    thumb,
-                    items: copied.state.items.clone(),
-                    made_of,
-                    encoding: c.encoding,
-                    size: meta.len(),
-                    modified: meta.modified().ok(),
-                })
-            })
+    let clip = if let Put::Clip { id } = item { db.clip(*id)? } else { None };
+    let of = match &clip {
+        Some(clip) if has_its_file(db, clip.id)? => Some(None),
+        Some(clip) if clip.status != ClipStatus::Ready && crate::clips::only_copy(db, clip)? => {
+            Some(Some(db.file_made_of(clip.id)?.unwrap_or_default()))
         }
         _ => None,
     };
+    let made_of = match &clip {
+        Some(clip) if of.is_some() => db.made_of(clip.id, "", &db.edit_pieces(clip.id)?)?,
+        _ => String::new(),
+    };
+    let file = clip.zip(of).and_then(|(c, of)| {
+        let path = PathBuf::from(c.file_path?);
+        let meta = std::fs::metadata(&path).ok()?;
+        let thumb = Some(crate::clips::thumb_path(app, c.id)).filter(|t| t.is_file());
+        Some(CopiedFile {
+            path,
+            thumb,
+            items: copied.state.items.clone(),
+            made_of,
+            of,
+            encoding: c.encoding,
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    });
     Ok(Held { copied, file })
 }
 
@@ -459,6 +505,7 @@ pub(crate) async fn paste_items(
     for &(id, _) in &pasted.found {
         found.extend(db.clip(id).map_err(err)?);
     }
+    state.clips.queue_left(&db, &found);
     Ok(Some(Pasted { clips, found, view, span: pasted.span, dropped: pasted.dropped, refused: pasted.refused }))
 }
 
@@ -466,15 +513,17 @@ pub(crate) async fn paste_items(
 /// rather than making it, if it holds what the file was made of and the
 /// file is as it was. True if it did, or there's nothing left to do (the
 /// clip gone, or made meanwhile, or canceled: its job's `stop`); false to make
-/// it the usual way.
+/// it the usual way. Given one that isn't of what it holds (`CopiedFile::of`),
+/// it's queued to be made again after (`clips::status_once_made`), and keeps
+/// this one if it can't be.
 pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile, stop: &AtomicBool) -> Result<bool> {
     if !file.unchanged() {
         return Ok(false);
     }
     let state = app.state::<AppState>();
-    let (out, whole, clip, made_of, version, cut) = {
+    let (out, whole, clip, made_of, version, goes) = {
         let db = state.db.lock().unwrap();
-        let cut = file_of_cut(app, &db, &file.path);
+        let goes = file_of_held(app, &db, &file.path);
         let Some(clip) = db.clip(id)? else { return Ok(true) };
         if clip.status == ClipStatus::Ready {
             return Ok(true);
@@ -492,13 +541,16 @@ pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile, stop: &Atom
         // again (`edits::render_edit`). Its chapters changed before its turn
         // came, the file is recorded as of those copied, and it's made again
         // too; one cut whole has none in its file.
-        let same = whole || db.made_of(id, "", &pieces)? == file.made_of;
-        let made_of = if same { db.made_of_now(id)? } else { file.made_of.clone() };
-        (db.next_clip_file(id, ext)?, whole, clip, made_of, db.revision(id)?, cut)
+        let made_of = match &file.of {
+            Some(of) => of.clone(),
+            None if whole || db.made_of(id, "", &pieces)? == file.made_of => db.made_of_now(id)?,
+            None => file.made_of.clone(),
+        };
+        (db.next_clip_file(id, ext)?, whole, clip, made_of, db.revision(id)?, goes)
     };
     crate::files::writing(&out);
-    // The file of a clip the cut holds goes with it, which leaves this copy
-    // alone: on the disk before it's recorded.
+    // The file of a clip held goes with it, which leaves this copy alone: on
+    // the disk before it's recorded.
     // Canceled or deleted meanwhile, it isn't copied to its end: a large one
     // on a slow disk takes a while, and the next waits. Changed meanwhile, it
     // is: the copy is what it has till it's made again.
@@ -513,7 +565,7 @@ pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile, stop: &Atom
         }
         copied => copied.map_err(anyhow::Error::from),
     };
-    if let Err(e) = copied.and_then(|_| if cut { vodscribe_core::db::flush_file(&out) } else { Ok(()) }) {
+    if let Err(e) = copied.and_then(|_| if goes { vodscribe_core::db::flush_file(&out) } else { Ok(()) }) {
         eprintln!("clip {id}: copying {}: {e:#}", file.path.display());
         crate::files::delete_file(&out);
         return Ok(false);

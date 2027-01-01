@@ -348,6 +348,19 @@ fn ends_of<'a>(
     (playing.clone().next().filter(moves), playing.next_back().filter(moves))
 }
 
+/// What plays of a file made of `made` (`Db::made_of`): each stretch's VOD,
+/// and its start and end in microseconds. None if it doesn't say.
+fn plays_of(made: &str) -> Option<Vec<(i64, i64, i64)>> {
+    type MadeOf = (String, Vec<(i64, i64, i64)>, serde_json::Value);
+    serde_json::from_str::<MadeOf>(made).ok().map(|(_, plays, _)| plays)
+}
+
+/// The VODs a file made of `made` (`Db::made_of`) has footage of: not those
+/// it's black for.
+pub fn footage_in(made: &str) -> Vec<i64> {
+    plays_of(made).unwrap_or_default().into_iter().map(|(vod, ..)| vod).filter(|&vod| vod > 0).collect()
+}
+
 /// What a piece of `start`..`end` plays: all of it, or nothing if it's a sliver.
 pub fn spans(start: f64, end: f64) -> Vec<(f64, f64)> {
     if end - start >= SLIVER { vec![(start, end)] } else { Vec::new() }
@@ -1150,6 +1163,34 @@ impl Db {
         Ok(now.iter().any(|now| has(now).as_ref() == Some(&made)))
     }
 
+    /// Whether a file made of `made` (`made_of`) plays what a clip of `state`
+    /// does, whatever the name and the chapters of either: a piece of a stretch
+    /// kept of a VOD as the VOD's, or, as recorded before 0.7.4, as the
+    /// stretch's. A file black where a VOD was gone doesn't.
+    pub fn plays(&self, state: &EditState, made: &str) -> Result<bool> {
+        let Some(made) = plays_of(made) else { return Ok(false) };
+        let us = |t: f64| (t * 1e6).round() as i64;
+        let of = |state: &EditState| -> Result<Vec<(i64, i64, i64)>> {
+            let mut plays = Vec::new();
+            for item in &state.items {
+                let (Some(vod), Some(start)) = (item.vod_id, item.start) else { continue };
+                let end = match item.end {
+                    Some(end) => end.seconds(),
+                    None => self.vod_duration(vod)?.unwrap_or(0.0),
+                };
+                plays.extend(spans(start.seconds(), end).into_iter().map(|(a, b)| (vod, us(a), us(b))));
+            }
+            Ok(plays)
+        };
+        Ok(of(&self.before_kept(state)?)? == made || of(state)? == made)
+    }
+
+    /// What clip `id`'s file is recorded as made of (`set_made_of`), if it is.
+    pub fn file_made_of(&self, id: i64) -> Result<Option<String>> {
+        let made = self.conn.query_row("SELECT made_of FROM renders WHERE clip_id = ?1", [id], |r| r.get(0));
+        Ok(made.optional()?.flatten())
+    }
+
     /// What a file of clip `id` made now would be made of (`made_of`): taken
     /// as its make begins, and recorded with the file (`set_made_of`), so a
     /// change made meanwhile leaves it not current, to be made again.
@@ -1217,6 +1258,12 @@ impl Db {
             db.conn.execute("UPDATE clips SET title = ?2 WHERE id = ?1", params![id, title])?;
             Ok(())
         })
+    }
+
+    /// Whether clip `id` is an edit, as `delete_edit` takes one.
+    pub fn is_edit(&self, id: i64) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM clips WHERE id = ?1 AND position IS NOT NULL AND whole_of IS NULL)";
+        Ok(self.conn.query_row(sql, [id], |r| r.get(0))?)
     }
 
     /// Deletes edit `id`, if it's one (a clip of the library's list, not a
@@ -1629,7 +1676,7 @@ impl Db {
     /// (`vod_span`), if there's one: its first piece's stretch, whatever the
     /// editor changed after it (a piece added), as the page finds it
     /// (clips.svelte.ts `find`). The app gives it (C on its stretch), as
-    /// `edit_clip_of` for an edit.
+    /// `edit_clip_of` for an edit. Not one deleted (`hold_clip`).
     pub fn vod_clip_of(&self, vod_id: i64, start: f64, end: f64) -> Result<Option<crate::db::Clip>> {
         Ok(self.vod_clips_at(vod_id, start, end)?.into_iter().next())
     }
@@ -1645,13 +1692,15 @@ impl Db {
 
     /// The clips on VOD `vod_id`'s clip bar listed at `start`..`end` seconds of
     /// it (`vod_clip_of`), in the bar's order, those on it before those off it
-    /// (one cut, its paste on the bar): one query.
+    /// (one cut, its paste on the bar), but those held for an undo
+    /// (`hold_clip`): one query.
     fn vod_clips_at(&self, vod_id: i64, start: f64, end: f64) -> Result<Vec<crate::db::Clip>> {
         let (start, end) = self.vod_span(vod_id, start, end)?;
         let sql = format!(
             "SELECT {CLIP_COLUMNS} FROM clips c {CLIP_JOIN}
              WHERE c.bar_of = (SELECT id FROM clips WHERE whole_of = ?1)
                AND abs(i.start - ?2) < ?4 AND abs(i.end - ?3) < ?4
+               AND c.id NOT IN (SELECT id FROM temp.held_clips)
              ORDER BY c.shown DESC, c.bar_position, c.id"
         );
         let (start, end, near) =
@@ -1670,7 +1719,7 @@ impl Db {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| near(x.0, y.0) && near(x.1, y.1))
         };
         let mut hidden = None;
-        for clip in self.bar_clips(edit)? {
+        for clip in self.clips_to_give(edit)? {
             let pieces = self.edit_pieces(clip.id)?;
             let same = pieces.len() == parts.len()
                 && pieces

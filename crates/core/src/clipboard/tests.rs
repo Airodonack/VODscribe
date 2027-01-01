@@ -289,7 +289,13 @@ fn a_stretch_pasted_on_a_bar_twice_is_one_clip() {
     assert!(db.clip(dragged).unwrap().unwrap().shown);
     // A clip copied is still pasted beside itself.
     let pill = db.copy_of(&Put::Clip { id: dragged }).unwrap();
-    assert_eq!(db.paste(onto, &[pill]).unwrap().clips.len(), 1);
+    let beside = db.paste(onto, &[pill]).unwrap().clips;
+    assert_eq!(beside.len(), 1);
+    // One deleted isn't given back, though it's held for an undo.
+    db.delete_clip(beside[0].0).unwrap();
+    db.hold_clip(dragged).unwrap();
+    let new = db.paste(onto, &[copy]).unwrap();
+    assert_eq!((new.clips.len(), new.found.len()), (1, 0));
 }
 
 /// A VOD's clip bar, and a clip of it open in the editor, take only that

@@ -209,7 +209,9 @@ impl Cutter {
             let db = state.db.lock().unwrap();
             tidy_at_start(&state.paths, &db)?;
             crate::clipboard::hold_for_pastes(&app, &db);
-            let left: Vec<i64> = db.unfinished_clips()?.iter().map(|c| c.id).chain(db.unfinished_renders()?).collect();
+            // (One off its bar is here for a clip pasted from it, not to be made.)
+            let clips = db.unfinished_clips()?.into_iter().filter(|c| c.shown).map(|c| c.id);
+            let left: Vec<i64> = clips.chain(db.unfinished_renders()?).collect();
             db.ordered_as_asked(Queue::Render, left, |&id| id)
         };
         {
@@ -397,9 +399,17 @@ impl Cutter {
     /// queued again rather than waiting for the next start.
     pub(crate) fn vod_removed(&self, db: &Db, vod_id: i64) {
         self.removing.lock().unwrap().remove(&vod_id);
-        for clip in db.clips(vod_id).into_iter().flatten() {
-            // Even with a job running: it may have passed the clip over just now.
-            if unmade(clip.status) {
+        self.queue_left(db, &db.clips(vod_id).unwrap_or_default());
+    }
+
+    /// Queues those of `clips` left to make: ones held back, or back on their
+    /// bar, which took them out of the queue as they were taken off
+    /// (`hold_for_undo`, `clipboard::hold`). Even with a job running: it may
+    /// have passed the clip over just now. Not one off its bar still.
+    pub(crate) fn queue_left(&self, db: &Db, clips: &[Clip]) {
+        let held = db.held_clips().unwrap_or_default();
+        for clip in clips {
+            if unmade(clip.status) && !held.contains(&clip.id) {
                 self.queue_once(db, clip.id);
             }
         }
@@ -496,7 +506,7 @@ fn lacks_file(db: &Db, id: i64) -> bool {
 /// groups), or a listed edit, is rendered as an edit is. A snippet that
 /// needn't be made, or can't be, is neither (`edits::settled`).
 fn make(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64>>) {
-    match crate::edits::settled(app, id) {
+    match crate::edits::settled(app, id, stop) {
         Ok(true) => return,
         Ok(false) => {}
         Err(e) => eprintln!("clip {id}: {e:#}"),
@@ -800,16 +810,16 @@ pub(crate) fn own_file(paths: &vodscribe_core::Paths, file: &str) -> bool {
 
 /// What the clips' files need at start, before any is made: the files the
 /// app couldn't delete when it last ran tried again, kept in the library's
-/// folder from now (`files::keep_leftovers_in`), and one it was replacing
-/// when it was killed let go of (`let_go_replaced`); then the clips made
-/// only to be dragged out, and those a cut held when the app last stopped,
-/// forgotten, the names they were handed out by kept for whoever took them
-/// (`let_go_files`), but for one a paste left waiting still needs
-/// (`clipboard::hold_for_pastes`). What old clips' files are of is noted
-/// (`Db::know_old_cuts`). What clips being made had written goes
-/// (core clips.rs `delete_left`). Nothing else in the clips folder is
-/// touched: a file no clip here has may be a library's that 0.7.2 set
-/// aside, leaving its clips here.
+/// folder from now (`files::keep_leftovers_in`), and those it was replacing
+/// when it was killed, or that stayed for an undo, let go of
+/// (`let_go_replaced`); then the clips made only to be dragged out, and those
+/// a cut or an undo held when the app last stopped, forgotten, the names they
+/// were handed out by kept for whoever took them (`let_go_files`), but for one
+/// a paste left waiting still needs (`clipboard::hold_for_pastes`). What old
+/// clips' files are of is noted (`Db::know_old_cuts`). What clips being made
+/// had written goes (core clips.rs `delete_left`). Nothing else in the clips
+/// folder is touched: a file no clip here has may be a library's that 0.7.2
+/// set aside, leaving its clips here.
 ///
 /// The app may have ended with what these files go for (a new file recorded,
 /// a cut clip pasted) not yet on the disk, so that's flushed first, once for
@@ -834,14 +844,9 @@ pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, db: &Db) -> Result<()
     }
     // Before the clips are forgotten: the library says which file each has.
     crate::files::settle_replaced(paths, |file, later| let_go_replaced(paths, db, file, later));
-    match db.forget_hidden_clips() {
-        Ok(gone) => {
-            for (id, file, handed_out) in gone {
-                let_go_files(paths, id, file.as_deref(), handed_out);
-            }
-        }
-        // They're off their bar, so no reason for the queue not to start.
-        Err(e) => eprintln!("the clips cut stay for now: {e:#}"),
+    // They're off their bar, so a failure is no reason for the queue not to start.
+    if let Err(e) = db.forget_hidden_clips(|id, file, handed_out| let_go_files(paths, id, file, handed_out)) {
+        eprintln!("the clips held stay for now: {e:#}");
     }
     if let Err(e) = db.know_old_cuts() {
         eprintln!("what old clips are made of: {e:#}");
@@ -855,36 +860,159 @@ pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, db: &Db) -> Result<()
 /// made, or one that replaced that (`Replaced::is_by`, `later`). If it was
 /// killed before the new one was recorded, this is still the clip's. The new
 /// one is flushed first, as it was made perhaps while the disk was failing
-/// (`flush_make`); false if it still is, and this one stays listed.
+/// (`flush_make`); if it still is, this one stays listed (`NotYet`).
 /// The names of the one replaced go if none was taken when it was listed
 /// (`Replaced::names`); not if the clip's mark is set either: it's the new
 /// file's (`Db::hand_out_clip`), but an earlier version run since may have set
 /// it, for a name of this one.
+///
+/// One kept for an undo (`Replaced::undo`) goes whatever the clip has now, and
+/// though the clip is gone: a start has no history. But if that undo came, and
+/// the clip hasn't its file back yet, it stays (`Stays`) for the clips' queue
+/// to give it (`have_back`).
 fn let_go_replaced(
     paths: &vodscribe_core::Paths,
     db: &Db,
     replaced: &crate::files::Replaced,
     later: &[crate::files::Replaced],
-) -> bool {
+) -> crate::files::Settled {
+    use crate::files::Settled;
     let id = replaced.clip;
     let now = db.edit(id, ClipEncoding::default()).ok().flatten().and_then(|e| e.file_path).map(PathBuf::from);
     let name = |file: &Path| file.file_name().unwrap_or_default().to_ascii_lowercase();
     let old = replaced.path();
-    let Some(now) = now.filter(|now| {
-        vodscribe_core::Paths::is_clip_make(id, old) && name(now) != name(old) && replaced.is_by(now, later)
-    }) else {
-        return true;
-    };
-    if let Err(e) = vodscribe_core::db::flush_file(&now) {
+    if !vodscribe_core::Paths::is_clip_make(id, old) || now.as_ref().is_some_and(|now| name(now) == name(old)) {
+        return Settled::Done;
+    }
+    if replaced.undo.is_some() {
+        // (It stays too if the library can't say.)
+        if file_it_had(paths, db, id).map_or(true, |had| had.is_some_and(|(file, _)| file == old)) {
+            return Settled::Stays;
+        }
+    } else if !now.as_ref().is_some_and(|now| replaced.is_by(now, later)) {
+        return Settled::Done;
+    }
+    if let Some(Err(e)) = now.as_deref().filter(|now| now.is_file()).map(vodscribe_core::db::flush_file) {
         eprintln!("clip {id}: the file it had stays for now: {e:#}");
-        return false;
+        return Settled::NotYet;
     }
     if replaced.names && db.clip_handed_out(id).is_ok_and(|out| !out) {
         delete_names(paths, id, replaced.path());
     }
     delete_file(replaced.path());
     let _ = std::fs::remove_dir(paths.clip_names(id));
-    true
+    Settled::Done
+}
+
+/// The file kept for an undo (`files::for_undo`) that clip `id`, of a clip
+/// bar, is of as it is now, if its own isn't: that undo put it back as it was
+/// when it had that file.
+fn file_it_had(paths: &vodscribe_core::Paths, db: &Db, id: i64) -> Result<Option<(PathBuf, crate::files::ForUndo)>> {
+    let kept = crate::files::for_undo(paths, id);
+    if kept.is_empty() || db.is_snippet(id)? != Some(true) {
+        return Ok(None);
+    }
+    let Some(now) = db.edit_state(id)? else { return Ok(None) };
+    let there = db.clip(id)?.and_then(|c| c.file_path).is_some_and(|file| Path::new(&file).is_file());
+    if there && db.file_made_of(id)?.map_or(Ok(false), |made_of| db.plays(&now, &made_of))? {
+        return Ok(None);
+    }
+    for (file, undo) in kept {
+        if db.plays(&now, &undo.made_of)? {
+            return Ok(Some((file, undo)));
+        }
+    }
+    Ok(None)
+}
+
+/// Gives clip `id`, its turn come, the file it had when it was what it is
+/// again, if that was kept for the undo that put it back (`file_it_had`).
+/// Under the name of its next make, as a second name of the same file (a copy,
+/// where the disk takes no hard links), so no two makes ever share one; the
+/// name it's kept by goes at the next start. Recorded as a make of it is, and
+/// the file it had meanwhile goes as any that's replaced does (`let_go_make`).
+/// False if its job was told to `stop` as it was copied, which ends there, as
+/// a pasted clip's does (`clipboard::copy_file`): canceled, deleted or changed
+/// by then, it's settled by what told it.
+pub(crate) fn have_back(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result<bool> {
+    let state = app.state::<AppState>();
+    let (kept, undo, out) = {
+        let db = state.db.lock().unwrap();
+        let Some((kept, undo)) = file_it_had(&state.paths, &db, id)? else { return Ok(true) };
+        let ext = kept.extension().and_then(|e| e.to_str()).context("a clip's file has an extension")?;
+        let out = db.next_clip_file(id, ext)?;
+        (kept, undo, out)
+    };
+    writing(&out);
+    // One the app was killed giving it.
+    vodscribe_core::fresh::remove(&out)?;
+    let copied = |_| vodscribe_core::fresh::copy_unless(&kept, &out, || stop.load(Ordering::Relaxed));
+    let given = match hard_link(&kept, &out).map(|()| true).or_else(copied) {
+        Ok(false) => {
+            delete_file(&out);
+            return Ok(false);
+        }
+        given => given.map_err(anyhow::Error::from),
+    };
+    // On the disk before the file it had meanwhile goes.
+    if let Err(e) = given.and_then(|_| vodscribe_core::db::flush_file(&out)) {
+        delete_file(&out);
+        return Err(e);
+    }
+    let mut db = state.db.lock().unwrap();
+    // Changed again meanwhile, or deleted.
+    if file_it_had(&state.paths, &db, id)?.is_none_or(|(file, _)| file != kept) {
+        delete_file(&out);
+        return Ok(true);
+    }
+    let before = db.clip(id)?.and_then(|c| c.file_path).filter(|file| own_file(&state.paths, file));
+    let replacing = before.as_deref().map(|old| replacing(app, &db, id, old, &out)).transpose()?.flatten();
+    let version = db.revision(id)?;
+    // The same file as before, so a name it still has is one another app may
+    // have (`let_go_make` deleted the others): never the app's to delete,
+    // though the clip was deleted since, and what was known of it with it
+    // (`keep_names_alike` notes it). Waiting still: `edits::settled` says what
+    // it is with it.
+    record_made(&db, id, &out, &undo.made_of, undo.encoding, |db, path| {
+        db.set_edit_render(id, ClipStatus::Waiting, Some(path), None, version).map(|()| true)
+    })?;
+    if let Some(replaced) = replacing {
+        db = let_go_make(app, db, id, replaced, true);
+    }
+    drop(db);
+    Ok(true)
+}
+
+/// Keeps the files of those of `clips`, an edit's, that are held for an undo or
+/// a redo (`Db::hold_clip`), for the redo of what the edit was made for, as an
+/// undo is about to take it away with them (`edits::remove`): their ids. Each is
+/// listed as a file replaced is that an undo may ask for (`files::ForUndo`), so
+/// the clip brought back is given it (`have_back`), and the next start deletes
+/// it. Listed before the library forgets the clips, as nothing else would say
+/// whose it is; killed in between, the next start deletes the clip, held still,
+/// with it. The names it was handed out by go, but for those another app may
+/// have, as when one is replaced (`let_go_make`).
+///
+/// It doesn't ask the history (as `replacing` does), which the undo holds.
+pub(crate) fn keep_for_redo(app: &AppHandle, db: &Db, clips: &[Clip]) -> Result<Vec<i64>> {
+    let state = app.state::<AppState>();
+    let held = db.held_clips()?;
+    let mut kept = Vec::new();
+    for clip in clips.iter().filter(|c| held.contains(&c.id)) {
+        let file = file_to_let_go(db, clip.id, clip.file_path.clone())?;
+        let file = file.filter(|file| own_file(&state.paths, file) && Path::new(file).is_file()).map(PathBuf::from);
+        let (Some(file), Some(made_of)) = (file, db.file_made_of(clip.id)?) else { continue };
+        let undo = crate::files::ForUndo { made_of, encoding: db.made_as(clip.id)? };
+        anyhow::ensure!(
+            crate::files::keep_for_undo(clip.id, &file, &undo),
+            "a clip's file couldn't be kept for its redo"
+        );
+        if names_go(app, db, clip.id)? {
+            delete_names(&state.paths, clip.id, &file);
+        }
+        kept.push(clip.id);
+    }
+    Ok(kept)
 }
 
 /// What's left of clip `id`'s files once it's gone: its own file (`file`)
@@ -902,20 +1030,19 @@ pub(crate) fn let_go_files(paths: &vodscribe_core::Paths, id: i64, file: Option<
 }
 
 /// Deletes the names clip (or edit) `id` handed out its file `file` by
-/// (`handed_out`), which no other app took: the caller's to know. Only those
-/// that are this file: a library from before 0.7.3 may give its last deleted
-/// clip's id once more, and that clip may have left names another app took;
-/// and a make before this one may have. And only in a real folder: one
-/// that's a link (a library from elsewhere may hold one) would lead out of
-/// the clips folder.
+/// (`names_of`), which no other app took: the caller's to know.
 fn delete_names(paths: &vodscribe_core::Paths, id: i64, file: &Path) {
     for name in names_of(paths, id, file) {
         delete_file(name);
     }
 }
 
-/// The names in clip (or edit) `id`'s folder of them that are `file`, or look
-/// the same (`same_file`); none in a folder that's a link.
+/// The names in clip (or edit) `id`'s folder of them that are its file `file`
+/// (`handed_out`), or look the same (`same_file`). Only those: a library from
+/// before 0.7.3 may give its last deleted clip's id once more, and that clip
+/// may have left names another app took; and a make before this one may have.
+/// None in a folder that's a link (a library from elsewhere may hold one),
+/// which would lead out of the clips folder.
 fn names_of(paths: &vodscribe_core::Paths, id: i64, file: &Path) -> Vec<PathBuf> {
     let dir = paths.clip_names(id);
     if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
@@ -938,10 +1065,11 @@ fn keep_names_alike(db: &Db, id: i64, file: &Path) -> Result<()> {
 /// the one just made (whole: ffmpeg is done, and nothing writes to it from
 /// here), before that's recorded: the app killed before `old` is deleted
 /// (`let_go_make`) deletes it at its next start (`let_go_replaced`), where
-/// nothing else would tell it from a file to keep. Held till it's deleted.
-/// None for one that itself went to another app, which stays. Whether another
-/// app has it, or a name of it, is asked here: the library's mark of that is
-/// cleared as the new one is recorded (`Db::hand_out_clip`).
+/// nothing else would tell it from a file to keep. Held till it's deleted; or
+/// it stays, as an undo may ask for it (`history::asks_for`). None for one
+/// that itself went to another app, which stays. Whether another app has it,
+/// or a name of it, is asked here: the library's mark of that is cleared as
+/// the new one is recorded (`Db::hand_out_clip`).
 pub(crate) fn replacing(
     app: &AppHandle,
     db: &Db,
@@ -952,7 +1080,13 @@ pub(crate) fn replacing(
     if db.clip_file_handed_out(id)? {
         return Ok(None);
     }
-    Ok(Some(crate::files::replacing(id, Path::new(old), by, names_go(app, db, id)?)))
+    let undo = match db.file_made_of(id)? {
+        Some(made_of) if history::asks_for(app, db, id, &made_of)? => {
+            Some(crate::files::ForUndo { made_of, encoding: db.made_as(id)? })
+        }
+        _ => None,
+    };
+    Ok(Some(crate::files::replacing(id, Path::new(old), by, names_go(app, db, id)?).for_undo(undo)))
 }
 
 /// Whether the names clip (or edit) `id`'s file, the make it has now, was
@@ -1001,7 +1135,10 @@ pub(crate) fn flush_make(app: &AppHandle, id: i64, out: &Path) -> bool {
 /// the clip with the file deleted here, and it would go from its bar as one
 /// whose file was deleted (`forget_gone_clips`). The library (`db`, its lock)
 /// is let go of meanwhile, and given back held. If the disk fails, it stays
-/// listed as `replacing` has it, for the next start to delete.
+/// listed as `replacing` has it, for the next start to delete; so does one an
+/// undo may ask for, which the clip can have back till then (`have_back`), but
+/// not its names: any left once it's listed so is one another app may have,
+/// which that start leaves alone.
 pub(crate) fn let_go_make<'a>(
     app: &'a AppHandle,
     db: MutexGuard<'a, Db>,
@@ -1010,6 +1147,14 @@ pub(crate) fn let_go_make<'a>(
     on_disk: bool,
 ) -> MutexGuard<'a, Db> {
     let state = app.state::<AppState>().inner();
+    if replaced.is_for_undo() {
+        if replaced.names() {
+            delete_names(&state.paths, id, replaced.path());
+            let _ = std::fs::remove_dir(state.paths.clip_names(id));
+        }
+        replaced.keep_listed();
+        return db;
+    }
     drop(db);
     let flushed = on_disk.then(|| vodscribe_core::db::flush(&state.paths));
     let db = state.db.lock().unwrap();
@@ -1458,14 +1603,16 @@ async fn listed(app: AppHandle, list: impl FnOnce(&Db) -> Result<Vec<Clip>> + Se
 
 /// Queues clips `ids` to be made, as the video they failed for is back
 /// (`edits::video_back`, asked again with the library held: one made or
-/// changed meanwhile is left as it is).
+/// changed meanwhile is left as it is). Not one deleted and held for an undo
+/// (`Db::hold_clip`).
 fn make_back(app: &AppHandle, ids: &[i64]) {
     if ids.is_empty() {
         return;
     }
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
-    for &id in ids {
+    let held = db.held_clips().unwrap_or_default();
+    for &id in ids.iter().filter(|id| !held.contains(id)) {
         if db.clip(id).ok().flatten().is_some_and(|c| crate::edits::video_back(app, &db, &c))
             && db.set_edit_render(id, ClipStatus::Waiting, None, None, None).is_ok()
         {
@@ -1647,6 +1794,7 @@ fn make_clips(app: &AppHandle, vod_id: i64, ranges: Vec<(f64, f64)>, shown: bool
     let now = Settings::load(&state.paths.settings()).clip_encoding();
     let db = state.db.lock().unwrap();
     let (made, queued) = make_clips_in(&db, &state.history, vod_id, ranges, shown, now, same).map_err(err)?;
+    history::let_go(app, &db);
     state.clips.queue_given(&db, &made, queued, shown);
     Ok(made)
 }
@@ -1756,8 +1904,9 @@ pub(crate) async fn rename_clip(app: AppHandle, id: i64, title: String) -> CmdRe
 }
 
 /// Deletes clip `id`, and its file unless that was dragged out of the app
-/// (it's someone else's then). One only dragged out, not in the clip bar,
-/// leaves no step to undo: the bar is as it was. One a cut holds stays.
+/// (it's someone else's then), or is kept for an undo, as it may be the last
+/// copy (`only_copy`). One only dragged out, not in the clip bar, leaves no
+/// step to undo: the bar is as it was. One a cut holds stays.
 #[tauri::command]
 pub(crate) async fn delete_clip(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let db = state.db.lock().unwrap();
@@ -1779,46 +1928,64 @@ pub(crate) async fn delete_clips(app: AppHandle, state: State<'_, AppState>, ids
 }
 
 /// What a delete is called in undo, of one clip or several.
-const DELETED: (&str, &str) = ("Clip deleted", "Clips deleted");
+pub(crate) const DELETED: (&str, &str) = ("Clip deleted", "Clips deleted");
 
 /// What `delete_clips` does: clips `ids` deleted in one transaction, each
 /// clip bar's change recorded in `history` as `labels` says, for one clip or
 /// several; then, once they're gone from the library, what's left of them
-/// (`let_go`). One that's gone, or one that can't be deleted, leaves all of
-/// them as they were, files and all, and records nothing.
-fn delete_all(app: &AppHandle, db: &Db, ids: &[i64], labels: (&'static str, &'static str)) -> Result<()> {
+/// (`let_go`). Those that perhaps couldn't be made again (`only_copies`) are
+/// held instead, for an undo. One that's gone, or one that can't be deleted,
+/// leaves all of them as they were, files and all, and records nothing.
+pub(crate) fn delete_all(app: &AppHandle, db: &Db, ids: &[i64], labels: (&'static str, &'static str)) -> Result<()> {
     let state = app.state::<AppState>();
-    let (gone, _) = take_off_in(db, &state.history, ids, |_| false, labels)?;
-    let_go(app, gone);
+    let keep = only_copies(db, ids)?;
+    let (gone, held) = take_off_in(db, &state.history, ids, |clip| keep.contains(&clip.id), labels)?;
+    taken_off(app, db, gone, &held);
     Ok(())
+}
+
+/// Clips just taken off their bars (`take_off_in`), as `take_off` does for
+/// one: the files of those `gone` go once they're gone from the library, and
+/// those `held` are held for undo and redo.
+pub(crate) fn taken_off(app: &AppHandle, db: &Db, gone: Vec<Gone>, held: &[i64]) {
+    for &id in held {
+        if let Err(e) = hold_for_undo(app, db, id) {
+            eprintln!("clip {id}, deleted: held for an undo: {e:#}");
+        }
+    }
+    let_go(app, gone);
+    history::let_go(app, db);
 }
 
 /// Ctrl+X's taking off of clips `ids` (copied just before, `copy_items`),
 /// as one change in each clip bar's history, as `delete_clips` does: a clip
 /// whose file the copy has is held for the cut's pastes (`clipboard::hold`),
-/// off its bar with its file; one not made yet is deleted, as there's
-/// nothing to keep.
+/// off its bar with its file; any other is taken off as Delete does
+/// (`take_off`).
 #[tauri::command]
 pub(crate) async fn cut_clips(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<()> {
     let files = crate::clipboard::copied_files(&app);
     let db = state.db.lock().unwrap();
-    let holds = |clip: &Clip| held_by(clip, &files);
+    let keep = only_copies(&db, &ids).map_err(err)?;
+    let holds = |clip: &Clip| held_by(clip, &files) || keep.contains(&clip.id);
     let (gone, held) = take_off_in(&db, &state.history, &ids, holds, CUT).map_err(err)?;
-    crate::clipboard::hold(&app, &held);
-    for id in held {
+    let in_copy = |id: &i64| db.clip(*id).ok().flatten().is_some_and(|clip| held_by(&clip, &files));
+    let (cut, held): (Vec<i64>, Vec<i64>) = held.into_iter().partition(in_copy);
+    crate::clipboard::hold(&app, &cut);
+    for id in cut {
         emit(&app, &db, id);
     }
-    let_go(&app, gone);
+    taken_off(&app, &db, gone, &held);
     Ok(())
 }
 
 /// What a cut is called in undo, of one clip or several.
 pub(crate) const CUT: (&str, &str) = ("Clip cut", "Clips cut");
 
-/// Whether a cut holds `clip`: made, with its file one of `files` (those the
-/// cut's copy has).
+/// Whether a cut holds `clip`: its file is one of `files` (those the cut's
+/// copy has).
 pub(crate) fn held_by(clip: &Clip, files: &[PathBuf]) -> bool {
-    clip.status == ClipStatus::Ready && clip.file_path.as_ref().is_some_and(|f| files.iter().any(|c| c == Path::new(f)))
+    clip.file_path.as_ref().is_some_and(|f| files.iter().any(|c| c == Path::new(f)))
 }
 
 /// A clip deleted from the library, for `let_go`: with whether its file was
@@ -1827,8 +1994,9 @@ pub(crate) fn held_by(clip: &Clip, files: &[PathBuf]) -> bool {
 pub(crate) type Gone = (Clip, bool);
 
 /// What `delete_all` does in the library, but the clips `hold` says are held
-/// instead (a cut): off their bar, kept with their files and left in the
-/// queue. Those deleted, and the ids of those held.
+/// instead (a cut's, or an undo's): off their bar, kept with their files, and
+/// out of the queue as they're held, not here. Those deleted, and the ids of
+/// those held.
 fn take_off_in(
     db: &Db,
     history: &history::History,
@@ -1921,10 +2089,74 @@ pub(crate) async fn forget_gone_clips(
     Ok(())
 }
 
+/// Takes clip `id` off its bar as a change undo can take back: deleted
+/// (`remove`), since an undo makes it again; but one that perhaps couldn't be
+/// (`only_copy`) is held, off its bar with its file as a cut holds its clips,
+/// for as long as an undo or a redo may ask for it (`history::let_go`). The
+/// page is told it's gone either way.
+pub(crate) fn take_off(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
+    let Some(clip) = db.clip(id)? else { return Ok(()) };
+    if !only_copy(db, &clip)? {
+        return remove(app, db, id);
+    }
+    hold_for_undo(app, db, id)
+}
+
+/// Clip `id`, off its bar with its file, held for undo and redo
+/// (`Db::hold_clip`); gone, for the page, until one brings it back, and not
+/// made again meanwhile, nor its video fetched for it (`clipboard::unhold`
+/// asks for it again).
+fn hold_for_undo(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
+    db.hold_clip(id)?;
+    app.state::<AppState>().clips.cancel(id);
+    crate::page::emit(app, "clip-removed", id);
+    Ok(())
+}
+
+/// Whether `clip`'s file may be the last copy of what it plays, or was made
+/// to: a video of it isn't on this computer (`footage::on_this_computer`),
+/// whether it's gone, or on a site, which may not have it any more. Asked of
+/// the videos themselves, not of what else here holds some of them
+/// (`footage::find`): that's this very clip's file, or a section that goes.
+pub(crate) fn only_copy(db: &Db, clip: &Clip) -> Result<bool> {
+    if !clip.file_path.as_deref().is_some_and(|file| Path::new(file).is_file()) {
+        return Ok(false);
+    }
+    let Some(now) = db.edit_state(clip.id)? else { return Ok(false) };
+    let of = |state: &vodscribe_core::edits::EditState| state.items.iter().filter_map(|i| i.vod_id).collect::<Vec<_>>();
+    let (mut vods, before) = (of(&now), of(&db.before_kept(&now)?));
+    // One taken out since the file was made, which an undo may put back.
+    let had = db.file_made_of(clip.id)?.map(|made| vodscribe_core::edits::footage_in(&made)).unwrap_or_default();
+    vods.extend(had.into_iter().filter(|vod| !before.contains(vod)));
+    Ok(vods.into_iter().any(|vod| !crate::footage::on_this_computer(db, vod)))
+}
+
+/// Those of clips `ids` whose files may be the last copies (`only_copy`).
+fn only_copies(db: &Db, ids: &[i64]) -> Result<Vec<i64>> {
+    let mut keep = Vec::new();
+    for &id in ids {
+        if db.clip(id)?.is_some_and(|clip| only_copy(db, &clip).unwrap_or(true)) {
+            keep.push(id);
+        }
+    }
+    Ok(keep)
+}
+
 /// Deletes clip `id` (taking it out of the queue, or stopping its cut), and its file unless that was
 /// dragged out of the app, and tells the page (`clip-removed`). As a change of its own: in one
 /// with more to it, which may yet be taken back whole, `delete_in`, then `let_go` once that's made.
 pub(crate) fn remove(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
+    let Some(clip) = db.clip(id)? else { return Ok(()) };
+    // One off its bar already loses its files first: killed in between, the
+    // next start does the rest (`tidy_at_start`), which would find nothing
+    // that says whose a file left without its clip is. (One that couldn't be
+    // deleted then is off its bar still, and goes at that start.)
+    if !clip.shown {
+        let state = app.state::<AppState>();
+        state.clips.cancel(id);
+        let handed_out = db.clip_handed_out(id)? || state.clips.is_giving(id);
+        let_go_files(&state.paths, id, file_to_let_go(db, id, clip.file_path)?.as_deref(), handed_out);
+    }
     let gone = delete_in(db, id)?;
     let_go(app, gone);
     Ok(())

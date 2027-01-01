@@ -8,5 +8,5 @@
 - `drag.rs`: dragging clips out of the window.
 - `handed_out.rs`: a file another app was given, which stays when its clip goes.
 - `shown.rs`: Show in folder where the disk takes no hard links, so the file is copied.
-- `lost.rs`: a clip whose video is gone, which keeps the file it had.
+- `lost.rs`: a clip whose video is gone, which keeps the file it had, off its bar too while undo can bring it back, as one of a site's VOD does.
 - `marks.rs`: cuts, chapters and highlights.

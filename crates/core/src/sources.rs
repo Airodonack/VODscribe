@@ -99,12 +99,14 @@ impl Db {
     }
 
     /// The pieces of VOD `vod_id` in clips other than its own and its clip
-    /// bar's: what removing it leaves, to realize.
+    /// bar's: what removing it leaves, to realize. Not those of a clip deleted
+    /// and held for an undo (`hold_clip`), which has its file.
     pub fn pieces_using(&self, vod_id: i64) -> Result<Vec<PieceRow>> {
         let sql = format!(
             "SELECT {PIECE_COLUMNS} FROM items WHERE kind = 'piece' AND vod_id = ?1
                AND clip_id NOT IN (SELECT id FROM clips WHERE whole_of = ?1
                                    OR bar_of IN (SELECT id FROM clips WHERE whole_of = ?1))
+               AND clip_id NOT IN (SELECT id FROM temp.held_clips)
              ORDER BY clip_id, id"
         );
         let mut stmt = self.conn.prepare(&sql)?;

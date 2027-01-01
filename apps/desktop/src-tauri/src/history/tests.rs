@@ -10,10 +10,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use vodscribe_core::testkit::{eventually, library};
+use vodscribe_core::testkit::{Gate, eventually, library};
 
-use crate::testkit::TestApp;
 use crate::testkit::api_ts::answers;
+use crate::testkit::{Folder, TestApp};
 
 fn vod_view(id: i64) -> Value {
     json!({ "kind": "vod", "id": id })
@@ -708,6 +708,201 @@ fn a_new_edit_whose_clip_was_copied_stays_with_the_clips_file() {
     assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Clip added"));
     let back = app.db().clip(clip.id).unwrap().unwrap();
     assert_eq!((back.shown, back.status), (true, ClipStatus::Ready), "made again");
+}
+
+/// A new edit, "Edit 1", with a clip on its clip bar, made, whose video is gone
+/// since: deleted from this computer or, `on_site`, no longer on its site. And
+/// that clip, with what its file holds, which no other does.
+fn new_edit_of_a_lost_video(app: &TestApp, on_site: bool) -> (i64, vodscribe_core::db::Clip, Vec<u8>) {
+    let vod = if on_site {
+        app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0)
+    } else {
+        app.add_video_file("Day 3.mp4", 60.0)
+    };
+    let edit = new_edit_with(app, json!([{ "kind": "range", "vodId": vod.id, "start": 20.0, "end": 30.0 }]), true);
+    let clip = app.db().bar_clips(edit).unwrap()[0].id;
+    let clip = app.made(clip);
+    match &vod.source_path {
+        Some(file) => std::fs::remove_file(file).unwrap(),
+        None => app.yt_dlp.refuses(&vod.info.url),
+    }
+    let held = b"the last copy of that moment".to_vec();
+    std::fs::write(clip.file_path.as_deref().unwrap(), &held).unwrap();
+    (edit, clip, held)
+}
+
+/// What new edit `edit` was made for undone up to where the file of its clip
+/// `clip`, held, is listed to stay for the redo, and no further: the edit and
+/// the clip are there still, as when the library couldn't be written then.
+fn undone_till_its_listed(app: &TestApp, edit: i64, clip: i64) {
+    // Open, it stays, with its clip held: as `edits::remove` finds the two.
+    open(app, Some(edit_view(edit)));
+    undo(app, edit_view(edit));
+    let db = app.db();
+    let on_bar = db.bar_clips(edit).unwrap();
+    assert_eq!(crate::clips::keep_for_redo(app.handle(), &db, &on_bar).unwrap(), [clip]);
+}
+
+/// Clip `id` is on its bar, ready with a file that holds `held`.
+fn is_back(app: &TestApp, id: i64, held: &[u8]) {
+    let back = app.made(id);
+    assert_eq!((back.shown, back.status, back.error.as_deref()), (true, ClipStatus::Ready, None));
+    let file = std::fs::read(back.file_path.unwrap()).expect("its file is gone");
+    assert!(file == held, "not the file it had");
+}
+
+/// How many files and folders the clips folder has.
+fn in_clips_folder(app: &TestApp) -> usize {
+    std::fs::read_dir(app.paths().clips()).into_iter().flatten().count()
+}
+
+/// A new edit goes with the undo of what it was made for though the video of a
+/// clip on its bar isn't on this computer, and nothing could make that again:
+/// its redo brings both back under their ids, the clip with the file and the
+/// picture it had, as often as it's asked. Not redone, the file goes at the
+/// next start (history.rs `goes`: "goes with it, made or not: its file stays").
+#[test]
+fn a_new_edits_clip_whose_video_is_gone_goes_with_it_and_has_its_file_back_by_redo() {
+    for on_site in [false, true] {
+        let app = TestApp::new();
+        let (edit, clip, held) = new_edit_of_a_lost_video(&app, on_site);
+        for _ in 0..2 {
+            assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Clip added"), "on a site: {on_site}");
+            assert_eq!(listed(&app), [], "on a site: {on_site}: the new edit left in the library, empty");
+            assert!(app.clip(clip.id).is_none(), "on a site: {on_site}: its clip left");
+            assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Clip added"), "on a site: {on_site}");
+            assert_eq!(listed(&app), [(edit, "Edit 1".to_string())], "on a site: {on_site}");
+            is_back(&app, clip.id, &held);
+            assert!(app.paths().clip_thumb(clip.id).is_file(), "on a site: {on_site}: without its picture");
+        }
+        undo(&app, edit_view(edit));
+        let next = TestApp::on(app.quit());
+        assert_eq!(listed(&next), [], "on a site: {on_site}");
+        assert_eq!(in_clips_folder(&next), 0, "on a site: {on_site}: its clip's file left for good");
+        assert!(!next.paths().clip_thumb(clip.id).exists(), "on a site: {on_site}: its clip's picture left");
+    }
+}
+
+/// VODscribe killed as an undo takes such an edit away leaves nothing of its
+/// clip: the file listed to stay and the clip held still, the next start
+/// deletes both, and the edit stays, empty; the two gone, it deletes the file
+/// (clips.rs `keep_for_redo`: "killed in between, the next start deletes the
+/// clip, held still, with it").
+#[test]
+fn a_new_edit_undone_as_the_app_is_killed_leaves_no_file_of_its_clip() {
+    for gone in [false, true] {
+        let app = TestApp::new();
+        let (edit, clip, _) = new_edit_of_a_lost_video(&app, false);
+        if gone {
+            undo(&app, edit_view(edit));
+        } else {
+            undone_till_its_listed(&app, edit, clip.id);
+        }
+        assert!(std::path::Path::new(clip.file_path.as_deref().unwrap()).is_file(), "gone: {gone}: not kept");
+        let folder = Folder::new();
+        crate::files::copy_as_killed(&app.paths(), &folder.paths());
+        let next = TestApp::on(folder);
+        assert!(next.clip(clip.id).is_none(), "gone: {gone}: its clip left");
+        assert_eq!(in_clips_folder(&next), 0, "gone: {gone}: its clip's file left for good");
+        assert_eq!(listed(&next).len(), usize::from(!gone), "gone: {gone}");
+    }
+}
+
+/// While the file of its clip can't be listed to stay, the list not written (a
+/// folder in the way), such an edit stays, empty, and its redo gives the clip
+/// back with that file (edits.rs `remove`: "so does the edit, empty, with the
+/// clips still held").
+#[test]
+fn a_new_edit_stays_while_its_clips_file_cant_be_listed() {
+    let app = TestApp::new();
+    let (edit, clip, held) = new_edit_of_a_lost_video(&app, false);
+    std::fs::create_dir_all(app.paths().replaced().with_extension("json.part").join("in the way")).unwrap();
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Clip added"));
+    assert_eq!(listed(&app), [(edit, "Edit 1".to_string())], "gone, with nothing to say whose the file is");
+    assert!(std::path::Path::new(clip.file_path.as_deref().unwrap()).is_file(), "its clip's file went");
+    assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Clip added"));
+    is_back(&app, clip.id, &held);
+    assert_eq!(app.made(clip.id).file_path, clip.file_path, "not the clip itself");
+}
+
+/// An edit that couldn't go once its clip's file was listed to stay, its redo
+/// puts that clip itself back, and the file is its own again. So once the file
+/// itself goes to another app, on a disk that takes no hard links, it stays
+/// when the clip is made again: at the next start, and when everything is
+/// deleted (clipboard.rs `unhold`: "Its file is its own again, not one listed
+/// to stay for this redo").
+#[test]
+fn a_file_listed_for_a_redo_and_given_to_another_app_since_stays() {
+    for erased in [false, true] {
+        let app = TestApp::new();
+        app.takes_no_hard_links();
+        let vod = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+        let edit = new_edit_with(&app, json!([{ "kind": "range", "vodId": vod.id, "start": 20.0, "end": 30.0 }]), true);
+        let clip = app.db().bar_clips(edit).unwrap()[0].id;
+        let clip = app.made(clip);
+        undone_till_its_listed(&app, edit, clip.id);
+        assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Clip added"));
+        let back = app.made(clip.id);
+        assert_eq!(back.file_path, clip.file_path, "not the clip itself");
+        let given = app.dragged_out(&back);
+        assert_eq!(given.to_str(), clip.file_path.as_deref(), "a drag here hands out the clip's own file");
+        let held = std::fs::read(&given).unwrap();
+        app.invoke("remove_stretch", json!({ "id": clip.id, "from": 3.0, "to": 5.0 })).unwrap();
+        let again = app.made(clip.id);
+        assert_eq!((again.status, again.error.as_deref()), (ClipStatus::Ready, None));
+        assert_ne!(again.file_path, clip.file_path, "not made again");
+        let folder = if erased {
+            app.invoke("erase_everything", json!({ "word": "delete" })).unwrap();
+            app.exited().1
+        } else {
+            app.quit()
+        };
+        let _next = TestApp::on(folder);
+        assert!(std::fs::read(&given).is_ok_and(|now| now == held), "erased: {erased}: another app's file went");
+    }
+}
+
+/// Killed once that's redone, the clip's turn in the queue not come yet, it has
+/// its file back at the next start, and keeps it at the one after.
+#[test]
+fn a_new_edit_redone_as_the_app_is_killed_has_its_clips_file_at_the_next_start() {
+    let app = TestApp::new();
+    let (edit, clip, held) = new_edit_of_a_lost_video(&app, false);
+    undo(&app, edit_view(edit));
+    let other = app.add_video_file("Day 4.mp4", 60.0);
+    let making = Gate::new();
+    app.holds_cut_ends(&making);
+    app.add_clip(other.id, "0:10", "0:20").unwrap();
+    making.reached();
+    redo(&app, edit_view(edit));
+    let folder = Folder::new();
+    crate::files::copy_as_killed(&app.paths(), &folder.paths());
+    making.open();
+    let next = TestApp::on(folder);
+    is_back(&next, clip.id, &held);
+    is_back(&TestApp::on(next.quit()), clip.id, &held);
+}
+
+/// The name another app was given such a clip's file by stays, the edit undone
+/// once, or redone and undone again, and the file itself gone at the next start
+/// (clips.rs `keep_for_redo`: "but for those another app may have").
+#[test]
+fn a_name_given_of_a_new_edits_clip_stays_though_its_edit_is_undone() {
+    for again in [false, true] {
+        let app = TestApp::new();
+        let (edit, clip, held) = new_edit_of_a_lost_video(&app, false);
+        app.invoke("show_clip", json!({ "id": clip.id })).unwrap();
+        let name = app.desktop().shown().pop().expect("nothing shown");
+        undo(&app, edit_view(edit));
+        if again {
+            redo(&app, edit_view(edit));
+            is_back(&app, clip.id, &held);
+            undo(&app, edit_view(edit));
+        }
+        let next = TestApp::on(app.quit());
+        assert!(std::fs::read(&name).is_ok_and(|now| now == held), "again: {again}: the name another app took went");
+        assert_eq!(in_clips_folder(&next), 1, "again: {again}: its clip's file left beside its name's folder");
+    }
 }
 
 /// An edit given a name before anything is in it is the user's: it stays,

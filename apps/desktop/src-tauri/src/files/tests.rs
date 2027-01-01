@@ -296,7 +296,7 @@ fn a_list_with_both_kinds_is_read_whole_and_written_as_two() {
     let paths = vodscribe_core::Paths::new(dir.to_path_buf());
     let (since, file) = (made(&dir, "clips/4.mp4", "a clip made since"), made(&dir, "clips/5-1.mp4", "clip"));
     let by = Leftover::of(&made(&dir, "clips/5-2.mp4", "clip made again"));
-    let replaced = Replaced { clip: 5, names: true, file: Leftover::of(&file).unwrap(), by };
+    let replaced = Replaced { clip: 5, names: true, file: Leftover::of(&file).unwrap(), by, undo: None };
     let left = Leftover { path: since, size: 4, modified: None };
     let both = serde_json::json!([left, replaced]);
     std::fs::write(paths.leftovers(), serde_json::to_vec(&both).unwrap()).unwrap();
@@ -322,7 +322,7 @@ fn an_entry_that_cannot_be_read_loses_the_list_that_one_alone() {
     let (left, other) = (made(&dir, "clips/4.mp4", "a clip deleted"), made(&dir, "clips/6.mp4", "a clip"));
     let replaced = made(&dir, "clips/5-1.mp4", "clip");
     let by = Leftover::of(&made(&dir, "clips/5-2.mp4", "clip made again"));
-    let replaced = Replaced { clip: 5, names: true, file: Leftover::of(&replaced).unwrap(), by };
+    let replaced = Replaced { clip: 5, names: true, file: Leftover::of(&replaced).unwrap(), by, undo: None };
     let newer = serde_json::json!({ "gone": other });
     let list = serde_json::json!([newer, Leftover::of(&left).unwrap()]);
     std::fs::write(paths.leftovers(), serde_json::to_vec(&list).unwrap()).unwrap();

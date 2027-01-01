@@ -35,14 +35,22 @@
 //! it the clip is on since (`state_of`): so steps from before the removal and
 //! after it are told apart by what was changed, not by the removal. One
 //! added back since is told from the stretches: its footage went.
+//!
+//! A snapshot has no files: a clip an undo or a redo brings back is made
+//! again. One that perhaps couldn't be, its video not on this computer, is
+//! kept with its file off its bar when a change takes it off, till no step
+//! names it (`clips::take_off`, `let_go`). Of one that goes with its edit
+//! (`goes`) the file alone is kept, and the redo gives it that back
+//! (`clips::keep_for_redo`).
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
-use vodscribe_core::db::{ClipStatus, Db, MarkDetail, MarkState};
+use vodscribe_core::db::{Clip, ClipStatus, Db, MarkDetail, MarkState};
 use vodscribe_core::edits::{EditState, MarkAt};
 use vodscribe_core::settings::ClipEncoding;
 
@@ -332,11 +340,71 @@ pub(crate) fn record(app: &AppHandle, db: &Db, doc: Doc, label: &'static str, be
 }
 
 /// `doc` changed (a change, or its undo or redo): an edit's snippet is made
-/// again (`edits::remake_snippet`, which leaves it if its file is as it was).
+/// again (`edits::remake_snippet`, which leaves it if its file is as it was),
+/// and the clips held for steps now gone go (`let_go`).
 pub(crate) fn changed(app: &AppHandle, db: &Db, doc: Doc) {
     if let Doc::Edit(id) = doc {
         crate::edits::remake_snippet(app, db, id);
     }
+    let_go(app, db);
+}
+
+/// Lets go of the clips held (`Db::hold_clip`) that no undo or redo can ask for
+/// any more: each is deleted as Delete takes a clip; one whose file a clip
+/// pasted from it is still to be given (`Cutter::awaits`) is held on. Called
+/// once a change is recorded. Those held as the app quits, or is killed, go at
+/// its next start, which has no history (`clips::tidy_at_start`).
+pub(crate) fn let_go(app: &AppHandle, db: &Db) {
+    let state = app.state::<AppState>();
+    let mut over = db.held_clips().unwrap_or_default();
+    if over.is_empty() {
+        return;
+    }
+    let steps = state.history.stacks.lock().unwrap();
+    over.retain(|&id| !steps.may_ask_for(id));
+    drop(steps);
+    for id in over {
+        let file = db.clip(id).ok().flatten().and_then(|clip| clip.file_path);
+        if file.is_some_and(|file| state.clips.awaits(db, Path::new(&file))) {
+            continue;
+        }
+        if let Err(e) = crate::clips::remove(app, db, id) {
+            eprintln!("clip {id}, deleted and no longer to be undone: {e:#}");
+        }
+    }
+}
+
+/// Clip `id`, held and just put back on its bar, made what it was at the step
+/// that brings it back (`made`): changed after that step in the editor, it
+/// was held as that left it. Ready if its file is still of `made`, as when
+/// such a change is undone.
+pub(crate) fn as_it_was(app: &AppHandle, db: &Db, id: i64, made: &EditState) -> Result<()> {
+    let want = BarClip { id, title: made.title.clone(), made: made.clone() };
+    remake_clip(db, crate::edits::made_now(app), id, &want)?;
+    app.remade(db, id);
+    Ok(())
+}
+
+/// Whether an undo or a redo may ask for the file clip `id` has, made of
+/// `made_of` (`Db::made_of`), once a newer one replaces it: a step has the
+/// clip as that file plays it (or the clip is so now, undone as the newer one
+/// was made), and it couldn't be made so again, a video it has being gone
+/// (`footage::cant_be_had`), and what was kept of it too (`Db::with_kept`).
+pub(crate) fn asks_for(app: &AppHandle, db: &Db, id: i64, made_of: &str) -> Result<bool> {
+    if db.is_snippet(id)? != Some(true) {
+        return Ok(false);
+    }
+    let mut states = app.state::<AppState>().history.stacks.lock().unwrap().states_of(id);
+    states.extend(db.edit_state(id)?);
+    for state in &states {
+        if db.plays(state, made_of)? {
+            let again = db.with_kept(state, false)?;
+            if again.items.iter().filter_map(|i| i.vod_id).any(|vod| crate::footage::cant_be_had(db, vod)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 impl History {
@@ -502,6 +570,13 @@ impl Stacks {
         let cleared = self.redo.remove(&doc).unwrap_or_default();
         let entry = Entry { doc, origin, label, moved: None, before, after, revision, at: self.count, cleared };
         let stack = self.undo.entry(doc).or_default();
+        // What the change before it took away can come back only if both are
+        // taken back unmade (`take_back`), this one first: two marks added,
+        // and canceled the later one first. No way to do that in the page is
+        // known, and keeping it would hold the clips it names for as long.
+        if let Some(last) = stack.last_mut() {
+            last.cleared.clear();
+        }
         stack.push(entry);
         if stack.len() > KEEP {
             stack.remove(0);
@@ -612,6 +687,38 @@ impl Stacks {
         }
     }
 
+    /// What clip `id` is at each step undo or redo has, on its clip bar or
+    /// open in the editor; and at those the newest change took away, which may
+    /// come back (`take_back`).
+    fn states_of(&self, id: i64) -> Vec<EditState> {
+        let mut states = Vec::new();
+        let steps = self.undo.values().chain(self.redo.values()).flatten();
+        for step in steps.flat_map(|e| std::iter::once(e).chain(&e.cleared)) {
+            for snapshot in [&step.before, &step.after] {
+                let clips = match snapshot {
+                    Snapshot::Edit { state, bar, .. } => {
+                        states.extend((step.doc == Doc::Edit(id)).then(|| state.clone()));
+                        bar
+                    }
+                    Snapshot::Vod { clips, .. } => clips,
+                };
+                states.extend(clips.iter().filter(|c| c.id == id).map(|c| c.made.clone()));
+            }
+        }
+        states.dedup();
+        states
+    }
+
+    /// Whether an undo or a redo names clip `id` on a clip bar, so may ask for
+    /// it back; or a redo the newest change took away, which may come back.
+    fn may_ask_for(&self, id: i64) -> bool {
+        let on = |of: &Snapshot| match of {
+            Snapshot::Edit { bar: clips, .. } | Snapshot::Vod { clips, .. } => clips.iter().any(|c| c.id == id),
+        };
+        let mut steps = self.undo.values().chain(self.redo.values()).flatten();
+        steps.any(|e| std::iter::once(e).chain(&e.cleared).any(|e| on(&e.before) || on(&e.after)))
+    }
+
     /// `History::unrecord`, given what `doc` holds now.
     fn take_back(&mut self, doc: Doc, now: &Snapshot) -> bool {
         let Some(stack) = self.undo.get_mut(&doc) else { return false };
@@ -700,11 +807,12 @@ pub(crate) trait BarQueue {
     fn remade(&self, db: &Db, id: i64);
     /// Clip `id` was made anew: its file is made.
     fn added(&self, db: &Db, id: i64);
-    /// Clip `id` is taken off, its file too unless it was dragged out.
+    /// Clip `id` is taken off, its file too unless it was dragged out, or
+    /// couldn't be made again (`clips::take_off`).
     fn remove(&self, db: &Db, id: i64) -> Result<()>;
-    /// The clip a cut holds off `doc`'s bar that is clip `id` made of
-    /// `made` (`clipboard::unhold`), put back itself with its file: false if
-    /// none is, to make it anew.
+    /// The clip a cut, or an undo or a redo, holds off `doc`'s bar that is
+    /// clip `id` made of `made` (`clipboard::unhold`), put back itself with
+    /// its file: false if none is, to make it anew.
     fn unhold(&self, _db: &Db, _doc: Doc, _id: i64, _made: &EditState) -> Result<bool> {
         Ok(false)
     }
@@ -729,7 +837,7 @@ impl BarQueue for AppHandle {
         if crate::clipboard::hold_again(self, db, id)? {
             return Ok(());
         }
-        crate::clips::remove(self, db, id)
+        crate::clips::take_off(self, db, id)
     }
 
     fn unhold(&self, db: &Db, doc: Doc, id: i64, made: &EditState) -> Result<bool> {
@@ -808,7 +916,9 @@ fn restore(queue: &impl BarQueue, db: &Db, now: ClipEncoding, doc: Doc, from: &S
 /// reached from it alone, so the way back to them would go with it. Not with
 /// anything in it still, nor with a video, made or being made (a render isn't
 /// undone). Nor while a clip off its bar is still being made for the app it
-/// was dragged to, or is held by the clipboard, for a paste of its file.
+/// was dragged to, or is held by the clipboard, for a paste of its file. One
+/// held for the redo, which perhaps couldn't make it again (`Db::hold_clip`),
+/// goes with it, made or not: its file stays (`edits::remove`).
 fn goes(app: &AppHandle, db: &Db, s: &Stacks, id: i64, entry: &Entry) -> Result<bool> {
     let made_for = matches!(entry.before, Snapshot::Edit { just_made: true, .. });
     let later = s.redo.get(&entry.doc).is_some_and(|later| !later.is_empty());
@@ -817,11 +927,12 @@ fn goes(app: &AppHandle, db: &Db, s: &Stacks, id: i64, entry: &Entry) -> Result<
     }
     // (How clips are made now doesn't come into it.)
     let Some(edit) = db.edit(id, ClipEncoding::default())? else { return Ok(false) };
-    let unmade = |status: ClipStatus| matches!(status, ClipStatus::Waiting | ClipStatus::Cutting);
+    let for_redo = db.held_clips()?;
+    let unmade = |c: &Clip| matches!(c.status, ClipStatus::Waiting | ClipStatus::Cutting) && !for_redo.contains(&c.id);
     Ok(edit.pieces == 0
         && edit.file_path.is_none()
         && edit.status != ClipStatus::Cutting
-        && !db.bar_clips(id)?.iter().any(|c| c.shown || unmade(c.status) || crate::clipboard::held_by_cut(app, c.id)))
+        && !db.bar_clips(id)?.iter().any(|c| c.shown || unmade(c) || crate::clipboard::held_by_cut(app, c.id)))
 }
 
 /// Takes away the edit that goes with `entry`, just undone, if one does.
@@ -862,7 +973,7 @@ fn vod_bar(db: &Db, id: i64) -> Result<Vec<BarClip<EditState>>> {
 }
 
 /// Each of `clips` in the bar (not only dragged out), as it is.
-fn bar_states(db: &Db, clips: Vec<vodscribe_core::db::Clip>) -> Result<Vec<BarClip<EditState>>> {
+fn bar_states(db: &Db, clips: Vec<Clip>) -> Result<Vec<BarClip<EditState>>> {
     let mut out = Vec::new();
     for clip in clips.into_iter().filter(|c| c.shown) {
         if let Some(state) = state_of(db, clip.id)? {
@@ -930,7 +1041,7 @@ fn bar_steps<'a, M: Made>(from: &[BarClip<M>], to: &'a [BarClip<M>], now: &[BarC
 /// Puts back what one change did to a clip bar, `now` as it is
 /// (`bar_steps`): a clip renamed back, made of what it was (`remake`, and
 /// made again), taken off (its file too, unless dragged out), or put back
-/// (`add`: the clip a cut holds, None, or else one made anew, its id).
+/// (`add`: the clip held off it, None, or else one made anew, its id).
 fn restore_bar<M: Made>(
     queue: &impl BarQueue,
     db: &Db,
@@ -996,15 +1107,20 @@ fn step(app: &AppHandle, view: Doc, undo: bool) -> CmdResult<Option<Done>> {
     if let Err(e) = s.put_back(app, &db, crate::edits::made_now(app), &mut entry, undo) {
         let doc = entry.doc;
         // Kept, to try again: it's the newest of its stack still. But for a
-        // redo that's over: the document's others stay, to be redone.
+        // redo that's over: the document's others stay, to be redone, and what
+        // was held for this one alone goes.
         if !e.is::<Over>() {
             let stacks = if undo { &mut s.undo } else { &mut s.redo };
             stacks.entry(doc).or_default().push(entry);
         }
+        // Let go of first, as below.
+        drop(s);
         let revision = revision(&db, doc);
         if revision != was {
             changed(app, &db, doc);
             crate::page::emit(app, "restored", Restored { doc, revision });
+        } else {
+            let_go(app, &db);
         }
         return Err(err(e));
     }
@@ -1020,6 +1136,8 @@ fn step(app: &AppHandle, view: Doc, undo: bool) -> CmdResult<Option<Done>> {
     let done = Done { doc: entry.doc, label: entry.label, revision: entry.revision };
     let other = if undo { &mut s.redo } else { &mut s.undo };
     other.entry(entry.doc).or_default().push(entry);
+    // Let go of first: what's held is let go of by what the steps name (`let_go`).
+    drop(s);
     changed(app, &db, done.doc);
     // An edit that went with what was put in it (`goes`) has nothing to load
     // again: the page has heard it's gone.

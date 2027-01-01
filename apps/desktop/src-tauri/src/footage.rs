@@ -144,6 +144,33 @@ fn dir(app: &AppHandle) -> PathBuf {
 /// What's said of a video on this computer that can't be found, after its title.
 pub(crate) const NOT_THERE: &str = "isn't where it was on this computer.";
 
+/// Whether VOD `vod_id`'s video can't be had as things are, to make a clip of
+/// it again: it was deleted (`Db::set_gone`), or it can only be here
+/// (`here_only`) and isn't, whether deleted, moved or on a drive that's away.
+/// One gone from its site isn't known to be till it's asked for.
+pub(crate) fn cant_be_had(db: &Db, vod_id: i64) -> bool {
+    if db.is_gone(vod_id).unwrap_or(false) {
+        return true;
+    }
+    let Some(vod) = db.vod(vod_id).ok().flatten() else { return false };
+    here_only(&vod) && only_file(db, &vod).is_none_or(|file| looks::at(&file) != Seen::File)
+}
+
+/// Whether VOD `vod_id`'s own video is on this computer, all of it: its file,
+/// or the one kept of it. Not what else here holds some of it (a clip's file,
+/// a section), which may go at any time.
+pub(crate) fn on_this_computer(db: &Db, vod_id: i64) -> bool {
+    let Some(vod) = db.vod(vod_id).ok().flatten() else { return false };
+    !db.is_gone(vod_id).unwrap_or(false) && footage::own_file(db, &vod).ok().flatten().is_some()
+}
+
+/// The one file that holds the footage of `vod`, if it can only be here
+/// (`here_only`).
+fn only_file(db: &Db, vod: &Vod) -> Option<PathBuf> {
+    let file = if footage::is_kept(vod) { db.media_path(vod.id).ok().flatten() } else { vod.source_path.clone() };
+    file.map(PathBuf::from)
+}
+
 /// Whether `vod`'s footage can't be fetched, only found here: a file on this
 /// computer, or a kept stretch (`footage::is_kept`).
 pub(crate) fn here_only(vod: &Vod) -> bool {

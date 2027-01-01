@@ -471,8 +471,8 @@ fn an_edit_deleted_as_its_render_ends_keeps_the_video_another_app_was_given() {
     app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
     held.reached();
     // `delete_edit` up to its `state.clips.cancel(id)`.
-    let gone = crate::edits::delete_edit_in(&app.db(), edit, |_| {}).unwrap();
-    crate::clips::let_go_files(&app.paths(), edit, gone.file.as_deref(), gone.handed_out);
+    let files = |gone: &crate::edits::EditGone| crate::edits::let_go_files(&app.paths(), edit, gone);
+    crate::edits::delete_edit_in(&app.db(), edit, &[], |_| false, files, |_| {}).unwrap();
     held.open();
     vodscribe_core::testkit::eventually("the render ended", || app.state().clips.listed().0.is_none());
     assert!(given.is_file(), "the video another app was given was deleted by the render that ended");

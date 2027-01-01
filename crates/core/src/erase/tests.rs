@@ -837,6 +837,39 @@ fn clips_no_other_app_was_given_go() {
     assert!(!lib.paths.clips().exists());
 }
 
+/// A clip's file that a new one replaced, kept for an undo and so in no clip
+/// any more, goes too: it's in the app's list of those (`Paths::replaced`;
+/// desktop files.rs `ForUndo`). One listed that's another file since stays,
+/// as does one that isn't named as a file of its clip is, and one that was
+/// given to another app as the new one was about to replace it. An entry this
+/// version can't read, a newer one's, loses the list that one alone.
+#[test]
+fn a_clips_file_kept_for_an_undo_goes() {
+    let lib = library();
+    let (clip, own) = made_clip(&lib);
+    let (itself, given) = made_clip(&lib);
+    lib.db.hand_out_clip_file(itself).unwrap();
+    let kept = lib.paths.clip_make(clip, 90, "mp4");
+    let since = lib.paths.clip_make(clip, 91, "mp4");
+    let other = lib.paths.clips().join("mine too.mp4");
+    for file in [&kept, &since, &other] {
+        write(file, &file.to_string_lossy().repeat(9));
+    }
+    let listed = [(clip, &kept), (clip, &since), (clip, &other), (itself, &given)].map(|(clip, file)| {
+        let modified = std::fs::metadata(file).unwrap().modified().unwrap();
+        let replaced = serde_json::json!({ "path": file, "size": size(file), "modified": modified });
+        serde_json::json!({ "clip": clip, "names": false, "replaced": replaced, "by": null })
+    });
+    let newer = serde_json::json!({ "gone": kept });
+    write(&lib.paths.replaced(), &serde_json::to_string(&[&[newer][..], &listed[..]].concat()).unwrap());
+    write(&since, "another file");
+    let asked = list(&lib.paths, &lib.db).unwrap();
+    assert_eq!(asked.made, size(&own) + size(&kept));
+    erase(&lib.paths, lib.db);
+    assert!(!own.exists() && !kept.exists(), "kept for good, in no clip and no list");
+    assert!(since.is_file() && other.is_file() && given.is_file(), "a file the app can't tell is its own went");
+}
+
 /// The GPU add-on's libraries have other names, links the app makes: those
 /// go too, and the folder with them, not what a link there leads to.
 #[cfg(unix)]
