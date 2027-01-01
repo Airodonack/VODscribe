@@ -4,6 +4,8 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 
 ## 0.7.5 (unreleased)
 
+Clips now resize by dragging their edges, whole VODs and edits drag out of the library as files, and search finds words said apart. Podcasts play in VODscribe's own player, other sites' videos start sooner, and Remove says what stays and what goes before you press it. Two things to know first: your library is upgraded for this version, with a copy kept to go back with, and one with a folder inside it linked to another disk won't open till that's put right, which support can help with.
+
 - Sound-only VODs play in VODscribe's player. A podcast from a site without its own player plays as it comes in, and in the same player once kept.
 - Other sites' videos start sooner. What the site said when you added the VOD is used again, or it's asked while you read the note about downloading.
 - Twitch's muted parts are marked. The timeline draws slanted lines over them, as what's downloaded once they're muted is silent there.
