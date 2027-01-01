@@ -268,6 +268,44 @@ fn an_imported_mark_the_user_changed_is_not_imported_again() {
     assert_eq!(find("Middle").detail.source, SOURCE);
 }
 
+/// Two of a file's highlights that start together are told apart: one the user renamed stands in for itself alone, and
+/// the next import brings the other, also where 0.7.4 brought both in under one name (annotations.rs `import_marks`:
+/// "the user's own stay, and so do the imported ones they changed, which the file's copy doesn't join again").
+#[test]
+fn a_changed_highlight_stands_in_for_itself_alone_among_those_that_start_together() {
+    let mut json = serde_json::to_value(file("youtube", "abcdefghijk")).unwrap();
+    let highlight = |title: &str, end: f64| serde_json::json!({ "start": 5.0, "end": end, "title": title, "kind": "funny", "why": "" });
+    json["chapters"] = serde_json::json!([]);
+    json["highlights"] = serde_json::json!([highlight("short", 9.0), highlight("long", 30.0)]);
+    let both = from_value(json).unwrap();
+    for (renamed, as_0_7_4, want) in [
+        (&["short"][..], false, ["long", "mine short"]),
+        (&["long"], false, ["mine long", "short"]),
+        (&["short", "long"], false, ["mine long", "mine short"]),
+        (&["short"], true, ["long", "mine short"]),
+        (&["short", "long"], true, ["mine long", "mine short"]),
+    ] {
+        let db = library();
+        let (vod, _) = db.import_annotations(&both, None).unwrap();
+        if as_0_7_4 {
+            let one_name = "UPDATE marks SET imported_as = (SELECT min(imported_as) FROM marks)";
+            db.conn.execute_batch(one_name).unwrap();
+        }
+        for mark in db.marks(vod.id).unwrap() {
+            let title = mark.text.unwrap();
+            if renamed.contains(&title.as_str()) {
+                db.set_mark_text(mark.id, Some(&format!("mine {title}"))).unwrap();
+            }
+        }
+        for _ in 0..2 {
+            db.import_annotations(&both, None).unwrap();
+            let mut titles: Vec<_> = db.marks(vod.id).unwrap().into_iter().filter_map(|m| m.text).collect();
+            titles.sort();
+            assert_eq!(titles, want, "{renamed:?} renamed, as 0.7.4 named them: {as_0_7_4}");
+        }
+    }
+}
+
 /// A published VODscription and its version come in together or not at all (annotations.rs `import_published`: "kept
 /// in the same transaction"): with the version not kept, nothing is imported.
 #[test]

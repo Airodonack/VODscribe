@@ -18,7 +18,7 @@
 //! `<BASE_URL>/streamers.json`: `streamer_card` and `streamer_index` fetch
 //! them for the page.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -924,33 +924,43 @@ impl Db {
         self.change(clip, None, |db| {
             db.conn.execute("DELETE FROM marks WHERE clip_id = ?1 AND source = ?2", params![clip, SOURCE])?;
             // What's left of an earlier import is what the user changed: theirs, in place of the import's.
-            let kept: HashSet<String> = db
-                .conn
-                .prepare("SELECT imported_as FROM marks WHERE clip_id = ?1 AND imported_as IS NOT NULL")?
-                .query_map([clip], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            let key = |kind: &str, start: f64| format!("{kind} {}", Flicks::from_seconds(start).0);
-            let from_import = |kind: &str, start: f64| MarkDetail {
-                source: SOURCE.into(),
-                imported_as: Some(key(kind, start)),
-                ..MarkDetail::default()
+            let mut kept: HashMap<String, usize> = HashMap::new();
+            let mut stmt =
+                db.conn.prepare("SELECT imported_as FROM marks WHERE clip_id = ?1 AND imported_as IS NOT NULL")?;
+            for key in stmt.query_map([clip], |r| r.get(0))? {
+                *kept.entry(key?).or_default() += 1;
+            }
+            // What one of the file's marks comes in as: its kind and start, and its place among the file's that share
+            // both ("highlight 3528000000", then "highlight 3528000000 2"); None if the user has theirs in its place.
+            // (Before 0.7.5 those that share both all came in as the first.)
+            let mut shared: HashMap<String, usize> = HashMap::new();
+            let mut from_import = |kind: &str, start: f64| {
+                let first = format!("{kind} {}", Flicks::from_seconds(start).0);
+                let place = shared.entry(first.clone()).or_default();
+                *place += 1;
+                let of_first = kept.get(&first).copied().unwrap_or(0);
+                let key = if *place == 1 { first } else { format!("{first} {place}") };
+                let theirs = of_first >= *place || kept.contains_key(&key);
+                (usable(start) && !theirs).then(|| MarkDetail {
+                    source: SOURCE.into(),
+                    imported_as: Some(key),
+                    ..MarkDetail::default()
+                })
             };
-            let new = |kind: &str, start: f64| usable(start) && !kept.contains(&key(kind, start));
-            for c in annotations.chapters.iter().filter(|c| new("chapter", c.start)) {
+            for c in &annotations.chapters {
+                let Some(detail) = from_import("chapter", c.start) else { continue };
                 let title = Some(c.title.trim()).filter(|t| !t.is_empty());
-                let detail = MarkDetail {
-                    icon: c.icon.as_deref().and_then(one_emoji).map(Into::into),
-                    ..from_import("chapter", c.start)
-                };
+                let detail = MarkDetail { icon: c.icon.as_deref().and_then(one_emoji).map(Into::into), ..detail };
                 db.insert_mark_with(clip, vod_id, "chapter", Flicks::from_seconds(c.start), title, &detail)?;
             }
-            for h in annotations.highlights.iter().filter(|h| new("highlight", h.start)) {
+            for h in &annotations.highlights {
+                let Some(detail) = from_import("highlight", h.start) else { continue };
                 let detail = MarkDetail {
                     end: Some(h.end).filter(|e| e.is_finite() && *e > h.start),
                     category: Some(h.kind.trim().to_string()).filter(|k| !k.is_empty()),
                     note: Some(h.why.trim().to_string()).filter(|w| !w.is_empty()),
                     cast: h.cast.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).map(Into::into).collect(),
-                    ..from_import("highlight", h.start)
+                    ..detail
                 };
                 let title = Some(h.title.trim()).filter(|t| !t.is_empty());
                 db.insert_mark_with(clip, vod_id, "highlight", Flicks::from_seconds(h.start), title, &detail)?;
