@@ -15,10 +15,11 @@ export class Clock {
   private heard: { seconds: number; at: number; moving: boolean } | null = null;
   /** The position the player last reported, as it said it. */
   private said: number | null = null;
-  /** A seek asked of the player and not yet seen through: to `target`,
-   *  playing after it or not, given up at `until` (ms); `seen`: reported
-   *  near the target since. */
-  private seeking: { target: number; play: boolean; until: number; seen: boolean } | null = null;
+  /** A seek asked of the player and not yet seen through: to `target`, asked
+   *  `at` (ms), playing after it or not; `left`: the places it may still
+   *  report, the one it was at and the targets of the seeks before it that it
+   *  may still be on its way to; `seen`: reported near the target since. */
+  private seeking: { target: number; left: number[]; at: number; play: boolean; seen: boolean } | null = null;
   private seconds: number;
   private isPlaying: boolean;
   /** Its time runs only once the player has said it's moving: a site's
@@ -39,7 +40,11 @@ export class Clock {
     return this.isPlaying;
   }
   set playing(playing: boolean) {
-    if (playing !== this.isPlaying) this.changed = true;
+    if (playing !== this.isPlaying) {
+      this.changed = true;
+      // Stopped (paused, or at its end) after a seek: no playing there is to come.
+      if (!playing && this.seeking) this.seeking = this.seeking.seen ? null : { ...this.seeking, play: false };
+    }
     this.keeping(() => (this.isPlaying = playing));
   }
   set(seconds: number) {
@@ -82,11 +87,13 @@ export class Clock {
    *  it reports the old place once, Idle, and then nothing until played. */
   asked(seconds: number, play: boolean) {
     this.changed = true;
-    this.set(seconds);
     // The picture stands where it was while the player seeks.
     const shown = this.shown();
+    const before = this.seeking ? [...this.seeking.left, this.seeking.target] : [];
+    const left = [shown ?? this.now(), ...before].filter((place) => Math.abs(seconds - place) > AGREES);
+    this.set(seconds);
     if (this.heard && shown !== null) this.heard = { seconds: shown, at: performance.now(), moving: false };
-    this.seeking = { target: seconds, play, until: performance.now() + SEEK_GIVE_UP * 1000, seen: false };
+    this.seeking = { target: seconds, left, at: performance.now(), play, seen: false };
   }
   /** The player said it's at `seconds`, moving or not (unknown: as it last said). */
   heardAt(seconds: number, moving?: boolean) {
@@ -96,10 +103,15 @@ export class Clock {
     // where the player was, not where it is.
     const again = seconds === this.said;
     this.said = seconds;
-    if (this.seeking && now > this.seeking.until) this.seeking = null;
+    if (this.seeking && now - this.seeking.at > SEEK_GIVE_UP * 1000) this.seeking = null;
     if (this.seeking) {
-      const target = this.seeking.target;
-      if (again || Math.abs(seconds - target) > NEAR) {
+      const { target, left, at } = this.seeking;
+      const off = Math.abs(seconds - target);
+      // Sought a second or so away, the place before is near the target too:
+      // nearer that, soon after, it's that. (Later, it may have played on
+      // from the target, back past where it was.)
+      const before = now - at < STALE * 1000 && left.some((place) => Math.abs(seconds - place) < off);
+      if (again || off > NEAR || before) {
         // At the target, or where it's been seen near it since; moving or not as it says.
         const shown = this.shown();
         const there = this.seeking.seen && shown !== null ? shown : target;

@@ -556,3 +556,80 @@ test("a first report that says nothing of moving stands", (t) => {
   time.at(1000);
   assert.equal(clock.shown(), 5);
 });
+
+/** playerClock.ts `heardAt`: "Sought a second or so away, the place before is near the target too." */
+test("a seek of a second isn't undone by the place before it, run on a little", () => {
+  for (const playing of [true, false]) {
+    const clock = new Clock(100, playing);
+    clock.heardAt(100, playing);
+    clock.asked(101, playing);
+    clock.heardAt(100.2, playing);
+    assert.ok(Math.abs(clock.now() - 101) < 0.05, `${clock.now()}`);
+    clock.heardAt(101.1, playing);
+    assert.ok(Math.abs(clock.now() - 101.1) < 0.05, "there: taken");
+    // And back.
+    clock.asked(100, playing);
+    clock.heardAt(101.2, playing);
+    assert.ok(Math.abs(clock.now() - 100) < 0.05, `${clock.now()}`);
+    // To where it is already: there at once.
+    clock.heardAt(100, playing);
+    clock.asked(100, playing);
+    clock.heardAt(100.3, playing);
+    assert.ok(Math.abs(clock.now() - 100.3) < 0.05, `${clock.now()}`);
+  }
+});
+
+/** playerClock.ts `asked`: "the targets of the seeks before it that it may still be on its way to". */
+test("two seeks of a second at once aren't undone by the place between them", () => {
+  for (const step of [1, -1]) {
+    const clock = new Clock(100, true);
+    clock.heardAt(100, true);
+    clock.asked(100 + step, true);
+    clock.asked(100 + 2 * step, true);
+    for (const old of [100.1, 100 + step + 0.1]) {
+      clock.heardAt(old, true);
+      assert.ok(Math.abs(clock.now() - (100 + 2 * step)) < 0.05, `${old} said: ${clock.now()}`);
+    }
+    clock.heardAt(100 + 2 * step + 0.2, true);
+    assert.ok(Math.abs(clock.now() - (100 + 2 * step + 0.2)) < 0.05, "there: taken");
+  }
+  // There and back: the place it left is where it's to be.
+  const clock = new Clock(100, true);
+  clock.heardAt(100, true);
+  clock.asked(101, true);
+  clock.asked(100, true);
+  clock.heardAt(101.1, true);
+  assert.ok(Math.abs(clock.now() - 100) < 0.05, `${clock.now()}`);
+  clock.heardAt(100.2, true);
+  assert.ok(Math.abs(clock.now() - 100.2) < 0.05, `${clock.now()}`);
+});
+
+test("a seek of a second back, first reported as it has nearly played it again, is believed soon after", (t) => {
+  const time = madeUpTime(t);
+  const clock = new Clock(101, true);
+  clock.heardAt(101, true);
+  clock.asked(100, true);
+  time.at(700);
+  clock.heardAt(100.6, true);
+  assert.ok(clock.now() < 101, `${clock.now()}`);
+  time.at(1700);
+  clock.heardAt(101.6, true);
+  assert.equal(clock.now(), 101.6);
+});
+
+/** playerClock.ts `playing`: "Stopped (paused, or at its end) after a seek: no playing there is to come." */
+test("played again from the start after a seek to its end, the time follows it there", () => {
+  for (const apart of [true, false]) {
+    const clock = new Clock(590, true);
+    clock.heardAt(590, true);
+    clock.asked(600, true);
+    // At its end, said with its place or after it.
+    if (apart) clock.heardAt(600, false);
+    clock.playing = false;
+    if (apart) clock.heardMoving(false);
+    else clock.heardAt(600, false);
+    clock.playing = true;
+    clock.heardAt(0.2, true);
+    assert.ok(Math.abs(clock.now() - 0.2) < 0.05, `${clock.now()}`);
+  }
+});

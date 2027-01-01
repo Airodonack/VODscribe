@@ -369,7 +369,8 @@ function clocked(
       if (play) starting.ask(true);
       tell.seek(seconds, play);
       if (play) tell.play();
-      clock.asked(seconds, play);
+      // (Without `play` it goes on as it was: playing, if it did.)
+      clock.asked(seconds, play || clock.playing);
     },
     time: () => clock.now(),
     shown: () => (bridged?.drawing() ? bridged.own.shown() : clock.shown()),

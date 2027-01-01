@@ -304,6 +304,22 @@ test("YouTube, playing or about to: a seek without play leaves it playing", asyn
   player.destroy();
 });
 
+/** embed.ts `clocked`: "Without `play` it goes on as it was: playing, if it did." Its clock: the picture's place on its way there. */
+test("YouTube, playing: after a seek without play, the old place said again as it loads isn't where it is", async () => {
+  const { made, says } = await youtube(58, true);
+  says("initialDelivery", { playerState: 1, currentTime: 58 });
+  says("onReady");
+  const player = await made;
+  says("infoDelivery", { playerState: 1, currentTime: 58 });
+  player.seek(300, false);
+  // There, loading: it stands, then goes on.
+  says("infoDelivery", { playerState: 3, currentTime: 300 });
+  assert.equal(player.playing(), true);
+  says("infoDelivery", { playerState: 1, currentTime: 58.2 });
+  assert.ok(Math.abs(player.time() - 300) < 0.5, `the old place said late: ${player.time()}`);
+  player.destroy();
+});
+
 /** starting.ts: "made to play, YouTube's says it's unstarted ... and each starts a moment later all the same". The states as YouTube's frame said them (Chrome). */
 test("YouTube, made to play: it plays though it says it hasn't started, and a pause meanwhile holds", async () => {
   const { made, frame, says } = await youtube(58, true);
