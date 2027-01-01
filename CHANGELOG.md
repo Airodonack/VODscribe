@@ -36,6 +36,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Pause right after a jump holds. YouTube could lose it and play on.
   - Twitch starts once it fits. On a Mac, its player had to be told again after it had been too small to start.
   - Timeline thumbnails no longer stay missing. Quitting while they were being made could leave gaps for good.
+  - Podcasts with covers download only once. One whose cover came with its sound was downloaded a second time, and showed a still picture.
   - Failed clips aren't hidden by others. With several stretches picked, C kept quiet about one that couldn't be made once the rest were.
   - Ctrl-click adds to the open row. After a box drawn over nothing in the library, it picked the row clicked alone.
   - Clip drags every stretch you picked. With several selected on a VOD's timeline, dragging the Clip button took only the one at the playhead.

@@ -631,9 +631,10 @@ fn a_file_of_no_length_has_no_storyboard() {
         return;
     };
     let source = dir.0.join("flash.mkv");
+    // (Not JPEG or PNG: at a rate no video has, either reads as cover art.)
     let made = std::process::Command::new(&ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=64x64:r=1000"])
-        .args(["-frames:v", "1", "-c:v", "mjpeg", "-y"])
+        .args(["-frames:v", "1", "-c:v", "ffv1", "-y"])
         .arg(&source)
         .status()
         .unwrap();

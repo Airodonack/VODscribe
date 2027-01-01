@@ -934,6 +934,33 @@ fn a_rate_is_steady_where_the_files_own_is_an_average() {
     assert_eq!(steady("25 fps, 50 tbr"), None);
 }
 
+/// A cover in a Matroska section of a podcast is a stream like any other,
+/// with no "(attached pic)" but no rate a video has either: it isn't the
+/// file's picture, its codec or its rate (core local.rs, `is_cover`), so the
+/// podcast is sound alone. A camera's Motion JPEG, which has a rate, is video.
+#[test]
+fn a_cover_copied_as_a_stream_is_no_picture_and_motion_jpeg_is() {
+    for codec in ["mjpeg (Progressive), yuvj444p(pc, bt470bg/unknown/unknown)", "png, rgb24(pc, gbr/unknown/unknown)"] {
+        let podcast = format!(
+            "  Duration: 00:30:00.00, start: 0.000000, bitrate: 130 kb/s
+  Stream #0:0: Audio: mp3 (mp3float), 44100 Hz, stereo, fltp, 128 kb/s (default)
+  Stream #0:1: Video: {codec}, 800x800 [SAR 72:72 DAR 1:1], 30k fps, 1k tbr, 1k tbn (default)"
+        );
+        assert_eq!(
+            parse_media(&podcast),
+            super::Media { picture: None, steady: None, audio: true, duration: Some(1800.0) }
+        );
+        let streams = parse_codecs(&podcast);
+        assert_eq!((streams.video, streams.audio.as_deref()), (None, Some("mp3")));
+        assert_eq!(parse_frame_rate(&podcast), None);
+        assert!(!parse_streams(&podcast).picture);
+    }
+    let camera = "  Stream #0:0: Video: mjpeg (Baseline) (MJPG / 0x47504A4D), yuvj422p(pc, bt470bg/unknown/unknown), 1280x720, 30 fps, 30 tbr, 30 tbn
+  Stream #0:1: Audio: pcm_s16le, 48000 Hz, mono, s16, 768 kb/s";
+    assert_eq!(parse_media(camera).picture.map(|p| (p.width, p.height, p.fps)), Some((1280, 720, 30.0)));
+    assert_eq!(parse_codecs(camera).video.as_deref(), Some("mjpeg"));
+}
+
 // ----------------------------------------------------------------- colour
 
 fn colour_of(format: &str) -> Colour {

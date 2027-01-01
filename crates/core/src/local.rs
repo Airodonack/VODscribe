@@ -224,7 +224,7 @@ fn parse_codecs(details: &str) -> crate::playable::Streams {
     let first = |kind: &str| {
         details
             .lines()
-            .filter(|l| l.trim_start().starts_with("Stream #") && !l.contains("(attached pic)"))
+            .filter(|l| l.trim_start().starts_with("Stream #") && !is_cover(l))
             .find_map(|l| l.split_once(kind)?.1.split([' ', ',', '(']).next().map(str::to_string))
             .filter(|c| !c.is_empty())
     };
@@ -351,8 +351,7 @@ pub fn media(ffmpeg: &Path, path: &Path) -> Result<Media> {
 fn parse_media(details: &str) -> Media {
     let streams = || details.lines().filter(|l| l.trim_start().starts_with("Stream #"));
     let mut lines = details.lines();
-    let video = lines
-        .find(|l| l.trim_start().starts_with("Stream #") && l.contains(": Video: ") && !l.contains("(attached pic)"));
+    let video = lines.find(|l| is_picture(l));
     // What's said of the stream follows it, to the next one.
     let turn = turn_of(lines.take_while(|l| !l.trim_start().starts_with("Stream #")));
     let picture = video.and_then(|line| {
@@ -406,10 +405,26 @@ fn turn_of<'a>(mut lines: impl Iterator<Item = &'a str>) -> Option<f64> {
     })
 }
 
+/// Whether `line` is of a stream of pictures: video, not cover art (`is_cover`).
+fn is_picture(line: &str) -> bool {
+    line.trim_start().starts_with("Stream #") && line.contains(": Video: ") && !is_cover(line)
+}
+
+/// Whether a stream's `line` is of cover art: an "attached pic" or, as a
+/// podcast's cover is in a Matroska section of it (copied there as any
+/// stream), a JPEG or PNG with no rate a video has, only a timebase ("30k
+/// fps, 1k tbr").
+fn is_cover(line: &str) -> bool {
+    let still = [": Video: mjpeg", ": Video: png"].iter().any(|codec| line.contains(codec));
+    line.contains("(attached pic)") || (still && rate_of(line).is_none())
+}
+
 fn parse_frame_rate(details: &str) -> Option<f64> {
-    let line = details
-        .lines()
-        .find(|l| l.trim_start().starts_with("Stream #") && l.contains(": Video: ") && !l.contains("(attached pic)"))?;
+    rate_of(details.lines().find(|l| is_picture(l))?)
+}
+
+/// The frame rate in a video stream's `line`.
+fn rate_of(line: &str) -> Option<f64> {
     // "…, 1920x1080, 6000 kb/s, 29.97 fps, 29.97 tbr, …". Rates ffmpeg shows
     // as "120k" are a timebase, not a picture rate: unknown. So is "1k",
     // which it says of a browser's screen recording (WebM, its frames unevenly
@@ -1023,9 +1038,7 @@ fn parse_streams(details: &str) -> Streams {
         Some(h * 3600.0 + m * 60.0 + s)
     });
     let stream = |kind: &str| {
-        details
-            .lines()
-            .any(|l| l.trim_start().starts_with("Stream #") && l.contains(kind) && !l.contains("(attached pic)"))
+        details.lines().any(|l| l.trim_start().starts_with("Stream #") && l.contains(kind) && !is_cover(l))
     };
     Streams { duration, audio: stream(": Audio:"), picture: stream(": Video:") }
 }
