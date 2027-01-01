@@ -62,3 +62,13 @@ test("a guess taken doesn't lower what counts as the newest", () => {
   assert.equal(own.take(status(6, 3)), false);
   assert.equal(own.shown(), 2);
 });
+
+/** ownStatus.ts `soundOnly`: "Whether what plays is sound alone, once said: no frame is coming." */
+test("sound alone is told apart from a frame that hasn't come", () => {
+  const own = new OwnStatus();
+  assert.equal(own.soundOnly(), false, "nothing said yet");
+  own.take(status(1, null));
+  assert.equal(own.soundOnly(), false, "no frame yet");
+  own.take({ ...status(2, null), sound_only: true });
+  assert.equal(own.soundOnly(), true);
+});

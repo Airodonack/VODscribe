@@ -548,12 +548,13 @@ fn first_comes(
 /// `out` as they are (nothing encoded again: a minute's work is seconds),
 /// reporting progress from 0 to 1: a VOD's video downloaded as a Matroska
 /// section, to play while it came in, kept as its video
-/// (desktop videos.rs).
+/// (desktop videos.rs). Its sound alone with `audio_only`.
 pub fn remux(
     ffmpeg: &Path,
     source: &Path,
     out: &Path,
     length: f64,
+    audio_only: bool,
     cancel: &AtomicBool,
     progress: impl FnMut(f64),
 ) -> Result<()> {
@@ -566,7 +567,8 @@ pub fn remux(
     tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
         .arg("-i")
         .arg(source);
-    cmd.args(["-map", "0:v:0?", "-map", local::SOUND, "-c", "copy", "-movflags", "+faststart", "-f", "mp4"]);
+    let streams: &[&str] = if audio_only { &["-map", "0:a:0"] } else { &["-map", "0:v:0?", "-map", local::SOUND] };
+    cmd.args(streams).args(["-c", "copy", "-movflags", "+faststart", "-f", "mp4"]);
     cmd.args(["-progress", "pipe:1", "-y"]);
     cmd.arg(&part);
     tools::encode(cmd, &part, out, length, cancel, progress, "the video")

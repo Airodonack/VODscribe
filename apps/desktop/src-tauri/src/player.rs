@@ -133,6 +133,9 @@ pub(crate) struct Status {
     /// The frame rate of what plays at the frame shown (else at the time), if
     /// known: frames are counted by it.
     fps: Option<f64>,
+    /// What plays there is sound alone (a podcast from a site): no frame is
+    /// coming, so the page makes no room for a picture.
+    sound_only: bool,
 }
 
 /// What a player opened says of what it plays.
@@ -153,6 +156,7 @@ fn opened(player: &Player) -> Opened {
 
 fn status(player: &Player) -> Status {
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    let at = player.shown().unwrap_or_else(|| player.time());
     Status {
         seq: SEQ.fetch_add(1, Ordering::Relaxed) + 1,
         time: player.time(),
@@ -162,7 +166,8 @@ fn status(player: &Player) -> Status {
         shown: player.shown(),
         waiting: player.waiting_for_footage(),
         settling: player.settling(),
-        fps: player.fps_at(player.shown().unwrap_or_else(|| player.time())),
+        fps: player.fps_at(at),
+        sound_only: player.sound_only_at(at),
     }
 }
 

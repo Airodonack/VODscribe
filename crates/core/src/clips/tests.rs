@@ -792,7 +792,7 @@ fn a_remux_copies_picture_and_sound_into_an_mp4_as_they_are() {
     section.write(&cuts.source);
     let out = cuts.out("kept.mp4");
     let mut seen = Vec::new();
-    remux(cuts.ffmpeg.path(), &cuts.source, &out, 30.0, &AtomicBool::new(false), |p| seen.push(p)).unwrap();
+    remux(cuts.ffmpeg.path(), &cuts.source, &out, 30.0, false, &AtomicBool::new(false), |p| seen.push(p)).unwrap();
     let kept = Media::read(&out).unwrap();
     assert_eq!(kept.container, "mp4");
     assert_eq!(kept.video, section.video, "the picture as it was");
@@ -804,9 +804,20 @@ fn a_remux_copies_picture_and_sound_into_an_mp4_as_they_are() {
     let Some(real) = Real::find() else { return };
     let mkv = real.source(&cuts.dir, "160x90", &[]);
     let real_out = cuts.dir.join("real-kept.mp4");
-    remux(&real.ffmpeg, &mkv, &real_out, 10.0, &AtomicBool::new(false), |_| {}).unwrap();
+    remux(&real.ffmpeg, &mkv, &real_out, 10.0, false, &AtomicBool::new(false), |_| {}).unwrap();
     let codecs = real.probe(&real_out, &["-show_entries", "stream=codec_name", "-of", "csv=p=0"]);
     assert_eq!(codecs.split_whitespace().collect::<Vec<_>>(), ["vp9", "opus"]);
+}
+
+/// "Its sound alone with `audio_only`" (core clips.rs, `remux`): a VOD of
+/// sound alone is kept so.
+#[test]
+fn a_remux_of_sound_alone_copies_only_the_sound() {
+    let cuts = Cuts::new("remux-sound");
+    let out = cuts.out("kept.m4a");
+    remux(cuts.ffmpeg.path(), &cuts.source, &out, 60.0, true, &AtomicBool::new(false), |_| {}).unwrap();
+    let kept = Media::read(&out).unwrap();
+    assert_eq!((kept.video, kept.audio.as_deref(), kept.container.as_str()), (None, Some("aac"), "mp4"));
 }
 
 /// "A small picture of `clip`'s first frame, as a PNG at `out`" (core
@@ -868,7 +879,7 @@ fn a_link_where_a_clip_is_made_is_not_written_through() {
     }
     cuts.cut(&clip, (10.0, 20.0)).unwrap();
     theirs.untouched();
-    remux(cuts.ffmpeg.path(), &cuts.source, &kept, 60.0, &AtomicBool::new(false), |_| {}).unwrap();
+    remux(cuts.ffmpeg.path(), &cuts.source, &kept, 60.0, false, &AtomicBool::new(false), |_| {}).unwrap();
     theirs.untouched();
     thumbnail(cuts.ffmpeg.path(), &clip, &picture).unwrap();
     theirs.untouched();

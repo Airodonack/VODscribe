@@ -36,4 +36,9 @@ export class OwnStatus {
   fps(): number | null {
     return this.last?.fps ?? null;
   }
+
+  /** Whether what plays is sound alone, once said: no frame is coming. */
+  soundOnly(): boolean {
+    return this.last?.sound_only ?? false;
+  }
 }

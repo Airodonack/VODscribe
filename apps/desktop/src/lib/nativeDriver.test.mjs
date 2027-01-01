@@ -670,3 +670,14 @@ test("a command of what was open before, refused after the next one opened, leav
   fakeApp.event(status(4, false));
   assert.ok(Math.abs(driver.time() - 4) < 0.01, `${driver.time()}`);
 });
+
+/** nativeDriver.ts `guess`: the page's guess, till the player answers, keeps what it said of the picture. */
+test("sound alone stays sound alone while a seek is out", () => {
+  const driver = playing();
+  assert.equal(driver.soundOnly(), false);
+  fakeApp.event({ ...status(7), shown: /** @type {any} */ (null), sound_only: true });
+  driver.seek(20, false);
+  assert.equal(driver.soundOnly(), true, "the page's guess");
+  driver.togglePlay();
+  assert.equal(driver.soundOnly(), true);
+});

@@ -915,10 +915,11 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
             let db = state.db.lock().unwrap();
             crate::footage::find(app, &db, vod_id, start, end).context("Its footage didn't download.")?
         };
+        let sound = crate::clips::sound_alone(ffmpeg, &vod, &source.path);
         let (new, out) = {
             let db = state.db.lock().unwrap();
             let new = db.add_realized(vod_id, start, end)?;
-            let ext = clips::extension(vod.audio_only, encoding.format());
+            let ext = clips::extension(sound, encoding.format());
             if let Err(e) = pipeline::claim_media(&db, &state.paths, new, Some(ext)) {
                 db.delete_vod(new)?;
                 return Err(e);
@@ -927,7 +928,7 @@ fn realize(app: &AppHandle, ffmpeg: &Path, vod_id: i64, piece: i64, stop: &Atomi
         };
         let within = (start - source.offset, end - source.offset);
         // On the disk too, before what it was cut from is deleted.
-        let made = clips::cut(ffmpeg, &source.path, &out, within, vod.audio_only, encoding, stop, |_| {})
+        let made = clips::cut(ffmpeg, &source.path, &out, within, sound, encoding, stop, |_| {})
             .and_then(|()| vodscribe_core::db::flush_file(&out));
         // Cut from a download that went meanwhile: made again.
         let went =

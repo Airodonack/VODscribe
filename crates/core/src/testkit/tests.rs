@@ -179,7 +179,7 @@ fn a_fake_ffmpegs_file_keeps_what_it_was_made_with() {
     assert_eq!(made(ClipCodec::H265, ClipQuality::High, "a.mp4"), (said("18"), None, said("yuv420p"), said("hvc1")));
     assert_eq!(made(ClipCodec::Dnxhr, ClipQuality::Proxy, "b.mov"), (None, said("dnxhr_lb"), said("yuv422p"), None));
     let copied = dir.join("copied.mp4");
-    clips::remux(ffmpeg.path(), &dir.join("a.mp4"), &copied, 5.0, &never(), |_| {}).unwrap();
+    clips::remux(ffmpeg.path(), &dir.join("a.mp4"), &copied, 5.0, false, &never(), |_| {}).unwrap();
     assert_eq!(Media::read(&copied).unwrap().video.unwrap().crf, said("18"), "copied as it was");
 }
 

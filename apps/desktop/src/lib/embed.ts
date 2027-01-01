@@ -46,6 +46,9 @@ export interface EmbeddedPlayer {
   /** Where the frame on screen is, where the player knows (the app's own;
    *  null: none shows). The playhead follows it; `time` may run ahead. */
   shown?(): number | null;
+  /** Whether it found out that what it plays is sound alone, with no
+   *  picture to make room for (the app's own player: Player.svelte). */
+  soundOnly?(): boolean;
   /** When its last seek settled (performance.now()), null till then (the
    *  app's own player, also where it draws a site's picture:
    *  playerReading.svelte.ts); undefined where the player doesn't say. */
@@ -768,9 +771,10 @@ async function twitchClip(
   return videoPlayer(el, time, play, (video) => fileSource(video, src), onerror);
 }
 
-/** A file on this computer in the app's own player (NativePlayer.svelte); or
- *  where that can't draw yet, or the file is sound alone, streamed by the
- *  app's local media server into the webview's (LocalPlayer.svelte). */
+/** A file on this computer, or a site's VOD whose video is here, in the
+ *  app's own player (NativePlayer.svelte); or where that can't draw yet, or
+ *  a file of the person's is sound alone, streamed by the app's local media
+ *  server into the webview's (LocalPlayer.svelte). */
 async function local(
   el: HTMLElement,
   vod: Vod,
@@ -782,7 +786,8 @@ async function local(
   // app's own player plays it as it comes in (player.rs `streamed`).
   if (!vod.media && vod.platform !== "local" && !(await ownPlayer.ask()))
     throw new Error("The video plays here once it's downloaded.");
-  if (!vod.audio_only && (await ownPlayer.ask())) {
+  const inOwn = !vod.audio_only || vod.source_path === null;
+  if (inOwn && (await ownPlayer.ask())) {
     const player = mount(NativePlayer, { target: el, props: { vod, start: time, autoplay: play, onerror } });
     return {
       seek: player.seek,
@@ -793,6 +798,7 @@ async function local(
       duration: player.mediaDuration,
       fps: player.frameRate,
       shown: player.shownTime,
+      soundOnly: player.isSoundOnly,
       settled: player.seekSettled,
       volume: player.sound,
       rate: player.speed,

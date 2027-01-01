@@ -36,7 +36,7 @@ export default {
     const big = await until(
       "the caption large, full screen",
       () =>
-        app.js(`const c = document.querySelector("section.fullscreen .caption.under");
+        app.js(`const c = document.querySelector("section.fullscreen .stage.audio .caption");
                 return c && parseFloat(getComputedStyle(c).fontSize) >= 24 && c.textContent.trim()`),
       10_000,
     );

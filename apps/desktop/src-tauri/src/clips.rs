@@ -1257,6 +1257,14 @@ pub(crate) fn encoding_to_keep(app: &AppHandle, ffmpeg: &Path, video: bool) -> R
     })
 }
 
+/// Whether what's cut of `vod` from `source` is sound alone: by its file's
+/// type (`Vod::audio_only`), or as ffmpeg finds no picture in it, since a
+/// site's VOD of sound alone comes in a video's container (Matroska while it
+/// downloads; an MP4 where it was kept before those were M4As).
+pub(crate) fn sound_alone(ffmpeg: &Path, vod: &Vod, source: &Path) -> bool {
+    vod.audio_only || vodscribe_core::local::media(ffmpeg, source).is_ok_and(|m| m.audio && m.picture.is_none())
+}
+
 /// What clip `id`, a snippet, is once a file of it made of `made_of` (taken
 /// as its make began) is recorded: made, unless a change since has moved what
 /// it's made of (`Db::is_made_of`), when it's waiting for the remake that
@@ -1335,8 +1343,7 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     // A file of its own for each make (`Db::next_clip_file`): the one before,
     // which another app may have been given, is never written over.
     let ext = clips::extension(vod.audio_only, encoding.format());
-    let out = state.db.lock().unwrap().next_clip_file(id, ext)?;
-    writing(&out);
+    let named = state.db.lock().unwrap().next_clip_file(id, ext)?;
     {
         let db = state.db.lock().unwrap();
         if !db.set_clip_file(id, range.0, range.1, ClipStatus::Cutting, None, None)? {
@@ -1373,20 +1380,31 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
             #[cfg(feature = "e2e")]
             crate::e2e::hold_cut(p, stop);
         };
-        let made = clips::cut(&ffmpeg, &source.path, &out, within, vod.audio_only, encoding, stop, report);
+        // Named for what it holds, known for sure only now.
+        let sound = sound_alone(&ffmpeg, &vod, &source.path);
+        let out = named.with_extension(clips::extension(sound, encoding.format()));
+        writing(&out);
+        let made = clips::cut(&ffmpeg, &source.path, &out, within, sound, encoding, stop, report);
         let went = !stop.load(Ordering::Relaxed) && crate::footage::went(app, vod.id, range.0, range.1, &source);
-        if went { Ok(false) } else { made.map(|()| true) }
+        if went {
+            // What's here now may be sound alone where this wasn't, or the
+            // other way around, and its file named otherwise.
+            let _ = std::fs::remove_file(&out);
+            return Ok(None);
+        }
+        made.map(|()| Some((out, sound)))
     };
     // Cut from a download that went meanwhile, it's cut again: from what's
     // here now, or a section of its own.
     let mut source = source;
     let result = loop {
         match make(source) {
-            Ok(true) => break Ok(()),
-            Ok(false) => source = find(),
+            Ok(Some(made)) => break Ok(made),
+            Ok(None) => source = find(),
             Err(e) => break Err(e),
         }
     };
+    let (out, sound) = result.as_ref().map_or((named, vod.audio_only), |(out, sound)| (out.clone(), *sound));
     // (A test holds it here, its encode over and the clip not yet recorded.)
     #[cfg(test)]
     crate::testkit::cut_ended(&out);
@@ -1402,8 +1420,8 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     let recorded = match &result {
         // Deleted as ffmpeg ended, too late for its stop: nothing to record,
         // and what it's made of now can't be asked (`status_once_made`).
-        Ok(()) if db.clip(id)?.is_none() => false,
-        Ok(()) => {
+        Ok(_) if db.clip(id)?.is_none() => false,
+        Ok(_) => {
             // Changed in the editor meanwhile (as ffmpeg ended): its file is
             // kept, but it's still waiting for its remake, so nothing hands
             // out this one as if it were made (`made_in`).
@@ -1436,7 +1454,7 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     if let Some(replaced) = replacing.filter(|_| recorded) {
         db = let_go_make(app, db, id, replaced, on_disk);
     }
-    if recorded && result.is_ok() && !vod.audio_only {
+    if recorded && result.is_ok() && !sound {
         drop(db);
         let made = clips::thumbnail(&ffmpeg, &out, &thumb_path(app, id));
         // Under the library's lock again, which a delete holds through

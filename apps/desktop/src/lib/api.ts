@@ -123,6 +123,8 @@ export interface PlayerStatus {
   settling?: boolean;
   /** The frame rate at the frame shown, if known: frames are counted by it. */
   fps?: number | null;
+  /** What plays there is sound alone: no frame is coming. */
+  sound_only?: boolean;
 }
 
 /** A stretch of an edit as the app's own player plays it (player.rs `player_plan`). */

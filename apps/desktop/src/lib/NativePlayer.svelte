@@ -5,13 +5,17 @@
   // screen are the player panel's (Player.svelte), as for every player;
   // mounted by embed.ts, which hands these functions over. Captions from
   // the transcript are drawn over the picture by the screen
-  // (pictureCaption.ts): nothing of the page can draw over it.
+  // (pictureCaption.ts): nothing of the page can draw over it. A site's VOD
+  // of sound alone has no picture: no box, its captions a line of their own.
 
   import { onDestroy, onMount, untrack } from "svelte";
   import { api, type Vod } from "./api";
+  import { captions } from "./captions.svelte";
   import { holdToCarry, stretchCarry } from "./dragout";
+  import { cueAt } from "./media";
   import { afterClose, NativeDriver } from "./nativeDriver";
   import Screen from "./Screen.svelte";
+  import SoundCaption from "./SoundCaption.svelte";
   import Thumb from "./Thumb.svelte";
   import { boxOf, pictureCaption } from "./pictureCaption";
   import { prefs } from "./playerPrefs.svelte";
@@ -41,6 +45,9 @@
    *  picture stands in the box, rather than the screen's black. */
   let isOpen = false;
   let pictured = $state(false);
+  // Its file type may not say it's sound alone: the player does, once open.
+  let soundOnly = $state(false);
+  const pictureless = $derived(vod.audio_only || soundOnly);
   /** How long a file's open may take before it's taken as waiting on macOS's
    *  question (milliseconds): one takes some 30 ms otherwise. */
   const ASKING_AFTER = 1000;
@@ -56,8 +63,12 @@
   let asking = $state<string | null>(null);
   let askingSoon: ReturnType<typeof setTimeout> | undefined;
 
-  // The caption, over the picture, and the box it's in as last measured.
+  // The caption, over the picture (which it's read again for as the VOD
+  // changes), and the box it's in as last measured; with no picture, the cue
+  // at the player's time.
   const caption = pictureCaption(untrack(() => vod.id));
+  let time = $state(untrack(() => start));
+  const cue = $derived(pictureless && prefs.captions ? cueAt(captions.of(vod.id), time) : null);
   let box = { width: 0, height: 0, fullscreen: false };
   $effect(() => {
     const el = picture;
@@ -105,8 +116,10 @@
     if (destroyed) return;
     // Its first frame is on the screen (the player shows it before it says so).
     if (!pictured && isOpen && driver.shown() !== null) pictured = true;
+    if (isOpen && driver.soundOnly()) soundOnly = true;
     frame = requestAnimationFrame(follow);
-    caption.show(now(), box, { note: asking && `Waiting for permission to read your ${asking} folder…` });
+    time = now();
+    caption.show(time, box, { note: asking && `Waiting for permission to read your ${asking} folder…` });
   }
 
   onDestroy(() => {
@@ -123,13 +136,16 @@
   export const isPlaying = () => driver.playing();
   /** Where the frame on screen is, as the player last said (null: none shows). */
   export const shownTime = () => driver.shown();
+  export const isSoundOnly = () => soundOnly;
   /** When the last seek settled (nativeDriver.ts). */
   export const seekSettled = () => driver.settled();
   export const mediaDuration = () => driver.length;
   export const frameRate = () => driver.fps;
   export const togglePlay = () => driver.togglePlay();
   /** Steps `frames` frames on (back, if negative), paused. */
-  export const step = (frames: number) => driver.step(frames);
+  export const step = (frames: number) => {
+    if (!pictureless) driver.step(frames);
+  };
 
   export const sound = {
     get: () => driver.volume.get(),
@@ -159,17 +175,36 @@
   );
 </script>
 
-<div class="player own-player">
+<div class="player own-player" class:pictureless>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="picture" bind:this={picture} onclick={press.click} onpointerdown={press.down}>
     <!-- While macOS asks, the screen shows what it waits for (`asking`). -->
     <Screen hidden={!pictured && !asking} />
     {#if !pictured && vod.thumb}<Thumb name={vod.thumb} />{/if}
   </div>
+  {#if cue}
+    <SoundCaption text={cue.text} />
+  {/if}
 </div>
 
 <style>
   .player {
     background: #000;
+  }
+
+  .pictureless {
+    background: none;
+  }
+
+  .pictureless .picture {
+    display: none;
+  }
+
+  /* Full screen, with no picture: the caption large in the middle of the black. */
+  :global(.fullscreen) .pictureless {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
 </style>

@@ -40,9 +40,9 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use serde_json::{Value, json};
-use vodscribe_core::db::Status;
+use vodscribe_core::db::{ClipStatus, Status};
 use vodscribe_core::fetch::VodInfo;
-use vodscribe_core::testkit::{Gate, Media, PowerCut, WAIT, eventually, library, library::said};
+use vodscribe_core::testkit::{Gate, Media, PowerCut, WAIT, eventually, library, library::said, yt_dlp};
 
 use crate::testkit::{TestApp, checked_then, near};
 
@@ -401,6 +401,35 @@ fn delete_fetched_video_leaves_the_section_a_video_is_being_kept_from() {
     assert_eq!(over(&app, vod.id)["error"], Value::Null);
     assert_eq!(left, 1, "the section went as it was read");
     kept(&app, vod.id);
+}
+
+/// A VOD of sound alone from a site without its own player (a podcast) is
+/// kept as an M4A, which says so (videos.rs `stream_then_keep`: "an M4A for
+/// sound alone"; `Vod::audio_only`). A clip cut of it while it comes in, from
+/// the Matroska section it comes as, is sound alone too (clips.rs
+/// `sound_alone`).
+#[test]
+fn a_vod_of_sound_alone_is_kept_as_sound_and_its_clips_are_sound() {
+    let app = TestApp::new();
+    let vod = a_rumble_vod(&app, "r1");
+    let mut details = yt_dlp::details("rumble", "r1", &vod.info.url, "A talk", 60.0);
+    details["vcodec"] = "none".into();
+    app.yt_dlp.serves(details);
+    let sound_from = |id: i64| {
+        let clip = app.made(id);
+        assert_eq!((clip.status, clip.error.as_deref()), (ClipStatus::Ready, None));
+        let file = clip.file_path.unwrap();
+        assert!(file.ends_with(".m4a"), "{file}");
+        assert!(Media::read(Path::new(&file)).unwrap().video.is_none());
+    };
+    // Its own section, as nothing of it is here yet.
+    sound_from(app.add_clip(vod.id, "0:10", "0:20").unwrap().id);
+    keep(&app, vod.id).unwrap();
+    assert_eq!(over(&app, vod.id)["error"], Value::Null);
+    let file = app.db().media_path(vod.id).unwrap().expect("its sound recorded");
+    assert_eq!(Path::new(&file), app.paths().source_video(vod.id, "m4a"));
+    assert!(app.db().vod(vod.id).unwrap().unwrap().audio_only);
+    sound_from(app.add_clip(vod.id, "0:30", "0:40").unwrap().id);
 }
 
 /// A video that arrives in a format this computer doesn't play isn't kept,

@@ -559,6 +559,25 @@ fn a_stretch_kept_of_a_vod_removed_with_its_video_is_whole_after_a_power_cut() {
     assert!(near(video_of(&next, kept).duration, 10.0), "the stretch isn't whole");
 }
 
+/// The stretch kept of a VOD of sound alone (a podcast) is sound alone, as
+/// an M4A, though it came in a video's container (vods.rs `realize`; clips.rs
+/// `sound_alone`: "as ffmpeg finds no picture in it").
+#[test]
+fn removing_a_vod_of_sound_alone_with_its_video_keeps_the_stretches_as_sound() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let mut details = yt_dlp::details("youtube", "noa29qsTc4g", &vod.info.url, "A talk", 60.0);
+    details["vcodec"] = "none".into();
+    app.yt_dlp.serves(details);
+    let (edit, _) = an_edit(&app, vod.id, 40.0, 50.0);
+    assert_eq!(remove_with_video(&app, vod.id), Value::Null);
+    let kept = pieces(&app, edit)[0]["vod_id"].as_i64().unwrap();
+    assert_ne!(kept, vod.id, "the piece is still of the VOD removed");
+    assert!(app.db().playable_path(kept).unwrap().unwrap().ends_with(".m4a"));
+    let sound = video_of(&app, kept);
+    assert!(sound.video.is_none() && near(sound.duration, 10.0), "kept {sound:?}");
+}
+
 /// Removed with its video, a VOD two edits use the same moments of keeps
 /// that stretch for each of them, one kept right after the other (vods.rs
 /// `delete_vod`: "With `delete_video`, it's erased now: first each stretch

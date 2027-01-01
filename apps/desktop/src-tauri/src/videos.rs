@@ -398,12 +398,12 @@ fn download_whole(
 /// Downloads all of VOD `vod`'s video (`duration` long, as its site says)
 /// as a Matroska section through the footage queue (`footage::ensure_as`),
 /// which plays as far as it's in while it comes; then copies it, as it is,
-/// into an MP4 kept as its video (`clips::remux`), which the player
-/// waiting on it plays from then on. Fails, with nothing kept, where the
-/// site's streams can't be read in sections, or a clip has all of it, so no
-/// section comes, or it came in a format that doesn't play here
-/// (`Unplayable`). The footage queue downloads one section at a time: an
-/// edit's footage waits behind it meanwhile.
+/// into an MP4 kept as its video (`clips::remux`; an M4A for sound alone, a
+/// podcast, say), which the player waiting on it plays from then on. Fails,
+/// with nothing kept, where the site's streams can't be read in sections, or
+/// a clip has all of it, so no section comes, or it came in a format that
+/// doesn't play here (`Unplayable`). The footage queue downloads one section
+/// at a time: an edit's footage waits behind it meanwhile.
 fn stream_then_keep(
     app: &AppHandle,
     vod: &Vod,
@@ -446,8 +446,11 @@ fn stream_then_keep(
         vodscribe_core::footage::used_at(&section.path, std::time::UNIX_EPOCH);
         return Err(Unplayable(streams).into());
     }
-    let out = paths.source_video_part(vod.id, height, "mp4");
-    vodscribe_core::clips::remux(&ffmpeg, &section.path, &out, duration, stop, |p| report(0.95 + p * 0.05))?;
+    // Named for what it holds: sound alone goes by its file type (`Vod::audio_only`).
+    let sound = streams.video.is_none();
+    let out = paths.source_video_part(vod.id, height, if sound { "m4a" } else { "mp4" });
+    let keeping = |p: f64| report(0.95 + p * 0.05);
+    vodscribe_core::clips::remux(&ffmpeg, &section.path, &out, duration, sound, stop, keeping)?;
     vodscribe_core::db::flush_file(&out)?;
     lengthen(&state.db, &ffmpeg, vod.id, &out)?;
     record(&state.db, &state.videos, paths, vod.id, &out, stop)?;

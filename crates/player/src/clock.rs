@@ -497,7 +497,8 @@ pub struct Player {
 const DEFAULT_FPS: f64 = 30.0;
 
 impl Player {
-    /// Opens `path` alone, paused at its start.
+    /// Opens `path` alone, paused at its start. One of sound alone plays with
+    /// no frame showing (`sound_only_at`).
     pub fn open_file(ffmpeg: &Path, path: &Path) -> Result<Player> {
         Player::open_file_at(ffmpeg, path, 0.0)
     }
@@ -505,7 +506,6 @@ impl Player {
     /// The same at the frame showing at `at`, none before it shown.
     pub fn open_file_at(ffmpeg: &Path, path: &Path, at: f64) -> Result<Player> {
         let info = decode::probe(ffmpeg, path)?;
-        info.picture.context("no picture in the file")?;
         let duration = info.duration.context("the file's length isn't known")?;
         let known = HashMap::from([(path.to_path_buf(), Probed::new(Some(info)))]);
         Player::start(ffmpeg, Timeline::file(path, duration), known, at)
@@ -617,6 +617,15 @@ impl Player {
     /// file not read yet isn't waited for.
     pub fn fps_at(&self, time: f64) -> Option<f64> {
         self.inner.picture_at(time).map(|p| p.fps)
+    }
+
+    /// Whether what plays at `time` is known to be sound alone: no picture
+    /// is coming. Not of a stretch whose file isn't here, nor of one that
+    /// couldn't be read.
+    pub fn sound_only_at(&self, time: f64) -> bool {
+        let source = self.inner.timeline.lock().unwrap().at(time).and_then(|s| s.source.clone());
+        let info = source.and_then(|s| self.inner.info(&s.path));
+        info.is_some_and(|i| i.audio && i.picture.is_none())
     }
 
     /// The frame rate where the playhead is, if known.

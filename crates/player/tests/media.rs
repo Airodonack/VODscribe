@@ -29,7 +29,6 @@ use vodscribe_core::{local, render};
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::decode::{self, Frame};
 use vodscribe_player::storyboard;
-use vodscribe_player::timeline::Timeline;
 
 /// The bars' unit: a frame's time is said in 600ths of a second, a whole
 /// number at 24, 25, 30, 50 and 60 fps.
@@ -931,10 +930,9 @@ fn b_frames_in_mpeg_ts_starting_at_1_4_s() {
 }
 
 /// Sound alone: the probe finds no picture, and the player opened on the
-/// file by itself refuses it (`Player::open_file`, what the app's player
-/// opens a VOD with): such a VOD plays in the page's own media element.
-/// In a timeline (an edit's piece of sound alone), it plays: no frame
-/// shows, the time runs, and it ends.
+/// file by itself (`Player::open_file`, what the app's player opens a VOD
+/// with) says so (`sound_only_at`), and plays it: no frame shows, the time
+/// runs, and it ends.
 fn sound_alone(kind: Kind) {
     let Some(path) = file_or_skip(kind) else { return };
     let info = decode::probe(ffmpeg(), &path).unwrap();
@@ -942,10 +940,10 @@ fn sound_alone(kind: Kind) {
     let duration = info.duration.expect("a length");
     // MP3 and AAC pad their first and last frames a little.
     assert!((duration - 2.0).abs() < 0.1, "the probe's length: {duration}");
-    let Err(refused) = Player::open_file(ffmpeg(), &path) else { panic!("opened sound alone") };
-    assert!(refused.to_string().contains("no picture"), "{refused:#}");
 
-    let opened = Opened::with(Player::open(ffmpeg(), Timeline::file(&path, duration)).unwrap());
+    let opened = Opened::with(Player::open_file(ffmpeg(), &path).unwrap());
+    assert!((opened.player.duration() - duration).abs() < 1e-6, "as long as the probe says");
+    assert!(opened.player.sound_only_at(0.0), "not said to be sound alone");
     assert!(opened.play_to_end(duration + 3.0), "didn't end; {:?}", opened.player.diagnosis());
     assert!(opened.player.frame().is_none() && opened.player.shown().is_none(), "a frame of sound alone");
     assert!((opened.player.time() - duration).abs() < 1e-6, "ended at {}", opened.player.time());
@@ -956,8 +954,8 @@ fn sound_alone(kind: Kind) {
     assert!(storyboard::make(ffmpeg(), &path, &board, &stop, |_| true).unwrap().is_none(), "a storyboard of sound");
 }
 
-/// An MP3 is refused alone and plays out in a timeline, then ends
-/// (clock.rs `Player::open_file`: "no picture in the file"; CHANGELOG.md,
+/// An MP3 opens and plays out, then ends (clock.rs `Player::open_file`:
+/// "One of sound alone plays with no frame showing"; CHANGELOG.md,
 /// 0.4.1 Fixes: "a sound-only file played from its last second could stay
 /// "playing" for good instead of ending").
 #[test]
@@ -965,8 +963,8 @@ fn an_mp3() {
     sound_alone(Kind::Mp3);
 }
 
-/// An M4A is refused alone and plays out in a timeline, then ends
-/// (clock.rs `Player::open_file`: "no picture in the file"; CHANGELOG.md,
+/// An M4A opens and plays out, then ends (clock.rs `Player::open_file`:
+/// "One of sound alone plays with no frame showing"; CHANGELOG.md,
 /// 0.4.1 Fixes: "a sound-only file played from its last second could stay
 /// "playing" for good instead of ending").
 #[test]

@@ -323,7 +323,8 @@ impl Site {
 
 /// yt-dlp's details of a VOD of `platform` (youtube, twitch, kick) with
 /// `id`, at `url`, titled `title`, `duration` seconds long; add to them
-/// (`channel`, `upload_date`…) as the site would.
+/// (`channel`, `upload_date`…) as the site would; `vcodec` "none" for one of
+/// sound alone, whose video comes without a picture.
 pub fn details(platform: &str, id: &str, url: &str, title: &str, duration: f64) -> Value {
     let extractor = match platform {
         "youtube" => "Youtube",
@@ -481,7 +482,8 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
     if matroska && !written.contains("-ss 0") {
         from = (from - KEYFRAME_BEFORE).max(0.0);
     }
-    let sound_alone = audio || written.contains("-vn");
+    // A site's VOD of sound alone (a podcast) says it has no picture.
+    let sound_alone = audio || info["vcodec"] == "none" || written.contains("-vn");
     let mut media = if sound_alone { Media::sound(to - from) } else { Media::video(to - from) };
     media.cut_from = Some((url, from));
     if let (Some(video), Some(most)) = (&mut media.video, run.after("-f").as_deref().and_then(tallest))

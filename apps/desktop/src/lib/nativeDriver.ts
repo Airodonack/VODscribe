@@ -150,14 +150,16 @@ export class NativeDriver {
   /** What the page guesses until the player says: at `time`, not running. */
   private guess(time: number, playing: boolean, speed = this.clock.speed) {
     this.guessed = this.sent + 1;
+    const { status } = this;
     this.tell({
       time,
       playing,
       running: false,
       speed,
-      shown: this.status.shown(),
-      settling: this.status.settling(),
-      fps: this.status.fps(),
+      shown: status.shown(),
+      settling: status.settling(),
+      fps: status.fps(),
+      sound_only: status.soundOnly(),
     });
   }
 
@@ -206,6 +208,11 @@ export class NativeDriver {
 
   shown() {
     return this.status.shown();
+  }
+
+  /** Whether what plays is sound alone, once the player said. */
+  soundOnly() {
+    return this.status.soundOnly();
   }
 
   /** The frame rate at the frame shown, else at the start, once known. */

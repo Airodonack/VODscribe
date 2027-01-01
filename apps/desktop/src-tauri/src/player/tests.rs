@@ -7,7 +7,7 @@
 use super::*;
 
 use serde_json::{Value, json};
-use vodscribe_core::db::Vod;
+use vodscribe_core::db::{ClipStatus, Vod};
 use vodscribe_core::testkit::{Gate, Media, eventually, media};
 
 use crate::testkit::api_ts::answers;
@@ -446,6 +446,40 @@ fn a_missing_video_downloading_again_plays_as_it_comes_in() {
     });
     seek(&app, 50.0, false);
     shows(&app, 1500, 1920);
+}
+
+/// A VOD from a site that has only sound (a podcast), its video kept: the
+/// app's player opens it and plays it, telling the page there's no picture
+/// to wait for; a video says there is one (player.rs `Status::sound_only`;
+/// crates/player clock.rs `Player::open_file`: "One of sound alone plays
+/// with no frame showing"). Kept as an MP4, as versions before did, its file
+/// type doesn't say so; a clip of it is sound alone all the same (clips.rs
+/// `sound_alone`: "as ffmpeg finds no picture in it").
+#[test]
+fn a_sites_vod_of_sound_alone_plays_and_says_it_has_no_picture() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = app.add_site_vod("vimeo", "x", "Day 3, the podcast", 60.0);
+    let kept = app.paths().source_video(vod.id, "mp4");
+    Media::sound(60.0).write(&kept);
+    app.db().set_media_path(vod.id, Some(&kept.to_string_lossy())).unwrap();
+    assert!(!app.db().vod(vod.id).unwrap().unwrap().audio_only, "its file type doesn't say");
+    let opened = open(&app, vod.id, 20.0, false);
+    assert_eq!((&opened["duration"], &opened["fps"]), (&json!(60.0), &Value::Null));
+    let status = &opened["status"];
+    assert_eq!((&status["sound_only"], &status["shown"]), (&json!(true), &Value::Null));
+    assert_eq!(status["time"], 20.0);
+    let playing = app.invoke("player_play", json!({})).unwrap();
+    assert_eq!((&playing["playing"], &playing["sound_only"]), (&json!(true), &json!(true)));
+    let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap();
+    let clip = app.made(clip.id);
+    assert_eq!((clip.status, clip.error.as_deref()), (ClipStatus::Ready, None));
+    let file = std::path::PathBuf::from(clip.file_path.unwrap());
+    assert_eq!(file.extension().and_then(|e| e.to_str()), Some("m4a"));
+    let made = Media::read(&file).unwrap();
+    assert_eq!((made.video, made.audio.as_deref(), made.duration), (None, Some("aac"), 10.0));
+    let video = small_video(&app, 10.0);
+    assert_eq!(open(&app, video.id, 0.0, false)["status"]["sound_only"], false);
 }
 
 /// A VOD playing as its video downloads, once its video is kept, plays the
@@ -946,6 +980,7 @@ fn the_players_state_is_answered_as_the_page_declares_it() {
         waiting: true,
         settling: true,
         fps: Some(59.94),
+        sound_only: true,
     };
     for status in [full, Status { shown: None, fps: None, ..full }] {
         answers("player_play", &status);

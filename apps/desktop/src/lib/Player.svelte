@@ -147,7 +147,8 @@
   const isLocal = $derived(vod.source_path !== null);
   let error = $state<string | null>(null);
   // Audio alone (a podcast, a song): a bar with the controls, not a 16:9 frame.
-  // Known from the file type; a file whose type didn't say is found out once loaded.
+  // Known from the file type; a file whose type didn't say is found out once
+  // loaded (the app's own player says: `soundOnly`).
   let detected = $state(false);
   // Follows the VOD: one opened while still downloading learns once it's done.
   let audioOnly = $derived(vod.audio_only || detected);
@@ -390,6 +391,7 @@
       playerDuration = p.duration?.() ?? 0;
       drawsCaptions = p.drawsCaptions?.() ?? false;
       refused = p.refused?.() ?? false;
+      if (p.soundOnly?.()) detected = true;
     },
   });
   // A site's player that won't start on the app's Play (Twitch's, for

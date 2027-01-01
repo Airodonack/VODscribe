@@ -4,6 +4,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 
 ## 0.7.5 (unreleased)
 
+- Sound-only VODs play in VODscribe's player. A podcast from a site without its own player plays as it comes in, and in the same player once kept.
 - The timeline's thumbnail follows slow pointers. Zoomed in, it shows the exact frame under one that moves slowly, not only once it rests.
 - Clips resize by their edges. Drag an edge of a clip's pill, or of a clip in an edit's timeline, without opening it.
 - VODs and edits drag out together. Pick your own files and rendered edits in the library, and drag one out of the window.

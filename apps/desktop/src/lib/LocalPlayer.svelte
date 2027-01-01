@@ -1,7 +1,7 @@
 <script lang="ts">
-  // The player for files played here where the app's own player can't
-  // (sound only, or no screen to draw on): the webview's <video>, with
-  // captions from the transcript over it.
+  // The player for files played here where the app's own player doesn't
+  // (a sound file of the person's, or no screen to draw on): the webview's
+  // <video>, with captions from the transcript over it.
   // Its controls, timeline and full screen are the player panel's
   // (Player.svelte), as for every player; mounted by embed.ts, which hands
   // these functions over.
@@ -13,6 +13,7 @@
   import { holdToCarry, stretchCarry } from "./dragout";
   import { DEFAULT_FPS, cueAt, elementSound, stepTime, unplayable } from "./media";
   import { prefs } from "./playerPrefs.svelte";
+  import SoundCaption from "./SoundCaption.svelte";
 
   let {
     vod,
@@ -178,7 +179,7 @@
     {/if}
   </div>
   {#if cue && pictureless}
-    <p class="caption under">{cue.text}</p>
+    <SoundCaption text={cue.text} />
   {/if}
 </div>
 
@@ -220,36 +221,11 @@
     -webkit-box-decoration-break: clone;
   }
 
-  .caption.under {
-    position: static;
-    padding: 8px 16px 0;
-    font-size: 13px;
-    color: var(--stage-text);
-    text-align: left;
-    pointer-events: auto;
-  }
-
-  /* A sound-only file's stage is the panel's own surface (Player.svelte,
-     .stage.audio), light in the light theme: the panel's text, not the
-     dark stage's. */
-  :global(.stage.audio) .caption.under {
-    color: var(--text);
-  }
-
   /* Full screen, with no picture: the caption large in the middle of the black. */
   :global(.fullscreen) .pictureless {
     height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
-  }
-
-  :global(.fullscreen .stage.audio) .caption.under {
-    max-width: 80%;
-    padding: 0;
-    font-size: 32px;
-    line-height: 1.35;
-    text-align: center;
-    color: #fff;
   }
 </style>
