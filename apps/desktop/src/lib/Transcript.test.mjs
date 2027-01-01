@@ -122,7 +122,7 @@ page.shell = {
   listen: async () => () => {},
 };
 
-const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
+const { effect_root, proxy } = await import(/** @type {string} */ ("svelte/internal/client"));
 const { cuts } = await import("./cuts.svelte.ts");
 const { nav } = await import("./nav.svelte.ts");
 const { default: Transcript } = await import("./Transcript.svelte");
@@ -213,4 +213,43 @@ test("a chat match opened stays in view as the VOD plays on, till Follow along; 
   assert.ok(inView(chat.playing()));
   end();
   assert.ok(inView((await played("speech")).playing()));
+});
+
+// Source: Transcript.svelte `EVENTS_EVERY` ("they're a megabyte and more for a busy chat, so they're read now and then").
+test("a VOD whose length its site didn't give doesn't read its chat's events at each new last line", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  /** Whether the events were asked for, each time the chat as a whole was. @type {boolean[]} */
+  const asked = [];
+  const was = { ...commands };
+  let length = 1;
+  const lines = () => Array.from({ length }, (_, i) => ({ start: i * 4, end: i * 4 + 4, text: `line ${i}` }));
+  Object.assign(commands, {
+    transcript: lines,
+    transcript_range: lines,
+    transcript_stretches: () => [{ id: 1, vod_id: 7, start: 0, end: null, status: "transcribing", progress: 0 }],
+    chat_overview: (/** @type {any} */ args) => (asked.push(args.events ?? true), was.chat_overview(args)),
+  });
+  // (Its row, as App.svelte has it: changed in place as it gets on.)
+  const shown = proxy({ ...vod, duration: null, status: "transcribing", transcribed: "some", stretch: 1, progress: 0 });
+  const comes = async () => {
+    length += 10;
+    shown.progress = length / 100;
+    await settle();
+  };
+  try {
+    page.scroller = new Scroller();
+    nav.arrived(here, search);
+    cuts.open(vod.id);
+    const props = { vod: shown, onplay() {} };
+    end = effect_root(() => void (page.scroller.look = /** @type {any} */ (Transcript)(null, props).look));
+    await settle();
+    asked.length = 0;
+    for (let i = 0; i < 4; i++) await comes();
+    assert.deepEqual(asked, [false, false, false, false]);
+    t.mock.timers.tick(15_000);
+    await comes();
+    assert.equal(asked.at(-1), true, "now and then");
+  } finally {
+    Object.assign(commands, was);
+  }
 });

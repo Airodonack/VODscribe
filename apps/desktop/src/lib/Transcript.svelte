@@ -808,10 +808,11 @@
   let chatCount = $derived(overview?.count ?? 0);
   // An edit's length is known once its pieces load, after it opens, and a
   // VOD's whose site gave none goes by its last line: the minimap's counts
-  // are asked for again on that timeline.
+  // are asked for again on that timeline. (The VOD's events are where they
+  // were, so with each new last line of one being transcribed they aren't.)
   $effect(() => {
     const length = mapDuration;
-    untrack(() => length !== overviewAsked && refreshOverview());
+    untrack(() => length !== overviewAsked && refreshOverview(edit !== null || Date.now() - eventsAt >= EVENTS_EVERY));
   });
 
   // While a fetch saves batches: at most this often, the counts and the rows in
