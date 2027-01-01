@@ -117,6 +117,19 @@ fn only_video_and_audio_files_are_received_their_names_made_safe() {
     assert_eq!(labels(&app), [json!("Clip (1).mp4"), json!("a b.mkv"), json!("Talk.mp3"), json!("Clip.mp4")]);
 }
 
+/// A Mac's "._" file, kept beside each video in its zips, isn't received
+/// with it, and a video whose own name begins with a dot is received without
+/// the dot, which would hide it (receive.rs `file_name`: "A Mac's "._"
+/// files, kept beside each file in its zips, only look like videos; any
+/// other loses its leading dots, which would hide it").
+#[test]
+fn a_macs_hidden_twin_of_a_video_is_left_and_a_dotted_name_loses_its_dot() {
+    let app = TestApp::new();
+    let given = app.drop_files(&["Day 3.mp4", "._Day 3.mp4", ".day4.mp4"].map(|name| (name, None)));
+    assert_eq!(given.iter().map(Giving::name).collect::<Vec<_>>(), ["Day 3.mp4", ".day4.mp4"]);
+    assert_eq!(labels(&app), [json!("Day 3.mp4"), json!("day4.mp4")]);
+}
+
 /// A path no text holds: on Linux any bytes, as an old zip's names are; on
 /// Windows half of a letter that takes two. (A Mac's disks keep none.)
 #[cfg(any(windows, target_os = "linux"))]

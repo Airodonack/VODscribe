@@ -62,6 +62,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - VODs keep trying for their pictures. One its site refused once, or an older one when you were offline, never got its picture.
   - Files that won't open say why. One you may not read, or still being recorded or copied, was said to have no picture and no sound.
   - Unreadable file names are pointed out. On Linux and Windows, one among the files you dropped kept them all out, with nothing said.
+  - Mac zips give only their videos. Dragged out of one, the hidden file beside each video was received too, and failed.
   - Setup finishes on Windows. The GPU add-on or the speech model could fail at the very end with "Access is denied".
   - Updates ask again once downloaded. A render begun while one downloaded was interrupted without a word.
   - Updates are offered without a library. If yours won't open, needs a newer version or isn't set up yet, that screen has them too.

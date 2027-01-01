@@ -358,6 +358,23 @@ fn at_start_a_file_waiting_where_it_arrived_in_a_moved_library_is_not_added_agai
     assert!(place.is_file(), "its file went");
 }
 
+/// A file received whole under a name that hides it, just before a quit, is
+/// added at the next start (receive.rs `take_up`: "0.7.4 received a file under
+/// a hidden name too"); a Mac's "._" file isn't.
+#[test]
+fn at_start_a_file_received_under_a_hidden_name_is_added() {
+    let app = TestApp::new();
+    drop(app.drop_files(&[("Day 3.mp4", None)]));
+    app.threads_done();
+    for name in [".Day 4.mp4", "._Day 4.mp4"] {
+        let bytes = vodscribe_core::testkit::Media::video(60.0).to_bytes();
+        std::fs::write(app.paths().received_incoming().join(name), bytes).unwrap();
+    }
+    let app = TestApp::on(app.quit());
+    let vods = app.db().vods().unwrap();
+    assert_eq!(vods.iter().map(|v| v.info.title.as_str()).collect::<Vec<_>>(), [".Day 4"]);
+}
+
 /// A link to an empty folder of the user's where files are received isn't
 /// noted as the app's, so files put in that folder stay, once it's moved in
 /// the link's place too (receive.rs `make_incoming`: "as good as made,

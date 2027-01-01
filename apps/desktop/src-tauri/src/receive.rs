@@ -81,15 +81,20 @@ fn along(got: u64, size: Option<u64>) -> Option<f64> {
 }
 
 /// The name a file received as `name` is written under (as a file it
-/// would be added from: one of the media extensions), else None.
+/// would be added from: one of the media extensions), else None. A Mac's
+/// "._" files, kept beside each file in its zips, only look like videos; any
+/// other loses its leading dots, which would hide it.
 #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn file_name(name: &str) -> Option<String> {
+    if name.starts_with("._") {
+        return None;
+    }
     // Split as text: another app's name isn't a path here (on Windows "a:b"
     // would read as a drive).
     let (stem, ext) = name.rsplit_once('.')?;
     let ext = ext.to_ascii_lowercase();
     vodscribe_core::local::media_type(std::path::Path::new(&format!("x.{ext}")))?;
-    Some(format!("{}.{ext}", vodscribe_core::clips::safe_name(stem)))
+    Some(format!("{}.{ext}", vodscribe_core::clips::safe_name(stem.trim_start_matches('.'))))
 }
 
 /// Renames `from` to `to`, unless something is at `to` already (an error of
@@ -255,7 +260,8 @@ pub(crate) fn take_up(app: &crate::AppHandle) {
         let (name, path) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
         // (An entry's type is its own: a link's isn't its target's.)
         let file = entry.file_type().is_ok_and(|t| t.is_file());
-        let whole = !name.starts_with('.') && !name.ends_with(".part") && file;
+        // (0.7.4 received a file under a hidden name too.)
+        let whole = (!name.starts_with('.') || file_name(&name).is_some()) && !name.ends_with(".part") && file;
         if !whole || vodscribe_core::pipeline::added_from(&path, &vods) {
             continue;
         }
