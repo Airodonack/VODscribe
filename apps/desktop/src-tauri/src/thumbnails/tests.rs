@@ -143,6 +143,33 @@ fn a_start_offline_does_not_give_up_an_older_vods_picture() {
     assert!(app.paths().source_thumb(&name).is_file(), "given up on: {name:?}");
 }
 
+/// A VOD removed with its video while its picture is on its way, an edit still
+/// using it, doesn't get the picture: what was kept of it was deleted
+/// (thumbnails.rs `set`: "the VOD erased meanwhile, it's the new one that
+/// goes").
+#[test]
+fn a_picture_arriving_for_a_vod_removed_with_its_video_is_not_kept() {
+    let app = TestApp::new();
+    let link = image("erased");
+    app.net.serves(&link, JPEG);
+    let slow = Gate::new();
+    app.net.holds(&link, &slow);
+    let url = "https://www.youtube.com/watch?v=erased";
+    let mut details = yt_dlp::details("youtube", "erased", url, "Their stream", 60.0);
+    details["thumbnail"] = link.as_str().into();
+    app.yt_dlp.serves(details);
+    app.invoke("add_vod", json!({ "url": url })).unwrap();
+    let vod = app.db().find_vod("youtube", "erased").unwrap().unwrap();
+    slow.reached();
+    app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true, "anyway": true })).unwrap();
+    app.erasures_done();
+    slow.open();
+    app.threads_done();
+    let left = std::fs::read_dir(app.paths().thumbs()).map_or(0, |files| files.count());
+    assert_eq!((left, thumb(&app, vod.id)), (0, None), "its picture came back");
+}
+
 /// A picture still arriving for a VOD that was removed doesn't land on the
 /// next VOD added (0.3.0 Fixes: "Chat or a thumbnail still arriving for a
 /// removed VOD could land on the next one added.").

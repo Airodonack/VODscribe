@@ -58,10 +58,13 @@ pub(crate) fn set(app: &AppHandle, id: i64, name: &str) -> bool {
     };
     let db = state.db.lock().unwrap();
     let had = db.vod(id).ok().flatten().and_then(|v| v.thumb).filter(|had| had != name);
-    let recorded = db.set_thumb(id, name).unwrap_or_else(|e| {
-        eprintln!("VOD {id}: its picture: {e:#}");
-        false
-    });
+    // Erased while an edit uses it, its row stays (`Db::set_gone`).
+    let gone = db.is_gone(id).unwrap_or(false);
+    let recorded = !gone
+        && db.set_thumb(id, name).unwrap_or_else(|e| {
+            eprintln!("VOD {id}: its picture: {e:#}");
+            false
+        });
     if !recorded {
         delete(name);
         return false;
