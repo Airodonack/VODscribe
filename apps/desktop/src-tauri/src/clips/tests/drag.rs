@@ -232,6 +232,30 @@ fn many_made(app: &TestApp, vod_id: i64, n: usize) -> Vec<Clip> {
     made.iter().map(|c| app.made(c.id)).collect()
 }
 
+/// A drag of many clips never holds the window up for long while the library
+/// is busy, though the system asks after each on the window's thread, and
+/// tells each that it's waited for: they're taken as still being made
+/// (clips.rs `DragOut`: "The library is waited for once in a look"). They're
+/// handed out once it's free.
+#[test]
+fn a_drag_of_many_clips_waits_for_a_busy_library_once() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let ids: Vec<i64> = many_made(&app, vod.id, 20).iter().map(|c| c.id).collect();
+    app.drag_out(&ids).unwrap();
+    let drag = app.drags().last();
+    let busy = app.db();
+    let asked = std::time::Instant::now();
+    assert_eq!(drag.settled(), None, "the library is busy: still being made, as far as the drag knows");
+    drag.waits();
+    let stood = asked.elapsed();
+    drop(busy);
+    assert!(stood < std::time::Duration::from_secs(1), "the window stood still for {stood:?}");
+    assert_eq!(drag.settled().unwrap().unwrap().len(), ids.len());
+    drag.let_go(LetGo::CalledOff);
+    app.drag_ended();
+}
+
 /// A picture that couldn't be made, tried again as its clip is shown and
 /// failing again, isn't tried at each listing after (the page asks for a
 /// VOD's clips every tenth of a second while a drag waits on one: clips.svelte.ts

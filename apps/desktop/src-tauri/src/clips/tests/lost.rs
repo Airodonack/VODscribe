@@ -167,7 +167,7 @@ fn a_clip_kept_in_the_format_before_is_handed_out_under_its_ending() {
     let app = TestApp::new();
     let (clip, _) = clip_of_a_deleted_video(&app);
     let drag = DragOut::new(app.handle().clone(), vec![(clip.id, "Day 3.mov".into())]);
-    let Some(Made::Ready(given)) = drag.files().into_iter().next() else { panic!("not handed out") };
+    let Made::Ready(given) = drag.file(0) else { panic!("not handed out") };
     assert_eq!(given.file_name().and_then(|n| n.to_str()), Some("Day 3.mp4"));
 }
 

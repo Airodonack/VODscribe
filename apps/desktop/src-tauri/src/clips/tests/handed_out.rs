@@ -490,7 +490,7 @@ fn a_clip_made_again_during_its_drag_lets_its_new_file_go_with_it() {
     let clip = app.make_clip(vod.id, "0:10", "0:20");
     let name = drag_name(&app.db(), vodscribe_core::settings::ClipFormat::Mp4, clip.id);
     let drag = DragOut::new(app.handle().clone(), vec![(clip.id, name)]);
-    let Some(Made::Ready(given)) = drag.files().into_iter().next() else { panic!("not handed out") };
+    let Made::Ready(given) = drag.file(0) else { panic!("not handed out") };
     assert_eq!(given, file_of(&clip));
     let again = resized(&app, &clip, "0:30", "0:35");
     drag.taken();
@@ -676,7 +676,7 @@ fn a_clip_made_again_before_the_drop_keeps_the_own_file_the_drag_gave() {
     let clip = app.make_clip(vod.id, "0:10", "0:20");
     let name = drag_name(&app.db(), vodscribe_core::settings::ClipFormat::Mp4, clip.id);
     let drag = DragOut::new(app.handle().clone(), vec![(clip.id, name)]);
-    let Some(Made::Ready(given)) = drag.files().into_iter().next() else { panic!("not handed out") };
+    let Made::Ready(given) = drag.file(0) else { panic!("not handed out") };
     assert_eq!(given, file_of(&clip), "the own file");
     let before = as_given(&given);
     resized(&app, &clip, "0:30", "0:35");
@@ -697,11 +697,11 @@ fn a_clips_own_file_isnt_waited_for_by_a_drag_while_the_library_is_written_to() 
     let clip = app.make_clip(vod.id, "0:10", "0:20");
     let drag = DragOut::new(app.handle().clone(), vec![(clip.id, "Day 3.mp4".into())]);
     let stalled = Stalled::at(&app.paths());
-    assert!(matches!(drag.files()[..], [Made::Making]), "handed out unnoted");
+    assert!(matches!(drag.file(0), Made::Making), "handed out unnoted");
     let waited = stalled.waited_in_all();
     assert!(waited < Duration::from_secs(1), "the window stood still for {waited:?}");
     drop(stalled);
-    let Some(Made::Ready(given)) = drag.files().pop() else { panic!("not handed out") };
+    let Made::Ready(given) = drag.file(0) else { panic!("not handed out") };
     assert_eq!(given, file_of(&clip));
     assert!(app.db().clip_file_handed_out(clip.id).unwrap(), "not noted");
 }
@@ -715,7 +715,7 @@ fn a_clip_made_again_before_the_drop_keeps_the_name_the_drag_gave() {
     let clip = app.make_clip(vod.id, "0:10", "0:20");
     let name = drag_name(&app.db(), vodscribe_core::settings::ClipFormat::Mp4, clip.id);
     let drag = DragOut::new(app.handle().clone(), vec![(clip.id, name)]);
-    let Some(Made::Ready(given)) = drag.files().into_iter().next() else { panic!("not handed out") };
+    let Made::Ready(given) = drag.file(0) else { panic!("not handed out") };
     assert!(given.starts_with(app.paths().clip_names(clip.id)), "a name: {given:?}");
     resized(&app, &clip, "0:30", "0:35");
     drag.taken();

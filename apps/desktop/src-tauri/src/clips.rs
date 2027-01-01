@@ -2064,18 +2064,10 @@ pub(crate) enum Made {
 /// How long the main thread waits for the library: a moment.
 const BRIEFLY: Duration = Duration::from_millis(50);
 
-/// Where clip `id`'s file is (`Made`), or None if the library is busy just
-/// now (asked on the main thread, which never waits on it for long:
-/// elsewhere, `made_in`).
-fn made(app: &AppHandle, id: i64) -> Option<Made> {
-    let state = app.state::<AppState>();
-    let db = briefly(&state.db)?;
-    Some(made_in(&db, id))
-}
-
-/// The library, unless it's busy for more than a moment (`made`).
-fn briefly(db: &Mutex<Db>) -> Option<std::sync::MutexGuard<'_, Db>> {
-    let end = Instant::now() + BRIEFLY;
+/// The library, unless it's busy for longer than `patience` (asked on the
+/// main thread, which never waits on it for long).
+fn briefly(db: &Mutex<Db>, patience: Duration) -> Option<MutexGuard<'_, Db>> {
+    let end = Instant::now() + patience;
     loop {
         match db.try_lock() {
             Ok(db) => return Some(db),
@@ -2089,8 +2081,8 @@ fn briefly(db: &Mutex<Db>) -> Option<std::sync::MutexGuard<'_, Db>> {
 }
 
 /// Clip `id`'s file as a drag hands it out, under `name` (`linked_out`), if
-/// it's made; still being made while the library is busy (`made`). With that
-/// file's own extension: `name` was given before it was made, and the format
+/// it's made; None while the library is busy (for longer than `patience`:
+/// `briefly`). With that file's own extension: `name` was given before it was made, and the format
 /// may have been switched before its making began. Named under the library's
 /// lock: a delete lets go of the clip's names under it too (`remove`), so it
 /// comes wholly before or after. Between them, a name linked after the
@@ -2101,16 +2093,16 @@ fn briefly(db: &Mutex<Db>) -> Option<std::sync::MutexGuard<'_, Db>> {
 /// app that has it. While another connection is writing, that can't be noted,
 /// and it isn't handed out yet either. If the drop never comes, it's kept all
 /// the same.
-fn hand_out_made(app: &AppHandle, id: i64, name: &str) -> Made {
+fn hand_out_made(app: &AppHandle, id: i64, name: &str, patience: Duration) -> Option<Made> {
     let state = app.state::<AppState>();
-    let Some(db) = briefly(&state.db) else { return Made::Making };
-    match made_in(&db, id) {
+    let db = briefly(&state.db, patience)?;
+    Some(match made_in(&db, id) {
         Made::Ready(file) => {
             let given = linked_out(&state.paths, id, &file, &as_file(name, &file));
             if !given.starts_with(state.paths.clip_names(id)) {
                 let note = move |db: &Db| db.hand_out_clip_file(id);
-                match db.within(BRIEFLY, note) {
-                    Err(e) if vodscribe_core::db::is_busy(&e) => return Made::Making,
+                match db.within(patience, note) {
+                    Err(e) if vodscribe_core::db::is_busy(&e) => return None,
                     Err(_) => note_later(app, note),
                     Ok(()) => {}
                 }
@@ -2118,7 +2110,7 @@ fn hand_out_made(app: &AppHandle, id: i64, name: &str) -> Made {
             Made::Ready(given)
         }
         other => other,
-    }
+    })
 }
 
 /// Where clip `id`'s file is, as `db` has it.
@@ -2209,9 +2201,9 @@ pub(crate) async fn drag_clip(
     let handing = Arc::new(DragOut::new(app.clone(), listed));
     // (Noted by the drag itself from here on.)
     drop(promised);
-    let files = {
+    let file = {
         let handing = handing.clone();
-        move || handing.files()
+        move |index| handing.file(index)
     };
     let ending = handing.clone();
     let taken = move || handing.taken();
@@ -2238,29 +2230,45 @@ pub(crate) async fn drag_clip(
     // come.
     let told = AtomicBool::new(false);
     let waited = move || {
+        // (Each file waited for says so, all at once.)
+        if told.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         // (The library busy: taken as still being made, as the drag does.)
-        let making = asked.iter().filter(|&&id| matches!(made(&telling, id), None | Some(Made::Making))).count();
+        let making = match briefly(&telling.state::<AppState>().db, BRIEFLY) {
+            Some(db) => asked.iter().filter(|&&id| matches!(made_in(&db, id), Made::Making)).count(),
+            None => asked.len(),
+        };
         if making > 0 && !told.swap(true, std::sync::atomic::Ordering::SeqCst) {
             crate::page::emit(&telling, "drag-making", DragMaking { drag: number, making });
         }
     };
-    drag_file(window, number, names, files, image, resolve, taken, dropped, waited).await
+    drag_file(window, number, names, file, image, resolve, taken, dropped, waited).await
 }
 
 /// Clips' files as a drag out of the window hands them out (`drag_clip`).
+/// Each is asked after on its own, on the main thread, and a look at the drag
+/// asks after every one. The library is waited for once in a look: found
+/// busy, it's only tried for the others.
 pub(crate) struct DragOut {
     app: AppHandle,
     /// Each clip's id, and the name it goes by.
     clips: Vec<(i64, String)>,
     /// Noted as being handed out (`Cutter::giving`) till the drag is over.
     giving: Mutex<Option<Giving>>,
+    /// When the library was last found busy.
+    busy: Mutex<Option<Instant>>,
 }
+
+/// How long the library, found busy, is only tried for (`DragOut`): about as
+/// long as the system waits before it looks at a drag again.
+const STILL_BUSY: Duration = Duration::from_millis(100);
 
 impl DragOut {
     pub(crate) fn new(app: AppHandle, clips: Vec<(i64, String)>) -> Self {
         let ids: Vec<i64> = clips.iter().map(|(id, _)| *id).collect();
         let giving = Mutex::new(Some(app.state::<AppState>().clips.giving(&ids)));
-        DragOut { app, clips, giving }
+        DragOut { app, clips, giving, busy: Mutex::default() }
     }
 
     /// The drag is over, taken or not: the names it gave are another app's
@@ -2270,13 +2278,21 @@ impl DragOut {
         self.giving.lock().unwrap().take();
     }
 
-    /// Where each clip's file is, as the receiver asks: under the name it
-    /// goes by (`linked_out`), for an app that takes the file itself (Linux's
-    /// addresses, Windows' CF_HDROP, macOS's file address); one that copies
-    /// it names its copy so anyway. A clip's own file, where no name could
-    /// be made, is noted as handed out as it's given (`hand_out_made`).
-    pub(crate) fn files(&self) -> Vec<Made> {
-        self.clips.iter().map(|(id, name)| hand_out_made(&self.app, *id, name)).collect()
+    /// Where the file of the `index`th clip is, as the receiver asks: under
+    /// the name it goes by (`linked_out`), for an app that takes the file
+    /// itself (Linux's addresses, Windows' CF_HDROP, macOS's file address);
+    /// one that copies it names its copy so anyway. Still being made while
+    /// the library is busy. A clip's own file, where no name could be made,
+    /// is noted as handed out as it's given (`hand_out_made`).
+    pub(crate) fn file(&self, index: usize) -> Made {
+        let Some((id, name)) = self.clips.get(index) else { return Made::Failed("That clip is gone.".into()) };
+        let mut busy = self.busy.lock().unwrap();
+        let patience = if busy.is_some_and(|at| at.elapsed() < STILL_BUSY) { Duration::ZERO } else { BRIEFLY };
+        let made = hand_out_made(&self.app, *id, name, patience);
+        if made.is_none() && !patience.is_zero() {
+            *busy = Some(Instant::now());
+        }
+        made.unwrap_or(Made::Making)
     }
 
     /// Another app has them (not when the drag begins: called off, or dropped
@@ -2409,8 +2425,8 @@ fn fits_a_drag(png: &[u8]) -> bool {
 /// The most pixels a drag's picture has a side (`fits_a_drag`).
 const DRAG_SIDE: u32 = 1024;
 
-/// Starts the system's drag of the files `files` says are where (ones the
-/// app made, or is making; `names` says what each goes by where it's
+/// Starts the system's drag of the files `file` says are where, each by its
+/// place in `names` (ones the app made, or is making; `names` says what each goes by where it's
 /// dropped), showing `image` (a PNG) or the app's icon. When
 /// it's over (once the files went where they were dropped, or couldn't),
 /// `taken` runs if another app took them, then the page hears "drag-ended"
@@ -2426,7 +2442,7 @@ pub(crate) async fn drag_file(
     window: crate::WebviewWindow,
     number: Option<u64>,
     names: Vec<Outgoing>,
-    files: impl Fn() -> Vec<Made> + Send + Sync + 'static,
+    file: impl Fn(usize) -> Made + Send + Sync + 'static,
     image: Option<Vec<u8>>,
     resolve: crate::resolve::Watch,
     taken: impl Fn() + Send + Sync + 'static,
@@ -2438,7 +2454,7 @@ pub(crate) async fn drag_file(
     let on_main = window.clone();
     window
         .run_on_main_thread(move || {
-            let started = start_drag(&on_main, number, names, files, image, resolve, taken, dropped, waited);
+            let started = start_drag(&on_main, number, names, file, image, resolve, taken, dropped, waited);
             let _ = tx.send(began(started));
         })
         .map_err(err)?;
@@ -2483,7 +2499,7 @@ fn drag_outcome(
     }
 }
 
-/// The system's drag (`drag_source`) of the files `files` says are where,
+/// The system's drag (`drag_source`) of the files `file` says are where,
 /// made or being made, each offered as the system's receivers take a file
 /// not made yet (`dragndrop_source`): a file manager waits for it, an app that
 /// takes files already made gets them if they are. Once it's over, `taken`
@@ -2498,7 +2514,7 @@ fn start_drag(
     window: &crate::WebviewWindow,
     number: Option<u64>,
     names: Vec<Outgoing>,
-    files: impl Fn() -> Vec<Made> + Send + Sync + 'static,
+    file: impl Fn(usize) -> Made + Send + Sync + 'static,
     image: Vec<u8>,
     resolve: crate::resolve::Watch,
     taken: impl Fn() + Send + Sync + 'static,
@@ -2507,14 +2523,14 @@ fn start_drag(
 ) -> Result<()> {
     use crate::drag_source::{self, Event, Failure};
 
-    let files: Arc<dyn Fn() -> Vec<Made> + Send + Sync> = Arc::new(files);
+    let file: Arc<dyn Fn(usize) -> Made + Send + Sync> = Arc::new(file);
     let waited: Arc<dyn Fn() + Send + Sync> = Arc::new(waited);
     let items = names
         .into_iter()
         .enumerate()
         .map(|(index, Outgoing { name, job })| {
-            let (app, files, waited) = (window.app_handle().clone(), files.clone(), waited.clone());
-            Box::new(DragFile { app, index, name, job, files, waited }) as Box<dyn drag_source::Item>
+            let (app, file, waited) = (window.app_handle().clone(), file.clone(), waited.clone());
+            Box::new(DragFile { app, index, name, job, file, waited }) as Box<dyn drag_source::Item>
         })
         .collect();
     let told = window.app_handle().clone();
@@ -2575,14 +2591,14 @@ fn start_drag(
 }
 
 /// A clip's (or an edit's) file in a drag out of the window, the `index`th
-/// that `files` says is where, as the drag asks after it.
+/// that `file` says is where, as the drag asks after it.
 struct DragFile {
     app: AppHandle,
     index: usize,
     name: String,
     /// The job making it, whose progress macOS shows where it's dropped.
     job: Option<i64>,
-    files: Arc<dyn Fn() -> Vec<Made> + Send + Sync>,
+    file: Arc<dyn Fn(usize) -> Made + Send + Sync>,
     /// Told when the receiver waits for the file still being made.
     waited: Arc<dyn Fn() + Send + Sync>,
 }
@@ -2594,11 +2610,10 @@ impl crate::drag_source::Item for DragFile {
 
     fn state(&self) -> crate::drag_source::State {
         use crate::drag_source::State;
-        match (self.files)().into_iter().nth(self.index) {
-            Some(Made::Ready(path)) => State::Ready(path),
-            Some(Made::Making) => State::Making(self.job.and_then(|id| crate::job_list::progress_of(&self.app, id))),
-            Some(Made::Failed(why)) => State::Failed(why),
-            None => State::Failed("That clip is gone.".into()),
+        match (self.file)(self.index) {
+            Made::Ready(path) => State::Ready(path),
+            Made::Making => State::Making(self.job.and_then(|id| crate::job_list::progress_of(&self.app, id))),
+            Made::Failed(why) => State::Failed(why),
         }
     }
 

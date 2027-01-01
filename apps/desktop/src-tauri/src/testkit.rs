@@ -2005,11 +2005,7 @@ impl Drag {
                 None => {
                     if !told {
                         told = true;
-                        for item in &self.items {
-                            if matches!(item.state(), crate::drag_source::State::Making(_)) {
-                                item.waited_for();
-                            }
-                        }
+                        self.waits();
                     }
                     if self.app_ended.load(Ordering::SeqCst) {
                         return None;
@@ -2031,9 +2027,19 @@ impl Drag {
         })
     }
 
+    /// The app it was let go on waits for those still being made, as the
+    /// system's hold tells each.
+    pub(crate) fn waits(&self) {
+        for item in &self.items {
+            if matches!(item.state(), crate::drag_source::State::Making(_)) {
+                item.waited_for();
+            }
+        }
+    }
+
     /// Its files' paths if all are made; else, if one won't be, why; else
     /// (some still being made) None.
-    fn settled(&self) -> Option<Result<Vec<PathBuf>, String>> {
+    pub(crate) fn settled(&self) -> Option<Result<Vec<PathBuf>, String>> {
         use crate::drag_source::State;
         let mut paths = Vec::new();
         let mut making = false;

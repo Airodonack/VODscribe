@@ -884,13 +884,13 @@ pub(crate) async fn drag_edit(
         crate::clips::note_given(&app, &db, move |db| db.hand_out_edit(id));
     };
     let names = vec![crate::clips::Outgoing { name, job: None }];
-    let files = move || vec![crate::clips::Made::Ready(path.clone())];
+    let file = move |_| crate::clips::Made::Ready(path.clone());
     let dropped = move |out_now: bool| {
         if !out_now {
             giving.lock().unwrap().take();
         }
     };
-    crate::clips::drag_file(window, drag, names, files, None, resolve, taken, dropped, || {}).await
+    crate::clips::drag_file(window, drag, names, file, None, resolve, taken, dropped, || {}).await
 }
 
 /// Edit `id`'s picture: its first piece's first frame (a JPEG), or failing
