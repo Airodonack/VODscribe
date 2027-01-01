@@ -310,3 +310,26 @@ fn a_list_with_both_kinds_is_read_whole_and_written_as_two() {
     assert!(paths.replaced().is_file(), "the one being replaced is no longer listed");
     assert!(file.is_file(), "deleted before the library was asked");
 }
+
+/// An entry of the list this version can't read (a newer one's, after going
+/// back to this) loses it that one alone: the file another names goes, and
+/// what the one that can't be read names stays, whatever it is (files.rs
+/// `read_list`: "each read on its own").
+#[test]
+fn an_entry_that_cannot_be_read_loses_the_list_that_one_alone() {
+    let dir = vodscribe_core::testkit::TempDir::new("files-newer");
+    let paths = vodscribe_core::Paths::new(dir.to_path_buf());
+    let (left, other) = (made(&dir, "clips/4.mp4", "a clip deleted"), made(&dir, "clips/6.mp4", "a clip"));
+    let replaced = made(&dir, "clips/5-1.mp4", "clip");
+    let by = Leftover::of(&made(&dir, "clips/5-2.mp4", "clip made again"));
+    let replaced = Replaced { clip: 5, names: true, file: Leftover::of(&replaced).unwrap(), by };
+    let newer = serde_json::json!({ "gone": other });
+    let list = serde_json::json!([newer, Leftover::of(&left).unwrap()]);
+    std::fs::write(paths.leftovers(), serde_json::to_vec(&list).unwrap()).unwrap();
+    std::fs::write(paths.replaced(), serde_json::to_vec(&serde_json::json!([newer, replaced])).unwrap()).unwrap();
+    let mut next = Leftovers::default();
+    next.keep_in(&paths);
+    assert!(!left.exists(), "a file left to delete is no longer listed");
+    assert!(other.is_file(), "a file no entry this version reads names was deleted");
+    assert_eq!(next.replaced, [replaced]);
+}

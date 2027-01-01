@@ -103,10 +103,7 @@ impl Leftovers {
     /// library from elsewhere may bring one listing a file anywhere.
     pub(crate) fn keep_in(&mut self, paths: &vodscribe_core::Paths) {
         let (store, replaced_store, clips) = (paths.leftovers(), paths.replaced(), paths.clips());
-        let read = |store: &Path| -> Vec<Kept> {
-            std::fs::read(store).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
-        };
-        let kept = read(&store).into_iter().chain(read(&replaced_store));
+        let kept = read_list(&store).into_iter().chain(read_list(&replaced_store));
         let ours = |path: &Path| vodscribe_core::library::may_take(path, &clips);
         // By its name alone: the library may have moved since. One of the
         // names a clip was handed out by is in the clip's own folder there.
@@ -211,6 +208,16 @@ impl Leftovers {
     pub(crate) fn listed(&self) -> Vec<PathBuf> {
         self.list.iter().map(|l| l.path.clone()).collect()
     }
+}
+
+/// What the list in `store` has (nothing if there's none), each read on its
+/// own: one this version can't read (a newer one's) loses that one alone,
+/// and the file it names stays.
+fn read_list(store: &Path) -> Vec<Kept> {
+    let skipped = |e: serde_json::Error| eprintln!("the files left to delete in {}: {e}", store.display());
+    let Ok(bytes) = std::fs::read(store) else { return Vec::new() };
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(&bytes).map_err(skipped).unwrap_or_default();
+    entries.into_iter().filter_map(|entry| serde_json::from_value(entry).map_err(skipped).ok()).collect()
 }
 
 /// Writes `list` to `store` (removed once it's empty), under a name of its
