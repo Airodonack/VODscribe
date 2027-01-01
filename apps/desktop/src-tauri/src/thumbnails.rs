@@ -2,7 +2,7 @@
 //! for VODs that don't have one yet) and handed to the UI over IPC.
 
 use tauri::{Manager, State};
-use vodscribe_core::thumbs;
+use vodscribe_core::{net, thumbs};
 
 use crate::AppHandle;
 use crate::{AppState, CmdResult, emit_vod, err};
@@ -17,15 +17,16 @@ pub(crate) async fn thumbnail(state: State<'_, AppState>, name: String) -> CmdRe
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// How long a site's image that can't be fetched (offline, a server error) is
-/// tried again, at each launch, before it's given up on.
+/// How long a site's image that it refuses (a server error, a limit) is tried
+/// again, at each launch, before it's given up on. One that couldn't be reached
+/// says nothing of the picture, and is tried again however old its VOD is.
 const RETRY_FOR_SECONDS: i64 = 7 * 24 * 3600;
 
 /// Saves a local copy of VOD `id`'s thumbnail: the platform's image, or for
 /// a local file a frame of its storyboard, which is asked for here
 /// (storyboards.rs). A VOD with no usable image gets an empty `thumb` so it
-/// isn't tried again; network failures are retried next launch, for a week
-/// after it was added (`RETRY_FOR_SECONDS`).
+/// isn't tried again; failures are retried next launch, the site's own for a
+/// week after it was added (`RETRY_FOR_SECONDS`).
 pub(crate) fn cache_thumbnail(app: &AppHandle, id: i64) {
     let state = app.state::<AppState>();
     let Ok(Some(vod)) = state.db.lock().unwrap().vod(id) else { return };
@@ -37,7 +38,7 @@ pub(crate) fn cache_thumbnail(app: &AppHandle, id: i64) {
         None => String::new(),
         Some(url) => match thumbs::fetch(&url, &state.paths.thumbs(), id) {
             Ok(thumb) => thumb.unwrap_or_default(),
-            Err(_) if now() - vod.added_at > RETRY_FOR_SECONDS => String::new(),
+            Err(e) if net::refused_with(&e).is_some() && now() - vod.added_at > RETRY_FOR_SECONDS => String::new(),
             Err(_) => return,
         },
     };

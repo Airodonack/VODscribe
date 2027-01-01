@@ -16,7 +16,7 @@ const MAX_BYTES: u64 = 8 << 20;
 /// Downloads the image at `url` into `dir` as `<id>-<stamp>.<ext>` and returns that file
 /// name, beside the one VOD `id` had (`save`). `None` when there's no usable image there
 /// (gone, or not an image); an error only for failures worth retrying (network, server
-/// errors).
+/// errors, a refusal that may pass: a limit, a network's sign-in, an address that ran out).
 pub fn fetch(url: &str, dir: &Path, id: i64) -> Result<Option<String>> {
     // The site said where the image is; it must be out on the internet. A
     // lookup that failed (offline) is tried again later; a local one never.
@@ -33,7 +33,7 @@ pub fn fetch(url: &str, dir: &Path, id: i64) -> Result<Option<String>> {
     let never = AtomicBool::new(false);
     let body = match net::get(url, &never) {
         Ok((body, _)) => body,
-        Err(e) if net::is_client_error(&e) => return Ok(None),
+        Err(e) if matches!(net::refused_with(&e), Some(404 | 410)) => return Ok(None),
         Err(e) => return Err(e),
     };
     let mut bytes = Vec::new();

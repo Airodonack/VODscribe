@@ -105,6 +105,30 @@ fn an_image_the_site_no_longer_has_gives_none() {
     assert_eq!(fetch(&url, &dir, 1).unwrap(), None);
 }
 
+/// One taken down for good (410) is none either.
+#[test]
+fn an_image_taken_down_for_good_gives_none() {
+    let net = Net::new();
+    let url = link(&net, "taken-down");
+    net.answers(&url, 410);
+    let dir = crate::TempDir::new("thumbs-taken-down");
+    assert_eq!(fetch(&url, &dir, 1).unwrap(), None);
+}
+
+/// An image the site refuses now (a limit, a network's sign-in, an address
+/// that ran out) isn't one it doesn't have: it's tried again (thumbs.rs
+/// `fetch`: "an error only for failures worth retrying").
+#[test]
+fn an_image_refused_is_an_error_to_try_again() {
+    for status in [401, 403, 407] {
+        let net = Net::new();
+        let url = link(&net, &format!("refused-{status}"));
+        net.answers(&url, status);
+        let dir = crate::TempDir::new("thumbs-refused");
+        assert!(fetch(&url, &dir, 1).is_err(), "{status}");
+    }
+}
+
 /// A server error is a failure worth trying again (thumbs.rs `fetch`: "an
 /// error only for failures worth retrying (network, server errors)").
 #[test]

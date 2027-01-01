@@ -16,6 +16,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Long silences no longer shift the sound. In a .ts file whose sound stops for over ten seconds, playback, clips and transcripts were off after it. Transcribe again puts old lines right.
   - Clips of sound alone keep their silence. One that started where a file has none yet began with its first sound instead.
   - Quitting leaves no empty files. On a Mac, a clip dropped in a folder and still being made left one if you quit.
+  - VODs keep trying for their pictures. One its site refused once, or an older one when you were offline, never got its picture.
   - Setup finishes on Windows. The GPU add-on or the speech model could fail at the very end with "Access is denied".
 
 ## 0.7.4 — 2026-12-29

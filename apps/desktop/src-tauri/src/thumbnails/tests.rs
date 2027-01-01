@@ -122,6 +122,27 @@ fn a_picture_still_failing_a_week_after_its_vod_was_added_is_given_up_on() {
     assert_eq!(thumb(&app, vod.id).as_deref(), Some(""), "eight days in: given up on");
 }
 
+/// An older VOD whose picture file is missing (a library brought back without
+/// its pictures) gets it again once the site can be reached, though the first
+/// start was offline (thumbnails.rs `RETRY_FOR_SECONDS`: "one that couldn't be
+/// reached says nothing of the picture").
+#[test]
+fn a_start_offline_does_not_give_up_an_older_vods_picture() {
+    let app = TestApp::new();
+    let link = image("offline");
+    app.net.cant_reach(&link);
+    let vod = added(&app, "offline", Some(&link));
+    app.db().set_thumb(vod.id, &format!("{}-5.jpg", vod.id)).unwrap();
+    let old = vod.added_at - 30 * 24 * 3600;
+    let beside = library::beside(&app.paths().db());
+    beside.execute("UPDATE vods SET added_at = ?1 WHERE id = ?2", (old, vod.id)).unwrap();
+    cache_missing_thumbnails(app.handle().clone());
+    app.net.serves(&link, JPEG);
+    cache_missing_thumbnails(app.handle().clone());
+    let name = thumb(&app, vod.id).unwrap();
+    assert!(app.paths().source_thumb(&name).is_file(), "given up on: {name:?}");
+}
+
 /// A picture still arriving for a VOD that was removed doesn't land on the
 /// next VOD added (0.3.0 Fixes: "Chat or a thumbnail still arriving for a
 /// removed VOD could land on the next one added.").
