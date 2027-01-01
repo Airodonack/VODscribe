@@ -394,12 +394,12 @@ pub fn clip_cues(pieces: &[EditPiece], mut segments_of: impl FnMut(i64) -> Resul
 /// moment plays or, if that's trimmed away, where its piece plays again
 /// after it (a chapter keeps its start in what's left). A chapter whose
 /// moment no piece plays, nor plays again after it within its piece (taken
-/// out with Remove, or trimmed off), starts where the next piece of its VOD
-/// begins, if it's still running there: the first, in the edit's order, that
-/// plays after its moment and begins before the VOD's next chapter. One past
-/// them all, or with another before the next piece, went with its footage: it
-/// shows nowhere till that's back. A moment played more than once shows where
-/// it's first played.
+/// out with Remove, or trimmed off), starts where its own piece, or else the
+/// next of its VOD after that one in the edit's order, plays after its moment
+/// (`next_after`), if it's still running there: that piece begins before the
+/// VOD's next chapter. One past them all, or with another before the next
+/// piece, went with its footage: it shows nowhere till that's back. A moment
+/// played more than once shows where it's first played.
 pub fn place_marks(pieces: &[EditPiece], marks: &[(i64, MarkAt)]) -> Vec<crate::db::Mark> {
     marks_in_pieces(pieces, marks).into_iter().map(|(mark, _)| mark).collect()
 }
@@ -450,36 +450,56 @@ pub(crate) fn marks_in_pieces(pieces: &[EditPiece], marks: &[(i64, MarkAt)]) -> 
     }
     // The chapters not placed yet go where the next piece begins, if they run
     // on into it: every other chapter of a stretch taken out would be there
-    // too. This walk comes after the first, so a later piece that plays the
+    // too. They come after the walk above, so a later piece that plays the
     // moment itself wins over an earlier one that only begins after it.
     let mut chapters: Vec<&(i64, MarkAt)> = marks.iter().filter(|(_, m)| m.kind == "chapter").collect();
     chapters.sort_by_key(|(id, m)| (m.vod_id, m.at, *id));
-    let mut at = 0.0;
-    for p in pieces {
-        let spans = p.spans();
-        for (n, (id, m)) in chapters.iter().enumerate().filter(|(_, (_, m))| m.vod_id == p.vod_id) {
-            if out.iter().any(|(o, _)| o.id == *id) {
-                continue;
-            }
-            let moment = m.at.seconds();
-            // It runs to the VOD's next one, whether or not that shows.
-            let next = chapters.get(n + 1).filter(|(_, next)| next.vod_id == m.vod_id);
-            let until = next.map_or(f64::INFINITY, |(_, next)| next.at.seconds());
-            let mut t = at;
-            for (i, &(a, b)) in spans.iter().enumerate() {
-                // (Not for a sliver: a chapter within a frame of the piece's
-                // start is the piece's own.)
-                if a > moment && until - a >= SLIVER {
-                    out.push((place(*id, m, t, &spans[i..], t), p.id));
-                    break;
-                }
-                t += b - a;
-            }
+    for (n, (id, m)) in chapters.iter().enumerate() {
+        if out.iter().any(|(o, _)| o.id == *id) {
+            continue;
         }
-        at += spans.iter().map(|(a, b)| b - a).sum::<f64>();
+        // It runs to the VOD's next one, whether or not that shows.
+        let next = chapters.get(n + 1).filter(|(_, next)| next.vod_id == m.vod_id);
+        let until = next.map_or(f64::INFINITY, |(_, next)| next.at.seconds());
+        if let Some(next) = next_after(pieces, m.vod_id, m.at.seconds(), until) {
+            out.push((place(*id, m, next.at, &[(next.from, next.to)], next.at), next.piece.id));
+        }
     }
     out.sort_by(|(a, _), (b, _)| a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
     out
+}
+
+/// Where a chapter at `moment` of VOD `vod_id`, which none of `pieces` plays,
+/// starts instead: its own piece (`own_piece`) if that plays after the moment
+/// (its start trimmed off), else the first after it, in the edit's order,
+/// that does. With none after its own, it's the one that plays soonest after
+/// the moment, wherever it is in the edit, so the chapter still shows. Only
+/// where the chapter still runs, which it does `until` the next one; not for a
+/// sliver: a chapter within a frame of the piece's start is the piece's own.
+fn next_after(pieces: &[EditPiece], vod_id: i64, moment: f64, until: f64) -> Option<Played<'_>> {
+    let of_vod: Vec<Played> = played(pieces).filter(|p| p.piece.vod_id == vod_id).collect();
+    let own = own_piece(&of_vod, moment)?;
+    let after = |p: &&Played| p.from > moment && until - p.from >= SLIVER;
+
+    let next = of_vod[own..].iter().find(after);
+    next.or_else(|| of_vod.iter().filter(after).min_by(|a, b| a.from.total_cmp(&b.from))).copied()
+}
+
+/// Which of `of_vod`, what a clip plays of a VOD, a chapter at `moment` of it
+/// was in, none playing it now. No record says, so it's taken to be the one
+/// that plays nearest the moment. One that ends just there was cut from the
+/// chapter on, and is its own; unless it was split there, the chapter in the
+/// second part: a split's parts have one title (`Db::split_piece`), so that's
+/// a piece of the same title that plays after the moment and has been moved
+/// before it.
+fn own_piece(of_vod: &[Played], moment: f64) -> Option<usize> {
+    let away = |p: &Played| if p.from > moment { p.from - moment } else { moment - p.to };
+    let near = (0..of_vod.len()).min_by(|&a, &b| away(&of_vod[a]).total_cmp(&away(&of_vod[b])))?;
+    let Some(first) = of_vod.iter().position(|p| (p.to - moment).abs() < 1e-6) else { return Some(near) };
+    let second = (0..first)
+        .filter(|&i| of_vod[i].from > moment && of_vod[i].piece.title == of_vod[first].piece.title)
+        .min_by(|&a, &b| of_vod[a].from.total_cmp(&of_vod[b].from));
+    Some(second.unwrap_or(first))
 }
 
 /// Where a mark's `end` (seconds of its VOD) is on a clip's timeline, its

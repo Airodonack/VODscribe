@@ -803,8 +803,8 @@ fn a_mark_moves_with_its_piece() {
 
 /// A chapter whose start is trimmed off its piece starts where that piece
 /// now begins (CHANGELOG.md, 0.5.0: "a chapter whose start is cut away starts
-/// where its piece plays again"; edits.rs `place_marks`: "the first, in the
-/// edit's order, that plays after its moment").
+/// where its piece plays again"; edits.rs `next_after`: "if that plays
+/// after the moment (its start trimmed off)").
 #[test]
 fn a_chapter_whose_start_is_trimmed_off_starts_where_its_piece_begins() {
     let (db, vod, edit) = with_edit();
@@ -814,6 +814,88 @@ fn a_chapter_whose_start_is_trimmed_off_starts_where_its_piece_begins() {
     assert_eq!(shown_at(&db, edit, chapter), Some(7.0));
     db.set_piece_range(db.piece_rows(edit).unwrap()[1].id, 14.0, 20.0).unwrap();
     assert_eq!(shown_at(&db, edit, chapter), Some(5.0), "where its piece begins now");
+}
+
+/// A chapter whose start is trimmed off its piece stays with that piece,
+/// not one before it in the edit that plays a later part of the VOD; and
+/// shows on its moment again once the piece is trimmed back (edits.rs
+/// `next_after`: "if that plays after the moment (its start trimmed off)").
+#[test]
+fn a_chapter_trimmed_off_its_piece_never_goes_to_an_earlier_piece() {
+    let (db, vod, edit) = with_edit();
+    db.add_piece(edit, vod, (50.0, 60.0), "earlier in the edit", None).unwrap();
+    db.add_piece(edit, vod, (10.0, 20.0), "its own", None).unwrap();
+    db.add_piece(edit, vod, (30.0, 35.0), "after", None).unwrap();
+    let chapter = db.add_clip_mark(edit, vod, "chapter", 12.0, None).unwrap();
+    let own = db.piece_rows(edit).unwrap()[1].id;
+    db.set_piece_range(own, 14.0, 20.0).unwrap();
+    assert_eq!(shown_at(&db, edit, chapter), Some(10.0), "where its piece begins now");
+    db.set_piece_range(own, 10.0, 20.0).unwrap();
+    assert_eq!(shown_at(&db, edit, chapter), Some(12.0), "on its moment again");
+}
+
+/// A chapter taken out to its piece's end goes to the next piece after its
+/// own, in the edit's order, that plays after its moment: not one before it
+/// in the edit, nor one after it that plays an earlier part of the VOD. With
+/// none after its own, it goes to the one that plays soonest after its moment
+/// (edits.rs `next_after`).
+#[test]
+fn a_chapter_taken_off_its_pieces_end_goes_to_the_next_piece_after_its_own() {
+    let (db, vod, edit) = with_edit();
+    for (start, end) in [(50.0, 60.0), (10.0, 20.0), (0.0, 5.0), (40.0, 45.0), (30.0, 35.0)] {
+        db.add_piece(edit, vod, (start, end), "piece", None).unwrap();
+    }
+    let chapter = db.add_clip_mark(edit, vod, "chapter", 19.0, None).unwrap();
+    // 10-20 s plays at 10-20 s of the edit: its last two seconds out.
+    db.remove_edit_stretch(edit, 18.0, 20.0).unwrap();
+    assert_eq!(shown_at(&db, edit, chapter), Some(23.0), "where 40 s plays");
+    let rows = db.piece_rows(edit).unwrap();
+    for later in rows.iter().filter(|r| [30.0, 40.0].contains(&r.start.seconds())) {
+        db.remove_piece(later.id).unwrap();
+    }
+    assert_eq!(shown_at(&db, edit, chapter), Some(0.0), "none after its own: where 50 s plays");
+}
+
+/// A chapter on a split is in the second part: that part moved before the
+/// first, and its start trimmed, the chapter stays with it rather than going
+/// on from the part that ends at its moment (edits.rs `own_piece`: "unless it
+/// was split there, the chapter in the second part").
+#[test]
+fn a_chapter_on_a_split_stays_with_the_piece_that_starts_there() {
+    let (db, vod, edit) = with_edit();
+    db.add_piece(edit, vod, (5.0, 20.0), "a", None).unwrap();
+    db.add_piece(edit, vod, (30.0, 35.0), "b", None).unwrap();
+    let chapter = db.add_clip_mark(edit, vod, "chapter", 12.0, None).unwrap();
+    db.split_piece(db.piece_rows(edit).unwrap()[0].id, 12.0).unwrap();
+    let second = db.piece_rows(edit).unwrap()[1].id;
+    db.move_piece(second, 0).unwrap();
+    assert_eq!(stretches(&db, edit), [(12.0, 20.0), (5.0, 12.0), (30.0, 35.0)]);
+    db.set_piece_range(second, 13.0, 20.0).unwrap();
+    assert_eq!(shown_at(&db, edit, chapter), Some(0.0), "where its piece begins now");
+}
+
+/// A piece cut from its chapter to its end: the chapter goes to the next
+/// piece after it, in the edit's order, whatever plays nearer its moment or
+/// comes before it (edits.rs `own_piece`: "One that ends just there was cut
+/// from the chapter on, and is its own"). A second part split off further on
+/// takes it only in its turn.
+#[test]
+fn a_chapter_a_piece_is_cut_from_goes_to_the_next_piece_after_it() {
+    let cut = |pieces: &[(f64, f64, &str)], from: f64, to: f64| {
+        let (db, vod, edit) = with_edit();
+        for &(start, end, title) in pieces {
+            db.add_piece(edit, vod, (start, end), title, None).unwrap();
+        }
+        let chapter = db.add_clip_mark(edit, vod, "chapter", 18.0, None).unwrap();
+        db.remove_edit_stretch(edit, from, to).unwrap();
+        shown_at(&db, edit, chapter)
+    };
+    let (own, near, far) = ((10.0, 20.0, "own"), (30.0, 35.0, "near"), (40.0, 45.0, "far"));
+    // 40-45 s plays after 8 s of its own piece; after 5 s of the nearer one too.
+    assert_eq!(cut(&[own, far, near], 8.0, 10.0), Some(8.0), "not the nearer one after it");
+    assert_eq!(cut(&[near, own, far], 13.0, 15.0), Some(13.0), "not the nearer one before it");
+    assert_eq!(cut(&[own, far, (20.0, 25.0, "own")], 8.0, 10.0), Some(8.0), "not its other part, further on");
+    assert_eq!(cut(&[own], 8.0, 10.0), None, "nothing plays after it");
 }
 
 /// A chapter whose moment no piece plays starts where the next piece of its
