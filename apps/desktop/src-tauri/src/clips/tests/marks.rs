@@ -441,6 +441,53 @@ fn a_chapter_put_on_a_piece_s_first_frame_shows_there() {
     assert!(marks.len() == 1 && (marks[0].1 - time).abs() < 1e-6, "{marks:?}");
 }
 
+/// A mark put where an edit plays a moment again shows at the moment's first
+/// play, and one of its kind there already is answered instead: nothing is
+/// added, nor a step to undo (app clips.rs `add_edit_mark`: "that one is
+/// answered and nothing is added"; crates/core/src/edits.rs `place_marks`:
+/// "A moment played more than once shows where it's first played").
+#[test]
+fn a_mark_put_where_a_moment_plays_again_is_the_one_at_its_first_play() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 10.0), (vod, 0.0, 10.0)]);
+    let doc = history::Doc::Edit(edit);
+    let frame = 1.0 / 60.0;
+    let add = |time: f64, kind: &str| {
+        let mark = json!({ "editId": edit, "time": time, "kind": kind, "within": frame / 2.0 });
+        app.invoke("add_edit_mark", mark).unwrap()
+    };
+    for (n, kind) in ["cut", "chapter", "highlight"].into_iter().enumerate() {
+        let first = add(12.0, kind);
+        assert_eq!((first["start"].as_f64(), &first["there"]), (Some(2.0), &json!(false)), "{kind}");
+        let again = add(12.0, kind);
+        assert_eq!((mark_id(&again), &again["there"]), (mark_id(&first), &json!(true)), "{kind}");
+        assert_eq!((app.edit_marks(edit).len(), app.steps(doc)), (n + 1, n + 1), "{kind}: added once");
+    }
+    // The next frame is another place.
+    assert_eq!(add(12.0 + frame, "cut")["there"], json!(false));
+}
+
+/// A mark put where its moment first plays is added, whatever is there: the
+/// page has looked, and a cut it took away may not be gone yet (app clips.rs
+/// `add_edit_mark`: "one still there may be on its way out").
+#[test]
+fn a_mark_put_where_a_moment_first_plays_is_a_new_one() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 10.0)]);
+    let add = || {
+        let mark = json!({ "editId": edit, "time": 5.0, "kind": "cut", "within": 0.5 / 30.0 });
+        app.invoke("add_edit_mark", mark).unwrap()
+    };
+    let old = add();
+    // Put again before the first one's delete is taken.
+    let new = add();
+    assert_eq!(new["there"], json!(false));
+    app.invoke("delete_mark", json!({ "id": mark_id(&old) })).unwrap();
+    assert_eq!(app.edit_marks(edit), [("cut".to_string(), 5.0, None)], "the new one stays");
+}
+
 /// An edit's mark outside the edit is refused: "A mark has to be within the
 /// edit." (app clips.rs `add_edit_mark`).
 #[test]

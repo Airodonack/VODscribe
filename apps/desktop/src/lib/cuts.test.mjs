@@ -697,3 +697,149 @@ test("the marks of a VOD removed and added back are read again, and a title bein
   await settle();
   assert.deepEqual([cuts.all, cuts.read], [[], true]);
 });
+
+/**
+ * Edit `edit`, playing its first 10 s twice, as the app keeps it: a mark put
+ * in it goes on the moment, so shows where that first plays, and one of its
+ * kind there already, less than `within` away, is answered instead, unless
+ * that's where it was asked for (app clips.rs `add_edit_mark`). The app's
+ * marks are changed as the call is made, whenever it's answered.
+ * @param {(marks: { id: number, start: number, kind: string, text: null }[]) => Promise<void>} body
+ */
+async function playedTwice(body) {
+  const api = /** @type {any} */ (globalThis).fake.api;
+  const before = { ...api };
+  await fresh("edit");
+  const edit = opened;
+  /** @type {{ id: number, start: number, kind: string, text: null }[]} */
+  const marks = [];
+  api.addEditMark = (
+    /** @type {number} */ _id,
+    /** @type {number} */ time,
+    /** @type {string} */ kind,
+    /** @type {number} */ within,
+  ) => {
+    const start = time % 10;
+    const there =
+      Math.abs(start - time) >= within && marks.find((m) => m.kind === kind && Math.abs(m.start - start) < within);
+    const mark = there || { id: ++made, start, kind, text: null };
+    if (!there) marks.push(mark);
+    return answer({ ...mark, there: !!there }, ["add", time]);
+  };
+  api.editMarks = async (/** @type {number} */ id) => (id === edit ? marks.map((m) => ({ ...m })) : []);
+  try {
+    await body(marks);
+  } finally {
+    Object.assign(api, before);
+  }
+}
+
+/** cuts.svelte.ts `#addTo`: "that one comes back then (`there`), nothing added". */
+test("Split pressed where a moment plays again selects the cut at its first play, adding none", () =>
+  playedTwice(async (marks) => {
+    await cuts.toggle(12, 30);
+    assert.deepEqual(
+      cuts.list.map((m) => m.start),
+      [2],
+      "shown where the moment first plays",
+    );
+    cuts.selected = null;
+    sent.length = 0;
+    await cuts.toggle(12, 30);
+    assert.deepEqual(sent, [["add", 12]], "nothing to take back");
+    assert.equal(cuts.list.length, 1);
+    assert.equal(cuts.selected, marks[0].id);
+    assert.equal(marks.length, 1);
+  }));
+
+test("a cut answered after another VOD was opened leaves none on top of the one there", () =>
+  playedTwice(async (marks) => {
+    await cuts.toggle(2, 30);
+    hold();
+    const again = cuts.toggle(12, 30);
+    cuts.openDoc({ kind: "vod", id: 999 });
+    release();
+    await again;
+    assert.equal(marks.length, 1);
+    assert.equal(cuts.list.length, 0, "nor lists it there");
+  }));
+
+test("a cut answered after its edit was left and opened again is listed once", () =>
+  playedTwice(async () => {
+    const edit = opened;
+    await cuts.toggle(2, 30);
+    hold();
+    const again = cuts.toggle(12, 30);
+    cuts.openDoc({ kind: "vod", id: 999 });
+    cuts.openDoc({ kind: "edit", id: edit });
+    release();
+    await again;
+    await settle();
+    assert.equal(cuts.list.length, 1);
+  }));
+
+/** cuts.svelte.ts `fresh`: "The mark just added …: Escape takes it away"; one there before wasn't just added. */
+test("a chapter added where a moment plays again opens the one there, which Escape doesn't take away", () =>
+  playedTwice(async () => {
+    await cuts.add("chapter", 2, 30);
+    const [chapter] = cuts.all;
+    assert.equal(cuts.fresh, chapter.id);
+    // Other kinds on the same moment are marks of their own.
+    await cuts.add("highlight", 12, 30);
+    await cuts.toggle(12, 30);
+    assert.deepEqual(cuts.all.map((m) => m.kind).sort(), ["chapter", "cut", "highlight"]);
+    await cuts.add("chapter", 12, 30);
+    assert.equal(cuts.all.length, 3);
+    assert.equal(cuts.editing, chapter.id);
+    assert.equal(cuts.fresh, null);
+  }));
+
+/** cuts.svelte.ts `add`: "unless it's the one just added (N pressed twice)". */
+test("a chapter asked for twice before it's made is one, which Escape still takes away", () =>
+  playedTwice(async () => {
+    hold();
+    const both = [cuts.add("chapter", 12, 30), cuts.add("chapter", 12, 30)];
+    release();
+    await Promise.all(both);
+    assert.equal(cuts.all.length, 1);
+    assert.equal(cuts.fresh, cuts.all[0].id);
+  }));
+
+/** app clips.rs `add_edit_mark`: "At `time` itself the page has looked". */
+test("a cut put back while its removal is still on its way is there in the end", () =>
+  playedTwice(async (marks) => {
+    /** @type {(() => void)[]} */
+    const late = [];
+    /** @type {any} */ (globalThis).fake.api.deleteMark = (/** @type {number} */ id) =>
+      new Promise((done) =>
+        late.push(() => {
+          marks.splice(
+            marks.findIndex((m) => m.id === id),
+            1,
+          );
+          done(undefined);
+        }),
+      );
+    await cuts.toggle(5, 30);
+    await cuts.toggle(5, 30);
+    await cuts.toggle(5, 30);
+    for (const go of late) go();
+    await settle();
+    assert.equal(marks.length, 1, "the app's");
+    assert.deepEqual(
+      cuts.list.map((m) => m.id),
+      [marks[0].id],
+    );
+  }));
+
+test("a cut put where another was moved from, the move still on its way, is one of its own", () =>
+  playedTwice(async () => {
+    /** @type {any} */ (globalThis).fake.api.moveMark = () => new Promise(() => {});
+    await cuts.toggle(5, 30);
+    cuts.move(cuts.list[0].id, 8);
+    await cuts.toggle(5, 30);
+    assert.deepEqual(
+      cuts.list.map((m) => m.start),
+      [5, 8],
+    );
+  }));

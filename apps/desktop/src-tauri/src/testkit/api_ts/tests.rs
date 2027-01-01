@@ -62,6 +62,19 @@ fn unions_pairs_records_and_what_is_left_out_are_read() {
     assert!(!fits(r#"invoke<ArrayBuffer>("it")"#, json!([1])));
 }
 
+/// The keys of the interface it extends are its own too.
+#[test]
+fn an_interface_has_the_keys_of_the_one_it_extends() {
+    let page = r#"
+        export interface Mark { id: number; text: string | null }
+        export interface AddedMark extends Mark { there: boolean }
+        invoke<AddedMark>("it")
+    "#;
+    assert!(fits(page, json!({ "id": 1, "text": null, "there": true })));
+    assert_eq!(found(page, json!({ "id": 1, "there": true })), ["it.text is missing, declared string | null"]);
+    assert_eq!(found(page, json!({ "id": 1, "text": "a" })), ["it.there is missing, declared boolean"]);
+}
+
 /// A type that names itself, one of several objects told apart by a key:
 /// what's wrong deep inside is said there.
 #[test]

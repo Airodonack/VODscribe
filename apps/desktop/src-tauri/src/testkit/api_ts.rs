@@ -9,9 +9,9 @@
 //! answers (`answers`).
 //!
 //! It reads only the TypeScript the page's answers are written in:
-//! interfaces, unions, lists, pairs, objects, quoted words,
-//! `Record<string, …>` and `Exclude<…>`. Anything else in a type an answer
-//! has fails every test that asks, naming it.
+//! interfaces (and the one another `extends`), unions, lists, pairs, objects,
+//! quoted words, `Record<string, …>` and `Exclude<…>`. Anything else in a type
+//! an answer has fails every test that asks, naming it.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -234,12 +234,24 @@ const BUILT_IN: [&str; 9] =
 
 /// The type `name`, declared once in `sources`.
 fn declared(name: &str, sources: &[&'static str]) -> Type {
-    let interface = format!("export interface {name} {{");
+    let interface = format!("export interface {name} ");
     let alias = format!("export type {name} =");
     let mut found = Vec::new();
     for &source in sources {
         for (at, head) in source.match_indices(&interface) {
-            found.push(Type::Object(Reader { rest: &source[at + head.len()..] }.fields()));
+            let mut reader = Reader { rest: &source[at + head.len()..] };
+            let mut fields = if reader.takes("extends") {
+                let base = reader.token();
+                let Type::Object(fields) = declared(base, sources) else {
+                    panic!("{name} extends {base}, which isn't an interface")
+                };
+                fields
+            } else {
+                Vec::new()
+            };
+            reader.expect("{");
+            fields.extend(reader.fields());
+            found.push(Type::Object(fields));
         }
         for (at, head) in source.match_indices(&alias) {
             let mut reader = Reader { rest: &source[at + head.len()..] };

@@ -25,9 +25,10 @@ use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Clip, ClipBar, ClipStatus, Db, Mark, MarkDoc, Vod};
-use vodscribe_core::edits::Before;
+use vodscribe_core::edits::{Before, MarkAt, place_marks, source_at};
 use vodscribe_core::footage::Source;
 use vodscribe_core::settings::{ClipEncoding, ClipFormat, ClipQuality, Settings};
+use vodscribe_core::time::Flicks;
 use vodscribe_core::{clips, gone, tools};
 
 use crate::AppHandle;
@@ -1968,12 +1969,26 @@ pub(crate) async fn list_marks(app: AppHandle, vod_id: i64) -> CmdResult<Vec<Mar
 /// moment plays (`vodscribe_core::edits::place_marks`).
 #[tauri::command]
 pub(crate) async fn edit_marks(app: AppHandle, id: i64) -> CmdResult<Vec<Mark>> {
-    crate::with_reads(app, move |db| Ok(vodscribe_core::edits::place_marks(&db.edit_pieces(id)?, &db.clip_marks(id)?)))
-        .await
+    crate::with_reads(app, move |db| Ok(place_marks(&db.edit_pieces(id)?, &db.clip_marks(id)?))).await
+}
+
+/// A mark `add_edit_mark` answers.
+#[derive(Serialize)]
+pub(crate) struct AddedMark {
+    #[serde(flatten)]
+    mark: Mark,
+    /// Whether it was there already, so nothing was added.
+    there: bool,
 }
 
 /// Puts a mark (a cut, chapter or highlight) in edit `edit_id` at `time`
-/// seconds of its timeline: on the moment of the VOD playing there.
+/// seconds of its timeline: on the moment of the VOD playing there. Its
+/// `start` is where it shows (`place_marks`): `time`, or, in an edit that
+/// plays that moment more than once, where it first does. With one of its
+/// kind less than `within` seconds from there already (the page says half a
+/// frame), that one is answered and nothing is added: each press where the
+/// moment plays again would put one more on top of it. At `time` itself the
+/// page has looked.
 #[tauri::command]
 pub(crate) async fn add_edit_mark(
     app: AppHandle,
@@ -1982,18 +1997,34 @@ pub(crate) async fn add_edit_mark(
     time: f64,
     kind: String,
     text: Option<String>,
-) -> CmdResult<Mark> {
+    within: Option<f64>,
+) -> CmdResult<AddedMark> {
     if !MARK_KINDS.contains(&kind.as_str()) {
         return Err("That isn't a kind of mark.".into());
     }
     let db = state.db.lock().unwrap();
     let pieces = db.edit_pieces(edit_id).map_err(err)?;
-    let (vod_id, at) = vodscribe_core::edits::source_at(&pieces, time).ok_or("A mark has to be within the edit.")?;
+    let (vod_id, at) = source_at(&pieces, time).ok_or("A mark has to be within the edit.")?;
     let text = mark_text(text);
+    let new = MarkAt {
+        vod_id,
+        kind: kind.clone(),
+        at: Flicks::from_seconds(at),
+        text: text.clone(),
+        detail: Default::default(),
+    };
+    let start = place_marks(&pieces, &[(0, new)]).first().map_or(time, |m| m.start);
+    let within = within.unwrap_or(0.0);
+    if (start - time).abs() >= within {
+        let near = |m: &Mark| m.kind == kind && (m.start - start).abs() < within;
+        if let Some(mark) = place_marks(&pieces, &db.clip_marks(edit_id).map_err(err)?).into_iter().find(near) {
+            return Ok(AddedMark { mark, there: true });
+        }
+    }
     let add = |db: &Db| db.add_clip_mark(edit_id, vod_id, &kind, at, text.as_deref());
     let id = history::change(&app, &db, Doc::Edit(edit_id), added(&kind), add).map_err(err)?;
     tell_edit(&app, &db, Doc::Edit(edit_id));
-    Ok(Mark { id, vod_id, kind, start: time, text, detail: Default::default() })
+    Ok(AddedMark { mark: Mark { id, vod_id, kind, start, text, detail: Default::default() }, there: false })
 }
 
 /// The history a mark's changes go in: its VOD's, or its edit's.
@@ -2088,7 +2119,7 @@ pub(crate) async fn move_mark(app: AppHandle, id: i64, time: f64, held: Option<b
     // In an edit, `time` is of its timeline: the mark goes to the moment playing there.
     marking(&app, id, "Mark moved", moved, |db, doc| match doc {
         Doc::Vod(_) => db.move_mark(id, time),
-        Doc::Edit(edit) => match vodscribe_core::edits::source_at(&db.edit_pieces(edit)?, time) {
+        Doc::Edit(edit) => match source_at(&db.edit_pieces(edit)?, time) {
             Some((vod, at)) => db.move_mark_to(id, vod, at),
             None => anyhow::bail!("A mark has to be within the edit."),
         },

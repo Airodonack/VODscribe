@@ -62,6 +62,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Every flag shows in chat. England's, Scotland's and Wales's came out as a plain black one.
   - Gifted subs aren't counted twice. Two gift bombs by one Twitch viewer within seconds added up to too many.
   - Kick VODs aren't mistaken for subscriber-only. A network's sign-in page answering in Kick's place made one look so.
+  - Repeated moments don't pile up marks. In an edit that plays a moment twice, each cut, chapter or highlight added at its second play left one more on its first.
   - VODscriptions stop at the VOD's end. Chapters, highlights and lines past it were listed, and played nothing.
   - VODscription chapters keep their letter emoji. A chapter's 🅰️, 🅱️, 🅾️, 🅿️, Ⓜ️ or ℹ️ was left out when its file was imported.
   - VODscription files with empty fields import. A file with a line's words or a highlight's cast written as null was refused.

@@ -559,6 +559,12 @@ export interface Mark {
   source?: string;
 }
 
+/** What putting a mark in an edit answers (clips.rs `AddedMark`). */
+export interface AddedMark extends Mark {
+  /** Whether it was there already, so nothing was added. */
+  there: boolean;
+}
+
 /** A VOD's cast, from an annotations import (crates/core annotations.rs). */
 export interface CastMember {
   name: string;
@@ -870,9 +876,11 @@ export const api = {
   refreshDetails: (vodId: number) => invoke<Vod | null>("refresh_details", { vodId }),
   /** Edit `id`'s own marks, each where its moment plays on the edit's timeline. */
   editMarks: (id: number) => invoke<Mark[]>("edit_marks", { id }),
-  /** A mark (a cut, chapter or highlight) in edit `editId` at `time` seconds of its timeline. */
-  addEditMark: (editId: number, time: number, kind: MarkKind = "cut", text: string | null = null) =>
-    inOrder(() => invoke<Mark>("add_edit_mark", { editId, time, kind, text })),
+  /** A mark (a cut, chapter or highlight) in edit `editId` at `time` seconds of its timeline; its `start` is where
+   *  it shows: where the moment first plays, if the edit plays it more than once. One of its kind there already,
+   *  less than `within` seconds away, is given instead, but not one at `time` itself, for the page to look for. */
+  addEditMark: (editId: number, time: number, kind: MarkKind, within: number) =>
+    inOrder(() => invoke<AddedMark>("add_edit_mark", { editId, time, kind, within })),
   addMark: (vodId: number, time: number, kind: MarkKind = "cut", text: string | null = null) =>
     inOrder(() => marking(invoke<Mark>("add_mark", { vodId, time, kind, text }))),
   setMarkText: (id: number, text: string | null) => inOrder(() => marking(invoke<void>("set_mark_text", { id, text }))),

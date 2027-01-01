@@ -284,9 +284,12 @@ class Cuts {
     return this.list.find((m) => Math.abs(m.start - start) < 0.5 / fps);
   }
 
-  /** Adds a mark of `kind` to `doc` (a VOD's or an edit's) at `start`. */
-  #addTo = (doc: Doc, start: number, kind: MarkKind) =>
-    doc.kind === "vod" ? api.addMark(doc.id, start, kind) : api.addEditMark(doc.id, start, kind);
+  /** Adds a mark of `kind` to `doc` (a VOD's or an edit's) at `start`, a
+   *  frame's at `fps`. An edit that plays that moment more than once shows it
+   *  where it first does, and may have one of its kind there: that one comes
+   *  back then (`there`), nothing added (clips.rs `add_edit_mark`). */
+  #addTo = (doc: Doc, start: number, kind: MarkKind, fps: number): Promise<Mark & { there?: boolean }> =>
+    doc.kind === "vod" ? api.addMark(doc.id, start, kind) : api.addEditMark(doc.id, start, kind, 0.5 / fps);
 
   /** Whether `doc`'s marks are the ones shown (it may have been left and opened again since). */
   #showing = (doc: Doc) => this.doc !== null && docKey(this.doc) === docKey(doc);
@@ -314,7 +317,7 @@ class Cuts {
     if (this.#adding.has(key)) return;
     this.#adding.add(key);
     try {
-      const mark = await this.#addTo(doc, start, "cut");
+      const mark = await this.#addTo(doc, start, "cut", fps);
       // Another VOD or edit open by now: the mark is that one's, not to select here.
       if (!this.#showing(doc)) return;
       this.#put(mark);
@@ -339,15 +342,17 @@ class Cuts {
     if (this.#adding.has(key)) return;
     this.#adding.add(key);
     try {
-      const mark = there ?? (await this.#addTo(doc, start, kind));
+      const mark = there ? { ...there, there: true } : await this.#addTo(doc, start, kind, fps);
       if (!this.#showing(doc)) return;
-      if (!there) this.#put(mark);
+      this.#put(mark);
       // Made (or opened) with its kind hidden by the Marks toggles: shown again, to be seen and named.
       if (!layers.marks[sourceOf(mark)]) layers.showMarks({ [sourceOf(mark)]: true });
       this.clearSelection();
       this.selected = mark.id;
       this.editing = mark.id;
-      this.fresh = there ? null : mark.id;
+      // One there before isn't Escape's to take away, unless it's the one just added (N pressed twice).
+      if (!mark.there) this.fresh = mark.id;
+      else if (this.fresh !== mark.id) this.fresh = null;
       this.error = null;
     } catch (e) {
       this.error = String(e);
