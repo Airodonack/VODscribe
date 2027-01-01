@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use vodscribe_core::testkit::{Gate, WAIT, eventually};
 
+use crate::sched::{Makes, Resource};
+
 /// A queue whose jobs each wait at `gate` before they end, noting the order
 /// they end in and how many were being made at once at most.
 struct Held {
@@ -64,6 +66,153 @@ fn jobs_run_one_at_a_time_in_the_order_asked() {
     let ended: Vec<i32> = queue.done(3).into_iter().map(|(n, _)| n).collect();
     assert_eq!(ended, [1, 2, 3]);
     assert_eq!(queue.most_at_once.load(Ordering::SeqCst), 1);
+}
+
+/// Queues on one scheduler each have a place of their own: a job of one
+/// runs beside another's, and neither's list has the other's (module doc:
+/// "a job is one step there, which needs its queue's one place").
+#[test]
+fn a_queues_jobs_wait_for_no_other_queues() {
+    let scheduler = Scheduler::new(Limits::of(4, false));
+    let queues = [0, 1].map(|_| (Jobs::on(&scheduler, Some(1), |_| Step::default()), Gate::new()));
+    for (n, (jobs, gate)) in queues.iter().enumerate() {
+        let waits = gate.clone();
+        jobs.run("shared-test", move |_: usize, _| waits.wait()).unwrap();
+        jobs.push(n);
+        jobs.push(n + 10);
+        gate.reached();
+    }
+    for (n, (jobs, _)) in queues.iter().enumerate() {
+        assert_eq!(jobs.snapshot(), (Some(n), vec![n + 10]), "both queues are at their first job");
+    }
+    for (jobs, gate) in &queues {
+        gate.open();
+        eventually("its jobs ended", || jobs.listed().is_empty());
+    }
+}
+
+/// A scheduler queues share, on a computer with room for much.
+fn shared() -> Arc<Scheduler> {
+    Scheduler::new(Limits::of(16, false))
+}
+
+/// A queue on `scheduler` whose jobs all need one video.
+fn needing_the_video(scheduler: &Arc<Scheduler>) -> Jobs<i32> {
+    Jobs::on(scheduler, None, |_| Step::needing(&[Resource::Net]).making(Makes::Video(7)))
+}
+
+/// A job that needs what another queue's step makes doesn't run beside it:
+/// it shows as running, its queue tells so, and it's over when that step is,
+/// its end heard once (`Jobs::on`: "it's over when that step is").
+#[test]
+fn a_job_another_queues_step_is_for_too_is_over_with_it() {
+    let scheduler = shared();
+    let [first, second] = [0, 1].map(|_| needing_the_video(&scheduler));
+    let (gate, told) = (Gate::new(), Arc::new(AtomicUsize::new(0)));
+    let (waits, count) = (gate.clone(), told.clone());
+    second.watch(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let (settled, was_settled) = std::sync::mpsc::channel();
+    first.run("first-test", move |_, _| waits.wait()).unwrap();
+    second.run_ended("second-test", |_, _| panic!("made again"), |&n| n, move |n, _| settled.send(n).unwrap()).unwrap();
+    first.push(1);
+    gate.reached();
+    second.push(2);
+    eventually("it's with the first's step", || second.snapshot() == (Some(2), vec![]));
+    eventually("told it was added and begun", || told.load(Ordering::SeqCst) == 2);
+    gate.open();
+    assert_eq!(was_settled.recv_timeout(Duration::from_secs(5)), Ok(2));
+    eventually("both are over", || first.listed().is_empty() && second.listed().is_empty());
+    eventually("told it ended", || told.load(Ordering::SeqCst) == 3);
+    assert!(was_settled.try_recv().is_err(), "its end was heard twice");
+}
+
+/// Stopping the job a step began for leaves the step going for another
+/// queue's; stopping that one too stops it (`Stopped::Shared`).
+#[test]
+fn a_step_goes_on_for_another_queues_job_when_its_own_is_stopped() {
+    let scheduler = shared();
+    let [first, second] = [0, 1].map(|_| needing_the_video(&scheduler));
+    let gates = [Gate::new(), Gate::new()];
+    let stops: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (waits, note) = (gates.clone(), stops.clone());
+    first
+        .run("first-test", move |_, stop| {
+            for gate in &waits {
+                gate.wait();
+                note.lock().unwrap().push(stop.load(Ordering::SeqCst));
+            }
+        })
+        .unwrap();
+    second.run("second-test", |_, _| panic!("made again")).unwrap();
+    first.push(1);
+    gates[0].reached();
+    second.push(2);
+    eventually("it's with the first's step", || !second.is_waiting(|_| true));
+    assert!(first.stop_running(|_| true) && !first.is_wanted(|_| true), "stopped");
+    assert!(second.is_wanted(|_| true), "stopped with the other's job");
+    gates[0].open();
+    gates[1].reached();
+    assert!(second.stop_running(|_| true) && !second.is_wanted(|_| true));
+    gates[1].open();
+    eventually("both are over", || first.listed().is_empty() && second.listed().is_empty());
+    assert_eq!(*stops.lock().unwrap(), [false, true]);
+}
+
+/// A job's bug that ends one queue's thread stops no other queue: what its
+/// step used is free, what waits in it keeps nothing, and the lock it may
+/// have held is still good (`Runner`'s drop, `locked`). In the work, and in
+/// what's asked under the lock.
+#[test]
+fn a_queue_whose_thread_panics_stops_no_other() {
+    for under_the_lock in [false, true] {
+        let scheduler = shared();
+        let [broken, other] = [0, 1].map(|_| Jobs::on(&scheduler, None, |_| Step::needing(&[Resource::Encode])));
+        for n in [1, 2] {
+            broken.push(n);
+        }
+        let take = move |_: &i32| {
+            assert!(!under_the_lock, "a bug under the lock");
+            Some(())
+        };
+        broken.run_when("broken-test", take, || {}, |_, (), _| panic!("a bug in the work")).unwrap();
+        let (made, was_made) = std::sync::mpsc::channel();
+        other.run("other-test", move |n: i32, _| made.send(n).unwrap()).unwrap();
+        other.push(3);
+        assert_eq!(was_made.recv_timeout(Duration::from_secs(5)), Ok(3), "under the lock: {under_the_lock}");
+    }
+}
+
+/// A job that can't begin yet is left waiting in its place and the next
+/// taken, and it begins once the queue is woken and it can (`run_when`: "one
+/// it gives nothing is passed over, left waiting in its place"; `wake`).
+#[test]
+fn a_job_that_cannot_begin_is_passed_over_till_the_queue_is_woken() {
+    let jobs = Jobs::new();
+    let (barred, passed) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicUsize::new(0)));
+    let ended: Arc<Mutex<Vec<i32>>> = Arc::default();
+    let (is_barred, count, note) = (barred.clone(), passed.clone(), ended.clone());
+    for n in [1, 2] {
+        jobs.push(n);
+    }
+    jobs.run_when(
+        "passed-test",
+        move |&n: &i32| (n != 1 || !is_barred.load(Ordering::SeqCst)).then_some(n * 100),
+        move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        },
+        move |n, given, _| {
+            assert_eq!(given, n * 100, "given another job's");
+            note.lock().unwrap().push(n);
+        },
+    )
+    .unwrap();
+    eventually("told none can begin", || passed.load(Ordering::SeqCst) >= 1);
+    assert_eq!((jobs.listed(), &ended.lock().unwrap()[..]), (vec![1], &[2][..]));
+    barred.store(false, Ordering::SeqCst);
+    jobs.wake();
+    eventually("both made", || *ended.lock().unwrap() == [2, 1]);
 }
 
 /// A job waiting can be taken out before its turn (module doc: "a job can be

@@ -4,11 +4,13 @@
 //! waiting and what's running with its stop, so a job can be taken out
 //! before its turn, or stopped during it, or put in another order; and it
 //! says when what it holds changes (`watch`), for the list of jobs the
-//! library shows (job_list.rs).
+//! library shows (job_list.rs). Which job goes next is the scheduler's to
+//! say (sched.rs): a job is one step there, which needs its queue's one
+//! place, or on a scheduler queues share, what the queue says (`Jobs::on`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -17,18 +19,66 @@ use vodscribe_core::db::Db;
 
 use crate::{AppHandle, AppState};
 
-struct Queue<J> {
-    waiting: VecDeque<J>,
-    running: Option<(J, Arc<AtomicBool>)>,
-    /// Ended (`close`): its thread stops.
-    closed: bool,
+use crate::sched::{Begun, Class, JobId, Lane, Limits, RunId, Sched, Step, Stopped};
+
+/// What queues ask which of their jobs goes next (sched.rs), and what wakes
+/// them when that may have changed. Taken after the library's lock, never
+/// before it.
+pub(crate) struct Scheduler {
+    sched: Mutex<Sched>,
+    changed: Condvar,
+    /// What's told of each queue's changes, for those another queue makes.
+    watchers: Mutex<BTreeMap<Lane, Watcher>>,
 }
+
+impl Scheduler {
+    pub(crate) fn new(limits: Limits) -> Arc<Self> {
+        Arc::new(Scheduler {
+            sched: Mutex::new(Sched::new(limits)),
+            changed: Condvar::new(),
+            watchers: Mutex::default(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Sched> {
+        locked(&self.sched)
+    }
+
+    /// Tells what watches each of `lanes`. With the scheduler let go of.
+    fn tell(&self, lanes: &BTreeSet<Lane>) {
+        let watchers = locked(&self.watchers).clone();
+        for watcher in lanes.iter().filter_map(|lane| watchers.get(lane)) {
+            tell(watcher);
+        }
+    }
+}
+
+/// `mutex`, though a thread panicked holding it: one queue's bug mustn't stop
+/// them all. What it guards is whole all the same: a queue's own closures are
+/// called before a change to it or after, never halfway.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A job, waiting or running.
+struct Held<J> {
+    id: JobId,
+    job: J,
+}
+
+/// A queue's jobs, as the scheduler knows them. Locked only while the
+/// scheduler is (`Jobs::lock`), so the two always hold the same ones.
+type Line<J> = Arc<Mutex<Vec<Held<J>>>>;
 
 /// What's told of each change to a queue (`Jobs::watch`).
 type Watcher = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
 
 pub(crate) struct Jobs<J> {
-    shared: Arc<(Mutex<Queue<J>>, Condvar)>,
+    on: Arc<Scheduler>,
+    lane: Lane,
+    line: Line<J>,
+    /// What a job needs, asked as it's added (`on`).
+    step: Box<dyn Fn(&J) -> Step + Send + Sync>,
     started: AtomicBool,
     watcher: Watcher,
     /// Its thread, for `close` to wait for.
@@ -37,15 +87,42 @@ pub(crate) struct Jobs<J> {
 }
 
 impl<J: Clone + Send + 'static> Jobs<J> {
+    /// A queue that waits for no other's jobs, one at a time.
     pub(crate) fn new() -> Self {
-        let queue = Queue { waiting: VecDeque::new(), running: None, closed: false };
+        // Its jobs need only its own place: what the computer has doesn't matter.
+        Self::on(&Scheduler::new(Limits::of(1, false)), Some(1), |_| Step::default())
+    }
+
+    /// A queue on `scheduler`, with `places` as in `Sched::lane`. `step` says
+    /// what a job needs, from the job alone: its caller may hold the
+    /// library's lock. Its one thread runs one step at a time. A job that
+    /// another queue's step makes what it needs for never runs here: it's
+    /// over when that step is.
+    fn on(
+        scheduler: &Arc<Scheduler>,
+        places: Option<usize>,
+        step: impl Fn(&J) -> Step + Send + Sync + 'static,
+    ) -> Self {
+        let lane = scheduler.lock().lane(places);
+        let watcher = Watcher::default();
+        locked(&scheduler.watchers).insert(lane, watcher.clone());
         Jobs {
-            shared: Arc::new((Mutex::new(queue), Condvar::new())),
+            on: scheduler.clone(),
+            lane,
+            line: Arc::default(),
+            step: Box::new(step),
             started: AtomicBool::new(false),
-            watcher: Arc::default(),
+            watcher,
             #[cfg(test)]
             thread: Mutex::default(),
         }
+    }
+
+    /// The scheduler, then the queue's jobs.
+    fn lock(&self) -> (MutexGuard<'_, Sched>, MutexGuard<'_, Vec<Held<J>>>) {
+        let sched = self.on.lock();
+        let line = locked(&self.line);
+        (sched, line)
     }
 
     /// Calls `changed` after each change to what's waiting or running: a job
@@ -60,24 +137,31 @@ impl<J: Clone + Send + 'static> Jobs<J> {
         tell(&self.watcher);
     }
 
+    /// Adds `job` last to those waiting, the locks held.
+    fn add(&self, sched: &mut Sched, line: &mut Vec<Held<J>>, job: J) -> JobId {
+        let id = sched.add(self.lane, Class::Asked, (self.step)(&job));
+        line.push(Held { id, job });
+        id
+    }
+
     /// Adds `job` last.
     pub(crate) fn push(&self, job: J) {
-        let (queue, wake) = &*self.shared;
-        queue.lock().unwrap().waiting.push_back(job);
-        wake.notify_one();
+        let (mut sched, mut line) = self.lock();
+        self.add(&mut sched, &mut line, job);
+        drop((line, sched));
+        self.on.changed.notify_all();
         self.changed();
     }
 
     /// Adds `job` last unless one `same` finds is waiting already; whether it did.
     pub(crate) fn push_once(&self, job: J, same: impl Fn(&J) -> bool) -> bool {
-        let (queue, wake) = &*self.shared;
-        let mut queue = queue.lock().unwrap();
-        if queue.waiting.iter().any(same) {
+        let (mut sched, mut line) = self.lock();
+        if find(&line, &sched.waiting(self.lane), same).is_some() {
             return false;
         }
-        queue.waiting.push_back(job);
-        wake.notify_one();
-        drop(queue);
+        self.add(&mut sched, &mut line, job);
+        drop((line, sched));
+        self.on.changed.notify_all();
         self.changed();
         true
     }
@@ -85,14 +169,13 @@ impl<J: Clone + Send + 'static> Jobs<J> {
     /// Adds `job` last unless one `same` finds is waiting or running (and not
     /// stopped); whether it did.
     pub(crate) fn push_new(&self, job: J, same: impl Fn(&J) -> bool) -> bool {
-        let (queue, wake) = &*self.shared;
-        let mut queue = queue.lock().unwrap();
-        if running_on(&queue.running, &same) || queue.waiting.iter().any(same) {
+        let (mut sched, mut line) = self.lock();
+        if is_wanted(&sched, &line, same) {
             return false;
         }
-        queue.waiting.push_back(job);
-        wake.notify_one();
-        drop(queue);
+        self.add(&mut sched, &mut line, job);
+        drop((line, sched));
+        self.on.changed.notify_all();
         self.changed();
         true
     }
@@ -103,93 +186,93 @@ impl<J: Clone + Send + 'static> Jobs<J> {
     /// clip given a deleted one's id while its cut winds down); whether it
     /// was added.
     pub(crate) fn push_front(&self, job: J, same: impl Fn(&J) -> bool) -> bool {
-        let (queue, wake) = &*self.shared;
-        let mut queue = queue.lock().unwrap();
-        if let Some(at) = queue.waiting.iter().position(&same) {
-            let waiting = queue.waiting.remove(at).expect("found");
-            queue.waiting.push_front(waiting);
-            drop(queue);
-            self.changed();
+        let (mut sched, mut line) = self.lock();
+        let waiting = find(&line, &sched.waiting(self.lane), &same).map(|held| held.id);
+        if waiting.is_none() && is_wanted(&sched, &line, &same) {
             return false;
         }
-        if running_on(&queue.running, &same) {
-            return false;
-        }
-        queue.waiting.push_front(job);
-        wake.notify_one();
-        drop(queue);
+        let first = waiting.unwrap_or_else(|| self.add(&mut sched, &mut line, job));
+        sched.put_first(first);
+        drop((line, sched));
+        self.on.changed.notify_all();
         self.changed();
-        true
+        waiting.is_none()
     }
 
     /// Takes the jobs `which` finds out of those waiting, and returns them.
     pub(crate) fn take_waiting(&self, which: impl Fn(&J) -> bool) -> Vec<J> {
-        let mut queue = self.shared.0.lock().unwrap();
-        let (taken, kept): (VecDeque<J>, VecDeque<J>) = queue.waiting.drain(..).partition(|j| which(j));
-        queue.waiting = kept;
-        drop(queue);
+        let (mut sched, mut line) = self.lock();
+        let mut taken = Vec::new();
+        for id in sched.waiting(self.lane) {
+            if let Some(at) = line.iter().position(|held| held.id == id && which(&held.job)) {
+                taken.push(line.remove(at).job);
+                sched.done(id);
+            }
+        }
+        drop((line, sched));
         if !taken.is_empty() {
+            self.on.changed.notify_all();
             self.changed();
         }
-        taken.into()
+        taken
     }
 
     /// Puts the jobs waiting that `order` names in its order, in the places
     /// they hold among those waiting; the others (added since the order was
     /// read) keep theirs. The one running is begun, and stays.
     pub(crate) fn reorder<K: PartialEq>(&self, order: &[K], key: impl Fn(&J) -> K) {
-        let mut queue = self.shared.0.lock().unwrap();
+        let (mut sched, line) = self.lock();
         let rank = |j: &J| order.iter().position(|k| *k == key(j));
-        let places: Vec<usize> = (0..queue.waiting.len()).filter(|&at| rank(&queue.waiting[at]).is_some()).collect();
-        let mut named: Vec<J> = places.iter().map(|&at| queue.waiting[at].clone()).collect();
-        named.sort_by_key(|j| rank(j));
-        let moved = places.iter().zip(&named).any(|(&at, j)| rank(&queue.waiting[at]) != rank(j));
-        for (&at, j) in places.iter().zip(named) {
-            queue.waiting[at] = j;
-        }
-        drop(queue);
+        let waiting = sched.waiting(self.lane);
+        let ranked = in_line(&line, &waiting).filter_map(|held| Some((rank(&held.job)?, held.id)));
+        let mut ranked: Vec<(usize, JobId)> = ranked.collect();
+        let moved = !ranked.is_sorted_by_key(|&(rank, _)| rank);
+        ranked.sort_by_key(|&(rank, _)| rank);
+        let named: Vec<JobId> = ranked.into_iter().map(|(_, id)| id).collect();
+        sched.reorder(&named);
+        drop((line, sched));
         if moved {
+            self.on.changed.notify_all();
             self.changed();
         }
     }
 
     /// Whether a job `which` finds is waiting.
     pub(crate) fn is_waiting(&self, which: impl Fn(&J) -> bool) -> bool {
-        self.shared.0.lock().unwrap().waiting.iter().any(which)
+        let (sched, line) = self.lock();
+        find(&line, &sched.waiting(self.lane), which).is_some()
     }
 
     /// Whether a job `which` finds is waiting, or running and not stopped: one
     /// that will still write what it makes.
     pub(crate) fn is_wanted(&self, which: impl Fn(&J) -> bool) -> bool {
-        let queue = self.shared.0.lock().unwrap();
-        let running = queue.running.as_ref().is_some_and(|(j, stop)| !stop.load(Ordering::Relaxed) && which(j));
-        running || queue.waiting.iter().any(which)
+        let (sched, line) = self.lock();
+        is_wanted(&sched, &line, which)
     }
 
     /// Stops the job running if it's one `which` finds; whether it was.
     pub(crate) fn stop_running(&self, which: impl Fn(&J) -> bool) -> bool {
-        let queue = self.shared.0.lock().unwrap();
-        match &queue.running {
-            Some((job, stop)) if which(job) => {
-                stop.store(true, Ordering::Relaxed);
-                true
-            }
-            _ => false,
-        }
+        self.stop_running_and_mark(which, |_| {})
     }
 
     /// Stops the job running if it's one `which` finds, and calls `mark`
     /// with it, under the queue's lock; whether it was. Its end (`run_ended`'s
     /// `ended`) comes after, never between: what `mark` notes, `ended` finds.
     pub(crate) fn stop_running_and_mark(&self, which: impl Fn(&J) -> bool, mark: impl FnOnce(&J)) -> bool {
-        let queue = self.shared.0.lock().unwrap();
-        match &queue.running {
-            Some((job, stop)) if which(job) => {
-                stop.store(true, Ordering::Relaxed);
-                mark(job);
-                true
-            }
-            _ => false,
+        let (mut sched, line) = self.lock();
+        let Some(held) = find(&line, &sched.running(self.lane), which) else { return false };
+        let stopped = sched.stop(held.id);
+        mark(&held.job);
+        drop((line, sched));
+        self.settle_if(stopped);
+        true
+    }
+
+    /// A job whose step goes on for others is over already: its queue's to
+    /// settle.
+    fn settle_if(&self, stopped: Stopped) {
+        if stopped == Stopped::Shared {
+            self.on.changed.notify_all();
         }
     }
 
@@ -198,26 +281,30 @@ impl<J: Clone + Send + 'static> Jobs<J> {
     /// waiting either: a job may ask for itself again as it ends (a
     /// storyboard's, to let another go first). Not from a job.
     pub(crate) fn stop_and_wait(&self, which: impl Fn(&J) -> bool, timeout: std::time::Duration) -> bool {
-        let (queue, wake) = &*self.shared;
         let deadline = std::time::Instant::now() + timeout;
-        let mut queue = queue.lock().unwrap();
-        let mut taken = false;
+        let (mut taken, mut sched) = (false, self.on.lock());
         let ended = loop {
-            let waited = queue.waiting.len();
-            queue.waiting.retain(|j| !which(j));
-            taken |= queue.waiting.len() < waited;
-            match &queue.running {
-                Some((job, stop)) if which(job) => stop.store(true, Ordering::Relaxed),
-                _ => break true,
+            let mut line = locked(&self.line);
+            for id in sched.waiting(self.lane) {
+                if let Some(at) = line.iter().position(|held| held.id == id && which(&held.job)) {
+                    line.remove(at);
+                    sched.done(id);
+                    taken = true;
+                }
             }
+            let Some(held) = find(&line, &sched.running(self.lane), &which) else { break true };
+            let running = held.id;
+            drop(line);
+            self.settle_if(sched.stop(running));
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 break false;
             }
-            queue = wake.wait_timeout(queue, left).unwrap().0;
+            sched = self.on.changed.wait_timeout(sched, left).unwrap_or_else(PoisonError::into_inner).0;
         };
-        drop(queue);
+        drop(sched);
         if taken {
+            self.on.changed.notify_all();
             self.changed();
         }
         ended
@@ -225,20 +312,22 @@ impl<J: Clone + Send + 'static> Jobs<J> {
 
     /// The job running, if one is, and those waiting, in order.
     pub(crate) fn snapshot(&self) -> (Option<J>, Vec<J>) {
-        let queue = self.shared.0.lock().unwrap();
-        (queue.running.as_ref().map(|(j, _)| j.clone()), queue.waiting.iter().cloned().collect())
+        let (sched, line) = self.lock();
+        let (running, waiting) = (sched.running(self.lane), sched.waiting(self.lane));
+        let running = in_line(&line, &running).next().map(|held| held.job.clone());
+        (running, in_line(&line, &waiting).map(|held| held.job.clone()).collect())
     }
 
     /// Whether a job is waiting or running, one being stopped too.
     pub(crate) fn busy(&self) -> bool {
-        let queue = self.shared.0.lock().unwrap();
-        queue.running.is_some() || !queue.waiting.is_empty()
+        let (sched, _line) = self.lock();
+        !sched.running(self.lane).is_empty() || !sched.waiting(self.lane).is_empty()
     }
 
     /// The job running, then those waiting, in order.
     pub(crate) fn listed(&self) -> Vec<J> {
-        let queue = self.shared.0.lock().unwrap();
-        queue.running.iter().map(|(j, _)| j.clone()).chain(queue.waiting.iter().cloned()).collect()
+        let (running, waiting) = self.snapshot();
+        running.into_iter().chain(waiting).collect()
     }
 
     /// Starts the thread (`name`) doing each job with `work`, given its stop.
@@ -280,10 +369,9 @@ impl<J: Clone + Send + 'static> Jobs<J> {
 
     /// Has the queue's thread look again for a job that can begin (`run_when`).
     pub(crate) fn wake(&self) {
-        let (queue, wake) = &*self.shared;
         // Under the lock: a look under way finishes first, then hears this.
-        let _queue = queue.lock().unwrap();
-        wake.notify_all();
+        let _sched = self.on.lock();
+        self.on.changed.notify_all();
     }
 
     /// `run_ended` and `run_when` together.
@@ -302,47 +390,26 @@ impl<J: Clone + Send + 'static> Jobs<J> {
         if again {
             return Ok(());
         }
-        let shared = self.shared.clone();
+        self.on.lock().open(self.lane, true);
+        let runner = Runner { on: self.on.clone(), lane: self.lane, line: self.line.clone(), running: None };
         let watcher = self.watcher.clone();
+        // (Not started, the runner goes with its closure, and closes the queue.)
         let thread = std::thread::Builder::new().name(name.into()).spawn(move || {
-            let (lock, wake) = &*shared;
+            let mut runner = runner;
             loop {
-                let (job, given, stop) = {
-                    let mut queue = lock.lock().unwrap();
-                    let mut told = false;
-                    let (job, given) = loop {
-                        if queue.closed {
-                            return;
-                        }
-                        let first = queue.waiting.iter().enumerate().find_map(|(at, j)| take(j).map(|g| (at, g)));
-                        if let Some((at, given)) = first {
-                            break (queue.waiting.remove(at).expect("found"), given);
-                        }
-                        if !queue.waiting.is_empty() && !told {
-                            told = true;
-                            drop(queue);
-                            passed();
-                            queue = lock.lock().unwrap();
-                            continue;
-                        }
-                        queue = wake.wait(queue).unwrap();
-                        told = false;
-                    };
-                    let stop = Arc::new(AtomicBool::new(false));
-                    queue.running = Some((job.clone(), stop.clone()));
-                    (job, given, stop)
+                let over = match runner.next(&take, &passed, &ended) {
+                    Next::Closed => return,
+                    Next::Over(over) => over,
+                    Next::Begun { job, given, stop } => {
+                        tell(&watcher);
+                        work(job, given, &stop);
+                        runner.finish(&ended)
+                    }
                 };
-                tell(&watcher);
-                work(job.clone(), given, &stop);
-                let said = {
-                    let mut queue = lock.lock().unwrap();
-                    queue.running = None;
-                    ended(&job)
-                };
-                // For `stop_and_wait`.
-                wake.notify_all();
-                after_unlock(job, said);
-                tell(&watcher);
+                for (job, said) in over {
+                    after_unlock(job, said);
+                    tell(&watcher);
+                }
             }
         })?;
         #[cfg(test)]
@@ -359,16 +426,18 @@ impl<J: Clone + Send + 'static> Jobs<J> {
     /// app (`testkit`), which ends with its test.
     #[cfg(test)]
     pub(crate) fn close(&self) {
-        let (queue, wake) = &*self.shared;
         {
-            let mut queue = queue.lock().unwrap();
-            queue.closed = true;
-            queue.waiting.clear();
-            if let Some((_, stop)) = &queue.running {
-                stop.store(true, Ordering::Relaxed);
+            let (mut sched, mut line) = self.lock();
+            sched.open(self.lane, false);
+            for id in sched.waiting(self.lane) {
+                sched.done(id);
+                line.retain(|held| held.id != id);
+            }
+            for held in line.iter() {
+                sched.stop(held.id);
             }
         }
-        wake.notify_all();
+        self.on.changed.notify_all();
         if let Some(thread) = self.thread.lock().unwrap().take() {
             let _ = thread.join();
         }
@@ -415,9 +484,146 @@ fn tell(watcher: &Watcher) {
     }
 }
 
-/// Whether the job running is one `same` finds, and goes on (isn't stopped).
-fn running_on<J>(running: &Option<(J, Arc<AtomicBool>)>, same: impl Fn(&J) -> bool) -> bool {
-    running.as_ref().is_some_and(|(j, stop)| !stop.load(Ordering::Relaxed) && same(j))
+/// A queue's thread: it begins its jobs, and settles those over.
+struct Runner<J> {
+    on: Arc<Scheduler>,
+    lane: Lane,
+    line: Line<J>,
+    /// The step it's running.
+    running: Option<RunId>,
+}
+
+/// What a queue's thread does next (`Runner::next`).
+enum Next<J, G, T> {
+    /// A job's step, with what `run_when`'s `take` gave it.
+    Begun { job: J, given: G, stop: Arc<AtomicBool> },
+    /// Tell of jobs over without a step of their own running here, each with
+    /// what `run_ended`'s `ended` said.
+    Over(Vec<(J, T)>),
+    /// End: the queue has (`Jobs::close`).
+    Closed,
+}
+
+impl<J: Clone> Runner<J> {
+    /// Waits for something to do. `take` and `passed` as in `Jobs::run_when`,
+    /// `ended` as in `Jobs::run_ended`.
+    fn next<G, T>(
+        &mut self,
+        take: &impl Fn(&J) -> Option<G>,
+        passed: &impl Fn(),
+        ended: &impl Fn(&J) -> T,
+    ) -> Next<J, G, T> {
+        let on = self.on.clone();
+        let mut sched = on.lock();
+        let mut told = false;
+        loop {
+            let over = self.settle(&mut sched, ended);
+            if !over.is_empty() {
+                drop(sched);
+                on.changed.notify_all();
+                return Next::Over(over);
+            }
+            if !sched.is_open(self.lane) {
+                return Next::Closed;
+            }
+            let mut given = None;
+            let looked = {
+                let line = locked(&self.line);
+                sched.start(self.lane, |id| {
+                    let held = line.iter().find(|held| held.id == id);
+                    given = held.and_then(|held| take(&held.job).map(|given| (held.job.clone(), given)));
+                    given.is_some()
+                })
+            };
+            if looked.changed {
+                on.changed.notify_all();
+            }
+            if let Some(Begun { run, stop, .. }) = looked.begun
+                && let Some((job, given)) = given
+            {
+                self.running = Some(run);
+                drop(sched);
+                on.tell(&looked.joined);
+                return Next::Begun { job, given, stop };
+            }
+            if !looked.joined.is_empty() {
+                drop(sched);
+                on.tell(&looked.joined);
+                sched = on.lock();
+                continue;
+            }
+            if !told && !sched.waiting(self.lane).is_empty() {
+                told = true;
+                drop(sched);
+                passed();
+                sched = on.lock();
+                continue;
+            }
+            sched = on.changed.wait(sched).unwrap_or_else(PoisonError::into_inner);
+            told = false;
+        }
+    }
+
+    /// The step running is over: the queue's jobs that are with it.
+    fn finish<T>(&mut self, ended: &impl Fn(&J) -> T) -> Vec<(J, T)> {
+        let over = {
+            let mut sched = self.on.lock();
+            if let Some(run) = self.running.take() {
+                sched.ended(run);
+            }
+            self.settle(&mut sched, ended)
+        };
+        // For `stop_and_wait`, the queues waiting for what it used, and those
+        // whose jobs it was for too.
+        self.on.changed.notify_all();
+        over
+    }
+
+    /// Takes the queue's jobs that are over out of it, asking `ended` of each.
+    fn settle<T>(&self, sched: &mut Sched, ended: &impl Fn(&J) -> T) -> Vec<(J, T)> {
+        let mut over = Vec::new();
+        for id in sched.over(self.lane) {
+            sched.done(id);
+            let mut line = locked(&self.line);
+            let Some(at) = line.iter().position(|held| held.id == id) else { continue };
+            let job = line.remove(at).job;
+            drop(line);
+            let said = ended(&job);
+            over.push((job, said));
+        }
+        over
+    }
+}
+
+impl<J> Drop for Runner<J> {
+    /// Its thread ends, or a job's bug has it panic: the step it was running
+    /// is over, for the other jobs it was for and those that wait for what it
+    /// used, and with no thread its queue keeps nothing from the others.
+    fn drop(&mut self) {
+        let mut sched = self.on.lock();
+        if let Some(run) = self.running.take() {
+            sched.ended(run);
+        }
+        sched.open(self.lane, false);
+        drop(sched);
+        self.on.changed.notify_all();
+    }
+}
+
+/// The jobs `ids` of `line`, in that order.
+fn in_line<'a, J>(line: &'a [Held<J>], ids: &'a [JobId]) -> impl Iterator<Item = &'a Held<J>> {
+    ids.iter().filter_map(|id| line.iter().find(|held| held.id == *id))
+}
+
+/// The first of the jobs `ids` of `line` that `which` finds.
+fn find<'a, J>(line: &'a [Held<J>], ids: &[JobId], which: impl Fn(&J) -> bool) -> Option<&'a Held<J>> {
+    ids.iter().filter_map(|id| line.iter().find(|held| held.id == *id)).find(|held| which(&held.job))
+}
+
+/// Whether one of `line`'s jobs that `same` finds waits, or runs and goes on
+/// (isn't stopped).
+fn is_wanted<J>(sched: &Sched, line: &[Held<J>], same: impl Fn(&J) -> bool) -> bool {
+    line.iter().any(|held| sched.goes_on(held.id) && same(&held.job))
 }
 
 #[cfg(test)]
