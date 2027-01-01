@@ -1335,3 +1335,24 @@ fn a_section_still_read_goes_at_the_next_tidying_if_not_now() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!still, "left after the next tidying (deleted now: {})", !left);
 }
+
+/// A stretch let go of as it's asked for again is fetched for whoever asks:
+/// an ask isn't let in partway, which left a download nobody waited for
+/// (footage.rs `stop`: "All at once").
+#[test]
+fn a_stretch_let_go_of_isnt_asked_for_partway() {
+    let footage = Footage::default();
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let stretch = (1, 0.0, 30.0);
+    assert!(footage.ask(&db, vec![stretch], 7));
+    let looks = std::cell::Cell::new(0);
+    let stopped = footage.stop(|ask| {
+        looks.set(looks.get() + 1);
+        assert!(footage.waiting.try_lock().is_err(), "an ask could come in at look {}", looks.get());
+        *ask == stretch
+    });
+    assert_eq!((stopped, looks.get()), (vec![(stretch, 7)], 2), "where it waits, and who for");
+    assert!(footage.ask(&db, vec![stretch], 7), "asked for anew");
+    assert_eq!(footage.waiting.lock().unwrap().len(), 1);
+    assert_eq!(footage.askers.lock().unwrap().len(), 1);
+}

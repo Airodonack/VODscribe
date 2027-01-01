@@ -565,15 +565,15 @@ impl Footage {
     }
 
     /// Stops fetching the stretches `stops` finds: what's waiting, and the
-    /// download under way. Each with the edits it was asked for.
+    /// download under way. Each with the edits it was asked for. All at once:
+    /// one asked for again between the two would be fetched for no one, or
+    /// its download, just begun, stopped.
     fn stop(&self, stops: impl Fn(&Ask) -> bool) -> Vec<(Ask, i64)> {
-        self.waiting.lock().unwrap().retain(|ask| !stops(ask));
-        let stopped = {
-            let mut askers = self.askers.lock().unwrap();
-            let (stopped, others) = askers.drain(..).partition(|(ask, _)| stops(ask));
-            *askers = others;
-            stopped
-        };
+        let mut waiting = self.waiting.lock().unwrap();
+        let mut askers = self.askers.lock().unwrap();
+        waiting.retain(|ask| !stops(ask));
+        let (stopped, others) = askers.drain(..).partition(|(ask, _)| stops(ask));
+        *askers = others;
         if let Some((ask, stop)) = &*self.current.lock().unwrap()
             && stops(ask)
         {
