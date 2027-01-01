@@ -831,7 +831,8 @@ fn failed(log: &[String]) -> anyhow::Error {
 }
 
 /// Turns yt-dlp's stderr into a message for people: a plain sentence for the
-/// common failures, otherwise its ERROR lines (the full log goes to stderr).
+/// common failures, otherwise its last ERROR line, as it can say one for each
+/// of hundreds of pieces (the end of its log goes to stderr).
 pub(crate) fn clean_error(stderr: &str) -> String {
     clean_error_of("video", stderr)
 }
@@ -840,9 +841,12 @@ pub(crate) fn clean_error(stderr: &str) -> String {
 pub(crate) fn clean_error_of(what: &str, stderr: &str) -> String {
     eprintln!("yt-dlp: {}", tools::last_lines(stderr, 10));
     let errors: Vec<&str> = stderr.lines().filter_map(|l| l.strip_prefix("ERROR: ")).collect();
-    let raw = if errors.is_empty() { tools::last_lines(stderr, 3) } else { tools::hide_home(&errors.join("\n")) };
-    let msg = strip_tag(&raw);
-    friendly(msg).map_or_else(|| format!("Couldn't get this {what}: {msg}"), str::to_string)
+    let all = if errors.is_empty() { tools::last_lines(stderr, 3) } else { errors.join("\n") };
+    if let Some(known) = friendly(strip_tag(&all)) {
+        return known.to_string();
+    }
+    let raw = errors.last().map_or(all, |last| tools::hide_home(last));
+    format!("Couldn't get this {what}: {}", strip_tag(&raw))
 }
 
 /// Drops yt-dlp's "[extractor] video-id: " prefix, when the message starts with one.
@@ -941,6 +945,8 @@ fn friendly(msg: &str) -> Option<&'static str> {
         {
             NO_CONNECTION
         }
+        // yt-dlp goes on past a piece the site didn't give, then misses its file.
+        _ if has(&["[errno 2]"]) && has(&["part-frag"]) => CUT_OFF,
         _ => return None,
     })
 }

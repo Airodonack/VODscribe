@@ -884,6 +884,23 @@ fn finds_the_finished_download_without_its_printed_path() {
     assert_eq!(finished_file(&stem), None, "two candidates: don't guess");
 }
 
+/// A download that lost a piece says it was cut off, not that a file of the app's is missing; one that failed once for
+/// each of its pieces says so once (what yt-dlp 2026.08.19 said of a playlist whose later pieces got a 404, then of one
+/// whose server closed each connection).
+#[test]
+fn a_download_that_lost_its_pieces_says_so_once() {
+    let missing = "ERROR: Unable to download video: [Errno 2] No such file or directory: '/tmp/work/71.mp4.part-Frag9'";
+    assert_eq!(clean_error(missing), CUT_OFF);
+    let piece = "ERROR: [download] Got error: ('Connection aborted.', RemoteDisconnected('Remote end closed \
+                 connection without response')). Giving up after 10 retries\n";
+    assert_eq!(clean_error(&format!("{}{missing}", piece.repeat(450))), NO_CONNECTION);
+    let odd = "ERROR: [download] Got error: Something odd. Giving up after 10 retries\n";
+    assert_eq!(
+        clean_error(&odd.repeat(450)),
+        "Couldn't get this video: Got error: Something odd. Giving up after 10 retries"
+    );
+}
+
 #[test]
 fn errors_read_as_plain_sentences() {
     assert_eq!(
