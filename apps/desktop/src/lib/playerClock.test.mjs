@@ -141,7 +141,7 @@ test("a speed change runs both positions on at the new speed from where they are
   assert.ok(shown > 0.35 && shown < 0.5, `shown ran ${shown} s in 0.2 s`);
 });
 
-// Recorded from Twitch's embed (win-11, WebView2 155, October 17): while
+// Recorded from Twitch's embed (Windows 11, WebView2 155, October 17): while
 // playing it says where it is twice a second, the second time repeating
 // the first's position; after a seek, it says the place before it once more.
 

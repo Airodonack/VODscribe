@@ -4,9 +4,10 @@
 //   node tests/e2e/runners.mjs <runner> <app> [--test-app <exe>] [run.mjs options, e.g. --only a,b]
 //
 // Runners are listed in tests/e2e/runners.json (not in the repository; see
-// runners.example.json): a name, the SSH host, its OS, a folder there to
-// work in, and optionally `path`: folders put first on PATH for the tests
-// (Windows), for tools installed only for the user. <app> is what to test, on this computer:
+// runners.example.json), or the file E2E_RUNNERS names: a name, the SSH
+// host, its OS, a folder there to work in, and optionally `path`: folders
+// put first on PATH for the tests, for tools installed only for the user.
+// <app> is what to test, on this computer:
 //
 // - Windows: an NSIS installer (*-setup.exe), and with --test-app the app
 //   built with the `e2e` feature (vodscribe.exe): the installer is run for
@@ -17,7 +18,7 @@
 //   (over SSH it would have none); someone must be signed in.
 // - macOS: a .app built with the `e2e` feature (its webview has no
 //   WebDriver), driven through the app's own test hook; the runner needs
-//   Node (~/.local/node/bin, or on PATH). Someone must be signed in, with no
+//   Node (in its `path`, ~/.local/node/bin, or on PATH). Someone must be signed in, with no
 //   screensaver: a hidden window gets no animation frames, and the player's
 //   time stands still.
 //
@@ -48,10 +49,14 @@ if (!name || !app) {
 }
 const testAt = rest.indexOf("--test-app");
 const testApp = testAt >= 0 ? rest.splice(testAt, 2)[1] : null;
-const listed = path.join(here, "runners.json");
-if (!existsSync(listed)) throw new Error(`no ${listed}: copy runners.example.json and fill it in`);
-const runner = JSON.parse(readFileSync(listed, "utf8")).find((r) => r.name === name);
-if (!runner) throw new Error(`no runner ${name} in ${listed}`);
+const listed = process.env.E2E_RUNNERS ?? path.join(here, "runners.json");
+if (!existsSync(listed))
+  throw new Error(`no ${listed}: copy runners.example.json there and fill it in (README, "On a test computer")`);
+const runners = JSON.parse(readFileSync(listed, "utf8"));
+const runner = runners.find((r) => r.name === name);
+if (!runner) throw new Error(`no runner ${name} in ${listed} (there are: ${runners.map((r) => r.name).join(", ")})`);
+for (const field of ["host", "os", "dir"])
+  if (!runner[field]) throw new Error(`runner ${name} in ${listed} has no "${field}"`);
 const out = path.join(here, "out", name);
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
@@ -339,6 +344,10 @@ async function macDesktop() {
 }
 
 async function mac() {
+  const PATH = `${(runner.path ?? []).map((p) => `'${p}':`).join("")}"$HOME/.local/node/bin:$PATH"`;
+  // Found here, as the run's own output shows only the scenarios' lines.
+  if (!ssh(`export PATH=${PATH}; command -v node || true`).trim())
+    throw new Error(`${name} has no node in ~/.local/node/bin or on PATH (or in its "path" in runners.json)`);
   sendHarness(`mkdir -p '${runner.dir}'`);
   log("harness sent");
   await macDesktop();
@@ -352,7 +361,7 @@ async function mac() {
     [
       ...shared,
       runner.host,
-      `export PATH="$HOME/.local/node/bin:$PATH" E2E_RESET_DATA=1 VODSCRIBE_NO_UPDATE_CHECK=1 E2E_OUT='${runner.dir}/out'` +
+      `export PATH=${PATH} E2E_RESET_DATA=1 VODSCRIBE_NO_UPDATE_CHECK=1 E2E_OUT='${runner.dir}/out'` +
         `${process.env.E2E_NETWORK === "1" ? " E2E_NETWORK=1" : ""}` +
         `${process.env.E2E_SCREEN ? ` E2E_SCREEN='${process.env.E2E_SCREEN}'` : ""}` +
         `${passedOn.map(([v, value]) => ` ${v}='${value}'`).join("")}; ` +

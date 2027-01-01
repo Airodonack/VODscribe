@@ -3,6 +3,7 @@
 These tests drive a built VODscribe through its page, as a person would: a file added and transcribed, clips cut, edits rendered, settings changed, the app restarted. Each scenario starts the app on an empty library.
 
 - `run.mjs`: runs the scenarios against one app on this computer, through WebDriver on Linux or the app's own test hook on Windows and macOS.
+- `headless.sh`: runs `run.mjs` on Linux with a display, a D-Bus session and data folders of its own.
 - `distros.mjs`: runs them on Linux distributions, each in a podman container with our package installed.
 - `runners.mjs`: runs them on another computer over SSH, a "runner", and brings the results back.
 - `runners.example.json`: the shape of `runners.json`, the list of runners, which stays out of the repository.
@@ -28,15 +29,25 @@ These tests drive a built VODscribe through its page, as a person would: a file 
 
 - **Node 24**, the version in `.nvmrc`, which runs the app's TypeScript file the harness imports.
 - **tauri-driver**: `cargo install tauri-driver --locked`, on `PATH` or named by `TAURI_DRIVER`; `distros.mjs` mounts it into each container.
-- **podman**, for `distros.mjs`, with the network for each distribution's first run.
-- **For `run.mjs` on Linux**: WebKitWebDriver (`webkit2gtk-driver` on Debian and Ubuntu, `webkitgtk-webdriver` from Ubuntu 26.04, `webkitgtk6.0` on Fedora); Xvfb, openbox, xdotool and ffmpeg for a headless run; Nautilus, or Dolphin under KDE, for the scenarios that drop a clip on a file manager; `prlimit` and `file` to keep and name crash cores.
+- **podman**, for `distros.mjs`, with the network for each distribution's first run. The Node that runs `distros.mjs` is mounted into each container, so use one from nodejs.org, or name one with `E2E_NODE`: a distribution's own package needs that distribution's libraries.
+- **For `run.mjs` on Linux**: WebKitWebDriver (`webkit2gtk-driver` on Debian and Ubuntu, `webkitgtk-webdriver` from Ubuntu 26.04, `webkitgtk6.0` on Fedora); Xvfb with `xauth`, openbox, xdotool and D-Bus for `headless.sh`, and ffmpeg; Nautilus, or Dolphin under KDE, for the scenarios that drop a clip on a file manager; `prlimit` and `file` to keep and name crash cores.
 - **For `runners.mjs`**: SSH access to each runner by key, and Node on the runner.
+
+### A container to run in
+
+On Linux, a [Distrobox](https://distrobox.it) container keeps those packages off your system and gives everyone the same web engine. It sees your home folder, so it runs the checkout, Node and tauri-driver you have there. This one is Debian 13:
+
+```sh
+distrobox create --name vodscribe-tests --image docker.io/library/debian:13 --additional-packages \
+  "webkit2gtk-driver libwebkit2gtk-4.1-0 libasound2t64 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav xvfb xauth openbox xdotool dbus procps nautilus file gdb ffmpeg"
+distrobox enter vodscribe-tests -- tests/e2e/headless.sh target/debug/vodscribe --only setup,edits
+```
+
+A program built on a newer system than the container's may not start in it, for want of a newer glibc. Build in a container as old as the oldest system you test: Ubuntu 22.04 with the packages `build.yml` installs, as CI does.
 
 ### Building the packages
 
-A fresh checkout needs three folders under `apps/desktop/src-tauri` that Git ignores. `binaries/` holds the transcription workers and `lib/` the sherpa-onnx library the GPU worker links; `scripts/prepare-sidecars.sh release` makes both, checking the libraries against `scripts/sherpa-onnx-prebuilt.sha256`, and needs `patchelf`. `gen/` is written by the first Rust build.
-
-With Rust, pnpm and Tauri's system dependencies installed (CI's list for Ubuntu is in `.github/workflows/build.yml`):
+With what the root README's "Building from source" lists installed (CI's packages for Ubuntu are in `.github/workflows/build.yml`):
 
 ```sh
 pnpm install
@@ -45,6 +56,13 @@ pnpm --filter desktop tauri build --bundles deb,rpm
 ```
 
 The packages land in `deb/` and `rpm/` under `target/release/bundle/`, or under `CARGO_TARGET_DIR`; `distros.mjs` takes that folder. Tauri leaves earlier versions' packages there: delete them first, as `distros.mjs` refuses two of a kind. For runners, build with the `e2e` feature as `build.yml` does: on Windows `--features e2e --no-bundle`, whose `vodscribe.exe` goes to `runners.mjs` with `--test-app` beside the installer; on macOS `--features e2e --bundles app`.
+
+For `headless.sh` or `run.mjs` alone, a debug build is enough, and quicker:
+
+```sh
+scripts/prepare-sidecars.sh debug
+pnpm --filter desktop tauri build --debug --features e2e --no-bundle   # target/debug/vodscribe
+```
 
 ## Running
 
@@ -61,21 +79,43 @@ node tests/e2e/distros.mjs target/release/bundle --only fedora-44 --scheme dark 
 Directly against an installed app, headless, on a library of its own. `XDG_DATA_HOME` must be an absolute path, and never the home's own data folder: the run refuses both, so no one's library is emptied.
 
 ```sh
-export XDG_DATA_HOME=$HOME/.cache/vodscribe-e2e-data E2E_RESET_DATA=1 VODSCRIBE_NO_UPDATE_CHECK=1
-unset WAYLAND_DISPLAY; export GDK_BACKEND=x11
-export XDG_RUNTIME_DIR=$(mktemp -d); chmod 700 "$XDG_RUNTIME_DIR"
-dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' sh -c 'openbox & sleep 1; node tests/e2e/run.mjs /usr/bin/vodscribe --only edits'
+tests/e2e/headless.sh /usr/bin/vodscribe --only edits
 ```
 
-Keep the private `XDG_RUNTIME_DIR`: with the shared one, the test session's gnome-keyring quits, and the window waits 25 s for GTK's portal before it appears.
-
-On a runner: `node tests/e2e/runners.mjs <runner> <app> [--test-app <exe>] --only edits`. Copy `runners.example.json` to `runners.json` and give each runner its name, SSH host, `windows` or `macos`, a folder to work in, and on Windows the folders to put first on `PATH`. Someone must be signed in on the runner, and its app data is emptied before each scenario, so use a computer kept for testing. The Windows machine takes one run at a time.
+It keeps the app's data under `~/.cache/vodscribe-e2e`, or `E2E_HOME`, never where a VODscribe you use keeps its library. Give two runs side by side their own `E2E_HOME`, `E2E_OUT` and `E2E_DRIVER_PORT`.
 
 The `setup` scenario always runs first when chosen, and downloads the tools and speech model the others keep. Without it, the first scenario goes through setup. In a cell choose it too, also to run one scenario again: a cell starts without the ffmpeg setup downloads, which the scenarios that make their videos need, and few distributions come with one. Quit any VODscribe you have open: the run refuses to start beside one.
 
 The screen is 1920 by 1080, as in the cells, so the drag scenarios have room for a file manager beside the app's window; on a smaller screen, or with a Nautilus older than 43, or as root with one from 49 on, they skip. A cell runs as root, so those with such a Nautilus have Dolphin instead. On Linux, drop-virtual drags a video out of a zip in an archive manager (File Roller before 43, Engrampa or Ark), or out of a stand-in where there's none. On the Windows machine, drag-promise drops on File Explorer and on PowerShell forms beside the app, and drop-virtual drags a video out of a zip folder onto the window. On the Mac, drag-promise drops on Finder in icon view and on an app built with swiftc that takes finished files only, and drop-virtual drags a file promise from another such app onto the window.
 
 The app's short mode, the player alone in a short window, is off in every scenario but those that ask for it with `app.shortMode(true)`.
+
+### On a test computer
+
+`runners.mjs` drives the app on a Windows computer or a Mac, a "runner", over SSH:
+
+```sh
+node tests/e2e/runners.mjs windows-11 VODscribe_x64-setup.exe --test-app vodscribe.exe --only edits
+node tests/e2e/runners.mjs macos-12 VODscribe.app --only edits
+```
+
+The app's data on the runner is emptied before each scenario, so use a computer kept for testing. To set one up:
+
+1. Turn on its SSH server, and add your key so that `ssh <host>` asks for nothing. A host from your `~/.ssh/config` works, with its user and port. On Windows leave SSH's shell as it comes, `cmd.exe`: the commands sent are written for it.
+2. Install Node there, in the version `.nvmrc` names. On a Mac, `~/.local/node` is looked in too.
+3. On a Mac, allow Screen Recording and Accessibility in System Settings › Privacy & Security for the SSH server, listed as `sshd-keygen-wrapper`: the tests take screenshots and click.
+4. Sign in on its desktop and stay signed in, with the screensaver and lock off and no window open: one in front stops the run.
+5. Copy `runners.example.json` to `runners.json`, which Git ignores, and list it:
+
+| Field  | What it is                                                                                              |
+| ------ | ------------------------------------------------------------------------------------------------------- |
+| `name` | what you call it on the command line; its results go to `tests/e2e/out/<name>/`                         |
+| `host` | the SSH host                                                                                            |
+| `os`   | `windows` or `macos`                                                                                    |
+| `dir`  | a folder there for the harness and the app, made if missing; an absolute path with forward slashes      |
+| `path` | optional: absolute folders to put first on `PATH`, for a Node installed where SSH sessions don't see it |
+
+`E2E_RUNNERS` names another file, to share one list between checkouts. A Windows runner takes one run at a time.
 
 ### Crash cores
 
@@ -125,7 +165,10 @@ It prints one summary in `run.mjs`'s words, with a line per shard and per failur
 - `E2E_SCHEME`: the run's colour scheme, `light` or `dark`; `distros.mjs` sets it from `--scheme`.
 - `E2E_FILE_MANAGER`: `dolphin` or `nautilus` for the drag scenarios on Linux; unset, Dolphin in a KDE session, else Nautilus, and always Finder on the Mac. A cell installs the one set, else its own.
 - `E2E_DISPLAY`: the Wayland compositor, `weston` or `gnome`; `distros.mjs` sets it from `--env`.
-- `E2E_SEED`: for `distros.mjs`, a data folder whose `bin/` and `models/` each cell starts with.
+- `E2E_HOME`: for `headless.sh`, the folder for the app's data, config and cache; default `~/.cache/vodscribe-e2e`.
+- `E2E_SEED`: for `distros.mjs` and `headless.sh`, a data folder whose `bin/` and `models/` a run starts with, such as an earlier run's `<E2E_HOME>/data/app.vodscribe`.
+- `E2E_NODE`: for `distros.mjs`, the Node folder mounted into each container; default the one running it.
+- `E2E_RUNNERS`: for `runners.mjs`, the list of runners; default `tests/e2e/runners.json`.
 - `E2E_WORK`: for `distros.mjs`, where each cell's data folder goes; default `tests/e2e/out/distros`.
 - `E2E_PODMAN`: the podman command for `distros.mjs`, which passes `run.mjs`'s own variables on to each cell.
 - `E2E_BUDGET_SCALE`: multiplies every budget, for a slower computer.
@@ -250,6 +293,6 @@ A scenario profiled at 999 samples a second with frame pointers has run no slowe
 - ubuntu-22.04 needs a .deb built on Ubuntu 22.04, such as CI's; a newer one stops at "missing libraries".
 - `--env gnome` needs GNOME 45 or newer, so not ubuntu-22.04 or debian-12.
 - `--gpu nvidia` needs nvidia-container-toolkit and a CDI spec, `nvidia-ctk cdi generate`.
-- `--gpu dri` needs podman with crun; on a GPU without a Mesa driver it draws in software.
+- `--gpu dri` needs podman with crun; on a GPU without a Mesa driver it draws in software. It hasn't been tried on an Intel or AMD GPU yet.
 - Under `--env weston` the window never has the keyboard and the OS's clicks aren't available, so the scenarios that need them skip.
 - drag-out's Alt-drag step skips under window managers that move windows on Alt-drag.

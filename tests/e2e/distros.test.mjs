@@ -42,19 +42,20 @@ const PASSES = leaves([{ name: "clip", ok: true }], 0);
 /**
  * What a cell does that runs its script here, its /out the results' folder,
  * with no commands but the test's `stubs` (each one's script, by name;
- * `suite` for run.mjs) and TOOLS: nothing of this computer's is installed or
- * changed.
+ * `suite` for run.mjs, `node-version` for what the cell's Node says it is)
+ * and TOOLS: nothing of this computer's is installed or changed.
  */
 const TOOLS = ["chmod", "grep", "mktemp", "seq", "sh", "tail", "tee"];
 function runsItsScript(stubs) {
   const bin = mkdtempSync(path.join(work, "bin-"));
   for (const tool of TOOLS)
     symlinkSync(execFileSync("which", [tool], { encoding: "utf8" }).trim(), path.join(bin, tool));
-  for (const [name, does] of Object.entries(stubs)) {
+  for (const [name, does] of Object.entries({ "node-version": "exit 0", ...stubs })) {
     writeFileSync(path.join(bin, name), `#!/bin/sh\n${does}\n`);
     chmodSync(path.join(bin, name), 0o755);
   }
-  return `script="\${script//\\/out/$out}"; script="\${script//\\/opt\\/node\\/bin\\/node/suite}"
+  return `script="\${script//\\/out/$out}"; script="\${script//\\/opt\\/node\\/bin\\/node --version/node-version}"
+script="\${script//\\/opt\\/node\\/bin\\/node/suite}"
 TMPDIR=${bin} PATH=${bin} exec "$BASH" -c "\${script//\\/repo/.}"`;
 }
 
@@ -280,6 +281,22 @@ test("a library our package doesn't ask for is missing even if a tool of the tes
   assert.match(run.said, /^missing libraries: libgtk-3\.so\.0 => not found$/m);
   assert.match(run.said, /debian-13: no results: see .*run\.log \(exit 3\)$/m);
 });
+
+// What comes from this computer and may not run on the distribution.
+const BROUGHT = [
+  ["Node", { "node-version": "exit 127" }, /^missing: the host's Node doesn't run here; .* E2E_NODE$/m],
+  [
+    "tauri-driver",
+    { ldd: 'case "$1" in */tauri-driver) echo "libzstd.so.1 => not found" ;; esac' },
+    /^missing libraries for the host's tauri-driver \(TAURI_DRIVER names another\): libzstd\.so\.1 => not found$/m,
+  ],
+];
+for (const [what, stubs, why] of BROUGHT)
+  test(`a ${what} of this computer's that a distribution can't run is named`, () => {
+    const run = distros(["--only", "debian-13"], { cell: runsItsScript({ ...INSTALLS, ...stubs }) });
+    assert.match(run.said, why);
+    assert.match(run.said, /debian-13: no results: see .*run\.log \(exit 3\)$/m);
+  });
 
 test("a cell whose Nautilus doesn't run as root has Dolphin to drop clips on", () => {
   const cells = "debian-13,ubuntu-26.04,fedora-44,arch";

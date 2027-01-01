@@ -41,6 +41,11 @@
 //
 // Environment:
 //   E2E_PODMAN   the podman command (default "podman"; a wrapper for another store)
+//   E2E_NODE     the Node folder (with bin/node) mounted into each container
+//                (default: the one running this). It has to run on each
+//                distribution, as nodejs.org's builds do and a
+//                distribution's own package may not
+//   TAURI_DRIVER the tauri-driver mounted beside it (default: PATH's)
 //   E2E_SEED     a data folder with bin/ and models/ to start each run with
 //                (default: none, so first-run setup downloads them)
 //   E2E_WORK     scratch space: each run's data folder (default tests/e2e/out/distros)
@@ -100,6 +105,9 @@ const GPU_PACKAGES = {
     pacman: ["mesa"],
   },
 };
+/** The host's render nodes (/dev/dri/renderD*), by name. */
+const renderNodes = () =>
+  (existsSync("/dev/dri") ? readdirSync("/dev/dri") : []).filter((name) => name.startsWith("renderD"));
 /** How each GPU gets into the container (podman's options). */
 const GPU_DEVICES = {
   nvidia: () => ["--device", "nvidia.com/gpu=all"],
@@ -107,13 +115,7 @@ const GPU_DEVICES = {
   // the displays (KMS): drawing needs no more. They belong to the render
   // group: rootless podman drops the user's groups unless asked to keep them
   // (crun only), and keep-groups keeps all the user's supplementary groups.
-  dri: () => [
-    ...(existsSync("/dev/dri") ? readdirSync("/dev/dri") : [])
-      .filter((name) => name.startsWith("renderD"))
-      .flatMap((name) => ["--device", `/dev/dri/${name}`]),
-    "--group-add",
-    "keep-groups",
-  ],
+  dri: () => [...renderNodes().flatMap((name) => ["--device", `/dev/dri/${name}`]), "--group-add", "keep-groups"],
 };
 
 /** What the document portal needs of podman: FUSE, and the right to mount its folder (in the container's own namespace). */
@@ -213,10 +215,15 @@ if (!packages) {
   );
   process.exit(2);
 }
+if (process.platform !== "linux") {
+  console.error("distros.mjs is for Linux: elsewhere, runners.mjs drives the app on a test computer");
+  process.exit(2);
+}
 const podman = (process.env.E2E_PODMAN ?? "podman").split(" ");
 const which = (cmd) => spawnSync("sh", ["-c", `command -v ${cmd}`], { encoding: "utf8" }).stdout.trim();
 // The test tools, from this computer, into each container (read-only).
-const node = path.dirname(path.dirname(process.execPath));
+const node = path.resolve(process.env.E2E_NODE ?? path.dirname(path.dirname(process.execPath)));
+if (!existsSync(path.join(node, "bin", "node"))) throw new Error(`no bin/node in ${node} (E2E_NODE)`);
 const tauriDriver = process.env.TAURI_DRIVER ?? which("tauri-driver");
 if (!tauriDriver) throw new Error("no tauri-driver: put it on PATH or set TAURI_DRIVER");
 if (!which(podman[0])) throw new Error(`no ${podman[0]}: install podman or set E2E_PODMAN`);
@@ -230,6 +237,8 @@ if (!Object.hasOwn(ENV_PACKAGES, opts.env))
 if (!["light", "dark"].includes(opts.scheme)) throw new Error(`no scheme ${opts.scheme} (light, dark)`);
 if (opts.gpu && !Object.hasOwn(GPU_PACKAGES, opts.gpu))
   throw new Error(`no GPU ${opts.gpu} (there are: ${Object.keys(GPU_PACKAGES).join(", ")})`);
+if (opts.gpu === "dri" && !renderNodes().length)
+  throw new Error("--gpu dri: this computer has no render node (/dev/dri/renderD*) to pass on");
 if (opts.profile) {
   const ubuntu = names.filter((n) => /^(ubuntu|mint)/.test(n));
   if (ubuntu.length)
@@ -396,6 +405,9 @@ for (const name of names) {
     // An app that can't load its libraries never starts: say which, rather than time out each scenario.
     `missing=$(ldd /usr/bin/vodscribe /usr/bin/vodscribe-worker | grep "not found" || true); if [ -n "$missing" ]; then echo "missing libraries: $missing" | tee /out/run.log; exit 3; fi`,
     installing(distro.tools),
+    // Node and tauri-driver come from the host, and may need libraries this distribution hasn't.
+    `/opt/node/bin/node --version > /dev/null || { echo "missing: the host's Node doesn't run here; name one from nodejs.org with E2E_NODE" | tee /out/run.log; exit 3; }`,
+    `missing=$(ldd /opt/tools/tauri-driver 2>&1 | grep "not found" || true); if [ -n "$missing" ]; then echo "missing libraries for the host's tauri-driver (TAURI_DRIVER names another): $missing" | tee /out/run.log; exit 3; fi`,
     "cd /repo",
     `(${inEnvironment(`exec /opt/node/bin/node tests/e2e/run.mjs /usr/bin/vodscribe ${args}`)}) > /out/run.log 2>&1`,
   ].join("\n");
@@ -429,6 +441,8 @@ for (const name of names) {
     ],
     { stdio: ["ignore", "inherit", "inherit"] },
   );
+  // The command itself didn't start: no cell will.
+  if (run.error) throw new Error(`couldn't run ${podman[0]} (E2E_PODMAN names another): ${run.error.message}`);
   const results = existsSync(path.join(out, "results.json"))
     ? JSON.parse(readFileSync(path.join(out, "results.json"), "utf8"))
     : [];
