@@ -55,14 +55,57 @@ fn terms(words: &[&str]) -> Vec<String> {
 
 // Pieces and phrases.
 
-/// "words typed one after another are one loose phrase in order"
-/// (query.rs, the module's doc); decided for 0.6.0: unquoted words are one
-/// loose phrase, in order.
+/// "words typed one after another are one loose phrase" (query.rs, the
+/// module's doc); decided for 0.6.0: unquoted words are one loose phrase, in
+/// order, which is how they're looked for first.
 #[test]
-fn words_typed_one_after_another_are_one_loose_phrase_in_order() {
+fn words_typed_one_after_another_are_one_loose_phrase() {
     assert_eq!(tree("clutch play"), typing("clutch play"));
     assert_eq!(tree("don't stop"), typing("don't stop"));
-    assert_eq!(only("clutch play now").pieces, [Piece { terms: terms(&["clutch", "play", "now"]), prefix: true }]);
+    assert_eq!(
+        only("clutch play now").pieces,
+        [Piece { terms: terms(&["clutch", "play", "now"]), prefix: true, follows: false }]
+    );
+}
+
+/// "looked for as typed, then with its words apart, near each other"
+/// (query.rs, the module's doc): each word typed is a piece then, one of
+/// several terms ("don't") whole, the last still a prefix, and all but its
+/// phrase's first follow the one before (`Piece::follows`). What's quoted,
+/// left out or a filter is as it was, and so are the alternatives and their
+/// order.
+#[test]
+fn a_loose_phrases_words_apart_are_a_piece_each() {
+    let apart = |text: &str| parse(text).unwrap().words_apart().unwrap();
+    let word = |words: &[&str]| Piece { terms: terms(words), prefix: false, follows: false };
+    let next = |words: &[&str]| Piece { follows: true, ..word(words) };
+    let last = |words: &[&str]| Piece { prefix: true, ..next(words) };
+    assert_eq!(apart("clutch play now")[0].pieces, [word(&["clutch"]), next(&["play"]), last(&["now"])]);
+    assert_eq!(apart("don't stop")[0].pieces, [word(&["don", "t"]), last(&["stop"])]);
+    assert_eq!(apart("so … I know")[0].pieces, [word(&["so"]), next(&["i"]), last(&["know"])], "no terms, no word");
+    assert_eq!(apart("clutch p")[0].pieces, [word(&["clutch"]), next(&["p"])], "one letter, no prefix");
+    assert_eq!(
+        apart("nice shot \"good game\" -\"oh no\" from:x")[0],
+        Conjunction {
+            pieces: vec![word(&["nice"]), next(&["shot"]), word(&["good", "game"])],
+            not: vec![word(&["oh", "no"])],
+            from: vec!["x".into()],
+            ..Default::default()
+        }
+    );
+    let terms_of = |c: Vec<Conjunction>| -> Vec<Vec<Vec<String>>> {
+        c.into_iter().map(|c| c.pieces.into_iter().map(|p| p.terms).collect()).collect()
+    };
+    let either = "(a b OR \"c d\") e";
+    assert_eq!(
+        terms_of(alternatives(either)),
+        [[terms(&["a", "b"]), terms(&["e"])], [terms(&["c", "d"]), terms(&["e"])]]
+    );
+    assert_eq!(
+        terms_of(apart(either)),
+        [vec![terms(&["a"]), terms(&["b"]), terms(&["e"])], vec![terms(&["c", "d"]), terms(&["e"])]]
+    );
+    assert!(apart("").is_empty());
 }
 
 /// "the last word a prefix while it's being typed" (query.rs, the module's doc); "The
@@ -102,7 +145,7 @@ fn a_one_letter_last_word_is_that_word_not_a_prefix() {
 fn a_quoted_string_is_a_strict_phrase_of_whole_words() {
     assert_eq!(tree("\"a good shot\""), strict("a good shot"));
     assert_eq!(tree("hi \"clutch\""), and(vec![loose("hi"), strict("clutch")]), "never a prefix, even last");
-    assert_eq!(only("hi \"clutch\"").pieces[1], Piece { terms: terms(&["clutch"]), prefix: false });
+    assert_eq!(only("hi \"clutch\"").pieces[1], Piece { terms: terms(&["clutch"]), prefix: false, follows: false });
 }
 
 /// Decided for 0.6.0: words form a phrase until a quote, an operator, a
@@ -153,7 +196,7 @@ fn the_worked_examples_read_as_decided() {
 #[test]
 fn a_querys_words_are_folded_as_the_index_folds_them() {
     let c = only("Café don't");
-    assert_eq!(c.pieces, [Piece { terms: terms(&["cafe", "don", "t"]), prefix: false }]);
+    assert_eq!(c.pieces, [Piece { terms: terms(&["cafe", "don", "t"]), prefix: false, follows: false }]);
     assert!(c.pieces[0].terms.iter().all(|t| t.chars().all(char::is_alphanumeric)), "nothing FTS reads");
 }
 
@@ -216,10 +259,13 @@ fn a_minus_leaves_out_a_word_or_a_quoted_phrase() {
     assert_eq!(tree("i did it -frick"), and(vec![loose("i did it"), not(loose("frick"))]));
     assert_eq!(tree("-\"a phrase\" bb"), and(vec![not(strict("a phrase")), typing("bb")]));
     let c = only("i did it -frick -\"a phrase\"");
-    assert_eq!(c.pieces, [Piece { terms: terms(&["i", "did", "it"]), prefix: false }]);
+    assert_eq!(c.pieces, [Piece { terms: terms(&["i", "did", "it"]), prefix: false, follows: false }]);
     assert_eq!(
         c.not,
-        [Piece { terms: terms(&["frick"]), prefix: false }, Piece { terms: terms(&["a", "phrase"]), prefix: false }]
+        [
+            Piece { terms: terms(&["frick"]), prefix: false, follows: false },
+            Piece { terms: terms(&["a", "phrase"]), prefix: false, follows: false }
+        ]
     );
 }
 
@@ -569,7 +615,7 @@ fn a_filter_being_typed_does_nothing_yet() {
     for text in ["hi from:", "hi in:", "hi within:", "hi after:", "hi before:"] {
         let query = parse(text).unwrap();
         assert_eq!(query.within, None, "{text}");
-        let hi = Piece { terms: terms(&["hi"]), prefix: false };
+        let hi = Piece { terms: terms(&["hi"]), prefix: false, follows: false };
         assert_eq!(query.conjunctions().unwrap(), [Conjunction { pieces: vec![hi], ..Default::default() }], "{text}");
         assert_eq!(QueryInfo::of(&query), QueryInfo { tree: query.tree.clone(), ..Default::default() }, "{text}");
     }
@@ -596,7 +642,7 @@ fn a_filter_alone_lists_everything_it_passes() {
         let c = only(text);
         assert!(c.pieces.is_empty() && c.filtered(), "{text}");
     }
-    assert_eq!(only("from:bob -hello").not, [Piece { terms: terms(&["hello"]), prefix: false }]);
+    assert_eq!(only("from:bob -hello").not, [Piece { terms: terms(&["hello"]), prefix: false, follows: false }]);
 }
 
 /// 0.6.0: "`(from:alice "hi") OR (from:bob "gg")`"; decided for 0.6.0:

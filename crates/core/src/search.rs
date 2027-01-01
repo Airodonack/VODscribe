@@ -12,20 +12,29 @@
 //! (`phrase_ends`). A chat message is a unit of its own: all the pieces in
 //! one message, no window.
 //!
+//! Unquoted words are a phrase first, as above, and those matches can be
+//! asked for alone, as they come much sooner (`Db::search_exact`). Then, if
+//! they leave room, the words are looked for apart, each a piece of its own,
+//! in the words no match has, nor one a minus left out (`Stream::apart`):
+//! near each other in the order typed with others between, else in any order,
+//! else further apart (`Fit`). The better fits come first.
+//!
 //! The website's demo searches its fixtures the same way in TypeScript
 //! (apps/site/src/lib/tauri/search.ts `searchLibrary`), and its
 //! search.test.mjs runs these tests against it: a change to what matches is
 //! made there too.
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 use anyhow::Result;
 use rusqlite::{OptionalExtension, ToSql, params};
 use serde::Serialize;
 
-use crate::db::{Db, SearchFilter, SearchHit, SearchResults, Source, TextPart};
+use crate::db::{Db, Fit, SearchFilter, SearchHit, SearchResults, Source, TextPart};
 use crate::query::{Conjunction, DEFAULT_WITHIN, MOST_WITHIN, Piece, QueryInfo, TOO_WIDE};
 use crate::transcript::{Word, find_phrase, has_terms, retimed, says, terms};
 
@@ -39,6 +48,20 @@ const MOST_SUGGESTIONS: usize = 8;
 /// How many occurrences `Stream::tightest` tries at most for one first word,
 /// where pieces could share words: past it, the tightest set found so far.
 const MOST_TRIES: usize = 10_000;
+
+/// How many matches with their words apart are ranked at most: the library's
+/// first, where there are more. Words common to every VOD are near each other
+/// everywhere, and a search only shows some hundreds.
+const MOST_APART: usize = 2_000;
+
+/// More words in a row than this that aren't the match's, inside a match over
+/// several lines, are shown as their first and last `ENDS_SHOWN`: a wide
+/// window's match can run over half an hour.
+const MOST_BETWEEN: usize = 40;
+const ENDS_SHOWN: usize = 12;
+
+/// Times are seconds as floats: a hair over the window is in it.
+const HAIR: f64 = 1e-9;
 
 /// A phrase whose rarest word is in more lines than this is looked up whole
 /// (`common_phrase`): reading around that word would read most of the library.
@@ -85,9 +108,10 @@ struct Found {
     time: f64,
     end: f64,
     /// (line or message id, its words), first to last.
-    lines: Vec<(i64, Vec<Word>)>,
+    lines: Vec<(i64, Rc<Vec<Word>>)>,
     /// (index into `lines`, word index).
     marked: HashSet<(usize, usize)>,
+    fit: Fit,
     author: Option<String>,
     color: Option<String>,
 }
@@ -99,17 +123,37 @@ impl Found {
         (self.source, self.vod_id, self.lines[0].0, self.lines[self.lines.len() - 1].0)
     }
 
+    /// Made one with `other`, which shows the same lines: the better fit's
+    /// words are the ones marked, both's if they fit alike.
+    fn join(&mut self, other: Found) {
+        match other.fit.cmp(&self.fit) {
+            Ordering::Less => *self = other,
+            Ordering::Equal => {
+                self.time = self.time.min(other.time);
+                self.end = self.end.max(other.end);
+                self.marked.extend(other.marked);
+            }
+            Ordering::Greater => {}
+        }
+    }
+
     fn into_hit(self) -> SearchHit {
-        let mut words = Vec::new();
-        let mut ranges = Vec::new();
+        let mut words: Vec<&Word> = Vec::new();
+        let mut marked = Vec::new();
         for (l, (_, line)) in self.lines.iter().enumerate() {
             for (w, word) in line.iter().enumerate() {
                 if self.marked.contains(&(l, w)) {
-                    ranges.push((words.len(), words.len()));
+                    marked.push(words.len());
                 }
-                words.push(word.clone());
+                words.push(word);
             }
         }
+        let (words, marked) = if self.lines.len() > 1 {
+            shortened(&words, &marked)
+        } else {
+            (words.into_iter().cloned().collect(), marked)
+        };
+        let ranges: Vec<(usize, usize)> = marked.into_iter().map(|w| (w, w)).collect();
         SearchHit {
             vod_id: self.vod_id,
             source: self.source,
@@ -118,9 +162,27 @@ impl Found {
             end: self.end,
             lines: self.lines.len(),
             parts: highlight(&words, &ranges),
+            fit: self.fit,
             author: self.author,
             color: self.color,
         }
+    }
+}
+
+/// What one alternative finds.
+#[derive(Default)]
+struct Ran {
+    found: Vec<Found>,
+    /// The words of the matches as typed that a minus left out: a looser
+    /// match with one of them would bring that moment back.
+    left_out: Taken,
+    /// It stopped once there was more than asked for.
+    stopped: bool,
+}
+
+impl Ran {
+    fn new(found: Vec<Found>, left_out: Taken, limit: usize) -> Ran {
+        Ran { stopped: found.len() > limit, found, left_out }
     }
 }
 
@@ -128,10 +190,27 @@ impl Db {
     /// Searches the library for `query` in the language of `query.rs`. The
     /// filter's VOD, sources, window and who are defaults the typed text
     /// overrides (`in:`, `within:`, `from:`).
-    /// Hits are ordered by VOD, in library order, then by time within the
-    /// VOD; at most `limit`, and `truncated` if there were more.
+    /// Hits are ordered by how they fit (`Fit`), then by VOD, in library
+    /// order, then by time within the VOD; at most `limit`, and `truncated` if
+    /// there were more.
     pub fn search(&self, query: &str, filter: &SearchFilter, limit: usize) -> Result<SearchResults> {
-        let none = |info: QueryInfo| SearchResults { hits: Vec::new(), truncated: false, query: info };
+        self.run_search(query, filter, limit, false)
+    }
+
+    /// `search`'s matches as typed alone, which come first in it: to show
+    /// while it looks for the words apart, if there's `more` to look for.
+    pub fn search_exact(&self, query: &str, filter: &SearchFilter, limit: usize) -> Result<SearchResults> {
+        self.run_search(query, filter, limit, true)
+    }
+
+    fn run_search(&self, query: &str, filter: &SearchFilter, limit: usize, exact: bool) -> Result<SearchResults> {
+        let none = |info: QueryInfo| SearchResults {
+            hits: Vec::new(),
+            truncated: false,
+            more: false,
+            stopped: false,
+            query: info,
+        };
         // The filter's window as typed ones are (`query::parse`): the page keeps it in bounds.
         if filter.within.is_some_and(|w| w > MOST_WITHIN) {
             return Ok(none(QueryInfo::error(TOO_WIDE.into())));
@@ -157,61 +236,77 @@ impl Db {
         if parsed.tree.is_none() && !from.is_empty() {
             conjunctions.push(Conjunction::default());
         }
-        let mut found: Vec<Found> = Vec::new();
-        let mut ran = false;
-        for c in &conjunctions {
-            // The filter's who, for an alternative that doesn't name its own.
-            let mut c = c.clone();
+        // The filter's who, for an alternative that doesn't name its own.
+        let add_who = |c: &mut Conjunction| {
             if c.from.is_empty() {
                 c.from.extend(from.iter().cloned());
             }
-            let c = &c;
-            // Exclusions alone have nothing to leave things out of.
-            if c.pieces.is_empty() && !c.filtered() {
-                continue;
-            }
-            ran = true;
-            // No text fits in a window of no time.
-            if within <= 0.0 {
-                continue;
-            }
+        };
+        conjunctions.iter_mut().for_each(add_who);
+        // Exclusions alone have nothing to leave things out of.
+        let looks = |c: &Conjunction| !c.pieces.is_empty() || c.filtered();
+        if !conjunctions.iter().any(looks) && conjunctions.iter().any(|c| !c.not.is_empty()) {
+            info.error = Some("Add a word or a filter: a minus only leaves things out.".into());
+        }
+        // No text fits in a window of no time.
+        if within <= 0.0 {
+            return Ok(none(info));
+        }
+        // `c`'s matches in the sources asked for; with `taken`, its words apart.
+        let run = |c: &Conjunction, limit: usize, taken: Option<&Taken>| -> Result<Ran> {
             let (speech, chat) = match c.sources {
                 Some(s) => (s.audio, s.chat),
                 None => (filter.speech, filter.chat),
             };
-            if speech {
-                found.extend(self.search_speech(c, filter.vod_id, within, limit)?);
-            }
+            let mut ran =
+                if speech { self.search_speech(c, filter.vod_id, within, limit, taken)? } else { Ran::default() };
             if chat {
-                found.extend(self.search_chat(c, filter.vod_id, limit)?);
+                let written = self.search_chat(c, filter.vod_id, limit, taken.is_some())?;
+                ran.stopped |= written.len() > limit;
+                ran.found.extend(written);
+            }
+            Ok(ran)
+        };
+        let mut found: Vec<Found> = Vec::new();
+        let mut left_out: Vec<Taken> = Vec::new();
+        for c in &conjunctions {
+            let ran = if looks(c) { run(c, limit, None)? } else { Ran::default() };
+            found.extend(ran.found);
+            left_out.push(ran.left_out);
+        }
+        found = merge(found);
+        // The words apart, if there's room under the exact matches: each
+        // alternative with unquoted words side by side, and what a minus left
+        // out of it. (As many alternatives as above, so not too many here either.)
+        let mut apart: Vec<(Conjunction, Taken)> = Vec::new();
+        if found.len() <= limit {
+            let all = conjunctions.iter().zip(parsed.words_apart().unwrap_or_default()).zip(left_out);
+            for ((typed, mut c), left_out) in all {
+                if c.pieces.len() > typed.pieces.len() {
+                    add_who(&mut c);
+                    apart.push((c, left_out));
+                }
             }
         }
-        if !ran && conjunctions.iter().any(|c| !c.not.is_empty()) {
-            info.error = Some("Add a word or a filter: a minus only leaves things out.".into());
-        }
-        // One hit per stretch of lines, across alternatives too.
-        let mut merged: Vec<Found> = Vec::new();
-        let mut at: HashMap<(Source, i64, i64, i64), usize> = HashMap::new();
-        for f in found {
-            match at.get(&f.key()) {
-                Some(&i) => {
-                    let m = &mut merged[i];
-                    m.time = m.time.min(f.time);
-                    m.end = m.end.max(f.end);
-                    m.marked.extend(f.marked);
-                }
-                None => {
-                    at.insert(f.key(), merged.len());
-                    merged.push(f);
-                }
+        let more = exact && !apart.is_empty();
+        let mut stopped = false;
+        if !exact && !apart.is_empty() {
+            let words = words_of(&found);
+            for (c, mut taken) in apart {
+                taken.extend(&words);
+                let ran = run(&c, limit.max(MOST_APART), Some(&taken))?;
+                found.extend(ran.found);
+                stopped |= ran.stopped;
             }
+            found = merge(found);
         }
-        // Library position, newest VOD first, then time.
-        merged
-            .sort_by(|a, b| a.position.cmp(&b.position).then(b.vod_id.cmp(&a.vod_id)).then(a.time.total_cmp(&b.time)));
-        let truncated = merged.len() > limit;
-        let hits = merged.into_iter().take(limit).map(Found::into_hit).collect();
-        Ok(SearchResults { hits, truncated, query: info })
+        // The best fit, then library position, newest VOD first, then time.
+        found.sort_by(|a, b| {
+            (a.fit, a.position).cmp(&(b.fit, b.position)).then(b.vod_id.cmp(&a.vod_id)).then(a.time.total_cmp(&b.time))
+        });
+        let truncated = found.len() > limit;
+        let hits = found.into_iter().take(limit).map(Found::into_hit).collect();
+        Ok(SearchResults { hits, truncated, more, stopped, query: info })
     }
 
     /// Names `from:` could mean, starting with `prefix` in any case: the
@@ -273,16 +368,24 @@ impl Db {
 
     /// What was said that matches `c`. With `from:`, only the VODs of the
     /// channels named: all their speech is the streamer's (there's no telling
-    /// voices apart yet).
-    fn search_speech(&self, c: &Conjunction, vod_id: Option<i64>, within: f64, limit: usize) -> Result<Vec<Found>> {
+    /// voices apart yet). With `taken`, `c` has its words apart, and none of
+    /// those is in a match (`Stream::apart`).
+    fn search_speech(
+        &self,
+        c: &Conjunction,
+        vod_id: Option<i64>,
+        within: f64,
+        limit: usize,
+        taken: Option<&Taken>,
+    ) -> Result<Ran> {
         let vods = self.library_vods(vod_id, &c.from)?;
         if vods.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Ran::default());
         }
         if c.pieces.is_empty() {
-            return self.list_speech(c, &vods, within, limit);
+            return Ok(Ran::new(self.list_speech(c, &vods, within, limit)?, Taken::new(), limit));
         }
-        let Some(anchor) = self.anchor(&c.pieces)? else { return Ok(Vec::new()) };
+        let Some(anchor) = self.anchor(&c.pieces)? else { return Ok(Ran::default()) };
         let positions: HashMap<i64, i64> = vods.iter().copied().collect();
         let (lo, hi) = self.id_range("segments", vod_id)?;
         let phrase = common_phrase(&c.pieces, &anchor);
@@ -359,10 +462,13 @@ impl Db {
         };
         let (after, before) = (c.after.unwrap_or(EARLIEST), c.before.unwrap_or(LATEST));
         let mut out: Vec<Found> = Vec::new();
-        // The VOD under way: its lines read so far, matches not yet kept, and
-        // the words of those kept (a match sharing one isn't reported again).
+        let mut left_out = Taken::new();
+        // The VOD under way: its lines read so far, matches not yet kept (and
+        // how many of them a minus doesn't leave out), and the words of those
+        // kept (a match sharing one isn't reported again).
         let mut stream: Option<Stream> = None;
         let mut pending: Vec<Candidate> = Vec::new();
+        let mut waiting = 0;
         let mut kept = Kept::default();
         // Once there are more than enough, the anchors still able to change
         // which come first are read (those up to a window past), then no more.
@@ -373,6 +479,7 @@ impl Db {
             let new_vod = stream.as_ref().is_none_or(|s| s.vod_id != vod);
             if new_vod || stop_after.is_some_and(|t| start > t) {
                 keep(&mut pending, &mut kept, &mut out);
+                waiting = 0;
                 if out.len() > limit {
                     break;
                 }
@@ -392,17 +499,20 @@ impl Db {
             if !c.not.is_empty() {
                 stream.read(self, lo, hi)?;
             }
-            for candidate in stream.matches(at, &anchor, c, within, scope) {
-                if candidate.start >= after && candidate.start < before {
+            for candidate in stream.matches(at, &anchor, c, within, scope, taken) {
+                if candidate.left_out && taken.is_none() {
+                    left_out.extend(candidate.words);
+                } else if candidate.start >= after && candidate.start < before {
+                    waiting += usize::from(!candidate.left_out);
                     pending.push(candidate);
                 }
             }
-            if stop_after.is_none() && out.len() + pending.len() > limit {
+            if stop_after.is_none() && out.len() + waiting > limit {
                 stop_after = Some(end + within);
             }
         }
         keep(&mut pending, &mut kept, &mut out);
-        Ok(out)
+        Ok(Ran::new(out, left_out, limit))
     }
 
     /// Which of `vods` have an imported transcript.
@@ -498,6 +608,7 @@ impl Db {
                     end,
                     lines: vec![(id, words)],
                     marked: HashSet::new(),
+                    fit: Fit::Exact,
                     author: None,
                     color: None,
                 });
@@ -562,8 +673,9 @@ impl Db {
     }
 
     /// What chat wrote that matches `c`: every piece in one message, none
-    /// of the exclusions; `from:` by the message's author, in any case.
-    fn search_chat(&self, c: &Conjunction, vod_id: Option<i64>, limit: usize) -> Result<Vec<Found>> {
+    /// of the exclusions; `from:` by the message's author, in any case. With
+    /// `apart`, `c` has its words apart (`Message::found`).
+    fn search_chat(&self, c: &Conjunction, vod_id: Option<i64>, limit: usize, apart: bool) -> Result<Vec<Found>> {
         if c.pieces.is_empty() && c.from.is_empty() {
             return self.list_chat(c, vod_id, limit);
         }
@@ -590,9 +702,9 @@ impl Db {
             args.extend(c.from.iter().map(|n| n as &dyn ToSql));
         }
         sql += " ORDER BY v.position, v.vod_id DESC, c.time, c.id";
-        // Exclusions are checked here, so only without them does SQLite know
-        // how many rows are enough.
-        if c.not.is_empty() {
+        // Exclusions are checked here, and that words apart are each a word of
+        // its own, so only without them does SQLite know how many rows are enough.
+        if c.not.is_empty() && !apart {
             sql += &format!(" LIMIT {}", limit + 1);
         }
         let mut stmt = self.conn.prepare(&sql)?;
@@ -600,7 +712,7 @@ impl Db {
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             let message = Message::read(r, r.get(1)?, r.get(6)?)?;
-            out.extend(message.found(c));
+            out.extend(message.found(c, apart));
             if out.len() > limit {
                 break;
             }
@@ -621,7 +733,7 @@ impl Db {
         for (vod, position) in self.library_vods(vod_id, &[])? {
             let mut rows = stmt.query(params![vod, after, before])?;
             while let Some(r) = rows.next()? {
-                out.extend(Message::read(r, vod, position)?.found(c));
+                out.extend(Message::read(r, vod, position)?.found(c, false));
                 if out.len() > limit {
                     return Ok(out);
                 }
@@ -656,35 +768,75 @@ impl Message {
         })
     }
 
-    /// The hit, if it has every piece of `c` and none of its exclusions.
-    fn found(self, c: &Conjunction) -> Option<Found> {
+    /// The hit, if it has every piece of `c` and none of its exclusions. With
+    /// `apart`, `c` has its words apart, and each is a word of its own.
+    fn found(self, c: &Conjunction, apart: bool) -> Option<Found> {
         // Chat has no word timings; every word is at the message's time.
         let time = self.time;
         let words: Vec<Word> =
             self.text.split_whitespace().map(|w| Word { text: w.to_string(), start: time, end: time }).collect();
-        let mut marked = HashSet::new();
-        for p in &c.pieces {
-            let ranges = find_phrase(&words, &p.terms, p.prefix);
-            if ranges.is_empty() {
-                return None;
-            }
-            marked.extend(ranges.iter().flat_map(|&(a, b)| (a..=b).map(|w| (0, w))));
-        }
-        if c.not.iter().any(|p| !find_phrase(&words, &p.terms, false).is_empty()) {
+        let found: Vec<Vec<(usize, usize)>> =
+            c.pieces.iter().map(|p| find_phrase(&words, &p.terms, p.prefix)).collect();
+        if found.iter().any(Vec::is_empty) || c.not.iter().any(|p| !find_phrase(&words, &p.terms, false).is_empty()) {
             return None;
         }
+        let fit = if apart { apart_in(&found, &c.pieces)? } else { Fit::Exact };
+        let marked = found.iter().flatten().flat_map(|&(a, b)| (a..=b).map(|w| (0, w))).collect();
         Some(Found {
             position: self.position,
             vod_id: self.vod_id,
             source: Source::Chat,
             time,
             end: time,
-            lines: vec![(self.id, words)],
+            lines: vec![(self.id, Rc::new(words))],
             marked,
+            fit,
             author: Some(self.author),
             color: self.color,
         })
     }
+}
+
+/// How a message has pieces that are words apart, each with words of its own
+/// there (`found`, each piece's as `find_phrase` gives them); None if it hasn't.
+fn apart_in(found: &[Vec<(usize, usize)>], pieces: &[Piece]) -> Option<Fit> {
+    let turns: Vec<bool> = pieces.iter().map(|p| p.follows).collect();
+    if each_has_one(found, &turns) {
+        return Some(Fit::InOrder);
+    }
+    each_has_one(found, &vec![false; pieces.len()]).then_some(Fit::AnyOrder)
+}
+
+/// Whether each piece can have words of its own in a message ("go go" is two
+/// of them), those `turns` says after the piece's before them.
+fn each_has_one(found: &[Vec<(usize, usize)>], turns: &[bool]) -> bool {
+    fn fits(
+        found: &[Vec<(usize, usize)>],
+        turns: &[bool],
+        chosen: &mut Vec<(usize, usize)>,
+        tries: &mut usize,
+    ) -> bool {
+        let j = chosen.len();
+        if j == found.len() {
+            return true;
+        }
+        let from = if turns[j] { chosen[j - 1].1 + 1 } else { 0 };
+        found[j].iter().any(|&(a, b)| {
+            if a < from || *tries == 0 {
+                return false;
+            }
+            *tries -= 1;
+            if chosen.iter().any(|&(c, d)| a <= d && c <= b) {
+                return false;
+            }
+            chosen.push((a, b));
+            let all = fits(found, turns, chosen, tries);
+            chosen.pop();
+            all
+        })
+    }
+    let mut tries = MOST_TRIES;
+    fits(found, turns, &mut Vec::new(), &mut tries)
 }
 
 /// `?first, ?first+1, …`: `count` numbered parameters for an IN list.
@@ -756,33 +908,59 @@ struct Kept {
     hits: HashMap<(i64, i64), usize>,
 }
 
-/// Kept from `pending`: the tightest first (then the earliest), each match
-/// none of whose words is in one kept already. So where a word repeats
-/// near a phrase, the set with the nearer one is the match. A match showing
-/// the same lines as one kept is marked in it, so `out` counts hits as
-/// they're shown (a line saying the word twice is one).
+/// Kept from `pending`: the best fit first, then the tightest (then the
+/// earliest), each match none of whose words is in one kept already, or left
+/// out for a minus. So where a word repeats near a phrase, the set with the
+/// nearer one is the match. A match showing the same lines as one kept is
+/// marked in it, so `out` counts hits as they're shown (a line saying the word
+/// twice is one).
 fn keep(pending: &mut Vec<Candidate>, kept: &mut Kept, out: &mut Vec<Found>) {
     let span = |c: &Candidate| c.found.end - c.found.time;
-    pending.sort_by(|a, b| span(a).total_cmp(&span(b)).then(a.found.time.total_cmp(&b.found.time)));
+    pending.sort_by(|a, b| {
+        a.found.fit.cmp(&b.found.fit).then(span(a).total_cmp(&span(b))).then(a.found.time.total_cmp(&b.found.time))
+    });
     for c in pending.drain(..) {
         if c.words.iter().any(|w| kept.words.contains(w)) {
             continue;
         }
         kept.words.extend(c.words);
+        if c.left_out {
+            continue;
+        }
         let (_, _, first, last) = c.found.key();
         match kept.hits.get(&(first, last)) {
-            Some(&i) => {
-                let hit = &mut out[i];
-                hit.time = hit.time.min(c.found.time);
-                hit.end = hit.end.max(c.found.end);
-                hit.marked.extend(c.found.marked);
-            }
+            Some(&i) => out[i].join(c.found),
             None => {
                 kept.hits.insert((first, last), out.len());
                 out.push(c.found);
             }
         }
     }
+}
+
+/// One hit for each stretch of lines in `found`, in the order they came.
+fn merge(found: Vec<Found>) -> Vec<Found> {
+    let mut merged: Vec<Found> = Vec::new();
+    let mut at: HashMap<(Source, i64, i64, i64), usize> = HashMap::new();
+    for f in found {
+        match at.get(&f.key()) {
+            Some(&i) => merged[i].join(f),
+            None => {
+                at.insert(f.key(), merged.len());
+                merged.push(f);
+            }
+        }
+    }
+    merged
+}
+
+/// Words said, as (line id, word index).
+type Taken = HashSet<(i64, usize)>;
+
+/// The words the matches in what was said have.
+fn words_of(found: &[Found]) -> Taken {
+    let spoken = found.iter().filter(|f| f.source == Source::Speech);
+    spoken.flat_map(|f| f.marked.iter().map(move |&(l, w)| (f.lines[l].0, w))).collect()
 }
 
 struct Anchor {
@@ -821,12 +999,42 @@ struct Timed {
     range: Range<usize>,
 }
 
+/// What a match's pieces can be, for the tightest set of them.
+struct Pieces<'a> {
+    /// Each one's occurrences.
+    found: &'a [Vec<Range<usize>>],
+    /// Whether it has to come after the one before it.
+    turns: &'a [bool],
+    /// The first of those it can change places with, or itself: the ones with
+    /// the same occurrences ("go go"), where none have to come in turn.
+    same: Vec<usize>,
+}
+
+/// What a piece can take in a match: its occurrences, the soonest-ending
+/// first. `alike`: a piece before it with the same ones, which takes one
+/// before its. `in_turn`: it comes after the piece before it.
+struct Choices {
+    timed: Vec<Timed>,
+    alike: Option<usize>,
+    in_turn: bool,
+}
+
+/// The best match through an anchor word: an occurrence per piece, as ranges
+/// of the places around it.
+struct Best {
+    fit: Fit,
+    places: Vec<Place>,
+    set: Vec<Range<usize>>,
+}
+
 /// The time a match's occurrences must lie in: from its first word's start
 /// to the window's end.
 #[derive(Clone, Copy)]
 struct Window {
     start: f64,
     end: f64,
+    /// Lines overlap in it: their words aren't in one order by time and by text.
+    mixed: bool,
 }
 
 /// A match in what was said, and its words as (line id, word index).
@@ -834,6 +1042,8 @@ struct Candidate {
     start: f64,
     words: Vec<(i64, usize)>,
     found: Found,
+    /// A minus is near it: not shown, nor its words in a looser match.
+    left_out: bool,
 }
 
 /// A line of a VOD's transcript, its words folded as the index folds them.
@@ -849,7 +1059,7 @@ struct Line {
     /// Until read: its text, and its words' JSON if it came with it (else
     /// it's fetched when the line is read).
     saved: Option<(String, Option<String>)>,
-    words: Vec<Word>,
+    words: Rc<Vec<Word>>,
     /// (term, the word it's from).
     terms: Vec<(String, usize)>,
 }
@@ -857,7 +1067,7 @@ struct Line {
 impl Line {
     fn new(id: i64, start: f64, end: f64, text: String, words: Option<String>) -> Line {
         let has_terms = has_terms(&text);
-        Line { id, start, end, has_terms, saved: Some((text, words)), words: Vec::new(), terms: Vec::new() }
+        Line { id, start, end, has_terms, saved: Some((text, words)), words: Rc::default(), terms: Vec::new() }
     }
 
     fn read(&mut self, db: &Db) -> Result<()> {
@@ -870,18 +1080,19 @@ impl Line {
                 .query_row([self.id], |r| r.get(0))?,
         };
         let (start, end) = (self.start, self.end);
-        self.words = serde_json::from_str(&words)?;
-        if self.words.is_empty() {
+        let mut words: Vec<Word> = serde_json::from_str(&words)?;
+        if words.is_empty() {
             // A line saved without its word timings: its words at its own times.
-            self.words = text.split_whitespace().map(|w| Word { text: w.to_string(), start, end }).collect();
-        } else if !says(&text, &self.words) {
+            words = text.split_whitespace().map(|w| Word { text: w.to_string(), start, end }).collect();
+        } else if !says(&text, &words) {
             // An import can correct a line's text and not its words. The index
             // has the text, and the transcript shows it: so it's found by it.
-            self.words = retimed(&text, &self.words);
+            words = retimed(&text, &words);
         }
-        for (i, w) in self.words.iter().enumerate() {
+        for (i, w) in words.iter().enumerate() {
             fold(&w.text, |t| self.terms.push((t, i)));
         }
+        self.words = Rc::new(words);
         Ok(())
     }
 
@@ -1206,41 +1417,129 @@ impl Stream {
         minus.lines.end = lines.end;
     }
 
-    /// The tightest match through each of the anchor words of line `l` (by
-    /// index): every piece once, the span within the window, nothing excluded
-    /// near it.
-    fn matches(&self, l: usize, anchor: &Anchor, c: &Conjunction, within: f64, scope: Range<usize>) -> Vec<Candidate> {
+    /// The best match through each of the anchor words of line `l` (by
+    /// index): every piece once, the span within the window; `left_out` if
+    /// something excluded is near it. With `taken`, `c` has its words apart.
+    fn matches(
+        &self,
+        l: usize,
+        anchor: &Anchor,
+        c: &Conjunction,
+        within: f64,
+        scope: Range<usize>,
+        taken: Option<&Taken>,
+    ) -> Vec<Candidate> {
         let mut out = Vec::new();
         for (t, (term, _)) in self.lines[l].terms.iter().enumerate() {
             let is_anchor = if anchor.prefix { term.starts_with(&anchor.term) } else { *term == anchor.term };
             if !is_anchor {
                 continue;
             }
-            let word = self.word((l, t));
-            // Any match through this word lies in a window's size either side of it.
-            let places = self.places(word.end - within, word.start + within, &scope);
-            let Some(at) = places.iter().position(|&p| p == (l, t)) else { continue };
-            let found: Vec<Vec<Range<usize>>> = c.pieces.iter().map(|p| self.occurrences(&places, p)).collect();
-            let mut best: Option<(f64, Vec<Range<usize>>)> = None;
-            // Each piece's occurrence through the anchor word, with the others around it.
-            for (k, occurrences) in found.iter().enumerate() {
-                for fixed in occurrences.iter().filter(|r| r.contains(&at)) {
-                    if let Some(set) = self.tightest(&places, &found, k, fixed, within)
-                        && best.as_ref().is_none_or(|(span, _)| set.0 < *span)
-                    {
-                        best = Some(set);
-                    }
-                }
-            }
-            let Some((_, set)) = best else { continue };
-            let start = set.iter().map(|r| self.span(&places, r).0).fold(f64::INFINITY, f64::min);
-            let end = set.iter().map(|r| self.span(&places, r).1).fold(f64::NEG_INFINITY, f64::max);
-            if !c.not.is_empty() && self.excluded(&c.not, start, end, within) {
-                continue;
-            }
-            out.push(self.candidate(&places, &set, start, end));
+            let best = match taken {
+                None => self.whole((l, t), c, within, &scope),
+                Some(taken) => self.apart((l, t), c, within, &scope, taken),
+            };
+            let Some(best) = best else { continue };
+            let (start, end) = self.extent(&best.places, &best.set);
+            let left_out = !c.not.is_empty() && self.excluded(&c.not, start, end, within);
+            out.push(self.candidate(&best, start, end, left_out));
         }
         out
+    }
+
+    /// The places a match through `at` can have, a window's size either side
+    /// of it, and which of them it is.
+    fn around(&self, at: Place, within: f64, scope: &Range<usize>) -> Option<(Vec<Place>, usize)> {
+        let word = self.word(at);
+        let places = self.places(word.end - within, word.start + within, scope);
+        let at = places.iter().position(|&p| p == at)?;
+        Some((places, at))
+    }
+
+    /// The tightest match through `at` of `c`'s pieces as they are.
+    fn whole(&self, at: Place, c: &Conjunction, within: f64, scope: &Range<usize>) -> Option<Best> {
+        let (places, at) = self.around(at, within, scope)?;
+        let found: Vec<Vec<Range<usize>>> = c.pieces.iter().map(|p| self.occurrences(&places, p)).collect();
+        let (_, set) = self.through(&places, &found, &vec![false; found.len()], at, within)?;
+        Some(Best { fit: Fit::Exact, places, set })
+    }
+
+    /// The best match through `at` of `c`, whose unquoted words are pieces of
+    /// their own, in none of the words `taken`: near each other
+    /// (`DEFAULT_WITHIN`), the tightest in the order typed, else the tightest
+    /// in any; else the tightest in the rest of a wider window. That one is
+    /// looked through a part at a time, as common words are mostly near: a
+    /// set that spans no more than the part looked in is the tightest in all
+    /// of it.
+    fn apart(&self, at: Place, c: &Conjunction, within: f64, scope: &Range<usize>, taken: &Taken) -> Option<Best> {
+        let free = |&(l, t): &Place| !taken.contains(&(self.lines[l].id, self.lines[l].terms[t].1));
+        if !free(&at) {
+            return None;
+        }
+        let in_turn: Vec<bool> = c.pieces.iter().map(|p| p.follows).collect();
+        let any = vec![false; in_turn.len()];
+        let mut size = within.min(DEFAULT_WITHIN);
+        loop {
+            let (places, at) = self.around(at, size, scope)?;
+            let mut found: Vec<Vec<Range<usize>>> = c.pieces.iter().map(|p| self.occurrences(&places, p)).collect();
+            for occurrences in &mut found {
+                occurrences.retain(|r| places[r.clone()].iter().all(free));
+            }
+            if found.iter().all(|occurrences| !occurrences.is_empty()) {
+                let tightest = |turns: &[bool]| {
+                    let (span, set) = self.through(&places, &found, turns, at, size)?;
+                    (span <= size + HAIR).then_some(set)
+                };
+                let best = if size > DEFAULT_WITHIN {
+                    tightest(&any).map(|set| (Fit::Far, set))
+                } else if let Some(set) = tightest(&in_turn) {
+                    Some((Fit::InOrder, set))
+                } else {
+                    tightest(&any).map(|set| (Fit::AnyOrder, set))
+                };
+                if let Some((fit, set)) = best {
+                    return Some(Best { fit, places, set });
+                }
+            }
+            if size >= within {
+                return None;
+            }
+            size = (size * 4.0).min(within);
+        }
+    }
+
+    /// From the first of a set's words' start to the last one's end.
+    fn extent(&self, places: &[Place], set: &[Range<usize>]) -> (f64, f64) {
+        set.iter()
+            .map(|r| self.span(places, r))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (start, end)| (a.min(start), b.max(end)))
+    }
+
+    /// The tightest set through the place numbered `at`, and its span: each
+    /// piece's occurrence there, with the others around it. `turns`: whether
+    /// each piece has to come after the one before it.
+    fn through(
+        &self,
+        places: &[Place],
+        found: &[Vec<Range<usize>>],
+        turns: &[bool],
+        at: usize,
+        within: f64,
+    ) -> Option<(f64, Vec<Range<usize>>)> {
+        let in_turn = turns.contains(&true);
+        let same = |j: usize| if in_turn { None } else { found[..j].iter().position(|f| *f == found[j]) };
+        let pieces = Pieces { found, turns, same: (0..found.len()).map(|j| same(j).unwrap_or(j)).collect() };
+        let mut best: Option<(f64, Vec<Range<usize>>)> = None;
+        for (k, occurrences) in found.iter().enumerate().filter(|&(k, _)| pieces.same[k] == k) {
+            for fixed in occurrences.iter().filter(|r| r.contains(&at)) {
+                if let Some(set) = self.tightest(places, &pieces, k, fixed, within)
+                    && best.as_ref().is_none_or(|(span, _)| set.0 < *span)
+                {
+                    best = Some(set);
+                }
+            }
+        }
+        best
     }
 
     /// The occurrences, one per piece, with piece `k`'s `fixed`, spanning the
@@ -1252,34 +1551,49 @@ impl Stream {
     fn tightest(
         &self,
         places: &[Place],
-        found: &[Vec<Range<usize>>],
+        pieces: &Pieces,
         k: usize,
         fixed: &Range<usize>,
         within: f64,
     ) -> Option<(f64, Vec<Range<usize>>)> {
+        let Pieces { found, turns, same } = pieces;
         // Times are seconds as floats: a hair over the window is in it.
-        let within = within + 1e-9;
+        let within = within + HAIR;
         let (fixed_start, fixed_end) = self.span(places, fixed);
+        let mixed = places.windows(2).any(|two| {
+            let (a, b) = (self.word(two[0]), self.word(two[1]));
+            b.start < a.start || b.end < a.end
+        });
+        // (One that comes after another isn't the first, unless lines overlap.)
         let mut firsts: Vec<f64> = found
             .iter()
-            .flatten()
+            .enumerate()
+            .filter(|&(j, _)| same[j] == j && (mixed || !turns[j]))
+            .flat_map(|(_, occurrences)| occurrences)
             .map(|r| self.span(places, r).0)
             .filter(|&s| s < fixed_start && s >= fixed_end - within)
             .collect();
         firsts.push(fixed_start);
-        // Each piece's occurrences with their times, soonest-ending first.
-        let by_end: Vec<Vec<Timed>> = found
+        // Whether piece `j` has to come somewhere before the fixed one.
+        let before = |j: usize| j < k && turns[j + 1..=k].iter().all(|&turn| turn);
+        // Each piece's occurrences that share no word with the fixed one. Of
+        // pieces with the same ones, each takes one after the last one's, in
+        // the order they're tried: any other way round is the same match.
+        let choices: Vec<Choices> = found
             .iter()
-            .map(|occurrences| {
+            .enumerate()
+            .map(|(j, occurrences)| {
                 let mut timed: Vec<Timed> = occurrences
                     .iter()
+                    .filter(|r| !self.share(places, fixed, r) && !(before(j) && r.end > fixed.start))
                     .map(|r| {
                         let (start, end) = self.span(places, r);
                         Timed { start, end, range: r.clone() }
                     })
                     .collect();
                 timed.sort_by(|a, b| a.end.total_cmp(&b.end));
-                timed
+                let alike = (0..j).rev().find(|&i| i != k && same[i] == same[j]);
+                Choices { timed, alike, in_turn: turns[j] }
             })
             .collect();
         let mut best: Option<(f64, Vec<Range<usize>>)> = None;
@@ -1288,8 +1602,8 @@ impl Stream {
             chosen[k] = Some(fixed.clone());
             let mut soonest = None;
             let mut budget = MOST_TRIES;
-            let window = Window { start: first, end: first + within };
-            self.assign(places, &by_end, &mut chosen, 0, fixed_end, window, &mut soonest, &mut budget);
+            let window = Window { start: first, end: first + within, mixed };
+            self.assign(places, &choices, &mut chosen, 0, fixed_end, window, &mut soonest, &mut budget);
             if let Some((end, set)) = soonest {
                 let span = end - first;
                 if best.as_ref().is_none_or(|(s, _)| span < *s) {
@@ -1303,31 +1617,45 @@ impl Stream {
     /// Gives pieces `j` on, those not `chosen` yet, the occurrences in `window`
     /// that end soonest with none sharing a word with another chosen; the set
     /// ending soonest (and its end) into `best`. Each piece's occurrences
-    /// (`by_end`) are tried soonest-ending first, so with no words shared the
-    /// first set found is the answer and the rest are passed over at once;
-    /// where they are shared, at most `budget` occurrences are tried in all.
+    /// are tried soonest-ending first. Whether one was passed over for an
+    /// earlier piece's (a word both have, or in turn where lines overlap): if
+    /// none was, each piece has its soonest, and no other choice before them
+    /// ends sooner, so the rest are passed over at once. Where some were, at
+    /// most `budget` occurrences are tried in all.
     #[allow(clippy::too_many_arguments)]
     fn assign(
         &self,
         places: &[Place],
-        by_end: &[Vec<Timed>],
+        choices: &[Choices],
         chosen: &mut Vec<Option<Range<usize>>>,
         j: usize,
         end: f64,
         window: Window,
         best: &mut Option<(f64, Vec<Range<usize>>)>,
         budget: &mut usize,
-    ) {
-        if j == by_end.len() {
+    ) -> bool {
+        if j == choices.len() {
             if best.as_ref().is_none_or(|(e, _)| end < *e) {
                 *best = Some((end, chosen.iter().map(|c| c.clone().expect("every piece chosen")).collect()));
             }
-            return;
+            return false;
         }
         if chosen[j].is_some() {
-            return self.assign(places, by_end, chosen, j + 1, end, window, best, budget);
+            return self.assign(places, choices, chosen, j + 1, end, window, best, budget);
         }
-        for t in by_end[j].iter().filter(|t| t.start >= window.start) {
+        let Choices { timed, alike, in_turn } = &choices[j];
+        // The last one taken of the same occurrences, as they're sorted.
+        let last = alike.and_then(|i| chosen[i].as_ref()).map(|r| (self.span(places, r).1, r.start));
+        let from = if *in_turn { chosen[j - 1].as_ref().map_or(0, |r| r.end) } else { 0 };
+        let mut passed_over = false;
+        for t in timed {
+            if t.start < window.start || last.is_some_and(|last| (t.end, t.range.start) <= last) {
+                continue;
+            }
+            if t.range.start < from {
+                passed_over |= window.mixed;
+                continue;
+            }
             let e = end.max(t.end);
             // Sorted by their ends: none after this one ends any sooner, nor fits.
             if t.end > window.end || best.as_ref().is_some_and(|(b, _)| e >= *b) || *budget == 0 {
@@ -1335,12 +1663,18 @@ impl Stream {
             }
             *budget -= 1;
             if chosen.iter().flatten().any(|c| self.share(places, c, &t.range)) {
+                passed_over = true;
                 continue;
             }
             chosen[j] = Some(t.range.clone());
-            self.assign(places, by_end, chosen, j + 1, e, window, best, budget);
+            let below = self.assign(places, choices, chosen, j + 1, e, window, best, budget);
             chosen[j] = None;
+            if !below {
+                break;
+            }
+            passed_over = true;
         }
+        passed_over
     }
 
     /// Whether occurrences `a` and `b` have a word in common.
@@ -1352,10 +1686,10 @@ impl Stream {
         a.clone().any(|i| b.clone().any(|j| word(i) == word(j)))
     }
 
-    /// The hit for a set of occurrences: the lines from its first word's to
-    /// its last's, each piece's words marked.
-    fn candidate(&self, places: &[Place], set: &[Range<usize>], start: f64, end: f64) -> Candidate {
-        let matched: Vec<Place> = set.iter().flat_map(|r| places[r.clone()].iter().copied()).collect();
+    /// The match a set of occurrences makes: the lines from its first word's
+    /// to its last's, each piece's words marked.
+    fn candidate(&self, best: &Best, start: f64, end: f64, left_out: bool) -> Candidate {
+        let matched: Vec<Place> = best.set.iter().flat_map(|r| best.places[r.clone()].iter().copied()).collect();
         let first = matched.iter().map(|p| p.0).min().expect("pieces have words");
         let last = matched.iter().map(|p| p.0).max().expect("pieces have words");
         let words: Vec<(i64, usize)> =
@@ -1370,11 +1704,31 @@ impl Stream {
             end,
             lines,
             marked,
+            fit: best.fit,
             author: None,
             color: None,
         };
-        Candidate { start, words, found }
+        Candidate { start, words, found, left_out }
     }
+}
+
+/// `words`, those numbered `marked` the match's, with each long stretch between
+/// two of them cut to its ends (`MOST_BETWEEN`), and where the marked are then.
+fn shortened(words: &[&Word], marked: &[usize]) -> (Vec<Word>, Vec<usize>) {
+    let mut out: Vec<Word> = Vec::new();
+    let mut marks = Vec::new();
+    // The first word not in `out` yet.
+    let mut from = 0;
+    for (i, &m) in marked.iter().enumerate() {
+        if i > 0 && m - marked[i - 1] - 1 > MOST_BETWEEN {
+            out.extend(words[from..=marked[i - 1] + ENDS_SHOWN].iter().copied().cloned());
+            out.push(Word { text: "…".into(), start: 0.0, end: 0.0 });
+            from = m - ENDS_SHOWN;
+        }
+        marks.push(out.len() + m - from);
+    }
+    out.extend(words[from..].iter().copied().cloned());
+    (out, marks)
 }
 
 /// Renders words as text runs, marking the matched ranges.

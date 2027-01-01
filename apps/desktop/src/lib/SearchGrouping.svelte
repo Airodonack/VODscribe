@@ -25,7 +25,7 @@
   <div class="grouping" role="status" aria-label="How the search reads">
     {#each chips as chip, i (i)}
       {#if chip.kind === "phrase"}
-        <span class="chip" title={chip.strict ? "These whole words" : "These words, in order"}
+        <span class="chip" title={chip.strict ? "These whole words" : "These words, near each other"}
           >{chip.strict ? `“${chip.text}”` : chip.text}</span
         >
       {:else if chip.kind === "not"}

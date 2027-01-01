@@ -8,7 +8,7 @@ use crate::testkit::api_ts::answers;
 use crate::vods::{Line, SearchResponse};
 use serde_json::{Value, json};
 use vodscribe_core::chat::{ChatMessage, ChatPart, Kind};
-use vodscribe_core::db::{SearchHit, Source, TextPart};
+use vodscribe_core::db::{Fit, SearchHit, Source, TextPart};
 use vodscribe_core::query::{Key, Node, QueryInfo, Sources};
 use vodscribe_core::testkit::Reply;
 
@@ -241,9 +241,29 @@ fn a_line_is_answered_as_the_page_declares_it() {
     answers("transcript", &[line(Some("Ada".into())), line(None)]);
 }
 
+/// A search answers its matches as typed alone, if the page asks for those,
+/// and says there's more to look for; asked for all, it answers them first
+/// (vods.rs `search`: "`exact`: only the matches as typed, for the page to show
+/// while it asks for the rest (`more`)").
+#[test]
+fn a_search_answers_its_matches_as_typed_alone_if_asked() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    app.says(vod.id, 10.0, "The Eagle has landed");
+    app.says(vod.id, 30.0, "Eagle landed");
+    let found = |exact: Option<bool>| {
+        let asked = json!({ "query": "eagle landed", "filter": {}, "typed": true, "exact": exact });
+        let r = app.invoke("search", asked).unwrap();
+        let fits: Vec<Value> = r["hits"].as_array().unwrap().iter().map(|h| h["fit"].clone()).collect();
+        (fits, r["more"].clone())
+    };
+    assert_eq!(found(Some(true)), (vec![json!("exact")], json!(true)));
+    assert_eq!(found(None), (vec![json!("exact"), json!("in_order")], json!(false)));
+}
+
 /// What a search answers is of the type the page reads it as (src/lib/api.ts
-/// `SearchResponse`): a hit in what was said and one in chat, and the query
-/// with every kind of `QueryNode` and filter, or empty.
+/// `SearchResponse`): a hit in what was said and one in chat, of every way to
+/// fit, and the query with every kind of `QueryNode` and filter, or empty.
 #[test]
 fn a_search_is_answered_as_the_page_declares_it() {
     let said = SearchHit {
@@ -254,11 +274,13 @@ fn a_search_is_answered_as_the_page_declares_it() {
         end: 11.0,
         lines: 1,
         parts: vec![TextPart { text: "hello".into(), hit: true }],
+        fit: Fit::Exact,
         author: None,
         color: None,
     };
     let written =
         SearchHit { source: Source::Chat, author: Some("ada".into()), color: Some("#ff0000".into()), ..said.clone() };
+    let apart = [Fit::InOrder, Fit::AnyOrder, Fit::Far].map(|fit| SearchHit { fit, ..said.clone() });
     let filters = [Key::From, Key::In, Key::Within, Key::After, Key::Before];
     let mut items = filters.map(|key| Node::Filter { key, value: "1".into() }).to_vec();
     items.push(Node::Phrase { text: "hello".into(), strict: true, prefix: false });
@@ -273,6 +295,8 @@ fn a_search_is_answered_as_the_page_declares_it() {
         before: Some(2.0),
         error: Some("A quote isn't closed.".into()),
     };
-    answers("search", &SearchResponse { hits: vec![said, written], truncated: true, query: set });
-    answers("search", &SearchResponse { hits: Vec::new(), truncated: false, query: QueryInfo::default() });
+    let hits = [said, written].into_iter().chain(apart).collect();
+    answers("search", &SearchResponse { hits, truncated: true, more: false, stopped: true, query: set });
+    let none = QueryInfo::default();
+    answers("search", &SearchResponse { hits: Vec::new(), truncated: false, more: true, stopped: false, query: none });
 }

@@ -24,6 +24,7 @@ import {
   type Piece,
   type Query,
   type QueryInfo,
+  wordsApart,
 } from "./query.ts";
 
 export { lastIsPrefix, terms };
@@ -74,15 +75,29 @@ export function highlight(words: { text: string }[], ranges: [number, number][])
 // contiguous in the stream, the first matched word's start to the last one's
 // end within the window. Candidates are found through the pieces' rarest
 // word, as the app does, so the same matches come out. A chat message is a
-// unit of its own: all the pieces in one message, no window. What the app
-// does only to be fast (the index's shortcuts, stopping early) isn't here:
-// the demo's library is two VODs.
+// unit of its own: all the pieces in one message, no window. Unquoted words
+// are looked for as typed first, then apart from one another (`Fit`), in the
+// words no match had, nor one a minus left out. What the app does only to be
+// fast (the index's shortcuts, stopping early) isn't here: the demo's library
+// is two VODs.
 
 /** How many names `from:` suggests at most. */
 const MOST_SUGGESTIONS = 8;
 
 /** How many occurrences `tightest` tries at most for one first word. */
 const MOST_TRIES = 10_000;
+
+/** How many matches with their words apart are ranked at most: the
+ *  library's first, where there are more. */
+const MOST_APART = 2_000;
+
+/** More words in a row than this that aren't the match's, inside a match
+ *  over several lines, are shown as their first and last `ENDS_SHOWN`. */
+const MOST_BETWEEN = 40;
+const ENDS_SHOWN = 12;
+
+/** Times are seconds as floats: a hair over the window is in it. */
+const HAIR = 1e-9;
 
 export interface SpeechWord {
   text: string;
@@ -92,6 +107,7 @@ export interface SpeechWord {
 }
 
 export interface SpeechLine {
+  /** Unique in the library, as in the app's. */
   id: number;
   start: number;
   end: number;
@@ -121,6 +137,12 @@ export interface Filter {
   from?: string | null;
 }
 
+/** How a match has the query's words, the best first (desktop api.ts
+ *  `Fit`): as typed; unquoted words apart, in the order typed; in any order;
+ *  or further apart than `DEFAULT_WITHIN`. */
+const FITS = ["exact", "in_order", "any_order", "far"] as const;
+export type Fit = (typeof FITS)[number];
+
 export interface Hit {
   vod_id: number;
   source: "speech" | "chat";
@@ -129,6 +151,7 @@ export interface Hit {
   end: number;
   lines: number;
   parts: Part[];
+  fit: Fit;
   author: string | null;
   color: string | null;
 }
@@ -136,6 +159,10 @@ export interface Hit {
 export interface Results {
   hits: Hit[];
   truncated: boolean;
+  /** Only the matches as typed: the words apart are still to look for. */
+  more: boolean;
+  /** Words apart were looked for till there were enough, not everywhere. */
+  stopped: boolean;
   query: QueryInfo;
 }
 
@@ -155,21 +182,57 @@ interface Found {
   lines: { id: number; words: { text: string }[] }[];
   /** `line:word`, the line counted from the hit's first. */
   marked: Set<string>;
+  fit: Fit;
   author: string | null;
   color: string | null;
 }
 
 const foundKey = (f: Found) => `${f.source} ${f.vodId} ${f.lines[0].id} ${f.lines[f.lines.length - 1].id}`;
 
+const better = (a: Fit, b: Fit) => FITS.indexOf(a) - FITS.indexOf(b);
+
+/** `f`, which shows the same lines as `into`, made one with it: the better
+ *  fit's words are the ones marked, both's if they fit alike. */
+function join(into: Found, f: Found) {
+  const by = better(f.fit, into.fit);
+  if (by > 0) return;
+  if (by < 0) Object.assign(into, f);
+  else {
+    into.time = Math.min(into.time, f.time);
+    into.end = Math.max(into.end, f.end);
+    f.marked.forEach((m) => into.marked.add(m));
+  }
+}
+
+/** `words`, those numbered `marked` the match's, with each long stretch
+ *  between two of them cut to its ends (`MOST_BETWEEN`), and where the
+ *  marked ones are then. */
+function shortened(words: { text: string }[], marked: number[]): [{ text: string }[], number[]] {
+  const out: { text: string }[] = [];
+  const marks: number[] = [];
+  // The first word not in `out` yet.
+  let from = 0;
+  marked.forEach((m, i) => {
+    if (i > 0 && m - marked[i - 1] - 1 > MOST_BETWEEN) {
+      out.push(...words.slice(from, marked[i - 1] + ENDS_SHOWN + 1), { text: "…" });
+      from = m - ENDS_SHOWN;
+    }
+    marks.push(out.length + m - from);
+  });
+  out.push(...words.slice(from));
+  return [out, marks];
+}
+
 function intoHit(f: Found): Hit {
-  const words: { text: string }[] = [];
-  const ranges: [number, number][] = [];
+  let words: { text: string }[] = [];
+  let marked: number[] = [];
   f.lines.forEach((line, l) =>
     line.words.forEach((w, i) => {
-      if (f.marked.has(`${l}:${i}`)) ranges.push([words.length, words.length]);
+      if (f.marked.has(`${l}:${i}`)) marked.push(words.length);
       words.push(w);
     }),
   );
+  if (f.lines.length > 1) [words, marked] = shortened(words, marked);
   return {
     vod_id: f.vodId,
     source: f.source,
@@ -177,7 +240,11 @@ function intoHit(f: Found): Hit {
     time: f.time,
     end: f.end,
     lines: f.lines.length,
-    parts: highlight(words, ranges),
+    parts: highlight(
+      words,
+      marked.map((m) => [m, m]),
+    ),
+    fit: f.fit,
     author: f.author,
     color: f.color,
   };
@@ -186,11 +253,38 @@ function intoHit(f: Found): Hit {
 /** An occurrence of a piece: indices [from, to) into a window's places. */
 type Range = [number, number];
 
+const sameRanges = (a: Range[], b: Range[]) =>
+  a.length === b.length && a.every((r, i) => r[0] === b[i][0] && r[1] === b[i][1]);
+
+/** One occurrence per piece, and the time they span. */
+interface Match {
+  span: number;
+  set: Range[];
+}
+
+/** The best match through a place, in the places around it. */
+interface Best {
+  fit: Fit;
+  places: number[];
+  set: Range[];
+}
+
 /** A match in what was said, and its words as `line:word`. */
 interface Candidate {
   start: number;
   words: string[];
   found: Found;
+  /** A minus is near it: not shown, nor its words in a looser match. */
+  leftOut: boolean;
+}
+
+/** What one alternative finds. */
+interface Ran {
+  found: Found[];
+  /** The words of the matches as typed that a minus left out, as `Stream.key`. */
+  leftOut: string[];
+  /** It stopped once there was more than asked for. */
+  stopped: boolean;
 }
 
 /** A VOD's speech as one stream of terms (a word can have several: don't). */
@@ -269,27 +363,71 @@ class Stream {
     return not.some((p) => this.occurrences(places, p).length > 0);
   }
 
-  /** The tightest match through anchor place `a`, if any: every piece once,
-   *  the span within the window, nothing excluded near it. */
-  match(a: number, c: Conjunction, within: number): Candidate | null {
+  /** The best match through anchor place `a`, if any: every piece once, the
+   *  span within the window. With `taken`, `c` has its words apart, and none
+   *  of the match's is one of those. */
+  match(a: number, c: Conjunction, within: number, taken: Set<string> | null): Candidate | null {
+    if (taken?.has(this.key(a))) return null;
+    const best = taken ? this.apart(a, c, within, taken) : this.best(a, c, within, "exact", null);
+    if (!best) return null;
+    const [start, end] = this.extent(best.places, best.set);
+    const leftOut = c.not.length > 0 && this.excluded(c.not, start, end, within);
+    return this.candidate(best, start, end, leftOut);
+  }
+
+  /** The best match of words apart: near each other in the order typed, else
+   *  near each other in any, else the tightest in a wider window. */
+  private apart(a: number, c: Conjunction, within: number, taken: Set<string>): Best | null {
+    const near = Math.min(within, DEFAULT_WITHIN);
+    return (
+      this.best(a, c, near, "in_order", taken) ??
+      this.best(a, c, near, "any_order", taken) ??
+      (within > near ? this.best(a, c, within, "far", taken) : null)
+    );
+  }
+
+  /** The tightest match through place `a` that fits as `fit` says. */
+  private best(a: number, c: Conjunction, within: number, fit: Fit, taken: Set<string> | null): Best | null {
     const places = this.places(this.end[a] - within, this.start[a] + within);
     const at = places.indexOf(a);
     if (at < 0) return null;
-    const found = c.pieces.map((p) => this.occurrences(places, p));
-    let best: { span: number; set: Range[] } | null = null;
-    // Each piece's occurrence through the anchor word, with the others around it.
-    for (const [k, occurrences] of found.entries())
+    const free = ([x, y]: Range) => !taken || !places.slice(x, y).some((p) => taken.has(this.key(p)));
+    const found = c.pieces.map((p) => this.occurrences(places, p).filter(free));
+    const turns = c.pieces.map((p) => fit === "in_order" && p.follows);
+    const best = this.through(places, found, turns, at, within);
+    // (A phrase said over more than the window is still one; words apart keep to it.)
+    if (!best || (fit !== "exact" && best.span > within + HAIR)) return null;
+    return { fit, places, set: best.set };
+  }
+
+  /** A place's word, by its line's id. */
+  private key(p: number): string {
+    return `${this.vod.lines[this.line[p]].id}:${this.word[p]}`;
+  }
+
+  /** From the first of a set's words' start to the last one's end. */
+  private extent(places: number[], set: Range[]): [number, number] {
+    const spans = set.map((r) => this.span(places, r));
+    return [Math.min(...spans.map((s) => s[0])), Math.max(...spans.map((s) => s[1]))];
+  }
+
+  /** The tightest set through the place numbered `at`: each piece's
+   *  occurrence there, with the others around it. `turns`: the pieces to come
+   *  after the one before them. */
+  private through(places: number[], found: Range[][], turns: boolean[], at: number, within: number): Match | null {
+    // Each piece, as the first of those that can change places with it: with
+    // the same occurrences ("go go"), where none have to come in turn.
+    const inTurn = turns.includes(true);
+    const same = found.map((f, j) => (inTurn ? j : found.findIndex((g) => sameRanges(f, g))));
+    let best: Match | null = null;
+    for (const [k, occurrences] of found.entries()) {
+      if (same[k] < k) continue;
       for (const fixed of occurrences.filter(([x, y]) => x <= at && at < y)) {
-        const set = this.tightest(places, found, k, fixed, within);
+        const set = this.tightest(places, found, turns, same, k, fixed, within);
         if (set && (!best || set.span < best.span)) best = set;
       }
-    if (!best) return null;
-    const { set } = best;
-    const spans = set.map((r) => this.span(places, r));
-    const start = Math.min(...spans.map((s) => s[0]));
-    const end = Math.max(...spans.map((s) => s[1]));
-    if (c.not.length > 0 && this.excluded(c.not, start, end, within)) return null;
-    return this.candidate(places, set, start, end);
+    }
+    return best;
   }
 
   /** The occurrences, one per piece, with piece `k`'s `fixed`, spanning the
@@ -297,54 +435,92 @@ class Stream {
   private tightest(
     places: number[],
     found: Range[][],
+    turns: boolean[],
+    same: number[],
     k: number,
     fixed: Range,
     within: number,
-  ): { span: number; set: Range[] } | null {
+  ): Match | null {
     // Times are seconds as floats: a hair over the window is in it.
-    const most = within + 1e-9;
+    const most = within + HAIR;
     const [fixedStart, fixedEnd] = this.span(places, fixed);
+    // Whether lines overlap here, their words not in one order by time and by text.
+    const mixed = places.some((p, i) => {
+      const last = places[i - 1];
+      return i > 0 && (this.start[p] < this.start[last] || this.end[p] < this.end[last]);
+    });
+    // (One that comes after another isn't the first, unless lines overlap.)
     const firsts = found
+      .filter((_, j) => same[j] === j && (mixed || !turns[j]))
       .flat()
       .map((r) => this.span(places, r)[0])
       .filter((s) => s < fixedStart && s >= fixedEnd - most);
     firsts.push(fixedStart);
-    // Each piece's occurrences with their times, soonest-ending first.
-    const byEnd = found.map((occurrences) =>
+    // Whether piece `j` has to come somewhere before the fixed one.
+    const before = (j: number) => j < k && turns.slice(j + 1, k + 1).every(Boolean);
+    // Each piece's occurrences that share no word with the fixed one, with
+    // their times, soonest-ending first.
+    const byEnd = found.map((occurrences, j) =>
       occurrences
+        .filter((r) => !this.share(places, fixed, r) && !(before(j) && r[1] > fixed[0]))
         .map((range) => {
           const [start, end] = this.span(places, range);
           return { start, end, range };
         })
         .sort((a, b) => a.end - b.end),
     );
-    let best: { span: number; set: Range[] } | null = null;
+    // Of pieces with the same occurrences, each takes one after the last
+    // one's, in the order they're tried: any other way round is the same match.
+    const alike = same.map((s, j) => same.reduce((last, t, i) => (i < j && i !== k && t === s ? i : last), -1));
+    let best: Match | null = null;
     for (const first of firsts) {
       const chosen: (Range | null)[] = found.map(() => null);
       chosen[k] = fixed;
       const soonest: { end: number; set: Range[] | null } = { end: Infinity, set: null };
       const budget = { left: MOST_TRIES };
       const window = { start: first, end: first + most };
-      const assign = (j: number, end: number) => {
+      // Whether another choice of an earlier piece's could let this one or a
+      // later one end sooner: an occurrence was passed over for one chosen.
+      const assign = (j: number, end: number): boolean => {
         if (j === byEnd.length) {
           if (soonest.set === null || end < soonest.end) {
             soonest.end = end;
             soonest.set = chosen.map((r) => r!);
           }
-          return;
+          return false;
         }
         if (chosen[j] !== null) return assign(j + 1, end);
+        const alikes = alike[j] < 0 ? null : chosen[alike[j]];
+        const from = turns[j] ? chosen[j - 1]![1] : 0;
+        let passedOver = false;
         for (const t of byEnd[j]) {
           if (t.start < window.start) continue;
+          if (t.range[0] < from) {
+            // In turn, a later one before it leaves no more to come after it,
+            // but where lines overlap.
+            passedOver ||= mixed;
+            continue;
+          }
+          if (alikes) {
+            const upto = this.span(places, alikes)[1];
+            if (t.end < upto || (t.end === upto && t.range[0] <= alikes[0])) continue;
+          }
           const e = Math.max(end, t.end);
           // Sorted by their ends: none after this one ends any sooner, nor fits.
           if (t.end > window.end || (soonest.set !== null && e >= soonest.end) || budget.left === 0) break;
           budget.left--;
-          if (chosen.some((r) => r !== null && this.share(places, r, t.range))) continue;
+          if (chosen.some((r) => r !== null && this.share(places, r, t.range))) {
+            passedOver = true;
+            continue;
+          }
           chosen[j] = t.range;
-          assign(j + 1, e);
+          const below = assign(j + 1, e);
           chosen[j] = null;
+          // If none was, the rest had their soonest: with a later one here they end no sooner.
+          if (!below) break;
+          passedOver = true;
         }
+        return passedOver;
       };
       assign(0, fixedEnd);
       if (soonest.set !== null) {
@@ -365,15 +541,16 @@ class Stream {
     return false;
   }
 
-  /** The hit for a set of occurrences: the lines from its first word's to its last's, each piece's words marked. */
-  private candidate(places: number[], set: Range[], start: number, end: number): Candidate {
+  /** The match a set of occurrences makes: the lines from its first word's to its last's, each piece's words marked. */
+  private candidate({ fit, places, set }: Best, start: number, end: number, leftOut: boolean): Candidate {
     const matched = set.flatMap(([a, b]) => places.slice(a, b));
     const first = Math.min(...matched.map((p) => this.line[p]));
     const last = Math.max(...matched.map((p) => this.line[p]));
     const lines = this.vod.lines.slice(first, last + 1);
     return {
       start,
-      words: matched.map((p) => `${this.line[p]}:${this.word[p]}`),
+      leftOut,
+      words: matched.map((p) => this.key(p)),
       found: {
         position: this.position,
         vodId: this.vod.id,
@@ -382,6 +559,7 @@ class Stream {
         end,
         lines,
         marked: new Set(matched.map((p) => `${this.line[p] - first}:${this.word[p]}`)),
+        fit,
         author: null,
         color: null,
       },
@@ -389,28 +567,69 @@ class Stream {
   }
 }
 
-/** Kept from `pending`: the tightest first (then the earliest), each match
- *  none of whose words is in one kept already; a match showing the same
- *  lines as one kept is marked in it (search.rs `keep`). */
+/** Kept from `pending`: the best fit first, then the tightest, then the
+ *  earliest, each match none of whose words is in one kept already, or left
+ *  out for a minus; a match showing the same lines as one kept is marked in
+ *  it (search.rs `keep`). */
 function keep(pending: Candidate[], out: Found[]) {
   const span = (c: Candidate) => c.found.end - c.found.time;
-  pending.sort((a, b) => span(a) - span(b) || a.found.time - b.found.time);
+  pending.sort((a, b) => better(a.found.fit, b.found.fit) || span(a) - span(b) || a.found.time - b.found.time);
   const words = new Set<string>();
   const hits = new Map<string, Found>();
   for (const c of pending) {
     if (c.words.some((w) => words.has(w))) continue;
     c.words.forEach((w) => words.add(w));
+    if (c.leftOut) continue;
     const key = foundKey(c.found);
     const hit = hits.get(key);
-    if (hit) {
-      hit.time = Math.min(hit.time, c.found.time);
-      hit.end = Math.max(hit.end, c.found.end);
-      c.found.marked.forEach((m) => hit.marked.add(m));
-    } else {
+    if (hit) join(hit, c.found);
+    else {
       hits.set(key, c.found);
       out.push(c.found);
     }
   }
+}
+
+/** One hit for each stretch of lines in `found`, in the order they came. */
+function merge(found: Found[]): Found[] {
+  const at = new Map<string, Found>();
+  for (const f of found) {
+    const m = at.get(foundKey(f));
+    if (m) join(m, f);
+    else at.set(foundKey(f), f);
+  }
+  return [...at.values()];
+}
+
+/** Whether each piece can have words of its own in a message (its ranges as
+ *  `findPhrase` gives them; "go go" is two), those `turns` says after the
+ *  piece's before them. */
+function eachHasOne(found: [number, number][][], turns: boolean[]): boolean {
+  let tries = MOST_TRIES;
+  const chosen: [number, number][] = [];
+  const from = (j: number): boolean =>
+    j === found.length ||
+    found[j].some((r) => {
+      if (turns[j] && r[0] <= chosen[j - 1][1]) return false;
+      if (tries === 0) return false;
+      tries--;
+      if (chosen.some((c) => r[0] <= c[1] && c[0] <= r[1])) return false;
+      chosen.push(r);
+      const rest = from(j + 1);
+      chosen.pop();
+      return rest;
+    });
+  return from(0);
+}
+
+/** How a message has pieces that are words apart, if each has its own there. */
+function apartIn(found: [number, number][][], pieces: Piece[]): Fit | null {
+  const has = (inTurn: boolean) =>
+    eachHasOne(
+      found,
+      pieces.map((p) => inTurn && p.follows),
+    );
+  return has(true) ? "in_order" : has(false) ? "any_order" : null;
 }
 
 /** A line's first word's start to its last word's end. */
@@ -458,24 +677,30 @@ class Library {
     return { term: best!.term, prefix: false };
   }
 
-  speech(c: Conjunction, vodId: number | null, within: number, limit: number): Found[] {
+  /** What was said that matches `c`; with `taken`, `c`'s words apart, in none
+   *  of those words (`Stream.match`). */
+  speech(c: Conjunction, vodId: number | null, within: number, limit: number, taken: Set<string> | null): Ran {
     const streams = this.vodsOf(vodId, c.from);
-    if (c.pieces.length === 0) return this.listSpeech(c, streams, within, limit);
+    const leftOut: string[] = [];
+    const ran = (found: Found[]) => ({ found, leftOut, stopped: found.length > limit });
+    if (c.pieces.length === 0) return ran(this.listSpeech(c, streams, within, limit));
     const anchor = this.anchor(c.pieces);
-    if (!anchor) return [];
+    if (!anchor) return ran([]);
     const [after, before] = [c.after ?? -Infinity, c.before ?? Infinity];
     const out: Found[] = [];
     for (const stream of streams) {
       const pending: Candidate[] = [];
       stream.term.forEach((t, a) => {
         if (anchor.prefix ? !t.startsWith(anchor.term) : t !== anchor.term) return;
-        const candidate = stream.match(a, c, within);
-        if (candidate && candidate.start >= after && candidate.start < before) pending.push(candidate);
+        const candidate = stream.match(a, c, within, taken);
+        if (!candidate) return;
+        if (candidate.leftOut && !taken) leftOut.push(...candidate.words);
+        else if (candidate.start >= after && candidate.start < before) pending.push(candidate);
       });
       keep(pending, out);
       if (out.length > limit) break;
     }
-    return out;
+    return ran(out);
   }
 
   /** Speech with no pieces to find (`from:x`, `after:1h -word`): each line passing the filters. */
@@ -495,6 +720,7 @@ class Library {
           end,
           lines: [line],
           marked: new Set(),
+          fit: "exact",
           author: null,
           color: null,
         });
@@ -504,8 +730,9 @@ class Library {
   }
 
   /** What chat wrote that matches `c`: every piece in one message, none of
-   *  the exclusions; `from:` by the message's author, in any case. */
-  chat(c: Conjunction, vodId: number | null, limit: number): Found[] {
+   *  the exclusions; `from:` by the message's author, in any case. With
+   *  `apart`, `c` has its words apart, each a word of its own. */
+  chat(c: Conjunction, vodId: number | null, limit: number, apart: boolean): Found[] {
     const [after, before] = [c.after ?? -Infinity, c.before ?? Infinity];
     const names = c.from.map((n) => n.toLowerCase());
     const out: Found[] = [];
@@ -513,13 +740,13 @@ class Library {
       for (const { line, words } of stream.vod.chat) {
         if (!(line.time >= after && line.time < before)) continue;
         if (names.length > 0 && !names.includes(line.author.toLowerCase())) continue;
+        const found = c.pieces.map((p) => findPhrase(words, p.terms, p.prefix));
+        if (found.some((ranges) => ranges.length === 0)) continue;
+        if (c.not.some((p) => findPhrase(words, p.terms, false).length > 0)) continue;
+        const fit = apart ? apartIn(found, c.pieces) : "exact";
+        if (!fit) continue;
         const marked = new Set<string>();
-        const all = c.pieces.every((p) => {
-          const ranges = findPhrase(words, p.terms, p.prefix);
-          for (const [a, b] of ranges) for (let w = a; w <= b; w++) marked.add(`0:${w}`);
-          return ranges.length > 0;
-        });
-        if (!all || c.not.some((p) => findPhrase(words, p.terms, false).length > 0)) continue;
+        for (const [a, b] of found.flat()) for (let w = a; w <= b; w++) marked.add(`0:${w}`);
         out.push({
           position: stream.position,
           vodId: stream.vod.id,
@@ -528,6 +755,7 @@ class Library {
           end: line.time,
           lines: [{ id: line.id, words }],
           marked,
+          fit,
           author: line.author,
           color: line.color,
         });
@@ -551,9 +779,17 @@ function libraryOf(vods: LibraryVod[]): Library {
 
 /** Searches `vods` (in library order) for `query` as the app does
  *  (search.rs `Db::search`): the filter's VOD, sources, window and who are
- *  defaults the typed text overrides. At most `limit` hits, by VOD, then time. */
-export function searchLibrary(vods: LibraryVod[], query: string, filter: Filter, limit: number): Results {
-  const none = (info: QueryInfo): Results => ({ hits: [], truncated: false, query: info });
+ *  defaults the typed text overrides. At most `limit` hits, by their fit, then
+ *  VOD, then time. `exact`: only the matches as typed, and `more` if there's
+ *  room under them for the words apart, still to look for (`Db::search_exact`). */
+export function searchLibrary(
+  vods: LibraryVod[],
+  query: string,
+  filter: Filter,
+  limit: number,
+  exact = false,
+): Results {
+  const none = (info: QueryInfo): Results => ({ hits: [], truncated: false, more: false, stopped: false, query: info });
   if (filter.within != null && filter.within > MOST_WITHIN) return none(noInfo(TOO_WIDE));
   let parsed: Query;
   try {
@@ -580,39 +816,62 @@ export function searchLibrary(vods: LibraryVod[], query: string, filter: Filter,
   if (parsed.tree === null && from.length > 0) alternatives.push(emptyConjunction());
   const lib = libraryOf(vods);
   const vodId = filter.vodId ?? null;
-  const found: Found[] = [];
-  let ran = false;
-  for (const typed of alternatives) {
-    // The filter's who, for an alternative that doesn't name its own.
-    const c = typed.from.length === 0 ? { ...typed, from } : typed;
-    // Exclusions alone have nothing to leave things out of.
-    if (c.pieces.length === 0 && !filtered(c)) continue;
-    ran = true;
-    // No text fits in a window of no time.
-    if (within <= 0) continue;
+  // The filter's who, for an alternative that doesn't name its own.
+  const withWho = (c: Conjunction) => (c.from.length === 0 ? { ...c, from } : c);
+  /** `c`'s matches in the sources asked for; with `taken`, its words apart. */
+  const run = (typed: Conjunction, limit: number, taken: Set<string> | null): Ran => {
+    const c = withWho(typed);
     const speech = c.sources ? c.sources.audio : filter.speech !== false;
     const chat = c.sources ? c.sources.chat : filter.chat !== false;
-    if (speech) found.push(...lib.speech(c, vodId, within, limit));
-    if (chat) found.push(...lib.chat(c, vodId, limit));
-  }
-  if (!ran && alternatives.some((c) => c.not.length > 0))
+    const said = speech ? lib.speech(c, vodId, within, limit, taken) : { found: [], leftOut: [], stopped: false };
+    const written = chat ? lib.chat(c, vodId, limit, taken !== null) : [];
+    return {
+      found: [...said.found, ...written],
+      leftOut: said.leftOut,
+      stopped: said.stopped || written.length > limit,
+    };
+  };
+  // Exclusions alone have nothing to leave things out of.
+  const looking = alternatives.map((c) => c.pieces.length > 0 || filtered(withWho(c)));
+  if (!looking.includes(true) && alternatives.some((c) => c.not.length > 0))
     info.error = "Add a word or a filter: a minus only leaves things out.";
+  // No text fits in a window of no time.
+  if (within <= 0) return none(info);
+  const typed = alternatives.map((c, i) => (looking[i] ? run(c, limit, null) : null));
   // One hit per stretch of lines, across alternatives too.
-  const merged: Found[] = [];
-  const at = new Map<string, Found>();
-  for (const f of found) {
-    const m = at.get(foundKey(f));
-    if (m) {
-      m.time = Math.min(m.time, f.time);
-      m.end = Math.max(m.end, f.end);
-      f.marked.forEach((x) => m.marked.add(x));
-    } else {
-      at.set(foundKey(f), f);
-      merged.push(f);
+  let merged = merge(typed.flatMap((r) => r?.found ?? []));
+  // The words apart, if there's room under the exact matches: each
+  // alternative with unquoted words side by side, and its number.
+  const apart =
+    merged.length > limit
+      ? []
+      : [...wordsApart(parsed).entries()].filter(([i, c]) => c.pieces.length > alternatives[i].pieces.length);
+  let stopped = false;
+  if (!exact && apart.length > 0) {
+    // The words the exact ones have, as `Stream.key`.
+    const spoken = merged.filter((f) => f.source === "speech");
+    const words = spoken.flatMap((f) =>
+      [...f.marked].map((m) => {
+        const [l, w] = m.split(":");
+        return `${f.lines[Number(l)].id}:${w}`;
+      }),
+    );
+    for (const [i, c] of apart) {
+      const taken = new Set([...words, ...(typed[i]?.leftOut ?? [])]);
+      const ran = run(c, Math.max(limit, MOST_APART), taken);
+      merged.push(...ran.found);
+      stopped ||= ran.stopped;
     }
+    merged = merge(merged);
   }
-  merged.sort((a, b) => a.position - b.position || b.vodId - a.vodId || a.time - b.time);
-  return { hits: merged.slice(0, limit).map(intoHit), truncated: merged.length > limit, query: info };
+  merged.sort((a, b) => better(a.fit, b.fit) || a.position - b.position || b.vodId - a.vodId || a.time - b.time);
+  return {
+    hits: merged.slice(0, limit).map(intoHit),
+    truncated: merged.length > limit,
+    more: exact && apart.length > 0,
+    stopped,
+    query: info,
+  };
 }
 
 /** Names `from:` could mean, starting with `prefix` in any case: the

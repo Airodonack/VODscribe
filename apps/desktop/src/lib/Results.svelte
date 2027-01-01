@@ -2,7 +2,7 @@
   import { api, type SearchHit, type Vod } from "./api";
   import { demoNames } from "./demo";
   import { formatTime } from "./platform";
-  import { hitKey } from "./results";
+  import { byFit, hitKey } from "./results";
   import type { Sources } from "./SearchFilter.svelte";
   import { transcribeRest } from "./stretches";
   import Icon from "./Icon.svelte";
@@ -11,6 +11,8 @@
     hits,
     truncated,
     waiting,
+    more,
+    stopped,
     vods,
     query,
     scope,
@@ -23,6 +25,10 @@
     truncated: boolean;
     /** Something else is asked for by now, and not answered yet. */
     waiting: boolean;
+    /** The words apart are still being looked for (api.ts `SearchResponse`). */
+    more: boolean;
+    /** They weren't looked for everywhere. */
+    stopped: boolean;
     vods: Map<number, Vod>;
     /** What these are the matches for: not what the box says by now. */
     query: string;
@@ -39,18 +45,19 @@
   /** Audio and chat matches side by side, as beside the transcript. */
   const columns = $derived(sources.audio && sources.chat);
 
-  // Hits arrive sorted by VOD, so grouping consecutive runs is enough.
-  let groups = $derived.by(() => {
-    const out: { vod: Vod | undefined; vodId: number; hits: SearchHit[] }[] = [];
-    for (const hit of hits) {
-      const last = out.at(-1);
-      if (last?.vodId === hit.vod_id) last.hits.push(hit);
-      else out.push({ vodId: hit.vod_id, vod: vods.get(hit.vod_id), hits: [hit] });
-    }
-    return out;
-  });
-  // Cut short, the first matches are of the first VODs: others may have some too.
-  const moreVods = $derived(truncated && !scope && groups.length < vods.size);
+  let fits = $derived(byFit(hits));
+  let vodCount = $derived(new Set(hits.map((hit) => hit.vod_id)).size);
+  // Cut short, the matches are only the first found: other VODs may have some too.
+  const moreVods = $derived(truncated && !scope && vodCount < vods.size);
+
+  // Of the words not in quotes: a phrase in them is whole whichever it is.
+  // (That matches are as typed shows, and is only read out.)
+  const HEADINGS = {
+    exact: "Exact matches",
+    in_order: "Words in order, others between",
+    any_order: "Words in any order",
+    far: "Words further apart",
+  };
 
   // In columns, each audio match with the chat matches from its time until the
   // next audio match's (hits are in time order within a VOD). Chat matches
@@ -113,8 +120,7 @@
     <p class="summary muted" role="status">
       <strong>{hits.length}{truncated ? "+" : ""}</strong> match{hits.length === 1 ? "" : "es"} for
       <strong>“{query}”</strong>
-      in {groups.length}{moreVods ? "+" : ""} VOD{groups.length === 1 && !moreVods ? "" : "s"}{#if truncated}. Showing
-        the first {hits.length}; add a word to narrow it down{/if}
+      in {vodCount}{moreVods ? "+" : ""} VOD{vodCount === 1 && !moreVods ? "" : "s"}{#if more}. Looking for more…{/if}
     </p>
     {#if columns}
       <div class="line heads">
@@ -122,38 +128,52 @@
         <span class="eyebrow chat-head">Chat</span>
       </div>
     {/if}
+  {:else if more}
+    <p class="summary muted">Looking for more…</p>
   {/if}
-  {#each groups as group (group.vodId)}
-    <section>
-      {#if !scope}
-        <h2>
-          {#if group.vod}<span class="platform {group.vod.platform}"></span>{/if}
-          <span class="title" title={group.vod?.title}>{group.vod?.title ?? "Removed VOD"}</span>
-          <span class="n muted">{group.hits.length}</span>
-        </h2>
-      {/if}
-      {#if columns}
-        {#each rowsOf(group.hits) as row (row.audio ? hitKey(row.audio) : `lead-${group.vodId}`)}
-          <div class="line">
-            {#if row.audio}{@render match(row.audio)}{:else}<span></span>{/if}
-            <div class="chat">
-              {#each row.chat as hit (hitKey(hit))}{@render match(hit)}{/each}
+  {#each fits as { fit, vods: groups } (fit)}
+    <h2 class="eyebrow fit" class:unseen={fit === "exact"}>{HEADINGS[fit]}</h2>
+    {#each groups as group (group.vodId)}
+      {@const vod = vods.get(group.vodId)}
+      <section>
+        {#if !scope}
+          <h3>
+            {#if vod}<span class="platform {vod.platform}"></span>{/if}
+            <span class="title" title={vod?.title}>{vod?.title ?? "Removed VOD"}</span>
+            <span class="n muted">{group.hits.length}</span>
+          </h3>
+        {/if}
+        {#if columns}
+          {#each rowsOf(group.hits) as row (row.audio ? hitKey(row.audio) : `lead-${group.vodId}`)}
+            <div class="line">
+              {#if row.audio}{@render match(row.audio)}{:else}<span></span>{/if}
+              <div class="chat">
+                {#each row.chat as hit (hitKey(hit))}{@render match(hit)}{/each}
+              </div>
             </div>
-          </div>
-        {/each}
-      {:else}
-        {#each group.hits as hit (hitKey(hit))}{@render match(hit)}{/each}
-      {/if}
-    </section>
-  {:else}
+          {/each}
+        {:else}
+          {#each group.hits as hit (hitKey(hit))}{@render match(hit)}{/each}
+        {/if}
+      </section>
+    {/each}
+  {/each}
+  <!-- Known only once every row is in: over them, it would push them down a line. -->
+  {#if truncated}
+    <p class="summary muted">
+      Showing the first {hits.length}{#if stopped}, and not everything was searched for words apart{/if}; add a word to
+      narrow it down.
+    </p>
+  {/if}
+  {#if hits.length === 0 && !more}
     <div class="none">
       <span class="glyph muted"><Icon name="search" size={22} /></span>
       <p role="status">
         No matches for <strong>“{query}”</strong>{#if scope}{" "}in <strong>{scope.title}</strong>{/if}.
       </p>
       <p class="muted">
-        Words typed together are looked for one after another, as they were said. Try fewer words, or put each word in
-        quotes to find them in any order, near each other.
+        Words are looked for near each other, in any order, and a phrase in quotes exactly as typed. Try fewer words, or
+        a longer Within in the filter.
       </p>
       {#if scope && sources.audio && scope.transcribed !== "all"}
         <p class="muted">
@@ -176,7 +196,7 @@
         <button onclick={onclearscope}>Search all VODs</button>
       {/if}
     </div>
-  {/each}
+  {/if}
 </div>
 
 <style>
@@ -221,7 +241,19 @@
     margin-bottom: 20px;
   }
 
-  h2 {
+  .fit {
+    margin: 4px 0;
+  }
+
+  .unseen {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  h3 {
     position: sticky;
     top: 0;
     z-index: 1;
@@ -234,7 +266,7 @@
     background: var(--bg);
   }
 
-  h2 .title {
+  h3 .title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

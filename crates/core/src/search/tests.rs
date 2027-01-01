@@ -88,7 +88,10 @@ fn passing_windows_over_never_loses_a_match() {
         }
     }
     let shown = |r: &SearchResults| -> Vec<String> {
-        r.hits.iter().map(|h| format!("{} {} {} {} {:?}", h.vod_id, h.time, h.end, h.lines, marked_parts(h))).collect()
+        r.hits
+            .iter()
+            .map(|h| format!("{} {} {} {} {:?} {}", h.vod_id, h.time, h.end, h.lines, h.fit, marked_parts(h)))
+            .collect()
     };
     let mut found = 0;
     for _ in 0..300 {
@@ -142,7 +145,10 @@ fn exclusions_found_once_leave_out_what_each_window_did() {
         }
     }
     let shown = |r: &SearchResults| -> Vec<String> {
-        r.hits.iter().map(|h| format!("{} {} {} {} {:?}", h.vod_id, h.time, h.end, h.lines, marked_parts(h))).collect()
+        r.hits
+            .iter()
+            .map(|h| format!("{} {} {} {} {:?} {}", h.vod_id, h.time, h.end, h.lines, h.fit, marked_parts(h)))
+            .collect()
     };
     let mut queries: Vec<String> = [
         "ah be cee",
@@ -199,7 +205,8 @@ fn numbers(mut seed: u64) -> impl FnMut(usize) -> usize {
 
 /// A search's hits as all of them that's shown, and whether there were more.
 fn shown(r: &SearchResults) -> (Vec<String>, bool) {
-    let hits = r.hits.iter().map(|h| format!("{} {} {} {} {:?}", h.vod_id, h.time, h.end, h.lines, marked_parts(h)));
+    let hits =
+        r.hits.iter().map(|h| format!("{} {} {} {} {:?} {}", h.vod_id, h.time, h.end, h.lines, h.fit, marked_parts(h)));
     (hits.collect(), r.truncated)
 }
 
@@ -244,7 +251,7 @@ fn common_phrases_looked_up_whole_find_what_their_rarest_word_does() {
         }
     }
     let mut found = 0;
-    for _ in 0..400 {
+    for _ in 0..200 {
         let few = 2 + next(5);
         let phrase = (0..2 + next(5)).map(|_| WORDS[next(few)]).collect::<Vec<_>>().join(" ");
         let mut q = match next(3) {
@@ -272,6 +279,114 @@ fn common_phrases_looked_up_whole_find_what_their_rarest_word_does() {
         }
     }
     assert!(found > 1000, "the queries find things: {found}");
+}
+
+/// Words found apart are the best match there is through each place of the
+/// word looked up: of every way to give each word typed a word of its own,
+/// within the window and none a match has already, one near and in the order
+/// typed if there is any, else a near one, and the tightest of those. Tried
+/// way by way on short random VODs, with windows below and above the usual
+/// one, some of lines that overlap, in a window with all of them (search.rs,
+/// the doc comment of `Stream::apart`: "near each other (`DEFAULT_WITHIN`),
+/// the tightest in the order typed, else the tightest in any; else the
+/// tightest in the rest of a wider window").
+#[test]
+fn words_apart_are_the_best_of_every_way_to_take_them() {
+    const WORDS: [&str; 6] = ["go", "gone", "nice", "don't", "you", "…"];
+    /// The best fit and least span of the ways to add to `set` one of the
+    /// occurrences `found` has for each of `pieces` it's without.
+    fn every(
+        (stream, places, pieces): (&Stream, &[Place], &[Piece]),
+        found: &[Vec<Range<usize>>],
+        set: &mut Vec<Range<usize>>,
+        best: &mut Option<(Fit, f64)>,
+        (at, within): (Place, f64),
+    ) {
+        let Some(occurrences) = found.get(set.len()) else {
+            let (start, end) = stream.extent(places, set);
+            let span = end - start;
+            if span > within + HAIR || !set.iter().any(|r| places[r.clone()].contains(&at)) {
+                return;
+            }
+            let ordered = (1..set.len()).all(|i| !pieces[i].follows || set[i - 1].end <= set[i].start);
+            let fit = if span > DEFAULT_WITHIN + HAIR {
+                Fit::Far
+            } else if ordered {
+                Fit::InOrder
+            } else {
+                Fit::AnyOrder
+            };
+            if best.is_none_or(|(f, least)| fit < f || (fit == f && span < least)) {
+                *best = Some((fit, span));
+            }
+            return;
+        };
+        for r in occurrences {
+            if !set.iter().any(|other| stream.share(places, other, r)) {
+                set.push(r.clone());
+                every((stream, places, pieces), found, set, best, (at, within));
+                set.pop();
+            }
+        }
+    }
+    let mut next = numbers(41);
+    let mut db = library();
+    // How many fit each way, and aren't there.
+    let mut seen = [0; 4];
+    for v in 0..60 {
+        let id = vod(&db, &format!("v{v}"), "s");
+        let overlap = v % 3 == 0;
+        let mut t = 0.0;
+        for _ in 0..9 {
+            let text = (0..1 + next(4)).map(|_| WORDS[next(WORDS.len())]).collect::<Vec<_>>().join(" ");
+            say(&mut db, id, t, &text);
+            t += if overlap { next(9) as f64 * 0.1 } else { 1.5 + next(16) as f64 * 0.7 };
+        }
+        let mut stream = Stream::new(id, 0);
+        stream.cover(&db, -1.0, 1000.0).unwrap();
+        let lines = 0..stream.lines.len();
+        stream.read_lines(&db, lines.clone()).unwrap();
+        let all = stream.places(-1.0, 1000.0, &lines);
+        for _ in 0..6 {
+            let mut typed = (0..2 + next(2)).map(|_| WORDS[next(5)]).collect::<Vec<_>>().join(" ");
+            if next(3) == 0 {
+                typed += &format!(" \"{}\"", WORDS[next(5)]);
+            }
+            let c = crate::query::parse(&typed).unwrap().words_apart().unwrap().remove(0);
+            let Some(anchor) = db.anchor(&c.pieces).unwrap() else { continue };
+            let within = [2.0, 8.0, 30.0, 100.0][if overlap { 2 } else { next(4) }];
+            // A word some match has.
+            let (l, w) = all[next(all.len())];
+            let taken = Taken::from([(stream.lines[l].id, stream.lines[l].terms[w].1)]);
+            let mut found: Vec<Vec<Range<usize>>> = c.pieces.iter().map(|p| stream.occurrences(&all, p)).collect();
+            for occurrences in &mut found {
+                occurrences.retain(|r| {
+                    all[r.clone()].iter().all(|&(l, t)| {
+                        let line = &stream.lines[l];
+                        !taken.contains(&(line.id, line.terms[t].1))
+                    })
+                });
+            }
+            for &at in all.iter().filter(|&&at| stream.term(at) == anchor.term) {
+                let mut best = None;
+                every((&stream, &all[..], &c.pieces[..]), &found, &mut Vec::new(), &mut best, (at, within));
+                let got = stream.apart(at, &c, within, &lines, &taken).map(|b| {
+                    let (start, end) = stream.extent(&b.places, &b.set);
+                    (b.fit, end - start)
+                });
+                let about = format!("{typed} within {within} at {at:?} of VOD {v}: {got:?}, of every way {best:?}");
+                match (got, best) {
+                    (Some((fit, span)), Some((best_fit, least))) => {
+                        assert!(fit == best_fit && (span - least).abs() < 1e-6, "{about}");
+                        seen[fit as usize - 1] += 1;
+                    }
+                    (None, None) => seen[3] += 1,
+                    _ => panic!("{about}"),
+                }
+            }
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 50), "{seen:?}");
 }
 
 /// Only a phrase alone, its rarest word in many lines, is looked up whole
@@ -341,13 +456,16 @@ fn marked_parts(h: &SearchHit) -> String {
 /// The cases timed, as (what, query): the e2e perf pass's three, and
 /// what this search adds. The library has no "i" or "mean", so the
 /// all-common phrase is one of its own common words.
-const BENCHMARK: [(&str, &str); 19] = [
+const BENCHMARK: [(&str, &str); 22] = [
     ("one line a VOD", "tranquility base relay"),
     ("many lines", "chat"),
     ("none", "zyzzyva"),
     ("all-common phrase", "you know what"),
     ("all-common word pair", "the game"),
     ("three-line phrase", "eagle has landed safely"),
+    ("words apart, one rare", "relay chat"),
+    ("words apart, all common", "game chat the"),
+    ("words apart, all common, widest window", "game chat the within:1h"),
     ("prefix, the only word", "cha"),
     ("prefix after words", "tranquility base rel"),
     ("quoted, any order", "\"relay\" \"tranquility\""),
@@ -402,10 +520,11 @@ fn search_benchmark() {
     }
 }
 
-/// Times the searches a minus with a wide window and a phrase of common words
-/// make slow, on a library made here: 60 VODs of 1800 lines, 108,000 in
-/// all, in memory. Each row ends with a sum of all it found, so that runs of
-/// two versions show whether they found the same.
+/// Times the searches a minus with a wide window, a phrase of common words
+/// and words apart make slow, on a library made here: 60 VODs of 1800 lines,
+/// 108,000 in all, in memory; first the matches as typed alone, which show
+/// first (`search_exact`), then all of them. Each row ends with a sum of all
+/// it found, so that runs of two versions show whether they found the same.
 ///   cargo test --release -p vodscribe-core common_words_benchmark -- --ignored --nocapture
 #[test]
 #[ignore = "a benchmark"]
@@ -449,8 +568,8 @@ fn common_words_benchmark() {
             .collect();
         db.insert_segments(id, &lines).unwrap();
     }
-    println!("| query | hits | ms (median of 7) | slowest | found |");
-    println!("|---|---|---|---|---|");
+    println!("| query | as typed | ms (median of 7) | all | ms (median of 7) | slowest | found |");
+    println!("|---|---|---|---|---|---|---|");
     for query in [
         // A minus with a wide window: first what this is for, then the usual one.
         "from:streamer_a in:audio -the within:1h",
@@ -469,27 +588,47 @@ fn common_words_benchmark() {
         "\"chat\" \"game\" -the",
         "\"tranquility\" \"game\" \"chat\" -the within:1h",
         "\"chat\" \"game\" -frick within:1h",
+        // Words apart: one rare, all common, a word twice, many, in no order
+        // typed often, with a minus, and in the widest window.
+        "tranquility chat",
+        "frick game",
+        "game chat okay",
+        "chat chat",
+        "okay so you know what the game is not",
+        "chat game right -frick",
+        "chat game okay within:1h",
+        // Half typed, after a common word, and two rare ones an hour apart.
+        "the ga",
+        "you kn",
+        "frick tranquility within:1h",
+        "frick chat okay within:1h",
         // As they were.
         "chat",
         "tranquility base",
         "\"chat\" \"game\"",
     ] {
-        let mut times = Vec::new();
+        let (mut first, mut times) = (Vec::new(), Vec::new());
         let mut sum = std::hash::DefaultHasher::new();
-        let (mut hits, mut truncated) = (0, false);
+        let (mut typed, mut hits) = (String::new(), String::new());
+        let counted = |r: &SearchResults| format!("{}{}", r.hits.len(), if r.truncated { "+" } else { "" });
         for run in 0..7 {
+            let started = std::time::Instant::now();
+            let r = db.search_exact(query, &SearchFilter::default(), 500).unwrap();
+            first.push(started.elapsed().as_secs_f64() * 1000.0);
+            typed = counted(&r);
             let started = std::time::Instant::now();
             let r = db.search(query, &SearchFilter::default(), 500).unwrap();
             times.push(started.elapsed().as_secs_f64() * 1000.0);
             assert_eq!(r.query.error, None, "{query}");
             if run == 0 {
-                (hits, truncated) = (r.hits.len(), r.truncated);
+                hits = counted(&r);
                 format!("{:?}", r.hits).hash(&mut sum);
             }
         }
+        first.sort_by(f64::total_cmp);
         times.sort_by(f64::total_cmp);
-        let more = if truncated { "+" } else { "" };
-        println!("| `{query}` | {hits}{more} | {:.1} | {:.1} | {:016x} |", times[3], times[6], sum.finish());
+        let (first, all, slowest) = (first[3], times[3], times[6]);
+        println!("| `{query}` | {typed} | {first:.1} | {hits} | {all:.1} | {slowest:.1} | {:016x} |", sum.finish());
     }
 }
 

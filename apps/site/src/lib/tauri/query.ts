@@ -45,6 +45,8 @@ export interface Piece {
   terms: string[];
   /** The last term matches as the start of a word. */
   prefix: boolean;
+  /** The next word of the same unquoted words as the piece before it (`wordsApart`). */
+  follows: boolean;
 }
 
 /** One alternative of a query: everything in it must hold together. */
@@ -176,9 +178,16 @@ export function topFilters(query: Query): [Key, string][] {
   return items.flatMap((n) => (n.kind === "filter" && n.value !== "" ? [[n.key, n.value] as [Key, string]] : []));
 }
 
-/** The query as alternatives, each run on its own: `(a OR b) c` is `a c` and `b c`. */
+/** The query as alternatives, each run on its own: `(a OR b) c` is `a c` and
+ *  `b c`. Every phrase is one piece, unquoted ones too. */
 export function conjunctions(query: Query): Conjunction[] {
-  return query.tree ? alternatives(query.tree) : [];
+  return query.tree ? alternatives(query.tree, false) : [];
+}
+
+/** The same alternatives, in the same order, with the unquoted words each a
+ *  piece of its own, to be found apart from one another. */
+export function wordsApart(query: Query): Conjunction[] {
+  return query.tree ? alternatives(query.tree, true) : [];
 }
 
 export function queryInfo(query: Query): QueryInfo {
@@ -214,10 +223,16 @@ export function noInfo(error: string | null = null): QueryInfo {
   return { tree: null, within: null, from: null, sources: null, after: null, before: null, error };
 }
 
-function alternatives(node: Node): Conjunction[] {
+/** `apart`: unquoted words a piece each (`wordsApart`). */
+function alternatives(node: Node, apart: boolean): Conjunction[] {
   switch (node.kind) {
     case "phrase":
-      return [{ ...emptyConjunction(), pieces: [piece(node.text, node.prefix)] }];
+      return [
+        {
+          ...emptyConjunction(),
+          pieces: apart && !node.strict ? eachWord(node.text, node.prefix) : [piece(node.text, node.prefix)],
+        },
+      ];
     case "not":
       // The parser only negates phrases.
       if (node.item.kind !== "phrase") throw new Error("the parser only negates phrases");
@@ -227,7 +242,7 @@ function alternatives(node: Node): Conjunction[] {
     case "or": {
       const out: Conjunction[] = [];
       for (const item of node.items) {
-        out.push(...alternatives(item));
+        out.push(...alternatives(item, apart));
         if (out.length > MOST_ALTERNATIVES) throw new QueryError(tooMany());
       }
       return out;
@@ -235,7 +250,7 @@ function alternatives(node: Node): Conjunction[] {
     case "and": {
       let out = [emptyConjunction()];
       for (const item of node.items) {
-        const next = alternatives(item);
+        const next = alternatives(item, apart);
         if (out.length * next.length > MOST_ALTERNATIVES) throw new QueryError(tooMany());
         out = out.flatMap((a) => next.map((b) => both(a, b)));
         if (out.some((c) => c.pieces.length > MOST_PIECES))
@@ -249,7 +264,20 @@ function alternatives(node: Node): Conjunction[] {
 const tooMany = () => `This search has more than ${MOST_ALTERNATIVES} alternatives; use fewer ORs.`;
 
 function piece(text: string, prefix: boolean): Piece {
-  return { terms: terms(text), prefix };
+  return { terms: terms(text), prefix, follows: false };
+}
+
+/** A piece for each word of `text` as typed: one the index has as several
+ *  terms ("don't") stays whole. */
+function eachWord(text: string, prefix: boolean): Piece[] {
+  const pieces = text
+    .split(" ")
+    .map((w) => piece(w, false))
+    .filter((p) => p.terms.length > 0)
+    .map((p, i) => ({ ...p, follows: i > 0 }));
+  // The word being typed is the last.
+  if (pieces.length > 0) pieces[pieces.length - 1].prefix = prefix;
+  return pieces;
 }
 
 function filter(key: Key, value: string): Conjunction {

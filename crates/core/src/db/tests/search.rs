@@ -36,6 +36,11 @@ fn marked(r: &SearchResults) -> Vec<String> {
         .collect()
 }
 
+/// Each hit as (VOD, its time, how it fits).
+fn fits(r: &SearchResults) -> Vec<(i64, f64, Fit)> {
+    r.hits.iter().map(|h| (h.vod_id, h.time, h.fit)).collect()
+}
+
 /// Each hit as (VOD, where it was found, its time).
 fn hits(r: &SearchResults) -> Vec<(i64, Source, f64)> {
     r.hits.iter().map(|h| (h.vod_id, h.source, h.time)).collect()
@@ -73,14 +78,12 @@ fn the_shared_phrase_cases_are_found_and_marked_in_speech_and_chat() {
     }
 }
 
-/// Unquoted words are a phrase, in order, in any case and with any
-/// punctuation, the last word a prefix while it's typed (CHANGELOG.md,
-/// 0.6.0: "Quoted words are found in any order.": "unquoted words are still
-/// a phrase, in order"; query.rs, the module doc: "words typed one after
-/// another are one loose phrase in order (the last word a prefix while it's
-/// being typed)").
+/// Unquoted words are found as a phrase, in any case and with any
+/// punctuation, the last word a prefix while it's typed (query.rs, the module
+/// doc: "words typed one after another are one loose phrase (the last word a
+/// prefix while it's being typed)").
 #[test]
-fn unquoted_words_are_a_phrase_in_order_the_last_a_prefix() {
+fn unquoted_words_are_found_as_a_phrase_the_last_a_prefix() {
     let mut db = library();
     let v = vod(&db, "a", "s");
     say(&mut db, v, 0.0, "Welcome back everyone.");
@@ -91,8 +94,304 @@ fn unquoted_words_are_a_phrase_in_order_the_last_a_prefix() {
     let parts: Vec<_> = r.hits[0].parts.iter().map(|p| (p.text.as_str(), p.hit)).collect();
     assert_eq!(parts, [("That was a ", false), ("clutch play,", true), (" honestly.", false)]);
     assert_eq!(find(&db, "welc").hits.len(), 1, "the last word a prefix");
-    assert!(find(&db, "play clutch").hits.is_empty(), "in order");
     assert!(find(&db, "\" OR *").hits.is_empty(), "no FTS syntax injection");
+}
+
+/// Unquoted words are found apart too, and the results come by how they have
+/// them: as typed, then in the order typed with others between, then in any
+/// order, each by VOD, then time; the words found are the ones marked (decided
+/// for 0.8: words typed without quotes are found anywhere within the
+/// search's window, the exact phrase first, then in order, then in any
+/// order; db.rs, the doc comment of `Fit`: "How a match has the words
+/// searched for, the best first").
+#[test]
+fn unquoted_words_are_found_apart_too_after_the_phrase_in_order_then_in_any() {
+    let mut db = library();
+    let a = vod(&db, "a", "s");
+    say(&mut db, a, 0.0, "landed an eagle");
+    say(&mut db, a, 100.0, "the eagle has landed");
+    say(&mut db, a, 200.0, "eagle landed");
+    let b = vod(&db, "b", "s");
+    say(&mut db, b, 0.0, "the eagle has landed");
+    say(&mut db, b, 100.0, "eagle landed here");
+    let r = find(&db, "eagle landed");
+    assert_eq!(
+        fits(&r),
+        [
+            (b, 100.0, Fit::Exact),
+            (a, 200.0, Fit::Exact),
+            (b, 0.3, Fit::InOrder),
+            (a, 100.3, Fit::InOrder),
+            (a, 0.0, Fit::AnyOrder),
+        ]
+    );
+    assert_eq!(
+        marked(&r),
+        [
+            "[eagle landed] here",
+            "[eagle landed]",
+            "the [eagle] has [landed]",
+            "the [eagle] has [landed]",
+            "[landed] an [eagle]",
+        ]
+    );
+    assert_eq!(fits(&find(&db, "the eagle land")).len(), 2, "the last word a prefix still, and all of them there");
+}
+
+/// Words in quotes are found as before: a phrase only as it's typed, and
+/// words each in quotes in any order, neither better than the other (decided
+/// for 0.8: quotes stay strict; query.rs, the module doc: "a quoted string a
+/// strict phrase of whole words").
+#[test]
+fn quotes_find_only_what_is_in_them() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    say(&mut db, v, 0.0, "landed an eagle");
+    say(&mut db, v, 100.0, "the eagle has landed");
+    say(&mut db, v, 200.0, "eagle landed");
+    assert_eq!(fits(&find(&db, "\"eagle landed\"")), [(v, 200.0, Fit::Exact)]);
+    assert_eq!(
+        fits(&find(&db, "\"eagle\" \"landed\"")),
+        [(v, 0.0, Fit::Exact), (v, 100.3, Fit::Exact), (v, 200.0, Fit::Exact)]
+    );
+    // Beside unquoted words, what's quoted is whole however they're found.
+    say(&mut db, v, 300.0, "eagle has landed base tranquility");
+    say(&mut db, v, 400.0, "eagle has landed tranquility base");
+    assert_eq!(fits(&find(&db, "eagle landed \"tranquility base\"")), [(v, 400.0, Fit::InOrder)]);
+}
+
+/// Words apart are all said within the window, across lines or in one, and
+/// the result shows the lines from the first to the last; a common word is as
+/// needed as any (search.rs, the module doc: "the last matched word's end
+/// minus the first's start at most `within:`"; decided for 0.8: no typed word
+/// is passed over).
+#[test]
+fn words_apart_are_all_within_the_window() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    say(&mut db, v, 0.0, "the eagle");
+    say(&mut db, v, 5.0, "so it has");
+    say(&mut db, v, 9.0, "landed now");
+    say(&mut db, v, 100.0, "an eagle up");
+    say(&mut db, v, 130.0, "landed");
+    let r = find(&db, "eagle landed");
+    assert_eq!(fits(&r), [(v, 0.3, Fit::InOrder)]);
+    assert_eq!((marked(&r), r.hits[0].lines), (vec!["the [eagle] so it has [landed] now".to_string()], 3));
+    assert!(find(&db, "eagle landed within:5").hits.is_empty());
+    assert_eq!(fits(&find(&db, "eagle landed within:1m")), [(v, 0.3, Fit::InOrder), (v, 100.3, Fit::Far)]);
+    // Past the default window's size too, the nearest is the match.
+    say(&mut db, v, 160.0, "landed");
+    assert_eq!(find(&db, "eagle landed within:5m after:1:00").hits[0].end, 130.25);
+    assert_eq!(find(&db, "the landed within:1m").hits.len(), 1, "not without the");
+}
+
+/// In a window wider than the usual one, words near each other come first,
+/// in any order, before ones in the order typed further apart; and a word with
+/// another near it is in that match, not one further on (decided for 0.8: a
+/// match in order further apart than the usual window goes below a near one in
+/// any order; db.rs, the doc comment of `Fit::Far`: "further than the usual
+/// window").
+#[test]
+fn words_near_each_other_come_before_words_further_apart_whatever_the_order() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    say(&mut db, v, 0.0, "the landed eagle");
+    say(&mut db, v, 50.0, "he landed");
+    say(&mut db, v, 200.0, "an eagle");
+    say(&mut db, v, 225.0, "up it landed");
+    say(&mut db, v, 400.0, "the eagle has landed");
+    let near = [(v, 400.3, Fit::InOrder), (v, 0.3, Fit::AnyOrder)];
+    assert_eq!(fits(&find(&db, "eagle landed")), near);
+    // The "landed" at 50 s is in order, and 50 s from the "eagle" beside one.
+    let r = find(&db, "eagle landed within:1m");
+    assert_eq!(fits(&r), [near[0], near[1], (v, 200.3, Fit::Far)]);
+    assert_eq!(marked(&r), ["the [eagle] has [landed]", "the [landed eagle]", "an [eagle] up it [landed]"]);
+}
+
+/// The order typed is each unquoted phrase's own: a phrase in quotes, or
+/// another unquoted one, can be before or after it, as in a match as typed
+/// (db.rs, the doc comment of `Fit::InOrder`: "each phrase's in the order
+/// typed. A quoted one, whole, can be anywhere").
+#[test]
+fn the_order_is_each_unquoted_phrases_own() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    for (t, text) in [
+        (0.0, "the base where the eagle has landed"),
+        (100.0, "the lunar big module and the eagle has landed"),
+        (200.0, "landed base eagle"),
+    ] {
+        say(&mut db, v, t, text);
+        chat(&mut db, v, t, "viewer", text);
+    }
+    for speech in [true, false] {
+        let found = |q: &str| {
+            let r = find_in(&db, q, speech);
+            r.hits.iter().map(|h| h.fit).zip(marked(&r)).collect::<Vec<_>>()
+        };
+        let modules = "the [lunar] big [module] and the [eagle] has [landed]".to_string();
+        assert_eq!(
+            found("eagle landed \"base\""),
+            [
+                (Fit::InOrder, "the [base] where the [eagle] has [landed]".to_string()),
+                (Fit::AnyOrder, "[landed base eagle]".to_string()),
+            ]
+        );
+        assert_eq!(found("eagle landed AND lunar module"), [(Fit::InOrder, modules.clone())]);
+        assert_eq!(found("eagle landed AND module lunar"), [(Fit::AnyOrder, modules)]);
+    }
+}
+
+/// The matches as typed can be asked for first, and are the first of all
+/// there are; whether there's more to look for is said, but not that nothing
+/// was found (search.rs, the doc comment of `Db::search_exact`: "to show
+/// while it looks for the words apart, if there's `more` to look for").
+#[test]
+fn the_matches_as_typed_can_be_asked_for_first() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    say(&mut db, v, 0.0, "the eagle has landed");
+    say(&mut db, v, 100.0, "eagle landed");
+    say(&mut db, v, 200.0, "eagle landed again");
+    // What's found first, and whether there's more.
+    let first = |q: &str, limit: usize| {
+        let r = db.search_exact(q, &SearchFilter::default(), limit).unwrap();
+        let all = db.search(q, &SearchFilter::default(), limit).unwrap();
+        assert!(!all.more, "{q}");
+        assert_eq!((fits(&r), marked(&r)), {
+            let n = r.hits.len();
+            (fits(&all)[..n].to_vec(), marked(&all)[..n].to_vec())
+        });
+        (r.hits.len(), r.more, r.truncated)
+    };
+    assert_eq!(first("eagle landed", 500), (2, true, false));
+    assert_eq!(first("landed eagle", 500), (0, true, false), "none yet, which isn't none");
+    assert_eq!(first("eagle landed", 2), (2, true, false), "whether there are more than those is to be seen");
+    assert_eq!(first("eagle landed", 1), (1, false, true), "no room under them");
+    assert_eq!(first("eagle", 500), (3, false, false), "one word");
+    assert_eq!(first("\"eagle landed\"", 500), (2, false, false), "nothing unquoted");
+    assert_eq!(first("eagle landed \"", 500), (0, false, false), "a query that can't be read");
+}
+
+/// Words apart are looked for until there are 2000 matches, and a search that
+/// stopped there says so (search.rs, the doc comment of `MOST_APART`; db.rs,
+/// of `SearchResults::stopped`: "looked for until there were enough, not
+/// everywhere").
+#[test]
+fn a_search_that_stopped_looking_for_words_apart_says_so() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    for i in 0..2000 {
+        say(&mut db, v, i as f64 * 30.0, "landed eagle");
+    }
+    let cut = |db: &Db| {
+        let r = find(db, "eagle landed");
+        (r.hits.len(), r.truncated, r.stopped)
+    };
+    assert_eq!(cut(&db), (500, true, false), "all of them looked at");
+    say(&mut db, v, 60_000.0, "landed eagle");
+    assert_eq!(cut(&db), (500, true, true));
+    assert!(!find(&db, "eagle").stopped);
+}
+
+/// Each word typed is a word said of its own, and one the index has as
+/// several ("don't") stays whole (query.rs, the doc comment of `each_word`;
+/// search.rs, the doc comment of `Stream::tightest`: "no two sharing a
+/// word").
+#[test]
+fn each_word_typed_is_a_word_of_its_own() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    for (t, text) in [(0.0, "go on"), (100.0, "go and go"), (200.0, "stop the t don"), (300.0, "don't you stop")] {
+        say(&mut db, v, t, text);
+        chat(&mut db, v, t, "viewer", text);
+    }
+    for speech in [true, false] {
+        assert_eq!(marked(&find_in(&db, "go go", speech)), ["[go] and [go]"]);
+        assert_eq!(marked(&find_in(&db, "stop don't", speech)), ["[don't] you [stop]"]);
+    }
+}
+
+/// A word of an exact match is in no looser one, and a line with both is one
+/// result, the exact match marked; so what's found as typed is found as it was
+/// before, and first (search.rs, the module doc: "in the words no match has";
+/// the doc comment of `Found::join`: "the better fit's words are the ones
+/// marked").
+#[test]
+fn a_word_of_an_exact_match_is_in_no_looser_one() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    say(&mut db, v, 0.0, "eagle landed");
+    say(&mut db, v, 5.0, "it landed");
+    say(&mut db, v, 100.0, "eagle landed as an eagle has landed");
+    let r = find(&db, "eagle landed");
+    assert_eq!(fits(&r), [(v, 0.0, Fit::Exact), (v, 100.0, Fit::Exact)]);
+    assert_eq!(marked(&r), ["[eagle landed]", "[eagle landed] as an eagle has landed"]);
+    // Whichever alternative each is from.
+    let r = find(&db, "landed eagle OR eagle has");
+    assert_eq!(marked(&r), ["eagle landed as an [eagle has] landed", "[eagle landed]"]);
+}
+
+/// A minus leaves out words found apart as it does a phrase (query.rs, the
+/// module doc: "something that mustn't be near").
+#[test]
+fn a_minus_leaves_out_words_apart_too() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    say(&mut db, v, 0.0, "the eagle has landed");
+    say(&mut db, v, 100.0, "the eagle has just landed lol");
+    say(&mut db, v, 200.0, "lol eagle landed");
+    assert_eq!(fits(&find(&db, "eagle landed -lol")), [(v, 0.3, Fit::InOrder)]);
+}
+
+/// A moment a minus leaves out isn't back as a looser match, with one of its
+/// words and another further on, whose middle is just far enough from what's
+/// left out; whichever word is the rarer, and so the one looked up (search.rs,
+/// the doc comment of `Ran::left_out`: "a looser match with one of them would
+/// bring that moment back"; decided for 0.8: a minus takes out what it did).
+#[test]
+fn a_moment_a_minus_leaves_out_isnt_back_with_a_word_further_on() {
+    for more in ["eagle eagle", "landed landed"] {
+        for said in ["eagle landed", "eagle has landed"] {
+            let mut db = library();
+            let v = vod(&db, "a", "s");
+            say(&mut db, v, 0.0, "lol");
+            say(&mut db, v, 3.0, said);
+            say(&mut db, v, 21.0, "it landed");
+            say(&mut db, v, 100.0, more);
+            say(&mut db, v, 200.0, more);
+            assert_eq!(marked(&find(&db, "eagle landed -lol")), Vec::<String>::new(), "{said}, more {more}");
+            assert_eq!(find(&db, "eagle landed").hits.len(), 1);
+            // Another alternative, without the minus, can still have those words.
+            let r = find(&db, "(eagle landed -lol) OR (it eagle)");
+            assert_eq!(marked(&r), [format!("[eagle] {} [it] landed", &said[6..])]);
+        }
+    }
+}
+
+/// A match over many lines shows its ends and the words around the ones found,
+/// a long stretch between two of them cut short; how many lines it runs over
+/// is still said (db.rs, the doc comment of `SearchHit::parts`: "a long
+/// stretch between two matched ones cut short with a "…"").
+#[test]
+fn a_long_stretch_between_the_words_found_is_cut_short() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    let said = "one two three four five";
+    for (at, lines) in [(0.0, 8), (1000.0, 12)] {
+        say(&mut db, v, at, "an eagle");
+        for i in 1..=lines {
+            say(&mut db, v, at + i as f64 * 5.0, said);
+        }
+        say(&mut db, v, at + (lines + 1) as f64 * 5.0, "landed now");
+    }
+    let whole = format!("an [eagle] {} [landed] now", [said; 8].join(" "));
+    let cut = format!("an [eagle] {said} {said} one two … four five {said} {said} [landed] now");
+    for q in ["eagle landed within:2m", "\"landed\" \"eagle\" within:2m"] {
+        let r = find(&db, q);
+        assert_eq!(marked(&r), [whole.clone(), cut.clone()], "{q}");
+        assert_eq!(r.hits.iter().map(|h| h.lines).collect::<Vec<_>>(), [10, 14]);
+    }
 }
 
 /// A phrase and quoted words mix: `nice "clutch"` finds "nice" with
@@ -164,8 +463,27 @@ fn a_chat_match_is_in_one_message_never_across_messages() {
     chat(&mut db, v, 9.0, "viewer", "world says hello");
     let found = |q: &str| find_in(&db, q, false).hits.iter().map(|h| h.time).collect::<Vec<_>>();
     assert_eq!(found("\"hello\" \"world\""), [9.0]);
-    assert_eq!(found("hello world"), Vec::<f64>::new());
+    assert_eq!(found("\"hello world\""), Vec::<f64>::new());
+    assert_eq!(found("hello world"), [9.0]);
     assert_eq!(found("world says hello within:1"), [9.0], "no window in a message");
+}
+
+/// Unquoted words are found apart in a message as in what's said, after the
+/// messages with them as typed (decided for 0.8: words typed without quotes
+/// are found in any order, the exact phrase first, then in order).
+#[test]
+fn unquoted_words_are_found_apart_in_a_message() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    for (t, text) in
+        [(1.0, "landed, eagle!"), (2.0, "the eagle has landed"), (3.0, "Eagle landed"), (4.0, "eagle"), (5.0, "landed")]
+    {
+        chat(&mut db, v, t, "viewer", text);
+    }
+    let r = find(&db, "eagle landed");
+    assert_eq!(fits(&r), [(v, 3.0, Fit::Exact), (v, 2.0, Fit::InOrder), (v, 1.0, Fit::AnyOrder)]);
+    assert_eq!(marked(&r), ["[Eagle landed]", "the [eagle] has [landed]", "[landed, eagle!]"]);
+    assert_eq!(fits(&find(&db, "eagle landed -has")).len(), 2);
 }
 
 /// A match in chat is its message: at the time it was sent, to the end too,
@@ -263,10 +581,10 @@ fn from_suggests_at_most_eight_names_starting_with_the_prefix_in_any_case() {
 
 // Results.
 
-/// Results go VOD by VOD in the library's order, then by time within each
-/// (db.rs, the doc comment of `Db::search`: "Hits are ordered by VOD, in
-/// library order, then by time within the VOD"; decided for 0.6.0: no
-/// ranking).
+/// Results that fit alike go VOD by VOD in the library's order, then by time
+/// within each (search.rs, the doc comment of `Db::search`: "Hits are ordered
+/// by how they fit (`Fit`), then by VOD, in library order, then by time within
+/// the VOD").
 #[test]
 fn results_go_by_the_librarys_order_then_by_time() {
     let mut db = library();
@@ -424,9 +742,10 @@ fn a_layers_chat_matches_keep_to_its_vod() {
 
 /// A search asked for its first results gives the first of all it finds,
 /// in order, and says when there were more: in speech and chat, with a
-/// minus, and for names alone (db.rs, the doc comment of `Db::search`:
-/// "Hits are ordered by VOD, in library order, then by time within the VOD;
-/// at most `limit`, and `truncated` if there were more").
+/// minus, for names alone, and with words found apart (search.rs, the doc
+/// comment of `Db::search`: "Hits are ordered by how they fit (`Fit`), then by
+/// VOD, in library order, then by time within the VOD; at most `limit`, and
+/// `truncated` if there were more").
 #[test]
 fn a_limited_search_gives_the_first_of_all_it_finds() {
     let mut db = library();
@@ -439,9 +758,21 @@ fn a_limited_search_gives_the_first_of_all_it_finds() {
         }
     }
     let shown = |r: &SearchResults| -> Vec<String> {
-        r.hits.iter().map(|h| format!("{} {:?} {} {:?}", h.vod_id, h.source, h.time, h.parts)).collect()
+        r.hits.iter().map(|h| format!("{} {:?} {} {:?} {:?}", h.vod_id, h.source, h.time, h.parts, h.fit)).collect()
     };
-    for q in ["gg", "gg -lol", "in:chat", "in:audio", "from:s", "from:viewer", "\"gg\" \"played\""] {
+    for q in [
+        "gg",
+        "gg -lol",
+        "in:chat",
+        "in:audio",
+        "from:s",
+        "from:viewer",
+        "\"gg\" \"played\"",
+        // Apart alone, in order and not; and after as typed.
+        "gg played",
+        "played gg",
+        "gg lol OR played gg OR gg played",
+    ] {
         let all = db.search(q, &SearchFilter::default(), 10_000).unwrap();
         let total = all.hits.len();
         assert!(total > 3 && !all.truncated, "{q}: {total}");
@@ -722,6 +1053,21 @@ fn pieces_never_share_a_word() {
     assert!(find(&db, "\"nice\" \"nice\" within:3").hits.is_empty(), "the two are 5 s apart");
     assert!(find(&db, "\"good shot\" \"shot\"").hits.is_empty(), "one shot can't be both");
     assert_eq!(times("\"good\" \"shot\""), [(200.0, 1)], "two pieces, two words");
+}
+
+/// A word typed twice is found twice where lines overlap, as an import of two
+/// people talking at once has them, though the word further down ends sooner
+/// (search.rs, the doc comment of `Stream::tightest`: "no two sharing a word
+/// (`"nice" "nice"` is two of them)").
+#[test]
+fn a_word_twice_is_found_where_lines_overlap() {
+    let mut db = library();
+    let v = vod(&db, "a", "s");
+    say(&mut db, v, 0.0, "go moon go");
+    // This "moon" ends before the one in the line above.
+    say(&mut db, v, 0.1, "moon nice");
+    assert_eq!(marked(&find(&db, "\"moon\" \"nice\" \"moon\" \"go\"")), ["[go moon] go [moon nice]"]);
+    assert_eq!(marked(&find(&db, "moon nice moon")), ["go [moon] go [moon nice]"]);
 }
 
 /// A search gives at most as many results as it's asked for, saying when

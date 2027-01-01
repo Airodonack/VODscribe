@@ -20,6 +20,7 @@
   import SearchFilter, { type Sources } from "./SearchFilter.svelte";
   import SearchGrouping from "./SearchGrouping.svelte";
   import { DEFAULT_WITHIN, removeFilter } from "./queryChips";
+  import { inTwo } from "./results";
   import Settings from "./Settings.svelte";
   import { settingsWindow } from "./settingsWindow.svelte";
   import Setup from "./Setup.svelte";
@@ -129,7 +130,8 @@
   });
   /** The last answer, with what it answers: it stays up while the next one is
    *  looked for, which can take seconds, and is shown under its own words. */
-  let results = $state.raw<(SearchResponse & { asked: typeof asking }) | null>(null);
+  type Answer = SearchResponse & { asked: typeof asking };
+  let results = $state.raw<Answer | null>(null);
   let searchError = $state<string | null>(null);
   // The results set aside for the VOD under them (a match double-clicked),
   // the words kept in the box: back again when the box is clicked or edited,
@@ -600,9 +602,14 @@
   // Searches run as you type; a sequence number drops responses that arrive
   // out of order. Each is one typed: one overtaken by a newer one stops, and
   // if the page's newest was overtaken (two sent close together arriving the
-  // other way round), it's asked again.
+  // other way round), it's asked again. The matches as typed show first, and
+  // the words found apart when they come (results.ts `inTwo`).
   let seq = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const searches = inTwo((found: Answer) => {
+    results = found;
+    searchError = null;
+  });
   async function runSearch() {
     const mine = ++seq;
     const asked = asking;
@@ -611,14 +618,15 @@
     if (!asked.text && !asked.filter.from) {
       results = null;
       searchError = null;
+      searches.cleared();
       return;
     }
     try {
-      const r = await api.search(asked.text, asked.filter, true);
-      if (mine === seq) {
-        results = { ...r, asked };
-        searchError = null;
-      }
+      await searches.run(
+        JSON.stringify(asked),
+        async (exact) => ({ ...(await api.search(asked.text, asked.filter, true, exact)), asked }),
+        () => mine === seq,
+      );
     } catch (e) {
       if (mine !== seq) return;
       if (String(e) === OVERTAKEN) void runSearch();
@@ -633,7 +641,7 @@
   $effect(() => {
     void asking;
     clearTimeout(timer);
-    timer = setTimeout(runSearch, 120);
+    timer = setTimeout(() => runSearch(), 120);
     return () => clearTimeout(timer);
   });
 
@@ -1111,6 +1119,8 @@
               hits={results.hits}
               truncated={results.truncated}
               waiting={results.asked !== asking}
+              more={results.more}
+              stopped={results.stopped}
               vods={vodsById}
               query={text || `from ${filter.from}`}
               scope={filter.vodId === null ? undefined : vodsById.get(filter.vodId)}

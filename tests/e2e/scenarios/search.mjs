@@ -3,7 +3,8 @@
 // focused shows the results again; "This VOD" (in the From filter) narrows
 // to the open one; a phrase in neither says so, and offers to search every
 // VOD. Then the search's language: a phrase across two lines, quoted words
-// in any order, -word, OR with its grouping shown under the box, within:
+// in any order, unquoted ones apart under a heading that says so, -word,
+// OR with its grouping shown under the box, within:
 // typed showing in the filter as set by the text, a query that can't be
 // read saying so, and a filter's chip taking its text out of the box.
 // (from: on chat is the core's tests': no VOD here has chat.)
@@ -24,7 +25,7 @@ export default {
     "search-grouped":
       'The search box reads landed; below the player, 2 matches for "landed" in 2 VODs, under an Audio heading in two groups, each headed by its VOD\'s name (landed, eagle-has-landed) with a count of 1 and one line at 0:04, landed highlighted in yellow; an empty Chat column at the right.',
     "search-none":
-      'The search box reads zebra crossing and a VOD is open; the main area shows a search icon, No matches for "zebra crossing" in eagle-has-landed., a grey sentence of advice about words and quotes, and a Search all VODs button.',
+      'The search box reads zebra crossing and a VOD is open; the main area shows a search icon, No matches for "zebra crossing" in eagle-has-landed., a grey sentence of advice about words, quotes and Within, and a Search all VODs button.',
     "search-across-lines":
       "The search box reads a quoted phrase, \"landed! Swippin',\"; 1 match in 1 VOD, under landed-twice: a row at 0:04 holds the end of one line and the start of the next, with landed! and Swippin', highlighted together across the two; the From filter reads All VODs with a small lock.",
     "search-within-typed":
@@ -42,6 +43,7 @@ export default {
       app.js(`return {
         sections: document.querySelectorAll(".results section").length,
         rows: document.querySelectorAll(".results button.row").length,
+        fits: [...document.querySelectorAll(".results .fit:not(.unseen)")].map((p) => p.textContent.trim()),
         summary: document.querySelector(".results .summary")?.textContent.trim() ?? "",
         none: document.querySelector(".none")?.textContent.trim() ?? "" }`);
 
@@ -58,6 +60,7 @@ export default {
       MINUTE,
     );
     if (all.sections !== 2) throw new Error(`the results are in ${all.sections} groups, not one for each VOD`);
+    if (all.fits.length) throw new Error(`a word alone has the heading "${all.fits[0]}"`);
     ctx.log(`all VODs: ${all.summary}`);
     await ctx.checkpoint("search-grouped");
 
@@ -184,6 +187,18 @@ export default {
       MINUTE,
     );
     ctx.log(`"${a}" "${b}": ${any.summary}`);
+
+    // Unquoted, those two are found that way too, and said to be.
+    await app.type(SEARCH, `${a} ${b}`);
+    const apart = await until(
+      "the words the other way round",
+      async () => {
+        const r = await results();
+        return r.fits.includes("Words in any order") && r;
+      },
+      MINUTE,
+    );
+    ctx.log(`${a} ${b}: ${apart.summary}, under ${apart.fits.join(" and ")}`);
 
     // -word: a word of the audio file's one line leaves its match out.
     await app.type(SEARCH, "landed");

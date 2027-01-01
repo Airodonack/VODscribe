@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 import { searchLibrary, terms } from "../../../site/src/lib/tauri/search.ts";
-import { hitKey } from "./results.ts";
+import { byFit, hitKey, inTwo } from "./results.ts";
 
 // The page's imports, faked but for results.ts.
 const fakes = {
@@ -106,6 +106,8 @@ function said(query, vods, { audio = true, chat = true, scope, truncated = false
   const props = {
     hits: truncated ? hits.slice(0, 1) : hits,
     truncated,
+    more: false,
+    stopped: false,
     waiting: false,
     vods: new Map(listed.map((v) => [v.id, v])),
     query,
@@ -115,6 +117,11 @@ function said(query, vods, { audio = true, chat = true, scope, truncated = false
     onreveal() {},
     onclearscope() {},
   };
+  return text(props);
+}
+
+/** The results as the page shows them, as text, its spaces made single. @param {object} props */
+function text(props) {
   return render(/** @type {any} */ (Results), { props })
     .body.replace(/<!--.*?-->/gs, "")
     .replace(/<[^>]*>/g, "")
@@ -139,9 +146,160 @@ test("a search that finds nothing says what it couldn't look through, of what it
   assert.doesNotMatch(all({ scope: 3 }), /transcribed/, "all of it is");
 });
 
-// Source: Results.svelte: "Cut short, the first matches are of the first VODs: others may have some too."
+// Source: Results.svelte: "Cut short, the matches are only the first found: other VODs may have some too."
 test("matches cut short may be in more VODs than those shown", () => {
   assert.match(said("game", PARTLY), /^3 matches for “game” in 3 VODs/);
-  assert.match(said("game", PARTLY, { truncated: true }), / in 1\+ VODs\./);
-  assert.match(said("game", PARTLY, { truncated: true, scope: 1 }), / in 1 VOD\./);
+  assert.match(said("game", PARTLY, { truncated: true }), / in 1\+ VODs Audio/);
+  assert.match(said("game", PARTLY, { truncated: true, scope: 1 }), / in 1 VOD Audio/);
+});
+
+// Source: results.ts `byFit`: "by how they fit, the best first, and in each fit
+// by VOD ... A VOD is in each fit it has matches of".
+test("matches are listed by how they fit, and in each fit by VOD", () => {
+  /** @param {number} id @param {string[]} said */
+  const vod = (id, ...said) => ({
+    id,
+    channel: "s",
+    chat: [],
+    lines: said.map((text, i) => line(id * 10 + i, i * 100, text)),
+  });
+  const vods = [
+    vod(2, "the eagle has landed", "eagle landed", "landed eagle"),
+    vod(1, "eagle landed", "the eagle has landed", "eagle just landed"),
+  ];
+  const listed = byFit(searchLibrary(vods, "eagle landed", {}, 500).hits);
+  assert.deepEqual(
+    listed.map(({ fit, vods }) => [fit, vods.map((v) => [v.vodId, v.hits.map((h) => h.id)])]),
+    [
+      [
+        "exact",
+        [
+          [2, [21]],
+          [1, [10]],
+        ],
+      ],
+      [
+        "in_order",
+        [
+          [2, [20]],
+          [1, [11, 12]],
+        ],
+      ],
+      ["any_order", [[2, [22]]]],
+    ],
+  );
+  assert.deepEqual(byFit([]), []);
+});
+
+const SAID = ["the eagle has landed", "eagle landed", "one small step"];
+
+/** Searches of what's `SAID`, run one after the other in two parts (`inTwo`): what's asked, shown
+ *  (each hit's fit, and "more" while the rest is looked for) and thrown, in order. A query of
+ *  null: the box emptied. `typed`: when a letter is typed.
+ *  @param {(string | null)[]} queries @param {{ typed?: "before" | "between", fails?: boolean }} o */
+async function asked(queries, { typed, fails } = {}) {
+  const vods = [{ id: 1, channel: "s", chat: [], lines: SAID.map((text, i) => line(i + 1, i * 100, text)) }];
+  /** @type {string[]} */
+  const log = [];
+  let wanted = true;
+  const searches = inTwo((r) =>
+    log.push(`shows ${r.hits.map((h) => h.fit).join(" ") || "none"}${r.more ? " more" : ""}`),
+  );
+  for (const query of queries) {
+    if (query === null) {
+      searches.cleared();
+      continue;
+    }
+    try {
+      await searches.run(
+        query,
+        async (exact) => {
+          log.push(exact ? "asks as typed" : "asks for all");
+          if (typed === (exact ? "before" : "between")) wanted = false;
+          if (fails && !exact) throw new Error("overtaken");
+          return searchLibrary(vods, query, {}, 500, exact);
+        },
+        () => wanted,
+      );
+    } catch (e) {
+      log.push(/** @type {Error} */ (e).message);
+    }
+  }
+  return log;
+}
+const BOTH = ["asks as typed", "shows exact more", "asks for all", "shows exact in_order"];
+
+// Source: results.ts `inTwo`: "the matches as typed, which come soon, and then
+// ... all there are, those first still"; "An answer no longer `wanted` isn't
+// shown, nor the rest asked for".
+test("a search shows its matches as typed at once, and the words apart when they come", async () => {
+  assert.deepEqual(await asked(["eagle landed"]), BOTH);
+  assert.deepEqual(await asked(["eagle landed"], { typed: "between" }), BOTH.slice(0, 3), "only the second is dropped");
+  assert.deepEqual(await asked(["eagle landed"], { fails: true }), [...BOTH.slice(0, 3), "overtaken"]);
+  assert.deepEqual(await asked(["eagle landed"], { typed: "before" }), ["asks as typed"]);
+  assert.deepEqual(await asked(["eagle"]), ["asks as typed", "shows exact exact"], "nothing to look for apart");
+});
+
+// Source: results.ts `inTwo`: "None as typed shows too, so that the last
+// search's rows don't stay under the new words".
+test("the last search's rows go while the new words are looked for apart", async () => {
+  const none = ["asks as typed", "shows none more", "asks for all"];
+  assert.deepEqual(await asked(["eagle landed", "small one"]), [...BOTH, ...none, "shows any_order"]);
+  assert.deepEqual(await asked(["eagle landed", "small eagle"]), [...BOTH, ...none, "shows none"]);
+});
+
+// Source: results.ts `inTwo`: "The search whose results are up, run again ...
+// is asked for all at once: no row goes and comes back".
+test("the search whose results are up is run again in one step", async () => {
+  const again = ["asks for all", "shows exact in_order"];
+  assert.deepEqual(await asked(["eagle landed", "eagle landed"]), [...BOTH, ...again]);
+  assert.deepEqual(
+    await asked(["eagle landed", "eagle landed"], { fails: true }),
+    [...BOTH.slice(0, 3), "overtaken", "asks for all", "overtaken"],
+    "with only its matches as typed up too",
+  );
+  assert.deepEqual(await asked(["eagle", "eagle landed"]), ["asks as typed", "shows exact exact", ...BOTH]);
+  assert.deepEqual(await asked(["eagle landed", null, "eagle landed"]), [...BOTH, ...BOTH], "none up");
+});
+
+/** What the page says of an answer, as text.
+ *  @param {string} query @param {{ exact?: boolean, truncated?: boolean, stopped?: boolean }} o */
+function page(query, { exact = false, truncated = false, stopped = false } = {}) {
+  const vods = [{ id: 1, channel: "s", chat: [], lines: SAID.map((text, i) => line(i + 1, i * 100, text)) }];
+  const { hits, more } = searchLibrary(vods, query, {}, 500, exact);
+  const sources = { audio: true, chat: false };
+  const does = { onplay() {}, onreveal() {}, onclearscope() {} };
+  return text({
+    hits,
+    more,
+    truncated,
+    stopped,
+    waiting: false,
+    query,
+    vods: new Map(),
+    scope: undefined,
+    sources,
+    ...does,
+  });
+}
+
+// Source: api.ts `SearchResponse.more`: "unquoted words are still to be looked for apart".
+test("nothing found as typed isn't no matches until the words are looked for apart", () => {
+  assert.equal(page("small eagle", { exact: true }), "Looking for more…");
+  assert.match(page("small eagle"), /^No matches for “small eagle”\./);
+});
+
+// Source: Results.svelte: "Known only once every row is in: over them, it
+// would push them down a line".
+test("what's over the rows gets no longer once they're all in", () => {
+  /** @param {string} text */
+  const over = (text) => text.slice(0, text.indexOf("Exact matches"));
+  const first = page("eagle landed", { exact: true });
+  const all = page("eagle landed", { truncated: true, stopped: true });
+  assert.match(over(first), /in 1 VOD\. Looking for more…/);
+  assert.ok(over(all).length <= over(first).length, over(all));
+  assert.match(
+    all,
+    /has landed Showing the first 2, and not everything was searched for words apart; add a word to narrow it down\.$/,
+  );
 });

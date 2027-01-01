@@ -276,6 +276,22 @@ pub struct TextPart {
     pub hit: bool,
 }
 
+/// How a match has the words searched for, the best first.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// As typed: every phrase whole, unquoted ones too.
+    Exact,
+    /// The words of the unquoted phrases apart, each phrase's in the order
+    /// typed. A quoted one, whole, can be anywhere, as in a match as typed.
+    InOrder,
+    /// Apart, in any order.
+    AnyOrder,
+    /// Apart, in any order, and further than the usual window
+    /// (`query::DEFAULT_WITHIN`), in the wider one asked for.
+    Far,
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct SearchHit {
     pub vod_id: i64,
@@ -289,9 +305,11 @@ pub struct SearchHit {
     /// Where the match ends: its last matched word's end (for chat, `time`).
     pub end: f64,
     /// How many lines the match runs over, from the first matched word's to
-    /// the last's: `parts` is their words, one after another.
+    /// the last's: `parts` is their words, one after another, a long stretch
+    /// between two matched ones cut short with a "…".
     pub lines: usize,
     pub parts: Vec<TextPart>,
+    pub fit: Fit,
     /// For chat, who wrote it, and their name color.
     pub author: Option<String>,
     pub color: Option<String>,
@@ -300,6 +318,11 @@ pub struct SearchHit {
 pub struct SearchResults {
     pub hits: Vec<SearchHit>,
     pub truncated: bool,
+    /// Only the matches as typed (`search_exact`): there's room under them
+    /// for unquoted words found apart, which `search` looks for too.
+    pub more: bool,
+    /// Words apart were looked for until there were enough, not everywhere.
+    pub stopped: bool,
     /// What the typed text set (`query.rs`), for the page to show.
     pub query: crate::query::QueryInfo,
 }

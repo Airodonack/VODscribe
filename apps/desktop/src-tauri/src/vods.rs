@@ -1451,6 +1451,8 @@ pub(crate) async fn transcript_stretches(app: AppHandle, vod_id: i64) -> CmdResu
 pub(crate) struct SearchResponse {
     hits: Vec<SearchHit>,
     truncated: bool,
+    more: bool,
+    stopped: bool,
     /// What the typed text set: its grouping, filters, or what's wrong with it.
     query: QueryInfo,
 }
@@ -1462,22 +1464,27 @@ const OVERTAKEN: &str = "overtaken by a newer search";
 
 /// Searches the library, on search's own connection (`Searcher`): `typed`
 /// (the search box's, one per pause in the typing) gives way to the next
-/// one typed, which the page wants instead.
+/// one typed, which the page wants instead. `exact`: only the matches as
+/// typed, for the page to show while it asks for the rest (`more`).
 #[tauri::command]
 pub(crate) async fn search(
     app: AppHandle,
     query: String,
     filter: SearchFilter,
     typed: Option<bool>,
+    exact: Option<bool>,
 ) -> CmdResult<SearchResponse> {
     let found = tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>().searches.run(typed == Some(true), |db| db.search(&query, &filter, 500))
+        app.state::<AppState>().searches.run(typed == Some(true), |db| match exact {
+            Some(true) => db.search_exact(&query, &filter, 500),
+            _ => db.search(&query, &filter, 500),
+        })
     })
     .await
     .map_err(err)?
     .map_err(err)?;
     let r = found.ok_or(OVERTAKEN)?;
-    Ok(SearchResponse { hits: r.hits, truncated: r.truncated, query: r.query })
+    Ok(SearchResponse { hits: r.hits, truncated: r.truncated, more: r.more, stopped: r.stopped, query: r.query })
 }
 
 /// Names `from:` could mean, for the box to suggest as they're typed.

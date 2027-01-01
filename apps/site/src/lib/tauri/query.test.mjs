@@ -17,6 +17,7 @@ import {
   seconds,
   show,
   TOO_WIDE,
+  wordsApart,
 } from "./query.ts";
 
 /** @typedef {import("./query.ts").Node} Node */
@@ -70,16 +71,49 @@ const only = (text) => {
 /** What the page shows of `text`. @param {string} text */
 const info = (text) => queryInfo(parse(text));
 /** @param {string[]} terms @param {boolean} prefix */
-const piece = (terms, prefix = false) => ({ terms, prefix });
+const piece = (terms, prefix = false) => ({ terms, prefix, follows: false });
+/** The next word of the same loose phrase. @param {string[]} terms @param {boolean} prefix */
+const next = (terms, prefix = false) => ({ terms, prefix, follows: true });
 /** @param {Partial<Conjunction>} c @returns {Conjunction} */
 const conjunction = (c) => ({ pieces: [], not: [], from: [], sources: null, after: null, before: null, ...c });
 
 // Pieces and phrases.
 
-test("words typed one after another are one loose phrase in order", () => {
+test("words typed one after another are one loose phrase", () => {
   assert.deepEqual(tree("clutch play"), typing("clutch play"));
   assert.deepEqual(tree("don't stop"), typing("don't stop"));
   assert.deepEqual(only("clutch play now").pieces, [piece(["clutch", "play", "now"], true)]);
+});
+
+test("a loose phrase's words apart are a piece each", () => {
+  const apart = (/** @type {string} */ text) => wordsApart(parse(text));
+  assert.deepEqual(apart("clutch play now")[0].pieces, [piece(["clutch"]), next(["play"]), next(["now"], true)]);
+  assert.deepEqual(apart("don't stop")[0].pieces, [piece(["don", "t"]), next(["stop"], true)]);
+  assert.deepEqual(
+    apart("so … I know")[0].pieces,
+    [piece(["so"]), next(["i"]), next(["know"], true)],
+    "no terms, no word",
+  );
+  assert.deepEqual(apart("clutch p")[0].pieces, [piece(["clutch"]), next(["p"])], "one letter, no prefix");
+  assert.deepEqual(
+    apart('nice shot "good game" -"oh no" from:x')[0],
+    conjunction({
+      pieces: [piece(["nice"]), next(["shot"]), piece(["good", "game"])],
+      not: [piece(["oh", "no"])],
+      from: ["x"],
+    }),
+  );
+  const termsOf = (/** @type {Conjunction[]} */ c) => c.map((c) => c.pieces.map((p) => p.terms));
+  const either = '(a b OR "c d") e';
+  assert.deepEqual(termsOf(alternatives(either)), [
+    [["a", "b"], ["e"]],
+    [["c", "d"], ["e"]],
+  ]);
+  assert.deepEqual(termsOf(apart(either)), [
+    [["a"], ["b"], ["e"]],
+    [["c", "d"], ["e"]],
+  ]);
+  assert.deepEqual(apart(""), []);
 });
 
 test("the last word is a prefix while it is being typed", () => {

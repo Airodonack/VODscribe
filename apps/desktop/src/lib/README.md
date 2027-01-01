@@ -138,7 +138,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `Emote.svelte`: one emote image.
 - `EmoteProviders.svelte`: the 7TV, BetterTTV and FrankerFaceZ switches.
 - `marks.svelte.ts`: what the transcript marks in chat.
-- `Results.svelte`, `results.ts`: search results, speech and chat side by side.
+- `Results.svelte`, `results.ts`: search results, speech and chat side by side, the exact matches shown at once and the looser ones after.
 - `SearchFilter.svelte`: the search's From filter: speech, chat or both, whose lines, how near and in which VOD.
 - `SearchGrouping.svelte`, `queryChips.ts`: how the search was read, as chips.
 - `textFocus.ts`: text fields and the timeline's keys taking turns.

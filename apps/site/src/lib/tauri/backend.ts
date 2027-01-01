@@ -249,8 +249,8 @@ async function searchable(): Promise<LibraryVod[]> {
   return cached(searchables, vods.map((v) => v.id).join(" "), () => read(vods));
 }
 
-export async function search(query: string, filter: SearchFilter): Promise<SearchResponse> {
-  return searchLibrary(await searchable(), query, filter, LIMIT);
+export async function search(query: string, filter: SearchFilter, exact: boolean): Promise<SearchResponse> {
+  return searchLibrary(await searchable(), query, filter, LIMIT, exact);
 }
 
 export async function authorSuggestions(prefix: string, vodId: number | null): Promise<AuthorSuggestion[]> {

@@ -592,7 +592,7 @@ fn a_search_held_once_asked_lets_one_typed_after_it_go_first() {
     let handle = app.handle().clone();
     let search = move |handle| {
         let filter = vodscribe_core::db::SearchFilter::default();
-        tauri::async_runtime::block_on(crate::vods::search(handle, "eagle".into(), filter, Some(true)))
+        tauri::async_runtime::block_on(crate::vods::search(handle, "eagle".into(), filter, Some(true), None))
     };
     let first = std::thread::spawn({
         let handle = handle.clone();

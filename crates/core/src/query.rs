@@ -1,7 +1,8 @@
 //! The search box's language. A query is pieces, all of which must match:
-//! words typed one after another are one loose phrase in order (the last word
-//! a prefix while it's being typed), a quoted string a strict phrase of whole
-//! words, `-word` or `-"a phrase"` something that mustn't be near. `OR`
+//! words typed one after another are one loose phrase (the last word a prefix
+//! while it's being typed), a quoted string a strict phrase of whole words,
+//! `-word` or `-"a phrase"` something that mustn't be near. A loose phrase is
+//! looked for as typed, then with its words apart, near each other. `OR`
 //! offers alternatives and `AND` joins pieces explicitly, binding tighter
 //! than `OR`; brackets group. Pieces and filters side by side (the implicit
 //! AND) bind looser than `OR`, so `from:x "a" OR "b"` is from x, a or b.
@@ -9,7 +10,8 @@
 //! `before:2h`. Anything else is words.
 //!
 //! Parsing is pure: `parse` gives the tree the page shows, and
-//! `Query::conjunctions` the alternatives `Db::search` runs, one by one.
+//! `Query::conjunctions` the alternatives `Db::search` runs, one by one
+//! (`Query::words_apart`: with the loose phrases' words apart).
 //!
 //! The website's demo has a TypeScript port of this parser
 //! (apps/site/src/lib/tauri/query.ts), and its query.test.mjs runs these
@@ -123,6 +125,9 @@ pub struct Piece {
     pub terms: Vec<String>,
     /// The last term matches as the start of a word.
     pub prefix: bool,
+    /// The next word of the same loose phrase as the piece before it
+    /// (`Query::words_apart`).
+    pub follows: bool,
 }
 
 /// One alternative of a query: everything in it must hold together.
@@ -207,9 +212,20 @@ impl Query {
 
     /// The query as alternatives, each run on its own: `(a OR b) c` is
     /// `a c` and `b c`, so a filter inside brackets is that alternative's.
+    /// Every phrase is one piece, loose ones too.
     pub fn conjunctions(&self) -> Result<Vec<Conjunction>, String> {
+        self.alternatives(false)
+    }
+
+    /// The same alternatives, in the same order, with each word of a loose
+    /// phrase a piece of its own, to be found apart from the others.
+    pub fn words_apart(&self) -> Result<Vec<Conjunction>, String> {
+        self.alternatives(true)
+    }
+
+    fn alternatives(&self, apart: bool) -> Result<Vec<Conjunction>, String> {
         match &self.tree {
-            Some(node) => alternatives(node),
+            Some(node) => alternatives(node, apart),
             None => Ok(Vec::new()),
         }
     }
@@ -269,9 +285,13 @@ impl QueryInfo {
     }
 }
 
-fn alternatives(node: &Node) -> Result<Vec<Conjunction>, String> {
+/// `apart`: a piece for each word of the loose phrases (`Query::words_apart`).
+fn alternatives(node: &Node, apart: bool) -> Result<Vec<Conjunction>, String> {
     let one = |c: Conjunction| Ok(vec![c]);
     match node {
+        Node::Phrase { text, strict: false, prefix } if apart => {
+            one(Conjunction { pieces: each_word(text, *prefix), ..Default::default() })
+        }
         Node::Phrase { text, prefix, .. } => {
             one(Conjunction { pieces: vec![piece(text, *prefix)], ..Default::default() })
         }
@@ -283,7 +303,7 @@ fn alternatives(node: &Node) -> Result<Vec<Conjunction>, String> {
         Node::Or { items } => {
             let mut out = Vec::new();
             for item in items {
-                out.extend(alternatives(item)?);
+                out.extend(alternatives(item, apart)?);
                 if out.len() > MOST_ALTERNATIVES {
                     return Err(too_many());
                 }
@@ -293,7 +313,7 @@ fn alternatives(node: &Node) -> Result<Vec<Conjunction>, String> {
         Node::And { items } => {
             let mut out = vec![Conjunction::default()];
             for item in items {
-                let next = alternatives(item)?;
+                let next = alternatives(item, apart)?;
                 if out.len() * next.len() > MOST_ALTERNATIVES {
                     return Err(too_many());
                 }
@@ -312,7 +332,20 @@ fn too_many() -> String {
 }
 
 fn piece(text: &str, prefix: bool) -> Piece {
-    Piece { terms: terms(text), prefix }
+    Piece { terms: terms(text), prefix, follows: false }
+}
+
+/// A piece for each word of `text` as typed: one the index has as several
+/// terms ("don't") stays whole.
+fn each_word(text: &str, prefix: bool) -> Vec<Piece> {
+    let mut pieces: Vec<Piece> =
+        text.split(' ').map(|word| piece(word, false)).filter(|p| !p.terms.is_empty()).collect();
+    pieces.iter_mut().skip(1).for_each(|p| p.follows = true);
+    // The word being typed is the last.
+    if let Some(last) = pieces.last_mut() {
+        last.prefix = prefix;
+    }
+    pieces
 }
 
 fn filter(key: Key, value: &str) -> Result<Conjunction, String> {

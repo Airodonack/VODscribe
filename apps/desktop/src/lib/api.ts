@@ -226,6 +226,11 @@ export interface GpuStatus {
   downloaded_bytes: number;
 }
 
+/** How a match has the words searched for (crates/core db.rs `Fit`), the best first:
+ *  as typed, every phrase whole; unquoted words apart, in the order typed; in any order; or further apart than usual,
+ *  within the wider window asked for. What's quoted is whole in all of them. */
+export type Fit = "exact" | "in_order" | "any_order" | "far";
+
 export interface SearchHit {
   vod_id: number;
   /** What was said, or what chat wrote. */
@@ -236,9 +241,11 @@ export interface SearchHit {
   time: number;
   /** Where it ends: its last matched word's end (chat: `time`). */
   end: number;
-  /** How many lines the match runs over; `parts` is their words, one after another. */
+  /** How many lines the match runs over; `parts` is their words, one after another, a long stretch between two
+   *  matched ones cut short with a "…". */
   lines: number;
   parts: { text: string; hit: boolean }[];
+  fit: Fit;
   /** For chat, who wrote it, and their name color. */
   author: string | null;
   color: string | null;
@@ -275,6 +282,10 @@ export interface SearchQuery {
 export interface SearchResponse {
   hits: SearchHit[];
   truncated: boolean;
+  /** Only the matches as typed (`exact`): unquoted words are still to be looked for apart. */
+  more: boolean;
+  /** Words apart were looked for until there were enough, not everywhere. */
+  stopped: boolean;
   query: SearchQuery;
 }
 
@@ -1063,9 +1074,10 @@ export const api = {
   retranscribeVod: (id: number, outdated = false) => invoke<void>("retranscribe_vod", { id, outdated }),
   pauseVod: (id: number) => invoke<void>("pause_vod", { id }),
   resumeVod: (id: number) => invoke<void>("resume_vod", { id }),
-  /** Searches the library; `typed` (the search box's) gives way to a newer one typed, failing with `OVERTAKEN`. */
-  search: (query: string, filter: SearchFilter, typed = false) =>
-    invoke<SearchResponse>("search", { query, filter, typed }),
+  /** Searches the library; `typed` (the search box's) gives way to a newer one typed, failing with `OVERTAKEN`.
+   *  `exact`: only the matches as typed, which come much sooner (results.ts `inTwo`). */
+  search: (query: string, filter: SearchFilter, typed = false, exact = false) =>
+    invoke<SearchResponse>("search", { query, filter, typed, exact }),
   /** Names starting with `prefix` (any case) for `from:`: channels first, then chatters by messages. */
   authorSuggestions: (prefix: string, vodId: number | null = null) =>
     invoke<AuthorSuggestion[]>("author_suggestions", { prefix, vodId }),

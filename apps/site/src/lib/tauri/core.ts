@@ -99,7 +99,7 @@ const commands: Record<string, (args: Args) => unknown> = {
   library_order: async () => (await backend.listVods()).map((v) => ({ kind: "vod", id: v.id })),
   reorder_library: ({ items }) =>
     backend.reorder((items as { kind: string; id: number }[]).filter((i) => i.kind === "vod").map((i) => i.id)),
-  search: ({ query, filter }) => backend.search(query as string, (filter ?? {}) as SearchFilter),
+  search: ({ query, filter, exact }) => backend.search(query as string, (filter ?? {}) as SearchFilter, exact === true),
   author_suggestions: ({ prefix, vodId }) =>
     backend.authorSuggestions(prefix as string, (vodId as number | null) ?? null),
   transcript: ({ vodId, from, to }) =>

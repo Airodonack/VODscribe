@@ -154,15 +154,310 @@ function library() {
       vodOf(id).chat.push({ line: { id: ++ids, time, author, color: null }, words });
     },
     /** @param {string} query @param {import("./search.ts").Filter} filter */
-    find(query, filter = {}, limit = 500) {
+    find(query, filter = {}, limit = 500, exact = false) {
       // A fresh array: the search works out what it needs once per library.
-      return searchLibrary([...vods], query, filter, limit);
+      return searchLibrary([...vods], query, filter, limit, exact);
     },
   };
 }
 
 /** Each hit as its text with the marked runs in [brackets]. @param {Results} r */
 const marked = (r) => r.hits.map((h) => h.parts.map((p) => (p.hit ? `[${p.text}]` : p.text)).join(""));
+
+/** Each hit as [VOD, its time, how it fits]. @param {Results} r */
+const fits = (r) => r.hits.map((h) => [h.vod_id, h.time, h.fit]);
+
+test("unquoted words are found apart too, after the phrase, in order, then in any", () => {
+  const db = library();
+  const a = db.vod("s");
+  db.say(a, 0, "landed an eagle");
+  db.say(a, 100, "the eagle has landed");
+  db.say(a, 200, "eagle landed");
+  const b = db.vod("s");
+  db.say(b, 0, "the eagle has landed");
+  db.say(b, 100, "eagle landed here");
+  const r = db.find("eagle landed");
+  assert.deepEqual(fits(r), [
+    [b, 100, "exact"],
+    [a, 200, "exact"],
+    [b, 0.3, "in_order"],
+    [a, 100.3, "in_order"],
+    [a, 0, "any_order"],
+  ]);
+  assert.deepEqual(marked(r), [
+    "[eagle landed] here",
+    "[eagle landed]",
+    "the [eagle] has [landed]",
+    "the [eagle] has [landed]",
+    "[landed] an [eagle]",
+  ]);
+  assert.equal(db.find("the eagle land").hits.length, 2, "the last word a prefix still, and all of them there");
+});
+
+test("quotes find only what is in them", () => {
+  const db = library();
+  const v = db.vod("s");
+  db.say(v, 0, "landed an eagle");
+  db.say(v, 100, "the eagle has landed");
+  db.say(v, 200, "eagle landed");
+  assert.deepEqual(fits(db.find('"eagle landed"')), [[v, 200, "exact"]]);
+  assert.deepEqual(fits(db.find('"eagle" "landed"')), [
+    [v, 0, "exact"],
+    [v, 100.3, "exact"],
+    [v, 200, "exact"],
+  ]);
+  // Beside unquoted words, what's quoted is whole however they're found.
+  db.say(v, 300, "eagle has landed base tranquility");
+  db.say(v, 400, "eagle has landed tranquility base");
+  assert.deepEqual(fits(db.find('eagle landed "tranquility base"')), [[v, 400, "in_order"]]);
+});
+
+test("words apart are all within the window", () => {
+  const db = library();
+  const v = db.vod("s");
+  db.say(v, 0, "the eagle");
+  db.say(v, 5, "so it has");
+  db.say(v, 9, "landed now");
+  db.say(v, 100, "an eagle up");
+  db.say(v, 130, "landed");
+  const r = db.find("eagle landed");
+  assert.deepEqual(fits(r), [[v, 0.3, "in_order"]]);
+  assert.deepEqual([marked(r), r.hits[0].lines], [["the [eagle] so it has [landed] now"], 3]);
+  assert.equal(db.find("eagle landed within:5").hits.length, 0);
+  assert.deepEqual(fits(db.find("eagle landed within:1m")), [
+    [v, 0.3, "in_order"],
+    [v, 100.3, "far"],
+  ]);
+  // Past the default window's size too, the nearest is the match.
+  db.say(v, 160, "landed");
+  assert.equal(db.find("eagle landed within:5m after:1:00").hits[0].end, 130.25);
+  assert.equal(db.find("the landed within:1m").hits.length, 1, "not without the");
+});
+
+test("words near each other come before words further apart, whatever the order", () => {
+  const db = library();
+  const v = db.vod("s");
+  db.say(v, 0, "the landed eagle");
+  db.say(v, 50, "he landed");
+  db.say(v, 200, "an eagle");
+  db.say(v, 225, "up it landed");
+  db.say(v, 400, "the eagle has landed");
+  const near = [
+    [v, 400.3, "in_order"],
+    [v, 0.3, "any_order"],
+  ];
+  assert.deepEqual(fits(db.find("eagle landed")), near);
+  // The "landed" at 50 s is in order, and 50 s from the "eagle" beside one.
+  const r = db.find("eagle landed within:1m");
+  assert.deepEqual(fits(r), [...near, [v, 200.3, "far"]]);
+  assert.deepEqual(marked(r), ["the [eagle] has [landed]", "the [landed eagle]", "an [eagle] up it [landed]"]);
+});
+
+test("the order is each unquoted phrase's own", () => {
+  const db = library();
+  const v = db.vod("s");
+  for (const [t, text] of /** @type {const} */ ([
+    [0, "the base where the eagle has landed"],
+    [100, "the lunar big module and the eagle has landed"],
+    [200, "landed base eagle"],
+  ])) {
+    db.say(v, t, text);
+    db.chat(v, t, "viewer", text);
+  }
+  for (const speech of [true, false]) {
+    /** @param {string} q */
+    const found = (q) => {
+      const r = db.find(q, { speech, chat: !speech });
+      return r.hits.map((h, i) => [h.fit, marked(r)[i]]);
+    };
+    assert.deepEqual(found('eagle landed "base"'), [
+      ["in_order", "the [base] where the [eagle] has [landed]"],
+      ["any_order", "[landed base eagle]"],
+    ]);
+    assert.deepEqual(found("eagle landed AND lunar module"), [
+      ["in_order", "the [lunar] big [module] and the [eagle] has [landed]"],
+    ]);
+    assert.deepEqual(found("eagle landed AND module lunar"), [
+      ["any_order", "the [lunar] big [module] and the [eagle] has [landed]"],
+    ]);
+  }
+});
+
+test("the matches as typed can be asked for first", () => {
+  const db = library();
+  const v = db.vod("s");
+  db.say(v, 0, "the eagle has landed");
+  db.say(v, 100, "eagle landed");
+  db.say(v, 200, "eagle landed again");
+  /** What's found first, and whether there's more. @param {string} q */
+  const first = (q, limit = 500) => {
+    const r = db.find(q, {}, limit, true);
+    assert.deepEqual(r.hits, db.find(q, {}, limit).hits.slice(0, r.hits.length), q);
+    return [r.hits.length, r.more, r.truncated];
+  };
+  assert.deepEqual(first("eagle landed"), [2, true, false]);
+  assert.deepEqual(first("landed eagle"), [0, true, false], "none yet, which isn't none");
+  assert.deepEqual(first("eagle landed", 2), [2, true, false], "whether there are more than those is to be seen");
+  assert.deepEqual(first("eagle landed", 1), [1, false, true], "no room under them");
+  assert.deepEqual(first("eagle"), [3, false, false], "one word");
+  assert.deepEqual(first('"eagle landed"'), [2, false, false], "nothing unquoted");
+  assert.deepEqual(first('eagle landed "'), [0, false, false], "a query that can't be read");
+  assert.equal(db.find("eagle landed").more, false);
+});
+
+test("a search that stopped looking for words apart says so", () => {
+  const db = library();
+  const v = db.vod("s");
+  for (let i = 0; i < 2000; i++) db.say(v, i * 30, "landed eagle");
+  const cut = () => {
+    const r = db.find("eagle landed");
+    return [r.hits.length, r.truncated, r.stopped];
+  };
+  assert.deepEqual(cut(), [500, true, false], "all of them looked at");
+  db.say(v, 60_000, "landed eagle");
+  assert.deepEqual(cut(), [500, true, true]);
+  assert.equal(db.find("eagle").stopped, false);
+});
+
+test("each word typed is a word of its own", () => {
+  const db = library();
+  const v = db.vod("s");
+  for (const [t, text] of /** @type {const} */ ([
+    [0, "go on"],
+    [100, "go and go"],
+    [200, "stop the t don"],
+    [300, "don't you stop"],
+  ])) {
+    db.say(v, t, text);
+    db.chat(v, t, "viewer", text);
+  }
+  for (const speech of [true, false]) {
+    assert.deepEqual(marked(db.find("go go", { speech, chat: !speech })), ["[go] and [go]"]);
+    assert.deepEqual(marked(db.find("stop don't", { speech, chat: !speech })), ["[don't] you [stop]"]);
+  }
+});
+
+test("a word of an exact match is in no looser one", () => {
+  const db = library();
+  const v = db.vod("s");
+  db.say(v, 0, "eagle landed");
+  db.say(v, 5, "it landed");
+  db.say(v, 100, "eagle landed as an eagle has landed");
+  let r = db.find("eagle landed");
+  assert.deepEqual(fits(r), [
+    [v, 0, "exact"],
+    [v, 100, "exact"],
+  ]);
+  assert.deepEqual(marked(r), ["[eagle landed]", "[eagle landed] as an eagle has landed"]);
+  // Whichever alternative each is from.
+  r = db.find("landed eagle OR eagle has");
+  assert.deepEqual(marked(r), ["eagle landed as an [eagle has] landed", "[eagle landed]"]);
+});
+
+test("a minus leaves out words apart too", () => {
+  const db = library();
+  const v = db.vod("s");
+  db.say(v, 0, "the eagle has landed");
+  db.say(v, 100, "the eagle has just landed lol");
+  db.say(v, 200, "lol eagle landed");
+  assert.deepEqual(fits(db.find("eagle landed -lol")), [[v, 0.3, "in_order"]]);
+});
+
+test("a moment a minus leaves out isn't back with a word further on", () => {
+  // Whichever word is the rarer, and the one looked up.
+  for (const more of ["eagle eagle", "landed landed"]) {
+    for (const said of ["eagle landed", "eagle has landed"]) {
+      const db = library();
+      const v = db.vod("s");
+      db.say(v, 0, "lol");
+      db.say(v, 3, said);
+      db.say(v, 21, "it landed");
+      for (const t of [100, 200]) db.say(v, t, more);
+      assert.deepEqual(marked(db.find("eagle landed -lol")), [], `${said}, more ${more}`);
+      assert.equal(db.find("eagle landed").hits.length, 1);
+      // Another alternative, without the minus, can still have those words.
+      assert.deepEqual(marked(db.find("(eagle landed -lol) OR (it eagle)")), [`[eagle] ${said.slice(6)} [it] landed`]);
+    }
+  }
+});
+
+test("a long stretch between the words found is cut short", () => {
+  const db = library();
+  const v = db.vod("s");
+  const said = "one two three four five";
+  for (const [at, lines] of /** @type {const} */ ([
+    [0, 8],
+    [1000, 12],
+  ])) {
+    db.say(v, at, "an eagle");
+    for (let i = 1; i <= lines; i++) db.say(v, at + i * 5, said);
+    db.say(v, at + (lines + 1) * 5, "landed now");
+  }
+  const whole = `an [eagle] ${Array(8).fill(said).join(" ")} [landed] now`;
+  const cut = `an [eagle] ${said} ${said} one two … four five ${said} ${said} [landed] now`;
+  for (const q of ["eagle landed within:2m", '"landed" "eagle" within:2m']) {
+    const r = db.find(q);
+    assert.deepEqual(marked(r), [whole, cut], q);
+    assert.deepEqual(
+      r.hits.map((h) => h.lines),
+      [10, 14],
+    );
+  }
+});
+
+test("unquoted words are found apart in a message", () => {
+  const db = library();
+  const v = db.vod("s");
+  for (const [t, text] of /** @type {const} */ ([
+    [1, "landed, eagle!"],
+    [2, "the eagle has landed"],
+    [3, "Eagle landed"],
+    [4, "eagle"],
+    [5, "landed"],
+  ]))
+    db.chat(v, t, "viewer", text);
+  const r = db.find("eagle landed");
+  assert.deepEqual(fits(r), [
+    [v, 3, "exact"],
+    [v, 2, "in_order"],
+    [v, 1, "any_order"],
+  ]);
+  assert.deepEqual(marked(r), ["[Eagle landed]", "the [eagle] has [landed]", "[landed, eagle!]"]);
+  assert.equal(db.find("eagle landed -has").hits.length, 2);
+});
+
+test("a limited search gives the first of all it finds", () => {
+  const db = library();
+  for (const channel of ["s", "t", "s"]) {
+    const v = db.vod(channel);
+    for (let i = 0; i < 6; i++) {
+      db.say(v, i * 40, i % 3 === 0 ? "gg lol" : "gg well played");
+      db.chat(v, i * 40 + 1, i % 2 === 0 ? "viewer" : "fan", "gg");
+    }
+  }
+  for (const q of [
+    "gg",
+    "gg -lol",
+    "in:chat",
+    "in:audio",
+    "from:s",
+    "from:viewer",
+    '"gg" "played"',
+    // Apart alone, in order and not; and after as typed.
+    "gg played",
+    "played gg",
+    "gg lol OR played gg OR gg played",
+  ]) {
+    const all = db.find(q, {}, 10_000);
+    const total = all.hits.length;
+    assert.ok(total > 3 && !all.truncated, `${q}: ${total}`);
+    for (let limit = 1; limit <= total + 1; limit++) {
+      const r = db.find(q, {}, limit);
+      assert.deepEqual(r.hits, all.hits.slice(0, limit), `${q}, the first ${limit}`);
+      assert.equal(r.truncated, total > limit, `${q}, the first ${limit}`);
+    }
+  }
+});
 
 test("a match runs across lines", () => {
   const db = library();
@@ -320,6 +615,16 @@ test("pieces never share a word", () => {
   assert.equal(db.find('"nice" "nice" within:3').hits.length, 0, "the two are 5 s apart");
   assert.equal(db.find('"good shot" "shot"').hits.length, 0, "one shot can't be both");
   assert.deepEqual(times('"good" "shot"'), [[200, 1]], "two pieces, two words");
+});
+
+test("a word twice is found where lines overlap", () => {
+  const db = library();
+  const v = db.vod("s");
+  db.say(v, 0, "go moon go");
+  // Two talking at once: this "moon" ends before the one in the line above.
+  db.say(v, 0.1, "moon nice");
+  assert.deepEqual(marked(db.find('"moon" "nice" "moon" "go"')), ["[go moon] go [moon nice]"]);
+  assert.deepEqual(marked(db.find("moon nice moon")), ["go [moon] go [moon nice]"]);
 });
 
 test("a word twice in a line is one hit toward the limit", () => {
