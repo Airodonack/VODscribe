@@ -21,12 +21,14 @@ const fakes = {
   "./cuts.svelte": `export const cuts = globalThis.fake.cuts;`,
   "./edits.svelte": `export const edits = {
       forVod: (id) => globalThis.fake.pieces[id] ?? [],
-      remove: async (id) => void globalThis.fake.removed.push("edit " + id),
+      remove: async (id, onerror) =>
+        void (globalThis.fake.stuck[id] ? onerror?.(globalThis.fake.stuck[id]) : globalThis.fake.removed.push("edit " + id)),
     };`,
   "./removal.svelte": `export const REMOVE = "Remove from the library";
     export const DELETE = "Remove and delete the video";
     export const DELETE_TRANSCRIPT = "Remove and delete the transcript";
-    export const removeVod = async (vod, video) => void globalThis.fake.removed.push((video ? "with its video " : "") + vod.id);`,
+    export const removeVod = async (vod, video, onerror) =>
+      void (globalThis.fake.stuck[vod.id] ? onerror(globalThis.fake.stuck[vod.id]) : globalThis.fake.removed.push((video ? "with its video " : "") + vod.id));`,
   "./selection.svelte": `export const count = (parts) => parts.filter(([n]) => n > 0).map(([n, one, many]) => n + " " + (n === 1 ? one : many)).join(" and ");`,
   "./toasts.svelte": `export const toast = {
     show: (message) => void globalThis.fake.said.push({ message }),
@@ -65,6 +67,8 @@ const fake = {
   answer: null,
   /** What was removed, in order. @type {string[]} */
   removed: [],
+  /** Why a VOD or edit can't be removed, by its id. @type {Record<number, string>} */
+  stuck: {},
 };
 Object.assign(globalThis, { fake });
 const { actionsFor, cancelAsks, deleteVideoAsks, removeEntries } = await import("./actions.ts");
@@ -75,7 +79,7 @@ beforeEach(() => {
   fake.noBrowser = false;
   fake.said = [];
   Object.assign(fake.cuts, { vodId: null, now: 0 });
-  Object.assign(fake, { pieces: {}, asked: [], answer: null, removed: [] });
+  Object.assign(fake, { pieces: {}, asked: [], answer: null, removed: [], stuck: {} });
 });
 
 /** VOD `id` of a site, as far as its actions read it. @param {number} id @param {object} [more] */
@@ -476,6 +480,19 @@ test("a VOD is closed before it goes, unless it may stay as what edits use can't
   };
   assert.deepEqual(await closed(REMOVE), [["1"], [1]]);
   assert.deepEqual(await closed(DELETE), [["with its video 1"], []]);
+});
+
+// actions.ts `removeEntries`: "All that couldn't go so far, a line each".
+test("several that couldn't be removed are all named, with why, and the others go", async () => {
+  fake.answer = "Remove";
+  fake.removal = (vods) => ({ vods: vods.map((id) => ({ id, users: [] })), clips: 0, kept: [] });
+  fake.stuck = { 1: "The disk is full.", 3: "The library is busy.", 5: "The disk is full." };
+  assert.equal(await removeEntries([vod(1), vod(2), vod(3)], [EDIT.edit]), true);
+  assert.deepEqual(fake.removed, ["2"]);
+  assert.equal(
+    fake.said.at(-1)?.message,
+    "Couldn't delete “Edit”: The disk is full.\nCouldn't remove “VOD 1”: The disk is full.\nCouldn't remove “VOD 3”: The library is busy.",
+  );
 });
 
 test("nothing is asked or removed when the app can't say what would go", async () => {

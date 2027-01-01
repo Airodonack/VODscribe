@@ -190,10 +190,13 @@ export async function removeEntries(
   const answer = await confirmRemove(vods, gone);
   if (!answer) return false;
   confirmed?.();
-  for (const edit of gone) await edits.remove(edit.id);
+  // All that couldn't go so far, a line each: a toast takes the place of the one before.
+  const failed: string[] = [];
+  const say = (message: string) => toast.error((failed.push(message), failed.join("\n")));
+  for (const edit of gone) await edits.remove(edit.id, (why) => say(`Couldn't delete “${edit.title}”: ${why}`));
   for (const vod of vods) {
     if (!answer.deleteVideo) onremove?.(vod.id);
-    await removeVod(vod, answer.deleteVideo, (message) => toast.error(`Couldn't remove “${vod.title}”: ${message}`));
+    await removeVod(vod, answer.deleteVideo, (why) => say(`Couldn't remove “${vod.title}”: ${why}`));
   }
   return true;
 }

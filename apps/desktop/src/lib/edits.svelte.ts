@@ -441,12 +441,12 @@ class Edits {
     }
   }
 
-  async remove(id: number) {
+  async remove(id: number, onerror: (message: string) => void = (message) => (this.error = message)) {
     try {
       await api.deleteEdit(id);
       this.#gone(id);
     } catch (e) {
-      this.error = String(e);
+      onerror(String(e));
     }
   }
 

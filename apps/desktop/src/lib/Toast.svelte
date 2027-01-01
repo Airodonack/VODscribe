@@ -71,6 +71,7 @@
     line-clamp: 3;
     overflow: hidden;
     overflow-wrap: anywhere;
+    white-space: pre-line;
   }
 
   .act {
