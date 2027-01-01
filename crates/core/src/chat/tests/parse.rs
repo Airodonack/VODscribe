@@ -311,10 +311,15 @@ fn a_number_alone_is_no_cheer() {
     assert_eq!(twitch_chat(comments()).iter().map(kind).collect::<Vec<_>>(), [(Kind::Message, None); 2]);
 }
 
-/// chat.rs `CHEERMOTES` ("Twitch's cheermotes as of October 2026, and retired ones old VODs have").
+/// chat.rs `CHEERMOTES` ("Twitch's cheermotes as of October 2026, and retired ones old VODs have"): each of them, one
+/// with a digit in its name too, in any case.
 #[test]
-fn retired_cheermotes_in_an_old_vod_count_as_bits() {
-    assert_eq!(twitch_kinds(&["v BibleThump100 Kappa50 shamrock1"]), [(Kind::Tip, Some(151.0))]);
+fn each_built_in_cheermote_retired_ones_too_counts_as_bits() {
+    assert_eq!(twitch_kinds(&["v BibleThump100 4Head50 shamrock1"]), [(Kind::Tip, Some(151.0))]);
+    let cheers: Vec<String> = CHEERMOTES.iter().map(|name| format!("{name} {name}100")).collect();
+    let kinds = twitch_kinds(&cheers.iter().map(String::as_str).collect::<Vec<_>>());
+    let missed: Vec<_> = CHEERMOTES.iter().zip(&kinds).filter(|(_, k)| **k != (Kind::Tip, Some(100.0))).collect();
+    assert!(kinds.len() == CHEERMOTES.len() && missed.is_empty(), "{missed:?}");
 }
 
 /// CHANGELOG.md, 0.2.1: "Twitch bits cheered with newer cheermotes, such as PrideCheer, count as bits: each chat fetch

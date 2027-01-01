@@ -1055,9 +1055,9 @@ fn twitch_event(msg: &ChatMessage, cheermotes: &Cheermotes) -> (Kind, Option<f64
     let bits: f64 = written
         .flat_map(str::split_whitespace)
         .filter_map(|word| {
-            let split = word.find(|c: char| c.is_ascii_digit())?;
-            let (name, n) = word.split_at(split);
-            (cheermotes.has(name) && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.parse::<f64>().ok()).flatten()
+            // (A name can have a digit too: "4Head100".)
+            let name = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            cheermotes.has(name).then(|| word[name.len()..].parse::<f64>().ok()).flatten()
         })
         .filter(|&bits| bits <= MOST_BITS)
         .sum();
