@@ -306,6 +306,39 @@ fn a_changed_highlight_stands_in_for_itself_alone_among_those_that_start_togethe
     }
 }
 
+/// What starts past the VOD's end, as in a file made before the VOD was cut shorter on its site, stays out of its
+/// transcript, chapters and highlights; what starts in the last second or so, which a site's length can leave out,
+/// comes in, and so does everything in a VOD whose length isn't known (annotations.rs `usable`; db.rs `lengthen`: "a
+/// site gives a length in whole seconds, up to a second or so short").
+#[test]
+fn what_is_past_the_vods_end_is_not_imported() {
+    let mut longer = file("youtube", "abcdefghijk");
+    longer.source.duration = 90.0;
+    let at = |start: f64| AnnotatedSegment {
+        start,
+        end: start + 1.0,
+        text: format!("at {start}"),
+        words: vec![],
+        speaker: None,
+    };
+    longer.transcript.segments = vec![at(1.0), at(60.9), at(75.0)];
+    let chapter = |start: f64| Chapter { start, title: format!("chapter {start}"), icon: None };
+    longer.chapters = vec![chapter(0.0), chapter(60.5), chapter(75.0)];
+    longer.highlights[0].start = 80.0;
+    longer.highlights[0].end = 85.0;
+    let brought = |known: &str| {
+        let db = library();
+        let (vod, _) = db.import_annotations(&file("youtube", "abcdefghijk"), None).unwrap();
+        db.conn.execute_batch(&format!("UPDATE vods SET duration = {known}")).unwrap();
+        db.import_annotations(&longer, None).unwrap();
+        let marks: Vec<f64> = marks_of(&db, vod.id).into_iter().map(|(_, start, ..)| start).collect();
+        (db.lines(vod.id).unwrap().into_iter().map(|l| l.start).collect::<Vec<_>>(), marks)
+    };
+    assert_eq!(brought("60"), (vec![1.0, 60.9], vec![0.0, 60.5]));
+    assert_eq!(brought("0"), (vec![1.0, 60.9, 75.0], vec![0.0, 60.5, 75.0, 80.0]));
+    assert_eq!(brought("NULL").1.len(), 4);
+}
+
 /// A published VODscription and its version come in together or not at all (annotations.rs `import_published`: "kept
 /// in the same transaction"): with the version not kept, nothing is imported.
 #[test]

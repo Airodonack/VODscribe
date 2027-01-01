@@ -47,6 +47,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Every flag shows in chat. England's, Scotland's and Wales's came out as a plain black one.
   - Gifted subs aren't counted twice. Two gift bombs by one Twitch viewer within seconds added up to too many.
   - Kick VODs aren't mistaken for subscriber-only. A network's sign-in page answering in Kick's place made one look so.
+  - VODscriptions stop at the VOD's end. Chapters, highlights and lines past it were listed, and played nothing.
   - Quitting leaves no empty files. On a Mac, a clip dropped in a folder and still being made left one if you quit.
   - VODs keep trying for their pictures. One its site refused once, or an older one when you were offline, never got its picture.
   - Setup finishes on Windows. The GPU add-on or the speech model could fail at the very end with "Access is denied".

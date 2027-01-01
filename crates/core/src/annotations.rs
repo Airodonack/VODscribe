@@ -544,10 +544,18 @@ pub fn one_emoji(icon: &str) -> Option<&str> {
     Some(s)
 }
 
-/// A time from the file that can stand as one: finite and not before the start.
-fn usable(t: f64) -> bool {
-    t.is_finite() && t >= 0.0
+/// Whether a line or mark of the file can start at `t` in a VOD `end_of`
+/// seconds long, if that's known: where one the user adds could
+/// (`clips::check_mark`), or up to `SHORT_BY` past it. What's past the end, as
+/// in a file made before the VOD was cut shorter, would play nothing.
+fn usable(t: f64, end_of: Option<f64>) -> bool {
+    let end_of = end_of.filter(|d| *d > 0.0).map(|d| d + SHORT_BY);
+    crate::clips::check_mark(t, end_of).is_ok()
 }
+
+/// By how much at most, in seconds, a site's length for a VOD falls short of
+/// it, till its video is in (`Db::lengthen`).
+const SHORT_BY: f64 = 2.0;
 
 /// A server named by environment variable `name`, without a trailing slash.
 fn named_server(name: &str) -> Option<String> {
@@ -889,8 +897,10 @@ impl Db {
     /// use brings no transcript: the VOD's own, or what's left to transcribe,
     /// stays as it is. Whether it had lines before, which these replace.
     fn import_transcript(&self, vod_id: i64, annotations: &Annotations) -> Result<bool> {
+        let end_of = self.vod_duration(vod_id)?;
         let lines = annotations.transcript.segments.iter();
-        let mut lines = lines.filter(|s| usable(s.start) && s.end.is_finite() && !s.text.trim().is_empty()).peekable();
+        let mut lines =
+            lines.filter(|s| usable(s.start, end_of) && s.end.is_finite() && !s.text.trim().is_empty()).peekable();
         if lines.peek().is_none() {
             return Ok(false);
         }
@@ -921,6 +931,7 @@ impl Db {
     /// the imported ones they changed, which the file's copy doesn't join again.
     fn import_marks(&self, vod_id: i64, annotations: &Annotations) -> Result<()> {
         let clip = self.vod_clip(vod_id)?.context("That VOD is gone.")?;
+        let end_of = self.vod_duration(vod_id)?;
         self.change(clip, None, |db| {
             db.conn.execute("DELETE FROM marks WHERE clip_id = ?1 AND source = ?2", params![clip, SOURCE])?;
             // What's left of an earlier import is what the user changed: theirs, in place of the import's.
@@ -941,7 +952,7 @@ impl Db {
                 let of_first = kept.get(&first).copied().unwrap_or(0);
                 let key = if *place == 1 { first } else { format!("{first} {place}") };
                 let theirs = of_first >= *place || kept.contains_key(&key);
-                (usable(start) && !theirs).then(|| MarkDetail {
+                (usable(start, end_of) && !theirs).then(|| MarkDetail {
                     source: SOURCE.into(),
                     imported_as: Some(key),
                     ..MarkDetail::default()
