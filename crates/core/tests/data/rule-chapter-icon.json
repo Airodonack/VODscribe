@@ -1,0 +1,29 @@
+{
+  "about": "A chapter's icon: annotations.rs one_emoji, annotations.ts oneEmoji.",
+  "cases": [
+    {"about": "an emoji", "icon": "🎮", "reads": "🎮"},
+    {"about": "an emoji", "icon": "👩‍🍳", "reads": "👩‍🍳"},
+    {"about": "an emoji", "icon": "🏳️‍🌈", "reads": "🏳️‍🌈"},
+    {"about": "an emoji", "icon": "❤️", "reads": "❤️"},
+    {"about": "an emoji", "icon": "🇫🇷", "reads": "🇫🇷"},
+    {"about": "an emoji", "icon": "👍🏽", "reads": "👍🏽"},
+    {"about": "an emoji", "icon": "🆒", "reads": "🆒"},
+    {"about": "trimmed", "icon": " 🍳 ", "reads": "🍳"},
+    {"about": "nothing", "icon": "", "reads": null},
+    {"about": "blank", "icon": " ", "reads": null},
+    {"about": "two", "icon": "🎮🎮", "reads": null},
+    {"about": "a letter", "icon": "a", "reads": null},
+    {"about": "an emoji and a word", "icon": "🎮 game", "reads": null},
+    {"about": "a word", "icon": "Game", "reads": null},
+    {"about": "a digit", "icon": "7", "reads": null},
+    {"about": "a mark", "icon": "?", "reads": null},
+    {"about": "a face of marks", "icon": ":)", "reads": null},
+    {"about": "a letter outside ASCII", "icon": "日", "reads": null},
+    {"about": "a digit on a key", "icon": "1️⃣", "reads": null}
+  ],
+  "apart": [
+    {"about": "an emoji drawn as a letter in a square or a circle", "wrong": "app", "icon": "🅰️", "reads": "🅰️"},
+    {"about": "an emoji drawn as a letter in a square or a circle", "wrong": "app", "icon": "🅿️", "reads": "🅿️"},
+    {"about": "an emoji drawn as a letter in a square or a circle", "wrong": "app", "icon": "Ⓜ️", "reads": "Ⓜ️"}
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "about": "A streamer card's id, and a context's: annotations.rs card_id, annotations.ts cardId.",
+  "cases": [
+    {"about": "an id", "id": "marlowe", "reads": "marlowe"},
+    {"about": "an id", "id": "s-0001", "reads": "s-0001"},
+    {"about": "an id", "id": "a_b", "reads": "a_b"},
+    {"about": "an id", "id": "7", "reads": "7"},
+    {"about": "an id", "id": "0-", "reads": "0-"},
+    {"about": "an id", "id": "z_", "reads": "z_"},
+    {"about": "the longest, 64", "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reads": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"about": "65", "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reads": null},
+    {"about": "trimmed", "id": "  marlowe ", "reads": "marlowe"},
+    {"about": "trimmed", "id": "\tmarlowe\n", "reads": "marlowe"},
+    {"about": "nothing", "id": "", "reads": null},
+    {"about": "blank", "id": " ", "reads": null},
+    {"about": "a dash first", "id": "-a", "reads": null},
+    {"about": "an underscore first", "id": "_a", "reads": null},
+    {"about": "a capital", "id": "Marlowe", "reads": null},
+    {"about": "a capital inside", "id": "mARlowe", "reads": null},
+    {"about": "a slash", "id": "a/b", "reads": null},
+    {"about": "a backslash", "id": "a\\b", "reads": null},
+    {"about": "a path's parent", "id": "..", "reads": null},
+    {"about": "a dot", "id": "a.b", "reads": null},
+    {"about": "a space inside", "id": "a b", "reads": null},
+    {"about": "a letter outside ASCII", "id": "é", "reads": null},
+    {"about": "an escape", "id": "a%2fb", "reads": null},
+    {"about": "a number", "id": 3, "reads": null},
+    {"about": "null", "id": null, "reads": null},
+    {"about": "an object", "id": {}, "reads": null},
+    {"about": "a list", "id": ["a"], "reads": null}
+  ],
+  "apart": [
+    {"about": "a byte order mark isn't white space", "wrong": "page", "id": "\ufeffmarlowe", "reads": null},
+    {"about": "a next-line character is white space", "wrong": "page", "id": "\u0085marlowe", "reads": "marlowe"}
+  ]
+}

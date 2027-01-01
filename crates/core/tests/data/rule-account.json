@@ -1,0 +1,33 @@
+{
+  "about": "A cast member's account: annotations.rs Account::read, annotations.ts readAccount.",
+  "cases": [
+    {"about": "a login", "value": {"platform": "twitch", "login": "marlowe_live"}, "reads": {"platform": "twitch", "login": "marlowe_live"}},
+    {"about": "a dot in a name is one", "value": {"platform": "kick", "login": "a.b-c_d"}, "reads": {"platform": "kick", "login": "a.b-c_d"}},
+    {"about": "the site in lower case, both trimmed", "value": {"platform": " Twitch ", "login": " Marlowe "}, "reads": {"platform": "twitch", "login": "Marlowe"}},
+    {"about": "a handle keeps its @", "value": {"platform": "YOUTUBE", "login": "@marlowe.makes"}, "reads": {"platform": "youtube", "login": "@marlowe.makes"}},
+    {"about": "a channel id", "value": {"platform": "youtube", "login": "UC_x5XG1OV2P6uZZ5FSM9Ttw"}, "reads": {"platform": "youtube", "login": "UC_x5XG1OV2P6uZZ5FSM9Ttw"}},
+    {"about": "a site not listed", "value": {"platform": "vimeo", "login": "marlowe"}, "reads": null},
+    {"about": "no site", "value": {"platform": "", "login": "marlowe"}, "reads": null},
+    {"about": "no login", "value": {"platform": "twitch", "login": ""}, "reads": null},
+    {"about": "a blank login", "value": {"platform": "twitch", "login": "  "}, "reads": null},
+    {"about": "a login of only dots is a path's", "value": {"platform": "twitch", "login": "."}, "reads": null},
+    {"about": "a login of only dots is a path's", "value": {"platform": "kick", "login": ".."}, "reads": null},
+    {"about": "a handle of only dots is a path's", "value": {"platform": "youtube", "login": "@..."}, "reads": null},
+    {"about": "an @ and nothing", "value": {"platform": "youtube", "login": "@"}, "reads": null},
+    {"about": "an @ is YouTube's only", "value": {"platform": "twitch", "login": "@marlowe"}, "reads": null},
+    {"about": "a path", "value": {"platform": "twitch", "login": "../marlowe"}, "reads": null},
+    {"about": "a slash", "value": {"platform": "twitch", "login": "mar/lowe"}, "reads": null},
+    {"about": "a space inside", "value": {"platform": "twitch", "login": "mar lowe"}, "reads": null},
+    {"about": "a letter outside ASCII", "value": {"platform": "twitch", "login": "marlowé"}, "reads": null},
+    {"about": "two @", "value": {"platform": "youtube", "login": "@@marlowe"}, "reads": null},
+    {"about": "a text", "value": "marlowe", "reads": null},
+    {"about": "null", "value": null, "reads": null},
+    {"about": "no login", "value": {"platform": "twitch"}, "reads": null},
+    {"about": "no site", "value": {"login": "marlowe"}, "reads": null},
+    {"about": "a site that's a number", "value": {"platform": 1, "login": "x"}, "reads": null},
+    {"about": "a login that's a number", "value": {"platform": "twitch", "login": 1}, "reads": null}
+  ],
+  "apart": [
+
+  ]
+}

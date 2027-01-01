@@ -22,9 +22,11 @@ import {
   listed,
   siteName,
   twitchId,
+  twitchNumber,
   twitchTime,
   watchUrl,
 } from "./platform.ts";
+import { sharedRule } from "./sharedRule.mjs";
 
 test("a list is written with commas and a last and", () => {
   assert.equal(listed([]), "");
@@ -240,12 +242,21 @@ test("the stamp's tooltip says when a site's links can't say a time", () => {
   assert.equal(copyLinkTitle(youtube), "Copy a link to this moment");
 });
 
+/** The Twitch ids of `list` answered otherwise than the table says. @param {import("./sharedRule.mjs").Case[]} list */
+const twitchIdsOtherwise = (list) =>
+  list.filter(({ id, number, clip }) => {
+    const vod = /** @type {any} */ ({ platform: "twitch", platform_id: id });
+    return twitchNumber(id) !== number || twitchId(vod) !== number || isTwitchClip(vod) !== clip;
+  });
+
+/** platform.ts `twitchNumber` ("crates/core annotations.rs `twitch_number` is the same rule") and `isTwitchClip`. */
 test("a Twitch id loses its v only before a number, never a clip's slug's", () => {
-  const twitch = (/** @type {string} */ platform_id) => /** @type {any} */ ({ platform: "twitch", platform_id });
-  assert.equal(twitchId(twitch("v2901646294")), "2901646294");
-  assert.equal(twitchId(twitch("2901646294")), "2901646294");
-  assert.equal(twitchId(twitch("vanityClip-AbCd")), "vanityClip-AbCd");
-  // crates/core annotations.rs `a_twitch_id_loses_its_v_only_before_a_number` has the same cases.
+  assert.deepEqual(twitchIdsOtherwise(sharedRule("twitch-id").kept), []);
+});
+
+/** platform.ts `isTwitchClip` ("crates/core twitch.rs `is_clip`"). */
+test.skip("disagreement: the page takes no id for a clip's slug, the app for none", () => {
+  assert.deepEqual(twitchIdsOtherwise(sharedRule("twitch-id").broken), []);
 });
 
 test("sizes as the app says them", () => {

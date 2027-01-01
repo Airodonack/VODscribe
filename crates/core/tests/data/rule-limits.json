@@ -1,0 +1,26 @@
+{
+  "about": "The most a VODscription file and its chat may bring: annotations.rs within_limits and chat_within_limits, annotations.ts withinLimits, the website's chatOf. Each at its most is read; one more is refused, saying so.",
+  "lists": [
+    {"at": ["transcript", "segments"], "most": 200000, "item": {"start": 1.0, "end": 2.0, "text": "hi"}, "said": "it has more than 200,000 lines"},
+    {"at": ["transcript", "segments", "0", "words"], "most": 2000, "item": {"text": "hi", "start": 1.0, "end": 1.5}, "said": "a line has more than 2,000 words"},
+    {"at": ["chapters"], "most": 2000, "item": {"start": 0.0, "title": "A"}, "said": "it has more than 2,000 chapters"},
+    {"at": ["highlights"], "most": 5000, "item": {"start": 0.0, "end": 1.0, "title": "A", "kind": "funny"}, "said": "it has more than 5,000 highlights"},
+    {"at": ["highlights", "0", "cast"], "most": 100, "item": "A", "said": "a highlight names more than 100 people"},
+    {"at": ["cast"], "most": 1000, "item": {"name": "A", "role": "friend"}, "said": "it has more than 1,000 people in its cast"},
+    {"at": ["cast", "0", "aliases"], "most": 100, "item": "A", "said": "a cast member has more than 100 other names"},
+    {"at": ["activity"], "most": 10000, "item": {"start": 0.0, "end": 1.0, "kind": "game"}, "said": "it has more than 10,000 stretches of activity"},
+    {"at": ["povs"], "most": 1000, "item": null, "said": "it has more than 1,000 other points of view"},
+    {"at": ["contexts"], "most": 100, "item": "a", "said": "it has more than 100 contexts"}
+  ],
+  "texts": [
+    {"at": ["chapters", "0", "title"], "most": 10000, "character": "é", "said": "a text in it is longer than 10,000 characters"},
+    {"at": ["produced", "build"], "most": 10000, "character": "é", "said": "a text in it is longer than 10,000 characters"},
+    {"at": ["chapters", "0", "title"], "most": 10000, "character": "😂", "said": "a text in it is longer than 10,000 characters"},
+    {"at": ["cast", "0", "name"], "most": 10000, "character": "x", "said": "a text in it is longer than 10,000 characters"}
+  ],
+  "chat": {
+    "messages": {"most": 2000000, "said": "it has more than 2,000,000 messages"},
+    "parts": {"most": 1000, "said": "a message has more than 1,000 parts"},
+    "text": {"most": 10000, "character": "é", "said": "a text in it is longer than 10,000 characters"}
+  }
+}

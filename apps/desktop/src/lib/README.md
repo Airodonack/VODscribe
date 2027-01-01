@@ -3,6 +3,7 @@
 Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The website builds the same files with stand-ins for the shell.
 
 - `*.test.mjs`: unit tests of the module of the same name, or of what the file says at its top, run with `node --test`; `modules.test.mjs` checks that no two module names differ only in case.
+- `sharedRule.mjs`: the tables of the rules the page and crates/core each have a copy of (crates/core/tests/data/rule-*.json), for the tests of the page's.
 - `shellFake.mjs`: loads the stores (`.svelte.ts`) under node with Tauri's `invoke` and `listen` faked, for the tests that go through them.
 - `componentText.mjs`: renders a component as text under node with everything it imports faked, for the tests of what the page says by its state (`words.test.mjs`).
 - [`logos`](logos): the emote providers' logos.

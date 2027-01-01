@@ -1,0 +1,10 @@
+{
+  "about": "A codec's name in Settings › Encoding: settings.rs ClipCodec::name, dragout.ts CODEC_NAMES.",
+  "cases": [
+    {"codec": "h264", "name": "MP4 H.264"},
+    {"codec": "h265", "name": "MP4 H.265"},
+    {"codec": "dnxhr", "name": "MOV DNxHR"},
+    {"codec": "prores", "name": "MOV ProRes"}
+  ],
+  "apart": []
+}

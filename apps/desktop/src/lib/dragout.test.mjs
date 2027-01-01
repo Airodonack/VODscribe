@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import { test } from "node:test";
+import { sharedRule } from "./sharedRule.mjs";
 
 // dragout.ts's imports from the app are the fakes below, each kept on
 // globalThis.fake for the test to read; pressToDrag is the .ts file it is.
@@ -1587,4 +1588,10 @@ test("a carry begun once a clip was let go on another app keeps its lit place as
   assert.equal(fake.edits.dropTarget, 7, "the edit under what's carried no longer shows it");
   up(200, 200);
   await next;
+});
+
+/** core settings.rs `ClipCodec::name` ("Its name as Settings › Encoding shows it (the page's `CODEC_NAMES`)"). */
+test("a codec is named as the app names it", () => {
+  const named = Object.entries(CODEC_NAMES).map(([codec, name]) => ({ codec, name }));
+  assert.deepEqual(named, sharedRule("codec-name").kept);
 });

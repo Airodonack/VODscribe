@@ -5,6 +5,7 @@ use super::*;
 mod layout;
 mod links;
 mod placed;
+pub(crate) mod shared_rule;
 
 #[test]
 fn a_file_placed_within_an_install() {

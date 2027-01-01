@@ -1,9 +1,10 @@
 // The page's reader of a VODscription file (annotations.ts, streamers.ts), which states the same rules as
 // crates/core annotations.rs and annotations_filter.rs: node --test apps/desktop/src/lib/annotations.test.mjs
-// The cases are the ones crates/core/src/annotations/tests/format.rs gives the app's reader.
+// What each takes is in one table both read (sharedRule.mjs), as crates/core/src/annotations/tests/format.rs does.
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import {
   ANNOTATIONS_FORMAT,
   HIGHLIGHT_GLYPHS,
@@ -12,10 +13,12 @@ import {
   cardId,
   hasLongText,
   highlightGlyph,
+  oneEmoji,
   parseAnnotations,
   readAccount,
   readPov,
 } from "./annotations.ts";
+import { sharedRule } from "./sharedRule.mjs";
 
 // streamers.ts imports "./annotations" as the page's bundler finds it; here it is the .ts file it is.
 register(
@@ -56,6 +59,11 @@ function fileWith(path, value) {
   at[path[path.length - 1]] = value;
   return file;
 }
+
+/** The cases of `list` answered otherwise than the table says, by `answer`: [case, answer] each.
+ * @param {import("./sharedRule.mjs").Case[]} list @param {(c: import("./sharedRule.mjs").Case) => unknown} answer */
+const otherwise = (list, answer) =>
+  list.map((c) => [c, answer(c)]).filter(([c, read]) => !isDeepStrictEqual(read, /** @type {any} */ (c).reads));
 
 /** The message the page gives for `value`. @param {unknown} value */
 function refused(value) {
@@ -121,87 +129,57 @@ test("the page refuses a file missing what the app can't read it without, and sa
 });
 
 /**
- * annotations.rs `within_limits` ("The page's `withinLimits` (annotations.ts) is the same rule"): the limits are the app's,
- * each list and text one past its limit is refused in the app's words, at its limit it is read.
+ * annotations.rs `within_limits` ("The page's `withinLimits` (annotations.ts) is the same rule"): each list and
+ * text one past its limit is refused in the app's words, at its limit it is read.
  */
 test("the page refuses what the app refuses by its limits", () => {
-  assert.deepEqual(
-    { ...LIMITS },
-    {
-      segments: 200_000,
-      words: 2_000,
-      chapters: 2_000,
-      highlights: 5_000,
-      cast: 1_000,
-      names: 100,
-      activity: 10_000,
-      povs: 1_000,
-      contexts: 100,
-      text: 10_000,
-      messages: 2_000_000,
-      parts: 1_000,
-    },
-  );
-  /** @type {[(string | number)[], number, unknown, string][]} */
-  const lists = [
-    [["transcript", "segments"], LIMITS.segments, { start: 1, end: 2, text: "hi" }, "it has more than 200,000 lines"],
-    [
-      ["transcript", "segments", 0, "words"],
-      LIMITS.words,
-      { text: "hi", start: 1, end: 1.5 },
-      "a line has more than 2,000 words",
-    ],
-    [["chapters"], LIMITS.chapters, { start: 0, title: "A" }, "it has more than 2,000 chapters"],
-    [
-      ["highlights"],
-      LIMITS.highlights,
-      { start: 0, end: 1, title: "A", kind: "funny" },
-      "it has more than 5,000 highlights",
-    ],
-    [["highlights", 0, "cast"], LIMITS.names, "A", "a highlight names more than 100 people"],
-    [["cast"], LIMITS.cast, { name: "A", role: "friend" }, "it has more than 1,000 people in its cast"],
-    [["cast", 0, "aliases"], LIMITS.names, "A", "a cast member has more than 100 other names"],
-    [
-      ["activity"],
-      LIMITS.activity,
-      { start: 0, end: 1, kind: "game" },
-      "it has more than 10,000 stretches of activity",
-    ],
-    [["povs"], LIMITS.povs, null, "it has more than 1,000 other points of view"],
-    [["contexts"], LIMITS.contexts, "a", "it has more than 100 contexts"],
-  ];
-  for (const [path, max, item, said] of lists) {
-    assert.equal(
-      refused(fileWith(path, many(max + 1, item))),
-      `This annotations file is too big: ${said}.`,
-      path.join("."),
-    );
-    parseAnnotations(fileWith(path, many(max, item)));
+  const { lists, texts } = sharedRule("limits").table;
+  for (const { at, most, item, said } of lists) {
+    const why = at.join(".");
+    assert.equal(refused(fileWith(at, many(most + 1, item))), `This annotations file is too big: ${said}.`, why);
+    parseAnnotations(fileWith(at, many(most, item)));
   }
-  const said = "This annotations file is too big: a text in it is longer than 10,000 characters.";
   // A text counts characters, not UTF-16 units: an emoji is one; a key is a text too.
-  for (const path of [
-    ["chapters", 0, "title"],
-    ["produced", "build"],
-  ]) {
-    assert.equal(refused(fileWith(path, "😂".repeat(LIMITS.text + 1))), said, path.join("."));
-    parseAnnotations(fileWith(path, "😂".repeat(LIMITS.text)));
+  for (const { at, most, character, said } of texts) {
+    const tooBig = `This annotations file is too big: ${said}.`;
+    assert.equal(refused(fileWith(at, character.repeat(most + 1))), tooBig, at.join("."));
+    parseAnnotations(fileWith(at, character.repeat(most)));
+    assert.equal(refused(fileWith(["produced"], { [character.repeat(most + 1)]: 1 })), tooBig, "a key");
+    parseAnnotations(fileWith(["produced"], { [character.repeat(most)]: 1 }));
   }
-  assert.equal(refused(fileWith(["produced"], { ["é".repeat(LIMITS.text + 1)]: 1 })), said, "a key");
-  parseAnnotations(fileWith(["produced"], { ["é".repeat(LIMITS.text)]: 1 }));
   assert.equal(hasLongText(["a", { b: "😂".repeat(LIMITS.text) }]), false);
   assert.equal(hasLongText(["a", { b: "😂".repeat(LIMITS.text + 1) }]), true);
 });
 
+/** Whether the page reads a file with what `c` changes in it. @param {import("./sharedRule.mjs").Case} c */
+function isRead(c) {
+  try {
+    return !!parseAnnotations(fileWith(c.at, c.to));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * annotations.ts `parseAnnotations` ("What the file may leave out is filled in as crates/core annotations.rs fills it
+ * in (its `#[serde(default)]`s are the rule): a segment's words, a highlight's why and cast, a cast member's aliases").
+ */
+test("a file may leave out only what the app lets it", () => {
+  assert.deepEqual(otherwise(sharedRule("left-out").kept, isRead), []);
+});
+
+/** The same rule: a field there as null isn't left out, and the app refuses the file. */
+test.skip("disagreement: the page reads a file whose words, why or aliases are null, which the app refuses", () => {
+  assert.deepEqual(otherwise(sharedRule("left-out").broken, isRead), []);
+});
+
 /** annotations.rs `card_id` ("The page's `cardId` (streamers.ts) is the same rule"). */
 test("the pages card id is the apps", () => {
-  for (const good of ["marlowe", "s-0001", "a_b", "7", "0-", "z_", "a".repeat(64)]) assert.equal(cardId(good), good);
-  assert.equal(cardId("  marlowe "), "marlowe");
-  assert.equal(cardId("\tmarlowe\n"), "marlowe");
-  for (const bad of ["", " ", "-a", "_a", "Marlowe", "mARlowe", "a/b", "a\\b", "..", "a.b", "a b", "é", "a%2fb"])
-    assert.equal(cardId(bad), null, JSON.stringify(bad));
-  assert.equal(cardId("a".repeat(65)), null);
-  for (const other of [3, null, undefined, {}, ["a"]]) assert.equal(cardId(other), null, String(other));
+  assert.deepEqual(
+    otherwise(sharedRule("card-id").kept, (c) => cardId(c.id)),
+    [],
+  );
+  assert.equal(cardId(undefined), null);
   // In a file, the same rule names a cast member's card and the VOD's contexts; what isn't an id is left out.
   const cast = [
     { name: "A", role: "friend", player: " Marlowe Plays ", streamer: " marlowe " },
@@ -215,41 +193,28 @@ test("the pages card id is the apps", () => {
   assert.deepEqual(parseAnnotations(fileWith(["contexts"], "nopixel")).contexts, []);
 });
 
+/** annotations.rs `card_id` ("trimmed"): of white space, which a byte order mark isn't and a next-line character is. */
+test.skip("disagreement: the page trims a byte order mark off an id but no next-line character, the app the other way round", () => {
+  assert.deepEqual(
+    otherwise(sharedRule("card-id").broken, (c) => cardId(c.id)),
+    [],
+  );
+});
+
+/** annotations.rs `one_emoji` ("The page's `oneEmoji` (annotations.ts) is the same rule"). */
+test("the pages chapter icon is the apps", () => {
+  assert.deepEqual(
+    otherwise(sharedRule("chapter-icon").kept, (c) => oneEmoji(c.icon)),
+    [],
+  );
+});
+
 /** annotations.rs `Account::read` ("The page's `readAccount` (annotations.ts) is the same rule"). */
 test("the pages account is the apps", () => {
-  const read = (/** @type {string} */ platform, /** @type {string} */ login) => readAccount({ platform, login });
-  const account = (/** @type {string} */ platform, /** @type {string} */ login) => ({ platform, login });
-  assert.deepEqual(read("twitch", "marlowe_live"), account("twitch", "marlowe_live"));
-  assert.deepEqual(read("kick", "a.b-c_d"), account("kick", "a.b-c_d"));
-  assert.deepEqual(read(" Twitch ", " Marlowe "), account("twitch", "Marlowe"));
-  assert.deepEqual(read("YOUTUBE", "@marlowe.makes"), account("youtube", "@marlowe.makes"));
-  assert.deepEqual(read("youtube", "UC_x5XG1OV2P6uZZ5FSM9Ttw"), account("youtube", "UC_x5XG1OV2P6uZZ5FSM9Ttw"));
-  for (const [platform, login, why] of [
-    ["vimeo", "marlowe", "a site not listed"],
-    ["", "marlowe", "no site"],
-    ["twitch", "", "no login"],
-    ["twitch", "  ", "a blank login"],
-    ["twitch", ".", "a login of only dots is a path's"],
-    ["kick", "..", "a login of only dots is a path's"],
-    ["youtube", "@...", "a handle of only dots is a path's"],
-    ["youtube", "@", "an @ and nothing"],
-    ["twitch", "@marlowe", "an @ is YouTube's only"],
-    ["twitch", "../marlowe", "a path"],
-    ["twitch", "mar/lowe", "a slash"],
-    ["twitch", "mar lowe", "a space inside"],
-    ["twitch", "marlowé", "a letter outside ASCII"],
-    ["youtube", "@@marlowe", "two @"],
-  ])
-    assert.equal(read(platform, login), null, why);
-  for (const value of [
-    "marlowe",
-    null,
-    { platform: "twitch" },
-    { login: "marlowe" },
-    { platform: 1, login: "x" },
-    { platform: "twitch", login: 1 },
-  ])
-    assert.equal(readAccount(value), null, JSON.stringify(value));
+  assert.deepEqual(
+    otherwise(sharedRule("account").kept, (c) => readAccount(c.value)),
+    [],
+  );
   // In a file, an account that can't be read is left out and the cast member stays.
   const cast = [
     { name: "A", aliases: [], role: "friend", account: { platform: "vimeo", login: "a" } },
@@ -261,55 +226,28 @@ test("the pages account is the apps", () => {
 
 /** annotations.rs `Pov::read` ("The page's `readPov` (annotations.ts) is the same rule"). */
 test("the pages point of view is the apps", () => {
-  const start = "2026-10-01T17:30:00Z";
-  const pov = (
-    /** @type {string} */ player,
-    /** @type {string} */ login,
-    /** @type {string} */ platform,
-    /** @type {string} */ id,
-    /** @type {string} */ at,
-    /** @type {unknown} */ duration,
-  ) => ({
-    player,
-    account: { platform: "twitch", login },
-    video: { platform, id },
-    start: at,
-    duration,
-  });
   assert.deepEqual(
-    readPov(pov(" Burn ", " burn ", "Twitch", " v2906773722 ", " 2026-10-01T17:30:00.5+02:00 ", 7200.5)),
-    {
-      player: "Burn",
-      account: { platform: "twitch", login: "burn" },
-      video: { platform: "twitch", id: "v2906773722" },
-      start: "2026-10-01T17:30:00.5+02:00",
-      duration: 7200.5,
-    },
+    otherwise(sharedRule("point-of-view").kept, (c) => readPov(c.value)),
+    [],
   );
-  for (const [why, value] of /** @type {[string, unknown][]} */ ([
-    ["a blank player", pov(" ", "burn", "twitch", "v1", start, 60)],
-    ["an account that can't be read", pov("Burn", "../burn", "twitch", "v1", start, 60)],
-    ["a video's site not listed", pov("Burn", "burn", "vimeo", "1", start, 60)],
-    ["an id that is a path", pov("Burn", "burn", "twitch", "../v1", start, 60)],
-    ["an id with a dot", pov("Burn", "burn", "twitch", "v.1", start, 60)],
-    ["no id", pov("Burn", "burn", "twitch", "", start, 60)],
-    ["a start that is no time", pov("Burn", "burn", "twitch", "v1", "yesterday", 60)],
-    ["a start with no zone", pov("Burn", "burn", "twitch", "v1", "2026-10-01T17:30:00", 60)],
-    ["a length of none", pov("Burn", "burn", "twitch", "v1", start, 0)],
-    ["a negative length", pov("Burn", "burn", "twitch", "v1", start, -1)],
-    ["a length that is no number", pov("Burn", "burn", "twitch", "v1", start, "60")],
-    ["a text", "Burn"],
-    ["nothing", null],
-  ]))
-    assert.equal(readPov(value), null, why);
-  for (const key of ["player", "account", "video", "start", "duration"]) {
-    const value = /** @type {Record<string, unknown>} */ (pov("Burn", "burn", "twitch", "v1", start, 60));
-    delete value[key];
-    assert.equal(readPov(value), null, `without ${key}`);
-  }
   // In a file, the ones that can't be read are left out and the file is read.
-  const povs = [pov("Burn", "burn", "twitch", "v1", start, 60), pov("", "burn", "twitch", "v1", start, 60), "Burn"];
+  const pov = (/** @type {string} */ player) => ({
+    player,
+    account: { platform: "twitch", login: "burn" },
+    video: { platform: "twitch", id: "v1" },
+    start: "2026-10-01T17:30:00Z",
+    duration: 60,
+  });
+  const povs = [pov("Burn"), pov(""), "Burn"];
   assert.equal(parseAnnotations(fileWith(["povs"], povs)).povs?.length, 1);
+});
+
+/** annotations.rs `Pov` ("when it started (RFC 3339)"), which has a leap second as second 60. */
+test.skip("disagreement: the page leaves out a point of view that started on a leap second, which the app takes", () => {
+  assert.deepEqual(
+    otherwise(sharedRule("point-of-view").broken, (c) => readPov(c.value)),
+    [],
+  );
 });
 
 /**

@@ -559,6 +559,17 @@ fn a_clip_encoding_goes_in_the_file_its_codec_does() {
     );
 }
 
+/// Settings › Encoding names each codec as the app's messages do
+/// (`ClipCodec::name`: "Its name as Settings › Encoding shows it (the
+/// page's `CODEC_NAMES`)"): one table, which dragout.test.mjs reads too.
+#[test]
+fn a_codec_is_named_as_the_page_names_it() {
+    let rule = crate::tests::shared_rule::SharedRule::read(include_str!("../../tests/data/rule-codec-name.json"));
+    let named: Vec<Value> =
+        ClipCodec::ALL.iter().map(|codec| json!({ "codec": codec, "name": codec.name() })).collect();
+    assert_eq!(named, rule.list("cases"));
+}
+
 /// Spec 21: each settings file a release left (tests/e2e/fixtures,
 /// `testkit::Released`) reads in this version with the values it holds:
 /// "the settings kept their values, and have no key bindings"

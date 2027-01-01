@@ -1,0 +1,14 @@
+{
+  "about": "A Twitch id as its address has it, and whether it's a clip's slug: annotations.rs twitch_number and twitch.rs is_clip, platform.ts twitchNumber and isTwitchClip.",
+  "cases": [
+    {"about": "a VOD's, as yt-dlp gives it", "id": "v2901646294", "number": "2901646294", "clip": false},
+    {"about": "a VOD's", "id": "2901646294", "number": "2901646294", "clip": false},
+    {"about": "a clip's slug keeps its v", "id": "vanityClip-AbCd", "number": "vanityClip-AbCd", "clip": true},
+    {"about": "a clip's slug", "id": "CoweringRudeDiamondMikeHogu-somPr5Um-WHGc4ga", "number": "CoweringRudeDiamondMikeHogu-somPr5Um-WHGc4ga", "clip": true},
+    {"about": "only a small v goes", "id": "V2901646294", "number": "V2901646294", "clip": true}
+  ],
+  "apart": [
+    {"about": "only one v is yt-dlp's", "wrong": "app", "id": "vv2901646294", "number": "vv2901646294", "clip": true},
+    {"about": "no id is no clip's", "wrong": "page", "id": "", "number": "", "clip": false}
+  ]
+}

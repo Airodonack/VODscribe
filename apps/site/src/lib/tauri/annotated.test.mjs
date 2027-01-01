@@ -17,6 +17,7 @@ import {
   vodOf,
 } from "./annotated.ts";
 import { parseAnnotations } from "../../../../desktop/src/lib/annotations.ts";
+import { sharedRule } from "../../../../desktop/src/lib/sharedRule.mjs";
 
 /** @param {string} name */
 const fixture = (name) => JSON.parse(readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8"));
@@ -150,16 +151,22 @@ test("the chat file as the chat commands give it", () => {
   });
   assert.equal(lines[2].kind, "sub");
   assert.throws(() => chatOf({}), /isn't a VODscribe chat file/);
-  // More than the app takes: refused as the app refuses it (crates/core annotations.rs).
+});
+
+test("a chat file with more than the app takes is refused as the app refuses it", () => {
+  // annotated.ts `chatOf`: "refused as crates/core annotations.rs `chat_within_limits` refuses it".
+  const { messages, parts, text } = sharedRule("limits").table.chat;
   const message = { time: 1, author: "Ada", parts: [{ type: "text", text: "hi" }] };
-  const cases = [
-    [new Array(2_000_001).fill(null), "it has more than 2,000,000 messages"],
-    [[{ ...message, parts: new Array(1_001).fill(message.parts[0]) }], "a message has more than 1,000 parts"],
-    [[{ ...message, author: "x".repeat(10_001) }], "a text in it is longer than 10,000 characters"],
+  /** @type {[{ most: number, said: string }, (n: number) => unknown[]][]} */
+  const limits = [
+    [messages, (n) => new Array(n).fill(null)],
+    [parts, (n) => [{ ...message, parts: new Array(n).fill(message.parts[0]) }]],
+    [text, (n) => [{ ...message, author: text.character.repeat(n) }]],
   ];
-  for (const [value, said] of cases)
-    assert.throws(() => chatOf(value), { message: `This chat file is too big: ${said}.` });
-  assert.equal(chatOf([{ ...message, author: "é".repeat(10_000) }]).length, 1);
+  for (const [{ most, said }, of] of limits) {
+    assert.throws(() => chatOf(of(most + 1)), { message: `This chat file is too big: ${said}.` });
+    assert.doesNotThrow(() => chatOf(of(most)), said);
+  }
 });
 
 test("a chat file with a message that can't be read is refused, not left to break the page's search", () => {
