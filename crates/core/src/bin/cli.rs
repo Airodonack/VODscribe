@@ -8,7 +8,9 @@ use anyhow::{Context, Result, bail};
 use vodscribe_core::{Paths, chat, db::Db, fetch, model, peaks, pipeline, tools};
 
 fn main() -> Result<()> {
-    let paths = Paths::new(std::env::var("VODSCRIBE_DATA").unwrap_or_else(|_| "vodscribe-data".into()));
+    // (Absolute, as `peaks`' file: the tools run in a folder of their own.)
+    let data = std::env::var_os("VODSCRIBE_DATA").unwrap_or_else(|| "vodscribe-data".into());
+    let paths = Paths::new(std::path::absolute(data)?);
     paths.ensure()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cancel = AtomicBool::new(false);
@@ -135,7 +137,7 @@ fn main() -> Result<()> {
         ["peaks", input, out] => {
             // A file's waveform as the app draws it (the site's demo ships these).
             let ffmpeg = tools::find_ffmpeg(&paths.bin()).context("ffmpeg not found")?;
-            let levels = peaks::read(&ffmpeg, input.as_ref(), &cancel)?;
+            let levels = peaks::read(&ffmpeg, &std::path::absolute(input)?, &cancel)?;
             std::fs::write(out, &levels)?;
             println!("{} levels ({:.0} s)", levels.len(), levels.len() as f64 / peaks::RATE as f64);
         }
