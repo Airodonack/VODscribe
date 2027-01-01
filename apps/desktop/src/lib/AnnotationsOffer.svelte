@@ -76,7 +76,7 @@
         <label><input type="checkbox" bind:checked={hide} disabled={offers.busy} /> Don't ask again</label>
         {#if hide}<p class="muted">{WHERE_CHANGED}</p>{/if}
       {/if}
-      {#if offers.error}<p class="error-text">{offers.error}</p>{/if}
+      {#if offers.error}<p class="error-text" role="alert">{offers.error}</p>{/if}
       <div class="buttons">
         <button onclick={() => offers.close(hide)} disabled={offers.busy}>Not now</button>
         <button

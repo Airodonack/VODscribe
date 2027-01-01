@@ -164,7 +164,7 @@
             <button class="link accent" onclick={() => transcribeTheRest(vod)}>Transcribe the rest</button>
           {/if}
         </p>
-        {#if error}<p class="error-text">{error}</p>{/if}
+        {#if error}<p class="error-text" role="alert">{error}</p>{/if}
       {:else if !scope && partly}
         <p class="muted">
           {partly}

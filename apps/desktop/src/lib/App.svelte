@@ -1102,7 +1102,7 @@
       <div class="below">
         <div class="body" class:away={inTab} bind:this={body} onscroll={noteScroll}>
           {#if showResults && searchError}
-            <p class="error-text pad">{searchError}</p>
+            <p class="error-text pad" role="alert">{searchError}</p>
           {:else if showResults && results?.query.error}
             <!-- What's wrong with the text shows under the box, in the grouping's place. -->
           {:else if showResults && results}

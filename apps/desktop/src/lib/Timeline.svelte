@@ -132,7 +132,7 @@
         layers show at once, besides the events.
       </p>
     {/if}
-    {#if layers.error}<p class="error-text">{layers.error}</p>{/if}
+    {#if layers.error}<p class="error-text" role="alert">{layers.error}</p>{/if}
     <!-- Editable once the saved layers are in, so an edit can't be lost to them or overwrite them. -->
     {#if !layers.loaded}
       {#if !layers.error}<p class="muted">Loading your layers…</p>{/if}

@@ -4,6 +4,7 @@
 // node --test apps/desktop/src/lib/words.test.mjs
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { textOf } from "./componentText.mjs";
 
@@ -88,6 +89,29 @@ test("a button that does again what failed says Try again", () => {
     );
   assert.deepEqual(saying(/\bRetry\b/), []);
   for (const name of ["VodRow.svelte", "Transcript.svelte"]) assert.ok(saying(/\bTry again\b/).includes(name), name);
+});
+
+// A screen reader speaks what comes up on its own only where the page says to: 0.7.4's errors of transcribing, of setup
+// and of an update were only to be seen.
+test("an error that comes up is spoken by a screen reader", async () => {
+  // How something in view stands, which isn't news: a row or a bar with its error in its words.
+  const standing = ["EditView", "TranscriptHead", "VodRow"];
+  const folder = new URL("./", import.meta.url);
+  let seen = 0;
+  for (const file of (await readdir(folder)).filter((name) => name.endsWith(".svelte"))) {
+    if (standing.includes(file.replace(".svelte", ""))) continue;
+    const source = (await readFile(new URL(file, folder), "utf8")).replace(
+      /<script[^]*?<\/script>|<style[^]*?<\/style>/g,
+      "",
+    );
+    for (const { 0: tag, index } of source.matchAll(/<(?:p|span|div)\b[^>]*class="[^"]*\berror-text\b[^>]*>/g)) {
+      const around = source.slice(0, index).trimEnd();
+      const spoken = /role="(alert|status)"/.test(tag) || /role="alert">$/.test(around);
+      assert.ok(spoken, `${file}: ${tag}`);
+      seen++;
+    }
+  }
+  assert.ok(seen > 15, `${seen} errors found`);
 });
 
 // 0.7.4 said a newer version was out only in the library and in Settings, which whoever may need it most never sees:

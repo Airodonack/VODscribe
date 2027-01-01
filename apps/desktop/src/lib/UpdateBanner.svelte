@@ -22,7 +22,7 @@
         >
       </div>
     {/if}
-    {#if updates.error}<p class="error-text">{updates.error}</p>{/if}
+    {#if updates.error}<p class="error-text" role="alert">{updates.error}</p>{/if}
   </div>
 {/if}
 

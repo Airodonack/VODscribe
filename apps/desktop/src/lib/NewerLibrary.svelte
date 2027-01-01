@@ -77,7 +77,7 @@
   {/if}
 
   {#if failed}
-    <p class="error-text"><Icon name="error" size={14} /> {failed}</p>
+    <p class="error-text" role="alert"><Icon name="error" size={14} /> {failed}</p>
   {/if}
 </div>
 

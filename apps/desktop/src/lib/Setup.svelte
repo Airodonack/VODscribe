@@ -153,7 +153,7 @@
   </ul>
 
   {#if error}
-    <p class="error-text"><Icon name="error" size={14} /> {error}</p>
+    <p class="error-text" role="alert"><Icon name="error" size={14} /> {error}</p>
   {/if}
 
   <div class="actions">

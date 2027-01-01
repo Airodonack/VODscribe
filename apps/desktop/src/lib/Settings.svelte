@@ -327,7 +327,7 @@
 
 <!-- Why `attempt` didn't work, under its button. -->
 {#snippet failure(attempt: Attempt)}
-  {#if attempt.error}<p class="error-text hint">{attempt.error}</p>{/if}
+  {#if attempt.error}<p class="error-text hint" role="alert">{attempt.error}</p>{/if}
 {/snippet}
 
 <div class="settings">
@@ -420,7 +420,7 @@
           <!-- Its card taken out, or not found: the add-on is no use, and can still be removed. -->
           <button class="link" onclick={remove}>Remove GPU add-on</button>
         {/if}
-        {#if error}<p class="error-text hint">{error}</p>{/if}
+        {#if error}<p class="error-text hint" role="alert">{error}</p>{/if}
         <p class="muted hint">Changes apply from the next VOD.</p>
       </section>
     {:else if settingsWindow.section === "appearance"}
@@ -568,7 +568,7 @@
           {/if}
         {/if}
         {#if updates.error}
-          <p class="error-text hint">{updates.error}</p>
+          <p class="error-text hint" role="alert">{updates.error}</p>
         {:else if updates.status}
           <p class="muted hint">{updates.status}</p>
         {/if}

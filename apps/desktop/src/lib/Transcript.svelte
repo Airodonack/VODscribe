@@ -1507,7 +1507,7 @@
         {/if}
       </div>
       {#if error}
-        <p class="error-text">{error}</p>
+        <p class="error-text" role="alert">{error}</p>
       {/if}
       {#if read && lines.length === 0 && gaps.length === 0}
         <p class="muted">

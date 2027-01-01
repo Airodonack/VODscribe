@@ -986,7 +986,7 @@
         <Icon name="film" size={14} /> Clip {#if labelOf("clip.make")}<kbd>{labelOf("clip.make")}</kbd>{/if}
       </button>
       {#if transcribeError}
-        <span class="context error-text" title={transcribeError}>{transcribeError}</span>
+        <span class="context error-text" role="alert" title={transcribeError}>{transcribeError}</span>
       {:else}
         <span class="context muted" title={context}>{context}</span>
       {/if}
@@ -1006,7 +1006,7 @@
       <ClipStrip {vod} ownPlayer={playsFromFile(vod)} onplay={playFrom} />
     {/if}
     {#if error}
-      <p class="error-text note">
+      <p class="error-text note" role="alert">
         {error}
         {#if isLocal}
           <button class="link" onclick={() => api.openFile(vod.id).catch((e) => (error = String(e)))}
@@ -1025,7 +1025,7 @@
       {#if downloading !== undefined || (keepsVideo(vod) && vod.status === "downloading")}
         Downloading the video{downloading ? `, ${Math.round(downloading * 100)}%` : ""}. It plays once it's in.
       {:else if downloadError}
-        <span class="error-text">Couldn't download the video: {downloadError}</span> Press Play to try again.
+        <span class="error-text" role="alert">Couldn't download the video: {downloadError}</span> Press Play to try again.
       {:else}
         Press Play to download the video and watch it here.
       {/if}
