@@ -3,6 +3,7 @@
 Builds, release packaging and checks, run by hand and by CI.
 
 - `prepare-sidecars.sh`: builds the transcription workers into `apps/desktop/src-tauri/binaries/`, and fetches sherpa-onnx's libraries into `lib/`.
+- `stand-in-sidecars.sh`: puts empty files in their place, enough for `cargo check` and the desktop app's tests.
 - `sherpa-onnx-prebuilt.sha256`: the pinned hashes of those libraries.
 - `build-profiling.sh`: builds the app with symbols and frame pointers, for profiling.
 - `reset-setup.sh`: removes yt-dlp, ffmpeg, Deno and the speech models, the GPU add-on's too, so first-run setup shows again.
@@ -21,6 +22,7 @@ Builds, release packaging and checks, run by hand and by CI.
 - `test_release.py`: tests of the two release scripts.
 - `changelog-check.py`: checks the shape of `CHANGELOG.md`'s headings and unreleased entries.
 - `test_changelog_check.py`: its tests.
+- `test_sidecars.py`: tests of `prepare-sidecars.sh` and `stand-in-sidecars.sh`, with a stand-in for cargo.
 - `citations-check.py`: refuses comments and test names that cite a private plan, the owner or code by line number, and counts its allow markers.
 - `citations-allow.txt`: the files that check leaves out for now; to be emptied.
 - `test_citations_check.py`: its tests.

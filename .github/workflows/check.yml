@@ -62,6 +62,7 @@ jobs:
       # Comments cite no private plan, no owner, and no code by line number.
       - run: python3 -I scripts/citations-check.py
       - run: python3 -I scripts/test_citations_check.py
+      - run: python3 -I scripts/test_sidecars.py
       # The demo's tokenizer table is the app's: scripts/unicode61.py writes both.
       - run: python3 -I scripts/unicode61.py --check
 
@@ -214,16 +215,7 @@ jobs:
       # test runs them, so empty files stand in for prepare-sidecars' builds.
       - name: Sidecar stand-ins
         shell: bash
-        run: |
-          set -euo pipefail
-          triple=$(rustc -vV | sed -n 's/^host: //p')
-          cd apps/desktop/src-tauri
-          mkdir -p binaries lib
-          case "$triple" in
-            *linux*) touch "binaries/vodscribe-worker-$triple" "binaries/vodscribe-worker-cuda-$triple" lib/libsherpa-onnx-c-api.so ;;
-            *windows*) touch "binaries/vodscribe-worker-$triple.exe" "binaries/vodscribe-worker-cuda-$triple.exe" lib/sherpa-onnx-c-api.dll ;;
-            *) touch "binaries/vodscribe-worker-$triple" ;;
-          esac
+        run: scripts/stand-in-sidecars.sh
 
       # The core's tests make clips and edits with the ffmpeg the app ships for
       # this system; those that need it are skipped without it, and count as

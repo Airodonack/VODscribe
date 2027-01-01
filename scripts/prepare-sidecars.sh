@@ -15,6 +15,11 @@ flag=()
 triple="${TARGET_TRIPLE:-$(rustc -vV | sed -n 's/^host: //p')}"
 exe=""
 case "$triple" in *windows*) exe=".exe" ;; esac
+# Looked for first, not found missing after two builds (it's the last step, below).
+if [ "$profile" = release ] && [ "$triple" = x86_64-unknown-linux-gnu ] && ! command -v patchelf > /dev/null; then
+  echo "a release build of the GPU worker needs patchelf on PATH: install it, or build with 'debug'" >&2
+  exit 1
+fi
 out=apps/desktop/src-tauri/binaries
 mkdir -p "$out"
 
@@ -78,6 +83,8 @@ verified_prebuilt "$static"
 # CPU worker: sherpa-onnx linked statically.
 # ${flag[@]+...}: macOS's bash 3.2 treats an empty array as unset under set -u.
 SHERPA_ONNX_LIB_DIR=$(lib_dir "$static") cargo build ${flag[@]+"${flag[@]}"} -p vodscribe-worker --target "$triple"
+# The old file goes first: cp keeps its mode, and one that isn't executable would leave a worker that can't start.
+rm -f "$out/vodscribe-worker-$triple$exe"
 cp "${CARGO_TARGET_DIR:-target}/$triple/$profile/vodscribe-worker$exe" "$out/vodscribe-worker-$triple$exe"
 
 # GPU worker: sherpa-onnx linked dynamically. The no-tts shared library ships
@@ -90,6 +97,7 @@ case "$triple" in
     SHERPA_ONNX_LIB_DIR=$(lib_dir "$shared") cargo build ${flag[@]+"${flag[@]}"} -p vodscribe-worker \
       --no-default-features --features shared \
       --target "$triple" --target-dir target/cuda
+    rm -f "$out/vodscribe-worker-cuda-$triple$exe"
     cp "target/cuda/$triple/$profile/vodscribe-worker$exe" "$out/vodscribe-worker-cuda-$triple$exe"
     mkdir -p "$lib"
     case "$triple" in

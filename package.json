@@ -10,7 +10,8 @@
     "check": "pnpm --recursive check",
     "format": "pnpm --recursive format",
     "lint": "pnpm --recursive lint",
-    "site": "pnpm --filter site dev"
+    "site": "pnpm --filter site dev",
+    "test": "node --test \"apps/**/*.test.mjs\" \"tests/e2e/**/*.test.mjs\""
   },
   "devDependencies": {
     "yaml": "2.9.1"

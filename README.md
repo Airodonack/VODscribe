@@ -86,7 +86,14 @@ VODscribe is a Tauri 2 app: a Svelte 5 page in the system's web view, a Rust she
 - `CHANGELOG.md`: each version's changes, also its release notes and the site's releases page.
 - `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE.md`: contributing, reporting a vulnerability, and the licence.
 
-You need Rust, Node, pnpm, ffmpeg and [Tauri's system dependencies](https://tauri.app/start/prerequisites/). `pnpm dev` runs a bash script, so on Windows it needs Git Bash on `PATH`. Release builds on Linux also need `patchelf`.
+You need:
+
+- Rust through [rustup](https://rustup.rs), which installs the version in `rust-toolchain.toml`.
+- Node in the version `.nvmrc` names, and pnpm.
+- ffmpeg on `PATH`. The player's tests need one newer than Ubuntu 22.04's 4.4; `python3 scripts/fetch-ffmpeg.py <folder>` downloads the one the app ships on Linux.
+- [Tauri's system dependencies](https://tauri.app/start/prerequisites/).
+- On Linux, ALSA's headers (`libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel` on Fedora), and `patchelf` for release builds.
+- On Windows, Git Bash on `PATH`, since `pnpm dev` runs a bash script.
 
 ```sh
 git config core.hooksPath .githooks   # once per clone
@@ -98,13 +105,25 @@ pnpm format       # Prettier on every app; pnpm lint only checks
 cargo fmt --all   # rustfmt
 ```
 
-CI refuses unformatted code. The transcription worker is a Tauri sidecar: `pnpm dev` builds it, and `bash scripts/prepare-sidecars.sh [debug|release]` builds it before a plain `cargo` build or after a change to the worker. `pnpm tauri build` in `apps/desktop`, after `prepare-sidecars.sh release`, makes the installers for this system.
+CI refuses unformatted code. `pnpm tauri build` in `apps/desktop`, after `prepare-sidecars.sh release`, makes the installers for this system.
+
+Three folders under `apps/desktop/src-tauri` are made by the build and ignored by Git, so a fresh checkout has none of them:
+
+- `binaries/` holds the transcription workers, which are Tauri sidecars. `pnpm dev` builds them; run `bash scripts/prepare-sidecars.sh [debug|release]` before a plain `cargo` build or after a change to the worker.
+- `lib/` holds the sherpa-onnx library the GPU worker links, on Linux and Windows. The same script downloads it and checks its hash.
+- `gen/schemas/` holds Tauri's schemas, written by the first Rust build.
 
 The tests:
 
-- `cargo test -p vodscribe-core`, `-p vodscribe-player`, which needs ffmpeg, and `-p vodscribe`, after `prepare-sidecars.sh`.
-- The page's `*.test.mjs` files, with `node --test`, as `.github/workflows/check.yml` lists them.
-- The end-to-end scenarios in [`tests/e2e`](tests/e2e), which drive a built app as a person would.
+```sh
+pnpm test                             # the page's, the website's and the harness's
+cargo test -p vodscribe-core
+cargo test -p vodscribe-player
+bash scripts/stand-in-sidecars.sh     # empty workers, enough for the next line
+cargo test -p vodscribe
+```
+
+The player's tests skip what they can't run: without ffmpeg most of them, and without a software graphics adapter (`mesa-vulkan-drivers` on Debian and Ubuntu) those that check pixels. Set `VODSCRIBE_TESTS_NEED_ALL=1` to have them fail instead, as on CI. The end-to-end scenarios in [`tests/e2e`](tests/e2e) drive a built app as a person would.
 
 After changing dependencies, regenerate `apps/desktop/src-tauri/THIRD-PARTY-NOTICES.txt` with `python3 scripts/third-party-notices.py`, which needs [cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9. CI fails when it is out of date.
 

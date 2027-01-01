@@ -46,7 +46,7 @@ The app downloads from `https://dl.vodscribe.com/models` (`MODELS_BASE_URL` in `
 
 ## Results
 
-Accuracy was measured on 11 minutes of Kick, Twitch, YouTube, German, French and Spanish audio. Speed was measured on 34 minutes of the same audio, on a Ryzen with 32 threads and an RTX 3080 (10 GB). WER is measured against fp32 on the CPU.
+Accuracy was measured on 11 minutes of Kick, Twitch, YouTube, German, French and Spanish audio. Speed was measured on 34 minutes of the same audio, on a desktop computer with an NVIDIA card. WER is measured against fp32 on the CPU.
 
 | Variant                             | Device | WER vs fp32 | Speed   | VRAM   | Size   |
 | ----------------------------------- | ------ | ----------- | ------- | ------ | ------ |
